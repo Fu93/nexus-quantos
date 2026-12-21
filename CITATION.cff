@@ -1,0 +1,80 @@
+cff-version: 1.2.0
+title: "Nexus QuantOS: Fail-Closed Quantitative Research, Multi-Asset OMS & Institutional Terminal Platform"
+message: "If you use Nexus QuantOS or its quantitative implementations in academic research or financial engineering work, please cite this repository and the foundational papers below."
+type: software
+authors:
+  - name: "Hon Fu"
+version: 1.0.0
+date-released: "2026-12-21"
+license: MIT
+keywords:
+  - quantitative-finance
+  - order-management-system
+  - optimal-execution
+  - almgren-chriss
+  - black-litterman
+  - deflated-sharpe-ratio
+  - market-microstructure
+  - taiwan-equities
+references:
+  - type: article
+    title: "Optimal Execution of Portfolio Transactions"
+    authors:
+      - family-names: Almgren
+        given-names: Robert
+      - family-names: Chriss
+        given-names: Neil
+    journal: "Journal of Risk"
+    volume: 3
+    issue: 2
+    start: 5
+    end: 39
+    year: 2000
+  - type: article
+    title: "The Deflated Sharpe Ratio: Correcting for Selection Bias, Backtest Overfitting and Non-Normality"
+    authors:
+      - family-names: Bailey
+        given-names: David H.
+      - family-names: "López de Prado"
+        given-names: Marcos
+    journal: "Journal of Portfolio Management"
+    volume: 40
+    issue: 5
+    start: 94
+    end: 107
+    year: 2014
+  - type: article
+    title: "Global Portfolio Optimization"
+    authors:
+      - family-names: Black
+        given-names: Fischer
+      - family-names: Litterman
+        given-names: Robert
+    journal: "Financial Analysts Journal"
+    volume: 48
+    issue: 5
+    start: 28
+    end: 43
+    year: 1992
+  - type: book
+    title: "Algorithmic and High-Frequency Trading"
+    authors:
+      - family-names: Cartea
+        given-names: "Álvaro"
+      - family-names: Jaimungal
+        given-names: Sebastian
+      - family-names: Penalva
+        given-names: "José"
+    publisher: "Cambridge University Press"
+    year: 2015
+  - type: article
+    title: "Fast Projection onto the Simplex and the l1 Ball"
+    authors:
+      - family-names: Condat
+        given-names: Laurent
+    journal: "Mathematical Programming"
+    volume: 158
+    issue: 1
+    start: 575
+    end: 585
+    year: 2016

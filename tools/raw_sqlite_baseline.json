@@ -1,0 +1,5 @@
+{
+  "note": "Raw sqlite3.connect 棘輪（生產路徑）。統一閘道為 core/db_helper.py；唯一例外是 db_helper 自身。此基準只允許下降，新增連線會讓 CI 失敗。",
+  "total": 0,
+  "files": {}
+}

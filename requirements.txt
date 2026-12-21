@@ -1,0 +1,42 @@
+# nexus-quantos — 完整安裝清單（Dockerfile 使用）
+# =============================================================================
+# 與 pyproject.toml 的關係（2026-10-03 校正）
+# -----------------------------------------------------------------------------
+# 這個檔案是「本機／Docker 要一次裝齊」的清單，等於
+#   [project] dependencies + extras[web] + extras[ml] + extras[data]
+# 修改依賴時兩邊必須同步，否則 Docker（用本檔）與 CI（用 pyproject extras）
+# 會裝出不同的環境 —— 這正是 duckdb 之前只在 Docker 有、CI 沒有的原因。
+#
+# 刻意不收錄：
+#   shioaji  — 券商 API，非台灣/非 Windows 環境的 wheel 可用性不確定（見 pyproject broker extra）
+#   pytest*  — 測試工具，CI 由 extras[dev] 取得
+# =============================================================================
+
+# ── 執行期核心（core/ 與生產入口的模組頂層 import）────────────────────────
+numpy>=1.24.0
+pandas>=2.0.0
+scipy>=1.10.0
+matplotlib>=3.7.0
+mplfinance>=0.12.10b0
+msgpack>=1.0.0
+polars>=0.20.0
+pyarrow>=15.0.0
+duckdb>=1.5.0
+requests>=2.28.0
+python-dotenv>=1.0.0
+
+# ── Web 介面（api/ + app.py）──────────────────────────────────────────────
+fastapi>=0.100.0
+uvicorn[standard]>=0.23.0
+pydantic>=2.0
+Pillow>=10.0.0
+
+# ── ML / 因子研究 ────────────────────────────────────────────────────────
+scikit-learn>=1.3.0
+lightgbm>=3.3.0
+xgboost>=2.0.0
+plotly>=5.14.0
+
+# ── 研究用外部資料源 ──────────────────────────────────────────────────────
+yfinance>=0.2.0
+FinMind>=1.5.4

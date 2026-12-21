@@ -1,0 +1,279 @@
+import { useMemo } from 'react';
+import { useData } from '../store/DataProvider';
+import { Card, SectionHead } from '../components/primitives';
+import EChart from '../components/EChart';
+import { useTheme, getChartThemeColors } from '../theme/useTheme';
+import type { EChartsOption } from 'echarts';
+
+const LEVEL_COLORS: Record<string, string> = {
+  HEALTHY: 'var(--gain)',
+  CAUTION: 'var(--warn)',
+  WARNING: '#ff9900',
+  CRITICAL: 'var(--crit)',
+};
+
+function KpiCard({ title, value, unit, note, noteColor, valueStyle }: {
+  title: string;
+  value: React.ReactNode;
+  unit?: React.ReactNode;
+  note?: React.ReactNode;
+  noteColor?: string;
+  valueStyle?: React.CSSProperties;
+}) {
+  return (
+    <Card title={title} style={{ textAlign: 'center' }}>
+      <div className="kpi-row" style={{ justifyContent: 'center' }}>
+        <span className="kpi-num" style={{ fontSize: '2rem', ...valueStyle }}>{value}</span>
+        {unit && <span style={{ fontSize: '1rem', color: 'var(--text-mid)' }}>{unit}</span>}
+      </div>
+      {note && <div className="kpi-note" style={noteColor ? { color: noteColor } : undefined}>{note}</div>}
+    </Card>
+  );
+}
+
+export default function StratHealth() {
+  const { data } = useData();
+  const { theme } = useTheme();
+  const colors = useMemo(() => getChartThemeColors(theme), [theme]);
+  const sh = data.stratHealth;
+
+  const hasData = sh?.has_closed_data === true && (sh?.closed_trade_count ?? 0) > 0;
+  const lc = (sh?.level && LEVEL_COLORS[sh.level]) || 'var(--text-mid)';
+
+  const history = sh?.rolling_history ?? [];
+  const { winOpt, sharpeOpt, equityOpt } = useMemo(() => {
+    if (history.length === 0) return { winOpt: null, sharpeOpt: null, equityOpt: null };
+    const dates = history.map((h) => h.date);
+    const winRates = history.map((h) => h.win_rate_20t);
+    const sharpes = history.map((h) => h.sharpe_20t);
+    const equities = history.map((h) => (h.equity / 10000).toFixed(2));
+
+    const base = {
+      backgroundColor: 'transparent',
+      tooltip: {
+        trigger: 'axis' as const,
+        axisPointer: { type: 'cross' as const },
+        backgroundColor: colors.tooltipBg,
+        borderColor: colors.tooltipBorder,
+        textStyle: { color: colors.tooltipText },
+      },
+      grid: { left: '14%', right: '4%', top: '10%', bottom: '16%' },
+      xAxis: {
+        type: 'category' as const,
+        data: dates,
+        axisLabel: { color: colors.axisLabel, fontSize: 10, rotate: 30 },
+        axisLine: { lineStyle: { color: colors.splitLine } },
+        boundaryGap: false,
+      },
+    };
+
+    const winOpt: EChartsOption = {
+      ...base,
+      yAxis: {
+        type: 'value',
+        axisLabel: { color: colors.axisLabel, formatter: '{value}%' },
+        splitLine: { lineStyle: { color: colors.splitLine } },
+      },
+      series: [
+        {
+          name: '勝率',
+          type: 'line',
+          data: winRates,
+          smooth: true,
+          lineStyle: { color: '#4ade80', width: 2 },
+          areaStyle: { color: 'rgba(74,222,128,0.12)' },
+          symbol: 'none',
+        },
+      ],
+    };
+
+    const sharpeOpt: EChartsOption = {
+      ...base,
+      yAxis: {
+        type: 'value',
+        axisLabel: { color: colors.axisLabel },
+        splitLine: { lineStyle: { color: colors.splitLine } },
+      },
+      series: [
+        {
+          name: 'Sharpe',
+          type: 'line',
+          data: sharpes,
+          smooth: true,
+          lineStyle: { color: '#f59e0b', width: 2 },
+          areaStyle: { color: 'rgba(245,158,11,0.10)' },
+          symbol: 'none',
+        },
+      ],
+    };
+
+    const equityOpt: EChartsOption = {
+      ...base,
+      yAxis: {
+        type: 'value',
+        axisLabel: { color: colors.axisLabel, formatter: (v: number) => `${v}萬` },
+        splitLine: { lineStyle: { color: colors.splitLine } },
+      },
+      series: [
+        {
+          name: '資產(萬)',
+          type: 'line',
+          data: equities,
+          smooth: true,
+          lineStyle: { color: '#60a5fa', width: 2 },
+          areaStyle: { color: 'rgba(96,165,250,0.10)' },
+          symbol: 'none',
+        },
+      ],
+    };
+
+    return { winOpt, sharpeOpt, equityOpt };
+  }, [history, colors]);
+
+  if (!sh) {
+    return (
+      <div className="view">
+        <SectionHead title="策略健康度監控" sub="滾動勝率、夏普比率與資產曲線 — 來自 HealthMonitor + DrawdownGuard" />
+        <div className="loading-placeholder">載入中...</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="view">
+      <SectionHead
+        title="策略健康度監控"
+        sub="滾動勝率、夏普比率與資產曲線 — 來自 HealthMonitor + DrawdownGuard"
+        right={
+          <span
+            style={{
+              padding: '6px 16px',
+              borderRadius: 20,
+              fontSize: 13,
+              fontWeight: 700,
+              background: 'var(--bg-raised)',
+              color: lc,
+              border: `1px solid ${lc}`,
+            }}
+          >
+            {hasData ? sh.level : '等待交易資料'}
+          </span>
+        }
+      />
+
+      <div className="grid grid-4" style={{ marginBottom: 18 }}>
+        <KpiCard
+          title="健康度評分"
+          value={hasData ? sh.score : '--'}
+          note={hasData ? sh.level : '等待交易資料'}
+          noteColor={hasData ? lc : 'var(--text-mid)'}
+          valueStyle={{ color: hasData ? lc : undefined }}
+        />
+        <KpiCard
+          title="短期勝率 (20T)"
+          value={hasData ? sh.win_rate_short : '--'}
+          unit="%"
+          note={`長期 ${hasData ? (sh.win_rate_long ?? '--') : '--'} %`}
+          noteColor={hasData && (sh.win_rate_short ?? 0) >= 50 ? 'var(--gain)' : 'var(--warn)'}
+        />
+        <KpiCard
+          title="可用倉位乘數"
+          value={hasData ? sh.position_size_factor : '--'}
+          unit="×"
+          note={hasData ? (sh.can_open_new ? '可開新倉' : '暫停開新倉') : '可開新倉'}
+          noteColor={hasData ? (sh.can_open_new ? 'var(--gain)' : 'var(--crit)') : 'var(--gain)'}
+        />
+        <KpiCard
+          title="回撤 %"
+          value={hasData ? sh.drawdown_pct : '--'}
+          unit="%"
+          note={`DrawdownGuard: ${hasData ? sh.drawdown_state : 'NORMAL'}`}
+          noteColor={
+            hasData
+              ? (sh.drawdown_pct ?? 0) < 10
+                ? 'var(--gain)'
+                : (sh.drawdown_pct ?? 0) < 20
+                  ? 'var(--warn)'
+                  : 'var(--crit)'
+              : undefined
+          }
+        />
+      </div>
+
+      {hasData && (sh.consecutive_losses ?? 0) >= 3 && (
+        <div
+          style={{
+            display: 'block',
+            padding: '12px 18px',
+            marginBottom: 18,
+            background: 'rgba(255,80,80,0.08)',
+            border: '1px solid rgba(255,80,80,0.3)',
+            borderRadius: 6,
+            color: 'var(--crit)',
+            fontSize: 13,
+            fontWeight: 600,
+          }}
+        >
+          [警告] 連續虧損 {sh.consecutive_losses} 筆！DrawdownGuard 已降低倉位乘數至{' '}
+          {sh.position_size_factor}×
+        </div>
+      )}
+
+      <div className="grid grid-2" style={{ marginBottom: 18 }}>
+        <Card title="滾動 20T 勝率走勢">
+          {winOpt ? (
+            <EChart option={winOpt} height={260} />
+          ) : (
+            <div className="chart-empty" style={{ height: 260 }}>滾動勝率：待首筆出場後自動繪製</div>
+          )}
+        </Card>
+        <Card title="滾動 20T 夏普比率">
+          {sharpeOpt ? (
+            <EChart option={sharpeOpt} height={260} />
+          ) : (
+            <div className="chart-empty" style={{ height: 260 }}>滾動夏普：待首筆出場後自動繪製</div>
+          )}
+        </Card>
+      </div>
+
+      <Card style={{ marginBottom: 18 }}>
+        <div className="card-title">策略資產曲線 (以交易筆數為單位)</div>
+        {equityOpt ? (
+          <EChart option={equityOpt} height={260} />
+        ) : (
+          <div className="chart-empty" style={{ height: 260 }}>資產曲線：待首筆出場後自動繪製</div>
+        )}
+      </Card>
+
+      <Card>
+        <div className="card-title">HealthMonitor 評估結論</div>
+        <div style={{ marginBottom: 10 }}>
+          <span style={{ fontSize: 12, color: 'var(--text-mid)', marginRight: 18 }}>
+            平均盈虧 (短期): <span style={{ color: 'var(--text)' }}>{hasData ? sh.avg_pnl_short : '--'}</span>%
+          </span>
+          <span style={{ fontSize: 12, color: 'var(--text-mid)', marginRight: 18 }}>
+            盈虧比: <span style={{ color: 'var(--text)' }}>{hasData ? (sh.profit_factor ?? '--') : '--'}</span>
+          </span>
+          <span style={{ fontSize: 12, color: 'var(--text-mid)' }}>
+            連續虧損: <span style={{ color: 'var(--text)' }}>{hasData ? (sh.consecutive_losses ?? '--') : '0'}</span> 筆
+          </span>
+        </div>
+        <div style={{ fontSize: 13, color: 'var(--text-mid)', lineHeight: 2 }}>
+          {hasData ? (
+            sh.reasons && sh.reasons.length > 0 ? (
+              sh.reasons.map((r, i) => (
+                <span key={i} style={{ display: 'inline-block', marginRight: 18, marginBottom: 4 }}>
+                  • {r}
+                </span>
+              ))
+            ) : (
+              <span style={{ color: 'var(--gain)' }}>無特別診斷原因。策略運行正常。</span>
+            )
+          ) : (
+            '尚無已出場交易記錄，暫無法評估策略健康度。待首筆平倉出場後，滾動勝率、夏普與資產曲線將自動繪製。'
+          )}
+        </div>
+      </Card>
+    </div>
+  );
+}

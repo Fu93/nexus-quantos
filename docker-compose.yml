@@ -1,0 +1,62 @@
+services:
+  quantos-web:
+    build: .
+    image: nexus-quantos:local
+    container_name: quantos_web_server
+    ports:
+      - "8501:8501"
+    volumes:
+      - quantos-data:/app/data
+      - quantos-logs:/app/logs
+      - quantos-reports:/app/reports
+    environment:
+      - TZ=Asia/Taipei
+      - PYTHONUNBUFFERED=1
+      - QUANTOS_API_TOKEN=${QUANTOS_API_TOKEN:-local-dev-token}
+    command: python main.py serve --host 0.0.0.0 --port 8501
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8501/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+
+  quantos-worker:
+    image: nexus-quantos:local
+    depends_on:
+      - quantos-web
+    container_name: quantos_lakehouse_worker
+    volumes:
+      - quantos-data:/app/data
+      - quantos-logs:/app/logs
+    environment:
+      - TZ=Asia/Taipei
+      - PYTHONUNBUFFERED=1
+      - QUANTOS_API_TOKEN=${QUANTOS_API_TOKEN:-local-dev-token}
+    command: python main.py lakehouse --worker
+    restart: unless-stopped
+
+  daily-scan:
+    image: nexus-quantos:local
+    container_name: quantos_daily_scan
+    volumes:
+      - quantos-data:/app/data
+      - quantos-logs:/app/logs
+      - quantos-reports:/app/reports
+    environment:
+      - TZ=Asia/Taipei
+      - CRON_SCHEDULE=30 16 * * 1-5
+      - CRON_TIMEZONE=Asia/Taipei
+    command: /app/docker/daily_cron.sh
+    profiles:
+      - cron
+    restart: unless-stopped
+
+volumes:
+  quantos-data:
+    name: quantos_data_vol
+  quantos-logs:
+    name: quantos_logs_vol
+  quantos-reports:
+    name: quantos_reports_vol

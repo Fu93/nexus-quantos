@@ -1,0 +1,425 @@
+// ============================================================
+// API 回應 Zod Schemas — 執行期型別安全驗證
+// ------------------------------------------------------------
+// 目的：取代「`as T` 直接斷言」的反模式，讓每個端點的回應在
+// 進入 UI 前先經 Zod 執行期驗證（schema 契約），捕捉前後端
+// 結構漂移，讓「TypeScript 型別」不再只是一廂情願。
+//
+// 設計原則（不破壞既有畫面）：
+// - 容器結構（物件 / 陣列）是驗證重點，確保骨架正確。
+// - 內層純量一律 .nullish()（可缺省或 null）＋ .optional()，
+//   容忍後端缺欄 / 給 null，避免「過度嚴格」把原本能顯示的
+//   資料整批判空。偵測的是「型別/結構錯位」，而非做客製修剪。
+// - 這是唯一來源；如有需要可用 z.infer<> 取推導型別。
+// ============================================================
+import { z } from 'zod';
+
+// ── 可選純量（缺省或 null 皆可）─────────────────────────────
+const N = z.number().nullish(); // 可選數值
+const S = z.string().nullish(); // 可選字串
+const B = z.boolean().nullish(); // 可選布林
+// 可為數字或字串（後端有時以 "---" 等文字代表「待成交/無價」）
+const NumOrStr = z.union([z.number(), z.string()]).nullish();
+
+// ── /api/overview ──
+export const OverviewSchema = z.object({
+  regime: z.object({ regime: z.string().nullish() }).nullish(),
+  exposure: N,
+  twse_close: N,
+  twse_change: N,
+  twse_status: S,
+  twse_reason: S,
+  sma200: N,
+  volume_billion: S,
+}).nullish();
+
+// ── /api/schedules ──
+export const ScheduleSchema = z.object({
+  task: z.string(),
+  label: z.string(),
+  next_run: S,
+  last_run: S,
+  last_result: N,
+  state: S,
+}).array().nullish();
+
+// ── /api/terminal/chart/{code}?format=meta ──
+export const ChartMetaSchema = z.object({
+  status: z.string(),
+  available: z.boolean(),
+  code: z.string(),
+  days: z.number(),
+  dark: z.boolean(),
+  width: N,
+  height: N,
+  png_filename: S,
+  png_size_bytes: N,
+  html_available: B,
+  html_size_bytes: N,
+  generated_at: S,
+  png_url: S,
+  html_url: S,
+  reason: S,
+});
+export const SignalSchema = z.object({
+  stock_id: z.string(),
+  confidence: N,
+  confidence_effective: N,
+  short: N,          // 1 = 空, 0 = 多, null = 未知
+  valuation_position: S,
+  signal_details: z.object({
+    close: N,
+    ml_enhanced: B,
+    tech_score: N,
+    supertrend_dir: N,
+    plan_status: S,
+  }).nullish(),
+  tech_reason: S,
+  fund_score: N,
+  score: N,
+  plan_status: S,
+});
+
+export const MACDCandidateSchema = z.object({
+  symbol: z.string(),
+  code: S,
+  name: S,
+  current_close: z.number(),
+  entry_trigger: z.number(),
+  key_high: N,
+  key_low: z.number(),
+  stop_price: z.number(),
+  atr: N,
+  active_strategies: z.array(z.string()),
+  symbol_status: z.string(),
+  age: z.number().nullish(),
+  max_age: N,
+  tp1_1_5r: N,
+  tp2_2_5r: N,
+  invalidation_condition: S,
+  macd: N,
+  signal: N,
+  histogram: N,
+  ema50: N,
+  confirmation_hint: S,
+});
+
+export const SignalsMetaSchema = z.object({
+  source: S,
+  scan_date: S,
+  is_stale: B,
+  timed_out: B,
+  scan_failed: B,
+  reason: S,
+  error: S,
+  live_timeout: B,
+}).nullish();
+
+// ── /api/health ──
+export const PytestInfoSchema = z.object({
+  ok: B,
+  running: B,
+  detail: S,
+  passed: N,
+  failed: N,
+  total: N,
+  last_run: S,
+});
+
+const DataHealthDomainSchema = z.object({
+  domain: z.string(),
+  status: z.string(),
+  latest: S,
+  expected: S,
+  error: S,
+  coverage: z.object({
+    latest_rows: N,
+    universe: N,
+    pct: N,
+  }).nullish(),
+});
+
+const DataHealthComponentSchema = z.object({
+  source: S,
+  status: S,
+  ok: B,
+  degraded: B,
+  reported_status: S,
+  generated_at: S,
+  target_date: S,
+  expected_tw_date: S,
+  reason: S,
+  degraded_domains: z.array(z.string()).nullish(),
+  domains: z.array(DataHealthDomainSchema).nullish(),
+  universe: S,
+  universe_size: N,
+  coverage_pct: N,
+  roe_covered: N,
+  fscore_covered: N,
+  both_covered: N,
+  missing_both: N,
+  missing_roe: N,
+  missing_fscore: N,
+});
+
+export const DataHealthSchema = z.object({
+  status: S,
+  ok: B,
+  degraded: B,
+  stale: B,
+  expected_tw_date: S,
+  generated_at: S,
+  reasons: z.array(z.string()).nullish(),
+  daily_chain: DataHealthComponentSchema.nullish(),
+  fundamentals: DataHealthComponentSchema.nullish(),
+}).nullish();
+
+export const HealthSchema = z.object({
+  status: S,
+  data_health_status: S,
+  data_health: DataHealthSchema,
+  price_cache_time: S,
+  price_cache_count: N,
+  ml_model_status: S,
+  db_status: S,
+  pipeline_last_run: S,
+  pipeline_status: S,
+  pipeline_regime: S,
+  pipeline_universe_size: N,
+  pipeline_signal_count: N,
+  finmind_status: S,
+  pytest: PytestInfoSchema.nullish(),
+}).nullish();
+
+// ── /api/performance ──
+export const EquityPointSchema = z.object({
+  date: z.string(),
+  benchmark: N,
+  strategy: N,
+  benchmark_return: N,
+  strategy_return: N,
+}).transform((val) => ({
+  date: val.date,
+  benchmark: val.benchmark ?? val.benchmark_return ?? null,
+  strategy: val.strategy ?? val.strategy_return ?? null,
+  benchmark_return: val.benchmark_return ?? val.benchmark ?? null,
+  strategy_return: val.strategy_return ?? val.strategy ?? null,
+}));
+
+export const PerfMetricsSchema = z.object({
+  total_return: N,
+  trade_count: N,
+  note: S,
+}).nullish();
+
+export const PerformanceSchema = z.object({
+  equity_curve: z.array(EquityPointSchema).nullish(),
+  metrics: PerfMetricsSchema,
+}).nullish();
+
+// ── /api/execution ──
+export const ExecutionRecordSchema = z.object({
+  stock_id: z.string(),
+  date: z.string(),
+  direction: N,
+  period: S,
+  price: NumOrStr,
+  exec_price: NumOrStr,
+  entry_price: NumOrStr,
+  exit_price: NumOrStr,
+  slip_pct: S,
+  slip_type: S,
+  reason: S,
+  pnl_pct: N,
+  status: S,
+}).transform((val) => ({
+  stock_id: val.stock_id,
+  date: val.date,
+  direction: val.direction ?? 1,
+  period: val.period ?? 'short',
+  price: val.price ?? val.entry_price ?? null,
+  exec_price: val.exec_price ?? val.exit_price ?? null,
+  slip_pct: val.slip_pct ?? (val.pnl_pct != null ? `${val.pnl_pct > 0 ? '+' : ''}${val.pnl_pct}%` : '未平倉'),
+  slip_type: val.slip_type ?? (val.pnl_pct != null ? (val.pnl_pct > 0 ? 'gain' : val.pnl_pct < 0 ? 'loss' : 'neutral') : 'pending'),
+  reason: val.reason ?? '',
+}));
+
+// ── /api/exec_stats ──
+export const ExecStatsSchema = z.object({
+  sys_slippage_pct: N,
+  round_trip_cost_pct: N,
+  avg_slip: S,
+  trade_count: N,
+  completed_trade_count: N,
+}).nullish();
+
+// ── /api/pipeline_runs ──
+export const PipelineRunSchema = z.object({
+  run_date: S,
+  run_id: S,
+  status: z.string(),
+  regime: z.string().nullish(),
+  universe_size: N,
+  signal_count: N,
+});
+
+// ── /api/walkforward ──
+export const WfWindowSchema = z.object({
+  window_id: N,
+  is_period: S,
+  oos_period: S,
+  is_return: NumOrStr,
+  oos_return: NumOrStr,
+  overfit_ratio: NumOrStr,
+  status: S,
+});
+
+export const WalkforwardSchema = z.object({
+  oos_avg_return: NumOrStr,
+  oos_positive_ratio: NumOrStr,
+  avg_overfit_ratio: N,
+  is_overfitted: B,
+  consistency_score: NumOrStr,
+  recommendation: S,
+  windows: z.array(WfWindowSchema).nullish(),
+}).nullish();
+
+// ── /api/factors ──
+export const FeatureImportanceSchema = z.object({
+  feature_name: z.string(),
+  importance_pct: N,
+});
+
+export const DecayMonitorSchema = z.object({
+  // is_triggered 為 null 代表「未評估」（後端 status=INSUFFICIENT），
+  // 不得在前端解讀成 false（未觸發）而畫成綠燈。
+  is_triggered: B,
+  status: S,
+  sample_size: N,
+  win_rate: N,
+  sharpe: N,
+  reason: S,
+});
+
+export const FactorICSchema = z.object({
+  factor_name: z.string(),
+  ic: N,
+  ir: N,
+  half_life: N,
+  status: z.string().nullish(),
+  detail: S,
+});
+
+export const FactorsSchema = z.object({
+  feature_importance_note: S,
+  feature_importance: z.array(FeatureImportanceSchema).nullish(),
+  decay_monitor: DecayMonitorSchema.nullish(),
+  factor_ic_note: S,
+  factor_ic: z.array(FactorICSchema).nullish(),
+}).nullish();
+
+// ── /api/strategy_health ──
+export const RollingPointSchema = z.object({
+  date: z.string(),
+  win_rate_20t: N,
+  sharpe_20t: N,
+  equity: N,
+});
+
+export const StratHealthSchema = z.object({
+  has_closed_data: B,
+  closed_trade_count: N,
+  score: N,
+  level: S,
+  win_rate_short: N,
+  win_rate_long: N,
+  position_size_factor: N,
+  can_open_new: B,
+  drawdown_pct: N,
+  drawdown_state: S,
+  avg_pnl_short: N,
+  profit_factor: N,
+  consecutive_losses: N,
+  reasons: z.array(z.string()).nullish(),
+  rolling_history: z.array(RollingPointSchema).nullish(),
+  // 支援後端原生嵌套格式
+  health_score: N,
+  status: S,
+  sizing_multiplier: N,
+  closed_trades_count: N,
+  metrics: z.object({
+    win_rate_short: N,
+    win_rate_long: N,
+    profit_factor_short: N,
+    avg_pnl_short: N,
+    consecutive_losses: N,
+    high_conf_hit_rate: N,
+  }).nullish(),
+  warnings: z.array(z.string()).nullish(),
+}).transform((val) => {
+  const m = val.metrics || {};
+  const closedCount = val.closed_trade_count ?? val.closed_trades_count;
+  const factor = val.position_size_factor ?? val.sizing_multiplier;
+  // 2026-10-21 (P8 假成功)：這裡原本把缺值補成 100 / HEALTHY / NORMAL / 1.0 / 可開新倉。
+  // 那等於「後端沒評估」時由前端捏造一顆綠燈。缺值一律保留 null，
+  // 由畫面顯示「未評估」，不得產生看起來正常的數字。
+  return {
+    has_closed_data: val.has_closed_data ?? (closedCount ?? 0) > 0,
+    closed_trade_count: closedCount ?? 0,
+    score: val.score ?? val.health_score ?? null,
+    level: val.level ?? val.status ?? null,
+    win_rate_short: val.win_rate_short ?? m.win_rate_short ?? null,
+    win_rate_long: val.win_rate_long ?? m.win_rate_long ?? null,
+    position_size_factor: factor ?? null,
+    can_open_new: val.can_open_new ?? (factor != null ? factor > 0 : null),
+    drawdown_pct: val.drawdown_pct ?? null,
+    drawdown_state: val.drawdown_state ?? null,
+    avg_pnl_short: val.avg_pnl_short ?? m.avg_pnl_short ?? null,
+    profit_factor: val.profit_factor ?? m.profit_factor_short ?? null,
+    consecutive_losses: val.consecutive_losses ?? m.consecutive_losses ?? null,
+    reasons: val.reasons ?? val.warnings ?? [],
+    rolling_history: val.rolling_history ?? [],
+  };
+}).nullish();
+
+// ── /api/factor_exposure ──
+export const FactorExposureRowSchema = z.object({
+  date: z.string(),
+  fundamental_score: N,
+  pe_percentile: N,
+  pb_percentile: N,
+  rev_yoy: N,
+  rsi: N,
+  adx: N,
+  rs_20d: N,
+  rs_60d: N,
+});
+
+// ── /api/realtime_market ──
+export const RealtimeMarketSchema = z.object({
+  index: N,
+  change_pct: N,
+  volume_100m: N,
+}).nullish();
+
+// ── /api/task/status ──
+export const TaskProgressSchema = z.object({
+  pct: N,
+  stage: S,
+}).nullish();
+
+export const TaskStatusSchema = z.object({
+  running: z.boolean(),
+  task_label: S,
+  elapsed_sec: N,
+  remaining_sec: N,
+  expected_sec: N,
+  hard_timeout_sec: N,
+  progress: TaskProgressSchema,
+}).nullish();
+
+// ── POST /api/trigger/* ──
+export const TriggerResponseSchema = z.object({
+  status: z.string(),
+  message: z.string(),
+}).nullish();

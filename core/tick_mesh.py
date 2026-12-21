@@ -1,0 +1,200 @@
+# -*- coding: utf-8 -*-
+"""
+core/tick_mesh.py
+臺灣證券交易所 (TWSE) 與 櫃買中心 (TPEx) 法定跳動單位齒輪咬合引擎
+依據: 臺灣證券交易所營業細則第 62 條 / 證券櫃檯買賣中心業務規則第 35 條
+
+階梯跳動單位規範 (Discrete Tick Sizes):
+  1. 未滿 10 元:            0.01 元
+  2. 10 元至未滿 50 元:     0.05 元
+  3. 50 元至未滿 100 元:    0.10 元
+  4. 100 元至未滿 500 元:   0.50 元
+  5. 500 元至未滿 1,000 元: 1.00 元
+  6. 1,000 元以上:          5.00 元
+
+精密製錶特性:
+  - 徹底消除 IEEE 754 浮點數精度殘留 (如 0.10000000000000009)。
+  - 提供針對交易方向嚴格對齊的 floor / ceil / round 模式。
+  - 支援跨階梯連續跳動網格生成 (Tick Ladder)。
+"""
+
+import math
+from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING, ROUND_HALF_UP
+from typing import Tuple, List, Optional
+
+def get_tick_size(price: float) -> float:
+    """
+    取得給定價格在台股市場之法定跳動單位
+    """
+    p = abs(price)
+    if p < 10.0:
+        return 0.01
+    elif p < 50.0:
+        return 0.05
+    elif p < 100.0:
+        return 0.10
+    elif p < 500.0:
+        return 0.50
+    elif p < 1000.0:
+        return 1.00
+    else:
+        return 5.00
+
+def _to_decimal(val: float) -> Decimal:
+    # 消除微小浮點噪音但保留完整有效精度 (至小數點後 10 位)
+    return Decimal(str(round(val, 10)))
+
+def floor_to_tick(price: float) -> float:
+    """
+    無條件向下取整至最近法定跳動檔位。
+    用途: 止損點 (Stop Loss) — 絕不向內壓縮原結構設定的安全緩衝空間。
+    """
+    if price <= 0:
+        return 0.0
+    tick = get_tick_size(price)
+    d_price = _to_decimal(price)
+    d_tick = _to_decimal(tick)
+    
+    units = (d_price / d_tick).to_integral_value(rounding=ROUND_FLOOR)
+    res = float(units * d_tick)
+    # 邊界跨階梯二度檢定 (例如若向下跨越階梯邊界)
+    tick_after = get_tick_size(res)
+    if tick_after != tick:
+        d_tick_after = _to_decimal(tick_after)
+        units_after = (d_price / d_tick_after).to_integral_value(rounding=ROUND_FLOOR)
+        res = float(units_after * d_tick_after)
+    res = round(res, 2 if res < 500 else 1 if res < 1000 else 0)
+    # 剛性不變量保證: floor 結果絕不能大於原輸入價
+    if res > price and price > 0:
+        res = tick_step(res, -1)
+    return res
+
+def ceil_to_tick(price: float) -> float:
+    """
+    無條件向上取整至最近法定跳動檔位。
+    用途: 進場區間下緣 (Entry Low) — 確保掛單邊界在支撐實體之內。
+    """
+    if price <= 0:
+        return 0.0
+    tick = get_tick_size(price)
+    d_price = _to_decimal(price)
+    d_tick = _to_decimal(tick)
+    
+    units = (d_price / d_tick).to_integral_value(rounding=ROUND_CEILING)
+    res = float(units * d_tick)
+    tick_after = get_tick_size(res)
+    if tick_after != tick:
+        d_tick_after = _to_decimal(tick_after)
+        units_after = (d_price / d_tick_after).to_integral_value(rounding=ROUND_CEILING)
+        res = float(units_after * d_tick_after)
+    res = round(res, 2 if res < 500 else 1 if res < 1000 else 0)
+    # 剛性不變量保證: ceil 結果絕不能小於原輸入價
+    if res < price:
+        res = tick_step(res, 1)
+    return res
+
+def round_to_tick(price: float) -> float:
+    """
+    四捨五入至最近法定跳動檔位。
+    用途: 目標獲利價 (Take Profit) 或中軸參考價。
+    """
+    if price <= 0:
+        return 0.0
+    tick = get_tick_size(price)
+    d_price = _to_decimal(price)
+    d_tick = _to_decimal(tick)
+    
+    units = (d_price / d_tick).to_integral_value(rounding=ROUND_HALF_UP)
+    res = float(units * d_tick)
+    return round(res, 2 if res < 500 else 1 if res < 1000 else 0)
+
+def snap_entry_range(entry_low: float, entry_high: float) -> Tuple[float, float]:
+    """
+    進場區間法定跳動網格咬合：
+      - entry_low: 向上靠攏 (ceil_to_tick)，確保在支撐強度核心內。
+      - entry_high: 向下靠攏 (floor_to_tick)，杜絕追高越界。
+    若咬合後 entry_high < entry_low，則兩者統一吸附至 round_to_tick。
+    """
+    low_snapped = ceil_to_tick(entry_low)
+    high_snapped = floor_to_tick(entry_high)
+    if high_snapped < low_snapped:
+        mid = round_to_tick((entry_low + entry_high) / 2.0)
+        low_snapped = mid
+        high_snapped = mid
+    return low_snapped, high_snapped
+
+def align_trade_plan_ticks(
+    entry_low: float,
+    entry_high: float,
+    stop_loss: float,
+    take_profit: Optional[float] = None
+) -> Tuple[Tuple[float, float], float, Optional[float]]:
+    """
+    機構級一鍵交易計畫全點位齒輪咬合校準：
+      回傳: ((aligned_entry_low, aligned_entry_high), aligned_stop_loss, aligned_take_profit)
+    """
+    low_aligned, high_aligned = snap_entry_range(entry_low, entry_high)
+    sl_aligned = floor_to_tick(stop_loss)
+    # 防呆：止損價絕不能大於或等於進場下緣 (精確向下退回 1 個法定跳動檔位，平滑跨越階梯邊界)
+    if sl_aligned >= low_aligned:
+        sl_aligned = tick_step(low_aligned, -1)
+
+    tp_aligned = round_to_tick(take_profit) if take_profit and take_profit > 0 else None
+    return (low_aligned, high_aligned), sl_aligned, tp_aligned
+
+def tick_step(price: float, n_ticks: int) -> float:
+    """
+    自給定價格向上(+)或向下(-)步進 n 個法定 tick 檔位，支援自動平滑跨越階梯邊界。
+    """
+    cur = round_to_tick(price)
+    step = 1 if n_ticks > 0 else -1
+    remaining = abs(n_ticks)
+    
+    while remaining > 0:
+        tick = get_tick_size(cur) if step > 0 else get_tick_size(cur - 0.0001)
+        cur = round(cur + step * tick, 4)
+        cur = round_to_tick(cur)
+        remaining -= 1
+        if cur <= 0:
+            return 0.0
+            
+    return cur
+
+def is_valid_tick_price(price: float) -> bool:
+    """
+    剛性校驗給定價格是否完全吻合台股法定跳動檔位 (Zero Deviation)
+    """
+    if price <= 0:
+        return False
+    tick = get_tick_size(price)
+    d_price = _to_decimal(price)
+    d_tick = _to_decimal(tick)
+    remainder = d_price % d_tick
+    return remainder == Decimal('0') or remainder < Decimal('1e-8') or (d_tick - remainder) < Decimal('1e-8')
+
+
+def snap_order_matrix(
+    entry_price: float,
+    stop_loss: float,
+    take_profit: Optional[float] = None,
+    break_even: Optional[float] = None
+) -> dict:
+    """
+    將所有實戰價格剛性咬合至台股法定跳動檔位 (TWSE Tick Mesh):
+    - entry_price: 買單採用 round_to_tick / floor_to_tick
+    - stop_loss: 停損保護絕不提早觸發，採用 floor_to_tick
+    - break_even: 全倉保本點絕不能低於成本，採用 ceil_to_tick (向上咬合)
+    - take_profit: 停利採用 round_to_tick (或 floor_to_tick 保守取利)
+    """
+    snapped_entry = round_to_tick(entry_price) if entry_price > 0 else 0.0
+    snapped_sl = floor_to_tick(stop_loss) if stop_loss > 0 else 0.0
+    snapped_tp = round_to_tick(take_profit) if (take_profit and take_profit > 0) else None
+    snapped_be = ceil_to_tick(break_even) if (break_even and break_even > 0) else None
+    return {
+        "entry_price": snapped_entry,
+        "entry": snapped_entry,
+        "stop_loss": snapped_sl,
+        "take_profit": snapped_tp,
+        "break_even": snapped_be
+    }
+

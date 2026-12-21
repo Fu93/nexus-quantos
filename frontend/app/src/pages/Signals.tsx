@@ -1,0 +1,689 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useData } from '../store/DataProvider';
+import { SectionHead } from '../components/primitives';
+import type { Signal, MACDCandidate } from '../api/types';
+import { api } from '../api/client';
+import EmptyState from '../components/EmptyState';
+
+function ValuationBadge({ val }: { val?: string | null }) {
+  const raw = (val || '').trim();
+  if (!raw) return <span className="val-badge" style={{ color: 'var(--text-dim)' }}>--</span>;
+  // 純數字：直接顯示估值分數（0-100），依分數高低上色
+  const num = Number(raw);
+  if (!Number.isNaN(num)) {
+    const color = num >= 60 ? 'var(--gain)' : num >= 40 ? 'var(--warn)' : 'var(--loss)';
+    return (
+      <span className="val-badge" style={{ color, border: `1px solid ${color}` }} title={`估值分數 ${num}`}>
+        {Math.round(num)}
+      </span>
+    );
+  }
+  const v = raw.toLowerCase();
+  if (v === 'low') return <span className="val-badge" style={{ color: 'var(--gain)', border: '1px solid var(--gain)' }}>低</span>;
+  if (v === 'mid') return <span className="val-badge" style={{ color: 'var(--warn)', border: '1px solid var(--warn)' }}>中</span>;
+  if (v === 'high') return <span className="val-badge" style={{ color: 'var(--loss)', border: '1px solid var(--loss)' }}>高</span>;
+  // 中文估值描述：取首字顯示
+  const label = raw.charAt(0);
+  return <span className="val-badge" style={{ color: 'var(--text-mid)', border: '1px solid var(--line)' }} title={raw}>{label}</span>;
+}
+
+function SignalRow({
+  sig,
+  expanded,
+  onToggle,
+  onOpenChart,
+}: {
+  sig: Signal;
+  expanded: boolean;
+  onToggle: () => void;
+  onOpenChart: (code: string) => void;
+}) {
+  // 2026-10-25: 缺值就是 unknown（null），不得以 70 / 0 / alpha 分數冒充。
+  const conf =
+    typeof sig.confidence_effective === 'number' && Number.isFinite(sig.confidence_effective)
+      ? sig.confidence_effective
+      : typeof sig.confidence === 'number' && Number.isFinite(sig.confidence)
+        ? sig.confidence
+        : null;
+  // short 欄位語義：1=做空, 0=做多, null=未取得（後端已不再以 0 冒充多頭）。
+  const direction = sig.short === 1 ? 'short' : sig.short === 0 ? 'long' : null;
+  const details = sig.signal_details || {};
+  // 缺分數就是未知：不得用 75（或 0 / alpha 分數）冒充真分數。
+  const fundScore =
+    typeof sig.fund_score === 'number' && Number.isFinite(sig.fund_score)
+      ? sig.fund_score
+      : null;
+  const techScore =
+    typeof details.tech_score === 'number' && Number.isFinite(details.tech_score)
+      ? details.tech_score
+      : null;
+  const supertrend =
+    details.supertrend_dir == null
+      ? '未取得'
+      : details.supertrend_dir === 1
+        ? '多頭'
+        : details.supertrend_dir === -1
+          ? '空頭'
+          : '盤整';
+  const techReason = sig.tech_reason || '無特別型態';
+  const isML = details.ml_enhanced ? true : false;
+
+  return (
+    <>
+      <tr className={expanded ? 'expanded' : ''} onClick={onToggle}>
+        <td>
+          <div className="ticker">{sig.stock_id}</div>
+        </td>
+        <td className="price mono">{details.close ? details.close.toLocaleString() : '—'}</td>
+        <td>
+          <div className="conf-wrap">
+            <div className="conf-track">
+              {conf != null && <div className="conf-fill" style={{ width: `${conf}%` }} />}
+            </div>
+            <span className="conf-val mono">{conf != null ? Math.round(conf) : '未取得'}</span>
+          </div>
+        </td>
+        <td>
+          <ValuationBadge val={sig.valuation_position} />
+        </td>
+        <td>
+          {direction === null ? (
+            <span className="badge" style={{ color: 'var(--text-dim)' }}>未取得</span>
+          ) : (
+            <span className={`badge${direction === 'long' ? ' long' : ''}`}>
+              {direction === 'long' ? '多' : '空'}
+            </span>
+          )}
+        </td>
+      </tr>
+      <tr className={`detail-row${expanded ? ' expanded' : ''}`}>
+        <td colSpan={5}>
+          <div className="detail-panel">
+              <div className="factor-list">
+                <div className="factor-row">
+                  <span className="factor-label wide">基本面分數</span>
+                  <div className="factor-track">
+                    {fundScore != null && (
+                      <div className="factor-fill" style={{ width: `${Math.min(100, Math.max(0, fundScore))}%` }} />
+                    )}
+                  </div>
+                  <span className="factor-val">{fundScore != null ? fundScore.toFixed(1) : '未取得'}</span>
+                </div>
+                <div className="factor-row">
+                  <span className="factor-label wide">技術面分數</span>
+                  <div className="factor-track">
+                    {techScore != null && (
+                      <div className="factor-fill" style={{ width: `${Math.min(100, techScore)}%` }} />
+                    )}
+                  </div>
+                  <span className="factor-val">{techScore != null ? techScore.toFixed(1) : '未取得'}</span>
+                </div>
+                <div className="factor-row text-row">
+                  <span className="factor-label">超級趨勢 (SuperTrend)</span>
+                  <span className="factor-desc">{supertrend}</span>
+                </div>
+                <div className="factor-row text-row">
+                  <span className="factor-label">技術面特徵</span>
+                  <span className="factor-desc">{techReason}</span>
+                </div>
+                <div className="factor-row text-row">
+                  <span className="factor-label">模型引擎</span>
+                  <span className="factor-engine">{isML ? 'XGBoost ML Engine' : 'Static Rule Engine'}</span>
+                </div>
+              </div>
+              <div className="waterfall">
+                <div className="wf-total wf-total--flush">
+                  <span>綜合信心指數 {isML ? ' (XGBoost Enhanced)' : ''}</span>
+                  <span className="dynamic-score">{conf != null ? Math.round(conf) : '未取得'}</span>
+                </div>
+                <div style={{ marginTop: 10, display: 'flex', justifyContent: 'flex-end' }}>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ padding: '4px 10px', fontSize: 12 }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const cleanCode = sig.stock_id.trim().split(/\s+/)[0];
+                      onOpenChart(cleanCode);
+                    }}
+                  >
+                    產出 2K 量化圖
+                  </button>
+                </div>
+              </div>
+            </div>
+          </td>
+        </tr>
+    </>
+  );
+}
+
+export default function Signals() {
+  const { data } = useData();
+  const navigate = useNavigate();
+  const [expanded, setExpanded] = useState<number | null>(null);
+  const [search, setSearch] = useState('');
+  const [sortField, setSortField] = useState<'stock_id' | 'close' | 'confidence' | 'valuation' | 'direction'>('confidence');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [orderModal, setOrderModal] = useState<{
+    code: string;
+    symbol: string;
+    price: number;
+    shares: number;
+    stop: number;
+  } | null>(null);
+  const [orderSubmitting, setOrderSubmitting] = useState(false);
+  const [orderStatus, setOrderStatus] = useState<string | null>(null);
+
+  const signals = data.signals;
+  const meta = data.signalsMeta;
+  const isStale = !!(meta && meta.is_stale);
+  const signalsFailed = data.failedEndpoints.includes('signals');
+  // 掃描逾時／worker 失敗：data 為 null 或保留上次資料，但 meta 會帶失敗原因。
+  // 這必須與「成功但空陣列」分開，否則掃描掛掉會被說成「今日無觸發訊號」。
+  const scanTimedOut = !!meta?.timed_out;
+  const scanFailed = !!meta?.scan_failed;
+  const scanUnavailable = scanTimedOut || scanFailed;
+  const scanReason = meta?.reason || meta?.error || null;
+  const scanLabel = scanTimedOut ? '掃描逾時' : scanFailed ? '掃描失敗' : null;
+  const scanTitle = scanLabel ?? '掃描失敗';
+  const scanDescription = `${scanReason || (scanTimedOut ? '掃描超過時限未完成' : '掃描過程發生錯誤')}。這不是「今日無訊號」。`;
+  const hasSignals = !!signals && signals.length > 0;
+  const signalsUnavailable = signals === null && (signalsFailed || scanUnavailable);
+  const srcLabel = scanLabel
+    ? `${scanLabel}${hasSignals ? ' · 顯示上次資料' : ''}`
+    : signalsUnavailable
+      ? '資料來源未取得'
+      : signals === null
+        ? '載入中'
+        : signalsFailed
+          ? '資料更新失敗 · 顯示上次資料'
+          : meta && meta.source === 'cache'
+            ? `掃描日 ${meta.scan_date || 'N/A'}${isStale ? ' · 備援舊資料' : ' · 最新'}`
+            : '即時掃描';
+
+  // 排序 + 搜尋後的訊號列表
+  const visibleSignals = useMemo(() => {
+    if (!signals) return signals;
+    let list = [...signals];
+    // 搜尋：股票代碼
+    const q = search.trim().toLowerCase();
+    if (q) list = list.filter((s) => s.stock_id.toLowerCase().includes(q));
+    // 排序
+    const dir = sortDir === 'asc' ? 1 : -1;
+    const keyOf = (s: Signal): number | string | null => {
+      switch (sortField) {
+        case 'stock_id': return s.stock_id;
+        case 'close': return s.signal_details?.close ?? null;
+        case 'confidence': return s.confidence_effective ?? s.confidence ?? null;
+        case 'valuation': return s.valuation_position ?? null;
+        case 'direction': return s.short ?? null;
+      }
+    };
+    list.sort((a, b) => {
+      const va = keyOf(a), vb = keyOf(b);
+      // 未知（null）永遠排在最後，不得被當成 0 參與排序。
+      if (va == null && vb == null) return 0;
+      if (va == null) return 1;
+      if (vb == null) return -1;
+      if (typeof va === 'string' && typeof vb === 'string') return va.localeCompare(vb) * dir;
+      return ((va as number) - (vb as number)) * dir;
+    });
+    return list;
+  }, [signals, search, sortField, sortDir]);
+
+  const toggleSort = (field: typeof sortField) => {
+    if (sortField === field) {
+      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortField(field);
+      setSortDir('desc');
+    }
+  };
+
+  const sortArrow = (field: typeof sortField) => (
+    <span style={{ opacity: sortField === field ? 1 : 0.35, color: sortField === field ? 'var(--amber-terminal)' : 'inherit', marginLeft: 4 }}>
+      {sortField === field ? (sortDir === 'asc' ? '▲' : '▼') : '⇅'}
+    </span>
+  );
+
+  const [macdList, setMacdList] = useState<MACDCandidate[]>([]);
+  const [macdIssue, setMacdIssue] = useState<{ status: string; reason: string } | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    api.macdCandidatesEnvelope('SIGNAL_PENDING')
+      .then((res) => {
+        if (!mounted) return;
+        if (Array.isArray(res.data)) {
+          setMacdList(res.data);
+        }
+        // 2026-10-21: 後端明確回報掃描失敗/宇宙為空時，不得只剩空陣列。
+        if (res.status && res.status !== 'success') {
+          const meta = res.meta ?? {};
+          const reason = String(meta.reason ?? meta.error ?? '');
+          setMacdIssue({ status: res.status, reason });
+        } else {
+          setMacdIssue(null);
+        }
+      })
+      .catch(() => {});
+    return () => { mounted = false; };
+  }, []);
+
+  return (
+    <div className="view">
+      <SectionHead
+        title="今日訊號"
+        sub={`依信心值降序 · ${srcLabel}`}
+        right={
+          <span className="section-sub mono">
+            {scanLabel ?? (signals ? `${signals.length} 檔選股` : signalsUnavailable ? '資料不可用' : '...')}
+          </span>
+        }
+        stale={isStale}
+      />
+
+      {scanUnavailable && hasSignals && (
+        <div className="stale-banner" role="alert" style={{ borderColor: 'var(--loss)' }}>
+          <div>
+            <strong>{scanTitle}</strong> — {scanReason || '本次掃描未完成'}。
+            目前顯示的是上一次成功取得的訊號，不代表本次掃描結果。
+          </div>
+        </div>
+      )}
+
+      {macdIssue && (
+        <div className="stale-banner" role="alert" style={{ borderColor: 'var(--loss)', marginBottom: '1rem' }}>
+          <div>
+            <strong>MACD 雷達不可用</strong> — {macdIssue.reason || macdIssue.status}。
+            這不是「目前沒有待突破候選」。
+          </div>
+        </div>
+      )}
+
+      {/* ── MACD 規格策略：關鍵 K 線待突破雷達卡片 ── */}
+      {macdList && macdList.length > 0 && (
+        <div className="card" style={{ marginBottom: '1.25rem', border: '1px solid var(--line-bright, #333)', background: 'rgba(25, 30, 40, 0.75)', padding: '1rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <span style={{ display: 'inline-block', width: '8px', height: '8px', borderRadius: '50%', background: 'var(--amber, #f59e0b)', boxShadow: '0 0 8px #f59e0b' }} />
+              <strong style={{ fontSize: '0.95rem', letterSpacing: '0.05em' }}>MACD 關鍵 K 線待突破雷達 (SIGNAL_PENDING)</strong>
+            </div>
+            <span className="mono" style={{ fontSize: '0.8rem', color: 'var(--text-dim)' }}>
+              全市場共 {macdList.length} 檔蓄勢標的 · 依 0.5% 風險預算精確換算零股
+            </span>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '0.85rem' }}>
+            {macdList.map((m) => {
+              // 依 100 萬帳戶淨值與 0.5% 硬風險預算 (5,000 元) 精確計算零股股數，並受 20% 單一標的硬上限約束 (20 萬元)
+              const entry = Number(m.entry_trigger || m.current_close || 0);
+              const stop = Number(m.stop_price || 0);
+              const riskDist = Math.max(0.1, Math.abs(entry - stop));
+              const maxPositionNotional = 200000; // 20% cap on 1M account
+              const maxSharesByCap = entry > 0 ? Math.floor(maxPositionNotional / entry) : 0;
+              const sharesByRisk = riskDist > 0 ? Math.floor(5000 / riskDist) : 0;
+              const suggestedShares = Math.min(sharesByRisk, maxSharesByCap);
+              const tp1 = m.tp1_1_5r || (riskDist > 0 ? Number((entry + 1.5 * riskDist).toFixed(2)) : undefined);
+              const tp2 = m.tp2_2_5r || (riskDist > 0 ? Number((entry + 2.5 * riskDist).toFixed(2)) : undefined);
+
+              return (
+                <div
+                  key={m.code || m.symbol}
+                  style={{
+                    padding: '0.85rem',
+                    borderRadius: '6px',
+                    background: 'rgba(0, 0, 0, 0.35)',
+                    border: '1px solid rgba(255, 255, 255, 0.1)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.45rem'
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+                    <span style={{ fontWeight: 600, fontSize: '1rem', color: 'var(--text-bright)' }}>{m.symbol}</span>
+                    <span className="mono" style={{ fontSize: '0.85rem', color: 'var(--text-bright)' }}>現價 <strong>{m.current_close}</strong></span>
+                  </div>
+
+                  {/* 關鍵K高低點區間 */}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', background: 'rgba(255, 255, 255, 0.04)', padding: '4px 8px', borderRadius: '4px' }}>
+                    <span>關鍵K低: <strong className="mono" style={{ color: 'var(--text-dim)' }}>{m.key_low}</strong></span>
+                    <span>關鍵K高: <strong className="mono" style={{ color: 'var(--cyan, #38bdf8)' }}>{m.key_high || m.entry_trigger}</strong></span>
+                    {m.atr && <span>ATR: <strong className="mono">{m.atr}</strong></span>}
+                  </div>
+
+                  {/* 觸發價與防守價 */}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem' }}>
+                    <span style={{ color: 'var(--amber, #f59e0b)' }}>攻擊觸發: <strong className="mono">{m.entry_trigger}</strong></span>
+                    <span style={{ color: 'var(--loss, #ef4444)' }}>防守停損: <strong className="mono">{m.stop_price}</strong></span>
+                  </div>
+
+                  {/* 1.5R 與 2.5R 階梯出場 */}
+                  {(tp1 || tp2) && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', color: 'var(--text-dim)' }}>
+                      {tp1 && <span>TP1 (1.5R): <strong className="mono" style={{ color: 'var(--green, #22c55e)' }}>{tp1}</strong></span>}
+                      {tp2 && <span>TP2 (2.5R): <strong className="mono" style={{ color: 'var(--green, #22c55e)' }}>{tp2}</strong></span>}
+                    </div>
+                  )}
+
+                  {/* 零股部位尺寸建議 */}
+                  <div style={{ fontSize: '0.8rem', color: 'var(--cyan, #38bdf8)', borderTop: '1px dashed rgba(255, 255, 255, 0.08)', paddingTop: '4px', display: 'flex', justifyContent: 'space-between' }}>
+                    <span>建議部位 (0.5% 風險):</span>
+                    <strong className="mono">{suggestedShares > 0 ? `${suggestedShares.toLocaleString()} 股` : '風控阻擋'}</strong>
+                  </div>
+
+                  {/* 策略標籤與一鍵委託按鈕 */}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.2rem', gap: '0.5rem' }}>
+                    <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                      {m.active_strategies.map((st) => (
+                        <span
+                          key={st}
+                          style={{
+                            fontSize: '0.68rem',
+                            padding: '1px 6px',
+                            borderRadius: '3px',
+                            background: 'rgba(56, 189, 248, 0.15)',
+                            color: 'var(--cyan, #38bdf8)',
+                            border: '1px solid rgba(56, 189, 248, 0.3)'
+                          }}
+                        >
+                          {st.replace('_V1', '')}
+                        </span>
+                      ))}
+                    </div>
+                    <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/charts?symbol=${encodeURIComponent(m.code || m.symbol.split(' ')[0])}`)}
+                        style={{
+                          fontSize: '0.75rem',
+                          padding: '3px 8px',
+                          borderRadius: '4px',
+                          background: 'rgba(245, 158, 11, 0.16)',
+                          color: 'var(--amber, #f59e0b)',
+                          border: '1px solid rgba(245, 158, 11, 0.4)',
+                          cursor: 'pointer',
+                          fontWeight: 600,
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        2K 圖表
+                      </button>
+                      {suggestedShares > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOrderStatus(null);
+                            setOrderModal({
+                              code: m.code || m.symbol.split(' ')[0],
+                              symbol: m.symbol,
+                              price: entry,
+                              shares: suggestedShares,
+                              stop: stop,
+                            });
+                          }}
+                          style={{
+                            fontSize: '0.75rem',
+                            padding: '3px 8px',
+                            borderRadius: '4px',
+                            background: 'var(--blue, #2563eb)',
+                            color: '#fff',
+                            border: 'none',
+                            cursor: 'pointer',
+                            fontWeight: 500,
+                            whiteSpace: 'nowrap'
+                          }}
+                        >
+                          一鍵轉委託
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ── 委託確認抽屜 / Modal ── */}
+      {orderModal && (
+        <div
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            background: 'rgba(0, 0, 0, 0.75)',
+            zIndex: 9999,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '1rem',
+          }}
+        >
+          <div
+            style={{
+              background: 'var(--bg-card, #1e2430)',
+              border: '1px solid var(--line-bright, #3b82f6)',
+              borderRadius: '8px',
+              padding: '1.5rem',
+              maxWidth: '420px',
+              width: '100%',
+              boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.5)',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+              <h3 style={{ margin: 0, fontSize: '1.1rem', color: 'var(--text-bright)' }}>
+                委託確認 (EMS 零股預先風控)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setOrderModal(null)}
+                style={{ background: 'none', border: 'none', color: 'var(--text-dim)', cursor: 'pointer', fontSize: '1.2rem' }}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', fontSize: '0.88rem', marginBottom: '1.25rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: 'var(--text-dim)' }}>標的：</span>
+                <strong className="mono">{orderModal.symbol} ({orderModal.code})</strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: 'var(--text-dim)' }}>買進觸發價 (LMT)：</span>
+                <strong className="mono" style={{ color: 'var(--amber, #f59e0b)' }}>{orderModal.price} 元</strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: 'var(--text-dim)' }}>防守停損價：</span>
+                <strong className="mono" style={{ color: 'var(--loss, #ef4444)' }}>{orderModal.stop} 元</strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: 'var(--text-dim)' }}>預算部位 (0.5% 風險)：</span>
+                <strong className="mono" style={{ color: 'var(--cyan, #38bdf8)' }}>{orderModal.shares.toLocaleString()} 股</strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: 'var(--text-dim)' }}>預估名目金額：</span>
+                <strong className="mono">{(orderModal.price * orderModal.shares).toLocaleString()} 元</strong>
+              </div>
+            </div>
+
+            {orderStatus && (
+              <div
+                style={{
+                  padding: '0.5rem',
+                  borderRadius: '4px',
+                  marginBottom: '1rem',
+                  fontSize: '0.85rem',
+                  background: orderStatus.includes('成功') ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.15)',
+                  color: orderStatus.includes('成功') ? 'var(--green, #22c55e)' : 'var(--loss, #ef4444)',
+                }}
+              >
+                {orderStatus}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setOrderModal(null)}
+                disabled={orderSubmitting}
+                style={{ padding: '6px 12px', fontSize: '0.85rem' }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={orderSubmitting}
+                onClick={async () => {
+                  setOrderSubmitting(true);
+                  setOrderStatus(null);
+                  try {
+                    const res = await api.submitOrder({
+                      code: orderModal.code,
+                      action: 'BUY',
+                      price: orderModal.price,
+                      shares: orderModal.shares,
+                      order_type: 'LMT',
+                    });
+                    if (res && res.status === 'SUCCESS') {
+                      setOrderStatus(`委託送出成功！單號: ${res.order_id || 'OK'}`);
+                      setTimeout(() => setOrderModal(null), 1800);
+                    } else {
+                      setOrderStatus(`委託失敗: ${res?.detail || '未知錯誤'}`);
+                    }
+                  } catch (e: any) {
+                    setOrderStatus(`通訊錯誤: ${e.message || String(e)}`);
+                  } finally {
+                    setOrderSubmitting(false);
+                  }
+                }}
+                style={{
+                  padding: '6px 16px',
+                  fontSize: '0.85rem',
+                  background: 'var(--blue, #2563eb)',
+                  color: '#fff',
+                  border: 'none',
+                  borderRadius: '4px',
+                  cursor: orderSubmitting ? 'not-allowed' : 'pointer',
+                  fontWeight: 600,
+                }}
+              >
+                {orderSubmitting ? '送單中...' : '確認委託'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isStale && (
+        <div className="stale-banner">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+            <line x1="12" y1="9" x2="12" y2="13" />
+            <line x1="12" y1="17" x2="12.01" y2="17" />
+          </svg>
+          <div>
+            <strong>資料可能過時</strong> — 目前顯示的是{' '}
+            <span className="stale-scan-date">{meta?.scan_date || '--'}</span>{' '}
+            的掃描結果，晚於此日期的訊號尚未更新。
+            若今日為交易日，請確認每日排程（DailyPipeline / Watchdog）是否已於收盤後正常執行。
+          </div>
+        </div>
+      )}
+
+      <div className="card table-card">
+        <div className="signals-toolbar">
+          <input
+            type="text"
+            className="signals-search"
+            placeholder="搜尋股票代碼…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            aria-label="搜尋股票代碼"
+          />
+          <span className="signals-count mono">
+            {visibleSignals ? `${visibleSignals.length} 檔` : ''}
+          </span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th className="sortable" onClick={() => toggleSort('stock_id')}>股票{sortArrow('stock_id')}</th>
+              <th className="sortable" onClick={() => toggleSort('close')}>收盤價{sortArrow('close')}</th>
+              <th className="sortable" onClick={() => toggleSort('confidence')}>信心值{sortArrow('confidence')}</th>
+              <th className="sortable" onClick={() => toggleSort('valuation')}>估值{sortArrow('valuation')}</th>
+              <th className="sortable" onClick={() => toggleSort('direction')}>方向{sortArrow('direction')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {signals === null ? (
+              scanUnavailable ? (
+                <tr>
+                  <td colSpan={5}>
+                    <EmptyState icon="[NODATA]" title={scanTitle} description={scanDescription} />
+                  </td>
+                </tr>
+              ) : signalsFailed ? (
+                <tr>
+                  <td colSpan={5}>
+                    <EmptyState
+                      icon="[NODATA]"
+                      title="資料不可用"
+                      description="無法取得訊號資料（後端未回應或回應格式不符）。這不是「今日無訊號」。"
+                    />
+                  </td>
+                </tr>
+              ) : (
+                Array.from({ length: 5 }).map((_, i) => (
+                  <tr key={i} className="skel-row" aria-hidden="true">
+                    <td colSpan={5} style={{ padding: '10px 0' }}>
+                      <div className="skel-line skeleton" />
+                    </td>
+                  </tr>
+                ))
+              )
+            ) : visibleSignals && visibleSignals.length > 0 ? (
+              visibleSignals.map((sig, idx) => (
+                <SignalRow
+                  key={`${sig.stock_id}-${idx}`}
+                  sig={sig}
+                  expanded={expanded === idx}
+                  onToggle={() => setExpanded(expanded === idx ? null : idx)}
+                  onOpenChart={(code) => navigate(`/charts?symbol=${encodeURIComponent(code)}`)}
+                />
+              ))
+            ) : (
+              <tr>
+                <td colSpan={5}>
+                  <EmptyState
+                    icon="[NODATA]"
+                    title={search ? '找不到符合的股票' : scanUnavailable ? scanTitle : '今日無觸發訊號'}
+                    description={
+                      search
+                        ? `查無符合「${search}」的代碼，請嘗試其他代碼或清除搜尋。`
+                        : scanUnavailable
+                          ? scanDescription
+                          : '管線已執行但無符合條件的標的，請等待下次盤後更新。'
+                    }
+                    action={search ? (
+                      <button className="btn-secondary" onClick={() => setSearch('')}>
+                        清除搜尋篩選
+                      </button>
+                    ) : undefined}
+                  />
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

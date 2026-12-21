@@ -1,0 +1,203 @@
+# Nexus QuantOS
+
+**A Fail-Closed Quantitative Research, Multi-Asset OMS & Institutional Terminal Platform (Taiwan Equities, Derivatives & Crypto)**
+
+*台股、期權與加密貨幣跨市場量化研究、機構級 OMS 風控守恆與彭博風格四格終端平台*
+
+![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
+![DuckDB + Polars](https://img.shields.io/badge/Lakehouse-DuckDB%20%2B%20Polars-FFF000?logo=duckdb&logoColor=black)
+![React 19 + TS](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TS%205.8-61DAFB?logo=react&logoColor=black)
+![Offline Tests](https://img.shields.io/badge/Tests-1%2C095%2B%20Passing-brightgreen)
+![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
+
+---
+
+## Visual Tour
+
+### 1. Four-Tile Institutional Terminal (`/terminal`)
+Zero-CDN, FDC3-linked multi-panel workspace combining real-time candlestick/AVWAP charts, microstructure & chip penetration, statutory Point-in-Time (TWSE Art. 36) revenue/financial radar, and Black–Litterman SLSQP execution desk:
+
+![Taiwan Bloomberg-Style 4-Tile Terminal](docs/assets/terminal_4tile_preview.png)
+
+### 2. React 19 + TypeScript 5.8 + ECharts 5 Command Center (`/`)
+Runtime Zod-validated 10-view analytics cockpit (`Overview`, `Signals`, `2K Chart Studio`, `Performance`, `Strategy Health`, `Execution`, `Command`, `System Health`, `Walk-Forward`, `Factors`):
+
+![Nexus QuantOS React 19 Command Center](docs/assets/command_center_preview.png)
+
+### 3. Dual-Track 2K Quantitative Chart Studio (`core/chart_engine.py` · `/#/charts` · `<TICKER> 2K`)
+Integrated directly into both the React 19 Command Center (`/#/charts`) and Bloomberg Terminal Tile 1 (`2330 2K` `<GO>`), rendering `2462 x 1454 px` 3-panel High-DPI PNGs alongside 100% offline TradingView v5.2 interactive HTML5 dashboards:
+
+![Nexus QuantOS 2K Chart Studio](docs/assets/chart_studio_preview.png)
+
+![0050 2K Quantitative Chart](docs/assets/0050_sample_2k.png)
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart LR
+    subgraph Sources["Market & Regulatory Feeds"]
+        TW["TWSE / TPEx / MOPS\n(Statutory Art. 36 PIT)"]
+        TF["TAIFEX Futures & Options"]
+        CR["Yahoo Finance / Crypto Feeds"]
+    end
+
+    subgraph Storage["Hybrid Storage Layer"]
+        DB["SQLite WAL via core/db_helper\n(0 Raw Connections · Busy Retry)"]
+        LH["DuckDB + Polars\nHive-Partitioned Parquet Lakehouse"]
+    end
+
+    subgraph Core["Quantitative Core & OMS"]
+        PIT["core/pit_engine.py\nZero-Lookahead Statutory Gate"]
+        OPT["Black-Litterman + Condat KKT Simplex\n& Bailey-Lopez de Prado DSR/PSR"]
+        OMS["core/oms/ (10 Modules)\nUnidirectional FSM · Margin · Almgren-Chriss"]
+        BT["taiwan_strategy/backtest/\nT+1 Open · SL-First · Tick Mesh · PnL==dEquity"]
+        PIPE["pipelines/ (59 Modules)\nTechnical · Harmonics · Arbitrage · WFO"]
+    end
+
+    subgraph API["FastAPI Backend (126+ Endpoints)"]
+        RTR["Pure-ASGI Two-Tier Auth + Symbol Guard\n8 Domain Routers · 13 Terminal Services"]
+    end
+
+    subgraph UI["Presentation Surfaces"]
+        TERM["4-Tile Bloomberg Terminal\n(/terminal & /terminal/popout)"]
+        SPA["React 19 + Vite 6 + Zod 4 SPA\n(frontend/app/ · 10 Views)"]
+        CHR["Integrated 2K Chart Studio\n(2K PNG + Offline TradingView HTML5)"]
+    end
+
+    Sources --> Storage --> Core --> API --> UI
+```
+
+Deep-dive engineering documentation:
+- [System Architecture](docs/ARCHITECTURE.md) · [Quantitative & Engineering Invariants](docs/INVARIANTS.md)
+- [Operations & Deployment Guide](docs/OPERATIONS.md) · [Database Schema](docs/db_schema.md)
+- [Security Policy](SECURITY.md) · [Contributing Guide](CONTRIBUTING.md) · [Academic Citations](CITATION.cff) · [Changelog](CHANGELOG.md)
+
+---
+
+## Key Financial-Engineering Highlights
+
+| Pillar | Institutional Implementation | Authoritative Modules |
+|---|---|---|
+| **Multi-Asset OMS & Cash Conservation** | Unidirectional order state machine, atomic `OVERFILL_GUARD` before state mutation, in-flight TWAP/VWAP/Iceberg capital reservation, naked-sell lockout, 90% TW short margin lock, TAIFEX `<100%` margin call & `<25%` worst-ratio forced liquidation, Almgren–Chriss HJB slicing with Hamilton largest-remainder integer conservation. | `core/oms/` (10 modules), `tests/test_oms_*.py` |
+| **Statutory Friction & Arbitrage Realism** | Single-source TWSE/TPEx/TAIFEX statutory registry (`0.30%` stock tax, `0.10%` ETF, `0.15%` day-trade, `0.002%` index futures, discrete tick mesh). CB delta-neutral and crypto cash-and-carry arbitrage strictly deduct statutory taxes, SBL borrow costs, and 4-leg execution fees. | `core/trading_constants.py`, `core/cb_arbitrage_engine.py`, `core/cross_market_arbitrage_engine.py` |
+| **Zero-Lookahead Backtest & Statutory PIT** | Default `T+1` open fills, tick-snap prior to 20% position cap, conservative `sl_first` same-bar SL/TP collision, entry-bar stop-loss enforcement, R-multiple cost scaling, exact `sum(pnl_net) == Δequity` reconciliation, and TWSE Art. 36 statutory filing deadline filtering (`core/pit_engine.py`). | `taiwan_strategy/backtest/engine.py`, `core/pit_engine.py`, `pipelines/wfo_validate.py` |
+| **Statistical Rigor & Convex Allocation** | Scale-invariant non-normal Probabilistic & Deflated Sharpe Ratio (`Bailey & López de Prado 2014`) with zero-dependency Acklam probit (`< 1.15e-9` error) + Benjamini–Hochberg FDR; Black–Litterman (`1992`) with Cholesky PD check + Ridge fallback and exact KKT bounded simplex projection (`Condat 2016`). | `core/deflated_sharpe.py`, `core/portfolio_optimizer.py` |
+| **Fail-Closed Security & CI Ratchets** | Pure-ASGI two-tier token auth (zero-friction loopback, `ApiBindRefused` on unauthenticated non-loopback binds, `secrets.compare_digest` over HTTP & WebSocket), app-level symbol identity gate (`404` unknown vs `503` registry down vs `200 DATA_UNAVAILABLE`), zero `pickle.load` / `eval` / `exec`, and 7 enforced CI static ratchets. | `api/auth.py`, `api/services/terminal_symbol_guard.py`, `tools/audit_*.py` |
+
+---
+
+## Quick Start
+
+### 1. Run the 15-Second Offline Flagship Tour (No Server or Database Required)
+
+Executes all 5 institutional pillars end-to-end on bundled real frozen historical TWSE market bars (`2330`, `2454`, `2317`, `2382`, `2603`, `0050`):
+
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate  |  macOS/Linux: source .venv/bin/activate
+pip install -e ".[web,dev]"
+
+# Verify all 5 pillars (T+1 Backtest -> DSR -> Black-Litterman -> Almgren-Chriss OMS -> 2K Chart)
+python examples/quickstart_flagship_tour.py
+
+# Unified CLI installed via pyproject.toml [project.scripts]
+quantos --help
+```
+
+### 2. Launch Full Interactive Terminal & React 19 Command Center (Local Demo)
+
+```bash
+# Optional: seed 9 real historical TWSE tickers + TAIEX + real engine-computed demo backtest/WFO
+python scripts/seed_demo_snapshot.py
+
+# Optional: build the React 19 Command Center SPA
+cd frontend/app && npm ci && npm run build && cd ../..
+
+# Start FastAPI + 4-Tile Terminal + React 19 SPA on loopback (zero-friction local mode)
+python main.py serve --host 127.0.0.1 --port 8501
+```
+
+Open in your browser:
+- **4-Tile Bloomberg Terminal**: `http://127.0.0.1:8501/terminal?symbol=2330`
+- **React 19 Command Center**: `http://127.0.0.1:8501/#/performance`
+- **Interactive OpenAPI Docs**: `http://127.0.0.1:8501/docs`
+
+*(Run `python scripts/seed_demo_snapshot.py --clean` at any time to restore an unseeded, strictly fail-closed checkout.)*
+
+### 3. One-Command Docker Compose Deployment
+
+```bash
+docker compose up --build quantos-web
+```
+
+`docker-compose.yml` binds `0.0.0.0:8501` with default development token `QUANTOS_API_TOKEN=local-dev-token` (override in `.env`). Passing `?token=...` once persists it in `localStorage` and scrubs the URL bar:
+- **Bloomberg Terminal**: `http://127.0.0.1:8501/terminal?token=local-dev-token`
+- **React 19 Command Center**: `http://127.0.0.1:8501/?token=local-dev-token`
+
+### 4. Run the Offline Test & Static Hygiene Suites
+
+```bash
+# Full offline test suite (1,095+ tests, zero external network or local DB required)
+PYTHONPATH=. PYTHONUTF8=1 pytest tests/ -m "not live_data" -q
+
+# Core financial & OMS invariants
+PYTHONPATH=. PYTHONUTF8=1 pytest \
+  tests/test_core_invariants.py \
+  tests/test_oms_cash_conservation.py \
+  tests/test_oms_margin_maintenance.py \
+  tests/test_backtest_theory_invariants.py \
+  tests/test_wave1_quant_fixes.py \
+  tests/test_flagship_phase1_invariants.py -v
+```
+
+---
+
+## Repository Layout
+
+```text
+nexus-quantos/
+├── app.py                   # FastAPI ASGI entrypoint (Nexus QuantOS API v1.0.0)
+├── main.py                  # Unified `quantos` CLI entrypoint (29 subcommands)
+├── cron_runner.py           # Scheduled Taipei pipelines, heartbeats & WAL-safe SQLite backups
+├── core/                    # Core engines (oms/, crypto/, pit_engine, optimizer, DSR, chart_engine)
+├── api/                     # 8 FastAPI domain routers, 13 terminal services, pure-ASGI auth
+├── taiwan_strategy/         # T+1 portfolio backtester, walk-forward, scoring, risk & DB schema
+├── pipelines/               # 59 domain technical, harmonic, pattern, scanner & WFO modules
+├── frontend/                # terminal.html (4-tile workspace) + React 19 SPA (frontend/app/)
+├── examples/                # quickstart_flagship_tour.py + frozen real TWSE demo_snapshot/
+├── tools/                   # Backfill, lakehouse migration, decision dashboard & 7 CI ratchets
+├── scripts/                 # Demo snapshot seeder/cleaner & Taipei scheduler helpers
+├── research/                # Signal-edge & factor validation research suites
+├── tests/                   # 1,150+ collected pytest unit, contract & financial invariant tests
+├── config/                  # TWSE/TPEx ISIN security master & exchange trading calendar
+├── docs/                    # Architecture, Invariants, Operations, DB schema & visual assets
+├── CITATION.cff             # Structured software & foundational literature citations
+├── CONTRIBUTING.md          # Invariant rules & local CI verification guide
+├── Dockerfile & docker-compose.yml
+└── .github/workflows/ci.yml # 4-job DAG CI: hygiene, frontend, test, docker
+```
+
+---
+
+## Quantitative Discipline & Foundational Literature
+
+- **Conservative Intrabar Policy**: Same-bar SL/TP collisions default to `sl_first` (`BacktestConfig.intrabar_policy = "sl_first"`). `"nearest_open"` is retained strictly for A/B sensitivity checks.
+- **Confidence-to-Kelly Tilt**: `calc_kelly_confidence_multiplier` clips heuristic confidence scores into `[0.55, 0.85]` as a bounded sizing tilt rather than an uncalibrated probability.
+- **Live-Data Boundary**: Integration tests requiring local multi-gigabyte SQLite tables (`margin_daily`, TDCC, broker branches) are marked `@pytest.mark.live_data` so they fail closed without fabricating market data while keeping default CI (`-m "not live_data"`) 100% deterministic on a fresh clone.
+- **Foundational Literature Implemented**:
+  - Almgren, R., & Chriss, N. (2000). *Optimal Execution of Portfolio Transactions*. Journal of Risk, 3(2), 5–39.
+  - Bailey, D. H., & López de Prado, M. (2014). *The Deflated Sharpe Ratio: Correcting for Selection Bias, Backtest Overfitting and Non-Normality*. Journal of Portfolio Management, 40(5), 94–107.
+  - Black, F., & Litterman, R. (1992). *Global Portfolio Optimization*. Financial Analysts Journal, 48(5), 28–43.
+  - Cartea, Á., Jaimungal, S., & Penalva, J. (2015). *Algorithmic and High-Frequency Trading*. Cambridge University Press.
+  - Condat, L. (2016). *Fast Projection onto the Simplex and the $\ell_1$ Ball*. Mathematical Programming, 158(1), 575–585.
+
+---
+
+## Disclaimer & License
+
+This software is provided for **educational, quantitative research, and financial-engineering portfolio demonstration purposes only**. It does **not** constitute investment or financial advice. Trading equities, derivatives, or cryptocurrencies involves substantial risk of loss.
+
+Released under the [MIT License](LICENSE).

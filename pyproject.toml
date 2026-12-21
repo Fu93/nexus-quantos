@@ -1,0 +1,124 @@
+[project]
+name = "nexus-quantos"
+version = "1.0.0"
+description = "Nexus QuantOS — Fail-Closed Quantitative Research, OMS & Institutional Terminal Platform"
+requires-python = ">=3.12"
+readme = "README.md"
+
+# Core runtime dependencies required by top-level imports in core/, api/, and entrypoints.
+# Optional ML, web, data, broker, and dev tooling live under [project.optional-dependencies].
+dependencies = [
+    "numpy>=1.24.0",
+    "pandas>=2.0.0",
+    "scipy>=1.10.0",
+    "matplotlib>=3.7.0",
+    "mplfinance>=0.12.10b0",
+    "msgpack>=1.0.0",
+    "polars>=0.20.0",
+    "pyarrow>=15.0.0",
+    "duckdb>=1.5.0",
+    "requests>=2.28.0",
+    "python-dotenv>=1.0.0",
+]
+
+[project.optional-dependencies]
+# FastAPI 網頁界面（api/ 與 app.py）；Pillow 供 api/routers/charts.py 的圖表端點
+web = [
+    "fastapi>=0.100.0",
+    "uvicorn[standard]>=0.23.0",
+    "pydantic>=2.0",
+    "Pillow>=10.0.0",
+]
+# 券商 API（core/broker_shioaji.py，選用整合）。
+# 刻意不列入 all：它在非台灣/非 Windows 環境的 wheel 可用性不確定，
+# 放進 all 會讓 `pip install -e ".[all]"` 在 CI/Linux 上有機會直接失敗。
+broker = [
+    "shioaji",
+]
+# 機器學習 & 因子研究
+ml = [
+    "scikit-learn>=1.3.0",
+    "lightgbm>=3.3.0",
+    "xgboost>=2.0.0",
+    "plotly>=5.14.0",
+]
+# 研究用外部資料源（僅在函式內 lazy import，不影響生產路徑 import）
+data = [
+    "FinMind>=1.5.4",
+    "yfinance>=0.2.0",
+]
+# 開發 & 測試
+dev = [
+    "pytest>=7.0.0",
+    "pytest-cov",
+    "pytest-xdist",
+    "pytest-timeout",
+    # 2026-10-04: tools/audit_name_resolution.py 的 undefined-name 檢查依賴 pyflakes
+    # (CI hygiene job 會執行該稽核; 未安裝時工具會以 exit 2 明確失敗而非假裝通過)。
+    "pyflakes>=3.0.0",
+]
+# 全部安裝（不含 broker，理由見上）
+all = [
+    "nexus-quantos[web,ml,data,dev]",
+]
+
+[project.scripts]
+quantos = "main:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+markers = [
+    "live_data: requires local historical SQLite tables or cached market bars",
+]
+
+# =============================================================================
+# Coverage Configuration
+# -----------------------------------------------------------------------------
+# Measures full production Python source across root entrypoints, core/, api/,
+# pipelines/, and taiwan_strategy/ without excluding low-coverage modules.
+# =============================================================================
+[tool.coverage.run]
+source = [".", "pipelines", "taiwan_strategy"]
+omit = [
+    # 測試本身（永遠「被執行」，納入分母只會虛胖）
+    "tests/*",
+    "conftest.py",
+    # 開發工具與一次性腳本，不在生產決策路徑上
+    "tools/*",
+    "scratch/*",
+    "_archive/*",
+    "experiments/*",
+    "research/*",
+    # 前端與無關子專案
+    "frontend/*",
+    "modules/*",
+    # 純轉發入口（subprocess 轉呼叫 main.py，無邏輯）
+    "run.py",
+    "workflow.py",
+]
+
+[tool.coverage.report]
+# Keep coverage reporting transparent with no silent exclusions.
+precision = 1
+
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["app", "main", "cron_runner"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = [
+    "core*",
+    "api*",
+    "pipelines*",
+    "scripts*",
+    "tools*",
+    "research*",
+    "taiwan_strategy*",
+]

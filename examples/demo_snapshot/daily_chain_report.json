@@ -1,0 +1,199 @@
+{
+  "generated_at": "2026-12-23T01:51:26+08:00",
+  "finished_at": "2026-12-23T01:52:31+08:00",
+  "target_date": "2026-12-22",
+  "expected_tw_date": "2026-12-22",
+  "expected_revenue_month": "2026-11",
+  "expected_eps_period": "2026Q3",
+  "overall_status": "ok",
+  "domains": [
+    {
+      "domain": "calendar",
+      "status": "ok",
+      "latest": "2026-12-22",
+      "expected": "2026-12-22",
+      "coverage": {
+        "latest_rows": 0,
+        "universe": null,
+        "pct": null
+      },
+      "source": "TWSE holidaySchedule + config/trading_calendar.json",
+      "last_sync": "2026-12-23T01:51:27+08:00",
+      "error": null,
+      "details": {
+        "twse_holiday_sync": true,
+        "backfill_added": 0,
+        "backfill_no_coverage": 0
+      }
+    },
+    {
+      "domain": "daily_quotes",
+      "status": "ok",
+      "latest": "2026-12-22",
+      "expected": "2026-12-22",
+      "coverage": {
+        "latest_rows": 6203,
+        "universe": 6203,
+        "pct": 100.0
+      },
+      "source": "TWSE MI_INDEX + TPEx daily close",
+      "last_sync": "2026-12-23T01:51:28+08:00",
+      "error": null,
+      "details": {
+        "twse_count": 1251,
+        "tpex_count": 4952,
+        "total_updated": 6203,
+        "trade_date": "2026-12-22",
+        "cache_files": 0
+      }
+    },
+    {
+      "domain": "market_breadth",
+      "status": "ok",
+      "latest": "2026-12-22",
+      "expected": "2026-12-22",
+      "coverage": {
+        "latest_rows": 1,
+        "universe": 1,
+        "pct": 100.0
+      },
+      "source": "TWSE MI_INDEX + TPEx daily close",
+      "last_sync": "2026-12-23T01:51:43+08:00",
+      "error": null,
+      "details": {
+        "attempted": 1,
+        "synced": [
+          "2026-12-22"
+        ],
+        "skipped_existing": [],
+        "unavailable": {},
+        "removed_non_trading": [],
+        "unavailable_history_count": 0,
+        "twse": {
+          "advance": 453,
+          "decline": 522
+        },
+        "tpex": {
+          "advance": 357,
+          "decline": 369
+        },
+        "totals": {
+          "advance": 810,
+          "decline": 891,
+          "adr_pct": 47.62
+        }
+      }
+    },
+    {
+      "domain": "institutional_daily",
+      "status": "ok",
+      "latest": "2026-12-22",
+      "expected": "2026-12-22",
+      "coverage": {
+        "latest_rows": 1981,
+        "universe": 1981,
+        "pct": 100.0
+      },
+      "source": "TWSE T86 + TPEx 3-Inst",
+      "last_sync": "2026-12-22 17:51:57",
+      "error": null,
+      "details": {
+        "twse_count": 1213,
+        "tpex_count": 768,
+        "total_updated": 1981,
+        "trade_date": "2026-12-22"
+      }
+    },
+    {
+      "domain": "market_snapshot",
+      "status": "ok",
+      "latest": "2026-12-22",
+      "expected": "2026-12-22",
+      "coverage": {
+        "latest_rows": 1990,
+        "universe": 1990,
+        "pct": 100.0
+      },
+      "source": "TWSE BWIBBU_ALL + TPEx peratio + industry",
+      "last_sync": "2026-12-22T17:52:15",
+      "error": null,
+      "details": {
+        "twse_count": 1091,
+        "tpex_count": 899,
+        "total_updated": 1990,
+        "snapshot_date": "2026-12-22",
+        "twse_industry": 1091,
+        "tpex_industry": 899,
+        "inst_total_refreshed": true
+      }
+    },
+    {
+      "domain": "monthly_revenue",
+      "status": "ok",
+      "latest": "2026-11",
+      "expected": "2026-11",
+      "coverage": {
+        "latest_rows": 1990,
+        "universe": 1990,
+        "pct": 100.0
+      },
+      "source": "TWSE t187ap05_L + TPEx t187ap05_O",
+      "last_sync": "2026-12-23T01:52:15+08:00",
+      "error": null,
+      "details": {
+        "twse_count": 1090,
+        "tpex_count": 900,
+        "total_updated": 1990,
+        "latest_ym": "2026-11"
+      }
+    },
+    {
+      "domain": "eps",
+      "status": "ok",
+      "latest": "2026Q3",
+      "expected": "2026Q3",
+      "coverage": {
+        "latest_rows": 1956,
+        "universe": 1956,
+        "pct": 100.0
+      },
+      "source": "TWSE t187ap06_L_ci + TPEx t187ap14_O",
+      "last_sync": "2026-12-23T01:52:22+08:00",
+      "error": null,
+      "details": {
+        "twse_count": 1053,
+        "tpex_count": 903,
+        "total_updated": 1956,
+        "latest_period": "2026Q3"
+      }
+    },
+    {
+      "domain": "taifex",
+      "status": "ok",
+      "latest": "2026-12-22",
+      "expected": "2026-12-22",
+      "coverage": {
+        "latest_rows": 1,
+        "universe": 1,
+        "pct": 100.0
+      },
+      "source": "TAIFEX PC ratio + futures OI",
+      "last_sync": "2026-12-23T01:52:28+08:00",
+      "error": null,
+      "details": {
+        "rows_touched": 6,
+        "pc_dates": 6,
+        "futures_dates": 6,
+        "complete_dates": 6,
+        "skipped_dates": []
+      }
+    }
+  ],
+  "summary": {
+    "ok": 8,
+    "stale": 0,
+    "error": 0,
+    "hard_error_domains": [],
+    "stale_domains": []
+  }
+}

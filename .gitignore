@@ -1,0 +1,76 @@
+# =============================================================================
+# .gitignore — nexus-quantos (public flagship edition)
+# =============================================================================
+
+# Secrets & credentials
+.env
+.env.*
+!.env.example
+line_config_local.py
+*.pem
+*.key
+
+# Python caches & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+.coverage
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Runtime databases, caches & generated artifacts
+data/
+reports/
+logs/
+price_cache/
+!examples/demo_snapshot/price_cache/
+!examples/demo_snapshot/price_cache/*.csv
+models/*
+!models/alpha_xgboost_v1.json
+*.db
+!examples/demo_snapshot/institutional_demo.db
+!examples/demo_snapshot/market_data_demo.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.duckdb
+*.duckdb.wal
+*.parquet
+*.log
+*.pdf
+
+# Images & screenshots (allow curated README assets)
+*.png
+!docs/assets/*.png
+screenshots/
+
+# Frontend build / deps
+node_modules/
+frontend/dist/
+frontend/app/dist/
+
+# Temp & IDE files
+scratch/
+.tmp/
+.planning/
+.trae/
+.freebuff/
+.cursor/
+.vscode/
+.idea/
+tmp_chrome_*/
+*.bak*
+.DS_Store
+Thumbs.db
+desktop.ini

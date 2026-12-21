@@ -1,0 +1,13 @@
+{
+  "note": "core/ 孤兒模組棘輪（零生產呼叫者）。此基準只允許縮小：新增孤兒模組會讓 CI 失敗。每個項目都必須經人工審核 —— 判定為『死亡遺產』者應移除，判定為『該接而未接』者應接線後自 baseline 刪除。triage 欄位為人工審核紀錄，--update-baseline 會保留。",
+  "total": 1,
+  "orphans": {
+    "core/pure_factors_engine": {
+      "test_or_other_refs": 6,
+      "path": "core/pure_factors_engine.py"
+    }
+  },
+  "triage": {
+    "core/pure_factors_engine.py": "2026-10-10 審核定案：實質非孤兒（建置期產生器）。tools/build_factor_benchmarks.py 用它產出 data/pure_factor_benchmarks.json，而該產物由生產路由 api/routers/terminal.py 的 /api/terminal/factors/pure_benchmarks 與 system_diagnostics 讀取（端點實測 200/success, protocol 2.1, 659 檔）。棘輪的定義只看生產 import 因此永遠列它 —— 保留於 core/ 並永留 baseline，不接線也不刪除。三方契約由 tests/test_tech_debt_guards.py::TestOrphanModuleRatchet::test_build_only_generator_chain_stays_wired 鎖定"
+  }
+}

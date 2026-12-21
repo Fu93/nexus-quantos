@@ -1,0 +1,1678 @@
+"""
+組合層級回測引擎 (Portfolio Backtest Engine)
+==============================================
+v5.0 核心：將回測從"單筆訊號加總"升級為"組合層級回測"。
+
+特性：
+- 回測與生產共用同一套 generate_signal
+- 價格側 PIT：已正確實作
+    - signal.py 的 look-ahead tripwire（偵測 max_date > as_of_date 直接拋錯）
+    - facade.py 以 searchsorted 截斷價格資料至 as_of_date
+    - 進場取 date > signal_date 的第一根 open（T1_open，預設）
+- 因子側 PIT：**尚未實作**（2026-09-30 修正此文件）
+    舊版此處宣稱「PIT 過濾由 bridge.py:generate_backtest_signals(pit_filter=True)
+    處理（價格截斷、因子公告日檢查、進場價修正）」，但實測該參數宣告後
+    從未被函式體讀取；唯一具備因子 PIT 能力的 prepare_factor_timelines
+    從未被任何呼叫端引用。故回測的籌碼/財報/月營收並未做公告日過濾。
+    殘餘偏差由 core/backtest_score_validator.py 在輸出中揭露。
+- 真實成本（手續費、證交稅、滑價）
+- T+1 open 進場
+- 組合層級權益曲線（cash + positions + market_value）
+- 單股倉位控制、產業集中度控制
+"""
+
+from dataclasses import dataclass
+import numpy as np
+import pandas as pd
+from datetime import datetime, timedelta
+from typing import Optional, Dict, List, Tuple, Any
+from pathlib import Path
+
+# 2026-10-10 修復: T_close 診斷分支使用了未定義的 logger -> NameError。
+# 補上與其他 taiwan_strategy 模組一致的 logger 來源。
+from core.logger import logger
+
+# 2026-10-12 SSOT: 無風險利率/每年交易日數/稅費常數一律取權威來源, 不硬編 0.015 / 252 / 0.001425 / 0.003。
+from core.macro_params import RISK_FREE_RATE
+from core.trading_constants import (
+    TRADING_DAYS_PER_YEAR,
+    STATUTORY_COMMISSION_RATE,
+    SWING_TAX_RATE,
+)
+
+# === 成本參數 (台股 SSOT 對齊) ===
+BUY_FEE = STATUTORY_COMMISSION_RATE      # 買入手續費 (0.001425)
+SELL_FEE = STATUTORY_COMMISSION_RATE     # 賣出手續費 (0.001425)
+SELL_TAX = SWING_TAX_RATE                # 證交稅 (0.003)
+SLIPPAGE = 0.001                         # 滑價（預設 0.1%）
+ROUND_TRIP_COST = BUY_FEE + SELL_FEE + SELL_TAX + SLIPPAGE * 2  # ~0.7%
+# Trailing 啟動門檻：需有利變動超出一倍 ATR 才啟動鎖利，避免 micro-win 過度週轉
+TRAIL_ACTIVATE_ATR = 1.0  # peak 需移動 > 1×ATR 才啟動 trailing（B3-2 曾降至0.5，週轉暴增退步，已回滾）
+
+
+# === 倉位參數 ===
+RISK_PER_TRADE = 0.008   # 每筆交易風險
+MAX_POSITION_PCT = 0.08   # 單股最大倉位
+MAX_POSITIONS = 15         # 最大持倉數
+INDUSTRY_LIMIT = 0.30      # 單一產業上限
+
+# 市場衝擊滑價參數
+SLIPPAGE_ADV_TIER1_TURNOVER = 2_000_000.0   # 200萬以下
+SLIPPAGE_ADV_TIER1_PENALTY = 0.012
+SLIPPAGE_ADV_TIER2_TURNOVER = 5_000_000.0   # 500萬以下
+SLIPPAGE_ADV_TIER2_PENALTY = 0.006
+SLIPPAGE_ADV_TIER3_TURNOVER = 10_000_000.0  # 1000萬以下
+SLIPPAGE_ADV_TIER3_PENALTY = 0.003
+SLIPPAGE_ADV_TIER4_TURNOVER = 20_000_000.0  # 2000萬以下
+SLIPPAGE_ADV_TIER4_PENALTY = 0.001
+SLIPPAGE_IMPACT_COEF_NORMAL = 0.10
+SLIPPAGE_IMPACT_COEF_SHOCK = 0.20
+SLIPPAGE_MAX_TOTAL_CAP = 0.05
+LIQUIDITY_SHOCK_VOLUME_RATIO = 0.50
+
+def _extract_volume(row_or_df):
+    """從 DataFrame 或 Series/dict 中穩健提取成交量 (支援 Trading_Volume / volume / Volume)"""
+    import pandas as pd
+    import numpy as np
+    if isinstance(row_or_df, pd.DataFrame):
+        for col in ["volume", "Trading_Volume", "Volume"]:
+            if col in row_or_df.columns:
+                s = pd.to_numeric(row_or_df[col], errors="coerce")
+                if s.notna().sum() > 0:
+                    return s
+        return pd.Series(0.0, index=row_or_df.index)
+    elif isinstance(row_or_df, (pd.Series, dict)):
+        for col in ["volume", "Trading_Volume", "Volume"]:
+            if col in row_or_df:
+                v = row_or_df[col]
+                if v is not None and not (isinstance(v, float) and np.isnan(v)):
+                    try:
+                        return float(v)
+                    except (ValueError, TypeError):
+                        pass
+        return 0.0
+    return 0.0
+
+# [DEBUG] 進場拒絕原因計數（診斷用，診斷完畢後移除）
+import collections
+_DBG_REJECT = collections.Counter()
+_DBG_DIR = collections.Counter()
+_DBG_SKIP = collections.Counter()  # [DEBUG] 訊號被跳過的原因計數
+_T_CLOSE_WARNED = set()  # 確保 T_close 診斷模式的警告只印一次
+
+
+def _tick_align_tp(tp_price: float, entry_price: float, direction: int) -> float:
+    """把停利價吸附到台股法定跳動檔位。
+
+    2026-09-30 (與 _tick_align_stop 同批修復): 停損價已吸附檔位, 但
+    TP1/TP2 仍用 round(x, 2) —— 同一根持倉的出場兩端口徑不一致。
+    這是真實缺陷而非潔癖: engine.py 的 TP1 部分停利會直接以 pos.tp1_price
+    計算 partial_exit_value 並記入現金 (當時 line ~1296), 也就是說
+    系統真的用一個交易所不接受的價格讓現金進出。
+
+    實測 18 組 (進場價 × ATR × regime) 中 6 組 TP1 非法:
+      1050.30 + 2.0×25.0 = 1100.30  -> tick=5.0, 非法 (應 1105)
+      179.45  + 2.0×5.5  = 190.45   -> tick=0.5, 非法 (應 190.5)
+
+    方向感知: 停利向上吸附 (多頭 ceil / 空頭 floor), 讓實際停利位
+    不早於理論值, 避免系統性低估獲利 (等同於給策略白送便宜)。
+    """
+    try:
+        from core.tick_mesh import ceil_to_tick, floor_to_tick
+        if tp_price > 0 and entry_price > 0:
+            return ceil_to_tick(tp_price) if direction >= 1 \
+                else floor_to_tick(tp_price)
+    except Exception:
+        pass
+    return round(tp_price, 2)
+
+
+def _tick_align_stop(stop_price: float, entry_price: float,
+                     direction: int) -> float:
+    """把停損價吸附到台股法定跳動檔位。
+
+    2026-09-30 (孤狼復活): 這是 core/tick_mesh.py 的既有能力, 但全專案
+    原本只用 round(x, 2) —— 那是數學取位, 不是交易所檔位。
+
+    方向感知:
+      - 多頭 (direction=1): 停損在下方 → floor_to_tick (向下),
+        讓實際停損位不早於理論值, 避免虧損被擴大
+      - 空頭 (direction=-1): 停損在上方 → ceil_to_tick (向上),
+        同理保護空頭
+    """
+    try:
+        from core.tick_mesh import floor_to_tick, ceil_to_tick
+        if stop_price > 0 and entry_price > 0:
+            return floor_to_tick(stop_price) if direction >= 1 \
+                else ceil_to_tick(stop_price)
+    except Exception:
+        pass
+    return round(stop_price, 2)
+
+
+@dataclass
+class BacktestConfig:
+    """回測設定"""
+    start_date: str
+    end_date: str
+    initial_capital: float = 1_000_000
+    buy_fee: float = BUY_FEE
+    sell_fee: float = SELL_FEE
+    sell_tax: float = SELL_TAX
+    slippage: float = SLIPPAGE
+    short_margin_rate: float = 0.90  # 融券法定保證金成數 (90%)
+    # 進場成交時機。
+    #   "T1_open"          : 訊號次一交易日的開盤價 (預設, 唯一可實現的成交)
+    #   "T1_open_slippage" : 同上但加滑價
+    #   "T_close"          : **僅供診斷對照, 結果不可作為策略績效**
+    #
+    # 2026-09-30 註記: "T_close" 以「訊號當根 K 棒的收盤價」成交, 但訊號本身
+    #   就是用那根 K 棒的完整 OHLCV 算出來的 (scoring/signal.py 取 df.iloc[-1])。
+    #   也就是說「觀察到收盤競價的同時以該價成交」—— 現實中不可能, 這是
+    #   unfillable fill, 會系統性低估交易成本與滑價。
+    #   保留此模式僅為量化「若假設零延遲成交, 績效上限在哪」, 不可用於決策。
+    entry_mode: str = "T1_open"  # "T_close" / "T1_open" / "T1_open_slippage"
+    max_positions: int = MAX_POSITIONS
+    max_position_pct: float = MAX_POSITION_PCT
+    risk_per_trade: float = RISK_PER_TRADE
+    industry_limit: float = INDUSTRY_LIMIT
+    universe: str = "twse_liquid_200"
+    skip_suspended: bool = True
+    override_stop_mult: Optional[float] = None
+    override_max_hold: Optional[int] = None
+    enable_circuit_breaker: bool = True  # [診斷] 可關閉斷路器以測量真實多方 alpha
+    # [B3] 停滯出場（stall exit）：子彈會下殺的多方單，在持有期滿前若長期浮虧，
+    #       提前以小幅虧損出場，避免拖到 max_hold 才以 -1.5% 級別認輸。
+    #       此為「條件式」出場（僅水下觸發），不改動獲利單持有節奏，避免過度週轉。
+    stall_exit_enabled: bool = False
+    stall_exit_day: int = 3     # 第 N 天仍浮虧則提前認錯
+    stall_exit_pnl_pct: float = -2.0  # 浮虧達此門檻（%）即停滯出場
+    # [Step D] mid-long 賠率修復：覆寫 mid/long 多方的停利/trailing 參數。
+    #   診斷（08-22）：多_mid 勝率 55.1% 卻淨損 -68.5k——TP1=2×ATR/TP2=4×ATR 目標太遠，
+    #   勝者被 8% trailing 過早收割（均 +92 小利、49 筆僅 5 筆到 TP1），敗者卻吃滿
+    #   3×ATR 停損（均 -3.3k），典型贏小輸大。
+    #   A/B（零漂移全量掃描）勝出組合：TP1=1.5×ATR / TP2=3×ATR / trailing 0.12，
+    #   止血 -68.5k→-32.9k（53%）：TP1 早收使部分停利 5→23 筆收割 +19.2k、均損砍半
+    #   (-3346→-1807)；TP1=1.2 過早鎖利反退步(-44k)，故取 1.5 為較佳。仍屬止血
+    #   （PF<1 未能轉正），多方 alpha 結構性偏弱。此開關僅作用於 period in (mid,long)
+    #   且 direction==1，完全不影響 short 週期與放空。
+    override_midlong_tp1_mult: Optional[float] = 1.5   # mid/long 多方 TP1 的 ATR 倍數覆寫
+    override_midlong_tp2_mult: Optional[float] = 3.0   # mid/long 多方 TP2 的 ATR 倍數覆寫
+    override_midlong_trailing_pct: Optional[float] = 0.12  # mid/long 多方 trailing % 覆寫（0.12=12%）
+    # [Step I] CB 週期感知：斷路器壓抑的模式。
+    #   - "global"：所有週期共看一個混和交易流狀態，觸發則全域壓抑多方。mid/long 會被
+    #     short 週期（交易流主力）的衰減誤傷；Step H 的「豁免」即在此模式下的二元例外，
+    #     已被定案為 -72,828 有害（docs/StepH）。
+    #   - "per_period"（生產預設，Step I 定案 2026-08-23）：short/mid/long 各自用自己的
+    #     近期已平倉交易算各自的滾動狀態，各自觸發各自壓抑。short 維持嚴格保護，mid/long
+    #     不被 short 衰減誤傷，且各自保有自己的衰減防護——取代「單一狀態 + 豁免」的錯誤
+    #     架構。零漂移 A/B：生產基線 global_cb -280,352 vs per_period+alpha -205,996
+    #     = +74,356（-26%），勝率 51.5%。見 docs/StepI_CB週期感知_定案.md。
+    cb_mode: str = "per_period"
+    # [微觀結構升級] 限價單撮合模式 (Queue Depletion / Penetration / Naive Touch)
+    #   - "queue_depletion": 微觀結構排隊佇列消耗模型 (Biais/Bouchaud/Cont)
+    #   - "conservative": 嚴格實質穿價 (穿透至少 1 tick 方可成交，碰價未穿視為未成交)
+    #   - "touch": 傳統寬鬆碰價即成交 (Naive Touch Fill，回測績效易虛胖)
+    limit_fill_mode: str = "queue_depletion"
+    # 同根日 K 同時觸及停損 (SL) 與停利 (TP) 的衝突順序政策:
+    #   - "sl_first" (預設，機構最保守 worst-case): 無盤中逐筆資料時預設先觸發停損
+    #   - "nearest_open": 離開盤價近者先觸發 (供 A/B 比較)
+    intrabar_policy: str = "sl_first"
+
+
+
+@dataclass
+class Position:
+    """持倉記錄"""
+    stock_id: str
+    entry_date: str
+    entry_price: float
+    shares: int
+    entry_value: float          # 進場成本（不變）
+    stop_price: float
+    trailing_stop: float
+    position_sizing_mult: float
+    industry: str = ""
+    current_value: float = 0.0   # 當前市值（由 update_market_values 更新）
+    direction: int = 1            # 1=做多, -1=做空
+    max_hold_days: int = 0        # 最大持有天數（0=不限制）
+    peak_close: float = 0.0       # 入場後最高收盤（做多）/ 最低收盤（做空）
+    tp1_price: float = 0.0        # 第一停利目標
+    tp1_executed: bool = False    # TP1 是否已執行
+    tp2_price: float = 0.0        # 第二停利目標
+    tp2_executed: bool = False    # TP2 是否已執行
+    period: str = ""              # 訊號週期 (short/mid/long)
+    atr: float = 0.0              # 進場 ATR（用於 trailing 啟動門檻）
+    _orig_shares: int = 0         # 原始進場股數（用於部分停利後比例成本計算）
+    entry_friction: float = 0.0       # 尚未分攤的進場摩擦成本（手續費+證交稅+進場滑價，NTD）
+    entry_slippage_pct: float = 0.0   # 進場動態滑價比例（小數）
+    locked_margin: float = 0.0        # 融券放空鎖定之保證金 (NTD)
+    _open_fee: float = 0.0            # 建倉已扣之手續費與賣稅 (NTD，供 pnl_net 完整對帳)
+
+
+class Portfolio:
+    """
+    組合層級回測 — 管理 cash, positions, equity curve
+    """
+    def __init__(self, config: BacktestConfig):
+        self.config = config
+        self.capital = config.initial_capital
+        self.cash = config.initial_capital
+        self.positions: List[Position] = []
+        self.industry_exposure: Dict[str, float] = {}  # industry -> market_value
+        self.equity_curve: List[Dict] = []
+
+    @property
+    def market_value(self) -> float:
+        return sum(p.current_value for p in self.positions)
+
+    @property
+    def total_equity(self) -> float:
+        pos_equity = sum(
+            p.current_value if p.direction == 1 else (p.locked_margin + p.entry_value + p.current_value)
+            for p in self.positions
+        )
+        return self.cash + pos_equity
+
+    def can_add_position(self, industry: str, position_value: float) -> bool:
+        """檢查是否允許新增倉位"""
+        if len(self.positions) >= self.config.max_positions:
+            return False
+
+        abs_pos_val = abs(position_value)
+        eq = self.total_equity
+        if eq <= 0:
+            return False
+
+        current_ind_exp = sum(abs(p.current_value) for p in self.positions if p.industry == industry)
+        projected = current_ind_exp + abs_pos_val
+        if projected / eq > self.config.industry_limit:
+            return False
+
+        if abs_pos_val / eq > self.config.max_position_pct:
+            return False
+
+        gross_exp = sum(abs(p.current_value) for p in self.positions) + abs_pos_val
+        if gross_exp > eq:
+            return False
+
+        return True
+
+    def add_position(self, pos: Position):
+        """新增倉位（做多扣本金+買費；放空鎖定法定保證金+賣費+賣稅，杜絕現金虛胖）"""
+        if pos.current_value == 0.0:
+            pos.current_value = pos.entry_value if pos.direction == 1 else -pos.entry_value
+        else:
+            pos.current_value = abs(pos.current_value) if pos.direction == 1 else -abs(pos.current_value)
+        self.positions.append(pos)
+        if pos.direction == 1:
+            buy_fee = pos.entry_value * self.config.buy_fee
+            pos._open_fee = buy_fee
+            pos.locked_margin = 0.0
+            self.cash -= pos.entry_value + buy_fee
+        else:
+            short_rate = getattr(self.config, "short_margin_rate", 0.90)
+            short_margin = pos.entry_value * short_rate
+            sell_cost = pos.entry_value * (self.config.sell_fee + self.config.sell_tax)
+            pos.locked_margin = short_margin
+            pos._open_fee = sell_cost
+            self.cash -= short_margin + sell_cost
+        self.industry_exposure[pos.industry] = (
+            self.industry_exposure.get(pos.industry, 0) + pos.current_value
+        )
+
+    def remove_position(
+        self,
+        pos: Position,
+        exit_price: float,
+        date: str,
+        reason: str,
+        slippage_applied: bool = False,
+    ):
+        """移除倉位（出場）—— 避免雙重扣滑價，並將建倉手續費/稅納入 pnl_net 以確保 sum(pnl_net) == Δequity"""
+        exit_value = pos.shares * exit_price
+        extra_slip = 0.0 if slippage_applied else self.config.slippage
+        open_fee = getattr(pos, "_open_fee", 0.0)
+        if pos.direction == 1:
+            # 做多：賣出收回 exit_value，淨損益 = (exit - entry) - 進場費 - 出場費稅
+            pnl = exit_value - pos.entry_value
+            fee = exit_value * (self.config.sell_fee + self.config.sell_tax + extra_slip)
+            pnl_net = pnl - open_fee - fee
+            self.cash += exit_value - fee
+        else:
+            # 做空：歸還鎖定保證金 + 價差 (entry - exit) - 回補費，淨損益扣除進場賣費稅與回補費
+            pnl = pos.entry_value - exit_value
+            fee = exit_value * (self.config.buy_fee + extra_slip)
+            pnl_net = pnl - open_fee - fee
+            self.cash += pos.locked_margin + pnl - fee
+
+        self.positions.remove(pos)
+        self.industry_exposure[pos.industry] = (
+            self.industry_exposure.get(pos.industry, 0) - pos.current_value
+        )
+        return pnl_net, pnl_net / pos.entry_value if pos.entry_value > 0 else 0, open_fee + fee
+
+    def update_market_values(self, current_prices: Dict[str, float]):
+        """更新持倉市價（只更新 current_value，不動 entry_value）"""
+        for pos in self.positions:
+            if pos.stock_id in current_prices:
+                raw_value = pos.shares * current_prices[pos.stock_id]
+                new_value = raw_value if pos.direction == 1 else -raw_value
+                old_value = pos.current_value
+                self.industry_exposure[pos.industry] = (
+                    self.industry_exposure.get(pos.industry, 0) - old_value + new_value
+                )
+                pos.current_value = new_value
+
+
+def calculate_position_size(
+    equity: float,
+    entry_price: float,
+    atr: float,
+    stop_multiplier: float,
+    risk_per_trade: float = RISK_PER_TRADE,
+    max_position_pct: float = MAX_POSITION_PCT,
+) -> Tuple[int, float]:
+    """
+    計算倉位大小
+
+    Returns:
+        (shares, position_value)
+    """
+    stop_distance = stop_multiplier * atr
+    stop_distance_pct = stop_distance / entry_price
+    if stop_distance_pct <= 0:
+        return 0, 0
+
+    position_value = equity * risk_per_trade / stop_distance_pct
+    position_value = min(position_value, equity * max_position_pct)
+    shares = int(position_value / entry_price)
+    return max(shares, 0), shares * entry_price
+
+
+def calc_market_impact_slippage(
+    order_value: float,
+    avg_turnover_20d: float,
+    base_slippage: float = SLIPPAGE,
+    is_liquidity_shock: bool = False,
+) -> float:
+    """
+    升級為階梯式滑價與市場衝擊模型。
+    Slippage = Base Slippage + ADV Penalty + Coef * sqrt(Order Value / 20D Avg Turnover)
+
+    Args:
+        order_value: 下單金額 (TWD)
+        avg_turnover_20d: 該股 20 日日均成交金額 (TWD)
+        base_slippage: 基礎單邊滑價 (預設 0.001)
+        is_liquidity_shock: 當日是否為市場流動性枯竭日 (成交量 < 50% 均量)
+
+    Returns:
+        動態單邊滑價比例
+    """
+    if avg_turnover_20d <= 0 or order_value <= 0:
+        return base_slippage * 2.0
+
+    # 1. 階梯式流動性懲罰 (ADV Penalty)
+    adv_penalty = 0.0
+    if avg_turnover_20d < SLIPPAGE_ADV_TIER1_TURNOVER:
+        adv_penalty = SLIPPAGE_ADV_TIER1_PENALTY
+    elif avg_turnover_20d < SLIPPAGE_ADV_TIER2_TURNOVER:
+        adv_penalty = SLIPPAGE_ADV_TIER2_PENALTY
+    elif avg_turnover_20d < SLIPPAGE_ADV_TIER3_TURNOVER:
+        adv_penalty = SLIPPAGE_ADV_TIER3_PENALTY
+    elif avg_turnover_20d < SLIPPAGE_ADV_TIER4_TURNOVER:
+        adv_penalty = SLIPPAGE_ADV_TIER4_PENALTY
+
+    # 2. 市場衝擊模型 (Almgren-Chriss)
+    impact_coef = SLIPPAGE_IMPACT_COEF_SHOCK if is_liquidity_shock else SLIPPAGE_IMPACT_COEF_NORMAL
+    participation_ratio = order_value / avg_turnover_20d
+    impact = impact_coef * np.sqrt(max(0.0, participation_ratio))
+    
+    # 3. 彙總並限幅
+    total_slippage = base_slippage + adv_penalty + impact
+    return float(min(SLIPPAGE_MAX_TOTAL_CAP, total_slippage))
+
+
+
+
+def _statistical_gate(returns: pd.Series, sharpe: Optional[float]) -> Dict[str, Any]:
+    """機構級統計顯著性閘門 (2026-09-30 復活 core/backtest_score_validator.py)。
+
+    這是 core/backtest_score_validator.evaluate_institutional_backtest_gate
+    與 validate_walk_forward_efficiency 的唯一實際消費點 —— 過去它們兩個
+    全庫零呼叫, 而 facade 的註解卻宣稱「殘餘偏差由 backtest_score_validator
+    在評分報告中揭露」, 屬於文件宣稱已接線但實際未接線的假閉環。
+
+    三項誠實性約束 (防止假綠燈):
+    1. 樣本不足 (< 30 筆日報酬) 不宣稱通過, 直接回報 INSUFFICIENT_SAMPLE。
+       DSR 在短樣本下會給出虛高的顯著性。
+    2. WFE 需要 IS/OOS 分割。本函式只拿到單一 equity curve, 沒有樣本外
+       夏普, 因此 WFE **未評估** —— 不能因為「沒測」就當成「通過」。
+       報告中以 wfe_evaluated=False 明示。
+    3. num_trials=1 代表未施加多重試驗懲罰。DSR 的全部意義就是修正
+       資料窺探下的過度樂觀偏誤; 不打折的 DSR 不能宣稱達到機構標準。
+       因此 verdict 會附帶明確警告。
+    """
+    try:
+        from core.backtest_score_validator import (
+            evaluate_institutional_backtest_gate,
+        )
+    except Exception as exc:
+        return {"gate_passed": False, "wfe_evaluated": False,
+                "verdict": f"[GATE_UNAVAILABLE] 無法載入統計閘門: {exc}"}
+
+    n = int(len(returns))
+    MIN_SAMPLES = 30
+    if n < MIN_SAMPLES:
+        return {
+            "gate_passed": False,
+            "wfe_evaluated": False,
+            "dsr_evaluated": False,
+            "institutional_grade": False,
+            "sample_size": n,
+            "verdict": (f"[GATE_INSUFFICIENT_SAMPLE] 僅 {n} 筆日報酬 "
+                        f"(< {MIN_SAMPLES}), 樣本不足無法做統計顯著性推論。"
+                        f"請延長回測區間; 不要把此結果當成通過。"),
+        }
+
+    if sharpe is None or not np.isfinite(sharpe):
+        return {
+            "gate_passed": False,
+            "dsr_evaluated": False,
+            "wfe_evaluated": False,
+            "institutional_grade": False,
+            "sample_size": n,
+            "verdict": "[GATE_UNDEFINED_METRIC] 報酬標準差為零或無效，無法評估 Sharpe/DSR。",
+        }
+
+    num_trials = 1
+    res = evaluate_institutional_backtest_gate(
+        returns=[float(x) for x in returns],
+        num_trials=num_trials,
+        in_sample_sharpe=None,       # 無 OOS 分割 -> 不評估 WFE
+        out_of_sample_sharpe=None,
+    )
+    dsr = res.get("dsr_result") or {}
+    warnings = [
+        "WFE 未評估 (本路徑無 IS/OOS 分割); 閘門僅覆蓋 DSR 單一面向",
+        "num_trials=1, 未施加多重試驗懲罰; 若參數曾經反覆調優, 請以實際"
+        "試驗次數重新評估, 否則 DSR 會系統性高估顯著性",
+    ]
+    return {
+        "gate_passed": bool(res.get("gate_passed")),
+        "dsr_evaluated": True,
+        "wfe_evaluated": False,
+        "sample_size": n,
+        "num_trials": num_trials,
+        "psr": dsr.get("psr"),
+        "dsr": dsr.get("dsr"),
+        "dsr_passed": dsr.get("pass_dsr"),
+        "false_discovery_risk": dsr.get("false_discovery_risk"),
+        "validator_observed_sharpe": dsr.get("observed_sharpe"),
+        "engine_observed_sharpe": round(float(sharpe), 4),
+        "institutional_grade": False,
+        "verdict": res.get("verdict"),
+        "caveats": warnings,
+    }
+
+
+def compute_backtest_metrics(equity_curve: pd.DataFrame) -> Dict:
+    """從 equity curve 計算回測指標 (含 Pain Index, Omega Ratio, CVaR_95)"""
+    if equity_curve.empty or "daily_return" not in equity_curve.columns:
+        return {"total_trades": 0}
+
+    returns = equity_curve["daily_return"].dropna()
+    if len(returns) < 2:
+        return {"total_trades": 0}
+
+    trading_days = 252
+    cum_ret = (1 + returns).prod()
+    annualized_return = cum_ret ** (trading_days / len(returns)) - 1
+    return_std = float(returns.std())
+    sharpe = (
+        float(returns.mean()) / return_std * np.sqrt(trading_days)
+        if returns.nunique(dropna=True) > 1 and np.isfinite(return_std) and return_std > 0
+        else None
+    )
+    downside_returns = returns[returns < 0]
+    downside_std = float(downside_returns.std()) if len(downside_returns) > 1 else float("nan")
+    sortino = (
+        float(returns.mean()) / downside_std * np.sqrt(trading_days)
+        if downside_returns.nunique(dropna=True) > 1 and np.isfinite(downside_std) and downside_std > 0
+        else None
+    )
+
+    cum = equity_curve["total_equity"]
+    running_max = cum.cummax()
+    drawdown = (cum - running_max) / running_max
+    max_dd = drawdown.min()
+    calmar = annualized_return / abs(max_dd) if max_dd != 0 else None
+
+    # 痛苦指數 (Pain Index) = 平均回撤幅度
+    pain_index = float(abs(drawdown.mean()))
+
+    # Omega 比率 (門檻為無風險日利率 —— SSOT 來源, 不再硬編 1.5%/252)
+    rf_daily = RISK_FREE_RATE / TRADING_DAYS_PER_YEAR
+    gains = (returns[returns > rf_daily] - rf_daily).sum()
+    losses = (rf_daily - returns[returns < rf_daily]).sum()
+    omega = float(gains / losses) if losses > 0 else 999.0
+
+    # CVaR (95% 條件風險值)
+    var_95 = np.percentile(returns, 5)
+    cvar_95 = float(abs(returns[returns <= var_95].mean()))
+
+    trades_metrics = {
+        "annualized_return": round(annualized_return * 100, 2),
+        "sharpe": round(sharpe, 2) if sharpe is not None else None,
+        "sortino": round(sortino, 2) if sortino is not None else None,
+        "calmar": round(calmar, 2) if calmar is not None else None,
+        "max_drawdown": round(max_dd * 100, 2),
+        "pain_index": round(pain_index * 100, 2),
+        "omega_ratio": round(omega, 2),
+        "cvar_95_pct": round(cvar_95 * 100, 2),
+        "cum_return": round((cum_ret - 1) * 100, 2),
+        "daily_return_mean": round(returns.mean() * 100, 4),
+        "daily_return_std": round(returns.std() * 100, 2),
+        "statistical_gate": _statistical_gate(returns, sharpe),
+    }
+    return trades_metrics
+
+
+
+# ==================================================================
+# 回測主迴圈
+# ==================================================================
+
+@dataclass
+class Trade:
+    """完成的交易紀錄"""
+    stock_id: str
+    entry_date: str
+    entry_price: float
+    exit_date: str
+    exit_price: float
+    shares: int
+    direction: int
+    period: str
+    industry: str
+    pnl_pct: float
+    pnl_net: float
+    exit_reason: str
+    hold_days: int
+    regime_at_entry: str = ""
+    costs: float = 0.0          # 本筆交易摩擦成本（手續費+證交稅+固定/動態滑價，NTD）
+    slippage_pct: float = 0.0   # 本筆交易進出場動態滑價比例合計（小數）
+
+
+@dataclass
+class BacktestResult:
+    """回測結果"""
+    config: BacktestConfig
+    equity_curve: pd.DataFrame
+    trades: List[Trade]
+    metrics: Dict
+    open_positions: int
+
+
+def run_backtest(
+    config: BacktestConfig,
+    signals_df: pd.DataFrame,
+    price_data: Dict[str, pd.DataFrame],
+    regime_at_date: Optional[Dict[str, str]] = None,
+) -> BacktestResult:
+    """
+    組合層級回測主迴圈。
+
+    Args:
+        config: 回測設定
+        signals_df: 訊號表，必須包含欄位:
+            stock_id, signal_date, period, direction,
+            entry_price, stop_price, atr, confidence, industry
+        price_data: {stock_id: DataFrame(date, open, high, low, close, volume)}
+            每檔股票的完整日線資料
+        regime_at_date: {date_str: regime_str} 每日市場環境（選用）
+
+    Returns:
+        BacktestResult
+    """
+    portfolio = Portfolio(config)
+    trades: List[Trade] = []
+    pending_entries: List[Dict] = []
+    # [DEBUG] 進場拒絕原因計數（診斷用，診斷完畢後移除）
+    import collections
+    _DBG_REJECT.clear()
+    _DBG_DIR.clear()
+    _DBG_SKIP.clear()
+
+    if signals_df.empty:
+        return BacktestResult(
+            config=config,
+            equity_curve=pd.DataFrame(),
+            trades=[],
+            metrics={"total_trades": 0},
+            open_positions=0,
+        )
+
+    # 統一價格資料的 date 欄為 "YYYY-MM-DD" 字串，與 signal_date 一致，
+    # 避免「字串 vs Timestamp」型別混合造成比較錯誤（如 '>' not supported）。
+    # 僅取代 date 欄，其餘價格欄位不變；以 .assign() 產生副本，不污染呼叫端資料。
+    price_data = {
+        sid: df.assign(date=pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d"))
+        for sid, df in price_data.items()
+        if "date" in df.columns
+    }
+
+    # 防禦性時態正規化：強制 price_data 與 signals_df 的日期統一為 "YYYY-MM-DD" 字串格式，
+    # 杜絕 Timestamp 與 str 跨型別比對失真導致訊號被全數靜默丟棄 (Empty Daily Signals)
+    if not signals_df.empty and "signal_date" in signals_df.columns:
+        signals_df["signal_date"] = signals_df["signal_date"].astype(str).str[:10]
+
+    for sid, pdf in price_data.items():
+        if not pdf.empty and "date" in pdf.columns:
+            if not isinstance(pdf["date"].iloc[0], str):
+                pdf["date"] = pd.to_datetime(pdf["date"]).dt.strftime("%Y-%m-%d")
+
+    signals_df = signals_df.sort_values("signal_date").reset_index(drop=True)
+    if config.start_date:
+        signals_df = signals_df[signals_df["signal_date"] >= config.start_date].copy()
+    if config.end_date:
+        signals_df = signals_df[signals_df["signal_date"] <= config.end_date].copy()
+
+    all_dates_set = set()
+    for pdf in price_data.values():
+        all_dates_set.update(pdf["date"].tolist())
+    all_dates = sorted(list(all_dates_set))
+    if config.start_date:
+        all_dates = [d for d in all_dates if d >= config.start_date]
+    if config.end_date:
+        all_dates = [d for d in all_dates if d <= config.end_date]
+
+    for current_date in all_dates:
+        daily_signals = signals_df[signals_df["signal_date"] == current_date]
+        # 1. 處理前一日掛單的 T+1 進場（僅使用截至 current_date 的報價，避免前視偏差）
+        if config.entry_mode in ("T1_open", "T1_open_slippage", "T1_pullback_limit"):
+            remaining_pending = []
+            for pending in pending_entries:
+                stock_id = pending["stock_id"]
+                _DBG_DIR[pending["direction"]] += 1
+                if stock_id not in price_data:
+                    _DBG_REJECT["no_price_data"] += 1
+                    remaining_pending.append(pending)
+                    continue
+                pdf = price_data[stock_id]
+                # 取「訊號日之後、且不晚於今日」的第一個交易日為進場日；
+                # 若尚未到可進場日（如停牌），保留掛單待下一個交易日，避免用未來報價進場
+                next_day_rows = pdf[
+                    (pdf["date"] > pending["signal_date"]) & (pdf["date"] <= current_date)
+                ]
+                if next_day_rows.empty:
+                    remaining_pending.append(pending)
+                    continue
+                next_row = next_day_rows.iloc[0]
+
+                # ── T1 限價拉回撮合 (微觀結構排隊佇列與穿價撮合引擎) ──────────
+                if config.entry_mode == "T1_pullback_limit":
+                    direction = int(pending["direction"])
+                    decision_close = float(pending.get("decision_close", 0))
+                    limit_pct = 0.015  # 1.5% 拉回門檻
+                    raw_limit = decision_close * (1 - limit_pct) if direction == 1 else decision_close * (1 + limit_pct)
+
+                    from core.tick_mesh import ceil_to_tick, floor_to_tick
+                    limit_price = ceil_to_tick(raw_limit) if direction == -1 else floor_to_tick(raw_limit)
+
+                    mode = getattr(config, "limit_fill_mode", "queue_depletion")
+                    if mode == "touch":
+                        # 傳統碰價即成交 (Naive Touch Fill)
+                        hit = float(next_row["low"]) <= limit_price if direction == 1 else float(next_row["high"]) >= limit_price
+                        if hit:
+                            entry_price = limit_price
+                        else:
+                            _DBG_REJECT["pullback_not_hit"] += 1
+                            continue
+                    elif mode == "conservative":
+                        # 嚴格實質穿價 (Discrete Tick Penetration Only)
+                        from core.limit_fill_engine import LimitFillEngine
+                        res = LimitFillEngine.evaluate_single_bar_fill(
+                            limit_price=limit_price,
+                            open_price=float(next_row["open"]),
+                            high_price=float(next_row["high"]),
+                            low_price=float(next_row["low"]),
+                            close_price=float(next_row["close"]),
+                            volume=float(next_row.get("volume", 0)),
+                            is_short=(direction == -1),
+                            stop_loss=float(pending.get("stop_price", 0)) or None,
+                        )
+                        if res.is_filled and res.fill_status != "STOPPED_OUT_INTRADAY":
+                            entry_price = res.fill_price
+                        else:
+                            _DBG_REJECT["pullback_not_penetrated"] += 1
+                            continue
+                    else:
+                        # 預設：微觀結構排隊佇列消耗模型 (Queue Depletion Model)
+                        from core.limit_fill_engine import LimitFillEngine
+                        hist_20d = pdf[pdf["date"] <= pending["signal_date"]].tail(20)
+                        adv_20_sh = float(_extract_volume(hist_20d).mean()) if not hist_20d.empty else 0.0
+                        res = LimitFillEngine.evaluate_queue_depletion_fill(
+                            limit_price=limit_price,
+                            open_price=float(next_row["open"]),
+                            high_price=float(next_row["high"]),
+                            low_price=float(next_row["low"]),
+                            close_price=float(next_row["close"]),
+                            volume=float(next_row.get("volume", 0)),
+                            order_shares=1000,
+                            adv_20_shares=adv_20_sh,
+                            is_short=(direction == -1),
+                            stop_loss=float(pending.get("stop_price", 0)) or None,
+                        )
+                        if res.is_filled and res.fill_status != "STOPPED_OUT_INTRADAY":
+                            entry_price = res.fill_price
+                            if res.fill_ratio < 1.0:
+                                pending["fill_ratio"] = res.fill_ratio
+                        else:
+                            _DBG_REJECT["queue_not_depleted"] += 1
+                            continue
+                else:
+                    entry_price = float(next_row["open"])
+                # ─────────────────────────────────────────────────────────────
+
+                # 計算 20日均量與流動性枯竭狀態供動態滑價使用（與 T_close 進場路徑一致）
+                hist_20d = pdf[pdf["date"] <= pending["signal_date"]].tail(20)
+                if not hist_20d.empty:
+                    pending["avg_turnover_20d"] = (hist_20d["close"] * _extract_volume(hist_20d)).mean()
+                    next_day_row = pdf[pdf["date"] == next_row["date"]]
+                    if not next_day_row.empty:
+                        curr_vol = float(next_day_row.iloc[0]["volume"])
+                        avg_vol = hist_20d["volume"].mean()
+                        pending["is_liquidity_shock"] = (curr_vol < 0.5 * avg_vol)
+
+                if config.entry_mode == "T1_open_slippage":
+                    entry_price *= (1 + config.slippage)
+                _execute_entry(portfolio, pending, entry_price, next_row["date"], trades)
+            pending_entries = remaining_pending
+
+
+        # 策略失效主動偵測 (Circuit Breaker)
+        # [Step I] CB 週期感知：依 cb_mode 計算每週期（short/mid/long）的壓抑狀態。
+        #   - "global"（生產原狀）：所有週期共用「全交易流」單一狀態，觸發則全域壓抑。
+        #   - "per_period"（研究，Step I 評估）：各週期用自己的已平倉交易算各自狀態——
+        #     short 維持嚴格保護，mid/long 不被 short 衰減誤傷，且各自保有自己的衰減防護。
+        _CB_PERIODS = ("short", "mid", "long")
+        try:
+            from taiwan_strategy.risk.decay_monitor import DecayMonitor
+            if config.cb_mode == "per_period":
+                cb_active = {}
+                for _p in _CB_PERIODS:
+                    _pt = [t for t in trades if getattr(t, "period", "short") == _p]
+                    _st = DecayMonitor().evaluate_circuit_breaker(_pt)
+                    cb_active[_p] = config.enable_circuit_breaker and bool(_st.get("is_triggered", False))
+            else:
+                decay_status = DecayMonitor().evaluate_circuit_breaker(trades)
+                _trig = config.enable_circuit_breaker and bool(decay_status.get("is_triggered", False))
+                cb_active = {_p: _trig for _p in _CB_PERIODS}
+        except Exception:
+            cb_active = {_p: False for _p in _CB_PERIODS}
+
+        # 2. 處理當日訊號 → 進場或掛單
+        curr_regime = regime_at_date.get(current_date, "bull") if regime_at_date else "bull"
+        # [Step I] 多方壓抑依 cb_active[sig_period] 判定：每週期只看自己週期的 CB 狀態。
+        #   取代 Step H 的「單一全域狀態 + midlong_cb_exempt 豁免」（後者已定案 -72,828
+        #   有害，docs/StepH）。global 模式下所有週期同真同假，== 生產原狀。
+        for _, sig in daily_signals.iterrows():
+            sig_dir = int(sig.get("direction", 1))
+            sig_period = sig.get("period", "mid")
+            if sig_dir > 0 and cb_active.get(sig_period, cb_active.get("short", False)):
+                _DBG_SKIP["circuit_breaker_long"] += 1
+                continue
+            if curr_regime == "bear" and sig_dir > 0:
+                _DBG_SKIP["bear_long"] += 1
+                continue
+
+            stock_id = sig["stock_id"]
+            if stock_id not in price_data:
+                _DBG_SKIP["no_price_data"] += 1
+                continue
+
+            # 套用 override 參數優化（若存在）
+            raw_mult = sig.get("stop_mult", 2.0)
+            stop_mult = config.override_stop_mult if config.override_stop_mult is not None else float(raw_mult if raw_mult else 2.0)
+            if not pd.notna(stop_mult) or stop_mult <= 0:
+                stop_mult = 2.0
+
+            max_hold = config.override_max_hold if config.override_max_hold is not None else _lookup_max_hold_days(
+                sig.get("period", "mid"),
+                curr_regime,
+                direction=sig_dir,
+            )
+
+            entry_info = {
+                "stock_id": stock_id,
+                "signal_date": current_date,
+                "period": sig.get("period", "mid"),
+                "direction": sig_dir,
+                "decision_close": float(sig.get("entry_price", 0)),  # 記錄決策日收盤價
+                "stop_price": float(sig.get("stop_price", 0)),
+                "atr": float(sig.get("atr", 0)),
+                "stop_mult": stop_mult,
+                "confidence": float(sig.get("confidence", 0)),
+                "industry": sig.get("industry", ""),
+                "regime": curr_regime,
+                "max_hold_days": max_hold,
+            }
+
+
+            if config.entry_mode == "T_close":
+                # 2026-09-30: 明確警告 unfillable fill。
+                #   訊號由 current_date 當根 K 棒的完整 OHLCV 算出 (含收盤價),
+                #   此處又以同一根的收盤價成交 —— 等於假設能在看見收盤競價的同時
+                #   以該價成交。實盤不可能, 結果會系統性低估成本與滑價。
+                #   保留僅供量化「零延遲成交的理論上限」, 不得作為策略績效。
+                _T_CLOSE_WARNED.add(True)
+                logger.warning(
+                    "entry_mode='T_close' 為診斷模式: 以訊號當根 K 棒收盤價成交, "
+                    "屬 unfillable fill (訊號本身即用該根收盤價算出)。"
+                    "此結果僅供對照, 不可作為策略績效。")
+                pdf = price_data[stock_id]
+                day_rows = pdf[pdf["date"] == current_date]
+                if day_rows.empty:
+                    continue
+                
+                # 計算 20日均量與流動性枯竭狀態供滑價計算
+                hist_20d = pdf[pdf["date"] <= current_date].tail(20)
+                if not hist_20d.empty:
+                    entry_info["avg_turnover_20d"] = (hist_20d["close"] * _extract_volume(hist_20d)).mean()
+                    curr_vol = float(_extract_volume(day_rows.iloc[0]))
+                    avg_vol = _extract_volume(hist_20d).mean()
+                    entry_info["is_liquidity_shock"] = (curr_vol < 0.5 * avg_vol)
+
+                # 2026-10-10 (bugfix): 不在此 float() —— close=0/None/NaN 時
+                # 在此炸會中斷整輪；改傳原始值，由 _execute_entry 集中校驗拒單。
+                entry_price = day_rows.iloc[0]["close"]
+                _execute_entry(portfolio, entry_info, entry_price, current_date, trades)
+            else:
+                pending_entries.append(entry_info)
+
+        # 3. 檢查現有持倉的出場
+        positions_copy = list(portfolio.positions)
+        for pos in positions_copy:
+            stock_id = pos.stock_id
+            if stock_id not in price_data:
+                continue
+            pdf = price_data[stock_id]
+            if config.entry_mode != "T_close":
+                # 開盤或盤中限價進場：進場當日必須接受日內最低/最高價即時穿倉止損檢驗 (No Intrabar Stop Loss Immunity)
+                future_prices = pdf[pdf["date"] >= pos.entry_date]
+            else:
+                # 收盤價進場：進場時該根 K 棒已結束，由次日開始檢驗出場
+                future_prices = pdf[pdf["date"] > pos.entry_date]
+            if future_prices.empty:
+                # 退市與暫停交易處理：無未來價格時強制平倉 (嚴格以 <= current_date 截斷防範未來價格洩漏)
+                if current_date > pos.entry_date and pdf["date"].max() <= current_date:
+                    valid_pdf = pdf[pdf["date"] <= current_date]
+                    last_valid_price = float(valid_pdf.iloc[-1]["close"]) if not valid_pdf.empty else pos.entry_price
+# 強制平倉 (保留最後收盤價，並給予 10% 流動性折價懲罰)
+                    # 2026-09-30: 此價也進入 remove_position 的現金結算,
+                    #   必須是合法檔位 (折價方向: 多頭向下 / 空頭向上)。
+                    _forced = (last_valid_price * 0.9 if pos.direction == 1
+                               else last_valid_price * 1.1)
+                    exit_price = (_tick_align_stop(_forced, pos.entry_price,
+                                                   pos.direction)
+                                  if _forced > 0 else round(_forced, 2))
+                    exit_date = current_date
+                    pnl_net, pnl_pct, exit_fee = portfolio.remove_position(pos, exit_price, exit_date, "強制平倉 (退市/無報價)")
+                    trades.append(Trade(
+                        stock_id=stock_id,
+                        entry_date=pos.entry_date,
+                        entry_price=pos.entry_price,
+                        exit_date=exit_date,
+                        exit_price=exit_price,
+                        shares=pos.shares,
+                        direction=pos.direction,
+                        period=pos.period,
+                        industry=pos.industry,
+                        pnl_pct=round(pnl_pct * 100, 2),
+                        pnl_net=round(pnl_net, 2),
+                        exit_reason="強制平倉 (退市/無報價)",
+                        hold_days=len(pdf[(pdf["date"] > pos.entry_date) & (pdf["date"] <= exit_date)]),
+                        regime_at_entry="",
+                        costs=round(pos.entry_friction + exit_fee, 2),
+                        slippage_pct=round(pos.entry_slippage_pct, 4),
+                    ))
+                continue
+
+            exit_price, exit_date, exit_reason = _check_exit(
+                pos, future_prices, config, portfolio, trades, current_date=current_date
+            )
+            if exit_price is not None:
+                # [P0-003修復] 初始化 slippage=0.0，防止在 avg_turnover<=0 路徑下
+                # 第 662 行 pos.entry_slippage_pct + slippage 引發 UnboundLocalError。
+                slippage = 0.0
+                # 動態滑價 (賣出)
+                hist_20d = pdf[pdf["date"] <= exit_date].tail(20)
+                if not hist_20d.empty:
+                    avg_turnover = (hist_20d["close"] * _extract_volume(hist_20d)).mean()
+                    curr_vol = float(_extract_volume(hist_20d.iloc[-1]))
+                    avg_vol = _extract_volume(hist_20d).mean()
+                    is_shock = (curr_vol < 0.5 * avg_vol)
+                    
+                    if avg_turnover > 0:
+                        order_value = pos.shares * exit_price
+                        slippage = calc_market_impact_slippage(
+                            order_value, avg_turnover, config.slippage, is_liquidity_shock=is_shock
+                        )
+                        # 賣出時價格向下，空單回補價格向上
+                        _raw_exit = (exit_price * (1 - slippage)
+                                     if pos.direction == 1
+                                     else exit_price * (1 + slippage))
+                        # 2026-09-30: 出場成交價必須吸附法定檔位。
+                        #   滑價是乘法調整, 結果必然落在檔位之外; 而這個
+                        #   exit_price 直接決定 remove_position 的現金結算
+                        #   與 trade_records 記錄, 等於用一個交易所不接受的
+                        #   價格完成一筆真實的資金移動。
+                        #   方向: 賣出向下取 (floor, 不高估賣出所得),
+                        #   空單回補向上取 (ceil, 不低估回補成本)。
+                        exit_price = _tick_align_stop(_raw_exit,
+                                                      pos.entry_price,
+                                                      pos.direction) \
+                            if _raw_exit > 0 else round(_raw_exit, 2)
+
+                pnl_net, pnl_pct, exit_fee = portfolio.remove_position(
+                    pos, exit_price, exit_date, exit_reason,
+                    slippage_applied=(slippage > 0),
+                )
+                hold_days = len(pdf[(pdf["date"] > pos.entry_date) & (pdf["date"] <= exit_date)])
+                trades.append(Trade(
+                    stock_id=stock_id,
+                    entry_date=pos.entry_date,
+                    entry_price=pos.entry_price,
+                    exit_date=exit_date,
+                    exit_price=exit_price,
+                    shares=pos.shares,
+                    direction=pos.direction,
+                    period=pos.period,
+                    industry=pos.industry,
+                    pnl_pct=round(pnl_pct * 100, 2),
+                    pnl_net=round(pnl_net, 2),
+                    exit_reason=exit_reason,
+                    hold_days=hold_days,
+                    regime_at_entry="",
+                    costs=round(pos.entry_friction + exit_fee, 2),
+                    slippage_pct=round(pos.entry_slippage_pct + slippage, 4),
+                ))
+
+        # 4. 更新當日權益曲線
+        current_prices = {}
+        for pos in portfolio.positions:
+            if pos.stock_id in price_data:
+                pdf = price_data[pos.stock_id]
+                day_rows = pdf[pdf["date"] == current_date]
+                if not day_rows.empty:
+                    current_prices[pos.stock_id] = float(day_rows.iloc[0]["close"])
+
+        portfolio.update_market_values(current_prices)
+        prev_equity = portfolio.equity_curve[-1]["total_equity"] if portfolio.equity_curve else config.initial_capital
+        curr_equity = portfolio.total_equity
+        daily_return = (curr_equity - prev_equity) / prev_equity if prev_equity > 0 else 0
+
+        portfolio.equity_curve.append({
+            "date": current_date,
+            "cash": round(portfolio.cash, 2),
+            "market_value": round(portfolio.market_value, 2),
+            "total_equity": round(curr_equity, 2),
+            "daily_return": daily_return,
+            "open_positions": len(portfolio.positions),
+        })
+
+    # 5. 處理剩餘的 T+1 進場掛單（迴圈結束後，僅限於回測期間內有效日期執行，嚴禁穿越至未來）
+    last_date = all_dates[-1] if all_dates else (config.end_date or "9999-12-31")
+    if pending_entries:
+        for pending in pending_entries:
+            stock_id = pending["stock_id"]
+            if stock_id not in price_data:
+                continue
+            pdf = price_data[stock_id]
+            next_day_rows = pdf[(pdf["date"] > pending["signal_date"]) & (pdf["date"] <= last_date)]
+            if next_day_rows.empty:
+                continue
+            next_row = next_day_rows.iloc[0]
+            entry_price = float(next_row["open"])
+
+            # 計算 20日均量供動態滑價使用（與 T_close 進場路徑一致）
+            hist_20d = pdf[pdf["date"] <= pending["signal_date"]].tail(20)
+            if not hist_20d.empty:
+                pending["avg_turnover_20d"] = (hist_20d["close"] * _extract_volume(hist_20d)).mean()
+
+            if config.entry_mode == "T1_open_slippage":
+                entry_price *= (1 + config.slippage)
+            _execute_entry(portfolio, pending, entry_price, next_row["date"], trades)
+        pending_entries.clear()
+
+    # 6. 收尾：強制出場所有剩餘持倉（以回測窗口內最後一日報價結算，杜絕前視偏差）
+    for pos in list(portfolio.positions):
+        stock_id = pos.stock_id
+        if stock_id not in price_data:
+            continue
+        pdf = price_data[stock_id]
+        valid_rows = pdf[pdf["date"] <= last_date]
+        if valid_rows.empty:
+            continue
+        last_row = valid_rows.iloc[-1]
+        # 2026-09-30: 收盤價理論上已是合法檔位 (資料源保證), 但仍統一吸附
+        #   以確保「收盤價未對齊」的資料源不會污染帳務與 trade_records。
+        _last_close = float(last_row["close"])
+        exit_price = (_tick_align_stop(_last_close, pos.entry_price,
+                                       pos.direction)
+                      if _last_close > 0 else _last_close)
+        pnl_net, pnl_pct, exit_fee = portfolio.remove_position(
+            pos, exit_price, last_row["date"], "回測結束強制出場"
+        )
+        trades.append(Trade(
+            stock_id=stock_id,
+            entry_date=pos.entry_date,
+            entry_price=pos.entry_price,
+            exit_date=last_row["date"],
+            exit_price=exit_price,
+            shares=pos.shares,
+            direction=pos.direction,
+            period=pos.period,
+            industry=pos.industry,
+            pnl_pct=round(pnl_pct * 100, 2),
+            pnl_net=round(pnl_net, 2),
+            exit_reason="回測結束強制出場",
+            hold_days=len(pdf[(pdf["date"] > pos.entry_date) & (pdf["date"] <= last_date)]),
+            regime_at_entry="",
+            costs=round(pos.entry_friction + exit_fee, 2),
+            slippage_pct=round(pos.entry_slippage_pct, 4),
+        ))
+
+    # 6. 計算指標
+    equity_df = pd.DataFrame(portfolio.equity_curve)
+    base_metrics = compute_backtest_metrics(equity_df)
+    trade_metrics = _compute_trade_metrics(trades)
+    base_metrics.update(trade_metrics)
+
+    # [DEBUG] 進場拒絕原因輸出
+    print("[DEBUG] 掛單方向:", dict(_DBG_DIR))
+    print("[DEBUG] 進場拒絕原因:", dict(_DBG_REJECT))
+    print("[DEBUG] 訊號跳過原因:", dict(_DBG_SKIP))
+
+    return BacktestResult(
+        config=config,
+        equity_curve=equity_df,
+        trades=trades,
+        metrics=base_metrics,
+        open_positions=0,
+    )
+
+
+def _lookup_max_hold_days(period: str, regime: str = "", direction: int = 1) -> int:
+    """從 regime_params 查詢最大持有天數。
+
+    方向感知：放空（direction=-1）採用空頭方向專用持有期
+    SHORT_DIR_MAX_HOLD_DAYS（3~5日），與紙上單 paper_trading.py 一致，
+    使回測與生產邏輯同步（空頭 alpha 集中於短持有期）。
+    """
+    try:
+        import sys
+        from pathlib import Path
+        project_root = Path(__file__).resolve().parents[2]
+        if str(project_root) not in sys.path:
+            sys.path.insert(0, str(project_root))
+        from taiwan_strategy.config.regime_params import REGIME_BASE
+        r = REGIME_BASE.get(regime, REGIME_BASE.get("sideway", {}))
+        if int(direction) == -1:
+            return int(r.get("SHORT_DIR_MAX_HOLD_DAYS", 5))
+        return r.get("MAX_HOLD_DAYS", {}).get(period, 45)
+    except Exception:
+        return 45
+
+
+def _execute_entry(
+    portfolio: Portfolio,
+    entry_info: Dict,
+    entry_price: float,
+    entry_date: str,
+    trades: List[Trade],
+):
+    # 2026-10-10 (bugfix): 損毀報價（close=0/None/NaN；實測快取確有 null 收盤）
+    # 曾讓下方 fallback 部位計算 `int(position_value / entry_price)` 除零，
+    # 或 float(None) 在呼叫端直接中斷整輪回測。無效進場價=不可執行，直接拒單。
+    try:
+        entry_price = float(entry_price)
+        import math as _math
+        if not _math.isfinite(entry_price) or entry_price <= 0:
+            raise ValueError(f"bad entry_price {entry_price!r}")
+    except (TypeError, ValueError):
+        _DBG_REJECT["bad_entry_price"] += 1
+        return
+    # 避免重複開倉同檔股票，降低風險集中度
+    for pos in portfolio.positions:
+        if pos.stock_id == entry_info["stock_id"]:
+            _DBG_REJECT["dup_stock"] += 1
+            return
+
+    atr = entry_info.get("atr", 0)
+    stop_mult = entry_info.get("stop_mult", 2.0)
+    stop_price = entry_info.get("stop_price", 0)
+    direction = int(entry_info.get("direction", 1))
+    # 方向感知停損價：若提供 stop_mult + atr，以「實際進場價」重算，
+    # 與 paper_trading._simulate_atr_exit_v5 一致（多頭在下方、空頭在上方）。
+    # 避免 signals_df 以決策日收盤價計算的 stop_price 與 T+1 實際進場價錯位。
+    if stop_mult and stop_mult > 0 and atr and atr > 0 and entry_price > 0:
+        # 2026-09-30 修復(孤狼復活 + 下單合法性):
+        #   舊碼 `round(x, 2)` 產生的是**數學上合理但交易所非法**的價格。
+        #   台股法定跳動檔位分級: 100~500 跳 0.5、500~1000 跳 1、1000+ 跳 5。
+        #   實測 2330 進場 2575、stop_mult=3、atr=62.5:
+        #     raw = 2387.5 → round(x,2) = 2387.5, 但 2387.5 不是合法檔位
+        #     (應為 2385 或 2390), 送到交易所會被直接拒單。
+        #   台股千元以上個股佔大盤半數, 這個缺陷會讓一半的停損單無法成交。
+        #
+        #   復活 core/tick_mesh.py 的 floor_to_tick (多頭向下、空頭向上):
+        #   停損採 floor 是刻意的保守取向 —— 寧可讓停損位比理論值略低,
+        #   也不讓它因檔位吸附而變得比理論值更早觸發 (那會擴大虧損)。
+        _raw_stop = entry_price - direction * float(stop_mult) * float(atr)
+        stop_price = _tick_align_stop(_raw_stop, entry_price, direction) if _raw_stop > 0 else round(_raw_stop, 2)
+    if stop_price > 0 and entry_price > 0:
+        stop_distance = abs(entry_price - stop_price)
+        stop_distance_pct = stop_distance / entry_price
+    else:
+        stop_distance_pct = 0.05
+
+    if stop_distance_pct <= 0:
+        _DBG_REJECT["bad_stop"] += 1
+        return
+
+    # 動態部位規模計算 (Dynamic Position Sizing)
+    try:
+        from taiwan_strategy.risk.position_sizing import calc_portfolio_risk_budget_sizing
+        shares, position_value = calc_portfolio_risk_budget_sizing(
+            total_equity=portfolio.total_equity,
+            current_cash=portfolio.cash,
+            entry_price=entry_price,
+            atr=atr if atr > 0 else (entry_price * 0.02),
+            confidence_score=entry_info.get("confidence", 70.0),
+            stop_multiplier=stop_mult,
+            risk_per_trade=config_risk_per_trade(portfolio),
+            max_position_pct=portfolio.config.max_position_pct,
+            min_cash_pct=0.20
+        )
+    except Exception:
+        position_value = portfolio.total_equity * config_risk_per_trade(portfolio) / stop_distance_pct
+        position_value = min(position_value, portfolio.total_equity * portfolio.config.max_position_pct)
+        shares = int(position_value / entry_price)
+        
+    if entry_info.get("regime") == "caution":
+        shares = int(shares * 0.5)
+
+    # 微觀結構排隊佇列部分成交縮放 (Queue Depletion Partial Fill)
+    # 2026-09-30 修復 (機構不變量 I-2: 嚴禁無條件補足手數):
+    #   舊碼 shares = max(1, int(shares * fill_ratio)) 有兩個缺陷:
+    #     1. int() 截斷為 0 時仍強行買 1 股。排隊消耗模型判定「今日
+    #        幾乎吃不到單」時, 系統卻照樣建立部位 —— 這是在模擬一個
+    #        模型已明確否決的成交。
+    #     2. 1 股雖在台股 2020 起盤中零股合法, 但它與部位計算給出的
+    #        目標量能差數百倍, 等於用一個雜訊單掩蓋「此訊號今日不可執行」。
+    #   改為: 部分成交縮放到 0 就直接拒單, 記錄原因。
+    fill_ratio = float(entry_info.get("fill_ratio", 1.0))
+    if 0.0 < fill_ratio < 1.0:
+        _scaled = int(shares * fill_ratio)
+        if _scaled <= 0:
+            _DBG_REJECT["partial_fill_below_1_share"] += 1
+            return
+        shares = _scaled
+
+    if shares <= 0:
+        _DBG_REJECT["shares_zero"] += 1
+        return
+
+    # 動態市場衝擊滑價 (Market Impact Slippage)
+    avg_turnover = entry_info.get("avg_turnover_20d", 0.0)
+    entry_slippage = 0.0
+    if avg_turnover > 0:
+        is_shock = entry_info.get("is_liquidity_shock", False)
+        entry_slippage = calc_market_impact_slippage(
+            order_value=shares * entry_price, 
+            avg_turnover_20d=avg_turnover, 
+            base_slippage=portfolio.config.slippage,
+            is_liquidity_shock=is_shock
+        )
+        # 買入價格往上滑，放空價格往下滑
+        entry_price = entry_price * (1 + entry_slippage) if direction == 1 else entry_price * (1 - entry_slippage)
+
+
+    industry = entry_info.get("industry", "")
+    # 2026-10-01 修復 (硬風控上限可被檔位吸附繞過):
+    #   檔位吸附若留到建 Position 時才做, 這裡的 20% 上限檢查用的是未吸附價,
+    #   而實際建倉用的是 ceil 之後的價 -> shares * 入場價 會超出上限。
+    #   實測最差案例: base=1005, 滑價 0.5% -> raw=1010.025, ceil=1015,
+    #   shares=1980 -> 部位 2,009,700 元, 超出 2,000,000 上限達 9,700 元 (0.485%)。
+    #   1000 元以上跳 5 元, 吸附誤差最大 5 元/股 -> 高價股部位超限最明顯。
+    #   正確做法: 先吸附再檢查上限, 確保上限檢查與實際建倉用同一個價格。
+    entry_price = _tick_align_tp(entry_price, entry_price, direction)
+    if entry_price <= 0:
+        _DBG_REJECT["bad_entry_price"] += 1
+        return
+
+    max_pos_val = portfolio.total_equity * portfolio.config.max_position_pct
+    if shares * entry_price > max_pos_val:
+        shares = int(max_pos_val / entry_price)
+    if shares <= 0 or not portfolio.can_add_position(industry, shares * entry_price):
+        _DBG_REJECT["position_cap"] += 1
+        return
+
+    if direction == 1:
+        buy_cost = shares * entry_price * (1 + portfolio.config.buy_fee)
+        if buy_cost > portfolio.cash:
+            shares = int(portfolio.cash / (entry_price * (1 + portfolio.config.buy_fee)))
+            if shares <= 0:
+                return
+    else:
+        short_rate = getattr(portfolio.config, "short_margin_rate", 0.90)
+        margin_required = shares * entry_price * (short_rate + portfolio.config.sell_fee + portfolio.config.sell_tax)
+        if margin_required > portfolio.cash:
+            shares = int(portfolio.cash / (entry_price * (short_rate + portfolio.config.sell_fee + portfolio.config.sell_tax)))
+            if shares <= 0:
+                return
+
+    # 停利目標解耦 (Decouple TP from stop_mult to keep profit targets realistic)
+    # 由 regime_params 讀取 TP_MULT（TP1=2.0×ATR / TP2=4.0×ATR），
+    # 與紙上單 paper_trading._simulate_atr_exit_v5 一致，避免兩端硬編碼漂移。
+    try:
+        from taiwan_strategy.config.regime_params import REGIME_BASE
+        _regime_key = entry_info.get("regime", "sideway")
+        if _regime_key not in REGIME_BASE:
+            _regime_key = "sideway"
+        _tp_mults = REGIME_BASE.get(_regime_key, {}).get("TP_MULT", {"tp1": 2.0, "tp2": 4.0})
+        tp1_mult = float(_tp_mults.get("tp1", 2.0))
+        tp2_mult = float(_tp_mults.get("tp2", 4.0))
+    except Exception:
+        tp1_mult = 2.0
+        tp2_mult = 4.0
+    # [Step D] mid-long 賠率修復：對 mid/long 多方覆寫 TP 倍數（A/B）。
+    #   None = 沿用 regime TP_MULT（不影響 short 週期與放空）。
+    _is_mlong_long = entry_info.get("period", "mid") in ("mid", "long") and direction == 1
+    if _is_mlong_long:
+        if portfolio.config.override_midlong_tp1_mult is not None:
+            tp1_mult = float(portfolio.config.override_midlong_tp1_mult)
+        if portfolio.config.override_midlong_tp2_mult is not None:
+            tp2_mult = float(portfolio.config.override_midlong_tp2_mult)
+    # 停利目標（TP1/TP2）以 ATR 倍數計算；trailing 不在進場即預架於成本下方，
+    # 交由 _check_exit 於「已創獲利」時再啟動（避免 08-19 診斷：未獲利提前砍倉，
+    # 造成 Trailing 停損 82 筆、勝率僅 25%、淨損 -164k）。
+    if atr > 0:
+        # 2026-09-30: TP 亦須吸附法定檔位。停損已修而停利未修會造成
+        #   同一持倉兩端口徑不一致, 且 TP1 會直接作為現金出入庫價。
+        tp1 = _tick_align_tp(entry_price + direction * tp1_mult * atr,
+                             entry_price, direction)
+        tp2 = _tick_align_tp(entry_price + direction * tp2_mult * atr,
+                             entry_price, direction)
+    else:
+        tp1 = tp2 = 0.0
+    # 初始 trailing 停用（0 = 未啟動），硬停損 stop_price 仍正常運作
+    trailing = 0.0
+
+    period = entry_info.get("period", "mid")
+    max_hold = entry_info.get("max_hold_days", 0)
+
+    # 進場成交價已於上方 (施加滑價後、部位上限檢查前) 完成檔位吸附。
+    #   為何必須在上限檢查之前 (這是實質缺陷, 不是潔癖):
+    #     1. T1_open_slippage 與 calc_market_impact_slippage 都對 entry_price
+    #        做乘法調整 (entry_price *= (1 ± slippage)), 結果幾乎必然落在檔位外。
+    #     2. 這個價格會被寫進 trade_records.entry_price, 並在 paper_trading
+    #        用它模擬出場成本 —— 等於把交易所不接受的價格當成真實成本基礎。
+    #     3. 若吸附留到這裡才做, 20% 硬風控上限會用未吸附價檢查而漏判。
+    pos = Position(
+        stock_id=entry_info["stock_id"],
+        entry_date=entry_date,
+        entry_price=entry_price,
+        shares=shares,
+        entry_value=round(shares * entry_price, 2),
+        stop_price=_tick_align_stop(stop_price, entry_price, direction),
+        trailing_stop=trailing,
+        position_sizing_mult=1.0,
+        industry=industry,
+        current_value=round(shares * entry_price, 2) if direction == 1 else -round(shares * entry_price, 2),
+        direction=direction,
+        max_hold_days=max_hold,
+        peak_close=entry_price,
+        tp1_price=tp1,
+        tp1_executed=False,
+        tp2_price=tp2,
+        tp2_executed=False,
+        period=period,
+        atr=atr,
+        _orig_shares=shares,
+        entry_friction=round(shares * entry_price * (
+            (portfolio.config.buy_fee + entry_slippage) if direction == 1
+            else (portfolio.config.sell_fee + portfolio.config.sell_tax + entry_slippage)
+        ), 2),
+        entry_slippage_pct=entry_slippage,
+    )
+    portfolio.add_position(pos)
+
+
+def _check_exit(
+    pos: Position,
+    future_prices: pd.DataFrame,
+    config: BacktestConfig,
+    portfolio: Optional["Portfolio"] = None,
+    trades: Optional[List[Trade]] = None,
+    current_date: Optional[str] = None,
+) -> Tuple[Optional[float], Optional[str], Optional[str]]:
+    """
+    檢查單一持倉是否觸發出場條件。
+
+    實現 5 項修復：
+    1. max_hold_days 強制出場
+    2. 動態 trailing stop（追蹤最高/最低收盤價）
+    3. 漲跌停檢查（漲停無法賣出做多、跌停無法回補做空）
+    4. TP1 部分停利（賣出 50% 部位，移動停損至成本價）
+    5. TP2 全部停利出場
+
+    前視偏差防護：傳入 current_date 時，僅保留 <= current_date 的價格資料，
+    確保 peak_close / trailing_stop 只依賴「已發生」的價格，逐日累積而不讀取未來。
+    未傳入 current_date（回測收尾的強制出場）時則使用全部未來資料。
+    """
+    if future_prices.empty:
+        return None, None, None
+
+    if current_date is not None:
+        last_checked = getattr(pos, "_last_checked_date", None)
+        if last_checked is not None:
+            future_prices = future_prices[
+                (future_prices["date"] > last_checked) & (future_prices["date"] <= current_date)
+            ]
+        else:
+            future_prices = future_prices[future_prices["date"] <= current_date]
+        if future_prices.empty:
+            return None, None, None
+        prev_close = float(getattr(pos, "_prev_close", pos.entry_price))
+        day_count = int(getattr(pos, "_day_count", 0))
+    else:
+        prev_close = pos.entry_price
+        day_count = 0
+
+    # 兩段 trailing stop：TP1 前給寬裕空間（8%）避免被正常震盪採出；
+    # TP1 觸發後縮緊為 5% 保護已入袈獲利。
+    trailing_pct = 0.05 if pos.tp1_executed else 0.08
+    # [Step D] mid-long 賠率修復：對 mid/long 多方覆寫 trailing %（A/B）。
+    #   None = 沿用既有 0.08/0.05（不影響 short 週期與放空）。
+    if (
+        pos.period in ("mid", "long")
+        and pos.direction == 1
+        and config.override_midlong_trailing_pct is not None
+    ):
+        trailing_pct = float(config.override_midlong_trailing_pct)
+
+    for idx, row in future_prices.iterrows():
+        _tp1_done_this_bar = False
+        day_high = float(row.get("high", row.get("max", 0)))
+        day_low = float(row.get("low", row.get("min", 0)))
+        day_close = float(row["close"])
+        day_open = float(row.get("open", day_close))
+        if row["date"] > pos.entry_date:
+            day_count += 1
+
+        # 2026-10-01 / 2026-10-16: 本根 K 棒「開始時」的停損價與移動停損快照。
+        #   盤中碰撞保護與當根 day_low/day_high 檢查必須比對進本根前就存在的
+        #   停損與移動停損，不能用本根收盤 (day_close) 或 TP1 區塊在本根中途
+        #   才建立的新價位去回頭砍本根的日內低點/高點 (防止同根時間倒流)。
+        _stop_at_bar_start = pos.stop_price
+        _trailing_at_bar_start = pos.trailing_stop
+
+        # === 3. 漲跌停檢查 ===
+        if prev_close > 0:
+            change_pct = abs(day_close - prev_close) / prev_close
+            is_limit = change_pct >= 0.095  # 9.5% 近似漲跌停
+            limit_up = day_close > prev_close and is_limit
+            limit_down = day_close < prev_close and is_limit
+        else:
+            limit_up = limit_down = False
+
+        # === 3b. 開盤跳空穿透停損檢查 (Gap Down / Gap Up Stop Out) ===
+        # 若開盤價已跳空跌破停損(做多)或跳空突破停損(做空)，於開盤即刻觸發停損，杜絕盤中回彈或虛假獲利
+        if pos.direction == 1:
+            if day_open <= pos.stop_price:
+                if not limit_down:
+                    return round(day_open, 2), row["date"], "停損觸發 (開盤跳空)"
+            elif pos.trailing_stop > 0 and day_open <= pos.trailing_stop:
+                if not limit_down:
+                    return round(day_open, 2), row["date"], "Trailing stop 觸發 (開盤跳空)"
+        else:
+            if day_open >= pos.stop_price:
+                if not limit_up:
+                    return round(day_open, 2), row["date"], "停損觸發 (開盤跳空)"
+            elif pos.trailing_stop > 0 and day_open >= pos.trailing_stop:
+                if not limit_up:
+                    return round(day_open, 2), row["date"], "Trailing stop 觸發 (開盤跳空)"
+
+        # === 2. 更新 peak_close 和動態 trailing stop ===
+        if pos.direction == 1:
+            if day_close > pos.peak_close:
+                pos.peak_close = day_close
+            if pos.peak_close > pos.entry_price + (pos.atr * TRAIL_ACTIVATE_ATR):
+                floor_trailing = _tick_align_stop(
+                    pos.entry_price * (1 + ROUND_TRIP_COST),
+                    pos.entry_price, pos.direction)
+                new_trailing = _tick_align_stop(
+                    pos.peak_close * (1 - trailing_pct),
+                    pos.entry_price, pos.direction)
+                new_trailing = max(new_trailing, floor_trailing)
+                # 多頭移動停損只允許向上收緊（鎖利），絕不往下放寬
+                if pos.trailing_stop == 0 or new_trailing > pos.trailing_stop:
+                    pos.trailing_stop = new_trailing
+        else:
+            if pos.peak_close == 0 or day_close < pos.peak_close:
+                pos.peak_close = day_close
+            if pos.peak_close != 0 and pos.peak_close < pos.entry_price - (pos.atr * TRAIL_ACTIVATE_ATR):
+                ceil_trailing = _tick_align_stop(
+                    pos.entry_price * (1 - ROUND_TRIP_COST),
+                    pos.entry_price, pos.direction)
+                new_trailing = _tick_align_stop(
+                    pos.peak_close * (1 + trailing_pct),
+                    pos.entry_price, pos.direction)
+                new_trailing = min(new_trailing, ceil_trailing)
+                # 空頭移動停損只允許向下收緊（鎖利），絕不往上放寬
+                if pos.trailing_stop == 0 or new_trailing < pos.trailing_stop:
+                    pos.trailing_stop = new_trailing
+
+        # === 4. TP1 部分停利（賣出 50% 部位）===
+        if not pos.tp1_executed and pos.tp1_price > 0:
+            tp1_hit = (pos.direction == 1 and day_high >= pos.tp1_price) or \
+                      (pos.direction == -1 and day_low <= pos.tp1_price)
+            if tp1_hit:
+                sl_hit = (pos.direction == 1 and day_low <= _stop_at_bar_start) or \
+                         (pos.direction == -1 and day_high >= _stop_at_bar_start)
+                if sl_hit:
+                    if getattr(config, "intrabar_policy", "sl_first") == "sl_first":
+                        is_sl_first = True
+                    else:
+                        is_sl_first = (day_close <= day_open) if pos.direction == 1 else (day_close >= day_open)
+                        if not is_sl_first:
+                            is_sl_first = abs(day_open - _stop_at_bar_start) <= abs(day_open - pos.tp1_price)
+                    if is_sl_first:
+                        if (pos.direction == 1 and not limit_down) or (pos.direction == -1 and not limit_up):
+                            exit_p = min(_stop_at_bar_start, day_open) if pos.direction == 1 else max(_stop_at_bar_start, day_open)
+                            return round(exit_p, 2), row["date"], "停損觸發 (盤中碰撞優先)"
+                can_execute = (pos.direction == 1 and not limit_down) or \
+                              (pos.direction == -1 and not limit_up)
+                if not can_execute:
+                    _DBG_SKIP["tp1_blocked_by_limit"] += 1
+                if can_execute:
+                    pos.tp1_executed = True
+                    pos.stop_price = _tick_align_stop(
+                        pos.entry_price, pos.entry_price, pos.direction)
+                    trailing_pct = 0.05
+                    if (
+                        pos.period in ("mid", "long")
+                        and pos.direction == 1
+                        and config.override_midlong_trailing_pct is not None
+                    ):
+                        trailing_pct = float(config.override_midlong_trailing_pct)
+                    if portfolio is not None and trades is not None and pos.shares > 1:
+                        partial_shares = pos.shares // 2
+                        if partial_shares > 0:
+                            frac = partial_shares / pos.shares
+                            cost_per_share = pos.entry_value / pos.shares if pos.shares > 0 else 0
+                            partial_cost = cost_per_share * partial_shares
+                            partial_exit_value = partial_shares * pos.tp1_price
+                            partial_open_fee = getattr(pos, "_open_fee", 0.0) * frac
+                            pos._open_fee = getattr(pos, "_open_fee", 0.0) - partial_open_fee
+                            if pos.direction == 1:
+                                fee = partial_exit_value * (config.sell_fee + config.sell_tax + config.slippage)
+                                pnl_net = partial_exit_value - partial_cost - partial_open_fee - fee
+                                portfolio.cash += partial_exit_value - fee
+                            else:
+                                partial_margin = pos.locked_margin * frac
+                                pos.locked_margin -= partial_margin
+                                fee = partial_exit_value * (config.buy_fee + config.slippage)
+                                pnl_net = partial_cost - partial_exit_value - partial_open_fee - fee
+                                portfolio.cash += partial_margin + (partial_cost - partial_exit_value) - fee
+                            pos.shares -= partial_shares
+                            pos.entry_value = round(cost_per_share * pos.shares, 2)
+                            remaining_value = pos.shares * day_close
+                            old_current = pos.current_value
+                            pos.current_value = remaining_value if pos.direction == 1 else -remaining_value
+                            portfolio.industry_exposure[pos.industry] = (
+                                portfolio.industry_exposure.get(pos.industry, 0) - old_current + pos.current_value
+                            )
+                            trades.append(Trade(
+                                stock_id=pos.stock_id,
+                                entry_date=pos.entry_date,
+                                entry_price=pos.entry_price,
+                                exit_date=row["date"],
+                                exit_price=pos.tp1_price,
+                                shares=partial_shares,
+                                direction=pos.direction,
+                                period=pos.period,
+                                industry=pos.industry,
+                                pnl_pct=round(pnl_net / partial_cost * 100, 2) if partial_cost > 0 else 0,
+                                pnl_net=round(pnl_net, 2),
+                                exit_reason="TP1 部分停利",
+                                hold_days=day_count,
+                                costs=round(partial_open_fee + fee, 2),
+                                slippage_pct=0.0,
+                            ))
+                    _tp1_done_this_bar = True
+
+        # === 4b. TP2 全部停利出場 ===
+        if not pos.tp2_executed and pos.tp2_price > 0:
+            tp2_hit = (pos.direction == 1 and day_high >= pos.tp2_price) or \
+                      (pos.direction == -1 and day_low <= pos.tp2_price)
+            if tp2_hit:
+                _orig_stop_for_collision = _stop_at_bar_start
+                sl_hit = (pos.direction == 1 and day_low <= _orig_stop_for_collision) or \
+                         (pos.direction == -1 and day_high >= _orig_stop_for_collision)
+                if sl_hit:
+                    if getattr(config, "intrabar_policy", "sl_first") == "sl_first":
+                        is_sl_first = True
+                    else:
+                        is_sl_first = (day_close <= day_open) if pos.direction == 1 else (day_close >= day_open)
+                        if not is_sl_first:
+                            is_sl_first = abs(day_open - _orig_stop_for_collision) <= abs(day_open - pos.tp2_price)
+                    if is_sl_first:
+                        if (pos.direction == 1 and not limit_down) or (pos.direction == -1 and not limit_up):
+                            exit_p = (min(_orig_stop_for_collision, day_open)
+                                      if pos.direction == 1
+                                      else max(_orig_stop_for_collision, day_open))
+                            return round(exit_p, 2), row["date"], "停損觸發 (盤中碰撞優先)"
+                if pos.direction == 1 and limit_down:
+                    _DBG_SKIP["tp2_blocked_by_limit"] += 1
+                    pass
+                elif pos.direction == -1 and limit_up:
+                    _DBG_SKIP["tp2_blocked_by_limit"] += 1
+                    pass
+                else:
+                    pos.tp2_executed = True
+                    return round(pos.tp2_price, 2), row["date"], "TP2 停利出場"
+
+        # === 4c. 停滯出場（B3）：短期多方單長期浮虧，於 max_hold 前提前認錯 ===
+        if (
+            config.stall_exit_enabled
+            and pos.direction == 1
+            and pos.period == "short"
+            and day_count >= config.stall_exit_day
+            and not pos.tp1_executed
+        ):
+            unreal_pct = (day_close - pos.entry_price) / pos.entry_price * 100
+            if unreal_pct <= config.stall_exit_pnl_pct:
+                if pos.direction == 1 and limit_down:
+                    pass
+                else:
+                    return round(day_close, 2), row["date"], "停滯出場"
+
+        # === 檢查停損和 trailing stop (優先於持有期滿，落實穿倉風控鐵律) ===
+        if not _tp1_done_this_bar:
+            if pos.direction == 1:
+                if day_low <= _stop_at_bar_start:
+                    if limit_down:
+                        pass
+                    else:
+                        exit_p = min(_stop_at_bar_start, day_open)
+                        return round(exit_p, 2), row["date"], "停損觸發"
+                if _trailing_at_bar_start > 0 and day_low <= _trailing_at_bar_start:
+                    if limit_down:
+                        pass
+                    else:
+                        exit_p = min(_trailing_at_bar_start, day_open)
+                        return round(exit_p, 2), row["date"], "Trailing stop 觸發"
+            else:
+                if day_high >= _stop_at_bar_start:
+                    if limit_up:
+                        pass
+                    else:
+                        exit_p = max(_stop_at_bar_start, day_open)
+                        return round(exit_p, 2), row["date"], "停損觸發"
+                if _trailing_at_bar_start > 0 and day_high >= _trailing_at_bar_start:
+                    if limit_up:
+                        pass
+                    else:
+                        exit_p = max(_trailing_at_bar_start, day_open)
+                        return round(exit_p, 2), row["date"], "Trailing stop 觸發"
+
+        # === 1. max_hold_days 強制出場 (無穿倉時方依持有期滿結算) ===
+        if pos.max_hold_days > 0 and day_count >= pos.max_hold_days:
+            if pos.direction == 1 and limit_down:
+                pass
+            elif pos.direction == -1 and limit_up:
+                pass
+            else:
+                return round(day_close, 2), row["date"], f"持有期滿 ({pos.max_hold_days}天)"
+
+        prev_close = day_close
+        if current_date is not None:
+            pos._last_checked_date = row["date"]
+            pos._prev_close = prev_close
+            pos._day_count = day_count
+
+    if current_date is not None:
+        return None, None, None
+
+    last = future_prices.iloc[-1]
+    return round(float(last["close"]), 2), last["date"], "到期出場"
+
+
+def _compute_trade_metrics(trades: List[Trade]) -> Dict:
+    """從交易紀錄計算績效指標"""
+    if not trades:
+        return {"total_trades": 0, "win_rate_pct": 0, "profit_factor": 0}
+
+    pnls = [t.pnl_net for t in trades]
+    wins = [p for p in pnls if p > 0]
+    losses = [p for p in pnls if p < 0]
+    total_win = sum(wins)
+    total_loss = abs(sum(losses))
+
+    return {
+        "total_trades": len(trades),
+        "win_rate_pct": round(len(wins) / len(trades) * 100, 1),
+        "profit_factor": round(total_win / total_loss, 2) if total_loss > 0 else float("inf"),
+        "avg_win": round(total_win / len(wins), 2) if wins else 0,
+        "avg_loss": round(total_loss / len(losses), 2) if losses else 0,
+        "avg_hold_days": round(sum(t.hold_days for t in trades) / len(trades), 1),
+        "total_pnl": round(sum(pnls), 2),
+    }
+
+
+def config_risk_per_trade(portfolio: Portfolio) -> float:
+    """取得 portfolio 的 risk_per_trade"""
+    return portfolio.config.risk_per_trade

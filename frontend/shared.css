@@ -1,0 +1,149 @@
+/* ============================================================
+   shared.css — vip.html 與 index.html 共用的設計 token 與基礎樣式
+   兩頁面各自 <link> 本檔，避免重複維護。
+   主題機制：html[data-theme="light"]，持久化 localStorage['dash_theme']
+   ============================================================ */
+
+:root{
+  /* === 深色主題（預設） === */
+  --bg:            #0d1117;
+  --bg-raised:     #161b22;
+  --bg-panel:      #21262d;
+  --bg-panel-hover:#30363d;
+  --line:          #30363d;
+  --line-soft:     #21262d;
+  --text:          #c9d1d9;
+  --text-bright:   #ffffff;
+  --text-mid:      #8b949e;
+  --text-dim:      #6e7681;
+  --gold:          #d2a8ff;
+  --gold-dim:      #8957e5;
+
+  /* 市場語意 — 台股紅漲綠跌 */
+  --market-up:     #e5484d;
+  --market-up-bg:  rgba(229,72,77,0.15);
+  --market-down:   #30a46c;
+  --market-down-bg:rgba(48,164,108,0.15);
+  --gain:          var(--market-up);
+  --gain-bg:       var(--market-up-bg);
+  --loss:          var(--market-down);
+  --loss-bg:       var(--market-down-bg);
+
+  /* 操作語意 */
+  --action-buy:    #3b82f6;
+  --action-buy-bg: rgba(59,130,246,0.15);
+  --action-stop:   #e5484d;
+  --action-stop-bg:rgba(229,72,77,0.15);
+  --action-target: #8b5cf6;
+  --action-target-bg:rgba(139,92,246,0.15);
+
+  --warn:          #d29922;
+  --warn-bg:       rgba(210,153,34,0.15);
+  --crit:          #e5484d;
+  --shadow-card:   0 8px 24px rgba(0,0,0,0.4);
+
+  /* 字型 */
+  --display: 'Space Grotesk', 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --body:    'Inter', 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --mono:    'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* === 淺色主題 === */
+html[data-theme="light"]{
+  --bg:            #f6f6f6;
+  --bg-raised:     #ffffff;
+  --bg-panel:      #ffffff;
+  --bg-panel-hover:#eef3f9;
+  --line:          #e9eaed;
+  --line-soft:     #f0f2f5;
+  --text:          #23272e;
+  --text-bright:   #14161a;
+  --text-mid:      #5a6270;
+  --text-dim:      #8a93a2;
+  --gold:          #7c3aed;
+  --gold-dim:      #a78bfa;
+  --market-up:     #d32f2f;
+  --market-up-bg:  rgba(211,47,47,0.10);
+  --market-down:   #2f9e5b;
+  --market-down-bg:rgba(47,158,91,0.10);
+  --action-buy:    #2563eb;
+  --action-buy-bg: rgba(37,99,235,0.10);
+  --action-stop:   #d32f2f;
+  --action-stop-bg:rgba(211,47,47,0.10);
+  --action-target: #7c3aed;
+  --action-target-bg:rgba(124,58,237,0.10);
+  --warn:          #d97706;
+  --warn-bg:       rgba(217,119,6,0.10);
+  --crit:          #d32f2f;
+  --shadow-card:   0 4px 16px rgba(20,22,26,0.08);
+}
+
+/* ===== Reset ===== */
+*{ box-sizing:border-box; margin:0; padding:0; }
+html{ -webkit-font-smoothing:antialiased; scroll-behavior:smooth; }
+body{
+  background:var(--bg);
+  color:var(--text);
+  font-family:var(--body);
+  font-size:14px;
+  line-height:1.5;
+}
+::selection{ background:var(--gold-dim); color:var(--text); }
+a{ color:inherit; text-decoration:none; }
+button{ font-family:inherit; cursor:pointer; }
+
+/* ===== 共用工具類 ===== */
+.mono{ font-family:var(--mono); font-variant-numeric:tabular-nums; }
+.eyebrow{
+  font-family:var(--mono);
+  font-size:10.5px;
+  letter-spacing:.14em;
+  text-transform:uppercase;
+  color:var(--text-dim);
+}
+
+/* ===== Top status bar ===== */
+.statusbar{
+  position:sticky; top:0; z-index:40;
+  background: color-mix(in srgb, var(--bg-raised) 85%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom:1px solid var(--line);
+  padding:12px 28px;
+  display:flex; align-items:center; justify-content:space-between;
+  flex-wrap:wrap; gap:10px 24px;
+  box-shadow: 0 4px 20px rgba(0,0,0,0.2);
+}
+.statusbar-left{ display:flex; align-items:center; gap:22px; flex-wrap:wrap; }
+.brand{
+  font-family:var(--display); font-weight:700; font-size:16px;
+  letter-spacing:.02em; color:var(--text-bright); display:flex; align-items:center; gap:9px;
+}
+.brand .mark{
+  width:10px; height:10px; background:var(--gold); border-radius:2px;
+  transform:rotate(45deg); flex:none;
+  box-shadow: 0 0 10px var(--gold-dim);
+}
+.meta-item{ display:flex; flex-direction:column; gap:2px; }
+.meta-item .k{ font-family:var(--mono); font-size:10px; letter-spacing:.1em; color:var(--text-dim); text-transform:uppercase; }
+.meta-item .v{ font-family:var(--mono); font-size:12.5px; color:var(--text-mid); }
+
+/* ===== 狀態燈 ===== */
+.lights{ display:flex; align-items:center; gap:16px; }
+.light{ display:flex; align-items:center; gap:6px; }
+.dot{ width:8px; height:8px; border-radius:50%; flex:none; box-shadow:0 0 0 2px var(--bg-raised); transition: all 0.3s ease;}
+.dot.on-gain{ background:var(--gain); box-shadow: 0 0 8px var(--gain); }
+.dot.on-warn{ background:var(--warn); box-shadow: 0 0 8px var(--warn); }
+.dot.on-crit{ background:var(--crit); box-shadow: 0 0 8px var(--crit); }
+.light .label{ font-family:var(--mono); font-size:11px; color:var(--text-mid); white-space:nowrap; }
+
+/* ===== 主題切換按鈕 ===== */
+.theme-toggle{
+  display:inline-flex; align-items:center; gap:6px;
+  background:var(--bg-panel); border:1px solid var(--line);
+  color:var(--text-mid); font-family:var(--body); font-size:12px;
+  padding:6px 12px; border-radius:20px; cursor:pointer;
+  transition: all .2s ease; white-space:nowrap;
+}
+.theme-toggle:hover{ background:var(--bg-panel-hover); color:var(--text-bright); border-color:var(--text-dim); }
+.theme-toggle .theme-icon{ font-size:13px; line-height:1; }

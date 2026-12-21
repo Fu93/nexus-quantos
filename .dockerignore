@@ -1,0 +1,56 @@
+# Nexus QuantOS Docker Ignore Specification
+# Version: 2026-10-03
+
+# Version control & IDE
+.git
+.gitignore
+.github
+.trae
+.freebuff
+.idea
+.vscode
+*.swp
+*.swo
+
+# Python artifacts & bytecode
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache
+.coverage
+htmlcov
+coverage.xml
+coverage.json
+.mypy_cache
+.ruff_cache
+
+# Large local databases & transient caches
+*.db
+*.db-wal
+*.db-shm
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/tw_cache
+data/chip_cache
+price_cache
+scratch
+_archive
+_retired_bak
+tools/pyc_backup
+
+# Node & Frontend dependencies/build caches
+node_modules
+frontend/app/node_modules
+frontend/dist
+
+# Operational logs & backups
+logs/*.log
+logs/*.txt
+*.log
+
+# Temp files
+*.tmp
+*.bak
+*~

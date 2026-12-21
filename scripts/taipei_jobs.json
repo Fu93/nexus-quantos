@@ -1,0 +1,96 @@
+{
+  "timezone": "Asia/Taipei",
+  "note": "anchor_local is the Windows Task Scheduler start time on this GMT/BST host. The wrapper waits until target (Asia/Taipei); set the trigger at anchor_local so it always starts before target in both GMT and BST.",
+  "jobs": {
+    "premarket": {
+      "task_name": "TW_Premarket_0030UK",
+      "target": "08:30",
+      "anchor_local": "00:00",
+      "days": "mon-fri",
+      "command": ["cron_runner.py", "premarket"],
+      "catch_up_minutes": 90,
+      "description": "盤前情報晨報"
+    },
+    "intraday_am": {
+      "task_name": "TW_Intraday_0255UK",
+      "target": "09:55",
+      "anchor_local": "01:00",
+      "days": "mon-fri",
+      "command": ["cron_runner.py", "intraday"],
+      "catch_up_minutes": 30,
+      "description": "盤中進場區提醒 (早盤)"
+    },
+    "intraday_pm": {
+      "task_name": "TW_Intraday_0425UK",
+      "target": "12:25",
+      "anchor_local": "03:00",
+      "days": "mon-fri",
+      "command": ["cron_runner.py", "intraday"],
+      "catch_up_minutes": 30,
+      "description": "盤中進場區提醒 (午盤)"
+    },
+    "twse": {
+      "task_name": "TW_Dashboard_1435",
+      "target": "14:35",
+      "anchor_local": "05:00",
+      "days": "mon-fri",
+      "command": ["cron_runner.py", "twse"],
+      "catch_up_minutes": 600,
+      "description": "台股每日同步 + 深度整合總覽"
+    },
+    "fund": {
+      "task_name": "TW_FundRefresh_1030UK",
+      "target": "17:30",
+      "anchor_local": "08:00",
+      "days": "mon-fri",
+      "command": ["pipelines/refresh_fund_daily.py"],
+      "catch_up_minutes": 240,
+      "description": "台股財務資料補抓"
+    },
+    "taifex_options_sync": {
+      "task_name": "TW_TAIFEXOptions_1810",
+      "target": "18:10",
+      "anchor_local": "09:00",
+      "days": "mon-fri",
+      "command": ["cron_runner.py", "taifex_options_sync"],
+      "catch_up_minutes": 600,
+      "description": "TAIFEX 選擇權日結算同步"
+    },
+    "crypto_0830": {
+      "task_name": "Crypto_0830",
+      "target": "08:30",
+      "anchor_local": "00:00",
+      "days": "daily",
+      "command": ["cron_runner.py", "crypto"],
+      "catch_up_minutes": 180,
+      "description": "加密合約掃描 (早)"
+    },
+    "crypto_1430": {
+      "task_name": "Crypto_1430",
+      "target": "14:30",
+      "anchor_local": "05:00",
+      "days": "daily",
+      "command": ["cron_runner.py", "crypto"],
+      "catch_up_minutes": 180,
+      "description": "加密合約掃描 (午)"
+    },
+    "crypto_2230": {
+      "task_name": "Crypto_2230",
+      "target": "22:30",
+      "anchor_local": "13:00",
+      "days": "daily",
+      "command": ["cron_runner.py", "crypto"],
+      "catch_up_minutes": 180,
+      "description": "加密合約掃描 (晚)"
+    },
+    "weekly": {
+      "task_name": "Crypto_Weekly_1800",
+      "target": "18:00",
+      "anchor_local": "08:00",
+      "days": "fri",
+      "command": ["cron_runner.py", "weekly"],
+      "catch_up_minutes": 720,
+      "description": "加密前向驗證週報"
+    }
+  }
+}

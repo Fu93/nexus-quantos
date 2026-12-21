@@ -1,0 +1,327 @@
+# 量化系統 SQLite 資料庫結構綱要手冊 (Database Schema DDL)
+
+> 自動生成並嚴格核對倉庫內 `data/*.db` 中所有正式資料表與視圖。
+> 供系統架構審計、新模組開發、數據工程與線上排障速查。
+
+---
+
+## 資料庫總覽 (Database Overview)
+
+| 資料庫檔名 | 表格清單 (Tables) | 核心職責 | 更新頻率 |
+|---|---|---|---|
+| `_v2_int_test.db` | `crypto_sig` | 本地量化數據存儲 | 盤中/盤後 |
+| `crypto_sig_hist.db` | `hist_scorestudy`, `hist_sig` | 本地量化數據存儲 | 盤中/盤後 |
+| `crypto_signals.db` | `crypto_break_events`, `crypto_ethbtc_research`, `crypto_sig` | 本地量化數據存儲 | 盤中/盤後 |
+| `institutional.db` | `institutional_daily`, `margin_daily`, `market_breadth_daily`, `regulatory_status`, `taifex_macro_daily`, `tdcc_distribution` | 本地量化數據存儲 | 盤中/盤後 |
+| `market_data.db` | `broker_branch_daily`, `institutional_daily`, `market` | 本地量化數據存儲 | 盤中/盤後 |
+| `research_trend_end.db` | `pool_snapshot`, `trend_end_samples` | 本地量化數據存儲 | 盤中/盤後 |
+| `run_history.db` | `run_history` | 本地量化數據存儲 | 盤中/盤後 |
+| `signals.db` | `signals` | 本地量化數據存儲 | 盤中/盤後 |
+| `universe.db` | `pool` | 本地量化數據存儲 | 盤中/盤後 |
+
+---
+
+## 詳細資料表綱要 (Table DDL Specifications)
+
+### `_v2_int_test.db`
+
+#### 資料表：`crypto_sig`
+
+```sql
+CREATE TABLE crypto_sig(ts TEXT,symbol TEXT,score REAL,price REAL,entry_low REAL,entry_high REAL,liq_long REAL,liq_short REAL,funding REAL,regime TEXT,struct REAL,direction TEXT,stop REAL,target REAL,side_score REAL,gen_ver TEXT,rsi REAL,adx REAL,vote REAL,longshort REAL,oi_chg REAL,rsi4 REAL,vote4 REAL);
+```
+
+### `crypto_sig_hist.db`
+
+#### 資料表：`hist_scorestudy`
+
+```sql
+CREATE TABLE hist_scorestudy (
+        ts TEXT,symbol TEXT,source TEXT,direction TEXT,regime TEXT,
+        score REAL,short_score REAL,main_dir TEXT,
+        entry_low REAL,entry_high REAL,stop REAL,target REAL,
+        result TEXT,ret_pct REAL,rsi REAL,adx REAL,vote REAL,struct REAL,
+        rsi4 REAL,vote4 REAL,longshort REAL,funding REAL,oi REAL, rule_ver TEXT DEFAULT 'sl1.5');
+```
+
+#### 資料表：`hist_sig`
+
+```sql
+CREATE TABLE hist_sig (
+        ts TEXT,symbol TEXT,source TEXT,direction TEXT,regime TEXT,
+        entry_low REAL,entry_high REAL,stop REAL,target REAL,
+        result TEXT,ret_pct REAL,rsi REAL,adx REAL,vote REAL,struct REAL);
+```
+
+### `crypto_signals.db`
+
+#### 資料表：`crypto_break_events`
+
+```sql
+CREATE TABLE crypto_break_events (
+            ts TEXT, symbol TEXT, etype TEXT, UNIQUE(ts,symbol,etype));
+```
+
+#### 資料表：`crypto_ethbtc_research`
+
+```sql
+CREATE TABLE crypto_ethbtc_research(
+  ts TEXT,
+  symbol TEXT,
+  score REAL,
+  price REAL,
+  entry_low REAL,
+  entry_high REAL,
+  liq_long REAL,
+  liq_short REAL,
+  funding REAL,
+  regime TEXT,
+  struct REAL,
+  direction TEXT,
+  stop,
+  target,
+  side_score,
+  gen_ver TEXT,
+  rsi REAL,
+  adx REAL,
+  vote REAL,
+  longshort REAL,
+  oi_chg REAL,
+  rsi4 REAL,
+  vote4 REAL
+);
+```
+
+#### 資料表：`crypto_sig`
+
+```sql
+CREATE TABLE crypto_sig (
+            ts TEXT, symbol TEXT, score REAL, price REAL, entry_low REAL,
+            entry_high REAL, liq_long REAL, liq_short REAL, funding REAL, regime TEXT, struct REAL, direction TEXT, stop, target, side_score, gen_ver TEXT DEFAULT NULL, rsi REAL, adx REAL, vote REAL, longshort REAL, oi_chg REAL, rsi4 REAL, vote4 REAL, struct_confirm REAL, struct_reversal REAL, confirm_warn REAL);
+```
+
+### `institutional.db`
+
+#### 資料表：`institutional_daily`
+
+```sql
+CREATE TABLE institutional_daily (
+                    trade_date TEXT,
+                    code TEXT,
+                    foreign_net INTEGER,
+                    trust_net INTEGER,
+                    dealer_net INTEGER,
+                    total_net INTEGER,
+                    fetched_at TEXT,
+                    PRIMARY KEY (trade_date, code)
+                );
+```
+
+#### 資料表：`margin_daily`
+
+```sql
+CREATE TABLE margin_daily (
+            date TEXT NOT NULL,
+            stock_id TEXT NOT NULL,
+            stock_name TEXT,
+            margin_buy INTEGER DEFAULT 0,
+            margin_sell INTEGER DEFAULT 0,
+            margin_cash_repay INTEGER DEFAULT 0,
+            margin_balance INTEGER DEFAULT 0,
+            margin_diff INTEGER DEFAULT 0,
+            margin_limit INTEGER DEFAULT 0,
+            margin_utilization REAL DEFAULT 0.0,
+            short_buy INTEGER DEFAULT 0,
+            short_sell INTEGER DEFAULT 0,
+            short_stock_repay INTEGER DEFAULT 0,
+            short_balance INTEGER DEFAULT 0,
+            short_diff INTEGER DEFAULT 0,
+            short_limit INTEGER DEFAULT 0,
+            short_utilization REAL DEFAULT 0.0,
+            short_margin_ratio REAL DEFAULT 0.0,
+            sbl_balance INTEGER DEFAULT 0,
+            sbl_diff INTEGER DEFAULT 0,
+            sbl_sell INTEGER DEFAULT 0,
+            market TEXT,
+            updated_at TEXT, note TEXT DEFAULT '', sbl_limit INTEGER DEFAULT 0,
+            PRIMARY KEY (date, stock_id)
+        );
+```
+
+#### 資料表：`market_breadth_daily`
+
+```sql
+CREATE TABLE market_breadth_daily (
+            date TEXT PRIMARY KEY,
+            twse_advance INTEGER DEFAULT 0,
+            twse_decline INTEGER DEFAULT 0,
+            twse_flat INTEGER DEFAULT 0,
+            twse_limit_up INTEGER DEFAULT 0,
+            twse_limit_down INTEGER DEFAULT 0,
+            tpex_advance INTEGER DEFAULT 0,
+            tpex_decline INTEGER DEFAULT 0,
+            tpex_flat INTEGER DEFAULT 0,
+            total_advance INTEGER DEFAULT 0,
+            total_decline INTEGER DEFAULT 0,
+            adr_pct REAL DEFAULT 50.0,
+            tsmc_change_pct REAL DEFAULT 0.0,
+            is_tsmc_camouflage INTEGER DEFAULT 0,
+            breadth_regime TEXT DEFAULT 'BREADTH_NEUTRAL',
+            risk_multiplier REAL DEFAULT 1.0,
+            updated_at TEXT
+        );
+```
+
+#### 資料表：`regulatory_status`
+
+```sql
+CREATE TABLE regulatory_status (
+            date TEXT NOT NULL,
+            stock_id TEXT NOT NULL,
+            stock_name TEXT,
+            status TEXT NOT NULL, -- 'DISPOSITION', 'WARNING', 'NORMAL'
+            disposition_type TEXT, -- '5_MIN', '20_MIN', 'WARNING'
+            period TEXT,
+            reason TEXT,
+            market TEXT,
+            updated_at TEXT,
+            PRIMARY KEY (date, stock_id)
+        );
+```
+
+#### 資料表：`taifex_macro_daily`
+
+```sql
+CREATE TABLE taifex_macro_daily (
+            date TEXT PRIMARY KEY,
+            foreign_tx_net_oi INTEGER DEFAULT 0,
+            foreign_tx_long_oi INTEGER DEFAULT 0,
+            foreign_tx_short_oi INTEGER DEFAULT 0,
+            foreign_tx_daily_diff INTEGER DEFAULT 0,
+            foreign_mtx_net_oi INTEGER DEFAULT 0,
+            itrust_tx_net_oi INTEGER DEFAULT 0,
+            dealer_tx_net_oi INTEGER DEFAULT 0,
+            pc_ratio REAL DEFAULT 100.0,
+            put_oi INTEGER DEFAULT 0,
+            call_oi INTEGER DEFAULT 0,
+            macro_bias TEXT DEFAULT 'NEUTRAL',
+            macro_risk_multiplier REAL DEFAULT 1.0,
+            updated_at TEXT
+        );
+```
+
+#### 資料表：`tdcc_distribution`
+
+```sql
+CREATE TABLE tdcc_distribution (
+            date TEXT,
+            stock_id TEXT,
+            total_shareholders INTEGER DEFAULT 0,
+            total_shares INTEGER DEFAULT 0,
+            large_1000_ratio REAL DEFAULT 0.0,
+            large_1000_people INTEGER DEFAULT 0,
+            large_400_ratio REAL DEFAULT 0.0,
+            large_400_people INTEGER DEFAULT 0,
+            retail_10_ratio REAL DEFAULT 0.0,
+            retail_10_people INTEGER DEFAULT 0,
+            retail_50_ratio REAL DEFAULT 0.0,
+            retail_50_people INTEGER DEFAULT 0,
+            avg_shares_per_person REAL DEFAULT 0.0,
+            updated_at TEXT,
+            PRIMARY KEY (date, stock_id)
+        );
+```
+
+### `market_data.db`
+
+#### 資料表：`broker_branch_daily`
+
+```sql
+CREATE TABLE broker_branch_daily (
+                    trade_date TEXT,
+                    code TEXT,
+                    direction TEXT,
+                    rank INTEGER,
+                    broker_id TEXT,
+                    broker_name TEXT,
+                    buy_lots INTEGER,
+                    sell_lots INTEGER,
+                    net_lots INTEGER,
+                    ratio_pct REAL,
+                    fetched_at TEXT,
+                    PRIMARY KEY (trade_date, code, direction, rank)
+                );
+```
+
+#### 資料表：`institutional_daily`
+
+```sql
+CREATE TABLE institutional_daily (
+        trade_date TEXT,
+        code TEXT,
+        foreign_net INTEGER,
+        trust_net INTEGER,
+        dealer_net INTEGER,
+        total_net INTEGER,
+        fetched_at TEXT,
+        PRIMARY KEY (trade_date, code)
+    );
+```
+
+#### 資料表：`market`
+
+```sql
+CREATE TABLE market (
+        code TEXT PRIMARY KEY, board TEXT, pe REAL, yield REAL, pb REAL,
+        industry TEXT, inst_total REAL, fetched_at TEXT);
+```
+
+### `research_trend_end.db`
+
+#### 資料表：`pool_snapshot`
+
+```sql
+CREATE TABLE pool_snapshot (
+        snap_date TEXT, ticker TEXT, code TEXT, tval REAL, tier TEXT);
+```
+
+#### 資料表：`trend_end_samples`
+
+```sql
+CREATE TABLE trend_end_samples (
+        ticker TEXT, trigger_date TEXT, trigger_close REAL,
+        cr_position TEXT, cr_pattern TEXT, cr_strength REAL,
+        volume_ok INTEGER, tval REAL, tier TEXT, src TEXT,
+        ret_5d REAL, ret_5d_ts TEXT);
+```
+
+### `run_history.db`
+
+#### 資料表：`run_history`
+
+```sql
+CREATE TABLE run_history (
+            date TEXT, time TEXT, name TEXT, regime TEXT, initial INT,
+            stage1 INT, stage2 INT, final INT, duration_s REAL,
+            top TEXT, note TEXT);
+```
+
+### `signals.db`
+
+#### 資料表：`signals`
+
+```sql
+CREATE TABLE signals (
+        record_date TEXT, code TEXT, sym TEXT, score REAL,
+        entry_low REAL, entry_high REAL, stop REAL, target1 REAL,
+        close REAL, regime TEXT);
+```
+
+### `universe.db`
+
+#### 資料表：`pool`
+
+```sql
+CREATE TABLE pool (code TEXT PRIMARY KEY, name TEXT, board TEXT,
+                   close REAL, change REAL, trade_value REAL, tier TEXT);
+```

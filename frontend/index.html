@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nexus QuantOS — Command Center</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: #0a0f18; color: #d8e2ee; display: grid; place-items: center; min-height: 100vh; }
+    .card { max-width: 620px; padding: 32px; border: 1px solid #1e2d45; border-radius: 12px; background: #101826; }
+    h1 { margin: 0 0 8px; font-size: 22px; color: #ffb000; letter-spacing: 0.4px; }
+    p { line-height: 1.6; color: #9fb2c9; font-size: 14px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 20px 0; }
+    a.btn { text-decoration: none; padding: 10px 16px; border-radius: 6px; font-weight: 600; font-size: 13px; border: 1px solid #2c4160; color: #e6f0fa; background: #172438; }
+    a.btn.primary { background: #ffb000; color: #0a0f18; border-color: #ffb000; }
+    code { background: #0a0f18; padding: 3px 6px; border-radius: 4px; color: #7dd3fc; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>NEXUS QUANTOS</h1>
+    <p>The React 19 Command Center bundle (<code>frontend/dist/</code>) has not been built yet in this checkout. You can open the zero-dependency <strong>Bloomberg-Style Terminal</strong> immediately, or build the SPA below.</p>
+    <div class="actions">
+      <a class="btn primary" href="/terminal">Open Bloomberg Terminal (/terminal)</a>
+      <a class="btn" href="/docs">OpenAPI Docs (/docs)</a>
+      <a class="btn" href="/decision">Decision Dashboard (/decision)</a>
+      <a class="btn" href="/health">Health Check (/health)</a>
+    </div>
+    <p>To enable the React 19 Command Center at <code>/</code>:</p>
+    <p><code>cd frontend/app &amp;&amp; npm ci &amp;&amp; npm run build</code></p>
+  </main>
+</body>
+</html>

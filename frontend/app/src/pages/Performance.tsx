@@ -1,0 +1,223 @@
+import { useMemo } from 'react';
+import { useData } from '../store/DataProvider';
+import { Card, SectionHead } from '../components/primitives';
+import EChart from '../components/EChart';
+import { useTheme, getChartThemeColors } from '../theme/useTheme';
+import type { EChartsOption, SeriesOption } from 'echarts';
+import type { EquityPoint } from '../api/types';
+
+function EquityChart({ curve }: { curve: EquityPoint[] }) {
+  const { theme } = useTheme();
+  const colors = useMemo(() => getChartThemeColors(theme), [theme]);
+
+  const option = useMemo<EChartsOption | null>(() => {
+    if (!curve || curve.length === 0) return null;
+
+    const dates = curve.map((c) => c.date);
+    const benchmarks = curve.map((c) => c.benchmark);
+    const hasStrat = curve.some((c) => c.strategy !== null && c.strategy !== undefined);
+    const strategies = hasStrat ? curve.map((c) => (c.strategy != null ? c.strategy : null)) : [];
+
+    const seriesList: SeriesOption[] = [
+      {
+        name: 'TAIEX 累積報酬 (%)',
+        type: 'line',
+        data: benchmarks,
+        smooth: true,
+        symbol: 'none',
+        lineStyle: { color: '#e5484d', width: 2 },
+        areaStyle: {
+          color: {
+            type: 'linear',
+            x: 0,
+            y: 0,
+            x2: 0,
+            y2: 1,
+            colorStops: [
+              { offset: 0, color: 'rgba(229, 72, 77, 0.22)' },
+              { offset: 1, color: 'rgba(229, 72, 77, 0.01)' },
+            ],
+          },
+        },
+      },
+    ];
+
+    if (hasStrat) {
+      seriesList.push({
+        name: '策略真實淨值',
+        type: 'line',
+        data: strategies,
+        smooth: true,
+        symbol: 'none',
+        lineStyle: { color: '#d2a8ff', width: 2.5 },
+        areaStyle: {
+          color: {
+            type: 'linear',
+            x: 0,
+            y: 0,
+            x2: 0,
+            y2: 1,
+            colorStops: [
+              { offset: 0, color: 'rgba(210, 168, 255, 0.25)' },
+              { offset: 1, color: 'rgba(210, 168, 255, 0.01)' },
+            ],
+          },
+        },
+      });
+    }
+
+    return {
+      backgroundColor: 'transparent',
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'cross' },
+        backgroundColor: colors.tooltipBg,
+        borderColor: colors.tooltipBorder,
+        textStyle: { color: colors.tooltipText },
+        valueFormatter: (val: unknown) => (val != null ? Number(val).toFixed(2) : '--'),
+      },
+      legend: {
+        data: hasStrat ? ['TAIEX 累積報酬 (%)', '策略真實淨值'] : ['TAIEX 累積報酬 (%)'],
+        textStyle: { color: colors.legendText, fontSize: 12 },
+        top: 0,
+      },
+      grid: { left: '4%', right: '3%', top: 38, bottom: 24, containLabel: true },
+      xAxis: {
+        type: 'category',
+        data: dates,
+        boundaryGap: false,
+        axisLabel: { color: colors.axisLabel, fontSize: 11, rotate: 20 },
+        axisLine: { lineStyle: { color: colors.splitLine } },
+      },
+      yAxis: {
+        type: 'value',
+        scale: true,
+        axisLabel: { color: colors.axisLabel, formatter: '{value}' },
+        splitLine: { lineStyle: { color: colors.splitLine } },
+      },
+      series: seriesList,
+    };
+  }, [curve, colors]);
+
+  if (!option) {
+    return <div className="chart-empty" style={{ height: 260 }}>無歷史淨值曲線資料</div>;
+  }
+
+  return <EChart option={option} height={260} />;
+}
+
+function MetricCell({ label, value, trend, trendColor }: {
+  label: string;
+  value: React.ReactNode;
+  trend?: React.ReactNode;
+  trendColor?: string;
+}) {
+  // value 為 '--' 時顯示 skeleton bar（載入中狀態）
+  const showSkel = typeof value === 'string' && value === '--';
+  return (
+    <div className="metric-cell">
+      <div className="lbl">{label}</div>
+      <div className="val">{showSkel ? <span className="skel-line skeleton" style={{ display: 'inline-block', width: '60%' }} /> : value}</div>
+      {trend && <div className="trend" style={trendColor ? { color: trendColor } : undefined}>{trend}</div>}
+    </div>
+  );
+}
+
+export default function Performance() {
+  const { data } = useData();
+  const perf = data.performance;
+  const health = data.health;
+  const execStats = data.execStats;
+  const curve = perf?.equity_curve ?? [];
+
+  // TAIEX 120 日累積
+  let taiexRet: string | null = null;
+  let lastDate = '--';
+  if (curve.length > 0) {
+    const first = curve[0].benchmark;
+    const last = curve[curve.length - 1].benchmark;
+    // Backend /api/performance stores cumulative % return from day 0 (first === 0.0)
+    const ret = first !== 0 ? ((last - first) / Math.abs(first)) * 100 : last;
+    taiexRet = Number.isFinite(ret) ? `${ret > 0 ? '+' : ''}${ret.toFixed(1)}%` : '--';
+    lastDate = curve[curve.length - 1].date || '--';
+  }
+
+  const statusColor = (s: string) =>
+    s === 'completed' ? 'var(--gain)' : s === 'partial' ? 'var(--warn)' : 'var(--text-mid)';
+  const regimeColor = (r: string) =>
+    r === 'bull' ? 'var(--gain)' : r === 'bear' ? 'var(--crit)' : 'var(--warn)';
+
+  return (
+    <div className="view">
+      <SectionHead
+        title="大盤基準曲線 (TAIEX 真實數據)"
+        sub="近 120 交易日 · 資料來自 price_cache/TAIEX.csv"
+      />
+
+      <Card className="perf-chart-card" style={{ marginBottom: 18 }}>
+        <EquityChart curve={curve} />
+      </Card>
+
+      <div className="grid grid-2">
+        <Card title="系統真實指標 (直接計算自本機數據)">
+          <div className="metric-grid">
+            <MetricCell
+              label="TAIEX 120 日累積"
+              value={taiexRet ?? '--'}
+              trend={taiexRet ? `截至 ${lastDate}` : '載入中...'}
+              trendColor="var(--text-dim)"
+            />
+            <MetricCell
+              label="price_cache 檔數"
+              value={health?.price_cache_count ? `${health.price_cache_count} 檔` : '--'}
+              trend="本機 CSV 快取"
+              trendColor="var(--text-mid)"
+            />
+            <MetricCell
+              label="最近交易日"
+              value={lastDate}
+              trend="最後有價日"
+              trendColor="var(--text-dim)"
+            />
+            <MetricCell
+              label="系統滑價假設"
+              value={execStats?.sys_slippage_pct != null ? `${execStats.sys_slippage_pct}%` : '--'}
+              trend="engine.py SLIPPAGE"
+              trendColor="var(--text-mid)"
+            />
+            <MetricCell
+              label="單次往返成本"
+              value={execStats?.round_trip_cost_pct != null ? `~${execStats.round_trip_cost_pct}%` : '--'}
+              trend="fee+tax+slip 合計 (engine.py)"
+              trendColor="var(--warn)"
+            />
+            <MetricCell
+              label="ML 模型狀態"
+              value={health?.ml_model_status === 'Loaded' ? '已載入' : '未找到'}
+              trend="XGBoost v1"
+              trendColor={health?.ml_model_status === 'Loaded' ? 'var(--gain)' : 'var(--warn)'}
+            />
+          </div>
+        </Card>
+
+        <Card title="每日管線執行記錄 (strategy.db · pipeline_runs)">
+          {data.pipelineRuns && data.pipelineRuns.length > 0 ? (
+            data.pipelineRuns.slice(0, 8).map((r, i) => (
+              <div className="pipeline-list-item" key={`${r.run_date ?? r.run_id ?? i}`}>
+                <span style={{ color: 'var(--text-mid)' }}>{r.run_date || r.run_id}</span>
+                <span style={{ color: statusColor(r.status) }}>{r.status}</span>
+                <span style={{ color: regimeColor(r.regime) }}>{r.regime}</span>
+                <span style={{ color: 'var(--text-dim)' }}>宇宙 {r.universe_size} 檔</span>
+                <span style={{ color: r.signal_count > 0 ? 'var(--gain)' : 'var(--text-dim)' }}>
+                  訊號 {r.signal_count} 檔
+                </span>
+              </div>
+            ))
+          ) : (
+            <div className="empty-msg">{data.pipelineRuns ? '尚無管線記錄' : '載入中...'}</div>
+          )}
+        </Card>
+      </div>
+    </div>
+  );
+}

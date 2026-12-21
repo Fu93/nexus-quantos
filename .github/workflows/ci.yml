@@ -1,0 +1,246 @@
+# Nexus QuantOS — Institutional CI Pipeline
+# Architecture (DAG):
+#   - hygiene: Static guards, zero-emoji, name resolution, raw SQLite, PII guard, source guard
+#   - frontend: React 19 / TypeScript 5.8 / Vite 6 production build verification
+#   - test: Parallel offline pytest suite (-m "not live_data") + core invariants + coverage
+#   - docker: Multi-stage container buildx & /health smoketest
+
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  hygiene:
+    name: Code Hygiene & Security Guards
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache Pip Tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-hygiene-${{ hashFiles('pyproject.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-hygiene-
+
+      - name: Install Hygiene Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Authoritative Source Guard
+        run: |
+          python - <<'PY'
+          import os, sys
+          py = os.path.join("core", "unified_engine.py")
+          pyc_live = os.path.join("core", "unified_engine.pyc")
+          if not os.path.exists(py) or os.path.getsize(py) < 50_000:
+              sys.exit(f"[FATAL] Missing or truncated engine source: {py}")
+          compile(open(py, encoding="utf-8").read(), py, "exec")
+          if os.path.exists(pyc_live):
+              sys.exit("[FATAL] Stale core/unified_engine.pyc must not shadow source")
+          sys.path.insert(0, os.getcwd())
+          import core.unified_engine as ue
+          if str(ue.__file__).lower().endswith(".pyc"):
+              sys.exit(f"[FATAL] Engine loaded from bytecode: {ue.__file__}")
+          print(f"[OK] Authoritative engine source verified: {ue.__file__}")
+          PY
+
+      - name: PII & Local File-URI Guard
+        run: |
+          if git grep -inE 'file:///|c:[/\\]users[/\\]' -- ':!.env.example' ':!tests/test_hardcode_config_regressions.py' ':!.github/workflows/ci.yml'; then
+            echo "[FATAL] Local machine path or file:// URI leaked into tracked files"
+            exit 1
+          fi
+          echo "[OK] No local paths or file:// URIs detected"
+
+      - name: Zero-Emoji Audit
+        run: python tools/audit_zero_emoji.py
+
+      - name: Audit — Python Name Resolution
+        run: python -m tools.audit_name_resolution
+
+      - name: Audit — Fail-Open Exceptions (Ratchet)
+        run: python -m tools.audit_fail_open_excepts
+
+      - name: Audit — Raw SQLite Connection Ratchet
+        run: python -m tools.audit_raw_sqlite
+
+      - name: Audit — Orphan Module Ratchet
+        run: python -m tools.audit_orphan_modules
+
+      - name: Audit — Test Collection Ratchet
+        run: python -m tools.audit_test_collection
+
+      - name: Audit — Terminal Frontend Integrity
+        run: python -m tools.audit_terminal_integrity
+
+      - name: Structural & Engine Guard Tests
+        run: pytest tests/test_tech_debt_guards.py tests/test_unified_engine_pyc_guard.py -v
+
+  frontend:
+    name: Frontend TypeScript & Vite Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/app/package-lock.json
+
+      - name: Install & Build React 19 Command Center
+        working-directory: frontend/app
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+  test:
+    name: Parallel Pytest & Invariants
+    needs: [hygiene]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache Pip Dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-py312-${{ hashFiles('pyproject.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-py312-
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[web,dev]"
+
+      - name: Run Core Quantitative & OMS Invariants
+        run: |
+          python -m pytest \
+            tests/test_core_invariants.py \
+            tests/test_oms_cash_conservation.py \
+            tests/test_oms_margin_maintenance.py \
+            tests/test_backtest_theory_invariants.py \
+            tests/test_wave1_quant_fixes.py -v
+
+      - name: Run Full Offline Pytest Suite with Coverage
+        run: |
+          python -m pytest tests/ -q \
+            -m "not live_data" \
+            -n logical \
+            --dist loadscope \
+            --cov \
+            --cov-fail-under=30 \
+            --cov-report=term-missing:skip-covered \
+            --cov-report=xml \
+            --cov-report=json \
+            | tee pytest-output.txt
+          test ${PIPESTATUS[0]} -eq 0
+
+      - name: Assert Repo Clean (No Test Mutation)
+        run: |
+          git status --porcelain
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::warning::Test suite produced untracked artifacts. Please verify test isolation."
+          fi
+
+      - name: Upload Coverage Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-py312
+          path: |
+            coverage.xml
+            coverage.json
+            pytest-output.txt
+          retention-days: 14
+
+      - name: Render CI Step Summary
+        if: always()
+        run: |
+          echo "### Nexus QuantOS CI Execution Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Python \`${{ env.PYTHON_VERSION }}\` · \`pytest-xdist\` offline invariant & contract suite" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f coverage.json ]; then
+            python -c 'import json;d=json.load(open("coverage.json",encoding="utf-8"));t=d.get("totals",{});print("**Coverage: %.1f%%** (%s/%s statements)"%(t.get("percent_covered",0),format(t.get("covered_lines",0),","),format(t.get("num_statements",0),",")))' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  docker:
+    name: Docker Build & Health Smoke Test
+    needs: [hygiene, frontend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Cache Docker Layers
+        uses: actions/cache@v4
+        with:
+          path: /tmp/.buildx-cache
+          key: ${{ runner.os }}-buildx-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-buildx-
+
+      - name: Build Container Image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          load: true
+          tags: nexus-quantos:test
+          cache-from: type=local,src=/tmp/.buildx-cache
+          cache-to: type=local,dest=/tmp/.buildx-cache-new,mode=max
+
+      - name: Move Docker Cache
+        run: |
+          rm -rf /tmp/.buildx-cache
+          mv /tmp/.buildx-cache-new /tmp/.buildx-cache || true
+
+      - name: Smoke Test Container Health
+        run: |
+          docker run -d --name quantos_smoke -e QUANTOS_API_TOKEN=ci-smoke-token -p 8501:8501 nexus-quantos:test
+          for i in $(seq 1 30); do
+            if docker exec quantos_smoke curl -fsS http://localhost:8501/health; then
+              docker stop quantos_smoke
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs quantos_smoke || true
+          docker stop quantos_smoke || true
+          exit 1

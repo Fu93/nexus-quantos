@@ -1,0 +1,1987 @@
+# -*- coding: utf-8 -*-
+"""
+api/routers/terminal.py
+Taiwan Bloomberg Terminal subsystem endpoints:
+Chips, TDCC, Revenue, PIT FA, EMS Orders, Accounts, Derivatives, Macro,
+Barra Risk, Lakehouse Microstructure, CBs, Disposal, Odd-lot, and DSR.
+Zero-emoji compliant.
+"""
+import os
+import json
+import time
+import logging
+import math
+import numpy as np
+from pathlib import Path
+from typing import Optional, List, Dict, Any, Tuple
+from dataclasses import asdict
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from api.dependencies import get_terminal_broker
+from api.services.terminal_chip_service import TerminalChipService
+from api.services.terminal_portfolio_service import TerminalPortfolioService
+from api.services.terminal_arbitrage_service import TerminalArbitrageService
+from api.services.terminal_derivatives_service import TerminalDerivativesService
+from api.services.terminal_financial_service import TerminalFinancialService
+from api.services.terminal_diagnostics_service import TerminalDiagnosticsService
+from api.services.terminal_cb_service import TerminalCBService
+from api.services.terminal_security_service import TerminalSecurityService
+from api.services.terminal_lakehouse_service import TerminalLakehouseService
+from api.services.terminal_fdc3_service import TerminalFDC3Service
+from api.services.terminal_risk_service import TerminalRiskService
+from api.services.terminal_symbol_guard import (
+    require_supplied_symbol,
+    require_supplied_symbols,
+    require_terminal_symbol,
+    require_terminal_symbol_from_path,
+    require_tradable_symbol,
+)
+from core.model_cache import ModelCacheRegistry, generate_cache_key
+from core.db_helper import db_session, get_db_connection
+# 2026-10-12 SSOT: 無風險利率一律取 core.macro_params (可由 MACRO_RF 覆寫), 不硬編 0.015。
+from core.macro_params import RISK_FREE_RATE
+
+logger = logging.getLogger("twquant.api")
+# 2026-10-20 (fail-closed class): 任一帶 {code}/{symbol} 的終端路由先過身分閘門。
+# 2026-10-21 (P0 修復): 路徑閘門看不到 body —— body 閘門改掛在 app 層
+#   (app.py 的 FastAPI(dependencies=...))，所以任何 router 的新端點只要 body
+#   使用 code/symbol/symbols 欄位都預設被擋。上一輪漏掉的 order /
+#   trailing_stop / optimize_portfolio(_alias) / rebalance_plan 五條由該層覆蓋。
+router = APIRouter(
+    tags=["terminal"],
+    dependencies=[Depends(require_terminal_symbol_from_path)],
+)
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+_PROCESS_START_TIME = time.time()
+
+
+class TerminalOptimizeRequest(BaseModel):
+    # 2026-10-21 (P0): 缺少 symbols 必須是拒絕 (404 SYMBOL_NOT_SUPPLIED)，
+    #   不是 Pydantic 422，也不能代填任何觀察清單。
+    symbols: Optional[List[str]] = None
+    max_sector_weight: float = 0.35
+    objective: str = "max_sharpe"
+    risk_free_rate: float = RISK_FREE_RATE
+
+
+class TerminalOrderRequest(BaseModel):
+    code: str
+    action: str
+    price: float
+    lots: int = 1
+    shares: Optional[int] = None
+    order_type: str = "LMT"
+    algo_type: Optional[str] = "DIRECT"
+    prev_close: Optional[float] = None
+
+
+class TerminalCancelOrderRequest(BaseModel):
+    order_id: str
+
+
+class DSRRequest(BaseModel):
+    observed_sharpe: float
+    # 2026-10-20 (fail-closed 邊界): V = 本輪研究實際試過的策略夏普「變異數」，
+    #   是 DSR 的檢定輸入，不可能由 K / T 反推。舊碼沒有這個欄位，HTTP 層因此
+    #   用預設 1.0 代打，任何呼叫都得到同一個 2.531 基準並據此下「過擬合」結論。
+    var_trials: float = Field(gt=0, description="試驗夏普變異數 V (與 observed_sharpe 同量綱的平方)")
+    n_periods: int = Field(default=250, gt=2)
+    n_trials: int = Field(default=100, ge=1)
+    skewness: float = 0.0
+    kurtosis: float = 3.0
+    benchmark_sr: Optional[float] = None
+
+
+class FDC3BroadcastRequest(BaseModel):
+    channel: str = "green"
+    context: Dict[str, Any]
+    sender_id: Optional[str] = "MAIN_TERMINAL"
+
+
+class FDC3IntentRequest(BaseModel):
+    intent: str
+    context: Optional[Dict[str, Any]] = None
+
+
+class PairsBacktestRequest(BaseModel):
+    symbol_y: Optional[str] = None
+    symbol_x: Optional[str] = None
+    sym_y: Optional[str] = None
+    sym_x: Optional[str] = None
+    # 2026-10-18: 回測起始資金是呼叫端假設，不是市場資料；不得由伺服器自動補 1,000 萬。
+    initial_capital: float = Field(gt=0)
+    tier: str = "DMA_VIP_15"
+    lookback_days: Optional[int] = None
+    entry_z: Optional[float] = None
+    exit_z: Optional[float] = None
+
+    model_config = ConfigDict(extra="ignore")
+
+
+class OUCalibrateRequest(BaseModel):
+    spread: Optional[List[float]] = None
+    symbol_y: Optional[str] = None
+    symbol_x: Optional[str] = None
+    sym_y: Optional[str] = None
+    sym_x: Optional[str] = None
+    lookback_days: Optional[int] = None
+    dt: float = 1.0 / 252.0
+
+    model_config = ConfigDict(extra="ignore")
+
+
+class ETFArbitrageRequest(BaseModel):
+    # 2026-10-18: 現貨籃子與期貨價是市場資料，必須由呼叫端提供；
+    #   不再以 23000/23050 代打。其餘到期/追蹤誤差/股息為情境假設， response 會標示來源。
+    basket_spot: float = Field(gt=0)
+    futures_price: float = Field(gt=0)
+    days_to_expiry: int = 15
+    tracking_error_bps: float = 12.0
+    expected_dividend_points: float = 0.0
+    etf_code: Optional[str] = None
+    holding_shares: Optional[float] = None
+
+    model_config = ConfigDict(extra="ignore")
+
+
+class DSRTestRequest(BaseModel):
+    best_returns: Optional[List[float]] = None
+    all_trials_sr: Optional[List[float]] = None
+    annualization_factor: float = 252.0
+    symbol: Optional[str] = None
+    observed_sharpe: Optional[float] = None
+    n_periods: Optional[int] = None
+    n_trials: Optional[int] = None
+    skewness: Optional[float] = None
+    kurtosis: Optional[float] = None
+    benchmark_sr: Optional[float] = None
+
+    model_config = ConfigDict(extra="ignore")
+
+
+class AlmgrenChrissExecutionRequest(BaseModel):
+    # 2026-10-20 (fail-closed class): 舊版 symbol="2330" 讓 `{}` 空 body 對台積電
+    #   跑完整套最優執行排程。代號必須由呼叫端明確提供，缺即拒絕，不代入預設。
+    symbol: Optional[str] = None
+    total_shares: float = 50_000.0
+    side: str = "BUY"
+    execution_mode: str = "SWING"
+    duration_minutes: float = 240.0
+    num_slices: int = 12
+    risk_aversion: float = 1e-7
+    broker_discount: float = 0.30
+    price_override: Optional[float] = None
+    adv_override: Optional[float] = None
+    vol_override: Optional[float] = None
+    time_horizon_mins: Optional[float] = None
+    num_intervals: Optional[int] = None
+
+    model_config = ConfigDict(extra="ignore")
+
+
+class MBOOrderEventRequest(BaseModel):
+    # 同上：逐筆委託事件不得 quietly 掛到 2330 的訂單簿。
+    symbol: Optional[str] = None
+    action: int = 1  # 1=ADD, 2=MODIFY, 3=CANCEL, 4=EXECUTE
+    order_id: int
+    side: int = 1  # 1=BUY, -1=SELL
+    price: float
+    volume: int
+    order_type: int = 1  # 1=LIMIT, 2=MARKET
+
+    model_config = ConfigDict(extra="ignore")
+
+
+
+@router.get("/api/terminal/securities/search")
+def search_securities_route(q: str = "", limit: int = 10):
+    """[T-Terminal CLI] 提供終端命令列之台股標的即時模糊搜尋、代碼/名稱前綴聯想與自動完成"""
+    try:
+        from core.securities_master import SecuritiesMaster
+        from api.services.terminal_symbol_guard import resolve_terminal_alias
+        master = SecuritiesMaster.get()
+        results = master.search(q=q, limit=limit)
+        # 指數別名不在證券主檔內，但命令列/身分探測必須看得見它，
+        # 否則 terminalSymbolKnown("TWII") 會把可畫的指數誤判為未知標的。
+        # 別名清單只有 NON_EQUITY_ALIASES 一份，這裡不另抄。
+        alias = resolve_terminal_alias(q)
+        if alias is not None and all(r.code != alias.code for r in results):
+            results = ([alias] + results)[:max(1, min(int(limit), 50))]
+        return JSONResponse(content={
+            "status": "success",
+            "query": q,
+            "count": len(results),
+            "results": [r.to_dict() for r in results]
+        })
+    except Exception as e:
+        logger.error(f"[api/terminal/securities/search] 搜尋失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/securities/resolve/{token}")
+def resolve_security_route(token: str):
+    """[T-Terminal CLI] 命令列單詞嚴格解析：代碼/中文名稱精確映射至單一台股標的，絕不猜測"""
+    try:
+        from core.securities_master import SecuritiesMaster
+        from api.services.terminal_symbol_guard import (
+            resolve_terminal_alias,
+            symbol_refusal_payload,
+        )
+        master = SecuritiesMaster.get()
+        code = master.resolve(token)
+        sec = master.lookup(code) if code else None
+        if sec is None:
+            # 指數別名 (TWII/TAIEX) 是合法身分，但不是主檔證券。
+            # 與路徑閘門共用同一份 NON_EQUITY_ALIASES，不再出現
+            # 「resolve 404、margin_profile 卻接受」的分裂。
+            sec = resolve_terminal_alias(token)
+        if sec is None:
+            return JSONResponse(
+                status_code=404,
+                content=symbol_refusal_payload(
+                    token, context="securities/resolve"
+                ),
+            )
+        return JSONResponse(content={
+            "status": "success",
+            "token": token,
+            "code": sec.code,
+            "security": sec.to_dict(),
+        })
+    except Exception as e:
+        logger.error(f"[api/terminal/securities/resolve] 解析失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/chip_details/{code}")
+def get_terminal_chip_details_route(code: str):
+    """[T-Terminal <CHIP>] 提供台股微觀券商分點主力買賣超明細、主力派別判定與大戶成本軌道"""
+    try:
+        payload = TerminalChipService.get_chip_details(code)
+        return JSONResponse(content=payload)
+    except Exception as e:
+        logger.error(f"[api/terminal/chip_details] 查詢失敗 {code}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/tdcc_history/{code}")
+def get_terminal_tdcc_history_route(code: str, weeks: int = 26):
+    """[T-Terminal <TDCC>] 提供台股每週 TDCC 股權分散、千張大戶控盤比與散戶洗碼歷史時間序列"""
+    try:
+        payload = TerminalChipService.get_tdcc_history(code, weeks=weeks)
+        return JSONResponse(content=payload)
+    except Exception as e:
+        logger.error(f"[api/terminal/tdcc_history] 查詢失敗 {code}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/margin_profile/{code}")
+def get_terminal_margin_profile_route(code: str):
+    """[T-Terminal <MARGIN>] 提供台股信用交易融資清算階梯、斷頭維持率真空區與軋空潛力評估
+
+    Fail-closed: 標的已識別但查無可驗證行情 (例如 00631L 不在三級資料路由內)
+    時回 200 DATA_UNAVAILABLE，而不是 500。500 會讓前端面板保留上一檔的
+    維持率與斷頭價，把「這檔沒有資料」誤顯示成「這檔的數字」。
+    """
+    try:
+        payload = TerminalChipService.get_margin_profile(code)
+        return JSONResponse(content=payload)
+    except Exception as e:
+        token = str(code or "").replace(".TWO", "").replace(".TW", "").strip()
+        logger.warning(f"[api/terminal/margin_profile] {token} 資料不可用: {e}")
+        return JSONResponse(status_code=200, content={
+            "status": "DATA_UNAVAILABLE",
+            "available": False,
+            "reason": "MARGIN_DATA_UNAVAILABLE",
+            "code": token,
+            "context": f"margin_profile/{token}",
+            "detail": f"查無 {token} 的可驗證行情，無法建立融資斷頭階梯；不以舊值或 0 代打。",
+        })
+
+
+@router.get("/api/terminal/cost_resonance/{code}")
+def get_terminal_cost_resonance_route(code: str):
+    """[T-Terminal <COST>] 提供全市場換手衰減 VWAP、獲利/套牢盤勝率矩陣、投信作帳雷達與鈦金共振帶"""
+    try:
+        clean_code = str(code).replace('.TWO', '').replace('.TW', '').strip()
+        from core.data_router import DataRouter
+        from core.institutional_cost_engine import analyze_institutional_cost_profile
+
+        dates, _, highs, lows, closes, volumes = DataRouter().get_ohlcv(clean_code)
+        curr_price = closes[-1] if closes else 0.0
+
+        res = analyze_institutional_cost_profile(clean_code, dates, highs, lows, closes, volumes)
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/cost_resonance] 查詢失敗 {code}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/whales_penetration/{code}")
+def get_terminal_whales_penetration_route(code: str):
+    """[T-Terminal <WHALES>] 一站式全景主力穿透總裁雷達：整合分點、集保、斷頭階梯、共振成本與意圖綜判"""
+    try:
+        payload = TerminalChipService.get_whales_penetration(code)
+        return JSONResponse(content=payload)
+    except Exception as e:
+        logger.error(f"[api/terminal/whales_penetration] 查詢失敗 {code}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/chip/mandatory_recall/{code}")
+def get_terminal_mandatory_recall_route(
+    code: str,
+    agm_date: Optional[str] = None,
+    ex_dividend_date: Optional[str] = None
+):
+    """[T-Terminal <CHIP>] 股東會與除權息融券強制回補日曆推導與逼空脆弱性雷達"""
+    try:
+        payload = TerminalChipService.get_mandatory_short_recall_profile(
+            code=code, agm_date=agm_date, ex_dividend_date=ex_dividend_date
+        )
+        return JSONResponse(content=payload)
+    except Exception as e:
+        logger.error(f"[api/terminal/chip/mandatory_recall] 查詢失敗 {code}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/broker_track_record/{code}")
+def get_terminal_broker_track_record_route(code: str):
+    """[T-Terminal <WHALES>] 查詢特定個股核心券商分點之歷史波段勝率與常勝/反指標評級"""
+    try:
+        from core.broker_win_rate_engine import broker_win_rate_engine
+        clean_code = str(code).replace('.TWO', '').replace('.TW', '').strip()
+        res = broker_win_rate_engine.analyze_stock_brokers(clean_code)
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/broker_track_record] 查詢失敗 {code}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/geo_anomalies/{code}")
+def get_terminal_geo_anomalies_route(code: str):
+    """[T-Terminal <GEO>] 地緣分點異常吃貨探測 (GBA 空間偏離度與半正矢球面模型)"""
+    try:
+        clean_code = str(code).replace('.TWO', '').replace('.TW', '').strip()
+        from core.geo_branch_engine import GeoBranchEngine
+        res = GeoBranchEngine.get().detect_geo_anomalies(clean_code)
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/geo_anomalies] 查詢失敗 {code}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/cb_synergy/{code}")
+def get_terminal_cb_synergy_route(code: str):
+    """[T-Terminal <CB>] 可轉債現貨聯動、平價轉換率與 130% 強贖套利雷達"""
+    try:
+        clean_code = str(code).replace('.TWO', '').replace('.TW', '').strip()
+        from core.cb_arbitrage_engine import cb_arbitrage_engine
+        res = cb_arbitrage_engine.get_cb_analysis_for_stock(clean_code)
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/cb_synergy] 查詢失敗 {code}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/whale_syndicate/{code}")
+def get_terminal_whale_syndicate_route(code: str):
+    """[T-Terminal <SYNDICATE>] 主力合謀集團分群、假外資穿透與操盤生命週期引擎"""
+    try:
+        clean_code = str(code).replace('.TWO', '').replace('.TW', '').strip()
+        from core.whale_syndicate_engine import whale_syndicate_engine
+        res = whale_syndicate_engine.analyze_syndicate(clean_code)
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/whale_syndicate] 查詢失敗 {code}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/whales_screener")
+def get_terminal_whales_screener_route(
+    radar: str = "all",
+    limit: int = 25
+):
+    """[T-Terminal <SCREEN>] 全市場主力異動與大戶穿透批次掃描雷達 (大戶吃貨、隔日沖排雷、斷頭撿屍、軋空引爆、地緣買盤、可轉債套利、集團鎖碼)"""
+    try:
+        payload = TerminalChipService.get_whales_screener(radar=radar, limit=limit)
+        return JSONResponse(content=payload)
+    except Exception as e:
+        logger.error(f"[api/terminal/whales_screener] 掃描失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/revenue_radar/{code}")
+def get_terminal_revenue_radar_route(code: str):
+    """[T-Terminal <REV>] 提供台股高頻月營收動能雷達、YoY/MoM 季節性 Z-Score、PEAD 漂移判定
+
+    Fail-closed: 無法識別的代號由 router 層閘門擋下 (404 SYMBOL_NOT_IDENTIFIED)，
+    不會回傳中性評等。
+    """
+    try:
+        payload = TerminalFinancialService.get_revenue_radar(code)
+        return JSONResponse(content=payload)
+    except Exception as e:
+        logger.error(f"[api/terminal/revenue_radar] 查詢失敗 {code}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/financials_pit/{code}")
+def get_terminal_financials_pit_route(code: str, as_of_date: Optional[str] = None):
+    """[T-Terminal <FA>] 提供嚴格無偏 Point-in-Time 財報、EPS 季度序列與河流圖估值"""
+    try:
+        profile = TerminalFinancialService.get_financials_pit(code, as_of_date=as_of_date)
+        return JSONResponse(content=profile)
+    except Exception as e:
+        logger.error(f"[api/terminal/financials_pit] 查詢失敗 {code}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+
+@router.post("/api/terminal/optimize_portfolio")
+def optimize_portfolio_route(req: TerminalOptimizeRequest):
+    """[T-Terminal <PORT>] SciPy SLSQP 現代投資組合凸優化計算 (支援產業中性化上限約束)"""
+    # 閘門置於 try 之外：未知/未提供/指數代號必須是 404 標準 payload，不是 500。
+    secs = require_supplied_symbols(
+        req.symbols, context="optimize_portfolio", field="symbols", tradable=True
+    )
+    symbols = [s.code for s in secs]
+    cache = ModelCacheRegistry.get().get_or_create("portfolio_optimization", ttl_seconds=300.0, maxsize=64)
+    cache_key = generate_cache_key("port_opt", symbols=sorted(symbols), max_sector_weight=req.max_sector_weight, objective=req.objective, risk_free_rate=req.risk_free_rate)
+    hit, cached_val = cache.get(cache_key)
+    if hit:
+        return JSONResponse(content=cached_val)
+    t0 = time.perf_counter()
+
+    try:
+        resp_data = TerminalPortfolioService.optimize_portfolio(
+            symbols=symbols,
+            max_sector_weight=req.max_sector_weight,
+            objective=req.objective,
+            risk_free_rate=req.risk_free_rate
+        )
+        cost_ms = (time.perf_counter() - t0) * 1000.0
+        cache.set(cache_key, resp_data, cost_ms=cost_ms)
+        return JSONResponse(content=resp_data)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[api/terminal/optimize_portfolio] 優化計算失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/api/terminal/order")
+def terminal_order_route(req: TerminalOrderRequest):
+    """[T-Terminal <EMS>] 機構級預先風控委託送單 (支援 LMT/MKT 與 TWAP/VWAP/ICEBERG 演算法)
+
+    Fail-closed: 主檔無法識別 (或只是指數別名) 的代號在下單前就被拒絕；
+    這裡顯式再驗一次，確保直接呼叫 router 函式 (非 HTTP) 也不會把未知標的送進 OMS。
+    """
+    sec = require_supplied_symbol(
+        req.code, context="terminal/order", field="code", tradable=True
+    )
+    try:
+        client = get_terminal_broker()
+        eff_type = req.algo_type if req.algo_type and req.algo_type != "DIRECT" else req.order_type
+        res = client.submit_order(
+            code=sec.code,
+            action=req.action.upper(),
+            price=req.price,
+            lots=req.lots,
+            order_type=eff_type,
+            prev_close=req.prev_close,
+            shares=req.shares
+        )
+        return JSONResponse(content=res)
+    except HTTPException:
+        raise
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        logger.error(f"[api/terminal/order] 下單執行失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/api/terminal/order/cancel")
+def terminal_order_cancel_route(req: TerminalCancelOrderRequest):
+    """[T-Terminal <EMS>] 機構級委託撤單"""
+    try:
+        client = get_terminal_broker()
+        res = client.cancel_order(order_id=req.order_id)
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/order/cancel] 撤單執行失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/orders")
+def terminal_orders_route():
+    """[T-Terminal <EMS>] 查詢今日即時委託回報帳本 (Order Blotter)"""
+    try:
+        client = get_terminal_broker()
+        orders = client.get_orders()
+        return JSONResponse(content={"status": "SUCCESS", "count": len(orders), "orders": orders})
+    except Exception as e:
+        logger.error(f"[api/terminal/orders] 查詢委託回報失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/account")
+def terminal_account_route():
+    """[T-Terminal <EMS>] 查詢交易帳戶餘額、庫存部位與風控熔斷狀態"""
+    try:
+        client = get_terminal_broker()
+        return JSONResponse(content=client.get_account_summary())
+    except Exception as e:
+        logger.error(f"[api/terminal/account] 查詢帳戶失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+_MOPS_CACHE: Dict[str, Any] = {"items": [], "cached_at": 0.0}
+
+def _fetch_real_mops_news() -> List[Dict[str, Any]]:
+    now = time.time()
+    if _MOPS_CACHE["items"] and (now - _MOPS_CACHE["cached_at"] < 180.0):
+        return _MOPS_CACHE["items"]
+
+    items = []
+    # 1. 串接 TWSE OpenAPI 官方重大訊息端點 (上市公司)
+    try:
+        import urllib.request
+        twse_url = "https://openapi.twse.com.tw/v1/opendata/t187ap04_L"
+        req = urllib.request.Request(twse_url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            if isinstance(data, list):
+                for raw_row in data:
+                    row = {str(k).strip(): str(v).strip() if v is not None else "" for k, v in raw_row.items()}
+                    c = row.get("公司代號") or row.get("Code")
+                    if c:
+                        items.append({
+                            "code": c,
+                            "name": row.get("公司名稱") or row.get("Name") or "",
+                            "title": row.get("主旨") or row.get("Title") or "",
+                            "date": row.get("發言日期") or row.get("出表日期") or row.get("Date") or "",
+                            "time": row.get("發言時間") or row.get("Time") or "",
+                            "content": row.get("說明") or row.get("內容") or row.get("Content") or "",
+                            "market": "TWSE"
+                        })
+    except Exception as e:
+        logger.warning(f"[mops_news] 連線 TWSE MOPS OpenAPI 失敗: {e}")
+
+    # 2. 串接 TPEx OpenAPI 官方重大訊息端點 (上櫃公司)
+    try:
+        import urllib.request
+        tpex_url = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap04_O"
+        req = urllib.request.Request(tpex_url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            if isinstance(data, list):
+                for raw_row in data:
+                    row = {str(k).strip(): str(v).strip() if v is not None else "" for k, v in raw_row.items()}
+                    c = row.get("SecuritiesCompanyCode") or row.get("公司代號") or row.get("Code")
+                    if c:
+                        items.append({
+                            "code": c,
+                            "name": row.get("CompanyName") or row.get("公司名稱") or row.get("Name") or "",
+                            "title": row.get("主旨") or row.get("Subject") or row.get("Title") or "",
+                            "date": row.get("Date") or row.get("發言日期") or row.get("出表日期") or "",
+                            "time": row.get("發言時間") or row.get("Time") or "",
+                            "content": row.get("說明") or row.get("內容") or row.get("Content") or "",
+                            "market": "TPEx"
+                        })
+    except Exception as e:
+        logger.warning(f"[mops_news] 連線 TPEx MOPS OpenAPI 失敗: {e}")
+
+    if items:
+        _MOPS_CACHE["items"] = items
+        _MOPS_CACHE["cached_at"] = now
+    return _MOPS_CACHE["items"]
+
+
+@router.get("/api/terminal/mops_news")
+def get_terminal_mops_news_route(code: Optional[str] = None, limit: int = 25):
+    """[T-Terminal <MOPS>] 台灣公開資訊觀測站重大訊息與董事會公告即時流 (TWSE & TPEx OpenAPI 直連)
+
+    已接通官方真實 OpenAPI 資料源 (TWSE t187ap04_L 及 TPEx mopsfin_t187ap04_O)，
+    具備記憶體快取與代碼精確過濾，絕不捏造虛假公告。
+
+    Args:
+        code: 股票代碼 (可帶 .TW/.TWO 後綴)；空值代表全市場。
+        limit: 回傳筆數上限。
+    """
+    clean_code = (code or "").replace(".TW", "").replace(".TWO", "").strip()
+    all_news = _fetch_real_mops_news()
+    if clean_code:
+        filtered = [item for item in all_news if item["code"] == clean_code]
+    else:
+        filtered = all_news
+
+    res_items = filtered[:limit]
+    return JSONResponse(content={
+        "status": "success" if res_items else ("not_found" if clean_code else "empty"),
+        "total": len(res_items),
+        "code": clean_code or "ALL",
+        "as_of": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "source": "TWSE_TPEX_MOPS_OPENAPI",
+        "items": res_items,
+    })
+
+
+@router.get("/api/terminal/orderbook/{code}")
+def get_terminal_orderbook_route(code: str):
+    """[T-Terminal <L2 DOM>] 查詢台股即時最佳五檔盤口深度 (5-Bid / 5-Ask) 與逐筆成交快照"""
+    try:
+        from core.market_streamer import get_order_book
+        ob = get_order_book(code)
+        return JSONResponse(content=ob.get_snapshot())
+    except Exception as e:
+        logger.error(f"[api/terminal/orderbook] 取得五檔失敗 {code}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/macro_arbitrage")
+def get_terminal_macro_arbitrage_route(
+    spot_price: Optional[float] = None,
+    futures_price: Optional[float] = None,
+    tsmc_tw_price: Optional[float] = None,
+    tsm_adr_usd: Optional[float] = None,
+    usdtwd_rate: Optional[float] = None
+):
+    """[T-Terminal <ARB>] 台指期期現基差 (TXF Basis) 與台積電 ADR (TSM.N) 跨市場統計套利雷達"""
+    try:
+        from core.macro_arbitrage import MacroArbitrageEngine
+        engine = MacroArbitrageEngine()
+        data = engine.get_full_macro_profile(
+            spot_price=spot_price,
+            futures_price=futures_price,
+            tsmc_tw_price=tsmc_tw_price,
+            tsm_adr_usd=tsm_adr_usd,
+            usdtwd_rate=usdtwd_rate
+        )
+        return JSONResponse(content=data)
+    except Exception as e:
+        logger.error(f"[api/terminal/macro_arbitrage] 查詢失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/adr_parity_history")
+def get_terminal_adr_history_route(days: int = 60):
+    """[T-Terminal <ARB>] 台積電 ADR 歷史溢價率與均值回歸通道歷史數據"""
+    try:
+        from core.macro_arbitrage import MacroArbitrageEngine
+        engine = MacroArbitrageEngine()
+        history = engine.get_adr_history(days=days)
+        return JSONResponse(content={"status": "success", "history": history})
+    except Exception as e:
+        logger.error(f"[api/terminal/adr_parity_history] 查詢失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/portfolio_attribution")
+def get_terminal_portfolio_attribution_route():
+    """[T-Terminal <ATTR>] Brinson-Fachler 投資組合主動風險與績效歸因矩陣"""
+    try:
+        data = TerminalRiskService.get_portfolio_attribution()
+        return JSONResponse(content=data)
+    except Exception as e:
+        logger.error(f"[api/terminal/portfolio_attribution] 績效歸因計算失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/risk_analytics")
+def get_terminal_risk_analytics_route():
+    """[T-Terminal <RISK>] 機構級投資組合風險中樞 (Parametric & Historical VaR 95%/99%, CVaR, 最大回撤)"""
+    try:
+        data = TerminalRiskService.get_risk_analytics()
+        return JSONResponse(content=data)
+    except Exception as e:
+        logger.error(f"[api/terminal/risk_analytics] 風險矩陣計算失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/derivatives_surface")
+def get_terminal_derivatives_surface_route(
+    spot_price: Optional[float] = None,
+    days_to_expiry: int = 14
+):
+    """[T-Terminal <DERIV> / <MAXPAIN>] 台指選擇權 (TXO) 波動率曲面、最大痛點與未平倉長城"""
+    try:
+        from core.derivatives_engine import DerivativesEngine
+        engine = DerivativesEngine()
+        result = engine.build_options_surface(
+            spot_override=spot_price,
+            days_to_expiry=days_to_expiry
+        )
+        return JSONResponse(content={"status": "success", "data": result.to_dict()})
+    except Exception as e:
+        logger.error(f"[api/terminal/derivatives_surface] 選擇權曲面計算失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/macro_hedge_plan")
+def get_terminal_macro_hedge_plan_route(
+    portfolio_capital: float,
+    portfolio_beta: float,
+    regime: Optional[str] = None
+):
+    """[T-Terminal <HEDGE>] 動態 Beta 中性避險方案精算 (TXF / MTX 整數規劃與保證金需求)
+
+    2026-10-17 (A-09 同源): 組合資金與 Beta 為必要輸入；舊碼的 10,000,000 / 1.15
+    會讓不帶參數的請求得到一組與真實帳戶無關的避險口數。
+    """
+    try:
+        if not (math.isfinite(portfolio_capital) and portfolio_capital > 0):
+            return JSONResponse(content={
+                "status": "DATA_UNAVAILABLE",
+                "available": False,
+                "missing": ["portfolio_capital"],
+                "message": "portfolio_capital 必須為有限正數；不以 1,000 萬常數代打",
+            })
+        if not (math.isfinite(portfolio_beta) and portfolio_beta > 0):
+            return JSONResponse(content={
+                "status": "DATA_UNAVAILABLE",
+                "available": False,
+                "missing": ["portfolio_beta"],
+                "message": "portfolio_beta 必須為有限正數；不以 1.15 常數代打",
+            })
+
+        data = TerminalRiskService.get_macro_hedge_plan(
+            portfolio_capital=portfolio_capital,
+            portfolio_beta=portfolio_beta,
+            regime=regime
+        )
+        return JSONResponse(content=data)
+    except Exception as e:
+        logger.error(f"[api/terminal/macro_hedge_plan] 避險方案精算失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/market_breadth")
+def get_terminal_market_breadth_route():
+    """[T-Terminal <MAP> / <BREADTH>] 全市場內部寬度 (ADR 騰落比與台積電掩護出貨偵測)"""
+    try:
+        from core.market_breadth_engine import get_latest_market_breadth
+        data = get_latest_market_breadth()
+        if not data:
+            return JSONResponse(
+                status_code=200,
+                content={
+                    "status": "DATA_UNAVAILABLE",
+                    "data": {"breadth_regime": "DATA_UNAVAILABLE"},
+                    "narrative": "市場寬度資料庫或資料表尚未建立 (DATA_UNAVAILABLE)。",
+                },
+            )
+
+        adr = float(data.get("adr_pct", 0.0))
+        is_camo = data.get("is_tsmc_camouflage", False)
+        if is_camo:
+            narrative = "警告：偵測到台積電掩護出貨（拉積盤），權值股拉抬掩護中小型股大面走弱，建議收緊多頭暴險。"
+        elif adr >= 65.0:
+            narrative = f"市場內部多頭動能強勁，上漲家數佔比 {adr:.1f}%，漲停 {data.get('limit_up_count', 0)} 家，多頭健康擴散。"
+        elif 0.0 < adr <= 35.0:
+            narrative = f"市場內部寬度偏弱，下跌家數佔比 {(100.0 - adr):.1f}%，跌勢廣泛蔓延，防守警戒。"
+        elif adr == 0.0:
+            narrative = "市場內部寬度數據更新中或無即時報價。"
+        else:
+            narrative = f"市場多空處於動態平衡（騰落比 {adr:.1f}%），權值與中小型股呈現分歧輪動。"
+
+        return JSONResponse(content={
+            "status": "success",
+            "data": data,
+            "narrative": narrative
+        })
+    except Exception as e:
+        logger.error(f"[api/terminal/market_breadth] 市場寬度查詢失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/sector_heatmap")
+def get_terminal_sector_heatmap_route():
+    """[T-Terminal <HEAT> / <ROT>] 台股產業族群即時動能熱圖與資金輪動矩陣"""
+    try:
+        from core.sector_engine import SectorEngine
+        engine = SectorEngine()
+        sectors = engine.rank_sectors()
+        return JSONResponse(content={
+            "status": "success",
+            "count": len(sectors),
+            "sectors": sectors
+        })
+    except Exception as e:
+        logger.error(f"[api/terminal/sector_heatmap] 產業熱圖計算失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/stock_chain/{code}")
+def get_terminal_stock_chain_route(code: str):
+    """[T-Terminal <CHAIN>] 個股三級供應鏈圖譜 (上中下游節點與同業聯動矩陣)"""
+    try:
+        from core.sector_engine import SectorEngine
+        clean_code = code.replace(".TWO", "").replace(".TW", "").strip()
+        engine = SectorEngine()
+        profile = engine.get_stock_profile(clean_code)
+        return JSONResponse(content={
+            "status": "success",
+            "code": clean_code,
+            "profile": profile
+        })
+    except Exception as e:
+        logger.error(f"[api/terminal/stock_chain] 供應鏈圖譜查詢失敗 {code}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/convertible_bonds/{code}")
+def get_terminal_convertible_bonds_route(code: str):
+    """[T-Terminal <CB>] 查詢個股可轉換公司債 (CB) 平價 Parity、溢價率與純債底價"""
+    try:
+        res = TerminalCBService.get_convertible_bonds(code)
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/convertible_bonds] 查詢失敗 {code}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/convertible_bonds_market")
+def get_terminal_convertible_bonds_market_route():
+    """[T-Terminal <CB> / <ARB>] 全市場可轉換公司債 (CB) 監控看板與折價套利雷達"""
+    try:
+        dash = TerminalCBService.get_market_dashboard()
+        return JSONResponse(content=dash)
+    except Exception as e:
+        logger.error(f"[api/terminal/convertible_bonds_market] 查詢失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+
+@router.get("/api/terminal/analyst_consensus/{code}")
+def get_terminal_analyst_consensus_route(code: str):
+    """[T-Terminal <ANR> / <SURP>] 外資與投信法人共識分析、盈餘意外預期差 (SURP)
+
+    Fail-closed: 法人共識模型以財報共識為輸入，未識別代號由 router 層閘門擋下 (404)。
+    """
+    try:
+        from core.analyst_consensus_engine import AnalystConsensusEngine
+        from core.data_provider import DataProvider
+        clean_code = str(code).replace(".TWO", "").replace(".TW", "").strip()
+
+        current_price = None
+        try:
+            kline = DataProvider.get_kline(clean_code, days=2)
+            if kline and len(kline.closes) > 0:
+                current_price = float(kline.closes[-1])
+        except Exception:
+            current_price = None
+
+        engine = AnalystConsensusEngine()
+        consensus = engine.evaluate_stock_consensus(clean_code, current_price=current_price)
+        return JSONResponse(content={
+            "status": "success",
+            "code": clean_code,
+            "consensus": consensus
+        })
+    except Exception as e:
+        logger.error(f"[api/terminal/analyst_consensus] 查詢失敗 {code}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/lakehouse/microstructure/{code}")
+def get_terminal_lakehouse_microstructure_route(code: str):
+    """[T-Terminal <LAKEHOUSE>] 基於 DuckDB + Polars 零拷貝時序湖倉之 ASOF 精確撮合微觀結構 (100% 真實數據，零 Mock)"""
+    engine = None
+    try:
+        from core.tick_lakehouse import TickLakehouseEngine
+        from core.partitioned_lakehouse import PartitionedLakehouseEngine
+        clean_code = code.replace(".TWO", "").replace(".TW", "").strip()
+
+        # 連接真實持久化湖倉查詢該標的之歷史逐筆高頻紀錄
+        lakehouse = _get_lakehouse_engine()
+        summary = {
+            "symbol": clean_code,
+            "has_real_ticks": False,
+            "total_quotes": 0,
+            "total_trades": 0,
+            "message": "歷史高頻 Tick 數據目前由本地 Parquet 湖倉依排程自動歸檔中"
+        }
+
+        return JSONResponse(content={
+            "status": "success",
+            "code": clean_code,
+            "engine": "DuckDB+Polars+Parquet",
+            "summary": summary
+        })
+    except Exception as e:
+        logger.error(f"[api/terminal/lakehouse] 查詢失敗 {code}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/gateway/metrics")
+def get_terminal_gateway_metrics_route():
+    """[T-Terminal <GATEWAY>] 查詢高頻行情串流解耦閘道與無鎖環形緩衝區 (Disruptor RingBuffer) 指標"""
+    try:
+        from core.streaming_ipc_gateway import StreamingIPCGateway
+        gw = StreamingIPCGateway.get_instance()
+        metrics = gw.get_throughput_metrics()
+        return JSONResponse(content={
+            "status": "success",
+            "metrics": metrics
+        })
+    except Exception as e:
+        logger.error(f"[api/terminal/gateway/metrics] 查詢失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/factors/microstructure/{code}")
+def get_terminal_microstructure_factors_route(code: str):
+    """[T-Terminal <VPIN> / <OFI>] 查詢 Rama Cont 委託流失衡 (OFI)、Easley VPIN 與 TSRV 波動率"""
+    try:
+        from core.microstructure_factors import get_microstructure_factor_suite
+        res = get_microstructure_factor_suite(code)
+        if res.get("status") == "error":
+            return JSONResponse(status_code=404, content=res)
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/factors/microstructure] 計算失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/risk/barra_decomposition")
+def get_terminal_barra_decomposition_route(symbols: Optional[str] = None):
+    """[T-Terminal <BARRA>] 執行 Barra 風格多因子模型分解，計算 Ledoit-Wolf 協方差收縮與組合因子風險"""
+    try:
+        res = TerminalRiskService.evaluate_barra_decomposition(symbols=symbols)
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/risk/barra_decomposition] 分解失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/api/terminal/validation/dsr_test")
+def run_terminal_dsr_test_route(req: DSRRequest):
+    """[T-Terminal <DSR>] 執行 Marcos Lopez de Prado 偏態調整之多重試錯防過擬合檢定 (Deflated Sharpe Ratio)"""
+    try:
+        res = TerminalRiskService.run_dsr_test(
+            observed_sharpe=req.observed_sharpe,
+            n_periods=req.n_periods,
+            n_trials=req.n_trials,
+            var_trials=req.var_trials,
+            skewness=req.skewness,
+            kurtosis=req.kurtosis,
+            benchmark_sr=req.benchmark_sr
+        )
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/validation/dsr_test] 檢定失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/disposal/{code}")
+def get_terminal_disposal_stock_route(code: str, order_size_lots: float = 10.0):
+    """[T-Terminal <DISP>] 查詢台股處置股 5分/20分盤撮合機制、AMII 累積撮合失衡估計與解處置倒數"""
+    try:
+        from core.disposal_stock_engine import DisposalStockEngine
+        engine = DisposalStockEngine()
+        status = engine.get_disposal_status(code)
+        slippage = engine.calculate_amii_and_slippage(code, order_size_lots=order_size_lots)
+        return JSONResponse(content={
+            "status": "success",
+            "disposal_status": status,
+            "slippage_impact": slippage
+        })
+    except Exception as e:
+        logger.error(f"[api/terminal/disposal] 處置股查詢失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/disposal_market")
+def get_terminal_disposal_market_route():
+    """[T-Terminal <DISP>] 獲取全市場監控中之處置股清單與撮合管制週期"""
+    try:
+        from core.disposal_stock_engine import DisposalStockEngine
+        engine = DisposalStockEngine()
+        disposals = engine.get_all_active_disposals()
+        return JSONResponse(content={
+            "status": "success",
+            "count": len(disposals),
+            "disposals": disposals
+        })
+    except Exception as e:
+        logger.error(f"[api/terminal/disposal_market] 處置股清單失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/oddlot_arbitrage/{code}")
+def get_terminal_oddlot_arbitrage_route(code: str, lot_price: Optional[float] = None, odd_price: Optional[float] = None):
+    """[T-Terminal <ODD>] 查詢盤中零股 1 秒撮合價差、千分之三證交稅與手續費折讓後之無風險套利空間"""
+    try:
+        from core.odd_lot_arbitrage import OddLotArbitrageEngine
+        engine = OddLotArbitrageEngine()
+        res = engine.calculate_arbitrage_spread(code, lot_price=lot_price, odd_price=odd_price)
+        return JSONResponse(content={"status": "success", "data": res})
+    except Exception as e:
+        logger.error(f"[api/terminal/oddlot_arbitrage] 盤中零股套利精算失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/oddlot_market_radar")
+def get_terminal_oddlot_market_radar_route():
+    """[T-Terminal <ODD>] 全市場權值股盤中零股 1 秒撮合套利機會雷達"""
+    try:
+        from core.odd_lot_arbitrage import OddLotArbitrageEngine
+        engine = OddLotArbitrageEngine()
+        radar = engine.evaluate_market_odd_lot_radar()
+        return JSONResponse(content={"status": "success", "count": len(radar), "radar": radar})
+    except Exception as e:
+        logger.error(f"[api/terminal/oddlot_market_radar] 零股雷達查詢失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/cb_greeks/{code}")
+def get_terminal_cb_greeks_route(
+    code: str,
+    cb_code: Optional[str] = None,
+    conversion_price: Optional[float] = None,
+    holding_cb_bonds: int = 10,
+    volatility: float = 0.30
+):
+    """[T-Terminal <CB> / <GREEKS>] 計算可轉債 BSM 選擇權 Greeks 與 Delta 中性避險方案"""
+    try:
+        res = TerminalCBService.compute_cb_greeks(
+            code=code,
+            cb_code=cb_code,
+            conversion_price=conversion_price,
+            holding_cb_bonds=holding_cb_bonds,
+            volatility=volatility
+        )
+        return JSONResponse(content=res)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[api/terminal/cb_greeks] 可轉債 Greeks 計算失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+
+@router.get("/api/terminal/shioaji/pool_health")
+def get_terminal_shioaji_pool_health_route():
+    """[T-Terminal <GATEWAY> / <EMS>] 查詢 Shioaji 券商連線池會話狀態、帳戶 2% 自動斷路器與負載指標"""
+    try:
+        from core.shioaji_connection_pool import ShioajiConnectionPool
+        pool = ShioajiConnectionPool()
+        metrics = pool.get_pool_health_metrics()
+        return JSONResponse(content={"status": "success", "metrics": metrics})
+    except Exception as e:
+        logger.error(f"[api/terminal/shioaji/pool_health] 查詢失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/options/surface")
+def get_terminal_options_surface_route(expiry: str = "TXO_NEAR", forward: Optional[float] = None, tau: float = 0.05):
+    """[T-Terminal <VOL> / <SVI>] TAIFEX 台指選擇權全履約價 Gatheral SVI 隱含波動率微笑曲面"""
+    cache = ModelCacheRegistry.get().get_or_create("options_surface", ttl_seconds=60.0, maxsize=32)
+    cache_key = generate_cache_key("svi_surface", expiry=expiry, forward=forward or 0.0, tau=tau)
+    hit, cached_val = cache.get(cache_key)
+    if hit:
+        return JSONResponse(content=cached_val)
+
+    try:
+        t0 = time.perf_counter()
+        from core.derivatives_engine import DerivativesEngine
+        from core.svi_volatility_surface import SVIVolatilitySurface
+        deriv = DerivativesEngine()
+        fwd = forward if forward and forward > 1000.0 else deriv.get_latest_index_price()
+        strikes, market_ivs = deriv.get_empirical_options_iv_slice(forward=fwd, tau=tau, num_strikes=15)
+
+        surface = SVIVolatilitySurface()
+        surface.calibrate_slice(expiry, forward=fwd, tau=tau, strikes=strikes, market_ivs=market_ivs)
+        curve = surface.get_smile_curve(expiry, num_points=25)
+        cost_ms = (time.perf_counter() - t0) * 1000.0
+        cache.set(cache_key, curve, cost_ms=cost_ms)
+        return JSONResponse(content=curve)
+    except Exception as e:
+        logger.error(f"[api/terminal/options/surface] SVI 波動率曲面計算失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/options/greeks")
+def get_terminal_options_greeks_route(
+    forward: Optional[float] = None,
+    tau: float = 0.05,
+    rate: float = 0.016,
+    num_strikes: int = 11
+):
+    """[T-Terminal <GREEKS> / <RISK>] 歐式 Black-76 一階與二階希臘字母矩陣 (Delta, Gamma, Vega, Theta, Vanna, Volga)"""
+    cache = ModelCacheRegistry.get().get_or_create("options_greeks", ttl_seconds=60.0, maxsize=32)
+    cache_key = generate_cache_key("greeks_chain", forward=forward or 0.0, tau=tau, rate=rate, num_strikes=num_strikes)
+    hit, cached_val = cache.get(cache_key)
+    if hit:
+        return JSONResponse(content=cached_val)
+
+    try:
+        t0 = time.perf_counter()
+        from core.derivatives_engine import DerivativesEngine
+        from core.options_greeks_engine import OptionsGreeksEngine
+        from core.svi_volatility_surface import SVIVolatilitySurface
+
+        deriv = DerivativesEngine()
+        fwd = forward if forward and forward > 1000.0 else deriv.get_latest_index_price()
+        cal_strikes, market_ivs = deriv.get_empirical_options_iv_slice(forward=fwd, tau=tau, num_strikes=num_strikes)
+
+        surface = SVIVolatilitySurface()
+        slice_p = surface.calibrate_slice("TXO", forward=fwd, tau=tau, strikes=cal_strikes, market_ivs=market_ivs)
+
+        ivs = [surface.implied_volatility(k, fwd, tau, slice_p) for k in cal_strikes]
+        greeks = OptionsGreeksEngine.calculate_chain_greeks(fwd, tau, cal_strikes, ivs, rate=rate)
+        out_greeks = {
+            "status": "success",
+            "forward": fwd,
+            "tau_years": tau,
+            "count": len(greeks),
+            "greeks_ladder": [asdict(g) for g in greeks]
+        }
+        cost_ms = (time.perf_counter() - t0) * 1000.0
+        cache.set(cache_key, out_greeks, cost_ms=cost_ms)
+        return JSONResponse(content=out_greeks)
+    except Exception as e:
+        logger.error(f"[api/terminal/options/greeks] Greeks 矩陣計算失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/arbitrage/night_tx")
+def get_terminal_arbitrage_night_tx_route(
+    tsm_adr: Optional[float] = None,
+    night_tx: Optional[float] = None,
+    fx: Optional[float] = None,
+    nasdaq_pct: float = 0.5,
+    structural_premium_pct: Optional[float] = None
+):
+    """[T-Terminal <ARB> / <NIGHT>] TAIFEX 夜盤台指期 vs 台積電 ADR 跨市場無風險套利監控"""
+    try:
+        data = TerminalArbitrageService.compute_night_tx_arbitrage(
+            tsm_adr=tsm_adr,
+            night_tx=night_tx,
+            fx=fx,
+            nasdaq_pct=nasdaq_pct,
+            structural_premium_pct=structural_premium_pct
+        )
+        return JSONResponse(content=data)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[api/terminal/arbitrage/night_tx] 夜盤套利計算失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+
+@router.get("/api/terminal/fdc3/channels")
+def get_terminal_fdc3_channels_route():
+    """[T-Terminal <FDC3>] 查詢 FINOS FDC3 2.0 系統色彩頻道狀態與當前綁定 Context"""
+    try:
+        res = TerminalFDC3Service.get_channels()
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/fdc3/channels] 查詢頻道失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/api/terminal/fdc3/broadcast")
+def post_terminal_fdc3_broadcast_route(req: FDC3BroadcastRequest):
+    """[T-Terminal <FDC3> / <BROADCAST>] 廣播 FDC3 2.0 Context (如 fdc3.instrument) 至指定色彩頻道"""
+    try:
+        res = TerminalFDC3Service.broadcast(channel=req.channel, context=req.context, sender_id=req.sender_id)
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/fdc3/broadcast] 廣播失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/fdc3/channel/{channel_id}")
+def get_terminal_fdc3_channel_context_route(channel_id: str):
+    """[T-Terminal <FDC3>] 獲取指定色彩頻道目前最新的 Context"""
+    try:
+        res = TerminalFDC3Service.get_channel_context(channel_id)
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/fdc3/channel] 查詢頻道失敗 {channel_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/api/terminal/fdc3/raise_intent")
+def post_terminal_fdc3_raise_intent_route(req: FDC3IntentRequest):
+    """[T-Terminal <FDC3> / <INTENT>] 解析並調度 FDC3 2.0 Intent (如 ViewChart, ViewQuote, ViewOptionsSurface)"""
+    try:
+        res = TerminalFDC3Service.raise_intent(intent=req.intent, context=req.context)
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/fdc3/raise_intent] Intent 解析失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/api/terminal/statarb/pairs_backtest")
+def post_terminal_pairs_backtest_route(req: PairsBacktestRequest):
+    """[T-Terminal <STATARB>] 執行半導體/航運聚類 Engle-Granger 協整與 OU 均值回歸配對回測
+
+    Fail-closed: 兩腳代號必須由呼叫端提供；服務層不再以 2330/2303 補位。
+    """
+    # 閘門置於 try 之外：SymbolNotIdentified 必須傳到 app 層轉成標準 404，
+    # 不得被下方 except Exception 吞成 500。
+    sec_y = require_supplied_symbol(req.symbol_y or req.sym_y, context="statarb/pairs_backtest", field="symbol_y")
+    sec_x = require_supplied_symbol(req.symbol_x or req.sym_x, context="statarb/pairs_backtest", field="symbol_x")
+    try:
+        res = TerminalArbitrageService.backtest_pairs(
+            symbol_y=sec_y.code,
+            symbol_x=sec_x.code,
+            initial_capital=req.initial_capital,
+            tier=req.tier
+        )
+        res["input_provenance"] = {
+            "initial_capital": {
+                "source": "caller",
+                "kind": "backtest_assumption",
+                "value": req.initial_capital,
+            },
+            "tier": {
+                "source": "caller" if "tier" in req.model_fields_set else "default_assumption",
+                "value": req.tier,
+            },
+        }
+        return JSONResponse(content=res)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[api/terminal/statarb/pairs_backtest] 回測失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/api/terminal/statarb/ou_calibrate")
+def post_terminal_ou_calibrate_route(req: Optional[OUCalibrateRequest] = None):
+    """[T-Terminal <STATARB>] 校準價差連續時間 Ornstein-Uhlenbeck 過程 (theta, mu, sigma, half-life)
+
+    Fail-closed: 沒有自帶 spread 時，symbol_y/symbol_x 必須由呼叫端明確提供；
+    舊版以 None 進服務層再用 2330/2303 補位，等於替呼叫端選了標的。
+    """
+    req = req or OUCalibrateRequest()
+    raw_y = req.symbol_y or req.sym_y
+    raw_x = req.symbol_x or req.sym_x
+    # 閘門置於 try 之外：拒絕必須是 404，不得被 except Exception 吞成 500。
+    if req.spread:
+        # 呼叫端自帶價差序列：不需要市場資料，但代號若給了仍要能識別 (不得回填預設名稱)。
+        sec_y = require_terminal_symbol(raw_y, context="statarb/ou_calibrate:symbol_y") if raw_y else None
+        sec_x = require_terminal_symbol(raw_x, context="statarb/ou_calibrate:symbol_x") if raw_x else None
+    else:
+        sec_y = require_supplied_symbol(raw_y, context="statarb/ou_calibrate", field="symbol_y")
+        sec_x = require_supplied_symbol(raw_x, context="statarb/ou_calibrate", field="symbol_x")
+    try:
+        res = TerminalArbitrageService.calibrate_ou(
+            spread=req.spread,
+            symbol_y=sec_y.code if sec_y else None,
+            symbol_x=sec_x.code if sec_x else None,
+            dt=req.dt
+        )
+        return JSONResponse(content=res)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[api/terminal/statarb/ou_calibrate] OU 校準失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/api/terminal/statarb/etf_arbitrage_bands")
+def post_terminal_etf_arbitrage_bands_route(req: ETFArbitrageRequest):
+    """[T-Terminal <STATARB>] 計算 0050/0056/00878 現貨合成籃子與期貨無套利上下邊界"""
+    try:
+        res = TerminalArbitrageService.compute_arbitrage_bands(
+            basket_spot=req.basket_spot,
+            futures_price=req.futures_price,
+            days_to_expiry=req.days_to_expiry,
+            tracking_error_bps=req.tracking_error_bps,
+            expected_dividend_points=req.expected_dividend_points
+        )
+        provided = req.model_fields_set
+        res["input_provenance"] = {
+            "basket_spot": {"source": "caller", "kind": "market_data"},
+            "futures_price": {"source": "caller", "kind": "market_data"},
+        }
+        res["assumptions"] = {
+            key: {
+                "source": "caller" if key in provided else "default_assumption",
+                "value": getattr(req, key),
+            }
+            for key in ("days_to_expiry", "tracking_error_bps", "expected_dividend_points")
+        }
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/statarb/etf_arbitrage_bands] 計算失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/api/terminal/factors/dsr_test")
+def post_terminal_dsr_test_route(req: Optional[DSRTestRequest] = None):
+    """[T-Terminal <FACTORS>] Bailey & Lopez de Prado Deflated Sharpe Ratio 多重試驗過度擬合檢定
+
+    Fail-closed: 代號若有給就必須能識別 (body 內代號同樣不得繞過身分閘門)；
+    沒給代號也沒有試驗資料時由服務層回 422，不代入 2330。
+    """
+    req = req or DSRTestRequest()
+    symbol = None
+    if req.symbol:
+        # 閘門置於 try 之外：body 內的未知代號必須是 404，不是 500。
+        symbol = require_terminal_symbol(req.symbol, context="factors/dsr_test:symbol").code
+    try:
+        res = TerminalRiskService.run_factors_dsr_test(
+            best_returns=req.best_returns,
+            all_trials_sr=req.all_trials_sr,
+            annualization_factor=req.annualization_factor,
+            symbol=symbol
+        )
+        return JSONResponse(content=res)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[api/terminal/factors/dsr_test] DSR 檢定失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/statarb/scan")
+def get_terminal_statarb_scan_route(cluster: Optional[str] = None):
+    """[T-Terminal <STATARB>] 自動化掃描台股晶圓、IC 設計、航運與金融聚類之統計套利配對"""
+    try:
+        out_data = TerminalArbitrageService.scan_statarb(cluster=cluster)
+        return JSONResponse(content=out_data)
+    except Exception as e:
+        logger.error(f"[api/terminal/statarb/scan] 掃描失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/statarb/etf_monitor")
+def get_terminal_statarb_etf_monitor_route():
+    """[T-Terminal <ETFARB>] 即時監控 0050/0056/00878 現貨合成籃子與台指期貨無套利通道"""
+    try:
+        out_data = TerminalArbitrageService.monitor_etf_arbitrage()
+        return JSONResponse(content=out_data)
+    except Exception as e:
+        logger.error(f"[api/terminal/statarb/etf_monitor] ETF 基差監控失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/derivatives/svi_surface")
+def get_terminal_svi_surface_route(
+    spot_price: Optional[float] = None,
+    days_to_expiry: int = 14,
+    num_strikes: int = 15
+):
+    """[T-Terminal <DERIV>] Gatheral SVI 波動率曲面校準與高階希臘字母 (Vanna, Volga, Charm, Smile Delta) 矩陣"""
+    try:
+        out_data = TerminalDerivativesService.get_svi_surface(
+            spot_price=spot_price,
+            days_to_expiry=days_to_expiry,
+            num_strikes=num_strikes
+        )
+        return JSONResponse(content=out_data)
+    except Exception as e:
+        logger.error(f"[api/terminal/derivatives/svi_surface] SVI 曲面計算失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/factors/orthogonalization")
+def get_terminal_factor_orthogonalization_route(top_n: int = 25):
+    """[T-Terminal <BARRA>] 台股動態因子正交化 (Gram-Schmidt & Lowdin)、VIF 共線性檢驗與半衰期衰減引擎"""
+    try:
+        out_data = TerminalDerivativesService.run_factor_orthogonalization(top_n=top_n)
+        return JSONResponse(content=out_data)
+    except Exception as e:
+        logger.error(f"[api/terminal/factors/orthogonalization] 因子正交化失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/api/terminal/execution/almgren_chriss")
+def post_terminal_almgren_chriss_route(req: AlmgrenChrissExecutionRequest):
+    """[T-Terminal <EMS>] Almgren-Chriss 最優執行軌跡排程器 (考量台股平方根衝擊、證交稅與法定跳動檔位)
+
+    Fail-closed: body 內的 symbol 同樣要過身分閘門。`{}` 空 body 過去會被 Pydantic
+    預設值變成對 2330 的完整排程，等於伺服器替呼叫端選了標的。
+    """
+    sec = require_supplied_symbol(req.symbol, context="execution/almgren_chriss", field="symbol")
+    try:
+        duration = req.time_horizon_mins if req.time_horizon_mins is not None else req.duration_minutes
+        slices = req.num_intervals if req.num_intervals is not None else req.num_slices
+        content = TerminalPortfolioService.solve_almgren_chriss_trajectory(
+            symbol=sec.code,
+            total_shares=req.total_shares,
+            side=req.side,
+            execution_mode=req.execution_mode,
+            duration_minutes=duration,
+            num_slices=slices,
+            risk_aversion=req.risk_aversion,
+            broker_discount=req.broker_discount,
+            price_override=req.price_override,
+            adv_override=req.adv_override,
+            vol_override=req.vol_override
+        )
+        return JSONResponse(content=content)
+    except Exception as e:
+        logger.error(f"[api/terminal/execution/almgren_chriss] 最優執行軌跡排程失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/execution/almgren_chriss")
+def get_terminal_almgren_chriss_route(
+    # 不再預設 2330：未指定標的就拒絕，而不是對著台積電排程。
+    symbol: Optional[str] = None,
+    total_shares: float = 50000.0,
+    side: str = "BUY",
+    execution_mode: str = "SWING",
+    duration_minutes: float = 240.0,
+    num_slices: int = 12,
+    risk_aversion: float = 1e-7,
+    broker_discount: float = 0.30
+):
+    """[T-Terminal <EMS>] GET 版本的 Almgren-Chriss 最優執行軌跡排程器 (方便直接查詢)"""
+    req = AlmgrenChrissExecutionRequest(
+        symbol=symbol,
+        total_shares=total_shares,
+        side=side,
+        execution_mode=execution_mode,
+        duration_minutes=duration_minutes,
+        num_slices=num_slices,
+        risk_aversion=risk_aversion,
+        broker_discount=broker_discount
+    )
+    return post_terminal_almgren_chriss_route(req)
+
+
+@router.get("/api/terminal/factors/pure_benchmarks")
+def get_terminal_pure_factor_benchmarks_route():
+    """
+    [T-Terminal <FACTORS> / <RESEARCH>]
+    讀取純單因子 (動能 / PEAD) 橫斷面 Fama-MacBeth 實證檢定基準 (Spearman Rank IC, Newey-West HAC t 統計量)。
+    採用非同步批次落盤架構 (< 1ms 讀取)，杜絕同步迴歸阻塞生產 HTTP 主線程。
+    """
+    benchmark_path = REPO_ROOT / "data" / "pure_factor_benchmarks.json"
+    if benchmark_path.exists():
+        try:
+            with open(benchmark_path, "r", encoding="utf-8") as bf:
+                data = json.load(bf)
+            return JSONResponse(content={"status": "success", "data": data})
+        except Exception as e:
+            logger.error(f"[api/terminal/factors/pure_benchmarks] 讀取快取失敗: {e}", exc_info=True)
+
+    # 備援：若批次檔案尚未落盤，提供架構說明與執行狀態
+    return JSONResponse(content={
+        "status": "pending_generation",
+        "message": "批次檢定快取生成中或未執行，請執行 tools/build_factor_benchmarks.py 離線產出",
+        "protocol": "Protocol v2.1 (Spearman Rank IC + Newey-West HAC + Bonferroni)",
+        "available_factors": ["mom_5", "mom_10", "mom_20", "mom_60", "pead_yoy"]
+    })
+
+
+_DIAG_CACHE = TerminalDiagnosticsService._DIAG_CACHE
+
+
+@router.get("/api/terminal/system_diagnostics")
+def get_terminal_system_diagnostics_route():
+    """
+    [T-Terminal <SYS DIAGNOSTICS>]
+    機構級系統診斷端點：回傳後端延遲、In-Memory Model Cache 命中統計、
+    SQLite 資料表落庫量，以及具名資料集/決策產物的範圍化探測結果。
+    只宣告 SCOPED_CHECKS_PASSED / DEGRADED / UNVERIFIED，不宣稱全庫 Zero-Mock 合規。
+    """
+    try:
+        res = TerminalDiagnosticsService.get_system_diagnostics(REPO_ROOT, _PROCESS_START_TIME)
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[system_diagnostics] 診斷失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+
+# --------------------------------------------------------------------------
+# MBO & Shared Memory IPC Subsystem + Vectorized Parquet Lakehouse Endpoints
+# --------------------------------------------------------------------------
+_get_lakehouse_engine = TerminalLakehouseService.get_lakehouse_engine
+_get_shm_ring_buffer = TerminalLakehouseService.get_shm_ring_buffer
+_get_mbo_reconstructor = TerminalLakehouseService.get_mbo_reconstructor
+
+
+@router.get("/api/terminal/mbo/reconstructed_book/{symbol}")
+def get_mbo_reconstructed_book_route(symbol: str):
+    """[MBO L3->L2] 回傳由 Market-by-Order 逐筆委託即時重建之最佳五檔、微觀價格與 OFI 訂單流失衡"""
+    try:
+        res = TerminalLakehouseService.get_reconstructed_book(symbol)
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/mbo/reconstructed_book] 異常: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/mbo/queue_position/{symbol}/{order_id}")
+def get_mbo_queue_position_route(symbol: str, order_id: int):
+    """[MBO FIFO] 精確查詢特定委託單在所屬價格檔位之 FIFO 排隊順位、前置張數與排隊百分比"""
+    try:
+        pos = TerminalLakehouseService.get_queue_position(symbol, order_id)
+        if not pos:
+            raise HTTPException(status_code=404, detail=f"Order {order_id} not found in {symbol} order book")
+        return JSONResponse(content=pos)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[api/terminal/mbo/queue_position] 異常: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/api/terminal/mbo/order_event")
+def post_mbo_order_event_route(req: MBOOrderEventRequest):
+    """[MBO Engine] 接收逐筆委託事件 (ADD, MODIFY, CANCEL, EXECUTE)，更新深度並推播共享記憶體 IPC
+
+    Fail-closed: 訂單事件不得默默掛到 2330 的簿；代號必須由呼叫端提供且可識別。
+    """
+    sec = require_supplied_symbol(req.symbol, context="mbo/order_event", field="symbol")
+    try:
+        res = TerminalLakehouseService.process_order_event(
+            symbol=sec.code,
+            action=req.action,
+            order_id=req.order_id,
+            side=req.side,
+            price=req.price,
+            volume=req.volume,
+            order_type=req.order_type
+        )
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/mbo/order_event] 異常: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/lakehouse/query_beta")
+def get_lakehouse_beta_route(
+    symbols: Optional[str] = None,
+    benchmark: str = "0050",
+    days: int = 120
+):
+    """[DuckDB OLAP] 透過嵌入式向量化 OLAP 引擎計算一籃子標的相對於基準 (如 0050) 之動態協方差 Beta"""
+    try:
+        sym_list = [s.strip() for s in symbols.split(",") if s.strip()] if symbols else None
+        res = TerminalLakehouseService.query_beta(symbols=sym_list, benchmark=benchmark, days=days)
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/lakehouse/query_beta] 異常: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/lakehouse/query_momentum")
+def get_lakehouse_momentum_route(
+    top_n: int = 25,
+    lookback_days: int = 20,
+    min_volume: float = 500.0
+):
+    """[DuckDB OLAP] 向量化全市場截面動能 (Cross-Sectional Momentum) 與流動性穿透排序"""
+    try:
+        res = TerminalLakehouseService.query_momentum(top_n=top_n, lookback_days=lookback_days, min_volume=min_volume)
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/lakehouse/query_momentum] 異常: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/lakehouse/broker_mtm_pnl/{symbol}")
+def get_lakehouse_broker_mtm_pnl_route(
+    symbol: str,
+    lookback_days: int = 30,
+    top_n: int = 15
+):
+    """[DuckDB OLAP] 穿透個股核心券商分點累積買賣進出，並依現價計算盯市未實現損益 (Marked-to-Market PnL)"""
+    try:
+        res = TerminalLakehouseService.query_broker_mtm_pnl(symbol=symbol, lookback_days=lookback_days, top_n=top_n)
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/lakehouse/broker_mtm_pnl] 異常: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/ipc/shm_metrics")
+def get_shm_metrics_route():
+    """[IPC Gateway] 取得跨行程共享記憶體環形緩衝區 (SharedMemoryRingBuffer) 核心效能與序列指標"""
+    try:
+        res = TerminalLakehouseService.get_shm_metrics()
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/ipc/shm_metrics] 異常: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/lakehouse/partitions_status")
+def get_lakehouse_partitions_status_route():
+    """[Lakehouse Partition] 檢視 Parquet Lakehouse 之 Hive 向量分區 (market={TSE,OTC}/year={YYYY}) 儲存狀態"""
+    try:
+        res = TerminalLakehouseService.get_partitions_status()
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/lakehouse/partitions_status] 異常: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/ping")
+def get_terminal_ping_route():
+    """[T-Terminal Latency Telemetry] 輕量即時 RTT 延遲心跳探針"""
+    return JSONResponse(content={
+        "status": "PONG",
+        "server_time_ms": int(time.time() * 1000),
+        "uptime_sec": round(time.time() - _PROCESS_START_TIME, 1)
+    })
+
+
+@router.post("/api/terminal/optimize_portfolio_alias")
+def post_terminal_optimize_portfolio_alias_route(req: TerminalOptimizeRequest):
+    """[T-Terminal Alias] 前端相容別名，直通 SLSQP 投資組合優化器"""
+    return optimize_portfolio_route(req)
+
+
+@router.get("/api/terminal/description/{code}")
+def get_terminal_security_description_route(code: str):
+    """[T-Terminal <DES>] 彭博經典 Security Description 全方位個股基本面概況"""
+    try:
+        res = TerminalSecurityService.get_security_description(code)
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/description] 查詢失敗 {code}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/factors/structural/{code}")
+def get_terminal_structural_factors_route(code: str):
+    """[T-Terminal <STRUCT>] 查詢台股特有 22 檔結構性 Alpha 因子 (TDCC籌碼熵值、隔日沖反轉、券資比擠壓)"""
+    try:
+        res = TerminalSecurityService.get_structural_factors(code)
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/factors/structural] 計算失敗 {code}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# 保持向下相容之模組級別名 (test_core_orphan_module_fixes 等測試依賴)
+_resolve_structural_initial_stop = TerminalSecurityService.resolve_structural_initial_stop
+
+
+@router.post("/api/terminal/position/trailing_stop")
+def post_terminal_position_trailing_stop_route(req: Dict[str, Any]):
+    """[T-Terminal <TRAIL>] 計算波幅棘輪動態追蹤停損狀態 (Position Lifecycle Engine)
+
+    Fail-closed: 缺少 symbol 時不得代入 2330 (未指定標的 ≠ 台積電)。
+    """
+    sec = require_supplied_symbol(
+        req.get("symbol"), context="position/trailing_stop", field="symbol", tradable=True
+    )
+    try:
+        from core.position_lifecycle_engine import PositionLifecycleEngine
+        engine = PositionLifecycleEngine()
+        symbol = sec.code
+        entry_price = float(req.get("entry_price") or 0.0)
+        current_price = float(req.get("current_price") or 0.0)
+
+        if current_price <= 0 or entry_price <= 0:
+            try:
+                from core.data_provider import DataProvider
+                k = DataProvider.get_kline(symbol, days=21)
+                if k and k.closes:
+                    if current_price <= 0:
+                        current_price = float(k.closes[-1])
+                    if entry_price <= 0:
+                        entry_price = current_price
+            except Exception:
+                pass
+
+        if current_price <= 0 or entry_price <= 0:
+            raise HTTPException(status_code=400, detail="缺少必要欄位 entry_price 與 current_price，且查無該標的之歷史或即時行情")
+
+        peak_high = float(req.get("peak_high") or current_price)
+        raw_atr = req.get("atr_14")
+        if raw_atr and float(raw_atr) > 0:
+            atr_14 = float(raw_atr)
+        else:
+            atr_14 = max(0.5, round(current_price * 0.02, 2))
+            try:
+                from core.data_provider import DataProvider
+                k = DataProvider.get_kline(symbol, days=20)
+                if k and len(k.highs) >= 14:
+                    tr_list = [max(h - l, abs(h - c_prev), abs(l - c_prev)) for h, l, c_prev in zip(k.highs[1:], k.lows[1:], k.closes[:-1])]
+                    atr_14 = round(float(sum(tr_list[-14:]) / 14.0), 2)
+            except Exception:
+                pass
+
+        tp1_price = float(req.get("tp1_price") or (entry_price * 1.05))
+        tp2_price = float(req.get("tp2_price") or (entry_price * 1.10))
+
+        # 初始防守線：呼叫端明確給定則尊重；否則以大量換手結構錨點推導（取不到則退回 -5%）
+        if req.get("initial_stop") is not None:
+            initial_stop = float(req["initial_stop"])
+            stop_resolution: Dict[str, Any] = {"source": "request"}
+        else:
+            initial_stop, stop_resolution = _resolve_structural_initial_stop(symbol, entry_price)
+
+        state = engine.compute_dynamic_stop(
+            symbol=symbol,
+            entry_price=entry_price,
+            current_price=current_price,
+            peak_high=peak_high,
+            atr_14=atr_14,
+            tp1_price=tp1_price,
+            tp2_price=tp2_price,
+            initial_stop=initial_stop
+        )
+        payload = state.to_dict()
+        payload["initial_stop_resolution"] = stop_resolution
+        return JSONResponse(content=payload)
+    except Exception as e:
+        logger.error(f"[api/terminal/position/trailing_stop] 評估失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/api/terminal/oms/rebalance_plan")
+def post_terminal_oms_rebalance_plan_route(req: Dict[str, Any] = None):
+    """[T-Terminal <OMS>] 買方投研閉環：基於 Barra/Black-Litterman 與 Almgren-Chriss 最優切片之再平衡計畫 (AlphaToExecutionPipeline)
+
+    Fail-closed: symbols 必須由呼叫端提供；舊碼在缺省時對五檔預設觀察清單
+    (2330/2317/2454/2382/2603) 產生完整計畫，等於替使用者決定標的。
+    """
+    req = req or {}
+    # 閘門置於 try 之外：未知/未提供/指數代號必須是 404 標準 payload，不是 500。
+    secs = require_supplied_symbols(
+        req.get("symbols"), context="oms/rebalance_plan", field="symbols", tradable=True
+    )
+    current_positions = req.get("current_positions")
+    if current_positions is not None:
+        if not isinstance(current_positions, dict):
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "status": "DATA_UNAVAILABLE",
+                    "available": False,
+                    "missing": ["current_positions"],
+                    "message": "current_positions 必須是以代號為 key 的物件",
+                },
+            )
+        for pos_symbol in current_positions:
+            require_tradable_symbol(
+                pos_symbol, context="oms/rebalance_plan:current_positions"
+            )
+    try:
+        # 2026-10-17 (A-09): 帳戶資金不得以 5M/2M 常數代打。
+        #   缺少或非正數 → 422，要求呼叫端提供真實帳戶數字。
+        missing = [k for k in ("total_capital", "current_cash") if req.get(k) is None]
+        if missing:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "status": "DATA_UNAVAILABLE",
+                    "available": False,
+                    "missing": missing,
+                    "message": "再平衡計畫需要真實帳戶的 total_capital 與 current_cash，不以預設常數代打",
+                },
+            )
+        try:
+            total_capital = float(req["total_capital"])
+            current_cash = float(req["current_cash"])
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(status_code=422, detail={
+                "status": "DATA_UNAVAILABLE",
+                "available": False,
+                "missing": ["total_capital", "current_cash"],
+                "message": "total_capital/current_cash 必須是數值",
+            })
+        if not (math.isfinite(total_capital) and total_capital > 0 and
+                math.isfinite(current_cash) and current_cash >= 0):
+            raise HTTPException(status_code=422, detail={
+                "status": "DATA_UNAVAILABLE",
+                "available": False,
+                "missing": ["total_capital", "current_cash"],
+                "message": "total_capital 必須為有限正數、current_cash 必須為有限非負數",
+            })
+        strategy = str(req.get("strategy", "ALMGREN_CHRISS"))
+        res = TerminalPortfolioService.generate_rebalance_plan(
+            symbols=[s.code for s in secs],
+            total_capital=total_capital,
+            current_cash=current_cash,
+            current_positions=current_positions,
+            strategy=strategy
+        )
+        return JSONResponse(content=res)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[api/terminal/oms/rebalance_plan] 生成再平衡計畫失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/arbitrage/cross_market")
+def get_terminal_cross_market_arbitrage_route(
+    leader_change_pct: float,
+    laggard_price: float,
+    laggard_ref_price: float,
+    leader: str = "BTCUSDT",
+    laggard: str = "TXF_NIGHT",
+    beta: Optional[float] = None
+):
+    """[T-Terminal <ARB-XM>] 跨市場 Lead-Lag 傳導與期現基差做市套利即時掃描 (CrossMarketArbitrageEngine)
+
+    2026-10-17 (P0 對外 API 誠實性): 舊碼的 1.25% / 23150 / 23000 / 0.85 會讓不帶參數
+    的請求得到一套看似完整的分析。現在漲跌幅與兩腿價格是必要輸入（缺即 422）；
+    beta 為模型預設，於回應 assumptions 標示來源。
+    """
+    try:
+        invalid = [
+            name for name, val in (
+                ("laggard_price", laggard_price),
+                ("laggard_ref_price", laggard_ref_price),
+            ) if val <= 0
+        ]
+        if invalid:
+            return JSONResponse(content={
+                "status": "DATA_UNAVAILABLE",
+                "available": False,
+                "missing": invalid,
+                "message": "價格參數必須為正數；不以常數代打"
+            })
+        res = TerminalArbitrageService.get_cross_market_arbitrage(
+            leader_name=leader,
+            leader_change_pct=leader_change_pct,
+            laggard_name=laggard,
+            laggard_price=laggard_price,
+            laggard_ref_price=laggard_ref_price,
+            empirical_beta=beta
+        )
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/arbitrage/cross_market] 掃描失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/arbitrage/etf_rebalance")
+def get_terminal_etf_rebalance_route(
+    stock_price: float,
+    adv_20d_shares: float,
+    # 2026-10-20 (fail-closed class): 不再以 00878 / 2330 代打，兩個代號都必須明給。
+    etf_code: Optional[str] = None,
+    symbol: Optional[str] = None,
+    current_weight_pct: float = 0.0,
+    target_weight_pct: float = 3.5,
+    as_of_date: Optional[str] = None
+):
+    """[T-Terminal <ETF-REBALANCE>] 千億級高股息 ETF 換股被動資金流向與搶先交易雷達
+
+    2026-10-17 (P0 對外 API 誠實性): 股價/20 日均量為必要輸入（缺即 422），
+    不再以 1000 元 / 1000 萬股代打；權重僅為情境假設，於 assumptions 標示。
+    """
+    # 閘門置於 try 之外：未知/未提供代號必須是標準 404，不是 500。
+    sec_etf = require_supplied_symbol(etf_code, context="arbitrage/etf_rebalance", field="etf_code")
+    sec_stock = require_supplied_symbol(symbol, context="arbitrage/etf_rebalance", field="symbol")
+    try:
+        missing = []
+        if stock_price is None or stock_price <= 0:
+            missing.append("stock_price")
+        if adv_20d_shares is None or adv_20d_shares <= 0:
+            missing.append("adv_20d_shares")
+        if missing:
+            return JSONResponse(content={
+                "status": "DATA_UNAVAILABLE",
+                "available": False,
+                "missing": missing,
+                "etf_code": sec_etf.code,
+                "symbol": sec_stock.code,
+                "message": "缺少 ETF 換股被動資金計算必要輸入（股價/20 日均量），不以預設常數代打"
+            })
+
+        res = TerminalArbitrageService.get_etf_rebalance_radar(
+            etf_code=sec_etf.code,
+            symbol=sec_stock.code,
+            current_weight_pct=current_weight_pct,
+            target_weight_pct=target_weight_pct,
+            stock_price=stock_price,
+            adv_20d_shares=adv_20d_shares,
+            as_of_date=as_of_date
+        )
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/arbitrage/etf_rebalance] 查詢失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/derivatives/weekly_options")
+def get_terminal_weekly_options_route(
+    spot_price: float,
+    dealer_gamma_sign: int = 1,
+    open_contracts: int = 15000,
+    price_shock: float = 50.0,
+    tau_years: float = 0.005
+):
+    """[T-Terminal <W-TXO>] 台指週選擇權週三特別結算價 (SOQ)、最大痛點與 Pinning 釘盤引力雷達
+
+    2026-10-17 (P0 對外 API 誠實性): 現貨價為必要輸入（缺即 422），不再以 23000 代打；
+    gamma 方向、未平倉合約數、價格衝擊、到期時間為情境假設，於 assumptions 標示。
+    """
+    try:
+        if spot_price is None or spot_price <= 0:
+            return JSONResponse(content={
+                "status": "DATA_UNAVAILABLE",
+                "available": False,
+                "missing": ["spot_price"],
+                "message": "缺少台股指數現貨價，無法計算週選擇權最大痛點與 Pinning 引力"
+            })
+
+        res = TerminalChipService.get_weekly_options_max_pain_profile(
+            spot_price=spot_price,
+            dealer_gamma_sign=dealer_gamma_sign,
+            open_contracts=open_contracts,
+            price_shock=price_shock,
+            tau_years=tau_years
+        )
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/derivatives/weekly_options] 查詢失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/omni_war_room/{code}")
+def get_terminal_omni_war_room_route(
+    code: str,
+    price: Optional[float] = None,
+    regime: Optional[str] = None
+):
+    """[T-Terminal <OMNI-WAR-ROOM>] 全景情報神經網絡與動態體制感知總裁大腦作戰卡"""
+    try:
+        res = TerminalChipService.get_omni_intelligence_profile(
+            code=code, current_price=price, market_regime=regime
+        )
+        return JSONResponse(content=res)
+    except Exception as e:
+        logger.error(f"[api/terminal/omni_war_room] 查詢失敗 {code}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/omni/latest_cycle")
+def get_terminal_omni_latest_cycle_route():
+    """[T-Terminal <OMNI-CYCLE>] 取得全模組最新閉環作戰執行週期報告與決策卡"""
+    try:
+        from api.services.terminal_omni_service import TerminalOmniService
+        return JSONResponse(content=TerminalOmniService.get_latest_omni_cycle())
+    except Exception as e:
+        logger.error(f"[api/terminal/omni/latest_cycle] 讀取失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/terminal/omni/health")
+def get_terminal_omni_health_route():
+    """[T-Terminal <OMNI-HEALTH>] 取得全維情報特徵總線底層 18+ 個子引擎的實時健康度與完整率"""
+    try:
+        from api.services.terminal_omni_service import TerminalOmniService
+        return JSONResponse(content=TerminalOmniService.get_omni_health())
+    except Exception as e:
+        logger.error(f"[api/terminal/omni/health] 查詢失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+

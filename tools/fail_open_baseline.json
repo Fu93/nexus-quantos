@@ -1,0 +1,505 @@
+{
+  "api/routers/health.py": [
+    [
+      84,
+      "[]",
+      "closed"
+    ]
+  ],
+  "api/services/terminal_symbol_guard.py": [
+    [
+      146,
+      "None",
+      "closed"
+    ],
+    [
+      161,
+      "False",
+      "closed"
+    ],
+    [
+      173,
+      "None",
+      "closed"
+    ]
+  ],
+  "core/broker_chip.py": [
+    [
+      341,
+      "False",
+      "closed"
+    ],
+    [
+      395,
+      "False",
+      "closed"
+    ],
+    [
+      1057,
+      "False",
+      "closed"
+    ]
+  ],
+  "core/config.py": [
+    [
+      56,
+      "False",
+      "closed"
+    ]
+  ],
+  "core/crypto/smc_structure.py": [
+    [
+      849,
+      "None",
+      "closed"
+    ],
+    [
+      930,
+      "None",
+      "closed"
+    ]
+  ],
+  "core/daily_data_chain.py": [
+    [
+      120,
+      "None",
+      "closed"
+    ],
+    [
+      132,
+      "None",
+      "closed"
+    ]
+  ],
+  "core/data_loader.py": [
+    [
+      100,
+      "False",
+      "closed"
+    ]
+  ],
+  "core/data_provider.py": [
+    [
+      891,
+      "[]",
+      "closed"
+    ],
+    [
+      900,
+      "[]",
+      "closed"
+    ]
+  ],
+  "core/data_router.py": [
+    [
+      109,
+      "False",
+      "closed"
+    ],
+    [
+      838,
+      "False",
+      "closed"
+    ],
+    [
+      846,
+      "False",
+      "closed"
+    ]
+  ],
+  "core/db_helper.py": [
+    [
+      234,
+      "False",
+      "closed"
+    ]
+  ],
+  "core/fundamentals_backfill.py": [
+    [
+      63,
+      "{}",
+      "closed"
+    ]
+  ],
+  "core/funnel_screener.py": [
+    [
+      805,
+      "None",
+      "closed"
+    ]
+  ],
+  "core/hedge_engine.py": [
+    [
+      142,
+      "False",
+      "closed"
+    ]
+  ],
+  "core/lakehouse_manager.py": [
+    [
+      203,
+      "None",
+      "closed"
+    ],
+    [
+      243,
+      "[]",
+      "closed"
+    ],
+    [
+      275,
+      "[]",
+      "closed"
+    ],
+    [
+      287,
+      "[]",
+      "closed"
+    ],
+    [
+      481,
+      "None",
+      "closed"
+    ],
+    [
+      584,
+      "None",
+      "closed"
+    ]
+  ],
+  "core/macro_cross_asset.py": [
+    [
+      124,
+      "None",
+      "closed"
+    ]
+  ],
+  "core/margin_chip_engine.py": [
+    [
+      406,
+      "None",
+      "closed"
+    ]
+  ],
+  "core/market_data_sync.py": [
+    [
+      159,
+      "None",
+      "closed"
+    ],
+    [
+      669,
+      "False",
+      "closed"
+    ],
+    [
+      791,
+      "False",
+      "closed"
+    ],
+    [
+      1051,
+      "False",
+      "closed"
+    ],
+    [
+      1382,
+      "None",
+      "closed"
+    ]
+  ],
+  "core/market_pe_calculator.py": [
+    [
+      90,
+      "{}",
+      "closed"
+    ],
+    [
+      114,
+      "{}",
+      "closed"
+    ]
+  ],
+  "core/market_time.py": [
+    [
+      34,
+      "None",
+      "closed"
+    ],
+    [
+      42,
+      "None",
+      "closed"
+    ]
+  ],
+  "core/mops_fundamentals.py": [
+    [
+      619,
+      "{}",
+      "closed"
+    ]
+  ],
+  "core/realtime_orderbook_engine.py": [
+    [
+      161,
+      "None",
+      "closed"
+    ]
+  ],
+  "core/securities_master.py": [
+    [
+      97,
+      "{}",
+      "closed"
+    ]
+  ],
+  "core/short_picks.py": [
+    [
+      132,
+      "None",
+      "closed"
+    ]
+  ],
+  "core/task_progress.py": [
+    [
+      78,
+      "{}",
+      "closed"
+    ]
+  ],
+  "cron_runner.py": [
+    [
+      131,
+      "None",
+      "closed"
+    ]
+  ],
+  "pipelines/analyze.py": [
+    [
+      56,
+      "None",
+      "closed"
+    ],
+    [
+      64,
+      "None",
+      "closed"
+    ]
+  ],
+  "pipelines/candlestick_reversal.py": [
+    [
+      195,
+      "None",
+      "closed"
+    ]
+  ],
+  "pipelines/chip_cost.py": [
+    [
+      25,
+      "None",
+      "closed"
+    ]
+  ],
+  "pipelines/crypto_futures.py": [
+    [
+      731,
+      "''",
+      "open"
+    ]
+  ],
+  "pipelines/crypto_weekly_validate.py": [
+    [
+      47,
+      "[]",
+      "closed"
+    ]
+  ],
+  "pipelines/daily_refresh_fund.py": [
+    [
+      159,
+      "None",
+      "closed"
+    ]
+  ],
+  "pipelines/dashboard.py": [
+    [
+      101,
+      "True",
+      "open"
+    ]
+  ],
+  "pipelines/entryzone_v4.py": [
+    [
+      69,
+      "None",
+      "closed"
+    ],
+    [
+      102,
+      "None",
+      "closed"
+    ],
+    [
+      125,
+      "None",
+      "closed"
+    ],
+    [
+      141,
+      "None",
+      "closed"
+    ],
+    [
+      148,
+      "None",
+      "closed"
+    ],
+    [
+      326,
+      "None",
+      "closed"
+    ]
+  ],
+  "pipelines/external_data.py": [
+    [
+      67,
+      "None",
+      "closed"
+    ],
+    [
+      103,
+      "None",
+      "closed"
+    ]
+  ],
+  "pipelines/forward_validate.py": [
+    [
+      81,
+      "[]",
+      "closed"
+    ],
+    [
+      364,
+      "None",
+      "closed"
+    ],
+    [
+      383,
+      "None",
+      "closed"
+    ]
+  ],
+  "pipelines/fundamental.py": [
+    [
+      44,
+      "None",
+      "closed"
+    ]
+  ],
+  "pipelines/multiframe.py": [
+    [
+      244,
+      "False",
+      "closed"
+    ]
+  ],
+  "pipelines/ops.py": [
+    [
+      107,
+      "[]",
+      "closed"
+    ]
+  ],
+  "pipelines/paper_logger.py": [
+    [
+      461,
+      "None",
+      "closed"
+    ]
+  ],
+  "pipelines/scanner.py": [
+    [
+      305,
+      "None",
+      "closed"
+    ]
+  ],
+  "pipelines/signal_log.py": [
+    [
+      122,
+      "None",
+      "closed"
+    ]
+  ],
+  "pipelines/smc_cvd.py": [
+    [
+      50,
+      "None",
+      "closed"
+    ]
+  ],
+  "pipelines/structure_filter.py": [
+    [
+      85,
+      "[]",
+      "closed"
+    ],
+    [
+      130,
+      "None",
+      "closed"
+    ]
+  ],
+  "pipelines/tradeplan.py": [
+    [
+      420,
+      "None",
+      "closed"
+    ]
+  ],
+  "pipelines/tw_technical.py": [
+    [
+      59,
+      "False",
+      "closed"
+    ]
+  ],
+  "pipelines/universe_builder.py": [
+    [
+      227,
+      "[]",
+      "closed"
+    ],
+    [
+      257,
+      "None",
+      "closed"
+    ]
+  ],
+  "taiwan_strategy/db/duckdb_store.py": [
+    [
+      157,
+      "0",
+      "open"
+    ]
+  ],
+  "taiwan_strategy/scoring/dynamic_confidence.py": [
+    [
+      139,
+      "False",
+      "closed"
+    ],
+    [
+      165,
+      "False",
+      "closed"
+    ]
+  ],
+  "tools/backfill_macro_and_margin.py": [
+    [
+      294,
+      "[]",
+      "closed"
+    ]
+  ]
+}

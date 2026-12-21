@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-22T17:54:38",
+  "status": "complete",
+  "reason": "COMPLETE",
+  "universe": "data/name_map.json",
+  "universe_size": 6,
+  "roe_covered": 6,
+  "fscore_covered": 6,
+  "both_covered": 6,
+  "coverage_pct": 100.0,
+  "missing_both": 0,
+  "missing_roe": 0,
+  "missing_fscore": 0,
+  "missing_codes": [],
+  "run_scope": "full",
+  "run_scope_size": 6,
+  "run_scope_missing": 0,
+  "scanned": 6,
+  "attempted": 0,
+  "fetched": 0,
+  "errors": 0,
+  "sources": {
+    "yfinance": false,
+    "yfinance_module": false,
+    "uv": false,
+    "finmind_token": false,
+    "mops": true,
+    "mops_endpoint": "mopsov.twse.com.tw/t164sb03,04,05"
+  },
+  "last_refresh": "2026-12-22T17:53:50"
+}

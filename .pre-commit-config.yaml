@@ -1,0 +1,46 @@
+minimum_pre_commit_version: "3.0.0"
+default_stages: [pre-commit]
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: ^(frontend/dist)/
+      - id: end-of-file-fixer
+        exclude: ^(frontend/dist)/
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: ["--maxkb=2048"]
+        exclude: ^(frontend/dist)/
+
+  - repo: local
+    hooks:
+      - id: quantos-structural-guards
+        name: Structural guards (no bare except / no 0-byte shells)
+        entry: python -m pytest tests/test_tech_debt_guards.py tests/test_unified_engine_pyc_guard.py -q -p no:cacheprovider
+        language: system
+        pass_filenames: false
+        types: [python]
+        require_serial: true
+
+      - id: quantos-raw-sqlite
+        name: SQLite SSOT ratchet (core/db_helper only)
+        entry: python -m tools.audit_raw_sqlite
+        language: system
+        pass_filenames: false
+        require_serial: true
+
+      - id: quantos-orphan-modules
+        name: Core orphan module ratchet
+        entry: python -m tools.audit_orphan_modules
+        language: system
+        pass_filenames: false
+        require_serial: true
+
+      - id: quantos-terminal-integrity
+        name: Terminal frontend & encoding integrity
+        entry: python -m tools.audit_terminal_integrity
+        language: system
+        pass_filenames: false
+        require_serial: true
