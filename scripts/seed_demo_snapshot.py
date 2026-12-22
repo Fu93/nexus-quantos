@@ -259,7 +259,7 @@ def _compute_real_demo_artifacts(demo_codes: List[str]) -> Dict[str, int]:
         initial_capital=1_000_000.0,
         entry_mode="T1_open",
         intrabar_policy="sl_first",
-        enable_circuit_breaker=False,
+        enable_circuit_breaker=True,
     )
     bt_res = run_backtest(cfg, signals_df, price_data) if not signals_df.empty else None
 

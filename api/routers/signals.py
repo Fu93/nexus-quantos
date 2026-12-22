@@ -603,7 +603,7 @@ def get_performance():
 
     window_end = df.iloc[-1]["date"].strftime("%Y-%m-%d")
     trade_rows = db_query(
-        "SELECT exit_date, pnl_pct FROM trade_records "
+        "SELECT exit_date, pnl_pct, position_value FROM trade_records "
         "WHERE exit_date IS NOT NULL AND pnl_pct IS NOT NULL "
         "ORDER BY exit_date ASC"
     )
@@ -613,10 +613,13 @@ def get_performance():
     for tr in trade_rows:
         d = str(tr["exit_date"])[:10]
         val = float(tr["pnl_pct"] or 0.0)
-        trade_pnl_by_date.setdefault(d, []).append(val)
+        pos_val = float(tr.get("position_value") or 0.0) if isinstance(tr, dict) else 0.0
+        trade_pnl_by_date.setdefault(d, []).append((val, pos_val))
 
     first_close = df.iloc[0]["close"]
     has_trades = len(trade_rows) > 0
+    initial_capital = 1_000_000.0
+    portfolio_equity = initial_capital
     strategy_nav = 1.0
     equity_curve = []
     strat_daily_returns = []
@@ -632,13 +635,19 @@ def get_performance():
         b_ret = (row["close"] - first_close_f) / first_close_f * 100.0 if _bench_valid else 0.0
 
         if d_str in trade_pnl_by_date:
-            day_pnls = trade_pnl_by_date[d_str]
-            day_factor = 1.0
-            for p in day_pnls:
-                day_factor *= (1.0 + p / 100.0)
-            strategy_nav *= day_factor
+            day_trades = trade_pnl_by_date[d_str]
+            day_pnl_twd = 0.0
+            for pnl_pct, pos_val in day_trades:
+                # 以真實倉位市值計入投組損益；若舊紀錄無 position_value，採保守單倉 10% 權重，
+                # 避免把單筆個股漲跌當成 100% 全倉槓桿疊乘。
+                notional = pos_val if pos_val > 0 else (portfolio_equity * 0.10)
+                day_pnl_twd += notional * (pnl_pct / 100.0)
+            prev_eq = max(portfolio_equity, 1.0)
+            portfolio_equity = max(portfolio_equity + day_pnl_twd, 1.0)
+            day_ret = (portfolio_equity / prev_eq) - 1.0
+            strategy_nav = portfolio_equity / initial_capital
             strat_ret = (strategy_nav - 1.0) * 100.0
-            strat_daily_returns.append(day_factor - 1.0)
+            strat_daily_returns.append(day_ret)
         else:
             strat_ret = (strategy_nav - 1.0) * 100.0 if has_trades else None
             strat_daily_returns.append(0.0)
