@@ -6,7 +6,7 @@ import { useTheme, getChartThemeColors } from '../theme/useTheme';
 import type { EChartsOption } from 'echarts';
 
 const LEVEL_COLORS: Record<string, string> = {
-  HEALTHY: 'var(--gain)',
+  HEALTHY: 'var(--ok)',
   CAUTION: 'var(--warn)',
   WARNING: '#ff9900',
   CRITICAL: 'var(--crit)',

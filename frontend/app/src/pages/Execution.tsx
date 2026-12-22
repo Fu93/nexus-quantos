@@ -254,7 +254,7 @@ export default function Execution() {
 
           return (
             <>
-              <div className="grid-4" style={{ marginBottom: 16 }}>
+              <div className="grid grid-4" style={{ marginBottom: 18 }}>
                 <Card title="跨資產投組夏普值 (Sharpe)">
                   <Kpi
                     value={crossLoading ? '...' : s?.sharpe_ratio != null ? String(s.sharpe_ratio) : 'N/A'}
@@ -299,8 +299,11 @@ export default function Execution() {
                 </Card>
               </div>
 
-              <div className="grid-2" style={{ alignItems: 'start' }}>
-                <Card title="Black-Litterman 動態配置權重表" style={{ padding: 0, overflow: 'hidden' }}>
+              <div className="grid grid-2" style={{ alignItems: 'start' }}>
+                <Card style={{ padding: 0, overflow: 'hidden' }}>
+                  <div className="card-title" style={{ padding: '16px 20px 12px', marginBottom: 0 }}>
+                    Black-Litterman 動態配置權重表
+                  </div>
                   <table>
                     <thead>
                       <tr>
@@ -372,10 +375,10 @@ export default function Execution() {
                     </Card>
                   )}
 
-                  <Card
-                    title={`即時加密合約訊號 (${sigUnavailable ? '不可用' : `${sigs.length} 筆`})`}
-                    style={{ padding: 0, overflow: 'hidden' }}
-                  >
+                  <Card style={{ padding: 0, overflow: 'hidden' }}>
+                    <div className="card-title" style={{ padding: '16px 20px 12px', marginBottom: 0 }}>
+                      即時加密合約訊號 ({sigUnavailable ? '不可用' : `${sigs.length} 筆`})
+                    </div>
                     <table>
                       <thead>
                         <tr>

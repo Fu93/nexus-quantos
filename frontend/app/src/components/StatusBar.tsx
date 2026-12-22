@@ -44,16 +44,11 @@ export default function StatusBar() {
   // 只有真的取得資料才顯示時間；曾嘗試但全數失敗 → 未取得。
   const hasUpdate = data.lastUpdated != null;
   const attempted = data.succeededCount > 0 || data.failedEndpoints.length > 0;
-  const tradeDate = hasUpdate
-    ? data.lastUpdated!.toISOString().split('T')[0]
+  const updateLabel = hasUpdate
+    ? `${data.lastUpdated!.toLocaleDateString('sv-SE')} ${data.lastUpdated!.toTimeString().split(' ')[0]}`
     : attempted
       ? '未取得'
       : '載入中...';
-  const updateTime = hasUpdate
-    ? data.lastUpdated!.toTimeString().split(' ')[0]
-    : attempted
-      ? '未取得'
-      : '--:--:--';
 
   const liveOk = data.succeededCount > 0 && data.failedEndpoints.length === 0;
   const liveUnknown = data.succeededCount === 0;
@@ -66,20 +61,12 @@ export default function StatusBar() {
           NEXUS QUANTOS · 戰情室
         </div>
         <div className="meta-item meta-hide-mobile">
-          <span className="k">Build</span>
-          <span className="v">v1.0.0 · react-19</span>
-        </div>
-        <div className="meta-item meta-hide-mobile">
-          <span className="k">策略版本</span>
-          <span className="v">v5.1.0-2026-08</span>
+          <span className="k">版本</span>
+          <span className="v">v1.0.0</span>
         </div>
         <div className="meta-item">
-          <span className="k">交易日</span>
-          <span className="v">{tradeDate}</span>
-        </div>
-        <div className="meta-item">
-          <span className="k">資料更新</span>
-          <span className="v">{updateTime}</span>
+          <span className="k">最近更新</span>
+          <span className="v">{updateLabel}</span>
         </div>
       </div>
       <div className="lights" role="status" aria-label="系統狀態指示燈">

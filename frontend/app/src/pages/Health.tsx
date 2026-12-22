@@ -43,7 +43,7 @@ function pulseToken(h?: any): { cls: string; label: string } {
   if (!h?.pytest) return { cls: 'var(--text-mid)', label: '載入中' };
   const p = h.pytest;
   if (p.running) return { cls: 'var(--warn)', label: '執行中' };
-  if (p.ok) return { cls: 'var(--gain)', label: `通過 ${p.passed}/${p.total}` };
+  if (p.ok) return { cls: 'var(--ok)', label: `通過 ${p.passed}/${p.total}` };
   return { cls: 'var(--crit)', label: `失敗 ${p.failed}/${p.total}` };
 }
 
@@ -77,31 +77,46 @@ export default function Health() {
 
       <Card style={{ marginBottom: 18 }}>
         <div className="card-title">CI/CD Pipeline (pytest 真實執行)</div>
-        <div className="pulse-row" id="health-pytest-pulses" role="group" aria-label={`最近 pytest 狀態：${pt.label}`}>
-          {Array.from({ length: 7 }).map((_, i) => (
-            <div
-              key={i}
-              className="pulse"
-              title={`pytest · ${pt.label} · 最近一次 ${h?.pytest?.last_run ?? '--'}`}
-              aria-label={pt.label}
+        <div
+          id="health-pytest-pulses"
+          role="status"
+          aria-label={`最近 pytest 狀態：${pt.label}`}
+          style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}
+        >
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '5px 12px',
+              borderRadius: 6,
+              border: `1px solid ${pt.cls}`,
+              color: pt.cls,
+              fontFamily: 'var(--mono)',
+              fontSize: 13,
+              fontWeight: 600,
+            }}
+          >
+            <span
               style={{
+                width: 8,
+                height: 8,
+                borderRadius: '50%',
                 background: pt.cls,
-                color: '#fff',
-                border: `1px solid ${pt.cls}`,
+                display: 'inline-block',
               }}
-            >
-              ·
-            </div>
-          ))}
-        </div>
-        <div className="kpi-note" style={{ marginTop: 12 }}>
-          {h?.pytest
-            ? h.pytest.running
-              ? `pytest ${h.pytest.detail ?? ''}`
-              : h.pytest.ok
-                ? `通過 ${h.pytest.passed} / ${h.pytest.total} 項測試 (pytest · ${h.pytest.last_run})`
-                : `${h.pytest.failed} 失敗 / ${h.pytest.passed} 通過 (pytest · ${h.pytest.last_run}) — ${h.pytest.detail ?? ''}`
-            : '載入中...'}
+            />
+            {pt.label}
+          </span>
+          <span className="kpi-note" style={{ marginTop: 0 }}>
+            {h?.pytest
+              ? h.pytest.running
+                ? (h.pytest.detail ?? 'pytest 執行中...')
+                : h.pytest.ok
+                  ? `最近執行：${h.pytest.last_run}`
+                  : `${h.pytest.failed} 失敗 / ${h.pytest.passed} 通過 (${h.pytest.last_run}) — ${h.pytest.detail ?? ''}`
+              : '載入中...'}
+          </span>
         </div>
       </Card>
 

@@ -7,7 +7,7 @@ import CountUp from '../components/CountUp';
 function TrustBanner() {
   const { problems, ok, unknown } = useTrustState();
   return (
-    <div className="trust-banner">
+    <div className={`trust-banner${ok && !unknown ? ' is-ok' : ''}`}>
       <span className="dot" style={{ background: unknown ? 'var(--warn)' : ok ? 'var(--ok)' : 'var(--bad)' }} />
       <span className="txt">
         {unknown ? (
@@ -151,7 +151,7 @@ export default function Overview() {
         </Card>
       </div>
 
-      <div className="grid grid-2">
+      <div className="grid grid-2-eq">
         <Card title="DrawdownGuard & 斷路器">
           <SummaryLine
             k="斷路器狀態"
@@ -170,7 +170,7 @@ export default function Overview() {
                 : dm.is_triggered === true
                   ? 'var(--crit)'
                   : dm.is_triggered === false
-                    ? 'var(--gain)'
+                    ? 'var(--ok)'
                     : 'var(--text-mid)'
             }
           />
@@ -256,7 +256,7 @@ export default function Overview() {
         </Card>
       </div>
 
-      <div className="grid grid-2" style={{ marginTop: 18 }}>
+      <div className="grid grid-2-eq" style={{ marginTop: 18 }}>
         <Card title="最近管線執行紀錄 (pipeline_runs)">
           {data.pipelineRuns && data.pipelineRuns.length > 0 ? (
             data.pipelineRuns.slice(0, 4).map((r, idx) => (
@@ -271,7 +271,7 @@ export default function Overview() {
               尚無管線執行紀錄，可於控制中心觸發每日資料鏈與選股管線。
             </div>
           )}
-          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}>
             <button
               type="button"
               className="btn-secondary"
@@ -291,7 +291,7 @@ export default function Overview() {
                 ? '正常 (TWSE / TPEx / TAIFEX)'
                 : data.health?.data_health?.daily_chain?.status ?? '載入中...'
             }
-            vClass={data.health?.data_health?.daily_chain?.status === 'ok' ? 'var(--gain)' : 'var(--warn)'}
+            vClass={data.health?.data_health?.daily_chain?.status === 'ok' ? 'var(--ok)' : 'var(--warn)'}
           />
           <SummaryLine
             k="基本面覆蓋 (ROE / F-Score)"
@@ -300,12 +300,12 @@ export default function Overview() {
                 ? `${data.health.data_health.fundamentals.coverage_pct}% (${data.health.data_health.fundamentals.both_covered}/${data.health.data_health.fundamentals.universe_size})`
                 : data.health?.data_health?.fundamentals?.status ?? '載入中...'
             }
-            vClass={data.health?.data_health?.fundamentals?.status === 'ok' ? 'var(--gain)' : 'var(--warn)'}
+            vClass={data.health?.data_health?.fundamentals?.status === 'ok' ? 'var(--ok)' : 'var(--warn)'}
           />
           <SummaryLine
             k="ML 模型引擎"
             v={data.health?.ml_model_status ?? '載入中...'}
-            vClass={data.health?.ml_model_status === 'Loaded' ? 'var(--gain)' : 'var(--warn)'}
+            vClass={data.health?.ml_model_status === 'Loaded' ? 'var(--ok)' : 'var(--warn)'}
           />
           <SummaryLine
             k="作業系統排程"
