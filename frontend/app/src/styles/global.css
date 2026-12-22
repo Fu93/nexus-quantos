@@ -5,51 +5,51 @@
    ============================================================ */
 
 :root {
-  --statusbar-h:   56px;
-  --bg:            #0d1117;
-  --bg-raised:     #161b22;
-  --bg-panel:      #21262d;
-  --bg-panel-hover:#30363d;
-  --line:          #30363d;
-  --line-soft:     #21262d;
-  --text:          #c9d1d9;
-  --text-bright:   #ffffff;
-  --text-mid:      #8b949e;
-  --text-dim:      #6e7681;
+  --statusbar-h:   50px;
+  --bg:            #090c10;
+  --bg-raised:     #0f141b;
+  --bg-panel:      #151c26;
+  --bg-panel-hover:#1d2633;
+  --line:          #1f2937;
+  --line-soft:     #151d28;
+  --text:          #d1d7e0;
+  --text-bright:   #f3f6fa;
+  --text-mid:      #8b96a5;
+  --text-dim:      #647080;
 
-  /* 強調色（歷史變數名 --gold，實為紫色；新碼請用語義名 --accent） */
-  --gold:          #d2a8ff;
-  --gold-dim:      #8957e5;
+  /* 機構級強調色：鎢金琥珀 (Institutional Tungsten Amber — 與彭博終端視覺統一) */
+  --gold:          #f5a623;
+  --gold-dim:      #b47412;
   --accent:        var(--gold);
   --accent-dim:    var(--gold-dim);
 
   /* 彭博終端高亮識別色 (Bloomberg Amber & Cyan) */
-  --amber-terminal:#ffb000;
-  --amber-bright:  #ffd000;
-  --cyan-terminal: #00e5ff;
+  --amber-terminal:#f5a623;
+  --amber-bright:  #ffc247;
+  --cyan-terminal: #38bdf8;
 
   /* 市場語義 — 台股紅漲綠跌（kpi-delta.up / badge.long 等） */
-  --gain:          #e5484d;
-  --gain-bg:       rgba(229,72,77,0.15);
-  --loss:          #30a46c;
-  --loss-bg:       rgba(48,164,108,0.15);
+  --gain:          #ef4444;
+  --gain-bg:       rgba(239,68,68,0.14);
+  --loss:          #22c55e;
+  --loss-bg:       rgba(34,197,94,0.14);
 
   /* 狀態語義 — 跨文化「綠=正常 / 紅=異常」（pulse、健康檢查） */
-  --ok:            #3fb950;
-  --ok-bg:         rgba(63,185,80,0.15);
-  --bad:           #f85149;
-  --bad-bg:        rgba(248,81,73,0.15);
+  --ok:            #22c55e;
+  --ok-bg:         rgba(34,197,94,0.12);
+  --bad:           #ef4444;
+  --bad-bg:        rgba(239,68,68,0.12);
 
   /* 操作語義（與 shared.css 對齊） */
-  --action-buy:    #3b82f6;
-  --action-buy-bg: rgba(59,130,246,0.15);
-  --action-stop:   #e5484d;
-  --action-target: #8b5cf6;
+  --action-buy:    #38bdf8;
+  --action-buy-bg: rgba(56,189,248,0.14);
+  --action-stop:   #ef4444;
+  --action-target: #f5a623;
 
-  --warn:          #d29922;
-  --warn-bg:       rgba(210,153,34,0.15);
-  --crit:          #e5484d;
-  --shadow-card:   0 8px 24px rgba(0,0,0,0.4);
+  --warn:          #eab308;
+  --warn-bg:       rgba(234,179,8,0.12);
+  --crit:          #ef4444;
+  --shadow-card:   0 2px 10px rgba(0,0,0,0.32);
 
   --display: 'Space Grotesk', 'Noto Sans CJK TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif;
   --body:    'Inter', 'Noto Sans CJK TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif;
@@ -58,23 +58,23 @@
 
 /* ===== 淺色主題（useTheme 掛 .theme-light class；token 同 shared.css） ===== */
 .theme-light {
-  --statusbar-h:   56px;
-  --bg:            #f6f6f6;
+  --statusbar-h:   50px;
+  --bg:            #f4f5f7;
   --bg-raised:     #ffffff;
-  --bg-panel:      #ffffff;
-  --bg-panel-hover:#eef3f9;
-  --line:          #e9eaed;
-  --line-soft:     #f0f2f5;
-  --text:          #23272e;
-  --text-bright:   #14161a;
-  --text-mid:      #5a6270;
-  --text-dim:      #57606a; /* 符合 WCAG AA 4.5:1 對比度 */
+  --bg-panel:      #f8f9fb;
+  --bg-panel-hover:#eef1f5;
+  --line:          #e2e6ec;
+  --line-soft:     #edf0f4;
+  --text:          #1f242c;
+  --text-bright:   #0f1318;
+  --text-mid:      #525c6a;
+  --text-dim:      #57606a;
 
-  --gold:          #7c3aed;
-  --gold-dim:      #a78bfa;
+  --gold:          #c27803;
+  --gold-dim:      #e09a24;
 
-  --amber-terminal:#d97706;
-  --amber-bright:  #b45309;
+  --amber-terminal:#c27803;
+  --amber-bright:  #a16207;
   --cyan-terminal: #0284c7;
 
   --gain:          #d32f2f;
@@ -280,7 +280,7 @@ button { font-family:inherit; cursor:pointer; }
 }
 
 /* ===== Layout ===== */
-.view{ display:block; padding:32px 28px 0; max-width:1440px; margin:0 auto; animation: fade-in 0.3s ease-out; }
+.view{ display:block; padding:22px 28px 0; max-width:1440px; margin:0 auto; animation: fade-in 0.2s ease-out; }
 @keyframes fade-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
 
 .section-head{ display:flex; align-items:baseline; justify-content:space-between; margin-bottom:18px; flex-wrap:wrap; gap:8px; }
@@ -319,14 +319,69 @@ button { font-family:inherit; cursor:pointer; }
 
 .card{
   background:var(--bg-raised); border:1px solid var(--line);
-  border-radius:8px; padding:24px; transition: transform 0.2s ease, box-shadow 0.2s ease;
+  border-radius:4px; padding:18px 20px; transition: border-color 0.18s ease;
 }
 .card:hover{
-  transform: translateY(-2px);
-  box-shadow: 0 8px 24px rgba(0,0,0,0.4);
-  border-color: var(--line-soft);
+  border-color: color-mix(in srgb, var(--line) 55%, var(--text-dim));
 }
-.card-title{ font-family:var(--display); font-size:14px; font-weight:700; color:var(--text); margin-bottom:16px; letter-spacing:.02em; }
+.card-title{
+  font-family:var(--mono); font-size:11.5px; font-weight:700;
+  color:var(--text-mid); margin-bottom:14px; letter-spacing:.08em;
+  text-transform:uppercase;
+}
+
+/* ===== Institutional Desk Metric Strip (高密度單列指標帶) ===== */
+.desk-strip{
+  display:grid;
+  grid-template-columns:1.35fr 1fr 1fr 1.15fr;
+  background:var(--bg-raised);
+  border:1px solid var(--line);
+  border-radius:4px;
+  margin-bottom:16px;
+  overflow:hidden;
+}
+.desk-cell{
+  padding:14px 18px;
+  border-right:1px solid var(--line);
+  display:flex;
+  flex-direction:column;
+  justify-content:space-between;
+  gap:6px;
+}
+.desk-cell:last-child{ border-right:none; }
+.desk-label{
+  font-family:var(--mono);
+  font-size:10.5px;
+  letter-spacing:.09em;
+  text-transform:uppercase;
+  color:var(--text-dim);
+}
+.desk-val-row{
+  display:flex;
+  align-items:baseline;
+  gap:10px;
+}
+.desk-val{
+  font-family:var(--mono);
+  font-variant-numeric:tabular-nums;
+  font-size:26px;
+  font-weight:700;
+  color:var(--text-bright);
+  line-height:1.05;
+}
+.desk-sub{
+  font-family:var(--mono);
+  font-size:11.5px;
+  color:var(--text-mid);
+}
+@media(max-width:1040px){
+  .desk-strip{ grid-template-columns:repeat(2,1fr); }
+  .desk-cell{ border-bottom:1px solid var(--line); }
+}
+@media(max-width:600px){
+  .desk-strip{ grid-template-columns:1fr; }
+  .desk-cell{ border-right:none; }
+}
 
 /* ===== Command center ===== */
 .trust-banner{
