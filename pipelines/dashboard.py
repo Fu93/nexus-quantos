@@ -101,7 +101,8 @@ def main():
             ft=_dt.datetime.fromisoformat(row)
             age=(_dt.datetime.now()-ft).total_seconds()
             return age>24*3600 or ft.date()!=_dt.date.today()
-        except Exception:
+        except Exception as _se:
+            print(f"    [WARN] 基本面新鮮度檢查失敗 ({_se})，視為過舊以觸發重建")
             return True
     if _fund_stale():
         print(f"\n[1.5]  基本面資料過舊, 自動重建(fetch_daily_data)...")

@@ -731,7 +731,8 @@ def main():
                 return f'[延續 {max(1, days)}d]'
             except Exception:
                 return '[延續]'
-        except Exception:
+        except Exception as _tag_err:
+            print(f"[WARN] crypto_sig 歷史標記查詢失敗 ({symbol}): {_tag_err}")
             return ''
 
     # ── --push: 精簡版推送到 LINE ──

@@ -8,17 +8,17 @@
   ],
   "api/services/terminal_symbol_guard.py": [
     [
-      146,
+      147,
       "None",
       "closed"
     ],
     [
-      161,
+      162,
       "False",
       "closed"
     ],
     [
-      173,
+      174,
       "None",
       "closed"
     ]
@@ -176,7 +176,7 @@
   ],
   "core/margin_chip_engine.py": [
     [
-      406,
+      414,
       "None",
       "closed"
     ]
@@ -188,22 +188,22 @@
       "closed"
     ],
     [
-      669,
+      687,
       "False",
       "closed"
     ],
     [
-      791,
+      809,
       "False",
       "closed"
     ],
     [
-      1051,
+      1069,
       "False",
       "closed"
     ],
     [
-      1382,
+      1400,
       "None",
       "closed"
     ]
@@ -269,218 +269,197 @@
   ],
   "cron_runner.py": [
     [
-      131,
+      136,
       "None",
       "closed"
     ]
   ],
   "pipelines/analyze.py": [
     [
-      56,
+      60,
       "None",
       "closed"
     ],
     [
-      64,
+      68,
       "None",
       "closed"
     ]
   ],
   "pipelines/candlestick_reversal.py": [
     [
-      195,
+      199,
       "None",
       "closed"
     ]
   ],
   "pipelines/chip_cost.py": [
     [
-      25,
+      29,
       "None",
       "closed"
     ]
   ],
-  "pipelines/crypto_futures.py": [
-    [
-      731,
-      "''",
-      "open"
-    ]
-  ],
   "pipelines/crypto_weekly_validate.py": [
     [
-      47,
+      51,
       "[]",
       "closed"
     ]
   ],
   "pipelines/daily_refresh_fund.py": [
     [
-      159,
+      163,
       "None",
       "closed"
-    ]
-  ],
-  "pipelines/dashboard.py": [
-    [
-      101,
-      "True",
-      "open"
     ]
   ],
   "pipelines/entryzone_v4.py": [
     [
-      69,
+      73,
       "None",
       "closed"
     ],
     [
-      102,
+      106,
       "None",
       "closed"
     ],
     [
-      125,
+      129,
       "None",
       "closed"
     ],
     [
-      141,
+      145,
       "None",
       "closed"
     ],
     [
-      148,
+      152,
       "None",
       "closed"
     ],
     [
-      326,
+      330,
       "None",
       "closed"
     ]
   ],
   "pipelines/external_data.py": [
     [
-      67,
+      71,
       "None",
       "closed"
     ],
     [
-      103,
+      107,
       "None",
       "closed"
     ]
   ],
   "pipelines/forward_validate.py": [
     [
-      81,
+      85,
       "[]",
       "closed"
     ],
     [
-      364,
+      368,
       "None",
       "closed"
     ],
     [
-      383,
+      387,
       "None",
       "closed"
     ]
   ],
   "pipelines/fundamental.py": [
     [
-      44,
+      48,
       "None",
       "closed"
     ]
   ],
   "pipelines/multiframe.py": [
     [
-      244,
+      248,
       "False",
       "closed"
     ]
   ],
   "pipelines/ops.py": [
     [
-      107,
+      111,
       "[]",
       "closed"
     ]
   ],
   "pipelines/paper_logger.py": [
     [
-      461,
+      478,
       "None",
       "closed"
     ]
   ],
   "pipelines/scanner.py": [
     [
-      305,
+      309,
       "None",
       "closed"
     ]
   ],
   "pipelines/signal_log.py": [
     [
-      122,
+      126,
       "None",
       "closed"
     ]
   ],
   "pipelines/smc_cvd.py": [
     [
-      50,
+      54,
       "None",
       "closed"
     ]
   ],
   "pipelines/structure_filter.py": [
     [
-      85,
+      89,
       "[]",
       "closed"
     ],
     [
-      130,
+      134,
       "None",
       "closed"
     ]
   ],
   "pipelines/tradeplan.py": [
     [
-      420,
+      424,
       "None",
       "closed"
     ]
   ],
   "pipelines/tw_technical.py": [
     [
-      59,
+      63,
       "False",
       "closed"
     ]
   ],
   "pipelines/universe_builder.py": [
     [
-      227,
+      231,
       "[]",
       "closed"
     ],
     [
-      257,
+      261,
       "None",
       "closed"
-    ]
-  ],
-  "taiwan_strategy/db/duckdb_store.py": [
-    [
-      157,
-      "0",
-      "open"
     ]
   ],
   "taiwan_strategy/scoring/dynamic_confidence.py": [

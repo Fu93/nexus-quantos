@@ -153,7 +153,9 @@ def upsert_factor_snapshots_duckdb(snapshots: List[Dict[str, Any]]) -> int:
                 f"SELECT {cols_sql} FROM _upsert"
             )
         return len(df)
-    except Exception:
+    except Exception as _exc:
+        import logging as _logging
+        _logging.getLogger(__name__).warning("DuckDB factor_snapshots 寫入失敗: %s", _exc)
         return 0
 
 
