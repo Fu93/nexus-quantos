@@ -300,15 +300,17 @@ export default function Overview() {
         </div>
       </div>
 
-      {/* Row 2: 淨值基準視覺核心 (左) + 今日訊號清單 (右) */}
-      <div className="grid grid-2" style={{ marginBottom: 16, alignItems: 'stretch' }}>
-        <Card title="TAIEX 基準 vs 策略真實淨值 (120D)">
+      {/* Row 2: 淨值基準視覺核心 (左) + 今日訊號與最近交易動態 (右) */}
+      <div className="grid grid-desk-main" style={{ marginBottom: 16, alignItems: 'stretch' }}>
+        <Card title="TAIEX 基準 vs 策略真實淨值 (120D)" style={{ display: 'flex', flexDirection: 'column' }}>
           {equityOpt ? (
-            <EChart option={equityOpt} height={240} />
+            <div style={{ flex: 1, minHeight: 260 }}>
+              <EChart option={equityOpt} height={265} />
+            </div>
           ) : (
             <div
               style={{
-                height: 240,
+                height: 265,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -321,65 +323,113 @@ export default function Overview() {
           )}
         </Card>
 
-        <Card style={{ padding: 0, overflow: 'hidden' }}>
-          <div className="card-title" style={{ padding: '16px 18px 10px', marginBottom: 0 }}>
-            今日強勢訊號速覽
-          </div>
-          {signals == null ? (
-            <div style={{ fontSize: 12.5, color: 'var(--text-mid)', padding: '16px 18px' }}>
-              載入今日訊號中...
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <Card style={{ padding: 0, overflow: 'hidden' }}>
+            <div className="card-title" style={{ padding: '14px 16px 10px', marginBottom: 0 }}>
+              今日強勢訊號速覽
             </div>
-          ) : signals.length > 0 ? (
-            <table>
-              <thead>
-                <tr>
-                  <th>標的</th>
-                  <th>方向</th>
-                  <th>收盤</th>
-                  <th>評分</th>
-                  <th>圖表</th>
-                </tr>
-              </thead>
-              <tbody>
-                {signals.slice(0, 6).map((s, idx) => {
-                  const code = s.stock_id.trim().split(/\s+/)[0];
-                  const c = s.confidence_effective ?? s.confidence;
-                  const dir = s.short === 1 ? '空' : s.short === 0 ? '多' : '--';
-                  return (
-                    <tr key={`${s.stock_id}-${idx}`}>
-                      <td className="ticker">{s.stock_id}</td>
-                      <td>
-                        <span className={`badge${s.short === 0 ? ' long' : s.short === 1 ? ' short' : ''}`}>
-                          {dir}
-                        </span>
-                      </td>
-                      <td className="mono price">
-                        {s.signal_details?.close != null ? s.signal_details.close.toLocaleString() : '--'}
-                      </td>
-                      <td className="mono" style={{ color: 'var(--accent)', fontWeight: 700 }}>
-                        {c != null ? Math.round(c) : '--'}
-                      </td>
-                      <td>
-                        <button
-                          type="button"
-                          className="btn-secondary"
-                          style={{ padding: '2px 8px', fontSize: 11 }}
-                          onClick={() => navigate(`/charts?symbol=${encodeURIComponent(code)}`)}
-                        >
-                          2K 圖
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          ) : (
-            <div style={{ fontSize: 12.5, color: 'var(--text-mid)', padding: '18px' }}>
-              今日掃描無符合進場門檻之標的。
+            {signals == null ? (
+              <div style={{ fontSize: 12.5, color: 'var(--text-mid)', padding: '12px 16px' }}>
+                載入今日訊號中...
+              </div>
+            ) : signals.length > 0 ? (
+              <table className="compact-table">
+                <thead>
+                  <tr>
+                    <th>標的</th>
+                    <th>方向</th>
+                    <th style={{ textAlign: 'right' }}>收盤</th>
+                    <th style={{ textAlign: 'right' }}>評分</th>
+                    <th style={{ textAlign: 'right' }}>圖表</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {signals.slice(0, 5).map((s, idx) => {
+                    const code = s.stock_id.trim().split(/\s+/)[0];
+                    const c = s.confidence_effective ?? s.confidence;
+                    const dir = s.short === 1 ? '空' : s.short === 0 ? '多' : '--';
+                    return (
+                      <tr key={`${s.stock_id}-${idx}`}>
+                        <td className="ticker">{s.stock_id}</td>
+                        <td>
+                          <span className={`badge${s.short === 0 ? ' long' : s.short === 1 ? ' short' : ''}`}>
+                            {dir}
+                          </span>
+                        </td>
+                        <td className="mono price" style={{ textAlign: 'right' }}>
+                          {s.signal_details?.close != null ? s.signal_details.close.toLocaleString() : '--'}
+                        </td>
+                        <td className="mono" style={{ color: 'var(--accent)', fontWeight: 700, textAlign: 'right' }}>
+                          {c != null ? Math.round(c) : '--'}
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            style={{ padding: '3px 9px', fontSize: 11, whiteSpace: 'nowrap' }}
+                            onClick={() => navigate(`/charts?symbol=${encodeURIComponent(code)}`)}
+                          >
+                            2K 圖
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            ) : (
+              <div style={{ fontSize: 12.5, color: 'var(--text-mid)', padding: '14px 16px' }}>
+                今日掃描無符合進場門檻之標的。
+              </div>
+            )}
+          </Card>
+
+          <Card style={{ padding: 0, overflow: 'hidden', flex: 1 }}>
+            <div className="card-title" style={{ padding: '14px 16px 10px', marginBottom: 0 }}>
+              最近 T+1 實單動態
             </div>
-          )}
-        </Card>
+            {data.execution && data.execution.length > 0 ? (
+              <table className="compact-table">
+                <thead>
+                  <tr>
+                    <th>標的</th>
+                    <th>進場日</th>
+                    <th style={{ textAlign: 'right' }}>進 / 出場價</th>
+                    <th style={{ textAlign: 'right' }}>損益</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.execution.slice(0, 4).map((t, idx) => {
+                    const colorClass =
+                      t.slip_type === 'gain'
+                        ? 'var(--gain)'
+                        : t.slip_type === 'crit'
+                          ? 'var(--crit)'
+                          : t.slip_type === 'pending'
+                            ? 'var(--warn)'
+                            : 'var(--loss)';
+                    return (
+                      <tr key={`${t.stock_id}-${t.date}-${idx}`}>
+                        <td className="ticker">{t.stock_id}</td>
+                        <td className="mono" style={{ color: 'var(--text-mid)' }}>{t.date}</td>
+                        <td className="mono" style={{ textAlign: 'right' }}>
+                          {t.price != null ? t.price : '--'} / {t.exec_price != null ? t.exec_price : '--'}
+                        </td>
+                        <td className="mono" style={{ color: colorClass, fontWeight: 600, textAlign: 'right' }}>
+                          {t.slip_pct}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            ) : (
+              <div style={{ fontSize: 12.5, color: 'var(--text-mid)', padding: '14px 16px' }}>
+                近期尚無 T+1 執行紀錄。
+              </div>
+            )}
+          </Card>
+        </div>
       </div>
 
       {/* Row 3: 對稱雙欄遙測 (風控明細 + 官方資料鏈與管線) */}
