@@ -204,6 +204,37 @@ button { font-family:inherit; cursor:pointer; }
 .eng-link:hover{ background:var(--bg-panel-hover); color:var(--text-bright); border-color:var(--text-dim); }
 .eng-link.active{ background:var(--bg-panel-hover); color:var(--text-bright); border-color:var(--accent); }
 
+/* ===== Hub 子分頁列 (績效與研究 / 系統維運) ===== */
+.subtabs-bar{
+  max-width:1440px;
+  margin:16px auto -12px;
+  padding:0 28px;
+  display:flex;
+  gap:8px;
+  flex-wrap:wrap;
+}
+.subtab-btn{
+  background:var(--bg-panel);
+  border:1px solid var(--line);
+  color:var(--text-mid);
+  font-family:var(--body);
+  font-size:13px;
+  font-weight:600;
+  padding:7px 14px;
+  border-radius:8px;
+  transition:all .18s ease;
+}
+.subtab-btn:hover{
+  background:var(--bg-panel-hover);
+  color:var(--text-bright);
+  border-color:var(--text-dim);
+}
+.subtab-btn.active{
+  background:var(--bg-panel-hover);
+  color:var(--text-bright);
+  border-color:var(--accent);
+}
+
 /* ===== 漢堡按鈕（窄螢幕） ===== */
 .nav-burger{
   display:none; flex-direction:column; justify-content:center; gap:5px;

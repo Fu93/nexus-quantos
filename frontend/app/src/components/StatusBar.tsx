@@ -50,9 +50,6 @@ export default function StatusBar() {
       ? '未取得'
       : '載入中...';
 
-  const liveOk = data.succeededCount > 0 && data.failedEndpoints.length === 0;
-  const liveUnknown = data.succeededCount === 0;
-
   return (
     <div className="statusbar">
       <div className="statusbar-left">
@@ -80,19 +77,6 @@ export default function StatusBar() {
         >
           <span className={`dot ${unknown ? 'on-warn' : ok ? 'on-ok' : 'on-crit'}`} aria-hidden="true" />
           <span className="label">系統健康 {unknown ? '未知' : ok ? '正常' : '注意'}</span>
-        </div>
-        <div
-          className="light light-hide-mobile"
-          title={
-            liveUnknown
-              ? '資料即時性：尚未取得資料'
-              : liveOk
-                ? '資料即時性：60 秒輪詢中'
-                : '資料即時性：部分 API 未取得'
-          }
-        >
-          <span className={`dot ${liveUnknown ? 'on-warn' : liveOk ? 'on-ok' : 'on-crit'}`} aria-hidden="true" />
-          <span className="label">資料即時性{liveUnknown ? ' 未知' : liveOk ? '' : ' 注意'}</span>
         </div>
         <div className="light" title={`大盤 regime：${rm.label}`}>
           <span className={`dot ${rm.dot}`} aria-hidden="true" />

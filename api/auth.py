@@ -73,6 +73,8 @@ EXEMPT_PATHS: FrozenSet[str] = frozenset({
     # all data flows through authenticated /api/* and /ws/* endpoints)
     "/signals",
     "/charts",
+    "/research",
+    "/ops",
     "/performance",
     "/strat-health",
     "/execution",

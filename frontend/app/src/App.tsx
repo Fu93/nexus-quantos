@@ -8,19 +8,13 @@ import ErrorBoundary from './components/ErrorBoundary';
 // 首頁保持 eager：首屏立即渲染，避免等待 chunk 下載
 import Overview from './pages/Overview';
 
-// 其餘頁面全部 lazy-load：僅在進入該路由時才動態下載對應 chunk，
-// 縮小首屏 bundle 體積並加快初始載入。
+// 其餘頁面全部 lazy-load：僅在進入該路由時才動態下載對應 chunk
 const Signals = lazy(() => import('./pages/Signals'));
 const ChartStudio = lazy(() => import('./pages/ChartStudio'));
-const Performance = lazy(() => import('./pages/Performance'));
-const StratHealth = lazy(() => import('./pages/StratHealth'));
 const Execution = lazy(() => import('./pages/Execution'));
-const CommandCenter = lazy(() => import('./pages/CommandCenter'));
-const Health = lazy(() => import('./pages/Health'));
-const Walkforward = lazy(() => import('./pages/Walkforward'));
-const Factors = lazy(() => import('./pages/Factors'));
+const ResearchHub = lazy(() => import('./pages/ResearchHub'));
+const OpsHub = lazy(() => import('./pages/OpsHub'));
 
-// 頁面 chunk 下載期間的佔位（與既有 .loading-placeholder 樣式一致）
 function PageLoader() {
   return <div className="loading-placeholder">載入中...</div>;
 }
@@ -37,13 +31,16 @@ export default function App() {
               <Route path="/" element={<Overview />} />
               <Route path="/signals" element={<Signals />} />
               <Route path="/charts" element={<ChartStudio />} />
-              <Route path="/performance" element={<Performance />} />
-              <Route path="/strat-health" element={<StratHealth />} />
               <Route path="/execution" element={<Execution />} />
-              <Route path="/command" element={<CommandCenter />} />
-              <Route path="/health" element={<Health />} />
-              <Route path="/walkforward" element={<Walkforward />} />
-              <Route path="/factors" element={<Factors />} />
+              <Route path="/research" element={<ResearchHub defaultTab="performance" />} />
+              <Route path="/ops" element={<OpsHub defaultTab="command" />} />
+              {/* 舊路由完全向下相容 */}
+              <Route path="/performance" element={<ResearchHub defaultTab="performance" />} />
+              <Route path="/strat-health" element={<ResearchHub defaultTab="strat-health" />} />
+              <Route path="/walkforward" element={<ResearchHub defaultTab="walkforward" />} />
+              <Route path="/factors" element={<ResearchHub defaultTab="factors" />} />
+              <Route path="/command" element={<OpsHub defaultTab="command" />} />
+              <Route path="/health" element={<OpsHub defaultTab="health" />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </Suspense>

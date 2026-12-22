@@ -23,7 +23,7 @@ export default function Walkforward() {
       ? 'var(--text-mid)'
       : wf.is_overfitted
       ? 'var(--crit)'
-      : 'var(--gain)';
+      : 'var(--ok)';
   const overfitLabel =
     !hasWindows || wf.is_overfitted == null
       ? '未評估（尚無 Walk-Forward 窗口資料）'
