@@ -147,7 +147,7 @@ export default function Factors() {
                 ? 'var(--text-mid)'
                 : dm.is_triggered
                 ? 'var(--crit)'
-                : 'var(--gain)'
+                : 'var(--ok)'
             }
           />
           <SummaryLine k="滾動勝率 (20T)" v={winRateStr} />
@@ -190,7 +190,7 @@ export default function Factors() {
               f.factor_ic.map((fc) => {
                 const color =
                   fc.status === '強勁'
-                    ? 'var(--gain)'
+                    ? 'var(--ok)'
                     : fc.status === '正常'
                       ? 'var(--text)'
                       : 'var(--warn)';

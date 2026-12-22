@@ -174,28 +174,28 @@ export default function StratHealth() {
           value={hasData ? sh.win_rate_short : '--'}
           unit="%"
           note={`長期 ${hasData ? (sh.win_rate_long ?? '--') : '--'} %`}
-          noteColor={hasData && (sh.win_rate_short ?? 0) >= 50 ? 'var(--gain)' : 'var(--warn)'}
+          noteColor={hasData && (sh.win_rate_short ?? 0) >= 50 ? 'var(--ok)' : 'var(--warn)'}
         />
         <KpiCard
           title="可用倉位乘數"
           value={hasData ? sh.position_size_factor : '--'}
           unit="×"
-          note={hasData ? (sh.can_open_new ? '可開新倉' : '暫停開新倉') : '可開新倉'}
-          noteColor={hasData ? (sh.can_open_new ? 'var(--gain)' : 'var(--crit)') : 'var(--gain)'}
+          note={hasData ? (sh.can_open_new ? '可開新倉' : '暫停開新倉') : '待首筆平倉評估'}
+          noteColor={hasData ? (sh.can_open_new ? 'var(--ok)' : 'var(--crit)') : 'var(--text-mid)'}
         />
         <KpiCard
           title="回撤 %"
           value={hasData ? sh.drawdown_pct : '--'}
           unit="%"
-          note={`DrawdownGuard: ${hasData ? sh.drawdown_state : 'NORMAL'}`}
+          note={`DrawdownGuard: ${hasData ? (sh.drawdown_state || 'NORMAL') : '待評估'}`}
           noteColor={
             hasData
               ? (sh.drawdown_pct ?? 0) < 10
-                ? 'var(--gain)'
+                ? 'var(--ok)'
                 : (sh.drawdown_pct ?? 0) < 20
                   ? 'var(--warn)'
                   : 'var(--crit)'
-              : undefined
+              : 'var(--text-mid)'
           }
         />
       </div>
@@ -219,7 +219,7 @@ export default function StratHealth() {
         </div>
       )}
 
-      <div className="grid grid-2" style={{ marginBottom: 18 }}>
+      <div className="grid grid-2-eq" style={{ marginBottom: 18 }}>
         <Card title="滾動 20T 勝率走勢">
           {winOpt ? (
             <EChart option={winOpt} height={260} />
@@ -267,7 +267,7 @@ export default function StratHealth() {
                 </span>
               ))
             ) : (
-              <span style={{ color: 'var(--gain)' }}>無特別診斷原因。策略運行正常。</span>
+              <span style={{ color: 'var(--ok)' }}>無特別診斷原因。策略運行正常。</span>
             )
           ) : (
             '尚無已出場交易記錄，暫無法評估策略健康度。待首筆平倉出場後，滾動勝率、夏普與資產曲線將自動繪製。'

@@ -49,7 +49,7 @@ function EquityChart({ curve }: { curve: EquityPoint[] }) {
         data: strategies,
         smooth: true,
         symbol: 'none',
-        lineStyle: { color: '#d2a8ff', width: 2.5 },
+        lineStyle: { color: '#f5a623', width: 2.5 },
         areaStyle: {
           color: {
             type: 'linear',
@@ -58,8 +58,8 @@ function EquityChart({ curve }: { curve: EquityPoint[] }) {
             x2: 0,
             y2: 1,
             colorStops: [
-              { offset: 0, color: 'rgba(210, 168, 255, 0.25)' },
-              { offset: 1, color: 'rgba(210, 168, 255, 0.01)' },
+              { offset: 0, color: 'rgba(245, 166, 35, 0.25)' },
+              { offset: 1, color: 'rgba(245, 166, 35, 0.01)' },
             ],
           },
         },
@@ -143,7 +143,7 @@ export default function Performance() {
   }
 
   const statusColor = (s: string) =>
-    s === 'completed' ? 'var(--gain)' : s === 'partial' ? 'var(--warn)' : 'var(--text-mid)';
+    s === 'completed' || s === 'SUCCESS' ? 'var(--ok)' : s === 'partial' ? 'var(--warn)' : 'var(--text-mid)';
   const regimeColor = (r: string) =>
     r === 'bull' ? 'var(--gain)' : r === 'bear' ? 'var(--crit)' : 'var(--warn)';
 
@@ -195,7 +195,7 @@ export default function Performance() {
               label="ML 模型狀態"
               value={health?.ml_model_status === 'Loaded' ? '已載入' : '未找到'}
               trend="XGBoost v1"
-              trendColor={health?.ml_model_status === 'Loaded' ? 'var(--gain)' : 'var(--warn)'}
+              trendColor={health?.ml_model_status === 'Loaded' ? 'var(--ok)' : 'var(--warn)'}
             />
           </div>
         </Card>

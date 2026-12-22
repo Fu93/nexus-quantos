@@ -357,7 +357,7 @@ export default function Signals() {
                   {/* 觸發價與防守價 */}
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem' }}>
                     <span style={{ color: 'var(--amber, #f59e0b)' }}>攻擊觸發: <strong className="mono">{m.entry_trigger}</strong></span>
-                    <span style={{ color: 'var(--loss, #ef4444)' }}>防守停損: <strong className="mono">{m.stop_price}</strong></span>
+                    <span style={{ color: 'var(--crit)' }}>防守停損: <strong className="mono">{m.stop_price}</strong></span>
                   </div>
 
                   {/* 1.5R 與 2.5R 階梯出場 */}

@@ -240,12 +240,18 @@ export function useData(): DataContextValue {
  * 沒拿到健康資料（含 health 端點失敗）一律視為 unknown，不得預設正常。
  * 回傳 { problems, ok, unknown }。
  */
-export function useTrustState(): { problems: string[]; ok: boolean; unknown: boolean } {
+export function useTrustState(): {
+  problems: string[];
+  ok: boolean;
+  unknown: boolean;
+  circuitBreakerTriggered: boolean;
+} {
   const { data } = useData();
   return useMemo(() => {
     const problems: string[] = [];
     const h = data.health;
     const dm = data.factors?.decay_monitor;
+    const circuitBreakerTriggered = dm?.is_triggered === true;
     const healthUnavailable = !h || data.failedEndpoints.includes('health');
     if (healthUnavailable) {
       problems.push(
@@ -253,7 +259,7 @@ export function useTrustState(): { problems: string[]; ok: boolean; unknown: boo
           ? `健康檢查未取得（${data.failedEndpoints.length} 個 API 失敗）`
           : '健康檢查尚未回報',
       );
-      return { problems, ok: false, unknown: true };
+      return { problems, ok: false, unknown: true, circuitBreakerTriggered };
     }
     if (h.db_status !== 'connected') problems.push(`DB 連線異常 (${h.db_status})`);
     if (h && h.ml_model_status !== 'Loaded') problems.push('ML 模型未載入');
@@ -275,19 +281,16 @@ export function useTrustState(): { problems: string[]; ok: boolean; unknown: boo
       }
     }
     if (h.pytest && !h.pytest.running && !h.pytest.ok) {
-      // 區分「測試失敗」與「執行錯誤」：0 失敗但執行錯誤（逾時/子程序失敗）時，
-      // 不要誤顯示成矛盾的「pytest 0 失敗」。
       const msg =
         (h.pytest.failed ?? 0) > 0
           ? `pytest ${h.pytest.failed} 失敗`
           : `pytest 執行錯誤: ${h.pytest.detail?.split(':')[0] ?? '不明原因'}`;
       problems.push(msg);
     }
-    if (dm?.is_triggered === true) problems.push('斷路器已觸發');
     if (data.failedEndpoints.length > 0) {
       problems.push(`API 未取得: ${data.failedEndpoints.join(', ')}`);
     }
-    return { problems, ok: problems.length === 0, unknown: false };
+    return { problems, ok: problems.length === 0, unknown: false, circuitBreakerTriggered };
   }, [data.health, data.factors, data.failedEndpoints]);
 }
 

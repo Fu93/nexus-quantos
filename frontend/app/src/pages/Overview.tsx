@@ -8,9 +8,21 @@ import EChart from '../components/EChart';
 import { useTheme, getChartThemeColors } from '../theme/useTheme';
 
 function TrustBanner() {
-  const { problems, ok, unknown } = useTrustState();
-  // 正常時不佔用首屏垂直空間；僅在異常或未知狀態時以警示橫幅揭露
-  if (ok && !unknown) return null;
+  const { problems, ok, unknown, circuitBreakerTriggered } = useTrustState();
+  // 基礎設施正常且未觸發斷路器時不佔用首屏空間
+  if (ok && !unknown && !circuitBreakerTriggered) return null;
+  if (ok && !unknown && circuitBreakerTriggered) {
+    return (
+      <div className="trust-banner">
+        <span className="dot" style={{ background: 'var(--warn)' }} />
+        <span className="txt">
+          <b>風控斷路器已啟動</b>
+          {' — '}
+          系統與官方資料鏈運作正常，DrawdownGuard 偵測策略回撤已自動暫停開新倉（0x）。
+        </span>
+      </div>
+    );
+  }
   return (
     <div className="trust-banner">
       <span className="dot" style={{ background: unknown ? 'var(--warn)' : 'var(--bad)' }} />
