@@ -21,7 +21,7 @@ Zero-CDN, FDC3-linked multi-panel workspace combining real-time candlestick/AVWA
 ![Taiwan Bloomberg-Style 4-Tile Terminal](docs/assets/terminal_4tile_preview.png)
 
 ### 2. React 19 + TypeScript 5.8 + ECharts 5 Command Center (`/`)
-Runtime Zod-validated 10-view analytics cockpit (`Overview`, `Signals`, `2K Chart Studio`, `Performance`, `Strategy Health`, `Execution`, `Command`, `System Health`, `Walk-Forward`, `Factors`):
+Zero-CDN, runtime Zod-validated 6-hub institutional cockpit (`Overview`, `Signals`, `2K Chart Studio`, `Execution & Cross-Asset Allocation`, `Performance & Research` [4 sub-tabs: Performance, Strategy Health, Walk-Forward, Factors], and `System Ops` [2 sub-tabs: Command Center, System Health]):
 
 ![Nexus QuantOS React 19 Command Center](docs/assets/command_center_preview.png)
 
@@ -63,7 +63,7 @@ flowchart LR
 
     subgraph UI["Presentation Surfaces"]
         TERM["4-Tile Bloomberg Terminal\n(/terminal & /terminal/popout)"]
-        SPA["React 19 + Vite 6 + Zod 4 SPA\n(frontend/app/ · 10 Views)"]
+        SPA["React 19 + Vite 6 + Zod 4 SPA\n(frontend/app/ · 6 Consolidated Hubs)"]
         CHR["Integrated 2K Chart Studio\n(2K PNG + Offline TradingView HTML5)"]
     end
 
@@ -110,7 +110,7 @@ quantos --help
 ### 2. Launch Full Interactive Terminal & React 19 Command Center (Local Demo)
 
 ```bash
-# Optional: seed 9 real historical TWSE tickers + TAIEX + real engine-computed demo backtest/WFO
+# Optional: seed 12 real historical TWSE tickers + TAIEX + real engine-computed demo backtest/IC
 python scripts/seed_demo_snapshot.py
 
 # Optional: build the React 19 Command Center SPA
@@ -122,7 +122,7 @@ python main.py serve --host 127.0.0.1 --port 8501
 
 Open in your browser:
 - **4-Tile Bloomberg Terminal**: `http://127.0.0.1:8501/terminal?symbol=2330`
-- **React 19 Command Center**: `http://127.0.0.1:8501/#/performance`
+- **React 19 Command Center**: `http://127.0.0.1:8501/`
 - **Interactive OpenAPI Docs**: `http://127.0.0.1:8501/docs`
 
 *(Run `python scripts/seed_demo_snapshot.py --clean` at any time to restore an unseeded, strictly fail-closed checkout.)*
