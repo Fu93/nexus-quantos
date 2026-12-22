@@ -2951,7 +2951,7 @@ def generate_html(cards_data):
                 <button class="btn-cmd-quick" onclick="openMacroRadarModal()" title="全球跨市場宏觀雷達 (TSM ADR / 美股 / 跳空預測)" style="color: var(--text-main); background: var(--bg-card); border: 1px solid var(--border); padding: 4px 8px; border-radius: 4px; font-size: 11px; font-weight: 600;">[MACRO] 全球宏觀</button>
                 <button class="btn-cmd-quick" onclick="openPortfolioAttributionModal()" title="B-PORT 多因子主動風險與績效歸因" style="color: var(--text-main); background: var(--bg-card); border: 1px solid var(--border); padding: 4px 8px; border-radius: 4px; font-size: 11px; font-weight: 600;">[PORT] B-PORT 歸因</button>
                 <a href="/" style="color: var(--text-muted); text-decoration: none; font-size: 11px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--card-bg);">[台股中控台]</a>
-                <a href="/vip" style="color: var(--text-muted); text-decoration: none; font-size: 11px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--card-bg);">[VIP 跨資產艙]</a>
+                <a href="/terminal" style="color: var(--text-muted); text-decoration: none; font-size: 11px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--card-bg);">[四象限彭博終端]</a>
             </div>
             <div class="view-mode-bar">
                 <button class="btn-view-toggle active" id="btnViewNovice" onclick="setDashboardViewMode('novice')">【大眾簡明視角】</button>

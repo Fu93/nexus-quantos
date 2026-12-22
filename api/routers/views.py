@@ -42,15 +42,6 @@ def serve_asset(file_path: str):
     return Response(content=content, media_type=media_type)
 
 
-@router.get("/vip")
-def serve_vip_dashboard():
-    vip_file = frontend_dir / "vip.html"
-    if vip_file.exists():
-        content = vip_file.read_text(encoding="utf-8")
-        return HTMLResponse(content=content)
-    return {"message": "VIP Dashboard not found."}
-
-
 @router.get("/decision")
 def serve_decision_dashboard():
     """服務 2K 機構級決策大屏 (reports/decision_dashboard.html)。"""
@@ -74,7 +65,7 @@ def serve_decision_dashboard():
         "<h2>[系統通知] 決策終端尚未編譯</h2>"
         "<p style='color:#8b949e;'>目前尚未產出 reports/decision_dashboard.html。<br>請先執行市場掃描 (python main.py scan) 或執行 python tools/build_decision_dashboard.py。</p>"
         "<p style='margin-top:24px;'><a href='/' style='color:#58a6ff;text-decoration:none;'>[台股中控台]</a> &nbsp;|&nbsp; "
-        "<a href='/vip' style='color:#bc8cff;text-decoration:none;'>[VIP 跨資產艙]</a></p>"
+        "<a href='/terminal' style='color:#bc8cff;text-decoration:none;'>[四象限彭博終端]</a></p>"
         "</body></html>"
     )
 

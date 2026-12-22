@@ -11,9 +11,9 @@ Decoupled DAG Architecture:
   * health_router: Liveness, readiness, and schedule telemetry
   * tasks_router: Background pipeline execution and status tracking
   * streams_router: Real-time SSE event & log streaming
-  * market_router: Real-time TWSE/TPEx quotes, overview, and VIP portfolio
+  * market_router: Real-time TWSE/TPEx quotes, overview, and unified cross-asset portfolio
   * signals_router: Quantitative stock & crypto signals, backtest performance, factors
-  * views_router: Cockpit, Terminal, VIP, and Decision HTML views
+  * views_router: Cockpit, Terminal, and Decision HTML views
   * charts_router: High-performance chart generation, AVWAP, footprint, and liquidity heatmaps
   * terminal_router: Institutional Bloomberg-grade terminal trading, chips, FA, derivatives, risk
 """

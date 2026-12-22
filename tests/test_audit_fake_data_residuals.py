@@ -162,11 +162,11 @@ def test_macro_params_marks_static_anchor_and_benchmark_date(monkeypatch, tmp_pa
     assert params["rf_source"] == "anchor"
 
 
-def test_vip_html_pins_lucide_version():
-    """A-22: CDN 不得使用 @latest。"""
+def test_legacy_vip_html_removed_and_zero_external_cdn():
+    """Legacy vip.html 已整併入 React SPA (Execution)，前端不得殘留未鎖定 CDN。"""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    with open(os.path.join(root, "frontend", "vip.html"), "r", encoding="utf-8") as f:
+    assert not os.path.exists(os.path.join(root, "frontend", "vip.html"))
+    with open(os.path.join(root, "frontend", "terminal.html"), "r", encoding="utf-8") as f:
         html = f.read()
-
-    assert "unpkg.com/lucide@latest" not in html
-    assert "unpkg.com/lucide@0.468.0" in html
+    assert "unpkg.com" not in html
+    assert "cdn.jsdelivr.net" not in html

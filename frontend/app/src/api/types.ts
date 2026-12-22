@@ -363,3 +363,51 @@ export interface TriggerResponse {
   status: string;
   message: string;
 }
+
+// ── GET /api/portfolio/unified ──
+export interface UnifiedPortfolioAllocation {
+  asset_class: string;
+  asset_id: string;
+  name: string;
+  close_price?: number | null;
+  score?: number | null;
+  volatility_pct?: number | null;
+  weight_pct?: number | null;
+}
+
+export interface UnifiedPortfolioSummary {
+  sharpe_ratio?: number | null;
+  diversification_ratio?: number | null;
+  tw_equity_allocation_pct?: number | null;
+  crypto_perp_allocation_pct?: number | null;
+  cvar_95_daily_pct?: number | null;
+  expected_annual_return_pct?: number | null;
+}
+
+export interface UnifiedPortfolioResponse {
+  status: string;
+  message?: string | null;
+  summary?: UnifiedPortfolioSummary | null;
+  allocations?: UnifiedPortfolioAllocation[] | null;
+  nav_history?: {
+    dates?: string[] | null;
+    values?: number[] | null;
+  } | null;
+}
+
+// ── GET /api/crypto/signals ──
+export interface CryptoSignalItem {
+  symbol: string;
+  side: string;
+  price?: number | string | null;
+  sl?: number | string | null;
+  tp?: number | string | null;
+  funding?: number | null;
+}
+
+export interface CryptoSignalsResponse {
+  status?: string | null;
+  reason?: string | null;
+  error?: string | null;
+  signals?: CryptoSignalItem[] | null;
+}

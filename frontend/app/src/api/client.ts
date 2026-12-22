@@ -6,6 +6,7 @@
 import type {
   ApiEnvelope,
   ChartMetaResponse,
+  CryptoSignalsResponse,
   ExecutionRecord,
   ExecStatsData,
   FactorExposureRow,
@@ -21,6 +22,7 @@ import type {
   StratHealthData,
   TaskStatusData,
   TriggerResponse,
+  UnifiedPortfolioResponse,
   WalkforwardData,
   MACDCandidate,
 } from './types';
@@ -306,4 +308,16 @@ export const api = {
       return null;
     }
   },
+
+  unifiedPortfolio: () =>
+    safeJson<UnifiedPortfolioResponse>(
+      fetchWithTimeout('/api/portfolio/unified', {}, 15000),
+      sch.UnifiedPortfolioSchema,
+    ),
+
+  cryptoSignals: () =>
+    safeJson<CryptoSignalsResponse>(
+      fetchWithTimeout('/api/crypto/signals', {}, 15000),
+      sch.CryptoSignalsSchema,
+    ),
 };

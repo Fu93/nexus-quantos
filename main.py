@@ -1009,7 +1009,7 @@ def cmd_ui(args):
     print("\n" + "=" * 65)
     print("  [*] 正在啟動 Nexus QuantOS 全資產大師視覺化總控台")
     print(f"  [*] 台股決策控制台   : http://{host}:{port}/")
-    print(f"  [*] 幣圈期貨避險看板 : http://{host}:{port}/vip")
+    print(f"  [*] 四象限彭博終端   : http://{host}:{port}/terminal")
     print(f"  [*] 系統健康診斷介面 : http://{host}:{port}/api/health")
     if _auth_state["configured"]:
         print(f"  [*] API 認證         : 已啟用 (需 X-API-Token 或 Bearer)")

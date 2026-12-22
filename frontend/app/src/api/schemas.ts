@@ -423,3 +423,49 @@ export const TriggerResponseSchema = z.object({
   status: z.string(),
   message: z.string(),
 }).nullish();
+
+// ── GET /api/portfolio/unified ──
+export const UnifiedPortfolioSchema = z.object({
+  status: z.string(),
+  message: S,
+  summary: z.object({
+    sharpe_ratio: N,
+    diversification_ratio: N,
+    tw_equity_allocation_pct: N,
+    crypto_perp_allocation_pct: N,
+    cvar_95_daily_pct: N,
+    expected_annual_return_pct: N,
+  }).passthrough().nullish(),
+  allocations: z.array(
+    z.object({
+      asset_class: z.string(),
+      asset_id: z.string(),
+      name: z.string(),
+      close_price: N,
+      score: N,
+      volatility_pct: N,
+      weight_pct: N,
+    }).passthrough(),
+  ).nullish(),
+  nav_history: z.object({
+    dates: z.array(z.string()).nullish(),
+    values: z.array(z.number()).nullish(),
+  }).nullish(),
+}).passthrough();
+
+// ── GET /api/crypto/signals ──
+export const CryptoSignalsSchema = z.object({
+  status: S,
+  reason: S,
+  error: S,
+  signals: z.array(
+    z.object({
+      symbol: z.string(),
+      side: z.string(),
+      price: z.union([z.number(), z.string()]).nullish(),
+      sl: z.union([z.number(), z.string()]).nullish(),
+      tp: z.union([z.number(), z.string()]).nullish(),
+      funding: N,
+    }).passthrough(),
+  ).nullish(),
+}).passthrough();

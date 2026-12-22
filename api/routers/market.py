@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 api/routers/market.py
-Market overview, TAIEX realtime index, unified portfolio, and VIP cockpit summary endpoints.
+Market overview, TAIEX realtime index, and unified cross-asset portfolio endpoints.
 Zero-emoji compliant.
 """
 import time
@@ -175,36 +175,3 @@ async def get_unified_portfolio_route():
         return await asyncio.to_thread(get_unified_portfolio_allocation)
     except Exception as e:
         return {"status": "error", "message": str(e)}
-
-
-@router.get("/api/vip/summary")
-async def get_vip_summary():
-    try:
-        from core.cross_asset_orchestrator import get_unified_portfolio_allocation
-        alloc_data = await asyncio.to_thread(get_unified_portfolio_allocation)
-        summary = alloc_data.get("summary", {}) or {}
-        allocs = alloc_data.get("allocations", []) or []
-        return {
-            "status": "success",
-            "data": {
-                "aum": alloc_data.get("total_market_value_twd"),
-                "monthly_alpha": summary.get("expected_annual_return_pct"),
-                "crypto_pairs_monitored": sum(1 for a in allocs if a.get("asset_class") == "CRYPTO_PERP") or None,
-                "tw_winrate": None,
-                "cvar_95": summary.get("cvar_95_daily_pct"),
-                "allocations": allocs
-            }
-        }
-    except Exception as e:
-        return {
-            "status": "error",
-            "data": {
-                "aum": None,
-                "monthly_alpha": None,
-                "crypto_pairs_monitored": None,
-                "tw_winrate": None,
-                "cvar_95": None,
-                "allocations": []
-            },
-            "error": str(e)
-        }

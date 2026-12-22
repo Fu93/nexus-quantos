@@ -1,7 +1,6 @@
 /* ============================================================
-   shared.css — vip.html 與 index.html 共用的設計 token 與基礎樣式
-   兩頁面各自 <link> 本檔，避免重複維護。
-   主題機制：html[data-theme="light"]，持久化 localStorage['dash_theme']
+   shared.css — terminal.html 與 React SPA 共用的設計 token 與基礎樣式
+   統一主題機制：html[data-theme="light"]，持久化 localStorage['dash_theme']
    ============================================================ */
 
 :root{

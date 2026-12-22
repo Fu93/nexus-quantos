@@ -57,9 +57,8 @@ TOKEN_ENV = "QUANTOS_API_TOKEN"
 #: 永遠不需要認證的路徑。
 #:
 #: 這裡只放「瀏覽器載入頁面本身必需」與「純存活探測」的項目。所有真正的資料
-#: 都走 /api/*，那些一律受保護。刻意不放 /vip /terminal /decision —— 那些
-#: 雖然是 HTML 外殼，但它們不含交易資料；放行它們才能讓前端載入後自己去拿
-#: token 呼叫 /api/*。
+#: 都走 /api/*，那些一律受保護。放行 /terminal /decision 等 HTML 外殼，因為它們
+#: 不含交易資料；放行它們才能讓前端載入後自己去拿 token 呼叫 /api/*。
 EXEMPT_PATHS: FrozenSet[str] = frozenset({
     "/",
     "/health",
@@ -67,7 +66,6 @@ EXEMPT_PATHS: FrozenSet[str] = frozenset({
     "/redoc",
     "/openapi.json",
     "/favicon.ico",
-    "/vip",
     "/terminal",
     "/terminal/popout",
     "/decision",
