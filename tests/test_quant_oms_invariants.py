@@ -234,10 +234,10 @@ def test_taifex_futures_short_and_cover_accounting():
     res_cover = broker.submit_order(symbol="TXF", action="BUY_TO_COVER", price=21900.0, lots=1)
     assert res_cover["status"] == "FILLED"
     assert "TXF" not in broker.positions
-    # 已實現損益必須含「進場」費用：毛損益 +20,000 − 進場手續費 50 − 進場期交稅 88
-    #   − 回補手續費 50 = 19,812；否則同價位來回一趟的 realized 會與現金變動不一致。
-    assert broker.realized_pnl_twd == 19812.0
-    assert broker.cash == 2_019_812.0
+    # 已實現損益必須含雙邊費用：毛損益 +20,000 − 進場手續費 50 − 進場期交稅 88
+    #   − 回補手續費 50 − 回補法定雙邊期交稅 87.6 (21,900×200×0.002%) = 19,724.4
+    assert broker.realized_pnl_twd == pytest.approx(19724.4)
+    assert broker.cash == pytest.approx(2_019_724.4)
 
 
 def test_etf_basket_arbitrage_unwind_friction():

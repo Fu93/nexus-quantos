@@ -74,8 +74,9 @@ RUN groupadd -g 10001 quantos && \
 COPY --from=python-builder --chown=quantos:quantos /opt/venv /opt/venv
 COPY --from=frontend-builder --chown=quantos:quantos /build/dist /app/frontend/dist
 
-# 複製專案代碼並設定權限
+# 複製專案代碼並清除 Stage 1 編譯用原始碼（不把 frontend/app TS 原始碼帶入生產映像）
 COPY --chown=quantos:quantos . /app
+RUN rm -rf /app/frontend/app
 
 # 確保根目錄與資料、快取、日誌目錄皆歸屬非 root 使用者（允許建立 /app/strategy.db* WAL 檔）
 RUN mkdir -p /app/data/cache /app/data/logs /app/data/results/daily_scan /app/logs /app/reports/charts /app/price_cache && \

@@ -42,10 +42,9 @@ _archive
 _retired_bak
 tools/pyc_backup
 
-# Node & Frontend dependencies/build caches & build-only source
+# Node & Frontend dependencies/build caches (keep frontend/app/src for Stage 1 Vite build; Stage 3 deletes /app/frontend/app)
 node_modules
 frontend/app/node_modules
-frontend/app/src
 frontend/dist
 
 # Non-runtime test/doc/research directories (keep examples/demo_snapshot for --profile demo)
