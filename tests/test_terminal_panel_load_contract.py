@@ -89,6 +89,7 @@ NON_PANEL_SILENT_RETURNS = {
     "terminalSymbolKnown": "auxiliary identity probe; null means 'cannot confirm, backend decides'",
     "panelJson": "the shared primitive itself; it throws a reason instead of returning",
     "runAlmgrenChrissSchedule": "user action; renders its own DATA_UNAVAILABLE row via setAcUnavailable",
+    "submitTerminalOrder": "user order POST action; surfaces HTTP/OMS rejection explicitly in emsFeedback",
 }
 
 

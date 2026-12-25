@@ -6022,12 +6022,12 @@
         });
         if (box) {
           box.style.display = "block";
-          const be = data.breakeven_stop ?? (price * 1.002);
-          const atr = data.trailing_stop ?? (price * 0.96);
-          const lock = data.lock_in_profit_stop ?? (price * 0.98);
-          document.getElementById("trailBreakEvenVal").textContent = `$${Number(be).toFixed(1)}`;
-          document.getElementById("trailAtrVal").textContent = `$${Number(atr).toFixed(1)}`;
-          document.getElementById("trailLockInVal").textContent = `$${Number(lock).toFixed(1)}`;
+          const be = data.breakeven_stop;
+          const atr = data.chandelier_stop ?? data.effective_stop ?? data.initial_stop;
+          const lock = data.effective_stop ?? data.breakeven_stop;
+          document.getElementById("trailBreakEvenVal").textContent = (be != null && Number.isFinite(Number(be))) ? `$${Number(be).toFixed(1)}` : "--";
+          document.getElementById("trailAtrVal").textContent = (atr != null && Number.isFinite(Number(atr))) ? `$${Number(atr).toFixed(1)}` : "--";
+          document.getElementById("trailLockInVal").textContent = (lock != null && Number.isFinite(Number(lock))) ? `$${Number(lock).toFixed(1)}` : "--";
         }
       } catch (e) {
         if (box) {
@@ -6349,8 +6349,11 @@
       box.setAttribute("role", "status");
       box.setAttribute("data-panel-key", panel);
       const tag = String(reason || "DATA_UNAVAILABLE");
-      box.innerHTML = `<div class="pu-title">[${escapeHtml(tag)}] ${escapeHtml(sym)} 的 ${escapeHtml(panel.toUpperCase())} 面板未載入</div>`
-        + `<div class="pu-detail">${escapeHtml(tag)}: ${escapeHtml(String(detail || ""))}</div>`
+      const _esc = (typeof escapeHtml === "function")
+        ? escapeHtml
+        : (v) => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+      box.innerHTML = `<div class="pu-title">[${_esc(tag)}] ${_esc(sym)} 的 ${_esc(panel.toUpperCase())} 面板未載入</div>`
+        + `<div class="pu-detail">${_esc(tag)}: ${_esc(String(detail || ""))}</div>`
         + `<div class="pu-foot">已清除前一個標的的數值；不以 0、中性評等或舊資料代替。</div>`;
       view.appendChild(box);
       view.setAttribute("data-panel-state", "unavailable");
@@ -10249,18 +10252,24 @@
             prev_close: prev_close
           })
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          statusBox.className = "alert-banner alert-danger";
+          statusBox.textContent = `[EMS 拒絕 HTTP ${res.status}] ${data.detail || data.error_reason || "委託未通過驗證"}`;
+          return;
+        }
         const now = new Date();
         const timeStr = `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}:${String(now.getSeconds()).padStart(2,'0')}`;
+        const filledCode = data.symbol || data.code || code;
 
         const blotterEntry = {
           time: timeStr,
           order_id: data.order_id || `ORD_${Date.now().toString().slice(-6)}`,
-          code: code,
+          code: filledCode,
           action: action,
           order_type: data.algo_type && data.algo_type !== "DIRECT" ? data.algo_type : (data.order_type || orderType),
-          price: price,
-          lots: lots,
+          price: data.price ?? price,
+          lots: data.lots ?? lots,
           status: data.status || "UNKNOWN",
           commission: data.commission_twd || 0
         };
@@ -10270,8 +10279,11 @@
         if (data.status === "FILLED") {
           statusBox.className = "alert-banner alert-success";
           const algoNotice = isAlgo ? ` [${orderType} 演算法拆單已啟用]` : "";
-          statusBox.textContent = `[成交確認] ${data.order_id}: ${action} ${data.code} ${data.lots}張 @ ${data.price} TWD 成功成交${algoNotice} (手續費: ${data.commission_twd})`;
+          statusBox.textContent = `[成交確認] ${data.order_id}: ${action} ${filledCode} ${data.lots ?? lots}張 @ ${data.price ?? price} TWD 成功成交${algoNotice} (手續費: ${data.commission_twd ?? 0})`;
           playBloombergBeep();
+        } else if (data.status === "SUBMITTED" || data.status === "PARTIALLY_FILLED") {
+          statusBox.className = "alert-banner alert-success";
+          statusBox.textContent = `[委託已送出] ${data.order_id}: ${action} ${filledCode} ${data.lots ?? lots}張 @ ${data.price ?? price} TWD (${data.status})`;
         } else if (data.status === "REJECTED") {
           statusBox.className = "alert-banner alert-danger";
           statusBox.textContent = `[風控拒絕] ${data.error_reason}`;

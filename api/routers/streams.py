@@ -79,7 +79,7 @@ async def stream_terminal_l2_route(code: str, request: Request):
     clean_code = code.replace(".TWO", "").replace(".TW", "").strip()
     from core.market_streamer import get_order_book
     from api.routers.terminal import _get_mbo_reconstructor
-    ob = get_order_book(clean_code)
+    ob = await asyncio.to_thread(get_order_book, clean_code)
     recon = _get_mbo_reconstructor(clean_code)
 
     async def l2_generator():
@@ -88,7 +88,7 @@ async def stream_terminal_l2_route(code: str, request: Request):
             while True:
                 if await request.is_disconnected():
                     break
-                tick_data = ob.next_tick()
+                tick_data = await asyncio.to_thread(ob.next_tick)
                 n_mbo = len(recon.orders)
                 tick_data["mbo_available"] = n_mbo > 0
                 tick_data["mbo_orders_in_book"] = n_mbo

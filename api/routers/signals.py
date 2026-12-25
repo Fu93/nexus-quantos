@@ -574,9 +574,16 @@ def get_performance():
     global _performance_cache, _performance_cache_mtime
     import pandas as pd
 
-    taiex_path = Path("price_cache/TAIEX.csv")
+    taiex_path = PRICE_CACHE_DIR / "TAIEX.csv"
+    _repo_root = Path(__file__).resolve().parent.parent.parent
+    strat_db_p = _repo_root / "strategy.db"
+    strat_wal_p = _repo_root / "strategy.db-wal"
     try:
-        current_mtime = taiex_path.stat().st_mtime
+        current_mtime = (
+            taiex_path.stat().st_mtime,
+            strat_db_p.stat().st_mtime if strat_db_p.exists() else 0.0,
+            strat_wal_p.stat().st_mtime if strat_wal_p.exists() else 0.0,
+        )
     except FileNotFoundError:
         current_mtime = None
 
@@ -624,20 +631,24 @@ def get_performance():
             f"基準行情檔讀取失敗: {e}", f"請檢查 {taiex_path.as_posix()} 格式與內容。"
         )
 
-    df = df.sort_values("date").tail(120).reset_index(drop=True)
+    df = df.sort_values("date").drop_duplicates(subset=["date"], keep="last").tail(120).reset_index(drop=True)
     if df.empty:
         return _performance_unavailable(
             f"基準行情檔無可用資料列: {taiex_path.as_posix()}",
             "請先產出 TAIEX 基準價格快取 (price_cache/TAIEX.csv) 後重試。",
         )
 
+    window_start = df.iloc[0]["date"].strftime("%Y-%m-%d")
     window_end = df.iloc[-1]["date"].strftime("%Y-%m-%d")
     trade_rows = db_query(
         "SELECT exit_date, pnl_pct, position_value FROM trade_records "
         "WHERE exit_date IS NOT NULL AND pnl_pct IS NOT NULL "
         "ORDER BY exit_date ASC"
     )
-    trade_rows = [tr for tr in trade_rows if str(tr["exit_date"])[:10] <= window_end]
+    trade_rows = [
+        tr for tr in trade_rows
+        if window_start <= str(tr["exit_date"])[:10] <= window_end
+    ]
 
     trade_pnl_by_date = {}
     for tr in trade_rows:
@@ -1201,7 +1212,8 @@ def get_factors():
     if model_loaded:
         try:
             raw_imp = ml_model.model.feature_importances_
-            model_features = list(getattr(ml_model.model, "feature_names_in_", None)) or ml_model.features
+            raw_names = getattr(ml_model.model, "feature_names_in_", None)
+            model_features = list(raw_names) if raw_names is not None else ml_model.features
             feature_labels = {
                 "ret_5d": "5日價格動能",
                 "ret_20d": "20日波段動能",

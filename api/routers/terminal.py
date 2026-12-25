@@ -1737,6 +1737,8 @@ def post_terminal_position_trailing_stop_route(req: Dict[str, Any]):
         payload = state.to_dict()
         payload["initial_stop_resolution"] = stop_resolution
         return JSONResponse(content=payload)
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"[api/terminal/position/trailing_stop] 評估失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))

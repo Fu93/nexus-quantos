@@ -50,30 +50,44 @@ class TriggerResponse(BaseModel):
 
 
 class EventBroadcaster:
-    """Lightweight in-memory Server-Sent Events (SSE) broadcaster."""
+    """Thread-safe in-memory Server-Sent Events (SSE) broadcaster."""
     def __init__(self):
-        self._listeners: List[asyncio.Queue] = []
+        self._listeners: List[tuple] = []
         self._lock = threading.Lock()
 
     def subscribe(self) -> asyncio.Queue:
         q = asyncio.Queue(maxsize=50)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
         with self._lock:
-            self._listeners.append(q)
+            self._listeners.append((loop, q))
         return q
 
     def unsubscribe(self, q: asyncio.Queue):
         with self._lock:
-            if q in self._listeners:
-                self._listeners.remove(q)
+            self._listeners = [(lp, lq) for (lp, lq) in self._listeners if lq is not q]
+
+    @staticmethod
+    def _safe_put(q: asyncio.Queue, payload: str) -> None:
+        try:
+            q.put_nowait(payload)
+        except Exception:
+            pass
 
     def broadcast(self, event_type: str, data: Dict[str, Any]):
         payload = f"event: {event_type}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
         with self._lock:
-            for q in list(self._listeners):
-                try:
+            snapshot = list(self._listeners)
+        for loop, q in snapshot:
+            try:
+                if loop is not None and not loop.is_closed():
+                    loop.call_soon_threadsafe(self._safe_put, q, payload)
+                else:
                     q.put_nowait(payload)
-                except (asyncio.QueueFull, Exception):
-                    pass
+            except Exception:
+                pass
 
 
 _event_bus = EventBroadcaster()

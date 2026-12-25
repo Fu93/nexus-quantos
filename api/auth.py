@@ -253,7 +253,7 @@ class ApiTokenMiddleware:
             # 2026-10-16 安全強化: 若未配置 TOKEN，僅允許來自 loopback (127.0.0.1, ::1, testclient) 的本地存取
             client = scope.get("client")
             client_host = client[0] if client else ""
-            if client_host and client_host != "testclient" and not is_loopback_host(client_host):
+            if (not client_host) or (client_host != "testclient" and not is_loopback_host(client_host)):
                 if scope.get("type") == "websocket":
                     await send({"type": "websocket.close", "code": 1008})
                     return

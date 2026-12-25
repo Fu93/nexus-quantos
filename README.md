@@ -8,7 +8,7 @@
 ![FastAPI](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
 ![DuckDB + Polars](https://img.shields.io/badge/Lakehouse-DuckDB%20%2B%20Polars-FFF000?logo=duckdb&logoColor=black)
 ![React 19 + TS](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TS%205.8-61DAFB?logo=react&logoColor=black)
-![Offline Tests](https://img.shields.io/badge/Tests-1%2C095%2B%20Passing-brightgreen)
+![Offline Tests](https://img.shields.io/badge/Tests-1%2C120%2B%20Passing-brightgreen)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 
 ---
@@ -58,7 +58,7 @@ flowchart LR
     end
 
     subgraph API["FastAPI Backend (126+ Endpoints)"]
-        RTR["Pure-ASGI Two-Tier Auth + Symbol Guard\n8 Domain Routers · 13 Terminal Services"]
+        RTR["Pure-ASGI Two-Tier Auth + Symbol Guard\n8 Domain Routers · 14 API Services"]
     end
 
     subgraph UI["Presentation Surfaces"]
@@ -130,12 +130,14 @@ Open in your browser:
 ### 3. One-Command Docker Compose Deployment
 
 ```bash
+# Set a strong API token first (fail-closed: compose refuses startup without QUANTOS_API_TOKEN)
+export QUANTOS_API_TOKEN="your-secret-token"
 docker compose up --build quantos-web
 ```
 
-`docker-compose.yml` binds `0.0.0.0:8501` with default development token `QUANTOS_API_TOKEN=local-dev-token` (override in `.env`). Passing `?token=...` once persists it in `localStorage` and scrubs the URL bar:
-- **Bloomberg Terminal**: `http://127.0.0.1:8501/terminal?token=local-dev-token`
-- **React 19 Command Center**: `http://127.0.0.1:8501/?token=local-dev-token`
+`docker-compose.yml` publishes `127.0.0.1:8501:8501` and requires `QUANTOS_API_TOKEN`. Passing `?token=...` once persists it in `localStorage` and scrubs the URL bar:
+- **Bloomberg Terminal**: `http://127.0.0.1:8501/terminal?token=your-secret-token`
+- **React 19 Command Center**: `http://127.0.0.1:8501/?token=your-secret-token`
 
 ### 4. Run the Offline Test & Static Hygiene Suites
 
@@ -163,7 +165,7 @@ nexus-quantos/
 ├── main.py                  # Unified `quantos` CLI entrypoint (29 subcommands)
 ├── cron_runner.py           # Scheduled Taipei pipelines, heartbeats & WAL-safe SQLite backups
 ├── core/                    # Core engines (oms/, crypto/, pit_engine, optimizer, DSR, chart_engine)
-├── api/                     # 8 FastAPI domain routers, 13 terminal services, pure-ASGI auth
+├── api/                     # 8 FastAPI domain routers, 14 API services, pure-ASGI auth
 ├── taiwan_strategy/         # T+1 portfolio backtester, walk-forward, scoring, risk & DB schema
 ├── pipelines/               # 59 domain technical, harmonic, pattern, scanner & WFO modules
 ├── frontend/                # terminal.html (4-tile workspace) + React 19 SPA (frontend/app/)

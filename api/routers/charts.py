@@ -168,7 +168,7 @@ def _find_or_generate_chart(
             if _chart_is_valid(cand_p, dark):
                 return cand_p
 
-        if clamped_days == 90:
+        if clamped_days in (90, 120):
             legacy_best = None
             legacy_date = ""
             pat_legacy = re.compile(rf"^{re.escape(code_str)}_(\d{{8}}){re.escape(suffix)}$")

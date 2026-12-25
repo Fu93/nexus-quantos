@@ -62,13 +62,14 @@ export default function Overview() {
   const { theme } = useTheme();
   const colors = useMemo(() => getChartThemeColors(theme), [theme]);
 
-  const twseClose = rt?.data ? rt.data.index : data.overview?.twse_close;
-  const twseChange = rt?.data ? rt.data.changePct : data.overview?.twse_change;
-  const volumeBillion = rt?.data
-    ? `成交量 ${rt.data.volumeBillion} 億`
-    : data.overview
-      ? `成交量 ${data.overview.volume_billion} 億`
-      : '成交量 ... 億';
+  const twseClose = rt?.data?.index != null ? rt.data.index : data.overview?.twse_close;
+  const twseChange = rt?.data?.changePct != null ? rt.data.changePct : data.overview?.twse_change;
+  const volumeBillion =
+    rt?.data?.volumeBillion != null
+      ? `成交量 ${rt.data.volumeBillion} 億`
+      : data.overview?.volume_billion != null
+        ? `成交量 ${data.overview.volume_billion} 億`
+        : '成交量 ... 億';
 
   const exposure = data.overview?.exposure ?? null;
   const signals = data.signals;
@@ -110,6 +111,7 @@ export default function Overview() {
         data: benchmarks,
         smooth: true,
         symbol: 'none',
+        itemStyle: { color: '#ef4444' },
         lineStyle: { color: '#ef4444', width: 1.6 },
         areaStyle: {
           color: {
@@ -134,6 +136,7 @@ export default function Overview() {
         data: strategies,
         smooth: true,
         symbol: 'none',
+        itemStyle: { color: '#f5a623' },
         lineStyle: { color: '#f5a623', width: 2.2 },
         areaStyle: {
           color: {
@@ -167,7 +170,7 @@ export default function Overview() {
         top: 0,
         right: 0,
       },
-      grid: { left: 42, right: 12, top: 30, bottom: 24 },
+      grid: { left: 42, right: 24, top: 30, bottom: 24 },
       xAxis: {
         type: 'category',
         data: dates,

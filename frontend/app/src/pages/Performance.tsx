@@ -25,7 +25,8 @@ function EquityChart({ curve }: { curve: EquityPoint[] }) {
         data: benchmarks,
         smooth: true,
         symbol: 'none',
-        lineStyle: { color: '#e5484d', width: 2 },
+        itemStyle: { color: '#ef4444' },
+        lineStyle: { color: '#ef4444', width: 2 },
         areaStyle: {
           color: {
             type: 'linear',
@@ -49,6 +50,7 @@ function EquityChart({ curve }: { curve: EquityPoint[] }) {
         data: strategies,
         smooth: true,
         symbol: 'none',
+        itemStyle: { color: '#f5a623' },
         lineStyle: { color: '#f5a623', width: 2.5 },
         areaStyle: {
           color: {

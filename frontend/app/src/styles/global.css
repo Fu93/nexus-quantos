@@ -909,6 +909,21 @@ tbody tr.expanded{ background: color-mix(in srgb, var(--accent) 7%, transparent)
   min-width:680px;
 }
 
+/* ===== 訊號展開詳情列、健康狀態色與骨架補齊 ===== */
+tr.detail-row{ display:none; }
+tr.detail-row.expanded{ display:table-row; }
+.fresh-row .date.ok{ color:var(--ok); font-weight:600; }
+.fresh-row .date.warn{ color:var(--warn); font-weight:600; }
+.fresh-row .date.crit{ color:var(--crit); font-weight:600; }
+.skel-line{ height:16px; border-radius:4px; vertical-align:middle; }
+.exec-help{ margin-top:12px; font-size:12.5px; color:var(--text-mid); }
+.exec-help summary{ cursor:pointer; font-weight:600; color:var(--text); }
+.exec-help p{ margin-top:8px; line-height:1.7; }
+.exec-help-warn{ color:var(--warn); font-weight:600; }
+.exec-help-muted{ color:var(--text-dim); }
+.exec-help-gain{ color:var(--gain); font-weight:600; }
+.exec-help-loss{ color:var(--loss); font-weight:600; }
+
 @media(max-width:768px){
   .statusbar{ padding:8px 16px; gap:8px 12px; }
   .meta-hide-mobile, .light-hide-mobile{ display:none !important; }

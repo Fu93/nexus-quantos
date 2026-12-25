@@ -96,14 +96,19 @@ export default function Walkforward() {
                   <td className="mono" style={{ color: 'var(--text)' }}>
                     {w.is_return}
                   </td>
-                  <td className="mono" style={{ color: 'var(--gain)' }}>
+                  <td className="mono" style={{ color: String(w.oos_return || '').startsWith('-') ? 'var(--loss)' : 'var(--gain)' }}>
                     {w.oos_return}
                   </td>
                   <td className="mono">{w.overfit_ratio}</td>
                   <td>
                     <span
                       style={{
-                        color: w.status === '優良' || w.status === '通過' ? 'var(--gain)' : 'var(--warn)',
+                        color:
+                          w.status === 'OK' || w.status === '優良' || w.status === '通過'
+                            ? 'var(--ok)'
+                            : w.status === 'OVERFIT'
+                              ? 'var(--crit)'
+                              : 'var(--warn)',
                         fontWeight: 600,
                       }}
                     >

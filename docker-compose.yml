@@ -4,15 +4,16 @@ services:
     image: nexus-quantos:local
     container_name: quantos_web_server
     ports:
-      - "8501:8501"
+      - "127.0.0.1:8501:8501"
     volumes:
       - quantos-data:/app/data
       - quantos-logs:/app/logs
       - quantos-reports:/app/reports
+      - quantos-price-cache:/app/price_cache
     environment:
       - TZ=Asia/Taipei
       - PYTHONUNBUFFERED=1
-      - QUANTOS_API_TOKEN=${QUANTOS_API_TOKEN:-local-dev-token}
+      - QUANTOS_API_TOKEN=${QUANTOS_API_TOKEN:?Set QUANTOS_API_TOKEN in .env before starting}
     command: python main.py serve --host 0.0.0.0 --port 8501
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8501/health"]
@@ -22,21 +23,6 @@ services:
       start_period: 30s
     restart: unless-stopped
 
-  quantos-worker:
-    image: nexus-quantos:local
-    depends_on:
-      - quantos-web
-    container_name: quantos_lakehouse_worker
-    volumes:
-      - quantos-data:/app/data
-      - quantos-logs:/app/logs
-    environment:
-      - TZ=Asia/Taipei
-      - PYTHONUNBUFFERED=1
-      - QUANTOS_API_TOKEN=${QUANTOS_API_TOKEN:-local-dev-token}
-    command: python main.py lakehouse --worker
-    restart: unless-stopped
-
   daily-scan:
     image: nexus-quantos:local
     container_name: quantos_daily_scan
@@ -44,14 +30,14 @@ services:
       - quantos-data:/app/data
       - quantos-logs:/app/logs
       - quantos-reports:/app/reports
+      - quantos-price-cache:/app/price_cache
     environment:
       - TZ=Asia/Taipei
-      - CRON_SCHEDULE=30 16 * * 1-5
-      - CRON_TIMEZONE=Asia/Taipei
+      - PYTHONUNBUFFERED=1
     command: /app/docker/daily_cron.sh
     profiles:
       - cron
-    restart: unless-stopped
+    restart: "no"
 
 volumes:
   quantos-data:
@@ -60,3 +46,5 @@ volumes:
     name: quantos_logs_vol
   quantos-reports:
     name: quantos_reports_vol
+  quantos-price-cache:
+    name: quantos_price_cache_vol

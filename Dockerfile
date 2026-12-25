@@ -57,11 +57,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# 僅安裝必要的動態連結庫與安全證書 (OpenMP 支援 DuckDB / PyArrow 向量化)
+# 僅安裝必要的動態連結庫、時區表、繁中字型與安全證書 (OpenMP / TZ=Asia/Taipei / 2K CJK 繪圖)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     libgomp1 \
     curl \
+    tzdata \
+    fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/*
 
 # 建立非 root 安全帳號 (UID 10001)
@@ -76,9 +78,10 @@ COPY --from=frontend-builder --chown=quantos:quantos /build/dist /app/frontend/d
 # 複製專案代碼並設定權限
 COPY --chown=quantos:quantos . /app
 
-# 確保資料與日誌目錄存在且可寫
-RUN mkdir -p /app/data /app/logs /app/reports && \
-    chown -R quantos:quantos /app/data /app/logs /app/reports
+# 確保根目錄與資料、快取、日誌目錄皆歸屬非 root 使用者（允許建立 /app/strategy.db* WAL 檔）
+RUN mkdir -p /app/data/cache /app/data/logs /app/data/results/daily_scan /app/logs /app/reports/charts /app/price_cache && \
+    chown quantos:quantos /app && \
+    chown -R quantos:quantos /app/data /app/logs /app/reports /app/price_cache
 
 USER quantos
 EXPOSE 8501

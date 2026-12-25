@@ -320,7 +320,7 @@ export default function Signals() {
 
       {/* ── MACD 規格策略：關鍵 K 線待突破雷達卡片 ── */}
       {macdList && macdList.length > 0 && (
-        <div className="card" style={{ marginBottom: '1.25rem', border: '1px solid var(--line-bright, #333)', background: 'rgba(25, 30, 40, 0.75)', padding: '1rem' }}>
+        <div className="card" style={{ marginBottom: '1.25rem', border: '1px solid var(--line)', background: 'var(--bg-raised)', padding: '1rem' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
               <span style={{ display: 'inline-block', width: '8px', height: '8px', borderRadius: '50%', background: 'var(--amber, #f59e0b)', boxShadow: '0 0 8px #f59e0b' }} />
@@ -350,8 +350,8 @@ export default function Signals() {
                   style={{
                     padding: '0.85rem',
                     borderRadius: '6px',
-                    background: 'rgba(0, 0, 0, 0.35)',
-                    border: '1px solid rgba(255, 255, 255, 0.1)',
+                    background: 'var(--bg-panel)',
+                    border: '1px solid var(--line)',
                     display: 'flex',
                     flexDirection: 'column',
                     gap: '0.45rem'
@@ -481,9 +481,11 @@ export default function Signals() {
           }}
         >
           <div
+            role="dialog"
+            aria-modal="true"
             style={{
-              background: 'var(--bg-card, #1e2430)',
-              border: '1px solid var(--line-bright, #3b82f6)',
+              background: 'var(--bg-raised)',
+              border: '1px solid var(--accent)',
               borderRadius: '8px',
               padding: '1.5rem',
               maxWidth: '420px',
@@ -515,7 +517,7 @@ export default function Signals() {
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span style={{ color: 'var(--text-dim)' }}>防守停損價：</span>
-                <strong className="mono" style={{ color: 'var(--loss, #ef4444)' }}>{orderModal.stop} 元</strong>
+                <strong className="mono" style={{ color: 'var(--crit)' }}>{orderModal.stop} 元</strong>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span style={{ color: 'var(--text-dim)' }}>預算部位 (0.5% 風險)：</span>
@@ -534,8 +536,8 @@ export default function Signals() {
                   borderRadius: '4px',
                   marginBottom: '1rem',
                   fontSize: '0.85rem',
-                  background: orderStatus.includes('成功') ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.15)',
-                  color: orderStatus.includes('成功') ? 'var(--green, #22c55e)' : 'var(--loss, #ef4444)',
+                  background: orderStatus.includes('成功') ? 'var(--ok-bg)' : 'var(--bad-bg)',
+                  color: orderStatus.includes('成功') ? 'var(--ok)' : 'var(--crit)',
                 }}
               >
                 {orderStatus}
@@ -567,11 +569,13 @@ export default function Signals() {
                       shares: orderModal.shares,
                       order_type: 'LMT',
                     });
-                    if (res && res.status === 'SUCCESS') {
-                      setOrderStatus(`委託送出成功！單號: ${res.order_id || 'OK'}`);
+                    const okStatuses = new Set(['SUCCESS', 'FILLED', 'SUBMITTED', 'PARTIALLY_FILLED']);
+                    if (res && okStatuses.has(String(res.status || '').toUpperCase())) {
+                      setOrderStatus(`委託送出成功 (${res.status})！單號: ${res.order_id || 'OK'}`);
                       setTimeout(() => setOrderModal(null), 1800);
                     } else {
-                      setOrderStatus(`委託失敗: ${res?.detail || '未知錯誤'}`);
+                      const errDetail = (res as Record<string, unknown> | null)?.error_reason || res?.detail || '未知錯誤';
+                      setOrderStatus(`委託失敗: ${String(errDetail)}`);
                     }
                   } catch (e: any) {
                     setOrderStatus(`通訊錯誤: ${e.message || String(e)}`);

@@ -61,6 +61,6 @@ flowchart TB
 ## 4. Presentation Layer Consolidation
 
 - **Primary Interactive Terminal**: `/terminal` (`frontend/terminal.html` + `frontend/terminal_fdc3.js`) — offline-capable, zero-CDN 4-tile institutional workspace.
-- **Primary Modern SPA**: `/` (`frontend/app/` built to `frontend/dist/`) — React 19 Command Center with 9 views (`Overview`, `Signals`, `Performance`, `StratHealth`, `Execution`, `CommandCenter`, `Health`, `Walkforward`, `Factors`).
+- **Primary Modern SPA**: `/` (`frontend/app/` built to `frontend/dist/`) — Zero-CDN React 19 Command Center with 6 consolidated hubs (`Overview`, `Signals`, `ChartStudio`, `Execution`, `ResearchHub` [4 sub-tabs], `OpsHub` [2 sub-tabs]).
 - **Compiled Report**: `/decision` (`tools/build_decision_dashboard.py`) — static decision matrix & 2K chart report.
 - **Fallback Landing**: `frontend/index.html` — lightweight zero-CDN redirect card shown only when `frontend/dist/` has not been built yet.

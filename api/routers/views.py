@@ -110,7 +110,6 @@ SPA_ROUTES = [
     "/strat-health",
     "/execution",
     "/command",
-    "/health",
     "/walkforward",
     "/factors",
 ]

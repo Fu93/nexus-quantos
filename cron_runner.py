@@ -160,8 +160,8 @@ def _backup_sqlite(src, dst):
         return False
     scon = dcon = None
     try:
-        scon = get_db_connection(src)
-        dcon = get_db_connection(dst)
+        scon = get_db_connection(src, readonly=True)
+        dcon = get_db_connection(dst, wal_mode=False)
         scon.backup(dcon)
         return True
     finally:
@@ -216,6 +216,13 @@ def cmd_backup():
                     made.append(dbn)
             except Exception as e:
                 log("backup", f"[警告] {dbn} 備份失敗: {e}")
+        # 補齊根目錄核心策略庫 strategy.db（trade_records / pipeline_runs / factor_snapshots）
+        try:
+            if _backup_sqlite(os.path.join(PWD, "strategy.db"),
+                              os.path.join(dest, "strategy.db")):
+                made.append("strategy.db")
+        except Exception as e:
+            log("backup", f"[警告] strategy.db 備份失敗: {e}")
         for fn in files:
             src = os.path.join(PWD, "data", fn)
             if os.path.exists(src):

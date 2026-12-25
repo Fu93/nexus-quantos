@@ -17,6 +17,7 @@ export default function CommandCenter() {
   const [status, setStatus] = useState<TaskStatusData | null>(null);
   const [busy, setBusy] = useState(false);
   const logRef = useRef<HTMLDivElement>(null);
+  const esRef = useRef<EventSource | null>(null);
 
   const appendLog = useCallback((text: string) => {
     setLogs((prev) => {
@@ -26,10 +27,13 @@ export default function CommandCenter() {
     });
   }, []);
 
-  // SSE 日誌串流
-  useEffect(() => {
-    let es: EventSource | null = null;
-    es = new EventSource(withStreamAuth('/api/stream/logs'));
+  const connectLogStream = useCallback(() => {
+    if (esRef.current) {
+      esRef.current.close();
+      esRef.current = null;
+    }
+    const es = new EventSource(withStreamAuth('/api/stream/logs'));
+    esRef.current = es;
     es.onmessage = (e) => {
       if (e.data === '--- No active task logs ---') {
         setLogs((prev) => (prev === 'Connecting to log stream...\n' ? 'Ready.\n' : prev));
@@ -41,9 +45,22 @@ export default function CommandCenter() {
         return lines.length > 600 ? lines.slice(-600).join('\n') : combined;
       });
     };
-    es.onerror = () => es?.close();
-    return () => es?.close();
+    es.onerror = () => {
+      es.close();
+      if (esRef.current === es) esRef.current = null;
+    };
   }, []);
+
+  // 初次掛載連線 SSE 日誌串流
+  useEffect(() => {
+    connectLogStream();
+    return () => {
+      if (esRef.current) {
+        esRef.current.close();
+        esRef.current = null;
+      }
+    };
+  }, [connectLogStream]);
 
   // 自動捲動到底部
   useEffect(() => {
@@ -71,6 +88,7 @@ export default function CommandCenter() {
         const res = await api.trigger(kind);
         if (res?.status === 'success') {
           appendLog('任務已啟動，串流日誌...');
+          connectLogStream();
         } else {
           appendLog(`Error: ${res?.message ?? '未知錯誤'}`);
         }
