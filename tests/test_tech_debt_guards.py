@@ -756,27 +756,56 @@ def _load_ratchet_module():
 
 
 @contextlib.contextmanager
-def _synthetic_orphan_module(base_dir, name="__orphan_probe__"):
-    """在 core/ 下現場合成一個**無人呼叫**的模組, 離開時清理乾淨。
+def _isolated_orphan_repo(ratchet_mod, seeded_name="seeded_orphan", probe_name="__orphan_probe__",
+                          seeded_note="人工判讀：測試用的既有審核紀錄"):
+    """在獨立暫存目錄建立真實檔案樹供棘輪掃描，絕不寫入 live core/。
 
-    為什麼不用 mock 掃描器: mock 掉掃描等於不再驗證任何東西, 而這條守門
-    存在的理由就是「有人真的寫了一個沒人呼叫的模組」—— 只有讓真實的
-    finder 走真實的檔案樹, 才驗得到棘輪真的會擋。
+    為什麼不用 mock 掃描器：仍讓真實的 scan_repo()/main() 走真實檔案系統，
+    驗證「新孤兒會被擋、--update-baseline 會保留人工 triage」；同時徹底消除
+    pytest-xdist 並行時污染 core/ 與 test_module_manifest_invariants 競態。
     """
-    core_dir = os.path.join(base_dir, "core")
-    path = os.path.join(core_dir, name + ".py")
-    if os.path.exists(path):
-        raise AssertionError(f"{path} 已存在（上次測試未清理？）")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write("# 合成孤兒探針（測試用，不應被任何人生產路徑呼叫）\n"
-                "VALUE = 42\n")
-    try:
-        yield "core/" + name
-    finally:
+    import json
+    import tempfile
+
+    orig_base = ratchet_mod.BASE_DIR
+    orig_baseline = ratchet_mod.BASELINE_PATH
+    with tempfile.TemporaryDirectory() as td:
+        core_dir = os.path.join(td, "core")
+        tools_dir = os.path.join(td, "tools")
+        os.makedirs(core_dir, exist_ok=True)
+        os.makedirs(tools_dir, exist_ok=True)
+
+        with open(os.path.join(core_dir, "used_mod.py"), "w", encoding="utf-8") as f:
+            f.write("VALUE = 1\n")
+        with open(os.path.join(td, "app.py"), "w", encoding="utf-8") as f:
+            f.write("from core.used_mod import VALUE\n")
+        with open(os.path.join(core_dir, seeded_name + ".py"), "w", encoding="utf-8") as f:
+            f.write("# 既有已審核孤兒\nSEED = 1\n")
+        with open(os.path.join(core_dir, probe_name + ".py"), "w", encoding="utf-8") as f:
+            f.write("# 合成孤兒探針（無人呼叫）\nVALUE = 42\n")
+
+        seeded_rel = f"core/{seeded_name}"
+        seeded_path = f"{seeded_rel}.py"
+        probe_rel = f"core/{probe_name}"
+        tmp_baseline = os.path.join(tools_dir, "orphan_modules_baseline.json")
+        with open(tmp_baseline, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "note": "n",
+                    "total": 1,
+                    "orphans": {seeded_rel: {"path": seeded_path}},
+                    "triage": {seeded_path: seeded_note},
+                },
+                f,
+            )
+
+        ratchet_mod.BASE_DIR = td
+        ratchet_mod.BASELINE_PATH = tmp_baseline
         try:
-            os.remove(path)
-        except OSError:
-            pass
+            yield probe_rel, seeded_path, seeded_note, tmp_baseline
+        finally:
+            ratchet_mod.BASE_DIR = orig_base
+            ratchet_mod.BASELINE_PATH = orig_baseline
 
 
 class TestOrphanModuleRatchet(unittest.TestCase):
@@ -872,7 +901,7 @@ class TestOrphanModuleRatchet(unittest.TestCase):
 
     def test_new_orphan_fails_the_ratchet(self):
         """注入一個真的沒人呼叫的模組 → 棘輪必須以 exit 1 觸發。"""
-        with _synthetic_orphan_module(BASE_DIR) as token:
+        with _isolated_orphan_repo(self.ratchet) as (token, _seeded, _note, _bp):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rc = self.ratchet.main([])
@@ -883,60 +912,40 @@ class TestOrphanModuleRatchet(unittest.TestCase):
     def test_update_baseline_preserves_human_triage(self):
         """--update-baseline 必須沿用人工 triage, 並標記新孤兒為待審核。
 
-        舊行為是重建 payload → triage 整塊消失。這裡用暫存 baseline 對
+        舊行為是重建 payload → triage 整塊消失。這裡在隔離的真實檔案樹對
         真實的 main() 驗證：既有審核紀錄逐字保留, 且新收錄的孤兒被標上
         DEFAULT_TRIAGE_NOTE（讓「未審核」在檔案裡看得見）。
         """
         import json
-        import tempfile
 
-        reviewed_path = None
-        for rel, info in self.orphans.items():
-            if rel != "core/__orphan_probe__":
-                reviewed_path = info.get("path", rel + ".py")
-                break
-        self.assertIsNotNone(reviewed_path, "找不到可當種子的既有孤兒")
-        note = "人工判讀：測試用的既有審核紀錄"
+        with _isolated_orphan_repo(self.ratchet) as (token, reviewed_path, note, tmp_baseline):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = self.ratchet.main(["--update-baseline"])
+            self.assertEqual(rc, 0, f"更新 baseline 失敗，輸出:\n{buf.getvalue()}")
 
-        original_baseline = self.ratchet.BASELINE_PATH
-        with tempfile.TemporaryDirectory() as td:
-            tmp_baseline = os.path.join(td, "orphan_baseline.json")
-            with open(tmp_baseline, "w", encoding="utf-8") as f:
-                json.dump({"note": "n", "total": 1,
-                           "orphans": {reviewed_path[:-3]: {"path": reviewed_path}},
-                           "triage": {reviewed_path: note}}, f)
-            self.ratchet.BASELINE_PATH = tmp_baseline
-            try:
-                with _synthetic_orphan_module(BASE_DIR) as token:
-                    buf = io.StringIO()
-                    with contextlib.redirect_stdout(buf):
-                        rc = self.ratchet.main(["--update-baseline"])
-                    self.assertEqual(rc, 0, f"更新 baseline 失敗，輸出:\n{buf.getvalue()}")
+            with open(tmp_baseline, "r", encoding="utf-8") as f:
+                written = json.load(f)
 
-                    with open(tmp_baseline, "r", encoding="utf-8") as f:
-                        written = json.load(f)
+            # 既有審核紀錄逐字保留
+            self.assertEqual(written["triage"].get(reviewed_path), note,
+                             "--update-baseline 覆寫掉了人工審核紀錄")
+            # 新孤兒被明確標示為待審核, 不是留白
+            self.assertIn(token + ".py", written["triage"],
+                          "新孤兒未被寫入 triage，未審核狀態將無法被看見")
+            self.assertEqual(
+                written["triage"][token + ".py"],
+                self.ratchet.DEFAULT_TRIAGE_NOTE)
+            # baseline 的 orphans 以「不含 .py 的模組路徑」為鍵
+            self.assertIn(token, written["orphans"],
+                          "新孤兒未被收錄進 baseline")
 
-                    # 既有審核紀錄逐字保留
-                    self.assertEqual(written["triage"].get(reviewed_path), note,
-                                     "--update-baseline 覆寫掉了人工審核紀錄")
-                    # 新孤兒被明確標示為待審核, 不是留白
-                    self.assertIn(token + ".py", written["triage"],
-                                  "新孤兒未被寫入 triage，未審核狀態將無法被看見")
-                    self.assertEqual(
-                        written["triage"][token + ".py"],
-                        self.ratchet.DEFAULT_TRIAGE_NOTE)                    # baseline 的 orphans 以「不含 .py 的模組路徑」為鍵
-                    self.assertIn(token, written["orphans"],
-                                  "新孤兒未被收錄進 baseline")
-
-
-                    # 收錄後（尚待人工判讀）棘輪本身必須恢復 PASS,
-                    # 否則無法區分「棘輪壞掉」與「真的有新孤兒」。
-                    buf2 = io.StringIO()
-                    with contextlib.redirect_stdout(buf2):
-                        rc2 = self.ratchet.main([])
-                    self.assertEqual(rc2, 0, f"收錄後仍 FAIL，輸出:\n{buf2.getvalue()}")
-            finally:
-                self.ratchet.BASELINE_PATH = original_baseline
+            # 收錄後（尚待人工判讀）棘輪本身必須恢復 PASS,
+            # 否則無法區分「棘輪壞掉」與「真的有新孤兒」。
+            buf2 = io.StringIO()
+            with contextlib.redirect_stdout(buf2):
+                rc2 = self.ratchet.main([])
+            self.assertEqual(rc2, 0, f"收錄後仍 FAIL，輸出:\n{buf2.getvalue()}")
 
 
 if __name__ == "__main__":
