@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { useData } from '../store/DataProvider';
+import { useLocale } from '../i18n/useLocale';
 import { Card, SectionHead } from '../components/primitives';
 import EChart from '../components/EChart';
 import { useTheme, getChartThemeColors } from '../theme/useTheme';
@@ -34,6 +35,7 @@ function KpiCard({ title, value, unit, note, noteColor, valueStyle }: {
 export default function StratHealth() {
   const { data } = useData();
   const { theme } = useTheme();
+  const { t } = useLocale();
   const colors = useMemo(() => getChartThemeColors(theme), [theme]);
   const sh = data.stratHealth;
 
@@ -76,7 +78,7 @@ export default function StratHealth() {
       },
       series: [
         {
-          name: '勝率',
+          name: t('勝率', 'Win Rate'),
           type: 'line',
           data: winRates,
           smooth: true,
@@ -107,16 +109,17 @@ export default function StratHealth() {
       ],
     };
 
+    const eqSuffix = t('萬', '0k');
     const equityOpt: EChartsOption = {
       ...base,
       yAxis: {
         type: 'value',
-        axisLabel: { color: colors.axisLabel, formatter: (v: number) => `${v}萬` },
+        axisLabel: { color: colors.axisLabel, formatter: (v: number) => `${v}${eqSuffix}` },
         splitLine: { lineStyle: { color: colors.splitLine } },
       },
       series: [
         {
-          name: '資產(萬)',
+          name: t('資產(萬)', 'Equity (10k TWD)'),
           type: 'line',
           data: equities,
           smooth: true,
@@ -128,13 +131,16 @@ export default function StratHealth() {
     };
 
     return { winOpt, sharpeOpt, equityOpt };
-  }, [history, colors]);
+  }, [history, colors, t]);
 
   if (!sh) {
     return (
       <div className="view">
-        <SectionHead title="策略健康度監控" sub="滾動勝率、夏普比率與資產曲線 — 來自 HealthMonitor + DrawdownGuard" />
-        <div className="loading-placeholder">載入中...</div>
+        <SectionHead
+          title={t('策略健康度監控', 'Strategy Health Monitor')}
+          sub={t('滾動勝率、夏普比率與資產曲線 — 來自 HealthMonitor + DrawdownGuard', 'Rolling win rate, Sharpe ratio & equity curve (HealthMonitor + DrawdownGuard)')}
+        />
+        <div className="loading-placeholder">{t('載入中...', 'Loading...')}</div>
       </div>
     );
   }
@@ -142,8 +148,8 @@ export default function StratHealth() {
   return (
     <div className="view">
       <SectionHead
-        title="策略健康度監控"
-        sub="滾動勝率、夏普比率與資產曲線 — 來自 HealthMonitor + DrawdownGuard"
+        title={t('策略健康度監控', 'Strategy Health Monitor')}
+        sub={t('滾動勝率、夏普比率與資產曲線 — 來自 HealthMonitor + DrawdownGuard', 'Rolling win rate, Sharpe ratio & equity curve (HealthMonitor + DrawdownGuard)')}
         right={
           <span
             style={{
@@ -156,38 +162,38 @@ export default function StratHealth() {
               border: `1px solid ${lc}`,
             }}
           >
-            {hasData ? sh.level : '等待交易資料'}
+            {hasData ? sh.level : t('等待交易資料', 'AWAITING TRADES')}
           </span>
         }
       />
 
       <div className="grid grid-4" style={{ marginBottom: 18 }}>
         <KpiCard
-          title="健康度評分"
+          title={t('健康度評分', 'Health Score')}
           value={hasData ? sh.score : '--'}
-          note={hasData ? sh.level : '等待交易資料'}
+          note={hasData ? sh.level : t('等待交易資料', 'Awaiting trades')}
           noteColor={hasData ? lc : 'var(--text-mid)'}
           valueStyle={{ color: hasData ? lc : undefined }}
         />
         <KpiCard
-          title="短期勝率 (20T)"
+          title={t('短期勝率 (20T)', 'Short Win Rate (20T)')}
           value={hasData ? sh.win_rate_short : '--'}
           unit="%"
-          note={`長期 ${hasData ? (sh.win_rate_long ?? '--') : '--'} %`}
+          note={`${t('長期', 'Long')} ${hasData ? (sh.win_rate_long ?? '--') : '--'} %`}
           noteColor={hasData && (sh.win_rate_short ?? 0) >= 50 ? 'var(--ok)' : 'var(--warn)'}
         />
         <KpiCard
-          title="可用倉位乘數"
+          title={t('可用倉位乘數', 'Position Size Multiplier')}
           value={hasData ? sh.position_size_factor : '--'}
           unit="×"
-          note={hasData ? (sh.can_open_new ? '可開新倉' : '暫停開新倉') : '待首筆平倉評估'}
+          note={hasData ? (sh.can_open_new ? t('可開新倉', 'New entries allowed') : t('暫停開新倉', 'New entries paused')) : t('待首筆平倉評估', 'Pending first close')}
           noteColor={hasData ? (sh.can_open_new ? 'var(--ok)' : 'var(--crit)') : 'var(--text-mid)'}
         />
         <KpiCard
-          title="回撤 %"
+          title={t('回撤 %', 'Drawdown %')}
           value={hasData ? sh.drawdown_pct : '--'}
           unit="%"
-          note={`DrawdownGuard: ${hasData ? (sh.drawdown_state || 'NORMAL') : '待評估'}`}
+          note={`DrawdownGuard: ${hasData ? (sh.drawdown_state || 'NORMAL') : t('待評估', 'Pending')}`}
           noteColor={
             hasData
               ? (sh.drawdown_pct ?? 0) < 10
@@ -214,48 +220,56 @@ export default function StratHealth() {
             fontWeight: 600,
           }}
         >
-          [警告] 連續虧損 {sh.consecutive_losses} 筆！DrawdownGuard 已降低倉位乘數至{' '}
-          {sh.position_size_factor}×
+          {t(
+            `[警告] 連續虧損 ${sh.consecutive_losses} 筆！DrawdownGuard 已降低倉位乘數至 ${sh.position_size_factor}×`,
+            `[WARN] ${sh.consecutive_losses} consecutive losses! DrawdownGuard scaled position size to ${sh.position_size_factor}x`,
+          )}
         </div>
       )}
 
       <div className="grid grid-2-eq" style={{ marginBottom: 18 }}>
-        <Card title="滾動 20T 勝率走勢">
+        <Card title={t('滾動 20T 勝率走勢', 'Rolling 20-Trade Win Rate')}>
           {winOpt ? (
             <EChart option={winOpt} height={260} />
           ) : (
-            <div className="chart-empty" style={{ height: 260 }}>滾動勝率：待首筆出場後自動繪製</div>
+            <div className="chart-empty" style={{ height: 260 }}>
+              {t('滾動勝率：待首筆出場後自動繪製', 'Rolling win rate populates after first closed trade')}
+            </div>
           )}
         </Card>
-        <Card title="滾動 20T 夏普比率">
+        <Card title={t('滾動 20T 夏普比率', 'Rolling 20-Trade Sharpe Ratio')}>
           {sharpeOpt ? (
             <EChart option={sharpeOpt} height={260} />
           ) : (
-            <div className="chart-empty" style={{ height: 260 }}>滾動夏普：待首筆出場後自動繪製</div>
+            <div className="chart-empty" style={{ height: 260 }}>
+              {t('滾動夏普：待首筆出場後自動繪製', 'Rolling Sharpe populates after first closed trade')}
+            </div>
           )}
         </Card>
       </div>
 
       <Card style={{ marginBottom: 18 }}>
-        <div className="card-title">策略資產曲線 (以交易筆數為單位)</div>
+        <div className="card-title">{t('策略資產曲線 (以交易筆數為單位)', 'Strategy Equity Curve (by Trade Count)')}</div>
         {equityOpt ? (
           <EChart option={equityOpt} height={260} />
         ) : (
-          <div className="chart-empty" style={{ height: 260 }}>資產曲線：待首筆出場後自動繪製</div>
+          <div className="chart-empty" style={{ height: 260 }}>
+            {t('資產曲線：待首筆出場後自動繪製', 'Equity curve populates after first closed trade')}
+          </div>
         )}
       </Card>
 
       <Card>
-        <div className="card-title">HealthMonitor 評估結論</div>
+        <div className="card-title">{t('HealthMonitor 評估結論', 'HealthMonitor Assessment')}</div>
         <div style={{ marginBottom: 10 }}>
           <span style={{ fontSize: 12, color: 'var(--text-mid)', marginRight: 18 }}>
-            平均盈虧 (短期): <span style={{ color: 'var(--text)' }}>{hasData ? sh.avg_pnl_short : '--'}</span>%
+            {t('平均盈虧 (短期)', 'Mean PnL (Short)')}: <span style={{ color: 'var(--text)' }}>{hasData ? sh.avg_pnl_short : '--'}</span>%
           </span>
           <span style={{ fontSize: 12, color: 'var(--text-mid)', marginRight: 18 }}>
-            盈虧比: <span style={{ color: 'var(--text)' }}>{hasData ? (sh.profit_factor ?? '--') : '--'}</span>
+            {t('盈虧比', 'Profit Factor')}: <span style={{ color: 'var(--text)' }}>{hasData ? (sh.profit_factor ?? '--') : '--'}</span>
           </span>
           <span style={{ fontSize: 12, color: 'var(--text-mid)' }}>
-            連續虧損: <span style={{ color: 'var(--text)' }}>{hasData ? (sh.consecutive_losses ?? '--') : '0'}</span> 筆
+            {t('連續虧損', 'Consecutive Losses')}: <span style={{ color: 'var(--text)' }}>{hasData ? (sh.consecutive_losses ?? '--') : '0'}</span>
           </span>
         </div>
         <div style={{ fontSize: 13, color: 'var(--text-mid)', lineHeight: 2 }}>
@@ -267,10 +281,15 @@ export default function StratHealth() {
                 </span>
               ))
             ) : (
-              <span style={{ color: 'var(--ok)' }}>無特別診斷原因。策略運行正常。</span>
+              <span style={{ color: 'var(--ok)' }}>
+                {t('無特別診斷原因。策略運行正常。', 'No risk flags. Strategy operating normally.')}
+              </span>
             )
           ) : (
-            '尚無已出場交易記錄，暫無法評估策略健康度。待首筆平倉出場後，滾動勝率、夏普與資產曲線將自動繪製。'
+            t(
+              '尚無已出場交易記錄，暫無法評估策略健康度。待首筆平倉出場後，滾動勝率、夏普與資產曲線將自動繪製。',
+              'No closed trades yet. Rolling win rate, Sharpe, and equity charts render automatically upon first exit.',
+            )
           )}
         </div>
       </Card>

@@ -64,7 +64,7 @@ export default function StatusBar() {
         </div>
         <div className="meta-item meta-hide-mobile">
           <span className="k">{t('版本', 'VER')}</span>
-          <span className="v">v1.0.1</span>
+          <span className="v">v1.2.0</span>
         </div>
         <div className="meta-item">
           <span className="k">{t('最近更新', 'UPDATED')}</span>
@@ -106,6 +106,14 @@ export default function StatusBar() {
           <span className={`dot ${rm.dot}`} aria-hidden="true" />
           <span className="label">{rm.label}</span>
         </div>
+        {isEn && (
+          <div
+            className="light meta-hide-mobile"
+            title="Taiwan equity convention: Red indicates positive gains, Green indicates losses"
+          >
+            <span className="label mono" style={{ fontSize: 10, opacity: 0.8 }}>TWSE: Red=Up</span>
+          </div>
+        )}
         <button
           className={`light refresh-btn refresh-${refreshState}`}
           onClick={handleRefresh}

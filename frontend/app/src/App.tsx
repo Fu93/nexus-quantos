@@ -3,7 +3,7 @@ import { Routes, Route, Navigate } from 'react-router-dom';
 import StatusBar from './components/StatusBar';
 import NavBar from './components/NavBar';
 import { ThemeProvider } from './theme/useTheme';
-import { LocaleProvider } from './i18n/useLocale';
+import { LocaleProvider, useLocale } from './i18n/useLocale';
 import { ToastProvider } from './components/Toast';
 import ErrorBoundary from './components/ErrorBoundary';
 // 首頁保持 eager：首屏立即渲染，避免等待 chunk 下載
@@ -17,7 +17,8 @@ const ResearchHub = lazy(() => import('./pages/ResearchHub'));
 const OpsHub = lazy(() => import('./pages/OpsHub'));
 
 function PageLoader() {
-  return <div className="loading-placeholder">載入中...</div>;
+  const { t } = useLocale();
+  return <div className="loading-placeholder">{t('載入中...', 'Loading...')}</div>;
 }
 
 export default function App() {
@@ -48,7 +49,7 @@ export default function App() {
             </Suspense>
           </ErrorBoundary>
           <div className="footer-note">
-            Nexus QuantOS v1.0.1 · Fail-Closed Quantitative Research, OMS &amp; Terminal · Powered by FastAPI + DuckDB + SQLite
+            Nexus QuantOS v1.2.0 · Fail-Closed Quantitative Research, OMS &amp; Terminal · Powered by FastAPI + DuckDB + SQLite
           </div>
         </ToastProvider>
       </LocaleProvider>

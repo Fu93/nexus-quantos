@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, withStreamAuth } from '../api/client';
+import { useLocale } from '../i18n/useLocale';
 import { SectionHead } from '../components/primitives';
 import type { TaskStatusData } from '../api/types';
 
@@ -13,7 +14,8 @@ function fmtDuration(totalSec?: number): string {
 }
 
 export default function CommandCenter() {
-  const [logs, setLogs] = useState('等待執行...\n');
+  const { t } = useLocale();
+  const [logs, setLogs] = useState('Ready.\n');
   const [status, setStatus] = useState<TaskStatusData | null>(null);
   const [busy, setBusy] = useState(false);
   const logRef = useRef<HTMLDivElement>(null);
@@ -51,7 +53,6 @@ export default function CommandCenter() {
     };
   }, []);
 
-  // 初次掛載連線 SSE 日誌串流
   useEffect(() => {
     connectLogStream();
     return () => {
@@ -62,12 +63,10 @@ export default function CommandCenter() {
     };
   }, [connectLogStream]);
 
-  // 自動捲動到底部
   useEffect(() => {
     if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
   }, [logs]);
 
-  // 任務狀態輪詢（每秒）
   useEffect(() => {
     const poll = async () => {
       const d = await api.taskStatus();
@@ -87,10 +86,10 @@ export default function CommandCenter() {
         setLogs('Starting task...\n');
         const res = await api.trigger(kind);
         if (res?.status === 'success') {
-          appendLog('任務已啟動，串流日誌...');
+          appendLog(t('任務已啟動，串流日誌...', 'Task started, streaming logs...'));
           connectLogStream();
         } else {
-          appendLog(`Error: ${res?.message ?? '未知錯誤'}`);
+          appendLog(`Error: ${res?.message ?? t('未知錯誤', 'Unknown error')}`);
         }
       } catch (err) {
         appendLog(`Request failed: ${(err as Error).message}`);
@@ -98,58 +97,61 @@ export default function CommandCenter() {
         setBusy(false);
       }
     },
-    [appendLog],
+    [appendLog, connectLogStream, t],
   );
 
   const stopTask = useCallback(async () => {
     if (!running || busy) return;
     setBusy(true);
     try {
-      appendLog('→ 送出停止指令...');
+      appendLog(t('-> 送出停止指令...', '-> Sending stop signal...'));
       const res = await api.stopTask();
-      appendLog(`→ ${res?.message ?? ''}`);
+      appendLog(`-> ${res?.message ?? ''}`);
       const d = await api.taskStatus();
       if (d) setStatus(d);
     } catch (err) {
-      appendLog(`停止失敗: ${(err as Error).message}`);
+      appendLog(`${t('停止失敗', 'Stop failed')}: ${(err as Error).message}`);
     } finally {
       setBusy(false);
     }
-  }, [running, busy, appendLog]);
+  }, [running, busy, appendLog, t]);
 
   const progressText = status?.progress?.pct != null
-    ? ` · 進度 ${Math.min(100, Number(status.progress.pct)).toFixed(1)}% (${status.progress.stage || ''})`
+    ? ` · ${t('進度', 'Progress')} ${Math.min(100, Number(status.progress.pct)).toFixed(1)}% (${status.progress.stage || ''})`
     : '';
 
   return (
     <div className="view">
-      <SectionHead title="控制中心" sub="後端任務觸發與即時日誌" />
+      <SectionHead
+        title={t('控制中心', 'Task Command Center')}
+        sub={t('後端任務觸發與即時日誌', 'Backend pipeline triggers & real-time SSE log stream')}
+      />
 
       <div className="card" style={{ marginBottom: 18 }}>
         <div style={{ marginBottom: 16, display: 'flex', flexWrap: 'wrap', gap: 8 }}>
           <button className="btn-primary" disabled={running || busy} onClick={() => trigger('data_chain')}>
-            同步官方每日資料鏈 (TWSE/TPEx/TAIFEX)
+            {t('同步官方每日資料鏈 (TWSE/TPEx/TAIFEX)', 'Sync Official Data Chain (TWSE/TPEx/TAIFEX)')}
           </button>
           <button className="btn-primary" disabled={running || busy} onClick={() => trigger('pipeline')}>
-            執行 Daily Pipeline (爬蟲與選股)
+            {t('執行 Daily Pipeline (爬蟲與選股)', 'Run Daily Pipeline (Ingest & Screen)')}
           </button>
           <button className="btn-secondary" disabled={running || busy} onClick={() => trigger('fundamentals')}>
-            回填基本面 (ROE / F-Score)
+            {t('回填基本面 (ROE / F-Score)', 'Backfill Fundamentals (ROE / F-Score)')}
           </button>
           <button className="btn-secondary" disabled={running || busy} onClick={() => trigger('scan_macd')}>
-            掃描 MACD 關鍵K雷達
+            {t('掃描 MACD 關鍵K雷達', 'Scan MACD Key-Bar Radar')}
           </button>
           <button className="btn-secondary" disabled={running || busy} onClick={() => trigger('premarket')}>
-            執行 Premarket Brief (早報與微調)
+            {t('執行 Premarket Brief (早報與微調)', 'Run Premarket Brief')}
           </button>
           <button className="btn-warning" disabled={running || busy} onClick={() => trigger('backfill')}>
-            偵測並補跑缺失資料 (Auto Backfill)
+            {t('偵測並補跑缺失資料 (Auto Backfill)', 'Auto Backfill Missing Bars')}
           </button>
           <button className="btn-accent" disabled={running || busy} onClick={() => trigger('weekend')}>
-            週末完整選股掃描 (Weekend Scan)
+            {t('週末完整選股掃描 (Weekend Scan)', 'Run Weekend Full Scan')}
           </button>
           <button className="btn-danger" disabled={!running || busy} onClick={stopTask}>
-            停止任務
+            {t('停止任務', 'Stop Task')}
           </button>
         </div>
 
@@ -162,11 +164,11 @@ export default function CommandCenter() {
           }}
         >
           {running
-            ? `${status?.task_label ?? '任務'} 執行中 · 已運行 ${fmtDuration(status?.elapsed_sec)}` +
-              ` · 預估剩餘 ${fmtDuration(status?.remaining_sec)} / 上限 ${fmtDuration(status?.expected_sec)}` +
-              ` · 硬性逾時 ${fmtDuration(status?.hard_timeout_sec)}` +
+            ? `${status?.task_label ?? t('任務', 'Task')} ${t('執行中', 'running')} · ${t('已運行', 'Elapsed')} ${fmtDuration(status?.elapsed_sec)}` +
+              ` · ${t('預估剩餘', 'ETA')} ${fmtDuration(status?.remaining_sec)} / ${fmtDuration(status?.expected_sec)}` +
+              ` · ${t('硬性逾時', 'Timeout')} ${fmtDuration(status?.hard_timeout_sec)}` +
               progressText
-            : '目前無執行中的任務'}
+            : t('目前無執行中的任務', 'No active background tasks')}
         </div>
 
         <div className="card-title">Live Terminal</div>

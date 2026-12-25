@@ -33,15 +33,16 @@ export default class ErrorBoundary extends Component<Props, State> {
   render() {
     if (this.state.hasError) {
       if (this.props.fallback) return this.props.fallback;
+      const isEn = typeof document !== 'undefined' && document.documentElement.lang === 'en';
       return (
         <div className="error-boundary">
-          <div className="error-icon" aria-hidden="true">[警告]</div>
-          <h2 className="error-title">頁面出現錯誤</h2>
+          <div className="error-icon" aria-hidden="true">{isEn ? '[WARN]' : '[警告]'}</div>
+          <h2 className="error-title">{isEn ? 'Page Render Error' : '頁面出現錯誤'}</h2>
           <p className="error-msg">
-            {this.state.error?.message ?? '發生未知錯誤，請重試。'}
+            {this.state.error?.message ?? (isEn ? 'An unexpected error occurred. Please retry.' : '發生未知錯誤，請重試。')}
           </p>
           <button className="btn btn-primary" onClick={this.handleRetry}>
-            重新載入
+            {isEn ? 'Reload View' : '重新載入'}
           </button>
         </div>
       );

@@ -1,21 +1,12 @@
 import { useEffect, useMemo } from 'react';
 import { useData } from '../store/DataProvider';
+import { useLocale } from '../i18n/useLocale';
 import { Card, SectionHead, SummaryLine } from '../components/primitives';
 import EChart from '../components/EChart';
 import { useTheme, getChartThemeColors } from '../theme/useTheme';
 import type { EChartsOption } from 'echarts';
 
 const FACTOR_KEYS = ['fundamental_score', 'pe_percentile', 'pb_percentile', 'rev_yoy', 'rsi', 'adx', 'rs_20d', 'rs_60d'] as const;
-const FACTOR_LABELS: Record<string, string> = {
-  fundamental_score: '基本面',
-  pe_percentile: 'PE 百分位',
-  pb_percentile: 'PB 百分位',
-  rev_yoy: '營收 YoY',
-  rsi: 'RSI',
-  adx: 'ADX',
-  rs_20d: '相對強度 20d',
-  rs_60d: '相對強度 60d',
-};
 const FACTOR_COLORS = [
   '#60a5fa', '#f59e0b', '#a78bfa', '#4ade80',
   '#fb923c', '#f472b6', '#34d399', '#e879f9',
@@ -23,6 +14,7 @@ const FACTOR_COLORS = [
 
 export default function Factors() {
   const { data, ensureSlice } = useData();
+  const { t } = useLocale();
   useEffect(() => {
     ensureSlice('factorExposure');
   }, [ensureSlice]);
@@ -31,14 +23,28 @@ export default function Factors() {
   const f = data.factors;
   const exposure = data.factorExposure;
 
+  const factorLabels: Record<string, string> = useMemo(
+    () => ({
+      fundamental_score: t('基本面', 'Fundamental'),
+      pe_percentile: t('PE 百分位', 'PE Pct'),
+      pb_percentile: t('PB 百分位', 'PB Pct'),
+      rev_yoy: t('營收 YoY', 'Rev YoY'),
+      rsi: 'RSI',
+      adx: 'ADX',
+      rs_20d: t('相對強度 20d', 'RS 20D'),
+      rs_60d: t('相對強度 60d', 'RS 60D'),
+    }),
+    [t],
+  );
+
   const dm = f?.decay_monitor;
   const winRateStr =
     dm?.win_rate != null && !Number.isNaN(dm.win_rate)
       ? `${(dm.win_rate * 100).toFixed(1)}%`
-      : '無損益資料';
+      : t('無損益資料', 'No PnL data');
   const sharpeStr = dm?.sharpe != null && !Number.isNaN(dm.sharpe)
     ? dm.sharpe.toFixed(2)
-    : '無損益資料';
+    : t('無損益資料', 'No PnL data');
 
   const exposureOpt = useMemo(() => {
     if (!exposure || exposure.length === 0) return null;
@@ -52,7 +58,7 @@ export default function Factors() {
         textStyle: { color: colors.tooltipText },
       },
       legend: {
-        data: FACTOR_KEYS.map((k) => FACTOR_LABELS[k]),
+        data: FACTOR_KEYS.map((k) => factorLabels[k]),
         textStyle: { color: colors.legendText, fontSize: 11 },
         top: 0,
         type: 'scroll',
@@ -71,7 +77,7 @@ export default function Factors() {
         splitLine: { lineStyle: { color: colors.splitLine } },
       },
       series: FACTOR_KEYS.map((key, i) => ({
-        name: FACTOR_LABELS[key],
+        name: factorLabels[key],
         type: 'line' as const,
         smooth: true,
         symbol: 'none' as const,
@@ -80,7 +86,7 @@ export default function Factors() {
       })),
     };
     return opt;
-  }, [exposure, colors]);
+  }, [exposure, colors, factorLabels]);
 
   const fmtIc = (v: number | null | undefined) => {
     if (v === null || v === undefined || Number.isNaN(v)) return '—';
@@ -91,10 +97,10 @@ export default function Factors() {
     return (
       <div className="view">
         <SectionHead
-          title="因子研究與 IC/IR 衰退監控 (alpha_model.py + decay_monitor.py)"
-          sub="XGBoost 機器學習特徵權重與多因子半衰期分析"
+          title={t('因子研究與 IC/IR 衰退監控 (alpha_model.py + decay_monitor.py)', 'Factor Research & IC/IR Decay Monitor')}
+          sub={t('XGBoost 機器學習特徵權重與多因子半衰期分析', 'XGBoost feature importances & multi-factor half-life telemetry')}
         />
-        <div className="loading-placeholder">載入中...</div>
+        <div className="loading-placeholder">{t('載入中...', 'Loading...')}</div>
       </div>
     );
   }
@@ -102,19 +108,19 @@ export default function Factors() {
   return (
     <div className="view">
       <SectionHead
-        title="因子研究與 IC/IR 衰退監控 (alpha_model.py + decay_monitor.py)"
-        sub="XGBoost 機器學習特徵權重與多因子半衰期分析"
+        title={t('因子研究與 IC/IR 衰退監控 (alpha_model.py + decay_monitor.py)', 'Factor Research & IC/IR Decay Monitor')}
+        sub={t('XGBoost 機器學習特徵權重與多因子半衰期分析', 'XGBoost feature importances & multi-factor half-life telemetry')}
       />
 
       <div className="grid grid-2" style={{ marginBottom: 18 }}>
-        <Card title="XGBoost 模型特徵權重排名 (models/alpha_xgboost_v1.json)">
+        <Card title={t('XGBoost 模型特徵權重排名 (models/alpha_xgboost_v1.json)', 'XGBoost Feature Importances (alpha_xgboost_v1.json)')}>
           {f.feature_importance_note && (
             <div style={{ padding: '6px 0', fontSize: 11, color: 'var(--text-mid)' }}>
               {f.feature_importance_note}
             </div>
           )}
           {f.feature_importance && f.feature_importance.length > 0 ? (
-            f.feature_importance.map((fi, _i) => (
+            f.feature_importance.map((fi) => (
               <div className="factor-row" key={fi.feature_name} style={{ padding: '6px 0' }}>
                 <span className="factor-label" style={{ width: 140 }}>
                   {fi.feature_name}
@@ -129,41 +135,41 @@ export default function Factors() {
               </div>
             ))
           ) : !f.feature_importance_note ? (
-            <div style={{ padding: '6px 0', color: 'var(--text-mid)' }}>無資料</div>
+            <div style={{ padding: '6px 0', color: 'var(--text-mid)' }}>{t('無資料', 'No data')}</div>
           ) : null}
         </Card>
 
-        <Card title="DecayMonitor 斷路器評估 (decay_monitor.py)">
+        <Card title={t('DecayMonitor 斷路器評估 (decay_monitor.py)', 'DecayMonitor Circuit Breaker Audit')}>
           <SummaryLine
-            k="斷路器狀態"
+            k={t('斷路器狀態', 'Breaker Status')}
             v={
               !dm
                 ? '--'
                 : dm.status === 'INSUFFICIENT' || dm.is_triggered == null
-                ? '未評估 (樣本不足)'
-                : dm.is_triggered
-                ? 'CIRCUIT BREAKER TRIGGERED'
-                : 'HEALTHY'
+                  ? t('未評估 (樣本不足)', 'Unevaluated (insufficient samples)')
+                  : dm.is_triggered
+                    ? 'CIRCUIT BREAKER TRIGGERED'
+                    : 'HEALTHY'
             }
             vClass={
               !dm || dm.status === 'INSUFFICIENT' || dm.is_triggered == null
                 ? 'var(--text-mid)'
                 : dm.is_triggered
-                ? 'var(--crit)'
-                : 'var(--ok)'
+                  ? 'var(--crit)'
+                  : 'var(--ok)'
             }
           />
-          <SummaryLine k="滾動勝率 (20T)" v={winRateStr} />
-          <SummaryLine k="滾動 Sharpe" v={sharpeStr} />
+          <SummaryLine k={t('滾動勝率 (20T)', 'Rolling Win Rate (20T)')} v={winRateStr} />
+          <SummaryLine k={t('滾動 Sharpe', 'Rolling Sharpe')} v={sharpeStr} />
           <SummaryLine
-            k="診斷原因"
+            k={t('診斷原因', 'Diagnostic Reason')}
             v={dm?.reason || '--'}
             vClass="var(--text-mid)"
           />
         </Card>
       </div>
 
-      <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+      <div className="table-card">
         {f.factor_ic_note && (
           <div
             style={{
@@ -181,11 +187,11 @@ export default function Factors() {
         <table>
           <thead>
             <tr>
-              <th>因子名稱</th>
-              <th>IC (資訊係數)</th>
-              <th>IR (資訊比率)</th>
-              <th>預估半衰期</th>
-              <th>衰退狀態</th>
+              <th>{t('因子名稱', 'Factor')}</th>
+              <th>{t('IC (資訊係數)', 'IC')}</th>
+              <th>{t('IR (資訊比率)', 'IR')}</th>
+              <th>{t('預估半衰期', 'Half-Life')}</th>
+              <th>{t('衰退狀態', 'Decay State')}</th>
             </tr>
           </thead>
           <tbody>
@@ -217,7 +223,10 @@ export default function Factors() {
             ) : (
               <tr>
                 <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-mid)' }}>
-                  尚無足夠因子快照（需至少 5 個交易日之本地因子資料）
+                  {t(
+                    '尚無足夠因子快照（需至少 5 個交易日之本地因子資料）',
+                    'Insufficient factor snapshots (requires >= 5 local trading days)',
+                  )}
                 </td>
               </tr>
             )}
@@ -227,9 +236,12 @@ export default function Factors() {
 
       {exposureOpt && (
         <Card style={{ marginTop: 18 }}>
-          <div className="card-title">因子暴露時序圖 (Factor Exposure Over Time)</div>
+          <div className="card-title">{t('因子暴露時序圖 (Factor Exposure Over Time)', 'Factor Exposure Over Time')}</div>
           <div style={{ fontSize: 12, color: 'var(--text-mid)', marginBottom: 12 }}>
-            各因子在市場中的平均暴露度歷史變化（越高代表當日選股宇宙中該因子偏強）
+            {t(
+              '各因子在市場中的平均暴露度歷史變化（越高代表當日選股宇宙中該因子偏強）',
+              'Cross-sectional mean factor exposure over time across the screened universe',
+            )}
           </div>
           <EChart option={exposureOpt} height={320} />
         </Card>

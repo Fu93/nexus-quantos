@@ -103,10 +103,10 @@ export default function Overview() {
   const twseChange = rt?.data?.changePct != null ? rt.data.changePct : data.overview?.twse_change;
   const volumeBillion =
     rt?.data?.volumeBillion != null
-      ? `成交量 ${rt.data.volumeBillion} 億`
+      ? t(`成交量 ${rt.data.volumeBillion} 億`, `Vol ${rt.data.volumeBillion}00M TWD`)
       : data.overview?.volume_billion != null
-        ? `成交量 ${data.overview.volume_billion} 億`
-        : '成交量 ... 億';
+        ? t(`成交量 ${data.overview.volume_billion} 億`, `Vol ${data.overview.volume_billion}00M TWD`)
+        : t('成交量 ... 億', 'Vol ... TWD');
 
   const exposure = data.overview?.exposure ?? null;
   const signals = data.signals;
@@ -122,12 +122,12 @@ export default function Overview() {
   const winRateStr =
     dm?.win_rate != null && !Number.isNaN(dm.win_rate)
       ? `${(dm.win_rate * 100).toFixed(1)}%`
-      : '無損益資料';
+      : t('無損益資料', 'No PnL data');
   const sharpeStr =
     dm?.sharpe != null && !Number.isNaN(dm.sharpe)
       ? dm.sharpe.toFixed(2)
-      : '無損益資料';
-  const reasonStr = dm?.reason || '無評估資料';
+      : t('無損益資料', 'No PnL data');
+  const reasonStr = dm?.reason || t('無評估資料', 'Not evaluated');
 
   const loading = !data.overview;
   const latestRun = data.pipelineRuns && data.pipelineRuns.length > 0 ? data.pipelineRuns[0] : null;
@@ -141,9 +141,11 @@ export default function Overview() {
     const hasStrat = curve.some((c) => c.strategy !== null && c.strategy !== undefined);
     const strategies = hasStrat ? curve.map((c) => (c.strategy != null ? c.strategy : null)) : [];
 
+    const bmName = t('TAIEX 累積報酬 (%)', 'TAIEX Cum. Return (%)');
+    const stName = t('策略真實淨值', 'Strategy Realized NAV');
     const series: SeriesOption[] = [
       {
-        name: 'TAIEX 累積報酬 (%)',
+        name: bmName,
         type: 'line',
         data: benchmarks,
         smooth: true,
@@ -168,7 +170,7 @@ export default function Overview() {
 
     if (hasStrat) {
       series.push({
-        name: '策略真實淨值',
+        name: stName,
         type: 'line',
         data: strategies,
         smooth: true,
@@ -202,7 +204,7 @@ export default function Overview() {
         valueFormatter: (val: unknown) => (val != null ? Number(val).toFixed(2) : '--'),
       },
       legend: {
-        data: hasStrat ? ['TAIEX 累積報酬 (%)', '策略真實淨值'] : ['TAIEX 累積報酬 (%)'],
+        data: hasStrat ? [bmName, stName] : [bmName],
         textStyle: { color: colors.legendText, fontSize: 11 },
         top: 0,
         right: 0,
@@ -222,18 +224,18 @@ export default function Overview() {
       },
       series,
     };
-  }, [curve, colors]);
+  }, [curve, colors, t]);
 
   const sizeLabel =
     data.stratHealth == null
-      ? '載入中...'
+      ? t('載入中...', 'Loading...')
       : data.stratHealth.has_closed_data
         ? `${data.stratHealth.position_size_factor ?? 1}x`
-        : '待首筆平倉';
+        : t('待首筆平倉', 'Standby');
   const sizeState =
     data.stratHealth?.has_closed_data
-      ? data.stratHealth.drawdown_state || 'NORMAL'
-      : 'STANDBY';
+      ? `DD: ${data.stratHealth.drawdown_state || 'NORMAL'}`
+      : 'DD: STANDBY';
 
   return (
     <div className="view">
@@ -330,19 +332,19 @@ export default function Overview() {
             }}
           >
             {dm == null
-              ? '衰減監控載入中...'
+              ? t('衰減監控載入中...', 'Loading DecayMonitor...')
               : dm.is_triggered === true
-                ? '[!] DecayMonitor TRIGGERED'
+                ? '[!] Decay: TRIGGERED'
                 : dm.is_triggered === false
-                  ? '[OK] DecayMonitor NORMAL'
-                  : 'DecayMonitor 未評估'}
+                  ? '[OK] Decay: NORMAL'
+                  : t('DecayMonitor 未評估', 'Decay: UNEVALUATED')}
           </div>
         </div>
       </div>
 
       {/* Row 2: 淨值基準視覺核心 (左) + 今日訊號與最近交易動態 (右) */}
       <div className="grid grid-desk-main" style={{ marginBottom: 16, alignItems: 'stretch' }}>
-        <Card title="TAIEX 基準 vs 策略真實淨值 (120D)" style={{ display: 'flex', flexDirection: 'column' }}>
+        <Card title={t('TAIEX 基準 vs 策略真實淨值 (120D)', 'TAIEX Benchmark vs Realized Strategy NAV (120D)')} style={{ display: 'flex', flexDirection: 'column' }}>
           {equityOpt ? (
             <div style={{ flex: 1, minHeight: 260 }}>
               <EChart option={equityOpt} height={265} />
@@ -358,29 +360,32 @@ export default function Overview() {
                 fontSize: 12.5,
               }}
             >
-              尚無回測淨值曲線資料（可於系統維運執行每日管線或匯入官方快照）
+              {t(
+                '尚無回測淨值曲線資料（可於系統維運執行每日管線或匯入官方快照）',
+                'No equity curve yet (run daily pipeline in System Ops or load official demo snapshot)',
+              )}
             </div>
           )}
         </Card>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <Card style={{ padding: 0, overflow: 'hidden' }}>
+          <div className="table-card">
             <div className="card-title" style={{ padding: '14px 16px 10px', marginBottom: 0 }}>
-              今日強勢訊號速覽
+              {t('今日強勢訊號速覽', 'Top Active Signals')}
             </div>
             {signals == null ? (
               <div style={{ fontSize: 12.5, color: 'var(--text-mid)', padding: '12px 16px' }}>
-                載入今日訊號中...
+                {t('載入今日訊號中...', 'Loading signals...')}
               </div>
             ) : signals.length > 0 ? (
               <table className="compact-table">
                 <thead>
                   <tr>
-                    <th>標的</th>
-                    <th>方向</th>
-                    <th style={{ textAlign: 'right' }}>收盤</th>
-                    <th style={{ textAlign: 'right' }}>評分</th>
-                    <th style={{ textAlign: 'right' }}>圖表</th>
+                    <th>{t('標的', 'Symbol')}</th>
+                    <th>{t('方向', 'Side')}</th>
+                    <th style={{ textAlign: 'right' }}>{t('收盤', 'Close')}</th>
+                    <th style={{ textAlign: 'right' }}>{t('評分', 'Score')}</th>
+                    <th style={{ textAlign: 'right' }}>{t('圖表', 'Chart')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -390,7 +395,7 @@ export default function Overview() {
                     const du = (s.direction || '').toUpperCase();
                     const isLong = du === 'LONG' || (!du && s.short === 1);
                     const isShort = du === 'SHORT' || (!du && s.short === -1);
-                    const dir = isShort ? '空' : isLong ? '多' : '--';
+                    const dir = isShort ? t('空', 'S') : isLong ? t('多', 'L') : '--';
                     return (
                       <tr key={`${s.stock_id}-${idx}`}>
                         <td className="ticker">{s.stock_id}</td>
@@ -412,7 +417,7 @@ export default function Overview() {
                             style={{ padding: '3px 9px', fontSize: 11, whiteSpace: 'nowrap' }}
                             onClick={() => navigate(`/charts?symbol=${encodeURIComponent(code)}`)}
                           >
-                            2K 圖
+                            {t('2K 圖', '2K')}
                           </button>
                         </td>
                       </tr>
@@ -422,44 +427,44 @@ export default function Overview() {
               </table>
             ) : (
               <div style={{ fontSize: 12.5, color: 'var(--text-mid)', padding: '14px 16px' }}>
-                今日掃描無符合進場門檻之標的。
+                {t('今日掃描無符合進場門檻之標的。', 'No symbols passed today entry gate.')}
               </div>
             )}
-          </Card>
+          </div>
 
-          <Card style={{ padding: 0, overflow: 'hidden', flex: 1 }}>
+          <div className="table-card" style={{ flex: 1 }}>
             <div className="card-title" style={{ padding: '14px 16px 10px', marginBottom: 0 }}>
-              最近 T+1 實單動態
+              {t('最近 T+1 實單動態', 'Recent T+1 Executions')}
             </div>
             {data.execution && data.execution.length > 0 ? (
               <table className="compact-table">
                 <thead>
                   <tr>
-                    <th>標的</th>
-                    <th>進場日</th>
-                    <th style={{ textAlign: 'right' }}>進 / 出場價</th>
-                    <th style={{ textAlign: 'right' }}>損益</th>
+                    <th>{t('標的', 'Symbol')}</th>
+                    <th>{t('進場日', 'Entry')}</th>
+                    <th style={{ textAlign: 'right' }}>{t('進 / 出場價', 'In / Out')}</th>
+                    <th style={{ textAlign: 'right' }}>{t('損益', 'PnL')}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {data.execution.slice(0, 4).map((t, idx) => {
+                  {data.execution.slice(0, 4).map((rec, idx) => {
                     const colorClass =
-                      t.slip_type === 'gain'
+                      rec.slip_type === 'gain'
                         ? 'var(--gain)'
-                        : t.slip_type === 'crit'
+                        : rec.slip_type === 'crit'
                           ? 'var(--crit)'
-                          : t.slip_type === 'pending'
+                          : rec.slip_type === 'pending'
                             ? 'var(--warn)'
                             : 'var(--loss)';
                     return (
-                      <tr key={`${t.stock_id}-${t.date}-${idx}`}>
-                        <td className="ticker">{t.stock_id}</td>
-                        <td className="mono" style={{ color: 'var(--text-mid)' }}>{t.date}</td>
+                      <tr key={`${rec.stock_id}-${rec.date}-${idx}`}>
+                        <td className="ticker">{rec.stock_id}</td>
+                        <td className="mono" style={{ color: 'var(--text-mid)' }}>{rec.date}</td>
                         <td className="mono" style={{ textAlign: 'right' }}>
-                          {t.price != null ? t.price : '--'} / {t.exec_price != null ? t.exec_price : '--'}
+                          {rec.price != null ? rec.price : '--'} / {rec.exec_price != null ? rec.exec_price : '--'}
                         </td>
                         <td className="mono" style={{ color: colorClass, fontWeight: 600, textAlign: 'right' }}>
-                          {t.slip_pct}
+                          {rec.slip_pct === 'OPEN' ? t('未平倉', 'Open') : rec.slip_pct}
                         </td>
                       </tr>
                     );
@@ -468,26 +473,26 @@ export default function Overview() {
               </table>
             ) : (
               <div style={{ fontSize: 12.5, color: 'var(--text-mid)', padding: '14px 16px' }}>
-                近期尚無 T+1 執行紀錄。
+                {t('近期尚無 T+1 執行紀錄。', 'No recent T+1 executions.')}
               </div>
             )}
-          </Card>
+          </div>
         </div>
       </div>
 
       {/* Row 3: 對稱雙欄遙測 (風控明細 + 官方資料鏈與管線) */}
       <div className="grid grid-2-eq">
-        <Card title="DecayMonitor 滾動風控遙測">
+        <Card title={t('DecayMonitor 滾動風控遙測', 'DecayMonitor Rolling Risk Telemetry')}>
           <SummaryLine
-            k="斷路器狀態"
+            k={t('斷路器狀態', 'Circuit Breaker')}
             v={
               dm == null
-                ? '載入中...'
+                ? t('載入中...', 'Loading...')
                 : dm.is_triggered === true
                   ? '[!] TRIGGERED'
                   : dm.is_triggered === false
                     ? '[OK] NORMAL'
-                    : '未評估（資料不足）'
+                    : t('未評估（資料不足）', 'Unevaluated (insufficient samples)')
             }
             vClass={
               dm == null
@@ -499,35 +504,35 @@ export default function Overview() {
                     : 'var(--text-mid)'
             }
           />
-          <SummaryLine k="滾動勝率 (20T)" v={winRateStr} />
-          <SummaryLine k="滾動 Sharpe" v={sharpeStr} />
-          <SummaryLine k="風控觸發說明" v={reasonStr} vClass="var(--text-mid)" />
+          <SummaryLine k={t('滾動勝率 (20T)', 'Rolling Win Rate (20T)')} v={winRateStr} />
+          <SummaryLine k={t('滾動 Sharpe', 'Rolling Sharpe')} v={sharpeStr} />
+          <SummaryLine k={t('風控觸發說明', 'Diagnostic Reason')} v={reasonStr} vClass="var(--text-mid)" />
         </Card>
 
-        <Card title="官方資料鏈與管線遙測">
+        <Card title={t('官方資料鏈與管線遙測', 'Official Data Chain & Pipeline Telemetry')}>
           <SummaryLine
-            k="最近管線執行"
+            k={t('最近管線執行', 'Latest Pipeline Run')}
             v={
               latestRun
-                ? `${latestRun.run_date || '--'} (${latestRun.regime || '--'}) · ${latestRun.status} · 宇宙 ${latestRun.universe_size} 檔`
-                : '尚無管線執行紀錄'
+                ? `${latestRun.run_date || '--'} (${latestRun.regime || '--'}) · ${latestRun.status} · ${latestRun.universe_size} ${t('檔', 'syms')}`
+                : t('尚無管線執行紀錄', 'No pipeline runs recorded')
             }
           />
           <SummaryLine
-            k="官方資料鏈 (8 域)"
+            k={t('官方資料鏈 (8 域)', 'Official Data Chain (8 Domains)')}
             v={
               data.health?.data_health?.daily_chain?.status === 'ok'
-                ? '正常 (TWSE / TPEx / TAIFEX)'
-                : data.health?.data_health?.daily_chain?.status ?? '載入中...'
+                ? t('正常 (TWSE / TPEx / TAIFEX)', 'OK (TWSE / TPEx / TAIFEX)')
+                : data.health?.data_health?.daily_chain?.status ?? t('載入中...', 'Loading...')
             }
             vClass={data.health?.data_health?.daily_chain?.status === 'ok' ? 'var(--ok)' : 'var(--warn)'}
           />
           <SummaryLine
-            k="基本面覆蓋"
+            k={t('基本面覆蓋', 'Fundamentals Coverage')}
             v={
               data.health?.data_health?.fundamentals?.coverage_pct != null
                 ? `${data.health.data_health.fundamentals.coverage_pct}% (${data.health.data_health.fundamentals.both_covered}/${data.health.data_health.fundamentals.universe_size})`
-                : data.health?.data_health?.fundamentals?.status ?? '載入中...'
+                : data.health?.data_health?.fundamentals?.status ?? t('載入中...', 'Loading...')
             }
             vClass={data.health?.data_health?.fundamentals?.status === 'ok' ? 'var(--ok)' : 'var(--warn)'}
           />

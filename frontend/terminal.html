@@ -558,6 +558,15 @@
     .tile-controls::-webkit-scrollbar-track { background: #060d16; }
     .tile-controls::-webkit-scrollbar-thumb { background: #2a4a72; border-radius: 0; }
     .tile-controls::-webkit-scrollbar-thumb:hover { background: #3d6a9e; }
+    .tile-actions-pin {
+      display: flex;
+      gap: 3px;
+      align-items: center;
+      flex: 0 0 auto;
+      margin-left: 4px;
+      padding-left: 4px;
+      border-left: 1px solid #1a2f4a;
+    }
 
     /* 分頁過多時的可見提示：兩側箭頭 (不依賴平台滾動條是否為 overlay) */
     .tab-scroll-btn {
@@ -976,12 +985,12 @@
     <!-- Row 1: Brand & Exchange Status Strip -->
     <div class="header-top">
       <div class="brand-title">
-        BLOOMBERG TERMINAL | TWSE / TPEx / TAIFEX | NEXUS QUANTOS v1.0
+        BLOOMBERG TERMINAL | TWSE / TPEx / TAIFEX | NEXUS QUANTOS v1.2
       </div>
       <div class="header-status-box">
         <span id="bbgLinkStatus" class="status-online-dot">--</span>
         <span id="bbgPingDot" class="status-ping-dot" title="Server Round-Trip Latency">RTT: --</span>
-        <span id="bbgClock" class="clock-display">--:--:-- CST</span>
+        <span id="bbgClock" class="clock-display">--:--:-- TST</span>
         <button class="btn-tab" style="border:1px solid #f97316; color:#f97316; font-weight:700; font-size:9.5px; padding:1px 6px;" onclick="openWhalesScreenerModal()" title="全市場主力異動與大戶穿透雷達 (SCREEN)">[WHALES SCREEN 主力雷達]</button>
         <button class="btn-tab" style="border:1px solid #38bdf8; color:#38bdf8; font-weight:700; font-size:9.5px; padding:1px 6px;" onclick="openSystemDiagnosticsModal()" title="System Diagnostics &amp; Scoped Data Telemetry">[SYS DIAGNOSTICS]</button>
         <button class="btn-tab" style="border:1px solid var(--amber-terminal); color:var(--amber-terminal); font-weight:700; font-size:9.5px; padding:1px 6px;" onclick="exportTerminalSnapshot()" title="Export Institutional Snapshot (ALT+G)">[EXP / ALT+G]</button>
@@ -1099,6 +1108,8 @@
           <button class="btn-tab" id="btnTabHeatmap" onclick="switchTile1Mode('HEATMAP')">HEATMAP</button>
           <button class="btn-tab" id="btnTabGrid" onclick="switchTile1Mode('GRID')">2x2 GRID</button>
           <button class="btn-tab" id="btnTabChart2k" onclick="switchTile1Mode('CHART2K')" style="border-color:var(--amber-terminal); color:var(--amber-terminal); font-weight:700;" title="InstitutionalChartEngine 2K PNG &amp; Interactive HTML5">2K 生圖</button>
+        </div>
+        <div class="tile-actions-pin">
           <button class="btn-tab" style="border-color:#38bdf8; color:#38bdf8;" onclick="popoutCurrentTile('tile1')" title="FDC3 Pop-out Satellite Window">[POP]</button>
           <button class="btn-max" onclick="toggleMaximize('tile1', 'F1')">[MAX]</button>
         </div>
@@ -1221,6 +1232,8 @@
           <button class="btn-tab" id="btnTabVpin" onclick="switchTile2Tab('VPIN')">&lt;VPIN&gt; 微觀毒性</button>
           <button class="btn-tab" id="btnTabDisp" onclick="switchTile2Tab('DISP')">&lt;DISP&gt; 處置管制</button>
           <button class="btn-tab" id="btnTabOdd" onclick="switchTile2Tab('ODD')">&lt;ODD&gt; 盤中零股</button>
+        </div>
+        <div class="tile-actions-pin">
           <button class="btn-tab" style="border-color:#38bdf8; color:#38bdf8;" onclick="popoutCurrentTile('tile2')" title="FDC3 Pop-out Satellite Window">[POP]</button>
           <button class="btn-max" onclick="toggleMaximize('tile2', 'F2')">[MAX]</button>
         </div>
@@ -2056,6 +2069,8 @@
           <button class="btn-tab" id="btnTabCb" onclick="switchTile3Tab('CB')">&lt;CB&gt; 可轉債</button>
           <button class="btn-tab" id="btnTabAnr" onclick="switchTile3Tab('ANR')">&lt;ANR&gt; 法人共識</button>
           <button class="btn-tab" id="btnTabMops" onclick="switchTile3Tab('MOPS')">&lt;MOPS&gt; 重大訊息</button>
+        </div>
+        <div class="tile-actions-pin">
           <button class="btn-tab" style="border-color:#38bdf8; color:#38bdf8;" onclick="popoutCurrentTile('tile3')" title="FDC3 Pop-out Satellite Window">[POP]</button>
           <button class="btn-max" onclick="toggleMaximize('tile3', 'F3')">[MAX]</button>
         </div>
@@ -2767,7 +2782,7 @@
       <div class="tile-header">
         <div class="tile-title">
           <span>4 &lt;PORT/EMS&gt; EXECUTION DESK</span>
-          <span class="tile-badge">SLSQP CONVEX</span>
+          <span class="tile-badge" id="portSolverBadge">BL / HRP v1.2</span>
         </div>
         <div class="tile-controls">
           <button class="btn-tab active" id="btnTabPort" onclick="switchTile4Tab('PORT')">&lt;PORT&gt; 優化器</button>
@@ -2777,6 +2792,8 @@
           <button class="btn-tab" id="btnTabDsr" onclick="switchTile4Tab('DSR')">&lt;DSR&gt; 泛化檢定</button>
           <button class="btn-tab" id="btnTabStatArb" onclick="switchTile4Tab('STATARB')">&lt;STATARB&gt; 統計套利</button>
           <button class="btn-tab" id="btnTabEtfArb" onclick="switchTile4Tab('ETFARB')">&lt;ETFARB&gt; ETF基差</button>
+        </div>
+        <div class="tile-actions-pin">
           <button class="btn-tab" style="border-color:#38bdf8; color:#38bdf8;" onclick="popoutCurrentTile('tile4')" title="FDC3 Pop-out Satellite Window">[POP]</button>
           <button class="btn-max" onclick="toggleMaximize('tile4', 'F4')">[MAX]</button>
         </div>
@@ -2784,45 +2801,56 @@
       <div class="tile-content">
         <!-- Portfolio Optimizer View -->
         <div id="panelPortView">
-          <div style="display:flex; gap:8px; margin-bottom:8px; align-items:center;">
-            <span class="form-label" style="width:70px;">標的組合:</span>
-            <input type="text" id="portSymbolsInput" class="form-input" style="flex:1;" value="2330, 2454, 2317, 2382, 2603">
-            <span class="form-label" style="width:70px;">產業上限:</span>
-            <select id="portSectorCap" class="form-select" style="width:80px;">
-              <option value="0.35" selected>35% (嚴格)</option>
-              <option value="0.40">40% (標準)</option>
-              <option value="0.50">50% (寬鬆)</option>
+          <div style="display:flex; gap:6px; margin-bottom:8px; align-items:center; flex-wrap:wrap;">
+            <span class="form-label" style="width:58px;">標的組合:</span>
+            <input type="text" id="portSymbolsInput" class="form-input" style="flex:1; min-width:130px;" value="2330, 2454, 2317, 2382, 2603">
+            <select id="portObjectiveSelect" class="form-select" style="width:118px;" title="Optimization Objective">
+              <option value="max_sharpe" selected>MAX_SHARPE (BL)</option>
+              <option value="hrp">HRP (Lopez de Prado)</option>
+              <option value="min_variance">MIN_VARIANCE</option>
+              <option value="risk_parity">RISK_PARITY</option>
             </select>
-            <button class="btn-action" onclick="runPortfolioOptimization()">執行 SLSQP 優化</button>
+            <select id="portSectorCap" class="form-select" style="width:74px;" title="Sector Weight Cap">
+              <option value="0.35" selected>35% 上限</option>
+              <option value="0.40">40% 上限</option>
+              <option value="0.50">50% 上限</option>
+            </select>
+            <button class="btn-action" onclick="runPortfolioOptimization()">執行 BL/HRP 優化</button>
           </div>
 
-          <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; margin-bottom:10px;">
+          <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin-bottom:8px;">
             <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
               <div style="color:var(--text-muted); font-size:10px;">預期年化回報</div>
               <div id="portExpRet" style="font-size:13px; font-weight:700; color:var(--tw-bull-red);">--%</div>
             </div>
             <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
-              <div style="color:var(--text-muted); font-size:10px;">年化組合波動率</div>
+              <div style="color:var(--text-muted); font-size:10px;">主組合 / HRP 波動</div>
               <div id="portExpVol" style="font-size:13px; font-weight:700; color:var(--cyan-terminal);">--%</div>
             </div>
             <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
-              <div style="color:var(--text-muted); font-size:10px;">組合夏普比率</div>
+              <div style="color:var(--text-muted); font-size:10px;">夏普比率</div>
               <div id="portSharpe" style="font-size:13px; font-weight:700; color:var(--amber-terminal);">--</div>
             </div>
+            <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
+              <div style="color:var(--text-muted); font-size:10px;">HRP 多元化 / 有效N</div>
+              <div id="portHrpDiv" style="font-size:12px; font-weight:700; color:#4ade80;">--</div>
+            </div>
           </div>
+
+          <div id="portHrpClusterBar" style="font-size:10px; color:#94a3b8; margin-bottom:6px; display:none;"></div>
 
           <table class="quant-table">
             <thead>
               <tr>
                 <th>標的代碼</th>
-                <th>最優權重 (%)</th>
+                <th>主目標權重 (%)</th>
+                <th>HRP 對照 (%)</th>
                 <th>產業類別</th>
-                <th>產業總權重上限</th>
                 <th>權重配置圖</th>
               </tr>
             </thead>
             <tbody id="portWeightsTableBody">
-              <tr><td colspan="5" style="text-align:center;color:var(--text-muted);">點擊「執行 SLSQP 優化」計算現代投資組合...</td></tr>
+              <tr><td colspan="5" style="text-align:center;color:var(--text-muted);">點擊「執行 BL/HRP 優化」計算凸優化與 HRP 階層風險平價對照...</td></tr>
             </tbody>
           </table>
         </div>
@@ -3028,6 +3056,31 @@
                   <tr><td colspan="9" style="text-align:center;color:var(--text-muted);">點擊「計算最優執行軌跡 (AC)」排程拆單...</td></tr>
                 </tbody>
               </table>
+            </div>
+          </div>
+
+          <!-- v1.2.0 SHA-256 OMS Audit Journal & Global MarketSpec Friction Strip -->
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; border-top:1px solid #1e293b; padding-top:8px;">
+            <div style="background:#071220; border:1px solid #1a2f4a; padding:6px 8px; border-radius:2px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                <span style="color:var(--amber-terminal); font-size:10px; font-weight:700;">[OMS SHA-256 AUDIT CHAIN]</span>
+                <button class="btn-tab" style="font-size:9px; padding:1px 5px;" onclick="loadTerminalAuditJournal()">VERIFY</button>
+              </div>
+              <div id="emsAuditBadge" style="font-size:10.5px; color:#4ade80; font-weight:700;">CHAIN_VALID · Waiting...</div>
+              <div id="emsAuditMeta" style="font-size:9.5px; color:#94a3b8; margin-top:2px;">Head: -- | Events: 0</div>
+            </div>
+            <div style="background:#071220; border:1px solid #1a2f4a; padding:6px 8px; border-radius:2px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px; gap:4px;">
+                <span style="color:var(--cyan-terminal); font-size:10px; font-weight:700;">[GLOBAL MARKETSPEC FRICTION]</span>
+                <select id="emsMarketSpecSelect" class="form-select" style="width:105px; font-size:9.5px; padding:1px 3px;" onchange="runTerminalFrictionQuote()">
+                  <option value="TWSE">TWSE (0.30% Tax)</option>
+                  <option value="LSE" selected>LSE (0.50% SDRT)</option>
+                  <option value="US">US (SEC+TAF)</option>
+                  <option value="BINANCE_PERP">BINANCE_PERP</option>
+                </select>
+              </div>
+              <div id="emsFrictionQuoteVal" style="font-size:10.5px; color:#fff; font-weight:700;">-- bps</div>
+              <div id="emsFrictionQuoteSub" style="font-size:9.5px; color:#94a3b8; margin-top:2px;">Select venue to quote statutory drag</div>
             </div>
           </div>
         </div>
@@ -3722,20 +3775,40 @@
     let fdc3ChannelsList = ["GREEN", "BLUE", "RED", "YELLOW", "ORANGE", "PURPLE", "GLOBAL"];
     let currentFdc3ChannelIndex = 0;
 
-    // Terminal Realtime Clock & Sound FX
+    // Non-blocking Terminal HUD notification banner (replaces browser alert())
+    function showTerminalNotice(msg, isError) {
+      let el = document.getElementById("terminalHudNotice");
+      if (!el) {
+        el = document.createElement("div");
+        el.id = "terminalHudNotice";
+        el.style.cssText = "position:fixed;bottom:14px;right:14px;z-index:9999;padding:7px 12px;font-family:Consolas,monospace;font-size:11px;border-radius:3px;box-shadow:0 6px 20px rgba(0,0,0,0.55);max-width:420px;";
+        document.body.appendChild(el);
+      }
+      el.style.background = isError ? "#2b0d13" : "#0b1e30";
+      el.style.border = isError ? "1px solid #ef4444" : "1px solid #38bdf8";
+      el.style.color = isError ? "#fca5a5" : "#bae6fd";
+      el.textContent = String(msg || "");
+      el.style.display = "block";
+      clearTimeout(el._hideTimer);
+      el._hideTimer = setTimeout(() => { el.style.display = "none"; }, 3500);
+    }
+
+    // Terminal Realtime Clock (explicit Asia/Taipei TST) & Sound FX
     function startTerminalClock() {
+      const fmt = new Intl.DateTimeFormat("sv-SE", {
+        timeZone: "Asia/Taipei",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false
+      });
       function updateClock() {
-        const now = new Date();
-        const pad = n => String(n).padStart(2, '0');
-        const y = now.getFullYear();
-        const m = pad(now.getMonth() + 1);
-        const d = pad(now.getDate());
-        const hh = pad(now.getHours());
-        const mm = pad(now.getMinutes());
-        const ss = pad(now.getSeconds());
         const el = document.getElementById("bbgClock");
         if (el) {
-          el.textContent = `${y}-${m}-${d} ${hh}:${mm}:${ss} CST`;
+          el.textContent = `${fmt.format(new Date())} TST`;
         }
       }
       updateClock();
@@ -3956,7 +4029,7 @@
       if (!pStr) return;
       const targetP = parseFloat(pStr);
       if (isNaN(targetP) || targetP <= 0) {
-        alert("請輸入有效的目標價格！");
+        showTerminalNotice("請輸入有效的目標價格 (Invalid target price)", true);
         return;
       }
       const condition = (currentP > 0 && targetP >= currentP) ? "ABOVE" : "BELOW";
@@ -5789,10 +5862,12 @@
 
       if (tab === "PORT") {
         runPortfolioOptimization();
-        updateBreadcrumb(currentSymbol, "PORT", "SLSQP CONVEX PORTFOLIO OPTIMIZATION");
+        updateBreadcrumb(currentSymbol, "PORT", "BL / HRP PORTFOLIO OPTIMIZATION");
       } else if (tab === "EMS") {
         runAlmgrenChrissSchedule();
-        updateBreadcrumb(currentSymbol, "EMS", "ORDER EXECUTION DESK & ALMGREN-CHRISS");
+        loadTerminalAuditJournal();
+        runTerminalFrictionQuote();
+        updateBreadcrumb(currentSymbol, "EMS", "ORDER EXECUTION, SHA-256 AUDIT & FRICTION");
       } else if (tab === "ATTR") {
         loadAttributionData();
         updateBreadcrumb(currentSymbol, "ATTR", "BRINSON-FACHLER ATTRIBUTION & VAR");
@@ -8240,7 +8315,7 @@
         ctx.lineTo(plotW, y);
         ctx.stroke();
 
-        ctx.fillText(pVal.toFixed(1), plotW + 5, y + 3);
+        ctx.fillText(pVal.toFixed(1), plotW + 5, Math.max(11, y + 3));
       }
       ctx.setLineDash([]);
 
@@ -8420,8 +8495,9 @@
       const dateStep = Math.max(1, Math.floor(n / 6));
       for (let i = 0; i < n; i += dateStep) {
         const x = i * step + step / 2;
+        const clampedX = Math.min(plotW - 18, Math.max(18, x));
         const dStr = (candles[i].time || "").slice(5); // MM-DD
-        ctx.fillText(dStr, x, height - 6);
+        ctx.fillText(dStr, clampedX, height - 6);
       }
 
       // Draw Anchored VWAP lines
@@ -10009,11 +10085,13 @@
       });
     }
 
-    // Tile 4: Portfolio Optimization
+    // Tile 4: Portfolio Optimization (BL / SLSQP + HRP Side-by-Side)
     async function runPortfolioOptimization() {
       const symbolsStr = document.getElementById("portSymbolsInput").value;
       const symbols = symbolsStr.split(",").map(s => s.trim()).filter(s => s);
       const cap = parseFloat(document.getElementById("portSectorCap").value);
+      const objSel = document.getElementById("portObjectiveSelect");
+      const objective = objSel ? objSel.value : "max_sharpe";
 
       await loadSymbolPanel("port", currentSymbol, () => panelJson("/api/terminal/optimize_portfolio", {
         method: "POST",
@@ -10021,22 +10099,45 @@
         body: JSON.stringify({
           symbols: symbols,
           max_sector_weight: cap,
-          objective: "max_sharpe"
+          max_single_weight: cap,
+          objective: objective
         })
       }), (data) => {
-
         const numOrNull = (v) => (typeof v === "number" && Number.isFinite(v)) ? v : null;
         const ret = numOrNull(data.expected_annual_return_pct);
         const vol = numOrNull(data.annual_volatility_pct);
         const sharpe = numOrNull(data.sharpe_ratio);
-        document.getElementById("portExpRet").textContent = ret === null ? "--%" : `${ret}%`;
-        document.getElementById("portExpVol").textContent = vol === null ? "--%" : `${vol}%`;
-        document.getElementById("portSharpe").textContent = sharpe === null ? "--" : `${sharpe}`;
+        const hrp = data.hrp_comparison || null;
+        const hrpVol = hrp ? numOrNull(hrp.annual_volatility_pct) : null;
+        const hrpDiv = hrp ? numOrNull(hrp.diversification_ratio) : null;
+        const hrpEffN = hrp ? numOrNull(hrp.effective_n) : null;
 
-        const capLimit = numOrNull(data.max_sector_weight_limit);
-        const capText = capLimit === null ? "--" : `&lt;= ${(capLimit * 100).toFixed(0)}%`;
+        document.getElementById("portExpRet").textContent = ret === null ? "--%" : `${ret}%`;
+        document.getElementById("portExpVol").textContent =
+          vol === null ? "--%" : (hrpVol === null ? `${vol}%` : `${vol}% / ${hrpVol}%`);
+        document.getElementById("portSharpe").textContent = sharpe === null ? "--" : `${sharpe}`;
+        const hrpDivEl = document.getElementById("portHrpDiv");
+        if (hrpDivEl) {
+          hrpDivEl.textContent = hrpDiv === null ? "--" : `${hrpDiv}x / N=${hrpEffN ?? "--"}`;
+        }
+        const badgeEl = document.getElementById("portSolverBadge");
+        if (badgeEl && data.solver) {
+          badgeEl.textContent = `${data.objective || "OPT"} · ${data.solver}`;
+        }
+        const clusterEl = document.getElementById("portHrpClusterBar");
+        if (clusterEl) {
+          if (hrp && Array.isArray(hrp.ordered_symbols) && hrp.ordered_symbols.length > 0) {
+            const cashNote = (numOrNull(data.cash_weight) || 0) > 0 ? ` | Cash: ${(data.cash_weight * 100).toFixed(1)}%` : "";
+            clusterEl.textContent = `HRP Quasi-Diag Order: ${hrp.ordered_symbols.join(" -> ")}${cashNote}`;
+            clusterEl.style.display = "block";
+          } else {
+            clusterEl.style.display = "none";
+          }
+        }
+
         const sectors = data.sector_map || {};
         const weights = data.weights || {};
+        const hrpWeights = (hrp && hrp.weights) ? hrp.weights : {};
 
         const tbody = document.getElementById("portWeightsTableBody");
         tbody.innerHTML = "";
@@ -10047,13 +10148,15 @@
         Object.entries(weights).forEach(([sym, w]) => {
           const wVal = numOrNull(w);
           const wPct = wVal === null ? null : (wVal * 100).toFixed(1);
+          const hVal = numOrNull(hrpWeights[sym]);
+          const hPct = hVal === null ? null : (hVal * 100).toFixed(1);
           const sector = sectors[sym] || "資料不可用";
           const tr = document.createElement("tr");
           tr.innerHTML = `
             <td><span class="bbg-ticker-link" onclick="executeCmd('${sym} GP')">${sym}.TW</span></td>
             <td style="color:var(--tw-bull-red);font-weight:700;">${wPct === null ? '--' : wPct + '%'}</td>
+            <td style="color:#4ade80;font-weight:700;">${hPct === null ? '--' : hPct + '%'}</td>
             <td>${sector}</td>
-            <td>${capText}</td>
             <td style="width:120px;">
               <div class="progress-bar-bg">
                 <div class="progress-fill" style="width:${wPct === null ? 0 : Math.min(100, wPct * 2.5)}%;"></div>
@@ -10063,6 +10166,58 @@
           tbody.appendChild(tr);
         });
       }, { global: true });
+    }
+
+    async function loadTerminalAuditJournal() {
+      const badgeEl = document.getElementById("emsAuditBadge");
+      const metaEl = document.getElementById("emsAuditMeta");
+      try {
+        const res = await fetch("/api/terminal/oms/audit_journal?limit=10");
+        const body = await res.json();
+        const d = body && body.data ? body.data : null;
+        if (!d) return;
+        if (badgeEl) {
+          badgeEl.style.color = d.chain_valid ? "#4ade80" : "#ef4444";
+          badgeEl.textContent = `${d.chain_valid ? "CHAIN_VALID" : "TAMPER_DETECTED"} · ${d.verdict || ""}`;
+        }
+        if (metaEl) {
+          const head = (d.head_hash || "").slice(0, 16);
+          metaEl.textContent = `Head: ${head}... | Fills: ${d.fills || 0} / Rej: ${d.rejections || 0} / Total: ${d.total_events || 0}`;
+        }
+      } catch (_) {
+        if (badgeEl) {
+          badgeEl.style.color = "#f59e0b";
+          badgeEl.textContent = "AUDIT_UNAVAILABLE";
+        }
+      }
+    }
+
+    async function runTerminalFrictionQuote() {
+      const sel = document.getElementById("emsMarketSpecSelect");
+      const valEl = document.getElementById("emsFrictionQuoteVal");
+      const subEl = document.getElementById("emsFrictionQuoteSub");
+      const mkt = sel ? sel.value : "LSE";
+      const presets = {
+        TWSE: { side: "SELL", price: 1000, shares: 1000 },
+        LSE: { side: "BUY", price: 25, shares: 4000 },
+        US: { side: "SELL", price: 200, shares: 500 },
+        BINANCE_PERP: { side: "SELL", price: 50000, shares: 2 }
+      };
+      const p = presets[mkt] || presets.LSE;
+      try {
+        const res = await fetch(`/api/market/friction_quote?market=${encodeURIComponent(mkt)}&side=${p.side}&price=${p.price}&shares=${p.shares}`);
+        const body = await res.json();
+        const d = body && body.data ? body.data : null;
+        if (!d) return;
+        if (valEl) {
+          valEl.textContent = `${mkt} ${p.side}: ${Number(d.statutory_bps).toFixed(2)} bps (All-in ${Number(d.friction_bps || d.statutory_bps).toFixed(2)} bps)`;
+        }
+        if (subEl) {
+          subEl.textContent = `${d.currency} Comm ${d.commission} + Tax/Levy ${(Number(d.tax) + Number(d.levy)).toFixed(2)} | Tick ${d.tick_size}`;
+        }
+      } catch (_) {
+        if (valEl) valEl.textContent = "QUOTE_UNAVAILABLE";
+      }
     }
 
     // Tile 4: Order Ticket & Execution Ergonomics
@@ -10439,7 +10594,7 @@
       const dateInput = document.getElementById("avwapCustomDate");
       const anchorDate = dateInput ? dateInput.value : "";
       if (!anchorDate) {
-        alert("請先選擇基準錨點日期 (PLEASE SELECT AN ANCHOR DATE)");
+        showTerminalNotice("請先選擇基準錨點日期 (Select an anchor date)", true);
         return;
       }
       try {
@@ -10509,29 +10664,43 @@
       ctx.font = "bold 15px Consolas, monospace";
       ctx.fillText(`TILE 1: <GP> CANDLESTICK & ANCHORED VWAP [${currentSymbol}]`, 35, 102);
 
-      // Tile 2: Microstructure / DOM / MAP
+      const _txt = (id, fb) => {
+        const el = document.getElementById(id);
+        return el && el.textContent ? el.textContent.trim().replace(/\s+/g, " ").slice(0, 96) : fb;
+      };
+
+      // Tile 2: Real live Microstructure / Whales telemetry
       ctx.fillStyle = "#00e5ff";
       ctx.font = "bold 15px Consolas, monospace";
-      ctx.fillText("TILE 2: <CHIP> & <L2 DOM> MICROSTRUCTURE", 985, 102);
-      ctx.fillStyle = "#94a3b8";
+      ctx.fillText(`TILE 2: <WHALES / CHIP> MICROSTRUCTURE [${currentSymbol}]`, 985, 102);
+      ctx.fillStyle = "#e2e8f0";
       ctx.font = "13px Consolas, monospace";
-      ctx.fillText(`TARGET: ${currentSymbol} | TWSE / TPEx REALTIME LIQUIDITY ENGINE`, 985, 130);
+      ctx.fillText(`Verdict: ${_txt("whalesVerdictBanner", "N/A")}`, 985, 134);
+      ctx.fillStyle = "#94a3b8";
+      ctx.fillText(`Quote: ${_txt("chartQuotePrice", "--")} (${_txt("chartQuoteChange", "--")}) | Vol: ${_txt("chartQuoteVol", "--")}`, 985, 162);
 
-      // Tile 3: Fundamental / Arbitrage / CB
+      // Tile 3: Real live Fundamental / PIT Revenue telemetry
       ctx.fillStyle = "#ffb000";
       ctx.font = "bold 15px Consolas, monospace";
-      ctx.fillText("TILE 3: <REV> & <FA> & <CB> POINT-IN-TIME DESK", 35, 602);
-      ctx.fillStyle = "#94a3b8";
+      ctx.fillText(`TILE 3: <REV / FA> POINT-IN-TIME DESK [${currentSymbol}]`, 35, 602);
+      ctx.fillStyle = "#e2e8f0";
       ctx.font = "13px Consolas, monospace";
-      ctx.fillText(`PARITY ARBITRAGE & ANALYST CONSENSUS VALUATION FOR ${currentSymbol}`, 35, 630);
+      ctx.fillText(`Security: ${_txt("desSymbolTitle", currentSymbol)} (${_txt("desSectorBadge", "--")})`, 35, 634);
+      ctx.fillStyle = "#94a3b8";
+      ctx.fillText(`PIT Badge: ${_txt("pitSymbolBadge", currentSymbol)} | Statutory TWSE Art. 36 Zero-Lookahead`, 35, 662);
 
-      // Tile 4: Portfolio & Macro Hedge
+      // Tile 4: Real live Portfolio BL/HRP & OMS SHA-256 Audit telemetry
       ctx.fillStyle = "#00e5ff";
       ctx.font = "bold 15px Consolas, monospace";
-      ctx.fillText("TILE 4: <PORT> & <EMS> EXECUTION & HEDGE", 985, 602);
-      ctx.fillStyle = "#94a3b8";
+      ctx.fillText("TILE 4: <PORT / EMS> BL vs HRP & OMS SHA-256 AUDIT", 985, 602);
+      ctx.fillStyle = "#e2e8f0";
       ctx.font = "13px Consolas, monospace";
-      ctx.fillText("SLSQP CONVEX OPTIMIZER & SHIOAJI PRE-TRADE RISK GATEWAY", 985, 630);
+      ctx.fillText(`Return: ${_txt("portExpRet", "--")} | Vol (BL/HRP): ${_txt("portExpVol", "--")} | Sharpe: ${_txt("portSharpe", "--")}`, 985, 634);
+      ctx.fillText(`HRP Div/N: ${_txt("portHrpDiv", "--")} | ${_txt("portHrpClusterBar", "Run <PORT> for cluster order")}`, 985, 662);
+      ctx.fillStyle = "#4ade80";
+      ctx.fillText(`OMS Audit: ${_txt("emsAuditBadge", "CHAIN_VALID")} | ${_txt("emsAuditMeta", "")}`, 985, 690);
+      ctx.fillStyle = "#94a3b8";
+      ctx.fillText(`Friction: ${_txt("emsFrictionQuoteVal", "--")} (${_txt("emsFrictionQuoteSub", "")})`, 985, 718);
 
       // Institutional watermark
       ctx.fillStyle = "rgba(255, 176, 0, 0.05)";
@@ -10858,5 +11027,6 @@
       });
     }
   </script>
+  <div id="terminalHudNotice" style="display:none;position:fixed;bottom:14px;right:14px;z-index:9999;padding:7px 12px;font-family:Consolas,monospace;font-size:11px;border-radius:3px;box-shadow:0 6px 20px rgba(0,0,0,0.55);max-width:420px;"></div>
 </body>
 </html>

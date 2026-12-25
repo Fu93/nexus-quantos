@@ -11,10 +11,14 @@ import type {
   ExecStatsData,
   FactorExposureRow,
   FactorsData,
+  FrictionQuoteData,
   HealthData,
+  MarketSpecItem,
+  OmsAuditJournalData,
   OverviewData,
   PerformanceData,
   PipelineRun,
+  PortfolioOptimizeResponse,
   RealtimeMarketData,
   ScheduleItem,
   Signal,
@@ -320,4 +324,79 @@ export const api = {
       fetchWithTimeout('/api/crypto/signals', {}, 15000),
       sch.CryptoSignalsSchema,
     ),
+
+  marketSpecs: async (): Promise<MarketSpecItem[] | null> => {
+    const res = await safeJson<{ markets: MarketSpecItem[] }>(
+      fetchWithTimeout('/api/market/specs', {}, 10000),
+      sch.MarketSpecsResponseSchema,
+    );
+    return res?.markets ?? null;
+  },
+
+  frictionQuote: (params: {
+    market: string;
+    side: string;
+    price: number;
+    shares: number;
+    is_etf?: boolean;
+    is_day_trade?: boolean;
+    is_maker?: boolean;
+  }) => {
+    const qs = new URLSearchParams({
+      market: params.market,
+      side: params.side,
+      price: String(params.price),
+      shares: String(params.shares),
+      is_etf: String(Boolean(params.is_etf)),
+      is_day_trade: String(Boolean(params.is_day_trade)),
+      is_maker: String(Boolean(params.is_maker)),
+    });
+    return getEnvelope<FrictionQuoteData>(
+      `/api/market/friction_quote?${qs.toString()}`,
+      sch.FrictionQuoteSchema,
+      10000,
+    );
+  },
+
+  omsAuditJournal: (limit = 25) =>
+    getEnvelope<OmsAuditJournalData>(
+      `/api/terminal/oms/audit_journal?limit=${encodeURIComponent(String(limit))}`,
+      sch.OmsAuditJournalSchema,
+      10000,
+    ),
+
+  optimizePortfolio: async (payload: {
+    symbols: string[];
+    objective: 'MAX_SHARPE' | 'MIN_VARIANCE' | 'RISK_PARITY' | 'HRP';
+    max_sector_weight?: number;
+    max_single_weight?: number;
+    linkage_method?: string;
+  }): Promise<{ data: PortfolioOptimizeResponse | null; error?: string }> => {
+    try {
+      const r = await fetchWithTimeout(
+        '/api/terminal/optimize_portfolio',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+        20000,
+      );
+      const body: unknown = await r.json().catch(() => null);
+      if (!r.ok) {
+        const msg =
+          body && typeof body === 'object' && 'detail' in body
+            ? String((body as { detail?: unknown }).detail ?? `HTTP ${r.status}`)
+            : `HTTP ${r.status}`;
+        return { data: null, error: msg };
+      }
+      const parsed = sch.PortfolioOptimizeResponseSchema.safeParse(body);
+      if (!parsed.success) {
+        return { data: null, error: 'Schema validation failed' };
+      }
+      return { data: parsed.data as PortfolioOptimizeResponse };
+    } catch (err) {
+      return { data: null, error: err instanceof Error ? err.message : 'Network error' };
+    }
+  },
 };

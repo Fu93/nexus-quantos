@@ -185,6 +185,24 @@ export const DataHealthSchema = z.object({
   fundamentals: DataHealthComponentSchema.nullish(),
 }).nullish();
 
+export const MlProvenanceSchema = z.object({
+  meta_present: B,
+  meta_path: S,
+  cv_method: S,
+  train_start: S,
+  train_end: S,
+  trained_at_utc: S,
+  n_samples: N,
+  oos_rank_ic_mean: N,
+  oos_rank_ic_std: N,
+  feature_schema_count: N,
+  model_sha256: S,
+  integrity_ok: B,
+  age_days: N,
+  stale_warning: B,
+  warning: S,
+}).passthrough().nullish();
+
 export const HealthSchema = z.object({
   status: S,
   data_health_status: S,
@@ -192,6 +210,8 @@ export const HealthSchema = z.object({
   price_cache_time: S,
   price_cache_count: N,
   ml_model_status: S,
+  ml_model_available: B,
+  ml_model_provenance: MlProvenanceSchema,
   db_status: S,
   pipeline_last_run: S,
   pipeline_status: S,
@@ -250,7 +270,7 @@ export const ExecutionRecordSchema = z.object({
   period: val.period ?? 'short',
   price: val.price ?? val.entry_price ?? null,
   exec_price: val.exec_price ?? val.exit_price ?? null,
-  slip_pct: val.slip_pct ?? (val.pnl_pct != null ? `${val.pnl_pct > 0 ? '+' : ''}${val.pnl_pct}%` : '未平倉'),
+  slip_pct: val.slip_pct ?? (val.pnl_pct != null ? `${val.pnl_pct > 0 ? '+' : ''}${val.pnl_pct}%` : 'OPEN'),
   slip_type: val.slip_type ?? (val.pnl_pct != null ? (val.pnl_pct > 0 ? 'gain' : val.pnl_pct < 0 ? 'loss' : 'neutral') : 'pending'),
   reason: val.reason ?? '',
 }));
@@ -479,4 +499,106 @@ export const CryptoSignalsSchema = z.object({
       funding: N,
     }).passthrough(),
   ).nullish(),
+}).passthrough();
+
+// ── GET /api/market/specs (v1.2.0 Global MarketSpec Registry) ──
+export const MarketSpecItemSchema = z.object({
+  code: z.string(),
+  name: z.string(),
+  currency: z.string(),
+  lot_size: N,
+  commission_rate: N,
+  min_commission: N,
+  buy_tax_rate: N,
+  sell_tax_rate: N,
+  etf_sell_tax_rate: N,
+  day_trade_sell_tax_rate: N,
+  ptm_levy_threshold: N,
+  ptm_levy_amount: N,
+  finra_taf_per_share: N,
+  settlement_days: N,
+}).passthrough();
+
+export const MarketSpecsResponseSchema = z.object({
+  status: S,
+  markets: z.array(MarketSpecItemSchema),
+}).passthrough();
+
+// ── GET /api/market/friction_quote ──
+export const FrictionQuoteSchema = z.object({
+  market: z.string(),
+  currency: z.string(),
+  notional: z.number(),
+  commission: z.number(),
+  tax: z.number(),
+  levy: z.number(),
+  total_statutory_cost: z.number(),
+  statutory_bps: z.number(),
+  tick_size: z.number(),
+  snapped_price: z.number(),
+  slippage: N,
+  total_friction: N,
+  friction_bps: N,
+}).passthrough();
+
+// ── GET /api/terminal/oms/audit_journal ──
+export const OmsAuditEventSchema = z.object({
+  seq: z.number(),
+  timestamp_utc: z.string(),
+  event_type: z.string(),
+  order_id: z.string(),
+  symbol: z.string(),
+  action: z.string(),
+  quantity: z.number(),
+  price: z.number(),
+  cash_after: z.number(),
+  realized_pnl_after: z.number(),
+  deficit_after: N,
+  reason: S,
+  prev_hash: S,
+  entry_hash: S,
+}).passthrough();
+
+export const OmsAuditJournalSchema = z.object({
+  chain_valid: z.boolean(),
+  verdict: z.string(),
+  total_events: z.number(),
+  retained_events: N,
+  fills: N,
+  rejections: N,
+  cancellations: N,
+  forced_liquidations: N,
+  persisted: B,
+  head_hash: S,
+  recent_events: z.array(OmsAuditEventSchema).nullish(),
+}).passthrough();
+
+// ── POST /api/terminal/optimize_portfolio (BL / SLSQP + HRP side-by-side) ──
+export const HrpComparisonSchema = z.object({
+  solver: S,
+  linkage: S,
+  ordered_symbols: z.array(z.string()).nullish(),
+  weights: z.record(z.string(), z.number()),
+  cash_weight: N,
+  annual_volatility_pct: N,
+  diversification_ratio: N,
+  herfindahl_index: N,
+  effective_n: N,
+}).passthrough().nullish();
+
+export const PortfolioOptimizeResponseSchema = z.object({
+  status: z.string(),
+  objective: z.string(),
+  solver: S,
+  weights: z.record(z.string(), z.number()),
+  cash_weight: N,
+  expected_annual_return_pct: N,
+  annual_volatility_pct: N,
+  sharpe_ratio: N,
+  sector_map: z.record(z.string(), z.string()).nullish(),
+  sector_allocations: z.record(z.string(), z.number()).nullish(),
+  max_sector_weight_limit: N,
+  max_single_weight_limit: N,
+  hrp_comparison: HrpComparisonSchema,
+  diagnostics: z.array(z.string()).nullish(),
 }).passthrough();

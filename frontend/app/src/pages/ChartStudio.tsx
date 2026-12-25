@@ -3,30 +3,34 @@ import { useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import type { ChartMetaResponse } from '../api/types';
 import { useData } from '../store/DataProvider';
+import { useTheme } from '../theme/useTheme';
+import { useLocale } from '../i18n/useLocale';
 import { Card, SectionHead } from '../components/primitives';
 import EmptyState from '../components/EmptyState';
 
 const PRESET_TICKERS = [
-  { code: '2330', label: '2330 台積電' },
-  { code: '2454', label: '2454 聯發科' },
-  { code: '2317', label: '2317 鴻海' },
-  { code: '2382', label: '2382 廣達' },
-  { code: '2603', label: '2603 長榮' },
-  { code: '0050', label: '0050 元大台灣50' },
-  { code: 'TWII', label: 'TWII 加權指數' },
+  { code: '2330', zh: '2330 台積電', en: '2330 TSMC' },
+  { code: '2454', zh: '2454 聯發科', en: '2454 MediaTek' },
+  { code: '2317', zh: '2317 鴻海', en: '2317 Hon Hai' },
+  { code: '2382', zh: '2382 廣達', en: '2382 Quanta' },
+  { code: '2603', zh: '2603 長榮', en: '2603 Evergreen' },
+  { code: '0050', zh: '0050 元大台灣50', en: '0050 Taiwan 50 ETF' },
+  { code: 'TWII', zh: 'TWII 加權指數', en: 'TWII TAIEX' },
 ];
 
 const LOOKBACK_OPTIONS = [90, 120, 180, 260] as const;
 
 export default function ChartStudio() {
   const { data } = useData();
+  const { theme } = useTheme();
+  const { t } = useLocale();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialSym = (searchParams.get('symbol') || '2330').trim().split(/\s+/)[0] || '2330';
 
   const [inputCode, setInputCode] = useState(initialSym);
   const [activeCode, setActiveCode] = useState(initialSym);
   const [days, setDays] = useState<number>(120);
-  const [dark, setDark] = useState<boolean>(true);
+  const [dark, setDark] = useState<boolean>(theme !== 'light');
   const [track, setTrack] = useState<'PNG' | 'HTML'>('PNG');
 
   const [loading, setLoading] = useState<boolean>(false);
@@ -53,6 +57,15 @@ export default function ChartStudio() {
     return () => revokeBlobs();
   }, [revokeBlobs]);
 
+  useEffect(() => {
+    if (!lightboxOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightboxOpen]);
+
   // 動態合併今日選股訊號中的標的作為快捷按鈕
   const quickPickChips = useMemo(() => {
     const map = new Map<string, string>();
@@ -67,11 +80,11 @@ export default function ChartStudio() {
     }
     for (const p of PRESET_TICKERS) {
       if (!map.has(p.code)) {
-        map.set(p.code, p.label);
+        map.set(p.code, t(p.zh, p.en));
       }
     }
     return Array.from(map.entries()).map(([code, label]) => ({ code, label }));
-  }, [data.signals]);
+  }, [data.signals, t]);
 
   const renderChart = useCallback(
     async (targetCode: string, targetDays: number, targetDark: boolean, forceRefresh: boolean) => {
@@ -164,13 +177,16 @@ export default function ChartStudio() {
   return (
     <div className="view">
       <SectionHead
-        title="2K 機構級量化生圖工作坊 (InstitutionalChartEngine)"
-        sub="雙軌輸出：2462x1454 三面板出版級量化實體圖 (PNG) + 100% 離線 TradingView v5.2 全息互動儀表板 (HTML5)"
+        title={t('2K 機構級量化生圖工作坊 (InstitutionalChartEngine)', '2K Quantitative Chart Studio (InstitutionalChartEngine)')}
+        sub={t(
+          '雙軌輸出：高解析三面板出版級量化實體圖 (PNG) + 100% 離線 TradingView v5.2 全息互動儀表板 (HTML5)',
+          'Dual-track output: High-DPI 3-panel publication PNG + 100% offline TradingView v5.2 interactive HTML5 dashboard',
+        )}
         right={
           meta?.available ? (
             <span className="section-sub mono">
               {meta.code} · {meta.width ?? '--'}x{meta.height ?? '--'} px ·{' '}
-              {meta.png_size_bytes ? `${Math.round(meta.png_size_bytes / 1024)} KB` : '--'} · 產圖 {meta.generated_at ?? '--'}
+              {meta.png_size_bytes ? `${Math.round(meta.png_size_bytes / 1024)} KB` : '--'} · {meta.generated_at ?? '--'}
             </span>
           ) : undefined
         }
@@ -189,13 +205,13 @@ export default function ChartStudio() {
               type="text"
               className="signals-search"
               style={{ width: 170 }}
-              placeholder="輸入代碼 (如 2330, TWII)"
+              placeholder={t('輸入代碼 (如 2330, TWII)', 'Symbol (e.g. 2330, TWII)')}
               value={inputCode}
               onChange={(e) => setInputCode(e.target.value)}
-              aria-label="輸入股票或指數代碼"
+              aria-label={t('輸入股票或指數代碼', 'Enter ticker symbol')}
             />
             <button type="submit" className="btn-primary" disabled={loading} style={{ padding: '7px 14px', fontSize: 13 }}>
-              {loading ? '渲染中...' : '產出量化圖'}
+              {loading ? t('渲染中...', 'Rendering...') : t('產出量化圖', 'Render Chart')}
             </button>
 
             <div style={{ display: 'inline-flex', gap: 4, marginLeft: 4 }}>
@@ -208,7 +224,7 @@ export default function ChartStudio() {
                   disabled={loading}
                   onClick={() => setDays(d)}
                 >
-                  {d}日K
+                  {t(`${d}日K`, `${d}D`)}
                 </button>
               ))}
             </div>
@@ -220,7 +236,7 @@ export default function ChartStudio() {
               disabled={loading}
               onClick={() => setDark((v) => !v)}
             >
-              {dark ? '底稿：深色戰情' : '底稿：淺色出版'}
+              {dark ? t('底稿：深色戰情', 'Canvas: Dark') : t('底稿：淺色出版', 'Canvas: Light')}
             </button>
 
             <button
@@ -230,7 +246,7 @@ export default function ChartStudio() {
               disabled={loading}
               onClick={() => renderChart(activeCode, days, dark, true)}
             >
-              強制重繪
+              {t('強制重繪', 'Force Redraw')}
             </button>
           </form>
 
@@ -241,7 +257,7 @@ export default function ChartStudio() {
               style={{ padding: '6px 12px', fontSize: 12 }}
               onClick={() => setTrack('PNG')}
             >
-              軌道一：2K 實體圖 (PNG)
+              {t('軌道一：2K 實體圖 (PNG)', 'Track 1: 2K PNG')}
             </button>
             <button
               type="button"
@@ -250,7 +266,7 @@ export default function ChartStudio() {
               onClick={() => setTrack('HTML')}
               disabled={!htmlUrl && !loading}
             >
-              軌道二：全息互動圖 (HTML5)
+              {t('軌道二：全息互動圖 (HTML5)', 'Track 2: Interactive HTML5')}
             </button>
             {pngUrl && (
               <button
@@ -259,7 +275,7 @@ export default function ChartStudio() {
                 style={{ padding: '6px 12px', fontSize: 12 }}
                 onClick={handleDownloadPng}
               >
-                下載 2K PNG
+                {t('下載 2K PNG', 'Download PNG')}
               </button>
             )}
             {htmlUrl && (
@@ -269,7 +285,7 @@ export default function ChartStudio() {
                 style={{ padding: '6px 12px', fontSize: 12 }}
                 onClick={handleDownloadHtml}
               >
-                下載互動 HTML
+                {t('下載互動 HTML', 'Download HTML')}
               </button>
             )}
             {(pngUrl || htmlUrl) && (
@@ -279,14 +295,14 @@ export default function ChartStudio() {
                 style={{ padding: '6px 12px', fontSize: 12 }}
                 onClick={handleOpenNewTab}
               >
-                新分頁全螢幕
+                {t('新分頁全螢幕', 'Open Fullscreen')}
               </button>
             )}
           </div>
         </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 12, alignItems: 'center' }}>
-          <span style={{ fontSize: 12, color: 'var(--text-dim)' }}>快速選股：</span>
+          <span style={{ fontSize: 12, color: 'var(--text-dim)' }}>{t('快速選股：', 'Quick Pick:')}</span>
           {quickPickChips.map((item) => (
             <button
               key={item.code}
@@ -363,7 +379,10 @@ export default function ChartStudio() {
               }}
             />
             <div className="mono" style={{ marginTop: 8, fontSize: 11.5, color: 'var(--text-dim)' }}>
-              點擊圖片可開啟全螢幕 2K 原生解析度檢視 · 切換至「軌道二：全息互動圖」可操作十字游標、重錨定 AVWAP 與導出 4K 圖檔
+              {t(
+                '點擊圖片可開啟全螢幕 2K 原生解析度檢視 · 切換至「軌道二：全息互動圖」可操作十字游標、重錨定 AVWAP 與導出 4K 圖檔',
+                'Click image for fullscreen 2K zoom (Esc to close) · Switch to Track 2 for interactive crosshair & AVWAP re-anchoring',
+              )}
             </div>
           </div>
         ) : null}
@@ -396,11 +415,11 @@ export default function ChartStudio() {
             }}
           >
             <span className="mono" style={{ color: 'var(--text-bright)', fontWeight: 700, fontSize: 13 }}>
-              {activeCode} · {meta?.width ?? '--'}x{meta?.height ?? '--'} px · {days}日K
+              {activeCode} · {meta?.width ?? '--'}x{meta?.height ?? '--'} px · {days}D
             </span>
             <div style={{ display: 'flex', gap: 8 }}>
               <button type="button" className="btn-primary" style={{ padding: '5px 12px', fontSize: 12 }} onClick={handleDownloadPng}>
-                下載 2K PNG 原圖
+                {t('下載 2K PNG 原圖', 'Download 2K PNG')}
               </button>
               <button
                 type="button"
@@ -408,7 +427,7 @@ export default function ChartStudio() {
                 style={{ padding: '5px 12px', fontSize: 12 }}
                 onClick={() => setLightboxOpen(false)}
               >
-                關閉
+                {t('關閉', 'Close')}
               </button>
             </div>
           </div>

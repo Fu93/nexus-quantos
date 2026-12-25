@@ -186,6 +186,24 @@ export interface DataHealth {
   fundamentals?: DataHealthComponent | null;
 }
 
+export interface MlModelProvenance {
+  meta_present?: boolean | null;
+  meta_path?: string | null;
+  cv_method?: string | null;
+  train_start?: string | null;
+  train_end?: string | null;
+  trained_at_utc?: string | null;
+  n_samples?: number | null;
+  oos_rank_ic_mean?: number | null;
+  oos_rank_ic_std?: number | null;
+  feature_schema_count?: number | null;
+  model_sha256?: string | null;
+  integrity_ok?: boolean | null;
+  age_days?: number | null;
+  stale_warning?: boolean | null;
+  warning?: string | null;
+}
+
 export interface HealthData {
   status?: string | null;
   data_health_status?: string | null;
@@ -193,6 +211,8 @@ export interface HealthData {
   price_cache_time: string;
   price_cache_count: number;
   ml_model_status: string;
+  ml_model_available?: boolean | null;
+  ml_model_provenance?: MlModelProvenance | null;
   db_status: string;
   pipeline_last_run: string;
   pipeline_status: string;
@@ -422,4 +442,98 @@ export interface CryptoSignalsResponse {
   reason?: string | null;
   error?: string | null;
   signals?: CryptoSignalItem[] | null;
+}
+
+// ── v1.2.0 Global MarketSpec, OMS Audit Journal & HRP Portfolio Optimizer ──
+export interface MarketSpecItem {
+  code: string;
+  name: string;
+  currency: string;
+  lot_size?: number | null;
+  commission_rate?: number | null;
+  min_commission?: number | null;
+  buy_tax_rate?: number | null;
+  sell_tax_rate?: number | null;
+  etf_sell_tax_rate?: number | null;
+  day_trade_sell_tax_rate?: number | null;
+  ptm_levy_threshold?: number | null;
+  ptm_levy_amount?: number | null;
+  finra_taf_per_share?: number | null;
+  settlement_days?: number | null;
+}
+
+export interface FrictionQuoteData {
+  market: string;
+  currency: string;
+  notional: number;
+  commission: number;
+  tax: number;
+  levy: number;
+  total_statutory_cost: number;
+  statutory_bps: number;
+  tick_size: number;
+  snapped_price: number;
+  slippage?: number | null;
+  total_friction?: number | null;
+  friction_bps?: number | null;
+}
+
+export interface OmsAuditEvent {
+  seq: number;
+  timestamp_utc: string;
+  event_type: string;
+  order_id: string;
+  symbol: string;
+  action: string;
+  quantity: number;
+  price: number;
+  cash_after: number;
+  realized_pnl_after: number;
+  deficit_after?: number | null;
+  reason?: string | null;
+  prev_hash?: string | null;
+  entry_hash?: string | null;
+}
+
+export interface OmsAuditJournalData {
+  chain_valid: boolean;
+  verdict: string;
+  total_events: number;
+  retained_events?: number | null;
+  fills?: number | null;
+  rejections?: number | null;
+  cancellations?: number | null;
+  forced_liquidations?: number | null;
+  persisted?: boolean | null;
+  head_hash?: string | null;
+  recent_events?: OmsAuditEvent[] | null;
+}
+
+export interface HrpComparisonData {
+  solver?: string | null;
+  linkage?: string | null;
+  ordered_symbols?: string[] | null;
+  weights: Record<string, number>;
+  cash_weight?: number | null;
+  annual_volatility_pct?: number | null;
+  diversification_ratio?: number | null;
+  herfindahl_index?: number | null;
+  effective_n?: number | null;
+}
+
+export interface PortfolioOptimizeResponse {
+  status: string;
+  objective: string;
+  solver?: string | null;
+  weights: Record<string, number>;
+  cash_weight?: number | null;
+  expected_annual_return_pct?: number | null;
+  annual_volatility_pct?: number | null;
+  sharpe_ratio?: number | null;
+  sector_map?: Record<string, string> | null;
+  sector_allocations?: Record<string, number> | null;
+  max_sector_weight_limit?: number | null;
+  max_single_weight_limit?: number | null;
+  hrp_comparison?: HrpComparisonData | null;
+  diagnostics?: string[] | null;
 }

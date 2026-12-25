@@ -112,10 +112,11 @@ jobs:
           cache: "npm"
           cache-dependency-path: frontend/app/package-lock.json
 
-      - name: Install & Build React 19 Command Center
+      - name: Install, Test & Build React 19 Command Center
         working-directory: frontend/app
         run: |
           npm ci --no-audit --no-fund
+          npm test
           npm run build
 
   test:

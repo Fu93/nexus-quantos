@@ -1,21 +1,25 @@
 import { lazy, Suspense } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { useLocale } from '../i18n/useLocale';
 
 const CommandCenter = lazy(() => import('./CommandCenter'));
 const Health = lazy(() => import('./Health'));
 
 export type OpsTab = 'command' | 'health';
 
-const TABS: { id: OpsTab; label: string }[] = [
-  { id: 'command', label: '任務排程與即時日誌' },
-  { id: 'health', label: '系統與資料鏈健康度' },
-];
+const TAB_IDS: OpsTab[] = ['command', 'health'];
 
 export default function OpsHub({ defaultTab = 'command' }: { defaultTab?: OpsTab }) {
+  const { t } = useLocale();
   const [searchParams, setSearchParams] = useSearchParams();
   const rawTab = searchParams.get('tab') as OpsTab | null;
   const activeTab: OpsTab =
-    rawTab && TABS.some((t) => t.id === rawTab) ? rawTab : defaultTab;
+    rawTab && TAB_IDS.includes(rawTab) ? rawTab : defaultTab;
+
+  const tabs: { id: OpsTab; label: string }[] = [
+    { id: 'command', label: t('任務排程與即時日誌', 'Task Runner & Live Logs') },
+    { id: 'health', label: t('系統與資料鏈健康度', 'System, ML & Data Health') },
+  ];
 
   const selectTab = (id: OpsTab) => {
     setSearchParams({ tab: id }, { replace: true });
@@ -23,21 +27,21 @@ export default function OpsHub({ defaultTab = 'command' }: { defaultTab?: OpsTab
 
   return (
     <div>
-      <div className="subtabs-bar" role="tablist" aria-label="系統維運子分頁">
-        {TABS.map((t) => (
+      <div className="subtabs-bar" role="tablist" aria-label={t('系統維運子分頁', 'System Ops tabs')}>
+        {tabs.map((tab) => (
           <button
-            key={t.id}
+            key={tab.id}
             type="button"
             role="tab"
-            aria-selected={activeTab === t.id}
-            className={`subtab-btn${activeTab === t.id ? ' active' : ''}`}
-            onClick={() => selectTab(t.id)}
+            aria-selected={activeTab === tab.id}
+            className={`subtab-btn${activeTab === tab.id ? ' active' : ''}`}
+            onClick={() => selectTab(tab.id)}
           >
-            {t.label}
+            {tab.label}
           </button>
         ))}
       </div>
-      <Suspense fallback={<div className="loading-placeholder">載入中...</div>}>
+      <Suspense fallback={<div className="loading-placeholder">{t('載入中...', 'Loading...')}</div>}>
         {activeTab === 'command' && <CommandCenter />}
         {activeTab === 'health' && <Health />}
       </Suspense>

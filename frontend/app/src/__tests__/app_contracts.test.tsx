@@ -1,0 +1,257 @@
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import * as sch from '../api/schemas';
+import { LocaleProvider } from '../i18n/useLocale';
+import { ThemeProvider } from '../theme/useTheme';
+import { ToastProvider } from '../components/Toast';
+import StatusBar from '../components/StatusBar';
+import NavBar from '../components/NavBar';
+import Health from '../pages/Health';
+import Execution from '../pages/Execution';
+
+vi.mock('../store/DataProvider', () => {
+  const mockData = {
+    overview: { regime: { regime: 'bull' }, exposure: 100, twse_close: 23500, twse_change: 1.2 },
+    signals: [],
+    signalsMeta: null,
+    health: {
+      status: 'ok',
+      data_health_status: 'ok',
+      data_health: {
+        status: 'ok',
+        ok: true,
+        degraded: false,
+        stale: false,
+        daily_chain: { status: 'ok' },
+        fundamentals: { status: 'ok', both_covered: 12, universe_size: 12, coverage_pct: 100 },
+      },
+      price_cache_time: '2026-12-25 14:30',
+      price_cache_count: 1200,
+      ml_model_status: 'Loaded',
+      ml_model_available: true,
+      ml_model_provenance: {
+        meta_present: true,
+        cv_method: 'CombinatorialPurgedCV',
+        train_start: '2025-11-26',
+        train_end: '2026-12-07',
+        oos_rank_ic_mean: 0.0425,
+        model_sha256: 'a'.repeat(64),
+        integrity_ok: true,
+        age_days: 5,
+        stale_warning: false,
+        warning: null,
+      },
+      db_status: 'connected',
+      pipeline_last_run: '2026-12-25',
+      pipeline_status: 'completed',
+      pipeline_regime: 'bull',
+      pipeline_universe_size: 12,
+      pipeline_signal_count: 3,
+      pytest: { ok: true, running: false, passed: 1168, failed: 0, total: 1168, last_run: '2026-12-25' },
+    },
+    performance: null,
+    execution: [],
+    execStats: null,
+    pipelineRuns: [],
+    walkforward: null,
+    factors: null,
+    stratHealth: null,
+    factorExposure: null,
+    schedules: [
+      {
+        task: 'daily_pipeline',
+        label: 'Daily Market Pipeline',
+        state: 'Ready',
+        last_run: '2026-12-25 16:30',
+        next_run: '2026-12-26 16:30',
+      },
+    ],
+    lastUpdated: new Date('2026-12-25T14:30:00Z'),
+    succeededCount: 5,
+    failedEndpoints: [],
+  };
+  return {
+    useData: () => ({ data: mockData, refresh: vi.fn().mockResolvedValue({ succeededCount: 5 }), ensureSlice: vi.fn() }),
+    useTrustState: () => ({
+      problems: [],
+      ok: true,
+      unknown: false,
+      circuitBreakerTriggered: false,
+      demoMode: { isDemo: false, asOfDate: null },
+    }),
+    useRealtimeMarket: () => ({ data: null }),
+  };
+});
+
+vi.mock('../api/client', () => ({
+  api: {
+    unifiedPortfolio: vi.fn().mockResolvedValue({ status: 'DATA_UNAVAILABLE', message: 'Offline test' }),
+    cryptoSignals: vi.fn().mockResolvedValue({ status: 'success', signals: [] }),
+    marketSpecs: vi.fn().mockResolvedValue([
+      { code: 'TWSE', name: 'Taiwan Stock Exchange', currency: 'TWD' },
+      { code: 'LSE', name: 'London Stock Exchange', currency: 'GBP' },
+      { code: 'US', name: 'US Equities', currency: 'USD' },
+      { code: 'BINANCE_PERP', name: 'Binance USDT-M Perp', currency: 'USDT' },
+    ]),
+    frictionQuote: vi.fn().mockResolvedValue({
+      market: 'LSE',
+      currency: 'GBP',
+      notional: 100000,
+      commission: 50,
+      tax: 500,
+      levy: 1,
+      total_statutory_cost: 551,
+      statutory_bps: 55.1,
+      tick_size: 0.01,
+      snapped_price: 25,
+      slippage: 12.5,
+      total_friction: 563.5,
+      friction_bps: 56.35,
+    }),
+    omsAuditJournal: vi.fn().mockResolvedValue({
+      chain_valid: true,
+      verdict: 'VERIFIED_3_EVENTS',
+      total_events: 3,
+      retained_events: 3,
+      fills: 2,
+      rejections: 1,
+      cancellations: 0,
+      forced_liquidations: 0,
+      head_hash: '6c5b70cd164f9126000000000000000000000000000000000000000000000000',
+      recent_events: [
+        {
+          seq: 1,
+          timestamp_utc: '2026-12-25T10:00:00Z',
+          event_type: 'ORDER_FILLED',
+          order_id: 'TW-OMS-1',
+          symbol: '2330',
+          action: 'BUY',
+          quantity: 1000,
+          price: 1000,
+          cash_after: 8999145,
+          realized_pnl_after: 0,
+          entry_hash: '6c5b70cd164f9126',
+        },
+      ],
+    }),
+    optimizePortfolio: vi.fn().mockResolvedValue({ data: null }),
+    execution: vi.fn().mockResolvedValue([]),
+  },
+  withStreamAuth: (u: string) => u,
+}));
+
+function renderEn(ui: React.ReactElement) {
+  window.history.replaceState(null, '', '/?lang=en');
+  return render(
+    <MemoryRouter>
+      <ThemeProvider>
+        <LocaleProvider>
+          <ToastProvider>{ui}</ToastProvider>
+        </LocaleProvider>
+      </ThemeProvider>
+    </MemoryRouter>,
+  );
+}
+
+describe('v1.2.0 Zod Schema Contracts', () => {
+  it('validates HealthSchema with Purged-CV ml_model_provenance', () => {
+    const parsed = sch.HealthSchema.safeParse({
+      status: 'ok',
+      ml_model_status: 'Loaded',
+      ml_model_available: true,
+      ml_model_provenance: {
+        meta_present: true,
+        cv_method: 'CombinatorialPurgedCV',
+        oos_rank_ic_mean: 0.041,
+        integrity_ok: true,
+        stale_warning: false,
+      },
+    });
+    expect(parsed.success).toBe(true);
+  });
+
+  it('validates FrictionQuote, OmsAuditJournal & PortfolioOptimizeResponse with hrp_comparison', () => {
+    expect(
+      sch.FrictionQuoteSchema.safeParse({
+        market: 'LSE',
+        currency: 'GBP',
+        notional: 100000,
+        commission: 50,
+        tax: 500,
+        levy: 1,
+        total_statutory_cost: 551,
+        statutory_bps: 55.1,
+        tick_size: 0.01,
+        snapped_price: 25,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      sch.OmsAuditJournalSchema.safeParse({
+        chain_valid: true,
+        verdict: 'VERIFIED_3_EVENTS',
+        total_events: 3,
+        head_hash: '0'.repeat(64),
+        recent_events: [],
+      }).success,
+    ).toBe(true);
+
+    expect(
+      sch.PortfolioOptimizeResponseSchema.safeParse({
+        status: 'success',
+        objective: 'HRP',
+        solver: 'hrp_scipy_single',
+        weights: { '2330': 0.4, '2454': 0.6 },
+        cash_weight: 0.0,
+        hrp_comparison: {
+          weights: { '2330': 0.4, '2454': 0.6 },
+          annual_volatility_pct: 28.9,
+          diversification_ratio: 1.46,
+          herfindahl_index: 0.22,
+          effective_n: 4.55,
+        },
+      }).success,
+    ).toBe(true);
+  });
+});
+
+describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it('renders StatusBar & NavBar with v1.2.0 version and English labels under ?lang=en', () => {
+    const { container } = renderEn(
+      <>
+        <StatusBar />
+        <NavBar />
+      </>,
+    );
+    expect(screen.getByText('v1.2.0')).toBeTruthy();
+    expect(screen.getByText(/COMMAND CENTER/i)).toBeTruthy();
+    expect(screen.getByText('TWSE: Red=Up')).toBeTruthy();
+    // Toggle button label '[繁中]' is expected; everything else in chrome is English
+    const textWithoutToggle = (container.textContent || '').replace('[繁中]', '');
+    expect(textWithoutToggle).not.toMatch(/[\u4e00-\u9fff]/);
+  });
+
+  it('renders ML Provenance card and Registered Schedules table in Health under ?lang=en', () => {
+    const { container } = renderEn(<Health />);
+    expect(screen.getByText(/ML Model Provenance/i)).toBeTruthy();
+    expect(screen.getByText('PROVENANCE_OK')).toBeTruthy();
+    expect(screen.getByText(/CombinatorialPurgedCV/i)).toBeTruthy();
+    expect(screen.getByText('Daily Market Pipeline')).toBeTruthy();
+    expect(container.textContent || '').not.toMatch(/[\u4e00-\u9fff]/);
+  });
+
+  it('renders BL/HRP Lab, Global MarketSpec Friction (LSE SDRT) & OMS SHA-256 Audit Journal in Execution under ?lang=en', async () => {
+    const { container } = renderEn(<Execution />);
+    expect(screen.getByText(/Portfolio Optimizer Lab: BL \/ SLSQP vs HRP/i)).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByText('CHAIN_VALID')).toBeTruthy();
+      expect(screen.getByText(/55\.10 bps/)).toBeTruthy();
+    });
+    expect(container.textContent || '').not.toMatch(/[\u4e00-\u9fff]/);
+  });
+});

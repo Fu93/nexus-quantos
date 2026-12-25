@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from 'react';
+import { useLocale } from '../i18n/useLocale';
 
 /** Toast 類型：success / error / info / warning */
 export type ToastType = 'success' | 'error' | 'info' | 'warning';
@@ -32,11 +33,12 @@ export function useToast(): ToastContextValue {
 const TOAST_DURATION = 3000;
 
 export function ToastProvider({ children }: { children: ReactNode }) {
+  const { t } = useLocale();
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const idRef = useRef(0);
 
   const remove = useCallback((id: number) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
+    setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
   const show = useCallback((message: string, type: ToastType = 'info') => {
@@ -56,22 +58,22 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={value}>
       {children}
-      <div className="toast-container" role="region" aria-label="通知">
-        {toasts.map((t) => (
-          <div key={t.id} className={`toast toast-${t.type}`} role="alert">
+      <div className="toast-container" role="region" aria-label={t('通知', 'Notifications')}>
+        {toasts.map((item) => (
+          <div key={item.id} className={`toast toast-${item.type}`} role="alert">
             <span className="toast-icon" aria-hidden="true">
-              {t.type === 'success' && '[OK]'}
-              {t.type === 'error' && '[FAIL]'}
-              {t.type === 'warning' && '[警告]'}
-              {t.type === 'info' && '[資訊]'}
+              {item.type === 'success' && '[OK]'}
+              {item.type === 'error' && '[FAIL]'}
+              {item.type === 'warning' && t('[警告]', '[WARN]')}
+              {item.type === 'info' && t('[資訊]', '[INFO]')}
             </span>
-            <span className="toast-msg">{t.message}</span>
+            <span className="toast-msg">{item.message}</span>
             <button
               className="toast-close"
-              onClick={() => remove(t.id)}
-              aria-label="關閉通知"
+              onClick={() => remove(item.id)}
+              aria-label={t('關閉通知', 'Dismiss notification')}
             >
-              關閉
+              {t('關閉', 'Close')}
             </button>
           </div>
         ))}

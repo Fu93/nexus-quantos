@@ -1,25 +1,10 @@
 import { useEffect } from 'react';
 import { useData } from '../store/DataProvider';
+import { useLocale } from '../i18n/useLocale';
 import { Card, SectionHead } from '../components/primitives';
-import type { DataHealthComponent } from '../api/types';
+import type { DataHealthComponent, HealthData } from '../api/types';
 
 type HealthTone = 'ok' | 'warn' | 'crit';
-
-const STATUS_LABELS: Record<string, string> = {
-  ok: '正常',
-  complete: '完整',
-  partial: '部分',
-  stale: '過期',
-  degraded: '降級',
-  error: '錯誤',
-  unavailable: '不可用',
-  unknown: '未知',
-};
-
-function statusLabel(status?: string | null): string {
-  if (!status) return '未知';
-  return STATUS_LABELS[status] ?? status;
-}
 
 function toneFor(status?: string | null): HealthTone {
   if (status === 'ok' || status === 'complete') return 'ok';
@@ -33,26 +18,43 @@ function toneColor(tone: HealthTone): string {
   return 'var(--warn)';
 }
 
-function visibleReason(component: DataHealthComponent | null | undefined, status: string): string | null {
-  if (!component) return '未回報';
-  if (status === 'ok') return null;
-  return component.reason || `狀態 ${status}`;
-}
-
-/** 根據 pytest 狀態回傳對應的 CSS 變數 token */
-function pulseToken(h?: any): { cls: string; label: string } {
-  if (!h?.pytest) return { cls: 'var(--text-mid)', label: '載入中' };
-  const p = h.pytest;
-  if (p.running) return { cls: 'var(--warn)', label: '執行中' };
-  if (p.ok) return { cls: 'var(--ok)', label: `通過 ${p.passed}/${p.total}` };
-  return { cls: 'var(--crit)', label: `失敗 ${p.failed}/${p.total}` };
-}
-
 export default function Health() {
   const { data, ensureSlice } = useData();
+  const { t } = useLocale();
+
   useEffect(() => {
     ensureSlice('schedules');
   }, [ensureSlice]);
+
+  const statusLabel = (status?: string | null): string => {
+    const map: Record<string, string> = {
+      ok: t('正常', 'OK'),
+      complete: t('完整', 'Complete'),
+      partial: t('部分', 'Partial'),
+      stale: t('過期', 'Stale'),
+      degraded: t('降級', 'Degraded'),
+      error: t('錯誤', 'Error'),
+      unavailable: t('不可用', 'Unavailable'),
+      unknown: t('未知', 'Unknown'),
+    };
+    if (!status) return map.unknown;
+    return map[status] ?? status;
+  };
+
+  const visibleReason = (component: DataHealthComponent | null | undefined, status: string): string | null => {
+    if (!component) return t('未回報', 'Not reported');
+    if (status === 'ok') return null;
+    return component.reason || t(`狀態 ${status}`, `Status: ${status}`);
+  };
+
+  const pulseToken = (h?: HealthData | null): { cls: string; label: string } => {
+    if (!h?.pytest) return { cls: 'var(--text-mid)', label: t('載入中', 'Loading') };
+    const p = h.pytest;
+    if (p.running) return { cls: 'var(--warn)', label: t('執行中', 'Running') };
+    if (p.ok) return { cls: 'var(--ok)', label: t(`通過 ${p.passed}/${p.total}`, `Pass ${p.passed}/${p.total}`) };
+    return { cls: 'var(--crit)', label: t(`失敗 ${p.failed}/${p.total}`, `Fail ${p.failed}/${p.total}`) };
+  };
+
   const h = data.health;
   const pt = pulseToken(h);
 
@@ -61,30 +63,37 @@ export default function Health() {
   const fund = dh?.fundamentals;
   const chainStatus = chain?.status ?? 'unknown';
   const fundStatus = fund?.status ?? 'unknown';
-  // Fail closed: if the aggregate says ok but a component is not, show degraded.
   const overallStatus = !h || !dh
     ? 'unknown'
     : (dh.status === 'ok' && (dh.stale || chainStatus !== 'ok' || fundStatus !== 'ok'))
       ? 'degraded'
       : (dh.status ?? 'unknown');
   const overallTone = toneFor(overallStatus);
-  const overallReason = h && !dh ? '後端未提供 data_health；不得視為正常' : null;
+  const overallReason = h && !dh
+    ? t('後端未提供 data_health；不得視為正常', 'Backend omitted data_health; fail-closed unknown')
+    : null;
   const chainReason = visibleReason(chain, chainStatus);
   const fundReason = visibleReason(fund, fundStatus);
   const fundCoverage = fund?.both_covered != null && fund?.universe_size != null
     ? `${fund.both_covered}/${fund.universe_size} (${fund.coverage_pct != null ? fund.coverage_pct : '?'}%)`
     : null;
 
+  const prov = h?.ml_model_provenance;
+  const schedules = data.schedules ?? [];
+
   return (
     <div className="view">
-      <SectionHead title="基礎維護與營運狀態" sub="系統環境與排程追蹤" />
+      <SectionHead
+        title={t('基礎維護與營運狀態', 'Infrastructure & Data Chain Health')}
+        sub={t('系統環境、ML 模型血統稽核與排程追蹤', 'Runtime telemetry, Purged-CV ML provenance & scheduler')}
+      />
 
       <Card style={{ marginBottom: 18 }}>
-        <div className="card-title">CI/CD Pipeline (pytest 真實執行)</div>
+        <div className="card-title">{t('CI/CD Pipeline (pytest 真實執行)', 'CI/CD Pipeline (Live Pytest Probe)')}</div>
         <div
           id="health-pytest-pulses"
           role="status"
-          aria-label={`最近 pytest 狀態：${pt.label}`}
+          aria-label={t(`最近 pytest 狀態：${pt.label}`, `Latest pytest status: ${pt.label}`)}
           style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}
         >
           <span
@@ -115,47 +124,96 @@ export default function Health() {
           <span className="kpi-note" style={{ marginTop: 0 }}>
             {h?.pytest
               ? h.pytest.running
-                ? (h.pytest.detail ?? 'pytest 執行中...')
+                ? (h.pytest.detail ?? t('pytest 執行中...', 'pytest running...'))
                 : h.pytest.ok
-                  ? `最近執行：${h.pytest.last_run}`
-                  : `${h.pytest.failed} 失敗 / ${h.pytest.passed} 通過 (${h.pytest.last_run}) — ${h.pytest.detail ?? ''}`
-              : '載入中...'}
+                  ? t(`最近執行：${h.pytest.last_run}`, `Last run: ${h.pytest.last_run}`)
+                  : `${h.pytest.failed} ${t('失敗', 'failed')} / ${h.pytest.passed} ${t('通過', 'passed')} (${h.pytest.last_run}) — ${h.pytest.detail ?? ''}`
+              : t('載入中...', 'Loading...')}
           </span>
         </div>
       </Card>
 
-      <Card>
-        <div className="card-title">資料來源與管線狀態 (Data Freshness)</div>
-        <div className="fresh-row">
-          <span className="tbl">price_cache 最新</span>
-          <span className="date">{h?.price_cache_time ?? '載入中...'}</span>
-        </div>
-        <div className="fresh-row">
-          <span className="tbl">price_cache 檔數</span>
+      {/* v1.2.0 Pillar 6D: ML Model Provenance & Drift Guard */}
+      <Card style={{ marginBottom: 18 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+          <div className="card-title" style={{ marginBottom: 0 }}>
+            {t('ML 模型血統與漂移守門 (Purged-CV Provenance)', 'ML Model Provenance & Drift Guard (Purged-CV)')}
+          </div>
           <span
-            className={`date ${
-              (h?.price_cache_count ?? 0) > 1000 ? 'ok' : 'warn'
-            }`}
+            className={`badge ${prov && !prov.stale_warning && prov.meta_present ? 'long' : 'short'}`}
+            style={{
+              color: prov && !prov.stale_warning && prov.meta_present ? 'var(--ok)' : 'var(--warn)',
+              borderColor: prov && !prov.stale_warning && prov.meta_present ? 'var(--ok)' : 'var(--warn)',
+            }}
           >
-            {h?.price_cache_count ? `${h.price_cache_count} 檔` : '載入中...'}
+            {!prov
+              ? t('未回報', 'UNREPORTED')
+              : prov.stale_warning
+                ? t('需重訓 / 血統缺失', 'STALE / UNVERIFIED')
+                : t('血統已驗章', 'PROVENANCE_OK')}
           </span>
         </div>
         <div className="fresh-row">
-          <span className="tbl">ML 模型狀態</span>
+          <span className="tbl">{t('推論引擎狀態', 'Model Capability')}</span>
           <span className={`date ${h?.ml_model_status === 'Loaded' ? 'ok' : 'warn'}`}>
-            {h?.ml_model_status ?? '載入中...'}
+            {h?.ml_model_status ?? t('載入中...', 'Loading...')}
           </span>
         </div>
         <div className="fresh-row">
-          <span className="tbl">DB 連線</span>
+          <span className="tbl">{t('交叉驗證方法 / 訓練區間', 'CV Method / Train Window')}</span>
+          <span className="date mono">
+            {prov?.meta_present
+              ? `${prov.cv_method ?? 'CPCV'} (${prov.train_start ?? '?'} -> ${prov.train_end ?? '?'})`
+              : t('尚未建立 sidecar 血統檔', 'No sidecar .meta.json recorded')}
+          </span>
+        </div>
+        <div className="fresh-row">
+          <span className="tbl">{t('樣本外 Rank IC / 模型齡期', 'OOS Rank IC / Model Age')}</span>
+          <span className="date mono">
+            {prov?.meta_present
+              ? `${prov.oos_rank_ic_mean != null ? prov.oos_rank_ic_mean.toFixed(4) : '--'} / ${prov.age_days != null ? `${prov.age_days}d` : '--'}`
+              : '--'}
+          </span>
+        </div>
+        <div className="fresh-row">
+          <span className="tbl">{t('產物 SHA-256 校驗', 'Artifact SHA-256 Integrity')}</span>
+          <span
+            className={`date mono ${prov?.integrity_ok === true ? 'ok' : prov?.integrity_ok === false ? 'crit' : 'warn'}`}
+          >
+            {prov?.model_sha256
+              ? `${prov.model_sha256.slice(0, 16)}... (${prov.integrity_ok === true ? 'VERIFIED' : prov.integrity_ok === false ? 'MISMATCH' : 'UNCHECKED'})`
+              : t('尚未校驗', 'Unverified')}
+          </span>
+        </div>
+        {prov?.warning && (
+          <div className="kpi-note mono" style={{ color: 'var(--warn)', marginTop: 8 }}>
+            [!] {prov.warning}
+          </div>
+        )}
+      </Card>
+
+      <Card style={{ marginBottom: 18 }}>
+        <div className="card-title">{t('資料來源與管線狀態 (Data Freshness)', 'Data Sources & Pipeline Freshness')}</div>
+        <div className="fresh-row">
+          <span className="tbl">{t('price_cache 最新', 'price_cache Latest')}</span>
+          <span className="date">{h?.price_cache_time ?? t('載入中...', 'Loading...')}</span>
+        </div>
+        <div className="fresh-row">
+          <span className="tbl">{t('price_cache 檔數', 'price_cache Files')}</span>
+          <span className={`date ${(h?.price_cache_count ?? 0) > 1000 ? 'ok' : 'warn'}`}>
+            {h?.price_cache_count ? `${h.price_cache_count}` : t('載入中...', 'Loading...')}
+          </span>
+        </div>
+        <div className="fresh-row">
+          <span className="tbl">{t('DB 連線', 'Database Connection')}</span>
           <span className={`date ${h?.db_status === 'connected' ? 'ok' : 'crit'}`}>
-            {h?.db_status ?? '載入中...'}
+            {h?.db_status ?? t('載入中...', 'Loading...')}
           </span>
         </div>
         <div className="fresh-row" style={{ marginTop: 12 }}>
-          <span className="tbl">資料健康</span>
+          <span className="tbl">{t('資料健康', 'Overall Data Health')}</span>
           <span id="health-data-overall" className="date" style={{ color: toneColor(overallTone), fontWeight: 600 }}>
-            {h ? statusLabel(overallStatus) : '載入中...'}
+            {h ? statusLabel(overallStatus) : t('載入中...', 'Loading...')}
           </span>
         </div>
         {overallReason && (
@@ -164,9 +222,9 @@ export default function Health() {
           </div>
         )}
         <div className="fresh-row">
-          <span className="tbl">每日資料鏈</span>
+          <span className="tbl">{t('每日資料鏈', 'Daily Data Chain')}</span>
           <span id="health-data-chain-status" className="date" style={{ color: toneColor(toneFor(chainStatus)), fontWeight: 600 }}>
-            {h ? statusLabel(chainStatus) : '載入中...'}
+            {h ? statusLabel(chainStatus) : t('載入中...', 'Loading...')}
           </span>
         </div>
         {chainReason && (
@@ -175,23 +233,23 @@ export default function Health() {
           </div>
         )}
         <div className="fresh-row">
-          <span className="tbl">基本面覆蓋</span>
+          <span className="tbl">{t('基本面覆蓋', 'Fundamentals Coverage')}</span>
           <span id="health-data-fundamentals-status" className="date" style={{ color: toneColor(toneFor(fundStatus)), fontWeight: 600 }}>
-            {h ? statusLabel(fundStatus) : '載入中...'}
+            {h ? statusLabel(fundStatus) : t('載入中...', 'Loading...')}
           </span>
         </div>
         {(fundCoverage || fundReason) && (
           <div id="health-data-fundamentals-reason" className="kpi-note" style={{ fontFamily: 'var(--mono)', lineHeight: 1.6 }}>
-            {fundCoverage && <div>{`覆蓋 ${fundCoverage}`}</div>}
+            {fundCoverage && <div>{t(`覆蓋 ${fundCoverage}`, `Coverage: ${fundCoverage}`)}</div>}
             {fundReason && <div>{fundReason}</div>}
           </div>
         )}
         <div className="fresh-row" style={{ marginTop: 12 }}>
-          <span className="tbl" style={{ color: 'var(--text-mid)' }}>管線最後執行</span>
-          <span className="date" style={{ color: 'var(--text-mid)' }}>{h?.pipeline_last_run ?? '載入中...'}</span>
+          <span className="tbl" style={{ color: 'var(--text-mid)' }}>{t('管線最後執行', 'Last Pipeline Run')}</span>
+          <span className="date" style={{ color: 'var(--text-mid)' }}>{h?.pipeline_last_run ?? t('載入中...', 'Loading...')}</span>
         </div>
         <div className="fresh-row">
-          <span className="tbl">管線狀態</span>
+          <span className="tbl">{t('管線狀態', 'Pipeline Status')}</span>
           <span
             className={`date ${
               h?.pipeline_status === 'completed'
@@ -201,11 +259,11 @@ export default function Health() {
                   : ''
             }`}
           >
-            {h?.pipeline_status ?? '載入中...'}
+            {h?.pipeline_status ?? t('載入中...', 'Loading...')}
           </span>
         </div>
         <div className="fresh-row">
-          <span className="tbl">執行當日大盤</span>
+          <span className="tbl">{t('執行當日大盤', 'Run-Day Regime')}</span>
           <span
             className={`date ${
               h?.pipeline_regime === 'bull'
@@ -215,26 +273,60 @@ export default function Health() {
                   : 'warn'
             }`}
           >
-            {h?.pipeline_regime ?? '載入中...'}
+            {h?.pipeline_regime ?? t('載入中...', 'Loading...')}
           </span>
         </div>
         <div className="fresh-row">
-          <span className="tbl">選股宇宙大小</span>
-          <span className="date">
-            {h?.pipeline_universe_size != null ? `${h.pipeline_universe_size} 檔` : '0 檔'}
-          </span>
+          <span className="tbl">{t('選股宇宙大小', 'Universe Size')}</span>
+          <span className="date mono">{h?.pipeline_universe_size ?? 0}</span>
         </div>
         <div className="fresh-row">
-          <span className="tbl">發出訊號數</span>
-          <span
-            className={`date ${
-              (h?.pipeline_signal_count ?? 0) > 0 ? 'ok' : ''
-            }`}
-          >
-            {h?.pipeline_signal_count != null ? `${h.pipeline_signal_count} 檔` : '0 檔'}
+          <span className="tbl">{t('發出訊號數', 'Emitted Signals')}</span>
+          <span className={`date mono ${(h?.pipeline_signal_count ?? 0) > 0 ? 'ok' : ''}`}>
+            {h?.pipeline_signal_count ?? 0}
           </span>
         </div>
       </Card>
+
+      {/* Registered OS / Cron Schedules Table (previously fetched by ensureSlice('schedules') but unrendered) */}
+      <div className="table-card">
+        <div className="card-title" style={{ padding: '16px 20px 12px', marginBottom: 0 }}>
+          {t('系統自動化排程追蹤 (Registered Schedules)', 'Registered Automation Schedules')} ({schedules.length})
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>{t('排程任務', 'Task')}</th>
+              <th>{t('名稱', 'Label')}</th>
+              <th>{t('狀態', 'State')}</th>
+              <th>{t('上次執行', 'Last Run')}</th>
+              <th>{t('下次執行', 'Next Run')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {schedules.length > 0 ? (
+              schedules.map((sc) => (
+                <tr key={sc.task}>
+                  <td className="mono">{sc.task}</td>
+                  <td>{sc.label}</td>
+                  <td className="mono">{sc.state ?? '--'}</td>
+                  <td className="mono">{sc.last_run ?? '--'}</td>
+                  <td className="mono">{sc.next_run ?? '--'}</td>
+                </tr>
+              ))
+            ) : (
+              <tr>
+                <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-dim)', padding: 16, fontSize: 12 }}>
+                  {t(
+                    '尚未在本機作業系統註冊背景排程（可使用 python cron_runner.py 手動啟動）',
+                    'No OS-level background schedules registered (run python cron_runner.py manually)',
+                  )}
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

@@ -3,11 +3,13 @@ import { useData } from '../store/DataProvider';
 import { Card, SectionHead } from '../components/primitives';
 import EChart from '../components/EChart';
 import { useTheme, getChartThemeColors } from '../theme/useTheme';
+import { useLocale } from '../i18n/useLocale';
 import type { EChartsOption, SeriesOption } from 'echarts';
 import type { EquityPoint } from '../api/types';
 
 function EquityChart({ curve }: { curve: EquityPoint[] }) {
   const { theme } = useTheme();
+  const { t } = useLocale();
   const colors = useMemo(() => getChartThemeColors(theme), [theme]);
 
   const option = useMemo<EChartsOption | null>(() => {
@@ -17,10 +19,12 @@ function EquityChart({ curve }: { curve: EquityPoint[] }) {
     const benchmarks = curve.map((c) => c.benchmark);
     const hasStrat = curve.some((c) => c.strategy !== null && c.strategy !== undefined);
     const strategies = hasStrat ? curve.map((c) => (c.strategy != null ? c.strategy : null)) : [];
+    const bmName = t('TAIEX 累積報酬 (%)', 'TAIEX Cum. Return (%)');
+    const stName = t('策略真實淨值', 'Strategy Realized NAV');
 
     const seriesList: SeriesOption[] = [
       {
-        name: 'TAIEX 累積報酬 (%)',
+        name: bmName,
         type: 'line',
         data: benchmarks,
         smooth: true,
@@ -45,7 +49,7 @@ function EquityChart({ curve }: { curve: EquityPoint[] }) {
 
     if (hasStrat) {
       seriesList.push({
-        name: '策略真實淨值',
+        name: stName,
         type: 'line',
         data: strategies,
         smooth: true,
@@ -79,7 +83,7 @@ function EquityChart({ curve }: { curve: EquityPoint[] }) {
         valueFormatter: (val: unknown) => (val != null ? Number(val).toFixed(2) : '--'),
       },
       legend: {
-        data: hasStrat ? ['TAIEX 累積報酬 (%)', '策略真實淨值'] : ['TAIEX 累積報酬 (%)'],
+        data: hasStrat ? [bmName, stName] : [bmName],
         textStyle: { color: colors.legendText, fontSize: 12 },
         top: 0,
       },
@@ -99,10 +103,10 @@ function EquityChart({ curve }: { curve: EquityPoint[] }) {
       },
       series: seriesList,
     };
-  }, [curve, colors]);
+  }, [curve, colors, t]);
 
   if (!option) {
-    return <div className="chart-empty" style={{ height: 260 }}>無歷史淨值曲線資料</div>;
+    return <div className="chart-empty" style={{ height: 260 }}>{t('無歷史淨值曲線資料', 'No historical equity curve')}</div>;
   }
 
   return <EChart option={option} height={260} />;
@@ -128,6 +132,7 @@ function MetricCell({ label, value, trend, trendColor, loading }: {
 
 export default function Performance() {
   const { data, ensureSlice } = useData();
+  const { t } = useLocale();
   useEffect(() => {
     ensureSlice('execStats');
   }, [ensureSlice]);
@@ -156,8 +161,8 @@ export default function Performance() {
   return (
     <div className="view">
       <SectionHead
-        title="大盤基準曲線 (TAIEX 真實數據)"
-        sub="近 120 交易日 · 資料來自 price_cache/TAIEX.csv"
+        title={t('大盤基準曲線 (TAIEX 真實數據)', 'Benchmark Equity Curve (Real TAIEX Series)')}
+        sub={t('近 120 交易日 · 資料來自 price_cache/TAIEX.csv', 'Last 120 trading days · sourced from price_cache/TAIEX.csv')}
       />
 
       <Card className="perf-chart-card" style={{ marginBottom: 18 }}>
@@ -165,62 +170,64 @@ export default function Performance() {
       </Card>
 
       <div className="grid grid-2">
-        <Card title="系統真實指標 (直接計算自本機數據)">
+        <Card title={t('系統真實指標 (直接計算自本機數據)', 'Verified Local System Metrics')}>
           <div className="metric-grid">
             <MetricCell
-              label="TAIEX 120 日累積"
+              label={t('TAIEX 120 日累積', 'TAIEX 120D Cum.')}
               value={taiexRet ?? '--'}
-              trend={taiexRet ? `截至 ${lastDate}` : '載入中...'}
+              trend={taiexRet ? t(`截至 ${lastDate}`, `As of ${lastDate}`) : t('載入中...', 'Loading...')}
               trendColor="var(--text-dim)"
             />
             <MetricCell
-              label="price_cache 檔數"
-              value={health?.price_cache_count ? `${health.price_cache_count} 檔` : '--'}
-              trend="本機 CSV 快取"
+              label={t('price_cache 檔數', 'price_cache Files')}
+              value={health?.price_cache_count ? `${health.price_cache_count}` : '--'}
+              trend={t('本機 CSV 快取', 'Local CSV cache')}
               trendColor="var(--text-mid)"
             />
             <MetricCell
-              label="最近交易日"
+              label={t('最近交易日', 'Latest Trading Day')}
               value={lastDate}
-              trend="最後有價日"
+              trend={t('最後有價日', 'Last printed bar')}
               trendColor="var(--text-dim)"
             />
             <MetricCell
-              label="系統滑價假設"
+              label={t('系統滑價假設', 'Slippage Assumption')}
               value={execStats?.sys_slippage_pct != null ? `${execStats.sys_slippage_pct}%` : '--'}
               trend="engine.py SLIPPAGE"
               trendColor="var(--text-mid)"
             />
             <MetricCell
-              label="單次往返成本"
+              label={t('單次往返成本', 'Round-Trip Cost')}
               value={execStats?.round_trip_cost_pct != null ? `~${execStats.round_trip_cost_pct}%` : '--'}
-              trend="fee+tax+slip 合計 (engine.py)"
+              trend="fee+tax+slip (engine.py)"
               trendColor="var(--warn)"
             />
             <MetricCell
-              label="ML 模型狀態"
-              value={health?.ml_model_status === 'Loaded' ? '已載入' : '未找到'}
-              trend="XGBoost v1"
+              label={t('ML 模型狀態', 'ML Model Status')}
+              value={health?.ml_model_status === 'Loaded' ? t('已載入', 'Loaded') : t('未找到', 'Missing')}
+              trend={health?.ml_model_provenance?.cv_method ?? 'XGBoost v1'}
               trendColor={health?.ml_model_status === 'Loaded' ? 'var(--ok)' : 'var(--warn)'}
             />
           </div>
         </Card>
 
-        <Card title="每日管線執行記錄 (strategy.db · pipeline_runs)">
+        <Card title={t('每日管線執行記錄 (strategy.db · pipeline_runs)', 'Daily Pipeline Runs (strategy.db · pipeline_runs)')}>
           {data.pipelineRuns && data.pipelineRuns.length > 0 ? (
             data.pipelineRuns.slice(0, 8).map((r, i) => (
               <div className="pipeline-list-item" key={`${r.run_date ?? r.run_id ?? i}`}>
                 <span style={{ color: 'var(--text-mid)' }}>{r.run_date || r.run_id}</span>
                 <span style={{ color: statusColor(r.status) }}>{r.status}</span>
                 <span style={{ color: regimeColor(r.regime) }}>{r.regime}</span>
-                <span style={{ color: 'var(--text-dim)' }}>宇宙 {r.universe_size} 檔</span>
+                <span style={{ color: 'var(--text-dim)' }}>{t(`宇宙 ${r.universe_size} 檔`, `Univ ${r.universe_size}`)}</span>
                 <span style={{ color: r.signal_count > 0 ? 'var(--gain)' : 'var(--text-dim)' }}>
-                  訊號 {r.signal_count} 檔
+                  {t(`訊號 ${r.signal_count} 檔`, `Sig ${r.signal_count}`)}
                 </span>
               </div>
             ))
           ) : (
-            <div className="empty-msg">{data.pipelineRuns ? '尚無管線記錄' : '載入中...'}</div>
+            <div className="empty-msg">
+              {data.pipelineRuns ? t('尚無管線記錄', 'No pipeline runs recorded') : t('載入中...', 'Loading...')}
+            </div>
           )}
         </Card>
       </div>

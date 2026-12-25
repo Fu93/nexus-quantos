@@ -1,9 +1,11 @@
 import { useEffect } from 'react';
 import { useData } from '../store/DataProvider';
+import { useLocale } from '../i18n/useLocale';
 import { Card, SectionHead } from '../components/primitives';
 
 export default function Walkforward() {
   const { data, ensureSlice } = useData();
+  const { t } = useLocale();
   useEffect(() => {
     ensureSlice('walkforward');
   }, [ensureSlice]);
@@ -13,10 +15,10 @@ export default function Walkforward() {
     return (
       <div className="view">
         <SectionHead
-          title="Walk-Forward 滾動過擬合檢測 (walkforward.py)"
-          sub="滾動 In-Sample 訓練 vs Out-of-Sample 測試 · 防止參數過擬合"
+          title={t('Walk-Forward 滾動過擬合檢測 (walkforward.py)', 'Walk-Forward Overfitting Audit (walkforward.py)')}
+          sub={t('滾動 In-Sample 訓練 vs Out-of-Sample 測試 · 防止參數過擬合', 'Rolling In-Sample vs Out-of-Sample stability test')}
         />
-        <div className="loading-placeholder">載入中...</div>
+        <div className="loading-placeholder">{t('載入中...', 'Loading...')}</div>
       </div>
     );
   }
@@ -26,32 +28,32 @@ export default function Walkforward() {
     !hasWindows || wf.is_overfitted == null
       ? 'var(--text-mid)'
       : wf.is_overfitted
-      ? 'var(--crit)'
-      : 'var(--ok)';
+        ? 'var(--crit)'
+        : 'var(--ok)';
   const overfitLabel =
     !hasWindows || wf.is_overfitted == null
-      ? '未評估（尚無 Walk-Forward 窗口資料）'
+      ? t('未評估（尚無 Walk-Forward 窗口資料）', 'Unevaluated (no Walk-Forward windows)')
       : wf.is_overfitted
-      ? '[!] 偵測到過擬合風險'
-      : '[OK] 沒過擬合 (門檻 > 0.50)';
+        ? t('[!] 偵測到過擬合風險', '[!] Overfitting risk detected')
+        : t('[OK] 沒過擬合 (門檻 > 0.50)', '[OK] Robust OOS stability (> 0.50)');
 
   return (
     <div className="view">
       <SectionHead
-        title="Walk-Forward 滾動過擬合檢測 (walkforward.py)"
-        sub="滾動 In-Sample 訓練 vs Out-of-Sample 測試 · 防止參數過擬合"
+        title={t('Walk-Forward 滾動過擬合檢測 (walkforward.py)', 'Walk-Forward Overfitting Audit (walkforward.py)')}
+        sub={t('滾動 In-Sample 訓練 vs Out-of-Sample 測試 · 防止參數過擬合', 'Rolling In-Sample vs Out-of-Sample stability test')}
       />
 
       <div className="grid grid-3" style={{ marginBottom: 18 }}>
-        <Card title="OOS 平均勝率 / 報酬">
+        <Card title={t('OOS 平均勝率 / 報酬', 'OOS Mean Return')}>
           <div className="kpi-row">
             <span className="kpi-num">{wf.oos_avg_return != null ? wf.oos_avg_return : '--'}</span>
           </div>
           <div className="kpi-note" style={{ color: 'var(--gain)' }}>
-            OOS 正報酬窗口: {wf.oos_positive_ratio != null ? wf.oos_positive_ratio : '--'}
+            {t('OOS 正報酬窗口', 'Positive OOS Windows')}: {wf.oos_positive_ratio != null ? wf.oos_positive_ratio : '--'}
           </div>
         </Card>
-        <Card title="過擬合比率 (OOS / IS Ratio)">
+        <Card title={t('過擬合比率 (OOS / IS Ratio)', 'Overfit Ratio (OOS / IS)')}>
           <div className="kpi-row">
             <span className="kpi-num" style={{ color: overfitColor }}>
               {wf.avg_overfit_ratio != null ? wf.avg_overfit_ratio.toFixed(2) : '--'}
@@ -61,19 +63,19 @@ export default function Walkforward() {
             {overfitLabel}
           </div>
         </Card>
-        <Card title="策略跨區間一致性">
+        <Card title={t('策略跨區間一致性', 'Cross-Window Consistency')}>
           <div className="kpi-row">
             <span className="kpi-num">{wf.consistency_score != null ? wf.consistency_score : '--'}</span>
           </div>
           <div className="kpi-note" style={{ color: 'var(--text-mid)' }}>
-            跨滾動窗口 Sharpe 標準差
+            {t('跨滾動窗口 Sharpe 標準差', 'Rolling window Sharpe dispersion')}
           </div>
         </Card>
       </div>
 
       <Card style={{ marginBottom: 18 }}>
         <div className="card-title" id="wf-recommendation">
-          評估結論: {wf.recommendation || ''}
+          {t('評估結論', 'Verdict')}: {wf.recommendation || ''}
         </div>
       </Card>
 
@@ -81,13 +83,13 @@ export default function Walkforward() {
         <table>
           <thead>
             <tr>
-              <th>窗口 ID</th>
-              <th>In-Sample (訓練) 區間</th>
-              <th>Out-of-Sample (測試) 區間</th>
-              <th>IS 報酬</th>
-              <th>OOS 報酬</th>
-              <th>OOS/IS 比率</th>
-              <th>狀態</th>
+              <th>{t('窗口 ID', 'Window')}</th>
+              <th>{t('In-Sample (訓練) 區間', 'In-Sample Window')}</th>
+              <th>{t('Out-of-Sample (測試) 區間', 'Out-of-Sample Window')}</th>
+              <th>{t('IS 報酬', 'IS Return')}</th>
+              <th>{t('OOS 報酬', 'OOS Return')}</th>
+              <th>{t('OOS/IS 比率', 'OOS/IS')}</th>
+              <th>{t('狀態', 'Status')}</th>
             </tr>
           </thead>
           <tbody>
@@ -124,7 +126,7 @@ export default function Walkforward() {
             ) : (
               <tr>
                 <td colSpan={7} style={{ textAlign: 'center' }}>
-                  尚無 Walk-Forward 窗口資料
+                  {t('尚無 Walk-Forward 窗口資料', 'No Walk-Forward windows available')}
                 </td>
               </tr>
             )}

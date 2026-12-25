@@ -1,29 +1,28 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useData } from '../store/DataProvider';
+import { useLocale } from '../i18n/useLocale';
 import { SectionHead } from '../components/primitives';
 import type { Signal, MACDCandidate } from '../api/types';
 import { api } from '../api/client';
 import EmptyState from '../components/EmptyState';
 
-function ValuationBadge({ val }: { val?: string | null }) {
+function ValuationBadge({ val, t }: { val?: string | null; t: (zh: string, en: string) => string }) {
   const raw = (val || '').trim();
   if (!raw) return <span className="val-badge" style={{ color: 'var(--text-dim)' }}>--</span>;
-  // 純數字：直接顯示估值分數（0-100），依分數高低上色
   const num = Number(raw);
   if (!Number.isNaN(num)) {
     const color = num >= 60 ? 'var(--gain)' : num >= 40 ? 'var(--warn)' : 'var(--loss)';
     return (
-      <span className="val-badge" style={{ color, border: `1px solid ${color}` }} title={`估值分數 ${num}`}>
+      <span className="val-badge" style={{ color, border: `1px solid ${color}` }} title={t(`估值分數 ${num}`, `Valuation score ${num}`)}>
         {Math.round(num)}
       </span>
     );
   }
   const v = raw.toLowerCase();
-  if (v === 'low') return <span className="val-badge" style={{ color: 'var(--gain)', border: '1px solid var(--gain)' }}>低</span>;
-  if (v === 'mid') return <span className="val-badge" style={{ color: 'var(--warn)', border: '1px solid var(--warn)' }}>中</span>;
-  if (v === 'high') return <span className="val-badge" style={{ color: 'var(--loss)', border: '1px solid var(--loss)' }}>高</span>;
-  // 中文估值描述：取首字顯示
+  if (v === 'low') return <span className="val-badge" style={{ color: 'var(--gain)', border: '1px solid var(--gain)' }}>{t('低', 'L')}</span>;
+  if (v === 'mid') return <span className="val-badge" style={{ color: 'var(--warn)', border: '1px solid var(--warn)' }}>{t('中', 'M')}</span>;
+  if (v === 'high') return <span className="val-badge" style={{ color: 'var(--loss)', border: '1px solid var(--loss)' }}>{t('高', 'H')}</span>;
   const label = raw.charAt(0);
   return <span className="val-badge" style={{ color: 'var(--text-mid)', border: '1px solid var(--line)' }} title={raw}>{label}</span>;
 }
@@ -33,11 +32,13 @@ function SignalRow({
   expanded,
   onToggle,
   onOpenChart,
+  t,
 }: {
   sig: Signal;
   expanded: boolean;
   onToggle: () => void;
   onOpenChart: (code: string) => void;
+  t: (zh: string, en: string) => string;
 }) {
   // 2026-10-25: 缺值就是 unknown（null），不得以 70 / 0 / alpha 分數冒充。
   const conf =
@@ -70,13 +71,13 @@ function SignalRow({
       : null;
   const supertrend =
     details.supertrend_dir == null
-      ? '未取得'
+      ? t('未取得', 'N/A')
       : details.supertrend_dir === 1
-        ? '多頭'
+        ? t('多頭', 'Bullish')
         : details.supertrend_dir === -1
-          ? '空頭'
-          : '盤整';
-  const techReason = sig.tech_reason || '無特別型態';
+          ? t('空頭', 'Bearish')
+          : t('盤整', 'Range');
+  const techReason = sig.tech_reason || t('無特別型態', 'No special pattern');
   const isML = details.ml_enhanced ? true : false;
 
   return (
@@ -91,18 +92,18 @@ function SignalRow({
             <div className="conf-track">
               {conf != null && <div className="conf-fill" style={{ width: `${conf}%` }} />}
             </div>
-            <span className="conf-val mono">{conf != null ? Math.round(conf) : '未取得'}</span>
+            <span className="conf-val mono">{conf != null ? Math.round(conf) : t('未取得', 'N/A')}</span>
           </div>
         </td>
         <td>
-          <ValuationBadge val={sig.valuation_position} />
+          <ValuationBadge val={sig.valuation_position} t={t} />
         </td>
         <td>
           {direction === null ? (
-            <span className="badge" style={{ color: 'var(--text-dim)' }}>未取得</span>
+            <span className="badge" style={{ color: 'var(--text-dim)' }}>{t('未取得', 'N/A')}</span>
           ) : (
             <span className={`badge${direction === 'long' ? ' long' : ' short'}`}>
-              {direction === 'long' ? '多' : '空'}
+              {direction === 'long' ? t('多', 'L') : t('空', 'S')}
             </span>
           )}
         </td>
@@ -112,40 +113,40 @@ function SignalRow({
           <div className="detail-panel">
               <div className="factor-list">
                 <div className="factor-row">
-                  <span className="factor-label wide">基本面分數</span>
+                  <span className="factor-label wide">{t('基本面分數', 'Fundamental Score')}</span>
                   <div className="factor-track">
                     {fundScore != null && (
                       <div className="factor-fill" style={{ width: `${Math.min(100, Math.max(0, fundScore))}%` }} />
                     )}
                   </div>
-                  <span className="factor-val">{fundScore != null ? fundScore.toFixed(1) : '未取得'}</span>
+                  <span className="factor-val">{fundScore != null ? fundScore.toFixed(1) : t('未取得', 'N/A')}</span>
                 </div>
                 <div className="factor-row">
-                  <span className="factor-label wide">技術面分數</span>
+                  <span className="factor-label wide">{t('技術面分數', 'Technical Score')}</span>
                   <div className="factor-track">
                     {techScore != null && (
                       <div className="factor-fill" style={{ width: `${Math.min(100, techScore)}%` }} />
                     )}
                   </div>
-                  <span className="factor-val">{techScore != null ? techScore.toFixed(1) : '未取得'}</span>
+                  <span className="factor-val">{techScore != null ? techScore.toFixed(1) : t('未取得', 'N/A')}</span>
                 </div>
                 <div className="factor-row text-row">
-                  <span className="factor-label">超級趨勢 (SuperTrend)</span>
+                  <span className="factor-label">{t('超級趨勢 (SuperTrend)', 'SuperTrend')}</span>
                   <span className="factor-desc">{supertrend}</span>
                 </div>
                 <div className="factor-row text-row">
-                  <span className="factor-label">技術面特徵</span>
+                  <span className="factor-label">{t('技術面特徵', 'Technical Pattern')}</span>
                   <span className="factor-desc">{techReason}</span>
                 </div>
                 <div className="factor-row text-row">
-                  <span className="factor-label">模型引擎</span>
+                  <span className="factor-label">{t('模型引擎', 'Scoring Engine')}</span>
                   <span className="factor-engine">{isML ? 'XGBoost ML Engine' : 'Static Rule Engine'}</span>
                 </div>
               </div>
               <div className="waterfall">
                 <div className="wf-total wf-total--flush">
-                  <span>綜合信心指數 {isML ? ' (XGBoost Enhanced)' : ''}</span>
-                  <span className="dynamic-score">{conf != null ? Math.round(conf) : '未取得'}</span>
+                  <span>{t('綜合信心指數', 'Composite Confidence')}{isML ? ' (XGBoost Enhanced)' : ''}</span>
+                  <span className="dynamic-score">{conf != null ? Math.round(conf) : t('未取得', 'N/A')}</span>
                 </div>
                 <div style={{ marginTop: 10, display: 'flex', justifyContent: 'flex-end' }}>
                   <button
@@ -158,7 +159,7 @@ function SignalRow({
                       onOpenChart(cleanCode);
                     }}
                   >
-                    產出 2K 量化圖
+                    {t('產出 2K 量化圖', 'Render 2K Chart')}
                   </button>
                 </div>
               </div>
@@ -171,6 +172,7 @@ function SignalRow({
 
 export default function Signals() {
   const { data } = useData();
+  const { t } = useLocale();
   const navigate = useNavigate();
   const [expanded, setExpanded] = useState<number | null>(null);
   const [search, setSearch] = useState('');
@@ -186,32 +188,39 @@ export default function Signals() {
   const [orderSubmitting, setOrderSubmitting] = useState(false);
   const [orderStatus, setOrderStatus] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!orderModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !orderSubmitting) setOrderModal(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [orderModal, orderSubmitting]);
+
   const signals = data.signals;
   const meta = data.signalsMeta;
   const isStale = !!(meta && meta.is_stale);
   const signalsFailed = data.failedEndpoints.includes('signals');
-  // 掃描逾時／worker 失敗：data 為 null 或保留上次資料，但 meta 會帶失敗原因。
-  // 這必須與「成功但空陣列」分開，否則掃描掛掉會被說成「今日無觸發訊號」。
   const scanTimedOut = !!meta?.timed_out;
   const scanFailed = !!meta?.scan_failed;
   const scanUnavailable = scanTimedOut || scanFailed;
   const scanReason = meta?.reason || meta?.error || null;
-  const scanLabel = scanTimedOut ? '掃描逾時' : scanFailed ? '掃描失敗' : null;
-  const scanTitle = scanLabel ?? '掃描失敗';
-  const scanDescription = `${scanReason || (scanTimedOut ? '掃描超過時限未完成' : '掃描過程發生錯誤')}。這不是「今日無訊號」。`;
+  const scanLabel = scanTimedOut ? t('掃描逾時', 'Scan Timed Out') : scanFailed ? t('掃描失敗', 'Scan Failed') : null;
+  const scanTitle = scanLabel ?? t('掃描失敗', 'Scan Failed');
+  const scanDescription = `${scanReason || (scanTimedOut ? t('掃描超過時限未完成', 'Scan timed out') : t('掃描過程發生錯誤', 'Scan error'))}. ${t('這不是「今日無訊號」。', 'This does not mean zero signals.')}`;
   const hasSignals = !!signals && signals.length > 0;
   const signalsUnavailable = signals === null && (signalsFailed || scanUnavailable);
   const srcLabel = scanLabel
-    ? `${scanLabel}${hasSignals ? ' · 顯示上次資料' : ''}`
+    ? `${scanLabel}${hasSignals ? t(' · 顯示上次資料', ' · showing prior scan') : ''}`
     : signalsUnavailable
-      ? '資料來源未取得'
+      ? t('資料來源未取得', 'Data source unavailable')
       : signals === null
-        ? '載入中'
+        ? t('載入中', 'Loading')
         : signalsFailed
-          ? '資料更新失敗 · 顯示上次資料'
+          ? t('資料更新失敗 · 顯示上次資料', 'Refresh failed · showing cached')
           : meta && meta.source === 'cache'
-            ? `掃描日 ${meta.scan_date || 'N/A'}${isStale ? ' · 備援舊資料' : ' · 最新'}`
-            : '即時掃描';
+            ? `${t('掃描日', 'Scan')} ${meta.scan_date || 'N/A'}${isStale ? t(' · 備援舊資料', ' · stale cache') : t(' · 最新', ' · latest')}`
+            : t('即時掃描', 'Live Scan');
 
   // 排序 + 搜尋後的訊號列表
   const visibleSignals = useMemo(() => {
@@ -290,11 +299,11 @@ export default function Signals() {
   return (
     <div className="view">
       <SectionHead
-        title="今日訊號"
-        sub={`依信心值降序 · ${srcLabel}`}
+        title={t('今日訊號', 'Active Signals')}
+        sub={`${t('依信心值降序', 'Sorted by confidence')} · ${srcLabel}`}
         right={
           <span className="section-sub mono">
-            {scanLabel ?? (signals ? `${signals.length} 檔選股` : signalsUnavailable ? '資料不可用' : '...')}
+            {scanLabel ?? (signals ? t(`${signals.length} 檔選股`, `${signals.length} picks`) : signalsUnavailable ? t('資料不可用', 'Unavailable') : '...')}
           </span>
         }
         stale={isStale}
@@ -303,8 +312,8 @@ export default function Signals() {
       {scanUnavailable && hasSignals && (
         <div className="stale-banner" role="alert" style={{ borderColor: 'var(--loss)' }}>
           <div>
-            <strong>{scanTitle}</strong> — {scanReason || '本次掃描未完成'}。
-            目前顯示的是上一次成功取得的訊號，不代表本次掃描結果。
+            <strong>{scanTitle}</strong> — {scanReason || t('本次掃描未完成', 'Scan incomplete')}.{' '}
+            {t('目前顯示的是上一次成功取得的訊號，不代表本次掃描結果。', 'Showing last successful scan cache.')}
           </div>
         </div>
       )}
@@ -312,8 +321,8 @@ export default function Signals() {
       {macdIssue && (
         <div className="stale-banner" role="alert" style={{ borderColor: 'var(--loss)', marginBottom: '1rem' }}>
           <div>
-            <strong>MACD 雷達不可用</strong> — {macdIssue.reason || macdIssue.status}。
-            這不是「目前沒有待突破候選」。
+            <strong>{t('MACD 雷達不可用', 'MACD Radar Unavailable')}</strong> — {macdIssue.reason || macdIssue.status}.{' '}
+            {t('這不是「目前沒有待突破候選」。', 'This does not mean zero pending setups.')}
           </div>
         </div>
       )}
@@ -609,10 +618,10 @@ export default function Signals() {
             <line x1="12" y1="17" x2="12.01" y2="17" />
           </svg>
           <div>
-            <strong>資料可能過時</strong> — 目前顯示的是{' '}
+            <strong>{t('資料可能過時', 'Potentially Stale Data')}</strong> —{' '}
+            {t('目前顯示的是', 'Showing scan from')}{' '}
             <span className="stale-scan-date">{meta?.scan_date || '--'}</span>{' '}
-            的掃描結果，晚於此日期的訊號尚未更新。
-            若今日為交易日，請確認每日排程（DailyPipeline / Watchdog）是否已於收盤後正常執行。
+            {t('的掃描結果，晚於此日期的訊號尚未更新。', 'cached snapshot.')}
           </div>
         </div>
       )}
@@ -622,23 +631,23 @@ export default function Signals() {
           <input
             type="text"
             className="signals-search"
-            placeholder="搜尋股票代碼…"
+            placeholder={t('搜尋股票代碼…', 'Filter ticker symbol...')}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            aria-label="搜尋股票代碼"
+            aria-label={t('搜尋股票代碼', 'Filter ticker symbol')}
           />
           <span className="signals-count mono">
-            {visibleSignals ? `${visibleSignals.length} 檔` : ''}
+            {visibleSignals ? t(`${visibleSignals.length} 檔`, `${visibleSignals.length} items`) : ''}
           </span>
         </div>
         <table>
           <thead>
             <tr>
-              <th className="sortable" onClick={() => toggleSort('stock_id')}>股票{sortArrow('stock_id')}</th>
-              <th className="sortable" onClick={() => toggleSort('close')}>收盤價{sortArrow('close')}</th>
-              <th className="sortable" onClick={() => toggleSort('confidence')}>信心值{sortArrow('confidence')}</th>
-              <th className="sortable" onClick={() => toggleSort('valuation')}>估值{sortArrow('valuation')}</th>
-              <th className="sortable" onClick={() => toggleSort('direction')}>方向{sortArrow('direction')}</th>
+              <th className="sortable" onClick={() => toggleSort('stock_id')}>{t('股票', 'Symbol')}{sortArrow('stock_id')}</th>
+              <th className="sortable" onClick={() => toggleSort('close')}>{t('收盤價', 'Close')}{sortArrow('close')}</th>
+              <th className="sortable" onClick={() => toggleSort('confidence')}>{t('信心值', 'Confidence')}{sortArrow('confidence')}</th>
+              <th className="sortable" onClick={() => toggleSort('valuation')}>{t('估值', 'Valuation')}{sortArrow('valuation')}</th>
+              <th className="sortable" onClick={() => toggleSort('direction')}>{t('方向', 'Side')}{sortArrow('direction')}</th>
             </tr>
           </thead>
           <tbody>
@@ -654,8 +663,11 @@ export default function Signals() {
                   <td colSpan={5}>
                     <EmptyState
                       icon="[NODATA]"
-                      title="資料不可用"
-                      description="無法取得訊號資料（後端未回應或回應格式不符）。這不是「今日無訊號」。"
+                      title={t('資料不可用', 'Data Unavailable')}
+                      description={t(
+                        '無法取得訊號資料（後端未回應或回應格式不符）。這不是「今日無訊號」。',
+                        'Failed to retrieve signals from backend. This does not mean zero signals.',
+                      )}
                     />
                   </td>
                 </tr>
@@ -676,6 +688,7 @@ export default function Signals() {
                   expanded={expanded === idx}
                   onToggle={() => setExpanded(expanded === idx ? null : idx)}
                   onOpenChart={(code) => navigate(`/charts?symbol=${encodeURIComponent(code)}`)}
+                  t={t}
                 />
               ))
             ) : (
@@ -683,17 +696,17 @@ export default function Signals() {
                 <td colSpan={5}>
                   <EmptyState
                     icon="[NODATA]"
-                    title={search ? '找不到符合的股票' : scanUnavailable ? scanTitle : '今日無觸發訊號'}
+                    title={search ? t('找不到符合的股票', 'No Matching Symbols') : scanUnavailable ? scanTitle : t('今日無觸發訊號', 'No Active Signals')}
                     description={
                       search
-                        ? `查無符合「${search}」的代碼，請嘗試其他代碼或清除搜尋。`
+                        ? t(`查無符合「${search}」的代碼，請嘗試其他代碼或清除搜尋。`, `No symbols match "${search}".`)
                         : scanUnavailable
                           ? scanDescription
-                          : '管線已執行但無符合條件的標的，請等待下次盤後更新。'
+                          : t('管線已執行但無符合條件的標的，請等待下次盤後更新。', 'Pipeline ran with zero symbols meeting entry threshold.')
                     }
                     action={search ? (
                       <button className="btn-secondary" onClick={() => setSearch('')}>
-                        清除搜尋篩選
+                        {t('清除搜尋篩選', 'Clear Filter')}
                       </button>
                     ) : undefined}
                   />

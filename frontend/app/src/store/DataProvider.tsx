@@ -294,6 +294,8 @@ export function useTrustState(): {
   demoMode: { isDemo: boolean; asOfDate: string | null };
 } {
   const { data } = useData();
+  const isEn = typeof document !== 'undefined' && document.documentElement.lang === 'en';
+  const tr = (zh: string, en: string) => (isEn ? en : zh);
   return useMemo(() => {
     const problems: string[] = [];
     const h = data.health;
@@ -308,19 +310,18 @@ export function useTrustState(): {
     if (healthUnavailable) {
       problems.push(
         data.failedEndpoints.length > 0
-          ? `健康檢查未取得（${data.failedEndpoints.length} 個 API 失敗）`
-          : '健康檢查尚未回報',
+          ? tr(`健康檢查未取得（${data.failedEndpoints.length} 個 API 失敗）`, `Health unavailable (${data.failedEndpoints.length} API failed)`)
+          : tr('健康檢查尚未回報', 'Health check pending'),
       );
       return { problems, ok: false, unknown: true, circuitBreakerTriggered, demoMode };
     }
-    if (h.db_status !== 'connected') problems.push(`DB 連線異常 (${h.db_status})`);
-    if (h && h.ml_model_status !== 'Loaded') problems.push('ML 模型未載入');
+    if (h.db_status !== 'connected') problems.push(tr(`DB 連線異常 (${h.db_status})`, `DB error (${h.db_status})`));
+    if (h && h.ml_model_status !== 'Loaded') problems.push(tr('ML 模型未載入', 'ML model not loaded'));
     const dh = h.data_health;
     if (!dh) {
-      // Older backend or a stripped response: never treat this as healthy.
-      problems.push('資料健康未回報（data_health 缺失）');
+      problems.push(tr('資料健康未回報（data_health 缺失）', 'Data health unreported (missing data_health)'));
     } else {
-      if (dh.stale) problems.push('資料健康：報告已過期');
+      if (dh.stale) problems.push(tr('資料健康：報告已過期', 'Data health: stale report'));
       if (
         dh.status !== 'ok'
         || dh.daily_chain?.status !== 'ok'
@@ -328,22 +329,25 @@ export function useTrustState(): {
       ) {
         const reasons = dh.reasons?.length
           ? dh.reasons
-          : ['資料健康狀態非正常']; // status is not ok; never render a green fallback
-        for (const reason of reasons) problems.push(`資料健康：${reason}`);
+          : [tr('資料健康狀態非正常', 'Data health degraded')];
+        for (const reason of reasons) problems.push(`${tr('資料健康', 'Data health')}: ${reason}`);
       }
     }
     if (h.pytest && !h.pytest.running && !h.pytest.ok) {
       const msg =
         (h.pytest.failed ?? 0) > 0
-          ? `pytest ${h.pytest.failed} 失敗`
-          : `pytest 執行錯誤: ${h.pytest.detail?.split(':')[0] ?? '不明原因'}`;
+          ? tr(`pytest ${h.pytest.failed} 失敗`, `pytest ${h.pytest.failed} failed`)
+          : tr(
+              `pytest 執行錯誤: ${h.pytest.detail?.split(':')[0] ?? '不明原因'}`,
+              `pytest error: ${h.pytest.detail?.split(':')[0] ?? 'unknown'}`,
+            );
       problems.push(msg);
     }
     if (data.failedEndpoints.length > 0) {
-      problems.push(`API 未取得: ${data.failedEndpoints.join(', ')}`);
+      problems.push(`${tr('API 未取得', 'Failed APIs')}: ${data.failedEndpoints.join(', ')}`);
     }
     return { problems, ok: problems.length === 0, unknown: false, circuitBreakerTriggered, demoMode };
-  }, [data.health, data.factors, data.failedEndpoints]);
+  }, [data.health, data.factors, data.failedEndpoints, isEn]);
 }
 
 /** 即時大盤輪詢（60 秒），回傳 { data, loading } */
