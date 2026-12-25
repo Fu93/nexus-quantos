@@ -574,12 +574,20 @@ def get_performance():
     global _performance_cache, _performance_cache_mtime
     import pandas as pd
 
-    taiex_path = PRICE_CACHE_DIR / "TAIEX.csv"
     _repo_root = Path(__file__).resolve().parent.parent.parent
+    _default_cache_dir = _repo_root / "price_cache"
+    _cwd_taiex = Path("price_cache/TAIEX.csv")
+    if PRICE_CACHE_DIR.resolve() != _default_cache_dir.resolve():
+        taiex_path = PRICE_CACHE_DIR / "TAIEX.csv"
+    elif _cwd_taiex.exists():
+        taiex_path = _cwd_taiex
+    else:
+        taiex_path = PRICE_CACHE_DIR / "TAIEX.csv"
     strat_db_p = _repo_root / "strategy.db"
     strat_wal_p = _repo_root / "strategy.db-wal"
     try:
         current_mtime = (
+            str(taiex_path.resolve()),
             taiex_path.stat().st_mtime,
             strat_db_p.stat().st_mtime if strat_db_p.exists() else 0.0,
             strat_wal_p.stat().st_mtime if strat_wal_p.exists() else 0.0,
