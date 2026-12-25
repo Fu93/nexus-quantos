@@ -184,8 +184,8 @@ class TaiwanFrictionEngine:
         # 2026-10-13 修復(P1 做空閉環): 借券融通成本僅適用於做空/借券賣出(is_short=True)
         # 嚴禁一般現貨多頭在持有 holding_days 後賣出平倉時被誤課借券費。
         borrow_cost = 0.0
-        if is_short and holding_days > 0 and instrument == InstrumentType.STOCK:
-            # 借券賣出按日計息
+        if is_short and holding_days > 0 and instrument in (InstrumentType.STOCK, InstrumentType.ETF):
+            # 借券賣出按日計息 (現股與 ETF 受益憑證皆須計收 SBL 借券費)
             borrow_cost = notional * (self.sbl_annual_rate / 365.0) * holding_days
 
         total_friction = commission + tax + total_slippage + borrow_cost

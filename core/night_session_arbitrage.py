@@ -122,10 +122,13 @@ class NightSessionArbitrageEngine:
         if fx_usdtwd is None or fx_usdtwd <= 0:
             try:
                 from core.macro_data_fetcher import MacroDataFetcher
-                live_macro = MacroDataFetcher.get_live_adr_and_fx()
-                fx_usdtwd = float(live_macro.get("usdtwd") or 32.0)
+                live_macro = MacroDataFetcher.get_live_adr_and_fx() or {}
+                fx_raw = live_macro.get("usdtwd_rate") or live_macro.get("usdtwd")
+                fx_usdtwd = float(fx_raw) if fx_raw and float(fx_raw) > 0 else 0.0
             except Exception:
-                fx_usdtwd = 32.0
+                fx_usdtwd = 0.0
+            if fx_usdtwd <= 0:
+                raise ValueError("USD/TWD 匯率不可用，拒絕以預設常數 32.0 計算夜盤理論價")
 
         prem = structural_premium if structural_premium is not None else self.DEFAULT_STRUCTURAL_PREMIUM
         ref_tx = base_tx_ref_price or market_tx_price

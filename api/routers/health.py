@@ -326,13 +326,17 @@ async def get_strategy_health():
         except Exception:
             closed_count = 0
 
-    # 依交易紀錄真實累積複利權益曲線計算歷史峰值與當前淨值
+    # 依交易紀錄真實「倉位權重」計算歷史峰值與當前淨值（缺 position_value 時採保守 10% 單倉權重）
     start_capital = 1_000_000.0
     cum_equity = start_capital
     peak_eq = start_capital
+    has_pos_val = (not closed_trades.empty) and ("position_value" in closed_trades.columns)
     if not closed_trades.empty and "pnl_pct" in closed_trades.columns:
-        for pnl in closed_trades["pnl_pct"]:
-            cum_equity *= (1.0 + float(pnl) / 100.0)
+        for idx in range(len(closed_trades)):
+            row = closed_trades.iloc[idx]
+            pnl_p = float(row["pnl_pct"])
+            pos_v = float(row["position_value"]) if (has_pos_val and pd.notna(row["position_value"]) and float(row["position_value"]) > 0) else (cum_equity * 0.10)
+            cum_equity = max(1.0, cum_equity + pos_v * (pnl_p / 100.0))
             if cum_equity > peak_eq:
                 peak_eq = cum_equity
 
@@ -350,19 +354,23 @@ async def get_strategy_health():
     can_open = status_dict.get("can_open_new", sizing_mult > 0)
     has_closed = closed_count > 0
 
-    # Build rolling_history from closed trades if available
+    # Build rolling_history from closed trades if available (position-weighted + per-trade Sharpe scaling)
     rolling_history = []
     if not closed_trades.empty and "pnl_pct" in closed_trades.columns:
         w_size = 20
         cum_eq = start_capital
+        # 依平均每筆持有天數推估年化交易頻率 (預設 5 日持倉 => 50 筆/年，而非錯誤套用日頻 252)
+        est_trades_per_year = 50.0
         for idx in range(len(closed_trades)):
             row = closed_trades.iloc[idx]
-            cum_eq *= (1.0 + float(row["pnl_pct"]) / 100.0)
+            pnl_p = float(row["pnl_pct"])
+            pos_v = float(row["position_value"]) if (has_pos_val and pd.notna(row["position_value"]) and float(row["position_value"]) > 0) else (cum_eq * 0.10)
+            cum_eq = max(1.0, cum_eq + pos_v * (pnl_p / 100.0))
             window = closed_trades.iloc[max(0, idx - w_size + 1):idx + 1]
             pnls = window["pnl_pct"].values
             w_rate = float((pnls > 0).mean() * 100.0)
-            std_pnl = float(pnls.std()) if len(pnls) > 1 else 0.0
-            sh_val = float(pnls.mean() / std_pnl * (252 ** 0.5)) if std_pnl > 0 else 0.0
+            std_pnl = float(pnls.std(ddof=1)) if len(pnls) > 1 else 0.0
+            sh_val = float(pnls.mean() / std_pnl * (est_trades_per_year ** 0.5)) if std_pnl > 0 else 0.0
             d_val = str(row.get("exit_date") or row.get("date") or f"T+{idx}")[:10]
             rolling_history.append({
                 "date": d_val,

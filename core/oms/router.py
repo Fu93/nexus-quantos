@@ -525,6 +525,8 @@ class PaperBrokerClient(BaseBrokerClient):
         raw_cash = cash_before + released_margin + net_pnl
         self.cash = max(0.0, raw_cash)
         deficit = max(0.0, -raw_cash)
+        if deficit > 0.0:
+            self.deficit_liability_twd = getattr(self, "deficit_liability_twd", 0.0) + round(deficit, 2)
         self.realized_pnl_twd += round(net_pnl, 2)
         self.positions.pop(sym, None)
         return {
@@ -1106,7 +1108,14 @@ class PaperBrokerClient(BaseBrokerClient):
             cover_ratio = order.quantity / pos["shares"]
             released_margin = pos.get("margin_deposit", 0.0) * cover_ratio
             if is_future:
-                contracts = max(1, order.quantity // 1000)
+                if order.quantity <= 0 or order.quantity % 1000 != 0:
+                    OrderStateMachine.transition(
+                        order,
+                        OrderStatus.REJECTED,
+                        reason=f"INVALID_FUTURES_CONTRACT_QTY: 期貨回補必須為 1,000 股/口整數倍 (實際 {order.quantity})",
+                    )
+                    return False
+                contracts = order.quantity // 1000
                 comm = max(20.0, contracts * 50.0)
                 point_val = _futures_point_value(order.stock_id)
                 gross_pnl = (pos["avg_cost"] - order.price) * point_val * contracts
@@ -1157,16 +1166,27 @@ class PaperBrokerClient(BaseBrokerClient):
                 )
                 return False
             if _pos is not None and _is_futures(order.stock_id, _pos):
-                # 2026-10-17 修復(獨立探針 probe_oms): 期貨多單平倉 —— 釋放保證金 + 以點值結算
-                #   價差。若沿用現貨「價 × 股數」進帳，1 口 TXF 平倉會憑空生出 2,000 萬現金
-                #   （資產守恆破裂），故必須走契約口徑。
-                contracts = max(1, order.quantity // 1000)
+                if order.quantity <= 0 or order.quantity % 1000 != 0:
+                    OrderStateMachine.transition(
+                        order,
+                        OrderStatus.REJECTED,
+                        reason=f"INVALID_FUTURES_CONTRACT_QTY: 期貨多單平倉必須為 1,000 股/口整數倍 (實際 {order.quantity})",
+                    )
+                    return False
+                contracts = order.quantity // 1000
                 point_val = _futures_point_value(order.stock_id)
                 comm = max(20.0, contracts * 50.0)
                 tax = round(order.price * point_val * contracts * INDEX_FUTURES_TAX_RATE, 2)
                 held = max(1, int(_pos["shares"]))
                 released_margin = float(_pos.get("margin_deposit", 0.0)) * (order.quantity / held)
                 net_pnl = (order.price - float(_pos["avg_cost"])) * point_val * contracts - comm - tax
+                if self.cash + released_margin + net_pnl < 0:
+                    OrderStateMachine.transition(
+                        order,
+                        OrderStatus.REJECTED,
+                        reason="INSUFFICIENT_CASH_TO_CLOSE_FUTURES: 期貨平倉結算後現金將為負值",
+                    )
+                    return False
                 self.cash += released_margin + net_pnl
                 self.realized_pnl_twd += round(net_pnl, 2)
                 rem_shares = held - order.quantity
@@ -1281,11 +1301,12 @@ class PaperBrokerClient(BaseBrokerClient):
         result = []
         for oid, o in self.orders.items():
             t_str = "--:--:--"
-            if hasattr(o, "timestamp") and o.timestamp:
+            _ts_val = getattr(o, "timestamp", None) or getattr(o, "created_at", None)
+            if _ts_val:
                 try:
-                    t_str = o.timestamp.strftime("%H:%M:%S")
+                    t_str = _ts_val.strftime("%H:%M:%S")
                 except Exception:
-                    pass
+                    t_str = str(_ts_val)[11:19] or "--:--:--"
             result.append({
                 "order_id": oid,
                 "code": o.stock_id,

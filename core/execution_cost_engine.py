@@ -253,7 +253,8 @@ class ExecutionCostEngine:
         adv_20_shares: List[float],
         portfolio_capital: float,
         max_adv_pct: float = 0.02,
-        daily_volatilities: Optional[List[float]] = None
+        daily_volatilities: Optional[List[float]] = None,
+        max_single_weight: Optional[float] = None,
     ) -> Tuple[List[float], Dict[str, Any]]:
         """
         對投資組合優化後的權重矩陣應用流動性容量約束，
@@ -281,6 +282,8 @@ class ExecutionCostEngine:
         #   報表看起來完全合規(靜默違反剛性約束)。改為忠實反映 ADV 容量，不設人工地板。
         max_notionals = [adv_20_shares[i] * max_adv_pct * prices[i] for i in range(n)]
         max_weights = [max_notionals[i] / portfolio_capital for i in range(n)]
+        if max_single_weight is not None and max_single_weight > 0:
+            max_weights = [min(mw, float(max_single_weight)) for mw in max_weights]
 
         constrained_weights = list(weights)
         is_capped = [False] * n

@@ -57,8 +57,8 @@ def adjust_price_for_dividends(price_df: pd.DataFrame, dividend_df: pd.DataFrame
                     adj_ratio = c_o / p_c
                     df.loc[df['date'] < ex_date, 'adj_factor'] *= adj_ratio
 
-        # 套用啟發式還原乘數
-        for col in ['open', 'max', 'min', 'close']:
+        # 套用啟發式還原乘數（必須同時涵蓋 high/low 與 max/min，杜絕 low > close 不可能 K 棒）
+        for col in ['open', 'high', 'low', 'max', 'min', 'close']:
             if col in df.columns:
                 df[col] = df[col] * df['adj_factor']
                 
@@ -113,8 +113,8 @@ def adjust_price_for_dividends(price_df: pd.DataFrame, dividend_df: pd.DataFrame
         if stock_ratio > 0:
             df.loc[df['date'] < ex_date, 'vol_factor'] *= (1.0 / (1.0 + stock_ratio))
 
-    # 套用還原乘數
-    for col in ['open', 'max', 'min', 'close']:
+    # 套用還原乘數（同時支援 Yahoo/TWSE 欄位 high/low 與 FinMind 欄位 max/min）
+    for col in ['open', 'high', 'low', 'max', 'min', 'close']:
         if col in df.columns:
             df[col] = df[col] * df['adj_factor']
             

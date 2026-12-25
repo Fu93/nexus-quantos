@@ -258,11 +258,11 @@ class ShioajiBrokerClient:
                 self._shioaji_api.set_order_callback(_on_shioaji_order_cb)
                 logger.info("[BrokerClient] Successfully connected to live Shioaji gateway with callback registered.")
             except Exception as e:
-                logger.warning(
-                    f"[BrokerClient] Unable to connect to live Shioaji ({e}). "
-                    f"Falling back to institutional simulated paper engine."
+                logger.error(
+                    f"[BrokerClient] Live Shioaji connection failed ({e}). "
+                    f"Fail-Closed: refusing silent downgrade to paper simulation."
                 )
-                self.simulation = True
+                raise RuntimeError(f"LIVE_BROKER_CONNECTION_FAILED: {e}") from e
         else:
             self.simulation = True
             logger.info("[BrokerClient] Initialized institutional simulated paper broker engine.")

@@ -266,7 +266,9 @@ class PairsArbitrageEngine:
         shares_y = 0.0
         shares_x = 0.0
 
-        for i in range(1, n):
+        # 僅於樣本外區間 (n//2 .. n-1) 進行回測，杜絕校準期內前視偏差
+        start_bar = max(1, n // 2)
+        for i in range(start_bar, n):
             z = z_scores[i]
             p_y = y[i]
             p_x = x[i]
@@ -334,18 +336,20 @@ class PairsArbitrageEngine:
                     holding_bars = 0
                     entry_cost = 0.0
 
-            # 檢查開倉條件
+            # 檢查開倉條件 (嚴格遵守單腿 20% 資金硬上限與價差空間正確對沖比 shares_x = shares_y * |beta|)
             if position == 0:
                 if z <= -z_entry:
                     # Long Spread: 買 Y，空 X
                     position = 1
                     entry_idx = i
                     holding_bars = 0
-                    alloc_per_leg = current_capital * 0.40
-                    shares_y = max(1.0, math.floor(alloc_per_leg / p_y))
-                    shares_x = max(1.0, math.floor((shares_y * abs(beta) * p_y) / p_x))
+                    alloc_per_leg = current_capital * 0.20
+                    max_y_by_y = math.floor(alloc_per_leg / max(p_y, 1e-6))
+                    max_y_by_x = math.floor(alloc_per_leg / max(abs(beta) * p_x, 1e-6))
+                    shares_y = max(1.0, min(max_y_by_y, max_y_by_x))
+                    shares_x = max(1.0, math.floor(shares_y * abs(beta)))
                     cost_y = self.friction_engine.evaluate_order_cost(InstrumentType.STOCK, False, p_y, shares_y, adv_y, vol_y)
-                    cost_x = self.friction_engine.evaluate_order_cost(InstrumentType.STOCK, True, p_x, shares_x, adv_x, vol_x, holding_days=0)
+                    cost_x = self.friction_engine.evaluate_order_cost(InstrumentType.STOCK, True, p_x, shares_x, adv_x, vol_x, holding_days=0, is_short=True)
                     entry_cost = cost_y["total_friction"] + cost_x["total_friction"]
                     current_capital -= entry_cost
 
@@ -354,10 +358,12 @@ class PairsArbitrageEngine:
                     position = -1
                     entry_idx = i
                     holding_bars = 0
-                    alloc_per_leg = current_capital * 0.40
-                    shares_y = max(1.0, math.floor(alloc_per_leg / p_y))
-                    shares_x = max(1.0, math.floor((shares_y * abs(beta) * p_y) / p_x))
-                    cost_y = self.friction_engine.evaluate_order_cost(InstrumentType.STOCK, True, p_y, shares_y, adv_y, vol_y, holding_days=0)
+                    alloc_per_leg = current_capital * 0.20
+                    max_y_by_y = math.floor(alloc_per_leg / max(p_y, 1e-6))
+                    max_y_by_x = math.floor(alloc_per_leg / max(abs(beta) * p_x, 1e-6))
+                    shares_y = max(1.0, min(max_y_by_y, max_y_by_x))
+                    shares_x = max(1.0, math.floor(shares_y * abs(beta)))
+                    cost_y = self.friction_engine.evaluate_order_cost(InstrumentType.STOCK, True, p_y, shares_y, adv_y, vol_y, holding_days=0, is_short=True)
                     cost_x = self.friction_engine.evaluate_order_cost(InstrumentType.STOCK, False, p_x, shares_x, adv_x, vol_x)
                     entry_cost = cost_y["total_friction"] + cost_x["total_friction"]
                     current_capital -= entry_cost

@@ -114,7 +114,8 @@ class ETFBasketArbitrageEngine:
         # 借券賣出現貨成本 (逆價差建倉，含持有天數借券利息): 證交稅 (0.1% / 0.3%) + 手續費 + 滑價 + 借券利息
         cost_basket_short_sell = self.friction_engine.evaluate_order_cost(
             target_inst, True, basket_spot, order_size_basket, adv_basket, daily_vol,
-            holding_days=days_to_expiry
+            holding_days=days_to_expiry,
+            is_short=True,
         )
 
         # 期貨每口乘數 (TXF 每點 NT$200)

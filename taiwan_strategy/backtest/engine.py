@@ -311,9 +311,11 @@ class Portfolio:
             pos.locked_margin = 0.0
             self.cash -= pos.entry_value + buy_fee
         else:
+            from core.trading_constants import sell_tax_rate
             short_rate = getattr(self.config, "short_margin_rate", 0.90)
             short_margin = pos.entry_value * short_rate
-            sell_cost = pos.entry_value * (self.config.sell_fee + self.config.sell_tax)
+            _stax = sell_tax_rate(code=pos.stock_id) if self.config.sell_tax == 0.003 else self.config.sell_tax
+            sell_cost = pos.entry_value * (self.config.sell_fee + _stax)
             pos.locked_margin = short_margin
             pos._open_fee = sell_cost
             self.cash -= short_margin + sell_cost
@@ -334,9 +336,11 @@ class Portfolio:
         extra_slip = 0.0 if slippage_applied else self.config.slippage
         open_fee = getattr(pos, "_open_fee", 0.0)
         if pos.direction == 1:
+            from core.trading_constants import sell_tax_rate
+            _stax = sell_tax_rate(code=pos.stock_id) if self.config.sell_tax == 0.003 else self.config.sell_tax
             # 做多：賣出收回 exit_value，淨損益 = (exit - entry) - 進場費 - 出場費稅
             pnl = exit_value - pos.entry_value
-            fee = exit_value * (self.config.sell_fee + self.config.sell_tax + extra_slip)
+            fee = exit_value * (self.config.sell_fee + _stax + extra_slip)
             pnl_net = pnl - open_fee - fee
             self.cash += exit_value - fee
         else:
@@ -742,8 +746,10 @@ def run_backtest(
                             is_short=(direction == -1),
                             stop_loss=float(pending.get("stop_price", 0)) or None,
                         )
-                        if res.is_filled and res.fill_status != "STOPPED_OUT_INTRADAY":
+                        if res.is_filled:
                             entry_price = res.fill_price
+                            if res.fill_status == "STOPPED_OUT_INTRADAY":
+                                pending["_intraday_stop_out"] = True
                         else:
                             _DBG_REJECT["pullback_not_penetrated"] += 1
                             continue
@@ -764,10 +770,12 @@ def run_backtest(
                             is_short=(direction == -1),
                             stop_loss=float(pending.get("stop_price", 0)) or None,
                         )
-                        if res.is_filled and res.fill_status != "STOPPED_OUT_INTRADAY":
+                        if res.is_filled:
                             entry_price = res.fill_price
                             if res.fill_ratio < 1.0:
                                 pending["fill_ratio"] = res.fill_ratio
+                            if res.fill_status == "STOPPED_OUT_INTRADAY":
+                                pending["_intraday_stop_out"] = True
                         else:
                             _DBG_REJECT["queue_not_depleted"] += 1
                             continue
@@ -786,8 +794,35 @@ def run_backtest(
                         pending["is_liquidity_shock"] = (curr_vol < 0.5 * avg_vol)
 
                 if config.entry_mode == "T1_open_slippage":
-                    entry_price *= (1 + config.slippage)
+                    _dir_slip = 1 if int(pending.get("direction", 1)) >= 0 else -1
+                    entry_price *= (1 + _dir_slip * config.slippage)
+                _before_n = len(portfolio.positions)
                 _execute_entry(portfolio, pending, entry_price, next_row["date"], trades)
+                # 嚴禁豁免進場當根止損：若限價回測判定 STOPPED_OUT_INTRADAY，立刻以停損價結算虧損
+                if pending.get("_intraday_stop_out") and len(portfolio.positions) > _before_n:
+                    _new_pos = portfolio.positions[-1]
+                    _stop_px = float(pending.get("stop_price") or _new_pos.stop_price or entry_price)
+                    _pnl_net, _pnl_pct, _exit_fee = portfolio.remove_position(
+                        _new_pos, _stop_px, next_row["date"], "進場當根停損 (STOPPED_OUT_INTRADAY)"
+                    )
+                    trades.append(Trade(
+                        stock_id=_new_pos.stock_id,
+                        entry_date=_new_pos.entry_date,
+                        entry_price=_new_pos.entry_price,
+                        exit_date=next_row["date"],
+                        exit_price=_stop_px,
+                        shares=_new_pos.shares,
+                        direction=_new_pos.direction,
+                        period=_new_pos.period,
+                        industry=_new_pos.industry,
+                        pnl_pct=round(_pnl_pct * 100, 2),
+                        pnl_net=round(_pnl_net, 2),
+                        exit_reason="進場當根停損 (STOPPED_OUT_INTRADAY)",
+                        hold_days=0,
+                        regime_at_entry=_new_pos.regime_at_entry,
+                        costs=round(_new_pos.entry_friction + _exit_fee, 2),
+                        slippage_pct=round(_new_pos.entry_slippage_pct, 4),
+                    ))
             pending_entries = remaining_pending
 
 
@@ -1042,7 +1077,8 @@ def run_backtest(
                 pending["avg_turnover_20d"] = (hist_20d["close"] * _extract_volume(hist_20d)).mean()
 
             if config.entry_mode == "T1_open_slippage":
-                entry_price *= (1 + config.slippage)
+                _dir_slip = 1 if int(pending.get("direction", 1)) >= 0 else -1
+                entry_price *= (1 + _dir_slip * config.slippage)
             _execute_entry(portfolio, pending, entry_price, next_row["date"], trades)
         pending_entries.clear()
 
@@ -1083,6 +1119,14 @@ def run_backtest(
             costs=round(pos.entry_friction + exit_fee, 2),
             slippage_pct=round(pos.entry_slippage_pct, 4),
         ))
+
+    # 同步末日淨值快照，確保結算出場後的 equity_curve[-1].total_equity 與 sum(pnl_net) 精確守恆
+    if portfolio.equity_curve:
+        final_eq = round(portfolio.cash + portfolio.market_value, 2)
+        portfolio.equity_curve[-1]["cash"] = round(portfolio.cash, 2)
+        portfolio.equity_curve[-1]["market_value"] = round(portfolio.market_value, 2)
+        portfolio.equity_curve[-1]["total_equity"] = final_eq
+        portfolio.equity_curve[-1]["open_positions"] = len(portfolio.positions)
 
     # 6. 計算指標
     equity_df = pd.DataFrame(portfolio.equity_curve)

@@ -390,8 +390,15 @@ class PreTradeRiskGate:
         else:
             is_future = bool(is_futures_contract)
         if is_future:
+            if quantity <= 0 or quantity % 1000 != 0:
+                return RiskGateResult(
+                    passed=False,
+                    snapped_price=snapped_price,
+                    reason=f"INVALID_FUTURES_CONTRACT_QTY: 期貨委託必須為 1,000 股/口整數倍 (實際 {quantity})",
+                    gate_code="REJECT_ODD_LOT_FUTURES"
+                )
             point_val = 200.0 if "TXF" in symbol else 50.0
-            contracts = max(1, quantity // 1000)
+            contracts = quantity // 1000
             notional = snapped_price * point_val * contracts
         else:
             notional = snapped_price * quantity
@@ -456,6 +463,33 @@ class PreTradeRiskGate:
                     ),
                     gate_code="REJECT_POSITION_CAP",
                     details={"projected_position_value": projected_position_value, "max_position_value": max_position_value}
+                )
+
+        # 3.5 單筆最大停損風險硬上限 (2% Hard Risk Cap Invariant)
+        if (
+            account_equity is not None
+            and account_equity > 0
+            and stop_loss is not None
+            and stop_loss > 0
+            and action in (OrderAction.BUY, OrderAction.SHORT_SELL)
+        ):
+            risk_per_unit = abs(snapped_price - float(stop_loss))
+            if is_future:
+                point_val = 200.0 if "TXF" in symbol else 50.0
+                est_risk = risk_per_unit * point_val * (quantity // 1000)
+            else:
+                est_risk = risk_per_unit * quantity
+            max_risk_twd = account_equity * 0.02
+            if est_risk > max_risk_twd + 1e-6:
+                return RiskGateResult(
+                    passed=False,
+                    snapped_price=snapped_price,
+                    reason=(
+                        f"RISK_CAP_EXCEEDED: 單筆預估停損風險 {est_risk:,.0f} 元 "
+                        f"超過帳戶淨值 2% 硬上限 {max_risk_twd:,.0f} 元"
+                    ),
+                    gate_code="REJECT_RISK_CAP",
+                    details={"estimated_risk_twd": round(est_risk, 2), "max_risk_twd": round(max_risk_twd, 2)}
                 )
 
         # 4. 裸賣空頭攔截

@@ -273,13 +273,17 @@ class TerminalArbitrageService:
 
         struct_prem = (float(structural_premium_pct) / 100.0) if structural_premium_pct is not None else None
 
+        # 基準價必須取日盤收盤參考價（而非夜盤現價 tx_price，否則 market_tx_price 會在 spread 中完全相消）
+        _taiex_kl = DataProvider.get_kline("TAIEX", days=1)
+        base_ref_tx = float(_taiex_kl.closes[-1]) if (_taiex_kl and _taiex_kl.closes and float(_taiex_kl.closes[-1]) > 0) else tx_price
+
         signal = engine.compute_arbitrage(
             tsmc_close_twd=tsmc_px,
             tsm_adr_usd=float(live_adr),
             market_tx_price=tx_price,
             fx_usdtwd=float(live_fx),
             nasdaq100_change_pct=nasdaq_pct,
-            base_tx_ref_price=tx_price,
+            base_tx_ref_price=base_ref_tx,
             structural_premium=struct_prem
         )
         return {

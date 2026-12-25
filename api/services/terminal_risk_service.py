@@ -106,10 +106,14 @@ class TerminalRiskService:
 
             if not all_trials_sr:
                 trials = []
+                # 嚴格因果滑動視窗 (trailing MA)，杜絕 mode='same' 偷看未來 t+1..t+w/2 的前視偏差
                 for w in [5, 10, 15, 20, 30, 45, 60, 90, 120]:
-                    sig = np.sign(np.convolve(ret, np.ones(w) / w, mode='same'))
-                    strat_ret = sig[:-1] * ret[1:]
-                    std = float(np.std(strat_ret, ddof=1))
+                    if len(ret) <= w + 2:
+                        continue
+                    causal_ma = np.convolve(ret, np.ones(w) / w, mode='valid')
+                    sig = np.sign(causal_ma[:-1])
+                    strat_ret = sig * ret[w:]
+                    std = float(np.std(strat_ret, ddof=1)) if len(strat_ret) > 1 else 0.0
                     sr = (float(np.mean(strat_ret)) / max(std, 1e-12)) * np.sqrt(annualization_factor)
                     trials.append(float(sr))
                 all_trials_sr = trials

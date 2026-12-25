@@ -148,6 +148,7 @@ def _size_paper_position(
     stop_price: float,
     stock_id: str,
     risk_pct: float = 0.005,
+    is_short: bool = False,
 ) -> tuple[int, float, str]:
     """0.5% 風險預算的部位規模，來回成本用帳本同一套模型內生化。
 
@@ -169,9 +170,10 @@ def _size_paper_position(
         entry_price=entry_price,
         stop_price=stop_price,
         risk_pct=risk_pct,
-        allow_odd_lot=True,
+        allow_odd_lot=(not is_short),
         include_friction=True,
         tax_rate=sell_tax_rate(code=stock_id),
+        is_short=is_short,
     )
     if pos.is_blocked or pos.shares <= 0:
         return 0, 0.0, pos.block_reason or "SIZING_BLOCKED"
@@ -187,19 +189,29 @@ def _size_paper_position(
         return 0, 0.0, exp.reason or "EXPOSURE_BLOCKED"
 
     def _risk_at_stop(shares: int) -> float:
+        stop_diff = abs(entry_price - stop_price)
+        if is_short:
+            return (
+                shares * stop_diff
+                + _calculate_trade_cost(stock_id, entry_price, shares, is_sell=True)
+                + _calculate_trade_cost(stock_id, stop_price, shares, is_sell=False)
+            )
         return (
-            shares * (entry_price - stop_price)
+            shares * stop_diff
             + _calculate_trade_cost(stock_id, entry_price, shares, is_sell=False)
             + _calculate_trade_cost(stock_id, stop_price, shares, is_sell=True)
         )
 
-    shares = exp.adjusted_shares
+    shares = (exp.adjusted_shares // 1000) * 1000 if is_short else exp.adjusted_shares
+    if shares <= 0:
+        return 0, 0.0, "ODD_LOT_SHORT_PROHIBITED"
     budget = account_equity * risk_pct
     if _risk_at_stop(shares) > budget:
         per_share = (
-            (entry_price - stop_price)
-            + entry_price * commission_rate()
-            + stop_price * (commission_rate() + sell_tax_rate(code=stock_id))
+            abs(entry_price - stop_price)
+            + (entry_price * (commission_rate() + sell_tax_rate(code=stock_id)) + stop_price * commission_rate()
+               if is_short else
+               entry_price * commission_rate() + stop_price * (commission_rate() + sell_tax_rate(code=stock_id)))
         )
         shares = min(
             exp.adjusted_shares,
@@ -385,6 +397,7 @@ def sync_signals_to_paper_trades(signals: List[Dict[str, Any]], as_of_date: str,
                 stop_price=st_p,
                 stock_id=stock_id,
                 risk_pct=0.005,
+                is_short=(dirn < 0),
             )
             if calc_shares <= 0:
                 logger.info("Paper sizing blocked %s: %s", stock_id, _size_reason)

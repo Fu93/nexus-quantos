@@ -841,7 +841,10 @@ class BlackLittermanOptimizer:
                     adv_20_shares=adv_20,
                     portfolio_capital=capital,
                     daily_volatilities=daily_vols,
+                    max_single_weight=max_single_weight,
                 )
+                # 流動性約束生效後同步重算現金緩衝，確保 sum(w) + cash_weight == 1.0 守恆
+                cash_weight = max(0.0, round(1.0 - sum(w), 6))
                 if liq_info.get("any_capped"):
                     self.diagnostics.append(f"流動性容量約束生效: 截斷 {liq_info.get('capped_symbols')}")
             except Exception as e:

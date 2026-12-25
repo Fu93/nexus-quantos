@@ -183,8 +183,12 @@ class OptimalExecutionTrajectoryEngine:
         """
         Solves discrete Almgren-Chriss optimal trajectory for specified trade.
         """
-        side_clean = side.upper()
-        if side_clean not in ["BUY", "SELL"]:
+        side_raw = str(side or "BUY").upper()
+        if side_raw in ("SELL", "SHORT_SELL", "SHORT"):
+            side_clean = "SELL"
+        elif side_raw in ("BUY", "BUY_TO_COVER", "LONG"):
+            side_clean = "BUY"
+        else:
             side_clean = "BUY"
 
         mode_clean = execution_mode.upper()
