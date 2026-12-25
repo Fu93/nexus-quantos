@@ -25,7 +25,9 @@ class TerminalPortfolioService:
         symbols: List[str],
         max_sector_weight: float,
         objective: str,
-        risk_free_rate: float
+        risk_free_rate: float,
+        max_single_weight: float = 0.60,
+        linkage_method: str = "single",
     ) -> Dict[str, Any]:
         """SciPy SLSQP 現代投資組合凸優化計算 (支援產業中性化上限約束)"""
         clean_symbols = list(dict.fromkeys([s.replace('.TWO', '').replace('.TW', '').strip() for s in symbols if s.strip()]))
@@ -132,14 +134,7 @@ class TerminalPortfolioService:
                 sec_name = OFFICIAL_SECTOR_NAMES.get(raw_sec.zfill(2), raw_sec) if raw_sec.isdigit() else raw_sec
             sector_map[s] = sec_name or market_industries.get(clean_s) or "其他產業"
 
-        opt = InstitutionalPortfolioOptimizer(
-            symbols=valid_symbols,
-            historical_returns=hist_returns,
-            sector_map=sector_map,
-            max_sector_weight=max_sector_weight,
-            risk_free_rate=risk_free_rate
-        )
-
+        eff_single_cap = max(0.05, min(1.0, float(max_single_weight)))
         obj_upper = objective.upper()
         if "HRP" in obj_upper or "HIERARCHICAL" in obj_upper:
             obj_code = "HRP"
@@ -152,10 +147,24 @@ class TerminalPortfolioService:
         else:
             obj_code = "MAX_SHARPE"
 
-        result = opt.optimize(objective=obj_code)
+        opt = InstitutionalPortfolioOptimizer(
+            symbols=valid_symbols,
+            historical_returns=hist_returns,
+            sector_map=sector_map,
+            max_sector_weight=max_sector_weight,
+            risk_free_rate=risk_free_rate,
+            asset_bounds=[(0.0, eff_single_cap) for _ in valid_symbols] if obj_code == "HRP" else None,
+        )
+
+        result = opt.optimize(
+            objective=obj_code,
+            max_single_weight=eff_single_cap,
+            linkage_method=linkage_method,
+        )
         weights_dict = {sym: round(float(w), 4) for sym, w in zip(result.symbols, result.weights)}
 
         # Side-by-side Hierarchical Risk Parity (Lopez de Prado 2016) benchmark allocation
+        # Uses identical max_single_weight & linkage_method so HRP primary and comparison never diverge.
         hrp_comparison: Optional[Dict[str, Any]] = None
         if len(valid_symbols) >= 2:
             try:
@@ -164,8 +173,8 @@ class TerminalPortfolioService:
                 hrp_res = HierarchicalRiskParityOptimizer.from_returns(
                     symbols=valid_symbols,
                     historical_returns=hist_returns,
-                    linkage_method="single",
-                ).optimize(max_single_weight=0.60)
+                    linkage_method=linkage_method,
+                ).optimize(max_single_weight=eff_single_cap)
                 hrp_comparison = {
                     "solver": hrp_res.solver_name,
                     "linkage": hrp_res.linkage_method,
@@ -174,6 +183,7 @@ class TerminalPortfolioService:
                         sym: round(float(w), 4)
                         for sym, w in zip(hrp_res.symbols, hrp_res.weights)
                     },
+                    "cash_weight": round(float(hrp_res.cash_weight), 4),
                     "annual_volatility_pct": round(float(hrp_res.expected_annual_volatility_pct), 2),
                     "diversification_ratio": round(float(hrp_res.diversification_ratio), 3),
                     "herfindahl_index": round(float(hrp_res.herfindahl_index), 4),
@@ -187,6 +197,7 @@ class TerminalPortfolioService:
             "objective": obj_code,
             "solver": result.solver_name,
             "weights": weights_dict,
+            "cash_weight": round(float(result.cash_weight), 4),
             "expected_annual_return_pct": round(float(result.expected_portfolio_return), 2),
             "annual_volatility_pct": round(float(result.expected_portfolio_volatility), 2),
             "sharpe_ratio": round(float(result.expected_sharpe_ratio), 3),
@@ -194,6 +205,7 @@ class TerminalPortfolioService:
             "sector_map": sector_map,
             "sector_allocations": {k: round(float(v), 4) for k, v in result.sector_allocations.items()},
             "max_sector_weight_limit": max_sector_weight,
+            "max_single_weight_limit": eff_single_cap,
             "hrp_comparison": hrp_comparison,
             "diagnostics": result.diagnostics
         }

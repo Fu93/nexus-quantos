@@ -35,12 +35,29 @@ if BASE_DIR not in sys.path:
 TW_CACHE_DIR    = os.path.join(BASE_DIR, "data", "tw_cache")
 REV_CACHE_FILE  = os.path.join(BASE_DIR, "data", "revenue_monthly.json")
 
+def _average_ranks(vals: List[float]) -> List[float]:
+    """Compute exact average midranks for tied values (1-indexed)."""
+    n = len(vals)
+    order = sorted(range(n), key=lambda i: vals[i])
+    ranks = [0.0] * n
+    i = 0
+    while i < n:
+        j = i
+        while j + 1 < n and vals[order[j + 1]] == vals[order[i]]:
+            j += 1
+        avg_rank = 0.5 * (i + j) + 1.0
+        for k in range(i, j + 1):
+            ranks[order[k]] = avg_rank
+        i = j + 1
+    return ranks
+
+
 def spearman_rank_ic(x: List[float], y: List[float]) -> Optional[float]:
     n = len(x)
-    if n < 5:
+    if n < 5 or len(y) != n:
         return None
-    rx = [sorted(x).index(v) for v in x]
-    ry = [sorted(y).index(v) for v in y]
+    rx = _average_ranks(x)
+    ry = _average_ranks(y)
     mx, my = sum(rx) / n, sum(ry) / n
     nom = sum((rx[i] - mx) * (ry[i] - my) for i in range(n))
     dx = math.sqrt(sum((rx[i] - mx) ** 2 for i in range(n)))
@@ -73,7 +90,13 @@ class PureFactorsBacktester:
         self._load_data()
 
     def _load_data(self):
+        pipelines_dir = os.path.join(BASE_DIR, "pipelines")
+        if os.path.isdir(pipelines_dir) and pipelines_dir not in sys.path:
+            sys.path.insert(0, pipelines_dir)
         import tw_technical as ta
+        if not os.path.isdir(TW_CACHE_DIR):
+            logger.warning("pure_factors_load TW_CACHE_DIR missing: %s", TW_CACHE_DIR)
+            return
         cache_files = [f for f in os.listdir(TW_CACHE_DIR) if (f.endswith("_TW.json") or f.endswith("_TWO.json"))]
         for cf in cache_files:
             path = os.path.join(TW_CACHE_DIR, cf)
@@ -106,6 +129,10 @@ class PureFactorsBacktester:
                 "v": [x or 0 for x in d.get("v", [])]
             }
 
+        if not self.stock_data:
+            logger.warning("pure_factors_load no stocks with >= 400 bars in %s", TW_CACHE_DIR)
+            self.ref_dates = []
+            return
         ref_sym = "2330_TW" if "2330_TW" in self.stock_data else list(self.stock_data.keys())[0]
         self.ref_dates = self.stock_data[ref_sym]["dates"]
 

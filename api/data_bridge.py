@@ -51,7 +51,7 @@ def get_system_health() -> Dict[str, Any]:
                 conn.close()
                 health["databases"][db_name] = {"available": True, "tables": table_cnt}
             except Exception as e:
-                health["databases"][db_name] = {"available": False, "error": str(e)}
+                health["databases"][db_name] = {"available": False, "error": f"DB_PROBE_FAILED ({type(e).__name__})"}
         else:
             health["databases"][db_name] = {"available": False, "error": "Not found"}
 

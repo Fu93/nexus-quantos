@@ -167,10 +167,11 @@ def _run_pytest(env: dict) -> None:
             "detail": lines[-1] if lines else "無輸出",
         }
     except Exception as e:
+        logger.warning("[api/health] pytest background probe failed: %s", e)
         result = {
             "passed": 0, "failed": 0, "total": 0, "ok": False,
             "last_run": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "detail": f"pytest 執行失敗: {e}",
+            "detail": f"pytest 執行失敗 ({type(e).__name__})",
         }
     _TEST_CACHE["result"] = result
     _TEST_CACHE["ts"] = time.time()
@@ -219,7 +220,8 @@ async def health(request: Request):
     if "text/html" in accept and "application/json" not in accept:
         from api.routers.views import serve_index
         return serve_index()
-    return {"status": "ok", "service": "nexus-quantos", "version": "1.0.0"}
+    from api.middleware.security import APP_VERSION
+    return {"status": "ok", "service": "nexus-quantos", "version": APP_VERSION}
 
 
 @router.get("/api/schedules")
@@ -257,10 +259,15 @@ async def get_health():
     )
     last_run = runs[0] if runs else {}
 
-    # 模型檔存在 != 推論能力可用；必須確認 xgboost 可 import。
+    # 模型檔存在 != 推論能力可用；必須確認 xgboost 可 import 並連同 Purged-CV 血統與過期警告一併揭露。
+    ml_provenance = None
+    ml_available = False
     try:
         from taiwan_strategy.ml.alpha_model import model_capability
-        ml_status = str(model_capability().get("status") or "Unavailable")
+        ml_cap = model_capability()
+        ml_status = str(ml_cap.get("status") or "Unavailable")
+        ml_available = bool(ml_cap.get("available"))
+        ml_provenance = ml_cap.get("provenance")
     except Exception as exc:
         logger.warning("[api/health] ML 能力探測失敗: %s", exc)
         ml_status = "Unavailable (probe failed)"
@@ -291,6 +298,8 @@ async def get_health():
             "pipeline_signal_count": last_run.get("signal_count", 0),
             "pipeline_universe_size": last_run.get("universe_size", 0),
             "ml_model_status": ml_status,
+            "ml_model_available": ml_available,
+            "ml_model_provenance": ml_provenance,
             "finmind_status": finmind_status,
             "status": overall_status,
             "data_health_status": report_health.get("status"),

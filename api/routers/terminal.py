@@ -22,6 +22,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.dependencies import get_terminal_broker
+from api.middleware.security import sanitize_error_detail
 from api.services.terminal_chip_service import TerminalChipService
 from api.services.terminal_portfolio_service import TerminalPortfolioService
 from api.services.terminal_arbitrage_service import TerminalArbitrageService
@@ -64,7 +65,9 @@ class TerminalOptimizeRequest(BaseModel):
     #   不是 Pydantic 422，也不能代填任何觀察清單。
     symbols: Optional[List[str]] = None
     max_sector_weight: float = 0.35
+    max_single_weight: float = 0.60
     objective: str = "max_sharpe"
+    linkage_method: str = "single"
     risk_free_rate: float = RISK_FREE_RATE
 
 
@@ -219,7 +222,7 @@ def search_securities_route(q: str = "", limit: int = 10):
         })
     except Exception as e:
         logger.error(f"[api/terminal/securities/search] 搜尋失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/securities/resolve/{token}")
@@ -254,7 +257,7 @@ def resolve_security_route(token: str):
         })
     except Exception as e:
         logger.error(f"[api/terminal/securities/resolve] 解析失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/chip_details/{code}")
@@ -265,7 +268,7 @@ def get_terminal_chip_details_route(code: str):
         return JSONResponse(content=payload)
     except Exception as e:
         logger.error(f"[api/terminal/chip_details] 查詢失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/tdcc_history/{code}")
@@ -276,7 +279,7 @@ def get_terminal_tdcc_history_route(code: str, weeks: int = 26):
         return JSONResponse(content=payload)
     except Exception as e:
         logger.error(f"[api/terminal/tdcc_history] 查詢失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/margin_profile/{code}")
@@ -318,7 +321,7 @@ def get_terminal_cost_resonance_route(code: str):
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/cost_resonance] 查詢失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/whales_penetration/{code}")
@@ -329,7 +332,7 @@ def get_terminal_whales_penetration_route(code: str):
         return JSONResponse(content=payload)
     except Exception as e:
         logger.error(f"[api/terminal/whales_penetration] 查詢失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/chip/mandatory_recall/{code}")
@@ -346,7 +349,7 @@ def get_terminal_mandatory_recall_route(
         return JSONResponse(content=payload)
     except Exception as e:
         logger.error(f"[api/terminal/chip/mandatory_recall] 查詢失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/broker_track_record/{code}")
@@ -359,7 +362,7 @@ def get_terminal_broker_track_record_route(code: str):
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/broker_track_record] 查詢失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/geo_anomalies/{code}")
@@ -372,7 +375,7 @@ def get_terminal_geo_anomalies_route(code: str):
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/geo_anomalies] 查詢失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/cb_synergy/{code}")
@@ -385,7 +388,7 @@ def get_terminal_cb_synergy_route(code: str):
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/cb_synergy] 查詢失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/whale_syndicate/{code}")
@@ -398,7 +401,7 @@ def get_terminal_whale_syndicate_route(code: str):
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/whale_syndicate] 查詢失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/whales_screener")
@@ -412,7 +415,7 @@ def get_terminal_whales_screener_route(
         return JSONResponse(content=payload)
     except Exception as e:
         logger.error(f"[api/terminal/whales_screener] 掃描失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/revenue_radar/{code}")
@@ -427,7 +430,7 @@ def get_terminal_revenue_radar_route(code: str):
         return JSONResponse(content=payload)
     except Exception as e:
         logger.error(f"[api/terminal/revenue_radar] 查詢失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/financials_pit/{code}")
@@ -438,7 +441,7 @@ def get_terminal_financials_pit_route(code: str, as_of_date: Optional[str] = Non
         return JSONResponse(content=profile)
     except Exception as e:
         logger.error(f"[api/terminal/financials_pit] 查詢失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 
@@ -451,7 +454,15 @@ def optimize_portfolio_route(req: TerminalOptimizeRequest):
     )
     symbols = [s.code for s in secs]
     cache = ModelCacheRegistry.get().get_or_create("portfolio_optimization", ttl_seconds=300.0, maxsize=64)
-    cache_key = generate_cache_key("port_opt", symbols=sorted(symbols), max_sector_weight=req.max_sector_weight, objective=req.objective, risk_free_rate=req.risk_free_rate)
+    cache_key = generate_cache_key(
+        "port_opt",
+        symbols=sorted(symbols),
+        max_sector_weight=req.max_sector_weight,
+        max_single_weight=req.max_single_weight,
+        objective=req.objective,
+        linkage_method=req.linkage_method,
+        risk_free_rate=req.risk_free_rate,
+    )
     hit, cached_val = cache.get(cache_key)
     if hit:
         return JSONResponse(content=cached_val)
@@ -462,7 +473,9 @@ def optimize_portfolio_route(req: TerminalOptimizeRequest):
             symbols=symbols,
             max_sector_weight=req.max_sector_weight,
             objective=req.objective,
-            risk_free_rate=req.risk_free_rate
+            risk_free_rate=req.risk_free_rate,
+            max_single_weight=req.max_single_weight,
+            linkage_method=req.linkage_method,
         )
         cost_ms = (time.perf_counter() - t0) * 1000.0
         cache.set(cache_key, resp_data, cost_ms=cost_ms)
@@ -473,7 +486,7 @@ def optimize_portfolio_route(req: TerminalOptimizeRequest):
         raise
     except Exception as e:
         logger.error(f"[api/terminal/optimize_portfolio] 優化計算失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.post("/api/terminal/order")
@@ -505,7 +518,7 @@ def terminal_order_route(req: TerminalOrderRequest):
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.error(f"[api/terminal/order] 下單執行失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.post("/api/terminal/order/cancel")
@@ -517,7 +530,7 @@ def terminal_order_cancel_route(req: TerminalCancelOrderRequest):
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/order/cancel] 撤單執行失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/orders")
@@ -529,7 +542,7 @@ def terminal_orders_route():
         return JSONResponse(content={"status": "SUCCESS", "count": len(orders), "orders": orders})
     except Exception as e:
         logger.error(f"[api/terminal/orders] 查詢委託回報失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/account")
@@ -540,7 +553,7 @@ def terminal_account_route():
         return JSONResponse(content=client.get_account_summary())
     except Exception as e:
         logger.error(f"[api/terminal/account] 查詢帳戶失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 _MOPS_CACHE: Dict[str, Any] = {"items": [], "cached_at": 0.0}
@@ -643,7 +656,7 @@ def get_terminal_orderbook_route(code: str):
         return JSONResponse(content=ob.get_snapshot())
     except Exception as e:
         logger.error(f"[api/terminal/orderbook] 取得五檔失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/macro_arbitrage")
@@ -668,7 +681,7 @@ def get_terminal_macro_arbitrage_route(
         return JSONResponse(content=data)
     except Exception as e:
         logger.error(f"[api/terminal/macro_arbitrage] 查詢失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/adr_parity_history")
@@ -681,7 +694,7 @@ def get_terminal_adr_history_route(days: int = 60):
         return JSONResponse(content={"status": "success", "history": history})
     except Exception as e:
         logger.error(f"[api/terminal/adr_parity_history] 查詢失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/portfolio_attribution")
@@ -692,7 +705,7 @@ def get_terminal_portfolio_attribution_route():
         return JSONResponse(content=data)
     except Exception as e:
         logger.error(f"[api/terminal/portfolio_attribution] 績效歸因計算失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/risk_analytics")
@@ -703,7 +716,7 @@ def get_terminal_risk_analytics_route():
         return JSONResponse(content=data)
     except Exception as e:
         logger.error(f"[api/terminal/risk_analytics] 風險矩陣計算失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/derivatives_surface")
@@ -722,7 +735,7 @@ def get_terminal_derivatives_surface_route(
         return JSONResponse(content={"status": "success", "data": result.to_dict()})
     except Exception as e:
         logger.error(f"[api/terminal/derivatives_surface] 選擇權曲面計算失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/macro_hedge_plan")
@@ -760,7 +773,7 @@ def get_terminal_macro_hedge_plan_route(
         return JSONResponse(content=data)
     except Exception as e:
         logger.error(f"[api/terminal/macro_hedge_plan] 避險方案精算失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/market_breadth")
@@ -799,7 +812,7 @@ def get_terminal_market_breadth_route():
         })
     except Exception as e:
         logger.error(f"[api/terminal/market_breadth] 市場寬度查詢失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/sector_heatmap")
@@ -816,7 +829,7 @@ def get_terminal_sector_heatmap_route():
         })
     except Exception as e:
         logger.error(f"[api/terminal/sector_heatmap] 產業熱圖計算失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/stock_chain/{code}")
@@ -834,7 +847,7 @@ def get_terminal_stock_chain_route(code: str):
         })
     except Exception as e:
         logger.error(f"[api/terminal/stock_chain] 供應鏈圖譜查詢失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/convertible_bonds/{code}")
@@ -845,7 +858,7 @@ def get_terminal_convertible_bonds_route(code: str):
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/convertible_bonds] 查詢失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/convertible_bonds_market")
@@ -856,7 +869,7 @@ def get_terminal_convertible_bonds_market_route():
         return JSONResponse(content=dash)
     except Exception as e:
         logger.error(f"[api/terminal/convertible_bonds_market] 查詢失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 
@@ -888,7 +901,7 @@ def get_terminal_analyst_consensus_route(code: str):
         })
     except Exception as e:
         logger.error(f"[api/terminal/analyst_consensus] 查詢失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/lakehouse/microstructure/{code}")
@@ -918,7 +931,7 @@ def get_terminal_lakehouse_microstructure_route(code: str):
         })
     except Exception as e:
         logger.error(f"[api/terminal/lakehouse] 查詢失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/gateway/metrics")
@@ -934,7 +947,7 @@ def get_terminal_gateway_metrics_route():
         })
     except Exception as e:
         logger.error(f"[api/terminal/gateway/metrics] 查詢失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/factors/microstructure/{code}")
@@ -948,7 +961,7 @@ def get_terminal_microstructure_factors_route(code: str):
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/factors/microstructure] 計算失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/risk/barra_decomposition")
@@ -959,7 +972,7 @@ def get_terminal_barra_decomposition_route(symbols: Optional[str] = None):
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/risk/barra_decomposition] 分解失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.post("/api/terminal/validation/dsr_test")
@@ -978,7 +991,7 @@ def run_terminal_dsr_test_route(req: DSRRequest):
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/validation/dsr_test] 檢定失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/disposal/{code}")
@@ -996,7 +1009,7 @@ def get_terminal_disposal_stock_route(code: str, order_size_lots: float = 10.0):
         })
     except Exception as e:
         logger.error(f"[api/terminal/disposal] 處置股查詢失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/disposal_market")
@@ -1013,7 +1026,7 @@ def get_terminal_disposal_market_route():
         })
     except Exception as e:
         logger.error(f"[api/terminal/disposal_market] 處置股清單失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/oddlot_arbitrage/{code}")
@@ -1026,7 +1039,7 @@ def get_terminal_oddlot_arbitrage_route(code: str, lot_price: Optional[float] = 
         return JSONResponse(content={"status": "success", "data": res})
     except Exception as e:
         logger.error(f"[api/terminal/oddlot_arbitrage] 盤中零股套利精算失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/oddlot_market_radar")
@@ -1039,7 +1052,7 @@ def get_terminal_oddlot_market_radar_route():
         return JSONResponse(content={"status": "success", "count": len(radar), "radar": radar})
     except Exception as e:
         logger.error(f"[api/terminal/oddlot_market_radar] 零股雷達查詢失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/cb_greeks/{code}")
@@ -1064,7 +1077,7 @@ def get_terminal_cb_greeks_route(
         raise
     except Exception as e:
         logger.error(f"[api/terminal/cb_greeks] 可轉債 Greeks 計算失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 
@@ -1078,7 +1091,7 @@ def get_terminal_shioaji_pool_health_route():
         return JSONResponse(content={"status": "success", "metrics": metrics})
     except Exception as e:
         logger.error(f"[api/terminal/shioaji/pool_health] 查詢失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/options/surface")
@@ -1106,7 +1119,7 @@ def get_terminal_options_surface_route(expiry: str = "TXO_NEAR", forward: Option
         return JSONResponse(content=curve)
     except Exception as e:
         logger.error(f"[api/terminal/options/surface] SVI 波動率曲面計算失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/options/greeks")
@@ -1150,7 +1163,7 @@ def get_terminal_options_greeks_route(
         return JSONResponse(content=out_greeks)
     except Exception as e:
         logger.error(f"[api/terminal/options/greeks] Greeks 矩陣計算失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/arbitrage/night_tx")
@@ -1175,7 +1188,7 @@ def get_terminal_arbitrage_night_tx_route(
         raise
     except Exception as e:
         logger.error(f"[api/terminal/arbitrage/night_tx] 夜盤套利計算失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 
@@ -1187,7 +1200,7 @@ def get_terminal_fdc3_channels_route():
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/fdc3/channels] 查詢頻道失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.post("/api/terminal/fdc3/broadcast")
@@ -1198,7 +1211,7 @@ def post_terminal_fdc3_broadcast_route(req: FDC3BroadcastRequest):
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/fdc3/broadcast] 廣播失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/fdc3/channel/{channel_id}")
@@ -1209,7 +1222,7 @@ def get_terminal_fdc3_channel_context_route(channel_id: str):
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/fdc3/channel] 查詢頻道失敗 {channel_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.post("/api/terminal/fdc3/raise_intent")
@@ -1220,7 +1233,7 @@ def post_terminal_fdc3_raise_intent_route(req: FDC3IntentRequest):
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/fdc3/raise_intent] Intent 解析失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.post("/api/terminal/statarb/pairs_backtest")
@@ -1256,7 +1269,7 @@ def post_terminal_pairs_backtest_route(req: PairsBacktestRequest):
         raise
     except Exception as e:
         logger.error(f"[api/terminal/statarb/pairs_backtest] 回測失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.post("/api/terminal/statarb/ou_calibrate")
@@ -1289,7 +1302,7 @@ def post_terminal_ou_calibrate_route(req: Optional[OUCalibrateRequest] = None):
         raise
     except Exception as e:
         logger.error(f"[api/terminal/statarb/ou_calibrate] OU 校準失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.post("/api/terminal/statarb/etf_arbitrage_bands")
@@ -1318,7 +1331,7 @@ def post_terminal_etf_arbitrage_bands_route(req: ETFArbitrageRequest):
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/statarb/etf_arbitrage_bands] 計算失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.post("/api/terminal/factors/dsr_test")
@@ -1345,7 +1358,7 @@ def post_terminal_dsr_test_route(req: Optional[DSRTestRequest] = None):
         raise
     except Exception as e:
         logger.error(f"[api/terminal/factors/dsr_test] DSR 檢定失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/statarb/scan")
@@ -1356,7 +1369,7 @@ def get_terminal_statarb_scan_route(cluster: Optional[str] = None):
         return JSONResponse(content=out_data)
     except Exception as e:
         logger.error(f"[api/terminal/statarb/scan] 掃描失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/statarb/etf_monitor")
@@ -1367,7 +1380,7 @@ def get_terminal_statarb_etf_monitor_route():
         return JSONResponse(content=out_data)
     except Exception as e:
         logger.error(f"[api/terminal/statarb/etf_monitor] ETF 基差監控失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/derivatives/svi_surface")
@@ -1386,7 +1399,7 @@ def get_terminal_svi_surface_route(
         return JSONResponse(content=out_data)
     except Exception as e:
         logger.error(f"[api/terminal/derivatives/svi_surface] SVI 曲面計算失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/factors/orthogonalization")
@@ -1397,7 +1410,7 @@ def get_terminal_factor_orthogonalization_route(top_n: int = 25):
         return JSONResponse(content=out_data)
     except Exception as e:
         logger.error(f"[api/terminal/factors/orthogonalization] 因子正交化失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.post("/api/terminal/execution/almgren_chriss")
@@ -1427,7 +1440,7 @@ def post_terminal_almgren_chriss_route(req: AlmgrenChrissExecutionRequest):
         return JSONResponse(content=content)
     except Exception as e:
         logger.error(f"[api/terminal/execution/almgren_chriss] 最優執行軌跡排程失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/execution/almgren_chriss")
@@ -1497,7 +1510,7 @@ def get_terminal_system_diagnostics_route():
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[system_diagnostics] 診斷失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 
@@ -1517,7 +1530,7 @@ def get_mbo_reconstructed_book_route(symbol: str):
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/mbo/reconstructed_book] 異常: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/mbo/queue_position/{symbol}/{order_id}")
@@ -1532,7 +1545,7 @@ def get_mbo_queue_position_route(symbol: str, order_id: int):
         raise
     except Exception as e:
         logger.error(f"[api/terminal/mbo/queue_position] 異常: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.post("/api/terminal/mbo/order_event")
@@ -1555,7 +1568,7 @@ def post_mbo_order_event_route(req: MBOOrderEventRequest):
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/mbo/order_event] 異常: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/lakehouse/query_beta")
@@ -1571,7 +1584,7 @@ def get_lakehouse_beta_route(
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/lakehouse/query_beta] 異常: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/lakehouse/query_momentum")
@@ -1586,7 +1599,7 @@ def get_lakehouse_momentum_route(
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/lakehouse/query_momentum] 異常: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/lakehouse/broker_mtm_pnl/{symbol}")
@@ -1601,7 +1614,7 @@ def get_lakehouse_broker_mtm_pnl_route(
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/lakehouse/broker_mtm_pnl] 異常: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/ipc/shm_metrics")
@@ -1612,7 +1625,7 @@ def get_shm_metrics_route():
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/ipc/shm_metrics] 異常: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/lakehouse/partitions_status")
@@ -1623,7 +1636,7 @@ def get_lakehouse_partitions_status_route():
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/lakehouse/partitions_status] 異常: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/ping")
@@ -1650,7 +1663,7 @@ def get_terminal_security_description_route(code: str):
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/description] 查詢失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/factors/structural/{code}")
@@ -1661,7 +1674,7 @@ def get_terminal_structural_factors_route(code: str):
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/factors/structural] 計算失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 # 保持向下相容之模組級別名 (test_core_orphan_module_fixes 等測試依賴)
@@ -1741,7 +1754,7 @@ def post_terminal_position_trailing_stop_route(req: Dict[str, Any]):
         raise
     except Exception as e:
         logger.error(f"[api/terminal/position/trailing_stop] 評估失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.post("/api/terminal/oms/rebalance_plan")
@@ -1817,7 +1830,7 @@ def post_terminal_oms_rebalance_plan_route(req: Dict[str, Any] = None):
         raise
     except Exception as e:
         logger.error(f"[api/terminal/oms/rebalance_plan] 生成再平衡計畫失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/arbitrage/cross_market")
@@ -1860,7 +1873,7 @@ def get_terminal_cross_market_arbitrage_route(
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/arbitrage/cross_market] 掃描失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/arbitrage/etf_rebalance")
@@ -1910,7 +1923,7 @@ def get_terminal_etf_rebalance_route(
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/arbitrage/etf_rebalance] 查詢失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/derivatives/weekly_options")
@@ -1945,7 +1958,7 @@ def get_terminal_weekly_options_route(
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/derivatives/weekly_options] 查詢失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/omni_war_room/{code}")
@@ -1962,7 +1975,7 @@ def get_terminal_omni_war_room_route(
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/omni_war_room] 查詢失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/omni/latest_cycle")
@@ -1973,7 +1986,7 @@ def get_terminal_omni_latest_cycle_route():
         return JSONResponse(content=TerminalOmniService.get_latest_omni_cycle())
     except Exception as e:
         logger.error(f"[api/terminal/omni/latest_cycle] 讀取失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/omni/health")
@@ -1984,14 +1997,13 @@ def get_terminal_omni_health_route():
         return JSONResponse(content=TerminalOmniService.get_omni_health())
     except Exception as e:
         logger.error(f"[api/terminal/omni/health] 查詢失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/oms/audit_journal")
 def get_terminal_oms_audit_journal_route(limit: int = 50):
     """[T-Terminal <OMS-AUDIT>] 取得 SHA-256 雜湊鏈不可竄改 OMS 審計日誌與鏈完整性校驗"""
     try:
-        from api.dependencies import get_terminal_broker
         broker = get_terminal_broker()
         if hasattr(broker, "get_audit_journal"):
             data = broker.get_audit_journal(limit=max(1, min(500, int(limit))))
@@ -2000,6 +2012,6 @@ def get_terminal_oms_audit_journal_route(limit: int = 50):
         return JSONResponse(content={"status": "success", "data": data})
     except Exception as e:
         logger.error(f"[api/terminal/oms/audit_journal] 查詢失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 

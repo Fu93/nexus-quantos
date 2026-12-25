@@ -56,19 +56,15 @@ TOKEN_ENV = "QUANTOS_API_TOKEN"
 
 #: 永遠不需要認證的路徑。
 #:
-#: 這裡只放「瀏覽器載入頁面本身必需」與「純存活探測」的項目。所有真正的資料
-#: 都走 /api/*，那些一律受保護。放行 /terminal /decision 等 HTML 外殼，因為它們
-#: 不含交易資料；放行它們才能讓前端載入後自己去拿 token 呼叫 /api/*。
+#: 這裡只放「瀏覽器載入頁面外殼本身必需」與「純存活探測」的項目。所有真正的資料
+#: 都走 /api/*，以及內嵌交易計畫與圖檔的 /decision、/media/charts/*、/reports/*，
+#: 在啟用 QUANTOS_API_TOKEN 時一律受保護。
 EXEMPT_PATHS: FrozenSet[str] = frozenset({
     "/",
     "/health",
-    "/docs",
-    "/redoc",
-    "/openapi.json",
     "/favicon.ico",
     "/terminal",
     "/terminal/popout",
-    "/decision",
     # React SPA HTML5 History client routes (serve static index.html shell only;
     # all data flows through authenticated /api/* and /ws/* endpoints)
     "/signals",
@@ -83,8 +79,8 @@ EXEMPT_PATHS: FrozenSet[str] = frozenset({
     "/factors",
 })
 
-#: 靜態資源前綴（前端 build 產物），不需認證
-EXEMPT_PREFIXES = ("/assets/", "/charts/", "/media/charts/", "/reports/", "/static/")
+#: 靜態資源前綴（僅限純前端建置與白名單靜態外殼資產），不需認證
+EXEMPT_PREFIXES = ("/assets/", "/static/")
 
 
 class ApiBindRefused(RuntimeError):

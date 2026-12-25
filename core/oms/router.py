@@ -12,7 +12,9 @@ import uuid
 import time
 import math
 import logging
+import threading
 from abc import ABC, abstractmethod
+from pathlib import Path
 from typing import Dict, Any, List, Optional
 from datetime import datetime
 
@@ -58,6 +60,37 @@ class BaseBrokerClient(ABC):
 
     @abstractmethod
     def submit_order(
+        self,
+        symbol: str = "",
+        action: str = "BUY",
+        price: float = 100.0,
+        lots: int = 1,
+        order_type: str = "LMT",
+        stop_loss: Optional[float] = None,
+        take_profit: Optional[float] = None,
+        code: Optional[str] = None,
+        prev_close: Optional[float] = None,
+        is_day_trade: Optional[bool] = None,
+        order: Optional[Order] = None,
+        shares: Optional[int] = None
+    ) -> Dict[str, Any]:
+        with self._lock:
+            return self._submit_order_unlocked(
+                symbol=symbol,
+                action=action,
+                price=price,
+                lots=lots,
+                order_type=order_type,
+                stop_loss=stop_loss,
+                take_profit=take_profit,
+                code=code,
+                prev_close=prev_close,
+                is_day_trade=is_day_trade,
+                order=order,
+                shares=shares,
+            )
+
+    def _submit_order_unlocked(
         self,
         symbol: str = "",
         action: str = "BUY",
@@ -130,8 +163,12 @@ class PaperBrokerClient(BaseBrokerClient):
         commission_rate: float = STATUTORY_COMMISSION_RATE,
         broker_discount: float = DEFAULT_BROKER_DISCOUNT,
         swing_tax_rate: Optional[float] = None,
-        day_trade_tax_rate: Optional[float] = None
+        day_trade_tax_rate: Optional[float] = None,
+        journal_path: Optional[str] = None,
+        drawdown_circuit_breaker_pct: float = 2.0,
+        market_spec: Optional[Any] = None,
     ):
+        self._lock = threading.RLock()
         self.cash = float(initial_cash)
         self.initial_equity = float(initial_cash)
         self.high_water_mark = float(initial_cash)
@@ -142,14 +179,53 @@ class PaperBrokerClient(BaseBrokerClient):
         self.swing_tax_rate = swing_tax_rate if swing_tax_rate is not None else _ssot_sell_tax_rate(is_day_trade=False)
         self.day_trade_tax_rate = day_trade_tax_rate if day_trade_tax_rate is not None else _ssot_sell_tax_rate(is_day_trade=True)
         self.realized_pnl_twd = 0.0
+        self.deficit_liability_twd = 0.0
+        self.drawdown_circuit_breaker_pct = max(0.01, float(drawdown_circuit_breaker_pct))
+
+        from core.market_spec import MarketSpec, get_market_spec
+        if market_spec is None:
+            self.market_spec: MarketSpec = get_market_spec("TWSE")
+        elif isinstance(market_spec, MarketSpec):
+            self.market_spec = market_spec
+        else:
+            self.market_spec = get_market_spec(str(market_spec))
 
         # 持倉: {symbol: {"shares": int, "avg_cost": float, "lots": int}}
         self.positions: Dict[str, Dict[str, Any]] = {}
         # 訂單儲存: {order_id: Order}
         self.orders: Dict[str, Order] = {}
-        self.risk_gate = PreTradeRiskGate()
+        self.risk_gate = PreTradeRiskGate(
+            enforce_tick_snap=(self.market_spec.code == "TWSE")
+        )
         from core.oms.event_log import OMSEventJournal
-        self.audit_journal = OMSEventJournal()
+        self.audit_journal = OMSEventJournal(
+            persist_path=Path(journal_path) if journal_path else None
+        )
+
+    def _log_audit_event(
+        self,
+        *,
+        event_type: str,
+        order_id: str,
+        symbol: str,
+        action: str,
+        quantity: int,
+        price: Any,
+        reason: str = "",
+    ) -> None:
+        if hasattr(self, "audit_journal"):
+            self.audit_journal.append(
+                event_type=event_type,
+                order_id=order_id,
+                symbol=symbol,
+                action=action,
+                quantity=quantity,
+                price=price,
+                cash_after=self.cash,
+                realized_pnl_after=self.realized_pnl_twd,
+                deficit_after=getattr(self, "deficit_liability_twd", 0.0),
+                reason=reason,
+            )
 
     def get_audit_journal(self, limit: int = 50) -> Dict[str, Any]:
         """回傳 SHA-256 雜湊鏈 OMS 審計日誌摘要與驗鏈狀態。"""
@@ -237,66 +313,88 @@ class PaperBrokerClient(BaseBrokerClient):
         import json
         import os
         from datetime import datetime as _dt
-        payload = {
-            "version": self.LEDGER_VERSION,
-            "saved_at": _dt.now().isoformat(timespec="seconds"),
-            "cash": self.cash,
-            "initial_equity": self.initial_equity,
-            "high_water_mark": self.high_water_mark,
-            "realized_pnl_twd": self.realized_pnl_twd,
-            "positions": self.positions,
-        }
-        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        tmp = f"{path}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
+        with self._lock:
+            payload = {
+                "version": self.LEDGER_VERSION,
+                "saved_at": _dt.now().isoformat(timespec="seconds"),
+                "cash": self.cash,
+                "initial_equity": self.initial_equity,
+                "high_water_mark": self.high_water_mark,
+                "realized_pnl_twd": self.realized_pnl_twd,
+                "deficit_liability_twd": getattr(self, "deficit_liability_twd", 0.0),
+                "positions": self.positions,
+            }
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+            tmp = f"{path}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
 
     def load_state(self, path: str) -> bool:
         """載入帳本。檔案不存在 → False (全新帳戶)。檔案毀損/不一致 → 拋 ValueError (Fail-Closed，
         嚴禁靜默退回初始資金而憑空重置帳戶)。"""
         import json
         import os
-        if not os.path.exists(path):
-            return False
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                d = json.load(f)
-            if int(d.get("version", -1)) != self.LEDGER_VERSION:
-                raise ValueError(f"unsupported ledger version {d.get('version')}")
-            cash = float(d["cash"])
-            hwm = float(d["high_water_mark"])
-            init_eq = float(d["initial_equity"])
-            realized = float(d["realized_pnl_twd"])
-            positions = d["positions"]
-            if not isinstance(positions, dict):
-                raise ValueError("positions must be a dict")
-            account_scalars = {"cash": cash, "high_water_mark": hwm, "initial_equity": init_eq, "realized_pnl_twd": realized}
-            if any(not math.isfinite(value) for value in account_scalars.values()):
-                raise ValueError("account scalars must be finite")
-            for sym, p in positions.items():
-                shares = int(p["shares"])
-                avg_cost = float(p["avg_cost"])
-                last_price = float(p.get("last_price", avg_cost))
-                margin_deposit = float(p.get("margin_deposit", 0.0))
-                if shares < 0 or avg_cost < 0 or margin_deposit < 0:
-                    raise ValueError(f"invalid position for {sym}")
-                if any(not math.isfinite(value) for value in (avg_cost, last_price, margin_deposit)):
-                    raise ValueError(f"non-finite position value for {sym}")
-                if p.get("side", "LONG") not in ("LONG", "SHORT"):
-                    raise ValueError(f"invalid position side for {sym}")
-            if cash < 0 or init_eq <= 0 or hwm <= 0:
-                raise ValueError("invalid account scalars")
-        except (KeyError, TypeError, json.JSONDecodeError) as e:
-            raise ValueError(f"paper ledger corrupt: {path}: {e}") from e
-        self.cash = cash
-        self.high_water_mark = hwm
-        self.initial_equity = init_eq
-        self.realized_pnl_twd = realized
-        self.positions = positions
-        return True
+        with self._lock:
+            if not os.path.exists(path):
+                return False
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    d = json.load(f)
+                if int(d.get("version", -1)) != self.LEDGER_VERSION:
+                    raise ValueError(f"unsupported ledger version {d.get('version')}")
+                cash = float(d["cash"])
+                hwm = float(d["high_water_mark"])
+                init_eq = float(d["initial_equity"])
+                realized = float(d["realized_pnl_twd"])
+                deficit = float(d.get("deficit_liability_twd", 0.0))
+                positions = d["positions"]
+                if not isinstance(positions, dict):
+                    raise ValueError("positions must be a dict")
+                account_scalars = {
+                    "cash": cash,
+                    "high_water_mark": hwm,
+                    "initial_equity": init_eq,
+                    "realized_pnl_twd": realized,
+                    "deficit_liability_twd": deficit,
+                }
+                if any(not math.isfinite(value) for value in account_scalars.values()):
+                    raise ValueError("account scalars must be finite")
+                if deficit < 0:
+                    raise ValueError("deficit_liability_twd cannot be negative")
+                for sym, p in positions.items():
+                    shares = int(p["shares"])
+                    avg_cost = float(p["avg_cost"])
+                    last_price = float(p.get("last_price", avg_cost))
+                    margin_deposit = float(p.get("margin_deposit", 0.0))
+                    if shares < 0 or avg_cost < 0 or margin_deposit < 0:
+                        raise ValueError(f"invalid position for {sym}")
+                    if any(not math.isfinite(value) for value in (avg_cost, last_price, margin_deposit)):
+                        raise ValueError(f"non-finite position value for {sym}")
+                    if p.get("side", "LONG") not in ("LONG", "SHORT"):
+                        raise ValueError(f"invalid position side for {sym}")
+                if cash < 0 or init_eq <= 0 or hwm <= 0:
+                    raise ValueError("invalid account scalars")
+            except (KeyError, TypeError, json.JSONDecodeError) as e:
+                raise ValueError(f"paper ledger corrupt: {path}: {e}") from e
+            self.cash = cash
+            self.high_water_mark = hwm
+            self.initial_equity = init_eq
+            self.realized_pnl_twd = realized
+            self.deficit_liability_twd = deficit
+            self.positions = positions
+            self._log_audit_event(
+                event_type="STATE_RESET",
+                order_id="LEDGER-LOAD",
+                symbol="ACCOUNT",
+                action="LOAD_STATE",
+                quantity=len(positions),
+                price=0.0,
+                reason=f"Loaded persisted paper ledger from {os.path.basename(path)}",
+            )
+            return True
 
     @staticmethod
     def _calc_position_equity(sym: str, p: Dict[str, Any]) -> float:
@@ -347,43 +445,46 @@ class PaperBrokerClient(BaseBrokerClient):
 
     def update_mark_to_market(self, prices: Optional[Dict[str, float]] = None) -> float:
         """更新開倉部位市值 (MTM) 與歷史高點 (High-Water Mark)"""
-        if prices:
-            for sym, px in prices.items():
-                clean_sym = sym.replace(".TWO", "").replace(".TW", "").strip()
-                if clean_sym in self.positions:
-                    self.positions[clean_sym]["last_price"] = float(px)
+        with self._lock:
+            if prices:
+                for sym, px in prices.items():
+                    clean_sym = sym.replace(".TWO", "").replace(".TW", "").strip()
+                    if clean_sym in self.positions:
+                        self.positions[clean_sym]["last_price"] = float(px)
 
-        current_equity = self.cash + sum(self._calc_position_equity(sym, p) for sym, p in self.positions.items())
-        if current_equity > self.high_water_mark:
-            self.high_water_mark = current_equity
-        return current_equity
+            current_equity = self.cash + sum(self._calc_position_equity(sym, p) for sym, p in self.positions.items())
+            if current_equity > self.high_water_mark:
+                self.high_water_mark = current_equity
+            return current_equity
 
     def get_circuit_breaker_status(self) -> Dict[str, Any]:
-        total_equity = self.cash + sum(self._calc_position_equity(sym, p) for sym, p in self.positions.items())
-        if total_equity > self.high_water_mark:
-            self.high_water_mark = total_equity
+        with self._lock:
+            total_equity = self.cash + sum(self._calc_position_equity(sym, p) for sym, p in self.positions.items())
+            if total_equity > self.high_water_mark:
+                self.high_water_mark = total_equity
 
-        if not math.isfinite(total_equity) or not math.isfinite(self.high_water_mark):
+            if not math.isfinite(total_equity) or not math.isfinite(self.high_water_mark):
+                return {
+                    "is_tripped": True,
+                    "drawdown_pct": 100.0,
+                    "high_water_mark": self.high_water_mark,
+                    "current_equity": total_equity,
+                    "reason": "INVALID_ACCOUNT_EQUITY: 帳戶淨值或高水位不是有限數值，禁止新增曝險"
+                }
+
+            if self.high_water_mark > 0:
+                dd_pct = max(0.0, (self.high_water_mark - total_equity) / self.high_water_mark * 100.0)
+            else:
+                dd_pct = 0.0
+            cb_limit = float(getattr(self, "drawdown_circuit_breaker_pct", 2.0))
+            tripped = dd_pct >= cb_limit
             return {
-                "is_tripped": True,
-                "drawdown_pct": 100.0,
-                "high_water_mark": self.high_water_mark,
-                "current_equity": total_equity,
-                "reason": "INVALID_ACCOUNT_EQUITY: 帳戶淨值或高水位不是有限數值，禁止新增曝險"
+                "is_tripped": tripped,
+                "drawdown_pct": round(dd_pct, 2),
+                "high_water_mark": round(self.high_water_mark, 2),
+                "current_equity": round(total_equity, 2),
+                "reason": f"帳戶累計回撤達 {dd_pct:.2f}% (超過 {cb_limit:.1f}% 風控上限)" if tripped else ""
             }
-
-        if self.high_water_mark > 0:
-            dd_pct = max(0.0, (self.high_water_mark - total_equity) / self.high_water_mark * 100.0)
-        else:
-            dd_pct = 0.0
-        tripped = dd_pct >= 2.0
-        return {
-            "is_tripped": tripped,
-            "drawdown_pct": round(dd_pct, 2),
-            "high_water_mark": round(self.high_water_mark, 2),
-            "current_equity": round(total_equity, 2),
-            "reason": f"帳戶累計回撤達 {dd_pct:.2f}% (超過 2.0% 風控上限)" if tripped else ""
-        }
 
     # ── 台指期維持率 / 追繳 / 強制平倉 (2026-10-17 新增, 獨立探針 probe_oms) ──────
     #   缺口來源: docs/QUANT_AUDIT_2026-10-12.md:135「帳戶權益不含未實現損益；無強平、
@@ -532,8 +633,8 @@ class PaperBrokerClient(BaseBrokerClient):
         self.cash = max(0.0, raw_cash)
         deficit = max(0.0, -raw_cash)
         if deficit > 0.0:
-            self.deficit_liability_twd = getattr(self, "deficit_liability_twd", 0.0) + round(deficit, 2)
-        self.realized_pnl_twd += round(net_pnl, 2)
+            self.deficit_liability_twd = getattr(self, "deficit_liability_twd", 0.0) + deficit
+        self.realized_pnl_twd += net_pnl
         self.positions.pop(sym, None)
         if hasattr(self, "audit_journal"):
             self.audit_journal.append(
@@ -575,6 +676,10 @@ class PaperBrokerClient(BaseBrokerClient):
           3. 現貨部位一律不受本機制影響：不斷頭、不因期貨追繳被拒單。
         回傳結構化事件，供風控告警與終端直接取用。
         """
+        with self._lock:
+            return self._enforce_margin_unlocked(prices)
+
+    def _enforce_margin_unlocked(self, prices: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
         status_before = self.get_margin_status(prices)
         if not status_before["applicable"]:
             return {
@@ -617,6 +722,37 @@ class PaperBrokerClient(BaseBrokerClient):
         }
 
     def submit_order(
+        self,
+        symbol: str = "",
+        action: str = "BUY",
+        price: float = 100.0,
+        lots: int = 1,
+        order_type: str = "LMT",
+        stop_loss: Optional[float] = None,
+        take_profit: Optional[float] = None,
+        code: Optional[str] = None,
+        prev_close: Optional[float] = None,
+        is_day_trade: Optional[bool] = None,
+        order: Optional[Order] = None,
+        shares: Optional[int] = None
+    ) -> Dict[str, Any]:
+        with self._lock:
+            return self._submit_order_unlocked(
+                symbol=symbol,
+                action=action,
+                price=price,
+                lots=lots,
+                order_type=order_type,
+                stop_loss=stop_loss,
+                take_profit=take_profit,
+                code=code,
+                prev_close=prev_close,
+                is_day_trade=is_day_trade,
+                order=order,
+                shares=shares,
+            )
+
+    def _submit_order_unlocked(
         self,
         symbol: str = "",
         action: str = "BUY",
@@ -756,6 +892,15 @@ class PaperBrokerClient(BaseBrokerClient):
             target_order.price = price
             self.orders[oid] = target_order
             OrderStateMachine.transition(target_order, OrderStatus.REJECTED, reason=risk_res.reason)
+            self._log_audit_event(
+                event_type="ORDER_REJECTED",
+                order_id=oid,
+                symbol=clean_sym,
+                action=act_enum.value,
+                quantity=qty,
+                price=price,
+                reason=risk_res.reason,
+            )
             return {
                 "order_id": oid,
                 "status": OrderStatus.REJECTED.value,
@@ -792,6 +937,15 @@ class PaperBrokerClient(BaseBrokerClient):
                 target_order.price = price
                 self.orders[oid] = target_order
                 OrderStateMachine.transition(target_order, OrderStatus.REJECTED, reason=reject_reason)
+                self._log_audit_event(
+                    event_type="ORDER_REJECTED",
+                    order_id=oid,
+                    symbol=clean_sym,
+                    action=act_enum.value,
+                    quantity=qty,
+                    price=price,
+                    reason=reject_reason,
+                )
                 return {
                     "order_id": oid,
                     "status": OrderStatus.REJECTED.value,
@@ -934,8 +1088,8 @@ class PaperBrokerClient(BaseBrokerClient):
             "message": msg
         }
 
-    @staticmethod
     def _reject_malformed_order(
+        self,
         clean_sym: str,
         act_enum: OrderAction,
         price: Any,
@@ -946,8 +1100,18 @@ class PaperBrokerClient(BaseBrokerClient):
         2026-10-17 修復(獨立探針 probe_oms): 這類輸入過去以 ValueError/OverflowError
         逃出 submit_order，呼叫端（API/FastAPI）只能得到 500，拿不到拒單原因。
         """
+        oid = f"TW-OMS-REJECTED-{uuid.uuid4().hex[:8].upper()}"
+        self._log_audit_event(
+            event_type="ORDER_REJECTED",
+            order_id=oid,
+            symbol=clean_sym,
+            action=act_enum.value,
+            quantity=0,
+            price=price,
+            reason=reason,
+        )
         return {
-            "order_id": f"TW-OMS-REJECTED-{uuid.uuid4().hex[:8].upper()}",
+            "order_id": oid,
             "status": OrderStatus.REJECTED.value,
             "symbol": clean_sym,
             "action": act_enum.value,
@@ -986,7 +1150,19 @@ class PaperBrokerClient(BaseBrokerClient):
             return order.status == OrderStatus.FILLED
         order.stock_id = order.stock_id.replace(".TWO", "").replace(".TW", "").strip()
         notional = order.price * order.quantity
-        comm = max(20.0, notional * self.commission_rate * self.broker_discount)
+        if self.market_spec.code != "TWSE":
+            from core.market_spec import evaluate_cross_market_cost
+            _ms_quote = evaluate_cross_market_cost(
+                market=self.market_spec.code,
+                price=order.price,
+                shares=order.quantity,
+                is_sell=(order.action in (OrderAction.SELL, OrderAction.SHORT_SELL)),
+            )
+            comm = float(_ms_quote["commission"])
+            _ms_tax_levy = float(_ms_quote["tax"]) + float(_ms_quote["levy"])
+        else:
+            comm = max(20.0, notional * self.commission_rate * self.broker_discount)
+            _ms_tax_levy = None
 
         if order.action == OrderAction.BUY:
             existing_pos = self.positions.get(order.stock_id)
@@ -999,7 +1175,7 @@ class PaperBrokerClient(BaseBrokerClient):
             #   `notional + comm`，1 口 TXF 會索價 2,001 萬現金、收 17,100 手續費（同口數
             #   空單只收 50），且部位沒有保證金欄位，get_account_summary 把它估值成 2,000 萬。
             #   改為與 SHORT_SELL 同口徑：保證金 + 每口手續費，買進無交易稅。
-            tax = 0.0
+            tax = float(_ms_tax_levy) if _ms_tax_levy is not None else 0.0
             is_fut_order = _is_futures(order.stock_id, order.details)
             if is_fut_order:
                 contracts = max(1, order.quantity // 1000)
@@ -1018,7 +1194,7 @@ class PaperBrokerClient(BaseBrokerClient):
                 total_cost = margin_req + comm + tax
             else:
                 margin_req = 0.0
-                total_cost = notional + comm
+                total_cost = notional + comm + tax
             if total_cost > self.cash:
                 OrderStateMachine.transition(
                     order, OrderStatus.REJECTED,
@@ -1142,6 +1318,7 @@ class PaperBrokerClient(BaseBrokerClient):
                 "shares": new_shares,
                 "lots": new_shares // 1000,
                 "avg_cost": round(new_cost, 8),
+                "last_price": order.price,
                 "margin_deposit": new_margin,
                 "side": "SHORT",
                 "asset_class": "TAIFEX_FUTURE" if is_future else "EQUITY"
@@ -1207,6 +1384,7 @@ class PaperBrokerClient(BaseBrokerClient):
                     "shares": rem_shares,
                     "lots": rem_shares // 1000,
                     "avg_cost": pos["avg_cost"],
+                    "last_price": order.price,
                     "margin_deposit": pos.get("margin_deposit", 0.0) - released_margin,
                     "side": "SHORT",
                     "asset_class": pos.get("asset_class", "EQUITY")
@@ -1274,9 +1452,12 @@ class PaperBrokerClient(BaseBrokerClient):
                 else:
                     self.positions.pop(order.stock_id, None)
             else:
-                _is_day_trade = bool(order.details.get("is_day_trade", False))
-                tax_rate = _ssot_sell_tax_rate(code=order.stock_id, is_day_trade=_is_day_trade)
-                tax = round(notional * tax_rate, 2)
+                if _ms_tax_levy is not None:
+                    tax = float(_ms_tax_levy)
+                else:
+                    _is_day_trade = bool(order.details.get("is_day_trade", False))
+                    tax_rate = _ssot_sell_tax_rate(code=order.stock_id, is_day_trade=_is_day_trade)
+                    tax = round(notional * tax_rate, 2)
                 net_proceeds = notional - comm - tax
                 self.cash += net_proceeds
 
@@ -1290,7 +1471,7 @@ class PaperBrokerClient(BaseBrokerClient):
                         "shares": rem_shares,
                         "lots": rem_shares // 1000,
                         "avg_cost": pos["avg_cost"],
-                        "last_price": pos.get("last_price", order.price),
+                        "last_price": order.price,
                         "side": pos.get("side", "LONG")
                     }
                 else:
@@ -1310,63 +1491,77 @@ class PaperBrokerClient(BaseBrokerClient):
         return self.positions
 
     def get_account_summary(self) -> Dict[str, Any]:
-        mkt_val = sum(self._calc_position_equity(sym, p) for sym, p in self.positions.items())
-        tot_eq = self.cash + mkt_val
-        if tot_eq > self.high_water_mark:
-            self.high_water_mark = tot_eq
-        cb = self.get_circuit_breaker_status()
-        unrealized = sum(self._calc_position_unrealized(sym, p) for sym, p in self.positions.items())
-        return {
-            "status": "success",
-            "account_id": "TWSE-PAPER-VIP01",
-            "cash_balance_twd": round(self.cash, 2),
-            "market_value_twd": round(mkt_val, 2),
-            "total_equity_twd": round(tot_eq, 2),
-            "high_water_mark_twd": round(self.high_water_mark, 2),
-            "realized_pnl_twd": round(self.realized_pnl_twd, 2),
-            "unrealized_pnl_twd": round(unrealized, 2),
-            "circuit_breaker": cb,
-            "futures_margin": self.get_margin_status(),
-            "positions_count": len(self.positions),
-            "positions": self.positions
-        }
+        with self._lock:
+            mkt_val = sum(self._calc_position_equity(sym, p) for sym, p in self.positions.items())
+            tot_eq = self.cash + mkt_val
+            if tot_eq > self.high_water_mark:
+                self.high_water_mark = tot_eq
+            cb = self.get_circuit_breaker_status()
+            unrealized = sum(self._calc_position_unrealized(sym, p) for sym, p in self.positions.items())
+            return {
+                "status": "success",
+                "account_id": f"{self.market_spec.code}-PAPER-VIP01",
+                "market": self.market_spec.code,
+                "currency": self.market_spec.currency,
+                "cash_balance_twd": round(self.cash, 2),
+                "market_value_twd": round(mkt_val, 2),
+                "total_equity_twd": round(tot_eq, 2),
+                "high_water_mark_twd": round(self.high_water_mark, 2),
+                "realized_pnl_twd": round(self.realized_pnl_twd, 2),
+                "unrealized_pnl_twd": round(unrealized, 2),
+                "deficit_liability_twd": round(getattr(self, "deficit_liability_twd", 0.0), 2),
+                "circuit_breaker": cb,
+                "futures_margin": self.get_margin_status(),
+                "positions_count": len(self.positions),
+                "positions": self.positions
+            }
 
     def cancel_order(self, order_id: str) -> Dict[str, Any]:
-        target = self.orders.get(order_id)
-        if not target:
-            return {"status": "ERROR", "order_id": order_id, "message": f"Order {order_id} not found"}
+        with self._lock:
+            target = self.orders.get(order_id)
+            if not target:
+                return {"status": "ERROR", "order_id": order_id, "message": f"Order {order_id} not found"}
 
-        if target.status == OrderStatus.FILLED:
+            if target.status == OrderStatus.FILLED:
+                return {
+                    "status": "ERROR",
+                    "order_id": order_id,
+                    "order_status": target.status.value,
+                    "message": f"Cannot cancel order {order_id} that has already been FILLED."
+                }
+
+            if target.status in (OrderStatus.CANCELLED, OrderStatus.REJECTED):
+                return {
+                    "status": "ERROR",
+                    "order_id": order_id,
+                    "order_status": target.status.value,
+                    "message": f"Order {order_id} is already in terminal state {target.status.value}."
+                }
+
+            ok = OrderStateMachine.transition(target, OrderStatus.CANCELLED, reason="User requested cancellation")
+            if not ok:
+                return {
+                    "status": "ERROR",
+                    "order_id": order_id,
+                    "order_status": target.status.value,
+                    "message": f"Unable to cancel order {order_id} from status {target.status.value}."
+                }
+
+            self._log_audit_event(
+                event_type="ORDER_CANCELLED",
+                order_id=order_id,
+                symbol=target.stock_id,
+                action=target.action.value if hasattr(target.action, "value") else str(target.action),
+                quantity=target.quantity,
+                price=target.price,
+                reason="User requested cancellation",
+            )
             return {
-                "status": "ERROR",
+                "status": "SUCCESS",
                 "order_id": order_id,
                 "order_status": target.status.value,
-                "message": f"Cannot cancel order {order_id} that has already been FILLED."
+                "message": f"Order {order_id} successfully cancelled."
             }
-
-        if target.status in (OrderStatus.CANCELLED, OrderStatus.REJECTED):
-            return {
-                "status": "ERROR",
-                "order_id": order_id,
-                "order_status": target.status.value,
-                "message": f"Order {order_id} is already in terminal state {target.status.value}."
-            }
-
-        ok = OrderStateMachine.transition(target, OrderStatus.CANCELLED, reason="User requested cancellation")
-        if not ok:
-            return {
-                "status": "ERROR",
-                "order_id": order_id,
-                "order_status": target.status.value,
-                "message": f"Unable to cancel order {order_id} from status {target.status.value}."
-            }
-
-        return {
-            "status": "SUCCESS",
-            "order_id": order_id,
-            "order_status": target.status.value,
-            "message": f"Order {order_id} successfully cancelled."
-        }
 
     def get_orders(self) -> List[Dict[str, Any]]:
         result = []
@@ -1456,6 +1651,15 @@ class PaperBrokerClient(BaseBrokerClient):
             sym = dec.symbol
             orig_item = payload_map.get(sym, {})
             if not dec.allowed or dec.allocated_shares <= 0:
+                self._log_audit_event(
+                    event_type="ORDER_REJECTED",
+                    order_id=f"BATCH-REJ-{uuid.uuid4().hex[:6].upper()}",
+                    symbol=sym,
+                    action=dec.action.value,
+                    quantity=dec.requested_shares,
+                    price=float(orig_item.get("price", 0.0)),
+                    reason=str(dec.rejection_reason or "ALLOCATOR_REJECTED"),
+                )
                 results.append({
                     "symbol": sym,
                     "action": dec.action.value,

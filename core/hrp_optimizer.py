@@ -46,6 +46,7 @@ class HRPResult:
     effective_n: float
     max_weight: float
     min_weight: float
+    cash_weight: float = 0.0
     solver_name: str = "hrp_scipy_linkage"
     diagnostics: List[str] = field(default_factory=list)
 
@@ -300,28 +301,33 @@ class HierarchicalRiskParityOptimizer:
         elif max_single_weight < 1.0:
             eff_bounds = [(0.0, float(max_single_weight)) for _ in range(self.n)]
 
+        target_total = 1.0
         if eff_bounds is not None:
             violated = any(
                 weights[i] < eff_bounds[i][0] - 1e-9 or weights[i] > eff_bounds[i][1] + 1e-9
                 for i in range(self.n)
             )
             if violated:
+                from core.portfolio_optimizer import _project_bounded_simplex
+
                 max_cap = sum(b[1] for b in eff_bounds)
                 if max_cap >= 1.0 - 1e-9:
-                    from core.portfolio_optimizer import _project_bounded_simplex
-
                     weights = _project_bounded_simplex(weights, eff_bounds, target_sum=1.0)
                     diagnostics.append(
                         f"HRP weights projected onto bounded simplex (max_single_weight={max_single_weight:.2f})"
                     )
                 else:
+                    # Strictly enforce hard per-asset cap and park unallocated residual in risk-free cash
+                    target_total = max(0.0, max_cap)
+                    weights = _project_bounded_simplex(weights, eff_bounds, target_sum=target_total)
                     diagnostics.append(
-                        f"HRP box cap sum ({max_cap:.4f}) < 1.0; retaining unconstrained simplex sum=1.0"
+                        f"HRP box cap sum ({max_cap:.4f}) < 1.0; hard cap enforced and "
+                        f"{1.0 - target_total:.2%} held in risk-free cash buffer"
                     )
 
-        # Normalize to exact 1.0 sum within floating precision without violating box bounds
+        # Normalize to exact target_total within floating precision without violating box bounds
         weights = [round(w, 6) for w in weights]
-        residual = round(1.0 - sum(weights), 6)
+        residual = round(target_total - sum(weights), 6)
         if abs(residual) > 0:
             candidate_idx = None
             if eff_bounds is not None:
@@ -334,6 +340,7 @@ class HierarchicalRiskParityOptimizer:
             if candidate_idx is None:
                 candidate_idx = max(range(self.n), key=lambda i: weights[i])
             weights[candidate_idx] = round(weights[candidate_idx] + residual, 6)
+        cash_weight = max(0.0, round(1.0 - sum(weights), 6))
 
         # Portfolio statistics
         port_var = 0.0
@@ -362,6 +369,7 @@ class HierarchicalRiskParityOptimizer:
             effective_n=round(effective_n, 3),
             max_weight=round(max(weights), 6),
             min_weight=round(min(weights), 6),
+            cash_weight=cash_weight,
             solver_name=solver_name,
             diagnostics=diagnostics,
         )

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from datetime import datetime, timezone
@@ -189,7 +190,25 @@ def _read_model_provenance(stale_threshold_days: int = DEFAULT_MODEL_STALE_DAYS)
         except ValueError:
             age_days = None
 
-    stale = bool(age_days is not None and age_days > stale_threshold_days)
+    expected_sha = meta.get("model_sha256")
+    integrity_ok: Optional[bool] = None
+    integrity_warning: Optional[str] = None
+    if isinstance(expected_sha, str) and expected_sha.strip() and MODEL_PATH.is_file():
+        try:
+            actual_sha = hashlib.sha256(MODEL_PATH.read_bytes()).hexdigest()
+            integrity_ok = (actual_sha.lower() == expected_sha.strip().lower())
+            if not integrity_ok:
+                integrity_warning = "MODEL_SHA256_MISMATCH: model artifact modified without refreshing provenance metadata"
+        except OSError as exc:
+            integrity_ok = False
+            integrity_warning = f"MODEL_SHA256_READ_ERROR: {exc}"
+
+    stale = bool((age_days is not None and age_days > stale_threshold_days) or (integrity_ok is False))
+    warning_msg = integrity_warning or (
+        f"MODEL_STALE_DRIFT_RISK: trained {age_days}d ago (threshold {stale_threshold_days}d)"
+        if (age_days is not None and age_days > stale_threshold_days)
+        else None
+    )
     return {
         "meta_present": True,
         "meta_path": str(MODEL_META_PATH),
@@ -201,14 +220,11 @@ def _read_model_provenance(stale_threshold_days: int = DEFAULT_MODEL_STALE_DAYS)
         "oos_rank_ic_mean": meta.get("oos_rank_ic_mean"),
         "oos_rank_ic_std": meta.get("oos_rank_ic_std"),
         "feature_schema_count": len(meta.get("feature_schema") or []),
-        "model_sha256": meta.get("model_sha256"),
+        "model_sha256": expected_sha,
+        "integrity_ok": integrity_ok,
         "age_days": age_days,
         "stale_warning": stale,
-        "warning": (
-            f"MODEL_STALE_DRIFT_RISK: trained {age_days}d ago (threshold {stale_threshold_days}d)"
-            if stale
-            else None
-        ),
+        "warning": warning_msg,
     }
 
 

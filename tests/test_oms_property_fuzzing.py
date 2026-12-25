@@ -59,7 +59,7 @@ def test_oms_randomized_multi_asset_adversarial_fuzzing(seed: int):
     broker = PaperBrokerClient(initial_cash=initial_cash)
 
     # Disable drawdown CB lockout during pure accounting fuzzing so both winners & losers exercise full paths
-    broker.risk_gate.max_drawdown_pct = 0.99
+    broker.drawdown_circuit_breaker_pct = 99.0
 
     universe = {
         "2330": 1000.0,
@@ -100,6 +100,10 @@ def test_oms_randomized_multi_asset_adversarial_fuzzing(seed: int):
             broker.submit_order(symbol=sym, action=act, price=px, lots=lots)
 
         _assert_global_invariants(broker, initial_cash, f"seed={seed}:step={step}:{act}:{sym}")
+
+    # Guarantee genuine multi-fill stress rather than early CB lockout
+    summary = broker.audit_journal.summary(limit=5)
+    assert summary["fills"] >= 15, f"seed={seed} executed too few fills ({summary['fills']})"
 
 
 def test_oms_audit_journal_detects_tampering():

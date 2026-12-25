@@ -67,15 +67,22 @@ def _spearman_rank_ic(y_true: np.ndarray, y_pred: np.ndarray) -> float:
     return float(np.corrcoef(a, b)[0, 1])
 
 
+EXCLUDED_INDEX_SYMBOLS = frozenset({"TAIEX", "^TWII", "TWII", "0000", "IX0001"})
+
+
 def load_price_panel(price_dir: Path, max_symbols: int = 50) -> Dict[str, pd.DataFrame]:
-    """Load real historical OHLCV CSV files from `price_dir`."""
+    """Load real historical OHLCV CSV files from `price_dir` (excluding non-tradable index benchmarks)."""
     if not price_dir.is_dir():
         raise FileNotFoundError(f"Price directory not found: {price_dir}")
 
-    csv_files = sorted(price_dir.glob("*.csv"))[: max(1, int(max_symbols))]
+    csv_files = sorted(price_dir.glob("*.csv"))
     panel: Dict[str, pd.DataFrame] = {}
     for csv_path in csv_files:
+        if len(panel) >= max(1, int(max_symbols)):
+            break
         sym = csv_path.stem.strip()
+        if sym.upper() in EXCLUDED_INDEX_SYMBOLS:
+            continue
         try:
             df = pd.read_csv(csv_path)
         except (OSError, ValueError, pd.errors.ParserError):

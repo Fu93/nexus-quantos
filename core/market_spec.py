@@ -227,6 +227,8 @@ def evaluate_cross_market_cost(
     is_day_trade: bool = False,
     is_futures: bool = False,
     is_maker: bool = False,
+    commission_rate_override: Optional[float] = None,
+    futures_point_value: float = 200.0,
 ) -> Dict[str, Any]:
     """Compute exact statutory commission, transaction tax, and exchange levies for any registered market."""
     spec = get_market_spec(market)
@@ -235,7 +237,17 @@ def evaluate_cross_market_cost(
     if not math.isfinite(px) or px < 0 or not math.isfinite(qty) or qty < 0:
         raise ValueError("price and shares must be non-negative finite numbers")
 
-    notional = px * qty
+    if spec.code == "TWSE" and is_futures and qty > 0.0:
+        # Support OMS convention (1 contract = 1,000 shares) as well as explicit small contract counts
+        if qty >= 1000.0 and abs(qty % 1000.0) < 1e-6:
+            n_contracts = max(1, int(round(qty / 1000.0)))
+        else:
+            n_contracts = max(1, int(round(qty)))
+        notional = px * float(futures_point_value) * n_contracts
+    else:
+        n_contracts = 0
+        notional = px * qty
+
     if notional <= 0.0:
         return {
             "market": spec.code,
@@ -252,15 +264,12 @@ def evaluate_cross_market_cost(
 
     # 1. Commission
     if spec.code == "TWSE" and is_futures:
-        if qty >= 200 and abs(qty % 200) < 1e-6:
-            n_contracts = max(1, int(round(qty / 200.0)))
-        elif qty >= 50 and abs(qty % 50) < 1e-6:
-            n_contracts = max(1, int(round(qty / 50.0)))
-        else:
-            n_contracts = max(1, int(round(qty)))
         commission = max(spec.min_commission, n_contracts * 50.0)
     else:
-        fee_rate = spec.maker_fee_rate if is_maker else spec.commission_rate
+        if commission_rate_override is not None:
+            fee_rate = max(0.0, float(commission_rate_override))
+        else:
+            fee_rate = spec.maker_fee_rate if is_maker else spec.commission_rate
         commission = max(spec.min_commission, notional * fee_rate)
 
     # 2. Statutory transaction tax (SDRT on LSE buy; TWSE sell tax; 2-sided TWSE futures tax; SEC Sec. 31)

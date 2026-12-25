@@ -453,7 +453,7 @@ def refresh_macd_candidates_cache(limit_universe: int = 300, persist: bool = Tru
             # 單一標的失敗在掃描中可接受（跳過），但失敗數必須揭露：否則
             # “全市場都炸掉”與“今天沒有候選”在回應上完全一樣。
             logger.warning("MACD scan skipped for %s: %s: %s", code, type(e).__name__, e)
-            scan_errors.append({"code": code, "error": f"{type(e).__name__}: {e}"})
+            scan_errors.append({"code": code, "error": type(e).__name__})
             return None
         return None
 
@@ -1044,10 +1044,10 @@ def get_walkforward():
         _WALKWOFOR_CACHE["result"] = resp
         return resp
     except Exception as e:
-        logger.warning("[walkforward] execution failed: %s: %s", type(e).__name__, e)
+        from api.middleware.security import sanitize_error_detail
         return {
             "status": "error",
-            "message": f"Walk-Forward execution failed: {e}",
+            "message": sanitize_error_detail(logger, "api/walkforward", e),
             "data": {
                 "total_windows": 0,
                 "oos_avg_return": None,

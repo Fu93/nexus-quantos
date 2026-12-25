@@ -247,9 +247,10 @@ class TerminalDiagnosticsService:
                 "data/pure_factor_benchmarks.json", state, bench_meta, reason
             )
         except Exception as e:
+            logger.warning("[system_diagnostics] pure_factor_benchmarks error: %s", e)
             checks["pure_factor_benchmarks"] = _check(
                 "data/pure_factor_benchmarks.json", "FAIL",
-                {"error": str(e)}, str(e),
+                {"error": type(e).__name__}, f"Benchmark check failed ({type(e).__name__})",
             )
 
         # 4. 最新 Omni 決策產物：卡片、覆蓋率、引擎健康
@@ -300,9 +301,10 @@ class TerminalDiagnosticsService:
                     "reports/latest_omni_cycle.json", state, cycle_meta, reason
                 )
             except Exception as e:
+                logger.warning("[system_diagnostics] decision_cycle_report error: %s", e)
                 checks["decision_cycle_report"] = _check(
                     "reports/latest_omni_cycle.json", "UNVERIFIED",
-                    {"error": str(e)}, str(e),
+                    {"error": type(e).__name__}, f"Cycle report unreadable ({type(e).__name__})",
                 )
 
         # 5-6. Persisted data-chain / fundamentals reports. Read the artifacts;
@@ -355,7 +357,9 @@ class TerminalDiagnosticsService:
                 ("daily_data_chain", "data/daily_chain_report.json"),
                 ("fundamental_coverage", "data/fundamentals_status.json"),
             ):
-                checks[name] = _check(probe, "UNVERIFIED", {"error": str(e)}, str(e))
+                checks[name] = _check(
+                    probe, "UNVERIFIED", {"error": type(e).__name__}, f"Health probe failed ({type(e).__name__})"
+                )
 
         failures = [name for name, c in checks.items() if c["state"] == "FAIL"]
         unverified = [name for name, c in checks.items() if c["state"] == "UNVERIFIED"]

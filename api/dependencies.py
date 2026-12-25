@@ -274,7 +274,7 @@ class ProcessTaskManager:
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
-                self._force_kill_process_tree(proc)
+                _force_kill_process_tree(proc)
             if log_file and log_file.exists():
                 with open(log_file, "a", encoding="utf-8") as f:
                     f.write(f"\n--- {task_label} 已由使用者手動停止 at {datetime.now()} ---\n")

@@ -237,10 +237,19 @@ class TaiwanFrictionEngine:
         is_maker: bool = False,
     ) -> Dict[str, Any]:
         """Cross-market friction evaluation delegating statutory rules to core.market_spec (TWSE/LSE/US/BINANCE_PERP)."""
-        from core.market_spec import evaluate_cross_market_cost
+        from core.market_spec import evaluate_cross_market_cost, get_market_spec
 
+        adv_f = float(adv_shares)
+        vol_f = float(daily_vol)
+        if not math.isfinite(adv_f) or adv_f <= 0.0:
+            raise ValueError("adv_shares must be a finite positive number")
+        if not math.isfinite(vol_f) or vol_f < 0.0:
+            raise ValueError("daily_vol must be a finite non-negative number")
+
+        spec = get_market_spec(market)
+        tw_override = self.commission_rate if spec.code == "TWSE" else None
         base = evaluate_cross_market_cost(
-            market=market,
+            market=spec.code,
             price=price,
             shares=shares,
             is_sell=is_sell,
@@ -248,16 +257,17 @@ class TaiwanFrictionEngine:
             is_day_trade=is_day_trade,
             is_futures=is_futures,
             is_maker=is_maker,
+            commission_rate_override=tw_override,
         )
         notional = base["notional"]
         if notional <= 0.0:
             return {**base, "slippage": 0.0, "total_friction": 0.0, "friction_bps": 0.0}
         half_tick = 0.5 * float(base["tick_size"])
-        part = float(shares) / max(float(adv_shares), 1.0)
+        part = float(shares) / max(adv_f, 1.0)
         slip_per_sh = (
             half_tick
-            + self.impact_eta * daily_vol * math.sqrt(part) * price
-            + 0.5 * self.impact_gamma * daily_vol * part * price
+            + self.impact_eta * vol_f * math.sqrt(part) * float(price)
+            + 0.5 * self.impact_gamma * vol_f * part * float(price)
         )
         total_slip = slip_per_sh * float(shares)
         total_friction = base["total_statutory_cost"] + total_slip

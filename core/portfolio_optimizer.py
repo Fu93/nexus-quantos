@@ -802,6 +802,11 @@ class BlackLittermanOptimizer:
                 w = list(hrp_res.weights)
                 self.solver_name = hrp_res.solver_name
                 self.diagnostics.extend(hrp_res.diagnostics)
+                if self.sector_map:
+                    self.diagnostics.append(
+                        "HRP_SECTOR_CAP_INFO: HRP allocates via correlation-tree recursive bisection "
+                        "(linear sector cap applies to SLSQP objectives only)"
+                    )
             else:
                 w = [1.0]
                 self.solver_name = 'hrp_single_asset'

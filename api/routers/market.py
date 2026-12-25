@@ -147,6 +147,8 @@ async def get_realtime_market():
                 }
             }
     except Exception as e:
+        from api.middleware.security import sanitize_error_detail
+        import logging as _lg
         return {
             "status": "ok",
             "data": {
@@ -157,7 +159,7 @@ async def get_realtime_market():
                 "timestamp": time.time(),
                 "stale": True
             },
-            "error": str(e)
+            "error": sanitize_error_detail(_lg.getLogger("twquant.api"), "api/market/live", e)
         }
 
 
@@ -190,7 +192,9 @@ async def get_unified_portfolio_route():
         from core.cross_asset_orchestrator import get_unified_portfolio_allocation
         return await asyncio.to_thread(get_unified_portfolio_allocation)
     except Exception as e:
-        return {"status": "error", "message": str(e)}
+        from api.middleware.security import sanitize_error_detail
+        import logging as _lg
+        return {"status": "error", "message": sanitize_error_detail(_lg.getLogger("twquant.api"), "api/portfolio/unified", e)}
 
 
 @router.get("/api/market/specs")
@@ -209,11 +213,25 @@ async def get_cross_market_friction_quote(
     is_etf: bool = False,
     is_day_trade: bool = False,
     is_futures: bool = False,
+    is_maker: bool = False,
+    adv_shares: float = 1_000_000.0,
+    daily_vol: float = 0.02,
 ):
     """Evaluate exact statutory friction & market-impact cost across TWSE, LSE (SDRT), US (SEC/FINRA), and Binance Perp."""
+    from fastapi import HTTPException
     from core.institutional_friction_engine import TaiwanFrictionEngine
 
-    is_sell = str(side or "BUY").strip().upper() in ("SELL", "SHORT", "SHORT_SELL")
+    side_norm = str(side or "").strip().upper()
+    if side_norm in ("BUY", "LONG"):
+        is_sell = False
+    elif side_norm in ("SELL", "SHORT", "SHORT_SELL"):
+        is_sell = True
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid side {side!r}. Expected BUY, LONG, SELL, SHORT, or SHORT_SELL.",
+        )
+
     try:
         eng = TaiwanFrictionEngine()
         quote = eng.evaluate_market_order_cost(
@@ -221,11 +239,13 @@ async def get_cross_market_friction_quote(
             price=price,
             shares=shares,
             is_sell=is_sell,
+            adv_shares=adv_shares,
+            daily_vol=daily_vol,
             is_etf=is_etf,
             is_day_trade=is_day_trade,
             is_futures=is_futures,
+            is_maker=is_maker,
         )
         return {"status": "success", "data": quote}
     except ValueError as exc:
-        from fastapi import HTTPException
         raise HTTPException(status_code=400, detail=str(exc))

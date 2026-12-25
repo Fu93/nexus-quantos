@@ -23,6 +23,7 @@ from api.dependencies import (
     ProcessTaskManager,
     get_task_manager,
 )
+from api.middleware.security import sanitize_error_detail
 from core.db_helper import db_session
 from api.services.terminal_symbol_guard import (
     require_supplied_symbol,
@@ -61,7 +62,7 @@ def rebuild_terminal_route(
             return {"status": "success", "message": "決策終端已成功重新編譯", "file": str(dashboard_file)}
         return {"status": "error", "message": "編譯完成但未找到輸出檔案"}
     except Exception as e:
-        return {"status": "error", "message": f"編譯失敗: {str(e)}"}
+        return {"status": "error", "message": sanitize_error_detail(logger, "api/terminal/rebuild", e)}
 
 
 def _load_terminal_data():
@@ -346,7 +347,7 @@ def get_terminal_chart_data_route(code: str, days: int = 260):
         raise
     except Exception as e:
         logger.error(f"[api/terminal/chart_data] 處理失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/charts", e))
 
 
 @router.post("/api/terminal/calc_avwap")
@@ -374,7 +375,10 @@ def post_calc_avwap_route(req: AvwapRequest):
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/calc_avwap] 計算失敗 {req.code} @ {req.anchor_date}: {e}", exc_info=True)
-        return JSONResponse(content={"status": "error", "message": str(e)}, status_code=500)
+        return JSONResponse(
+            content={"status": "error", "message": sanitize_error_detail(logger, "api/charts", e)},
+            status_code=500,
+        )
 
 
 @router.get("/api/terminal/footprint/{code}")
@@ -422,7 +426,7 @@ def get_terminal_footprint_route(code: str, bars: int = 15, imbalance_ratio: flo
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/footprint] 足跡圖計算失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/charts", e))
 
 
 @router.get("/api/terminal/liquidity_heatmap/{code}")
@@ -443,7 +447,7 @@ def get_terminal_liquidity_heatmap_route(code: str, time_steps: int = 50, price_
         return JSONResponse(content={"status": "success", "data": data})
     except Exception as e:
         logger.error(f"[api/terminal/liquidity_heatmap] 熱圖生成失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/charts", e))
 
 
 @router.get("/api/terminal/orderflow/{code}")
@@ -464,5 +468,5 @@ def get_terminal_orderflow_route(code: str):
         })
     except Exception as e:
         logger.error(f"[api/terminal/orderflow] 訂單流查詢失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/charts", e))
 

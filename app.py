@@ -71,10 +71,24 @@ from api.services.terminal_symbol_guard import (  # noqa: E402
     symbol_refusal_payload,
 )
 
+from api.middleware.security import (  # noqa: E402
+    APP_VERSION,
+    RequestSizeLimitMiddleware,
+    SecurityHeadersMiddleware,
+    TokenBucketRateLimitMiddleware,
+    parse_cors_origins,
+    sanitize_error_detail,
+)
+
 # Initialize FastAPI instance
 app = FastAPI(
     title="Nexus QuantOS API",
-    version="1.0.0",
+    version=APP_VERSION,
+    description=(
+        "Fail-Closed Institutional Quantitative Research, Multi-Asset OMS, "
+        "Global MarketSpec Friction, Hierarchical Risk Parity & Terminal Platform."
+    ),
+    license_info={"name": "MIT", "url": "https://opensource.org/licenses/MIT"},
     dependencies=[Depends(require_terminal_symbols_from_body)],
 )
 
@@ -94,6 +108,7 @@ async def _symbol_registry_unavailable_handler(request: Request, exc: SymbolRegi
     # 主檔沒載入時，不能把「無法驗證」講成「此代號不存在」。
     return JSONResponse(status_code=503, content=registry_unavailable_payload(exc.context))
 
+
 # Institutional logger configuration
 logger = logging.getLogger("twquant.api")
 if not logger.handlers:
@@ -103,36 +118,43 @@ if not logger.handlers:
     logger.propagate = False
 logger.setLevel(logging.INFO)
 
-# Middleware: Force UTF-8 charset on JSON responses + institutional security headers
-@app.middleware("http")
-async def ensure_utf8_charset(request: Request, call_next):
-    resp = await call_next(request)
-    ct = resp.headers.get("content-type", "")
-    if ct.startswith("application/json") and "charset" not in ct.lower():
-        resp.headers["content-type"] = f"{ct}; charset=utf-8"
-    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
-    resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
-    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-    return resp
 
-# Middleware: Institutional API authentication (fail-closed: never boot unauthenticated on error)
+@app.exception_handler(Exception)
+async def _unhandled_exception_handler(request: Request, exc: Exception):
+    ref_msg = sanitize_error_detail(logger, f"unhandled:{request.url.path}", exc)
+    return JSONResponse(
+        status_code=500,
+        content={"status": "error", "detail": ref_msg},
+    )
+
+
+# Middleware registration order (Starlette wraps LIFO — last added runs outermost):
+#   Request -> SecurityHeaders -> RequestSizeLimit -> RateLimit -> ApiAuth -> CORS -> Router
+
+# 1. CORS (innermost before router; env-configurable via QUANTOS_CORS_ORIGINS)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=parse_cors_origins(),
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Token", "X-Requested-With"],
+)
+
+# 2. Institutional API authentication (fail-closed: protects HTTP + WebSocket)
 from api.auth import install_api_auth
 _auth_enabled = install_api_auth(app)
 
 if _auth_enabled:
     logger.info("[api/auth] API token authentication enabled (QUANTOS_API_TOKEN)")
 
-# Middleware: CORS
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# 3. Per-IP token-bucket rate limiter on heavy compute / order routes
+app.add_middleware(TokenBucketRateLimitMiddleware)
+
+# 4. Request body size limit (guards against unbounded request.body() memory DoS)
+app.add_middleware(RequestSizeLimitMiddleware)
+
+# 5. Outermost security headers + UTF-8 JSON charset (covers 401/403/413/429/500 too)
+app.add_middleware(SecurityHeadersMiddleware)
 
 # Static file mounts
 base_dir = Path(__file__).resolve().parent
