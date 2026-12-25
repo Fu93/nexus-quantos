@@ -35,7 +35,7 @@ jobs:
           python-version: "3.12"
 
       - name: Cache Pip Tools
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-hygiene-${{ hashFiles('pyproject.toml') }}
@@ -133,7 +133,7 @@ jobs:
           python-version: "3.12"
 
       - name: Cache Pip Dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-pip-py312-${{ hashFiles('pyproject.toml') }}
@@ -211,7 +211,7 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Cache Docker Layers
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: /tmp/.buildx-cache
           key: ${{ runner.os }}-buildx-${{ github.sha }}
