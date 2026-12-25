@@ -188,7 +188,63 @@ def test_hrp_fails_closed_on_invalid_inputs():
 # Pillar 6D: Reproducible Purged-CV ML Training & Provenance Guard
 # ---------------------------------------------------------------------------
 
-def test_purged_cv_training_pipeline_dry_run_and_provenance(tmp_path: Path, monkeypatch):
+def test_purged_cv_panel_and_provenance_reader_offline(tmp_path: Path, monkeypatch):
+    """Runs in lean CI environments without optional .[ml] xgboost installed."""
+    import pandas as pd
+    from core.anti_overfitting import CombinatorialPurgedCV
+    from taiwan_strategy.ml import alpha_model
+    from tools.train_alpha_model import build_training_panel, load_price_panel
+
+    demo_dir = Path(__file__).resolve().parent.parent / "examples" / "demo_snapshot" / "price_cache"
+    panel = load_price_panel(demo_dir, max_symbols=6)
+    assert len(panel) >= 4
+
+    dataset = build_training_panel(panel, horizon_days=10, stride_days=5)
+    assert len(dataset) >= 80
+    assert {"stock_id", "date", "label_end_date", "target", "ret_5d", "ret_20d"}.issubset(dataset.columns)
+
+    event_times = pd.to_datetime(dataset["date"]).astype("int64").to_numpy()
+    label_end_times = pd.to_datetime(dataset["label_end_date"]).astype("int64").to_numpy()
+    folds = list(CombinatorialPurgedCV(n_splits=4, n_test_splits=1, embargo_pct=0.02).split(event_times, label_end_times))
+    assert len(folds) >= 3
+    for tr_idx, te_idx in folds:
+        assert len(tr_idx) > 0 and len(te_idx) > 0
+        # Verify strict disjointness between purged train set and test set
+        assert set(tr_idx.tolist()).isdisjoint(set(te_idx.tolist()))
+
+    # Verify sidecar provenance reader handles valid fresh metadata, stale metadata, and missing metadata
+    tmp_meta = tmp_path / "alpha_test.meta.json"
+    monkeypatch.setattr(alpha_model, "MODEL_META_PATH", tmp_meta)
+
+    missing_prov = alpha_model._read_model_provenance()
+    assert missing_prov["meta_present"] is False
+    assert missing_prov["stale_warning"] is True
+
+    from datetime import datetime, timezone
+
+    tmp_meta.write_text(
+        json.dumps(
+            {
+                "cv_method": "CombinatorialPurgedCV",
+                "train_start": "2025-11-26",
+                "train_end": "2026-12-07",
+                "trained_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "n_samples": 1357,
+                "oos_rank_ic_mean": 0.041,
+                "feature_schema": ["ret_5d", "ret_20d"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    valid_prov = alpha_model._read_model_provenance(stale_threshold_days=180)
+    assert valid_prov["meta_present"] is True
+    assert valid_prov["cv_method"] == "CombinatorialPurgedCV"
+    assert valid_prov["oos_rank_ic_mean"] == 0.041
+    assert valid_prov["stale_warning"] is False
+
+
+def test_purged_cv_training_pipeline_full_xgboost(tmp_path: Path, monkeypatch):
+    pytest.importorskip("xgboost")
     from taiwan_strategy.ml import alpha_model
     from tools.train_alpha_model import run_purged_cv_training
 

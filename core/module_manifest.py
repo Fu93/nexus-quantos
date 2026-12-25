@@ -68,7 +68,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
     ],
 
     # -------------------------------------------------------------------------
-    # Tier 2: 組合優化、硬風控與執行拆單 (28 模組)
+    # Tier 2: 組合優化、硬風控與執行拆單 (31 模組)
     # -------------------------------------------------------------------------
     ModuleTier.LIVE_EXECUTION_AND_RISK: [
         # core/oms 子模組
@@ -81,6 +81,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "oms.capital_allocator",
         "oms.defense_listener",
         "oms.crypto_broker",
+        "oms.event_log",
         # core 根模組
         "optimal_execution_trajectory",
         "post_trade_tca_engine",
@@ -89,6 +90,8 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "circuit_breaker",
         "barra_risk_model",
         "portfolio_optimizer",
+        "hrp_optimizer",
+        "market_spec",
         "regime_sizing_engine",
         "regulatory_guardrail",
         "deflated_sharpe",
