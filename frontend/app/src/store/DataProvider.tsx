@@ -245,6 +245,7 @@ export function useTrustState(): {
   ok: boolean;
   unknown: boolean;
   circuitBreakerTriggered: boolean;
+  demoMode: { isDemo: boolean; asOfDate: string | null };
 } {
   const { data } = useData();
   return useMemo(() => {
@@ -252,6 +253,11 @@ export function useTrustState(): {
     const h = data.health;
     const dm = data.factors?.decay_monitor;
     const circuitBreakerTriggered = dm?.is_triggered === true;
+    const sm = h?.data_health?.snapshot_mode;
+    const demoMode = {
+      isDemo: sm?.is_demo === true,
+      asOfDate: sm?.as_of_date ?? null,
+    };
     const healthUnavailable = !h || data.failedEndpoints.includes('health');
     if (healthUnavailable) {
       problems.push(
@@ -259,7 +265,7 @@ export function useTrustState(): {
           ? `健康檢查未取得（${data.failedEndpoints.length} 個 API 失敗）`
           : '健康檢查尚未回報',
       );
-      return { problems, ok: false, unknown: true, circuitBreakerTriggered };
+      return { problems, ok: false, unknown: true, circuitBreakerTriggered, demoMode };
     }
     if (h.db_status !== 'connected') problems.push(`DB 連線異常 (${h.db_status})`);
     if (h && h.ml_model_status !== 'Loaded') problems.push('ML 模型未載入');
@@ -290,7 +296,7 @@ export function useTrustState(): {
     if (data.failedEndpoints.length > 0) {
       problems.push(`API 未取得: ${data.failedEndpoints.join(', ')}`);
     }
-    return { problems, ok: problems.length === 0, unknown: false, circuitBreakerTriggered };
+    return { problems, ok: problems.length === 0, unknown: false, circuitBreakerTriggered, demoMode };
   }, [data.health, data.factors, data.failedEndpoints]);
 }
 

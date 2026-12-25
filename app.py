@@ -103,22 +103,21 @@ if not logger.handlers:
     logger.propagate = False
 logger.setLevel(logging.INFO)
 
-# Middleware: Force UTF-8 charset on JSON responses
+# Middleware: Force UTF-8 charset on JSON responses + institutional security headers
 @app.middleware("http")
 async def ensure_utf8_charset(request: Request, call_next):
     resp = await call_next(request)
     ct = resp.headers.get("content-type", "")
     if ct.startswith("application/json") and "charset" not in ct.lower():
         resp.headers["content-type"] = f"{ct}; charset=utf-8"
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     return resp
 
-# Middleware: Institutional API authentication
-try:
-    from api.auth import install_api_auth
-    _auth_enabled = install_api_auth(app)
-except Exception as _e:
-    _auth_enabled = False
-    logger.error("[api/auth] Auth middleware installation failed: %s", _e)
+# Middleware: Institutional API authentication (fail-closed: never boot unauthenticated on error)
+from api.auth import install_api_auth
+_auth_enabled = install_api_auth(app)
 
 if _auth_enabled:
     logger.info("[api/auth] API token authentication enabled (QUANTOS_API_TOKEN)")
@@ -143,7 +142,7 @@ charts_dir = base_dir / "reports" / "charts"
 charts_dir.mkdir(parents=True, exist_ok=True)
 
 app.mount("/charts", StaticFiles(directory=str(charts_dir)), name="charts")
-app.mount("/static", StaticFiles(directory=str(frontend_dir)), name="static")
+# /static 改由 views_router 白名單路由服務，嚴禁直接掛載整個 frontend/ 暴露 frontend/app/src 原始碼
 
 # Mount decoupled domain routers
 app.include_router(health_router)

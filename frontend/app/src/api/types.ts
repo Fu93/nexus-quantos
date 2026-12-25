@@ -164,6 +164,15 @@ export interface DataHealthComponent {
   missing_fscore?: number | null;
 }
 
+export interface SnapshotMode {
+  is_demo?: boolean | null;
+  mode?: string | null;
+  as_of_date?: string | null;
+  live_expected_tw_date?: string | null;
+  source?: string | null;
+  note?: string | null;
+}
+
 export interface DataHealth {
   status?: string | null;
   ok?: boolean | null;
@@ -172,6 +181,7 @@ export interface DataHealth {
   expected_tw_date?: string | null;
   generated_at?: string | null;
   reasons?: string[] | null;
+  snapshot_mode?: SnapshotMode | null;
   daily_chain?: DataHealthComponent | null;
   fundamentals?: DataHealthComponent | null;
 }

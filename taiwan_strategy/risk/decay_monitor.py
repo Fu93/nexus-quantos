@@ -1,3 +1,4 @@
+from typing import Optional
 import pandas as pd
 import numpy as np
 
@@ -100,10 +101,11 @@ class DecayMonitor:
             "sample_size": sample_size,
         }
 
-def calculate_model_decay_multipliers(db_file=None) -> dict:
+def calculate_model_decay_multipliers(db_file=None, as_of_date: Optional[str] = None) -> dict:
     """
     計算子模型 (LightGBM, XGBoost, Lorentzian) 的滾動預測相關性 (IC)，
     若某模型表現衰退 (與 forward return 的相關性小於 0.05)，則動態調降其權重。
+    傳入 as_of_date 時嚴格只讀取 exit_date <= as_of_date 之已平倉交易，杜絕前視偏誤。
     """
     import sqlite3
     from taiwan_strategy.db import get_connection
@@ -113,14 +115,26 @@ def calculate_model_decay_multipliers(db_file=None) -> dict:
         with get_connection(db_file) as conn:
             conn.row_factory = sqlite3.Row
             # 撈取最近 30 筆已平倉且有子模型記錄的交易
-            rows = conn.execute("""
-                SELECT pnl_pct, lgbm_conf, xgb_conf, lz_pred 
-                FROM trade_records 
-                WHERE exit_price IS NOT NULL 
-                  AND lgbm_conf IS NOT NULL 
-                ORDER BY exit_date DESC, id DESC
-                LIMIT 30
-            """).fetchall()
+            if as_of_date:
+                rows = conn.execute("""
+                    SELECT pnl_pct, lgbm_conf, xgb_conf, lz_pred 
+                    FROM trade_records 
+                    WHERE exit_price IS NOT NULL 
+                      AND lgbm_conf IS NOT NULL 
+                      AND exit_date IS NOT NULL
+                      AND substr(exit_date, 1, 10) <= ?
+                    ORDER BY exit_date DESC, id DESC
+                    LIMIT 30
+                """, (str(as_of_date)[:10],)).fetchall()
+            else:
+                rows = conn.execute("""
+                    SELECT pnl_pct, lgbm_conf, xgb_conf, lz_pred 
+                    FROM trade_records 
+                    WHERE exit_price IS NOT NULL 
+                      AND lgbm_conf IS NOT NULL 
+                    ORDER BY exit_date DESC, id DESC
+                    LIMIT 30
+                """).fetchall()
             
         if len(rows) < MIN_DECAY_EVAL_TRADES:
             return default_multipliers

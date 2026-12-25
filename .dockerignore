@@ -25,8 +25,10 @@ coverage.json
 .mypy_cache
 .ruff_cache
 
-# Large local databases & transient caches
+# Large local databases & transient caches (preserve bundled demo snapshot DBs)
 *.db
+!examples/demo_snapshot/institutional_demo.db
+!examples/demo_snapshot/market_data_demo.db
 *.db-wal
 *.db-shm
 data/*.db
@@ -40,10 +42,17 @@ _archive
 _retired_bak
 tools/pyc_backup
 
-# Node & Frontend dependencies/build caches
+# Node & Frontend dependencies/build caches & build-only source
 node_modules
 frontend/app/node_modules
+frontend/app/src
 frontend/dist
+
+# Non-runtime test/doc/research directories (keep examples/demo_snapshot for --profile demo)
+tests
+docs
+research
+scripts/bat
 
 # Operational logs & backups
 logs/*.log

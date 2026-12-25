@@ -19,13 +19,22 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8501
 ## 2. Docker Compose Deployment
 
 ```bash
+# Set a strong API token first (fail-closed: compose refuses startup without QUANTOS_API_TOKEN)
+# macOS/Linux:
+export QUANTOS_API_TOKEN="your-secret-token"
+# Windows PowerShell:
+# $env:QUANTOS_API_TOKEN = "your-secret-token"
+
+# Clean fail-closed production server
 docker compose up --build quantos-web
+
+# OR one-command pre-seeded Demo Snapshot server (12 real TWSE stocks + TAIEX)
+docker compose --profile demo up --build quantos-demo
 ```
 
-- Web / Terminal / API: `http://127.0.0.1:8501/terminal`
-- React 19 Command Center: `http://127.0.0.1:8501/`
+- Web / Terminal / API: `http://127.0.0.1:8501/terminal?token=your-secret-token`
+- React 19 Command Center: `http://127.0.0.1:8501/?token=your-secret-token`
 - Health Probe: `http://127.0.0.1:8501/health`
-- Lakehouse worker: `docker compose up -d quantos-worker`
 - Scheduled daily scan profile: `docker compose --profile cron up -d daily-scan`
 
 ## 3. Environment Variables

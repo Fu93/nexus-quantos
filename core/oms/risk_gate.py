@@ -23,6 +23,7 @@ from core.trading_constants import (
     commission_rate,
     BROKER_MIN_COMMISSION_TWD,
     DEFAULT_BROKER_DISCOUNT,
+    INDEX_FUTURES_TAX_RATE,
     futures_initial_margin,
     sell_tax_rate,
 )
@@ -528,8 +529,11 @@ class PreTradeRiskGate:
                         reason=f"UNKNOWN_FUTURES_MARGIN: 無法對 {symbol} 取得原始保證金基準 (SSOT)，拒絕建倉",
                         gate_code="REJECT_INSUFFICIENT_MARGIN"
                     )
-                margin_required = margin_per * contracts
-                reject_msg = f"INSUFFICIENT_MARGIN: 台指期/小台放空需保證金共 {margin_required:,.0f} 元，帳戶可用現金僅 {cash_balance:,.0f} 元"
+                est_comm = max(BROKER_MIN_COMMISSION_TWD, contracts * 50.0)
+                fut_point_val = 200.0 if "TXF" in symbol else 50.0
+                est_tax = round(snapped_price * fut_point_val * contracts * INDEX_FUTURES_TAX_RATE, 2)
+                margin_required = margin_per * contracts + est_comm + est_tax
+                reject_msg = f"INSUFFICIENT_MARGIN: 台指期/小台放空需保證金與稅費共 {margin_required:,.0f} 元，帳戶可用現金僅 {cash_balance:,.0f} 元"
             else:
                 est_comm = max(minimum_commission_twd, notional * position_commission_rate)
                 est_tax = notional * sell_tax_rate(code=symbol) # 遵守 SSOT (股票 0.3%, ETF 0.1%)
@@ -569,12 +573,14 @@ class PreTradeRiskGate:
                     )
                 margin_required = margin_per * contracts
                 est_comm = max(BROKER_MIN_COMMISSION_TWD, contracts * 50.0)
-                total_required = margin_required + est_comm
+                fut_point_val = 200.0 if "TXF" in symbol else 50.0
+                est_tax = round(snapped_price * fut_point_val * contracts * INDEX_FUTURES_TAX_RATE, 2)
+                total_required = margin_required + est_comm + est_tax
                 if total_required > cash_balance:
                     return RiskGateResult(
                         passed=False,
                         snapped_price=snapped_price,
-                        reason=f"INSUFFICIENT_MARGIN: 台指期/小台做多需保證金 {margin_required:,.0f} 元與手續費 {est_comm:,.0f} 元"
+                        reason=f"INSUFFICIENT_MARGIN: 台指期/小台做多需保證金 {margin_required:,.0f} 元與稅費 {est_comm + est_tax:,.0f} 元"
                                f"共 {total_required:,.0f} 元，帳戶可用現金僅 {cash_balance:,.0f} 元",
                         gate_code="REJECT_INSUFFICIENT_MARGIN"
                     )

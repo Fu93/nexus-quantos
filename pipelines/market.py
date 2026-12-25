@@ -60,16 +60,10 @@ def main(arg, do_chart=False):
     if do_chart:
         print()
         try:
-            # 環境變數 CHART_SCRIPT 可覆寫預設路徑(跨環境相容)
-            _chart_script = os.environ.get('CHART_SCRIPT') or \
-                os.path.expanduser("~/.openclaw/workspace/skills/stock-market-pro/scripts/yf.py")
-            rm=subprocess.run(["uv","run","--script", _chart_script,
-                "pro", sym, "6mo","--rsi","--macd","--bb"],
-                capture_output=True, text=True,
-                env={**os.environ,"PATH":os.path.expanduser("~/.local/bin")+":"+os.environ.get("PATH","")})
-            for line in (rm.stdout+rm.stderr).splitlines():
-                if line.startswith("CHART_PATH"):
-                    print(f"  圖表: {line.split(':')[1]}"); break
+            from core.chart_engine import InstitutionalChartEngine
+            _chart_path = InstitutionalChartEngine().generate_chart(sym, days=120, dark=True)
+            if _chart_path:
+                print(f"  圖表: {_chart_path}")
         except Exception as e:
             print(f"  圖表失敗: {e}")
     print(f"\n{'═'*52}")

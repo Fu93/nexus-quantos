@@ -190,7 +190,8 @@ class PaperBrokerClient(BaseBrokerClient):
                     point_val = _futures_point_value(sym)
                     notional = o.price * point_val * contracts
                     comm = max(20.0, contracts * 50.0)
-                    reserved_cash += (futures_initial_margin(sym) * contracts + comm)
+                    tax = round(notional * INDEX_FUTURES_TAX_RATE, 2)
+                    reserved_cash += (futures_initial_margin(sym) * contracts + comm + tax)
                 else:
                     notional = rem_qty * o.price
                     comm = max(20.0, notional * self.commission_rate * self.broker_discount)
@@ -513,9 +514,8 @@ class PaperBrokerClient(BaseBrokerClient):
         point_val = _futures_point_value(sym)
         side = str(pos.get("side", "LONG")).upper()
         comm = max(20.0, contracts * 50.0)
-        # 平倉方向決定期交稅：多單斷頭 = 賣出（課 0.002%），空單斷頭 = 買進回補（與
-        #   BUY_TO_COVER 同口徑，不課期交稅），否則斷頭損益會與日常平倉結算對不上。
-        tax = 0.0 if side == "SHORT" else round(mark * point_val * contracts * INDEX_FUTURES_TAX_RATE, 2)
+        # 依《期貨交易稅條例》第 2 條，股價類期貨買賣雙邊皆課徵 0.002% 期交稅（無論多空平倉）。
+        tax = round(mark * point_val * contracts * INDEX_FUTURES_TAX_RATE, 2)
         released_margin = float(pos.get("margin_deposit", 0.0))
         avg = float(pos.get("avg_cost", 0.0))
         gross_pnl = (avg - mark) * point_val * contracts if side == "SHORT" \
@@ -954,6 +954,9 @@ class PaperBrokerClient(BaseBrokerClient):
                         reason=f"UNKNOWN_FUTURES_MARGIN_AT_MATCH: 無法對 {order.stock_id} 取得原始保證金基準 (SSOT)，拒絕建倉")
                     return False
                 comm = max(20.0, contracts * 50.0)
+                point_val = _futures_point_value(order.stock_id)
+                # 依《期貨交易稅條例》第 2 條，期貨買賣雙邊課徵 0.002% 期交稅
+                tax = round(order.price * point_val * contracts * INDEX_FUTURES_TAX_RATE, 2)
                 total_cost = margin_req + comm + tax
             else:
                 margin_req = 0.0
@@ -989,10 +992,8 @@ class PaperBrokerClient(BaseBrokerClient):
                 return False
             self.cash -= total_cost
             if is_fut_order:
-                # 2026-10-17 修復(獨立探針 probe_oms): 期貨進場手續費於發生時認列 —— 理由同
-                #   放空分支（期貨 avg_cost 為進場點數，不含費用），確保平倉後
-                #   realized_pnl_twd 的變動等於現金變動（毛損益 − 全部費用）。
-                self.realized_pnl_twd -= comm
+                # 期貨進場手續費與雙邊期交稅皆於發生時認列，確保 Δequity == realized_pnl + unrealized_pnl 精確守恆。
+                self.realized_pnl_twd -= (comm + tax)
 
             new_shares = pos["shares"] + order.quantity
             if is_fut_order:
@@ -1118,10 +1119,12 @@ class PaperBrokerClient(BaseBrokerClient):
                 contracts = order.quantity // 1000
                 comm = max(20.0, contracts * 50.0)
                 point_val = _futures_point_value(order.stock_id)
+                # 依《期貨交易稅條例》第 2 條，期貨買進平倉亦課徵 0.002% 期交稅
+                tax = round(order.price * point_val * contracts * INDEX_FUTURES_TAX_RATE, 2)
                 gross_pnl = (pos["avg_cost"] - order.price) * point_val * contracts
             else:
                 gross_pnl = (pos["avg_cost"] - order.price) * order.quantity
-            net_pnl = gross_pnl - comm
+            net_pnl = gross_pnl - comm - tax
             if self.cash + released_margin + net_pnl < 0:
                 OrderStateMachine.transition(
                     order, OrderStatus.REJECTED,

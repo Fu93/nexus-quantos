@@ -17,13 +17,11 @@ import os, sys, json, urllib.request, subprocess
 import ssl
 import structure_filter as sf
 
-# TPEx 官方 API 的 SSL 憑證在部分環境驗證失敗(缺 Subject Key Identifier), 用 curl 或忽略驗證
+# 啟用標準 TLS 憑證驗證
 _ctx = ssl.create_default_context()
-_ctx.check_hostname = False
-_ctx.verify_mode = ssl.CERT_NONE
 
 def http_get(url):
-    """用 urllib 但忽略 SSL 驗證 (TPEx 憑證相容問題)"""
+    """使用標準 TLS 驗證的 urllib HTTP GET"""
     req = urllib.request.Request(url, headers={'User-Agent':'Mozilla/5.0'})
     with urllib.request.urlopen(req, timeout=15, context=_ctx) as r:
         return r.read().decode('utf-8')
@@ -784,16 +782,11 @@ def _analyze_chart(sym, do_chart):
         return
     print(f"\n[K線圖]")
     try:
-        rm = subprocess.run(["uv", "run", "--script",
-            os.path.expanduser("~/.openclaw/workspace/skills/stock-market-pro/scripts/yf.py"),
-            "pro", sym, "6mo", "--rsi", "--macd", "--bb"],
-            capture_output=True, text=True,
-            env={**os.environ, "PATH": os.path.expanduser("~/.local/bin") + ":" + os.environ.get("PATH", "")})
-        out = rm.stdout + rm.stderr
-        for line in out.splitlines():
-            if line.startswith("CHART_PATH"):
-                print(f"  圖表: {line.split(':')[1]}")
-                break
+        from core.chart_engine import InstitutionalChartEngine
+        eng = InstitutionalChartEngine()
+        chart_path = eng.generate_chart(sym, days=120, dark=True)
+        if chart_path:
+            print(f"  圖表: {chart_path}")
         else:
             print("  (圖表產生無路徑輸出)")
     except Exception as e:

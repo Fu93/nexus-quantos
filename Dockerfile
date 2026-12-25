@@ -70,9 +70,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN groupadd -g 10001 quantos && \
     useradd -u 10001 -g quantos -m -s /bin/bash quantos
 
-# 從前序 Stage 複製產物
+# 從前序 Stage 複製產物（views_router 由 /app/frontend/dist 讀取 SPA 靜態資產）
 COPY --from=python-builder --chown=quantos:quantos /opt/venv /opt/venv
-COPY --from=frontend-builder --chown=quantos:quantos /build/dist /app/frontend/app/dist
 COPY --from=frontend-builder --chown=quantos:quantos /build/dist /app/frontend/dist
 
 # 複製專案代碼並設定權限

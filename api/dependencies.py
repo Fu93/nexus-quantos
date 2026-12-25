@@ -24,6 +24,9 @@ TASK_DURATION = {
     "pipeline": 3 * 3600,   # Daily Pipeline expected max 3 hours
     "premarket": 30 * 60,   # Premarket Brief expected max 30 mins
     "weekend": 3 * 3600,    # Weekend scan
+    "scan_macd": 20 * 60,   # MACD scanner expected max 20 mins
+    "data_chain": 25 * 60,  # Daily official data chain
+    "fundamentals": 30 * 60,
 }
 
 TASK_HARD_TIMEOUT = {
@@ -31,6 +34,9 @@ TASK_HARD_TIMEOUT = {
     "premarket": 40 * 60,             # 40 mins
     "backfill": 40 * 60,              # 40 mins
     "weekend": 3.5 * 3600,            # 3.5 hours
+    "scan_macd": 30 * 60,             # 30 mins
+    "data_chain": 35 * 60,            # 35 mins
+    "fundamentals": 45 * 60,          # 45 mins
 }
 
 TASK_LABEL = {
@@ -38,6 +44,9 @@ TASK_LABEL = {
     "premarket": "Premarket Brief",
     "backfill": "Auto Backfill",
     "weekend": "Weekend Full Scan",
+    "scan_macd": "MACD Scanner",
+    "data_chain": "Official Daily Data Chain",
+    "fundamentals": "Fundamentals Refresh",
 }
 
 HARD_TIMEOUT_POLL_SEC = 20
@@ -62,6 +71,8 @@ class EventBroadcaster:
         except RuntimeError:
             loop = None
         with self._lock:
+            if len(self._listeners) >= 64:
+                self._listeners.pop(0)
             self._listeners.append((loop, q))
         return q
 
@@ -228,15 +239,14 @@ class ProcessTaskManager:
             with open(self._current_log_file, "w", encoding="utf-8") as f:
                 f.write(f"--- Starting {header_title} at {datetime.now()} ---\n")
 
-            log_fh = open(self._current_log_file, "a", encoding="utf-8")
-            self._active_process = subprocess.Popen(
-                cmd_args,
-                stdout=log_fh,
-                stderr=subprocess.STDOUT,
-                cwd=str(BASE_DIR),
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
-            )
-            log_fh.close()
+            with open(self._current_log_file, "a", encoding="utf-8") as log_fh:
+                self._active_process = subprocess.Popen(
+                    cmd_args,
+                    stdout=log_fh,
+                    stderr=subprocess.STDOUT,
+                    cwd=str(BASE_DIR),
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+                )
             self._active_start = datetime.now()
             self._active_task_name = task_name
 
@@ -261,7 +271,10 @@ class ProcessTaskManager:
 
         try:
             proc.terminate()
-            proc.wait(timeout=10)
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self._force_kill_process_tree(proc)
             if log_file and log_file.exists():
                 with open(log_file, "a", encoding="utf-8") as f:
                     f.write(f"\n--- {task_label} 已由使用者手動停止 at {datetime.now()} ---\n")

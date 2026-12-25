@@ -23,6 +23,27 @@ services:
       start_period: 30s
     restart: unless-stopped
 
+  quantos-demo:
+    build: .
+    image: nexus-quantos:local
+    container_name: quantos_demo_server
+    ports:
+      - "127.0.0.1:8501:8501"
+    environment:
+      - TZ=Asia/Taipei
+      - PYTHONUNBUFFERED=1
+      - QUANTOS_API_TOKEN=${QUANTOS_API_TOKEN:?Set QUANTOS_API_TOKEN before starting}
+    command: sh -c "python scripts/seed_demo_snapshot.py && exec python main.py serve --host 0.0.0.0 --port 8501"
+    profiles:
+      - demo
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8501/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 45s
+    restart: unless-stopped
+
   daily-scan:
     image: nexus-quantos:local
     container_name: quantos_daily_scan

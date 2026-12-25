@@ -57,10 +57,35 @@ async def stream_events(request: Request, bus: EventBroadcaster = Depends(get_ev
 
 
 @router.get("/api/stream/logs")
-def stream_logs(tm: ProcessTaskManager = Depends(get_task_manager)):
-    """即時任務日誌串流 (SSE)，採同步 generator 防止 sniffio NoEventLoopError。"""
+async def stream_logs(request: Request, tm: ProcessTaskManager = Depends(get_task_manager)):
+    """即時任務日誌串流 (SSE)，採非阻塞 async generator 避免耗盡 AnyIO 執行緒池。"""
+    async def log_generator():
+        log_file = tm._current_log_file
+        proc = tm._active_process
+        if not log_file or not log_file.exists():
+            yield "data: --- No active task logs ---\n\n"
+            return
+        try:
+            with open(log_file, "r", encoding="utf-8", errors="replace") as f:
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    line = f.readline()
+                    if line:
+                        clean_line = line.rstrip("\r\n")
+                        yield f"data: {clean_line}\n\n"
+                    else:
+                        if proc is not None and proc.poll() is not None:
+                            yield "event: done\ndata: [TASK_FINISHED]\n\n"
+                            break
+                        await asyncio.sleep(0.3)
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
+
     return StreamingResponse(
-        tm.log_stream(),
+        log_generator(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -163,6 +188,9 @@ async def websocket_mbo_stream(websocket: WebSocket, symbol: str):
         try:
             while True:
                 msg_text = await websocket.receive_text()
+                if len(msg_text) > 8192:
+                    await safe_send_json({"type": "error", "code": "PAYLOAD_TOO_LARGE"})
+                    continue
                 try:
                     msg = json.loads(msg_text)
                     action = msg.get("action", "")
@@ -202,6 +230,16 @@ async def websocket_mbo_stream(websocket: WebSocket, symbol: str):
                         px = float(msg.get("price", 0.0))
                         vol = int(msg.get("volume", 0))
                         otype = int(msg.get("order_type", 1))
+                        import math as _math
+                        if (
+                            not _math.isfinite(px)
+                            or px < 0
+                            or vol < 0
+                            or vol > 1_000_000_000
+                            or (act == 1 and len(recon.orders) >= 5000)
+                        ):
+                            await safe_send_json({"type": "error", "code": "INVALID_OR_CAPPED_ORDER_EVENT"})
+                            continue
                         snap = recon.process_order_event(
                             action=act,
                             order_id=oid,
@@ -231,8 +269,8 @@ async def websocket_mbo_stream(websocket: WebSocket, symbol: str):
         try:
             while True:
                 await asyncio.sleep(0.1)
-                ob = get_order_book(current_sym)
-                live_tick = ob.next_tick()
+                ob = await asyncio.to_thread(get_order_book, current_sym)
+                live_tick = await asyncio.to_thread(ob.next_tick)
                 n_mbo = len(recon.orders)
                 snap = recon.get_l2_snapshot().to_dict()
                 snap["mbo_available"] = n_mbo > 0

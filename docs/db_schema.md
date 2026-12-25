@@ -9,8 +9,8 @@
 
 | 資料庫檔名 | 表格清單 (Tables) | 核心職責 | 更新頻率 |
 |---|---|---|---|
-| `_v2_int_test.db` | `crypto_sig` | 本地量化數據存儲 | 盤中/盤後 |
-| `crypto_sig_hist.db` | `hist_scorestudy`, `hist_sig` | 本地量化數據存儲 | 盤中/盤後 |
+| `strategy.db` (repo root) | `signals`, `trade_records`, `pipeline_runs`, `factor_snapshots`, `signal_evaluations` | 核心策略訊號、T+1 回測/紙上交易帳本與因子快照 | 盤後/回測 |
+| `crypto_sig_hist.db` | `hist_scorestudy`, `hist_sig` | 加密策略歷史評分與訊號歸檔 | 盤中/盤後 |
 | `crypto_signals.db` | `crypto_break_events`, `crypto_ethbtc_research`, `crypto_sig` | 本地量化數據存儲 | 盤中/盤後 |
 | `institutional.db` | `institutional_daily`, `margin_daily`, `market_breadth_daily`, `regulatory_status`, `taifex_macro_daily`, `tdcc_distribution` | 本地量化數據存儲 | 盤中/盤後 |
 | `market_data.db` | `broker_branch_daily`, `institutional_daily`, `market` | 本地量化數據存儲 | 盤中/盤後 |
@@ -23,13 +23,9 @@
 
 ## 詳細資料表綱要 (Table DDL Specifications)
 
-### `_v2_int_test.db`
+### `strategy.db` (Repository Root)
 
-#### 資料表：`crypto_sig`
-
-```sql
-CREATE TABLE crypto_sig(ts TEXT,symbol TEXT,score REAL,price REAL,entry_low REAL,entry_high REAL,liq_long REAL,liq_short REAL,funding REAL,regime TEXT,struct REAL,direction TEXT,stop REAL,target REAL,side_score REAL,gen_ver TEXT,rsi REAL,adx REAL,vote REAL,longshort REAL,oi_chg REAL,rsi4 REAL,vote4 REAL);
-```
+Core operational SQLite WAL database created by `taiwan_strategy/db/schema.py` (stores `signals`, `trade_records`, `pipeline_runs`, `factor_snapshots`, and `signal_evaluations`).
 
 ### `crypto_sig_hist.db`
 

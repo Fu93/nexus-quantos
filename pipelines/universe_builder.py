@@ -33,8 +33,7 @@ DATA=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "
 
 DB=os.path.join(DATA, "universe.db")
 def _ctx():
-    c=ssl.create_default_context(); c.check_hostname=False; c.verify_mode=ssl.CERT_NONE
-    return c
+    return ssl.create_default_context()
 def _http(url, ctx=False, timeout=25, retries=3):
     import http.client
     for attempt in range(retries):

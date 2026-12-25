@@ -206,11 +206,13 @@ class BarraRiskModel:
             eigvals_desc = np.maximum(1e-6, eigvals[desc_idx])
             eigvecs_desc = eigvecs[:, desc_idx]
 
-            # Adjustment multiplier v_k to correct sample eigenvalue dispersion bias
-            # Barra finite-sample adjustment multiplier: rank 1 (largest) gets smaller boost/compression
-            rank_k = np.arange(1, k_len + 1)
-            v_k = np.sqrt(np.maximum(0.8, (float(t_len) / (float(t_len) - float(k_len) + 2.0 * rank_k))))
-            v_k = np.clip(v_k, 0.9, 2.0)
+            # Barra GEM3 / Menchero-Orr-Wang (2011) Eigenfactor Risk Adjustment:
+            # 有限樣本會「高估最大特徵值、低估最小特徵值」(Marcenko-Pastur 散佈偏差)，
+            # 故最大特徵值 (rank 1) 須收斂壓縮 (v_1 < 1)，最小特徵值 (rank K) 須擴張修正 (v_K > 1)。
+            rank_k = np.arange(1, k_len + 1, dtype=float)
+            rev_rank = (k_len + 1.0) - rank_k  # rank 1 -> K, rank K -> 1
+            v_k = np.sqrt(np.maximum(0.6, float(t_len) / (float(t_len) - float(k_len) + 2.0 * rev_rank)))
+            v_k = np.clip(v_k, 0.85, 1.8)
 
             adj_eigvals = eigvals_desc * (v_k ** 2)
             cov = eigvecs_desc @ np.diag(adj_eigvals) @ eigvecs_desc.T
@@ -594,16 +596,31 @@ class BarraRiskModel:
             min_len = min(len(r) for r in hist_returns_list)
             ret_matrix = np.array([r[-min_len:] for r in hist_returns_list])  # (M, T) where M = len(valid_ret_indices)
             valid_exp = std_exp[valid_ret_indices, :]  # (M, K)
-            pinv_exp = np.linalg.pinv(valid_exp)  # (K, M)
+            m_valid = valid_exp.shape[0]
+            # 當 M <= K (秩虧/欠定) 時，無正則化的 pinv 會完全插值殘差為 0，導致特異風險歸零。
+            # 以 Ridge 正則化 (lambda * I) 防止過擬合並保留真實特異風險下界。
+            if m_valid <= k:
+                ridge_lambda = max(1.0, float(k) / float(max(m_valid, 1)))
+                pinv_exp = np.linalg.solve(
+                    valid_exp.T @ valid_exp + ridge_lambda * np.eye(k),
+                    valid_exp.T,
+                )
+            else:
+                pinv_exp = np.linalg.pinv(valid_exp)  # (K, M)
             hist_f = (pinv_exp @ ret_matrix).T  # (T, K)
             shrunk_cov = self.compute_shrunk_covariance(hist_f, half_life=63.0, enable_eigenfactor_adj=True)
 
             # Newey-West adjusted specific risk (only on assets with valid return history)
             valid_resids = ret_matrix - (valid_exp @ hist_f.T)  # (M, T)
-            default_daily_var = (0.25 / math.sqrt(250.0)) ** 2
+            default_daily_var = (0.25 / math.sqrt(252.0)) ** 2
             specific_vars = np.full(n, default_daily_var)
             for m_idx, asset_idx in enumerate(valid_ret_indices):
-                specific_vars[asset_idx] = self.compute_newey_west_specific_risk(valid_resids[m_idx, :], lags=2)
+                nw_v = self.compute_newey_west_specific_risk(valid_resids[m_idx, :], lags=2)
+                if m_valid <= k:
+                    # 欠定組合以資產總變異數的 25% 作為特異變異數保守下界，避免假報 99.9% 因子風險
+                    total_v = float(np.var(ret_matrix[m_idx, :]))
+                    nw_v = max(nw_v, 0.25 * total_v)
+                specific_vars[asset_idx] = nw_v
         else:
             shrunk_cov = np.eye(k) * 0.0004
             specific_vars = np.ones(n) * 0.0004
@@ -615,7 +632,8 @@ class BarraRiskModel:
             exposures=std_exp,
             factor_cov=shrunk_cov,
             specific_variances=specific_vars,
-            benchmark_weights=bench_w
+            benchmark_weights=bench_w,
+            annualize=True,
         )
 
         return {

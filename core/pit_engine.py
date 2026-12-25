@@ -151,14 +151,17 @@ class PITFinancialService:
         if os.path.exists(DB_PATH):
             try:
                 conn = get_db_connection(DB_PATH)
-                cur = conn.cursor()
-                cur.execute(
-                    "SELECT year_month, revenue, mom_pct, yoy_pct FROM monthly_revenue "
-                    "WHERE code = ? ORDER BY year_month DESC LIMIT ?",
-                    (clean_code, months + 6)
-                )
-                rows = cur.fetchall()
-                conn.close()
+                try:
+                    cur = conn.cursor()
+                    as_of_ym = as_of_str[:7]
+                    cur.execute(
+                        "SELECT year_month, revenue, mom_pct, yoy_pct FROM monthly_revenue "
+                        "WHERE code = ? AND year_month <= ? ORDER BY year_month DESC LIMIT ?",
+                        (clean_code, as_of_ym, months + 6)
+                    )
+                    rows = cur.fetchall()
+                finally:
+                    conn.close()
 
                 for ym, rev, mom, yoy in rows:
                     if not ym or len(ym) != 7 or not ym.replace("-", "").isdigit():
@@ -231,14 +234,21 @@ class PITFinancialService:
         if os.path.exists(DB_PATH):
             try:
                 conn = get_db_connection(DB_PATH)
-                cur = conn.cursor()
-                cur.execute(
-                    "SELECT year, season, eps, eps_annualized, op_income, pre_tax_income "
-                    "FROM eps_quarterly WHERE code = ? ORDER BY year DESC, season DESC LIMIT ?",
-                    (clean_code, quarters + 4)
-                )
-                rows = cur.fetchall()
-                conn.close()
+                try:
+                    cur = conn.cursor()
+                    try:
+                        as_of_y = int(as_of_str[:4])
+                    except ValueError:
+                        as_of_y = datetime.date.today().year
+                    cur.execute(
+                        "SELECT year, season, eps, eps_annualized, op_income, pre_tax_income "
+                        "FROM eps_quarterly WHERE code = ? AND year <= ? "
+                        "ORDER BY year DESC, season DESC LIMIT ?",
+                        (clean_code, as_of_y, quarters + 6)
+                    )
+                    rows = cur.fetchall()
+                finally:
+                    conn.close()
 
                 for y, s, eps_v, eps_ann, op_inc, pt_inc in rows:
                     deadline = PointInTimeCalendar.get_quarterly_deadline(y, s)
@@ -280,7 +290,7 @@ class PITFinancialService:
                                         "year": y,
                                         "season": s,
                                         "quarter_str": f"{y}Q{s}",
-                                        "eps": round(eps_val / 2.0, 2),  # 預估單季
+                                        "eps": round(eps_val / 4.0, 2),  # 年化 EPS 還原單季 (1 年 = 4 季)
                                         "eps_annualized": round(eps_val, 2),
                                         "filing_deadline": deadline,
                                         "pit_compliant": True

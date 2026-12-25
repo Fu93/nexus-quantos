@@ -21,10 +21,8 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-# 略過 SSL 驗證
+# 啟用標準 TLS 憑證驗證（嚴禁 CERT_NONE 繞過）
 _SSL_CTX = ssl.create_default_context()
-_SSL_CTX.check_hostname = False
-_SSL_CTX.verify_mode = ssl.CERT_NONE
 
 _HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",

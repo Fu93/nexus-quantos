@@ -9,6 +9,7 @@ core/circuit_breaker.py
   L3: 週損上限 — 本週累計虧損 > 12% 帳戶權益 → 全系統暫停 + 告警
 """
 import os
+import math
 import logging
 from datetime import datetime, timedelta
 from typing import Optional
@@ -85,52 +86,66 @@ class CircuitBreaker:
           - trade_type: 隔離資產幣別 (如 'crypto' 與 'tw_stock' 互不污染)
           - unrealized_pnl: 計入當前持倉未實現浮動虧損 (修復未平倉巨虧仍盲目開新倉之盲區)
         """
-        if equity <= 0:
-            return False, "帳戶權益為零或負數"
+        if not isinstance(equity, (int, float)) or not math.isfinite(equity) or equity <= 0:
+            return False, "帳戶權益為零、負數或非有限值 (NaN/Inf)"
 
         self._pnl_query_failed = False
 
-        # 2026-09-29 修復(debug-deep8): reset_breaker 由 no-op 變真實靜音 — 操作者複盤後
-        #   手動重置, 靜音窗內 L2/L3 不攔截(誠實標註「手動靜音」), 過期自動失效。
-        mute = self._active_mute()
-        if mute:
-            return True, f"熔斷手動靜音中(至 {mute[1]}, {mute[2] or '無備註'}) — 請留意風險"
+        # 2026-12-25 (Wave 4): 按層級查詢手動靜音，避免重置 L2_DAILY 順帶靜音 L3_WEEKLY。
+        mute_l2 = self._active_mute("L2_DAILY")
+        mute_l3 = self._active_mute("L3_WEEKLY")
+        if mute_l2 and mute_l3:
+            return True, f"熔斷手動靜音中(至 {mute_l2[1]}, {mute_l2[2] or '無備註'}) — 請留意風險"
 
         currency_unit = "TWD" if trade_type in ("tw_stock", "twse", "tpex") else "USDT"
-        floating_loss = min(0.0, float(unrealized_pnl or 0.0))
+        _u = float(unrealized_pnl or 0.0)
+        if not math.isfinite(_u):
+            return False, "未實現浮虧數值異常 (NaN/Inf)"
+        floating_loss = min(0.0, _u)
 
         # L2: 日損檢查 (已實現虧損 + 當前持倉浮動虧損)
-        daily_pnl = self._get_daily_pnl(trade_type) if trade_type is not None else self._get_daily_pnl()
-        if self._pnl_query_failed:
-            return False, "斷路器 PnL 資料庫不可用，為防止風控失效暫停新開倉"
-        effective_daily_pnl = daily_pnl + floating_loss
-        daily_loss_pct = abs(effective_daily_pnl) / equity if effective_daily_pnl < 0 else 0.0
-        if daily_loss_pct >= self.daily_max_loss_pct:
-            reason = (f"日損熔斷: 今日累計虧損(含浮虧) {effective_daily_pnl:.2f} {currency_unit} "
-                      f"({daily_loss_pct*100:.1f}% >= {self.daily_max_loss_pct*100:.0f}%)")
-            self._log_breaker_event("L2_DAILY", daily_loss_pct, self.daily_max_loss_pct, reason)
-            self._alert("CRITICAL", reason)
-            return False, reason
+        if not mute_l2:
+            daily_pnl = self._get_daily_pnl(trade_type) if trade_type is not None else self._get_daily_pnl()
+            if self._pnl_query_failed:
+                return False, "斷路器 PnL 資料庫不可用，為防止風控失效暫停新開倉"
+            effective_daily_pnl = daily_pnl + floating_loss
+            daily_loss_pct = abs(effective_daily_pnl) / equity if effective_daily_pnl < 0 else 0.0
+            if daily_loss_pct >= self.daily_max_loss_pct:
+                reason = (f"日損熔斷: 今日累計虧損(含浮虧) {effective_daily_pnl:.2f} {currency_unit} "
+                          f"({daily_loss_pct*100:.1f}% >= {self.daily_max_loss_pct*100:.0f}%)")
+                self._log_breaker_event("L2_DAILY", daily_loss_pct, self.daily_max_loss_pct, reason)
+                self._alert("CRITICAL", reason)
+                return False, reason
 
         # L3: 週損檢查 (已實現虧損 + 當前持倉浮動虧損)
-        weekly_pnl = self._get_weekly_pnl(trade_type) if trade_type is not None else self._get_weekly_pnl()
-        if self._pnl_query_failed:
-            return False, "斷路器 PnL 資料庫不可用，為防止風控失效暫停新開倉"
-        effective_weekly_pnl = weekly_pnl + floating_loss
-        weekly_loss_pct = abs(effective_weekly_pnl) / equity if effective_weekly_pnl < 0 else 0.0
-        if weekly_loss_pct >= self.weekly_max_loss_pct:
-            reason = (f"週損熔斷: 本週累計虧損(含浮虧) {effective_weekly_pnl:.2f} {currency_unit} "
-                      f"({weekly_loss_pct*100:.1f}% >= {self.weekly_max_loss_pct*100:.0f}%)")
-            self._log_breaker_event("L3_WEEKLY", weekly_loss_pct, self.weekly_max_loss_pct, reason)
-            self._alert("CRITICAL", reason)
-            return False, reason
+        if not mute_l3:
+            weekly_pnl = self._get_weekly_pnl(trade_type) if trade_type is not None else self._get_weekly_pnl()
+            if self._pnl_query_failed:
+                return False, "斷路器 PnL 資料庫不可用，為防止風控失效暫停新開倉"
+            effective_weekly_pnl = weekly_pnl + floating_loss
+            weekly_loss_pct = abs(effective_weekly_pnl) / equity if effective_weekly_pnl < 0 else 0.0
+            if weekly_loss_pct >= self.weekly_max_loss_pct:
+                reason = (f"週損熔斷: 本週累計虧損(含浮虧) {effective_weekly_pnl:.2f} {currency_unit} "
+                          f"({weekly_loss_pct*100:.1f}% >= {self.weekly_max_loss_pct*100:.0f}%)")
+                self._log_breaker_event("L3_WEEKLY", weekly_loss_pct, self.weekly_max_loss_pct, reason)
+                self._alert("CRITICAL", reason)
+                return False, reason
 
+        if mute_l2 or mute_l3:
+            m = mute_l2 or mute_l3
+            return True, f"熔斷手動靜音中({m[0]} 至 {m[1]}, {m[2] or '無備註'}) — 請留意風險"
         return True, "通過"
 
     def check_position(self, unrealized_pnl: float, equity: float) -> tuple:
         """持倉中檢查 — 返回 (should_force_close: bool, reason: str)"""
-        if equity <= 0:
-            return True, "帳戶權益異常"
+        if (
+            not isinstance(equity, (int, float))
+            or not math.isfinite(equity)
+            or equity <= 0
+            or not isinstance(unrealized_pnl, (int, float))
+            or not math.isfinite(unrealized_pnl)
+        ):
+            return True, "帳戶權益或浮虧數值異常 (NaN/Inf)"
         if unrealized_pnl >= 0:
             return False, "未虧損"
 
@@ -293,15 +308,30 @@ class CircuitBreaker:
         logger.warning("熔斷手動靜音: level=%s 至 %s (%s)", level, until, note)
         print(f"[警告] 斷路器已手動靜音 (level={level}) 至 {until} — 期間 L2/L3 攔截暫停, 請自行控管風險")
 
-    def _active_mute(self):
+    def _active_mute(self, level: Optional[str] = None):
         """回傳 (level, until_ts, note) 若存在未過期的靜音窗; 無則 None(並清掉過期列)。"""
         try:
             now = datetime.now().isoformat(timespec='seconds')
             with db_session(self.db_path) as conn:
-                row = conn.execute(
-                    "SELECT level, until_ts, note FROM breaker_mutes WHERE until_ts > ? "
-                    "ORDER BY until_ts DESC LIMIT 1", (now,)
-                ).fetchone()
+                if level:
+                    # 相容歷史 'L2'/'L3' 簡稱與標準 'L2_DAILY'/'L3_WEEKLY'
+                    aliases = (level, "all")
+                    if level == "L2_DAILY":
+                        aliases = ("L2_DAILY", "L2", "all")
+                    elif level == "L3_WEEKLY":
+                        aliases = ("L3_WEEKLY", "L3", "all")
+                    placeholders = ",".join("?" for _ in aliases)
+                    row = conn.execute(
+                        f"SELECT level, until_ts, note FROM breaker_mutes "
+                        f"WHERE until_ts > ? AND level IN ({placeholders}) "
+                        "ORDER BY until_ts DESC LIMIT 1",
+                        (now, *aliases),
+                    ).fetchone()
+                else:
+                    row = conn.execute(
+                        "SELECT level, until_ts, note FROM breaker_mutes WHERE until_ts > ? "
+                        "ORDER BY until_ts DESC LIMIT 1", (now,)
+                    ).fetchone()
                 if row:
                     return row
                 conn.execute("DELETE FROM breaker_mutes WHERE until_ts <= ?", (now,))

@@ -4,6 +4,7 @@
 最大回撤限制、權益曲線監控、自動降級。
 """
 
+import math
 import numpy as np
 import pandas as pd
 from typing import Optional, Tuple
@@ -46,6 +47,10 @@ class DrawdownGuard:
         Returns:
             狀態字串 ("NORMAL" / "WARNING" / "REDUCED" / "HALTED")
         """
+        if not isinstance(equity, (int, float)) or not math.isfinite(equity) or equity < 0:
+            self.state = "HALTED"
+            return self.state
+
         self.current_equity = equity
         if equity > self.peak_equity:
             self.peak_equity = equity
@@ -55,6 +60,9 @@ class DrawdownGuard:
             return self.state
 
         drawdown = (self.peak_equity - equity) / self.peak_equity
+        if not math.isfinite(drawdown):
+            self.state = "HALTED"
+            return self.state
 
         if drawdown >= MAX_DRAWDOWN_HALT:
             self.state = "HALTED"

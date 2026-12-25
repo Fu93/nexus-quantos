@@ -9,7 +9,7 @@ name: CI
 
 on:
   push:
-    branches: ["**"]
+    branches: ["main"]
   pull_request:
   workflow_dispatch:
 
@@ -140,8 +140,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-pip-py312-
 
-      - name: Install Dependencies
+      - name: Install CJK Fonts & Python Dependencies
         run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk
           python -m pip install --upgrade pip
           python -m pip install -e ".[web,dev]"
 

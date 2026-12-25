@@ -27,6 +27,25 @@ _ASSET_MIME = {
 }
 
 
+_STATIC_ALLOWLIST_FILES = frozenset({"shared.css", "terminal_fdc3.js"})
+
+
+@router.get("/static/{file_path:path}")
+def serve_static_asset(file_path: str):
+    """白名單靜態資源服務：僅開放終端所需資產 (shared.css, terminal_fdc3.js, vendor/*)，避免暴露 frontend/app/src 原始碼。"""
+    clean_rel = file_path.lstrip("/").replace("\\", "/")
+    if clean_rel not in _STATIC_ALLOWLIST_FILES and not clean_rel.startswith("vendor/"):
+        return Response("Not Found", status_code=404)
+    fe_root = frontend_dir.resolve()
+    target = (fe_root / clean_rel).resolve()
+    if not target.is_relative_to(fe_root):
+        return Response("Forbidden", status_code=403)
+    if not target.is_file():
+        return Response("Not Found", status_code=404)
+    media_type = _ASSET_MIME.get(target.suffix.lower(), "application/octet-stream")
+    return Response(content=target.read_bytes(), media_type=media_type)
+
+
 @router.get("/assets/{file_path:path}")
 def serve_asset(file_path: str):
     asset_dir = dist_dir / "assets"

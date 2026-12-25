@@ -1,7 +1,7 @@
 # calibration_anchors.md — 估值方法校準偏差錨 (Valuation Method Calibration Anchors)
 
 > **文件狀態：初始假設值（未經實證結算）**
-> 本文件記錄各估值方法的校準偏差，為 `valuation.py METHOD_CALIB` 的權威來源。
+> 本文件記錄各估值方法的校準偏差，為 `core/valuation.py` `METHOD_CALIB` 的權威來源。
 > **目前所有數值均為初始假設值**，源自產業經驗與早期樣本判斷，**尚未**以
 > `data/valuation_ledger.json` 的已結算樣本實證驗證。
 > 待帳本累積足夠樣本後，須依下方「更新程序」以 `calibrate-valuation` 結算刷新。

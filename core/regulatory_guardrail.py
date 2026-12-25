@@ -116,8 +116,6 @@ def fetch_twse_notice_warning() -> List[Dict[str, Any]]:
 def fetch_tpex_disposition() -> List[Dict[str, Any]]:
     url = 'https://www.tpex.org.tw/openapi/v1/tpex_trading_warning_note'
     ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
     req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
     results = []
     try:
@@ -153,8 +151,6 @@ def fetch_tpex_disposition() -> List[Dict[str, Any]]:
 def fetch_tpex_warning() -> List[Dict[str, Any]]:
     url = 'https://www.tpex.org.tw/openapi/v1/tpex_trading_warning_information'
     ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
     req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
     results = []
     try:
@@ -295,12 +291,12 @@ def check_regulatory_risk(
     if not os.path.exists(db_path):
         return {
             'stock_id': clean_id,
-            'status': 'NORMAL',
+            'status': 'DATA_UNAVAILABLE',
             'disposition_type': None,
-            'risk_multiplier': 1.0,
+            'risk_multiplier': 0.0,
             'period': '',
-            'reason': '',
-            'is_disqualified': False
+            'reason': 'institutional.db 缺失，法規狀態不可用 (fail-closed)',
+            'is_disqualified': True,
         }
 
     conn = get_db_connection(db_path)

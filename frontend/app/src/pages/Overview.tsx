@@ -8,7 +8,29 @@ import EChart from '../components/EChart';
 import { useTheme, getChartThemeColors } from '../theme/useTheme';
 
 function TrustBanner() {
-  const { problems, ok, unknown, circuitBreakerTriggered } = useTrustState();
+  const { problems, ok, unknown, circuitBreakerTriggered, demoMode } = useTrustState();
+  // 凍結官方示範快照模式：以冷靜資訊列誠實呈現歷史壓測狀態，而非誤報實盤故障
+  if (demoMode.isDemo && ok && !unknown) {
+    return (
+      <div
+        className="trust-banner"
+        style={{
+          borderColor: 'rgba(56, 189, 248, 0.35)',
+          background: 'rgba(56, 189, 248, 0.08)',
+        }}
+      >
+        <span className="dot" style={{ background: '#38bdf8' }} />
+        <span className="txt">
+          <b>官方凍結示範快照（DEMO SNAPSHOT · AS OF {demoMode.asOfDate || 'FROZEN'}）</b>
+          {' — '}
+          真實 TWSE 歷史行情與引擎實算輸出
+          {circuitBreakerTriggered
+            ? '；此區間含 TAIEX 空頭回撤壓測，DecayMonitor 與 0% 空頭曝險防線已真實觸發。'
+            : '；執行 scripts/seed_demo_snapshot.py --clean 可切換回實盤冷啟動模式。'}
+        </span>
+      </div>
+    );
+  }
   // 基礎設施正常且未觸發斷路器時不佔用首屏空間
   if (ok && !unknown && !circuitBreakerTriggered) return null;
   if (ok && !unknown && circuitBreakerTriggered) {
@@ -16,9 +38,9 @@ function TrustBanner() {
       <div className="trust-banner">
         <span className="dot" style={{ background: 'var(--warn)' }} />
         <span className="txt">
-          <b>風控斷路器已啟動</b>
+          <b>策略衰減保護已啟動（DecayMonitor）</b>
           {' — '}
-          系統與官方資料鏈運作正常，DrawdownGuard 偵測策略回撤已自動暫停開新倉（0x）。
+          系統與官方資料鏈運作正常，滾動 20T Sharpe / 勝率低於門檻，已觸發風控防線。
         </span>
       </div>
     );
@@ -232,7 +254,7 @@ export default function Overview() {
           <div className="desk-label">策略建議曝險水位</div>
           <div className="desk-val-row">
             <span className="desk-val">{loading ? '--' : exposure != null ? `${exposure}%` : '--'}</span>
-            <span className="desk-sub">空 30% · 中 70% · 多 100%</span>
+            <span className="desk-sub">空 0% · 中 50% · 多 100%</span>
           </div>
           <div
             className="exposure-bar"
@@ -293,12 +315,12 @@ export default function Overview() {
             }}
           >
             {dm == null
-              ? '斷路器載入中...'
+              ? '衰減監控載入中...'
               : dm.is_triggered === true
-                ? '[!] DrawdownGuard TRIGGERED'
+                ? '[!] DecayMonitor TRIGGERED'
                 : dm.is_triggered === false
-                  ? '[OK] DrawdownGuard NORMAL'
-                  : 'DrawdownGuard 未評估'}
+                  ? '[OK] DecayMonitor NORMAL'
+                  : 'DecayMonitor 未評估'}
           </div>
         </div>
       </div>
@@ -440,7 +462,7 @@ export default function Overview() {
 
       {/* Row 3: 對稱雙欄遙測 (風控明細 + 官方資料鏈與管線) */}
       <div className="grid grid-2-eq">
-        <Card title="DrawdownGuard 滾動風控遙測">
+        <Card title="DecayMonitor 滾動風控遙測">
           <SummaryLine
             k="斷路器狀態"
             v={

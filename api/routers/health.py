@@ -43,9 +43,18 @@ _SCHEDULE_LABELS = {
 }
 
 
+_SCHEDULES_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
+_SCHEDULES_LOCK = threading.Lock()
+_SCHEDULES_TTL = 60.0
+
+
 def _query_registered_schedules() -> List[Dict[str, Any]]:
     if sys.platform != "win32":
         return []
+    now = time.time()
+    with _SCHEDULES_LOCK:
+        if _SCHEDULES_CACHE["data"] is not None and (now - _SCHEDULES_CACHE["ts"]) < _SCHEDULES_TTL:
+            return _SCHEDULES_CACHE["data"]
     ps = (
         "Get-ScheduledTask -TaskName Crypto_*,TW_* -ErrorAction SilentlyContinue | "
         "ForEach-Object { $i = $_ | Get-ScheduledTaskInfo; "
@@ -79,6 +88,9 @@ def _query_registered_schedules() -> List[Dict[str, Any]]:
                 "state": d.get("state"),
             })
         rows.sort(key=lambda r: str(r["next_run"] or ""))
+        with _SCHEDULES_LOCK:
+            _SCHEDULES_CACHE["ts"] = time.time()
+            _SCHEDULES_CACHE["data"] = rows
         return rows
     except Exception:
         return []
@@ -87,6 +99,7 @@ def _query_registered_schedules() -> List[Dict[str, Any]]:
 _TEST_CACHE = {"ts": 0.0, "result": None}
 _TEST_TTL = 1800  # 30 mins
 _TEST_RUNNING = {"flag": False}
+_TEST_LOCK = threading.Lock()
 _PYTEST_HISTORY_FILE = Path(__file__).resolve().parent.parent.parent / "data" / "pytest_history.json"
 _PYTEST_HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
 
@@ -185,9 +198,10 @@ def _run_pytest_cached() -> dict:
         return _running_placeholder("pytest 執行中（巢狀呼叫略過）")
     if _is_running_inside_pytest():
         return _running_placeholder("pytest 執行中（測試環境略過）")
-    if _TEST_RUNNING["flag"]:
-        return _running_placeholder("pytest 正在背景執行中，稍候更新")
-    _TEST_RUNNING["flag"] = True
+    with _TEST_LOCK:
+        if _TEST_RUNNING["flag"]:
+            return _running_placeholder("pytest 正在背景執行中，稍候更新")
+        _TEST_RUNNING["flag"] = True
     env = dict(os.environ)
     env["TWQ_PYTEST_RUNNING"] = "1"
     t = threading.Thread(target=_run_pytest, args=(env,), daemon=True)

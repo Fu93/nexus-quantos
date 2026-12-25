@@ -117,8 +117,11 @@ class TaiwanFrictionEngine:
         is_day_trade: bool = False
     ) -> float:
         """
-        計算台灣法定證券交易稅率
+        計算台灣法定證券 / 期貨交易稅率
+        依《期貨交易稅條例》第 2 條，股價類期貨契約買賣雙邊皆課徵十萬分之二 (0.002%)。
         """
+        if instrument == InstrumentType.INDEX_FUTURES:
+            return _SSOT_FUTURES_TAX_RATE
         if not is_sell:
             return 0.0
         if instrument == InstrumentType.STOCK:
@@ -128,8 +131,6 @@ class TaiwanFrictionEngine:
         elif instrument == InstrumentType.CONVERTIBLE_BOND:
             # 依證券交易稅條例第 2 條之 1，公司債及可轉債停徵至 2036 年 12 月 31 日
             return _SSOT_CB_TAX_RATE
-        elif instrument == InstrumentType.INDEX_FUTURES:
-            return _SSOT_FUTURES_TAX_RATE
         return _SSOT_SWING_TAX_RATE
 
     def calculate_market_impact_slippage(
@@ -171,10 +172,21 @@ class TaiwanFrictionEngine:
         #   (broker_shioaji._calc_buy_fee / oms.risk_gate / trading_friction.calculate_net_rr)
         #   一律在「折讓後」套用低消，此處對齊同一口徑。
         #   notional <= 0（零股/空單）維持 0，不憑空產生 20 元低消。
-        commission = (
-            max(self.MIN_COMMISSION_TWD, notional * self.commission_rate)
-            if notional > 0 else 0.0
-        )
+        if instrument == InstrumentType.INDEX_FUTURES:
+            # 期貨依口數計收固定手續費（每口約 NT$50），而非現股比例佣金 0.1425%
+            # 呼叫端若傳入大台 (200 元/點) 或小台 (50 元/點) 乘數作為 shares，自動換算口數
+            if shares >= 200 and abs(shares % 200) < 1e-6:
+                n_contracts = max(1, int(round(shares / 200.0)))
+            elif shares >= 50 and abs(shares % 50) < 1e-6:
+                n_contracts = max(1, int(round(shares / 50.0)))
+            else:
+                n_contracts = max(1, int(round(shares)))
+            commission = max(self.MIN_COMMISSION_TWD, n_contracts * 50.0) if notional > 0 else 0.0
+        else:
+            commission = (
+                max(self.MIN_COMMISSION_TWD, notional * self.commission_rate)
+                if notional > 0 else 0.0
+            )
         tax = notional * self.calculate_transaction_tax(instrument, is_sell, is_day_trade)
         slippage_per_share = self.calculate_market_impact_slippage(
             price, shares, adv_shares, daily_vol

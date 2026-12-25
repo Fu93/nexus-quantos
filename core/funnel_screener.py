@@ -121,8 +121,6 @@ class InstitutionalFunnelScreener:
         stocks: Dict[str, FunnelCandidate] = {}
         t0 = time.time()
         ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
 
         # 1. 證交所 (TWSE) 上市全市場 open_data 快照
         try:

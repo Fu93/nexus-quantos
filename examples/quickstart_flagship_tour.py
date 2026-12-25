@@ -130,10 +130,19 @@ def run_tour() -> int:
     # -------------------------------------------------------------------------
     # PILLAR 3: Black-Litterman + Exact KKT Bounded Simplex Allocation
     # -------------------------------------------------------------------------
-    hist_rets: List[List[float]] = []
+    # Strictly intersect common trading dates across all symbols before np.cov()
+    # so no time-shifted / date-misaligned return vectors enter the covariance matrix.
+    import pandas as _pd
+
+    ret_frames = []
     for sym in symbols:
-        rets = price_data[sym]["close"].pct_change().dropna().tail(160).tolist()
-        hist_rets.append(rets)
+        _sdf = price_data[sym][["date", "close"]].dropna().copy()
+        _sdf["date"] = _sdf["date"].astype(str).str[:10]
+        _sdf = _sdf.drop_duplicates(subset=["date"], keep="last").set_index("date").sort_index()
+        ret_frames.append(_sdf["close"].pct_change().dropna().rename(sym))
+    aligned_rets = _pd.concat(ret_frames, axis=1, join="inner").dropna().tail(160)
+    assert len(aligned_rets) >= 60, f"Insufficient common trading dates for covariance: {len(aligned_rets)}"
+    hist_rets: List[List[float]] = [aligned_rets[sym].tolist() for sym in symbols]
     mkt_caps = [52.0e12, 2.2e12, 2.9e12, 1.1e12, 0.45e12]
     confs = [86.0, 79.0, 74.0, 77.0, 68.0]
     bl = BlackLittermanOptimizer(
@@ -149,6 +158,7 @@ def run_tour() -> int:
     assert w_max <= 0.30 + 1e-5, f"Upper bound 0.30 violated: {w_max}"
     alloc_str = " | ".join(f"{s}: {w*100:.1f}%" for s, w in zip(opt_res.symbols, opt_res.weights))
     print(f"\n[3/5] Black-Litterman + Exact KKT Bounded Simplex (max_w <= 30.0%, sum == 100.0%)")
+    print(f"      Aligned Common Window: {aligned_rets.index[0]} -> {aligned_rets.index[-1]} ({len(aligned_rets)} trading days, 100% date-matched)")
     print(f"      Weights -> {alloc_str}")
     print(f"      Solver: {bl.solver_name} | Invariant Check: sum(w)={w_sum:.6f}, max(w)={w_max:.6f} [PASS]")
 

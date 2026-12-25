@@ -117,10 +117,14 @@ class CrossAssetOrchestrator:
         market_caps = [a["market_cap"] for a in all_assets]
         track_types = [a["track_type"] for a in all_assets]
 
-        # 提取真實 60 日歷史收益率序列構建協方差矩陣 (台股自 tw_cache 讀取真實K線)
+        # 提取真實 60 日歷史收益率序列構建協方差矩陣；嚴禁為缺乏歷史行情的資產捏造 [0.0]*60
+        # （零變異數會令 Black-Litterman 將高波動加密資產誤判為無風險資產並扭曲配置）。
         n_days = 60
-        historical_returns = []
         tw_cache_dir = os.path.join(DATA_DIR, "tw_cache")
+        price_cache_dir = os.path.join(BASE_DIR, "price_cache")
+        valid_assets = []
+        excluded_assets = []
+        historical_returns = []
 
         for a in all_assets:
             rets = []
@@ -132,32 +136,57 @@ class CrossAssetOrchestrator:
                         try:
                             with open(cpath, "r", encoding="utf-8") as cf:
                                 cdata = json.load(cf)
-                            closes = cdata.get("c", [])
-                            if len(closes) >= n_days + 1:
+                            closes = [float(x) for x in cdata.get("c", []) if x is not None and float(x) > 0]
+                            if len(closes) >= 21:
                                 slice_c = closes[-(n_days + 1):]
                                 rets = [(slice_c[t] - slice_c[t - 1]) / slice_c[t - 1] for t in range(1, len(slice_c))]
                                 break
                         except Exception:
                             pass
+                if not rets:
+                    csv_p = os.path.join(price_cache_dir, f"{raw_code}.csv")
+                    if os.path.exists(csv_p):
+                        try:
+                            import pandas as _pd
+                            _df = _pd.read_csv(csv_p)
+                            if "close" in _df.columns:
+                                closes = [float(x) for x in _df["close"].dropna().tolist() if float(x) > 0]
+                                if len(closes) >= 21:
+                                    slice_c = closes[-(n_days + 1):]
+                                    rets = [(slice_c[t] - slice_c[t - 1]) / slice_c[t - 1] for t in range(1, len(slice_c))]
+                        except Exception:
+                            pass
 
-            if len(rets) < n_days:
-                if len(rets) > 0:
-                    mean_r = sum(rets) / len(rets)
-                    rets = ([mean_r] * (n_days - len(rets))) + rets
-                else:
-                    rets = [0.0] * n_days
+            # 嚴禁捏造全零或零變異數序列：缺乏真實歷史波動率之資產誠實排除於共變異數矩陣外
+            if len(rets) >= 20:
+                mean_r = sum(rets) / len(rets)
+                var_r = sum((r - mean_r) ** 2 for r in rets) / len(rets)
+                if var_r > 1e-12:
+                    valid_assets.append(a)
+                    historical_returns.append(rets)
+                    continue
+            excluded_assets.append(a["asset_id"])
 
-            historical_returns.append(rets[:n_days])
+        if len(valid_assets) < 2:
+            # 不足 2 檔具備真實歷史序列之標的 → 誠實拒絕捏造共變異數矩陣，以等權重降級
+            valid_assets = all_assets
+            historical_returns = []
+        else:
+            min_len = min(len(r) for r in historical_returns)
+            historical_returns = [r[-min_len:] for r in historical_returns]
+            all_assets = valid_assets
 
-        # 2026-10-04 修復(debug-deep12): 最佳化失敗時的降級狀態必須誠實外顯。
-        #   舊碼在 except 裡把權重換成等權重 1/N, 卻仍回傳 status="success" 且
-        #   diversification_benefit 宣稱「Black-Litterman 貝葉斯混合最佳化」——
-        #   前端/下游 (/api/vip/summary) 會把「等權重」當成「最佳化結果」呈現,
-        #   等於把沒有最佳化過的權重包裝成有最佳化。降級時必須自報家门。
+        symbols = [a["asset_id"] for a in all_assets]
+        confidence_scores = [a["score"] for a in all_assets]
+        market_caps = [max(float(a["market_cap"] or 0.0), 1e8) for a in all_assets]
+        track_types = [a["track_type"] for a in all_assets]
+
         optimizer_error: Optional[str] = None
         weights_source = "black_litterman_optimizer"
 
         try:
+            if not historical_returns:
+                raise ValueError("INSUFFICIENT_REAL_RETURN_HISTORY_FOR_COVARIANCE")
             optimizer = BlackLittermanOptimizer(
                 symbols=symbols,
                 historical_returns=historical_returns,

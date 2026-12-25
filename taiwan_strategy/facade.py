@@ -258,9 +258,9 @@ def scan_market(
         as_of_date = previous_trading_day(check_date).strftime("%Y-%m-%d")
         logger.info(f"[scan_market] 非交易日，自動退回到: {as_of_date}")
 
-    # 讀取因子衰退反饋動態權重乘數
+    # 讀取因子衰退反饋動態權重乘數（嚴格傳入 as_of_date 避免歷史回測偷看未來實盤紀錄）
     from taiwan_strategy.risk.decay_monitor import calculate_model_decay_multipliers
-    decay_mults = calculate_model_decay_multipliers(db_file)
+    decay_mults = calculate_model_decay_multipliers(db_file, as_of_date=as_of_date if offline else None)
 
     from core.data_loader import get_twse_stock_list, get_price_cached
     from core.indicators import calc_indicators
@@ -453,7 +453,7 @@ def scan_market(
 
         base_fund_score = max(0.0, min(100.0, base_fund_score))
 
-        valuation = _valuation_from_snapshot(_factor_snapshot_map.get(sid))
+        valuation = _valuation_from_snapshot(snapshot)
 
         # 提取橫截面 5 大風格因子原始值供正交化引擎使用
         growth_val = float(rev_yoy) if snapshot and rev_yoy is not None else 0.0
@@ -474,6 +474,7 @@ def scan_market(
             "base_fund_score": base_fund_score,
             "fund_reasons": fund_reasons,
             "valuation": valuation,
+            "pit_snapshot": snapshot,
             "growth": growth_val,
             "quality": quality_val,
             "momentum": mom_val,
@@ -532,7 +533,7 @@ def scan_market(
             # 機器學習阿爾法引擎 (ML Alpha Engine) 介入
             if _ml_loaded and _ml_conf_enabled:
                 try:
-                    real_snapshot = _factor_snapshot_map.get(sid)
+                    real_snapshot = cand.get("pit_snapshot")
                     if not real_snapshot:
                         sig["ml_enhanced"] = False
                         sig["ml_source"] = "UNAVAILABLE"
@@ -594,7 +595,7 @@ def scan_market(
             xgb_conf = None
             if _xgb_loaded and _ml_conf_enabled:
                 try:
-                    real_snapshot = _factor_snapshot_map.get(sid) or {}
+                    real_snapshot = cand.get("pit_snapshot") or {}
                     feats = build_features_for_date(sid, as_of_date, df_price, real_snapshot)
                     _xgb_pred = xgb_alpha_model.predict(feats)
                     if _xgb_pred is None:

@@ -21,6 +21,10 @@ __pycache__/
 build/
 dist/
 .coverage
+.coverage.*
+coverage.xml
+coverage.json
+pytest-output.txt
 
 # Virtual environments
 .venv/

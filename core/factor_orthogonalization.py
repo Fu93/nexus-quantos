@@ -353,11 +353,11 @@ class FactorOrthogonalizationEngine:
         y = arr[1:] - np.mean(arr)
         x = arr[:-1] - np.mean(arr)
 
-        var_x = float(np.var(x))
+        var_x = float(np.var(x, ddof=0))
         if var_x < 1e-10:
             phi = 0.5
         else:
-            phi = float(np.cov(y, x)[0, 1] / var_x)
+            phi = float(np.cov(y, x, ddof=0)[0, 1] / var_x)
 
         phi = np.clip(phi, -0.99, 0.999)
 

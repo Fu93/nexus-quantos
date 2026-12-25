@@ -308,9 +308,11 @@ def run_walk_forward(
             wr.oos_metrics = {"total_trades": 0}
             wr.oos_return = 0.0
 
-        # 過擬合比
+        # 過擬合比：按 IS / OOS 窗口長度歸一化（避免 40 天 OOS 除以 120 天 IS 產生天然 0.33 假過擬合）
         if wr.is_return != 0:
-            wr.overfit_ratio = wr.oos_return / wr.is_return if wr.is_return > 0 else 0.0
+            _is_norm = wr.is_return / max(1.0, float(train_days))
+            _oos_norm = wr.oos_return / max(1.0, float(test_days))
+            wr.overfit_ratio = (_oos_norm / _is_norm) if wr.is_return > 0 else 0.0
         else:
             wr.overfit_ratio = 1.0 if wr.oos_return > 0 else 0.0
 

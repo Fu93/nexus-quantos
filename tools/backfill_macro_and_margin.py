@@ -295,8 +295,6 @@ def fetch_tpex_margin_date(trade_date: str) -> List[Tuple]:
 
     url = f"https://www.tpex.org.tw/web/stock/margin_trading/margin_balance/margin_bal_result.php?l=zh-tw&o=json&d={roc_str}&s=0,asc"
     ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
     req = urllib.request.Request(url, headers=UA)
     rows = []
     try:

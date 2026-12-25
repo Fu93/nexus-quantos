@@ -4,11 +4,12 @@
 
 *台股、期權與加密貨幣跨市場量化研究、機構級 OMS 風控守恆與彭博風格四格終端平台*
 
+[![CI](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml/badge.svg)](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml)
 ![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
 ![DuckDB + Polars](https://img.shields.io/badge/Lakehouse-DuckDB%20%2B%20Polars-FFF000?logo=duckdb&logoColor=black)
 ![React 19 + TS](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TS%205.8-61DAFB?logo=react&logoColor=black)
-![Offline Tests](https://img.shields.io/badge/Tests-1%2C120%2B%20Passing-brightgreen)
+![Offline Tests](https://img.shields.io/badge/Tests-1%2C120%2B%20Offline%20Passing-brightgreen)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 
 ---
@@ -26,7 +27,7 @@ Zero-CDN, runtime Zod-validated 6-hub institutional cockpit (`Overview`, `Signal
 ![Nexus QuantOS React 19 Command Center](docs/assets/command_center_preview.png)
 
 ### 3. Dual-Track 2K Quantitative Chart Studio (`core/chart_engine.py` · `/#/charts` · `<TICKER> 2K`)
-Integrated directly into both the React 19 Command Center (`/#/charts`) and Bloomberg Terminal Tile 1 (`2330 2K` `<GO>`), rendering `2462 x 1454 px` 3-panel High-DPI PNGs alongside 100% offline TradingView v5.2 interactive HTML5 dashboards:
+Integrated directly into both the React 19 Command Center (`/#/charts`) and Bloomberg Terminal Tile 1 (`2330 2K` `<GO>`), rendering `~2K High-DPI (~2460 x 1460 px)` 3-panel PNGs alongside 100% offline TradingView v5.2 interactive HTML5 dashboards:
 
 ![Nexus QuantOS 2K Chart Studio](docs/assets/chart_studio_preview.png)
 
@@ -131,8 +132,16 @@ Open in your browser:
 
 ```bash
 # Set a strong API token first (fail-closed: compose refuses startup without QUANTOS_API_TOKEN)
+# macOS / Linux:
 export QUANTOS_API_TOKEN="your-secret-token"
+# Windows PowerShell:
+# $env:QUANTOS_API_TOKEN = "your-secret-token"
+
+# Clean fail-closed production server
 docker compose up --build quantos-web
+
+# OR one-command pre-seeded Demo Snapshot server (12 real TWSE stocks + TAIEX)
+docker compose --profile demo up --build quantos-demo
 ```
 
 `docker-compose.yml` publishes `127.0.0.1:8501:8501` and requires `QUANTOS_API_TOKEN`. Passing `?token=...` once persists it in `localStorage` and scrubs the URL bar:
@@ -142,17 +151,17 @@ docker compose up --build quantos-web
 ### 4. Run the Offline Test & Static Hygiene Suites
 
 ```bash
-# Full offline test suite (1,095+ tests, zero external network or local DB required)
-PYTHONPATH=. PYTHONUTF8=1 pytest tests/ -m "not live_data" -q
+# Full offline test suite (1,120+ passing offline / 1,179+ collected; works on macOS, Linux & Windows PowerShell)
+python -m pytest tests/ -m "not live_data" -q
 
 # Core financial & OMS invariants
-PYTHONPATH=. PYTHONUTF8=1 pytest \
+python -m pytest \
   tests/test_core_invariants.py \
   tests/test_oms_cash_conservation.py \
   tests/test_oms_margin_maintenance.py \
   tests/test_backtest_theory_invariants.py \
   tests/test_wave1_quant_fixes.py \
-  tests/test_flagship_phase1_invariants.py -v
+  tests/test_wave2_financial_invariants.py -v
 ```
 
 ---
@@ -173,7 +182,7 @@ nexus-quantos/
 ├── tools/                   # Backfill, lakehouse migration, decision dashboard & 7 CI ratchets
 ├── scripts/                 # Demo snapshot seeder/cleaner & Taipei scheduler helpers
 ├── research/                # Signal-edge & factor validation research suites
-├── tests/                   # 1,150+ collected pytest unit, contract & financial invariant tests
+├── tests/                   # 1,179+ collected pytest unit, contract & financial invariant tests
 ├── config/                  # TWSE/TPEx ISIN security master & exchange trading calendar
 ├── docs/                    # Architecture, Invariants, Operations, DB schema & visual assets
 ├── CITATION.cff             # Structured software & foundational literature citations

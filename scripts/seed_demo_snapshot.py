@@ -341,6 +341,16 @@ def _compute_real_demo_artifacts(demo_codes: List[str]) -> Dict[str, int]:
                 )
                 n_trades += 1
 
+        # Compute authentic end-date market regime from TAIEX instead of hardcoding "bull"
+        demo_regime = "sideway"
+        try:
+            from taiwan_strategy.facade import get_market_regime_info
+            _reg, _ = get_market_regime_info(as_of_date=end_date, offline=True)
+            if _reg:
+                demo_regime = str(_reg)
+        except Exception:
+            demo_regime = "sideway"
+
         now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         conn.execute(
             """
@@ -356,7 +366,7 @@ def _compute_real_demo_artifacts(demo_codes: List[str]) -> Dict[str, int]:
                 "SUCCESS [DEMO_SNAPSHOT]",
                 "completed",
                 len(price_data),
-                "bull",
+                demo_regime,
                 len(latest_scan_rows),
                 0,
                 100.0,
@@ -427,8 +437,17 @@ def seed_demo(dry_run: bool = False, bars_only: bool = False) -> dict:
     if not dry_run and not bars_only:
         computed = _compute_real_demo_artifacts(demo_codes)
 
+    as_of_date = None
+    dc_src = SRC_DIR / "daily_chain_report.json"
+    if dc_src.is_file():
+        try:
+            as_of_date = str(json.loads(dc_src.read_text(encoding="utf-8")).get("target_date") or "")[:10] or None
+        except Exception:
+            as_of_date = None
+
     meta = {
         "mode": "FROZEN_HISTORICAL_DEMO_SNAPSHOT",
+        "as_of_date": as_of_date,
         "seeded_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": "examples/demo_snapshot/",
         "files": copied,

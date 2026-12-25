@@ -248,6 +248,7 @@ class Position:
     entry_slippage_pct: float = 0.0   # 進場動態滑價比例（小數）
     locked_margin: float = 0.0        # 融券放空鎖定之保證金 (NTD)
     _open_fee: float = 0.0            # 建倉已扣之手續費與賣稅 (NTD，供 pnl_net 完整對帳)
+    regime_at_entry: str = ""         # 進場時之大盤體制 (bull/sideway/bear)
 
 
 class Portfolio:
@@ -789,9 +790,9 @@ def run_backtest(
                     pending["avg_turnover_20d"] = (hist_20d["close"] * _extract_volume(hist_20d)).mean()
                     next_day_row = pdf[pdf["date"] == next_row["date"]]
                     if not next_day_row.empty:
-                        curr_vol = float(next_day_row.iloc[0]["volume"])
-                        avg_vol = hist_20d["volume"].mean()
-                        pending["is_liquidity_shock"] = (curr_vol < 0.5 * avg_vol)
+                        curr_vol = float(_extract_volume(next_day_row).iloc[0])
+                        avg_vol = float(_extract_volume(hist_20d).mean())
+                        pending["is_liquidity_shock"] = (avg_vol > 0 and curr_vol < 0.5 * avg_vol)
 
                 if config.entry_mode == "T1_open_slippage":
                     _dir_slip = 1 if int(pending.get("direction", 1)) >= 0 else -1
@@ -1134,10 +1135,7 @@ def run_backtest(
     trade_metrics = _compute_trade_metrics(trades)
     base_metrics.update(trade_metrics)
 
-    # [DEBUG] 進場拒絕原因輸出
-    print("[DEBUG] 掛單方向:", dict(_DBG_DIR))
-    print("[DEBUG] 進場拒絕原因:", dict(_DBG_REJECT))
-    print("[DEBUG] 訊號跳過原因:", dict(_DBG_SKIP))
+    logger.debug("掛單方向: %s | 進場拒絕: %s | 訊號跳過: %s", dict(_DBG_DIR), dict(_DBG_REJECT), dict(_DBG_SKIP))
 
     return BacktestResult(
         config=config,
@@ -1390,6 +1388,7 @@ def _execute_entry(
             else (portfolio.config.sell_fee + portfolio.config.sell_tax + entry_slippage)
         ), 2),
         entry_slippage_pct=entry_slippage,
+        regime_at_entry=str(entry_info.get("regime", "") or ""),
     )
     portfolio.add_position(pos)
 
@@ -1561,8 +1560,12 @@ def _check_exit(
                             partial_exit_value = partial_shares * pos.tp1_price
                             partial_open_fee = getattr(pos, "_open_fee", 0.0) * frac
                             pos._open_fee = getattr(pos, "_open_fee", 0.0) - partial_open_fee
+                            partial_entry_friction = getattr(pos, "entry_friction", 0.0) * frac
+                            pos.entry_friction = max(0.0, getattr(pos, "entry_friction", 0.0) - partial_entry_friction)
                             if pos.direction == 1:
-                                fee = partial_exit_value * (config.sell_fee + config.sell_tax + config.slippage)
+                                from core.trading_constants import sell_tax_rate as _ssot_sell_tax
+                                _tp1_tax = _ssot_sell_tax(code=pos.stock_id) if config.sell_tax == 0.003 else config.sell_tax
+                                fee = partial_exit_value * (config.sell_fee + _tp1_tax + config.slippage)
                                 pnl_net = partial_exit_value - partial_cost - partial_open_fee - fee
                                 portfolio.cash += partial_exit_value - fee
                             else:

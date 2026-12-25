@@ -857,6 +857,10 @@ class DataRouter:
                 f"(防 mock/測試資料汙染正式 tw_cache)"
             )
             return
+        if _running_under_test() and os.path.abspath(str(TW_CACHE_DIR)) == _DEFAULT_PROD_CACHE_DIR:
+            # 測試行程不啟動背景執行緒寫入正式快取（直接呼叫 write_local_cache 仍會拋出硬性 RuntimeError）
+            logger.debug("[TEST POLLUTION GUARD] 測試行程略過背景快取寫入: %s", code)
+            return
         t = threading.Thread(
             target=self.write_local_cache,
             args=(code, board_ext, dates, o, h, l, c, v),

@@ -85,9 +85,10 @@ class CombinatorialPurgedCV:
                 purged_chunk = (label_end_times >= c_start) & (event_times <= c_end)
                 train_mask[purged_chunk] = False
 
-                # 2. Embargoing: 在測試分塊結束點之後插入冷卻期
-                embargo_end = min(n_samples, c_indices[-1] + embargo_size)
-                train_mask[c_indices[-1]:embargo_end] = False
+                # 2. Embargoing: 在測試分塊結束點之後插入冷卻期 (c_indices[-1] 本身屬於測試分塊，故從 +1 起算)
+                embargo_start = c_indices[-1] + 1
+                embargo_end = min(n_samples, embargo_start + embargo_size)
+                train_mask[embargo_start:embargo_end] = False
 
             train_indices = np.where(train_mask)[0]
             if len(train_indices) > 0 and len(test_indices) > 0:
@@ -224,8 +225,10 @@ class ProbabilityOfBacktestOverfitting:
             std_oos = np.std(r_oos, axis=0)
             sharpe_oos = np.mean(r_oos, axis=0) / np.where(std_oos > 1e-8, std_oos, 1e-8)
 
-            # 樣本外百分比排名
-            rank_oos = float(np.sum(sharpe_oos < sharpe_oos[n_star])) / float(N)
+            # 樣本外百分比排名 (Bailey et al. 2016: 1-indexed midrank / (N + 1)，消除 N=2 偏誤)
+            less_cnt = float(np.sum(sharpe_oos < sharpe_oos[n_star]))
+            eq_cnt = float(np.sum(sharpe_oos == sharpe_oos[n_star]))
+            rank_oos = (less_cnt + 0.5 * eq_cnt + 0.5) / float(N + 1)
             w_bar = max(1e-4, min(1.0 - 1e-4, rank_oos))
             logit = math.log(w_bar / (1.0 - w_bar))
             logits.append(logit)

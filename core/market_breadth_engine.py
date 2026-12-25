@@ -149,8 +149,6 @@ def fetch_tpex_breadth(trade_date: Optional[str] = None) -> Dict[str, Any]:
     """TPEx 漲跌家數。指定日期走官方歷史行情頁；未指定時走官方 OpenAPI。"""
     requested = _normalize_trade_date(trade_date) if trade_date else None
     ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
     stats: Dict[str, Any] = {'advance': 0, 'decline': 0, 'flat': 0, 'date': None, 'error': None}
     try:
         if requested:

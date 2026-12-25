@@ -98,15 +98,18 @@ def download_tdcc_csv(target_path: Optional[str] = None) -> Optional[str]:
         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
     }
 
+    import shutil as _shutil
+    _curl_bin = _shutil.which("curl") or _shutil.which("curl.exe")
     for url in urls:
-        # 嘗試 1: 使用 curl.exe (支援 302 重定向與大檔流式下載)
-        try:
-            cmd = ["curl.exe", "-L", "-m", "30", "-s", "-o", out_file, url]
-            res = subprocess.run(cmd, capture_output=True, timeout=35)
-            if res.returncode == 0 and os.path.exists(out_file) and os.path.getsize(out_file) > 500000:
-                return out_file
-        except Exception as e:
-            print(f"[TDCC] curl download error ({url}): {e}")
+        # 嘗試 1: 使用跨平台系統 curl (支援 302 重定向與大檔流式下載)
+        if _curl_bin:
+            try:
+                cmd = [_curl_bin, "-L", "-m", "30", "-s", "-o", out_file, url]
+                res = subprocess.run(cmd, capture_output=True, timeout=35)
+                if res.returncode == 0 and os.path.exists(out_file) and os.path.getsize(out_file) > 500000:
+                    return out_file
+            except Exception as e:
+                print(f"[TDCC] curl download error ({url}): {e}")
 
         # 嘗試 2: 使用 urllib
         try:

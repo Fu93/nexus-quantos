@@ -12,7 +12,7 @@ function regimeMeta(regime: string): { dot: string; label: string } {
 
 export default function StatusBar() {
   const { data, refresh } = useData();
-  const { ok, unknown, problems } = useTrustState();
+  const { ok, unknown, problems, demoMode } = useTrustState();
 
   const regime = data.overview?.regime?.regime ?? 'loading';
   const rm = regime === 'loading' ? { dot: 'on-warn', label: '大盤：載入中' } : regimeMeta(regime);
@@ -70,13 +70,23 @@ export default function StatusBar() {
         <div
           className="light"
           title={
-            unknown
-              ? `系統健康：未知（${problems.join('；')}）`
-              : `系統健康：${ok ? '正常' : `需注意（${problems.join('；')}）`}`
+            demoMode.isDemo
+              ? `官方凍結示範快照 (基準日 ${demoMode.asOfDate ?? 'FROZEN'}) · 內部完整性：${ok ? '正常' : problems.join('；')}`
+              : unknown
+                ? `系統健康：未知（${problems.join('；')}）`
+                : `系統健康：${ok ? '正常' : `需注意（${problems.join('；')}）`}`
           }
         >
-          <span className={`dot ${unknown ? 'on-warn' : ok ? 'on-ok' : 'on-crit'}`} aria-hidden="true" />
-          <span className="label">系統健康 {unknown ? '未知' : ok ? '正常' : '注意'}</span>
+          <span
+            className={`dot ${unknown ? 'on-warn' : ok ? 'on-ok' : 'on-crit'}`}
+            style={demoMode.isDemo && ok ? { background: '#38bdf8', boxShadow: '0 0 8px rgba(56,189,248,0.55)' } : undefined}
+            aria-hidden="true"
+          />
+          <span className="label">
+            {demoMode.isDemo && ok
+              ? `示範快照 ${demoMode.asOfDate ?? ''}`.trim()
+              : `系統健康 ${unknown ? '未知' : ok ? '正常' : '注意'}`}
+          </span>
         </div>
         <div className="light" title={`大盤 regime：${rm.label}`}>
           <span className={`dot ${rm.dot}`} aria-hidden="true" />

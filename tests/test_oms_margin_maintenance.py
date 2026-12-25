@@ -167,8 +167,8 @@ def test_forced_liquidation_on_gap_through_never_leaves_negative_cash():
     assert "TXF" not in broker.positions
 
 
-def test_short_liquidation_is_a_cover_and_charges_no_futures_tax():
-    """I-6: 空單斷頭走買進回補口徑（不課期交稅），損益方向必須對稱。"""
+def test_short_liquidation_is_a_cover_and_charges_statutory_two_sided_futures_tax():
+    """I-6: 依《期貨交易稅條例》第 2 條，期貨買賣雙邊皆課 0.002% 期交稅（含空單回補斷頭），損益守恆。"""
     broker = _broker(cash=310_000.0)
     opened = broker.submit_order(symbol="TXF", action="SHORT_SELL", price=22000.0, lots=1)
     assert opened["status"] == "FILLED", opened.get("error_reason")
@@ -182,8 +182,9 @@ def test_short_liquidation_is_a_cover_and_charges_no_futures_tax():
 
     event = broker.enforce_margin()["liquidations"][0]
     assert event["side"] == "SHORT"
-    assert event["tax_twd"] == pytest.approx(0.0)
-    expected_net = (22000.0 - 23400.0) * 200.0 - PER_CONTRACT_COMM
+    expected_tax = round(23400.0 * 200.0 * INDEX_FUTURES_TAX_RATE, 2)
+    assert event["tax_twd"] == pytest.approx(expected_tax)
+    expected_net = (22000.0 - 23400.0) * 200.0 - PER_CONTRACT_COMM - expected_tax
     assert event["realized_pnl_twd"] == pytest.approx(expected_net)
     assert broker.realized_pnl_twd - realized_before == pytest.approx(expected_net)
     assert broker.cash == pytest.approx(cash_before + futures_initial_margin("TXF") + expected_net)

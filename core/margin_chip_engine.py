@@ -202,7 +202,7 @@ def _get_stock_margin_profile_source(
         if (sbl_bal + sbl_limit) > 0 else 0.0
     )
     m_diff_3d = sum(float(r[2] or 0.0) for r in rows[:3])
-    s_diff_3d = sum(float(r[3] or 0.0) for r in rows[:3])
+    s_diff_3d = sum(float(r[4] or 0.0) for r in rows[:3])
     sbl_diff_3d = sum(float(r[7] or 0.0) for r in rows[:3])
 
     note_str = str(note_str or "").strip()

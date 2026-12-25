@@ -163,6 +163,15 @@ const DataHealthComponentSchema = z.object({
   missing_fscore: N,
 });
 
+const SnapshotModeSchema = z.object({
+  is_demo: B,
+  mode: S,
+  as_of_date: S,
+  live_expected_tw_date: S,
+  source: S,
+  note: S,
+}).nullish();
+
 export const DataHealthSchema = z.object({
   status: S,
   ok: B,
@@ -171,6 +180,7 @@ export const DataHealthSchema = z.object({
   expected_tw_date: S,
   generated_at: S,
   reasons: z.array(z.string()).nullish(),
+  snapshot_mode: SnapshotModeSchema,
   daily_chain: DataHealthComponentSchema.nullish(),
   fundamentals: DataHealthComponentSchema.nullish(),
 }).nullish();

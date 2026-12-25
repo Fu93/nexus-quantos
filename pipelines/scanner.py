@@ -130,8 +130,6 @@ def _init_two_set():
             try:
                 import ssl
                 ctx = ssl.create_default_context()
-                ctx.check_hostname = False
-                ctx.verify_mode = ssl.CERT_NONE
                 req = urllib.request.Request("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes", headers=UA)
                 with urllib.request.urlopen(req, timeout=10, context=ctx) as r:
                     chunks = []

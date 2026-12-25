@@ -248,6 +248,36 @@ def load_fundamentals_report(
     }
 
 
+def _load_demo_snapshot_meta(root: Path) -> Optional[Dict[str, Any]]:
+    """Detect intentional frozen demo snapshot seeded via scripts/seed_demo_snapshot.py."""
+    marker = root / "data" / "DEMO_SNAPSHOT.json"
+    if not marker.is_file():
+        return None
+    try:
+        raw = json.loads(marker.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        if raw.get("mode") != "FROZEN_HISTORICAL_DEMO_SNAPSHOT":
+            return None
+        as_of = str(raw.get("as_of_date") or "").strip()[:10]
+        if not as_of:
+            dc_path = root / _DAILY_CHAIN_REL
+            if dc_path.is_file():
+                dc_raw = json.loads(dc_path.read_text(encoding="utf-8"))
+                as_of = str(dc_raw.get("target_date") or "").strip()[:10]
+        return {
+            "is_demo": True,
+            "mode": "FROZEN_HISTORICAL_DEMO_SNAPSHOT",
+            "as_of_date": as_of or None,
+            "source": str(raw.get("source") or "examples/demo_snapshot/"),
+            "note": str(raw.get("note") or "Frozen real TWSE historical snapshot for offline demo."),
+        }
+    except (OSError, ValueError, TypeError) as exc:
+        import logging as _logging
+        _logging.getLogger(__name__).warning("DEMO_SNAPSHOT.json unreadable (%s): %s", type(exc).__name__, exc)
+        return None
+
+
 def build_report_health(
     repo_root: Optional[Path | str] = None,
     *,
@@ -255,7 +285,25 @@ def build_report_health(
 ) -> Dict[str, Any]:
     """Combine both reports into one aggregate used by all health surfaces."""
     root = Path(repo_root) if repo_root is not None else _REPO_ROOT
-    expected = expected_tw_date or current_expected_tw_date()
+    live_expected = expected_tw_date or current_expected_tw_date()
+    demo_meta = _load_demo_snapshot_meta(root)
+    if demo_meta and demo_meta.get("as_of_date") and expected_tw_date is None:
+        # 凍結官方示範快照模式：對齊快照基準日核驗內部完整性，並透過 snapshot_mode 誠實揭露非即時實盤
+        expected = str(demo_meta["as_of_date"])
+        snapshot_mode = {
+            **demo_meta,
+            "live_expected_tw_date": live_expected,
+        }
+    else:
+        expected = live_expected
+        snapshot_mode = {
+            "is_demo": False,
+            "mode": "LIVE_PRODUCTION",
+            "as_of_date": None,
+            "live_expected_tw_date": live_expected,
+            "source": None,
+            "note": None,
+        }
 
     daily = load_daily_chain_report(root / _DAILY_CHAIN_REL, expected_tw_date=expected)
     fundamentals = load_fundamentals_report(
@@ -283,6 +331,7 @@ def build_report_health(
         "expected_tw_date": expected,
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "reasons": reasons,
+        "snapshot_mode": snapshot_mode,
         "daily_chain": daily,
         "fundamentals": fundamentals,
     }

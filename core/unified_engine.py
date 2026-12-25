@@ -308,7 +308,7 @@ class UnifiedAssetEngine:
 
         # 若具備細分領域護城河龍頭地位，校正戰略定位標籤
         moat_title = prof.get("moat_leader_title", "")
-        if moat_title and "Follower" in stock_role or "跟隨" in stock_role:
+        if moat_title and ("Follower" in stock_role or "跟隨" in stock_role):
             stock_role = "【細分領域指標龍頭 (Sub-Sector Benchmark)】"
             role_desc = f"{prof.get('sub_niche', '關鍵高階材料')}指標龍頭，受大板塊整理拖累，靜待下游傳導放量"
 
@@ -1864,14 +1864,14 @@ class UnifiedAssetEngine:
             position_sizing_str = " 【大盤全域熔斷 (CIRCUIT BREAKER)】加權指數極端暴跌破季線，全系統禁止任何新開倉 (持倉 0.0%)！"
         elif "ACTIVE" in plan_status or "現效可執行" in plan_status:
             eff_risk = round(1.0 * regime_mult, 2)
-            pos_limit_pct = min(20.0, max(3.0, round(100.0 * (eff_risk / 100.0) / (risk_dist_pct / 100.0), 1)))
+            pos_limit_pct = 0.0 if eff_risk <= 0.0 else min(20.0, max(3.0, round(100.0 * (eff_risk / 100.0) / (risk_dist_pct / 100.0), 1)))
             position_sizing_str = (
                 f"【主攻部位 (Standard ACTIVE)】大盤體制動態 {eff_risk:.2f}% 帳戶風險定倉 ({regime_label})  建議配置上限: {pos_limit_pct:.1f}% 資金 (承擔止損距離: "
                 f"{risk_dist_pct:.1f}%，觸發止損時帳戶回撤鎖死於 {eff_risk:.2f}%)"
             )
         elif "DEFENSIVE" in plan_status or "逢低防禦" in plan_status:
             eff_risk = round(0.33 * regime_mult, 2)
-            pos_limit_pct = min(7.0, max(1.5, round(100.0 * (eff_risk / 100.0) / (risk_dist_pct / 100.0), 1)))
+            pos_limit_pct = 0.0 if eff_risk <= 0.0 else min(7.0, max(1.5, round(100.0 * (eff_risk / 100.0) / (risk_dist_pct / 100.0), 1)))
             position_sizing_str = (
                 f"【先遣偵察倉 (Scout DEFENSIVE)】大盤體制動態 {eff_risk:.2f}% 帳戶風險定倉 ({regime_label})  建議配置上限: {pos_limit_pct:.1f}% 資金 (限定於進場區下半部 "
                 f"{entry_low:.2f}~{entry_mid:.2f} 限價掛單)"
@@ -1881,10 +1881,15 @@ class UnifiedAssetEngine:
 
         # ── 雙階梯動態進場與嚴格風報比 (RR) 審計 (Dual-Bracket Staged Entry with Hard RR Gate) ──
         staged_entry = None
-        # 2026-10-21: 法規狀態不可用時不得再排出「雙階梯進場」；舊條件因 confidence>=75 會
-        #   繞過 ON-HOLD，讓一張風控歸零的卡仍然帶著可執行掛單價。
-        if (not reg_guard_unavailable) and confidence >= 70.0 and (
-            "ACTIVE" in plan_status or "現效可執行" in plan_status or confidence >= 75.0
+        # 2026-12-25 (Wave 4 硬風控封堵): 處置股(DISPOSITION)、全域熔斷(is_cb)、體制乘數<=0、
+        #   法規不可用或 ON-HOLD 狀態，一律不得透過 confidence>=75 繞過而產生掛單計畫。
+        if (
+            (not reg_guard_unavailable)
+            and (not is_disqualified_reg)
+            and (not is_cb)
+            and (regime_mult > 0)
+            and confidence >= 70.0
+            and ("ACTIVE" in plan_status or "現效可執行" in plan_status)
         ):
 
             t1_cand_price = round(price if price <= entry_high * 1.02 else price * 0.99, 2)

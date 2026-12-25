@@ -111,7 +111,7 @@ class XGBoostAlphaModel:
         #   NaN 一路穿透由 XGB 原生 missing 處理，才可能在重訓後學到「資料缺失」分支。
         for f in self.features:
             if f not in df.columns:
-                df[f] = 0.0
+                df[f] = np.nan
                 
         # 確保順序
         X = df[self.features]

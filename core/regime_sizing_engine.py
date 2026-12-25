@@ -179,8 +179,27 @@ class RegimeSizingEngine:
             )
 
         target_idx = len(dates) - 1
-        if as_of_date and as_of_date in dates:
-            target_idx = dates.index(as_of_date)
+        if as_of_date:
+            as_of_str = str(as_of_date)[:10]
+            if as_of_str in dates:
+                target_idx = dates.index(as_of_str)
+            else:
+                # 嚴格 PIT：非交易日不得回退至未來最新一日，必須截斷至 <= as_of_date 之最近交易日
+                prior_indices = [i for i, d in enumerate(dates) if str(d)[:10] <= as_of_str]
+                if not prior_indices:
+                    return MarketRegimeState(
+                        as_of_date=as_of_str,
+                        twii_close=0.0,
+                        twii_ma20=0.0,
+                        twii_ma60=0.0,
+                        twii_atr20=0.0,
+                        atr_percentile=50.0,
+                        regime_name="UNKNOWN_REGIME",
+                        risk_multiplier=UNKNOWN_REGIME_RISK_MULTIPLIER,
+                        is_circuit_breaker=False,
+                        rationale=f"TWII 無 <= {as_of_str} 之歷史資料 → fail-closed 縮手至 {UNKNOWN_REGIME_RISK_MULTIPLIER}x",
+                    )
+                target_idx = prior_indices[-1]
 
         curr_c = c[target_idx]
         eval_d = dates[target_idx]

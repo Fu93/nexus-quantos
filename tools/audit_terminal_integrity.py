@@ -121,7 +121,9 @@ def check_frontend_contract() -> Dict[str, Any]:
     get_by_ids = set(re.findall(r'getElementById\(["\']([A-Za-z0-9_-]+)["\']\)', html))
     missing_elements = sorted(get_by_ids - ids_in_html)
 
-    dummies = re.findall(r"\b(TODO|FIXME|dummy|placeholder|mock|fake)\b", html,
+    # 排除合法 CSS ::placeholder、HTML placeholder="..." 屬性與 ZERO-MOCK 誠實宣告文字
+    scrubbed = re.sub(r"::placeholder\b|\bplaceholder\s*=|ZERO-MOCK", "", html, flags=re.IGNORECASE)
+    dummies = re.findall(r"\b(TODO|FIXME|dummy|placeholder|mock|fake)\b", scrubbed,
                          re.IGNORECASE)
 
     return {

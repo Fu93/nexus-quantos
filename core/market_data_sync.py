@@ -40,8 +40,6 @@ NAME_MAP_FILE = os.path.join(DATA_DIR, "name_map.json")
 
 _UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 _TPEX_SSL = ssl.create_default_context()
-_TPEX_SSL.check_hostname = False
-_TPEX_SSL.verify_mode = ssl.CERT_NONE
 
 _TWSE_URLS = {
     "mi_index": "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?response=json&type=ALLBUT0999",
@@ -1030,7 +1028,8 @@ class MarketDataSync:
                 return False
             ts = res.get("timestamp") or []
             q = (res.get("indicators", {}).get("quote") or [{}])[0]
-            dates = [datetime.utcfromtimestamp(int(t)).strftime("%Y-%m-%d") for t in ts]
+            from datetime import timezone as _tz
+            dates = [datetime.fromtimestamp(int(t), tz=_tz.utc).strftime("%Y-%m-%d") for t in ts]
             o = [_clean_num(x) for x in (q.get("open") or [])]
             h = [_clean_num(x) for x in (q.get("high") or [])]
             low = [_clean_num(x) for x in (q.get("low") or [])]

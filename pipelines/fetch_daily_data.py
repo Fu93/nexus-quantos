@@ -25,8 +25,7 @@ from core.db_helper import get_db_connection
 DB=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "market_data.db")
 
 def _ctx():
-    c=ssl.create_default_context(); c.check_hostname=False; c.verify_mode=ssl.CERT_NONE
-    return c
+    return ssl.create_default_context()
 def _http(url, timeout=10):
     req=urllib.request.Request(url, headers={'User-Agent':'Mozilla/5.0'})
     if 'tpex' in url:

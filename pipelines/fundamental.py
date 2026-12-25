@@ -22,8 +22,7 @@ for _p_d in (_p_os.path.dirname(_p_os.path.abspath(__file__)), _p_os.path.dirnam
 import json, urllib.request, ssl
 
 def _ctx():
-    c=ssl.create_default_context(); c.check_hostname=False; c.verify_mode=ssl.CERT_NONE
-    return c
+    return ssl.create_default_context()
 
 def _http(url):
     req=urllib.request.Request(url, headers={'User-Agent':'Mozilla/5.0'})

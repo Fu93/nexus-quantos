@@ -3,8 +3,8 @@
 core/portfolio_optimizer.py
 Black-Litterman 貝葉斯組合優化引擎 (Bayesian Portfolio Optimizer)
 ================================================================================
-純 Python 標準庫實作，零外部 C/C++ 重型依賴。
-不依賴 numpy/scipy 矩陣庫，採用 Cholesky 分解純實作矩陣乘法。
+主求解路徑使用 NumPy + SciPy SLSQP 結合 Condat (2016) 精確 KKT 有界單純形投影；
+當環境未安裝 SciPy 時，自動降級為純 Python Cholesky + 投影梯度求解器 (Projected Gradient)。
 
 理論背景：
 Black & Litterman (1992) 貝葉斯混合方法解決了 Markowitz 均值-方差優化的三大根本缺陷：
