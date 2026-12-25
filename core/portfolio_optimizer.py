@@ -755,7 +755,7 @@ class BlackLittermanOptimizer:
          投影步驟內部寫死 0.60, 呼叫端傳 0.30 會靜默無效。)
 
         參數:
-            objective: 目標函數 'MAX_SHARPE' | 'MIN_VARIANCE' | 'RISK_PARITY'
+            objective: 目標函數 'MAX_SHARPE' | 'MIN_VARIANCE' | 'RISK_PARITY' | 'HRP'
             max_single_weight: 單一資產最大權重上限（預設 60%）
         """
         # 邊界保護：若傳入空資產池，安全返回空結果
@@ -779,33 +779,60 @@ class BlackLittermanOptimizer:
         self._max_single_weight = max_single_weight   # debug-deep9: 讓參數真正生效
         mu_bl = self.black_litterman_returns()
 
-        # 2. 依目標求最優權重 (優先使用 SciPy SLSQP 現代凸優化求解器)
+        # 2. 依目標求最優權重 (支援 HRP 階層風險平價與 SciPy SLSQP 現代凸優化求解器)
         w = None
-        try:
-            w_scipy = self._solve_scipy_slsqp(objective, mu_bl, max_single_weight)
-            if w_scipy is not None:
-                w = w_scipy
-                self.solver_name = 'scipy_slsqp'
-        except Exception as e:
-            self.diagnostics.append(f"SciPy 求解異常: {e}，啟動梯度投影備援")
+        obj_norm = str(objective or 'MAX_SHARPE').upper()
+        if obj_norm == 'HRP':
+            if self.n >= 2:
+                from core.hrp_optimizer import HierarchicalRiskParityOptimizer
 
-        if w is None:
-            self.solver_name = 'projected_gradient'
-            if objective == 'MAX_SHARPE':
-                w = self._projected_gradient_max_sharpe(mu_bl)
-            elif objective == 'MIN_VARIANCE':
-                w = self._min_variance_weights()
-            elif objective == 'RISK_PARITY':
-                w = self._risk_parity_weights()
+                hrp_bounds = [
+                    (0.0, min(float(_hi), float(max_single_weight)))
+                    for (_, _hi) in self.asset_bounds
+                ]
+                hrp_engine = HierarchicalRiskParityOptimizer(
+                    symbols=self.symbols,
+                    cov_matrix=self.Sigma,
+                    linkage_method=str(kwargs.get('linkage_method', 'single')),
+                )
+                hrp_res = hrp_engine.optimize(
+                    max_single_weight=max_single_weight,
+                    asset_bounds=hrp_bounds,
+                )
+                w = list(hrp_res.weights)
+                self.solver_name = hrp_res.solver_name
+                self.diagnostics.extend(hrp_res.diagnostics)
             else:
-                self.diagnostics.append(f"未知目標函數 {objective}，改用 MAX_SHARPE")
-                w = self._projected_gradient_max_sharpe(mu_bl)
+                w = [1.0]
+                self.solver_name = 'hrp_single_asset'
+        else:
+            try:
+                w_scipy = self._solve_scipy_slsqp(obj_norm, mu_bl, max_single_weight)
+                if w_scipy is not None:
+                    w = w_scipy
+                    self.solver_name = 'scipy_slsqp'
+            except Exception as e:
+                self.diagnostics.append(f"SciPy 求解異常: {e}，啟動梯度投影備援")
+
+            if w is None:
+                self.solver_name = 'projected_gradient'
+                if obj_norm == 'MAX_SHARPE':
+                    w = self._projected_gradient_max_sharpe(mu_bl)
+                elif obj_norm == 'MIN_VARIANCE':
+                    w = self._min_variance_weights()
+                elif obj_norm == 'RISK_PARITY':
+                    w = self._risk_parity_weights()
+                else:
+                    self.diagnostics.append(f"未知目標函數 {objective}，改用 MAX_SHARPE")
+                    w = self._projected_gradient_max_sharpe(mu_bl)
 
         # 3. 後處理：基於 KKT 精確有界單純形投影 (Exact Bounded Simplex Projection)
         # 徹底根除傳統「先 clip 再除以 sum」破壞上限約束的嚴重漏洞，
         # 並杜絕迭代調整時在 _deficit < 0 反向加權重的算術符號錯誤。
-        _eff_bounds = [(_lo, min(_hi, max_single_weight))
-                       for (_lo, _hi) in self.asset_bounds]
+        _eff_bounds = [
+            (0.0 if obj_norm == 'HRP' else _lo, min(_hi, max_single_weight))
+            for (_lo, _hi) in self.asset_bounds
+        ]
         max_tot_allowed = sum(b[1] for b in _eff_bounds)
         if max_tot_allowed >= 1.0:
             w_proj = _project_bounded_simplex(w, _eff_bounds, target_sum=1.0)

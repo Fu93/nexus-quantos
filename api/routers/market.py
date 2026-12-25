@@ -191,3 +191,41 @@ async def get_unified_portfolio_route():
         return await asyncio.to_thread(get_unified_portfolio_allocation)
     except Exception as e:
         return {"status": "error", "message": str(e)}
+
+
+@router.get("/api/market/specs")
+async def get_market_specs_route():
+    """Return pluggable global MarketSpec registry (TWSE / LSE / US / BINANCE_PERP)."""
+    from core.market_spec import list_market_specs
+    return {"status": "success", "markets": list_market_specs()}
+
+
+@router.get("/api/market/friction_quote")
+async def get_cross_market_friction_quote(
+    market: str = "TWSE",
+    price: float = 100.0,
+    shares: float = 1000.0,
+    side: str = "BUY",
+    is_etf: bool = False,
+    is_day_trade: bool = False,
+    is_futures: bool = False,
+):
+    """Evaluate exact statutory friction & market-impact cost across TWSE, LSE (SDRT), US (SEC/FINRA), and Binance Perp."""
+    from core.institutional_friction_engine import TaiwanFrictionEngine
+
+    is_sell = str(side or "BUY").strip().upper() in ("SELL", "SHORT", "SHORT_SELL")
+    try:
+        eng = TaiwanFrictionEngine()
+        quote = eng.evaluate_market_order_cost(
+            market=market,
+            price=price,
+            shares=shares,
+            is_sell=is_sell,
+            is_etf=is_etf,
+            is_day_trade=is_day_trade,
+            is_futures=is_futures,
+        )
+        return {"status": "success", "data": quote}
+    except ValueError as exc:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=400, detail=str(exc))

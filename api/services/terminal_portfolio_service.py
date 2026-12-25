@@ -141,7 +141,9 @@ class TerminalPortfolioService:
         )
 
         obj_upper = objective.upper()
-        if "SHARPE" in obj_upper:
+        if "HRP" in obj_upper or "HIERARCHICAL" in obj_upper:
+            obj_code = "HRP"
+        elif "SHARPE" in obj_upper:
             obj_code = "MAX_SHARPE"
         elif "VAR" in obj_upper:
             obj_code = "MIN_VARIANCE"
@@ -152,6 +154,33 @@ class TerminalPortfolioService:
 
         result = opt.optimize(objective=obj_code)
         weights_dict = {sym: round(float(w), 4) for sym, w in zip(result.symbols, result.weights)}
+
+        # Side-by-side Hierarchical Risk Parity (Lopez de Prado 2016) benchmark allocation
+        hrp_comparison: Optional[Dict[str, Any]] = None
+        if len(valid_symbols) >= 2:
+            try:
+                from core.hrp_optimizer import HierarchicalRiskParityOptimizer
+
+                hrp_res = HierarchicalRiskParityOptimizer.from_returns(
+                    symbols=valid_symbols,
+                    historical_returns=hist_returns,
+                    linkage_method="single",
+                ).optimize(max_single_weight=0.60)
+                hrp_comparison = {
+                    "solver": hrp_res.solver_name,
+                    "linkage": hrp_res.linkage_method,
+                    "ordered_symbols": hrp_res.ordered_symbols,
+                    "weights": {
+                        sym: round(float(w), 4)
+                        for sym, w in zip(hrp_res.symbols, hrp_res.weights)
+                    },
+                    "annual_volatility_pct": round(float(hrp_res.expected_annual_volatility_pct), 2),
+                    "diversification_ratio": round(float(hrp_res.diversification_ratio), 3),
+                    "herfindahl_index": round(float(hrp_res.herfindahl_index), 4),
+                    "effective_n": round(float(hrp_res.effective_n), 2),
+                }
+            except (ValueError, TypeError) as exc:
+                logger.warning("[portfolio] HRP side-by-side comparison skipped: %s", exc)
 
         return {
             "status": "success",
@@ -165,6 +194,7 @@ class TerminalPortfolioService:
             "sector_map": sector_map,
             "sector_allocations": {k: round(float(v), 4) for k, v in result.sector_allocations.items()},
             "max_sector_weight_limit": max_sector_weight,
+            "hrp_comparison": hrp_comparison,
             "diagnostics": result.diagnostics
         }
 

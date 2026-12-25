@@ -51,33 +51,63 @@ Evaluating the T+1 equity return stream across multiple-testing trial counts `K`
 
 ---
 
-## 4. Black–Litterman + Condat KKT Bounded Simplex (`max_w <= 30.0%`)
+## 4. Portfolio Optimization: Black–Litterman vs Hierarchical Risk Parity (HRP) vs 1/N
 
-100% date-intersected common trading window: **`2026-03-03` to `2026-10-22`** (`160` aligned trading days, zero date skew). Solver: `scipy_slsqp`.
+100% date-intersected common trading window: **`2026-03-03` to `2026-10-22`** (`160` aligned trading days, zero date skew; `max_single_weight <= 30.0%`).
 
-| Symbol | Market-Cap Weighting Prior | Optimal Weight | Bound Check (`<= 30.0%`) |
-|---|---:|---:|---|
-| `2330` | 88.7% | **30.00%** | PASS |
-| `2454` | 3.8% | **8.66%** | PASS |
-| `2317` | 4.9% | **28.21%** | PASS |
-| `2382` | 1.9% | **14.28%** | PASS |
-| `2603` | 0.8% | **18.86%** | PASS |
+| Symbol | Market-Cap Prior | Black–Litterman (`MAX_SHARPE`) | HRP (López de Prado 2016) | Equal-Weight (`1/N`) | Bound (`<= 30%`) |
+|---|---:|---:|---:|---:|---|
+| `2330` | 88.7% | **30.00%** | **21.56%** | 20.00% | PASS |
+| `2454` | 3.8% | **8.66%** | **11.12%** | 20.00% | PASS |
+| `2317` | 4.9% | **28.21%** | **16.28%** | 20.00% | PASS |
+| `2382` | 1.9% | **14.28%** | **21.04%** | 20.00% | PASS |
+| `2603` | 0.8% | **18.86%** | **30.00%** | 20.00% | PASS |
 
-- **Simplex Sum**: `sum(w) = 1.000000` (`PASS`)  
-- **Max Single Weight**: `max(w) = 0.300000 <= 0.300000` (`PASS`)  
-- **Expected Annual Return / Vol / Sharpe**: `16.56%` / `29.58%` / `0.51`
+| Allocator | Solver | Annual Volatility | Diversification Ratio | HHI | Effective N (`1/HHI`) | Simplex Sum |
+|---|---|---:|---:|---:|---:|---:|
+| **Black–Litterman (`MAX_SHARPE`)** | `scipy_slsqp` | `29.58%` | `1.388` | `0.2330` | `4.29` | `1.000000` |
+| **Hierarchical Risk Parity (`HRP`)** | `hrp_scipy_single` | `28.93%` | `1.462` | `0.2196` | `4.55` | `1.000000` |
+| **Equal-Weight (`1/N`)** | `naive_1_over_n` | `32.38%` | `1.404` | `0.2000` | `5.00` | `1.000000` |
+
+- **HRP Quasi-Diagonalized Cluster Order**: `2603 -> 2454 -> 2382 -> 2330 -> 2317`
+- **Black–Litterman Expected Annual Return / Sharpe**: `16.56%` / `0.51`
 
 ---
 
-## 5. OMS Pre-Trade Risk Gate Micro-Benchmark (500 Sequential Evaluations)
+## 5. OMS Pre-Trade Risk Gate Micro-Benchmark & Cryptographic Audit Integrity
 
-Pure-Python `PreTradeRiskGate.evaluate()` covering tick-mesh snap, 2% trade risk cap, naked-sell & cash sufficiency checks:
+Pure-Python `PreTradeRiskGate.evaluate()` covering tick-mesh snap, 2% trade risk cap, naked-sell & cash sufficiency checks (500 sequential evaluations):
 
 | Percentile | Latency (microseconds / order) |
 |---|---:|
-| **p50 (Median)** | `13.90 us` |
-| **p95** | `16.91 us` |
-| **p99** | `33.26 us` |
+| **p50 (Median)** | `25.60 us` |
+| **p95** | `32.24 us` |
+| **p99** | `96.22 us` |
+
+Deterministic SHA-256 Hash-Chained OMS Audit Journal (`core/oms/event_log.py`) live verification:
+
+| Check | Result | Detail |
+|---|---|---|
+| Hash Chain Verification | `PASS` | `3` linked events (`head=6c5b70cd164f9126...`) |
+| 0.01 TWD Tamper-Detection Probe | `PASS` | Immediate `HASH_MISMATCH` detected on historical cash mutation |
+| 2,000-Step Property Fuzzer | `PASS` (`pytest tests/test_oms_property_fuzzing.py`) | 8 seeds x 250 randomized equity/futures/odd-lot/margin transitions |
+
+---
+
+## 6. Pluggable Global MarketSpec Statutory Friction Matrix (`core/market_spec.py`)
+
+Unified exchange microstructure registry decoupling statutory taxes, regulatory levies, and tick ladders across four global venues:
+
+| Venue | Symbol | Side | Notional | Commission | Statutory Tax / Levy | Total Drag (bps) | Tick Size |
+|---|---|---|---:|---:|---:|---:|---:|
+| `TWSE` | `2330` | `BUY` | TWD 1,000,000.00 | 855.00 | 0.00 | **8.55 bps** | `5.0` |
+| `TWSE` | `2330` | `SELL` | TWD 1,000,000.00 | 855.00 | 3,000.00 | **38.55 bps** | `5.0` |
+| `TWSE` | `0050` | `SELL` | TWD 180,000.00 | 153.90 | 180.00 | **18.55 bps** | `0.5` |
+| `LSE` | `SHEL.L` | `BUY` | GBP 100,000.00 | 50.00 | 501.00 | **55.10 bps** | `0.01` |
+| `LSE` | `SHEL.L` | `SELL` | GBP 100,000.00 | 50.00 | 1.00 | **5.10 bps** | `0.01` |
+| `US` | `AAPL` | `BUY` | USD 100,000.00 | 20.00 | 0.00 | **2.00 bps** | `0.01` |
+| `US` | `AAPL` | `SELL` | USD 100,000.00 | 20.00 | 2.86 | **2.29 bps** | `0.01` |
+| `BINANCE_PERP` | `BTCUSDT` | `SELL` | USDT 100,000.00 | 50.00 | 0.00 | **5.00 bps** | `0.1` |
 
 ---
 
@@ -85,4 +115,6 @@ Pure-Python `PreTradeRiskGate.evaluate()` covering tick-mesh snap, 2% trade risk
 
 ```bash
 python scripts/generate_benchmark_report.py
+python -m pytest tests/test_oms_property_fuzzing.py -v
+python tools/train_alpha_model.py --use-demo-snapshot --dry-run
 ```

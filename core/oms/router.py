@@ -148,6 +148,12 @@ class PaperBrokerClient(BaseBrokerClient):
         # 訂單儲存: {order_id: Order}
         self.orders: Dict[str, Order] = {}
         self.risk_gate = PreTradeRiskGate()
+        from core.oms.event_log import OMSEventJournal
+        self.audit_journal = OMSEventJournal()
+
+    def get_audit_journal(self, limit: int = 50) -> Dict[str, Any]:
+        """回傳 SHA-256 雜湊鏈 OMS 審計日誌摘要與驗鏈狀態。"""
+        return self.audit_journal.summary(limit=limit)
 
     def get_held_shares(self, symbol: str) -> int:
         pos = self.positions.get(symbol, {})
@@ -529,6 +535,19 @@ class PaperBrokerClient(BaseBrokerClient):
             self.deficit_liability_twd = getattr(self, "deficit_liability_twd", 0.0) + round(deficit, 2)
         self.realized_pnl_twd += round(net_pnl, 2)
         self.positions.pop(sym, None)
+        if hasattr(self, "audit_journal"):
+            self.audit_journal.append(
+                event_type="FORCED_LIQUIDATION",
+                order_id=f"LIQ-{sym}",
+                symbol=sym,
+                action="BUY_TO_COVER" if side == "SHORT" else "SELL",
+                quantity=contracts * 1000,
+                price=mark,
+                cash_after=self.cash,
+                realized_pnl_after=self.realized_pnl_twd,
+                deficit_after=getattr(self, "deficit_liability_twd", 0.0),
+                reason="FORCED_LIQUIDATION_MARGIN_25PCT",
+            )
         return {
             "symbol": sym,
             "side": side,
@@ -818,6 +837,19 @@ class PaperBrokerClient(BaseBrokerClient):
 
         if not risk_res.passed:
             OrderStateMachine.transition(target_order, OrderStatus.REJECTED, reason=risk_res.reason)
+            if hasattr(self, "audit_journal"):
+                self.audit_journal.append(
+                    event_type="ORDER_REJECTED",
+                    order_id=oid,
+                    symbol=clean_sym,
+                    action=act_enum.value,
+                    quantity=qty,
+                    price=risk_res.snapped_price,
+                    cash_after=self.cash,
+                    realized_pnl_after=self.realized_pnl_twd,
+                    deficit_after=getattr(self, "deficit_liability_twd", 0.0),
+                    reason=risk_res.reason,
+                )
             return {
                 "order_id": oid,
                 "status": OrderStatus.REJECTED.value,
@@ -835,6 +867,19 @@ class PaperBrokerClient(BaseBrokerClient):
         if target_order.algo_type == ExecutionAlgoType.DIRECT or getattr(target_order, "parent_order_id", None):
             # 子單切片 (parent_order_id 非空) 已是單一限價單，直接撮合；僅「母單層級」演算法單才進入掛單等待
             if not self._execute_paper_match(target_order):
+                if hasattr(self, "audit_journal"):
+                    self.audit_journal.append(
+                        event_type="ORDER_REJECTED",
+                        order_id=oid,
+                        symbol=clean_sym,
+                        action=act_enum.value,
+                        quantity=qty,
+                        price=target_order.price,
+                        cash_after=self.cash,
+                        realized_pnl_after=self.realized_pnl_twd,
+                        deficit_after=getattr(self, "deficit_liability_twd", 0.0),
+                        reason=getattr(target_order, "error_reason", "REJECTED_AT_MATCH"),
+                    )
                 return {
                     "order_id": oid,
                     "status": OrderStatus.REJECTED.value,
@@ -851,6 +896,19 @@ class PaperBrokerClient(BaseBrokerClient):
             comm = target_order.commission_twd
             tax = target_order.tax_twd
             msg = "Order executed and settled on institutional paper gateway."
+            if hasattr(self, "audit_journal"):
+                self.audit_journal.append(
+                    event_type="ORDER_FILLED",
+                    order_id=oid,
+                    symbol=clean_sym,
+                    action=act_enum.value,
+                    quantity=fill_qty,
+                    price=fill_px,
+                    cash_after=self.cash,
+                    realized_pnl_after=self.realized_pnl_twd,
+                    deficit_after=getattr(self, "deficit_liability_twd", 0.0),
+                    reason=msg,
+                )
         else:
             fill_px = 0.0
             fill_qty = 0
@@ -1005,7 +1063,7 @@ class PaperBrokerClient(BaseBrokerClient):
             new_pos = {
                 "shares": new_shares,
                 "lots": new_shares // 1000,
-                "avg_cost": round(new_cost, 2),
+                "avg_cost": round(new_cost, 8),
                 "last_price": order.price,
                 "side": "LONG"
             }
@@ -1083,7 +1141,7 @@ class PaperBrokerClient(BaseBrokerClient):
             self.positions[order.stock_id] = {
                 "shares": new_shares,
                 "lots": new_shares // 1000,
-                "avg_cost": round(new_cost, 2),
+                "avg_cost": round(new_cost, 8),
                 "margin_deposit": new_margin,
                 "side": "SHORT",
                 "asset_class": "TAIFEX_FUTURE" if is_future else "EQUITY"
@@ -1104,6 +1162,16 @@ class PaperBrokerClient(BaseBrokerClient):
                 OrderStateMachine.transition(
                     order, OrderStatus.REJECTED,
                     reason=f"NO_SHORT_POSITION_TO_COVER: 當前融券部位不足以回補 {order.quantity:,} 股")
+                return False
+            if order.quantity <= 0 or order.quantity % 1000 != 0:
+                OrderStateMachine.transition(
+                    order,
+                    OrderStatus.REJECTED,
+                    reason=(
+                        f"ODD_LOT_SHORT_COVER_PROHIBITED_AT_MATCH: 融券/期貨回補必須為 1,000 股整倍數 "
+                        f"(實際 {order.quantity})"
+                    ),
+                )
                 return False
             is_future = _is_futures(order.stock_id, pos)
             cover_ratio = order.quantity / pos["shares"]
@@ -1132,7 +1200,7 @@ class PaperBrokerClient(BaseBrokerClient):
                 return False
             # 歸還保證金並計入損益至可用現金
             self.cash += (released_margin + net_pnl)
-            self.realized_pnl_twd += round(net_pnl, 2)
+            self.realized_pnl_twd += net_pnl
             rem_shares = pos["shares"] - order.quantity
             if rem_shares > 0:
                 self.positions[order.stock_id] = {
@@ -1191,7 +1259,7 @@ class PaperBrokerClient(BaseBrokerClient):
                     )
                     return False
                 self.cash += released_margin + net_pnl
-                self.realized_pnl_twd += round(net_pnl, 2)
+                self.realized_pnl_twd += net_pnl
                 rem_shares = held - order.quantity
                 if rem_shares > 0:
                     self.positions[order.stock_id] = {
@@ -1215,7 +1283,7 @@ class PaperBrokerClient(BaseBrokerClient):
                 pos = _pos if _pos else {"shares": 0, "avg_cost": 0.0}
                 rem_shares = max(0, pos["shares"] - order.quantity)
                 pnl = (order.price - pos["avg_cost"]) * order.quantity - comm - tax
-                self.realized_pnl_twd += round(pnl, 2)
+                self.realized_pnl_twd += pnl
 
                 if rem_shares > 0:
                     self.positions[order.stock_id] = {

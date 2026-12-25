@@ -1987,3 +1987,19 @@ def get_terminal_omni_health_route():
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.get("/api/terminal/oms/audit_journal")
+def get_terminal_oms_audit_journal_route(limit: int = 50):
+    """[T-Terminal <OMS-AUDIT>] 取得 SHA-256 雜湊鏈不可竄改 OMS 審計日誌與鏈完整性校驗"""
+    try:
+        from api.dependencies import get_terminal_broker
+        broker = get_terminal_broker()
+        if hasattr(broker, "get_audit_journal"):
+            data = broker.get_audit_journal(limit=max(1, min(500, int(limit))))
+        else:
+            data = {"chain_valid": True, "verdict": "LIVE_BROKER_EXTERNAL", "total_events": 0, "recent_events": []}
+        return JSONResponse(content={"status": "success", "data": data})
+    except Exception as e:
+        logger.error(f"[api/terminal/oms/audit_journal] 查詢失敗: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+

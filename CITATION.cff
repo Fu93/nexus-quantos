@@ -4,8 +4,8 @@ message: "If you use Nexus QuantOS or its quantitative implementations in academ
 type: software
 authors:
   - name: "Hon Fu"
-version: 1.0.0
-date-released: "2026-12-21"
+version: 1.2.0
+date-released: "2026-12-25"
 license: MIT
 keywords:
   - quantitative-finance
@@ -13,7 +13,9 @@ keywords:
   - optimal-execution
   - almgren-chriss
   - black-litterman
+  - hierarchical-risk-parity
   - deflated-sharpe-ratio
+  - purged-cross-validation
   - market-microstructure
   - taiwan-equities
 references:
@@ -78,3 +80,21 @@ references:
     start: 575
     end: 585
     year: 2016
+  - type: article
+    title: "Building Diversified Portfolios that Outperform Out-of-Sample"
+    authors:
+      - family-names: "López de Prado"
+        given-names: Marcos
+    journal: "Journal of Portfolio Management"
+    volume: 42
+    issue: 4
+    start: 59
+    end: 69
+    year: 2016
+  - type: book
+    title: "Advances in Financial Machine Learning"
+    authors:
+      - family-names: "López de Prado"
+        given-names: Marcos
+    publisher: "Wiley"
+    year: 2018

@@ -10,7 +10,7 @@
 ![FastAPI](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
 ![DuckDB + Polars](https://img.shields.io/badge/Lakehouse-DuckDB%20%2B%20Polars-FFF000?logo=duckdb&logoColor=black)
 ![React 19 + TS](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TS%205.8-61DAFB?logo=react&logoColor=black)
-![Offline Tests](https://img.shields.io/badge/Tests-1%2C130%2B%20Offline%20Passing-brightgreen)
+![Offline Tests](https://img.shields.io/badge/Tests-1%2C155%2B%20Offline%20Passing-brightgreen)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Fu93/nexus-quantos/blob/main/examples/nexus_quantos_tour.ipynb)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 
@@ -18,9 +18,9 @@
 
 ## 核心工程亮點
 
-1. **多資產 OMS 與資產守恆（`core/oms/`）**：單向狀態機（FSM）、狀態轉換前原子超額成交攔截（`OVERFILL_GUARD`）、TWAP/VWAP/Iceberg 在途資金預留、裸賣禁止、台股 90% 融券保證金凍結、TAIFEX 期貨 `<100%` 追繳與 `<25%` 強制斷頭（含穿倉負債明確記帳）、以及 Almgren–Chriss HJB 最佳執行切單與 Hamilton 最大餘額整數守恆。
-2. **台灣法定摩擦成本與法規第 36 條零前視 PIT（`core/trading_constants.py`、`core/pit_engine.py`）**：單一權威稅費表（現股賣稅 `0.30%`、ETF `0.10%`、當沖 `0.15%`、股價類期貨**買賣雙邊 `0.002%`**、分段法定跳動檔位與單筆低消 NT\$20）；月營收／季報嚴格依證交法第 36 條法定公告截止日過濾，杜絕回測偷看未來。
-3. **反作弊 T+1 回測與統計嚴謹性（`taiwan_strategy/backtest/`、`core/deflated_sharpe.py`、`core/portfolio_optimizer.py`）**：預設 `T+1` 開盤進場、進場前先做檔位吸附再檢查 20% 倉位上限、同根 K 線採最保守 `sl_first`、嚴禁豁免進場當根停損、實證 `sum(pnl_net) == Δequity` 精確對帳；內建 Bailey & López de Prado (2014) 非正態 DSR/PSR、CPCV/PBO 與 Black–Litterman + Condat (2016) KKT 有界單純形投影。
+1. **多資產 OMS、密碼學雜湊稽核日誌與 2,000 步屬性模糊測試（`core/oms/`）**：單向狀態機（FSM）、原子超額成交攔截（`OVERFILL_GUARD`）、裸賣與零股融券/回補禁令、90% 融券保證金凍結、TAIFEX 期貨 `<100%` 追繳與 `<25%` 強制斷頭、**SHA-256 不可竄改稽核鏈（`/api/terminal/oms/audit_journal`）**、以及 Almgren–Chriss HJB 最佳執行切單與 Hamilton 整數守恆。
+2. **可插拔全球市場微觀結構註冊表與法定 PIT（`core/market_spec.py`、`core/pit_engine.py`）**：統一抽象 `TWSE`（現股 `0.30%` / ETF `0.10%` / 當沖 `0.15%` / 期貨雙邊 `0.002%`）、`LSE`（買方 `0.50%` SDRT 印花稅 + £1 PTM levy）、`US`（RegNMS 分段跳動 + SEC Sec. 31 + FINRA TAF）與 `BINANCE_PERP`，並透過 `/api/market/specs` 與 `/api/market/friction_quote` 即時暴露；台股財報嚴格遵守證交法第 36 條零前視過濾。
+3. **反作弊 T+1 回測、HRP 階層風險平價與 Purged-CV ML 管線（`core/hrp_optimizer.py`、`tools/train_alpha_model.py`）**：`T+1` 開盤進場、`sl_first` 保守碰撞與 `sum(pnl_net) == Δequity` 精確對帳；整合 **Hierarchical Risk Parity (López de Prado 2016)** 與 Black–Litterman KKT 有界單純形並排對照、Bailey & López de Prado (2014) 非正態 DSR/PSR，以及可重現的 **Combinatorial Purged CV** 訓練腳本與模型血統過期告警。
 4. **雙介面零 CDN 架構（React 19 戰情室＋四象限彭博終端＋2K 雙軌生圖）**：
    - **四象限彭博終端 (`/terminal`)**：FDC3 跨象限連動、K 線／AVWAP、微結構籌碼穿透、PIT 營收雷達與 SLSQP 執行台。
    - **React 19 戰情室 (`/`)**：6 大整合樞紐（戰情總覽、訊號中心、2K 量化生圖、執行與配置、績效與研究、系統維運），支援一鍵 **`[EN / 繁中]`** 介面切換（亦支援 `?lang=en`）與深淺主題。

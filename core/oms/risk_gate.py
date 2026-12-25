@@ -595,6 +595,17 @@ class PreTradeRiskGate:
                         gate_code="REJECT_INSUFFICIENT_FUNDS"
                     )
         elif action == OrderAction.BUY_TO_COVER:
+            # 台股融券/期貨回補皆須為整張/整口 (1,000 股倍數)，避免殘留無法交割之零股空單
+            if quantity % 1000 != 0 or quantity <= 0:
+                return RiskGateResult(
+                    passed=False,
+                    snapped_price=snapped_price,
+                    reason=(
+                        f"ODD_LOT_SHORT_COVER_PROHIBITED: 台股法規禁止以零股融券/期貨買進回補，"
+                        f"回補股數必須為 1,000 股整倍數 (當前請求 {quantity:,} 股)"
+                    ),
+                    gate_code="REJECT_ODD_LOT_SHORT"
+                )
             if held_short_shares is not None and held_short_shares < quantity:
                 return RiskGateResult(
                     passed=False,

@@ -1,4 +1,6 @@
+import json
 import os
+from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
 try:
@@ -6,12 +8,14 @@ try:
 except Exception:
     xgb = None
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Optional
 from core.logger import logger
 
 MODEL_DIR = Path(__file__).parent.parent.parent / "models"
 MODEL_DIR.mkdir(parents=True, exist_ok=True)
 MODEL_PATH = MODEL_DIR / "alpha_xgboost_v1.json"
+MODEL_META_PATH = MODEL_DIR / "alpha_xgboost_v1.meta.json"
+DEFAULT_MODEL_STALE_DAYS = 180
 
 class XGBoostAlphaModel:
     def __init__(self):
@@ -38,10 +42,19 @@ class XGBoostAlphaModel:
                 return False
         return False
         
-    def save(self):
+    def save(self, metadata: Optional[Dict[str, Any]] = None):
         if self.model:
             self.model.save_model(str(MODEL_PATH))
             logger.info(f"[ML] Saved XGBoost model to {MODEL_PATH}")
+            if metadata is not None:
+                try:
+                    MODEL_META_PATH.write_text(
+                        json.dumps(metadata, indent=2, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                    logger.info(f"[ML] Saved model provenance metadata to {MODEL_META_PATH}")
+                except OSError as exc:
+                    logger.warning(f"[ML] Failed to persist model metadata: {exc}")
             
     def train(self, df: pd.DataFrame):
         """
@@ -130,6 +143,75 @@ class XGBoostAlphaModel:
 _CAPABILITY_CACHE = {"key": None, "result": None}
 
 
+def _read_model_provenance(stale_threshold_days: int = DEFAULT_MODEL_STALE_DAYS) -> Dict[str, Any]:
+    """Read optional sidecar provenance metadata for drift and staleness auditing."""
+    if not MODEL_META_PATH.is_file():
+        return {
+            "meta_present": False,
+            "meta_path": str(MODEL_META_PATH),
+            "cv_method": None,
+            "train_start": None,
+            "train_end": None,
+            "trained_at_utc": None,
+            "oos_rank_ic_mean": None,
+            "age_days": None,
+            "stale_warning": True,
+            "warning": "PROVENANCE_METADATA_MISSING: Run tools/train_alpha_model.py to record Purged-CV lineage",
+        }
+    try:
+        meta = json.loads(MODEL_META_PATH.read_text(encoding="utf-8"))
+        if not isinstance(meta, dict):
+            raise ValueError("Metadata JSON root must be an object")
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        logger.warning(f"[ML] Corrupt provenance metadata {MODEL_META_PATH}: {exc}")
+        return {
+            "meta_present": False,
+            "meta_path": str(MODEL_META_PATH),
+            "cv_method": None,
+            "train_start": None,
+            "train_end": None,
+            "trained_at_utc": None,
+            "oos_rank_ic_mean": None,
+            "age_days": None,
+            "stale_warning": True,
+            "warning": f"PROVENANCE_METADATA_UNREADABLE: {exc}",
+        }
+
+    age_days: Optional[int] = None
+    ref_ts = meta.get("trained_at_utc") or meta.get("train_end")
+    if isinstance(ref_ts, str) and ref_ts.strip():
+        try:
+            iso = ref_ts.strip().replace("Z", "+00:00")
+            dt = datetime.fromisoformat(iso)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            age_days = max(0, int((datetime.now(timezone.utc) - dt).total_seconds() // 86400))
+        except ValueError:
+            age_days = None
+
+    stale = bool(age_days is not None and age_days > stale_threshold_days)
+    return {
+        "meta_present": True,
+        "meta_path": str(MODEL_META_PATH),
+        "cv_method": meta.get("cv_method"),
+        "train_start": meta.get("train_start"),
+        "train_end": meta.get("train_end"),
+        "trained_at_utc": meta.get("trained_at_utc"),
+        "n_samples": meta.get("n_samples"),
+        "oos_rank_ic_mean": meta.get("oos_rank_ic_mean"),
+        "oos_rank_ic_std": meta.get("oos_rank_ic_std"),
+        "feature_schema_count": len(meta.get("feature_schema") or []),
+        "model_sha256": meta.get("model_sha256"),
+        "age_days": age_days,
+        "stale_warning": stale,
+        "warning": (
+            f"MODEL_STALE_DRIFT_RISK: trained {age_days}d ago (threshold {stale_threshold_days}d)"
+            if stale
+            else None
+        ),
+    }
+
+
 def model_capability() -> dict:
     """回報 ML 模型是否真的可載入，而非只檢查檔案存在。
 
@@ -138,6 +220,7 @@ def model_capability() -> dict:
     ml_enhanced 寫成 True。兩者都會讓不存在的推論能力看起來可用。
     """
     path_exists = MODEL_PATH.exists()
+    provenance = _read_model_provenance()
     if xgb is None:
         return {
             "available": False,
@@ -145,6 +228,7 @@ def model_capability() -> dict:
             "reason": "XGBOOST_IMPORT_FAILED",
             "model_path": str(MODEL_PATH),
             "model_file_present": path_exists,
+            "provenance": provenance,
         }
     if not path_exists:
         return {
@@ -153,11 +237,13 @@ def model_capability() -> dict:
             "reason": "MODEL_FILE_MISSING",
             "model_path": str(MODEL_PATH),
             "model_file_present": False,
+            "provenance": provenance,
         }
     # 檔案存在也不代表載得進去（版本不相容／檔案損毀）。實際載入一次並快取，
     # 才不會把「有檔案」誤報成「推論可用」。
     try:
-        cache_key = (str(MODEL_PATH), MODEL_PATH.stat().st_mtime_ns)
+        meta_mtime = MODEL_META_PATH.stat().st_mtime_ns if MODEL_META_PATH.exists() else None
+        cache_key = (str(MODEL_PATH), MODEL_PATH.stat().st_mtime_ns, meta_mtime)
     except OSError:
         cache_key = None
     if cache_key is not None and _CAPABILITY_CACHE["key"] == cache_key:
@@ -169,6 +255,7 @@ def model_capability() -> dict:
         "reason": None if loaded else "MODEL_LOAD_FAILED",
         "model_path": str(MODEL_PATH),
         "model_file_present": True,
+        "provenance": provenance,
     }
     _CAPABILITY_CACHE["key"] = cache_key
     _CAPABILITY_CACHE["result"] = dict(result)

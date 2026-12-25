@@ -222,6 +222,52 @@ class TaiwanFrictionEngine:
             "effective_price": round(eff_price, 4)
         }
 
+    def evaluate_market_order_cost(
+        self,
+        market: str,
+        price: float,
+        shares: float,
+        is_sell: bool,
+        adv_shares: float = 1_000_000.0,
+        daily_vol: float = 0.02,
+        *,
+        is_etf: bool = False,
+        is_day_trade: bool = False,
+        is_futures: bool = False,
+        is_maker: bool = False,
+    ) -> Dict[str, Any]:
+        """Cross-market friction evaluation delegating statutory rules to core.market_spec (TWSE/LSE/US/BINANCE_PERP)."""
+        from core.market_spec import evaluate_cross_market_cost
+
+        base = evaluate_cross_market_cost(
+            market=market,
+            price=price,
+            shares=shares,
+            is_sell=is_sell,
+            is_etf=is_etf,
+            is_day_trade=is_day_trade,
+            is_futures=is_futures,
+            is_maker=is_maker,
+        )
+        notional = base["notional"]
+        if notional <= 0.0:
+            return {**base, "slippage": 0.0, "total_friction": 0.0, "friction_bps": 0.0}
+        half_tick = 0.5 * float(base["tick_size"])
+        part = float(shares) / max(float(adv_shares), 1.0)
+        slip_per_sh = (
+            half_tick
+            + self.impact_eta * daily_vol * math.sqrt(part) * price
+            + 0.5 * self.impact_gamma * daily_vol * part * price
+        )
+        total_slip = slip_per_sh * float(shares)
+        total_friction = base["total_statutory_cost"] + total_slip
+        return {
+            **base,
+            "slippage": round(total_slip, 4),
+            "total_friction": round(total_friction, 4),
+            "friction_bps": round((total_friction / notional) * 10000.0, 3),
+        }
+
 
 class PointInTimeCalendarGuard:
     """
