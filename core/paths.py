@@ -31,8 +31,13 @@ REV_CACHE_FILE = CACHE_DIR / "revenue_cache.csv"
 HOLD_CACHE_FILE = CACHE_DIR / "holders_cache.csv"
 VAL_CACHE_FILE = CACHE_DIR / "valuation_cache.csv"
 
-# SQLite Strategy DB
-STRATEGY_DB_PATH = _PROJECT_ROOT / "strategy.db"
+# SQLite Strategy DB (supports QUANTOS_STRATEGY_DB_PATH override for persistent Docker volumes)
+_strategy_db_env = os.getenv("QUANTOS_STRATEGY_DB_PATH")
+STRATEGY_DB_PATH = (
+    Path(_strategy_db_env).resolve()
+    if _strategy_db_env
+    else (_PROJECT_ROOT / "strategy.db")
+)
 
 # Ensure dirs exist
 os.makedirs(PRICE_CACHE_DIR, exist_ok=True)

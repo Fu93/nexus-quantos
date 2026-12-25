@@ -24,7 +24,12 @@ def _normalize_date(val) -> str:
     except (ValueError, TypeError):
         return str(val)[:10]
 
-DB_FILE = Path(__file__).resolve().parents[2] / "strategy.db"
+_strategy_db_env = os.getenv("QUANTOS_STRATEGY_DB_PATH")
+DB_FILE = (
+    Path(_strategy_db_env).resolve()
+    if _strategy_db_env
+    else (Path(__file__).resolve().parents[2] / "strategy.db")
+)
 
 
 @contextmanager

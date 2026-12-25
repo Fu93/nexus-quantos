@@ -3,42 +3,45 @@
 [English](README.md) | **繁體中文**
 
 **市場無關、Fail-Closed 機構級量化研究、多資產 OMS 與彭博風格四象限終端平台**  
-*（以台灣證交所 TWSE／櫃買 TPEx／期交所 TAIFEX 嚴苛微觀結構法規與加密永續合約作為參考實作）*
+*（以台灣證交所 TWSE／櫃買 TPEx／期交所 TAIFEX 嚴苛微觀結構、倫敦證交所 LSE SDRT、美股 RegNMS 與加密永續合約作為參考實作）*
 
 [![CI](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml/badge.svg)](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml)
-![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
+[![Interactive Showcase](https://img.shields.io/badge/Live%20Showcase-GitHub%20Pages-f59e0b?logo=githubpages&logoColor=white)](https://fu93.github.io/nexus-quantos/)
+![Python 3.12 | 3.13](https://img.shields.io/badge/Python-3.12%20%7C%203.13-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
 ![DuckDB + Polars](https://img.shields.io/badge/Lakehouse-DuckDB%20%2B%20Polars-FFF000?logo=duckdb&logoColor=black)
-![React 19 + TS](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TS%205.8-61DAFB?logo=react&logoColor=black)
-![Offline Tests](https://img.shields.io/badge/Tests-1%2C155%2B%20Offline%20Passing-brightgreen)
+![React 19 + TS](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TS%205.8%20%2B%20Vitest-61DAFB?logo=react&logoColor=black)
+![Offline Tests](https://img.shields.io/badge/Tests-1%2C168%2B%20Offline%20Passing-brightgreen)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Fu93/nexus-quantos/blob/main/examples/nexus_quantos_tour.ipynb)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
+
+> **10 秒免安裝即時體驗：** 開啟 **[GitHub Pages 互動展示站](https://fu93.github.io/nexus-quantos/)**，直接操作內嵌 100% 離線 TradingView v5.2 全息圖表（`2330` 台積電）與 4 張實證量化基準圖表，或一鍵進入 **[Google Colab 7 大支柱實測筆記本](https://colab.research.google.com/github/Fu93/nexus-quantos/blob/main/examples/nexus_quantos_tour.ipynb)**。
 
 ---
 
 ## 核心工程亮點
 
-1. **多資產 OMS、密碼學雜湊稽核日誌與 2,000 步屬性模糊測試（`core/oms/`）**：單向狀態機（FSM）、原子超額成交攔截（`OVERFILL_GUARD`）、裸賣與零股融券/回補禁令、90% 融券保證金凍結、TAIFEX 期貨 `<100%` 追繳與 `<25%` 強制斷頭、**SHA-256 不可竄改稽核鏈（`/api/terminal/oms/audit_journal`）**、以及 Almgren–Chriss HJB 最佳執行切單與 Hamilton 整數守恆。
-2. **可插拔全球市場微觀結構註冊表與法定 PIT（`core/market_spec.py`、`core/pit_engine.py`）**：統一抽象 `TWSE`（現股 `0.30%` / ETF `0.10%` / 當沖 `0.15%` / 期貨雙邊 `0.002%`）、`LSE`（買方 `0.50%` SDRT 印花稅 + £1 PTM levy）、`US`（RegNMS 分段跳動 + SEC Sec. 31 + FINRA TAF）與 `BINANCE_PERP`，並透過 `/api/market/specs` 與 `/api/market/friction_quote` 即時暴露；台股財報嚴格遵守證交法第 36 條零前視過濾。
-3. **反作弊 T+1 回測、HRP 階層風險平價與 Purged-CV ML 管線（`core/hrp_optimizer.py`、`tools/train_alpha_model.py`）**：`T+1` 開盤進場、`sl_first` 保守碰撞與 `sum(pnl_net) == Δequity` 精確對帳；整合 **Hierarchical Risk Parity (López de Prado 2016)** 與 Black–Litterman KKT 有界單純形並排對照、Bailey & López de Prado (2014) 非正態 DSR/PSR，以及可重現的 **Combinatorial Purged CV** 訓練腳本與模型血統過期告警。
+1. **執行緒安全多資產 OMS、密碼學雜湊稽核日誌與 2,000 步屬性模糊測試（`core/oms/`）**：`RLock` 執行緒安全單向狀態機（FSM）、原子超額成交攔截（`OVERFILL_GUARD`）、裸賣與零股融券/回補禁令、90% 融券保證金凍結、TAIFEX 期貨 `<100%` 追繳與 `<25%` 強制斷頭、**支援重啟續鏈之 SHA-256 不可竄改稽核鏈（`/api/terminal/oms/audit_journal`）**，以及 Almgren–Chriss HJB 最佳執行切單與 Hamilton 整數守恆。
+2. **可插拔全球市場微觀結構註冊表與法定 PIT（`core/market_spec.py`、`core/pit_engine.py`）**：統一抽象 `TWSE`（現股 `0.30%` / ETF `0.10%` / 當沖 `0.15%` / 期貨雙邊 `0.002%`）、`LSE`（買方 `0.50%` SDRT 印花稅 + £1 PTM levy）、`US`（RegNMS 分段跳動 + SEC Sec. 31 + FINRA TAF）與 `BINANCE_PERP`，直接掛載至 `PaperBrokerClient` 與 `/api/market/friction_quote`；台股財報嚴格遵守證交法第 36 條零前視過濾。
+3. **反作弊 T+1 回測、HRP 階層風險平價與 Purged-CV ML 管線（`core/hrp_optimizer.py`、`tools/train_alpha_model.py`）**：`T+1` 開盤進場、`sl_first` 保守碰撞與 `sum(pnl_net) == Δequity` 精確對帳；整合 **Hierarchical Risk Parity (López de Prado 2016)** 與 Black–Litterman KKT 有界單純形並排對照（支援硬上限現金保留）、Bailey & López de Prado (2014) 非正態 DSR/PSR，以及可重現的 **Combinatorial Purged CV** 訓練腳本與即時 SHA-256 血統／過期告警。
 4. **雙介面零 CDN 架構（React 19 戰情室＋四象限彭博終端＋2K 雙軌生圖）**：
-   - **四象限彭博終端 (`/terminal`)**：FDC3 跨象限連動、K 線／AVWAP、微結構籌碼穿透、PIT 營收雷達與 SLSQP 執行台。
-   - **React 19 戰情室 (`/`)**：6 大整合樞紐（戰情總覽、訊號中心、2K 量化生圖、執行與配置、績效與研究、系統維運），支援一鍵 **`[EN / 繁中]`** 介面切換（亦支援 `?lang=en`）與深淺主題。
+   - **四象限彭博終端 (`/terminal`)**：FDC3 跨象限連動、固定釘選 `[POP]/[MAX]`、K 線／AVWAP、微結構籌碼穿透、PIT 營收雷達、BL vs HRP 並排優化與 SHA-256 稽核／全球費率帶。
+   - **React 19 戰情室 (`/`)**：6 大整合樞紐（戰情總覽、訊號中心、2K 量化生圖、執行與配置［內建 BL/HRP 實驗室、全球 MarketSpec 費率試算與 SHA-256 稽核帳本］、績效與研究、系統維運［含 ML Purged-CV 血統與排程表］），支援 100% 雙語 **`[EN / 繁中]`**（`?lang=en`）、深淺主題與 Vitest 契約測試。
    - **雙軌 2K 量化生圖 (`/charts` 與終端 `<代碼> 2K`)**：同時產出 ~2K 高解析度三面板 PNG 與 100% 離線 TradingView Lightweight Charts v5.2.1 互動儀表板。
-5. **Fail-Closed 資安與自動化 CI 門檻**：純 ASGI 雙層認證（本機 loopback 零摩擦、對外綁定無 token 直接拒啟）、全庫 0 處 `ssl.CERT_NONE`、0 處原始 `sqlite3.connect`、0 處 `pickle.load`/`eval`/`exec`、8 道 CI 靜態棘輪與 1,130+ 項離線自動化測試。
+5. **Fail-Closed 資安防護與現代化 CI 門檻**：純 ASGI 雙層認證（本機 loopback 零摩擦、對外綁定無 token 直接拒啟）、`SecurityHeadersMiddleware`、2 MiB 請求上限 (`413`)、Token-Bucket 限流 (`429`)、錯誤脫敏、Ruff 語法與資安稽核、7 道 CI 靜態棘輪、Vitest 前端測試與 **1,168+ 項離線測試（總計收集 1,227+ 項，Python 3.12 & 3.13 雙矩陣）**。
 
 ---
 
 ## 快速體驗
 
-### 1. 15 秒離線五大支柱全鏈路實測（免開伺服器、免安裝資料庫）
+### 1. 15 秒離線七大支柱全鏈路實測（免開伺服器、免安裝資料庫）
 
 ```bash
 python -m venv .venv
 # Windows PowerShell: .venv\Scripts\Activate.ps1  |  macOS/Linux: source .venv/bin/activate
 pip install -e ".[web,dev]"
 
-# 依序實測：T+1 回測 -> DSR -> 日期對齊 Black-Litterman -> Almgren-Chriss OMS -> 2K 生圖
+# 依序實測：T+1 回測 -> DSR -> BL vs HRP -> 全球 MarketSpec -> Almgren-Chriss OMS -> SHA-256 竄改偵測 -> 2K 生圖與離線 HTML5
 python examples/quickstart_flagship_tour.py
 ```
 
@@ -49,7 +52,7 @@ python examples/quickstart_flagship_tour.py
 python scripts/seed_demo_snapshot.py
 
 # 啟動 FastAPI + 四象限終端 + React 19 SPA
-python main.py serve --host 127.0.0.1 --port 8501
+quantos serve --host 127.0.0.1 --port 8501
 ```
 
 瀏覽器開啟：
@@ -59,7 +62,7 @@ python main.py serve --host 127.0.0.1 --port 8501
 
 *（隨時執行 `python scripts/seed_demo_snapshot.py --clean` 即可還原乾淨的 fail-closed 冷啟動狀態。）*
 
-### 3. Docker Compose 一鍵示範模式
+### 3. Docker Compose 一鍵示範與持久化部署
 
 ```bash
 # macOS / Linux:
@@ -67,14 +70,18 @@ export QUANTOS_API_TOKEN="your-secret-token"
 # Windows PowerShell:
 # $env:QUANTOS_API_TOKEN = "your-secret-token"
 
+# 示範模式（內建種入 12 檔真實 TWSE 數據）
 docker compose --profile demo up --build quantos-demo
+
+# 生產模式（strategy.db 透過 QUANTOS_STRATEGY_DB_PATH 持久化於 quantos-data 磁碟區）
+docker compose up --build quantos-web
 ```
 
 ---
 
 ## 深入技術文件
 
-- [英文完整主頁 (README.md)](README.md) · [可重現量化基準報告 (BENCHMARK_REPORT.md)](docs/BENCHMARK_REPORT.md)
-- [系統架構圖與模組說明 (ARCHITECTURE.md)](docs/ARCHITECTURE.md) · [五大金融不變量 (INVARIANTS.md)](docs/INVARIANTS.md)
+- [GitHub Pages 免安裝互動展示站](https://fu93.github.io/nexus-quantos/) · [英文完整主頁 (README.md)](README.md) · [視覺化量化基準報告 (BENCHMARK_REPORT.md)](docs/BENCHMARK_REPORT.md)
+- [系統架構圖與模組說明 (ARCHITECTURE.md)](docs/ARCHITECTURE.md) · [核心金融與資安不變量 (INVARIANTS.md)](docs/INVARIANTS.md)
 - [維運與容器部署手冊 (OPERATIONS.md)](docs/OPERATIONS.md) · [資料庫綱要 (db_schema.md)](docs/db_schema.md)
-- [安全回報政策 (SECURITY.md)](SECURITY.md) · [貢獻指南 (CONTRIBUTING.md)](CONTRIBUTING.md) · [學術文獻引用 (CITATION.cff)](CITATION.cff)
+- [安全回報政策 (SECURITY.md)](SECURITY.md) · [貢獻指南 (CONTRIBUTING.md)](CONTRIBUTING.md) · [學術文獻引用 (CITATION.cff)](CITATION.cff) · [版本變更日誌 (CHANGELOG.md)](CHANGELOG.md)

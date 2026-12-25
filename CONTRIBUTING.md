@@ -24,7 +24,8 @@ Before opening a Pull Request, run the same checks enforced by `.github/workflow
 # 1. Install editable package with web & dev extras
 pip install -e ".[web,dev]"
 
-# 2. Run all 7 static hygiene & architecture ratchets
+# 2. Run Ruff security lint & all 7 static hygiene ratchets
+ruff check --select E9,F63,F7,F82,S102,S301,S307,S501,S506,S602 core api taiwan_strategy pipelines app.py main.py cron_runner.py
 python -m tools.audit_zero_emoji
 python -m tools.audit_name_resolution
 python -m tools.audit_fail_open_excepts
@@ -33,9 +34,10 @@ python -m tools.audit_orphan_modules
 python -m tools.audit_test_collection
 python -m tools.audit_terminal_integrity
 
-# 3. Run the offline quantitative invariant & contract suite
+# 3. Run the offline quantitative invariant suite & 7-pillar tour
 PYTHONPATH=. PYTHONUTF8=1 pytest tests/ -m "not live_data" -q
+python examples/quickstart_flagship_tour.py
 
-# 4. If touching frontend/app/, verify TypeScript & Vite production build
-cd frontend/app && npm ci && npm run build
+# 4. If touching frontend/app/, verify TypeScript, Vitest & Vite production build
+cd frontend/app && npm ci && npm test && npm run build
 ```

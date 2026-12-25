@@ -49,7 +49,7 @@ export default function App() {
             </Suspense>
           </ErrorBoundary>
           <div className="footer-note">
-            Nexus QuantOS v1.2.0 · Fail-Closed Quantitative Research, OMS &amp; Terminal · Powered by FastAPI + DuckDB + SQLite
+            Nexus QuantOS v2.0.0 · Fail-Closed Quantitative Research, OMS &amp; Terminal · Powered by FastAPI + DuckDB + SQLite
           </div>
         </ToastProvider>
       </LocaleProvider>

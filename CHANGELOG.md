@@ -2,34 +2,36 @@
 
 All notable changes to Nexus QuantOS are documented here.
 
+## [2.0.0] — True Institutional Flagship Release (Hardening, Full Bilingual UI, Visual Benchmarks & Zero-Install Showcase)
+
+### Phase 1: Quant Math, Thread-Safe OMS & API Perimeter Hardening
+- **Thread-Safe & Restart-Safe Cryptographic OMS (`core/oms/router.py`, `core/oms/event_log.py`)**: Added `threading.RLock()` around mutable paper-broker state, JSONL restart-safe chain reload & `OMSEventJournal.verify_file()`, finite-float `allow_nan=False` serialization, initialized & persisted `deficit_liability_twd`, preserved `last_price` across partial `SELL` / `SHORT_SELL` / `BUY_TO_COVER` fills (eliminating silent MTM PnL zeroing), logged `ORDER_CANCELLED`, `MARGIN_CALL`, `STATE_RESET`, and batch/malformed rejections, and wired pluggable `MarketSpec` directly into `PaperBrokerClient` (verified with LSE `0.50%` SDRT + £1 PTM).
+- **HTTP Perimeter Security (`api/middleware/security.py`, `api/auth.py`, `app.py`)**: Added outermost `SecurityHeadersMiddleware`, `RequestSizeLimitMiddleware` (2 MiB cap, HTTP 413), `TokenBucketRateLimitMiddleware` (HTTP 429 + `Retry-After`), `sanitize_error_detail()` eliminating 90+ raw exception leaks across routers/services, protected `/decision`, `/media/charts/*`, `/reports/*`, `/docs`, `/redoc`, and `/openapi.json` when `QUANTOS_API_TOKEN` is configured, and fixed `api/dependencies.py` process-tree cleanup bug.
+- **Allocator, Microstructure & ML Provenance Fixes**: Enforced hard `max_single_weight` with `cash_weight` residual in `HierarchicalRiskParityOptimizer` when `sum(hi) < 1.0`, unified `max_single_weight` & `linkage_method` between primary `HRP` and `hrp_comparison`, excluded `TAIEX` index from `tools/train_alpha_model.py`, verified actual `MODEL_PATH` SHA-256 in `_read_model_provenance()`, fixed average-midrank Spearman ties & empty-cache fail-closed guard in `core/pure_factors_engine.py`, and enforced strict input validation (`daily_vol >= 0`, `adv_shares > 0`) in `/api/market/friction_quote`.
+
+### Phase 2: Full Feature Surfacing, 100% Bilingual UI (`?lang=en`), Terminal Fixes & Vitest CI
+- **Surfaced All 4 Core Pillars in React 19 Command Center**: Wired **Portfolio Optimizer Lab (BL/SLSQP vs HRP)**, **Global MarketSpec Statutory Friction Calculator**, and **SHA-256 OMS Audit Journal** into `Execution.tsx`; wired **ML Purged-CV Provenance & Drift Guard** + **Registered Automation Schedules Table** into `Health.tsx`; added full runtime Zod v4 schemas.
+- **100% `?lang=en` Bilingual Coverage & UX Polish**: Localized all remaining React pages/components (`Overview`, `Signals`, `ChartStudio`, `Performance`, `Walkforward`, `Factors`, `StratHealth`, `CommandCenter`, `ResearchHub`, `OpsHub`, `DataProvider`, `Toast`, `ErrorBoundary`), added `TWSE: Red=Up` convention badge in English mode, separated `DD: NORMAL` vs `Decay: TRIGGERED`, synced `ChartStudio` dark/light theme & dynamic resolution metadata, and added `Escape` modal dismissal.
+- **4-Tile Bloomberg Terminal (`frontend/terminal.html`) Polish**: Pinned `[POP]`/`[MAX]` outside `.tile-controls` across all 4 tiles (zero tab-bar clipping), fixed Tile 1 Y-axis & X-axis edge clipping, fixed Taipei `TST` clock (`Intl.DateTimeFormat`), replaced blocking `alert()` with non-blocking `#terminalHudNotice` HUD banner, upgraded `[EXP / ALT+G]` snapshot renderer with live metrics, and wired Tile 4 `<PORT>` BL/HRP unified cap selector + `<EMS>` SHA-256 Audit & Global MarketSpec Friction strip.
+- **Frontend CI Testing**: Added `Vitest` + `@testing-library/react` (`frontend/app/src/__tests__/app_contracts.test.tsx`) running in GitHub Actions `frontend` job.
+
+### Phase 3: Modern CI/CD (Node 24 + Py 3.12/3.13), Docker Persistence, Visual Benchmarks & GitHub Pages Showcase
+- **CI/CD & Security Upgrade**: Upgraded all GitHub Actions to Node 24 native majors (`checkout@v7`, `setup-python@v7`, `setup-node@v7`, `cache@v6`, `upload-artifact@v7`, `setup-buildx-action@v4`, `build-push-action@v7`), added least-privilege `permissions: contents: read`, added `ruff` syntax & security audit (`E9,F63,F7,F82,S102,S301,S307,S501,S506,S602`), added Python `3.12` + `3.13` test matrix, added 7-pillar offline tour smoke check, switched Docker buildx cache to `type=gha`, and added `docker` ecosystem to Dependabot.
+- **Docker, Compose & Packaging Hardening**: Eliminated `frontend/app` layer bloat via selective Stage 3 `COPY`, removed contradictory `--no-cache-dir` with cache mount, installed `quantos` CLI into container `/opt/venv`, added `QUANTOS_STRATEGY_DB_PATH` persistent volume wiring for `strategy.db` + `strategy_factor.duckdb`, fixed `docker/daily_cron.sh` to propagate exit failures fail-closed, and completed PEP 621 metadata in `pyproject.toml`.
+- **Visual Benchmark Tearsheet, 7-Pillar Tour & GitHub Pages Showcase**: Upgraded `scripts/generate_benchmark_report.py` to generate 4 publication-grade Matplotlib benchmark plots (`docs/assets/benchmark_*.png`), expanded `examples/quickstart_flagship_tour.py` (removing synthetic fallback) & `examples/nexus_quantos_tour.ipynb` to 7 pillars, synchronized all docs (`ARCHITECTURE`, `INVARIANTS`, `OPERATIONS`, `db_schema`, `README*`), and deployed a zero-install **GitHub Pages** interactive showcase (`docs/site/`) embedding the live offline TradingView v5.2 chart.
+
 ## [1.2.0] — Global MarketSpec, HRP, Cryptographic OMS Audit & Purged-CV ML
 
 ### Quantitative & Microstructure Architecture
 - **Pluggable Multi-Market `MarketSpec` Registry (`core/market_spec.py`)**: Decoupled exchange-specific statutory friction, regulatory levies, and tick ladders across `TWSE`, `LSE` (0.50% buy-side SDRT + GBP 1 PTM levy above GBP 10k), `US` (RegNMS Rule 612 `$0.01/$0.0001` ticks + SEC Section 31 + FINRA TAF), and `BINANCE_PERP`, wired into `TaiwanFrictionEngine.evaluate_market_order_cost()` and exposed via `GET /api/market/specs` and `GET /api/market/friction_quote`.
 - **Hierarchical Risk Parity (`core/hrp_optimizer.py`)**: Implemented Marcos López de Prado (2016) correlation-distance clustering, quasi-diagonalization seriation, recursive inverse-variance bisection, and exact KKT bounded simplex projection. Wired directly into `BlackLittermanOptimizer.optimize(objective="HRP")` and returned side-by-side (`hrp_comparison`) by `TerminalPortfolioService.optimize_portfolio()`.
 - **Deterministic SHA-256 Hash-Chained OMS Audit Journal (`core/oms/event_log.py`)**: Append-only cryptographic audit ledger wired into `PaperBrokerClient` (fills, risk rejections, forced liquidations) and exposed via `GET /api/terminal/oms/audit_journal` with real-time chain verification and 0.01 TWD tamper detection.
-- **2,000-Step Multi-Asset OMS Property Fuzzer (`tests/test_oms_property_fuzzing.py`)**: Caught and resolved two genuine production OMS defects:
-  1. `core/oms/router.py` 2-decimal `avg_cost` truncation causing cumulative TWD asset conservation drift across repeated fills (upgraded to 8-decimal internal cost basis & unrounded `realized_pnl_twd` accumulation).
-  2. `core/oms/risk_gate.py` & `core/oms/router.py` missing odd-lot rejection on `BUY_TO_COVER`, which previously allowed partial odd-lot covers to leave non-deliverable odd-lot short positions under TWSE rules.
-- **Reproducible Purged-CV ML Training Pipeline (`tools/train_alpha_model.py`)**: End-to-end `CombinatorialPurgedCV` trainer over causal `dataset_builder` features producing sidecar provenance metadata (`models/alpha_xgboost_v1.meta.json`) audited for drift/staleness by `taiwan_strategy/ml/alpha_model.py::model_capability()`.
-
-### Benchmarks & Verification
-- Upgraded `scripts/generate_benchmark_report.py` and `docs/BENCHMARK_REPORT.md` with head-to-head **Black–Litterman vs HRP vs 1/N**, **Global MarketSpec Statutory Friction Matrix**, and **OMS SHA-256 Hash-Chain & Property Fuzzing** sections.
+- **2,000-Step Multi-Asset OMS Property Fuzzer (`tests/test_oms_property_fuzzing.py`)**: Caught and resolved `avg_cost` precision truncation and odd-lot `BUY_TO_COVER` rejection defects.
+- **Reproducible Purged-CV ML Training Pipeline (`tools/train_alpha_model.py`)**: End-to-end `CombinatorialPurgedCV` trainer over causal `dataset_builder` features producing sidecar provenance metadata (`models/alpha_xgboost_v1.meta.json`).
 
 ## [1.0.1] — UX, Performance, Security & Reproducibility Hardening
-- Migrated React 19 Command Center to `BrowserRouter` + `/media/charts` mount, unblocking `/charts` (HTTP 200); reduced `echarts + vendor` JS bundle by **48.2%** (1,115.5 kB -> 578.2 kB) via `echarts/core` tree-shaking.
-- Removed 14 legacy `ssl.CERT_NONE` bypasses, added WCAG AA light theme + `[EN / 繁中]` toggle (`?lang=en`), bilingual `README.zh-TW.md`, Colab notebook (`examples/nexus_quantos_tour.ipynb`), Hamilton exact integer share conservation in Almgren–Chriss slicing, and reproducible `docs/BENCHMARK_REPORT.md`.
+- Migrated React 19 Command Center to `BrowserRouter` + `/media/charts` mount; reduced `echarts + vendor` JS bundle by **48.2%** (1,115.5 kB -> 578.2 kB) via `echarts/core` tree-shaking.
+- Removed 14 legacy `ssl.CERT_NONE` bypasses, added WCAG AA light theme + `[EN / 繁中]` toggle (`?lang=en`), bilingual `README.zh-TW.md`, Colab notebook, Hamilton exact integer share conservation in Almgren–Chriss slicing, and reproducible `docs/BENCHMARK_REPORT.md`.
 
 ## [1.0.0] — Public Flagship Release
-
-### Core Quantitative & OMS Engine
-- Unified multi-asset decision engine (`core/unified_engine.py`) with regime-adaptive dynamic weighting and fail-closed `DATA_UNAVAILABLE` propagation.
-- 10-module OMS/EMS (`core/oms/`) with unidirectional state machine, atomic `OVERFILL_GUARD`, in-flight resource reservation, TAIFEX margin maintenance (`<100%` lockout, `<25%` forced liquidation), Almgren–Chriss optimal execution, and exact commission SSOT (`core/trading_constants.py`).
-- Portfolio backtest engine (`taiwan_strategy/backtest/engine.py`) enforcing `T+1` open entry, TWSE discrete tick alignment prior to risk-cap checks, conservative `sl_first` intrabar SL/TP collision, monotonic long/short trailing stops, 90% short margin lockup, and exact `sum(pnl_net) == Δequity` reconciliation.
-- Black–Litterman optimizer with exact KKT bounded simplex projection (`core/portfolio_optimizer.py`) and Bailey–López de Prado (2014) DSR/PSR validation (`core/deflated_sharpe.py`).
-
-### Presentation, API & Operations
-- 126+ FastAPI endpoints across 8 domain routers with app-level symbol identity guard and pure-ASGI two-tier authentication (`api/auth.py`).
-- Dual UI surfaces: zero-CDN 4-tile **Taiwan Bloomberg Terminal** (`/terminal`) + **React 19 / TypeScript 5.8 / Vite 6 / ECharts 5 / Zod 4** Command Center (`frontend/app/`).
-- Publication-grade 2K Matplotlib/mplfinance chart engine (`core/chart_engine.py`, 2462 × 1454 px) + TradingView interactive HTML output.
-- Multi-stage non-root Docker image, opt-in frozen historical demo seeder (`scripts/seed_demo_snapshot.py`), and hardened 4-job GitHub Actions CI (`hygiene`, `frontend`, `test`, `docker`) with 1,085+ offline invariant & contract tests.
+- Initial public release of Nexus QuantOS with Unified Engine, 10-module Multi-Asset OMS, T+1 Backtest Engine, Black–Litterman KKT Optimizer, Bailey–López de Prado DSR, 126+ FastAPI endpoints, 4-Tile Bloomberg Terminal, React 19 Command Center, 2K Chart Engine, Docker multi-stage build, and 4-job GitHub Actions CI.

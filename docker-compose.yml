@@ -13,6 +13,7 @@ services:
     environment:
       - TZ=Asia/Taipei
       - PYTHONUNBUFFERED=1
+      - QUANTOS_STRATEGY_DB_PATH=/app/data/strategy.db
       - QUANTOS_API_TOKEN=${QUANTOS_API_TOKEN:?Set QUANTOS_API_TOKEN in .env before starting}
     command: python main.py serve --host 0.0.0.0 --port 8501
     healthcheck:
@@ -45,6 +46,7 @@ services:
     restart: unless-stopped
 
   daily-scan:
+    build: .
     image: nexus-quantos:local
     container_name: quantos_daily_scan
     volumes:
@@ -55,6 +57,7 @@ services:
     environment:
       - TZ=Asia/Taipei
       - PYTHONUNBUFFERED=1
+      - QUANTOS_STRATEGY_DB_PATH=/app/data/strategy.db
     command: /app/docker/daily_cron.sh
     profiles:
       - cron

@@ -64,7 +64,7 @@ export default function StatusBar() {
         </div>
         <div className="meta-item meta-hide-mobile">
           <span className="k">{t('版本', 'VER')}</span>
-          <span className="v">v1.2.0</span>
+          <span className="v">v2.0.0</span>
         </div>
         <div className="meta-item">
           <span className="k">{t('最近更新', 'UPDATED')}</span>

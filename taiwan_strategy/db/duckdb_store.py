@@ -15,6 +15,7 @@ v5.0 系統架構擴展：將 factor_snapshots 以 DuckDB 鏡像加速查詢。
 檔案位置：strategy_factor.duckdb（與 strategy.db 同目錄）
 """
 
+import os
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional, List, Dict, Any
@@ -34,8 +35,13 @@ except ImportError:  # pragma: no cover - 環境未安裝 duckdb 時走 SQLite �
     duckdb = None
     HAS_DUCKDB = False
 
-# DuckDB 鏡像檔案：與 strategy.db 同目錄
-DUCKDB_FACTOR_DB = Path(__file__).resolve().parents[2] / "strategy_factor.duckdb"
+# DuckDB 鏡像檔案：與 strategy.db 同目錄（支援 QUANTOS_STRATEGY_DB_PATH）
+_strategy_db_env = os.getenv("QUANTOS_STRATEGY_DB_PATH")
+DUCKDB_FACTOR_DB = (
+    Path(_strategy_db_env).resolve().parent / "strategy_factor.duckdb"
+    if _strategy_db_env
+    else (Path(__file__).resolve().parents[2] / "strategy_factor.duckdb")
+)
 
 
 def _factor_table_sql() -> str:

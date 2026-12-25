@@ -1,0 +1,48 @@
+# Nexus QuantOS — Zero-Install GitHub Pages Showcase Deployment
+name: Deploy GitHub Pages Showcase
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "docs/site/**"
+      - "docs/assets/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Publish Static Flagship Showcase
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v6
+
+      - name: Stage Showcase Assets
+        run: |
+          mkdir -p _site/assets
+          cp -r docs/site/* _site/
+          cp docs/assets/*.png _site/assets/
+
+      - name: Upload Pages Artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

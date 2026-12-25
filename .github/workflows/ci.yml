@@ -1,9 +1,9 @@
 # Nexus QuantOS — Institutional CI Pipeline
 # Architecture (DAG):
-#   - hygiene: Static guards, zero-emoji, name resolution, raw SQLite, PII guard, source guard
-#   - frontend: React 19 / TypeScript 5.8 / Vite 6 production build verification
-#   - test: Parallel offline pytest suite (-m "not live_data") + core invariants + coverage
-#   - docker: Multi-stage container buildx & /health smoketest
+#   - hygiene: Static guards, Ruff security lint, 7 CI ratchets, offline 7-pillar tour smoke check
+#   - frontend: React 19 / TypeScript 5.8 / Vitest / Vite 6 production build verification
+#   - test: Python 3.12 & 3.13 matrix offline pytest suite (-m "not live_data") + invariants + coverage
+#   - docker: Multi-stage container buildx (native GHA cache), quantos CLI & /health smoke test
 
 name: CI
 
@@ -12,6 +12,9 @@ on:
     branches: ["main"]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -24,18 +27,18 @@ jobs:
   hygiene:
     name: Code Hygiene & Security Guards
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Cache Pip Tools
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-hygiene-${{ hashFiles('pyproject.toml') }}
@@ -73,6 +76,11 @@ jobs:
           fi
           echo "[OK] No local paths or file:// URIs detected"
 
+      - name: Ruff Syntax & Security Audit
+        run: |
+          ruff check --select E9,F63,F7,F82,S102,S301,S307,S501,S506,S602 \
+            core api taiwan_strategy pipelines app.py main.py cron_runner.py
+
       - name: Zero-Emoji Audit
         run: python tools/audit_zero_emoji.py
 
@@ -97,16 +105,21 @@ jobs:
       - name: Structural & Engine Guard Tests
         run: pytest tests/test_tech_debt_guards.py tests/test_unified_engine_pyc_guard.py -v
 
+      - name: Offline 7-Pillar Flagship Tour Smoke Test
+        run: |
+          python examples/quickstart_flagship_tour.py --output-dir /tmp/quantos-tour
+          quantos --help >/dev/null
+
   frontend:
-    name: Frontend TypeScript & Vite Build
+    name: Frontend TypeScript, Vitest & Vite Build
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: "npm"
@@ -120,26 +133,30 @@ jobs:
           npm run build
 
   test:
-    name: Parallel Pytest & Invariants
+    name: Parallel Pytest & Invariants (Py ${{ matrix.python-version }})
     needs: [hygiene]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
 
       - name: Cache Pip Dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-py312-${{ hashFiles('pyproject.toml') }}
+          key: ${{ runner.os }}-pip-py${{ matrix.python-version }}-${{ hashFiles('pyproject.toml') }}
           restore-keys: |
-            ${{ runner.os }}-pip-py312-
+            ${{ runner.os }}-pip-py${{ matrix.python-version }}-
 
       - name: Install CJK Fonts & Python Dependencies
         run: |
@@ -153,8 +170,10 @@ jobs:
             tests/test_core_invariants.py \
             tests/test_oms_cash_conservation.py \
             tests/test_oms_margin_maintenance.py \
+            tests/test_oms_property_fuzzing.py \
             tests/test_backtest_theory_invariants.py \
-            tests/test_wave1_quant_fixes.py -v
+            tests/test_wave1_quant_fixes.py \
+            tests/test_phase1_hardening.py -v
 
       - name: Run Full Offline Pytest Suite with Coverage
         run: |
@@ -178,8 +197,8 @@ jobs:
           fi
 
       - name: Upload Coverage Artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
+        if: always() && matrix.python-version == '3.12'
+        uses: actions/upload-artifact@v7
         with:
           name: coverage-py312
           path: |
@@ -191,9 +210,9 @@ jobs:
       - name: Render CI Step Summary
         if: always()
         run: |
-          echo "### Nexus QuantOS CI Execution Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Nexus QuantOS CI Execution Summary (Python ${{ matrix.python-version }})" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "Python \`${{ env.PYTHON_VERSION }}\` · \`pytest-xdist\` offline invariant & contract suite" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`pytest-xdist\` offline invariant, property-fuzz & contract suite" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           if [ -f coverage.json ]; then
             python -c 'import json;d=json.load(open("coverage.json",encoding="utf-8"));t=d.get("totals",{});print("**Coverage: %.1f%%** (%s/%s statements)"%(t.get("percent_covered",0),format(t.get("covered_lines",0),","),format(t.get("num_statements",0),",")))' >> "$GITHUB_STEP_SUMMARY"
@@ -203,38 +222,26 @@ jobs:
     name: Docker Build & Health Smoke Test
     needs: [hygiene, frontend]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Cache Docker Layers
-        uses: actions/cache@v4
-        with:
-          path: /tmp/.buildx-cache
-          key: ${{ runner.os }}-buildx-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-buildx-
+        uses: docker/setup-buildx-action@v4
 
       - name: Build Container Image
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: .
           load: true
           tags: nexus-quantos:test
-          cache-from: type=local,src=/tmp/.buildx-cache
-          cache-to: type=local,dest=/tmp/.buildx-cache-new,mode=max
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
-      - name: Move Docker Cache
+      - name: Smoke Test Container CLI & Health Endpoint
         run: |
-          rm -rf /tmp/.buildx-cache
-          mv /tmp/.buildx-cache-new /tmp/.buildx-cache || true
-
-      - name: Smoke Test Container Health
-        run: |
+          docker run --rm nexus-quantos:test quantos --help >/dev/null
           docker run -d --name quantos_smoke -e QUANTOS_API_TOKEN=ci-smoke-token -p 8501:8501 nexus-quantos:test
           for i in $(seq 1 30); do
             if docker exec quantos_smoke curl -fsS http://localhost:8501/health; then

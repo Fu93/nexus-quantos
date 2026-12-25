@@ -9,7 +9,8 @@
 
 | 資料庫檔名 | 表格清單 (Tables) | 核心職責 | 更新頻率 |
 |---|---|---|---|
-| `strategy.db` (repo root) | `signals`, `trade_records`, `pipeline_runs`, `factor_snapshots`, `signal_evaluations` | 核心策略訊號、T+1 回測/紙上交易帳本與因子快照 | 盤後/回測 |
+| `strategy.db` (repo root / `QUANTOS_STRATEGY_DB_PATH`) | `stocks`, `daily_prices`, `factor_snapshots`, `signals`, `positions`, `pipeline_runs`, `backtest_runs`, `finance_cache`, `revenue_cache`, `holders_cache`, `valuation_cache`, `trade_records`, `portfolio_equity` | 核心策略訊號、T+1 回測/紙上交易帳本、持倉與因子快照 (共 13 表，由 `taiwan_strategy/db/schema.py` 定義；另有同目錄唯讀加速鏡像 `strategy_factor.duckdb`) | 盤後/回測 |
+| `data/circuit_breaker.db` | `trade_pnl`, `breaker_events`, `breaker_mutes` | 帳戶級三道硬斷路器 (L1 單筆 5% / L2 日損 8% / L3 週損 12%) 實時損益帳本與熔斷紀錄 (`core/circuit_breaker.py`) | 盤中/交易即時 |
 | `crypto_sig_hist.db` | `hist_scorestudy`, `hist_sig` | 加密策略歷史評分與訊號歸檔 | 盤中/盤後 |
 | `crypto_signals.db` | `crypto_break_events`, `crypto_ethbtc_research`, `crypto_sig` | 本地量化數據存儲 | 盤中/盤後 |
 | `institutional.db` | `institutional_daily`, `margin_daily`, `market_breadth_daily`, `regulatory_status`, `taifex_macro_daily`, `tdcc_distribution` | 本地量化數據存儲 | 盤中/盤後 |
@@ -23,9 +24,44 @@
 
 ## 詳細資料表綱要 (Table DDL Specifications)
 
-### `strategy.db` (Repository Root)
+### `strategy.db` (Repository Root or `QUANTOS_STRATEGY_DB_PATH`)
 
-Core operational SQLite WAL database created by `taiwan_strategy/db/schema.py` (stores `signals`, `trade_records`, `pipeline_runs`, `factor_snapshots`, and `signal_evaluations`).
+Core operational SQLite WAL database defined authoritatively in `taiwan_strategy/db/schema.py` (`SCHEMA_VERSION = "v5.0"`, 13 tables):
+- Core Strategy & Execution: `stocks`, `daily_prices`, `factor_snapshots`, `signals`, `positions`, `pipeline_runs`, `backtest_runs`, `trade_records`, `portfolio_equity`
+- Fundamental & Valuation Caches: `finance_cache`, `revenue_cache`, `holders_cache`, `valuation_cache`
+- Read-only analytical DuckDB mirror: `strategy_factor.duckdb` (`taiwan_strategy/db/duckdb_store.py`, mirrors `factor_snapshots` for cross-sectional IC/IR scans).
+
+### `data/circuit_breaker.db`
+
+Account-level fail-closed circuit breaker ledger (`core/circuit_breaker.py`):
+
+```sql
+CREATE TABLE IF NOT EXISTS trade_pnl (
+    id INTEGER PRIMARY KEY,
+    timestamp TEXT,
+    symbol TEXT,
+    pnl_usdt REAL,
+    pnl_pct REAL,
+    equity REAL,
+    trade_type TEXT,
+    dedup_key TEXT
+);
+
+CREATE TABLE IF NOT EXISTS breaker_events (
+    id INTEGER PRIMARY KEY,
+    timestamp TEXT,
+    level TEXT,
+    trigger_value REAL,
+    threshold REAL,
+    action TEXT
+);
+
+CREATE TABLE IF NOT EXISTS breaker_mutes (
+    level TEXT PRIMARY KEY,
+    until_ts TEXT,
+    note TEXT
+);
+```
 
 ### `crypto_sig_hist.db`
 

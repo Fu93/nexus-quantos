@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nexus QuantOS v2.0.0 — Fail-Closed Quantitative Research, Multi-Asset OMS &amp; Terminal</title>
+  <meta name="description" content="Market-agnostic, fail-closed quantitative research platform, multi-asset OMS with SHA-256 cryptographic audit journal, Black-Litterman vs HRP optimizer, Almgren-Chriss execution, and 4-tile Bloomberg-style terminal." />
+  <style>
+    :root {
+      --bg: #070b14;
+      --surface: #0e1626;
+      --surface-2: #131f35;
+      --border: #1e2f4d;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --amber: #f59e0b;
+      --cyan: #06b6d4;
+      --green: #22c55e;
+      --red: #ef4444;
+      --mono: "SF Mono", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+      --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at 20% 0%, #101b33 0%, var(--bg) 52%);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.55;
+    }
+    a { color: var(--cyan); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .container { max-width: 1220px; margin: 0 auto; padding: 0 24px; }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(10px);
+      background: rgba(7, 11, 20, 0.88);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 12px 0;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      font-size: 15px;
+      color: var(--text);
+    }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      background: var(--amber);
+      transform: rotate(45deg);
+      display: inline-block;
+    }
+    .ver-pill {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      color: var(--amber);
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-size: 13px;
+      flex-wrap: wrap;
+    }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
+    .btn-ghost {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 5px 11px;
+      border-radius: 6px;
+      font-family: var(--mono);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .btn-ghost:hover { border-color: var(--amber); color: var(--amber); }
+    .hero { padding: 52px 0 32px; }
+    .eyebrow {
+      font-family: var(--mono);
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--amber);
+      margin-bottom: 10px;
+    }
+    h1 {
+      margin: 0 0 14px;
+      font-size: clamp(28px, 4.2vw, 44px);
+      line-height: 1.14;
+      letter-spacing: -0.02em;
+    }
+    .subtitle {
+      max-width: 820px;
+      color: var(--muted);
+      font-size: 16px;
+      margin: 0 0 24px;
+    }
+    .cta-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 28px; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 18px;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 14px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+    .btn:hover { text-decoration: none; border-color: var(--cyan); transform: translateY(-1px); }
+    .btn-primary {
+      background: var(--amber);
+      border-color: var(--amber);
+      color: #0b111e;
+    }
+    .btn-primary:hover { border-color: #fbbf24; background: #fbbf24; color: #0b111e; }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 12px;
+      margin-top: 8px;
+    }
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-family: var(--mono); }
+    .kpi-val { font-size: 22px; font-weight: 700; font-family: var(--mono); margin: 4px 0 2px; color: var(--text); }
+    .kpi-sub { font-size: 12px; color: var(--green); font-family: var(--mono); }
+    section { padding: 34px 0; border-top: 1px solid rgba(30, 47, 77, 0.55); }
+    .sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+    h2 { margin: 0; font-size: 22px; letter-spacing: -0.01em; }
+    .sec-desc { color: var(--muted); font-size: 14px; margin: 4px 0 0; }
+    .chart-shell {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+    }
+    .chart-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .chart-frame { width: 100%; height: 640px; border: 0; display: block; background: #0b111e; }
+    .tab-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+    .tab-btn {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: rgba(245, 158, 11, 0.14);
+      border-color: var(--amber);
+      color: var(--amber);
+    }
+    .preview-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .preview-card img { width: 100%; height: auto; display: block; }
+    .preview-caption {
+      padding: 12px 16px;
+      font-size: 13px;
+      color: var(--muted);
+      border-top: 1px solid var(--border);
+    }
+    .bench-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(480px, 1fr));
+      gap: 16px;
+    }
+    @media (max-width: 560px) {
+      .bench-grid { grid-template-columns: 1fr; }
+      .chart-frame { height: 500px; }
+    }
+    .pillar-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+    }
+    .pillar {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .pillar-num { font-family: var(--mono); font-size: 11px; color: var(--amber); letter-spacing: 0.08em; }
+    .pillar h3 { margin: 6px 0 8px; font-size: 15px; }
+    .pillar p { margin: 0; font-size: 13px; color: var(--muted); }
+    pre {
+      background: #050810;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px 18px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 13px;
+      color: #cbd5e1;
+      margin: 0;
+    }
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 28px 0 42px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .footer-flex { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>NEXUS QUANTOS</span>
+        <span class="ver-pill">v2.0.0</span>
+      </div>
+      <nav class="nav-links" aria-label="Section Navigation">
+        <a href="#live-chart" data-i18n="nav_chart">Interactive Chart</a>
+        <a href="#surfaces" data-i18n="nav_ui">Dual UI Surfaces</a>
+        <a href="#benchmarks" data-i18n="nav_bench">Benchmarks</a>
+        <a href="#pillars" data-i18n="nav_pillars">7 Pillars</a>
+        <a href="https://github.com/Fu93/nexus-quantos" target="_blank" rel="noopener">GitHub</a>
+        <button id="langToggle" class="btn-ghost" type="button">[繁中]</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero" style="border-top:none;">
+      <div class="eyebrow" data-i18n="hero_eyebrow">FAIL-CLOSED QUANTITATIVE RESEARCH · MULTI-ASSET OMS · INSTITUTIONAL TERMINAL</div>
+      <h1 data-i18n="hero_title">Institutional Quantitative Engineering, Verified From First Principles.</h1>
+      <p class="subtitle" data-i18n="hero_sub">
+        Zero synthetic market series. Zero silent fallbacks. Nexus QuantOS unifies T+1 microstructure backtesting,
+        Black-Litterman &amp; Hierarchical Risk Parity (HRP) optimization, pluggable global MarketSpec statutory friction
+        (TWSE / LSE SDRT / US RegNMS / Binance Perp), Almgren-Chriss HJB slicing, a thread-safe SHA-256 hash-chained OMS,
+        and dual zero-CDN interfaces.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/Fu93/nexus-quantos" target="_blank" rel="noopener" data-i18n="cta_github">Explore Repository on GitHub</a>
+        <a class="btn" href="https://colab.research.google.com/github/Fu93/nexus-quantos/blob/main/examples/nexus_quantos_tour.ipynb" target="_blank" rel="noopener" data-i18n="cta_colab">Run 7-Pillar Tour in Google Colab</a>
+        <a class="btn" href="https://github.com/Fu93/nexus-quantos/blob/main/docs/BENCHMARK_REPORT.md" target="_blank" rel="noopener" data-i18n="cta_bench">Full Benchmark Report</a>
+        <a class="btn" href="2330_interactive.html" target="_blank" rel="noopener" data-i18n="cta_fullchart">Open Fullscreen Chart</a>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">OFFLINE VERIFICATION</div>
+          <div class="kpi-val">1,168+ PASS</div>
+          <div class="kpi-sub">Py 3.12 &amp; 3.13 · 2,000-step OMS Fuzz</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">ACCOUNTING INVARIANT</div>
+          <div class="kpi-val">0.0100 TWD</div>
+          <div class="kpi-sub">|sum(pnl_net) - dEquity| &lt; 1.0</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">PRE-TRADE RISK GATE</div>
+          <div class="kpi-val">~18 us p50</div>
+          <div class="kpi-sub">SHA-256 Chain · 0.01 TWD Tamper Guard</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">HRP VS BL VS 1/N</div>
+          <div class="kpi-val">28.93% Vol</div>
+          <div class="kpi-sub">HRP &lt; BL (29.58%) &lt; 1/N (32.38%)</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="live-chart">
+      <div class="sec-head">
+        <div>
+          <h2 data-i18n="chart_h2">Live Zero-Install Interactive Chart — 2330 TSMC (Offline TradingView v5.2)</h2>
+          <p class="sec-desc" data-i18n="chart_desc">
+            Rendered directly by <code>core/chart_engine.py</code> on frozen authentic TWSE historical bars. Scroll to zoom, drag to pan, inspect crosshair OHLCV, AVWAP, FVG zones, and institutional cost basis — 100% client-side with zero external CDN requests.
+          </p>
+        </div>
+        <a class="btn-ghost" href="2330_interactive.html" target="_blank" rel="noopener">OPEN STANDALONE HTML5</a>
+      </div>
+      <div class="chart-shell">
+        <div class="chart-bar">
+          <span>ENGINE: InstitutionalChartEngine (Track 2 · TradingView Lightweight Charts v5.2.1 Offline)</span>
+          <span>SYMBOL: 2330.TW · AUTHENTIC FROZEN TWSE BARS · ZERO FABRICATION</span>
+        </div>
+        <iframe class="chart-frame" src="2330_interactive.html" title="Nexus QuantOS 2330 Interactive Quant Chart" loading="lazy"></iframe>
+      </div>
+    </section>
+
+    <section id="surfaces">
+      <div class="sec-head">
+        <div>
+          <h2 data-i18n="ui_h2">Dual Zero-CDN Presentation Surfaces</h2>
+          <p class="sec-desc" data-i18n="ui_desc">
+            Switch between the 4-Tile Bloomberg-Style Institutional Terminal, the React 19 + TypeScript 5.8 + Zod v4 Command Center (100% ?lang=en bilingual), and the Dual-Track 2K Chart Studio.
+          </p>
+        </div>
+      </div>
+      <div class="tab-row" role="tablist">
+        <button class="tab-btn active" type="button" data-surface="terminal">4-Tile Bloomberg Terminal (/terminal)</button>
+        <button class="tab-btn" type="button" data-surface="cockpit">React 19 Command Center (/)</button>
+        <button class="tab-btn" type="button" data-surface="studio">2K Quant Chart Studio (/charts)</button>
+      </div>
+      <div class="preview-card">
+        <img id="surfaceImg" src="assets/terminal_4tile_preview.png" alt="Nexus QuantOS 4-Tile Institutional Terminal Preview" />
+        <div id="surfaceCaption" class="preview-caption">
+          4-Tile Bloomberg Terminal (/terminal): FDC3 cross-tile linking, pinned [POP]/[MAX] workspace controls, candlestick/AVWAP, institutional chip penetration, TWSE Art. 36 Point-in-Time revenue radar, unified BL vs HRP bounded optimizer, and SHA-256 OMS audit strip.
+        </div>
+      </div>
+    </section>
+
+    <section id="benchmarks">
+      <div class="sec-head">
+        <div>
+          <h2 data-i18n="bench_h2">Reproducible Quantitative Benchmarks (Zero Fabrication)</h2>
+          <p class="sec-desc" data-i18n="bench_desc">
+            Every figure below is generated deterministically by <code>python scripts/generate_benchmark_report.py</code> directly from bundled real TWSE daily bars.
+          </p>
+        </div>
+      </div>
+      <div class="bench-grid">
+        <div class="preview-card">
+          <img src="assets/benchmark_equity_drawdown.png" alt="T+1 Backtest Equity and Drawdown" loading="lazy" />
+          <div class="preview-caption">T+1 Open, SL-First Backtest Equity &amp; Drawdown — exact cash reconciliation (|sum(pnl_net) - dEquity| = 0.0100 TWD &lt; 1.0).</div>
+        </div>
+        <div class="preview-card">
+          <img src="assets/benchmark_almgren_chriss.png" alt="Almgren-Chriss HJB Execution Sweep" loading="lazy" />
+          <div class="preview-caption">Almgren-Chriss HJB Optimal Execution Sweep on 2330 TSMC (0.5% to 10% ADV) with Hamilton exact integer share conservation.</div>
+        </div>
+        <div class="preview-card">
+          <img src="assets/benchmark_bl_vs_hrp.png" alt="Black-Litterman vs HRP vs 1/N" loading="lazy" />
+          <div class="preview-caption">Date-Aligned Black-Litterman vs Hierarchical Risk Parity (Lopez de Prado 2016) vs 1/N under Condat (2016) KKT 30% single-asset cap.</div>
+        </div>
+        <div class="preview-card">
+          <img src="assets/benchmark_oms_latency.png" alt="OMS Pre-Trade Risk Gate Latency and Global MarketSpec Friction" loading="lazy" />
+          <div class="preview-caption">Pre-Trade Risk Gate micro-latency distribution (log scale) alongside cross-market statutory drag (LSE 0.50% SDRT, TWSE 0.30% sell tax, US RegNMS, Binance Perp).</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="pillars">
+      <div class="sec-head">
+        <div>
+          <h2 data-i18n="pillars_h2">7 Verified Institutional Pillars (15-Second Offline Tour)</h2>
+          <p class="sec-desc" data-i18n="pillars_desc">
+            Clone and verify every quantitative, microstructure, security, and cryptographic invariant locally in 15 seconds with zero database setup.
+          </p>
+        </div>
+      </div>
+      <div class="pillar-grid" style="margin-bottom: 18px;">
+        <div class="pillar"><div class="pillar-num">PILLAR 01</div><h3>T+1 Microstructure Backtest</h3><p>T+1 open entry, TWSE discrete tick alignment before 20% cap checks, conservative sl_first intrabar collision, and exact PnL == dEquity conservation.</p></div>
+        <div class="pillar"><div class="pillar-num">PILLAR 02</div><h3>Deflated Sharpe Ratio (DSR)</h3><p>Scale-invariant Bailey &amp; Lopez de Prado (2014) non-normal PSR/DSR adjusting for skewness, excess kurtosis, and multiple-testing trial count K.</p></div>
+        <div class="pillar"><div class="pillar-num">PILLAR 03</div><h3>Black-Litterman vs HRP</h3><p>Bayesian view blending alongside Lopez de Prado (2016) Hierarchical Risk Parity with exact Condat KKT bounded simplex projection and cash buffer.</p></div>
+        <div class="pillar"><div class="pillar-num">PILLAR 04</div><h3>Global MarketSpec Registry</h3><p>Decoupled statutory tax/levy/tick rules across TWSE, LSE (0.50% SDRT + GBP 1 PTM), US (RegNMS + SEC/FINRA), and Binance USDT-M Perpetuals.</p></div>
+        <div class="pillar"><div class="pillar-num">PILLAR 05</div><h3>Almgren-Chriss &amp; RLock OMS</h3><p>HJB optimal execution slicing with Hamilton conservation, thread-safe unidirectional FSM, atomic OVERFILL_GUARD, and TAIFEX margin liquidation.</p></div>
+        <div class="pillar"><div class="pillar-num">PILLAR 06</div><h3>SHA-256 Cryptographic Audit</h3><p>Restart-safe append-only SHA-256 hash-chained OMS ledger catching any 0.01 TWD historical mutation via HASH_MISMATCH, verified by 2,000-step fuzzing.</p></div>
+        <div class="pillar"><div class="pillar-num">PILLAR 07</div><h3>Purged-CV ML &amp; 2K Chart Studio</h3><p>CombinatorialPurgedCV XGBoost trainer with live SHA-256 provenance/drift guard plus dual-track 2K PNG &amp; offline TradingView v5.2 HTML5.</p></div>
+      </div>
+
+      <pre><code>git clone https://github.com/Fu93/nexus-quantos.git
+cd nexus-quantos
+pip install -e ".[web,dev]"
+
+# Verify all 7 institutional pillars offline in ~15 seconds
+python examples/quickstart_flagship_tour.py
+
+# Or launch the full interactive Terminal &amp; React 19 Command Center
+python scripts/seed_demo_snapshot.py
+quantos serve --host 127.0.0.1 --port 8501</code></pre>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-flex">
+      <div>Nexus QuantOS v2.0.0 · MIT License · Educational &amp; Quantitative Financial Engineering Research Platform</div>
+      <div>
+        <a href="https://github.com/Fu93/nexus-quantos" target="_blank" rel="noopener">Repository</a> ·
+        <a href="https://github.com/Fu93/nexus-quantos/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a> ·
+        <a href="https://github.com/Fu93/nexus-quantos/blob/main/docs/INVARIANTS.md" target="_blank" rel="noopener">Invariants</a> ·
+        <a href="https://github.com/Fu93/nexus-quantos/blob/main/CITATION.cff" target="_blank" rel="noopener">Citation</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const SURFACES = {
+      terminal: {
+        src: "assets/terminal_4tile_preview.png",
+        alt: "Nexus QuantOS 4-Tile Institutional Terminal Preview",
+        en: "4-Tile Bloomberg Terminal (/terminal): FDC3 cross-tile linking, pinned [POP]/[MAX] workspace controls, candlestick/AVWAP, institutional chip penetration, TWSE Art. 36 Point-in-Time revenue radar, unified BL vs HRP bounded optimizer, and SHA-256 OMS audit strip.",
+        zh: "四象限彭博終端 (/terminal)：FDC3 跨象限連動、固定釘選 [POP]/[MAX] 控制、K 線／AVWAP、主力籌碼穿透、證交法第 36 條 PIT 營收雷達、統一上限之 BL vs HRP 並排優化與 SHA-256 稽核帶。"
+      },
+      cockpit: {
+        src: "assets/command_center_preview.png",
+        alt: "Nexus QuantOS React 19 Command Center Preview",
+        en: "React 19 Command Center (/): Zero-CDN TypeScript 5.8 + ECharts 5 + Zod v4 cockpit featuring 6 hubs, full ?lang=en bilingual toggle, BL/HRP Lab, Global MarketSpec Friction Calculator, SHA-256 OMS Audit Journal, and ML Purged-CV Provenance.",
+        zh: "React 19 戰情室 (/)：零 CDN、TypeScript 5.8 + ECharts 5 + Zod v4 六大樞紐介面，內建 100% 中英雙語切換、BL/HRP 實驗室、全球 MarketSpec 費率試算、SHA-256 稽核帳本與 ML Purged-CV 血統監控。"
+      },
+      studio: {
+        src: "assets/chart_studio_preview.png",
+        alt: "Nexus QuantOS 2K Quantitative Chart Studio Preview",
+        en: "2K Quant Chart Studio (/charts): Dual-track publication-grade ~2K High-DPI 3-panel Matplotlib PNGs paired with 100% offline TradingView v5.2 interactive HTML5 dashboards.",
+        zh: "2K 量化生圖工作坊 (/charts)：雙軌產出出版級 ~2K 高解析三面板 PNG 與 100% 離線 TradingView v5.2 互動儀表板，支援深淺底稿與即時一鍵重繪。"
+      }
+    };
+
+    const I18N = {
+      en: {
+        nav_chart: "Interactive Chart",
+        nav_ui: "Dual UI Surfaces",
+        nav_bench: "Benchmarks",
+        nav_pillars: "7 Pillars",
+        hero_eyebrow: "FAIL-CLOSED QUANTITATIVE RESEARCH · MULTI-ASSET OMS · INSTITUTIONAL TERMINAL",
+        hero_title: "Institutional Quantitative Engineering, Verified From First Principles.",
+        hero_sub: "Zero synthetic market series. Zero silent fallbacks. Nexus QuantOS unifies T+1 microstructure backtesting, Black-Litterman & Hierarchical Risk Parity (HRP) optimization, pluggable global MarketSpec statutory friction (TWSE / LSE SDRT / US RegNMS / Binance Perp), Almgren-Chriss HJB slicing, a thread-safe SHA-256 hash-chained OMS, and dual zero-CDN interfaces.",
+        cta_github: "Explore Repository on GitHub",
+        cta_colab: "Run 7-Pillar Tour in Google Colab",
+        cta_bench: "Full Benchmark Report",
+        cta_fullchart: "Open Fullscreen Chart",
+        chart_h2: "Live Zero-Install Interactive Chart — 2330 TSMC (Offline TradingView v5.2)",
+        chart_desc: "Rendered directly by core/chart_engine.py on frozen authentic TWSE historical bars. Scroll to zoom, drag to pan, inspect crosshair OHLCV, AVWAP, FVG zones, and institutional cost basis — 100% client-side with zero external CDN requests.",
+        ui_h2: "Dual Zero-CDN Presentation Surfaces",
+        ui_desc: "Switch between the 4-Tile Bloomberg-Style Institutional Terminal, the React 19 + TypeScript 5.8 + Zod v4 Command Center (100% ?lang=en bilingual), and the Dual-Track 2K Chart Studio.",
+        bench_h2: "Reproducible Quantitative Benchmarks (Zero Fabrication)",
+        bench_desc: "Every figure below is generated deterministically by python scripts/generate_benchmark_report.py directly from bundled real TWSE daily bars.",
+        pillars_h2: "7 Verified Institutional Pillars (15-Second Offline Tour)",
+        pillars_desc: "Clone and verify every quantitative, microstructure, security, and cryptographic invariant locally in 15 seconds with zero database setup."
+      },
+      zh: {
+        nav_chart: "即時互動圖表",
+        nav_ui: "雙零 CDN 介面",
+        nav_bench: "實證基準圖表",
+        nav_pillars: "七大支柱",
+        hero_eyebrow: "FAIL-CLOSED 機構級量化研究 · 多資產 OMS · 彭博風格四象限終端",
+        hero_title: "以第一性原理與自動化不變量驗證的機構級量化系統。",
+        hero_sub: "零合成行情、零靜默失敗。Nexus QuantOS 整合 T+1 微觀結構回測、Black-Litterman 與 HRP 階層風險平價、可插拔全球市場法規費率註冊表（TWSE / LSE SDRT / US RegNMS / Binance 永續）、Almgren-Chriss HJB 最佳切單、執行緒安全 SHA-256 不可竄改稽核 OMS 與雙零 CDN 戰情介面。",
+        cta_github: "前往 GitHub 專案主頁",
+        cta_colab: "於 Google Colab 實測七大支柱",
+        cta_bench: "閱讀完整量化基準報告",
+        cta_fullchart: "全螢幕開啟互動圖表",
+        chart_h2: "免安裝即時互動圖表 — 2330 台積電（100% 離線 TradingView v5.2）",
+        chart_desc: "由 core/chart_engine.py 基於真實凍結 TWSE 歷史日線直接產出。支援滑鼠滾輪縮放、拖曳平移、十字游標 OHLCV、AVWAP、FVG 失衡帶與法人成本線，100% 純前端離線運作、零外部 CDN。",
+        ui_h2: "雙零 CDN 機構級展示介面",
+        ui_desc: "即時預覽四象限彭博風格終端、React 19 + TypeScript 5.8 + Zod v4 雙語戰情室與雙軌 2K 量化生圖工作坊。",
+        bench_h2: "100% 可重現視覺化量化基準（零假數據）",
+        bench_desc: "以下四張圖表皆由 python scripts/generate_benchmark_report.py 直接在真實凍結台股歷史日線上重算產出。",
+        pillars_h2: "15 秒離線驗證七大金融工程支柱",
+        pillars_desc: "免架設資料庫、免啟動伺服器，一行指令在本機驗證回測對帳、DSR、BL vs HRP、全球法規費率、Almgren-Chriss OMS、SHA-256 竄改偵測與 2K 生圖。"
+      }
+    };
+
+    let currentLang = new URLSearchParams(window.location.search).get("lang") === "zh" ? "zh" : "en";
+    let currentSurface = "terminal";
+
+    function applyLocale() {
+      const dict = I18N[currentLang];
+      document.documentElement.lang = currentLang === "zh" ? "zh-Hant" : "en";
+      document.getElementById("langToggle").textContent = currentLang === "zh" ? "[EN]" : "[繁中]";
+      document.querySelectorAll("[data-i18n]").forEach((el) => {
+        const key = el.getAttribute("data-i18n");
+        if (dict[key]) el.textContent = dict[key];
+      });
+      renderSurface(currentSurface);
+    }
+
+    function renderSurface(key) {
+      currentSurface = key;
+      const item = SURFACES[key];
+      document.getElementById("surfaceImg").src = item.src;
+      document.getElementById("surfaceImg").alt = item.alt;
+      document.getElementById("surfaceCaption").textContent = item[currentLang];
+      document.querySelectorAll(".tab-btn").forEach((btn) => {
+        btn.classList.toggle("active", btn.getAttribute("data-surface") === key);
+      });
+    }
+
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => renderSurface(btn.getAttribute("data-surface")));
+    });
+    document.getElementById("langToggle").addEventListener("click", () => {
+      currentLang = currentLang === "en" ? "zh" : "en";
+      applyLocale();
+    });
+    applyLocale();
+  </script>
+</body>
+</html>

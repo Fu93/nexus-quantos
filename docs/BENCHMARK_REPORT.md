@@ -9,6 +9,8 @@
 
 Baseline MA(5/20) momentum stress sample (`entry_mode=T1_open`, `intrabar_policy=sl_first`, statutory TWSE commission + `0.30%` stock sell tax + tick-mesh alignment):
 
+![T+1 Backtest Equity & Drawdown](assets/benchmark_equity_drawdown.png)
+
 | Metric | Measured Value | Invariant / Audit Status |
 |---|---:|---|
 | Initial Capital | TWD 10,000,000.00 | Baseline |
@@ -25,6 +27,8 @@ Baseline MA(5/20) momentum stress sample (`entry_mode=T1_open`, `intrabar_policy
 ## 2. Almgren–Chriss HJB Optimal Execution Sweep (`2330` TSMC · SELL Leg)
 
 Calibrated to real `2330` reference price `TWD 2,195.0`, 20-day ADV `34,328,989` shares, and 60-day realized daily volatility `2.67%` (including statutory `0.30%` TWSE sell tax):
+
+![Almgren-Chriss HJB Execution Sweep](assets/benchmark_almgren_chriss.png)
 
 | Order Size (% ADV) | Shares | Optimal Slices | Est. Implementation Shortfall (bps) | Statutory Sell Tax (TWD) | Commission (TWD) | Hamilton Sum Conserved |
 |---:|---:|---:|---:|---:|---:|---|
@@ -55,6 +59,8 @@ Evaluating the T+1 equity return stream across multiple-testing trial counts `K`
 
 100% date-intersected common trading window: **`2026-03-03` to `2026-10-22`** (`160` aligned trading days, zero date skew; `max_single_weight <= 30.0%`).
 
+![Black-Litterman vs HRP vs 1/N](assets/benchmark_bl_vs_hrp.png)
+
 | Symbol | Market-Cap Prior | Black–Litterman (`MAX_SHARPE`) | HRP (López de Prado 2016) | Equal-Weight (`1/N`) | Bound (`<= 30%`) |
 |---|---:|---:|---:|---:|---|
 | `2330` | 88.7% | **30.00%** | **21.56%** | 20.00% | PASS |
@@ -74,21 +80,23 @@ Evaluating the T+1 equity return stream across multiple-testing trial counts `K`
 
 ---
 
-## 5. OMS Pre-Trade Risk Gate Micro-Benchmark & Cryptographic Audit Integrity
+## 5. OMS Pre-Trade Risk Gate Latency, SHA-256 Audit & Global MarketSpec Friction
 
-Pure-Python `PreTradeRiskGate.evaluate()` covering tick-mesh snap, 2% trade risk cap, naked-sell & cash sufficiency checks (500 sequential evaluations):
+![OMS Latency & Global MarketSpec Friction](assets/benchmark_oms_latency.png)
+
+Pure-Python `PreTradeRiskGate.evaluate_order()` covering tick-mesh snap, 2% trade risk cap, naked-sell & cash sufficiency checks (500 sequential evaluations):
 
 | Percentile | Latency (microseconds / order) |
 |---|---:|
-| **p50 (Median)** | `25.60 us` |
-| **p95** | `32.24 us` |
-| **p99** | `96.22 us` |
+| **p50 (Median)** | `17.60 us` |
+| **p95** | `21.11 us` |
+| **p99** | `63.94 us` |
 
 Deterministic SHA-256 Hash-Chained OMS Audit Journal (`core/oms/event_log.py`) live verification:
 
 | Check | Result | Detail |
 |---|---|---|
-| Hash Chain Verification | `PASS` | `3` linked events (`head=6c5b70cd164f9126...`) |
+| Hash Chain Verification | `PASS` | `3` linked events (`head=add0b61d297cb43e...`) |
 | 0.01 TWD Tamper-Detection Probe | `PASS` | Immediate `HASH_MISMATCH` detected on historical cash mutation |
 | 2,000-Step Property Fuzzer | `PASS` (`pytest tests/test_oms_property_fuzzing.py`) | 8 seeds x 250 randomized equity/futures/odd-lot/margin transitions |
 
@@ -115,6 +123,7 @@ Unified exchange microstructure registry decoupling statutory taxes, regulatory 
 
 ```bash
 python scripts/generate_benchmark_report.py
+python examples/quickstart_flagship_tour.py
 python -m pytest tests/test_oms_property_fuzzing.py -v
 python tools/train_alpha_model.py --use-demo-snapshot --dry-run
 ```

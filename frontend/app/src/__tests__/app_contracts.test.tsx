@@ -221,14 +221,14 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
     window.localStorage.clear();
   });
 
-  it('renders StatusBar & NavBar with v1.2.0 version and English labels under ?lang=en', () => {
+  it('renders StatusBar & NavBar with v2.0.0 version and English labels under ?lang=en', () => {
     const { container } = renderEn(
       <>
         <StatusBar />
         <NavBar />
       </>,
     );
-    expect(screen.getByText('v1.2.0')).toBeTruthy();
+    expect(screen.getByText('v2.0.0')).toBeTruthy();
     expect(screen.getByText(/COMMAND CENTER/i)).toBeTruthy();
     expect(screen.getByText('TWSE: Red=Up')).toBeTruthy();
     // Toggle button label '[繁中]' is expected; everything else in chrome is English

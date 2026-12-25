@@ -4,7 +4,7 @@ message: "If you use Nexus QuantOS or its quantitative implementations in academ
 type: software
 authors:
   - name: "Hon Fu"
-version: 1.2.0
+version: 2.0.0
 date-released: "2026-12-25"
 license: MIT
 keywords:

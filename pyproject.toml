@@ -1,9 +1,39 @@
 [project]
 name = "nexus-quantos"
-version = "1.2.0"
-description = "Nexus QuantOS — Fail-Closed Quantitative Research, OMS & Institutional Terminal Platform"
+version = "2.0.0"
+description = "Market-Agnostic, Fail-Closed Quantitative Research, Multi-Asset OMS & Institutional Terminal Platform"
 requires-python = ">=3.12"
 readme = "README.md"
+license = { text = "MIT" }
+authors = [
+    { name = "Hon Fu" },
+]
+keywords = [
+    "quantitative-finance",
+    "algorithmic-trading",
+    "order-management-system",
+    "backtesting",
+    "portfolio-optimization",
+    "black-litterman",
+    "hierarchical-risk-parity",
+    "almgren-chriss",
+    "deflated-sharpe-ratio",
+    "market-microstructure",
+    "fastapi",
+    "duckdb",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Financial :: Investment",
+    "Topic :: Scientific/Engineering :: Mathematics",
+]
 
 # Core runtime dependencies required by top-level imports in core/, api/, and entrypoints.
 # Optional ML, web, data, broker, and dev tooling live under [project.optional-dependencies].
@@ -23,46 +53,51 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# FastAPI 網頁界面（api/ 與 app.py）；Pillow 供 api/routers/charts.py 的圖表端點
+# FastAPI Web UI & 2K Chart Studio (api/ & app.py)
 web = [
     "fastapi>=0.100.0",
     "uvicorn[standard]>=0.23.0",
     "pydantic>=2.0",
     "Pillow>=10.0.0",
 ]
-# 券商 API（core/broker_shioaji.py，選用整合）。
-# 刻意不列入 all：它在非台灣/非 Windows 環境的 wheel 可用性不確定，
-# 放進 all 會讓 `pip install -e ".[all]"` 在 CI/Linux 上有機會直接失敗。
+# Optional TW broker adapter (core/broker_shioaji.py). Intentionally excluded from [all]
+# because binary wheels are platform-specific outside TW/Windows environments.
 broker = [
     "shioaji",
 ]
-# 機器學習 & 因子研究
+# Machine learning & cross-sectional factor research
 ml = [
     "scikit-learn>=1.3.0",
     "lightgbm>=3.3.0",
     "xgboost>=2.0.0",
     "plotly>=5.14.0",
 ]
-# 研究用外部資料源（僅在函式內 lazy import，不影響生產路徑 import）
+# Optional external data feeds (lazy-imported only)
 data = [
     "FinMind>=1.5.4",
     "yfinance>=0.2.0",
 ]
-# 開發 & 測試
+# Development, testing & static hygiene tooling
 dev = [
     "pytest>=7.0.0",
     "pytest-cov",
     "pytest-xdist",
     "pytest-timeout",
     "httpx>=0.25.0",
-    # 2026-10-04: tools/audit_name_resolution.py 的 undefined-name 檢查依賴 pyflakes
-    # (CI hygiene job 會執行該稽核; 未安裝時工具會以 exit 2 明確失敗而非假裝通過)。
     "pyflakes>=3.0.0",
+    "ruff>=0.6.0",
 ]
-# 全部安裝（不含 broker，理由見上）
+# Full offline/research installation (excluding platform-specific broker binary)
 all = [
     "nexus-quantos[web,ml,data,dev]",
 ]
+
+[project.urls]
+Homepage = "https://fu93.github.io/nexus-quantos/"
+Repository = "https://github.com/Fu93/nexus-quantos"
+Documentation = "https://github.com/Fu93/nexus-quantos/blob/main/docs/ARCHITECTURE.md"
+Issues = "https://github.com/Fu93/nexus-quantos/issues"
+Changelog = "https://github.com/Fu93/nexus-quantos/blob/main/CHANGELOG.md"
 
 [project.scripts]
 quantos = "main:main"
@@ -85,25 +120,20 @@ markers = [
 [tool.coverage.run]
 source = [".", "pipelines", "taiwan_strategy"]
 omit = [
-    # 測試本身（永遠「被執行」，納入分母只會虛胖）
     "tests/*",
     "conftest.py",
-    # 開發工具與一次性腳本，不在生產決策路徑上
     "tools/*",
     "scratch/*",
     "_archive/*",
     "experiments/*",
     "research/*",
-    # 前端與無關子專案
     "frontend/*",
     "modules/*",
-    # 純轉發入口（subprocess 轉呼叫 main.py，無邏輯）
     "run.py",
     "workflow.py",
 ]
 
 [tool.coverage.report]
-# Keep coverage reporting transparent with no silent exclusions.
 precision = 1
 
 [build-system]
@@ -124,3 +154,6 @@ include = [
     "research*",
     "taiwan_strategy*",
 ]
+
+[tool.setuptools.package-data]
+"*" = ["*.json"]

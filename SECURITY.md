@@ -4,8 +4,9 @@
 
 | Version | Supported | Security Audit Status |
 |---|---|---|
-| `v1.0.x` (`main`) | Yes | Active (CI-enforced zero `ssl.CERT_NONE`, zero `pickle.load`/`eval`/`exec`, pure-ASGI auth) |
-| `< 1.0.0` | No | Unsupported |
+| `v2.0.x` (`main`) | Yes | Active (CI-enforced Ruff security lint, zero `ssl.CERT_NONE`, zero `pickle.load`/`eval`/`exec`, pure-ASGI auth, 2 MiB body cap, rate limiting, sanitized 500s) |
+| `v1.2.x` | Security fixes only | Superseded by `v2.0.0` |
+| `< 1.2.0` | No | Unsupported |
 
 ## Reporting a Vulnerability
 

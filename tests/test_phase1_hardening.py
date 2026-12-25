@@ -223,10 +223,11 @@ def test_api_auth_protects_decision_and_media_charts_and_outer_headers_on_401(mo
     assert r_media.status_code == 401
     assert r_media.headers.get("x-content-type-options") == "nosniff"
 
-    # Pure liveness /health stays accessible and reports APP_VERSION 1.2.0
+    # Pure liveness /health stays accessible and reports APP_VERSION SSOT
+    from api.middleware.security import APP_VERSION
     r_hlth = client.get("/health", headers={"Accept": "application/json"})
     assert r_hlth.status_code == 200
-    assert r_hlth.json()["version"] == "1.2.0"
+    assert r_hlth.json()["version"] == APP_VERSION
 
 
 def test_request_size_limit_and_rate_limit_middleware():
