@@ -3690,13 +3690,23 @@
     let currentChartData = null;
     let currentQuote = { price: 0.0, prev_close: 0.0 };
 
+    function escapeHtml(value) {
+      if (value === null || value === undefined) return "";
+      return String(value)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
     function sanitizeSymbol(sym) {
       if (!sym) return (currentSymbol && currentSymbol !== "undefined" && currentSymbol !== "UNDEFINED") ? currentSymbol : "2330";
-      const s = String(sym).trim();
+      const s = String(sym).replace(/[<>"'`&;\\]/g, "").trim();
       if (!s || s.toLowerCase() === "undefined" || s.toLowerCase() === "null") {
         return (currentSymbol && currentSymbol !== "undefined" && currentSymbol !== "UNDEFINED") ? currentSymbol : "2330";
       }
-      return s.replace(/\.(TW|TWO)$/i, "").trim() || "2330";
+      return s.replace(/\.(TW|TWO)$/i, "").trim().slice(0, 32) || "2330";
     }
 
     // FDC3 Multi-Window State & Color Scheme (FINOS FDC3 2.0 Standard Channels)
@@ -4318,16 +4328,16 @@
         html += `
           <div class="cmd-suggestion-item${isActive}" onclick="selectSecurity('${sym}')">
             <div class="cmd-suggestion-main">
-              <span class="cmd-suggestion-code">${sym}</span>
-              <span class="cmd-suggestion-name">${item.name}</span>
-              <span class="cmd-suggestion-meta">${mktBadge}${sectorText}</span>
+              <span class="cmd-suggestion-code">${escapeHtml(sym)}</span>
+              <span class="cmd-suggestion-name">${escapeHtml(item.name)}</span>
+              <span class="cmd-suggestion-meta">${escapeHtml(mktBadge)}${escapeHtml(sectorText)}</span>
             </div>
             <div class="cmd-suggestion-actions" onclick="event.stopPropagation()">
-              <button class="cmd-quick-btn" onclick="executeCmd('${sym} GP'); hideSuggestions();">GP 圖表</button>
-              <button class="cmd-quick-btn" onclick="executeCmd('${sym} CHIP'); hideSuggestions();">CHIP 籌碼</button>
-              <button class="cmd-quick-btn" onclick="executeCmd('${sym} FA'); hideSuggestions();">FA 財報</button>
-              <button class="cmd-quick-btn" onclick="executeCmd('${sym} REV'); hideSuggestions();">REV 營收</button>
-              <button class="cmd-quick-btn" onclick="executeCmd('${sym} TDCC'); hideSuggestions();">TDCC 大戶</button>
+              <button class="cmd-quick-btn" onclick="executeCmd('${escapeHtml(sym)} GP'); hideSuggestions();">GP 圖表</button>
+              <button class="cmd-quick-btn" onclick="executeCmd('${escapeHtml(sym)} CHIP'); hideSuggestions();">CHIP 籌碼</button>
+              <button class="cmd-quick-btn" onclick="executeCmd('${escapeHtml(sym)} FA'); hideSuggestions();">FA 財報</button>
+              <button class="cmd-quick-btn" onclick="executeCmd('${escapeHtml(sym)} REV'); hideSuggestions();">REV 營收</button>
+              <button class="cmd-quick-btn" onclick="executeCmd('${escapeHtml(sym)} TDCC'); hideSuggestions();">TDCC 大戶</button>
             </div>
           </div>
         `;
@@ -4943,7 +4953,7 @@
         } else if (item.tag === "SCALPER") {
           featureHtml = `
             <div style="color:var(--amber-terminal); font-weight:700;">隔日沖買超 ${item.total_scalper_lots == null ? '--' : item.total_scalper_lots.toLocaleString()} 張 (${item.scalper_ratio_pct == null ? '--' : item.scalper_ratio_pct}%)</div>
-            <div style="color:#94a3b8; font-size:10px; max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${item.scalper_brokers || ''}">${item.scalper_brokers || '知名隔日沖主力席位'}</div>
+            <div style="color:#94a3b8; font-size:10px; max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(item.scalper_brokers || '')}">${escapeHtml(item.scalper_brokers || '知名隔日沖主力席位')}</div>
           `;
         } else if (item.tag === "MARGIN_CASCADE") {
           const mmrColor = item.mmr_pct < 130 ? 'var(--tw-bear-green)' : (item.mmr_pct < 140 ? 'var(--amber-terminal)' : '#38bdf8');
@@ -5609,7 +5619,7 @@
         const msg = (currentMopsStatus !== "ok" && currentMopsNote)
           ? currentMopsNote
           : "無相符之公告訊息";
-        tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:var(--text-muted);">${msg}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:var(--text-muted);">${escapeHtml(msg)}</td></tr>`;
         const headEl = document.getElementById("mopsDetailHead");
         const metaEl = document.getElementById("mopsDetailMeta");
         const bodyEl = document.getElementById("mopsDetailBody");
@@ -5623,14 +5633,16 @@
         const tr = document.createElement("tr");
         tr.style.cursor = "pointer";
         tr.onclick = () => selectMopsItem(item);
-        const isCritical = item.urgency === "CRITICAL";
-        const isHigh = item.urgency === "HIGH";
+        const cat = item.category || item.market || "重訊";
+        const urg = item.urgency || "NORMAL";
+        const isCritical = urg === "CRITICAL";
+        const isHigh = urg === "HIGH";
         const catColor = isCritical ? 'var(--tw-bull-red)' : (isHigh ? 'var(--amber-terminal)' : 'var(--cyan-terminal)');
         tr.innerHTML = `
-          <td style="color:var(--text-muted); font-size:9px;">${item.time}</td>
-          <td style="font-weight:700; color:var(--amber-terminal);">${item.code}</td>
-          <td><span class="tag-foreign" style="border-color:${catColor}; color:${catColor}; font-size:9px;">${item.category}</span></td>
-          <td style="font-weight:600; color:#fff; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:210px;" title="${item.title}">${item.title}</td>
+          <td style="color:var(--text-muted); font-size:9px;">${escapeHtml(item.time || item.date || '--')}</td>
+          <td style="font-weight:700; color:var(--amber-terminal);">${escapeHtml(item.code || '--')}</td>
+          <td><span class="tag-foreign" style="border-color:${catColor}; color:${catColor}; font-size:9px;">${escapeHtml(cat)}</span></td>
+          <td style="font-weight:600; color:#fff; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:210px;" title="${escapeHtml(item.title || '')}">${escapeHtml(item.title || '')}</td>
         `;
         tbody.appendChild(tr);
       });
@@ -5645,13 +5657,16 @@
       const headEl = document.getElementById("mopsDetailHead");
       const metaEl = document.getElementById("mopsDetailMeta");
       const bodyEl = document.getElementById("mopsDetailBody");
-      if (titleBadge) titleBadge.textContent = `[${item.code} ${item.name}] ${item.category}`;
+      const cat = item.category || item.market || "重大訊息";
+      const urg = item.urgency || "NORMAL";
+      const src = item.source || (item.market ? `MOPS (${item.market})` : "臺灣公開資訊觀測站 (MOPS)");
+      if (titleBadge) titleBadge.textContent = `[${item.code || '--'} ${item.name || ''}] ${cat}`;
       if (urgBadge) {
-        urgBadge.textContent = item.urgency;
-        urgBadge.className = item.urgency === "CRITICAL" ? "tag-scalper" : (item.urgency === "HIGH" ? "tag-whale" : "tag-foreign");
+        urgBadge.textContent = urg;
+        urgBadge.className = urg === "CRITICAL" ? "tag-scalper" : (urg === "HIGH" ? "tag-whale" : "tag-foreign");
       }
-      if (headEl) headEl.textContent = item.title;
-      if (metaEl) metaEl.textContent = `${item.source} ｜ 申報時間: ${item.date} ${item.time}`;
+      if (headEl) headEl.textContent = item.title || "";
+      if (metaEl) metaEl.textContent = `${src} ｜ 申報時間: ${item.date || '--'} ${item.time || ''}`;
       if (bodyEl) bodyEl.textContent = item.content || item.summary || "無詳細內文";
     }
 
@@ -6182,7 +6197,7 @@
           tile.appendChild(el);
         }
         el.innerHTML = `<div><div style="color:var(--amber-terminal);font-weight:700;margin-bottom:6px;">[DATA_UNAVAILABLE] 未知標的</div>`
-          + `<div>${sym} 不在證券主檔內 (SYMBOL_NOT_IDENTIFIED)</div>`
+          + `<div>${escapeHtml(sym)} 不在證券主檔內 (SYMBOL_NOT_IDENTIFIED)</div>`
           + `<div style="margin-top:6px;font-size:10px;">已停止載入；不保留前一個標的的數據，也不以 0 或中性評等代替。</div></div>`;
       });
     }
@@ -6334,8 +6349,8 @@
       box.setAttribute("role", "status");
       box.setAttribute("data-panel-key", panel);
       const tag = String(reason || "DATA_UNAVAILABLE");
-      box.innerHTML = `<div class="pu-title">[${tag}] ${sym} 的 ${panel.toUpperCase()} 面板未載入</div>`
-        + `<div class="pu-detail">${tag}: ${String(detail || "")}</div>`
+      box.innerHTML = `<div class="pu-title">[${escapeHtml(tag)}] ${escapeHtml(sym)} 的 ${escapeHtml(panel.toUpperCase())} 面板未載入</div>`
+        + `<div class="pu-detail">${escapeHtml(tag)}: ${escapeHtml(String(detail || ""))}</div>`
         + `<div class="pu-foot">已清除前一個標的的數值；不以 0、中性評等或舊資料代替。</div>`;
       view.appendChild(box);
       view.setAttribute("data-panel-state", "unavailable");
@@ -10286,25 +10301,28 @@
         const isFilled = o.status === "FILLED";
         const isCancelled = o.status === "CANCELED" || o.status === "CANCELLED";
         const isRejected = o.status === "REJECTED";
+        const safeOid = escapeHtml(o.order_id);
+        const safeCode = escapeHtml(o.code || o.symbol || "--");
+        const safeStatus = escapeHtml(o.status);
         const statusBadge = isCancelled
           ? `<span class="tag-scalper" style="color:#94a3b8; border-color:#475569;">CANCELED</span>`
           : (isRejected
               ? `<span class="tag-scalper" style="color:var(--tw-bull-red); border-color:var(--tw-bull-red);">REJECTED</span>`
-              : `<span class="${isFilled ? 'tag-whale' : 'tag-scalper'}">${o.status}</span>`);
+              : `<span class="${isFilled ? 'tag-whale' : 'tag-scalper'}">${safeStatus}</span>`);
         const actionBtn = (isCancelled || isRejected)
           ? `<span style="color:#64748b; font-size:8px;">[${isRejected ? '已拒' : '已撤'}]</span>`
           : (isFilled
               ? `<span style="color:var(--tw-bull-red); font-size:8px; font-weight:700;">[已成]</span>`
-              : `<button class="btn-tab" style="font-size:8px; padding:0 3px;" onclick="cancelTerminalOrder('${o.order_id}')">[撤單]</button>`);
+              : `<button class="btn-tab" style="font-size:8px; padding:0 3px;" onclick="cancelTerminalOrder('${safeOid}')">[撤單]</button>`);
 
         tr.innerHTML = `
-          <td style="color:var(--text-muted); font-size:9px;">${o.time}</td>
-          <td style="font-family:monospace; color:var(--amber-terminal);">${o.order_id}</td>
-          <td style="font-weight:700;"><span class="bbg-ticker-link" onclick="executeCmd('${o.code} GP')">${o.code}</span></td>
-          <td style="color:${isBuy ? 'var(--tw-bull-red)' : 'var(--tw-bear-green)'}; font-weight:700;">${o.action}</td>
-          <td><span class="tag-foreign" style="font-size:9px;">${o.order_type}</span></td>
+          <td style="color:var(--text-muted); font-size:9px;">${escapeHtml(o.time)}</td>
+          <td style="font-family:monospace; color:var(--amber-terminal);">${safeOid}</td>
+          <td style="font-weight:700;"><span class="bbg-ticker-link" onclick="executeCmd('${safeCode} GP')">${safeCode}</span></td>
+          <td style="color:${isBuy ? 'var(--tw-bull-red)' : 'var(--tw-bear-green)'}; font-weight:700;">${escapeHtml(o.action)}</td>
+          <td><span class="tag-foreign" style="font-size:9px;">${escapeHtml(o.order_type)}</span></td>
           <td style="text-align:right; font-weight:700;">${Number(o.price).toFixed(2)}</td>
-          <td style="text-align:right; font-weight:700;">${o.lots}</td>
+          <td style="text-align:right; font-weight:700;">${escapeHtml(o.lots)}</td>
           <td style="text-align:center;">${statusBadge}</td>
           <td style="text-align:center;">${actionBtn}</td>
         `;

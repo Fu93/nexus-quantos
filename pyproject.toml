@@ -53,6 +53,7 @@ dev = [
     "pytest-cov",
     "pytest-xdist",
     "pytest-timeout",
+    "httpx>=0.25.0",
     # 2026-10-04: tools/audit_name_resolution.py 的 undefined-name 檢查依賴 pyflakes
     # (CI hygiene job 會執行該稽核; 未安裝時工具會以 exit 2 明確失敗而非假裝通過)。
     "pyflakes>=3.0.0",

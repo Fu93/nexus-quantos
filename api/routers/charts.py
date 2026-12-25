@@ -168,7 +168,7 @@ def _find_or_generate_chart(
             if _chart_is_valid(cand_p, dark):
                 return cand_p
 
-        if clamped_days in (90, 120):
+        if clamped_days == 90:
             legacy_best = None
             legacy_date = ""
             pat_legacy = re.compile(rf"^{re.escape(code_str)}_(\d{{8}}){re.escape(suffix)}$")
@@ -183,19 +183,21 @@ def _find_or_generate_chart(
                     return cand_legacy
 
     try:
-        from core.chart_engine import InstitutionalChartEngine
+        from core.chart_engine import InstitutionalChartEngine, _CHART_RENDER_LOCK
 
         today_ymd = datetime.now().strftime("%Y%m%d")
         out_fname = f"{code_str}_{today_ymd}_{clamped_days}d{suffix}"
-        html_fname = f"{code_str}_{clamped_days}d_interactive.html"
-        engine = InstitutionalChartEngine(output_dir=str(charts_dir))
-        gen_path = engine.generate_chart(
-            code_str,
-            days=clamped_days,
-            dark=dark,
-            output_filename=out_fname,
-            html_filename=html_fname,
-        )
+        html_fname = f"{code_str}_{today_ymd}_{clamped_days}d_interactive.html"
+        with _CHART_RENDER_LOCK:
+            engine = InstitutionalChartEngine(output_dir=str(charts_dir))
+            gen_path = engine.generate_chart(
+                code_str,
+                days=clamped_days,
+                dark=dark,
+                output_filename=out_fname,
+                html_filename=html_fname,
+            )
+        _prune_chart_cache(charts_dir, max_files=80)
         if gen_path and os.path.exists(gen_path):
             return Path(gen_path)
         logger.warning("[chart] 生成 %s 回傳空路徑（days=%s, dark=%s）", code_str, clamped_days, dark)
@@ -205,17 +207,34 @@ def _find_or_generate_chart(
     return None
 
 
+def _prune_chart_cache(charts_dir: Path, max_files: int = 80) -> None:
+    """保留最近使用的圖表快取，防止 reports/charts 無限膨脹。"""
+    try:
+        files = [p for p in charts_dir.iterdir() if p.is_file() and p.suffix.lower() in (".png", ".html")]
+        if len(files) <= max_files:
+            return
+        files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        for old_p in files[max_files:]:
+            try:
+                old_p.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
 def _find_or_generate_interactive_html(
     code_str: str,
     days: int = 120,
     dark: bool = True,
     refresh: bool = False,
 ) -> Optional[Path]:
-    """確保 `{code}_{days}d_interactive.html` 離線互動圖表已按指定樣本窗生成並回傳路徑。"""
+    """確保當日 `{code}_{ymd}_{days}d_interactive.html` 離線互動圖表已按指定樣本窗生成。"""
     clamped_days = max(30, min(500, int(days or 120)))
     charts_dir = REPO_ROOT / "reports" / "charts"
     charts_dir.mkdir(parents=True, exist_ok=True)
-    html_path = charts_dir / f"{code_str}_{clamped_days}d_interactive.html"
+    today_ymd = datetime.now().strftime("%Y%m%d")
+    html_path = charts_dir / f"{code_str}_{today_ymd}_{clamped_days}d_interactive.html"
     if not refresh and html_path.exists() and html_path.stat().st_size > 512:
         return html_path
     _find_or_generate_chart(code_str, dark=dark, days=clamped_days, refresh=True)
@@ -280,9 +299,10 @@ async def get_terminal_chart_route(
                     "reason": "NO_MARKET_DATA_FOR_CHART",
                 }
             )
-        html_path = REPO_ROOT / "reports" / "charts" / f"{target}_{clamped_days}d_interactive.html"
+        today_ymd = datetime.now().strftime("%Y%m%d")
+        html_path = REPO_ROOT / "reports" / "charts" / f"{target}_{today_ymd}_{clamped_days}d_interactive.html"
         if not html_path.exists():
-            await asyncio.to_thread(_find_or_generate_interactive_html, target, clamped_days, dark, True)
+            html_path = await asyncio.to_thread(_find_or_generate_interactive_html, target, clamped_days, dark, False) or html_path
         w, h = await asyncio.to_thread(_inspect_chart_dimensions, chart_path)
         mtime_iso = datetime.fromtimestamp(chart_path.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
         dark_q = "true" if dark else "false"

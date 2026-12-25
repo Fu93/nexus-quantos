@@ -65,7 +65,8 @@ export const SignalSchema = z.object({
   stock_id: z.string(),
   confidence: N,
   confidence_effective: N,
-  short: N,          // 1 = 空, 0 = 多, null = 未知
+  direction: S,      // 權威方向：'LONG' | 'SHORT' | 'NEUTRAL' | null
+  short: N,          // 生產掃描器語義：+1 = 多, -1 = 空, 0 = 中立, null = 未知
   valuation_position: S,
   signal_details: z.object({
     close: N,

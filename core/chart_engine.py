@@ -37,11 +37,18 @@ import matplotlib.font_manager as fm
 from matplotlib.gridspec import GridSpec
 import mplfinance as mpf
 import pandas as pd
+import html
+import threading
 import numpy as np
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if BASE_DIR not in sys.path:
-    sys.path.insert(0, BASE_DIR)
+PIPELINES_DIR = os.path.join(BASE_DIR, "pipelines")
+for _p in (BASE_DIR, PIPELINES_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+# Matplotlib stateful pyplot 全域鎖：避免併發請求在 asyncio.to_thread 下互相污染 rcParams / figure
+_CHART_RENDER_LOCK = threading.Lock()
 
 import tw_technical as ta
 import patterns as pt
@@ -69,7 +76,9 @@ def setup_cjk_font() -> str:
     candidates = [
         'Microsoft JhengHei',       # Windows 微軟正黑體
         'Microsoft JhengHei UI',
+        'Noto Sans CJK TC',         # Debian/Linux fonts-noto-cjk
         'Noto Sans TC',             # Google 繁體中文
+        'Noto Sans CJK JP',
         'PingFang TC',              # macOS 蘋方繁體
         'Microsoft YaHei',          # 微軟雅黑
         'SimHei',                   # 中易黑體
@@ -733,11 +742,11 @@ class InstitutionalChartEngine:
                 bbox=dict(boxstyle='square,pad=0.15', facecolor=bbox_bg, edgecolor='none', alpha=0.75)
             )
 
-        # 9. Panel 1: 成交量柱與爆量標記
+        # 9. Panel 1: 成交量柱與爆量標記 (台股 1 張 = 1,000 股)
         colors_vol = np.where(up_mask, '#ef5350', '#26a69a')
         ax_vol.bar(x_idx, df['Volume'] / 1000.0, width=0.65, color=colors_vol, alpha=0.85)
-        ax_vol.plot(x_idx, df['VMA20'] / 1000.0, color=vma_color, linewidth=1.1, label='20MA 均量 (千張)')
-        ax_vol.set_ylabel('成交量 (千張)', color=text_secondary, fontsize=8.5)
+        ax_vol.plot(x_idx, df['VMA20'] / 1000.0, color=vma_color, linewidth=1.1, label='20MA 均量 (張)')
+        ax_vol.set_ylabel('成交量 (張)', color=text_secondary, fontsize=8.5)
 
         # 標註大戶爆量日 (成交量 > 1.8x 均量)
         high_vol_mask = (df['Volume'] > df['VMA20'] * 1.8) & (df['Volume'] > 0)
@@ -777,7 +786,7 @@ class InstitutionalChartEngine:
                 ax_sec.spines['bottom'].set_visible(False)
                 ax_sec.spines['left'].set_visible(False)
                 ax_sec.grid(False)
-                ax_sec.set_ylabel('法人/CVD (千張)', color=text_secondary, fontsize=8.0)
+                ax_sec.set_ylabel('法人/CVD (張)', color=text_secondary, fontsize=8.0)
                 ax_sec.legend(lines_sec, labels_sec, loc='upper right', fontsize=7.5, facecolor=legend_bg, edgecolor=legend_edge, labelcolor=legend_text)
         except Exception:
             pass
@@ -840,10 +849,10 @@ class InstitutionalChartEngine:
             tp_txt = f"{card.take_profit:.1f}" if (card.take_profit and card.take_profit > 0) else "N/A"
             hud_line3 = f"實戰風控矩陣 ｜ 強共識進場帶: [{e_lo:.1f} ~ {e_hi:.1f}] ｜ 止損防守: {sl_txt} ｜ 目標止盈: {tp_txt}"
 
-        fig.suptitle(hud_line1, fontsize=12.5, fontweight='bold', color=hud1_color, y=0.980)
-        fig.text(0.5, 0.948, hud_line2, fontsize=9.5, color=hud2_color, ha='center')
+        fig.suptitle(hud_line1, fontsize=12.5, fontweight='bold', color=hud1_color, y=0.988)
+        fig.text(0.5, 0.946, hud_line2, fontsize=9.5, color=hud2_color, ha='center')
         if hud_line3:
-            fig.text(0.5, 0.918, hud_line3, fontsize=9.0, color=text_secondary, ha='center')
+            fig.text(0.5, 0.912, hud_line3, fontsize=9.0, color=text_secondary, ha='center')
 
         # 浮水印
         as_of_str = datetime.date.today().strftime("%Y-%m-%d")
@@ -861,15 +870,24 @@ class InstitutionalChartEngine:
             suffix = "_quant_dark.png" if dark else "_quant.png"
             output_filename = f"{code}_{as_of_str.replace('-', '')}{suffix}"
         out_path = os.path.join(self.output_dir, output_filename)
-
-        fig.savefig(out_path, dpi=140, bbox_inches='tight', facecolor=fig.get_facecolor())
-        plt.close(fig)
+        tmp_png = f"{out_path}.{os.getpid()}.{threading.get_ident()}.tmp.png"
+        try:
+            fig.savefig(tmp_png, dpi=140, bbox_inches='tight', facecolor=fig.get_facecolor())
+            os.replace(tmp_png, out_path)
+        finally:
+            plt.close(fig)
+            if os.path.exists(tmp_png):
+                try:
+                    os.remove(tmp_png)
+                except OSError:
+                    pass
 
         # 同步生成互動式 HTML 交易儀表板 (注入 SMC FVG 與 POC 籌碼峰)
         self.generate_interactive_html(
             code, df, card, fair_price_val, inst_cost,
             active_mp=active_mp, fvgs=fvgs, poc_price=poc_price,
             html_filename=kwargs.get("html_filename"),
+            total_bars=n_total,
         )
 
         print(f"[ChartEngine] 機構級全維度交易圖輸出成功: {out_path}")
@@ -886,6 +904,7 @@ class InstitutionalChartEngine:
         fvgs: Optional[List[Dict[str, Any]]] = None,
         poc_price: Optional[float] = None,
         html_filename: Optional[str] = None,
+        total_bars: Optional[int] = None,
     ) -> str:
         """生成基於國際頂級標準 TradingView Lightweight Charts (v5.2) 的機構級全息互動交易終端 (100% 離線自包含)"""
         html_path = os.path.join(self.output_dir, html_filename or f"{code}_interactive.html")
@@ -982,9 +1001,12 @@ class InstitutionalChartEngine:
         # 3. SMC 價值失衡缺口 (FVG Zones)
         fvg_records = []
         if fvgs:
-            head_abs = 0
+            n_all = int(total_bars or len(df))
+            head_abs = max(0, n_all - len(df))
             for f in fvgs[:4]:
-                formed_idx = max(0, min(len(df) - 1, f.get('formed_idx', 0)))
+                raw_idx = int(f.get('formed_idx', 0))
+                rel_idx = raw_idx - head_abs if raw_idx >= head_abs else raw_idx
+                formed_idx = max(0, min(len(df) - 1, rel_idx))
                 st_date = df.index[formed_idx].strftime('%Y-%m-%d')
                 end_date = df.index[-1].strftime('%Y-%m-%d')
                 fvg_records.append({
@@ -1136,7 +1158,7 @@ class InstitutionalChartEngine:
 <body>
     <div class="header">
         <div class="title-group">
-            <h1>{symbol_name} <span>${price_now:.2f}</span> <span class="badge">{action_text}</span> <span class="tv-badge">TradingView v5.2</span></h1>
+            <h1>{html.escape(str(symbol_name))} <span>${price_now:.2f}</span> <span class="badge">{html.escape(str(action_text))}</span> <span class="tv-badge">TradingView v5.2</span></h1>
             <div class="sub-metrics">{sub_metrics_html}</div>
         </div>
         <div class="controls">
@@ -1145,7 +1167,7 @@ class InstitutionalChartEngine:
                 <button class="tf-btn" id="tfWeekly" onclick="switchTF('weekly')">週K</button>
             </div>
             <button class="btn active" id="btnMa" onclick="toggleMAs()">均線 (20/60)</button>
-            <button class="btn active" id="btnAvwap" onclick="toggleAvwap()">AVWAP ({anchor_title})</button>
+            <button class="btn active" id="btnAvwap" onclick="toggleAvwap()">AVWAP ({html.escape(str(anchor_title))})</button>
             <button class="btn active" id="btnPlan" onclick="togglePlan()">實戰計畫線</button>
             <button class="btn active" id="btnFvg" onclick="toggleFvg()">SMC 缺口</button>
             <button class="btn active" id="btnFair" onclick="toggleFair()">估值/成本</button>
@@ -1224,8 +1246,8 @@ class InstitutionalChartEngine:
             }}
         }});
 
-        // 2. 主圖 K 線 (紅漲綠跌 台股標準配色)
-        const candleSeries = chart.addCandlestickSeries({{
+        // 2. 主圖 K 線 (紅漲綠跌 台股標準配色 — Lightweight Charts v5.2.1 API)
+        const candleSeries = chart.addSeries(LightweightCharts.CandlestickSeries, {{
             upColor: '#ef5350',
             downColor: '#26a69a',
             borderUpColor: '#ef5350',
@@ -1234,15 +1256,14 @@ class InstitutionalChartEngine:
             wickDownColor: '#26a69a'
         }});
         candleSeries.setData(dailyCandleData);
-        if (markersData.length > 0) {{
-            candleSeries.setMarkers(markersData);
+        if (markersData.length > 0 && typeof LightweightCharts.createSeriesMarkers === 'function') {{
+            LightweightCharts.createSeriesMarkers(candleSeries, markersData);
         }}
 
         // 3. 成交量柱 (副圖置底疊加)
-        const volumeSeries = chart.addHistogramSeries({{
+        const volumeSeries = chart.addSeries(LightweightCharts.HistogramSeries, {{
             priceFormat: {{ type: 'volume' }},
-            priceScaleId: 'volume_scale',
-            scaleMargins: {{ top: 0.78, bottom: 0 }}
+            priceScaleId: 'volume_scale'
         }});
         volumeSeries.priceScale().applyOptions({{
             scaleMargins: {{ top: 0.80, bottom: 0 }}
@@ -1250,14 +1271,14 @@ class InstitutionalChartEngine:
         volumeSeries.setData(volumeData);
 
         // 4. 移動平均線 (MA20 / MA60)
-        const ma20Series = chart.addLineSeries({{
+        const ma20Series = chart.addSeries(LightweightCharts.LineSeries, {{
             color: '#ff9800',
             lineWidth: 2,
             title: 'MA20'
         }});
         ma20Series.setData(ma20Data);
 
-        const ma60Series = chart.addLineSeries({{
+        const ma60Series = chart.addSeries(LightweightCharts.LineSeries, {{
             color: '#29b6f6',
             lineWidth: 2,
             title: 'MA60'
@@ -1265,7 +1286,7 @@ class InstitutionalChartEngine:
         ma60Series.setData(ma60Data);
 
         // 4.5. 事件錨定 AVWAP 軌道 (黃金色 #f59e0b) 與 ±1σ 通道
-        const avwapSeries = chart.addLineSeries({{
+        const avwapSeries = chart.addSeries(LightweightCharts.LineSeries, {{
             color: '#f59e0b',
             lineWidth: 2,
             title: 'AVWAP',
@@ -1273,7 +1294,7 @@ class InstitutionalChartEngine:
         }});
         avwapSeries.setData(avwapData);
 
-        const avwapUpperSeries = chart.addLineSeries({{
+        const avwapUpperSeries = chart.addSeries(LightweightCharts.LineSeries, {{
             color: 'rgba(245, 158, 11, 0.45)',
             lineWidth: 1,
             lineStyle: LightweightCharts.LineStyle.Dashed,
@@ -1282,7 +1303,7 @@ class InstitutionalChartEngine:
         }});
         avwapUpperSeries.setData(avwapUpperData);
 
-        const avwapLowerSeries = chart.addLineSeries({{
+        const avwapLowerSeries = chart.addSeries(LightweightCharts.LineSeries, {{
             color: 'rgba(245, 158, 11, 0.45)',
             lineWidth: 1,
             lineStyle: LightweightCharts.LineStyle.Dashed,
@@ -1292,7 +1313,7 @@ class InstitutionalChartEngine:
         avwapLowerSeries.setData(avwapLowerData);
 
         // 4.6. 微觀訂單流 CVD 序列 (置底副圖 翡翠綠)
-        const cvdSeries = chart.addLineSeries({{
+        const cvdSeries = chart.addSeries(LightweightCharts.LineSeries, {{
             color: '#00e676',
             lineWidth: 1.5,
             priceScaleId: 'cvd_scale',
@@ -1305,7 +1326,7 @@ class InstitutionalChartEngine:
         cvdSeries.setData(cvdData);
 
         // 5. 動能指標 (MACD & RSI)
-        const macdHistSeries = chart.addHistogramSeries({{
+        const macdHistSeries = chart.addSeries(LightweightCharts.HistogramSeries, {{
             priceScaleId: 'macd_scale',
             visible: false
         }});
@@ -1314,7 +1335,7 @@ class InstitutionalChartEngine:
         }});
         macdHistSeries.setData(macdHistData);
 
-        const difSeries = chart.addLineSeries({{
+        const difSeries = chart.addSeries(LightweightCharts.LineSeries, {{
             color: '#ffd54f',
             lineWidth: 1.5,
             priceScaleId: 'macd_scale',
@@ -1323,7 +1344,7 @@ class InstitutionalChartEngine:
         }});
         difSeries.setData(difData);
 
-        const deaSeries = chart.addLineSeries({{
+        const deaSeries = chart.addSeries(LightweightCharts.LineSeries, {{
             color: '#ba68c8',
             lineWidth: 1.5,
             priceScaleId: 'macd_scale',
@@ -1332,7 +1353,7 @@ class InstitutionalChartEngine:
         }});
         deaSeries.setData(deaData);
 
-        const rsiSeries = chart.addLineSeries({{
+        const rsiSeries = chart.addSeries(LightweightCharts.LineSeries, {{
             color: '#ab47bc',
             lineWidth: 1.5,
             priceScaleId: 'rsi_scale',
@@ -1664,19 +1685,24 @@ class InstitutionalChartEngine:
             }}
         }}
 
-        // 10. 前端一鍵導出 4K 出版級超高清 PNG (無需後端伺服器運算)
+        // 10. 前端一鍵導出完整含軸標籤高解析 PNG (使用 TradingView v5 takeScreenshot API)
         function export4KChart() {{
-            const tvCanvas = container.querySelector('canvas');
+            const tvCanvas = (typeof chart.takeScreenshot === 'function')
+                ? chart.takeScreenshot()
+                : container.querySelector('canvas');
             if (!tvCanvas) return;
             const exportCanvas = document.createElement('canvas');
             exportCanvas.width = tvCanvas.width;
             exportCanvas.height = tvCanvas.height;
             const eCtx = exportCanvas.getContext('2d');
             eCtx.drawImage(tvCanvas, 0, 0);
-            eCtx.drawImage(overlayCanvas, 0, 0);
+            if (overlayCanvas && overlayCanvas.width > 0 && overlayCanvas.height > 0) {{
+                eCtx.drawImage(overlayCanvas, 0, 0, exportCanvas.width, exportCanvas.height);
+            }}
 
             const a = document.createElement('a');
-            a.download = `{symbol_name}_TradingView_4K_${{new Date().toISOString().slice(0,10)}}.png`;
+            const safePrefix = {json.dumps(str(symbol_name))}.replace(/[^0-9A-Za-z_\\u4e00-\\u9fff-]/g, '_');
+            a.download = `${{safePrefix}}_TradingView_${{new Date().toISOString().slice(0,10)}}.png`;
             a.href = exportCanvas.toDataURL('image/png');
             a.click();
         }}
@@ -1693,8 +1719,10 @@ class InstitutionalChartEngine:
     </script>
 </body>
 </html>"""
-        with open(html_path, "w", encoding="utf-8") as f:
+        tmp_html = f"{html_path}.{os.getpid()}.{threading.get_ident()}.tmp.html"
+        with open(tmp_html, "w", encoding="utf-8") as f:
             f.write(html_content)
+        os.replace(tmp_html, html_path)
         print(f"[ChartEngine] TradingView v5.2 全息互動式交易終端已產出: {html_path}")
         return html_path
 

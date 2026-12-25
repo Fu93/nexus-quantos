@@ -23,6 +23,7 @@ import sys
 import time
 import math
 import logging
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 
@@ -385,10 +386,11 @@ class PartitionedLakehouseEngine:
             date_params_daily: List[Any] = [clean_code]
             date_params_trades: List[Any] = [clean_code]
             if lookback_days_i > 0:
-                date_clause_daily = "AND trade_date >= date('now', ?)"
-                date_clause_trades = "AND trade_date >= date('now', ?)"
-                date_params_daily.append(f"-{lookback_days_i} days")
-                date_params_trades.append(f"-{lookback_days_i} days")
+                cutoff_iso = (datetime.now() - timedelta(days=lookback_days_i)).strftime("%Y-%m-%d")
+                date_clause_daily = "AND trade_date >= ?"
+                date_clause_trades = "AND trade_date >= ?"
+                date_params_daily.append(cutoff_iso)
+                date_params_trades.append(cutoff_iso)
 
             brokers = []
             if "broker_branch_daily" in tables:

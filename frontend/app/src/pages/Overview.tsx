@@ -347,12 +347,15 @@ export default function Overview() {
                   {signals.slice(0, 5).map((s, idx) => {
                     const code = s.stock_id.trim().split(/\s+/)[0];
                     const c = s.confidence_effective ?? s.confidence;
-                    const dir = s.short === 1 ? '空' : s.short === 0 ? '多' : '--';
+                    const du = (s.direction || '').toUpperCase();
+                    const isLong = du === 'LONG' || (!du && s.short === 1);
+                    const isShort = du === 'SHORT' || (!du && s.short === -1);
+                    const dir = isShort ? '空' : isLong ? '多' : '--';
                     return (
                       <tr key={`${s.stock_id}-${idx}`}>
                         <td className="ticker">{s.stock_id}</td>
                         <td>
-                          <span className={`badge${s.short === 0 ? ' long' : s.short === 1 ? ' short' : ''}`}>
+                          <span className={`badge${isLong ? ' long' : isShort ? ' short' : ''}`}>
                             {dir}
                           </span>
                         </td>

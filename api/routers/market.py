@@ -7,6 +7,7 @@ Zero-emoji compliant.
 import time
 import asyncio
 import threading
+import weakref
 import logging
 from fastapi import APIRouter
 
@@ -15,9 +16,20 @@ router = APIRouter(tags=["market"])
 
 _OVERVIEW_CACHE: dict = {"ts": 0.0, "data": None}
 _OVERVIEW_LOCK = threading.Lock()
+_OVERVIEW_ASYNC_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
 _OVERVIEW_BG_STARTED = threading.Event()
 _OVERVIEW_TTL = 60
 _OVERVIEW_BG_SEC = 15
+
+
+def _get_overview_async_lock() -> asyncio.Lock:
+    """為當前執行中的 event loop 取得專屬 asyncio.Lock（避免跨執行緒死鎖）。"""
+    loop = asyncio.get_running_loop()
+    lock = _OVERVIEW_ASYNC_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _OVERVIEW_ASYNC_LOCKS[loop] = lock
+    return lock
 
 
 def get_live_taiex():
@@ -152,14 +164,18 @@ async def get_realtime_market():
 @router.get("/api/overview")
 async def get_overview():
     _now = time.time()
-    if _OVERVIEW_CACHE["data"] is not None and (_now - _OVERVIEW_CACHE["ts"]) < _OVERVIEW_TTL:
-        return _OVERVIEW_CACHE["data"]
     with _OVERVIEW_LOCK:
-        if _OVERVIEW_CACHE["data"] is not None and (time.time() - _OVERVIEW_CACHE["ts"]) < _OVERVIEW_TTL:
+        if _OVERVIEW_CACHE["data"] is not None and (_now - _OVERVIEW_CACHE["ts"]) < _OVERVIEW_TTL:
             return _OVERVIEW_CACHE["data"]
+    # 使用 asyncio.Lock 防護併發冷啟動，絕不跨越 await 持有同步 threading.Lock
+    async with _get_overview_async_lock():
+        with _OVERVIEW_LOCK:
+            if _OVERVIEW_CACHE["data"] is not None and (time.time() - _OVERVIEW_CACHE["ts"]) < _OVERVIEW_TTL:
+                return _OVERVIEW_CACHE["data"]
         result = await asyncio.to_thread(_compute_overview)
-        _OVERVIEW_CACHE["ts"] = time.time()
-        _OVERVIEW_CACHE["data"] = result
+        with _OVERVIEW_LOCK:
+            _OVERVIEW_CACHE["ts"] = time.time()
+            _OVERVIEW_CACHE["data"] = result
     return result
 
 

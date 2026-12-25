@@ -92,7 +92,9 @@ export interface Signal {
   stock_id: string;
   confidence?: number;
   confidence_effective?: number;
-  /** 1 = 空、0 = 多、null = 方向未知（不得再以 0 冒充多頭） */
+  /** 權威方向欄位：'LONG' | 'SHORT' | 'NEUTRAL' | null */
+  direction?: string | null;
+  /** 生產掃描器語義：+1 = 短線多、-1 = 短線空、0 = 中立、null = 未知 */
   short?: number | null;
   /** null = 卡片沒有該維度／分數不是數值 */
   valuation_position?: string | null;

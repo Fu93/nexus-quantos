@@ -32,8 +32,9 @@ def serve_asset(file_path: str):
     asset_dir = dist_dir / "assets"
     if not asset_dir.is_dir():
         return Response("Not Found", status_code=404)
-    target = (asset_dir / file_path).resolve()
-    if not str(target).startswith(str(asset_dir.resolve())):
+    asset_root = asset_dir.resolve()
+    target = (asset_root / file_path).resolve()
+    if not target.is_relative_to(asset_root):
         return Response("Forbidden", status_code=403)
     if not target.is_file():
         return Response("Not Found", status_code=404)
@@ -103,10 +104,13 @@ def serve_index():
 SPA_ROUTES = [
     "/signals",
     "/charts",
+    "/research",
+    "/ops",
     "/performance",
     "/strat-health",
     "/execution",
     "/command",
+    "/health",
     "/walkforward",
     "/factors",
 ]

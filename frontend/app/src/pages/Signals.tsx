@@ -46,8 +46,18 @@ function SignalRow({
       : typeof sig.confidence === 'number' && Number.isFinite(sig.confidence)
         ? sig.confidence
         : null;
-  // short 欄位語義：1=做空, 0=做多, null=未取得（後端已不再以 0 冒充多頭）。
-  const direction = sig.short === 1 ? 'short' : sig.short === 0 ? 'long' : null;
+  // 優先使用後端正規化 direction ('LONG' | 'SHORT')；fallback 依生產掃描器語義 (+1=多, -1=空)
+  const dirUpper = (sig.direction || '').toUpperCase();
+  const direction =
+    dirUpper === 'LONG'
+      ? 'long'
+      : dirUpper === 'SHORT'
+        ? 'short'
+        : sig.short === -1
+          ? 'short'
+          : sig.short === 1
+            ? 'long'
+            : null;
   const details = sig.signal_details || {};
   // 缺分數就是未知：不得用 75（或 0 / alpha 分數）冒充真分數。
   const fundScore =
@@ -91,7 +101,7 @@ function SignalRow({
           {direction === null ? (
             <span className="badge" style={{ color: 'var(--text-dim)' }}>未取得</span>
           ) : (
-            <span className={`badge${direction === 'long' ? ' long' : ''}`}>
+            <span className={`badge${direction === 'long' ? ' long' : ' short'}`}>
               {direction === 'long' ? '多' : '空'}
             </span>
           )}
@@ -218,7 +228,12 @@ export default function Signals() {
         case 'close': return s.signal_details?.close ?? null;
         case 'confidence': return s.confidence_effective ?? s.confidence ?? null;
         case 'valuation': return s.valuation_position ?? null;
-        case 'direction': return s.short ?? null;
+        case 'direction': {
+          const du = (s.direction || '').toUpperCase();
+          if (du === 'LONG') return 1;
+          if (du === 'SHORT') return -1;
+          return s.short ?? null;
+        }
       }
     };
     list.sort((a, b) => {

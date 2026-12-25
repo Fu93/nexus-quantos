@@ -127,7 +127,8 @@ def _load_latest_short_signals():
                         "score": score,
                         "confidence": real_conf,
                         "confidence_effective": real_conf,
-                        "short": 1 if is_short else 0,
+                        "direction": "SHORT" if is_short else "LONG",
+                        "short": -1 if is_short else 1,
                         "tech_reason": f"量化多因子精選 ({c.get('track_type', 'ALPHA')})",
                         "valuation_position": str(val_score),
                         "signal_details": {
@@ -212,6 +213,17 @@ def _load_latest_short_signals():
     for _, r in df.iterrows():
         short_raw = _finite_float_or_none(r.get("short"))
         short_val = int(short_raw) if short_raw is not None else None
+        mid_raw = _finite_float_or_none(r.get("mid"))
+        long_raw = _finite_float_or_none(r.get("long"))
+        dir_raw = _clean_str_or_empty(r.get("direction")).upper()
+        if dir_raw in ("LONG", "SHORT", "NEUTRAL"):
+            direction_val = dir_raw
+        elif short_val == -1 or (mid_raw is not None and mid_raw < 0) or (long_raw is not None and long_raw < 0):
+            direction_val = "SHORT"
+        elif short_val == 1 or (mid_raw is not None and mid_raw > 0) or (long_raw is not None and long_raw > 0):
+            direction_val = "LONG"
+        else:
+            direction_val = None
         fund_score = _finite_float_or_none(r.get("fund_score"))
         if fund_score is None:
             fund_score = _finite_float_or_none(r.get("score"))
@@ -233,6 +245,7 @@ def _load_latest_short_signals():
             "score": fund_score,
             "confidence": conf_val,
             "confidence_effective": conf_eff_val,
+            "direction": direction_val,
             "short": short_val,
             "tech_reason": tech_reason,
             "valuation_position": val_pos,
@@ -274,7 +287,24 @@ def _run_scan_with_timeout(timeout_sec: int = 120):
             result = generate_signals(ignore_regime=True)
             if result is None:
                 raise RuntimeError("generate_signals returned None")
-            box["signals"] = result
+            normalized = []
+            for item in result:
+                if isinstance(item, dict):
+                    row = dict(item)
+                    if "direction" not in row or row["direction"] not in ("LONG", "SHORT", "NEUTRAL"):
+                        s_v = row.get("short")
+                        m_v = row.get("mid")
+                        l_v = row.get("long")
+                        if s_v == -1 or (m_v is not None and float(m_v) < 0) or (l_v is not None and float(l_v) < 0):
+                            row["direction"] = "SHORT"
+                        elif s_v == 1 or (m_v is not None and float(m_v) > 0) or (l_v is not None and float(l_v) > 0):
+                            row["direction"] = "LONG"
+                        else:
+                            row["direction"] = None
+                    normalized.append(row)
+                else:
+                    normalized.append(item)
+            box["signals"] = normalized
         except Exception as exc:
             box["signals"] = []
             box["error"] = f"{type(exc).__name__}: {exc}"
