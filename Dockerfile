@@ -11,7 +11,7 @@
 # ------------------------------------------------------------------------------
 # Stage 1: 前端靜態資源構建
 # ------------------------------------------------------------------------------
-FROM node:20-alpine AS frontend-builder
+FROM node:22-alpine AS frontend-builder
 # vite.config.ts outputs to ../dist; building in /build/app places bundle at /build/dist
 WORKDIR /build/app
 

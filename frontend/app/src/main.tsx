@@ -1,17 +1,17 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { HashRouter } from 'react-router-dom';
+import { BrowserRouter } from 'react-router-dom';
 import { DataProvider } from './store/DataProvider';
 import App from './App';
 import './styles/global.css';
 
-// HashRouter：FastAPI 僅在 / 提供靜態檔，hash 路由可無需伺服器 fallback 直接深層連結
+// BrowserRouter：與 FastAPI views.py SPA_ROUTES 完整對齊，支援乾淨深層連結 (/signals, /charts, /research, /ops)
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <HashRouter>
+    <BrowserRouter>
       <DataProvider>
         <App />
       </DataProvider>
-    </HashRouter>
+    </BrowserRouter>
   </StrictMode>,
 );

@@ -84,7 +84,7 @@ EXEMPT_PATHS: FrozenSet[str] = frozenset({
 })
 
 #: 靜態資源前綴（前端 build 產物），不需認證
-EXEMPT_PREFIXES = ("/assets/", "/charts/", "/reports/", "/static/")
+EXEMPT_PREFIXES = ("/assets/", "/charts/", "/media/charts/", "/reports/", "/static/")
 
 
 class ApiBindRefused(RuntimeError):

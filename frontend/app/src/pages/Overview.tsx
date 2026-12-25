@@ -6,9 +6,11 @@ import { Card, SummaryLine } from '../components/primitives';
 import CountUp from '../components/CountUp';
 import EChart from '../components/EChart';
 import { useTheme, getChartThemeColors } from '../theme/useTheme';
+import { useLocale } from '../i18n/useLocale';
 
 function TrustBanner() {
   const { problems, ok, unknown, circuitBreakerTriggered, demoMode } = useTrustState();
+  const { t } = useLocale();
   // 凍結官方示範快照模式：以冷靜資訊列誠實呈現歷史壓測狀態，而非誤報實盤故障
   if (demoMode.isDemo && ok && !unknown) {
     return (
@@ -21,12 +23,21 @@ function TrustBanner() {
       >
         <span className="dot" style={{ background: '#38bdf8' }} />
         <span className="txt">
-          <b>官方凍結示範快照（DEMO SNAPSHOT · AS OF {demoMode.asOfDate || 'FROZEN'}）</b>
+          <b>
+            {t(
+              `官方凍結示範快照（DEMO SNAPSHOT · AS OF ${demoMode.asOfDate || 'FROZEN'}）`,
+              `FROZEN OFFICIAL DEMO SNAPSHOT (AS OF ${demoMode.asOfDate || 'FROZEN'})`,
+            )}
+          </b>
           {' — '}
-          真實 TWSE 歷史行情與引擎實算輸出
-          {circuitBreakerTriggered
-            ? '；此區間含 TAIEX 空頭回撤壓測，DecayMonitor 與 0% 空頭曝險防線已真實觸發。'
-            : '；執行 scripts/seed_demo_snapshot.py --clean 可切換回實盤冷啟動模式。'}
+          {t(
+            circuitBreakerTriggered
+              ? '真實 TWSE 歷史行情與引擎實算輸出；此區間含 TAIEX 空頭回撤壓測，DecayMonitor 與 0% 空頭曝險防線已真實觸發。'
+              : '真實 TWSE 歷史行情與引擎實算輸出；執行 scripts/seed_demo_snapshot.py --clean 可切換回實盤冷啟動模式。',
+            circuitBreakerTriggered
+              ? 'Real historical TWSE bars & authentic engine outputs; includes Oct-Dec 2026 bear drawdown stress test with DecayMonitor & 0% bear exposure guardrails active.'
+              : 'Real historical TWSE bars & authentic engine outputs; run scripts/seed_demo_snapshot.py --clean for live cold-start mode.',
+          )}
         </span>
       </div>
     );
@@ -38,9 +49,12 @@ function TrustBanner() {
       <div className="trust-banner">
         <span className="dot" style={{ background: 'var(--warn)' }} />
         <span className="txt">
-          <b>策略衰減保護已啟動（DecayMonitor）</b>
+          <b>{t('策略衰減保護已啟動（DecayMonitor）', 'Strategy Decay Protection Active (DecayMonitor)')}</b>
           {' — '}
-          系統與官方資料鏈運作正常，滾動 20T Sharpe / 勝率低於門檻，已觸發風控防線。
+          {t(
+            '系統與官方資料鏈運作正常，滾動 20T Sharpe / 勝率低於門檻，已觸發風控防線。',
+            'Infrastructure & official data chain healthy; rolling 20-trade Sharpe/win-rate breached guardrail threshold.',
+          )}
         </span>
       </div>
     );
@@ -49,7 +63,7 @@ function TrustBanner() {
     <div className="trust-banner">
       <span className="dot" style={{ background: unknown ? 'var(--warn)' : 'var(--bad)' }} />
       <span className="txt">
-        <b>{unknown ? '系統狀態未知' : '系統需注意'}</b>
+        <b>{unknown ? t('系統狀態未知', 'System Status Unknown') : t('系統需注意', 'System Attention Required')}</b>
         {' — '}
         {problems.join('；')}。
       </span>
@@ -82,6 +96,7 @@ export default function Overview() {
   const rt = useRealtimeMarket();
   const navigate = useNavigate();
   const { theme } = useTheme();
+  const { t } = useLocale();
   const colors = useMemo(() => getChartThemeColors(theme), [theme]);
 
   const twseClose = rt?.data?.index != null ? rt.data.index : data.overview?.twse_close;
@@ -227,7 +242,7 @@ export default function Overview() {
       {/* Row 1: 高密度單列量化指標帶（取代 3 塊空曠大卡片） */}
       <div className="desk-strip">
         <div className="desk-cell">
-          <div className="desk-label">TAIEX 加權指數</div>
+          <div className="desk-label">{t('TAIEX 加權指數', 'TAIEX BENCHMARK')}</div>
           <div className="desk-val-row">
             <span className="desk-val">
               {loading ? (
@@ -251,10 +266,10 @@ export default function Overview() {
         </div>
 
         <div className="desk-cell">
-          <div className="desk-label">策略建議曝險水位</div>
+          <div className="desk-label">{t('策略建議曝險水位', 'RECOMMENDED EXPOSURE')}</div>
           <div className="desk-val-row">
             <span className="desk-val">{loading ? '--' : exposure != null ? `${exposure}%` : '--'}</span>
-            <span className="desk-sub">空 0% · 中 50% · 多 100%</span>
+            <span className="desk-sub">{t('空 0% · 中 50% · 多 100%', 'Bear 0% · Neutral 50% · Bull 100%')}</span>
           </div>
           <div
             className="exposure-bar"
@@ -273,20 +288,20 @@ export default function Overview() {
         </div>
 
         <div className="desk-cell">
-          <div className="desk-label">今日掃描訊號</div>
+          <div className="desk-label">{t('今日掃描訊號', 'ACTIVE SIGNALS')}</div>
           <div className="desk-val-row">
             <span className="desk-val">
               {loading ? '--' : signals ? `${signals.length}` : '--'}
             </span>
-            <span className="desk-sub">檔通過門檻</span>
+            <span className="desk-sub">{t('檔通過門檻', 'passed gate')}</span>
           </div>
           <div className="desk-sub">
-            平均信心：{loading ? '...' : sumConf != null ? `${sumConf.toFixed(1)} 分` : '未取得'}
+            {t('平均信心：', 'Avg Conf: ')}{loading ? '...' : sumConf != null ? `${sumConf.toFixed(1)} ${t('分', 'pts')}` : t('未取得', 'N/A')}
           </div>
         </div>
 
         <div className="desk-cell">
-          <div className="desk-label">動態部位與斷路器</div>
+          <div className="desk-label">{t('動態部位與斷路器', 'DYNAMIC SIZING & GUARD')}</div>
           <div className="desk-val-row">
             <span
               className="desk-val"
@@ -517,13 +532,13 @@ export default function Overview() {
             vClass={data.health?.data_health?.fundamentals?.status === 'ok' ? 'var(--ok)' : 'var(--warn)'}
           />
           <SummaryLine
-            k="ML 引擎 / 排程"
+            k={t('ML 引擎 / 排程', 'ML Engine / Schedules')}
             v={`${data.health?.ml_model_status ?? '...'} · ${
               data.schedules == null
-                ? '查詢排程中'
+                ? t('按需載入（系統維運）', 'On-demand (System Ops)')
                 : data.schedules.length > 0
-                  ? `${data.schedules.length} 項已註冊`
-                  : '手動模式'
+                  ? t(`${data.schedules.length} 項已註冊`, `${data.schedules.length} registered`)
+                  : t('手動模式', 'Manual mode')
             }`}
             vClass={data.health?.ml_model_status === 'Loaded' ? 'var(--ok)' : 'var(--warn)'}
           />

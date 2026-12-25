@@ -1,9 +1,31 @@
-import * as echarts from 'echarts';
+import * as echarts from 'echarts/core';
+import { LineChart, PieChart } from 'echarts/charts';
+import {
+  AxisPointerComponent,
+  GridComponent,
+  LegendComponent,
+  LegendScrollComponent,
+  TooltipComponent,
+} from 'echarts/components';
+import { CanvasRenderer } from 'echarts/renderers';
+import type { EChartsOption } from 'echarts';
 import { useEffect, useRef } from 'react';
 import { useTheme } from '../theme/useTheme';
 
+// 按需註冊本 SPA 實際使用之圖表與元件，避免全量載入 22 種圖表與 SVG 渲染器（chunk 瘦身 >50%）
+echarts.use([
+  LineChart,
+  PieChart,
+  GridComponent,
+  TooltipComponent,
+  LegendComponent,
+  LegendScrollComponent,
+  AxisPointerComponent,
+  CanvasRenderer,
+]);
+
 interface EChartProps {
-  option: echarts.EChartsOption;
+  option: EChartsOption;
   /** 容器高度：數字 px 或 CSS 字串；預設 260 */
   height?: number | string;
   className?: string;
@@ -30,7 +52,7 @@ export default function EChart({ option, height = 260, className }: EChartProps)
     const chart = echarts.init(el, themeName);
     chartRef.current = chart;
     if (option) {
-      chart.setOption(option, true);
+      chart.setOption(option as echarts.EChartsCoreOption, true);
     }
 
     const ro = new ResizeObserver(() => chart.resize());
@@ -45,7 +67,7 @@ export default function EChart({ option, height = 260, className }: EChartProps)
 
   // option 變更時套用（不重建 instance，保留互動狀態）
   useEffect(() => {
-    chartRef.current?.setOption(option, true);
+    chartRef.current?.setOption(option as echarts.EChartsCoreOption, true);
   }, [option]);
 
   return (

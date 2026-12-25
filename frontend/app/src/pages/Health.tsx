@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { useData } from '../store/DataProvider';
 import { Card, SectionHead } from '../components/primitives';
 import type { DataHealthComponent } from '../api/types';
@@ -48,7 +49,10 @@ function pulseToken(h?: any): { cls: string; label: string } {
 }
 
 export default function Health() {
-  const { data } = useData();
+  const { data, ensureSlice } = useData();
+  useEffect(() => {
+    ensureSlice('schedules');
+  }, [ensureSlice]);
   const h = data.health;
   const pt = pulseToken(h);
 

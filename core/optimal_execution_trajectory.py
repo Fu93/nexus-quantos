@@ -340,14 +340,16 @@ class OptimalExecutionTrajectoryEngine:
 
         side_sign = 1.0 if side_clean == "BUY" else -1.0
 
+        # Pre-compute continuous HJB trajectory and enforce exact integer Hamilton largest-remainder conservation
+        raw_trades: List[float] = []
+        sim_rem = X0
         for j in range(1, N + 1):
             t_j = j * tau
             if j == N:
-                x_j = 0.0
+                x_target = 0.0
             else:
                 if risk_aversion <= 1e-9 or (kappa * T) < 1e-6:
-                    # Linear TWAP limit
-                    x_j = X0 * (1.0 - t_j / T)
+                    x_target = X0 * (1.0 - t_j / T)
                 else:
                     A = kappa * (T - t_j)
                     B = kappa * T
@@ -357,12 +359,28 @@ class OptimalExecutionTrajectoryEngine:
                         exp_2A = math.exp(-2.0 * A) if A < 30.0 else 0.0
                         exp_2B = math.exp(-2.0 * B) if B < 30.0 else 0.0
                         ratio = math.exp(-kappa * t_j) * (1.0 - exp_2A) / max(1e-12, 1.0 - exp_2B)
-                    x_j = X0 * max(0.0, min(1.0, ratio))
-                x_j = max(0.0, min(remaining_shares, x_j))
+                    x_target = X0 * max(0.0, min(1.0, ratio))
+                x_target = max(0.0, min(sim_rem, x_target))
+            raw_trades.append(max(0.0, sim_rem - x_target))
+            sim_rem = x_target
 
-            n_j = remaining_shares - x_j
-            if n_j < 0:
-                n_j = 0.0
+        if abs(X0 - round(X0)) < 1e-6:
+            target_int = int(round(X0))
+            floors = [int(math.floor(v)) for v in raw_trades]
+            rem_int = target_int - sum(floors)
+            order_idx = sorted(range(N), key=lambda i: (raw_trades[i] - floors[i]), reverse=True)
+            for idx in order_idx[:max(0, rem_int)]:
+                floors[idx] += 1
+            alloc_trades: List[float] = [float(v) for v in floors]
+        else:
+            alloc_trades = raw_trades
+
+        for j in range(1, N + 1):
+            t_j = j * tau
+            n_j = alloc_trades[j - 1]
+            x_j = max(0.0, remaining_shares - n_j)
+            if j == N:
+                x_j = 0.0
             remaining_shares = x_j
             cumulative_traded += n_j
 

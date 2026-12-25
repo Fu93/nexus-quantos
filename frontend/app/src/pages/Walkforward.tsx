@@ -1,8 +1,12 @@
+import { useEffect } from 'react';
 import { useData } from '../store/DataProvider';
 import { Card, SectionHead } from '../components/primitives';
 
 export default function Walkforward() {
-  const { data } = useData();
+  const { data, ensureSlice } = useData();
+  useEffect(() => {
+    ensureSlice('walkforward');
+  }, [ensureSlice]);
   const wf = data.walkforward;
 
   if (!wf) {

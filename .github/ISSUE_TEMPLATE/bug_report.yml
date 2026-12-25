@@ -1,0 +1,34 @@
+name: Bug Report
+description: Report a quantitative invariant violation, security issue, or UI/API defect
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Defect Summary
+      description: Clear description of the observed vs expected behavior.
+    validations:
+      required: true
+  - type: dropdown
+    id: domain
+    attributes:
+      label: Affected Subsystem
+      options:
+        - "OMS / Risk Gate / Cash Conservation"
+        - "Backtest / PIT / Walk-Forward"
+        - "Portfolio Optimizer / Risk / Arbitrage"
+        - "FastAPI / Auth / Streams / Terminal"
+        - "React 19 Command Center / 2K Chart Studio"
+        - "Docker / CI / Packaging"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproduction Steps
+      placeholder: |
+        1. Commit SHA / OS / Python version
+        2. Exact command or API request
+        3. Observed output or stack trace
+    validations:
+      required: true

@@ -1,15 +1,17 @@
 # Nexus QuantOS
 
-**A Fail-Closed Quantitative Research, Multi-Asset OMS & Institutional Terminal Platform (Taiwan Equities, Derivatives & Crypto)**
+**English** | [繁體中文](README.zh-TW.md)
 
-*台股、期權與加密貨幣跨市場量化研究、機構級 OMS 風控守恆與彭博風格四格終端平台*
+**A Market-Agnostic, Fail-Closed Quantitative Research, Multi-Asset OMS & Institutional Terminal Platform**  
+*(Reference implementation calibrated to TWSE / TPEx / TAIFEX statutory microstructure & crypto perpetuals)*
 
 [![CI](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml/badge.svg)](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml)
 ![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
 ![DuckDB + Polars](https://img.shields.io/badge/Lakehouse-DuckDB%20%2B%20Polars-FFF000?logo=duckdb&logoColor=black)
 ![React 19 + TS](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TS%205.8-61DAFB?logo=react&logoColor=black)
-![Offline Tests](https://img.shields.io/badge/Tests-1%2C120%2B%20Offline%20Passing-brightgreen)
+![Offline Tests](https://img.shields.io/badge/Tests-1%2C130%2B%20Offline%20Passing-brightgreen)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Fu93/nexus-quantos/blob/main/examples/nexus_quantos_tour.ipynb)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 
 ---
@@ -26,8 +28,8 @@ Zero-CDN, runtime Zod-validated 6-hub institutional cockpit (`Overview`, `Signal
 
 ![Nexus QuantOS React 19 Command Center](docs/assets/command_center_preview.png)
 
-### 3. Dual-Track 2K Quantitative Chart Studio (`core/chart_engine.py` · `/#/charts` · `<TICKER> 2K`)
-Integrated directly into both the React 19 Command Center (`/#/charts`) and Bloomberg Terminal Tile 1 (`2330 2K` `<GO>`), rendering `~2K High-DPI (~2460 x 1460 px)` 3-panel PNGs alongside 100% offline TradingView v5.2 interactive HTML5 dashboards:
+### 3. Dual-Track 2K Quantitative Chart Studio (`core/chart_engine.py` · `/charts` · `<TICKER> 2K`)
+Integrated directly into both the React 19 Command Center (`/charts`, with `EN / 繁中` toggle via `?lang=en`) and Bloomberg Terminal Tile 1 (`2330 2K` `<GO>`), rendering `~2K High-DPI (~2460 x 1460 px)` 3-panel PNGs alongside 100% offline TradingView v5.2 interactive HTML5 dashboards:
 
 ![Nexus QuantOS 2K Chart Studio](docs/assets/chart_studio_preview.png)
 
@@ -72,6 +74,7 @@ flowchart LR
 ```
 
 Deep-dive engineering documentation:
+- [Reproducible Quantitative Benchmark Report](docs/BENCHMARK_REPORT.md) · [Interactive Colab Tour](examples/nexus_quantos_tour.ipynb)
 - [System Architecture](docs/ARCHITECTURE.md) · [Quantitative & Engineering Invariants](docs/INVARIANTS.md)
 - [Operations & Deployment Guide](docs/OPERATIONS.md) · [Database Schema](docs/db_schema.md)
 - [Security Policy](SECURITY.md) · [Contributing Guide](CONTRIBUTING.md) · [Academic Citations](CITATION.cff) · [Changelog](CHANGELOG.md)

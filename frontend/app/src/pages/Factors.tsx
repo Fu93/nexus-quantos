@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useData } from '../store/DataProvider';
 import { Card, SectionHead, SummaryLine } from '../components/primitives';
 import EChart from '../components/EChart';
@@ -22,7 +22,10 @@ const FACTOR_COLORS = [
 ];
 
 export default function Factors() {
-  const { data } = useData();
+  const { data, ensureSlice } = useData();
+  useEffect(() => {
+    ensureSlice('factorExposure');
+  }, [ensureSlice]);
   const { theme } = useTheme();
   const colors = useMemo(() => getChartThemeColors(theme), [theme]);
   const f = data.factors;

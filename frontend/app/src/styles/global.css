@@ -70,35 +70,36 @@
   --text-mid:      #525c6a;
   --text-dim:      #57606a;
 
-  --gold:          #c27803;
-  --gold-dim:      #e09a24;
+  --gold:          #9a5b00;
+  --gold-dim:      #b46b09;
 
-  --amber-terminal:#c27803;
-  --amber-bright:  #a16207;
-  --cyan-terminal: #0284c7;
+  --amber-terminal:#9a5b00;
+  --amber-bright:  #7c4600;
+  --cyan-terminal: #0369a1;
 
-  --gain:          #d32f2f;
-  --gain-bg:       rgba(211,47,47,0.10);
-  --loss:          #2f9e5b;
-  --loss-bg:       rgba(47,158,91,0.10);
+  --gain:          #c62828;
+  --gain-bg:       rgba(198,40,40,0.10);
+  --loss:          #15803d;
+  --loss-bg:       rgba(21,128,61,0.10);
 
-  --ok:            #2f9e5b;
-  --ok-bg:         rgba(47,158,91,0.10);
-  --bad:           #d32f2f;
-  --bad-bg:        rgba(211,47,47,0.10);
+  --ok:            #15803d;
+  --ok-bg:         rgba(21,128,61,0.10);
+  --bad:           #c62828;
+  --bad-bg:        rgba(198,40,40,0.10);
 
-  --action-buy:    #2563eb;
-  --action-buy-bg: rgba(37,99,235,0.10);
-  --action-stop:   #d32f2f;
-  --action-target: #7c3aed;
+  --action-buy:    #1d4ed8;
+  --action-buy-bg: rgba(29,78,216,0.10);
+  --action-stop:   #c62828;
+  --action-target: #6d28d9;
 
-  --warn:          #d97706;
-  --warn-bg:       rgba(217,119,6,0.10);
-  --crit:          #d32f2f;
+  --warn:          #b45309;
+  --warn-bg:       rgba(180,83,9,0.10);
+  --crit:          #c62828;
   --shadow-card:   0 4px 16px rgba(20,22,26,0.08);
 }
 
 * { box-sizing:border-box; margin:0; padding:0; }
+:focus-visible { outline: 2px solid var(--amber-terminal); outline-offset: 2px; border-radius: 3px; }
 html { -webkit-font-smoothing:antialiased; scroll-behavior: smooth; }
 body {
   background:var(--bg);
@@ -293,19 +294,19 @@ button { font-family:inherit; cursor:pointer; }
   padding:12px 16px;
   margin-bottom:14px;
 }
-.section-head.stale .section-title{ color:#e3b341; }
-.section-head.stale .section-sub{ color:#c9a34a; }
+.section-head.stale .section-title{ color:var(--warn); }
+.section-head.stale .section-sub{ color:var(--text-mid); }
 .stale-banner{
   display:flex; align-items:flex-start; gap:12px;
   margin-bottom:16px; padding:12px 16px;
   background:var(--warn-bg);
-  border:1px solid rgba(210,153,34,0.45);
+  border:1px solid rgba(180,83,9,0.4);
   border-left:4px solid var(--warn);
   border-radius:6px;
-  color:#d6a83c; font-size:13px; line-height:1.6;
+  color:var(--text); font-size:13px; line-height:1.6;
 }
 .stale-banner svg{ flex:none; margin-top:2px; color:var(--warn); }
-.stale-banner strong{ color:#e3b341; }
+.stale-banner strong{ color:var(--warn); }
 .stale-banner .stale-scan-date{ font-family:var(--mono); color:var(--text-bright); font-weight:600; }
 .stale-banner[hidden]{ display:none; }
 

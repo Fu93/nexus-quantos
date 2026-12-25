@@ -17,7 +17,7 @@ export default defineConfig({
         // （vendor 不變時 hash 不變），並配合頁面 lazy-load 讓首屏只載入必要代碼。
         manualChunks(id) {
           if (id.includes('node_modules')) {
-            if (id.includes('echarts')) return 'echarts';
+            if (id.includes('echarts') || id.includes('zrender')) return 'echarts';
             if (
               id.includes('react-router') ||
               id.includes('react-dom') ||

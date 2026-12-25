@@ -1,0 +1,18 @@
+name: Feature or Quantitative Enhancement
+description: Propose a new quantitative invariant, market adapter, or terminal capability
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Problem & Motivation
+      description: Explain the financial-engineering or operational gap this feature solves.
+    validations:
+      required: true
+  - type: textarea
+    id: invariants
+    attributes:
+      label: Invariants & Fail-Closed Contract
+      description: Specify how missing data, boundary capital, and statutory friction will be enforced.
+    validations:
+      required: true

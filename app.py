@@ -141,7 +141,8 @@ frontend_dir.mkdir(exist_ok=True)
 charts_dir = base_dir / "reports" / "charts"
 charts_dir.mkdir(parents=True, exist_ok=True)
 
-app.mount("/charts", StaticFiles(directory=str(charts_dir)), name="charts")
+# /media/charts 服務靜態圖檔，釋放 /charts 給 React BrowserRouter SPA
+app.mount("/media/charts", StaticFiles(directory=str(charts_dir)), name="charts")
 # /static 改由 views_router 白名單路由服務，嚴禁直接掛載整個 frontend/ 暴露 frontend/app/src 原始碼
 
 # Mount decoupled domain routers

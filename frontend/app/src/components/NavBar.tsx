@@ -1,19 +1,22 @@
 import { useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
+import { useLocale } from '../i18n/useLocale';
 
 const MAIN_TABS = [
-  { to: '/', label: '戰情總覽', matchPaths: ['/'] },
-  { to: '/signals', label: '訊號中心', matchPaths: ['/signals'] },
-  { to: '/charts', label: '2K 量化生圖', matchPaths: ['/charts'] },
-  { to: '/execution', label: '執行與配置', matchPaths: ['/execution'] },
+  { to: '/', zh: '戰情總覽', en: 'Overview', matchPaths: ['/'] },
+  { to: '/signals', zh: '訊號中心', en: 'Signals', matchPaths: ['/signals'] },
+  { to: '/charts', zh: '2K 量化生圖', en: '2K Chart Studio', matchPaths: ['/charts'] },
+  { to: '/execution', zh: '執行與配置', en: 'Execution & Alloc', matchPaths: ['/execution'] },
   {
     to: '/research',
-    label: '績效與研究',
+    zh: '績效與研究',
+    en: 'Research & Perf',
     matchPaths: ['/research', '/performance', '/strat-health', '/walkforward', '/factors'],
   },
   {
     to: '/ops',
-    label: '系統維運',
+    zh: '系統維運',
+    en: 'System Ops',
     matchPaths: ['/ops', '/command', '/health'],
   },
 ];
@@ -21,6 +24,7 @@ const MAIN_TABS = [
 export default function NavBar() {
   const [open, setOpen] = useState(false);
   const { pathname } = useLocation();
+  const { t } = useLocale();
 
   const closeOnNav = () => setOpen(false);
   const isTabActive = (matchPaths: string[]) =>
@@ -32,7 +36,7 @@ export default function NavBar() {
         {/* 漢堡按鈕 — 僅在窄螢幕顯示 */}
         <button
           className="nav-burger"
-          aria-label="切換導覽選單"
+          aria-label={t('切換導覽選單', 'Toggle Navigation Menu')}
           aria-expanded={open}
           aria-controls="nav-menu"
           onClick={() => setOpen((o) => !o)}
@@ -43,15 +47,15 @@ export default function NavBar() {
         </button>
 
         <div className="tabs">
-          {MAIN_TABS.map((t) => (
+          {MAIN_TABS.map((tab) => (
             <NavLink
-              key={t.to}
-              to={t.to}
-              end={t.to === '/'}
+              key={tab.to}
+              to={tab.to}
+              end={tab.to === '/'}
               onClick={closeOnNav}
-              className={() => `tab${isTabActive(t.matchPaths) ? ' active' : ''}`}
+              className={() => `tab${isTabActive(tab.matchPaths) ? ' active' : ''}`}
             >
-              {t.label}
+              {t(tab.zh, tab.en)}
             </NavLink>
           ))}
         </div>
@@ -67,9 +71,12 @@ export default function NavBar() {
               borderColor: 'var(--amber-terminal, #ffb000)',
               fontWeight: 600,
             }}
-            title="開啟台灣彭博工作台 (四象限盤口、主力穿透與多螢幕衛星視窗)"
+            title={t(
+              '開啟台灣彭博工作台 (四象限盤口、主力穿透與多螢幕衛星視窗)',
+              'Launch 4-Tile Institutional Terminal (Microstructure, PIT Radar & Multi-Monitor Pop-out)',
+            )}
           >
-            [彭博終端]
+            {t('[彭博終端]', '[4-Tile Terminal]')}
           </a>
         </div>
       </div>
@@ -78,16 +85,16 @@ export default function NavBar() {
       {open && (
         <div className="nav-menu" id="nav-menu">
           <div className="nav-menu-section">
-            <div className="nav-menu-title">主導覽</div>
-            {MAIN_TABS.map((t) => (
+            <div className="nav-menu-title">{t('主導覽', 'Navigation')}</div>
+            {MAIN_TABS.map((tab) => (
               <NavLink
-                key={t.to}
-                to={t.to}
-                end={t.to === '/'}
+                key={tab.to}
+                to={tab.to}
+                end={tab.to === '/'}
                 onClick={closeOnNav}
-                className={() => `nav-menu-item${isTabActive(t.matchPaths) ? ' active' : ''}`}
+                className={() => `nav-menu-item${isTabActive(tab.matchPaths) ? ' active' : ''}`}
               >
-                {t.label}
+                {t(tab.zh, tab.en)}
               </NavLink>
             ))}
             <a
@@ -97,7 +104,7 @@ export default function NavBar() {
               className="nav-menu-item"
               style={{ color: 'var(--amber-terminal, #ffb000)', fontWeight: 600 }}
             >
-              [彭博終端工作台]
+              {t('[彭博終端工作台]', '[4-Tile Terminal]')}
             </a>
           </div>
         </div>

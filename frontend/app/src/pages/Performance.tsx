@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useData } from '../store/DataProvider';
 import { Card, SectionHead } from '../components/primitives';
 import EChart from '../components/EChart';
@@ -108,14 +108,15 @@ function EquityChart({ curve }: { curve: EquityPoint[] }) {
   return <EChart option={option} height={260} />;
 }
 
-function MetricCell({ label, value, trend, trendColor }: {
+function MetricCell({ label, value, trend, trendColor, loading }: {
   label: string;
   value: React.ReactNode;
   trend?: React.ReactNode;
   trendColor?: string;
+  loading?: boolean;
 }) {
-  // value 為 '--' 時顯示 skeleton bar（載入中狀態）
-  const showSkel = typeof value === 'string' && value === '--';
+  // 僅在尚未取得任何資料（loading=true）時顯示 skeleton；空狀態誠實顯示 '--'
+  const showSkel = Boolean(loading) && typeof value === 'string' && value === '--';
   return (
     <div className="metric-cell">
       <div className="lbl">{label}</div>
@@ -126,7 +127,10 @@ function MetricCell({ label, value, trend, trendColor }: {
 }
 
 export default function Performance() {
-  const { data } = useData();
+  const { data, ensureSlice } = useData();
+  useEffect(() => {
+    ensureSlice('execStats');
+  }, [ensureSlice]);
   const perf = data.performance;
   const health = data.health;
   const execStats = data.execStats;

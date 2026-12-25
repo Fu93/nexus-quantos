@@ -76,99 +76,139 @@ export interface RefreshResult {
   failedEndpoints: string[];
 }
 
+export type LazySliceKey = 'walkforward' | 'factorExposure' | 'execStats' | 'schedules';
+
 interface DataContextValue {
   data: DataState;
   refresh: () => Promise<RefreshResult>;
+  ensureSlice: (key: LazySliceKey) => void;
 }
 
 const DataContext = createContext<DataContextValue>({
   data: EMPTY,
   refresh: async () => ({ succeededCount: 0, failedEndpoints: [] }),
+  ensureSlice: () => undefined,
 });
 
 const POLL_MS = 60_000;
+const VISIBILITY_COOLDOWN_MS = 15_000;
+const SSE_DEBOUNCE_MS = 3_000;
+const SLICE_TTL_MS = 60_000;
 
 export function DataProvider({ children }: { children: ReactNode }) {
   const [data, setData] = useState<DataState>(EMPTY);
   const mounted = useRef(true);
+  const inFlightRef = useRef<Promise<RefreshResult> | null>(null);
+  const lastFetchAtRef = useRef(0);
+  const sseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sliceFetchedAtRef = useRef<Partial<Record<LazySliceKey, number>>>({});
+  const sliceInFlightRef = useRef<Partial<Record<LazySliceKey, boolean>>>({});
+
+  // 分層懶載入：高成本研究/排程端點（150s WFO、PowerShell schedules、factor_exposure、exec_stats）
+  // 僅在進入對應分頁時按需抓取，避免首頁冷啟動 14 併發風暴。
+  const ensureSlice = useCallback((key: LazySliceKey) => {
+    const now = Date.now();
+    if (sliceInFlightRef.current[key]) return;
+    const lastTs = sliceFetchedAtRef.current[key] ?? 0;
+    if (now - lastTs < SLICE_TTL_MS) return;
+
+    sliceInFlightRef.current[key] = true;
+    const loader =
+      key === 'walkforward'
+        ? api.walkforward()
+        : key === 'factorExposure'
+          ? api.factorExposure()
+          : key === 'execStats'
+            ? api.execStats()
+            : api.schedules();
+
+    Promise.resolve(loader)
+      .then((res) => {
+        if (!mounted.current) return;
+        sliceFetchedAtRef.current[key] = Date.now();
+        if (res != null) {
+          setData((prev) => ({ ...prev, [key]: res }));
+        }
+      })
+      .catch(() => {
+        // 保留既有狀態，不中斷介面
+      })
+      .finally(() => {
+        sliceInFlightRef.current[key] = false;
+      });
+  }, []);
 
   const fetchAll = useCallback(async (): Promise<RefreshResult> => {
-    const results = await Promise.allSettled([
-      api.overview(),
-      api.signals(),
-      api.health(),
-      api.performance(),
-      api.execution(),
-      api.execStats(),
-      api.pipelineRuns(),
-      api.walkforward(),
-      api.factors(),
-      api.strategyHealth(),
-      api.factorExposure(),
-      api.schedules(),
-    ]);
-    if (!mounted.current) return { succeededCount: 0, failedEndpoints: [] };
+    if (inFlightRef.current) return inFlightRef.current;
 
-    const val = <T,>(idx: number, fallback: T): T => {
-      const r = results[idx];
-      return r && r.status === 'fulfilled' ? (r.value as T) : fallback;
-    };
+    const job = (async (): Promise<RefreshResult> => {
+      const results = await Promise.allSettled([
+        api.overview(),
+        api.signals(),
+        api.health(),
+        api.performance(),
+        api.execution(),
+        api.pipelineRuns(),
+        api.factors(),
+        api.strategyHealth(),
+      ]);
+      if (!mounted.current) return { succeededCount: 0, failedEndpoints: [] };
 
-    const overview = val(0, null);
-    const sig = val(1, { data: null, meta: null });
-    const health = val(2, null);
-    const perf = val(3, null);
-    const exec = val(4, null);
-    const execStats = val(5, null);
-    const pipelineRuns = val(6, null);
-    const wf = val(7, null);
-    const factors = val(8, null);
-    const stratHealth = val(9, null);
-    const factorExposure = val(10, null);
-    const schedules = val(11, null);
+      const val = <T,>(idx: number, fallback: T): T => {
+        const r = results[idx];
+        return r && r.status === 'fulfilled' ? (r.value as T) : fallback;
+      };
 
-    // 健康狀態與時間戳只能由「這次真的拿到資料」的端點推導。
-    // 全部失敗（例如後端 12 個 API 全 404）時，lastUpdated 不得推進。
-    const failedEndpoints: string[] = [];
-    if (!overview) failedEndpoints.push('overview');
-    if (!sig?.data) failedEndpoints.push('signals');
-    if (!health) failedEndpoints.push('health');
-    if (!perf) failedEndpoints.push('performance');
-    if (!exec) failedEndpoints.push('execution');
-    if (!execStats) failedEndpoints.push('exec_stats');
-    if (!pipelineRuns) failedEndpoints.push('pipeline_runs');
-    if (!wf) failedEndpoints.push('walkforward');
-    if (!factors) failedEndpoints.push('factors');
-    if (!stratHealth) failedEndpoints.push('strategy_health');
-    if (!factorExposure) failedEndpoints.push('factor_exposure');
-    const succeededCount = 11 - failedEndpoints.length;
+      const overview = val(0, null);
+      const sig = val(1, { data: null, meta: null });
+      const health = val(2, null);
+      const perf = val(3, null);
+      const exec = val(4, null);
+      const pipelineRuns = val(5, null);
+      const factors = val(6, null);
+      const stratHealth = val(7, null);
 
-    setData((prev) => ({
-      overview: overview ?? prev.overview,
-      schedules: schedules ?? prev.schedules,
-      signals: sig?.data ?? prev.signals,
-      signalsMeta: sig?.meta ?? prev.signalsMeta,
-      health: health ?? prev.health,
-      performance: perf ?? prev.performance,
-      execution: exec ?? prev.execution,
-      execStats: execStats ?? prev.execStats,
-      pipelineRuns: pipelineRuns ?? prev.pipelineRuns,
-      walkforward: wf ?? prev.walkforward,
-      factors: factors ?? prev.factors,
-      stratHealth: stratHealth ?? prev.stratHealth,
-      factorExposure: factorExposure ?? prev.factorExposure,
-      failedEndpoints,
-      succeededCount,
-      lastUpdated: succeededCount > 0 ? new Date() : prev.lastUpdated,
-    }));
-    return { succeededCount, failedEndpoints };
+      const failedEndpoints: string[] = [];
+      if (!overview) failedEndpoints.push('overview');
+      if (!sig?.data) failedEndpoints.push('signals');
+      if (!health) failedEndpoints.push('health');
+      if (!perf) failedEndpoints.push('performance');
+      if (!exec) failedEndpoints.push('execution');
+      if (!pipelineRuns) failedEndpoints.push('pipeline_runs');
+      if (!factors) failedEndpoints.push('factors');
+      if (!stratHealth) failedEndpoints.push('strategy_health');
+      const succeededCount = 8 - failedEndpoints.length;
+      lastFetchAtRef.current = Date.now();
+
+      setData((prev) => ({
+        ...prev,
+        overview: overview ?? prev.overview,
+        signals: sig?.data ?? prev.signals,
+        signalsMeta: sig?.meta ?? prev.signalsMeta,
+        health: health ?? prev.health,
+        performance: perf ?? prev.performance,
+        execution: exec ?? prev.execution,
+        pipelineRuns: pipelineRuns ?? prev.pipelineRuns,
+        factors: factors ?? prev.factors,
+        stratHealth: stratHealth ?? prev.stratHealth,
+        failedEndpoints,
+        succeededCount,
+        lastUpdated: succeededCount > 0 ? new Date() : prev.lastUpdated,
+      }));
+      return { succeededCount, failedEndpoints };
+    })().finally(() => {
+      inFlightRef.current = null;
+    });
+
+    inFlightRef.current = job;
+    return job;
   }, []);
 
   useEffect(() => {
     mounted.current = true;
     fetchAll();
 
-    // 1. 接入後端 SSE 即時事件廣播 (/api/stream/events)
+    // 1. 接入後端 SSE 即時事件廣播 (/api/stream/events)，含 3 秒防抖避免事件風暴
     let es: EventSource | null = null;
     const sseEventTypes = [
       'terminal_updated',
@@ -180,7 +220,10 @@ export function DataProvider({ children }: { children: ReactNode }) {
       'order_filled',
     ];
     const handleSseUpdate = () => {
-      fetchAll();
+      if (sseTimerRef.current) clearTimeout(sseTimerRef.current);
+      sseTimerRef.current = setTimeout(() => {
+        if (mounted.current) fetchAll();
+      }, SSE_DEBOUNCE_MS);
     };
 
     try {
@@ -189,7 +232,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         try {
           const payload = JSON.parse(event.data);
           if (sseEventTypes.includes(payload.type)) {
-            fetchAll();
+            handleSseUpdate();
           }
         } catch {
           // 非 JSON 事件維持心跳
@@ -207,14 +250,17 @@ export function DataProvider({ children }: { children: ReactNode }) {
       if (!document.hidden) fetchAll();
     }, POLL_MS);
 
-    // 3. 分頁重新可見時立即刷新
+    // 3. 分頁重新可見時刷新（含 15 秒冷卻，避免切換分頁頻繁重打 API）
     const onVisible = () => {
-      if (!document.hidden) fetchAll();
+      if (!document.hidden && Date.now() - lastFetchAtRef.current >= VISIBILITY_COOLDOWN_MS) {
+        fetchAll();
+      }
     };
     document.addEventListener('visibilitychange', onVisible);
 
     return () => {
       mounted.current = false;
+      if (sseTimerRef.current) clearTimeout(sseTimerRef.current);
       if (es) {
         for (const ev of sseEventTypes) {
           es.removeEventListener(ev, handleSseUpdate);
@@ -226,7 +272,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
     };
   }, [fetchAll]);
 
-  const value = useMemo(() => ({ data, refresh: fetchAll }), [data, fetchAll]);
+  const value = useMemo(() => ({ data, refresh: fetchAll, ensureSlice }), [data, fetchAll, ensureSlice]);
 
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
 }
