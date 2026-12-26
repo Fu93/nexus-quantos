@@ -900,6 +900,18 @@
       color: #97a8bf;
     }
 
+    .odd-compare { display: flex; align-items: end; gap: 8px; flex-wrap: wrap; margin: 4px 0 12px; }
+    .odd-compare label { display: grid; gap: 3px; font-size: 11px; }
+    .odd-compare input { width: 104px; min-height: 28px; }
+    .odd-compare button { min-height: 28px; }
+    .odd-cards { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; margin-bottom: 10px; }
+    .odd-cards > div > div:first-child { flex-wrap: wrap; gap: 4px; }
+    .odd-cards .tag-foreign, #oddArbSignalBadge { white-space: normal; overflow-wrap: anywhere; }
+    @media (max-width: 600px) {
+      .odd-cards { grid-template-columns: 1fr; }
+      .odd-compare input { font-size: 16px; }
+    }
+
     /* Form Controls */
     .form-row {
       display: flex;
@@ -2155,11 +2167,17 @@
 
         <!-- Odd-Lot Arbitrage Sub-Panel -->
         <div id="panelOddView" style="display:none;">
-          <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; margin-bottom:10px;">
+          <form class="odd-compare" id="oddCompare" aria-label="價差試算">
+            <label>整股價格<input id="oddBoardInput" class="form-input" type="number" inputmode="decimal" min="0.0001" step="any" required></label>
+            <label>零股價格<input id="oddQuoteInput" class="form-input" type="number" inputmode="decimal" min="0.0001" step="any" required></label>
+            <button type="submit" class="btn-tab active">比較 1,000 股</button>
+            <button type="button" id="oddRefresh" class="btn-tab">重新讀取</button>
+          </form>
+          <div class="odd-cards">
             <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--cyan-terminal);">
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">整股市價 vs 盤中零股 (1秒)</span>
-                <span class="tag-foreign">1S AUCTION</span>
+                <span style="color:var(--text-muted); font-size:10px;">整股與零股</span>
+                <span id="oddSource" class="tag-foreign">—</span>
               </div>
               <div style="font-size:14px; font-weight:700; color:var(--cyan-terminal);" id="oddPricesVal">
                 整股: -- | 零股: --
@@ -2171,14 +2189,14 @@
 
             <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--tw-bull-red);">
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">雙邊摩擦門檻 (稅0.3%+手續費2.8折)</span>
+                <span style="color:var(--text-muted); font-size:10px;">估算雙邊費用</span>
                 <span class="tag-whale">FRICTION</span>
               </div>
               <div style="font-size:14px; font-weight:700; color:var(--tw-bull-red);" id="oddFrictionVal">
                 -- bps (NT$ --)
               </div>
               <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                買賣雙向成本嚴格全扣除
+                手續費與賣出稅
               </div>
             </div>
 
@@ -2196,11 +2214,11 @@
             </div>
           </div>
 
-          <div id="oddBanner" class="alert-banner" style="margin-bottom:8px; font-size:11px;">
-            [盤中零股 1 秒撮合新制] 載入整股與盤中零股價差套利雷達...
+          <div id="oddBanner" role="status" class="alert-banner" style="margin-bottom:8px; font-size:11px;">
+            正在讀取追蹤清單報價…
           </div>
 
-          <!-- Odd Lot Radar Table -->
+          <strong style="display:block; margin:10px 0 6px;">追蹤清單報價</strong>
           <div style="max-height:200px; overflow-y:auto; border:1px solid var(--border-color); margin-bottom:8px;">
             <table class="quant-table" style="font-size:10px; margin-bottom:0;">
               <thead>
@@ -2210,7 +2228,7 @@
                   <th style="text-align:right;">零股市價</th>
                   <th style="text-align:right;">價差 (bps)</th>
                   <th style="text-align:right;">摩擦成本 (bps)</th>
-                  <th style="text-align:right;">淨套利利潤 (TWD/張)</th>
+                  <th style="text-align:right;">估算價差 (TWD/張)</th>
                   <th style="text-align:center;">套利訊號方向</th>
                 </tr>
               </thead>
@@ -6712,7 +6730,7 @@
       disp: ["dispLevelBadge", "dispIntervalVal", "dispPreCollectDesc", "dispDaysTag",
         "dispEndDateVal", "dispLiqDropVal", "dispAmiiTier", "dispSlippageVal", "dispExecPriceVal"],
       odd: ["oddPricesVal", "oddGrossSpreadVal", "oddFrictionVal", "oddArbSignalBadge",
-        "oddNetProfitVal", "oddActionText"],
+        "oddNetProfitVal", "oddActionText", "oddSource", "oddBanner"],
       attr: ["attrCumRet", "attrWinRate", "attrProfitFactor", "attrPayoffRatio", "attrSampleTrades",
         "attrBetaContr", "attrSectorContr", "attrSelectionAlpha", "attrVar95", "attrCvar95", "attrMaxDd"],
       statarb: ["statarbTimeBadge", "statarbTotalPairs", "statarbCointCount", "statarbActiveSignals",
@@ -7028,14 +7046,26 @@
       });
     }
 
-    async function loadOddLotArbitrageData(symbol) {
+    document.getElementById("oddCompare").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const prices = new URLSearchParams({
+        lot_price: document.getElementById("oddBoardInput").value,
+        odd_price: document.getElementById("oddQuoteInput").value
+      });
+      loadOddLotArbitrageData(currentSymbol, prices);
+    });
+    document.getElementById("oddRefresh").addEventListener("click", () => loadOddLotArbitrageData(currentSymbol));
+
+    async function loadOddLotArbitrageData(symbol, prices = null) {
       const sym = sanitizeSymbol(symbol);
+      const form = document.getElementById("oddCompare");
+      if (!prices) form.reset();
       await loadSymbolPanel("odd", sym, async () => {
         const [odd, radar] = await Promise.allSettled([
-          panelJson(`/api/terminal/oddlot_arbitrage/${sym}`),
+          panelJson(`/api/terminal/oddlot_arbitrage/${sym}${prices ? "?" + prices : ""}`),
           panelJson("/api/terminal/oddlot_market_radar")
         ]);
-        if (odd.status !== "fulfilled" && radar.status !== "fulfilled") throw odd.reason;
+        if (odd.status !== "fulfilled") throw odd.reason;
         return {
           d: odd.status === "fulfilled" ? odd.value : null,
           r: radar.status === "fulfilled" ? radar.value : null
@@ -7044,6 +7074,7 @@
         if (d) {
           const data = d.data || {};
           const fric = data.friction_breakdown || {};
+          document.getElementById("oddSource").textContent = prices ? deskText("自行輸入，僅供試算") : (data.lot_price_source || "—");
 
           document.getElementById("oddPricesVal").textContent = deskText`整股: ${data.lot_price || '--'} | 零股: ${data.odd_price || '--'}`;
           const grossSpread = (typeof data.spread_bps === "number" && Number.isFinite(data.spread_bps)) ? data.spread_bps : null;
@@ -7054,7 +7085,7 @@
             : `${grossSpread >= 0 ? '+' : ''}${grossSpread.toFixed(1)} bps (${(data.price_diff_twd == null) ? '--' : (data.price_diff_twd >= 0 ? '+' : '') + data.price_diff_twd + deskText(' 元')})`;
           grossElem.style.color = grossColor;
 
-          document.getElementById("oddFrictionVal").textContent = `${fric.total_friction_bps !== undefined ? fric.total_friction_bps : '--'} bps (NT$ ${fric.total_friction_twd !== undefined ? fric.total_friction_twd : '--'})`;
+          document.getElementById("oddFrictionVal").textContent = `${fric.total_friction_bps ?? '--'} bps (NT$ ${fric.total_friction_twd ?? '--'})`;
 
           const netSpread = (typeof data.net_spread_bps === "number" && Number.isFinite(data.net_spread_bps)) ? data.net_spread_bps : null;
           const netElem = document.getElementById("oddNetProfitVal");
@@ -7065,23 +7096,28 @@
 
           const badge = document.getElementById("oddArbSignalBadge");
           badge.textContent = data.signal || "UNAVAILABLE";
-          badge.className = data.signal ? (data.is_arbitrage_profitable ? "tag-whale" : "tag-foreign") : "tag-scalper";
+          badge.className = !data.available ? "tag-foreign" : (data.is_arbitrage_profitable ? "tag-whale" : "tag-scalper");
 
-          document.getElementById("oddActionText").textContent = !data.signal
-            ? deskText("資料不可用 (API 未回傳套利訊號)")
+          document.getElementById("oddActionText").textContent = !data.available
+            ? deskText("資料不可用")
             : (data.is_arbitrage_profitable ? deskText("估算價差高於模型費用") : deskText("價差低於手續費+交易稅摩擦"));
 
           const banner = document.getElementById("oddBanner");
-          banner.textContent = deskText`[零股套利操作指引] ${data.action_guidance || ''}`;
-          banner.className = data.is_arbitrage_profitable ? "alert-banner" : "alert-banner";
+          banner.textContent = data.available
+            ? deskText("此試算每邊只計一次最低手續費，未計分批交易額外費用、滑價及資金成本。零股不得現沖，賣出需有庫存。")
+            : deskText("整股和零股需各有一筆有效報價才能估算價差。");
         }
 
-        if (r) {
-          const tbody = document.getElementById("oddRadarTableBody");
-          tbody.innerHTML = "";
+        const tbody = document.getElementById("oddRadarTableBody");
+        tbody.replaceChildren();
+        if (!r) {
+          const cell = tbody.insertRow().insertCell();
+          cell.colSpan = 7;
+          cell.textContent = deskText("無法讀取追蹤清單");
+        } else {
           (r.radar || []).forEach(row => {
             const tr = document.createElement("tr");
-            const spColor = row.spread_bps >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
+            const spColor = row.spread_bps == null ? "var(--text-muted)" : row.spread_bps >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
             tr.innerHTML = `
               <td style="color:var(--amber-terminal); font-weight:700;">${escapeHtml(row.symbol)}</td>
               <td>${row.lot_price != null ? row.lot_price.toFixed(1) : '--'}</td>

@@ -1,229 +1,176 @@
-"""
-[T-Terminal Institutional Engine: Phase 3]
-Taiwan Intraday Odd-Lot (1-Second Call Auction) Arbitrage & Slippage Engine
-(台股盤中零股 1 秒撮合價差滑價與套利清算器)
-Zero-Emoji Compliance: Standard financial notation only.
-"""
+"""Indicative board-lot, odd-lot and single-stock futures spread estimates.
 
-from typing import Dict, Any, List, Optional
+Quotes on different books need not be contemporaneous or executable. Cost
+estimates use one commission minimum per leg and exclude slippage and funding.
+The five-second auction assumption is for the 2026 Taiwan market snapshot.
+"""
+from __future__ import annotations
+
 import logging
 import math
-import numpy as np
+from typing import Any, Optional
 
-# 2026-10-11 (摩擦 SSOT, 深度審計 Phase 3): 稅費/費率一律取自單一事實來源，
-#   嚴禁各模組自行硬編（見 P1-7 ETF 0.1% vs 個股 0.3% 矛盾）。
-from core.trading_constants import (
-    sell_tax_rate,
-    STATUTORY_COMMISSION_RATE,
-    INDEX_FUTURES_TAX_RATE,
-)
+from core.trading_constants import INDEX_FUTURES_TAX_RATE, STATUTORY_COMMISSION_RATE, sell_tax_rate
 
 logger = logging.getLogger(__name__)
 
 
+def _price(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        price = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return price if price > 0 and math.isfinite(price) else None
+
+
+def _board_quote(code: str, rejected: list[dict]) -> tuple[float | None, str]:
+    from core.market_streamer import (
+        PROVENANCE_LIVE, PROVENANCE_SIMULATED, PROVENANCE_SNAPSHOT,
+        get_order_book, snapshot_provenance,
+    )
+
+    try:
+        snap = get_order_book(code).get_snapshot()
+        provenance = snapshot_provenance(snap)
+        if provenance == PROVENANCE_SIMULATED:
+            logger.warning("REJECTED_SIMULATED_MARKET_DATA consumer=odd_lot_arbitrage symbol=%s", code)
+            rejected.append({
+                "consumer": "odd_lot_arbitrage", "symbol": code, "source": "SIMULATED",
+                "reason": "simulated order book cannot supply lot_price",
+            })
+        elif provenance in (PROVENANCE_LIVE, PROVENANCE_SNAPSHOT):
+            price = _price(snap.get("current_price"))
+            if price is not None:
+                return price, "LIVE_ORDER_BOOK" if provenance == PROVENANCE_LIVE else "EOD_SNAPSHOT"
+    except (OSError, ValueError, TypeError, LookupError) as exc:
+        logger.debug("Board quote unavailable for %s: %s", code, exc)
+
+    from core.data_provider import DataProvider
+
+    try:
+        bars = DataProvider.get_kline(code, days=1)
+        price = _price(bars.closes[-1]) if bars and len(bars.closes) else None
+        if price is not None:
+            return price, "EOD_CLOSE"
+    except (OSError, ValueError, TypeError, LookupError) as exc:
+        logger.debug("Board close unavailable for %s: %s", code, exc)
+    return None, "DATA_UNAVAILABLE"
+
+
 class OddLotArbitrageEngine:
-    """
-    台股盤中零股 (Odd-Lot) 5 秒集合競價價差套利與流動性穿透模型
-    依據 2024 年 12 月 2 日臺灣證券交易所新制：
-    盤中零股撮合間隔縮短至每 5 秒集合競價一次，大幅提升定價效率與高頻套利可行性。
-    """
+    """Research-only estimates for an existing inventory, in TWD."""
 
     def __init__(self, broker_discount: float = 0.28, min_fee_twd: float = 1.0):
-        # broker_discount: 券商手續費折讓 (預設 2.8 折)
         self.broker_discount = float(broker_discount)
-        self.standard_fee_rate = STATUTORY_COMMISSION_RATE  # 0.1425% (SSOT)
-        self.effective_fee_rate = self.standard_fee_rate * self.broker_discount  # ~0.0399%
-        # 一般個股基準稅率；實際稅率在 calculate_arbitrage_spread 內依標的別逐檔查表
-        # (ETF 0.1% / 當沖 0.15% / 可轉債 0)。
-        self.tax_rate_sell = sell_tax_rate()
         self.min_fee_twd = float(min_fee_twd)
+        if not 0 <= self.broker_discount <= 1 or not math.isfinite(self.min_fee_twd) or self.min_fee_twd < 0:
+            raise ValueError("Invalid commission multiplier or minimum")
+        self.standard_fee_rate = STATUTORY_COMMISSION_RATE
+        self.effective_fee_rate = self.standard_fee_rate * self.broker_discount
+
+    def _fee(self, turnover: float) -> float:
+        return max(self.min_fee_twd, turnover * self.effective_fee_rate)
 
     def calculate_arbitrage_spread(
         self,
         symbol: str,
         lot_price: Optional[float] = None,
         odd_price: Optional[float] = None,
-        shares: int = 1000
-    ) -> Dict[str, Any]:
-        """
-        精算整股 vs 盤中零股之即時價差、交易成本與淨套利空間
-        """
-        clean_code = str(symbol).replace(".TWO", "").replace(".TW", "").strip()
-        lot_price_source: Optional[str] = "caller" if (lot_price is not None and lot_price > 0) else None
-        rejected_sources: List[Dict[str, Any]] = []
-
-        if lot_price is None or lot_price <= 0:
-            # 2026-10-17 (P0 盤口誠實性): 只接受 LIVE/SNAPSHOT 價格；
-            #   SIMULATED 盤口直接拒絕並記錄，繼續以真實 EOD 收盤價計算。
-            try:
-                from core.market_streamer import (
-                    get_order_book,
-                    snapshot_provenance,
-                    PROVENANCE_LIVE,
-                    PROVENANCE_SNAPSHOT,
-                    PROVENANCE_SIMULATED,
-                )
-                ob = get_order_book(clean_code)
-                snap = ob.get_snapshot()
-                provenance = snapshot_provenance(snap)
-                if provenance == PROVENANCE_SIMULATED:
-                    logger.warning(
-                        "REJECTED_SIMULATED_MARKET_DATA consumer=odd_lot_arbitrage symbol=%s",
-                        clean_code,
-                    )
-                    rejected_sources.append({
-                        "consumer": "odd_lot_arbitrage",
-                        "symbol": clean_code,
-                        "source": "SIMULATED",
-                        "reason": "simulated order book cannot supply lot_price",
-                    })
-                elif provenance in (PROVENANCE_LIVE, PROVENANCE_SNAPSHOT) and snap.get("current_price", 0) > 0:
-                    lot_price = float(snap["current_price"])
-                    lot_price_source = "LIVE_ORDER_BOOK" if provenance == PROVENANCE_LIVE else "EOD_SNAPSHOT"
-            except Exception:
-                pass
-
-        if lot_price is None or lot_price <= 0:
-            from core.data_provider import DataProvider
-            kline = DataProvider.get_kline(clean_code, days=1)
-            if not kline or not kline.closes:
-                raise ValueError(f"標的 {clean_code} 查無有效歷史行情，無法計算零股套利空間")
-            lot_price = float(kline.closes[-1])
-            lot_price_source = "EOD_CLOSE"
-
-        if odd_price is None or odd_price <= 0:
-            return {
-                "symbol": clean_code,
-                "shares": shares,
-                "matching_cycle": "5_SECOND_CALL_AUCTION",
-                "lot_price": round(float(lot_price), 2),
-                "lot_price_source": lot_price_source,
-                "rejected_sources": rejected_sources,
-                "odd_price": None,
-                "odd_price_source": "DATA_UNAVAILABLE",
-                "price_diff_twd": 0.0,
-                "spread_pct": 0.0,
-                "spread_bps": 0.0,
-                "friction_breakdown": {
-                    "broker_discount": f"{self.broker_discount * 10:.1f}折",
-                    "effective_fee_buy_twd": 0.0,
-                    "effective_fee_sell_twd": 0.0,
-                    "securities_tax_sell_twd": 0.0,
-                    "total_friction_twd": 0.0,
-                    "total_friction_bps": 0.0
-                },
-                "net_profit_twd": 0.0,
-                "net_spread_bps": 0.0,
-                "is_arbitrage_profitable": False,
-                "day_trading_eligible": False,
-                "inventory_required": True,
-                "settlement_constraint": "依臺灣證券交易所規定，盤中零股交易不適用當日沖銷（不得現沖）。執行此套利必須事先備妥現貨底倉或融券額度以供 T+2 交割，嚴禁無底倉裸當沖。",
-                "signal": "ODD_PRICE_UNAVAILABLE",
-                "action_guidance": f"標的 {clean_code} 零股即時報價目前無法取得，無法計算零股套利空間。"
-            }
-
-        # 價差運算 (Spread = Odd - Lot)
-        price_diff = round(odd_price - lot_price, 2)
-        spread_bps = round((price_diff / lot_price) * 10000.0, 2)
-        spread_pct = round((price_diff / lot_price) * 100.0, 3)
-
-        # 單張 1,000 股總額 (TWD)
-        lot_turnover = lot_price * shares
-        odd_turnover = odd_price * shares
-
-        # 摩擦成本計算 (買進手續費 + 賣出手續費 + 賣出證交稅)
-        fee_buy = max(self.min_fee_twd, min(lot_turnover, odd_turnover) * self.effective_fee_rate)
-        fee_sell = max(self.min_fee_twd, max(lot_turnover, odd_turnover) * self.effective_fee_rate)
-        # 2026-10-11 修復(摩擦 SSOT / 不變量 4): 舊碼一律用 0.0030 → ETF(實為 0.1%)、
-        #   當沖個股(0.15%)、可轉債(免稅) 全部被當一般個股課稅。套利訊號在非個股標的上的
-        #   「淨套利空間」因此失真（未扣正確摩擦即為假訊號）。改逐標的別查權威稅率表。
-        tax_rate_sell = sell_tax_rate(clean_code)
-        tax_sell = max(lot_turnover, odd_turnover) * tax_rate_sell
-        total_friction_twd = round(fee_buy + fee_sell + tax_sell, 2)
-        total_friction_bps = round((total_friction_twd / lot_turnover) * 10000.0, 2)
-
-        # 淨套利空間
-        gross_profit_twd = abs(odd_turnover - lot_turnover)
-        net_profit_twd = round(gross_profit_twd - total_friction_twd, 2)
-        net_spread_bps = round(abs(spread_bps) - total_friction_bps, 2)
-
-        # 套利訊號分類
-        if net_profit_twd > 0 and spread_bps > total_friction_bps:
-            signal = "ODD_PREMIUM_BUY_LOT_SELL_ODD"
-            action_desc = (
-                f"零股溢價 {spread_bps:+.1f} bps（高於摩擦成本 {total_friction_bps:.1f} bps）："
-                f"買進整股 {lot_price} TWD，於零股市場以 {odd_price} TWD 拆單賣出，鎖定無風險淨利 NT$ {net_profit_twd:,.0f} 元/張"
-            )
-        elif net_profit_twd > 0 and spread_bps < -total_friction_bps:
-            signal = "ODD_DISCOUNT_BUY_ODD_SELL_LOT"
-            action_desc = (
-                f"零股折價 {spread_bps:+.1f} bps（折讓超越摩擦成本）："
-                f"分批吸納零股 {odd_price} TWD 湊滿整張，於整股市場以 {lot_price} TWD 賣出，鎖定無風險淨利 NT$ {net_profit_twd:,.0f} 元/張"
-            )
-        else:
-            signal = "NO_ARBITRAGE_OPPORTUNITY"
-            action_desc = (
-                f"價差 {spread_bps:+.1f} bps 未突破雙邊手續費與證交稅門檻 ({total_friction_bps:.1f} bps)，處於無套利常態帶"
-            )
-
-        return {
-            "symbol": clean_code,
+        shares: int = 1000,
+    ) -> dict[str, Any]:
+        code = str(symbol).strip().upper().removesuffix(".TWO").removesuffix(".TW")
+        if type(shares) is not int or shares <= 0:
+            raise ValueError("Enter a positive whole number of shares")
+        if any(value is not None and _price(value) is None for value in (lot_price, odd_price)):
+            raise ValueError("Supplied prices must be positive and finite")
+        rejected: list[dict] = []
+        board, source = _board_quote(code, rejected) if lot_price is None else (float(lot_price), "caller")
+        odd = _price(odd_price)
+        tax_rate = sell_tax_rate(code)
+        base = {
+            "symbol": code,
             "shares": shares,
             "matching_cycle": "5_SECOND_CALL_AUCTION",
-            "lot_price": round(float(lot_price), 2),
-            "lot_price_source": lot_price_source,
-            "rejected_sources": rejected_sources,
-            "odd_price": round(float(odd_price), 2),
-            "price_diff_twd": price_diff,
-            "spread_pct": spread_pct,
-            "spread_bps": spread_bps,
-            "friction_breakdown": {
-                "broker_discount": f"{self.broker_discount * 10:.1f}折",
-                "effective_fee_buy_twd": round(fee_buy, 2),
-                "effective_fee_sell_twd": round(fee_sell, 2),
-                "securities_tax_sell_twd": round(tax_sell, 2),
-                "total_friction_twd": total_friction_twd,
-                "total_friction_bps": total_friction_bps
-            },
-            "net_profit_twd": net_profit_twd,
-            "net_spread_bps": net_spread_bps,
-            "is_arbitrage_profitable": net_profit_twd > 0,
+            "lot_price": board,
+            "lot_price_source": source,
+            "odd_price": odd,
+            "odd_price_source": "caller" if odd is not None else "DATA_UNAVAILABLE",
+            "rejected_sources": rejected,
             "day_trading_eligible": False,
             "inventory_required": True,
-            "settlement_constraint": "依臺灣證券交易所規定，盤中零股交易不適用當日沖銷（不得現沖）。執行此套利必須事先備妥現貨底倉或融券額度以供 T+2 交割，嚴禁無底倉裸當沖。",
+            "settlement_constraint": "零股不得現沖。賣出需有可交割庫存，兩個市場的價格與成交時間可能不同。",
+        }
+        rates = {"broker_discount": f"{self.broker_discount * 10:.1f}折", "sell_tax_rate": tax_rate}
+        if board is None or odd is None:
+            missing = [k for k, v in (("lot_price", board), ("odd_price", odd)) if v is None]
+            return {
+                **base, "available": False, "missing": missing,
+                "price_diff_twd": None, "spread_pct": None, "spread_bps": None,
+                "friction_breakdown": {
+                    **rates, "effective_fee_buy_twd": None, "effective_fee_sell_twd": None,
+                    "securities_tax_sell_twd": None, "total_friction_twd": None, "total_friction_bps": None,
+                },
+                "net_profit_twd": None, "net_spread_bps": None, "is_arbitrage_profitable": None,
+                "signal": "LOT_PRICE_UNAVAILABLE" if board is None else "ODD_PRICE_UNAVAILABLE",
+                "action_guidance": "整股和零股需各有一筆有效報價才能估算價差。",
+            }
+
+        buy = min(board, odd) * shares
+        sell = max(board, odd) * shares
+        fee_buy, fee_sell = self._fee(buy), self._fee(sell)
+        tax = sell * tax_rate
+        friction = round(fee_buy + fee_sell + tax, 2)
+        net = round((sell - buy) - friction, 2)
+        diff = odd - board
+        spread_bps = diff / board * 10000
+        hurdle_bps = friction / (board * shares) * 10000
+        net_bps = net / (board * shares) * 10000
+        if not all(map(math.isfinite, (net, spread_bps, hurdle_bps, net_bps))):
+            raise ValueError("Prices outside the supported numeric range")
+        if net <= 0:
+            signal = "NO_ARBITRAGE_OPPORTUNITY"
+        elif diff > 0:
+            signal = "ODD_PREMIUM_BUY_LOT_SELL_ODD"
+        else:
+            signal = "ODD_DISCOUNT_BUY_ODD_SELL_LOT"
+        return {
+            **base, "available": True, "missing": [],
+            "price_diff_twd": round(diff, 4), "spread_pct": round(spread_bps / 100, 3),
+            "spread_bps": round(spread_bps, 2),
+            "friction_breakdown": {
+                **rates,
+                "effective_fee_buy_twd": round(fee_buy, 2), "effective_fee_sell_twd": round(fee_sell, 2),
+                "securities_tax_sell_twd": round(tax, 2),
+                "total_friction_twd": friction, "total_friction_bps": round(hurdle_bps, 2),
+            },
+            "net_profit_twd": net, "net_spread_bps": round(net_bps, 2),
+            "is_arbitrage_profitable": net > 0,
             "signal": signal,
-            "action_guidance": action_desc
+            "action_guidance": (
+                f"{shares:,} 股扣除估算稅費後價差 NT$ {net:,.2f}。每邊只計一次最低手續費，"
+                "未計分批成交的額外費用、滑價與資金成本。"
+            ),
         }
 
-    def evaluate_market_odd_lot_radar(
-        self,
-        symbols: Optional[List[str]] = None
-    ) -> List[Dict[str, Any]]:
-        """
-        掃描台股核心權值與熱門流動性標的之零股套利雷達
-        """
-        if symbols is None or len(symbols) == 0:
+    def evaluate_market_odd_lot_radar(self, symbols: Optional[list[str]] = None) -> list[dict[str, Any]]:
+        """Keep incomplete rows visible, after all priced pairs, in input order."""
+        if symbols is None:
             symbols = ["2330", "2454", "2317", "2382", "2603", "3035", "2308", "2881"]
 
         radar = []
-        for s in symbols:
-            res = self.calculate_arbitrage_spread(s)
+        for symbol in symbols:
+            res = self.calculate_arbitrage_spread(symbol)
             radar.append({
-                "symbol": res["symbol"],
-                "lot_price": res["lot_price"],
-                "lot_price_source": res.get("lot_price_source"),
-                "rejected_sources": res.get("rejected_sources", []),
-                "odd_price": res["odd_price"],
-                "spread_bps": res["spread_bps"],
+                **{k: res[k] for k in (
+                    "symbol", "available", "missing", "lot_price", "lot_price_source", "rejected_sources",
+                    "odd_price", "odd_price_source", "spread_bps", "net_profit_twd", "net_spread_bps", "signal",
+                )},
                 "total_friction_bps": res["friction_breakdown"]["total_friction_bps"],
-                "net_profit_twd": res["net_profit_twd"],
-                "net_spread_bps": res["net_spread_bps"],
-                "signal": res["signal"],
-                "is_profitable": res["is_arbitrage_profitable"]
+                "is_profitable": res["is_arbitrage_profitable"],
             })
-
-        # 按淨套利收益率降序排列
-        radar.sort(key=lambda x: x["net_spread_bps"], reverse=True)
+        radar.sort(key=lambda row: (not row["available"], -(row["net_spread_bps"] or 0)))
         return radar
 
     def evaluate_ssf_hedged_arbitrage(
@@ -232,79 +179,48 @@ class OddLotArbitrageEngine:
         odd_price: float,
         ssf_price: float,
         inventory_shares: int = 0,
-        contracts: int = 1
-    ) -> Dict[str, Any]:
+        contracts: int = 1,
+    ) -> dict[str, Any]:
+        """Standard 2,000-share contract, cash settlement and a restored spot position.
+
+        Both directions include the futures round trip. Assume spot is closed or
+        repurchased at the reference futures price, with one tax on the spot sale.
         """
-        個股期貨 (SSF) 與盤中零股 (Odd-Lot) 超低摩擦對沖套利模型
-        台期交所個股期貨契約乘數：1 口 = 2,000 股現貨
-        - 期貨交易稅：十萬分之 2 (0.002%)
-        - 券商期貨手續費：約 NT$ 15 元/口
-        - 相較現貨賣出證交稅 0.3%，摩擦成本降低 85% 以上！
-        """
-        clean_code = str(symbol).replace(".TWO", "").replace(".TW", "").strip()
+        code = str(symbol).strip().upper().removesuffix(".TWO").removesuffix(".TW")
+        if type(contracts) is not int or contracts < 1 or type(inventory_shares) is not int or inventory_shares < 0:
+            raise ValueError("Invalid number of contracts or inventory shares")
+        odd, future = _price(odd_price), _price(ssf_price)
+        if odd is None or future is None:
+            raise ValueError("Prices must be positive and finite")
         shares = contracts * 2000
-        odd_px = float(odd_price)
-        ssf_px = float(ssf_price)
-
-        odd_turnover = odd_px * shares
-        ssf_turnover = ssf_px * shares
-
-        # 摩擦成本計算
-        # 零股端手續費
-        fee_odd = max(self.min_fee_twd, odd_turnover * self.effective_fee_rate)
-        # 期貨端：期交稅 0.002% + 手續費 15 元/口
-        tax_futures = ssf_turnover * INDEX_FUTURES_TAX_RATE
-        fee_futures = float(contracts) * 15.0
-
-        price_diff = round(odd_px - ssf_px, 2)
-        spread_bps = round((price_diff / ssf_px) * 10000.0, 2)
-
-        # 零股溢價：買期貨 (SSF) + 賣零股 (需底倉)
-        if price_diff > 0:
-            tax_spot = odd_turnover * sell_tax_rate(clean_code)
-            total_frictions = round(fee_odd + tax_spot + tax_futures + fee_futures, 2)
-            gross_profit = (odd_px - ssf_px) * shares
-            net_profit = round(gross_profit - total_frictions, 2)
-            has_inventory = (inventory_shares >= shares)
-            signal = "SELL_ODD_BUY_SSF" if (net_profit > 0 and has_inventory) else "UNPROFITABLE_OR_NO_INVENTORY"
-            reason = (
-                f"零股溢價 {spread_bps:+.1f} bps：賣出零股並於個股期貨做多對沖，鎖定淨利 NT$ {net_profit:,.0f} 元"
-                if (net_profit > 0 and has_inventory) else "價差未達門檻或現券底倉不足"
-            )
-        else:
-            # 零股折價：買零股 + 空期貨 (SSF)
-            # 台期交所個股期貨採現金交割，零股現貨部位平倉時必須在現貨市場賣出並繳納證交稅 (0.3% / ETF 0.1%) 與平倉手續費
-            tax_spot = ssf_turnover * sell_tax_rate(clean_code)
-            fee_spot_unwind = max(self.min_fee_twd, ssf_turnover * self.effective_fee_rate)
-            total_frictions = round(fee_odd + fee_spot_unwind + tax_spot + (2.0 * tax_futures) + (2.0 * fee_futures), 2)
-            gross_profit = (ssf_px - odd_px) * shares
-            net_profit = round(gross_profit - total_frictions, 2)
-            signal = "BUY_ODD_SHORT_SSF" if net_profit > 0 else "SPREAD_BELOW_HURDLE"
-            reason = (
-                f"零股折價 {spread_bps:+.1f} bps：買進零股並放空個股期貨 (含現貨平倉稅費)，鎖定淨利 NT$ {net_profit:,.0f} 元"
-                if net_profit > 0 else "折價未達期貨與現貨平倉稅費套利門檻"
-            )
-
-        return {
-            "symbol": clean_code,
-            "contracts": contracts,
-            "shares": shares,
-            "odd_price": odd_px,
-            "ssf_price": ssf_px,
-            "price_diff_twd": price_diff,
-            "spread_bps": spread_bps,
-            "friction_breakdown": {
-                "odd_fee_twd": round(fee_odd, 2),
-                "spot_tax_twd": round(tax_spot, 2),
-                "futures_tax_twd": round(tax_futures, 2),
-                "futures_fee_twd": round(fee_futures, 2),
-                "total_friction_twd": total_frictions
-            },
-            "net_profit_twd": net_profit,
-            "is_profitable": net_profit > 0,
-            "signal": signal,
-            "action_guidance": reason,
-            "inventory_checked": True,
-            "inventory_shares": inventory_shares
+        odd_turnover, ssf_turnover = odd * shares, future * shares
+        premium = odd > future
+        costs = {
+            "odd_fee_twd": self._fee(odd_turnover),
+            "spot_unwind_fee_twd": self._fee(ssf_turnover),
+            "spot_tax_twd": (odd_turnover if premium else ssf_turnover) * sell_tax_rate(code),
+            "futures_tax_twd": 2 * ssf_turnover * INDEX_FUTURES_TAX_RATE,
+            "futures_fee_twd": 2 * contracts * 15.0,
         }
-
+        costs = {k: round(v, 2) for k, v in costs.items()}
+        friction = round(sum(costs.values()), 2)
+        net = round(abs(odd_turnover - ssf_turnover) - friction, 2)
+        spread = (odd - future) / future * 10000
+        if not math.isfinite(net) or not math.isfinite(spread):
+            raise ValueError("Prices outside the supported numeric range")
+        eligible = not premium or inventory_shares >= shares
+        if premium:
+            signal = "SELL_ODD_BUY_SSF" if net > 0 and eligible else "UNPROFITABLE_OR_NO_INVENTORY"
+        else:
+            signal = "BUY_ODD_SHORT_SSF" if net > 0 else "SPREAD_BELOW_HURDLE"
+        return {
+            "symbol": code, "contracts": contracts, "shares": shares, "odd_price": odd, "ssf_price": future,
+            "price_diff_twd": round(odd - future, 4), "spread_bps": round(spread, 2),
+            "friction_breakdown": {**costs, "total_friction_twd": friction},
+            "net_profit_twd": net, "is_profitable": net > 0 and eligible, "signal": signal,
+            "action_guidance": (
+                f"含雙邊期貨及現貨平倉稅費，估算淨價差 NT$ {net:,.2f}。尚未計入基差與滑價。"
+                if eligible else "賣出零股所需庫存不足。"
+            ),
+            "inventory_checked": True, "inventory_sufficient": eligible, "inventory_shares": inventory_shares,
+        }

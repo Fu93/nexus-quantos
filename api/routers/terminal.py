@@ -1088,12 +1088,14 @@ def get_terminal_disposal_market_route():
 
 @router.get("/api/terminal/oddlot_arbitrage/{code}")
 def get_terminal_oddlot_arbitrage_route(code: str, lot_price: Optional[float] = None, odd_price: Optional[float] = None):
-    """[T-Terminal <ODD>] 查詢盤中零股 1 秒撮合價差、千分之三證交稅與手續費折讓後之無風險套利空間"""
+    """以整股與零股報價估算含稅費價差。兩邊的成交時點、庫存與可成交數量須另行確認。"""
     try:
         from core.odd_lot_arbitrage import OddLotArbitrageEngine
         engine = OddLotArbitrageEngine()
         res = engine.calculate_arbitrage_spread(code, lot_price=lot_price, odd_price=odd_price)
         return JSONResponse(content={"status": "success", "data": res})
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid board or odd-lot price") from exc
     except Exception as e:
         logger.error(f"[api/terminal/oddlot_arbitrage] 盤中零股套利精算失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
@@ -1101,12 +1103,15 @@ def get_terminal_oddlot_arbitrage_route(code: str, lot_price: Optional[float] = 
 
 @router.get("/api/terminal/oddlot_market_radar")
 def get_terminal_oddlot_market_radar_route():
-    """[T-Terminal <ODD>] 全市場權值股盤中零股 1 秒撮合套利機會雷達"""
+    """追蹤清單的整股與零股報價覆蓋率及價差。未取得雙邊報價時保留缺值。"""
     try:
         from core.odd_lot_arbitrage import OddLotArbitrageEngine
         engine = OddLotArbitrageEngine()
         radar = engine.evaluate_market_odd_lot_radar()
-        return JSONResponse(content={"status": "success", "count": len(radar), "radar": radar})
+        return JSONResponse(content={
+            "status": "success", "count": len(radar),
+            "priced_count": sum(row["available"] for row in radar), "radar": radar,
+        })
     except Exception as e:
         logger.error(f"[api/terminal/oddlot_market_radar] 零股雷達查詢失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
