@@ -9,8 +9,7 @@ taiwan_strategy/live/paper_trading.py：
 """
 import sqlite3
 
-import pandas as pd
-
+from taiwan_strategy.db import store
 from taiwan_strategy.live import paper_trading as pt
 
 
@@ -37,34 +36,28 @@ def test_period_null_is_short():
 
 
 def test_sync_skips_null_direction_signal(tmp_path, monkeypatch):
-    import os
-    import pytest
-    import taiwan_strategy.db.store as store
-
-    if not os.path.exists("strategy.db"):
-        pytest.skip("requires local strategy.db snapshot")
-
-    db = str(tmp_path / "t.db")
-    src = sqlite3.connect("file:strategy.db?mode=ro", uri=True)
-    dst = sqlite3.connect(db)
-    src.backup(dst)
-    dst.close()
-    src.close()
+    # A real, isolated schema and funded test ledger let the signal reach the
+    # direction gate even in a clean checkout or a parallel CI worker.
+    db = tmp_path / "t.db"
+    store.init_database(db)
     monkeypatch.setattr(store, "DB_FILE", db)
-    n = pt.sync_signals_to_paper_trades(
-        [{"stock_id": "8888",
-          "signal_details": {"short": None, "mid": None, "long": None}}],
-        as_of_date="2026-10-06",
-    )
-    assert n == 0
-    con = sqlite3.connect(db)
-    assert con.execute(
-        "SELECT COUNT(*) FROM trade_records WHERE stock_id='8888'").fetchone()[0] == 0
+    with store.get_connection() as conn:
+        conn.execute(
+            "INSERT INTO portfolio_equity (date, cash, market_value, total_equity, drawdown_pct) "
+            "VALUES (?, ?, ?, ?, ?)", ("2026-10-06", 1_000_000, 0, 1_000_000, 0),
+        )
+    details = {"short": None, "mid": None, "long": None, "close": 100, "atr_at_entry": 2}
+    signal = {"stock_id": "8888", "signal_details": details}
+    assert pt.sync_signals_to_paper_trades([signal], as_of_date="2026-10-06") == 0
+    with store.get_connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM trade_records").fetchone()[0] == 0
+
+    # Changing just the direction must admit this otherwise identical signal.
+    details["long"] = 1
+    assert pt.sync_signals_to_paper_trades([signal], as_of_date="2026-10-06") == 1
 
 
 def test_update_exits_survives_null_direction_row(tmp_path, monkeypatch):
-    import taiwan_strategy.db.store as store
-
     db = str(tmp_path / "t.db")
     con = sqlite3.connect(db)
     con.execute("CREATE TABLE trade_records (id INTEGER PRIMARY KEY, date TEXT, stock_id TEXT, "
