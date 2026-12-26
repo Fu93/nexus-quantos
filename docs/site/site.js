@@ -1,4 +1,4 @@
-/* A local replay. All financial inputs come from scripts/export_demo_case.py. */
+/* Scanner and ticket from scripts/export_demo_case.py. The EMA study has its own report. */
 (() => {
   'use strict';
   const { curve, decision, paper, bars, run } = window.QUANTOS_CASE;
@@ -321,6 +321,8 @@
       `The full run started with ${cash(run.initial)}. Of ${run.candidates} candidates across ${run.scans} scans, risk checks blocked ${run.risk} and existing positions accounted for ${run.duplicates} more. The remaining ${run.entries} entries produced ${run.exits} exit fills because positions can close in parts.`,
       `全期本金 ${cash(run.initial)}。${run.scans} 次掃描共產生 ${run.candidates} 筆候選，其中 ${run.risk} 筆受風控限制，另有 ${run.duplicates} 筆已有同檔持倉。實際開倉 ${run.entries} 筆，因分批出場而有 ${run.exits} 筆平倉。`));
     plot(); candles(); orderPanel(); gallery();
+    if (window.showResearch) window.showResearch(zh);
+    else text('study-summary',t('Study unavailable. See the linked study notes.','驗證資料未載入，請參閱方法與結論。'));
   }
   el('lang').onclick = () => {
     zh = !zh;

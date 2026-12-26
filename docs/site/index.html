@@ -9,6 +9,8 @@
   <link rel="icon" href="mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="site.css">
   <script defer src="case.js"></script>
+  <script defer src="holdout.js"></script>
+  <script defer src="research.js"></script>
   <script defer src="site.js"></script>
 </head>
 <body>
@@ -19,6 +21,7 @@
     <nav aria-label="Sections" data-label="導覽">
       <a href="#decision" data-zh="歷史決策">Decision</a>
       <a href="#paper" data-zh="模擬委託">Paper order</a>
+      <a href="#study" data-zh="跨年驗證">Research</a>
       <a href="#surfaces" data-zh="工作台">Workspace</a>
       <a href="#run" data-zh="安裝">Install</a>
     </nav>
@@ -117,9 +120,48 @@
     </div>
   </section>
 
+  <section id="study" class="story" aria-labelledby="study-title">
+    <div class="story-copy">
+      <p class="label" data-zh="03 / 樣本外回測 · 2015 至 2025">03 / Out-of-sample replay · 2015–2025</p>
+      <h2 id="study-title" data-zh="換一批股票，結果如何？">Does momentum hold up?</h2>
+      <p id="study-method"></p>
+      <div id="rules" class="switch" role="group" aria-label="Trading rule" data-label="策略設定">
+        <button type="button" aria-pressed="true" data-rule="primary" data-zh="原始規則">Primary</button>
+        <button type="button" aria-pressed="false" data-rule="double_slip" data-zh="滑價加倍">2× slippage</button>
+        <button type="button" aria-pressed="false" data-rule="rolling" data-zh="逐年選參">Rolling fit</button>
+      </div>
+      <div id="study-summary" aria-live="polite" aria-atomic="true"></div>
+      <p class="note" id="study-limit"></p>
+      <div class="study-links">
+        <a href="https://github.com/Fu93/nexus-quantos/blob/main/docs/VALIDATION_RESULTS.md" data-zh="方法與結論 ↗">Study notes ↗</a>
+        <a href="holdout_daily.csv" download data-zh="逐日帳本 ↓">Daily ledger ↓</a>
+        <a href="holdout_inputs.csv" download data-zh="歷年成分 ↓">Rosters ↓</a>
+        <a href="holdout_exclusions.csv" download data-zh="排除紀錄 ↓">Exclusions ↓</a>
+      </div>
+    </div>
+    <figure class="plot study-plot" aria-labelledby="study-plot-title">
+      <div class="plot-top">
+        <h3 id="study-plot-title" data-zh="每期報酬差 · 百分點">Return gap · pp</h3>
+        <label><span data-zh="相較">vs</span>
+          <select id="control" aria-label="Benchmark" data-label="比較基準">
+            <option value="taiex" data-zh="加權指數">TAIEX</option>
+            <option value="scaled" data-zh="依曝險調整的指數">Scaled TAIEX</option>
+            <option value="cash" data-zh="現金">Cash</option>
+          </select>
+        </label>
+      </div>
+      <div class="study-axis" aria-hidden="true"><span data-zh="落後">Behind</span><span>0</span><span data-zh="領先">Ahead</span></div>
+      <div id="years" role="group" aria-label="Choose a test year" data-label="選取回測年度"></div>
+      <figcaption>
+        <p data-zh="選擇年份查看明細。2025 年只計至 11 月 28 日。">Choose a year for details. 2025 ends on 28 November.</p>
+        <div id="year-result" aria-live="polite" aria-atomic="true"></div>
+      </figcaption>
+    </figure>
+  </section>
+
   <section id="surfaces" class="gallery" aria-labelledby="gallery-heading">
     <div class="gallery-head">
-      <div><p class="label" data-zh="03 / 工作台">03 / Workspace</p>
+      <div><p class="label" data-zh="04 / 工作台">04 / Workspace</p>
       <h2 id="gallery-heading" data-zh="從決策回到帳本">From decision to ledger</h2></div>
       <div id="views" class="switch" role="group" aria-label="Product screenshots" data-label="產品實際畫面">
         <button type="button" aria-pressed="true" data-src="overview" data-zh="戰情總覽">Overview</button>
@@ -134,7 +176,7 @@
 
   <section id="run" class="story" aria-labelledby="run-title">
     <div class="story-copy">
-      <p class="label" data-zh="04 / 可重現的實驗">04 / Reproduce</p>
+      <p class="label" data-zh="05 / 可重現的實驗">05 / Reproduce</p>
       <h2 id="run-title" data-zh="在本機重跑">Run it locally</h2>
       <p data-zh="使用 Python 3.12 或 3.13 和 Node.js 22.12 以上版本。安裝依賴後，示範就能完全離線執行。">Use Python 3.12 or 3.13 and Node.js 22.12 or newer. The demo works offline after installation.</p>
       <p data-zh="啟動後開啟下方本機網址。按 Ctrl+C 結束示範，暫存的模擬委託會隨之清除。">Open the local address below after startup. Press Ctrl+C to end the session and discard its paper trades.</p>

@@ -2,7 +2,7 @@
 
 **從一筆台股訊號追到最後的交易決策，核對每日淨值，再用獨立模擬帳戶試下一張單。**
 
-[免安裝互動展示](https://fu93.github.io/nexus-quantos/?lang=zh) · [在本機執行](#在本機執行) · [量化測試報告](docs/BENCHMARK_REPORT.md) · [English](README.md)
+[免安裝互動展示](https://fu93.github.io/nexus-quantos/?lang=zh) · [在本機執行](#在本機執行) · [跨年驗證](#換一批股票均線規則還管用嗎) · [量化測試報告](docs/BENCHMARK_REPORT.md) · [English](README.md)
 
 [![持續整合](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml/badge.svg)](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml)
 [![MIT 授權](https://img.shields.io/badge/license-MIT-366055)](LICENSE)
@@ -69,6 +69,14 @@ npm --prefix frontend/app run build
 | [五檔均線壓力測試](docs/BENCHMARK_REPORT.md) | 本金 1,000 萬元，同年 1 月 23 日至 12 月 21 日，停用熔斷 | 扣除 316,682.61 元成本後，淨虧 **146,213.11 元** |
 
 這 120 個共同收盤日有 **85 天空倉**，從 11 月 5 日起更是每天收盤都沒有持股。逐日計算持股市值占淨值的比例，再取平均，只有 **4.74%**。大盤下跌期間，低持股比重有助於減少損失。這段相對績效不能單獨證明選股能力。樣本經過挑選、數量有限，價格未還原股利或拆股。兩組回測均為樣本內研究，無法推論未來報酬。
+
+### 換一批股票，均線規則還管用嗎？
+
+**原始規則 11 期全虧。** 2015 年至 2025 年 11 月，每年按前一年最後交易日成交金額重選 100 檔，涵蓋 379 檔、2,660 個交易日。每期以 1,000 萬元現金獨立起算，平均淨報酬 **−15.30%**。同期加權指數平均 **+11.78%**，依前一日收盤持股比重調整後為 **+2.64%**。改用前 120 個交易日逐年選參，平均仍虧 **6.22%**。
+
+這是命令列均線規則的回溯式樣本外測試。首頁的 12 檔掃描器採用另一套邏輯。11 期報酬採算術平均，最後一期只算到 11 月 28 日。價格未還原股息與分割，無法據此推論未來報酬。下載原始碼後執行 `python -I -S scripts/verify_holdout.py`，只用 Python 標準函式庫就能核對逐日帳本。
+
+[切換年份、規則與基準](https://fu93.github.io/nexus-quantos/?lang=zh#study) · [事先訂定的規則與完整報告](docs/VALIDATION_RESULTS.md) · [逐日帳本](docs/site/holdout_daily.csv)
 
 ### 三個可以自己驗算的地方
 

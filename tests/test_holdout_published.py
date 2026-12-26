@@ -1,0 +1,135 @@
+"""Reproduce the public charts from the derived records without network access."""
+import csv
+from functools import partial
+import hashlib
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from threading import Thread
+from urllib.parse import urlsplit
+
+import pytest
+
+from scripts.run_holdout import canonical, summarize
+from scripts.verify_holdout import FILES, RULES, verify
+
+ROOT = Path(__file__).resolve().parents[1]
+SITE = ROOT / "docs/site"
+
+
+def test_derived_ledger_and_paired_intervals_are_reproducible(tmp_path):
+    result = verify(SITE)
+    assert result["summary"] == summarize(result["blocks"])
+    assert (result["draws"], result["seed"], result["fit_sessions"]) == (10_000, 20261226, 120)
+    for block in result["blocks"]:
+        fit = block["fit"]
+        assert fit["stop"] in (1.5, 2, 2.5, 3) and fit["hold"] in (10, 20, 30, 40)
+        assert block["primary"]["signals"] == block["double_slip"]["signals"] == block["rolling"]["signals"]
+    # A visitor with only Python (no pip dependencies) can audit the daily files.
+    check = subprocess.run(
+        [sys.executable, "-I", "-S", str(ROOT / "scripts/verify_holdout.py")],
+        cwd=tmp_path, text=True, capture_output=True, check=True, timeout=30,
+    )
+    assert str(result["test_sessions"]) in check.stdout and not list(tmp_path.iterdir())
+
+
+def test_checks_balances_even_if_someone_recomputes_fingerprints(tmp_path):
+    for file in (*FILES, "holdout.js"):
+        shutil.copyfile(SITE / file, tmp_path / file)
+    name = "holdout_daily.csv"
+    ledger = tmp_path / name
+    with ledger.open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    rows[1]["cash_cents"] = str(int(rows[1]["cash_cents"]) + 1)
+    with ledger.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=rows[0].keys(), lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+    with pytest.raises(ValueError, match="Content changed"):
+        verify(tmp_path)
+    target = tmp_path / "holdout.js"
+    prefix = "window.QUANTOS_HOLDOUT = "
+    report = json.loads(target.read_text().removeprefix(prefix).removesuffix(";\n"))
+    report["files"][name] = hashlib.sha256(ledger.read_bytes()).hexdigest()
+    target.write_text(prefix + canonical(report) + ";\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Bad balance"):
+        verify(tmp_path)
+
+
+@pytest.fixture(scope="module")
+def pages_origin(tmp_path_factory):
+    """Match the Pages workflow, with only static assets on a private port."""
+    staging = tmp_path_factory.mktemp("pages")
+    shutil.copytree(SITE, staging, dirs_exist_ok=True)
+    (staging / "assets").mkdir()
+    for image in (ROOT / "docs/assets").glob("*.png"):
+        shutil.copyfile(image, staging / "assets" / image.name)
+    handler = partial(SimpleHTTPRequestHandler, directory=str(staging))
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+
+
+@pytest.mark.parametrize("width,lang", [(1440, "en"), (320, "zh")])
+def test_offline_research_controls_match_all_reported_years(chromium_browser, pages_origin, width, lang, tmp_path):
+    data = verify(SITE)
+    context = chromium_browser.new_context(
+        viewport={"width": width, "height": 900}, reduced_motion="reduce", service_workers="block",
+    )
+    errors = []
+
+    def local_only(route):
+        if urlsplit(route.request.url).netloc != urlsplit(pages_origin).netloc:
+            errors.append("External request")
+            route.abort()
+        else:
+            route.continue_()
+
+    try:
+        context.route("**/*", local_only)
+        page = context.new_page()
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("requestfailed", lambda req: errors.append(req.url))
+        page.set_default_timeout(10_000)
+        page.goto(f"{pages_origin}/?lang={lang}#study")
+        years = page.locator("#years button")
+        assert years.count() == 11
+        assert str(data["symbols"]) in page.locator("#study-method").inner_text()
+        for rule in RULES:
+            page.locator(f'#rules button[data-rule="{rule}"]').click()
+            stats = data["summary"][rule]
+            assert page.locator("#study-summary strong").inner_text() == f"{stats['return_pct']['mean']:+.2f}%"
+            for option, metric in (("taiex", "vs_taiex_pp"), ("scaled", "vs_scaled_pp"), ("cash", "return_pct")):
+                page.select_option("#control", option)
+                assert page.locator("#years button b").all_inner_texts() == [
+                    f"{b[rule][metric]:+.2f}" for b in data["blocks"]
+                ]
+                assert f"{stats[metric]['low']:+.2f}" in page.locator("#study-summary").inner_text()
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        years.first.focus()
+        page.keyboard.press("Enter")
+        assert years.first.get_attribute("aria-pressed") == "true"
+        first = data["blocks"][0]
+        assert first["fit_end"] in page.locator("#year-result").inner_text()
+        assert f"{first['rolling']['closed_cost_cents'] / 100:,.2f}" in page.locator("#year-result").inner_text()
+        page.locator("#lang").click()
+        assert page.locator("html").get_attribute("lang") == ("zh-Hant" if lang == "en" else "en")
+        assert page.locator("#control").input_value() == "cash"
+        assert first["start"] in page.locator("#year-result").inner_text()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        for file in FILES:
+            with page.expect_download() as download:
+                page.locator(f'#study a[download][href="{file}"]').click()
+            download.value.save_as(tmp_path / file)
+            assert (tmp_path / file).read_bytes() == (SITE / file).read_bytes()
+        assert not errors
+    finally:
+        context.close()

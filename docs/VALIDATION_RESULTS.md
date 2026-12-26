@@ -1,0 +1,71 @@
+# A turnover-selected Taiwan momentum replay
+
+**The EMA rule lost money in every test period.** Over 2,660 sessions it averaged **−15.30%** net per block. TAIEX averaged **+11.78%**. Even after scaling the index by the prior close's stock exposure, the rule trailed by **17.94 percentage points** on average. The evidence argues against using this rule for trading.
+
+[Compare years interactively](https://fu93.github.io/nexus-quantos/?lang=en#study) · [Frozen protocol](VALIDATION_PROTOCOL.md) · [Daily ledger](site/holdout_daily.csv) · [Constituents](site/holdout_inputs.csv) · [Rejected observations](site/holdout_exclusions.csv)
+
+The [protocol was committed before the run](https://github.com/Fu93/nexus-quantos/commit/c213e8c05430e5d3d375b84f68c616b8354e4d48). This is a retrospective out-of-sample test of the tour's [fixed EMA rule](../scripts/benchmark_fixture.py). The 12-stock scanner, paper ticket and fitted ML model are separate experiments. None of their results enter these numbers.
+
+## What changed under stress?
+
+Each block starts flat with NT$10 million. All averages weight the 11 blocks equally, including the shorter 2025 period. Treat them as separate experiments. Compounding the reported means or adding the balances would imply an account that never existed.
+
+| Rule | Mean net | 95% interval | Positive blocks | Ahead of TAIEX | Mean exposure | Worst drawdown |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fixed 2 ATR, 5-session limit | −15.30% | −17.57 to −13.32% | 0 / 11 | 0 / 11 | 14.22% | −23.65% |
+| Base slippage doubled | −16.56% | −19.00 to −14.39% | 0 / 11 | 0 / 11 | 14.24% | −25.44% |
+| Rolling fit | −6.22% | −9.09 to −3.05% | 1 / 11 | 2 / 11 | 20.98% | −14.52% |
+
+- Raising the base slippage input from 10 to 20 basis points reduced mean return by 1.26 points. The paired 95% interval was −1.67 to −0.71 points. Entry prices, quantities and later fills can change along with costs.
+- Each rolling fit used only the preceding 120 sessions. The engine selected from the frozen 16 pairs of stop distance and holding limit. It scored all 11 fits. This improved mean return by 9.07 points (6.77 to 11.45) but still trailed the exposure-scaled index in every block. Its only profitable block was 2024.
+- The primary rule trailed full TAIEX by 27.08 points (−34.45 to −18.53) and exposure-scaled TAIEX by 17.94 points (−18.90 to −16.90). The latter benchmark earns each daily index return times the previous close's stock weight. It ignores intraday exposure, costs and tracking error. Cash earns zero.
+- The intervals resample whole blocks in pairs, with 10,000 draws and seed `20261226`. Eleven observations, differing horizons and possible dependence limit how much they tell us about future markets.
+
+## All periods
+
+All returns below are percentages. The index starts at the selection close. The scaled index, drawdown and exposure columns use the fixed rule's book. 2025 ends on November 28, before the demo period.
+
+| Year | Sessions | Fixed | TAIEX | Scaled | Drawdown | Exposure | 2× slippage | Rolling | Fitted ATR / days |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2015 | 244 | −17.69 | −10.41 | +2.20 | −18.43 | 14.38 | −18.67 | −13.27 | 2.5 / 30 |
+| 2016 | 244 | −13.95 | +10.98 | +2.66 | −14.21 | 14.58 | −15.19 | −7.25 | 2 / 20 |
+| 2017 | 246 | −16.58 | +15.01 | +2.23 | −16.58 | 14.22 | −17.72 | −8.30 | 2 / 30 |
+| 2018 | 247 | −19.27 | −8.60 | +1.14 | −19.54 | 14.28 | −21.04 | −7.95 | 3 / 20 |
+| 2019 | 242 | −13.79 | +23.33 | +4.70 | −13.79 | 14.37 | −14.81 | −0.01 | 3 / 40 |
+| 2020 | 245 | −14.80 | +22.80 | +4.60 | −15.48 | 13.24 | −16.18 | −9.05 | 2 / 30 |
+| 2021 | 244 | −13.89 | +23.66 | +4.20 | −14.08 | 14.17 | −15.50 | −11.40 | 2.5 / 20 |
+| 2022 | 246 | −23.65 | −22.40 | −4.94 | −23.65 | 14.21 | −25.44 | −10.57 | 3 / 40 |
+| 2023 | 239 | −10.82 | +26.83 | +5.38 | −10.82 | 14.97 | −12.71 | −0.26 | 3 / 40 |
+| 2024 | 242 | −11.97 | +28.47 | +3.35 | −17.10 | 14.21 | −14.11 | +3.95 | 3 / 20 |
+| 2025* | 221 | −11.88 | +19.93 | +3.49 | −12.31 | 13.79 | −10.78 | −4.33 | 3 / 20 |
+
+## Decisions, costs and data limits
+
+The primary rule generated 24,203 candidates. Position limits rejected 22,301, current holdings blocked 658 and 73 had no later bar in the test. That left 1,171 entries and 1,386 exit fills, including partial sales. The portfolio ended 343 sessions entirely in cash. Three entries occurred after the next index session because an individual stock had no eligible bar. No block required stale final settlement.
+
+Across blocks the average price P&L at modeled fills was **−10.64%** of starting capital. Cash charges (commission, sale tax and fixed slippage where charged in cash) took another **4.66 percentage points**. The fill prices already incorporate modeled market impact and adverse tick rounding. Adding the same slippage twice would overstate costs. `closed_cost_cents` allocates charges to the corresponding exit leg. The daily cash balance recognizes purchase fees on entry.
+
+- **Membership.** Each prior year-end's 100 highest-turnover eligible TWSE codes produced 379 distinct stocks. All 1,100 selection closes matched FinMind to the cent. Every selected stock had at least one eligible observation in its test year. One-day turnover selection can concentrate unusual events.
+- **Missing observations.** Between 2014 and the cutoff, 1,031,114 stock rows yielded 1,021,878 usable observations. The excluded rows had inconsistent OHLC ranges (7,260), no positive volume (1,469) or nonpositive prices (507). During the actual test, 630 of 266,000 stock-session pairs lacked eligible bars. The [exclusion file](site/holdout_exclusions.csv) covers rejected rows. Provider omissions have no row to reject.
+- **Corporate actions.** Prices exclude dividends, rights, splits and conversions. There were 58 opening gaps larger than 11% in absolute terms. The fixed and doubled-slippage portfolios each held `1773` over the gap on June 29, 2022. The rolling portfolio held none of these gaps. Price discontinuities can distort indicators and exits even without a position on that date.
+- **Execution.** The study uses the existing T+1 opening model with the breaker disabled. With no historical sector feed, the engine places all names under one 30% industry cap. Equal-confidence candidates compete in code order. With no market regime series it uses the engine's default `bull` parameters. The model permits individual shares, approximates price limits and uses daily bars. Actual queues, historical odd-lot rules, commission discounts and execution capacity are unverified.
+- **Data vintages.** The public feeds can revise history. The filters and ledger checks cannot reconstruct original vintages. The rule was designed with knowledge of historical markets. No parameter was chosen using this replay's test results.
+
+## Reproduce the checks
+
+A source checkout and Python's standard library suffice for the first check.
+
+```sh
+python -I -S scripts/verify_holdout.py
+```
+
+The [verifier](../scripts/verify_holdout.py) checks the protocol and file digests, membership sizes, exclusions, dates, cash plus securities, lagged weights, drawdowns, costs, final settlement and paired means. The [tests](../tests/test_holdout_published.py) also recompute the bootstrap intervals and verify that changes as small as one cent fail reconciliation.
+
+To regenerate orders, install the project per the [quick start](../README.md#quick-start). Choose an empty, private directory outside the checkout. Only the first command below downloads public data. Respect the provider's terms and quotas. The acquisition takes roughly two hours with default spacing and resumes from validated responses.
+
+```sh
+python -m scripts.holdout_sources ../quantos-private-cache
+python -m scripts.run_holdout ../quantos-private-cache --check
+```
+
+[Acquisition](../scripts/holdout_sources.py) reads public TWSE and FinMind data. [Replay](../scripts/run_holdout.py) runs offline and compares normalized input fingerprints, exclusions, daily balances and the [report](site/holdout.js) byte for byte. Use `--output ../my-replay` instead of `--check` to inspect a different vintage separately. Raw provider responses remain outside the repository. The Python 3.12 and 3.13 replays of the same cache produced identical files.

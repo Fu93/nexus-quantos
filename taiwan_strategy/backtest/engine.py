@@ -754,19 +754,13 @@ def run_backtest(
     _DBG_DIR.clear()
     _DBG_SKIP.clear()
 
-    if signals_df.empty:
-        return BacktestResult(
-            config=config,
-            equity_curve=pd.DataFrame(),
-            trades=[],
-            metrics={"total_trades": 0},
-            open_positions=0,
-        )
-
     book = price_data if isinstance(price_data, BacktestPrices) else BacktestPrices(price_data)
     by_day = collections.defaultdict(list)
-    for signal in _ordered_signals(signals_df).to_dict("records"):
-        by_day[signal["signal_date"]].append(signal)
+    # A supplied session calendar still represents cash days when a strategy
+    # generates no orders. Only a missing calendar should yield no observations.
+    if not signals_df.empty:
+        for signal in _ordered_signals(signals_df).to_dict("records"):
+            by_day[signal["signal_date"]].append(signal)
 
     all_dates = [day for day in book.calendar
                  if (not config.start_date or day >= config.start_date)

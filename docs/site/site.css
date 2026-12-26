@@ -236,3 +236,47 @@ footer span { margin-right: auto; }
   :root { scroll-behavior: auto; }
   * { transition: none !important; }
 }
+
+/* Eleven independent blocks. Numeric differences stay legible without color. */
+#rules { margin: 24px 0; width: fit-content; }
+#rules button { min-height: 38px; }
+#study-summary { border-block: 1px solid var(--line); padding: 15px 0 18px; }
+#study-summary strong { display: inline-block; font: var(--mono); font-size: clamp(1.9rem,3.7vw,3.1rem); letter-spacing: -.055em; margin-right: 14px; }
+#study-summary span { color: var(--muted); font-size: .94rem; }
+#study-summary p { margin-top: 6px; text-wrap: pretty; }
+.study-links { display:flex; flex-wrap: wrap; gap: 14px 24px; margin-top: 26px; }
+.study-links a { font-size: .88rem; font-weight: 600; border-bottom: 1px solid #a9adab; }
+.study-links a:hover { color: var(--accent); }
+.study-plot label { display:flex; align-items:center; gap: 8px; font-size: .86rem; color: var(--on-dark); }
+#control { border: 1px solid #47555c; background: #213038; border-radius: 6px; padding: 7px; color: white; font: inherit; cursor:pointer; }
+#control:focus-visible { outline: 3px solid var(--cyan); outline-offset: 3px; }
+.study-axis { display:flex; justify-content: space-between; position: relative; margin: 17px 77px 6px 56px; font: var(--mono); font-size: .72rem; color: var(--on-dark); }
+.study-axis span:nth-child(2) { position:absolute; left:50%; transform:translateX(-50%); }
+#years button { display: grid; grid-template-columns: 46px 1fr 67px; width: 100%; text-align:left; padding: 0 10px; font: var(--mono); color: var(--on-dark); border-radius: 6px; }
+#years button span:nth-child(2) { position: relative; }
+#years button span:nth-child(2)::before { content: ""; position: absolute; inset:0 auto 0 50%; width: 1px; background: #647578; }
+#years button span:nth-child(1), #years b { line-height: 31px; }
+#years b { text-align:right; font-weight: 500; color: var(--gold); }
+#years button:hover { background: #24353c; }
+#years button[aria-pressed=true] { background: #364953; color:white; box-shadow:inset 3px 0 var(--on-dark); }
+#years i { position: absolute; right: 50%; top: 32%; bottom: 32%; background: var(--gold); border-radius: 2px 0 0 2px; }
+#years [data-sign=positive] i { right:auto; left:50%; border-radius: 0 2px 2px 0; background: var(--cyan); }
+#years [data-sign=positive] b { color: var(--cyan); }
+.study-plot figcaption { margin-top: 18px; }
+#year-result h4 { margin: 14px 0 10px; font: var(--mono); color:white; }
+#year-result dl { display: grid; grid-template-columns: repeat(3,1fr); gap: 8px; margin-bottom: 14px; }
+#year-result dd { font: var(--mono); color: white; font-size: .94rem; }
+@media (max-width: 1060px) {
+  .study-plot .plot-top { flex-wrap: wrap; }
+  nav a { white-space: nowrap; }
+}
+@media (max-width: 555px) {
+  .study-plot .plot-top { gap: 8px; }
+  #rules { width:100%; }
+  #rules button { flex:1; min-height: 44px; padding: 5px; }
+  #year-result dl { grid-template-columns: repeat(2,1fr); }
+  #years button { font-size: .76rem; grid-template-columns: 38px 1fr 52px; padding: 0 7px; }
+  #years button span:nth-child(1), #years b { line-height: 34px; }
+  .study-axis { margin-inline: 45px 59px; }
+  .study-links { gap: 12px 18px; }
+}

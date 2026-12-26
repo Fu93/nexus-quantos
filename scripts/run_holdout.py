@@ -1,0 +1,411 @@
+"""Replay the predeclared Taiwan panel, offline. See docs/VALIDATION_PROTOCOL.md.
+
+    python -m scripts.holdout_sources /path/to/private-cache
+    python -m scripts.run_holdout /path/to/private-cache --check
+
+Only derived statistics, input fingerprints and a portfolio ledger are published.
+A changed upstream history will give a different digest. Do not automatically
+overwrite a published study with a revision.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+import csv
+from dataclasses import dataclass, replace
+import hashlib
+import io
+import json
+import math
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+import pandas as pd
+
+from pipelines import ta_compat as ta
+from scripts.benchmark_fixture import ema_signals
+from scripts.holdout_sources import END, SIZE, START, YEARS, PublicCache, ranking_days
+from taiwan_strategy.backtest.engine import BacktestConfig, BacktestPrices, BacktestResult, run_backtest
+from taiwan_strategy.backtest.walkforward import (
+    HOLD_LIMITS, STOP_MULTIPLIERS, _daily_sharpe, _slice, fit_parameters,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+PROTOCOL = ROOT / "docs/VALIDATION_PROTOCOL.md"
+INITIAL = 10_000_000
+SEED = 20261226
+DRAWS = 10_000
+FIT_DAYS = 120
+CLOCK = "TAIEX"
+ARMS = ("primary", "double_slip", "rolling")
+INPUT = ("date", "open", "max", "min", "close", "Trading_Volume")
+OHLCV = ("date", "open", "high", "low", "close", "volume")
+
+
+def canonical(value) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def digest(value) -> str:
+    return hashlib.sha256(canonical(value).encode("utf-8")).hexdigest()
+
+
+def money(value: float) -> int:
+    """Backtest cash is settled to the cent, not rounded to whole TWD."""
+    return round(float(value) * 100)
+
+
+def features(bars: pd.DataFrame) -> pd.DataFrame:
+    """Use the exact two causal indicator primitives from core.indicators."""
+    if bars.empty:
+        return bars.assign(ema21=np.nan, atr=np.nan, large_gap=False)
+    return bars.assign(
+        ema21=ta.ema(bars.close, 21),
+        atr=ta.atr(bars.high, bars.low, bars.close, 14),
+        # Compare integer cents to treat precisely +11% and -11% symmetrically.
+        large_gap=((bars.open.mul(100).round() - bars.close.shift().mul(100).round()).abs() * 100
+                   > bars.close.shift().mul(100).round() * 11),
+    )
+
+
+def prepare(rows: list[dict], sessions: set[str]) -> tuple[pd.DataFrame, dict[str, str], str]:
+    """Exclude unusable OHLCV rows individually. Keep a dated reason for each."""
+    valid, dropped, source = [], {}, []
+    prior = ""
+    for row in rows:
+        day = row["date"]
+        if not prior < day:
+            raise ValueError(f"Duplicate or unordered date {day}")
+        prior = day
+        values = [row[key] for key in INPUT[1:]]
+        if not all(isinstance(v, (float, int)) and not isinstance(v, bool) and math.isfinite(v) for v in values):
+            source.append([day, *[str(v) for v in values]])
+            dropped[day] = "nonfinite"
+            continue
+        source.append([day, *values])
+        opening, high, low, close, volume = values
+        if day not in sessions:
+            dropped[day] = "off_clock"
+        elif volume <= 0:
+            dropped[day] = "no_volume"
+        elif min(opening, low, high, close) <= 0:
+            dropped[day] = "nonpositive_price"
+        elif not low <= min(opening, close) <= max(opening, close) <= high:
+            dropped[day] = "invalid_range"
+        else:
+            valid.append([day, *values])
+    prices = pd.DataFrame(valid, columns=OHLCV)
+    return features(prices), dropped, digest(source)
+
+
+@dataclass
+class Panel:
+    bars: dict[str, pd.DataFrame]
+    universes: dict[int, dict[str, float]]
+    cutoffs: dict[int, str]
+    fingerprints: list[dict]
+    exclusions: list[dict]
+
+    @property
+    def clock(self) -> pd.DataFrame:
+        return self.bars[CLOCK]
+
+    @classmethod
+    def read(cls, cache: PublicCache) -> Panel:
+        index = cache.quotes(CLOCK)
+        cutoffs = ranking_days(index)
+        universes = cache.universes()
+        members = sorted(set().union(*universes.values()))
+        sessions = {r["date"] for r in index}
+        bars, fingerprints, exclusions = {}, [], []
+        for i, symbol in enumerate([CLOCK, *members]):
+            rows = cache.quotes(symbol) if i else index
+            frame, dropped, sha = prepare(rows, sessions)
+            if not i and (dropped or frame.date.iloc[-1] != END):
+                raise ValueError("Incomplete trading clock")
+            bars[symbol] = frame
+            fingerprints.append({
+                "symbol": symbol, "first": rows[0]["date"], "last": rows[-1]["date"],
+                "observations": len(rows), "eligible": len(frame),
+                "years": "|".join(str(y) for y, u in universes.items() if symbol in u),
+                "sha256": sha,
+            })
+            exclusions.extend({"symbol": symbol, "date": day, "reason": reason} for day, reason in dropped.items())
+            if i % 50 == 0 or i == len(members):
+                print(f"Validated {i}/{len(members)} stocks", flush=True)
+        return cls(bars, universes, cutoffs, fingerprints, exclusions)
+
+
+def window(panel: Panel, year: int):
+    """Training may use pre-window history, never prices from the test year."""
+    cutoff, universe = panel.cutoffs[year], panel.universes[year]
+    clock = panel.clock
+    fit_sessions = clock.loc[clock.date <= cutoff, "date"].tail(FIT_DAYS).tolist()
+    sessions = clock.loc[clock.date.str.startswith(str(year)), "date"].tolist()
+    if len(fit_sessions) != FIT_DAYS or not sessions or not cutoff == fit_sessions[-1] < sessions[0]:
+        raise ValueError(f"Invalid train/test boundary for {year}")
+    frames = {s: panel.bars[s] for s in [CLOCK, *universe]}
+    sectors = dict.fromkeys(universe, "unclassified")
+    # Both rule and indicators only depend on rows ending on the signal date.
+    # Build a separate truncated input for fitting as a second barrier.
+    history = {s: df[df.date <= cutoff] for s, df in frames.items()}
+    train_signals = ema_signals(history, sectors, fit_sessions[::4])
+    signals = ema_signals(frames, sectors, sessions[::4])
+    _, fit_prices, _ = _slice(train_signals, history, None, fit_sessions[0], cutoff)
+    _, test_prices, _ = _slice(signals, frames, None, sessions[0], sessions[-1])
+    return fit_sessions, train_signals, fit_prices, sessions, signals, test_prices
+
+
+def check_availability(
+    panel: Panel, year: int, dates: list[str], prices: dict[str, pd.DataFrame],
+) -> tuple[dict, dict[str, list[str]]]:
+    mismatches, missing, inactive, gaps = [], [], [], {}
+    accounted = 0
+    universe, cutoff = panel.universes[year], panel.cutoffs[year]
+    for symbol, price in universe.items():
+        df = prices.get(symbol)
+        prior = None if df is None else df.loc[df.date == cutoff, "close"]
+        if prior is None or prior.empty:
+            missing.append(symbol)
+        elif money(prior.iloc[0]) != money(price):
+            mismatches.append(symbol)
+        current = None if df is None else df[df.date >= dates[0]]
+        if current is None or current.empty:
+            inactive.append(symbol)
+        else:
+            accounted += len(current)
+            gap_days = current.loc[current.large_gap, "date"].tolist()
+            if gap_days:
+                gaps[symbol] = gap_days
+    return {
+        "roster_sha256": digest([[key, money(px)] for key, px in universe.items()]),
+        "members": len(universe), "no_opening_match": missing, "mismatch": mismatches,
+        "no_traded_bars": inactive, "usable": accounted,
+        "missing_sessions": len(dates) * len(universe) - accounted,
+        "large_gaps": sum(map(len, gaps.values())),
+    }, gaps
+
+
+def _pct(return_fraction: float) -> float:
+    return round(float(return_fraction) * 100, 8)
+
+
+def ledger(result: BacktestResult, dates: list[str], index_returns: np.ndarray,
+           gaps: dict[str, list[str]], membership: set[str]) -> tuple[dict, list[dict]]:
+    """Independently replay closed P&L, decision ordering and daily balance checks."""
+    curve = result.equity_curve
+    if result.open_positions or curve.date.tolist() != dates or len(index_returns) != len(dates):
+        raise ValueError("Unsettled, missing or misaligned sessions")
+    cash = money(result.config.initial_capital)
+    net, costs, gross = 0, 0, 0
+    decisions = [d for d in result.decisions if d["reason"] == "entered"]
+    order_ids = {(d["stock_id"], d["signal_date"], d["entry_date"]) for d in decisions}
+    indices = {day: i for i, day in enumerate(dates)}
+    if len(order_ids) != len(decisions):
+        raise ValueError("Ambiguous entry")
+    completed, affected, stale = set(), set(), set()
+    opens, exits, fees, realized = Counter(), Counter(), Counter(), Counter()
+    delayed = 0
+    for code, day, entry in order_ids:
+        if code not in membership or not dates[0] <= day < entry <= dates[-1]:
+            raise ValueError("Signal must precede an in-window entry for a roster member")
+        opens[entry] += 1
+        delayed += indices[entry] > indices[day] + 1
+    for trade in result.trades:
+        order = trade.stock_id, trade.signal_date, trade.entry_date
+        if (order not in order_ids or not trade.entry_date <= trade.exit_date <= dates[-1]
+                or trade.direction != 1 or trade.shares <= 0):
+            raise ValueError("Unmatched or out-of-window exit")
+        completed.add(order)
+        g = money((trade.exit_price - trade.entry_price) * trade.shares)
+        f, p = money(trade.costs), money(trade.pnl_net)
+        if f < 0 or g - f != p:
+            raise ValueError(f"Trade cash mismatch for {trade.stock_id} at {trade.exit_date}")
+        gross, costs, net = gross + g, costs + f, net + p
+        exits[trade.exit_date] += 1
+        fees[trade.exit_date] += f
+        realized[trade.exit_date] += p
+        for day in gaps.get(trade.stock_id, ()):
+            if trade.entry_date < day <= trade.exit_date:
+                affected.add((trade.stock_id, day))
+        if trade.exit_date < dates[-1] and trade.exit_reason.startswith("回測結束"):
+            stale.add((trade.stock_id, trade.exit_date))
+    if completed != order_ids:
+        raise ValueError("Entry without exit")
+    prior, peak = cash, cash
+    weights, drawdowns, observations = [], [], []
+    last_weight, scaled = 0.0, 1.0
+    for row, benchmark in zip(curve.itertuples(index=False), index_returns, strict=True):
+        equity, value = money(row.total_equity), money(row.market_value)
+        if equity != value + money(row.cash) or equity <= 0 or value < 0:
+            raise ValueError("Portfolio cash and securities do not reconcile")
+        if (not math.isfinite(benchmark) or not math.isclose(row.daily_return, equity / prior - 1,
+                                                            rel_tol=1e-10, abs_tol=1e-12)):
+            raise ValueError("Invalid daily return")
+        peak = max(peak, equity)
+        drawdowns.append(equity / peak - 1)
+        scaled *= 1 + benchmark * last_weight
+        weights.append(last_weight)
+        observations.append({
+            "date": row.date, "cash_cents": money(row.cash), "positions_cents": value,
+            "nav_cents": equity, "holdings": int(row.open_positions),
+            "entries": opens[row.date], "exits": exits[row.date],
+            "closed_cost_cents": fees[row.date], "closed_net_cents": realized[row.date],
+            "taiex_return": f"{benchmark:.12f}", "lagged_exposure": f"{last_weight:.12f}",
+        })
+        prior, last_weight = equity, value / equity
+    if last_weight != 0 or prior != cash + net or net != gross - costs:
+        raise ValueError("Ending equity does not match net realized profit")
+    ret, market, matched = net / cash, np.prod(1 + index_returns) - 1, scaled - 1
+    return {
+        "return_pct": _pct(ret), "net_cents": net, "closed_cost_cents": costs,
+        "gross_cents": gross, "max_drawdown_pct": _pct(min(drawdowns)),
+        "mean_exposure_pct": _pct(np.mean(weights)),
+        "taiex_pct": _pct(market), "scaled_taiex_pct": _pct(matched),
+        "vs_taiex_pp": _pct(ret - market), "vs_scaled_pp": _pct(ret - matched),
+        "signals": len(result.decisions), "entries": len(order_ids), "exits": len(result.trades),
+        "flat_closes": int((curve.open_positions == 0).sum()), "delayed_entries": delayed,
+        "gaps_held": sorted(affected), "stale_exits": sorted(stale),
+        "entry_decisions": dict(Counter(d["reason"] for d in result.decisions)),
+    }, observations
+
+
+def block(panel: Panel, year: int) -> tuple[dict, list[dict]]:
+    train, fit_rows, fit_book, test, signals, prices = window(panel, year)
+    coverage, gaps = check_availability(panel, year, test, prices)
+    base = BacktestConfig(
+        start_date=test[0], end_date=test[-1], initial_capital=INITIAL,
+        entry_mode="T1_open", intrabar_policy="sl_first", enable_circuit_breaker=False,
+        universe="prior_close_twse_turnover",
+    )
+    if tuple(STOP_MULTIPLIERS) != (1.5, 2.0, 2.5, 3.0) or tuple(HOLD_LIMITS) != (10, 20, 30, 40):
+        raise ValueError("Training grid differs from the frozen protocol")
+    fitted = fit_parameters(replace(base, start_date=train[0], end_date=train[-1]), fit_rows, fit_book)
+    configs = {"primary": base, "double_slip": replace(base, slippage=2 * base.slippage)}
+    stats = {
+        "year": year, "selection_date": train[-1], "fit_start": train[0], "fit_end": train[-1],
+        "start": test[0], "end": test[-1], "sessions": len(test), "coverage": coverage,
+        "fit": None, "rolling": None,
+    }
+    if fitted is not None:
+        score = _daily_sharpe(fitted)
+        if score is None or not math.isfinite(score) or fitted.equity_curve.date.tolist() != train:
+            raise ValueError("Invalid fitted window")
+        stats["fit"] = {
+            "sharpe": round(score, 8), "signals": len(fit_rows),
+            "stop": fitted.config.override_stop_mult, "hold": fitted.config.override_max_hold,
+        }
+        configs["rolling"] = replace(fitted.config, start_date=test[0], end_date=test[-1])
+    book = BacktestPrices(prices)
+    closes = panel.clock.set_index("date").loc[[train[-1], *test], "close"].to_numpy(float)
+    index_returns = closes[1:] / closes[:-1] - 1
+    trace = []
+    for arm, cfg in configs.items():
+        result = run_backtest(cfg, signals, book)
+        if len(result.decisions) != len(signals):
+            raise ValueError("Missing decision records")
+        summary, rows = ledger(result, test, index_returns, gaps, set(panel.universes[year]))
+        stats[arm] = summary
+        trace.extend({"year": year, "rule": arm, **row} for row in rows)
+    return stats, trace
+
+
+def interval(values: np.ndarray, draws: np.ndarray) -> dict:
+    low, high = np.quantile(values[draws].mean(axis=1), [0.025, 0.975])
+    return {"mean": round(float(values.mean()), 6), "low": round(float(low), 6), "high": round(float(high), 6)}
+
+
+def summarize(blocks: list[dict]) -> dict:
+    """Identical annual resamples across paired comparisons. Never drop a losing block."""
+    rng = np.random.default_rng(SEED)
+    draws = rng.integers(0, len(blocks), size=(DRAWS, len(blocks)))
+    output = {}
+    primary = np.array([b["primary"]["return_pct"] for b in blocks])
+    for arm in ARMS:
+        rows = [b[arm] for b in blocks]
+        if any(row is None for row in rows):
+            output[arm] = {"unscored": [b["year"] for b in blocks if b[arm] is None]}
+            continue
+        series = {field: np.array([r[field] for r in rows]) for field in (
+            "return_pct", "taiex_pct", "scaled_taiex_pct", "vs_taiex_pp", "vs_scaled_pp",
+        )}
+        series["vs_primary_pp"] = series["return_pct"] - primary
+        output[arm] = {
+            "blocks": len(rows), "positive": int((series["return_pct"] > 0).sum()),
+            "above_taiex": int((series["vs_taiex_pp"] > 0).sum()),
+            "above_scaled": int((series["vs_scaled_pp"] > 0).sum()),
+            "worst_drawdown_pct": min(row["max_drawdown_pct"] for row in rows),
+            "held_gap_events": sum(len(row["gaps_held"]) for row in rows),
+            "stale_settlements": sum(len(row["stale_exits"]) for row in rows),
+            "mean_exposure_pct": round(float(np.mean([r["mean_exposure_pct"] for r in rows])), 6),
+            **{k: sum(row[k] for row in rows) for k in (
+                "signals", "entries", "exits", "flat_closes", "delayed_entries",
+                "closed_cost_cents", "gross_cents", "net_cents",
+            )},
+            **{k: interval(v, draws) for k, v in series.items()},
+        }
+    return output
+
+
+def csv_text(rows, fields=None) -> str:
+    output = io.StringIO()
+    writer = csv.DictWriter(output, fieldnames=fields or list(rows[0]), lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(rows)
+    return output.getvalue()
+
+
+def run(panel: Panel) -> dict[str, str]:
+    blocks, observations = [], []
+    for year in YEARS:
+        if len(panel.universes[year]) != SIZE:
+            raise ValueError("Incomplete roster")
+        stats, trace = block(panel, year)
+        blocks.append(stats)
+        observations.extend(trace)
+        print(year, "primary net %", stats["primary"]["return_pct"], flush=True)
+    csvs = {
+        "holdout_daily.csv": csv_text(observations),
+        "holdout_inputs.csv": csv_text(panel.fingerprints),
+        "holdout_exclusions.csv": csv_text(panel.exclusions, ("symbol", "date", "reason")),
+    }
+    report = {
+        "protocol": 1, "protocol_sha256": hashlib.sha256(PROTOCOL.read_bytes()).hexdigest(),
+        "start": START, "end": END, "fit_sessions": FIT_DAYS, "symbols": len(panel.bars) - 1,
+        "calendar_sessions": len(panel.clock), "test_sessions": sum(b["sessions"] for b in blocks),
+        "eligible_quotes": sum(r["eligible"] for r in panel.fingerprints[1:]),
+        "input_rows": sum(r["observations"] for r in panel.fingerprints[1:]),
+        "exclusions": dict(Counter(e["reason"] for e in panel.exclusions)),
+        "seed": SEED, "draws": DRAWS, "initial_twd": INITIAL, "size": SIZE,
+        "files": {name: hashlib.sha256(content.encode()).hexdigest() for name, content in csvs.items()},
+        "summary": summarize(blocks), "blocks": blocks,
+    }
+    return {**csvs, "holdout.js": "window.QUANTOS_HOLDOUT = " + canonical(report) + ";\n"}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path, help="Private offline cache from scripts.holdout_sources")
+    parser.add_argument("--output", type=Path, default=ROOT / "docs/site")
+    parser.add_argument("--check", action="store_true", help="Compare without overwriting")
+    args = parser.parse_args()
+    panel = Panel.read(PublicCache(args.folder))
+    files = run(panel)
+    if args.check:
+        changed = [name for name, data in files.items() if not (args.output / name).is_file()
+                   or (args.output / name).read_bytes() != data.encode("utf-8")]
+        if changed:
+            raise SystemExit(f"Different inputs or replay results for {', '.join(changed)}")
+        print("All input fingerprints, exclusions, daily balances and summaries agree.")
+        return
+    args.output.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=args.output) as temp:
+        for name, data in files.items():
+            target = Path(temp) / name
+            target.write_text(data, encoding="utf-8", newline="\n")
+            target.replace(args.output / name)
+
+
+if __name__ == "__main__":
+    main()

@@ -2,7 +2,7 @@
 
 **Replay a Taiwan equity strategy, inspect each decision and try an order with a paper account.**
 
-[Open the interactive case](https://fu93.github.io/nexus-quantos/?lang=en) · [Run locally](#quick-start) · [Benchmarks](docs/BENCHMARK_REPORT.md) · [繁體中文](README.zh-TW.md)
+[Open the interactive case](https://fu93.github.io/nexus-quantos/?lang=en) · [Run locally](#quick-start) · [11-period test](docs/VALIDATION_RESULTS.md) · [Benchmarks](docs/BENCHMARK_REPORT.md) · [繁體中文](README.zh-TW.md)
 
 [![CI](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml/badge.svg)](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml)
 [![MIT license](https://img.shields.io/badge/license-MIT-366055)](LICENSE)
@@ -67,6 +67,14 @@ Open [the dashboard in English](http://127.0.0.1:8501/?lang=en). Follow **Why no
 | [Five-stock EMA stress test](docs/BENCHMARK_REPORT.md) · trading suspension disabled | NT$10 million, Jan 23–Dec 21, 2026 | **−NT$146,213.11** after NT$316,682.61 in charges |
 
 The benchmark window excludes dates without both closes. The strategy held only cash on **85 of 120 closes**, including every close from November 5 onward. The average daily ratio of market value to equity was **4.74%**. Holding so little stock limited losses as the index fell. These are small, selected, in-sample datasets with unadjusted prices. They cannot establish future returns or stock-picking skill.
+
+### Would the EMA rule have worked on a different universe?
+
+**It lost money in all 11 periods.** From 2015 through November 2025, the prior year's last trading day determined the next 100-stock roster. Across 379 distinct stocks and 2,660 sessions, the fixed rule averaged **−15.30%** net per block. TAIEX averaged **+11.78%**, or **+2.64%** with the same lagged exposure. Fitting each year's parameters on the preceding 120 sessions still lost **6.22%** on average.
+
+[Compare rules, years and benchmarks](https://fu93.github.io/nexus-quantos/?lang=en#study) · [Read the protocol and results](docs/VALIDATION_RESULTS.md) · [Inspect all daily balances](docs/site/holdout_daily.csv)
+
+Run `python -I -S scripts/verify_holdout.py` from a source checkout to audit the published numbers without installing dependencies. This retrospective experiment uses unadjusted prices, independent starting balances and a partial final year.
 
 ### Verify a claim
 

@@ -43,28 +43,50 @@ def allocation_sample(data: dict[str, pd.DataFrame]) -> tuple[list[str], list[li
     )
 
 
+def ema_signals(
+    data: dict[str, pd.DataFrame], sectors: dict[str, str], evaluation_dates: list[str],
+) -> pd.DataFrame:
+    """The same close-of-day decision rule for both the tour and long replay.
+
+    Prices must have already been filtered to traded observations, sorted by
+    session and annotated with causal EMA21 and ATR. Group by date before
+    handing the candidates to the backtest's deterministic priority sort.
+    """
+    by_date = {day: [] for day in evaluation_dates}
+    for symbol, industry in sectors.items():
+        frame = data[symbol]
+        if len(frame) < 65:
+            continue
+        if not frame["date"].is_monotonic_increasing or not frame["date"].is_unique:
+            raise ValueError(f"Unordered or duplicate sessions for {symbol}")
+        candidates = (
+            frame.date.isin(by_date)
+            & (frame.close > frame.ema21)
+            & (frame.close > frame.close.shift(20) * 1.02)
+            & (frame.atr > 0)
+        )
+        for bar in frame.loc[candidates & (pd.RangeIndex(len(frame)) >= 64),
+                             ["date", "close", "atr"]].itertuples(index=False):
+            close, atr = float(bar.close), float(bar.atr)
+            by_date[bar.date].append({
+                "stock_id": symbol, "signal_date": bar.date, "period": "short", "direction": 1,
+                "entry_price": close, "stop_price": round_to_tick(close - 2 * atr),
+                "atr": round(atr, 2), "stop_mult": 2.0, "confidence": 78.0, "industry": industry,
+            })
+    return pd.DataFrame([row for daily in by_date.values() for row in daily], columns=[
+        "stock_id", "signal_date", "period", "direction", "entry_price",
+        "stop_price", "atr", "stop_mult", "confidence", "industry",
+    ])
+
+
 def run_stress_test(data: dict[str, pd.DataFrame]) -> BacktestResult:
     calendar = sorted({day for frame in data.values() for day in frame["date"]})
-    rows = []
-    for day in calendar[65::4]:
-        for symbol, industry in SECTORS.items():
-            prices = data[symbol]
-            past = prices[prices["date"] <= day]
-            if len(past) < 65 or past.iloc[-1]["date"] != day:
-                continue
-            bar = past.iloc[-1]
-            close, atr = float(bar["close"]), float(bar["atr"])
-            if close > bar["ema21"] and close > past.iloc[-21]["close"] * 1.02 and atr > 0:
-                rows.append({
-                    "stock_id": symbol, "signal_date": day, "period": "short", "direction": 1,
-                    "entry_price": close, "stop_price": round_to_tick(close - 2 * atr),
-                    "atr": round(atr, 2), "stop_mult": 2.0, "confidence": 78.0, "industry": industry,
-                })
+    signals = ema_signals(data, SECTORS, calendar[65::4])
     config = BacktestConfig(
         start_date=calendar[65], end_date=calendar[-1], initial_capital=10_000_000.0,
         entry_mode="T1_open", intrabar_policy="sl_first", enable_circuit_breaker=False,
     )
-    result = run_backtest(config, pd.DataFrame(rows), data)
+    result = run_backtest(config, signals, data)
     if result.equity_curve.empty or not result.trades or result.open_positions:
         raise RuntimeError("Expected a non-empty, closed stress test")
     delta = float(result.equity_curve.iloc[-1]["total_equity"]) - config.initial_capital
