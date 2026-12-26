@@ -1,0 +1,85 @@
+"""Entry information set and reproducible allocation in the daily engine."""
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from taiwan_strategy.backtest.engine import BacktestConfig, run_backtest
+
+PRICES = Path(__file__).resolve().parents[1] / "examples" / "demo_snapshot" / "price_cache"
+
+
+def _signal(code="2382", confidence=58.3):
+    return {
+        "stock_id": code, "signal_date": "2026-03-31", "period": "mid", "direction": 1,
+        "entry_price": 254.60819462227911, "stop_price": 231.65, "atr": 6.56, "stop_mult": 3.5,
+        "confidence": confidence, "confidence_effective": confidence + 3, "industry": "電腦及週邊設備業",
+    }
+
+
+def _config(**kwargs):
+    return BacktestConfig(start_date="2026-03-31", end_date="2026-04-16",
+                          initial_capital=1_000_000, intrabar_policy="sl_first", **kwargs)
+
+
+@pytest.mark.parametrize("mode", ["T1_open", "T1_open_slippage"])
+def test_fill_and_quantity_do_not_use_next_sessions_final_volume(mode):
+    history = pd.read_csv(PRICES / "2382.csv")
+    entry = history.date == "2026-04-01"
+    assert history.loc[entry, "open"].item() == 287.0
+    fills = []
+    for volume in (18_174_983, 6_049_096):
+        bars = history.copy()
+        bars.loc[entry, "volume"] = volume
+        sim = run_backtest(_config(entry_mode=mode), pd.DataFrame([_signal()]), {"2382": bars})
+        first = sim.trades[0]
+        assert first.entry_date == "2026-04-01"
+        assert all(t.signal_date == "2026-03-31" and t.regime_at_entry == "bull" for t in sim.trades)
+        fills.append((first.entry_price, first.shares))
+    assert fills[0] == fills[1]
+
+
+def test_same_day_priority_independent_of_row_order_and_pandas_storage():
+    # One available slot makes the tie visible. Highest effective confidence
+    # wins, then the smallest stock ID. All signals share the same test history.
+    history = pd.read_csv(PRICES / "2382.csv")
+    signals = pd.DataFrame([_signal("3000", 80), _signal("2000", 80), _signal("1000", 78)])
+    prices = {code: history for code in signals.stock_id}
+    results = []
+    for frame in (signals, signals.iloc[::-1], signals.sample(frac=1, random_state=3)):
+        for dtype in (object, "string"):
+            case = frame.astype({"signal_date": dtype})
+            original = case.copy()
+            sim = run_backtest(_config(max_positions=1), case, prices)
+            pd.testing.assert_frame_equal(original, case)
+            assert {trade.stock_id for trade in sim.trades} == {"2000"}
+            results.append(sim.equity_curve)
+    for frame in results[1:]:
+        pd.testing.assert_frame_equal(frame, results[0])
+
+
+def test_no_fills_after_end_or_on_a_missing_next_session():
+    history = pd.read_csv(PRICES / "2382.csv")
+    cfg = _config()
+    cfg.end_date = "2026-03-31"
+    assert not run_backtest(cfg, pd.DataFrame([_signal()]), {"2382": history}).trades
+
+
+def test_regime_proxy_cannot_see_bars_after_cutoff(monkeypatch):
+    from taiwan_strategy import facade
+    from core import data_loader
+
+    dates = pd.DataFrame({"date": ["2026-04-01", "2026-04-02"], "close": [100, 101]})
+    monkeypatch.setattr(data_loader, "get_price_cached",
+                        lambda code, offline: dates if code == "0050" else pd.DataFrame())
+    monkeypatch.setattr(facade, "detect_market_regime", lambda df: ("bull", list(df.date)))
+    regime, observed = facade.get_market_regime_info("2026-04-01", offline=True)
+    assert regime == "bull" and observed == ["2026-04-01"]
+    assert facade.get_market_regime_info("2026-03-31", offline=True)[0] == "caution"
+
+def test_bear_signal_cannot_open_a_long():
+    history = pd.read_csv(PRICES / "2382.csv")
+    result = run_backtest(_config(), pd.DataFrame([_signal()]), {"2382": history},
+                          regime_at_date={"2026-03-31": "bear"})
+    assert not result.trades
+    assert result.equity_curve["open_positions"].sum() == 0

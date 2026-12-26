@@ -249,6 +249,7 @@ class Position:
     locked_margin: float = 0.0        # 融券放空鎖定之保證金 (NTD)
     _open_fee: float = 0.0            # 建倉已扣之手續費與賣稅 (NTD，供 pnl_net 完整對帳)
     regime_at_entry: str = ""         # 進場時之大盤體制 (bull/sideway/bear)
+    signal_date: str = ""
 
 
 class Portfolio:
@@ -609,6 +610,7 @@ class Trade:
     regime_at_entry: str = ""
     costs: float = 0.0          # 本筆交易摩擦成本（手續費+證交稅+固定/動態滑價，NTD）
     slippage_pct: float = 0.0   # 本筆交易進出場動態滑價比例合計（小數）
+    signal_date: str = ""
 
 
 @dataclass
@@ -619,6 +621,38 @@ class BacktestResult:
     trades: List[Trade]
     metrics: Dict
     open_positions: int
+
+
+def _ordered_signals(signals: pd.DataFrame) -> pd.DataFrame:
+    """Explicit priority when multiple orders compete for the same cash/slots.
+
+    Prefer higher effective confidence, falling back to raw confidence. Break
+    ties with symbol and then the remaining decision fields. No input row
+    order, pandas string storage or future market data can choose a winner.
+    """
+    rows = signals.reset_index(drop=True).copy()
+    rows["signal_date"] = rows["signal_date"].astype(str).str[:10]
+    rank = pd.DataFrame({"date": rows["signal_date"]})
+    raw = pd.to_numeric(rows.get("confidence", pd.Series(index=rows.index, dtype=float)), errors="coerce")
+    effective = pd.to_numeric(rows.get("confidence_effective", raw), errors="coerce")
+    rank["priority"] = -effective.fillna(raw)
+    for col in ("stock_id", "period", "direction", "industry", "confidence", "entry_price",
+                "stop_price", "atr", "stop_mult"):
+        if col in rows:
+            rank[col] = rows[col].astype("string")
+    order = rank.sort_values(list(rank.columns), kind="stable", na_position="last").index
+    return rows.loc[order].reset_index(drop=True)
+
+
+def _prior_liquidity(history: pd.DataFrame) -> tuple[float, bool]:
+    """ADV and shock from completed bars only. The most recent bar is known."""
+    bars = history.tail(20)
+    if bars.empty:
+        return 0.0, False
+    volumes = _extract_volume(bars)
+    avg_volume = volumes.mean()
+    shock = avg_volume > 0 and volumes.iloc[-1] < LIQUIDITY_SHOCK_VOLUME_RATIO * avg_volume
+    return float((bars["close"] * volumes).mean()), bool(shock)
 
 
 def run_backtest(
@@ -664,22 +698,12 @@ def run_backtest(
     # 避免「字串 vs Timestamp」型別混合造成比較錯誤（如 '>' not supported）。
     # 僅取代 date 欄，其餘價格欄位不變；以 .assign() 產生副本，不污染呼叫端資料。
     price_data = {
-        sid: df.assign(date=pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d"))
+        sid: df.assign(date=pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")).sort_values("date", kind="stable")
         for sid, df in price_data.items()
         if "date" in df.columns
     }
 
-    # 防禦性時態正規化：強制 price_data 與 signals_df 的日期統一為 "YYYY-MM-DD" 字串格式，
-    # 杜絕 Timestamp 與 str 跨型別比對失真導致訊號被全數靜默丟棄 (Empty Daily Signals)
-    if not signals_df.empty and "signal_date" in signals_df.columns:
-        signals_df["signal_date"] = signals_df["signal_date"].astype(str).str[:10]
-
-    for sid, pdf in price_data.items():
-        if not pdf.empty and "date" in pdf.columns:
-            if not isinstance(pdf["date"].iloc[0], str):
-                pdf["date"] = pd.to_datetime(pdf["date"]).dt.strftime("%Y-%m-%d")
-
-    signals_df = signals_df.sort_values("signal_date").reset_index(drop=True)
+    signals_df = _ordered_signals(signals_df)
     if config.start_date:
         signals_df = signals_df[signals_df["signal_date"] >= config.start_date].copy()
     if config.end_date:
@@ -786,15 +810,12 @@ def run_backtest(
                     entry_price = float(next_row["open"])
                 # ─────────────────────────────────────────────────────────────
 
-                # 計算 20日均量與流動性枯竭狀態供動態滑價使用（與 T_close 進場路徑一致）
-                hist_20d = pdf[pdf["date"] <= pending["signal_date"]].tail(20)
-                if not hist_20d.empty:
-                    pending["avg_turnover_20d"] = (hist_20d["close"] * _extract_volume(hist_20d)).mean()
-                    next_day_row = pdf[pdf["date"] == next_row["date"]]
-                    if not next_day_row.empty:
-                        curr_vol = float(_extract_volume(next_day_row).iloc[0])
-                        avg_vol = float(_extract_volume(hist_20d).mean())
-                        pending["is_liquidity_shock"] = (avg_vol > 0 and curr_vol < 0.5 * avg_vol)
+                # At the open only the signal day's completed bars are known.
+                # A pullback may inspect intraday range/volume for its fill model,
+                # but never use the final daily volume to reprice the opening fill.
+                pending["avg_turnover_20d"], pending["is_liquidity_shock"] = _prior_liquidity(
+                    pdf[pdf["date"] <= pending["signal_date"]]
+                )
 
                 if config.entry_mode == "T1_open_slippage":
                     _dir_slip = 1 if int(pending.get("direction", 1)) >= 0 else -1
@@ -822,6 +843,7 @@ def run_backtest(
                         pnl_net=round(_pnl_net, 2),
                         exit_reason="進場當根停損 (STOPPED_OUT_INTRADAY)",
                         hold_days=0,
+                        signal_date=_new_pos.signal_date,
                         regime_at_entry=_new_pos.regime_at_entry,
                         costs=round(_new_pos.entry_friction + _exit_fee, 2),
                         slippage_pct=round(_new_pos.entry_slippage_pct, 4),
@@ -971,7 +993,8 @@ def run_backtest(
                         pnl_net=round(pnl_net, 2),
                         exit_reason="強制平倉 (退市/無報價)",
                         hold_days=len(pdf[(pdf["date"] > pos.entry_date) & (pdf["date"] <= exit_date)]),
-                        regime_at_entry="",
+                        signal_date=pos.signal_date,
+                        regime_at_entry=pos.regime_at_entry,
                         costs=round(pos.entry_friction + exit_fee, 2),
                         slippage_pct=round(pos.entry_slippage_pct, 4),
                     ))
@@ -984,34 +1007,28 @@ def run_backtest(
                 # [P0-003修復] 初始化 slippage=0.0，防止在 avg_turnover<=0 路徑下
                 # 第 662 行 pos.entry_slippage_pct + slippage 引發 UnboundLocalError。
                 slippage = 0.0
-                # 動態滑價 (賣出)
-                hist_20d = pdf[pdf["date"] <= exit_date].tail(20)
-                if not hist_20d.empty:
-                    avg_turnover = (hist_20d["close"] * _extract_volume(hist_20d)).mean()
-                    curr_vol = float(_extract_volume(hist_20d.iloc[-1]))
-                    avg_vol = _extract_volume(hist_20d).mean()
-                    is_shock = (curr_vol < 0.5 * avg_vol)
-                    
-                    if avg_turnover > 0:
-                        order_value = pos.shares * exit_price
-                        slippage = calc_market_impact_slippage(
-                            order_value, avg_turnover, config.slippage, is_liquidity_shock=is_shock
-                        )
-                        # 賣出時價格向下，空單回補價格向上
-                        _raw_exit = (exit_price * (1 - slippage)
-                                     if pos.direction == 1
-                                     else exit_price * (1 + slippage))
-                        # 2026-09-30: 出場成交價必須吸附法定檔位。
-                        #   滑價是乘法調整, 結果必然落在檔位之外; 而這個
-                        #   exit_price 直接決定 remove_position 的現金結算
-                        #   與 trade_records 記錄, 等於用一個交易所不接受的
-                        #   價格完成一筆真實的資金移動。
-                        #   方向: 賣出向下取 (floor, 不高估賣出所得),
-                        #   空單回補向上取 (ceil, 不低估回補成本)。
-                        exit_price = _tick_align_stop(_raw_exit,
-                                                      pos.entry_price,
-                                                      pos.direction) \
-                            if _raw_exit > 0 else round(_raw_exit, 2)
+                # Use the same ex-ante impact model for gap and intraday exits.
+                avg_turnover, is_shock = _prior_liquidity(pdf[pdf["date"] < exit_date])
+                if avg_turnover > 0:
+                    order_value = pos.shares * exit_price
+                    slippage = calc_market_impact_slippage(
+                        order_value, avg_turnover, config.slippage, is_liquidity_shock=is_shock
+                    )
+                    # 賣出時價格向下，空單回補價格向上
+                    _raw_exit = (exit_price * (1 - slippage)
+                                 if pos.direction == 1
+                                 else exit_price * (1 + slippage))
+                    # 2026-09-30: 出場成交價必須吸附法定檔位。
+                    #   滑價是乘法調整, 結果必然落在檔位之外; 而這個
+                    #   exit_price 直接決定 remove_position 的現金結算
+                    #   與 trade_records 記錄, 等於用一個交易所不接受的
+                    #   價格完成一筆真實的資金移動。
+                    #   方向: 賣出向下取 (floor, 不高估賣出所得),
+                    #   空單回補向上取 (ceil, 不低估回補成本)。
+                    exit_price = _tick_align_stop(_raw_exit,
+                                                  pos.entry_price,
+                                                  pos.direction) \
+                        if _raw_exit > 0 else round(_raw_exit, 2)
 
                 pnl_net, pnl_pct, exit_fee = portfolio.remove_position(
                     pos, exit_price, exit_date, exit_reason,
@@ -1032,7 +1049,8 @@ def run_backtest(
                     pnl_net=round(pnl_net, 2),
                     exit_reason=exit_reason,
                     hold_days=hold_days,
-                    regime_at_entry="",
+                    signal_date=pos.signal_date,
+                    regime_at_entry=pos.regime_at_entry,
                     costs=round(pos.entry_friction + exit_fee, 2),
                     slippage_pct=round(pos.entry_slippage_pct + slippage, 4),
                 ))
@@ -1060,30 +1078,10 @@ def run_backtest(
             "open_positions": len(portfolio.positions),
         })
 
-    # 5. 處理剩餘的 T+1 進場掛單（迴圈結束後，僅限於回測期間內有效日期執行，嚴禁穿越至未來）
-    last_date = all_dates[-1] if all_dates else (config.end_date or "9999-12-31")
-    if pending_entries:
-        for pending in pending_entries:
-            stock_id = pending["stock_id"]
-            if stock_id not in price_data:
-                continue
-            pdf = price_data[stock_id]
-            next_day_rows = pdf[(pdf["date"] > pending["signal_date"]) & (pdf["date"] <= last_date)]
-            if next_day_rows.empty:
-                continue
-            next_row = next_day_rows.iloc[0]
-            entry_price = float(next_row["open"])
-
-            # 計算 20日均量供動態滑價使用（與 T_close 進場路徑一致）
-            hist_20d = pdf[pdf["date"] <= pending["signal_date"]].tail(20)
-            if not hist_20d.empty:
-                pending["avg_turnover_20d"] = (hist_20d["close"] * _extract_volume(hist_20d)).mean()
-
-            if config.entry_mode == "T1_open_slippage":
-                _dir_slip = 1 if int(pending.get("direction", 1)) >= 0 else -1
-                entry_price *= (1 + _dir_slip * config.slippage)
-            _execute_entry(portfolio, pending, entry_price, next_row["date"], trades)
-        pending_entries.clear()
+    # The daily loop has already processed every eligible bar. Expire
+    # unfilled orders here instead of opening them again at a different price.
+    last_date = all_dates[-1] if all_dates else config.end_date
+    pending_entries.clear()
 
     # 6. 收尾：強制出場所有剩餘持倉（以回測窗口內最後一日報價結算，杜絕前視偏差）
     for pos in list(portfolio.positions):
@@ -1118,7 +1116,8 @@ def run_backtest(
             pnl_net=round(pnl_net, 2),
             exit_reason="回測結束強制出場",
             hold_days=len(pdf[(pdf["date"] > pos.entry_date) & (pdf["date"] <= last_date)]),
-            regime_at_entry="",
+            signal_date=pos.signal_date,
+            regime_at_entry=pos.regime_at_entry,
             costs=round(pos.entry_friction + exit_fee, 2),
             slippage_pct=round(pos.entry_slippage_pct, 4),
         ))
@@ -1398,6 +1397,7 @@ def _execute_entry(
             else (portfolio.config.sell_fee + portfolio.config.sell_tax + entry_slippage)
         ), 2),
         entry_slippage_pct=entry_slippage,
+        signal_date=str(entry_info.get("signal_date", "")),
         regime_at_entry=str(entry_info.get("regime", "") or ""),
     )
     # 記錄進場前一日收盤價（T 日收盤）供進場當日漲跌停判別（避免以 T+1 開盤價錯位判別跌停）
@@ -1490,20 +1490,23 @@ def _check_exit(
             limit_up = limit_down = False
 
         # === 3b. 開盤跳空穿透停損檢查 (Gap Down / Gap Up Stop Out) ===
+        # The open cannot depend on the close of this session.
+        open_limit_down = prev_close > 0 and day_open <= prev_close * 0.905
+        open_limit_up = prev_close > 0 and day_open >= prev_close * 1.095
         # 若開盤價已跳空跌破停損(做多)或跳空突破停損(做空)，於開盤即刻觸發停損，杜絕盤中回彈或虛假獲利
         if pos.direction == 1:
             if day_open <= pos.stop_price:
-                if not limit_down:
+                if not open_limit_down:
                     return round(day_open, 2), row["date"], "停損觸發 (開盤跳空)"
             elif pos.trailing_stop > 0 and day_open <= pos.trailing_stop:
-                if not limit_down:
+                if not open_limit_down:
                     return round(day_open, 2), row["date"], "Trailing stop 觸發 (開盤跳空)"
         else:
             if day_open >= pos.stop_price:
-                if not limit_up:
+                if not open_limit_up:
                     return round(day_open, 2), row["date"], "停損觸發 (開盤跳空)"
             elif pos.trailing_stop > 0 and day_open >= pos.trailing_stop:
-                if not limit_up:
+                if not open_limit_up:
                     return round(day_open, 2), row["date"], "Trailing stop 觸發 (開盤跳空)"
 
         # === 2. 更新 peak_close 和動態 trailing stop ===
@@ -1620,6 +1623,8 @@ def _check_exit(
                                 pnl_net=round(pnl_net, 2),
                                 exit_reason="TP1 部分停利",
                                 hold_days=day_count,
+                                signal_date=pos.signal_date,
+                                regime_at_entry=pos.regime_at_entry,
                                 costs=round(partial_open_fee + fee, 2),
                                 slippage_pct=0.0,
                             ))

@@ -864,19 +864,19 @@ def get_market_regime_info(as_of_date: Optional[str] = None, offline: bool = Fal
     from core.data_loader import get_price_cached
     # 優先使用真正的加權指數 (TAIEX)；若無資料才退回 0050 ETF 作為股價代理，
     # 避免戰情室把 0050 的價格(約100元)誤當成加權指數(約4萬點)顯示。
-    taiex_df = get_price_cached("TAIEX", offline=offline)
-    if as_of_date:
-        try:
-            cutoff = pd.Timestamp(as_of_date)
-            taiex_df = taiex_df[pd.to_datetime(taiex_df["date"]) <= cutoff].copy()
-        except Exception:
-            pass
-    if taiex_df is None or taiex_df.empty:
-        taiex_df = get_price_cached("0050", offline=offline)
-    if taiex_df is None or taiex_df.empty:
-        return "caution", {"reason": "無法取得加權指數/0050 歷史數據"}
-
-    return detect_market_regime(taiex_df)
+    cutoff = pd.Timestamp(as_of_date) if as_of_date else None
+    for symbol in ("TAIEX", "0050"):
+        prices = get_price_cached(symbol, offline=offline)
+        if prices is None or prices.empty:
+            continue
+        if cutoff is not None:
+            if "date" not in prices:
+                continue
+            dates = pd.to_datetime(prices["date"], errors="coerce")
+            prices = prices.loc[dates <= cutoff].copy()
+        if not prices.empty:
+            return detect_market_regime(prices)
+    return "caution", {"reason": "無法取得加權指數/0050 歷史數據"}
 
 
 def run_omni_master_cycle(
