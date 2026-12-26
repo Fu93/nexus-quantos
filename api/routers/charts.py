@@ -4,8 +4,6 @@ api/routers/charts.py
 Terminal charts, structured candlestick data, AVWAP, footprint, and liquidity heatmaps.
 Zero-emoji compliant.
 """
-import os
-import re
 import json
 import asyncio
 import logging
@@ -134,118 +132,31 @@ def _chart_is_valid(path: Path, dark: bool) -> bool:
     return True
 
 
-def _find_or_generate_chart(
-    code_str: str,
-    dark: bool = False,
-    days: int = 120,
-    refresh: bool = False,
-    lang: str = "zh-TW",
-) -> Optional[Path]:
-    """查找或即時渲染標的 2K 高解析度量化交易圖 (同時同步產出離線互動 HTML5 儀表板)。
-
-    支援 `lang="en"` 與 `lang="zh-TW"` 獨立快取鍵。
-    """
-    clamped_days = max(30, min(500, int(days or 120)))
-    is_en = str(lang or "zh-TW").strip().lower().startswith("en")
-    lang_tag = "_en" if is_en else ""
-    suffix = f"{lang_tag}_quant_dark.png" if dark else f"{lang_tag}_quant.png"
-    charts_dir = REPO_ROOT / "reports" / "charts"
-    charts_dir.mkdir(parents=True, exist_ok=True)
-
-    if not refresh:
-        best_file = None
-        best_date = ""
-        pat_days = re.compile(rf"^{re.escape(code_str)}_(\d{{8}})_{clamped_days}d{re.escape(suffix)}$")
-        for fname in os.listdir(charts_dir):
-            m = pat_days.match(fname)
-            if m:
-                d_str = m.group(1)
-                if d_str > best_date:
-                    best_date = d_str
-                    best_file = fname
-
-        if best_file:
-            cand_p = charts_dir / best_file
-            if _chart_is_valid(cand_p, dark):
-                return cand_p
-
-        if clamped_days in (90, 120) and not is_en:
-            legacy_best = None
-            legacy_date = ""
-            pat_legacy = re.compile(rf"^{re.escape(code_str)}_(\d{{8}}){re.escape(suffix)}$")
-            for fname in os.listdir(charts_dir):
-                m = pat_legacy.match(fname)
-                if m and m.group(1) > legacy_date:
-                    legacy_date = m.group(1)
-                    legacy_best = fname
-            if legacy_best:
-                cand_legacy = charts_dir / legacy_best
-                if _chart_is_valid(cand_legacy, dark):
-                    return cand_legacy
-
+def _chart_pair(code, dark=False, days=120, refresh=False, lang="zh-TW", generation=None):
+    """Serve either a specific publication or a validated pair for this request."""
     try:
+        from api.services.chart_publication import ChartCache
         from core.chart_engine import InstitutionalChartEngine, _CHART_RENDER_LOCK
 
-        today_ymd = datetime.now().strftime("%Y%m%d")
-        out_fname = f"{code_str}_{today_ymd}_{clamped_days}d{suffix}"
-        html_fname = f"{code_str}_{today_ymd}_{clamped_days}d{lang_tag}_interactive.html"
+        cache = ChartCache(REPO_ROOT, code, days, dark, lang)
+        if generation is not None:
+            return cache.lookup(generation) if not refresh else None
+        if not refresh:
+            hit = cache.lookup()
+            if hit:
+                return hit
         with _CHART_RENDER_LOCK:
-            engine = InstitutionalChartEngine(output_dir=str(charts_dir))
-            gen_path = engine.generate_chart(
-                code_str,
-                days=clamped_days,
-                dark=dark,
-                lang="en" if is_en else "zh-TW",
-                output_filename=out_fname,
-                html_filename=html_fname,
-            )
-        _prune_chart_cache(charts_dir, max_files=80)
-        if gen_path and os.path.exists(gen_path):
-            return Path(gen_path)
-        logger.warning("[chart] 生成 %s 回傳空路徑（days=%s, dark=%s, lang=%s）", code_str, clamped_days, dark, lang)
+            # A parallel PNG or HTML request may have completed while we waited.
+            return (None if refresh else cache.lookup()) or cache.render(InstitutionalChartEngine, _chart_is_valid)
     except Exception as exc:
-        logger.warning("[chart] 生成 %s 失敗 (%s: %s)", code_str, type(exc).__name__, exc)
-
-    return None
-
-
-def _prune_chart_cache(charts_dir: Path, max_files: int = 80) -> None:
-    """保留最近使用的圖表快取，防止 reports/charts 無限膨脹。"""
-    try:
-        files = [p for p in charts_dir.iterdir() if p.is_file() and p.suffix.lower() in (".png", ".html")]
-        if len(files) <= max_files:
-            return
-        files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-        for old_p in files[max_files:]:
-            try:
-                old_p.unlink()
-            except OSError:
-                pass
-    except OSError:
-        pass
+        logger.warning("[chart] Cannot publish %s (%s days, %s): %s", code, days, lang, exc)
+        return None
 
 
-def _find_or_generate_interactive_html(
-    code_str: str,
-    days: int = 120,
-    dark: bool = True,
-    refresh: bool = False,
-    lang: str = "zh-TW",
-) -> Optional[Path]:
-    """確保當日 `{code}_{ymd}_{days}d[_en]_interactive.html` 離線互動圖表已按指定樣本窗與語系生成。"""
-    clamped_days = max(30, min(500, int(days or 120)))
-    is_en = str(lang or "zh-TW").strip().lower().startswith("en")
-    lang_tag = "_en" if is_en else ""
-    charts_dir = REPO_ROOT / "reports" / "charts"
-    charts_dir.mkdir(parents=True, exist_ok=True)
-    today_ymd = datetime.now().strftime("%Y%m%d")
-    html_path = charts_dir / f"{code_str}_{today_ymd}_{clamped_days}d{lang_tag}_interactive.html"
-    if not refresh and html_path.exists() and html_path.stat().st_size > 512:
-        return html_path
-    _find_or_generate_chart(code_str, dark=dark, days=clamped_days, refresh=True, lang=lang)
-    if html_path.exists() and html_path.stat().st_size > 512:
-        return html_path
-    return None
+def _find_or_generate_chart(code_str, dark=False, days=120, refresh=False, lang="zh-TW"):
+    """Compatibility for callers that need only the raster file."""
+    pair = _chart_pair(code_str, dark, max(30, min(500, int(days or 120))), refresh, lang)
+    return pair.png if pair else None
 
 
 def _inspect_chart(png_path: Path) -> tuple:
@@ -268,6 +179,7 @@ async def get_terminal_chart_route(
     refresh: bool = False,
     format: str = "png",
     lang: str = "zh-TW",
+    generation: Optional[str] = None,
 ):
     """提供標的雙軌量化生圖服務：
     - `format=png` (預設): 串流 2K High-DPI 三面板量化實體圖 (`image/png`)
@@ -282,22 +194,23 @@ async def get_terminal_chart_route(
     fmt = str(format or "png").strip().lower()
     is_en = str(lang or "zh-TW").strip().lower().startswith("en")
     norm_lang = "en" if is_en else "zh-TW"
-    lang_tag = "_en" if is_en else ""
-
+    if fmt not in {"html", "meta", "png"}:
+        raise HTTPException(status_code=400, detail="Unknown chart format")
+    if refresh and generation is not None:
+        raise HTTPException(status_code=400, detail="Refresh needs a new publication")
+    pair = await asyncio.to_thread(_chart_pair, target, dark, clamped_days, refresh, norm_lang, generation)
+    if generation is not None and pair is None:
+        raise HTTPException(status_code=404, detail="Chart publication unavailable")
     if fmt == "html":
-        html_path = await asyncio.to_thread(
-            _find_or_generate_interactive_html, target, clamped_days, dark, refresh, norm_lang
-        )
-        if html_path and html_path.exists():
+        if pair:
             return FileResponse(
-                html_path,
+                pair.html,
                 media_type="text/html; charset=utf-8",
-                headers={"Cache-Control": "no-cache"},
+                headers={"Cache-Control": "private, max-age=300" if generation else "no-cache"},
             )
         raise HTTPException(status_code=404, detail=f"Interactive chart for {code} unavailable (no market data)")
 
-    chart_path = await asyncio.to_thread(_find_or_generate_chart, target, dark, clamped_days, refresh, norm_lang)
-
+    chart_path = pair.png if pair else None
     if fmt == "meta":
         if not chart_path or not chart_path.exists():
             return JSONResponse(
@@ -310,12 +223,10 @@ async def get_terminal_chart_route(
                     "reason": "NO_MARKET_DATA_FOR_CHART",
                 }
             )
-        today_ymd = datetime.now().strftime("%Y%m%d")
-        html_path = REPO_ROOT / "reports" / "charts" / f"{target}_{today_ymd}_{clamped_days}d{lang_tag}_interactive.html"
-        if not html_path.exists():
-            html_path = await asyncio.to_thread(_find_or_generate_interactive_html, target, clamped_days, dark, False, norm_lang) or html_path
+        html_path = pair.html
         w, h, observations = await asyncio.to_thread(_inspect_chart, chart_path)
-        mtime_iso = datetime.fromtimestamp(chart_path.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+        from core.market_time import market_now
+        mtime_iso = datetime.fromtimestamp(chart_path.stat().st_mtime, tz=market_now().tzinfo).isoformat(timespec="seconds")
         dark_q = "true" if dark else "false"
         return JSONResponse(
             content={
@@ -332,17 +243,20 @@ async def get_terminal_chart_route(
                 "html_available": bool(html_path.exists()),
                 "html_size_bytes": int(html_path.stat().st_size) if html_path.exists() else 0,
                 "generated_at": mtime_iso,
+                "generation": pair.generation,
+                "investor_flows": observations.get("investor_flows"),
+                "volume_line": observations.get("volume_line"),
                 "data_date": observations.get("data_date"),
                 "bars": observations.get("bars"),
                 "comparison": observations.get("comparison"),
                 "trade_plan": observations.get("trade_plan"),
-                "png_url": f"/api/terminal/chart/{target}?days={clamped_days}&dark={dark_q}&lang={norm_lang}&format=png",
-                "html_url": f"/api/terminal/chart/{target}?days={clamped_days}&dark={dark_q}&lang={norm_lang}&format=html",
+                "png_url": f"/api/terminal/chart/{target}?days={clamped_days}&dark={dark_q}&lang={norm_lang}&format=png&generation={pair.generation}",
+                "html_url": f"/api/terminal/chart/{target}?days={clamped_days}&dark={dark_q}&lang={norm_lang}&format=html&generation={pair.generation}",
             }
         )
 
-    if chart_path and os.path.exists(chart_path):
-        cache_hdr = "no-cache" if refresh else "private, max-age=3600"
+    if chart_path and chart_path.is_file():
+        cache_hdr = "private, max-age=300" if generation else "no-cache"
         return FileResponse(chart_path, media_type="image/png", headers={"Cache-Control": cache_hdr})
     raise HTTPException(status_code=404, detail=f"Chart for {code} not found")
 

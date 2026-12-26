@@ -116,7 +116,7 @@ export default function ChartStudio() {
           setErrorMsg(
             t(
               '後端 2K 圖表引擎連線逾時或未回應，請確認 API 服務狀態。',
-              '2K Chart Engine request timed out or failed; verify the FastAPI backend is running.',
+              'Chart rendering timed out or failed. Check the FastAPI server.',
             ),
           );
           return;
@@ -133,14 +133,14 @@ export default function ChartStudio() {
         revokeBlobs();
         const darkQ = targetDark ? 'true' : 'false';
         const langQ = encodeURIComponent(lang);
-        const cacheBust = Date.now();
+        const version = m.generation ? `generation=${encodeURIComponent(m.generation)}` : `_=${Date.now()}`;
         const [pngBlob, htmlBlob] = await Promise.all([
           api.fetchChartBlob(
-            `/api/terminal/chart/${encodeURIComponent(clean)}?days=${targetDays}&dark=${darkQ}&lang=${langQ}&format=png&_=${cacheBust}`,
+            `/api/terminal/chart/${encodeURIComponent(clean)}?days=${targetDays}&dark=${darkQ}&lang=${langQ}&format=png&${version}`,
           ),
           m.html_available
             ? api.fetchChartBlob(
-                `/api/terminal/chart/${encodeURIComponent(clean)}?days=${targetDays}&dark=${darkQ}&lang=${langQ}&format=html&_=${cacheBust}`,
+                `/api/terminal/chart/${encodeURIComponent(clean)}?days=${targetDays}&dark=${darkQ}&lang=${langQ}&format=html&${version}`,
               )
             : Promise.resolve(null),
         ]);

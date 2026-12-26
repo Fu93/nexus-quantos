@@ -56,6 +56,7 @@ export interface ChartMetaResponse {
   dark: boolean;
   width?: number | null;
   height?: number | null;
+  generation?: string | null;
   png_filename?: string | null;
   png_size_bytes?: number | null;
   html_available?: boolean | null;

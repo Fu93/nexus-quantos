@@ -156,6 +156,10 @@ def test_chart_route_renders_2k_png_interactive_html_and_meta_from_cold_start(mo
     assert "text/html" in r_html.headers["content-type"]
     assert "LightweightCharts.createChart" in r_html.text
     assert "NEXUS QUANTOS" in r_html.text.upper()
+    assert "generation=" + meta["generation"] in meta["png_url"]
+    assert "generation=" + meta["generation"] in meta["html_url"]
+    assert client.get(meta["png_url"]).content == r_png.content
+    assert client.get(meta["html_url"]).content == r_html.content
 
     # 4. Valid equity with zero market data fails closed honestly (no fake placeholder image)
     r_nodata_meta = client.get("/api/terminal/chart/1101?days=90&dark=true&format=meta")

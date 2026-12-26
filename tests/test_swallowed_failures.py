@@ -157,6 +157,7 @@ class TestChartValidation:
             lambda self, *a, **k: None,
         )
         with caplog.at_level(logging.WARNING, logger="twquant.api"):
+            assert charts._chart_is_valid(corrupt, False) is False
             out = charts._find_or_generate_chart("2330", False)
 
         assert out is None, "a file PIL cannot decode must not be returned as a chart"

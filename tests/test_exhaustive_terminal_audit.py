@@ -82,7 +82,7 @@ def test_2k_png_download_offline_html_and_failed_refresh(desk, tmp_path):
     with desk.expect_response("**/api/terminal/chart/2330?*format=png*", timeout=60000) as rendered:
         activate(desk, "Chart2k", "#chart2kContainer")
     response = rendered.value
-    assert response.ok and "lang=en" in response.url
+    assert response.ok and "lang=en" in response.url and "&generation=" in response.url
     assert response.headers["content-type"] == "image/png"
     image = desk.locator("#chart2kImg")
     expect(image).to_be_visible()
@@ -113,6 +113,14 @@ def test_2k_png_download_offline_html_and_failed_refresh(desk, tmp_path):
     desk.locator("#btn2kTrackHtml").click()
     chart = desk.frame_locator("#chart2kIframe")
     expect(chart.locator("#overlay-canvas")).to_be_visible(timeout=60000)
+    chart.locator("#btnDetails").click()
+    details = chart.locator("#chartDetails")
+    expect(details).to_be_visible()
+    close = details.get_by_role("button", name="Close")
+    expect(close).to_be_focused()
+    close.press("Enter")
+    expect(details).to_be_hidden()
+    expect(chart.locator("#btnDetails")).to_be_focused()
     expect(desk.locator("#chart2kMetaBadge")).to_contain_text("90D")
     expect(download).to_be_enabled()
 

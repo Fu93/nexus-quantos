@@ -48,6 +48,7 @@ export const ScheduleSchema = z.object({
 
 // ── /api/terminal/chart/{code}?format=meta ──
 export const ChartMetaSchema = z.object({
+  generation: z.string().regex(/^[a-f0-9]{32}$/).nullish(),
   data_date: S,
   bars: N,
   comparison: z.object({

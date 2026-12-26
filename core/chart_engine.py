@@ -1205,8 +1205,7 @@ class InstitutionalChartEngine:
             padding: clamp(14px, 3vw, 25px); background: #181e2b; color: #f1f5ff; border-radius: 9px; }}
         dialog::backdrop {{ background: #080e18bc; }}
         dialog h2 {{ font-size: 1.08rem; line-height: 1.5; padding: 3px 0 10px; }}
-        dialog form {{ float: right; margin-left: 8px; }}
-        dialog form .btn {{ padding: 6px 12px; font-size: .86rem; }}
+        dialog .btn {{ float: right; margin-left: 8px; padding: 6px 12px; font-size: .86rem; }}
         dialog dl {{ clear: both; }}
         dialog dl div {{ display: grid; grid-template-columns: 2fr 3fr; gap: 10px; padding: 8px 0;
             font-size: .86rem; line-height: 1.5; border-top: 1px solid #333d50; }}
@@ -1262,7 +1261,7 @@ class InstitutionalChartEngine:
         </div>
     </div>
     <dialog id="chartDetails" aria-labelledby="detail-title">
-        <form method="dialog"><button class="btn" autofocus>{_t("關閉", "Close")}</button></form>
+        <button type="button" class="btn" onclick="this.closest('dialog').close()">{_t("關閉", "Close")}</button>
         <h2 id="detail-title">{_escaped_sym} · {_t("日線明細", "Daily chart details")}</h2>
         <dl>{detail_html}</dl>
         <p>{_t("典型價為每日最高、最低、收盤三價的平均，再依當日成交量加權。無法從日線推算法人持倉成本。情境價依年化 EPS 與假設本益比計算，採法定申報期限，未核對實際公告時點。", "Typical price averages the high, low and close of each day, weighted by daily volume. Investor cost bases are unknown. The P/E scenario uses annualized EPS, rounded multiples and statutory deadlines. Actual release dates have not been verified.")}</p>

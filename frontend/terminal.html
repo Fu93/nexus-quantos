@@ -9178,6 +9178,11 @@
       meta: null,
     };
 
+    function chart2kVersion() {
+      const generation = chart2kState.meta?.generation;
+      return generation ? "&generation=" + encodeURIComponent(generation) : "&_=" + Date.now();
+    }
+
     function clear2kChart() {
       ++chart2kState.revision;
       chart2kState.meta = null;
@@ -9287,7 +9292,7 @@
         if (metaBadge) metaBadge.textContent = `${sym} | ${dimTxt} | ${days}D ${kbTxt}`;
 
         if (chart2kState.track === "HTML") {
-          const htmlResp = await fetch(`/api/terminal/chart/${encodeURIComponent(sym)}?days=${days}&dark=${darkQ}&lang=${deskLang}&format=html&_=${Date.now()}`);
+          const htmlResp = await fetch(`/api/terminal/chart/${encodeURIComponent(sym)}?days=${days}&dark=${darkQ}&lang=${deskLang}&format=html${chart2kVersion()}`);
           if (!htmlResp.ok) throw new Error(`Interactive HTML HTTP ${htmlResp.status}`);
           const htmlBlob = await htmlResp.blob();
           if (!current()) return;
@@ -9298,7 +9303,7 @@
             iframeEl.style.display = "block";
           }
         } else {
-          const pngResp = await fetch(`/api/terminal/chart/${encodeURIComponent(sym)}?days=${days}&dark=${darkQ}&lang=${deskLang}&format=png&_=${Date.now()}`);
+          const pngResp = await fetch(`/api/terminal/chart/${encodeURIComponent(sym)}?days=${days}&dark=${darkQ}&lang=${deskLang}&format=png${chart2kVersion()}`);
           if (!pngResp.ok) throw new Error(`2K PNG HTTP ${pngResp.status}`);
           const pngBlob = await pngResp.blob();
           if (!current()) return;
@@ -9333,7 +9338,7 @@
         let blobUrl = chart2kState.pngBlobUrl;
         let tempCreated = false;
         if (!blobUrl) {
-          const resp = await fetch(`/api/terminal/chart/${encodeURIComponent(sym)}?days=${days}&dark=${darkQ}&lang=${deskLang}&format=png`);
+          const resp = await fetch(`/api/terminal/chart/${encodeURIComponent(sym)}?days=${days}&dark=${darkQ}&lang=${deskLang}&format=png${chart2kVersion()}`);
           if (!resp.ok) {
             showBbgToast(deskText`[2K] 無法下載 ${sym} 圖表 (HTTP ${resp.status})`);
             return;
@@ -9366,7 +9371,7 @@
       const darkQ = chart2kState.dark ? "true" : "false";
       const fmt = chart2kState.track === "HTML" ? "html" : "png";
       try {
-        const resp = await fetch(`/api/terminal/chart/${encodeURIComponent(sym)}?days=${days}&dark=${darkQ}&lang=${deskLang}&format=${fmt}`);
+        const resp = await fetch(`/api/terminal/chart/${encodeURIComponent(sym)}?days=${days}&dark=${darkQ}&lang=${deskLang}&format=${fmt}${chart2kVersion()}`);
         if (!resp.ok) {
           showBbgToast(deskText`[2K] 無法開啟 ${sym} 圖表 (HTTP ${resp.status})`);
           return;
