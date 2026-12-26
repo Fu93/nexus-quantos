@@ -1865,10 +1865,10 @@ def main():
     # 現在分成 operational (能不能跑) 與 ready (能不能上線) 兩層，
     # 前者可以安全地接進每一個啟動路徑。
     if args.command == "demo":
-        # The isolated process sets QUANT_HOME before importing any data services.
-        demo = os.path.join(PWD, "scripts", "seed_demo_snapshot.py")
-        raise SystemExit(subprocess.call([sys.executable, demo, "--serve", "--host", args.host,
-                                         "--port", str(args.port)]))
+        # Keep the temporary workspace owner as the CLI process. An extra
+        # subprocess.call kills that owner on Ctrl+C before it can clean up.
+        from scripts.seed_demo_snapshot import main as demo_main
+        raise SystemExit(demo_main(["--serve", "--host", args.host, "--port", str(args.port)]))
     if args.command == "serve" and os.getenv("QUANTOS_FROZEN_DEMO") == "1":
         from scripts.demo_runtime import offline_only
         offline_only()

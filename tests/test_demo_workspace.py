@@ -2,6 +2,7 @@
 import csv
 import json
 import os
+import signal
 from pathlib import Path
 
 import pytest
@@ -146,3 +147,52 @@ def test_sector_reference_is_shared_and_missing_values_refused():
     with pytest.raises(ValueError, match="2603"):
         scan_market(as_of_date="2026-12-21", stock_ids=["2603"], offline=True,
                     stock_reference=({"2603": "長榮"}, {}))
+
+
+@pytest.mark.parametrize("stop_signal", [signal.SIGINT, signal.SIGTERM])
+def test_server_shutdown_preserves_session_until_child_exits(workspace, monkeypatch, stop_signal):
+    # Simulate the OS callback without signalling pytest or opening a TCP port.
+    from scripts import demo_runtime
+
+    root = workspace.parents[1]
+    index = root / "frontend/dist/index.html"
+    index.parent.mkdir(parents=True)
+    index.touch()
+    events = []
+    original = signal.getsignal(stop_signal)
+
+    def prepare(session, bars_only):
+        session.mkdir()
+        return {"as_of_date": "2026-12-22"}
+
+    class Server:
+        def __init__(self, args, *, cwd, env, start_new_session):
+            self.session = cwd
+            assert env["QUANT_HOME"] == str(cwd)
+            assert start_new_session == (os.name == "posix")
+
+        def __enter__(self):
+            events.append(self.session)
+            return self
+
+        def wait(self):
+            signal.getsignal(stop_signal)(stop_signal, None)
+            assert self.session.is_dir()
+            return -signal.SIGTERM
+
+        def terminate(self):
+            events.append("stop")
+
+        def __exit__(self, *args):
+            assert self.session.is_dir()
+            events.append("closed")
+
+    monkeypatch.setattr(demo, "_prepare", prepare)
+    monkeypatch.setattr(demo_runtime, "stage_runtime", lambda root, web: None)
+    monkeypatch.setattr(demo.subprocess, "Popen", Server)
+    assert demo.serve_demo("127.0.0.1", 8501) == 0
+    assert signal.getsignal(stop_signal) == original
+    assert not events[0].exists()
+    assert events[-1] == "closed"
+    if os.name == "posix" or stop_signal == signal.SIGTERM:
+        assert events[1] == "stop"

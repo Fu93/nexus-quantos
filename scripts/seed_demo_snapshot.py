@@ -16,6 +16,7 @@ import logging
 import math
 import hashlib
 import os
+import signal
 import subprocess
 import tempfile
 import json
@@ -650,7 +651,7 @@ def seed_demo(dry_run: bool = False, bars_only: bool = False) -> dict:
     return meta
 
 
-def serve_demo(host: str, port: int) -> int:
+def _serve_session(host: str, port: int, run_server) -> int:
     if not (REPO_ROOT / "frontend/dist/index.html").is_file():
         raise DemoError("Build the dashboard first: cd frontend/app && npm ci && npm run build")
     _check_location()
@@ -668,10 +669,49 @@ def serve_demo(host: str, port: int) -> int:
         print(f"[DEMO] Isolated paper session. Snapshot {meta['as_of_date']}.", flush=True)
         args = [sys.executable, str(session / "main.py"), "serve", "--host", host, "--port", str(port)]
         env = {**os.environ, **demo_environment(session), "QUANTOS_DEMO_BIND": host}
-        return subprocess.run(args, cwd=session, env=env).returncode
+        return run_server(args, session, env)
 
 
-def main() -> int:
+def serve_demo(host: str, port: int) -> int:
+    """Keep ownership until the isolated server has released its files."""
+    child = None
+    starting = False
+    stopped = False
+
+    def stop(signum, frame):
+        nonlocal stopped
+        if stopped:
+            return
+        stopped = True
+        if child is not None:
+            # POSIX starts the server in its own session. A Windows console
+            # already delivers Ctrl+C to both processes.
+            if os.name == "posix" or signum != signal.SIGINT:
+                child.terminate()
+        elif not starting:
+            raise KeyboardInterrupt
+
+    def run_server(args, session, env):
+        nonlocal child, starting
+        starting = True
+        with subprocess.Popen(args, cwd=session, env=env, start_new_session=os.name == "posix") as proc:
+            child = proc
+            if stopped:
+                child.terminate()
+            code = child.wait()
+            return 0 if stopped and code in (-signal.SIGTERM, -signal.SIGINT) else code
+
+    previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        return _serve_session(host, port, run_server)
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Manage a separate, frozen QuantOS demo workspace")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--bars-only", action="store_true", help="Only stage bundled OHLCV prices")
@@ -680,7 +720,7 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="List planned files, without writing")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8501)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         if not (args.clean or args.bars_only or args.dry_run):
             from scripts.demo_runtime import offline_only
