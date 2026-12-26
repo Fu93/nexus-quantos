@@ -16,10 +16,9 @@ router = APIRouter(tags=["market"])
 
 _OVERVIEW_CACHE: dict = {"ts": 0.0, "data": None}
 _OVERVIEW_LOCK = threading.Lock()
-_OVERVIEW_ASYNC_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
-_OVERVIEW_BG_STARTED = threading.Event()
-_OVERVIEW_TTL = 60
-_OVERVIEW_BG_SEC = 15
+# A contended asyncio.Lock holds its loop. Weak values let both go after the last request.
+_OVERVIEW_ASYNC_LOCKS: weakref.WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakValueDictionary()
+_OVERVIEW_TTL = 15
 
 
 def _get_overview_async_lock() -> asyncio.Lock:
@@ -153,23 +152,6 @@ def _compute_overview():
     }
 
 
-def _overview_refresh():
-    while True:
-        try:
-            result = _compute_overview()
-            with _OVERVIEW_LOCK:
-                _OVERVIEW_CACHE["ts"] = time.time()
-                _OVERVIEW_CACHE["data"] = result
-        except Exception as exc:
-            # 背景更新器：不能讓例外殺掉執行緒，但也不要默默停在舊快取上。
-            # 舊碼是裸 pass，於是「總覽已經十分鐘沒更新」在日誌裡完全看不出來。
-            logger.warning(
-                "[overview_refresh] 總覽更新失敗，保留上次快取 (ts=%s): %s: %s",
-                _OVERVIEW_CACHE.get("ts"), type(exc).__name__, exc,
-            )
-        time.sleep(_OVERVIEW_BG_SEC)
-
-
 @router.get("/api/realtime_market")
 async def get_realtime_market():
     try:
@@ -220,27 +202,24 @@ async def get_realtime_market():
         }
 
 
+def _read_or_compute_overview() -> dict:
+    """Coalesce cold reads across event loops, including a cancelled first request."""
+    # Only worker threads acquire this lock. No event loop blocks on a slow feed.
+    with _OVERVIEW_LOCK:
+        cached = _OVERVIEW_CACHE["data"]
+        if cached is not None and time.monotonic() - _OVERVIEW_CACHE["ts"] < _OVERVIEW_TTL:
+            return cached
+        result = _compute_overview()
+        _OVERVIEW_CACHE.update(ts=time.monotonic(), data=result)
+        return result
+
+
 @router.get("/api/overview")
 async def get_overview():
-    _now = time.time()
-    with _OVERVIEW_LOCK:
-        if _OVERVIEW_CACHE["data"] is not None and (_now - _OVERVIEW_CACHE["ts"]) < _OVERVIEW_TTL:
-            return _OVERVIEW_CACHE["data"]
-    # 使用 asyncio.Lock 防護併發冷啟動，絕不跨越 await 持有同步 threading.Lock
+    # Idle servers and CLI imports must never start a quote poller. Queue waiters
+    # on their own event loop before handing work to the shared thread pool.
     async with _get_overview_async_lock():
-        with _OVERVIEW_LOCK:
-            if _OVERVIEW_CACHE["data"] is not None and (time.time() - _OVERVIEW_CACHE["ts"]) < _OVERVIEW_TTL:
-                return _OVERVIEW_CACHE["data"]
-        result = await asyncio.to_thread(_compute_overview)
-        with _OVERVIEW_LOCK:
-            _OVERVIEW_CACHE["ts"] = time.time()
-            _OVERVIEW_CACHE["data"] = result
-    return result
-
-
-if not _OVERVIEW_BG_STARTED.is_set():
-    _OVERVIEW_BG_STARTED.set()
-    threading.Thread(target=_overview_refresh, daemon=True, name="overview-refresh").start()
+        return await asyncio.to_thread(_read_or_compute_overview)
 
 
 @router.get("/api/portfolio/unified")

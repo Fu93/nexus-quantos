@@ -20,6 +20,8 @@ quantos demo --host 127.0.0.1 --port 8501
 
 Open [Overview](http://127.0.0.1:8501/?lang=en). Press Ctrl+C to stop. Everyone using the same demo server shares one simulated account. Start separate local instances on different ports for independent trials. A hard kill or power loss can leave a directory named `quantos-demo-*` under the system temporary directory. A new launch creates its own directory and does not reuse the old paper account.
 
+The market overview refreshes on request. Concurrent requests share one result per server process for 15 seconds. A first request after expiry waits for the data provider. Importing the router or leaving the server idle does not poll for quotes.
+
 ## 2. Optional preparation for repeated demos
 
 On a fresh clone, `quantos demo` runs the scanner and backtest before opening the HTTP port. You can precompute them once. Stop the running demo before switching inputs.
