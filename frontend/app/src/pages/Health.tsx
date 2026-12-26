@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useData } from '../store/DataProvider';
 import { useLocale } from '../i18n/useLocale';
 import { Card, SectionHead } from '../components/primitives';
+import { IconAlertTriangle } from '../components/Icons';
 import type { DataHealthComponent, HealthData } from '../api/types';
 
 type HealthTone = 'ok' | 'warn' | 'crit';
@@ -139,13 +140,7 @@ export default function Health() {
           <div className="card-title" style={{ marginBottom: 0 }}>
             {t('ML 模型血統與漂移守門 (Purged-CV Provenance)', 'ML Model Provenance & Drift Guard (Purged-CV)')}
           </div>
-          <span
-            className={`badge ${prov && !prov.stale_warning && prov.meta_present ? 'long' : 'short'}`}
-            style={{
-              color: prov && !prov.stale_warning && prov.meta_present ? 'var(--ok)' : 'var(--warn)',
-              borderColor: prov && !prov.stale_warning && prov.meta_present ? 'var(--ok)' : 'var(--warn)',
-            }}
-          >
+          <span className={`badge ${prov && !prov.stale_warning && prov.meta_present ? 'nominal' : 'alert'}`}>
             {!prov
               ? t('未回報', 'UNREPORTED')
               : prov.stale_warning
@@ -186,8 +181,8 @@ export default function Health() {
           </span>
         </div>
         {prov?.warning && (
-          <div className="kpi-note mono" style={{ color: 'var(--warn)', marginTop: 8 }}>
-            [!] {prov.warning}
+          <div className="kpi-note mono" style={{ color: 'var(--regime-defense)', marginTop: 8, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <IconAlertTriangle size={12.5} /> {prov.warning}
           </div>
         )}
       </Card>
@@ -268,9 +263,7 @@ export default function Health() {
             className={`date ${
               h?.pipeline_regime === 'bull'
                 ? 'ok'
-                : h?.pipeline_regime === 'bear'
-                  ? 'crit'
-                  : 'warn'
+                : 'warn'
             }`}
           >
             {h?.pipeline_regime ?? t('載入中...', 'Loading...')}

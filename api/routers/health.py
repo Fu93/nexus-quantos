@@ -142,13 +142,13 @@ def _is_running_inside_pytest() -> bool:
 def _run_pytest(env: dict) -> None:
     FAST_TESTS = [
         "tests/test_core_invariants.py",
-        "tests/test_quant_oms_invariants.py",
+        "tests/test_oms_cash_conservation.py",
         "tests/test_db_helper.py",
     ]
     repo_root = Path(__file__).resolve().parent.parent.parent
     try:
         out = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", *FAST_TESTS],
+            [sys.executable, "-m", "pytest", "-q", "-m", "not live_data", *FAST_TESTS],
             capture_output=True, text=True, timeout=300,
             cwd=str(repo_root),
             env=env,

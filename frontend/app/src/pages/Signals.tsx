@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useData } from '../store/DataProvider';
+import { useData, useTrustState } from '../store/DataProvider';
 import { useLocale } from '../i18n/useLocale';
+import { formatTickerDisplay, localizeTechReason } from '../i18n/localizeData';
 import { SectionHead } from '../components/primitives';
 import type { Signal, MACDCandidate } from '../api/types';
 import { api } from '../api/client';
@@ -32,12 +33,14 @@ function SignalRow({
   expanded,
   onToggle,
   onOpenChart,
+  isEn,
   t,
 }: {
   sig: Signal;
   expanded: boolean;
   onToggle: () => void;
   onOpenChart: (code: string) => void;
+  isEn: boolean;
   t: (zh: string, en: string) => string;
 }) {
   // 2026-10-25: 缺值就是 unknown（null），不得以 70 / 0 / alpha 分數冒充。
@@ -77,14 +80,18 @@ function SignalRow({
         : details.supertrend_dir === -1
           ? t('空頭', 'Bearish')
           : t('盤整', 'Range');
-  const techReason = sig.tech_reason || t('無特別型態', 'No special pattern');
+  const disp = formatTickerDisplay(sig.stock_id, isEn);
+  const techReason = localizeTechReason(sig.tech_reason, isEn) || t('無特別型態', 'No special pattern');
   const isML = details.ml_enhanced ? true : false;
 
   return (
     <>
       <tr className={expanded ? 'expanded' : ''} onClick={onToggle}>
         <td>
-          <div className="ticker">{sig.stock_id}</div>
+          <div className="ticker">
+            {disp.code}
+            {disp.name && <span className="ticker-inline-name" style={{ fontWeight: 400 }}>{disp.name}</span>}
+          </div>
         </td>
         <td className="price mono">{details.close ? details.close.toLocaleString() : '—'}</td>
         <td>
@@ -92,7 +99,7 @@ function SignalRow({
             <div className="conf-track">
               {conf != null && <div className="conf-fill" style={{ width: `${conf}%` }} />}
             </div>
-            <span className="conf-val mono">{conf != null ? Math.round(conf) : t('未取得', 'N/A')}</span>
+            <span className="conf-val mono">{conf != null ? conf.toFixed(1) : t('未取得', 'N/A')}</span>
           </div>
         </td>
         <td>
@@ -146,7 +153,7 @@ function SignalRow({
               <div className="waterfall">
                 <div className="wf-total wf-total--flush">
                   <span>{t('綜合信心指數', 'Composite Confidence')}{isML ? ' (XGBoost Enhanced)' : ''}</span>
-                  <span className="dynamic-score">{conf != null ? Math.round(conf) : t('未取得', 'N/A')}</span>
+                  <span className="dynamic-score">{conf != null ? conf.toFixed(1) : t('未取得', 'N/A')}</span>
                 </div>
                 <div style={{ marginTop: 10, display: 'flex', justifyContent: 'flex-end' }}>
                   <button
@@ -171,7 +178,8 @@ function SignalRow({
 
 export default function Signals() {
   const { data } = useData();
-  const { t } = useLocale();
+  const { demoMode } = useTrustState();
+  const { isEn, t } = useLocale();
   const navigate = useNavigate();
   const [expanded, setExpanded] = useState<number | null>(null);
   const [search, setSearch] = useState('');
@@ -198,7 +206,7 @@ export default function Signals() {
 
   const signals = data.signals;
   const meta = data.signalsMeta;
-  const isStale = !!(meta && meta.is_stale);
+  const isStale = !demoMode.isDemo && !!(meta && meta.is_stale);
   const signalsFailed = data.failedEndpoints.includes('signals');
   const scanTimedOut = !!meta?.timed_out;
   const scanFailed = !!meta?.scan_failed;
@@ -611,7 +619,7 @@ export default function Signals() {
         </div>
       )}
 
-      <div className="card table-card">
+      <div className="table-card">
         <div className="signals-toolbar">
           <input
             type="text"
@@ -673,6 +681,7 @@ export default function Signals() {
                   expanded={expanded === idx}
                   onToggle={() => setExpanded(expanded === idx ? null : idx)}
                   onOpenChart={(code) => navigate(`/charts?symbol=${encodeURIComponent(code)}`)}
+                  isEn={isEn}
                   t={t}
                 />
               ))

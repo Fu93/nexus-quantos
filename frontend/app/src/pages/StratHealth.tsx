@@ -1,16 +1,19 @@
 import { useMemo } from 'react';
 import { useData } from '../store/DataProvider';
 import { useLocale } from '../i18n/useLocale';
+import { localizeHealthReason } from '../i18n/localizeData';
 import { Card, SectionHead } from '../components/primitives';
+import { IconAlertTriangle } from '../components/Icons';
 import EChart from '../components/EChart';
 import { useTheme, getChartThemeColors } from '../theme/useTheme';
 import type { EChartsOption } from 'echarts';
 
 const LEVEL_COLORS: Record<string, string> = {
-  HEALTHY: 'var(--ok)',
-  CAUTION: 'var(--warn)',
-  WARNING: '#ff9900',
-  CRITICAL: 'var(--crit)',
+  HEALTHY: 'var(--sys-nominal)',
+  CAUTION: 'var(--regime-defense)',
+  WATCH: 'var(--regime-defense)',
+  WARNING: 'var(--sys-alert)',
+  CRITICAL: 'var(--sys-alert)',
 };
 
 function KpiCard({ title, value, unit, note, noteColor, valueStyle }: {
@@ -35,7 +38,7 @@ function KpiCard({ title, value, unit, note, noteColor, valueStyle }: {
 export default function StratHealth() {
   const { data } = useData();
   const { theme } = useTheme();
-  const { t } = useLocale();
+  const { isEn, t } = useLocale();
   const colors = useMemo(() => getChartThemeColors(theme), [theme]);
   const sh = data.stratHealth;
 
@@ -48,7 +51,12 @@ export default function StratHealth() {
     const dates = history.map((h) => h.date);
     const winRates = history.map((h) => h.win_rate_20t);
     const sharpes = history.map((h) => h.sharpe_20t);
-    const equities = history.map((h) => (h.equity / 10000).toFixed(2));
+    const equities = history.map((h) => Number((h.equity / 10000).toFixed(2)));
+    const nominalStroke = theme === 'dark' ? '#38bdf8' : '#0369a1';
+    const nominalFill = theme === 'dark' ? 'rgba(56,189,248,0.12)' : 'rgba(3,105,161,0.08)';
+    const jadeStroke = theme === 'dark' ? '#2cc4a2' : '#0e7660';
+    const jadeFill = theme === 'dark' ? 'rgba(44,196,162,0.12)' : 'rgba(14,118,96,0.08)';
+    const amberFill = theme === 'dark' ? 'rgba(229,169,59,0.12)' : 'rgba(154,101,16,0.08)';
 
     const base = {
       backgroundColor: 'transparent',
@@ -57,13 +65,13 @@ export default function StratHealth() {
         axisPointer: { type: 'cross' as const },
         backgroundColor: colors.tooltipBg,
         borderColor: colors.tooltipBorder,
-        textStyle: { color: colors.tooltipText },
+        textStyle: { color: colors.tooltipText, fontFamily: 'IBM Plex Mono, monospace', fontSize: 11.5 },
       },
-      grid: { left: '14%', right: '4%', top: '10%', bottom: '16%' },
+      grid: { left: 52, right: 16, top: 18, bottom: 42 },
       xAxis: {
         type: 'category' as const,
         data: dates,
-        axisLabel: { color: colors.axisLabel, fontSize: 10, rotate: 30 },
+        axisLabel: { color: colors.axisLabel, fontSize: 10, rotate: 28, fontFamily: 'IBM Plex Mono, monospace' },
         axisLine: { lineStyle: { color: colors.splitLine } },
         boundaryGap: false,
       },
@@ -73,7 +81,7 @@ export default function StratHealth() {
       ...base,
       yAxis: {
         type: 'value',
-        axisLabel: { color: colors.axisLabel, formatter: '{value}%' },
+        axisLabel: { color: colors.axisLabel, formatter: '{value}%', fontFamily: 'IBM Plex Mono, monospace' },
         splitLine: { lineStyle: { color: colors.splitLine } },
       },
       series: [
@@ -81,9 +89,9 @@ export default function StratHealth() {
           name: t('勝率', 'Win Rate'),
           type: 'line',
           data: winRates,
-          smooth: true,
-          lineStyle: { color: '#4ade80', width: 2 },
-          areaStyle: { color: 'rgba(74,222,128,0.12)' },
+          smooth: 0.16,
+          lineStyle: { color: jadeStroke, width: 2 },
+          areaStyle: { color: jadeFill },
           symbol: 'none',
         },
       ],
@@ -93,7 +101,7 @@ export default function StratHealth() {
       ...base,
       yAxis: {
         type: 'value',
-        axisLabel: { color: colors.axisLabel },
+        axisLabel: { color: colors.axisLabel, fontFamily: 'IBM Plex Mono, monospace' },
         splitLine: { lineStyle: { color: colors.splitLine } },
       },
       series: [
@@ -101,37 +109,48 @@ export default function StratHealth() {
           name: 'Sharpe',
           type: 'line',
           data: sharpes,
-          smooth: true,
-          lineStyle: { color: '#f59e0b', width: 2 },
-          areaStyle: { color: 'rgba(245,158,11,0.10)' },
+          smooth: 0.16,
+          lineStyle: { color: colors.amberLine, width: 2 },
+          areaStyle: { color: amberFill },
           symbol: 'none',
+          markLine: {
+            silent: true,
+            symbol: 'none',
+            lineStyle: { color: colors.zeroLine, type: 'solid', width: 1 },
+            label: { show: false },
+            data: [{ yAxis: 0 }],
+          },
         },
       ],
     };
 
-    const eqSuffix = t('萬', '0k');
     const equityOpt: EChartsOption = {
       ...base,
       yAxis: {
         type: 'value',
-        axisLabel: { color: colors.axisLabel, formatter: (v: number) => `${v}${eqSuffix}` },
+        scale: true,
+        axisLabel: {
+          color: colors.axisLabel,
+          fontFamily: 'IBM Plex Mono, monospace',
+          formatter: (v: number) => (isEn ? `${(v / 100).toFixed(2)}M` : `${Math.round(v)}萬`),
+        },
         splitLine: { lineStyle: { color: colors.splitLine } },
       },
       series: [
         {
-          name: t('資產(萬)', 'Equity (10k TWD)'),
+          name: t('資產 (萬 TWD)', 'Equity (10k TWD)'),
           type: 'line',
           data: equities,
-          smooth: true,
-          lineStyle: { color: '#60a5fa', width: 2 },
-          areaStyle: { color: 'rgba(96,165,250,0.10)' },
+          smooth: 0.16,
+          lineStyle: { color: nominalStroke, width: 2 },
+          areaStyle: { color: nominalFill },
           symbol: 'none',
         },
       ],
     };
 
     return { winOpt, sharpeOpt, equityOpt };
-  }, [history, colors, t]);
+  }, [history, colors, theme, isEn, t]);
 
   if (!sh) {
     return (
@@ -152,14 +171,11 @@ export default function StratHealth() {
         sub={t('滾動勝率、夏普比率與資產曲線 — 來自 HealthMonitor + DrawdownGuard', 'Rolling win rate, Sharpe ratio & equity curve (HealthMonitor + DrawdownGuard)')}
         right={
           <span
+            className="status-pill"
             style={{
-              padding: '6px 16px',
-              borderRadius: 20,
-              fontSize: 13,
-              fontWeight: 700,
-              background: 'var(--bg-raised)',
               color: lc,
-              border: `1px solid ${lc}`,
+              borderColor: lc,
+              background: 'var(--bg-raised)',
             }}
           >
             {hasData ? sh.level : t('等待交易資料', 'AWAITING TRADES')}
@@ -207,23 +223,14 @@ export default function StratHealth() {
       </div>
 
       {hasData && (sh.consecutive_losses ?? 0) >= 3 && (
-        <div
-          style={{
-            display: 'block',
-            padding: '12px 18px',
-            marginBottom: 18,
-            background: 'rgba(255,80,80,0.08)',
-            border: '1px solid rgba(255,80,80,0.3)',
-            borderRadius: 6,
-            color: 'var(--crit)',
-            fontSize: 13,
-            fontWeight: 600,
-          }}
-        >
-          {t(
-            `[警告] 連續虧損 ${sh.consecutive_losses} 筆！DrawdownGuard 已降低倉位乘數至 ${sh.position_size_factor}×`,
-            `[WARN] ${sh.consecutive_losses} consecutive losses! DrawdownGuard scaled position size to ${sh.position_size_factor}x`,
-          )}
+        <div className="inline-alert-row" style={{ marginBottom: 18 }}>
+          <IconAlertTriangle size={14} style={{ color: 'var(--sys-alert)', flexShrink: 0 }} />
+          <span>
+            {t(
+              `連續虧損 ${sh.consecutive_losses} 筆！DrawdownGuard 已降低倉位乘數至 ${sh.position_size_factor}×`,
+              `${sh.consecutive_losses} consecutive losses — DrawdownGuard scaled position size to ${sh.position_size_factor}x`,
+            )}
+          </span>
         </div>
       )}
 
@@ -276,8 +283,8 @@ export default function StratHealth() {
           {hasData ? (
             sh.reasons && sh.reasons.length > 0 ? (
               sh.reasons.map((r, i) => (
-                <span key={i} style={{ display: 'inline-block', marginRight: 18, marginBottom: 4 }}>
-                  • {r}
+                <span key={i} className="mono" style={{ display: 'inline-block', marginRight: 18, marginBottom: 4, fontSize: 12 }}>
+                  • {localizeHealthReason(r, isEn)}
                 </span>
               ))
             ) : (

@@ -1,20 +1,25 @@
 import { useEffect, useMemo } from 'react';
 import { useData } from '../store/DataProvider';
 import { useLocale } from '../i18n/useLocale';
+import { localizeDecayReason, localizeFactorText } from '../i18n/localizeData';
 import { Card, SectionHead, SummaryLine } from '../components/primitives';
 import EChart from '../components/EChart';
 import { useTheme, getChartThemeColors } from '../theme/useTheme';
 import type { EChartsOption } from 'echarts';
 
 const FACTOR_KEYS = ['fundamental_score', 'pe_percentile', 'pb_percentile', 'rev_yoy', 'rsi', 'adx', 'rs_20d', 'rs_60d'] as const;
-const FACTOR_COLORS = [
-  '#60a5fa', '#f59e0b', '#a78bfa', '#4ade80',
-  '#fb923c', '#f472b6', '#34d399', '#e879f9',
+const FACTOR_COLORS_LIGHT = [
+  '#14161a', '#0369a1', '#9a6510', '#0e7660',
+  '#c43030', '#6d4c8c', '#b83b0e', '#525660',
+];
+const FACTOR_COLORS_DARK = [
+  '#e5a93b', '#38bdf8', '#2cc4a2', '#f06a6a',
+  '#fb923c', '#c084fc', '#94a3b8', '#facc15',
 ];
 
 export default function Factors() {
   const { data, ensureSlice } = useData();
-  const { t } = useLocale();
+  const { isEn, t } = useLocale();
   useEffect(() => {
     ensureSlice('factorExposure');
   }, [ensureSlice]);
@@ -49,13 +54,14 @@ export default function Factors() {
   const exposureOpt = useMemo(() => {
     if (!exposure || exposure.length === 0) return null;
     const dates = exposure.map((r) => r.date);
+    const palette = theme === 'dark' ? FACTOR_COLORS_DARK : FACTOR_COLORS_LIGHT;
     const opt: EChartsOption = {
       backgroundColor: 'transparent',
       tooltip: {
         trigger: 'axis',
         backgroundColor: colors.tooltipBg,
         borderColor: colors.tooltipBorder,
-        textStyle: { color: colors.tooltipText },
+        textStyle: { color: colors.tooltipText, fontFamily: 'IBM Plex Mono, monospace', fontSize: 11.5 },
       },
       legend: {
         data: FACTOR_KEYS.map((k) => factorLabels[k]),
@@ -63,30 +69,31 @@ export default function Factors() {
         top: 0,
         type: 'scroll',
       },
-      grid: { left: '10%', right: '4%', top: '18%', bottom: '14%' },
+      grid: { left: 48, right: 16, top: 44, bottom: 42 },
       xAxis: {
         type: 'category',
         data: dates,
-        axisLabel: { color: colors.axisLabel, fontSize: 10, rotate: 30 },
+        axisLabel: { color: colors.axisLabel, fontSize: 10, rotate: 28, fontFamily: 'IBM Plex Mono, monospace' },
         axisLine: { lineStyle: { color: colors.splitLine } },
         boundaryGap: false,
       },
       yAxis: {
         type: 'value',
-        axisLabel: { color: colors.axisLabel },
+        axisLabel: { color: colors.axisLabel, fontFamily: 'IBM Plex Mono, monospace' },
         splitLine: { lineStyle: { color: colors.splitLine } },
       },
       series: FACTOR_KEYS.map((key, i) => ({
         name: factorLabels[key],
         type: 'line' as const,
-        smooth: true,
+        smooth: 0.16,
         symbol: 'none' as const,
         data: exposure.map((r) => (r[key] != null ? parseFloat(String(r[key])).toFixed(3) : null)),
-        lineStyle: { color: FACTOR_COLORS[i % FACTOR_COLORS.length], width: 1.5 },
+        lineStyle: { color: palette[i % palette.length], width: 1.6 },
+        itemStyle: { color: palette[i % palette.length] },
       })),
     };
     return opt;
-  }, [exposure, colors, factorLabels]);
+  }, [exposure, colors, theme, factorLabels]);
 
   const fmtIc = (v: number | null | undefined) => {
     if (v === null || v === undefined || Number.isNaN(v)) return '—';
@@ -115,15 +122,15 @@ export default function Factors() {
       <div className="grid grid-2" style={{ marginBottom: 18 }}>
         <Card title={t('XGBoost 模型特徵權重排名 (models/alpha_xgboost_v1.json)', 'XGBoost Feature Importances (alpha_xgboost_v1.json)')}>
           {f.feature_importance_note && (
-            <div style={{ padding: '6px 0', fontSize: 11, color: 'var(--text-mid)' }}>
-              {f.feature_importance_note}
+            <div style={{ padding: '6px 0', fontSize: 11.5, color: 'var(--text-mid)' }}>
+              {localizeFactorText(f.feature_importance_note, isEn)}
             </div>
           )}
           {f.feature_importance && f.feature_importance.length > 0 ? (
             f.feature_importance.map((fi) => (
               <div className="factor-row" key={fi.feature_name} style={{ padding: '6px 0' }}>
-                <span className="factor-label" style={{ width: 140 }}>
-                  {fi.feature_name}
+                <span className="factor-label" style={{ width: 156 }}>
+                  {localizeFactorText(fi.feature_name, isEn)}
                 </span>
                 <div className="factor-track">
                   <div
@@ -163,7 +170,7 @@ export default function Factors() {
           <SummaryLine k={t('滾動 Sharpe', 'Rolling Sharpe')} v={sharpeStr} />
           <SummaryLine
             k={t('診斷原因', 'Diagnostic Reason')}
-            v={dm?.reason || '--'}
+            v={localizeDecayReason(dm?.reason, isEn) || '--'}
             vClass="var(--text-mid)"
           />
         </Card>
@@ -181,7 +188,7 @@ export default function Factors() {
               lineHeight: 1.5,
             }}
           >
-            {f.factor_ic_note}
+            {localizeFactorText(f.factor_ic_note, isEn)}
           </div>
         )}
         <table>
@@ -206,15 +213,17 @@ export default function Factors() {
                 return (
                   <tr key={fc.factor_name}>
                     <td>
-                      <b>{fc.factor_name}</b>
+                      <b>{localizeFactorText(fc.factor_name, isEn)}</b>
                     </td>
                     <td className="mono">{fmtIc(fc.ic)}</td>
                     <td className="mono">{fmtIc(fc.ir)}</td>
                     <td className="mono">{fc.half_life ?? '—'}</td>
                     <td>
-                      <span style={{ color, fontWeight: 600 }}>{fc.status}</span>
+                      <span style={{ color, fontWeight: 600 }}>{localizeFactorText(fc.status, isEn)}</span>
                       {fc.detail && (
-                        <div style={{ fontSize: 11, color: 'var(--text-mid)' }}>{fc.detail}</div>
+                        <div style={{ fontSize: 11, color: 'var(--text-mid)' }}>
+                          {localizeFactorText(fc.detail, isEn)}
+                        </div>
                       )}
                     </td>
                   </tr>

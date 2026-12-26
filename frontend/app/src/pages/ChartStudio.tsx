@@ -157,7 +157,9 @@ export default function ChartStudio() {
     if (!clean) return;
     setInputCode(clean);
     setActiveCode(clean);
-    setSearchParams({ symbol: clean }, { replace: true });
+    const next = new URLSearchParams(searchParams);
+    next.set('symbol', clean);
+    setSearchParams(next, { replace: true });
   };
 
   const handleDownloadPng = () => {

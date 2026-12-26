@@ -27,10 +27,10 @@ function EquityChart({ curve }: { curve: EquityPoint[] }) {
         name: bmName,
         type: 'line',
         data: benchmarks,
-        smooth: true,
+        smooth: 0.14,
         symbol: 'none',
-        itemStyle: { color: '#ef4444' },
-        lineStyle: { color: '#ef4444', width: 2 },
+        itemStyle: { color: colors.benchmarkLine },
+        lineStyle: { color: colors.benchmarkLine, width: 1.6 },
         areaStyle: {
           color: {
             type: 'linear',
@@ -39,10 +39,17 @@ function EquityChart({ curve }: { curve: EquityPoint[] }) {
             x2: 0,
             y2: 1,
             colorStops: [
-              { offset: 0, color: 'rgba(229, 72, 77, 0.22)' },
-              { offset: 1, color: 'rgba(229, 72, 77, 0.01)' },
+              { offset: 0, color: theme === 'light' ? 'rgba(196, 48, 48, 0.08)' : 'rgba(240, 106, 106, 0.12)' },
+              { offset: 1, color: 'rgba(196, 48, 48, 0.0)' },
             ],
           },
+        },
+        markLine: {
+          silent: true,
+          symbol: 'none',
+          lineStyle: { color: colors.zeroLine, type: 'solid', width: 1 },
+          label: { show: false },
+          data: [{ yAxis: 0 }],
         },
       },
     ];
@@ -52,23 +59,10 @@ function EquityChart({ curve }: { curve: EquityPoint[] }) {
         name: stName,
         type: 'line',
         data: strategies,
-        smooth: true,
+        smooth: 0.12,
         symbol: 'none',
-        itemStyle: { color: '#f5a623' },
-        lineStyle: { color: '#f5a623', width: 2.5 },
-        areaStyle: {
-          color: {
-            type: 'linear',
-            x: 0,
-            y: 0,
-            x2: 0,
-            y2: 1,
-            colorStops: [
-              { offset: 0, color: 'rgba(245, 166, 35, 0.25)' },
-              { offset: 1, color: 'rgba(245, 166, 35, 0.01)' },
-            ],
-          },
-        },
+        itemStyle: { color: colors.primaryLine },
+        lineStyle: { color: colors.primaryLine, width: 2.2 },
       });
     }
 
@@ -98,12 +92,12 @@ function EquityChart({ curve }: { curve: EquityPoint[] }) {
       yAxis: {
         type: 'value',
         scale: true,
-        axisLabel: { color: colors.axisLabel, formatter: '{value}' },
+        axisLabel: { color: colors.axisLabel, formatter: '{value}%', fontFamily: 'IBM Plex Mono, monospace' },
         splitLine: { lineStyle: { color: colors.splitLine } },
       },
       series: seriesList,
     };
-  }, [curve, colors, t]);
+  }, [curve, colors, theme, t]);
 
   if (!option) {
     return <div className="chart-empty" style={{ height: 260 }}>{t('無歷史淨值曲線資料', 'No historical equity curve')}</div>;
@@ -158,7 +152,7 @@ export default function Performance() {
   const statusColor = (s: string) =>
     s === 'completed' || s === 'SUCCESS' ? 'var(--ok)' : s === 'partial' ? 'var(--warn)' : 'var(--text-mid)';
   const regimeColor = (r: string) =>
-    r === 'bull' ? 'var(--gain)' : r === 'bear' ? 'var(--crit)' : 'var(--warn)';
+    r === 'bull' ? 'var(--gain)' : r === 'bear' ? 'var(--regime-defense)' : 'var(--warn)';
 
   return (
     <div className="view">

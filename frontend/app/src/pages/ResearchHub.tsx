@@ -26,7 +26,9 @@ export default function ResearchHub({ defaultTab = 'performance' }: { defaultTab
   ];
 
   const selectTab = (id: ResearchTab) => {
-    setSearchParams({ tab: id }, { replace: true });
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', id);
+    setSearchParams(next, { replace: true });
   };
 
   return (

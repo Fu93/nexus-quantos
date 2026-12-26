@@ -128,39 +128,39 @@ export default function CommandCenter() {
       />
 
       <div className="card" style={{ marginBottom: 18 }}>
-        <div style={{ marginBottom: 16, display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-          <button className="btn-primary" disabled={running || busy} onClick={() => trigger('data_chain')}>
-            {t('同步官方每日資料鏈 (TWSE/TPEx/TAIFEX)', 'Sync Official Data Chain (TWSE/TPEx/TAIFEX)')}
+        <div style={{ marginBottom: 14, display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+          <button type="button" className="btn-primary" disabled={running || busy} onClick={() => trigger('pipeline')}>
+            {t('執行 Daily Pipeline', 'Run Pipeline')}
           </button>
-          <button className="btn-primary" disabled={running || busy} onClick={() => trigger('pipeline')}>
-            {t('執行 Daily Pipeline (爬蟲與選股)', 'Run Daily Pipeline (Ingest & Screen)')}
+          <button type="button" className="btn-secondary" disabled={running || busy} onClick={() => trigger('data_chain')}>
+            {t('同步資料鏈', 'Sync Data Chain')}
           </button>
-          <button className="btn-secondary" disabled={running || busy} onClick={() => trigger('fundamentals')}>
-            {t('回填基本面 (ROE / F-Score)', 'Backfill Fundamentals (ROE / F-Score)')}
+          <button type="button" className="btn-secondary" disabled={running || busy} onClick={() => trigger('fundamentals')}>
+            {t('回填基本面', 'Fundamentals')}
           </button>
-          <button className="btn-secondary" disabled={running || busy} onClick={() => trigger('scan_macd')}>
-            {t('掃描 MACD 關鍵K雷達', 'Scan MACD Key-Bar Radar')}
+          <button type="button" className="btn-secondary" disabled={running || busy} onClick={() => trigger('scan_macd')}>
+            {t('MACD 雷達', 'MACD Radar')}
           </button>
-          <button className="btn-secondary" disabled={running || busy} onClick={() => trigger('premarket')}>
-            {t('執行 Premarket Brief (早報與微調)', 'Run Premarket Brief')}
+          <button type="button" className="btn-secondary" disabled={running || busy} onClick={() => trigger('premarket')}>
+            {t('盤前早報', 'Premarket')}
           </button>
-          <button className="btn-warning" disabled={running || busy} onClick={() => trigger('backfill')}>
-            {t('偵測並補跑缺失資料 (Auto Backfill)', 'Auto Backfill Missing Bars')}
+          <button type="button" className="btn-secondary" disabled={running || busy} onClick={() => trigger('backfill')}>
+            {t('補跑缺失', 'Auto Backfill')}
           </button>
-          <button className="btn-accent" disabled={running || busy} onClick={() => trigger('weekend')}>
-            {t('週末完整選股掃描 (Weekend Scan)', 'Run Weekend Full Scan')}
+          <button type="button" className="btn-secondary" disabled={running || busy} onClick={() => trigger('weekend')}>
+            {t('週末掃描', 'Weekend Scan')}
           </button>
-          <button className="btn-danger" disabled={!running || busy} onClick={stopTask}>
+          <button type="button" className="btn-danger" style={{ marginLeft: 'auto' }} disabled={!running || busy} onClick={stopTask}>
             {t('停止任務', 'Stop Task')}
           </button>
         </div>
 
         <div
-          className="task-status"
+          className="task-status mono"
           style={{
             marginBottom: 12,
             fontSize: 12,
-            color: running ? 'var(--gain)' : 'var(--text-mid)',
+            color: running ? 'var(--sys-nominal)' : 'var(--text-dim)',
           }}
         >
           {running

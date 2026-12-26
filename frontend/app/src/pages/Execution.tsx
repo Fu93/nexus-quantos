@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import type * as echarts from 'echarts';
 import { useData } from '../store/DataProvider';
 import { useLocale } from '../i18n/useLocale';
+import { formatTickerDisplay, localizeExitReason, localizeSector } from '../i18n/localizeData';
 import { api } from '../api/client';
 import { Card, Kpi, SectionHead } from '../components/primitives';
 import EChart from '../components/EChart';
@@ -20,12 +21,15 @@ import EmptyState from '../components/EmptyState';
 function ExecutionRow({
   t: rec,
   onOpenChart,
+  isEn,
   tr,
 }: {
   t: ExecutionRecord;
   onOpenChart: (code: string) => void;
+  isEn: boolean;
   tr: (zh: string, en: string) => string;
 }) {
+  const disp = formatTickerDisplay(rec.stock_id, isEn);
   const colorClass =
     rec.slip_type === 'gain'
       ? 'var(--gain)'
@@ -53,11 +57,14 @@ function ExecutionRow({
   return (
     <tr>
       <td className="ticker">
-        <span style={{ marginRight: 8 }}>{rec.stock_id}</span>
+        <span style={{ marginRight: 8 }}>
+          {disp.code}
+          {disp.name && <span className="ticker-inline-name" style={{ fontWeight: 400 }}>{disp.name}</span>}
+        </span>
         <button
           type="button"
           className="row-ghost-btn"
-          onClick={() => onOpenChart(rec.stock_id.trim().split(/\s+/)[0])}
+          onClick={() => onOpenChart(disp.code)}
         >
           {tr('2K ↗', '2K ↗')}
         </button>
@@ -69,22 +76,25 @@ function ExecutionRow({
         </span>
       </td>
       <td className="mono">{rec.date}</td>
-      <td className="mono price">{rec.price != null ? rec.price : '—'}</td>
-      <td className="mono price">{rec.exec_price != null ? rec.exec_price : '—'}</td>
-      <td className="mono" style={{ color: colorClass }}>
+      <td className="mono price">{rec.price != null ? rec.price.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : '—'}</td>
+      <td className="mono price">{rec.exec_price != null ? rec.exec_price.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : '—'}</td>
+      <td className="mono" style={{ color: colorClass, fontWeight: 600 }}>
         {slipDisplay}
       </td>
-      <td className="section-sub">{rec.reason}</td>
+      <td className="section-sub">{localizeExitReason(rec.reason, isEn)}</td>
     </tr>
   );
 }
 
 export default function Execution() {
   const { data } = useData();
-  const { t } = useLocale();
+  const { isEn, t } = useLocale();
   const navigate = useNavigate();
 
   const [records, setRecords] = useState<ExecutionRecord[] | null>(null);
+  const [execPage, setExecPage] = useState(0);
+  const [showAllExec, setShowAllExec] = useState(false);
+  const PAGE_SIZE = 10;
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [countText, setCountText] = useState('');
@@ -209,10 +219,20 @@ export default function Execution() {
   }, [unified]);
 
   const exec = records ?? data.execution;
+  const totalExecCount = exec?.length ?? 0;
+  const totalPages = Math.max(1, Math.ceil(totalExecCount / PAGE_SIZE));
+  const safePage = Math.min(execPage, totalPages - 1);
+  const visibleExec = useMemo(() => {
+    if (!exec) return null;
+    if (showAllExec || exec.length <= PAGE_SIZE) return exec;
+    const startIdx = safePage * PAGE_SIZE;
+    return exec.slice(startIdx, startIdx + PAGE_SIZE);
+  }, [exec, showAllExec, safePage]);
 
   const loadFiltered = useCallback(async () => {
     const result = await api.execution(startDate || undefined, endDate || undefined);
     setRecords(result);
+    setExecPage(0);
     const n = result?.length ?? 0;
     const rangeText =
       startDate && endDate
@@ -229,6 +249,7 @@ export default function Execution() {
     setStartDate('');
     setEndDate('');
     setRecords(null);
+    setExecPage(0);
     setCountText('');
   }, []);
 
@@ -316,11 +337,12 @@ export default function Execution() {
             </tr>
           </thead>
           <tbody>
-            {exec && exec.length > 0 ? (
-              exec.map((rec, i) => (
+            {visibleExec && visibleExec.length > 0 ? (
+              visibleExec.map((rec, i) => (
                 <ExecutionRow
                   key={`${rec.stock_id}-${rec.date}-${i}`}
                   t={rec}
+                  isEn={isEn}
                   tr={t}
                   onOpenChart={(code) => navigate(`/charts?symbol=${encodeURIComponent(code)}`)}
                 />
@@ -347,6 +369,50 @@ export default function Execution() {
             )}
           </tbody>
         </table>
+        {totalExecCount > PAGE_SIZE && (
+          <div className="pagination-bar">
+            <span>
+              {showAllExec
+                ? t(`已展開全部 ${totalExecCount} 筆交易`, `Showing all ${totalExecCount} executions`)
+                : t(
+                    `第 ${safePage * PAGE_SIZE + 1}–${Math.min(totalExecCount, (safePage + 1) * PAGE_SIZE)} 筆，共 ${totalExecCount} 筆`,
+                    `Rows ${safePage * PAGE_SIZE + 1}–${Math.min(totalExecCount, (safePage + 1) * PAGE_SIZE)} of ${totalExecCount}`,
+                  )}
+            </span>
+            <div className="pagination-actions">
+              {!showAllExec && (
+                <>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ padding: '3px 9px', fontSize: 11, minBlockSize: 26 }}
+                    disabled={safePage === 0}
+                    onClick={() => setExecPage((p) => Math.max(0, p - 1))}
+                  >
+                    {t('上一頁', 'Prev')}
+                  </button>
+                  <span>{safePage + 1} / {totalPages}</span>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ padding: '3px 9px', fontSize: 11, minBlockSize: 26 }}
+                    disabled={safePage >= totalPages - 1}
+                    onClick={() => setExecPage((p) => Math.min(totalPages - 1, p + 1))}
+                  >
+                    {t('下一頁', 'Next')}
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                className="row-ghost-btn"
+                onClick={() => setShowAllExec((v) => !v)}
+              >
+                {showAllExec ? t('改為分頁 (10 筆)', 'Paginate (10)') : t(`展開全部 (${totalExecCount})`, `Show All (${totalExecCount})`)}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       <details className="exec-help">
@@ -483,7 +549,7 @@ export default function Execution() {
                       return (
                         <tr key={sym}>
                           <td className="ticker">{sym}</td>
-                          <td className="section-sub">{optResult.sector_map?.[sym] ?? '--'}</td>
+                          <td className="section-sub">{localizeSector(optResult.sector_map?.[sym], isEn)}</td>
                           <td className="mono">{(w * 100).toFixed(2)}%</td>
                           <td className="mono" style={{ fontWeight: 700 }}>
                             {hrpW != null ? `${(hrpW * 100).toFixed(2)}%` : '--'}
@@ -628,13 +694,7 @@ export default function Execution() {
           {auditJournal ? (
             <>
               <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
-                <span
-                  className={`badge ${auditJournal.chain_valid ? 'long' : 'short'}`}
-                  style={{
-                    borderColor: auditJournal.chain_valid ? 'var(--ok)' : 'var(--crit)',
-                    color: auditJournal.chain_valid ? 'var(--ok)' : 'var(--crit)',
-                  }}
-                >
+                <span className={`badge ${auditJournal.chain_valid ? 'nominal' : 'alert'}`}>
                   {auditJournal.chain_valid ? 'CHAIN_VALID' : 'TAMPER_DETECTED'}
                 </span>
                 <span className="mono" style={{ fontSize: 11, color: 'var(--text-mid)' }}>

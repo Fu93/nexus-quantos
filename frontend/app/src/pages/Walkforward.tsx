@@ -1,11 +1,13 @@
 import { useEffect } from 'react';
 import { useData } from '../store/DataProvider';
 import { useLocale } from '../i18n/useLocale';
+import { localizeWalkforwardText } from '../i18n/localizeData';
 import { Card, SectionHead } from '../components/primitives';
+import { IconAlertTriangle, IconCheckCircle } from '../components/Icons';
 
 export default function Walkforward() {
   const { data, ensureSlice } = useData();
-  const { t } = useLocale();
+  const { isEn, t } = useLocale();
   useEffect(() => {
     ensureSlice('walkforward');
   }, [ensureSlice]);
@@ -31,11 +33,17 @@ export default function Walkforward() {
         ? 'var(--crit)'
         : 'var(--ok)';
   const overfitLabel =
-    !hasWindows || wf.is_overfitted == null
-      ? t('未評估（尚無 Walk-Forward 窗口資料）', 'Unevaluated (no Walk-Forward windows)')
-      : wf.is_overfitted
-        ? t('[!] 偵測到過擬合風險', '[!] Overfitting risk detected')
-        : t('[OK] 沒過擬合 (門檻 > 0.50)', '[OK] Robust OOS stability (> 0.50)');
+    !hasWindows || wf.is_overfitted == null ? (
+      t('未評估（尚無 Walk-Forward 窗口資料）', 'Unevaluated (no Walk-Forward windows)')
+    ) : wf.is_overfitted ? (
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+        <IconAlertTriangle size={12.5} /> {t('偵測到過擬合風險', 'Overfitting risk detected')}
+      </span>
+    ) : (
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+        <IconCheckCircle size={12.5} /> {t('通過過擬合檢驗 (門檻 > 0.50)', 'Robust OOS stability (> 0.50)')}
+      </span>
+    );
 
   return (
     <div className="view">
@@ -49,7 +57,7 @@ export default function Walkforward() {
           <div className="kpi-row">
             <span className="kpi-num">{wf.oos_avg_return != null ? wf.oos_avg_return : '--'}</span>
           </div>
-          <div className="kpi-note" style={{ color: 'var(--gain)' }}>
+          <div className="kpi-note" style={{ color: hasWindows && wf.oos_positive_ratio ? 'var(--gain)' : 'var(--text-dim)' }}>
             {t('OOS 正報酬窗口', 'Positive OOS Windows')}: {wf.oos_positive_ratio != null ? wf.oos_positive_ratio : '--'}
           </div>
         </Card>
@@ -74,12 +82,12 @@ export default function Walkforward() {
       </div>
 
       <Card style={{ marginBottom: 18 }}>
-        <div className="card-title" id="wf-recommendation">
-          {t('評估結論', 'Verdict')}: {wf.recommendation || ''}
+        <div className="card-title" id="wf-recommendation" style={{ marginBottom: 0 }}>
+          {t('評估結論', 'Verdict')}: {localizeWalkforwardText(wf.recommendation, isEn) || '--'}
         </div>
       </Card>
 
-      <div className="card table-card">
+      <div className="table-card">
         <table>
           <thead>
             <tr>
@@ -118,7 +126,7 @@ export default function Walkforward() {
                         fontWeight: 600,
                       }}
                     >
-                      {w.status}
+                      {localizeWalkforwardText(w.status, isEn)}
                     </span>
                   </td>
                 </tr>

@@ -673,9 +673,16 @@
     .nav-burger { display: flex; }
     .sidebar-body { display: none; }
     .sidebar-body.is-open { display: flex; }
-    .workspace-topbar { padding: 0 16px; }
+    .workspace-topbar { padding: 0 14px; gap: 8px; }
     .editorial-main { padding: 16px; }
     .meta-hide-mobile { display: none !important; }
+  }
+  @media (max-width: 640px) {
+    .topbar-left { flex: 1; min-width: 0; gap: 6px; }
+    .topbar-title { font-size: 0.84rem; overflow: hidden; text-overflow: ellipsis; }
+    .inline-meta-tag { display: none; }
+    .topbar-right { gap: 6px; }
+    .status-pill { font-size: 0.64rem; padding: 2px 6px; }
   }
 
   /* ── Sub-page Containers ── */
@@ -1490,6 +1497,21 @@
   .exec-help-muted { color: var(--text-dim); }
   .exec-help-gain { color: var(--gain); font-weight: 600; }
   .exec-help-loss { color: var(--loss); font-weight: 600; }
+
+  .pagination-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 14px;
+    border-top: 1px solid var(--line);
+    background: var(--bg-panel);
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    color: var(--text-mid);
+    flex-wrap: wrap;
+  }
+  .pagination-actions { display: inline-flex; align-items: center; gap: 6px; }
 
   .footer-note {
     padding: 12px 26px;

@@ -207,6 +207,11 @@ export default function CommandPalette() {
   };
 
   const onInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closePalette();
+      return;
+    }
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setSelectedIdx((i) => (filtered.length > 0 ? (i + 1) % filtered.length : 0));
@@ -238,7 +243,7 @@ export default function CommandPalette() {
         <IconSearch size={16} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
         <input
           ref={inputRef}
-          type="search"
+          type="text"
           className="cmd-input"
           value={query}
           onChange={(e) => setQuery(e.target.value)}

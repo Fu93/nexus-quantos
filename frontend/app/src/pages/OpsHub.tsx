@@ -9,7 +9,7 @@ export type OpsTab = 'command' | 'health';
 
 const TAB_IDS: OpsTab[] = ['command', 'health'];
 
-export default function OpsHub({ defaultTab = 'command' }: { defaultTab?: OpsTab }) {
+export default function OpsHub({ defaultTab = 'health' }: { defaultTab?: OpsTab }) {
   const { t } = useLocale();
   const [searchParams, setSearchParams] = useSearchParams();
   const rawTab = searchParams.get('tab') as OpsTab | null;
@@ -17,12 +17,14 @@ export default function OpsHub({ defaultTab = 'command' }: { defaultTab?: OpsTab
     rawTab && TAB_IDS.includes(rawTab) ? rawTab : defaultTab;
 
   const tabs: { id: OpsTab; label: string }[] = [
-    { id: 'command', label: t('任務排程與即時日誌', 'Task Runner & Live Logs') },
     { id: 'health', label: t('系統與資料鏈健康度', 'System, ML & Data Health') },
+    { id: 'command', label: t('任務排程與即時日誌', 'Task Runner & Live Logs') },
   ];
 
   const selectTab = (id: OpsTab) => {
-    setSearchParams({ tab: id }, { replace: true });
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', id);
+    setSearchParams(next, { replace: true });
   };
 
   return (

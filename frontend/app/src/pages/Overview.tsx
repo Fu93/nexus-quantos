@@ -8,38 +8,13 @@ import CountUp from '../components/CountUp';
 import EChart from '../components/EChart';
 import { useTheme, getChartThemeColors } from '../theme/useTheme';
 import { useLocale } from '../i18n/useLocale';
+import { formatTickerDisplay, localizeDecayReason } from '../i18n/localizeData';
 import {
   IconAlertTriangle,
   IconArrowUpRight,
   IconCheckCircle,
   IconShield,
 } from '../components/Icons';
-
-const EN_SYMBOL_NAMES: Record<string, string> = {
-  '2330': 'TSMC',
-  '2454': 'MediaTek',
-  '2317': 'Hon Hai',
-  '2382': 'Quanta',
-  '2603': 'Evergreen',
-  '2881': 'Fubon Financial',
-  '2882': 'Cathay Financial',
-  '2308': 'Delta Electronics',
-  '2412': 'Chunghwa Telecom',
-  '3711': 'ASE Technology',
-  '0050': 'Taiwan 50 ETF',
-  '0056': 'High Div ETF',
-  TWII: 'TAIEX',
-};
-
-function formatTickerDisplay(rawStockId: string, isEn: boolean): { code: string; name: string } {
-  const parts = rawStockId.trim().split(/\s+/);
-  const code = parts[0] || rawStockId;
-  const zhName = parts.slice(1).join(' ');
-  if (isEn) {
-    return { code, name: EN_SYMBOL_NAMES[code] || '' };
-  }
-  return { code, name: zhName };
-}
 
 function formatPriceCell(val: number | null | undefined): string {
   if (val == null || !Number.isFinite(val)) return '—';
@@ -74,26 +49,6 @@ function formatVolumeBillion(val: string | number | null | undefined, t: (zh: st
   if (!Number.isFinite(num) || num <= 0) return t('凍結盤後基準', 'EOD Benchmark');
   const billionsTwd = num / 10;
   return t(`成交 ${Math.round(num).toLocaleString()} 億`, `NT$${billionsTwd.toFixed(1)}B Vol`);
-}
-
-function localizeDecayReason(reason: string | null | undefined, isEn: boolean): string {
-  if (!reason) return '';
-  if (!isEn) return reason;
-  let out = reason;
-  const pairs: Array<[string, string]> = [
-    ['滾動 Sharpe ', 'Rolling Sharpe '],
-    ['低於底線 ', 'below floor '],
-    ['滾動勝率 ', 'Rolling win rate '],
-    ['低於門檻 ', 'below threshold '],
-    ['連續虧損 ', 'Consecutive losses '],
-    ['次', ' trades'],
-    ['正常運作', 'Operating within normal guardrails'],
-    ['資料不足', 'Insufficient closed-trade history'],
-  ];
-  for (const [zh, en] of pairs) {
-    out = out.replaceAll(zh, en);
-  }
-  return out;
 }
 
 /**

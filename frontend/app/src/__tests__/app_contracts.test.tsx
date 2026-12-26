@@ -1,7 +1,15 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import * as sch from '../api/schemas';
+import {
+  formatTickerDisplay,
+  localizeExitReason,
+  localizeFactorText,
+  localizeHealthReason,
+  localizeSector,
+  localizeWalkforwardText,
+} from '../i18n/localizeData';
 import { LocaleProvider } from '../i18n/useLocale';
 import { ThemeProvider } from '../theme/useTheme';
 import { ToastProvider } from '../components/Toast';
@@ -270,17 +278,37 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
     expect(textWithoutToggle).not.toMatch(/[\u4e00-\u9fff]/);
   });
 
-  it('opens native <dialog> CommandPalette on quantos:open-command-palette event', async () => {
+  it('opens native <dialog> CommandPalette and dismisses on first Escape even with input text', async () => {
     const { container } = renderEn(<CommandPalette />);
     const dlg = container.querySelector('dialog.quantos-dialog');
     expect(dlg).toBeTruthy();
     act(() => {
       window.dispatchEvent(new CustomEvent(OPEN_COMMAND_PALETTE_EVENT));
     });
+    const inp = await screen.findByPlaceholderText(/Search tickers/i);
+    expect(screen.getByText(/2K Chart Studio/i)).toBeTruthy();
+    fireEvent.change(inp, { target: { value: '2330' } });
+    fireEvent.keyDown(inp, { key: 'Escape' });
     await waitFor(() => {
-      expect(screen.getByPlaceholderText(/Search tickers/i)).toBeTruthy();
-      expect(screen.getByText(/2K Chart Studio/i)).toBeTruthy();
+      expect(dlg?.hasAttribute('open')).toBe(false);
     });
+  });
+
+  it('localizes TWSE backend strings cleanly with zero CJK leaks in English mode', () => {
+    const samples = [
+      formatTickerDisplay('2603 長榮', true).name,
+      localizeSector('半導體業', true),
+      localizeExitReason('停損觸發 (開盤跳空)', true),
+      localizeExitReason('持有期滿 (5天)', true),
+      localizeHealthReason('短期勝率 50% (-8)', true),
+      localizeWalkforwardText('窗口數不足：2 < 3', true),
+      localizeFactorText('5日爆量比率', true),
+      localizeFactorText('目前僅累積 74 個快照日；任一因子需累積 ≥ 5 個有效快照日', true),
+    ];
+    for (const s of samples) {
+      expect(s.length).toBeGreaterThan(0);
+      expect(s).not.toMatch(/[\u4e00-\u9fff]/);
+    }
   });
 
   it('renders Overview, Signals MACD Radar, and ChartStudio cleanly in English (?lang=en)', async () => {

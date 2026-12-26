@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from 'react';
 import { useLocale } from '../i18n/useLocale';
+import { IconAlertTriangle, IconCheckCircle, IconClose, IconInfo } from './Icons';
 
 /** Toast 類型：success / error / info / warning */
 export type ToastType = 'success' | 'error' | 'info' | 'warning';
@@ -61,19 +62,35 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       <div className="toast-container" role="region" aria-label={t('通知', 'Notifications')}>
         {toasts.map((item) => (
           <div key={item.id} className={`toast toast-${item.type}`} role="alert">
-            <span className="toast-icon" aria-hidden="true">
-              {item.type === 'success' && '[OK]'}
-              {item.type === 'error' && '[FAIL]'}
-              {item.type === 'warning' && t('[警告]', '[WARN]')}
-              {item.type === 'info' && t('[資訊]', '[INFO]')}
+            <span
+              className="toast-icon"
+              aria-hidden="true"
+              style={{
+                display: 'inline-flex',
+                color:
+                  item.type === 'success'
+                    ? 'var(--sys-nominal)'
+                    : item.type === 'error'
+                      ? 'var(--bad)'
+                      : item.type === 'warning'
+                        ? 'var(--regime-defense)'
+                        : 'var(--sys-nominal)',
+              }}
+            >
+              {item.type === 'success' && <IconCheckCircle size={15} />}
+              {item.type === 'error' && <IconAlertTriangle size={15} />}
+              {item.type === 'warning' && <IconAlertTriangle size={15} />}
+              {item.type === 'info' && <IconInfo size={15} />}
             </span>
             <span className="toast-msg">{item.message}</span>
             <button
+              type="button"
               className="toast-close"
               onClick={() => remove(item.id)}
               aria-label={t('關閉通知', 'Dismiss notification')}
+              style={{ display: 'inline-flex', alignItems: 'center' }}
             >
-              {t('關閉', 'Close')}
+              <IconClose size={13} />
             </button>
           </div>
         ))}

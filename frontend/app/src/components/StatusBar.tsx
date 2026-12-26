@@ -91,7 +91,7 @@ export default function StatusBar() {
     <header className="workspace-topbar">
       <div className="topbar-left">
         <span className="topbar-title">{routeTitle(pathname, t)}</span>
-        {demoMode.isDemo && ok && (
+        {demoMode.isDemo && (
           <span
             className="inline-meta-tag"
             title={t(

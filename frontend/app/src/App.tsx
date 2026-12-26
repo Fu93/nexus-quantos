@@ -44,7 +44,7 @@ export default function App() {
                       <Route path="/charts" element={<ChartStudio />} />
                       <Route path="/execution" element={<Execution />} />
                       <Route path="/research" element={<ResearchHub defaultTab="performance" />} />
-                      <Route path="/ops" element={<OpsHub defaultTab="command" />} />
+                      <Route path="/ops" element={<OpsHub defaultTab="health" />} />
                       <Route path="/performance" element={<ResearchHub defaultTab="performance" />} />
                       <Route path="/strat-health" element={<ResearchHub defaultTab="strat-health" />} />
                       <Route path="/walkforward" element={<ResearchHub defaultTab="walkforward" />} />
