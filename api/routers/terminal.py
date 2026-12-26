@@ -143,11 +143,12 @@ class OUCalibrateRequest(BaseModel):
 class ETFArbitrageRequest(BaseModel):
     # 2026-10-18: 現貨籃子與期貨價是市場資料，必須由呼叫端提供；
     #   不再以 23000/23050 代打。其餘到期/追蹤誤差/股息為情境假設， response 會標示來源。
-    basket_spot: float = Field(gt=0)
-    futures_price: float = Field(gt=0)
-    days_to_expiry: int = 15
-    tracking_error_bps: float = 12.0
-    expected_dividend_points: float = 0.0
+    model_config = ConfigDict(allow_inf_nan=False)
+    basket_spot: float = Field(gt=0, strict=True)
+    futures_price: float = Field(gt=0, strict=True)
+    days_to_expiry: int = Field(default=15, gt=0, strict=True)
+    tracking_error_bps: float = Field(default=12.0, ge=0, strict=True)
+    expected_dividend_points: float = Field(default=0.0, ge=0, strict=True)
     etf_code: Optional[str] = None
     holding_shares: Optional[float] = None
 
@@ -1154,16 +1155,18 @@ def get_terminal_arbitrage_night_tx_route(
     tsm_adr: Optional[float] = None,
     night_tx: Optional[float] = None,
     fx: Optional[float] = None,
-    nasdaq_pct: float = 0.5,
-    structural_premium_pct: Optional[float] = None
+    nasdaq_pct: Optional[float] = None,
+    structural_premium_pct: Optional[float] = None,
+    reference_tx: Optional[float] = None
 ):
-    """[T-Terminal <ARB> / <NIGHT>] TAIFEX 夜盤台指期 vs 台積電 ADR 跨市場無風險套利監控"""
+    """[NIGHT] Model the TX night session with an explicit same-contract reference."""
     try:
         data = TerminalArbitrageService.compute_night_tx_arbitrage(
             tsm_adr=tsm_adr,
             night_tx=night_tx,
             fx=fx,
             nasdaq_pct=nasdaq_pct,
+            reference_tx=reference_tx,
             structural_premium_pct=structural_premium_pct
         )
         return JSONResponse(content=data)
@@ -1312,6 +1315,8 @@ def post_terminal_etf_arbitrage_bands_route(req: ETFArbitrageRequest):
             for key in ("days_to_expiry", "tracking_error_bps", "expected_dividend_points")
         }
         return JSONResponse(content=res)
+    except (ValueError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail="INVALID_BASIS_SCENARIO") from exc
     except Exception as e:
         logger.error(f"[api/terminal/statarb/etf_arbitrage_bands] 計算失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
@@ -1357,7 +1362,7 @@ def get_terminal_statarb_scan_route(cluster: Optional[str] = None):
 
 @router.get("/api/terminal/statarb/etf_monitor")
 def get_terminal_statarb_etf_monitor_route():
-    """[T-Terminal <ETFARB>] 即時監控 0050/0056/00878 現貨合成籃子與台指期貨無套利通道"""
+    """[ETFARB] Read dated fund closes. Comparable futures and basket inputs are separate."""
     try:
         out_data = TerminalArbitrageService.monitor_etf_arbitrage()
         return JSONResponse(content=out_data)

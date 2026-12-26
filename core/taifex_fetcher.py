@@ -14,12 +14,15 @@ core/taifex_fetcher.py
 """
 
 import json
+import math
 import re
 import ssl
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import timedelta
+
+from core.market_time import market_now
 
 # 啟用標準 TLS 憑證驗證（嚴禁 CERT_NONE 繞過）
 _SSL_CTX = ssl.create_default_context()
@@ -29,6 +32,22 @@ _HEADERS = {
     "Accept": "application/json, text/javascript, */*; q=0.01",
     "Accept-Language": "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
 }
+
+
+def _number(value):
+    """The provider uses a dash or a blank for unavailable observations."""
+    cleaned = str(value).replace(",", "").replace("▲", "+").replace("▼", "-").strip()
+    try:
+        number = float(cleaned)
+    except ValueError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _reference(close, change):
+    if change is None or close - change <= 0:
+        return None
+    return close - change
 
 
 def fetch_tx_night_mis(timeout=6):
@@ -61,10 +80,11 @@ def fetch_tx_night_mis(timeout=6):
     for item in quote_list:
         sym = item.get("SymbolID", "")
         # 大台指合約以 TX 開頭，且排除組合價差單 TXF-P 等
-        if (sym.startswith("TXF") or sym.startswith("TX")) and not sym.endswith("-P"):
-            vol_str = item.get("CTotalVolume", "0")
-            vol = int(vol_str) if vol_str and vol_str.isdigit() else 0
-            tx_quotes.append((vol, item))
+        if re.fullmatch(r"TXF[A-Z0-9]*|TX[0-9]{6}", sym):
+            vol = _number(item.get("CTotalVolume"))
+            last = _number(item.get("CLastPrice"))
+            if vol and vol > 0 and last and last > 0:
+                tx_quotes.append((int(vol), item))
 
     if not tx_quotes:
         raise ValueError("No active TX contracts found in TAIFEX MIS QuoteList")
@@ -73,13 +93,13 @@ def fetch_tx_night_mis(timeout=6):
     tx_quotes.sort(key=lambda x: x[0], reverse=True)
     best_vol, top = tx_quotes[0]
 
-    close_p = float(top.get("CLastPrice") or 0.0)
-    diff_p = float(top.get("CDiff") or 0.0)
-    pct_p = float(top.get("CDiffRate") or 0.0)
-    amp_p = float(top.get("CAmpRate") or 0.0)
-    high_p = float(top.get("CHighPrice") or close_p)
-    low_p = float(top.get("CLowPrice") or close_p)
-    open_p = float(top.get("COpenPrice") or close_p)
+    close_p = _number(top["CLastPrice"])
+    diff_p = _number(top.get("CDiff"))
+    pct_p = _number(top.get("CDiffRate"))
+    amp_p = _number(top.get("CAmpRate"))
+    high_p = _number(top.get("CHighPrice"))
+    low_p = _number(top.get("CLowPrice"))
+    open_p = _number(top.get("COpenPrice"))
     ctime = top.get("CTime", "")
     cdate = top.get("CDate", "")
 
@@ -91,6 +111,7 @@ def fetch_tx_night_mis(timeout=6):
         "symbol": top.get("SymbolID"),
         "name": "台指期近月夜盤",
         "close": close_p,
+        "reference_price": _reference(close_p, diff_p),
         "diff": diff_p,
         "pct": pct_p,
         "amp": amp_p,
@@ -110,7 +131,7 @@ def fetch_tx_night_report_fallback(timeout=8):
     備援通道：從期交所每日盤後交易行情網頁 (futDailyMarketReport) 擷取
     """
     t0 = time.time()
-    today = datetime.now()
+    today = market_now()
     candidates = [
         today.strftime("%Y/%m/%d"),
         (today - timedelta(days=1)).strftime("%Y/%m/%d"),
@@ -151,30 +172,30 @@ def fetch_tx_night_report_fallback(timeout=8):
 
             if tx_rows:
                 r0 = tx_rows[0]
-                close_p = float(r0[5].replace(",", ""))
-                diff_str = r0[6].replace("▲", "+").replace("▼", "-").replace(",", "")
-                diff_p = float(diff_str) if diff_str and diff_str != "-" else 0.0
-                pct_str = r0[7].replace("▲", "+").replace("▼", "-").replace("%", "")
-                pct_p = float(pct_str) if pct_str and pct_str != "-" else 0.0
-                open_p = float(r0[2].replace(",", "")) if r0[2] != "-" else close_p
-                high_p = float(r0[3].replace(",", "")) if r0[3] != "-" else close_p
-                low_p = float(r0[4].replace(",", "")) if r0[4] != "-" else close_p
-                amp_p = round((high_p - low_p) / open_p * 100.0, 2) if open_p else 0.0
+                close_p = _number(r0[5])
+                if not close_p or close_p < 0:
+                    continue
+                diff_p = _number(r0[6])
+                pct_p = _number(r0[7].replace("%", ""))
+                open_p, high_p, low_p = (_number(value) for value in r0[2:5])
+                amp_p = (round((high_p - low_p) / open_p * 100.0, 2)
+                         if open_p and high_p is not None and low_p is not None else None)
 
                 return {
                     "status": "OK",
                     "symbol": f"TX_{r0[1]}",
                     "name": "台指期近月夜盤 (報表備援)",
                     "close": close_p,
+                    "reference_price": _reference(close_p, diff_p),
                     "diff": diff_p,
                     "pct": pct_p,
                     "amp": amp_p,
                     "open": open_p,
                     "high": high_p,
                     "low": low_p,
-                    "volume": 0,
+                    "volume": _number(r0[8]) if len(r0) > 8 else None,
                     "close_date": qdate.replace("/", ""),
-                    "close_time": "05:00:00",
+                    "close_time": None,
                     "source": "TAIFEX_REPORT_HTML",
                     "latency_ms": elapsed,
                 }

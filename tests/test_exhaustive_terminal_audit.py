@@ -189,3 +189,37 @@ def test_secondary_window_preserves_channel_locale_and_follows_symbols(desk):
     cmd.press("Enter")
     expect(satellite.locator("#chipSymbolBadge")).to_have_text("2454.TW")
     satellite.close()
+
+
+@pytest.mark.parametrize("lang,width", [("en", 1440), ("zh-TW", 320)])
+def test_basis_is_manual_only_and_editing_invalidates_prior_result(desk, lang, width):
+    desk.set_viewport_size({"width": width, "height": 960})
+    open_desk(desk, lang)
+    if width < 1024:
+        desk.locator('.desk-nav [data-tile="tile4"]').click()
+    activate(desk, "EtfArb")
+    form = desk.locator("#etfScenario")
+    expect(desk.locator("#etfTableBody tr")).to_have_count(5)
+    expect(desk.locator("#etfTableBody tr").first).to_contain_text("90.00")
+    expect(desk.locator("#etfTableBody tr").first).to_contain_text("2026-12-18")
+    expect(desk.locator("#etfTableBody tr").last).to_contain_text("—")
+    expect(desk.locator("#basisFuture")).to_have_value("")
+    expect(desk.locator("#etfBasisValue")).to_have_text("—")
+    desk.locator("#basisSpot").fill("20000")
+    desk.locator("#basisFuture").fill("20050")
+    with desk.expect_response("**/api/terminal/statarb/etf_arbitrage_bands") as response:
+        form.locator("[type=submit]").click()
+    assert response.value.json()["scenario_only"] is True
+    expect(desk.locator("#etfBasisValue")).to_have_text("50.00")
+    expect(desk.locator("#etfCostSummary")).to_be_visible()
+    expect(desk.locator("#etfCostSummary")).not_to_contain_text(re.compile("NaN|undefined|null"))
+    desk.locator("#basisFuture").fill("20100")
+    expect(desk.locator("#etfBasisValue")).to_have_text("—")
+    expect(desk.locator("#etfCostSummary")).to_be_hidden()
+    desk.locator("#basisDividends").fill("20000")
+    form.locator("[type=submit]").click()
+    expect(desk.locator("#etfAlertBanner")).to_contain_text("below" if lang == "en" else "須低於")
+    form.locator("[type=reset]").click()
+    expect(desk.locator("#basisFuture")).to_have_value("")
+    expect(desk.locator("#etfBasisValue")).to_have_text("—")
+    assert desk.evaluate("document.documentElement.scrollWidth <= innerWidth")

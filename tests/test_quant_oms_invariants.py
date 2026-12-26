@@ -569,19 +569,23 @@ def test_pit_engine_price_fallback_institutional_db():
         assert all(p > 0 for p in prices)
 
 
-def test_terminal_arbitrage_service_dynamic_wiring():
-    """
-    Quant Invariant 5: TerminalArbitrageService.compute_arbitrage_bands must dynamically
-    resolve futures price and basket spot rather than hardcoding static 23000/23050 values.
-    """
+def test_terminal_arbitrage_service_dynamic_wiring(monkeypatch):
+    """An index or scaled ETF alone cannot identify a futures basis."""
     from api.services.terminal_arbitrage_service import TerminalArbitrageService
-    res = TerminalArbitrageService.compute_arbitrage_bands()
-    assert res["status"] == "success"
+    from core.data_provider import DataProvider
+    from core.derivatives_engine import DerivativesEngine
+
+    monkeypatch.setattr(DerivativesEngine, "get_latest_index_price",
+                        lambda *a, **kw: pytest.fail("Substituted index for futures"))
+    monkeypatch.setattr(DataProvider, "get_cached_close_series",
+                        lambda *a, **kw: (["2026-06-17"], [210.00]))
+    assert TerminalArbitrageService.compute_arbitrage_bands()["status"] == "DATA_UNAVAILABLE"
+    monitor = TerminalArbitrageService.monitor_etf_arbitrage()
+    assert monitor["txf_reference_price"] is None and not monitor["etf_monitors"]
+    assert monitor["etf_quotes"][0]["etf_market_price"] == 210.0
+    res = TerminalArbitrageService.compute_arbitrage_bands(21025, 21129)
+    assert res["status"] == "success" and res["scenario_only"]
     arb = res["arbitrage"]
-    assert arb["futures_price"] > 1000.0
-    assert arb["basket_spot"] > 1000.0
+    assert arb["futures_price"] == 21129
+    assert arb["basket_spot"] == 21025
     assert arb["upper_arbitrage_bound"] > arb["lower_arbitrage_bound"]
-
-
-
-

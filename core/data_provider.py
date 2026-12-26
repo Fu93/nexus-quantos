@@ -20,6 +20,7 @@ import os
 import sys
 import json
 import logging
+import math
 import time
 import threading
 from datetime import datetime, date, timedelta
@@ -292,21 +293,15 @@ class UnifiedDataProvider:
             db_path = os.path.join(DATA_DIR, "institutional.db")
             if os.path.exists(db_path):
                 try:
-                    from core.db_helper import get_db_connection
-                    con = get_db_connection(db_path)
-                    cur = con.cursor()
-                    cur.execute(
-                        "SELECT date, close FROM daily_quotes "
-                        "WHERE code = ? AND close IS NOT NULL AND close > 0 "
-                        "ORDER BY date ASC",
-                        (code,)
-                    )
-                    rows = cur.fetchall()
-                    con.close()
+                    with db_session(db_path, readonly=True) as con:
+                        rows = con.execute(
+                            "SELECT date, close FROM daily_quotes "
+                            "WHERE code = ? AND close IS NOT NULL AND close > 0 "
+                            "ORDER BY date ASC",
+                            (code,),
+                        ).fetchall()
                     if rows:
-                        out_d = [str(r[0])[:10] for r in rows]
-                        out_c = [float(r[1]) for r in rows]
-                        return out_d[-days:], out_c[-days:]
+                        raw = {"dates": [r[0] for r in rows], "c": [r[1] for r in rows]}
                 except Exception as e:
                     # 2026-10-18 (靜默失敗可觀測化): 快取查詢失敗不得靜默回 None。
                     #   呼叫端 (DSR/投組/Barra) 會把 None 當「該標的無資料」，
@@ -315,22 +310,27 @@ class UnifiedDataProvider:
                         "get_cached_close_series DB_QUERY_FAILED code=%s db=%s error=%s: %s",
                         code, db_path, type(e).__name__, e
                     )
+        if not raw or days <= 0:
             return None
         dates = list(raw.get("dates") or [])
         closes = list(raw.get("c") or [])
-        n = min(len(dates), len(closes))
-        if n == 0:
+        if not dates or len(dates) != len(closes):
+            # A shifted observation could attach today's price to yesterday's order.
             return None
-        dates, closes = dates[-n:], closes[-n:]
         out_d: List[str] = []
         out_c: List[float] = []
         for d, c in zip(dates, closes):
             try:
+                day = date.fromisoformat(str(d)[:10]).isoformat()
                 fc = float(c)
-            except (TypeError, ValueError):
-                continue
+            except (TypeError, ValueError, OverflowError):
+                return None
+            if not math.isfinite(fc) or isinstance(c, bool):
+                return None
             if fc > 0:
-                out_d.append(str(d)[:10])
+                if out_d and day <= out_d[-1]:
+                    return None
+                out_d.append(day)
                 out_c.append(fc)
         if not out_c:
             return None

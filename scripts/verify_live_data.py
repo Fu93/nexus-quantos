@@ -38,7 +38,7 @@ def test_mops():
         print(f"    內容摘要: {preview_clean}")
 
     # 1.2 個股篩選測試 (以第一筆或台積電為例)
-    first_code = res_all.get("items", [{}])[0].get("code", "2330")
+    first_code = (res_all.get("items") or [{}])[0].get("code", "2330")
     resp_stock = get_terminal_mops_news_route(code=first_code, limit=2)
     res_stock = json.loads(resp_stock.body.decode('utf-8'))
     print(f"\n[個股過濾: {first_code}] 查詢結果: {res_stock.get('total')} 則")
@@ -100,25 +100,22 @@ def test_pit_financials():
 
 def test_arbitrage_bands():
     from api.services.terminal_arbitrage_service import TerminalArbitrageService
-    print_section("4. ETF & INDEX FUTURES ARBITRAGE BANDS (DerivativesEngine + DataProvider)")
-    
-    bands_res = TerminalArbitrageService.compute_arbitrage_bands()
-    bands = bands_res.get("arbitrage", {})
-    print("台指期貨 vs 0050 ETF 現貨合成籃子無套利上下邊界:")
-    print(f"  * 0050 現貨籃子價格 (Basket Spot): {bands.get('basket_spot'):,.2f} 點")
-    print(f"  * 台指期現價 (Futures Price): {bands.get('futures_price'):,.2f} 點")
-    print(f"  * 理論期貨公允價值 (Theoretical Fair): {bands.get('fair_futures_price'):,.2f} 點")
-    print(f"  * 上套利軌道 (+賣現買期摩擦成本): {bands.get('upper_arbitrage_bound'):,.2f} 點 (門檻溢價: +{bands.get('upper_band_cost_points')} 點)")
-    print(f"  * 下套利軌道 (-買現賣期摩擦成本): {bands.get('lower_arbitrage_bound'):,.2f} 點 (門檻折價: -{bands.get('lower_band_cost_points')} 點)")
-    print(f"  * 實質基差 (Actual Basis): {bands.get('actual_basis'):+0.2f} 點")
-    print(f"  * 套利信號裁決 (Signal): {bands.get('signal')} (邊際優勢: {bands.get('edge_points')} 點, 可否執行: {bands.get('is_actionable')})")
+    print_section("4. DATED ETF CLOSES")
+    snapshot = TerminalArbitrageService.monitor_etf_arbitrage()
+    for quote in snapshot["etf_quotes"]:
+        print(quote["etf_code"], quote["as_of"] or "—", quote["etf_market_price"] or "DATA_UNAVAILABLE")
+    print("期現基差試算需分別提供同標的現貨與期貨點數。")
+
 
 def test_cross_market():
     from api.services.terminal_arbitrage_service import TerminalArbitrageService
     print_section("5. CROSS-MARKET ARBITRAGE (Yahoo Finance BTC-USD + TAIFEX Night TX)")
     
     cross = TerminalArbitrageService.get_cross_market_arbitrage()
-    sig = cross.get("signal", {})
+    if not cross.get("signal"):
+        print(f"DATA_UNAVAILABLE {cross.get('missing', [])}")
+        return
+    sig = cross["signal"]
     print("跨市場 Lead-Lag 與期現基差套利掃描器:")
     print(f"  * 配對名稱: {sig.get('pair_name')}")
     lp = sig.get('leader_price')

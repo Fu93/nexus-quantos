@@ -901,6 +901,13 @@
     }
 
     .odd-compare { display: flex; align-items: end; gap: 8px; flex-wrap: wrap; margin: 4px 0 12px; }
+    .etf-heading { color: var(--amber-terminal); font-weight: 700; font-size: 13px; }
+    .etf-hint { margin: 4px 0 10px; color: #b2c3d7; font-size: 11px; line-height: 1.5; }
+    .etf-values { display:grid; grid-template-columns: repeat(auto-fit,minmax(108px,1fr)); gap: 8px; margin: 10px 0; }
+    .etf-values dt { font-size: 11px; color: #a7bbd0; }
+    .etf-values dd { margin: 2px 0 0; color: var(--cyan-terminal); font: bold 14px monospace; }
+    #panelEtfArbView th, #panelEtfArbView td { white-space: nowrap; text-align: right; }
+    #panelEtfArbView th:first-child, #panelEtfArbView td:first-child {text-align:left;}
     .odd-compare label { display: grid; gap: 3px; font-size: 11px; }
     .odd-compare input { width: 104px; min-height: 28px; }
     .odd-compare button { min-height: 28px; }
@@ -3564,58 +3571,37 @@
 
         <!-- ETF Cash-Futures Arbitrage Sub-Panel -->
         <div id="panelEtfArbView" style="display:none;">
-          <!-- 4 KPI Summary Cards -->
-          <div style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr; gap:6px; margin-bottom:8px;">
-            <div style="background:#162032; padding:6px; border-radius:2px; text-align:center; border-top:2px solid var(--amber-terminal);">
-              <div style="color:var(--text-muted); font-size:10px;">台指期 (TXF) 報價</div>
-              <div id="etfTxfPriceVal" style="font-size:13px; font-weight:700; color:var(--amber-terminal);">-- 點</div>
-            </div>
-            <div style="background:#162032; padding:6px; border-radius:2px; text-align:center; border-top:2px solid var(--cyan-terminal);">
-              <div style="color:var(--text-muted); font-size:10px;">剩餘到期天數</div>
-              <div id="etfDaysVal" style="font-size:13px; font-weight:700; color:var(--cyan-terminal);">-- 天</div>
-            </div>
-            <div style="background:#162032; padding:6px; border-radius:2px; text-align:center; border-top:2px solid var(--tw-bull-red);">
-              <div style="color:var(--text-muted); font-size:10px;">0050 實質基差</div>
-              <div id="etf0050BasisVal" style="font-size:13px; font-weight:700; color:var(--tw-bull-red);">-- 點</div>
-            </div>
-            <div style="background:#162032; padding:6px; border-radius:2px; text-align:center; border-top:2px solid var(--tw-bear-green);">
-              <div style="color:var(--text-muted); font-size:10px;">全摩擦力套利狀態</div>
-              <div id="etfGlobalStatusVal" style="font-size:13px; font-weight:700; color:var(--tw-bear-green);">MONITORING</div>
-            </div>
-          </div>
-
-          <!-- Alert Banner -->
-          <div id="etfAlertBanner" class="alert-banner" style="margin-bottom:8px; font-size:11px;">
-            [ETF 合成籃子申贖基差] 嚴格考量現貨 0.3% 證交稅、ETF 0.1% 稅、借券年化 2.5% 與 2 倍追蹤誤差邊界...
-          </div>
-
-          <!-- ETF Table -->
-          <div style="max-height:240px; overflow-y:auto; border:1px solid var(--border-color);">
-            <table class="quant-table" style="font-size:10px; margin-bottom:0;">
-              <thead>
-                <tr>
-                  <th>ETF 代碼與名稱</th>
-                  <th style="text-align:right;">市價 (TWD)</th>
-                  <th style="text-align:right;">合成現貨 (點)</th>
-                  <th style="text-align:right;">期貨現價 (點)</th>
-                  <th style="text-align:right;">理論合理期貨</th>
-                  <th style="text-align:right;">實質基差 (點)</th>
-                  <th style="text-align:right;">正套利上界</th>
-                  <th style="text-align:right;">逆套利下界</th>
-                  <th style="text-align:right;">套利空間 (點)</th>
-                  <th style="text-align:center;">套利訊號</th>
-                </tr>
-              </thead>
+          <div class="etf-heading">ETF 收盤價與期現基差試算</div>
+          <p class="etf-hint">ETF 市價以新台幣計。試算需另填同一標的、相同時點的現貨與期貨點數。</p>
+          <form id="etfScenario" class="odd-compare" aria-label="期現基差試算">
+            <label>現貨籃子（點）<input class="form-input" id="basisSpot" type="number" min="0.01" step="0.01" required></label>
+            <label>期貨（點）<input class="form-input" id="basisFuture" type="number" min="0.01" step="0.01" required></label>
+            <label>到期天數<input class="form-input" id="basisDays" type="number" min="1" step="1" value="15" required></label>
+            <label>追蹤誤差（bps）<input class="form-input" id="basisTracking" type="number" min="0" step="any" value="12" required></label>
+            <label>股息（點）<input class="form-input" id="basisDividends" type="number" min="0" step="any" value="0" required></label>
+            <button type="submit" class="btn-tab active">試算</button>
+            <button type="reset" class="btn-tab">重設</button>
+          </form>
+          <div id="etfAlertBanner" role="status" class="alert-banner"></div>
+          <dl class="etf-values">
+            <div><dt>期現基差（點）</dt><dd id="etfBasisValue">—</dd></div>
+            <div><dt>理論期貨（點）</dt><dd id="etfFairValue">—</dd></div>
+            <div><dt>估算下界</dt><dd id="etfLowerBound">—</dd></div>
+            <div><dt>估算上界</dt><dd id="etfUpperBound">—</dd></div>
+          </dl>
+          <p class="etf-hint" id="etfCostSummary" hidden></p>
+          <div style="overflow-x:auto">
+            <table class="quant-table">
+              <thead><tr>
+                <th>ETF 代碼與名稱</th><th>收盤日</th><th>收盤價（元）</th>
+                <th>前次收盤日</th><th>前次收盤（元）</th><th>價格變動</th>
+              </tr></thead>
               <tbody id="etfTableBody">
-                <tr><td colspan="10" style="text-align:center;color:var(--text-muted);">載入 ETF 現期無套利通道中...</td></tr>
+                <tr><td colspan="6">載入本地收盤價中…</td></tr>
               </tbody>
             </table>
           </div>
-
-          <div style="margin-top:8px; font-size:10px; color:var(--text-muted); line-height:1.5;">
-            * <strong>正價差套利 (Cash &amp; Carry)</strong>。期貨價格高於估算上界時，比較買進現貨籃子與賣出台指期貨的價差。手續費、成交時間差與追蹤誤差可能抵銷收益。<br>
-            * <strong>逆價差套利 (Reverse Cash &amp; Carry)</strong>。低於估算下界時，比較借券賣出現貨籃子與買進台指期貨的價差。需檢查借券費率、可借數量及強制回補日。
-          </div>
+          <p class="etf-hint">價格變動未調整除權息或分割。試算僅為成本情境，未驗證借券、成交與追蹤可行性。</p>
         </div>
       </div>
     </section>
@@ -3720,7 +3706,7 @@
           </tr>
           <tr>
             <td style="color:var(--amber-terminal); font-weight:700;">ETFARB / BASIS</td>
-            <td>開啟 0050/0056/00878 現貨合成籃子與台指期貨全摩擦力無套利通道</td>
+            <td>查閱 ETF 收盤價，自訂同標的期現基差情境</td>
             <td>Tile 4: ETF Basis</td>
           </tr>
           <tr>
@@ -6252,7 +6238,7 @@
         updateBreadcrumb(currentSymbol, "STATARB", "PAIRS COINTEGRATION & OU PROCESS");
       } else if (tab === "ETFARB") {
         loadEtfArbData();
-        updateBreadcrumb(currentSymbol, "ETFARB", "SYNTHETIC BASKET NO-ARBITRAGE CHANNEL");
+        updateBreadcrumb(currentSymbol, "ETFARB", "ETF CLOSES & BASIS SCENARIOS");
       }
     }
 
@@ -6487,67 +6473,88 @@
       }
     }
 
+    const etfForm = document.getElementById("etfScenario");
+    const basisMessage = document.getElementById("etfAlertBanner");
+    const basisDetails = document.getElementById("etfCostSummary");
+    let basisRevision = 0;
+
+    function resetBasisScenario() {
+      basisRevision++;
+      for (const field of document.querySelectorAll(".etf-values dd")) field.textContent = "—";
+      basisMessage.className = "alert-banner";
+      basisMessage.textContent = deskText("缺少可比報價，暫不計算基差。");
+      basisDetails.hidden = true;
+      basisDetails.textContent = "";
+    }
+
+    resetBasisScenario();
+    etfForm.addEventListener("input", resetBasisScenario);
+    etfForm.addEventListener("reset", resetBasisScenario);
+    etfForm.addEventListener("submit", async event => {
+      event.preventDefault();
+      resetBasisScenario();
+      const revision = basisRevision;
+      const input = key => document.getElementById(key).valueAsNumber;
+      const payload = {
+        basket_spot: input("basisSpot"), futures_price: input("basisFuture"),
+        days_to_expiry: input("basisDays"), tracking_error_bps: input("basisTracking"),
+        expected_dividend_points: input("basisDividends"),
+      };
+      if (payload.expected_dividend_points >= payload.basket_spot) {
+        basisMessage.textContent = deskText("股息點數須低於現貨籃子點數。");
+        return;
+      }
+      basisMessage.textContent = "…";
+      try {
+        const result = await panelJson("/api/terminal/statarb/etf_arbitrage_bands", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+        });
+        if (revision !== basisRevision) return;
+        const band = result.arbitrage;
+        const values = [band.actual_basis, band.fair_futures_price, band.lower_arbitrage_bound, band.upper_arbitrage_bound];
+        if (!result.scenario_only || !values.every(Number.isFinite)) throw new Error("Invalid scenario");
+        const percent = x => (100 * x).toFixed(3) + "%";
+        const commission = percent(band.basket_commission_rate);
+        const rate = percent(band.annual_risk_free_rate);
+        const borrow = percent(band.annual_borrow_rate);
+        const participation = percent(band.basket_order_size / band.basket_adv);
+        const vol = percent(band.assumed_daily_vol);
+        basisDetails.textContent = deskText`期貨雙邊成本 ${twd(band.futures_round_trip_points)} 點（含稅 ${twd(band.futures_tax_points)} 點）。現貨手續費 ${commission}，年利率 ${rate}，借券年費率 ${borrow}，成交參與率 ${participation}，日波動率 ${vol}。`;
+        basisDetails.hidden = false;
+        document.querySelectorAll(".etf-values dd").forEach((field, i) => {
+          field.textContent = twd(values[i]);
+        });
+        basisMessage.textContent = band.signal === "CASH_AND_CARRY_ARBITRAGE"
+          ? deskText("自訂情境，期貨價格高於估算上界。")
+          : band.signal === "REVERSE_CASH_AND_CARRY_ARBITRAGE"
+            ? deskText("自訂情境，期貨價格低於估算下界。")
+            : deskText("自訂情境，期貨價格落在估算區間。");
+      } catch {
+        if (revision !== basisRevision) return;
+        resetBasisScenario();
+        basisMessage.textContent = deskText("無法完成試算，請檢查輸入值或稍後重試。");
+      }
+    });
+
     async function loadEtfArbData() {
       await loadSymbolPanel("etfarb", currentSymbol, () => panelJson("/api/terminal/statarb/etf_monitor"), (data) => {
-
-        document.getElementById("etfTxfPriceVal").textContent = deskText`${data.txf_reference_price} 點`;
-        document.getElementById("etfDaysVal").textContent = deskText`${data.days_to_expiry} 天`;
-
-        const monitors = data.etf_monitors || [];
-        const m0050 = monitors.find(m => m.etf_code === "0050");
-        if (m0050) {
-          const bColor = m0050.actual_basis >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
-          const bElem = document.getElementById("etf0050BasisVal");
-          bElem.textContent = deskText`${m0050.actual_basis >= 0 ? '+' : ''}${m0050.actual_basis} 點`;
-          bElem.style.color = bColor;
-        }
-
-        const activeCount = monitors.filter(m => m.is_actionable).length;
-        const globalStatusElem = document.getElementById("etfGlobalStatusVal");
-        if (activeCount > 0) {
-          globalStatusElem.textContent = deskText`${activeCount} 檔具套利空間`;
-          globalStatusElem.style.color = "var(--amber-terminal)";
-          document.getElementById("etfAlertBanner").textContent = deskText`[價差觀察] 偵測到 ${activeCount} 檔 ETF 籃子超出估算區間，費用、追蹤誤差及成交風險可能抵銷價差。`;
-          document.getElementById("etfAlertBanner").className = "alert-banner alert-warning";
-        } else {
-          globalStatusElem.textContent = deskText("全市場區間均衡");
-          globalStatusElem.style.color = "var(--tw-bear-green)";
-          document.getElementById("etfAlertBanner").textContent = deskText("[區間均衡] 所有主要 ETF 現貨合成籃子均受限於上下無套利邊界 (No-Arbitrage Bands) 之內，無顯著套利空間。");
-          document.getElementById("etfAlertBanner").className = "alert-banner";
-        }
-
         const tbody = document.getElementById("etfTableBody");
-        let html = "";
-        monitors.forEach(m => {
-          let sigTag = `<span style="color:var(--text-muted);">${deskText("NEUTRAL 觀望")}</span>`;
-          if (m.signal === "CASH_AND_CARRY_ARBITRAGE") {
-            sigTag = `<span class="tag-foreign" style="background:#064e3b; color:#34d399; font-weight:700;">${deskText("買現貨 / 空期貨")}</span>`;
-          } else if (m.signal === "REVERSE_CASH_AND_CARRY_ARBITRAGE") {
-            sigTag = `<span class="tag-scalper" style="background:#7f1d1d; color:#f87171; font-weight:700;">${deskText("空現貨 / 多期貨")}</span>`;
+        tbody.replaceChildren();
+        const price = n => Number.isFinite(n) ? twd(n) : "—";
+        const pct = n => Number.isFinite(n) ? `${n > 0 ? '+' : ''}${n.toFixed(2)}%` : "—";
+        for (const fund of data.etf_quotes) {
+          const row = tbody.insertRow();
+          const button = document.createElement("button");
+          button.className = "btn-tab";
+          button.textContent = fund.etf_code;
+          button.addEventListener("click", () => executeCmd(`${fund.etf_code} GP`));
+          button.disabled = !Number.isFinite(fund.etf_market_price);
+          row.insertCell().append(button, ` ${fund.etf_name}`);
+          for (const text of [fund.as_of, price(fund.etf_market_price), fund.prior_date,
+                             price(fund.prior_close), pct(fund.change_pct)]) {
+            row.insertCell().textContent = text ?? "—";
           }
-
-          const basisColor = m.actual_basis >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
-          const edgeColor = m.edge_points > 0 ? "var(--amber-terminal)" : "var(--text-muted)";
-
-          html += `
-            <tr>
-              <td style="font-weight:700;">
-                <span class="bbg-ticker-link" onclick="executeCmd('${m.etf_code} GP')">${m.etf_code}</span>
-                <span style="color:#fff; margin-left:4px;">${m.etf_name}</span>
-              </td>
-              <td style="text-align:right; font-family:monospace;">${m.etf_market_price.toFixed(2)}</td>
-              <td style="text-align:right; font-family:monospace; color:var(--cyan-terminal);">${m.basket_spot.toFixed(0)}</td>
-              <td style="text-align:right; font-family:monospace;">${m.futures_price.toFixed(0)}</td>
-              <td style="text-align:right; font-family:monospace; color:var(--text-muted);">${m.fair_futures_price.toFixed(0)}</td>
-              <td style="text-align:right; font-weight:700; color:${basisColor}; font-family:monospace;">${m.actual_basis >= 0 ? '+' : ''}${m.actual_basis.toFixed(1)}</td>
-              <td style="text-align:right; font-family:monospace; font-size:9px; color:var(--tw-bull-red);">${m.upper_arbitrage_bound.toFixed(0)}</td>
-              <td style="text-align:right; font-family:monospace; font-size:9px; color:var(--tw-bear-green);">${m.lower_arbitrage_bound.toFixed(0)}</td>
-              <td style="text-align:right; font-weight:700; color:${edgeColor}; font-family:monospace;">${m.edge_points > 0 ? '+' + m.edge_points.toFixed(1) : '0.0'}</td>
-              <td style="text-align:center;">${sigTag}</td>
-            </tr>
-          `;
-        });
-        tbody.innerHTML = html;
+        }
       }, { global: true });
     }
 
@@ -6751,12 +6758,12 @@
         "attrBetaContr", "attrSectorContr", "attrSelectionAlpha", "attrVar95", "attrCvar95", "attrMaxDd"],
       statarb: ["statarbTimeBadge", "statarbTotalPairs", "statarbCointCount", "statarbActiveSignals",
         "statarbAvgHalfLife"],
-      etfarb: ["etfTxfPriceVal", "etfDaysVal", "etf0050BasisVal", "etfGlobalStatusVal"]
     };
 
     // Table bodies reset before paint / on failure (placeholder row instead of
     // rows that belong to the previous symbol).
     const PANEL_RESET_TABLES = {
+      etfarb: { id: "etfTableBody", colspan: 6, message: "—" },
       chip: { id: "chipTableBody", colspan: 7, message: deskText("-- 分點籌碼資料不可用 (不以 0 代替) --") },
       rev: { id: "revTableBody", colspan: 6, message: deskText("-- 營收資料不可用 (不以 0 代替) --") },
       fa: { id: "riverTableBody", colspan: 4, message: deskText("-- 無河流圖估值資料 (API 未回傳) --") },
