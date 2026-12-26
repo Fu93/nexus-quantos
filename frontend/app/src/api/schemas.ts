@@ -546,6 +546,7 @@ export const MarketSpecsResponseSchema = z.object({
 
 // ── GET /api/market/friction_quote ──
 export const FrictionQuoteSchema = z.object({
+  impact_assumptions: z.object({ adv_shares: z.number(), daily_vol: z.number() }).nullish(),
   market: z.string(),
   currency: z.string(),
   notional: z.number(),
@@ -607,6 +608,11 @@ export const HrpComparisonSchema = z.object({
 }).passthrough().nullish();
 
 export const PortfolioOptimizeResponseSchema = z.object({
+  herfindahl_index: N,
+  effective_n: N,
+  sample_start: S,
+  sample_end: S,
+  overlapping_bars: N,
   status: z.string(),
   objective: z.string(),
   solver: S,

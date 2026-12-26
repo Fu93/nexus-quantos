@@ -303,6 +303,7 @@ async def get_cross_market_friction_quote(
             is_futures=is_futures,
             is_maker=is_maker,
         )
+        quote["impact_assumptions"] = {"adv_shares": adv_shares, "daily_vol": daily_vol}
         return {"status": "success", "data": quote}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

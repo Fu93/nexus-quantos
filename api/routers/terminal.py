@@ -65,8 +65,8 @@ class TerminalOptimizeRequest(BaseModel):
     # 2026-10-21 (P0): 缺少 symbols 必須是拒絕 (404 SYMBOL_NOT_SUPPLIED)，
     #   不是 Pydantic 422，也不能代填任何觀察清單。
     symbols: Optional[List[str]] = None
-    max_sector_weight: float = 0.35
-    max_single_weight: float = 0.60
+    max_sector_weight: float = Field(0.35, gt=0, le=1)
+    max_single_weight: float = Field(0.60, gt=0, le=1)
     objective: str = "max_sharpe"
     linkage_method: str = "single"
     risk_free_rate: float = RISK_FREE_RATE

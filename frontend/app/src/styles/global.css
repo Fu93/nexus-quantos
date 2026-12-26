@@ -1602,3 +1602,64 @@
 @media (max-width: 359px) {
   .topbar-left .inline-meta-tag time { display: none; }
 }
+
+/* Keep wide financial ledgers scrollable inside their own regions. */
+.execution-view .grid > *, .execution-view .card, .execution-view .table-card { min-width: 0; }
+.execution-view .fresh-row { gap: 8px; flex-wrap: wrap; }
+.execution-view .fresh-row .date { overflow-wrap: anywhere; }
+.execution-view .table-card:focus-visible { outline: 2px solid var(--accent); }
+.execution-view .exec-net { font-size: .8rem; font-weight: 600; }
+.execution-view .exec-filter-row button { padding: 6px 14px; font-size: .75rem; }
+.optimizer-lab { margin-top: 28px; }
+.allocation-controls {
+  display: grid; align-items: end; gap: 12px;
+  grid-template-columns: minmax(220px, 2fr) minmax(155px, 1.2fr) repeat(2, minmax(96px, 1fr)) auto;
+  border: 0; padding: 0; margin: 0; min-inline-size: 0;
+}
+.allocation-controls label { display: grid; gap: 6px; font-size: .78rem; color: var(--text-mid); }
+.allocation-controls :is(input, select, button) { width: 100%; min-width: 0; min-height: 36px; font-size: .8125rem; }
+.allocation-results .kpi-note { margin-block: 14px 8px; line-height: 1.6; }
+.allocation-cash td { color: var(--accent); font-weight: 600; }
+.allocation-error { color: var(--crit); font-size: .875rem; overflow-wrap: anywhere; }
+@media (max-width: 1110px) {
+  .allocation-controls { grid-template-columns: 1fr 1fr; }
+  .allocation-controls > label:first-child, .allocation-controls button { grid-column: 1 / -1; }
+}
+@media (max-width: 600px) {
+  .execution-view .grid { grid-template-columns: minmax(0, 1fr); }
+  .execution-view .card-title { white-space: normal; }
+  .execution-view .exec-filter-row { gap: 8px; }
+  .allocation-controls label:nth-child(2) { grid-column: 1 / -1; }
+  .allocation-controls :is(input,select,button) { min-height: 42px; }
+}
+.trade-ledger :is(th,td) { white-space: nowrap; }
+.allocation-results .compact-limit { display: none; }
+@media (max-width: 720px) {
+  .execution-view .exec-filter-row { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .execution-view .exec-filter-row > :is(span, button:last-of-type) { grid-column: span 2; margin: 0; }
+  .execution-view .exec-filter-row input[type=date] { display: block; width: 100%; margin: 4px 0; min-width: 0; }
+  .execution-view .exec-filter-row button { min-height: 36px; }
+  .trade-ledger table, .trade-ledger tbody { display: block; width: 100%; min-width: 0; }
+  .trade-ledger thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .trade-ledger tr { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px 6px; padding: 14px; border-bottom: 1px solid var(--line); }
+  .trade-ledger tr td { padding: 0; border: 0; text-align: left; white-space: normal; font-size: .78rem; }
+  .trade-ledger td:first-child { grid-column: span 2; }
+  .trade-ledger td:nth-child(2) { text-align: right; }
+  .trade-ledger td:nth-child(9) { grid-column: 1 / -1; font-size: .875rem; }
+  .trade-ledger td:last-child { grid-column: 1 / -1; }
+  .trade-ledger td[data-label]::before { display: block; content: attr(data-label); font: .7rem/1.8 var(--body); color: var(--text-mid); }
+  .trade-ledger .pagination-actions { flex-wrap: wrap; }
+  .allocation-results :is(table, thead, tbody) { display: block; min-width: 0; }
+  .allocation-results tr { display: grid; grid-template-columns: 1.2fr 1fr 1fr; align-items: center; border-bottom: 1px solid var(--line); }
+  .allocation-results tr > :is(th,td) { border: 0; }
+  .allocation-results tr > :last-child, .allocation-results .full-limit,
+  .allocation-results thead th:nth-child(2), .allocation-results td.ticker + td { display: none; }
+  .allocation-results .compact-limit { display: block; }
+  .allocation-results .ticker small { font: 400 .68rem/1.5 var(--body); color: var(--text-mid); }
+  .allocation-results :is(th,td) { padding: 9px 5px; font-size: .75rem; white-space: normal; overflow-wrap: anywhere; }
+  .allocation-results tr > :is(th,td):not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
+}
+@media (max-width: 360px) {
+  .trade-ledger tr { padding: 10px; }
+  .trade-ledger tr td { font-size: .73rem; }
+}

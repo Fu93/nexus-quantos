@@ -5,6 +5,7 @@ import { useData, useRealtimeMarket, useTrustState } from '../store/DataProvider
 import { api } from '../api/client';
 import type { OmsAuditJournalData } from '../api/types';
 import DemoPath from '../components/DemoPath';
+import { downloadCsv } from '../api/ledger';
 import { equityCsv, equityWindow, flatSince } from '../api/equity';
 import CountUp from '../components/CountUp';
 import EChart from '../components/EChart';
@@ -116,12 +117,8 @@ export default function Overview() {
   }, [data.performance, rangeDays]);
 
   const exportCurve = () => {
-    const url = URL.createObjectURL(new Blob([equityCsv(curve)], { type: 'text/csv;charset=utf-8' }));
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = `quantos-${curve[0].date}-${curve[curve.length - 1].date}.csv`;
-    anchor.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (!curve.length) return;
+    downloadCsv(`quantos-${curve[0].date}-${curve[curve.length - 1].date}.csv`, equityCsv(curve, data.performance?.run_id));
   };
 
   const latestPoint = curve.length > 0 ? curve[curve.length - 1] : null;

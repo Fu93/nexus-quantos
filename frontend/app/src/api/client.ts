@@ -405,10 +405,10 @@ export const api = {
       );
       const body: unknown = await r.json().catch(() => null);
       if (!r.ok) {
-        const msg =
-          body && typeof body === 'object' && 'detail' in body
-            ? String((body as { detail?: unknown }).detail ?? `HTTP ${r.status}`)
-            : `HTTP ${r.status}`;
+        const detail = body && typeof body === 'object' && 'detail' in body ? body.detail : body;
+        const msg = typeof detail === 'string' ? detail
+          : detail && typeof detail === 'object' && 'message' in detail ? String(detail.message)
+          : detail ? JSON.stringify(detail) : `HTTP ${r.status}`;
         return { data: null, error: msg };
       }
       const parsed = sch.PortfolioOptimizeResponseSchema.safeParse(body);

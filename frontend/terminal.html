@@ -2950,10 +2950,10 @@
               <option value="min_variance">MIN_VARIANCE</option>
               <option value="risk_parity">RISK_PARITY</option>
             </select>
-            <select id="portSectorCap" class="form-select" style="width:74px;" title="Sector Weight Cap">
-              <option value="0.35" selected>35% 上限</option>
-              <option value="0.40">40% 上限</option>
-              <option value="0.50">50% 上限</option>
+            <select id="portSectorCap" class="form-select" style="width:136px;" title="單檔與產業上限">
+              <option value="0.35" selected>單檔與產業 35%</option>
+              <option value="0.40">單檔與產業 40%</option>
+              <option value="0.50">單檔與產業 50%</option>
             </select>
             <button class="btn-action" onclick="runPortfolioOptimization()">執行 BL/HRP 優化</button>
           </div>
@@ -2972,7 +2972,7 @@
               <div id="portSharpe" style="font-size:13px; font-weight:700; color:var(--amber-terminal);">--</div>
             </div>
             <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
-              <div style="color:var(--text-muted); font-size:10px;">HRP 多元化 / 有效N</div>
+              <div style="color:var(--text-muted); font-size:10px;">HRP 多元化 / 有效部位數 (含現金)</div>
               <div id="portHrpDiv" style="font-size:12px; font-weight:700; color:#4ade80;">--</div>
             </div>
           </div>
@@ -2983,8 +2983,8 @@
             <thead>
               <tr>
                 <th>標的代碼</th>
-                <th>主目標權重 (%)</th>
-                <th>HRP 對照 (%)</th>
+                <th>主配置 (含產業限制)</th>
+                <th>HRP (僅單檔限制)</th>
                 <th>產業類別</th>
                 <th>權重配置圖</th>
               </tr>
@@ -10321,8 +10321,8 @@
         const clusterEl = document.getElementById("portHrpClusterBar");
         if (clusterEl) {
           if (hrp && Array.isArray(hrp.ordered_symbols) && hrp.ordered_symbols.length > 0) {
-            const cashNote = (numOrNull(data.cash_weight) || 0) > 0 ? ` | Cash: ${(data.cash_weight * 100).toFixed(1)}%` : "";
-            clusterEl.textContent = `HRP Quasi-Diag Order: ${hrp.ordered_symbols.join(" -> ")}${cashNote}`;
+            const cashPct = value => numOrNull(value) === null ? "--" : (value * 100).toFixed(2) + "%";
+            clusterEl.textContent = `${data.sample_start} – ${data.sample_end} · 主組合現金 ${cashPct(data.cash_weight)} · HRP 對照現金 ${cashPct(hrp.cash_weight)} · N 含現金 · ${hrp.ordered_symbols.join(" → ")}`;
             clusterEl.style.display = "block";
           } else {
             clusterEl.style.display = "none";

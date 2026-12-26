@@ -1581,50 +1581,64 @@ def cmd_friction(args):
 
 def cmd_hrp(args):
     """階層風險平價 (HRP) 組合配置計算 (Lopez de Prado 2016)"""
-    import numpy as np
-    import pandas as pd
+    import csv
+    import re
+    from pathlib import Path
+
     from core.hrp_optimizer import HierarchicalRiskParityOptimizer
+    from core.paths import PRICE_CACHE_DIR
+    from core.portfolio_history import aligned_returns
 
-    symbols = [s.strip().upper() for s in str(args.symbols).split(",") if s.strip()]
-    if len(symbols) < 2:
-        print("[ERROR] HRP requires at least 2 comma-separated symbols (e.g. --symbols 2330,2454,2317)", file=sys.stderr)
+    symbols = [s.strip().upper() for s in str(args.symbols).split(",")]
+    if (len(symbols) < 2 or len(set(symbols)) != len(symbols) or
+            not all(re.fullmatch(r"[A-Z0-9^][A-Z0-9.^_-]{0,24}", s) for s in symbols)):
+        print("[ERROR] HRP requires at least 2 distinct comma-separated symbols", file=sys.stderr)
         sys.exit(2)
 
-    cache_dirs = [
-        os.path.join(PWD, "price_cache"),
-        os.path.join(PWD, "examples", "demo_snapshot", "price_cache"),
-    ]
-    series_map = {}
-    for sym in symbols:
-        for d in cache_dirs:
-            p = os.path.join(d, f"{sym}.csv")
-            if os.path.exists(p):
-                df = pd.read_csv(p)
-                if "date" in df.columns and "close" in df.columns:
-                    s = df.set_index(df["date"].astype(str).str[:10])["close"].astype(float).pct_change().dropna()
-                    if len(s) >= 20:
-                        series_map[sym] = s
-                        break
-    missing = [s for s in symbols if s not in series_map]
-    if missing:
-        print(f"[FAIL-CLOSED] Missing local OHLCV bars for symbols: {missing}", file=sys.stderr)
-        sys.exit(2)
+    source = args.source
+    if source == "auto":
+        # Refuse a partial local panel. Never splice sample history into a
+        # user's cached prices just because a symbol has no local file.
+        source = "local" if any((PRICE_CACHE_DIR / f"{s}.csv").exists() for s in symbols) else "demo"
+    folder = PRICE_CACHE_DIR if source == "local" else Path(PWD) / "examples" / "demo_snapshot" / "price_cache"
 
-    aligned = pd.concat([series_map[s].rename(s) for s in symbols], axis=1).dropna()
-    if len(aligned) < 10:
-        print(f"[FAIL-CLOSED] Insufficient overlapping return bars ({len(aligned)} < 10)", file=sys.stderr)
-        sys.exit(2)
+    def load_closes(symbol):
+        path = folder / f"{symbol}.csv"
+        if not path.is_file():
+            return None
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            rows = csv.DictReader(stream)
+            if not {"date", "close"} <= set(rows.fieldnames or ()):
+                raise ValueError(f"Missing date or close column for {symbol}")
+            dates, prices = [], []
+            for row in rows:
+                dates.append(row["date"])
+                prices.append(row["close"])
+        return dates, prices
 
-    hist = [aligned[s].tolist() for s in symbols]
-    hrp = HierarchicalRiskParityOptimizer.from_returns(symbols=symbols, historical_returns=hist, linkage_method=args.linkage)
-    res = hrp.optimize(max_single_weight=float(args.max_weight))
+    try:
+        dates, hist = aligned_returns(
+            {s: load_closes(s) for s in symbols}, min_returns=10, window=args.days,
+        )
+        hrp = HierarchicalRiskParityOptimizer.from_returns(
+            symbols=symbols, historical_returns=hist, linkage_method=args.linkage,
+        )
+        res = hrp.optimize(max_single_weight=args.max_weight)
+    except (ValueError, OSError, csv.Error) as exc:
+        print(f"[ERROR] HRP ({source}) {exc}", file=sys.stderr)
+        sys.exit(2)
     print(json.dumps({
+        "source": source,
+        "sample_start": dates[0],
+        "sample_end": dates[-1],
+        "overlapping_bars": len(dates) - 1,
         "symbols": res.symbols,
         "ordered_symbols": res.ordered_symbols,
-        "weights": dict(zip(res.symbols, [round(w, 4) for w in res.weights])),
-        "diversification_ratio": round(res.diversification_ratio, 4),
-        "effective_n": round(res.effective_n, 4),
-        "overlapping_bars": int(len(aligned)),
+        "weights": dict(zip(res.symbols, res.weights)),
+        "cash_weight": res.cash_weight,
+        "diversification_ratio": res.diversification_ratio,
+        "herfindahl_index": res.herfindahl_index,
+        "effective_n": res.effective_n,
     }, indent=2, ensure_ascii=False))
 
 
@@ -1817,6 +1831,9 @@ def main():
     # hrp (v2.1 Hierarchical Risk Parity CLI)
     p_hrp = subparsers.add_parser("hrp", help="階層風險平價 (HRP) 組合配置計算 (Lopez de Prado 2016)")
     p_hrp.add_argument("--symbols", type=str, default="2330,2454,2317,2382,0050", help="逗號分隔標的清單")
+    p_hrp.add_argument("--days", type=int, help="採用最後 N 個共同報酬區間，至少 10 個，預設採用全部")
+    p_hrp.add_argument("--source", choices=["auto", "local", "demo"], default="auto",
+                       help="整組使用單一資料來源。auto 在指定代號全無本機檔案時使用示範快照")
     p_hrp.add_argument("--max-weight", type=float, default=0.40, help="單一資產最大權重上限 (預設 0.40)")
     p_hrp.add_argument("--linkage", type=str, default="single", choices=["single", "complete", "average", "ward"], help="階層分群連結演算法")
 

@@ -478,6 +478,7 @@ export interface MarketSpecItem {
 }
 
 export interface FrictionQuoteData {
+  impact_assumptions?: { adv_shares: number; daily_vol: number } | null;
   market: string;
   currency: string;
   notional: number;
@@ -537,6 +538,11 @@ export interface HrpComparisonData {
 }
 
 export interface PortfolioOptimizeResponse {
+  herfindahl_index?: number | null;
+  effective_n?: number | null;
+  sample_start?: string | null;
+  sample_end?: string | null;
+  overlapping_bars?: number | null;
   status: string;
   objective: string;
   solver?: string | null;

@@ -1,3 +1,4 @@
+import { csvCell } from './ledger';
 import type { EquityPoint } from './types';
 
 /** Compare identical closing dates. Prefer unrounded account and benchmark
@@ -27,11 +28,11 @@ export function flatSince(points: EquityPoint[]): string | null {
   return i + 1 < points.length ? points[i].date : null;
 }
 
-export function equityCsv(points: EquityPoint[]) {
-  const header = 'date,total_equity_twd,cash_twd,market_value_twd,open_positions,taiex_close,strategy_pct,taiex_pct';
+export function equityCsv(points: EquityPoint[], runId?: string | null) {
+  const header = 'date,total_equity_twd,cash_twd,market_value_twd,open_positions,taiex_close,strategy_pct,taiex_pct,run_id';
   const rows = points.map((p) => [
     p.date, p.total_equity, p.cash, p.market_value, p.open_positions, p.benchmark_close,
-    p.strategy?.toFixed(8), p.benchmark.toFixed(8),
-  ].join(','));
+    p.strategy?.toFixed(8), p.benchmark.toFixed(8), runId,
+  ].map(csvCell).join(','));
   return [header, ...rows].join('\r\n') + '\r\n';
 }
