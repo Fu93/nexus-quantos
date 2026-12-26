@@ -111,6 +111,8 @@ class StreamingIPCGateway:
         微秒級極速行情分發。
         打包為二進位元組 (Tuple) 格式，減少傳輸負載與序列化耗時。
         """
+        if type(is_simulated) is not bool:
+            raise ValueError("Simulation flag must be boolean")
         ts = timestamp_ns if timestamp_ns is not None else int(time.time_ns())
         
         # 二進位打包格式: (symbol, ts, price, volume, bid1, ask1, bid_vol1, ask_vol1, is_simulated)
@@ -129,8 +131,9 @@ class StreamingIPCGateway:
         # 1. 寫入本地無鎖環形隊列
         self.ring_buffer.push_overwrite(raw_payload)
 
-        # 2. 寫入共享記憶體 RingBuffer (若啟用)
-        if self.shm_buffer is not None:
+        # The binary TICK slot has no simulation bit. Only the local and
+        # MessagePack channels preserve explicit simulated provenance.
+        if self.shm_buffer is not None and not is_simulated:
             try:
                 self.shm_buffer.write_slot(
                     msg_type=1,  # TICK

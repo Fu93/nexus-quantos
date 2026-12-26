@@ -1549,7 +1549,7 @@ _get_mbo_reconstructor = TerminalLakehouseService.get_mbo_reconstructor
 
 @router.get("/api/terminal/mbo/reconstructed_book/{symbol}")
 def get_mbo_reconstructed_book_route(symbol: str):
-    """[MBO L3->L2] 回傳由 Market-by-Order 逐筆委託即時重建之最佳五檔、微觀價格與 OFI 訂單流失衡"""
+    """[MBO L3->L2] 本機回放所重建的委託簿。使用者輸入的事件與市場報價隔離。"""
     try:
         res = TerminalLakehouseService.get_reconstructed_book(symbol)
         return JSONResponse(content=res)
@@ -1575,7 +1575,7 @@ def get_mbo_queue_position_route(symbol: str, order_id: int):
 
 @router.post("/api/terminal/mbo/order_event")
 def post_mbo_order_event_route(req: MBOOrderEventRequest):
-    """[MBO Engine] 接收逐筆委託事件 (ADD, MODIFY, CANCEL, EXECUTE)，更新深度並推播共享記憶體 IPC
+    """[MBO Engine] 本機逐筆委託回放 (ADD, MODIFY, CANCEL, EXECUTE)，僅更新回放簿。
 
     Fail-closed: 訂單事件不得默默掛到 2330 的簿；代號必須由呼叫端提供且可識別。
     """

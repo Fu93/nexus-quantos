@@ -64,21 +64,20 @@ class TerminalLakehouseService:
         with cls._lock:
             if clean_sym not in cls._mbo_engines:
                 from core.mbo_orderbook_engine import MBOOrderBookReconstructor
-                shm = cls.get_shm_ring_buffer()
-                recon = MBOOrderBookReconstructor(symbol=clean_sym, ipc_buffer=shm)
+                # POSTed replay events may never enter the market-tick IPC channel.
+                recon = MBOOrderBookReconstructor(symbol=clean_sym)
                 cls._mbo_engines[clean_sym] = recon
             return cls._mbo_engines[clean_sym]
 
     @classmethod
     def get_reconstructed_book(cls, symbol: str) -> Dict[str, Any]:
-        """回傳由 Market-by-Order 逐筆委託即時重建之最佳五檔、微觀價格與 OFI 訂單流失衡。
-        若尚未接收任何真實逐筆委託事件，誠實回報 DATA_UNAVAILABLE 與空委託簿，絕不捏造合成五檔。
-        """
+        """回傳由本機回放事件重建的委託簿。沒有事件時保留空簿狀態。"""
         t0 = time.perf_counter()
         recon = cls.get_mbo_reconstructor(symbol)
         snapshot = recon.get_l2_snapshot()
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-        res = snapshot.to_dict()
+        res = {**snapshot.to_dict(), "source": "CLIENT_REPLAY", "is_simulated": True,
+               "is_live": False, "data_quality": "SIMULATED"}
         n_orders = len(recon.orders)
         res["reconstruction_latency_ms"] = elapsed_ms
         res["orders_in_book"] = n_orders
@@ -92,7 +91,11 @@ class TerminalLakehouseService:
     def get_queue_position(cls, symbol: str, order_id: int) -> Optional[Dict[str, Any]]:
         """精確查詢特定委託單在所屬價格檔位之 FIFO 排隊順位、前置張數與排隊百分比"""
         recon = cls.get_mbo_reconstructor(symbol)
-        return recon.get_queue_position(order_id)
+        position = recon.get_queue_position(order_id)
+        if position is None:
+            return None
+        return {**position, "source": "CLIENT_REPLAY", "is_simulated": True, "is_live": False,
+                "data_quality": "SIMULATED"}
 
     @classmethod
     def process_order_event(
@@ -105,7 +108,7 @@ class TerminalLakehouseService:
         volume: int,
         order_type: int = 1
     ) -> Dict[str, Any]:
-        """接收逐筆委託事件 (ADD, MODIFY, CANCEL, EXECUTE)，更新深度並推播共享記憶體 IPC"""
+        """處理本機委託回放，與市場行情及進出場監聽器隔離。"""
         t0 = time.perf_counter()
         recon = cls.get_mbo_reconstructor(symbol)
         snapshot = recon.process_order_event(
@@ -117,7 +120,8 @@ class TerminalLakehouseService:
             order_type=order_type
         )
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-        res = snapshot.to_dict()
+        res = {**snapshot.to_dict(), "source": "CLIENT_REPLAY", "is_simulated": True,
+               "is_live": False, "data_quality": "SIMULATED"}
         res["process_latency_ms"] = elapsed_ms
         return res
 
