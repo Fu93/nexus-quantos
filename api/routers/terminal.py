@@ -343,14 +343,24 @@ def get_terminal_whales_penetration_route(code: str):
 def get_terminal_mandatory_recall_route(
     code: str,
     agm_date: Optional[str] = None,
-    ex_dividend_date: Optional[str] = None
+    ex_dividend_date: Annotated[Optional[str], Query(deprecated=True)] = None,
+    as_of_date: Optional[str] = None,
+    book_closure_start: Optional[str] = None,
 ):
-    """[T-Terminal <CHIP>] 股東會與除權息融券強制回補日曆推導與逼空脆弱性雷達"""
+    """停券預告。另可輸入常會開會日或除權息停止過戶起日試算，不接受除息交易日。"""
     try:
         payload = TerminalChipService.get_mandatory_short_recall_profile(
-            code=code, agm_date=agm_date, ex_dividend_date=ex_dividend_date
+            code=code, agm_date=agm_date, ex_dividend_date=ex_dividend_date,
+            as_of_date=as_of_date, book_closure_start=book_closure_start,
         )
         return JSONResponse(content=payload)
+    except ValueError as exc:
+        allowed = {
+            "INVALID_DATE", "CALENDAR_UNAVAILABLE", "SETTLEMENT_CALENDAR_UNAVAILABLE",
+            "USE_BOOK_CLOSURE_START", "AGM_REQUIRES_ORDINARY_STOCK", "FUTURE_OBSERVATION",
+            "SECURITY_MARKET_UNAVAILABLE", "RECALL_OUTSIDE_SESSION",
+        }
+        raise HTTPException(status_code=422, detail=str(exc) if str(exc) in allowed else "INVALID_RECALL_INPUT") from exc
     except Exception as e:
         logger.error(f"[api/terminal/chip/mandatory_recall] 查詢失敗 {code}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))

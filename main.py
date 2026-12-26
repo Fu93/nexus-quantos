@@ -701,6 +701,16 @@ def cmd_sync(args):
             print(f"  [OK] {scope}，完成信用交易與借券餘額核對，共 {m_cnt:,} 筆資券紀錄")
         except Exception as e:
             _fail(f"  [失敗] 信用交易同步失敗: {e}")
+    if args.type == "recall" or (args.type == "all" and not args.date):
+        print("▶ 正在核對上市及上櫃停券預告表...")
+        try:
+            from core.recall_notices import sync_notices
+            if args.date:
+                raise ValueError("預告表僅提供最新一期，不接受指定歷史日期。")
+            for market, notice in sync_notices().items():
+                print(f"  [OK] {market} 更新日 {notice['date']}，{notice['count']} 筆預告。")
+        except Exception as exc:
+            _fail(f"  [失敗] 停券預告無法核對，保留既有紀錄。{exc}")
     if args.type in ("all", "regulatory"):
         print("▶ 正在執行證交所/櫃買處置股票與注意股票同步 (TWSE Punish/Notice + TPEx Warning)...")
         try:
@@ -1664,7 +1674,7 @@ def main():
     p_dash.add_argument("--force", action="store_true", help="強制執行跳過盤後時間檢查")
     # sync
     p_sync = subparsers.add_parser("sync", help="全市場數據官方 Bulk 自動補檔 (MI_INDEX / T86 / 月營收 / 資券 / 處置 / 寬度 / TAIFEX / TDCC / EPS / 股利)")
-    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "chip", "revenue", "margin", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
+    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
     p_sync.add_argument("--date", type=str, help="指定補檔日期 (YYYY-MM-DD)")
     p_sync.add_argument("--codes", type=str, help="指定補檔股票代碼 (逗號分隔)")
     p_sync.add_argument("--limit", type=int, default=None, help="指定股利補檔數量上限")

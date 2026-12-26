@@ -382,58 +382,108 @@ class TerminalChipService:
         code: str,
         agm_date: Optional[str] = None,
         ex_dividend_date: Optional[str] = None,
-        as_of_date: Optional[str] = None
+        as_of_date: Optional[str] = None,
+        book_closure_start: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """
-        全方位融券強制回補日曆推導與真實逼空指數 (True Squeeze Profile)
-        整合信用融券、借券賣出、自由流通盤與股東會/除權息法規回補期限
-        """
-        clean_code = str(code).replace('.TWO', '').replace('.TW', '').strip()
-        from core.tw_mandatory_recall_engine import TaiwanMandatoryRecallEngine
+        """Read dated notices, or illustrate a user-specified event without making an order."""
+        from core import margin_chip_engine as credit
         from core.data_router import DataRouter
-        from core.margin_chip_engine import get_stock_margin_profile
-
-        # 1. 取得行情與融資券資料
-        dates, opens, highs, lows, closes, volumes = DataRouter().get_ohlcv(clean_code)
-        margin_prof = get_stock_margin_profile(clean_code) or {}
-
-        margin_short_shares = float(margin_prof.get("margin_short_balance", 0) or 0)
-        sbl_shares = float(margin_prof.get("sbl_balance", 0) or 0)
-        adv_20d = (sum(volumes[-20:]) / max(1, len(volumes[-20:]))) if volumes else 1000.0
-
-        # 估算自由流通盤 (若無則以 20 日均量 * 50 作為保守估計)
-        free_float = max(100_000.0, adv_20d * 40.0)
-
-        # 2. 推導回補日曆 (若未傳入股東會日期，預設當年度 6 月 15 日為推估)
-        agm_target = agm_date or f"{dates[-1][:4] if dates else '2026'}-06-15"
-        agm_sched = TaiwanMandatoryRecallEngine.derive_agm_recall_schedule(agm_target)
-
-        target_recall_date = agm_sched["last_recall_date"]
-        ex_div_sched = None
-        if ex_dividend_date:
-            ex_div_sched = TaiwanMandatoryRecallEngine.derive_ex_dividend_recall_schedule(ex_dividend_date)
-            # 若除權息回補日較早，以較早者為逼空窗口
-            if ex_div_sched["last_recall_date"] < target_recall_date:
-                target_recall_date = ex_div_sched["last_recall_date"]
-
-        # 3. 計算真實逼空指數
-        squeeze_res = TaiwanMandatoryRecallEngine.calculate_true_squeeze_index(
-            symbol=clean_code,
-            margin_short_balance_shares=margin_short_shares,
-            sbl_short_balance_shares=sbl_shares,
-            free_float_shares=free_float,
-            adv_20d_shares=adv_20d,
-            last_recall_date_str=target_recall_date,
-            as_of_date_str=as_of_date or (dates[-1] if dates else None)
+        from core.market_time import market_now
+        from core.recall_notices import local_notices
+        from core.revenue_history import report_date
+        from core.securities_master import SecuritiesMaster
+        from core.signal_lifecycle import SignalLifecycleEngine
+        from core.trading_calendar import current_session_day
+        from core.tw_mandatory_recall_engine import (
+            TaiwanMandatoryRecallEngine as Engine, checked_date, remaining_sessions,
         )
 
+        token = str(code).strip().upper()
+        clean = token.removesuffix(".TWO").removesuffix(".TW")
+        security = SecuritiesMaster.get().lookup(clean)
+        if (not security or not security.market or token not in (clean, clean + security.board)):
+            raise ValueError("SECURITY_MARKET_UNAVAILABLE")
+        if ex_dividend_date is not None:
+            # The old parameter name invited entering an ex-date in a formula
+            # that actually requires the first day of book closure.
+            raise ValueError("USE_BOOK_CLOSURE_START")
+        if agm_date is not None and security.kind != "STOCK":
+            raise ValueError("AGM_REQUIRES_ORDINARY_STOCK")
+
+        now = market_now()
+        limit = checked_date(report_date(Path(credit.DB_PATH).parent, now.date().isoformat()))
+        observed = checked_date(as_of_date) if as_of_date is not None else limit
+        if observed > limit:
+            raise ValueError("FUTURE_OBSERVATION")
+        latest_close = checked_date(SignalLifecycleEngine.last_closed_session(now))
+        session = min(latest_close, current_session_day(observed))
+        day = session.isoformat()
+        market = security.market.upper()
+        feed = local_notices(market, clean, observed)
+        notices = feed["events"] if feed else []
+        source_state = "NO_SNAPSHOT"
+        if feed:
+            if feed["observed_at"][:10] < day:
+                source_state = "OLDER_SNAPSHOT"
+            else:
+                source_state = "MATCH" if notices else "NO_MATCH"
+
+        agm = Engine.derive_agm_recall_schedule(agm_date) if agm_date is not None else None
+        dividend = (Engine.derive_ex_dividend_recall_schedule(book_closure_start)
+                    if book_closure_start is not None else None)
+        manual = [entry for entry in (agm, dividend) if entry]
+        for event in notices + manual:
+            state, count = remaining_sessions(session, checked_date(event["last_recall_date"]))
+            event.update(deadline_status=state, remaining_sessions=count)
+        # Never merge hypothetical dates into an official schedule. Preserve
+        # all matching events (several reasons can share one suspension).
+        candidates = manual or (notices if source_state == "MATCH" else [])
+        active = [item for item in candidates if item["deadline_status"] != "PAST"]
+        target = min((item["last_recall_date"] for item in active), default=None)
+        base = {
+            "symbol": clean, "market": market, "as_of_date": observed.isoformat(),
+            "session_date": day, "notice_status": source_state, "notice_report": feed,
+            "agm_schedule": agm, "ex_dividend_schedule": dividend,
+            "basis": "USER_SCENARIO" if manual else "EXCHANGE_NOTICE",
+            "target_last_recall_date": target, "squeeze_analysis": None,
+            "margin_date": None, "missing_inputs": [],
+        }
+        if not candidates:
+            return {**base, "status": "DATA_UNAVAILABLE", "available": False, "reason": source_state}
+        if not target:
+            return {**base, "status": "SUCCESS", "available": True, "reason": "PAST_EVENTS_ONLY"}
+
+        profile = credit.get_stock_margin_profile(clean, as_of_date=day) or {}
+        base["margin_date"] = profile.get("date")
+        short = sbl = adv = None
+        if (profile.get("date") == day and profile.get("unit") == "lots"
+                and str(profile.get("market")).upper() == market):
+            if profile.get("short_balance") is not None:
+                short = profile["short_balance"] * 1000
+            if profile.get("sbl_verified") is True:
+                sbl = profile.get("sbl_balance_shares")
+        if short is not None:
+            try:
+                dates, _, _, _, _, volumes = DataRouter().get_ohlcv(
+                    clean + security.board, force_source="TERTIARY"
+                )
+                if len(dates) == len(volumes) and dates.count(day) == 1:
+                    stop = dates.index(day) + 1
+                    adv = credit.average_daily_shares(dates[:stop], volumes[:stop], day)
+            except (OSError, ValueError, RuntimeError, TypeError):
+                pass
+        if short is None:
+            base["missing_inputs"].append("SAME_SESSION_CREDIT")
+        elif adv is None:
+            base["missing_inputs"].append("TWENTY_SESSION_VOLUME")
+        analysis = Engine.calculate_true_squeeze_index(
+            clean, margin_short_balance_shares=short, sbl_short_balance_shares=sbl,
+            free_float_shares=None, adv_20d_shares=adv, last_recall_date_str=target,
+            as_of_date_str=day,
+        )
         return {
-            "status": "SUCCESS",
-            "symbol": clean_code,
-            "agm_schedule": agm_sched,
-            "ex_dividend_schedule": ex_div_sched,
-            "target_last_recall_date": target_recall_date,
-            "squeeze_analysis": squeeze_res
+            **base, "status": "PARTIAL" if base["missing_inputs"] else "SUCCESS",
+            "available": True, "reason": None, "squeeze_analysis": analysis,
         }
 
     @staticmethod

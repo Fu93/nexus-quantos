@@ -925,6 +925,24 @@
     #dispLevelBadge { font-weight:600; color:var(--amber-terminal); }
     #panelMarginView { container-type:inline-size; font-size:11px; color:#cbd8e8; line-height:1.5; overflow-wrap:anywhere; }
     #panelMarginView .flows-note { margin:4px 0 7px; }
+    #recallDetails { margin: 8px 0 11px; padding: 6px 8px; border: 1px solid #283f5a; background:#0c1725; }
+    #recallDetails summary { cursor:pointer; color:#e5efff; font-weight:600; }
+    #recallBrief { color:var(--cyan-terminal); font-weight:400; margin-left:5px; }
+    #recallForm { display:flex; flex-wrap:wrap; gap:7px; margin:7px 0; align-items:flex-end; }
+    #recallForm label { display:grid; gap:3px; flex:1 1 142px; min-width:0; }
+    #recallForm label:first-child { flex-basis:182px; }
+    #recallForm > div { display:flex; gap:5px; }
+    #recallForm :is(input,select,button) { min-width:0; height:30px; padding:3px 6px; border:1px solid #3e5a7c;
+      color-scheme:dark; background:#121f33; color:#e1ebfe; border-radius:3px; font:inherit; }
+    #recallForm :is(input,select) { width:100%; }
+    #recallForm button { cursor:pointer; }
+    #recallRun:not(:disabled) { color:#0c1725; background:#63d6ee; }
+    #recallForm button:disabled { cursor:default; opacity:.5; }
+    #recallOutcome { font-variant-numeric:tabular-nums; color:#e2eaff; }
+    #recallNotices p, #recallOutcome p { margin:4px 0; }
+    #recallOutcome .recall-result, #recallNotices .recall-result { color:var(--cyan-terminal); }
+    #recallNotices .recall-warning, #recallOutcome .recall-warning { color:var(--amber-terminal); }
+    @media (pointer:coarse) { #recallForm :is(input,select,button) { min-height:40px; } }
     #marginBalances { table-layout:fixed; width:100%; margin:5px 0; font-variant-numeric:tabular-nums; }
     #marginBalances :is(th,td) { white-space:normal; text-align:right; padding:4px 3px; font-size:11px; }
     #marginBalances th:first-child { text-align:left; width:19%; }
@@ -1021,7 +1039,7 @@
       font-weight: 700;
       margin-bottom: 4px;
     }
-    #panelFaView > .panel-unavailable { position: static; margin-top: 8px; }
+    #panelFaView > .panel-unavailable, #panelMarginView > .panel-unavailable { position: static; margin-top: 8px; }
     .fa-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; font-size: 11px; }
     .fa-tools input { color-scheme: dark; min-height: 28px; }
     .fa-tools button { min-height: 28px; }
@@ -1812,6 +1830,30 @@
             <span>次日借券賣出限額（股） <b id="marginSblLimit">—</b></span>
           </div>
           <div class="flows-note" id="marginNoteBox">—</div>
+          <details id="recallDetails">
+            <summary>停券與回補日 <span id="recallBrief">—</span></summary>
+            <div id="recallView">
+              <div class="flows-note" id="recallSource">—</div>
+              <div id="recallNotices"></div>
+              <form id="recallForm">
+                <label>試算依據
+                  <select id="recallKind">
+                    <option value="agm_date">股東常會開會日</option>
+                    <option value="book_closure_start">除權息停止過戶起日</option>
+                  </select>
+                </label>
+                <label>事件日期<input type="date" required id="recallEvent"></label>
+                <label>查詢截至日（可留空）<input type="date" id="recallAsOf"></label>
+                <div>
+                  <button type="submit" id="recallRun" disabled>試算</button>
+                  <button type="button" id="recallReset">回到預告表</button>
+                </div>
+              </form>
+              <div id="recallOutcome" aria-live="polite"></div>
+              <div class="flows-note">常會日含在 60 天內。除權息請輸入停止過戶第一天。臨時會不適用。實際日期以交易所公告為準。</div>
+              <div class="flows-note">試算假設融券全部平均買回，不含借券賣出。實際可用現券償還，無法由此推斷買盤或價格。</div>
+            </div>
+          </details>
           <div class="flows-head">
             <b>融資維持率試算</b>
             <label>假設融資成數
@@ -6716,6 +6758,7 @@
       chip: "panelChipView",
       tdcc: "panelTdccView",
       margin: "panelMarginView",
+      recall: "recallView",
       cost: "panelCostView",
       map: "panelMapView",
       chain: "panelChainView",
@@ -6866,7 +6909,7 @@
 
     // Fetch + refusal normalization. Throws an error carrying reason/detail so
     // loadSymbolPanel() can render the same message for HTTP and payload refusals.
-    async function panelJson(url, init) {
+    async function panelJson(url, init, { keepUnavailable = false } = {}) {
       let res;
       try {
         res = await fetch(url, init);
@@ -6886,7 +6929,7 @@
         e.expected = true;
         throw e;
       }
-      if (payload && (payload.status === "DATA_UNAVAILABLE" || payload.available === false)) {
+      if (!keepUnavailable && payload && (payload.status === "DATA_UNAVAILABLE" || payload.available === false)) {
         const e = new Error(payload.detail || payload.reason || "DATA_UNAVAILABLE");
         e.reason = payload.reason || "DATA_UNAVAILABLE";
         e.detail = payload.detail || payload.reason || "DATA_UNAVAILABLE";
@@ -10101,8 +10144,131 @@
     }
 
     const loanChoice = document.getElementById("marginLoanRatio");
+    const recallField = key => document.getElementById("recall" + key);
+    const recallForm = recallField("Form");
+
+    function clearRecallOutput() {
+      panelLoadSeq.recall = (panelLoadSeq.recall || 0) + 1;
+      recallField("View").removeAttribute("aria-busy");
+      recallField("View").removeAttribute("data-loading-symbol");
+      recallField("Brief").textContent = "—";
+      recallField("Source").textContent = "";
+      recallField("Notices").replaceChildren();
+      recallField("Outcome").replaceChildren();
+      recallField("Run").disabled = !recallField("Event").value;
+    }
+
+    function resetRecall() {
+      recallForm.reset();
+      const ordinary = currentInstrumentKind === "STOCK";
+      recallField("Kind").options[0].disabled = !ordinary;
+      recallField("Kind").selectedIndex = ordinary ? 0 : 1;
+      recallField("AsOf").removeAttribute("max");
+      clearRecallOutput();
+    }
+
+    function paintRecall(data) {
+      const row = (id, text, style = "") => {
+        const p = document.createElement("p");
+        p.className = style;
+        p.textContent = text;
+        recallField(id).append(p);
+      };
+      const label = {
+        NO_SNAPSHOT: deskText("無本機預告表，可手動試算"),
+        NO_MATCH: deskText("本期未列此標的"),
+        OLDER_SNAPSHOT: deskText("歷史預告，請核對最新公告"),
+        MATCH: deskText("本期有停券預告")
+      };
+      const manual = data.basis === "USER_SCENARIO";
+      const source = data.notice_report;
+      const summary = data.target_last_recall_date
+        ? deskText`回補日 ${data.target_last_recall_date}`
+        : manual ? deskText("已過回補日") : label[data.notice_status] || "—";
+      recallField("Brief").textContent = manual ? deskText`手動試算 · ${summary}` : summary;
+      recallField("Source").textContent = source
+        ? deskText`${data.market} 更新 ${source.date} · 本機取得 ${source.observed_at.slice(0, 10)} · 查詢截至 ${data.as_of_date}`
+        : deskText`${data.symbol} · 查詢截至 ${data.as_of_date}`;
+      if (!manual && !recallField("AsOf").value) recallField("AsOf").max = data.as_of_date;
+      if (data.notice_status !== "MATCH" && !(manual && data.notice_status === "NO_SNAPSHOT")) {
+        row("Notices", label[data.notice_status] || "—", data.notice_status === "OLDER_SNAPSHOT" ? "recall-warning" : "");
+      }
+      const status = event => event.deadline_status === "PAST" ? deskText("已過回補日")
+        : event.deadline_status === "DUE_DATE" ? deskText("當日到期")
+        : deskText`尚餘 ${event.remaining_sessions} 個交易日`;
+      function timeline(id, event) {
+        const last = event.halt_short_selling_end_date || deskText("未提供迄日");
+        row(id, deskText`停券 ${event.halt_short_selling_date} 至 ${last}`);
+        row(id, deskText`回補日 ${event.last_recall_date} · ${status(event)}`, "recall-result");
+        if (event.emergency_deferral) row(id, deskText("臨時休市只順延回補日，停券期間不變。"), "recall-warning");
+        if (event.counted_settlement_dates?.length) {
+          row(id, deskText`春節計入的交割日 ${event.counted_settlement_dates.join(", ")}`);
+        }
+      }
+      for (const event of source?.events || []) {
+        const reason = event.reason ? deskText(event.reason) : deskText("未列原因");
+        row("Notices", deskText`交易所預告 · ${reason}`);
+        timeline("Notices", event);
+      }
+      const scenario = data.agm_schedule || data.ex_dividend_schedule;
+      if (scenario) {
+        row("Outcome", deskText`手動試算 · 停止過戶起日 ${scenario.book_closure_start_date}`);
+        timeline("Outcome", scenario);
+        if (scenario.last_spot_buy_for_voting) {
+          row("Outcome", deskText`依 T+2 試算，最晚買進參與常會日為 ${scenario.last_spot_buy_for_voting}`);
+        }
+      }
+      const analysis = data.squeeze_analysis;
+      if (!analysis) return;
+      const shares = deskNumber(analysis.margin_short_balance_shares);
+      row("Outcome", deskText`以 ${data.session_date} 收盤為準 · 融券 ${shares} 股`);
+      if (data.missing_inputs.includes("SAME_SESSION_CREDIT")) {
+        row("Outcome", deskText("缺少同日融券餘額，不計算成交量占比。"));
+      } else if (data.missing_inputs.includes("TWENTY_SESSION_VOLUME")) {
+        row("Outcome", deskText("缺少連續 20 個交易日的成交量。"));
+      } else if (Number.isFinite(analysis.hypothetical_daily_adv_pct)) {
+        row("Outcome", deskText`假設均分買回，每天占 20 日均量 ${deskNumber(analysis.hypothetical_daily_adv_pct, 3, "%")}`);
+      }
+    }
+
+    async function loadRecallData(sym, manual = false) {
+      clearRecallOutput();
+      const query = new URLSearchParams();
+      if (manual) {
+        query.set(recallField("Kind").value, recallField("Event").value);
+        if (recallField("AsOf").value) query.set("as_of_date", recallField("AsOf").value);
+      }
+      const url = `/api/terminal/chip/mandatory_recall/${sym}` + (manual ? "?" + query : "");
+      recallField("Brief").textContent = deskText("核對日期中…");
+      await loadSymbolPanel("recall", sym, () => panelJson(url, undefined, { keepUnavailable: true }), paintRecall, {
+        silentOverlay: true,
+        onFailure: (_, detail) => {
+          const message = {
+            CALENDAR_UNAVAILABLE: deskText("年份超出交易日曆範圍。"),
+            SETTLEMENT_CALENDAR_UNAVAILABLE: deskText("缺少該年春節交割日。"),
+            AGM_REQUIRES_ORDINARY_STOCK: deskText("常會試算僅適用普通股。"),
+            FUTURE_OBSERVATION: deskText("查詢日超過可用資料日期。"),
+            INVALID_DATE: deskText("日期無效。"),
+          }[detail] || deskText("停券資料暫時無法核對。");
+          recallField("Brief").textContent = message;
+          recallField("Outcome").textContent = message;
+        }
+      });
+    }
+
+    recallForm.addEventListener("submit", event => {
+      event.preventDefault();
+      if (recallField("Event").value) loadRecallData(currentSymbol, true);
+    });
+    recallForm.addEventListener("input", clearRecallOutput);
+    recallField("Reset").addEventListener("click", () => {
+      resetRecall();
+      loadRecallData(currentSymbol);
+    });
+
     let marginScenario = null;
     function resetMarginScenario() {
+      resetRecall();
       marginScenario = null;
       loanChoice.disabled = true;
       loanChoice.value = "";
@@ -10164,6 +10330,9 @@
           paintMarginScenario();
         }
       });
+      if (sym === currentSymbol && currentInstrumentKind !== "INDEX" && currentTile2Tab === "MARGIN") {
+        await loadRecallData(sym);
+      }
     }
 
     async function loadCostResonanceData(symbol) {
