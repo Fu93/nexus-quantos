@@ -196,3 +196,38 @@ def test_server_shutdown_preserves_session_until_child_exits(workspace, monkeypa
     assert events[-1] == "closed"
     if os.name == "posix" or stop_signal == signal.SIGTERM:
         assert events[1] == "stop"
+
+
+def test_private_copy_matches_exchange_share_units_and_is_idempotent(workspace):
+    import hashlib
+    from core.db_helper import db_session
+
+    original = demo.SRC_SNAP_DIR / "institutional_demo.db"
+    before = hashlib.sha256(original.read_bytes()).hexdigest()
+    demo.stage_inputs(workspace, bars_only=False)
+    demo._quotes_in_shares(workspace)
+    with db_session(workspace / "data/institutional.db", readonly=True) as db:
+        balances = dict(db.execute(
+            "SELECT code, volume FROM daily_quotes WHERE code IN ('2330','6488','5483','8299','3105')"
+        ))
+        assert balances == {
+            "2330": 23_705_444, "6488": 10_825_229, "5483": 3_620_047,
+            "8299": 4_326_968, "3105": 71_719_777,
+        }
+        assert db.execute("SELECT count(*) FROM daily_quotes WHERE typeof(volume)='integer'").fetchone()[0] == 6203
+    assert hashlib.sha256(original.read_bytes()).hexdigest() == before
+
+
+def test_unrecognized_or_changed_copy_cannot_be_converted(workspace):
+    from core.db_helper import db_session
+
+    demo.stage_inputs(workspace, bars_only=False)
+    archive = workspace / "data/institutional.db"
+    with db_session(archive) as db:
+        db.execute("UPDATE daily_quotes SET volume=44 WHERE code='6488'")
+    with pytest.raises(demo.DemoError, match="Unrecognized snapshot"):
+        demo._quotes_in_shares(workspace)
+    with pytest.raises(demo.DemoError, match="empty destination"):
+        demo.stage_inputs(workspace, bars_only=False)
+    with db_session(archive, readonly=True) as db:
+        assert db.execute("SELECT volume FROM daily_quotes WHERE code='6488'").fetchone()[0] == 44

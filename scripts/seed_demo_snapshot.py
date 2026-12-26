@@ -67,6 +67,57 @@ def _plan(bars_only: bool) -> dict[str, Path]:
     return plan
 
 
+# December 22, 2026 only. The supplied daily_quotes table used shares for
+# TWSE and lots for TPEx. Both digests cover every sorted quote including
+# OHLC. The corrected digest was independently computed from MI_INDEX and
+# TPEx dailyQuotes, joined by code and date. Never infer units in other DBs.
+_ORIGINAL_QUOTES = "214d0d1297ab73f60574cb6004e090df5b6799d2442d4a3fb6eb457801c1794d"
+_SHARE_QUOTES = "b914b8cf01771f0d688e4a8955f5c9013ffd199f72f3d35cfb571ad5a96a282f"
+# Listed instruments absent from that day's credit report, verified against
+# MI_INDEX. This list belongs only to the pinned snapshot above.
+_LISTED_WITHOUT_CREDIT = frozenset("""
+020029 020031 020032 020034 020037 020038 1341 2227 2237 2258 2923 2945
+4178 4195 6467 6921 6924 6947 6955 6969 6988 7610 7689 7710 7803 7812
+7818 7827 7835 7843 7855 7861 7867 7874 7901 8058 8908 9110 911608 911622
+""".split())
+
+
+def _quotes_in_shares(root: Path) -> None:
+    """Normalize a private demo copy once, or roll the complete change back."""
+    from core.db_helper import db_session
+
+    target = root / "data" / "institutional.db"
+    if (not target.is_file() or target.is_symlink()
+            or not target.resolve().is_relative_to(root.resolve())
+            or target.samefile(SRC_SNAP_DIR / "institutional_demo.db")):
+        raise DemoError("Expected a private copy of the demo database")
+
+    def digest(db):
+        rows = db.execute(
+            "SELECT code, date, open, high, low, close, volume FROM daily_quotes ORDER BY code, date"
+        ).fetchall()
+        return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
+
+    with db_session(target) as db:
+        db.execute("BEGIN IMMEDIATE")
+        before = digest(db)
+        if before == _SHARE_QUOTES:
+            return
+        if before != _ORIGINAL_QUOTES:
+            raise DemoError("Unrecognized snapshot. Cannot verify quote units.")
+        listed = {row[0] for row in db.execute(
+            "SELECT stock_id FROM margin_daily WHERE market='TWSE' AND date='2026-12-22'"
+        )} | _LISTED_WITHOUT_CREDIT
+        updates = [(round(volume * 1000), symbol) for symbol, volume in db.execute(
+            "SELECT code, volume FROM daily_quotes WHERE date='2026-12-22'"
+        ) if symbol not in listed]
+        if len(updates) != 4952:
+            raise DemoError("Unexpected market membership in the demo snapshot.")
+        db.executemany("UPDATE daily_quotes SET volume=? WHERE code=? AND date='2026-12-22'", updates)
+        if digest(db) != _SHARE_QUOTES:
+            raise DemoError("Exchange volume verification failed.")
+
+
 def stage_inputs(root: Path, *, bars_only: bool) -> list[str]:
     """Build the two cache formats from the same frozen OHLCV observations.
 
@@ -74,11 +125,17 @@ def stage_inputs(root: Path, *, bars_only: bool) -> list[str]:
     Rehydrate only the private copy, preserving the supplied exchange suffix.
     """
     plan = _plan(bars_only)
+    for rel in plan:
+        dest = root / rel
+        if dest.exists() or dest.is_symlink() or not dest.resolve().is_relative_to(root.resolve()):
+            raise DemoError("Demo staging requires an empty destination within its workspace.")
     for rel, source in plan.items():
         dest = root / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         if dest.parent.name != "tw_cache":
             shutil.copyfile(source, dest)
+    if not bars_only:
+        _quotes_in_shares(root)
     for rel, source in plan.items():
         if not rel.startswith("data/tw_cache/"):
             continue
@@ -623,6 +680,7 @@ def _prepare(root: Path, bars_only: bool) -> dict:
         "seeded_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": "examples/demo_snapshot/",
         "price_basis": "observed_traded_bars_no_inferred_dividends",
+        "daily_quote_volume_unit": None if bars_only else "shares",
         "files": list(plan),
         "computed_backtest_signals": computed["signals"],
         "computed_backtest_trades": computed["trades"],
@@ -661,6 +719,7 @@ def _serve_session(host: str, port: int, run_server) -> int:
             if meta.get("bars_only"):
                 raise DemoError("Bars-only snapshot cannot serve a full demo. Inspect --clean --dry-run.")
             shutil.copytree(DEMO_ROOT, session)
+            _quotes_in_shares(session)
         else:
             meta = _prepare(session, False)
         from scripts.demo_runtime import demo_environment, stage_runtime

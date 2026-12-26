@@ -200,16 +200,18 @@ def test_industry_date_scope_and_peer_switch(desk, width, lang, industry):
     expect(desk.locator("#sectorScope")).to_contain_text("1940/1990")
     expect(desk.locator("#sectorHeatmapTableBody tr")).to_have_count(34)
     expect(desk.locator("#sectorHeatmapTableBody tr").first).to_contain_text(industry)
-    expect(desk.locator("#sectorHeatmapTableBody tr").first).to_contain_text("32.56%")
+    expect(desk.locator("#sectorHeatmapTableBody tr").first).to_contain_text("37.46%")
     assert market.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
     chain = select(2, "Chain")
     expect(desk.locator("#chainStockTitle")).to_contain_text("2330.TW")
     expect(desk.locator("#chainScope")).to_contain_text("2026-12-22")
     expect(desk.locator("#chainMoatBadge")).to_have_text(industry)
     row = desk.locator("#chainPeersTableBody tr").first
-    expect(row).to_contain_text("2454")
+    expect(row).to_contain_text("3105")
     expect(row.locator("td").nth(3)).to_have_text("--")
     assert chain.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
-    row.locator("button").click()
+    # 3105 now leads after normalizing TPEx volume. The 12-stock demo
+    # includes price history for its second peer 2454.
+    desk.locator("#chainPeersTableBody tr").filter(has_text="2454").locator("button").click()
     expect(desk.locator("#chainStockTitle")).to_contain_text("2454.TW")
     expect(row).to_contain_text("2330")
