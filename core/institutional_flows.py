@@ -1,13 +1,17 @@
 """Reconcile the three institutional investor categories, in signed shares."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
+from pathlib import Path
 import re
+import sqlite3
 
 from core.db_helper import db_session
 from core.market_time import market_now
 from core.signal_lifecycle import SignalLifecycleEngine
-from core.trading_calendar import is_trading_day
+from core.revenue_history import report_date
+from core.trading_calendar import is_trading_day, previous_trading_day
 
 
 class InstitutionalDataError(ValueError):
@@ -183,3 +187,131 @@ def has_both_boards(db, day):
         AND foreign_net + trust_net + dealer_net = total_net
     """, (day, receipt[2])).fetchone()[0]
     return n == sum(receipt[:2])
+
+
+@dataclass(frozen=True)
+class FlowDay:
+    day: str
+    foreign: int
+    trust: int
+    dealer: int
+    total: int
+    proprietary: int | None
+    hedge: int | None
+    source: str
+
+
+def _read_rows(path, code, cutoff, limit):
+    """Only the published receipt can authorize the current version of a replaced day."""
+    if not path.is_file():
+        return [], {}
+    with db_session(path, readonly=True) as db:
+        db.execute("BEGIN")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(institutional_daily)")}
+        if not columns:
+            return [], {}
+        optional = ", ".join(name if name in columns else "NULL"
+                             for name in ("dealer_prop_net", "dealer_hedge_net", "fetched_at"))
+        rows = db.execute(f"""
+            SELECT trade_date, foreign_net, trust_net, dealer_net, total_net, {optional}
+              FROM institutional_daily WHERE code=? AND trade_date<=?
+             ORDER BY trade_date DESC LIMIT ?
+        """, (code, cutoff, limit)).fetchall()
+        receipts = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='institutional_coverage'").fetchone():
+            receipts = dict(db.execute("""
+                SELECT trade_date, fetched_at FROM institutional_coverage
+                 WHERE trade_date<=? ORDER BY trade_date DESC LIMIT ?
+            """, (cutoff, limit)))
+    return rows, receipts
+
+
+def clean_symbol(value):
+    raw = str(value).strip().upper()
+    match = re.fullmatch(r"([0-9]{2}[0-9A-Z]{2,6})(?:\.TWO?)?", raw)
+    if not match:
+        raise InstitutionalDataError("Invalid Taiwan exchange symbol")
+    return match.group(1)
+
+
+def _day_record(row, source):
+    day, foreign, trust, dealer, total, prop, hedge, _ = row
+    def valid(value):
+        return type(value) is int and abs(value) <= 10**16
+
+    if (not all(valid(v) for v in (foreign, trust, dealer, total))
+            or foreign + trust + dealer != total):
+        raise InstitutionalDataError(f"Invalid investor totals on {day}")
+    # Legacy archives wrote zero into both columns even when the split was absent.
+    if not (valid(prop) and valid(hedge) and prop + hedge == dealer):
+        if source == "PAIRED":
+            raise InstitutionalDataError(f"Invalid dealer split on {day}")
+        prop = hedge = None
+    elif source != "PAIRED" and prop == hedge == 0:
+        prop = hedge = None
+    return FlowDay(day, foreign, trust, dealer, total, prop, hedge, source)
+
+
+def history(db_path, symbol, *, as_of_date=None, limit=60):
+    """Newest first, stopping at a missing trading session. Never sum duplicate sources."""
+    code, path = clean_symbol(symbol), Path(db_path)
+    if type(limit) is not int or not 1 <= limit <= 2500:
+        raise InstitutionalDataError("Invalid flow history length")
+    cutoff = report_date(path.parent, reporting_day())
+    if as_of_date is not None:
+        cutoff = min(cutoff, date.fromisoformat(str(as_of_date)).isoformat())
+    rows, receipts = _read_rows(path, code, cutoff, limit)
+    legacy = []
+    if path.name == "institutional.db":
+        try:
+            legacy, _ = _read_rows(path.with_name("market_data.db"), code, cutoff, limit)
+        except (sqlite3.Error, OSError):
+            if not rows:
+                raise
+    by_date = {}
+    for row in rows:
+        day = row[0]
+        if day in by_date:
+            raise InstitutionalDataError("Duplicate investor report")
+        if day in receipts and row[-1] != receipts[day]:
+            continue  # A superseded security left behind by a later full publication.
+        by_date[day] = (row, "PAIRED" if day in receipts else "INSTITUTIONAL")
+    for row in legacy:
+        day = row[0]
+        if day in receipts:
+            continue
+        if day in by_date:
+            if by_date[day][0][1:5] != row[1:5]:
+                raise InstitutionalDataError(f"Conflicting legacy flows on {day}")
+            continue
+        by_date[day] = (row, "LEGACY_MARKET")
+
+    result = []
+    for day in sorted(by_date, reverse=True)[:limit]:
+        parsed = date.fromisoformat(day)
+        if parsed.isoformat() != day or not is_trading_day(parsed):
+            raise InstitutionalDataError(f"Invalid trading session {day}")
+        if result and previous_trading_day(date.fromisoformat(result[-1].day)) != parsed:
+            break
+        result.append(_day_record(*by_date[day]))
+    return result
+
+
+def net_lots(series, category, width):
+    """A full contiguous window is required. Retain single-share precision."""
+    if len(series) < width or width < 1:
+        return None
+    counts = [getattr(item, category) for item in series[:width]]
+    return None if None in counts else sum(counts) / 1000.0
+
+
+def signed_streak(series, category):
+    if not series:
+        return None
+    streak = 0
+    for item in series:
+        net = getattr(item, category)
+        if not net or net * streak < 0:
+            break
+        streak += 1 if net > 0 else -1
+    return streak

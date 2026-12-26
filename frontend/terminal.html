@@ -853,6 +853,12 @@
     .chip-summary > div { background:#0e1726; border:1px solid #22334b; padding:4px 6px; }
     .chip-summary b { display:block; color:#e6f1ff; font-size:13px; margin-top:2px; }
     #panelChipView .flows-note { padding:6px 0; }
+    #chipReports { font-variant-numeric:tabular-nums; }
+    #chipReports > div { border-top:1px solid #253752; padding:5px 0 6px; }
+    #chipReports .flows-head { margin:0 0 3px; gap:4px; }
+    #chipReports .flows-head b { color:#e0ebf9; }
+    #chipReports .split { display:flex; flex-wrap:wrap; gap:2px 14px; color:#afc0d6; }
+    #chipReports .split span { white-space:nowrap; }
     #rankedBranches { table-layout:fixed; }
     #rankedBranches th, #rankedBranches td { white-space:normal; overflow-wrap:anywhere; padding:5px 3px; }
     #rankedBranches th:first-child { width:7%; }
@@ -1634,6 +1640,7 @@
             </div>
           </div>
           <div id="chipCoverageReason" class="flows-note">—</div>
+          <div id="chipReports"></div>
           <table class="quant-table" id="rankedBranches">
             <thead>
               <tr><th>#</th><th>買超分點</th><th>淨額（張）</th><th>賣超分點</th><th>淨額（張）</th></tr>
@@ -6653,7 +6660,7 @@
       tdcc: ["tdccRegimeBadge", "tdccWhaleRatio", "tdccRetailRatio", "tdccHhiVal",
         "tdccRetailDivVal", "tdccCompositeScoreVal"],
       rev: ["peadStatusBadge"],
-      chip: ["chipStatusBanner", "chipMatchText", "chipCoverageReason", "chipHudScore", "chipHudGrade", "chipHudConc", "chipHudBreadth", "chipHudCost"],
+      chip: ["chipStatusBanner", "chipReports", "chipMatchText", "chipCoverageReason", "chipHudScore", "chipHudGrade", "chipHudConc", "chipHudBreadth", "chipHudCost"],
       des: ["desSymbolTitle", "desSectorBadge", "desMarketBadge", "desSharesOut",
         "desClose", "desMcapTwd", "desAnnualEps", "desRevenueSources", "des52wLow", "des52wPos", "des52wHigh",
         "desPeVal", "desPbVal", "desDivYield", "desRoeVal", "desWhaleRatio",
@@ -10056,6 +10063,42 @@
       });
     }
 
+    function paintChipReports(data) {
+      const container = document.getElementById("chipReports");
+      container.replaceChildren();
+      const net = value => deskNumber(value, 3, "", true);
+      function add(report, title) {
+        if (!report?.date || !Number.isFinite(report.total_net_lots)) return;
+        const row = document.createElement("div");
+        const heading = document.createElement("div");
+        heading.className = "flows-head";
+        const date = document.createElement("b");
+        date.textContent = title;
+        const total = document.createElement("strong");
+        total.textContent = deskText`法人淨額 ${net(report.total_net_lots)} 張`;
+        total.className = report.total_net_lots > 0 ? "val-up" : report.total_net_lots < 0 ? "val-down" : "val-neutral";
+        heading.append(date, total);
+        const details = document.createElement("div");
+        details.className = "split";
+        for (const value of [
+          deskText`外資 ${net(report.foreign_net_lots)}`,
+          deskText`投信 ${net(report.trust_net_lots)}`,
+          deskText`自營商 ${net(report.dealer_net_lots)}`,
+        ]) {
+          const label = document.createElement("span");
+          label.textContent = value;
+          details.append(label);
+        }
+        row.append(heading, details);
+        container.append(row);
+      }
+      const asOf = data.institutional_flow, newer = data.newer_institutional_flow;
+      if (asOf?.date) add(asOf, asOf.date === data.price_date
+        ? deskText`日線同日 ${asOf.date}` : deskText`法人日報 ${asOf.date} · 未對齊`);
+      if (newer?.date) add(newer, deskText`較新日報 ${newer.date} · 未計分`);
+      if (!container.childElementCount) container.textContent = deskText("缺少可核對的法人日報。");
+    }
+
     async function loadChipData(symbol) {
       const sym = sanitizeSymbol(symbol || currentSymbol);
       await loadSymbolPanel("chip", sym, async () => {
@@ -10081,6 +10124,7 @@
         put("CoverageReason", data.chip_score == null
           ? deskText("指標輸入不完整，暫不評分。占比差為買超榜與賣超榜占成交量比重之差。")
           : deskText("指標綜合法人流量、均價偏離及量價走勢，僅供研究。"));
+        paintChipReports(data);
         const tbody = document.getElementById("chipTableBody");
         tbody.replaceChildren();
         const buyers = data.top_buyers || [], sellers = data.top_sellers || [];

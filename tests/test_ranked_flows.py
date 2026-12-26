@@ -11,12 +11,13 @@ from core.broker_chip import BrokerChipEngine
 from core.broker_win_rate_engine import BrokerWinRateEngine
 from core.db_helper import db_session
 from core.margin_chip_engine import calculate_margin_liquidation_ladder
+from core.trading_calendar import is_trading_day
 from core.whale_syndicate_engine import WhaleSyndicateEngine
 
 
 DAYS = [
-    dt.isoformat() for offset in range(95)
-    if (dt := date(2025, 1, 1) + timedelta(days=offset)).weekday() < 5
+    dt.isoformat() for offset in range(110)
+    if is_trading_day(dt := date(2025, 1, 1) + timedelta(days=offset))
 ]
 
 
@@ -211,8 +212,8 @@ def test_packaged_snapshot_reports_the_two_distinct_clocks(tmp_path):
 
 
 def institutional_reports(books, sessions):
-    _, market, _ = books
-    with db_session(market) as db:
+    _, _, prices = books
+    with db_session(prices) as db:
         db.executemany(
             "INSERT INTO institutional_daily VALUES (?, '2330', 5000, 3000, 2000, 10000, 'local', 0, 2000)",
             [(day,) for day in sessions],
@@ -262,7 +263,8 @@ def test_institutional_denominator_uses_exact_five_days_not_all_sixty(books, mon
     (DAYS[18:20], 2, 75),
     (DAYS[:19], 0, 50),
     (DAYS[:17] + DAYS[18:20], 2, 75),
-    (DAYS[:21], 0, 50),
+    (DAYS[20:21], 0, 50),
+    (DAYS[:21], 20, 100),  # Ignore tomorrow and still use all twenty visible reports.
     (DAYS[:20], 20, 100),
 ])
 def test_no_credit_for_missing_misaligned_or_future_reports(books, reports, expected, coverage):

@@ -8,6 +8,14 @@ globalThis.QuantosLocale = (() => {
   "use strict";
 
   const english = Object.freeze({
+    "法人淨額 {0} 張": "Net {0} lots",
+    "外資 {0}": "Foreign {0}",
+    "投信 {0}": "Trusts {0}",
+    "自營商 {0}": "Dealers {0}",
+    "日線同日 {0}": "Bar date {0}",
+    "法人日報 {0} · 未對齊": "Report {0} · unmatched",
+    "較新日報 {0} · 未計分": "Newer {0} · unscored",
+    "缺少可核對的法人日報。": "No verified investor report.",
     "最近 {0} 筆資券紀錄": "{0} recent credit records",
     "{0} · 最近 {1} 筆資券紀錄": "{0} · Recent records {1}",
     "<MARGIN> 資券": "<MARGIN> Credit",

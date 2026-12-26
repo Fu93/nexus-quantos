@@ -199,10 +199,13 @@ class DarkHorseEngine:
             cost_dev = 0.0
             faction = ""
         else:
-            chip_engine = BrokerChipEngine()
-            chip_res = chip_engine.analyze_chips(clean_code, o, h, l, c, v)
-            c5 = float(chip_res.concentration_5d)
-            c20 = float(chip_res.concentration_20d)
+            chip_engine = BrokerChipEngine(self.data_dir)
+            chip_res = chip_engine.analyze_chips(clean_code, o, h, l, c, v, dates=d)
+            if (not chip_res.is_inst_backed or chip_res.concentration_5d is None
+                    or chip_res.concentration_20d is None or chip_res.vwap_sessions < 20):
+                return None
+            c5 = chip_res.concentration_5d
+            c20 = chip_res.concentration_20d
             inst_cost = float(chip_res.anchor_cost)
             cost_dev = float(chip_res.deviation_pct)
             faction = chip_res.dominant_faction

@@ -255,8 +255,23 @@ class TerminalChipService:
                 "is_foreign": None,
             }
 
+        # Later statements are display-only. Never add them to the historical score.
+        newer = None
+        manager = getattr(engine, "inst_mgr", None)
+        cutoff = getattr(res, "price_date", None)
+        if manager is not None and cutoff:
+            report = manager.get_stock_institutional(clean_code, limit=1, refresh=False)
+            if report["has_data"] and report["inst_date"] > cutoff:
+                newer = {
+                    "date": report["inst_date"], "source": report["inst_source"], "unit": "lots",
+                    "foreign_net_lots": report["foreign_net_lots"], "trust_net_lots": report["trust_net_lots"],
+                    "dealer_net_lots": report["dealer_net_lots"], "total_net_lots": report["total_inst_lots"],
+                    "dealer_prop_lots": report["dealer_prop_lots"], "dealer_hedge_lots": report["dealer_hedge_lots"],
+                }
+
         return {
             "code": res.code,
+            "newer_institutional_flow": newer,
             "price": price_known,
             "price_date": getattr(res, "price_date", None),
             "matched_institutional_sessions": match_days,
@@ -268,7 +283,7 @@ class TerminalChipService:
             "score_components_missing": detail_missing,
             "concentration": {
                 "available": inst_backed,
-                "day1_pct": round(res.concentration_1d, 2) if match_days >= 1 else None,
+                "day1_pct": _round_opt(res.concentration_1d, 2) if match_days >= 1 else None,
                 "day5_pct": round(res.concentration_5d, 2) if inst_backed else None,
                 "day20_pct": _round_opt(res.concentration_20d, 2),
                 "top15_diff_lots": res.net_top15_diff if branch_available else None,
@@ -291,6 +306,11 @@ class TerminalChipService:
             },
             "institutional_flow": {
                 "date": res.inst_date or None,
+                "source": getattr(res, "inst_source", None),
+                "unit": "lots",
+                "dealer_net_lots": getattr(res, "dealer_net_lots", None) if res.inst_date else None,
+                "total_net_lots": getattr(res, "total_inst_lots", None) if res.inst_date else None,
+                "total_5d_lots": getattr(res, "total_5d_lots", None) if inst_backed else None,
                 "foreign_net_lots": res.foreign_net_lots if res.inst_date else None,
                 "trust_net_lots": res.trust_net_lots if res.inst_date else None,
                 "dealer_prop_lots": res.dealer_prop_lots if res.inst_date else None,

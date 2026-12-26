@@ -65,10 +65,10 @@ SCALPER_BROKERS = list(INSTITUTIONAL_WHALE_DIRECTORY.keys()) + [v["name"] for v 
 class ChipAnalysisResult:
     code: str
     price: float
-    chip_score: float                  # 0.0 ~ 100.0
+    chip_score: Optional[float]        # 0.0 ~ 100.0 when all score inputs are measured
     safety_grade: str                  # Legacy display field, no implied investment safety
-    concentration_1d: float            # 1日推估集中度 %
-    concentration_5d: float            # 5日推估集中度 %
+    concentration_1d: Optional[float]  # 1 日法人淨額占成交量 %
+    concentration_5d: Optional[float]  # 5 日法人淨額占成交量 %
     concentration_20d: Optional[float] # 20日推估集中度 % (無官方三大法人資料時為 None)
     broker_breadth_diff: Optional[int]  # Full-market counts cannot be inferred from ranked flows.
     anchor_cost: float                 # 主力/法人加權錨定成本 (20日 Typical Price VWAP)
@@ -86,11 +86,11 @@ class ChipAnalysisResult:
     obv_status: str = ""               # OBV 能量潮狀態 (頂背離 / 底背離 / 價量齊揚 / 常態)
     is_distributing: bool = False      # 是否出現高檔主力派發跡象
     volume_structure_desc: str = ""    # 量能結構與派發/吸籌診斷
-    streak_days: int = 0               # 法人/主力連續買超天數
+    streak_days: Optional[int] = None               # 法人/主力連續買超天數
     summary: str = ""
-    score_conc: float = 0.0            # 集中度子項得分 (max 20)
+    score_conc: Optional[float] = None            # 集中度子項得分 (max 20)
     score_dev: float = 0.0             # 成本偏離子項得分 (max 25)
-    score_inst: float = 0.0            # 官方三大法人動向子項得分 (max 20)
+    score_inst: Optional[float] = None            # 官方三大法人動向子項得分 (max 20)
     score_obv: float = 0.0             # 量能結構子項得分 (max 15)
     score_breadth: float = 0.0         # 買賣家數子項得分 (max 10)
     score_scalper: float = 0.0         # 隔日沖安全子項得分 (max 10)
@@ -105,28 +105,29 @@ class ChipAnalysisResult:
     matched_inst_sessions: int = 0
     formula_detail: str = ""           # 第二層子權重明細公式
     # 官方三大法人交易所真實數據與真實集中度
-    inst_date: str = ""                # 官方發布日期
-    foreign_net_lots: float = 0.0      # 外陸資當日買賣超張數
-    trust_net_lots: float = 0.0        # 投信當日買賣超張數
-    dealer_net_lots: float = 0.0       # 自營商當日買賣超張數 (合計)
-    dealer_prop_lots: float = 0.0      # 自營商自行買賣張數 (真實操盤手單)
-    dealer_hedge_lots: float = 0.0     # 自營商避險張數 (權證/ETF Delta 避險單)
+    inst_date: str = ""                # 交易日期
+    inst_source: Optional[str] = None
+    foreign_net_lots: Optional[float] = None      # 外陸資當日買賣超張數
+    trust_net_lots: Optional[float] = None        # 投信當日買賣超張數
+    dealer_net_lots: Optional[float] = None       # 自營商當日買賣超張數 (合計)
+    dealer_prop_lots: Optional[float] = None      # 自營商自行買賣張數 (真實操盤手單)
+    dealer_hedge_lots: Optional[float] = None     # 自營商避險張數 (權證/ETF Delta 避險單)
     dealer_tactics: str = ""           # 自營商真假買盤戰術解碼
-    total_inst_lots: float = 0.0       # 三大法人合計當日買賣超張數
-    inst_streak_foreign: int = 0       # 外資連買(+)或連賣(-)天數
-    inst_streak_trust: int = 0         # 投信連買(+)或連賣(-)天數
-    foreign_5d_lots: float = 0.0       # 外資近5日累計買賣超張數
-    trust_5d_lots: float = 0.0         # 投信近5日累計買賣超張數
-    total_5d_lots: float = 0.0         # 三大法人近5日累計買賣超張數
-    foreign_20d_lots: float = 0.0      # 外資近20日波段累計買賣超張數
-    trust_20d_lots: float = 0.0        # 投信近20日波段累計買賣超張數
-    dealer_prop_5d_lots: float = 0.0   # 自營自行近5日累計買賣超張數
-    dealer_hedge_5d_lots: float = 0.0  # 自營避險近5日累計買賣超張數
-    inst_volume_ratio: float = 0.0     # 法人買賣超佔當日成交量比重 %
+    total_inst_lots: Optional[float] = None       # 三大法人合計當日買賣超張數
+    inst_streak_foreign: Optional[int] = None       # 外資連買(+)或連賣(-)天數
+    inst_streak_trust: Optional[int] = None         # 投信連買(+)或連賣(-)天數
+    foreign_5d_lots: Optional[float] = None       # 外資近5日累計買賣超張數
+    trust_5d_lots: Optional[float] = None         # 投信近5日累計買賣超張數
+    total_5d_lots: Optional[float] = None         # 三大法人近5日累計買賣超張數
+    foreign_20d_lots: Optional[float] = None      # 外資近20日波段累計買賣超張數
+    trust_20d_lots: Optional[float] = None        # 投信近20日波段累計買賣超張數
+    dealer_prop_5d_lots: Optional[float] = None   # 自營自行近5日累計買賣超張數
+    dealer_hedge_5d_lots: Optional[float] = None  # 自營避險近5日累計買賣超張數
+    inst_volume_ratio: Optional[float] = None     # 法人買賣超佔當日成交量比重 %
     inst_conviction_tag: str = ""      # 法人籌碼格局診斷標籤
-    inst_conc_5d_pct: float = 0.0      # 真實三大法人籌碼集中度 (佔成交量%)
-    foreign_conc_5d_pct: float = 0.0   # 外資淨買賣佔總成交量%
-    trust_conc_5d_pct: float = 0.0     # 投信淨買賣佔總成交量%
+    inst_conc_5d_pct: Optional[float] = None      # 真實三大法人籌碼集中度 (佔成交量%)
+    foreign_conc_5d_pct: Optional[float] = None   # 外資淨買賣佔總成交量%
+    trust_conc_5d_pct: Optional[float] = None     # 投信淨買賣佔總成交量%
     kline_vol_skew_5d: float = 0.0     # 5日K棒量能主動偏向 (價量動能輔助指標, %)
     kline_vol_skew_20d: float = 0.0    # 20日K棒量能主動偏向 (價量動能輔助指標, %)
     is_inst_backed: bool = False       # 籌碼集中度是否由官方三大法人真實數據支撐
@@ -250,131 +251,52 @@ class InstitutionalDataManager:
     def fetch_and_store_tpex(self, date_str: Optional[str] = None) -> bool:
         return self._store_board("TPEX", date_str)
 
-    def get_stock_institutional(self, code: str, limit: int = 60) -> Dict[str, Any]:
-        """查詢單檔股票官方法人多日歷史與多維動態分析 (支援20d波段與自營避險解碼)"""
-        clean_code = code.upper().replace('.TWO', '').replace('.TW', '').strip()
-        self._sync_market_if_needed()
+    def get_stock_institutional(self, code: str, limit: int = 60, *, as_of_date=None, refresh=True) -> Dict[str, Any]:
+        """Combine publications by date, preserving missing fields and exact share signs."""
+        from core.institutional_flows import history, net_lots, reporting_day, signed_streak
 
-        _db_error: Optional[str] = None
+        error = ""
         try:
-            with db_session(self.db_path) as conn:
-                rows = conn.execute("""
-                SELECT trade_date, foreign_net, trust_net, dealer_net, total_net,
-                       COALESCE(dealer_prop_net, 0), COALESCE(dealer_hedge_net, 0)
-                FROM institutional_daily
-                WHERE code = ?
-                ORDER BY trade_date DESC
-                LIMIT ?
-                """, (clean_code, limit)).fetchall()
-        except Exception as e:
-            # 2026-10-12 修復(深度審計): 舊碼把 DB 讀取失敗吞成 rows=[] —— 與「該股真的
-            #   沒有法人著墨」無法區分, 下游 analyze_chips 會把「抓不到」當成 0 分。
-            #   保留 has_data=False, 但加上 data_ok/error 讓上游能區辨 (不動任何分數)。
-            _db_error = str(e)
-            rows = []
-
-        if not rows:
-            return {
-                "has_data": False,
-                "data_ok": _db_error is None,
-                "error": _db_error or "",
-                "inst_date": "",
-                "inst_days_available": 0,
-                "foreign_net_lots": 0.0,
-                "trust_net_lots": 0.0,
-                "dealer_net_lots": 0.0,
-                "dealer_prop_lots": 0.0,
-                "dealer_hedge_lots": 0.0,
-                "dealer_tactics": "無自營商數據",
-                "total_inst_lots": 0.0,
-                "inst_streak_foreign": 0,
-                "inst_streak_trust": 0,
-                "foreign_5d_lots": 0.0,
-                "trust_5d_lots": 0.0,
-                "dealer_prop_5d_lots": 0.0,
-                "dealer_hedge_5d_lots": 0.0,
-                "total_5d_lots": 0.0,
-                "foreign_20d_lots": 0.0,
-                "trust_20d_lots": 0.0,
-                "total_20d_lots": 0.0,
-                "inst_conviction_tag": "【無官方法人著墨】",
-            }
-
-        latest = rows[0]
-        inst_date = latest[0]
-        fn_lots = round(latest[1] / 1000.0, 1)
-        tn_lots = round(latest[2] / 1000.0, 1)
-        dn_lots = round(latest[3] / 1000.0, 1)
-        tot_lots = round(latest[4] / 1000.0, 1)
-        dp_lots = round(latest[5] / 1000.0, 1)
-        dh_lots = round(latest[6] / 1000.0, 1)
-
-        def calc_streak(col_idx):
-            streak = 0
-            for r in rows:
-                v = r[col_idx]
-                if v > 0:
-                    if streak >= 0: streak += 1
-                    else: break
-                elif v < 0:
-                    if streak <= 0: streak -= 1
-                    else: break
-                else:
-                    break
-            return streak
-
-        streak_foreign = calc_streak(1)
-        streak_trust = calc_streak(2)
-
-        # 5日統計
-        rows_5 = rows[:5]
-        f_5d_lots = round(sum(r[1] for r in rows_5) / 1000.0, 1)
-        t_5d_lots = round(sum(r[2] for r in rows_5) / 1000.0, 1)
-        dp_5d_lots = round(sum(r[5] for r in rows_5) / 1000.0, 1)
-        dh_5d_lots = round(sum(r[6] for r in rows_5) / 1000.0, 1)
-        tot_5d_lots = round(sum(r[4] for r in rows_5) / 1000.0, 1)
-
-        # 20日統計
-        rows_20 = rows[:20]
-        f_20d_lots = round(sum(r[1] for r in rows_20) / 1000.0, 1)
-        t_20d_lots = round(sum(r[2] for r in rows_20) / 1000.0, 1)
-        tot_20d_lots = round(sum(r[4] for r in rows_20) / 1000.0, 1)
-
-        dealer_tactics = f"自營商自行 {dp_lots:+.1f} 張，避險 {dh_lots:+.1f} 張"
-        tag = "法人淨買超" if tot_lots > 0 else "法人淨賣超" if tot_lots < 0 else "法人淨額為零"
-
-        return {
-            "has_data": True,
-            "data_ok": True,                 # 2026-10-12 (深度審計): 對稱標記 — 讀取成功
-            "error": "",
-            "inst_date": inst_date,
-            "inst_days_available": len(rows),
-            "institutional_dates": [row[0] for row in rows[:20]],
-            "foreign_net_lots": fn_lots,
-            "trust_net_lots": tn_lots,
-            "dealer_net_lots": dn_lots,
-            "dealer_prop_lots": dp_lots,
-            "dealer_hedge_lots": dh_lots,
-            "dealer_tactics": dealer_tactics,
-            "total_inst_lots": tot_lots,
-            "inst_streak_foreign": streak_foreign,
-            "inst_streak_trust": streak_trust,
-            "foreign_5d_lots": f_5d_lots,
-            "trust_5d_lots": t_5d_lots,
-            "dealer_prop_5d_lots": dp_5d_lots,
-            "dealer_hedge_5d_lots": dh_5d_lots,
-            "total_5d_lots": tot_5d_lots,
-            "foreign_20d_lots": f_20d_lots,
-            "trust_20d_lots": t_20d_lots,
-            "total_20d_lots": tot_20d_lots,
-            "inst_conviction_tag": tag
+            if refresh and (as_of_date is None or as_of_date == reporting_day()):
+                self._sync_market_if_needed()
+            series = history(self.db_path, code, as_of_date=as_of_date, limit=limit)
+        except (sqlite3.Error, OSError, TypeError, ValueError, KeyError) as exc:
+            error, series = type(exc).__name__, []
+        latest = series[0] if series else None
+        prop, hedge = net_lots(series, "proprietary", 1), net_lots(series, "hedge", 1)
+        tag = ""
+        if latest:
+            tag = "法人淨買超" if latest.total > 0 else "法人淨賣超" if latest.total < 0 else "法人淨額為零"
+        result = {
+            "has_data": bool(series), "data_ok": not error, "error": error,
+            "inst_date": latest.day if latest else "",
+            "inst_source": latest.source if latest else None,
+            "inst_days_available": len(series),
+            "institutional_dates": [row.day for row in series[:20]],
+            "foreign_net_lots": net_lots(series, "foreign", 1),
+            "trust_net_lots": net_lots(series, "trust", 1),
+            "dealer_net_lots": net_lots(series, "dealer", 1),
+            "total_inst_lots": net_lots(series, "total", 1),
+            "dealer_prop_lots": prop, "dealer_hedge_lots": hedge,
+            "dealer_tactics": (f"自營商自行 {prop:+.3f} 張，避險 {hedge:+.3f} 張"
+                               if prop is not None and hedge is not None else "自營商分項無資料"),
+            "inst_streak_foreign": signed_streak(series, "foreign"),
+            "inst_streak_trust": signed_streak(series, "trust"),
+            "inst_conviction_tag": tag,
+            "dealer_prop_5d_lots": net_lots(series, "proprietary", 5),
+            "dealer_hedge_5d_lots": net_lots(series, "hedge", 5),
         }
+        for width in (5, 20):
+            for category in ("foreign", "trust", "dealer", "total"):
+                result[f"{category}_{width}d_lots"] = net_lots(series, category, width)
+        return result
+
 
 class BrokerChipEngine:
     def __init__(self, data_dir: Optional[str] = None):
         self.data_dir = data_dir or os.fspath(DATA_DIR)
         db_path = os.path.join(self.data_dir, "market_data.db")
-        self.inst_mgr = InstitutionalDataManager(db_path)
+        self.inst_mgr = InstitutionalDataManager(os.path.join(self.data_dir, "institutional.db"))
         from .broker_branch_pipeline import BrokerBranchPipeline
         self.branch_pipeline = BrokerBranchPipeline(db_path)
 
@@ -411,25 +333,25 @@ class BrokerChipEngine:
             dates = []
 
         # 0. 讀取官方三大法人交易所日報快取
-        inst_info = self.inst_mgr.get_stock_institutional(code)
+        inst_info = self.inst_mgr.get_stock_institutional(code, as_of_date=dates[-1] if dates else None)
         has_inst = inst_info.get("has_data", False)
-        fn_lots = inst_info.get("foreign_net_lots", 0.0)
-        tn_lots = inst_info.get("trust_net_lots", 0.0)
-        dn_lots = inst_info.get("dealer_net_lots", 0.0)
-        dp_lots = inst_info.get("dealer_prop_lots", 0.0)
-        dh_lots = inst_info.get("dealer_hedge_lots", 0.0)
+        fn_lots = inst_info.get("foreign_net_lots")
+        tn_lots = inst_info.get("trust_net_lots")
+        dn_lots = inst_info.get("dealer_net_lots")
+        dp_lots = inst_info.get("dealer_prop_lots")
+        dh_lots = inst_info.get("dealer_hedge_lots")
         dealer_tactics = inst_info.get("dealer_tactics", "")
-        tot_inst_lots = inst_info.get("total_inst_lots", 0.0)
-        s_foreign = inst_info.get("inst_streak_foreign", 0)
-        s_trust = inst_info.get("inst_streak_trust", 0)
-        f_5d_lots = inst_info.get("foreign_5d_lots", 0.0)
-        t_5d_lots = inst_info.get("trust_5d_lots", 0.0)
-        dp_5d_lots = inst_info.get("dealer_prop_5d_lots", 0.0)
-        dh_5d_lots = inst_info.get("dealer_hedge_5d_lots", 0.0)
-        tot_5d_lots = inst_info.get("total_5d_lots", 0.0)
-        f_20d_lots = inst_info.get("foreign_20d_lots", 0.0)
-        t_20d_lots = inst_info.get("trust_20d_lots", 0.0)
-        tot_20d_lots = inst_info.get("total_20d_lots", 0.0)
+        tot_inst_lots = inst_info.get("total_inst_lots")
+        s_foreign = inst_info.get("inst_streak_foreign")
+        s_trust = inst_info.get("inst_streak_trust")
+        f_5d_lots = inst_info.get("foreign_5d_lots")
+        t_5d_lots = inst_info.get("trust_5d_lots")
+        dp_5d_lots = inst_info.get("dealer_prop_5d_lots")
+        dh_5d_lots = inst_info.get("dealer_hedge_5d_lots")
+        tot_5d_lots = inst_info.get("total_5d_lots")
+        f_20d_lots = inst_info.get("foreign_20d_lots")
+        t_20d_lots = inst_info.get("trust_20d_lots")
+        tot_20d_lots = inst_info.get("total_20d_lots")
         inst_date = inst_info.get("inst_date", "")
         inst_tag = inst_info.get("inst_conviction_tag", "")
 
@@ -447,7 +369,7 @@ class BrokerChipEngine:
                 matched += 1
 
         # 計算法人佔當日成交量比例
-        inst_vol_ratio = 0.0
+        inst_vol_ratio = None
         if matched and v_clean[-1] > 0:
             inst_vol_ratio = round(abs(tot_inst_lots * 1000.0) / v_clean[-1] * 100.0, 1)
 
@@ -469,17 +391,13 @@ class BrokerChipEngine:
             trust_conc_5d_pct = round((t_5d_lots * 1000.0) / (denom_vol + 1e-9) * 100.0, 2)
             conc_5d = inst_conc_5d_pct
         else:
-            inst_conc_5d_pct = 0.0
-            foreign_conc_5d_pct = 0.0
-            trust_conc_5d_pct = 0.0
-            # 無官方法人資料時，僅以價量偏向作為次級推估參考 (不冒稱真實籌碼)
-            conc_5d = round(kline_vol_skew_5d * 0.20, 2)
+            inst_conc_5d_pct = foreign_conc_5d_pct = trust_conc_5d_pct = conc_5d = None
 
         # 1日真實三大法人集中度 (佔當日成交量%)
         if matched and v_clean[-1] > 0:
             conc_1d = round((tot_inst_lots * 1000.0) / v_clean[-1] * 100.0, 2)
         else:
-            conc_1d = 0.0
+            conc_1d = None
 
         up_vol_20 = sum(v_clean[i] for i in range(max(0, n-20), n) if c[i] >= o[i])
         down_vol_20 = sum(v_clean[i] for i in range(max(0, n-20), n) if c[i] < o[i])
@@ -583,8 +501,7 @@ class BrokerChipEngine:
             # 官方三大法人真實集中度：基準 12.5 分，每 +1% 淨買超加 1.5 分，每 -1% 淨賣超扣 1.5 分，範圍 0 ~ 25 分
             score_conc = round(max(0.0, min(25.0, 12.5 + inst_conc_5d_pct * 1.5)), 1)
         else:
-            # 無法人資料時以價量偏向為次級動能參考，平滑映射至 5 ~ 20 分區間
-            score_conc = round(max(0.0, min(25.0, 12.5 + (kline_vol_skew_5d / 100.0) * 6.5)), 1)
+            score_conc = None
 
         # 偏離度連續評分 (貼近成本區最優，偏離過大扣分, 0 ~ 25 分)
         if -2.0 <= dev_pct <= 4.0:
@@ -607,7 +524,7 @@ class BrokerChipEngine:
             else:
                 score_inst = 10.0   # 偏空調節
         else:
-            score_inst = 15.0      # 無法人資料時預設中性
+            score_inst = None
 
         # OBV量能結構評分 (0 ~ 15 分)
         if is_distributing:
@@ -631,11 +548,7 @@ class BrokerChipEngine:
         else:
             score_breadth = 0.0
 
-        total_score = round(score_conc + score_dev + score_inst + score_obv + score_scalper, 1)
-
-        # 子項覆蓋率：只有 truly measured 的子項才算入。
-        # 無法人資料時 score_conc 是 K 棒量能代理、score_inst 是中性 15 分，
-        # 兩者都不得被當成實測籌碼分數。
+        # Missing inputs remain visible as a coverage shortfall.
         score_components = (
             ("concentration_institutional", 25.0, bool(is_inst_backed)),
             ("cost_anchor", 25.0, vwap_sessions >= 20),
@@ -646,7 +559,8 @@ class BrokerChipEngine:
         score_coverage_pct = round(sum(w for _, w, ok in score_components if ok), 1)
         score_components_missing = [name for name, _, ok in score_components if not ok]
 
-        # Retain the numeric model for compatibility, separate from observations.
+        total_score = (round(score_conc + score_dev + score_inst + score_obv + score_scalper, 1)
+                       if not score_components_missing else None)
         # Published branch rankings contain no account-level identities or orders.
         is_trust_buying = has_inst and tn_lots > 0
         dominant_faction = f"法人日報 {inst_date}" if has_inst else "缺少法人日報"
@@ -702,7 +616,7 @@ class BrokerChipEngine:
             vwap_sessions=vwap_sessions, institutional_sessions=inst_days,
             matched_inst_sessions=matched,
             formula_detail=formula_detail,
-            inst_date=inst_date,
+            inst_date=inst_date, inst_source=inst_info.get("inst_source"),
             foreign_net_lots=fn_lots,
             trust_net_lots=tn_lots,
             dealer_net_lots=dn_lots,

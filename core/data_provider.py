@@ -21,6 +21,8 @@ import sys
 import json
 import logging
 import math
+import re
+import sqlite3
 import time
 import threading
 from datetime import datetime, date, timedelta
@@ -92,16 +94,16 @@ class StockKlineData:
 class StockChipSummary:
     """台股籌碼摘要容器"""
     code: str
-    foreign_net_5d: float = 0.0          # 外資近5日買賣超 (張)
-    trust_net_5d: float = 0.0            # 投信近5日買賣超 (張)
-    dealer_net_5d: float = 0.0           # 自營商近5日買賣超 (張)
-    inst_total_5d: float = 0.0           # 三大法人近5日合計 (張)
+    foreign_net_5d: Optional[float] = None          # 外資近5日買賣超 (張)
+    trust_net_5d: Optional[float] = None            # 投信近5日買賣超 (張)
+    dealer_net_5d: Optional[float] = None           # 自營商近5日買賣超 (張)
+    inst_total_5d: Optional[float] = None           # 三大法人近5日合計 (張)
     margin_balance: Optional[float] = None          # 融資餘額 (張)
     margin_change_5d: Optional[float] = None        # 融資近5日增減 (張)
     short_balance: Optional[float] = None           # 融券餘額 (張)
     short_change_5d: Optional[float] = None         # 融券近5日增減 (張)
-    major_broker_net: float = 0.0        # 前15大主力分點淨買超 (張)
-    concentration_pct: float = 0.0       # 前15大主力集中度 (%)
+    major_broker_net: Optional[float] = None        # 前15大主力分點淨買超 (張)
+    concentration_pct: Optional[float] = None       # 前15大主力集中度 (%)
     details: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -724,115 +726,82 @@ class UnifiedDataProvider:
         return fin
 
     @classmethod
-    def get_chip_summary(cls, code: str) -> StockChipSummary:
-        """取得三大法人、融資融券與券商分點籌碼摘要"""
-        cache_key = f"chip_{code}"
-        now = time.time()
-        if cache_key in cls._memory_cache:
-            res, exp = cls._memory_cache[cache_key]
-            if now < exp:
-                return res
+    def get_chip_summary(cls, code: str, *, as_of_date=None) -> StockChipSummary:
+        """Read dated observations. Files can be replaced while a process is running."""
+        from core.institutional_flows import clean_symbol, history, net_lots, reporting_day
+        from core.margin_chip_engine import get_margin_status
+        from core.revenue_history import report_date
 
         chip = StockChipSummary(code=code)
-
-        # 2026-09-30 修復(debug-deep12): 從 chip_cache 讀取 — 舊碼找 `<code>_TW.json` 的
-        #   foreign_net/trust_net/dealer_net 三個鍵, 但實際檔案是:
-        #     (a) 檔名為 `<code>.json` (無板別後綴) —— 2,356 檔全部讀不到
-        #     (b) 內容為 { "YYYY-MM": {"inst_ratio": <法人買賣超金額占比>,
-        #                                "it_ratio": <投信買賣超占比>} } —— 鍵名完全不同
-        #   結果: foreign/trust/dealer/inst_total 恆為 0.0, 外觀與「真實零值」無法區分。
-        #   該檔的正本消費端是 core/event_pipeline.py (inst_ratio) 與
-        #   歷史月度籌碼建置工具, 語意是**月度比率**不是「近5日張數」。
-        #   因此: 讀得進來就如實填入 details, 絕不把比率偽裝成張數。
-        cf_path = os.path.join(CHIP_CACHE_DIR, f"{code}.json")
-        if not os.path.exists(cf_path):
-            # 相容舊命名 (若日後有人改回帶板別後綴)
-            for b in (".TW", ".TWO"):
-                p2 = os.path.join(CHIP_CACHE_DIR, f"{code}_{b.lstrip('.')}.json")
-                if os.path.exists(p2):
-                    cf_path = p2
-                    break
-        data = cls._read_json_safe(cf_path) if os.path.exists(cf_path) else None
-        if isinstance(data, dict) and data:
-            _legacy = all(k in data for k in ("foreign_net", "trust_net", "dealer_net"))
-            if _legacy:
-                # 舊格式 (張數) 才填入 5 日彙總欄位
-                f_net = data.get("foreign_net") or []
-                t_net = data.get("trust_net") or []
-                d_net = data.get("dealer_net") or []
-                chip.foreign_net_5d = float(sum(f_net[-5:])) if f_net else 0.0
-                chip.trust_net_5d = float(sum(t_net[-5:])) if t_net else 0.0
-                chip.dealer_net_5d = float(sum(d_net[-5:])) if d_net else 0.0
-                chip.inst_total_5d = round(
-                    chip.foreign_net_5d + chip.trust_net_5d + chip.dealer_net_5d, 1)
-            else:
-                # 現行格式: 月度法人/投信買賣超占比 → 只進 details, 標明語意
-                _ym = sorted([k for k, v in data.items()
-                              if isinstance(v, dict) and ("inst_ratio" in v or "it_ratio" in v)])
-                if _ym:
-                    _last = data[_ym[-1]]
-                    chip.details["chip_cache_format"] = "monthly_ratio"
-                    chip.details["period_ym"] = _ym[-1]
-                    chip.details["inst_ratio"] = _last.get("inst_ratio")
-                    chip.details["it_ratio"] = _last.get("it_ratio")
-                    chip.details["history_ym"] = _ym[-12:]
-                    # 近月法人方向 (供呼叫端快速判讀, 數值本身即為比率)
-                    chip.details["inst_bias"] = (
-                        "法人買超" if (_last.get("inst_ratio") or 0) > 0
-                        else ("法人賣超" if (_last.get("inst_ratio") or 0) < 0 else "法人中立"))
-                    chip.details["note"] = (
-                        "chip_cache 為月度買賣超占比 (非張數); 5日籌碼優先自 institutional.db 查詢補齊")
-
-        # 優先從 SQLite institutional.db 查詢三大法人近 5 日真實買賣超張數
-        inst_db_path = os.path.join(DATA_DIR, "institutional.db")
-        if os.path.exists(inst_db_path):
-            try:
-                clean_c = code.replace(".TW", "").replace(".TWO", "").strip()
-                with db_session(inst_db_path, timeout=3.0) as conn:
-                    cursor = conn.cursor()
-                    cursor.execute("""
-                        SELECT foreign_net, trust_net, dealer_net, total_net
-                        FROM institutional_daily
-                        WHERE code = ?
-                        ORDER BY trade_date DESC LIMIT 5
-                    """, (clean_c,))
-                    rows = cursor.fetchall()
-                    if rows:
-                        # 資料庫單位為股，換算為張數 (1 張 = 1,000 股)
-                        chip.foreign_net_5d = round(sum(r[0] for r in rows) / 1000.0, 1)
-                        chip.trust_net_5d = round(sum(r[1] for r in rows) / 1000.0, 1)
-                        chip.dealer_net_5d = round(sum(r[2] for r in rows) / 1000.0, 1)
-                        chip.inst_total_5d = round(sum(r[3] for r in rows) / 1000.0, 1)
-                        chip.details["inst_source"] = "institutional.db"
-                        chip.details["inst_sample_days"] = len(rows)
-            except Exception as e:
-                chip.details["inst_query_error"] = str(e)
-
-        # 從 margin_chip_engine 讀取資券
-        # 2026-09-29 修復(debug-deep9): import 的 get_margin_status 根本不存在(引擎只有
-        #   calculate_margin_liquidation_ladder) → ImportError 被吞, 資券欄位靜默假零。
-        #   已在 margin_chip_engine 補上查詢函式(讀 margin_daily 表, 無表誠實回 None)。
         try:
-            from core.margin_chip_engine import get_margin_status
-            m_res = get_margin_status(code)
-            if m_res:
-                chip.margin_balance = m_res.get("margin_balance")
-                chip.margin_change_5d = m_res.get("margin_change_5d")
-                chip.short_balance = m_res.get("short_balance")
-                chip.short_change_5d = m_res.get("short_change_5d")
-                chip.details["margin"] = m_res
-        except Exception as e:
-            # 2026-10-18 (靜默失敗可觀測化): 舊碼吞掉例外 → 資券欄位留在 0，
-            #   下游 (Barra/風控) 看到的是「真的沒有資券餘額」而非「查詢失敗」。
-            #   改為在 chip.details 寫入明確錯誤欄位並記錄 log。
-            chip.details["margin_query_error"] = f"{type(e).__name__}: {e}"
-            _log.warning(
-                "get_chip_summary MARGIN_QUERY_FAILED code=%s error=%s: %s",
-                code, type(e).__name__, e
-            )
+            clean = clean_symbol(code)
+            cutoff = report_date(DATA_DIR, reporting_day())
+            if as_of_date is not None:
+                cutoff = min(cutoff, date.fromisoformat(str(as_of_date)).isoformat())
+        except (ValueError, TypeError, KeyError, OSError) as exc:
+            chip.details["inst_query_error"] = type(exc).__name__
+            return chip
 
-        cls._memory_cache[cache_key] = (chip, now + 60.0)
+        # Monthly ratios and undated arrays cannot establish five dated trading sessions.
+        # Keep monthly metadata separate, and out of historical queries without release dates.
+        if as_of_date is None:
+            for suffix in ("", "_TW", "_TWO"):
+                filename = os.path.join(CHIP_CACHE_DIR, f"{clean}{suffix}.json")
+                if os.path.isfile(filename):
+                    cls._chip_period_metadata(chip, cls._read_json_safe(filename), cutoff)
+                    break
+
+        path = os.path.join(DATA_DIR, "institutional.db")
+        try:
+            series = history(path, clean, as_of_date=cutoff, limit=5)
+            chip.details.update({
+                "inst_source": series[0].source if series else None,
+                "inst_as_of": cutoff, "inst_sample_days": len(series),
+                "inst_date": series[0].day if series else None,
+                "inst_dates": [item.day for item in series],
+            })
+            chip.foreign_net_5d = net_lots(series, "foreign", 5)
+            chip.trust_net_5d = net_lots(series, "trust", 5)
+            chip.dealer_net_5d = net_lots(series, "dealer", 5)
+            chip.inst_total_5d = net_lots(series, "total", 5)
+        except (ValueError, TypeError, KeyError, OSError, sqlite3.Error) as exc:
+            chip.details["inst_query_error"] = type(exc).__name__
+        try:
+            margin = get_margin_status(clean, db_path=path, as_of_date=cutoff)
+            if margin:
+                chip.margin_balance = margin.get("margin_balance")
+                chip.margin_change_5d = margin.get("margin_change_5d")
+                chip.short_balance = margin.get("short_balance")
+                chip.short_change_5d = margin.get("short_change_5d")
+                chip.details["margin"] = margin
+        except (ValueError, TypeError, KeyError, OSError, sqlite3.Error) as exc:
+            chip.details["margin_query_error"] = type(exc).__name__
         return chip
+
+    @staticmethod
+    def _chip_period_metadata(chip, data, cutoff):
+        if not isinstance(data, dict):
+            return
+        if all(k in data for k in ("foreign_net", "trust_net", "dealer_net")):
+            chip.details["chip_cache_format"] = "undated"
+            return
+        months = sorted(k for k, row in data.items()
+                        if isinstance(row, dict) and ("inst_ratio" in row or "it_ratio" in row)
+                        and re.fullmatch(r"[1-9]\d{3}-(?:0[1-9]|1[0-2])", k) and k < cutoff[:7])
+        if not months:
+            return
+
+        def ratio(field):
+            value = data[months[-1]].get(field)
+            return value if type(value) in (float, int) and math.isfinite(value) else None
+
+        net = ratio("inst_ratio")
+        direction = None if net is None else "法人買超" if net > 0 else "法人賣超" if net < 0 else "法人中立"
+        chip.details.update({
+            "chip_cache_format": "monthly_ratio", "period_ym": months[-1],
+            "inst_ratio": net, "it_ratio": ratio("it_ratio"), "history_ym": months[-12:],
+            "inst_bias": direction, "note": "月度買賣超占比，五日淨額另按每日報表計算。",
+        })
 
     @classmethod
     def get_macro_summary(cls) -> Dict[str, Any]:
