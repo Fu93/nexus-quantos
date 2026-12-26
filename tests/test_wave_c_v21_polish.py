@@ -109,10 +109,19 @@ def test_chart_engine_english_mode_and_html_escape(tmp_path, monkeypatch):
     content = html_file.read_text(encoding="utf-8")
     assert '<html lang="en">' in content
     assert "<title>2330 Research &amp; Development |" in content
-    assert f"{bars.iloc[-1]['date']} · Research levels | Stop " in content
+    assert f"<dt>Last price date</dt><dd>{bars.iloc[-1]['date']}</dd>" in content
+    from PIL import Image
+    with Image.open(png_path) as figure:
+        plan = json.loads(figure.info["QuantOS"])["trade_plan"]
+    assert plan["institutional_cost"] is None and "Inst. cost" not in content
+    assert "20D volume-weighted typical price" in content
+    if plan["stop_loss"]:
+        assert f"Stop {plan['stop_loss']:.2f}" in content
+    else:
+        assert "Stop 0.00" not in content
     assert "Historical study · Entry rules apply" in content
     assert "Export 4K PNG" in content
-    assert "VP POC" in content
+    assert "Est. volume peak" in content and "A/D line" in content
 
 
 def test_chart_api_accepts_lang_param():
