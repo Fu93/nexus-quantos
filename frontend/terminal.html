@@ -8384,7 +8384,7 @@
     async function loadChartData(symbol) {
       const sym = sanitizeSymbol(symbol || currentSymbol);
       currentChartData = null;
-      await loadSymbolPanel("chart", sym, () => panelJson(`/api/terminal/chart_data/${sym}?days=180`), (json) => {
+      await loadSymbolPanel("chart", sym, () => panelJson(`/api/terminal/chart_data/${sym}?days=180&include_plan=false`), (json) => {
         currentChartData = json;
 
         const candles = (json.daily && json.daily.candles) ? json.daily.candles : [];
@@ -9297,7 +9297,7 @@
       ];
 
       await loadSymbolPanel("grid", sym1, () => Promise.all(gridSymbols.map(item =>
-        panelJson(`/api/terminal/chart_data/${item.code}?days=60`))), (payloads) => {
+        panelJson(`/api/terminal/chart_data/${item.code}?days=60&include_plan=false`))), (payloads) => {
         gridSymbols.forEach((item, idx) => renderMiniGridChart(item.id, item.code, item.name, payloads[idx]));
       }, { equity: false });
     }

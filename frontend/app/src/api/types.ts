@@ -34,6 +34,12 @@ export interface ScheduleItem {
 
 // ── /api/terminal/chart/{code}?format=meta ──
 export interface ChartMetaResponse {
+  data_date?: string | null;
+  bars?: number | null;
+  comparison?: {
+    start: string; end: string; observations: number;
+    stock_pct: number; taiex_pct: number; excess_pp: number;
+  } | null;
   status: string;
   available: boolean;
   code: string;

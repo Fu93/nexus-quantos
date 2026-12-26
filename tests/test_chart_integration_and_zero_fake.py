@@ -23,6 +23,7 @@ import ast
 import shutil
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app import app
@@ -113,6 +114,8 @@ def test_chart_route_renders_2k_png_interactive_html_and_meta_from_cold_start(mo
 
     monkeypatch.setattr(chart_engine_mod.ta, "fetch_ohlcv", _offline_fetch_ohlcv)
     monkeypatch.setattr(DataRouter, "get_ohlcv", lambda self, symbol, range_="1y": _offline_fetch_ohlcv(symbol, range_))
+    monkeypatch.setattr(chart_engine_mod, "FROZEN_DEMO", True)
+    monkeypatch.setattr(chart_engine_mod, "PRICE_CACHE_DIR", REPO_ROOT / "examples/demo_snapshot/price_cache")
 
     client = TestClient(app)
 
@@ -129,6 +132,17 @@ def test_chart_route_renders_2k_png_interactive_html_and_meta_from_cold_start(mo
     assert meta["height"] >= 1200
     assert meta["html_available"] is True
     assert meta["png_size_bytes"] > 50_000
+    visible = csv_2330.loc[csv_2330.volume > 0].tail(90)
+    shared = visible.merge(csv_taiex, on="date", suffixes=("_stock", "_index"))
+    assert meta["bars"] == 90
+    assert meta["data_date"] == visible.date.iloc[-1]
+    pair = meta["comparison"]
+    assert pair["observations"] == len(shared)
+    assert (pair["start"], pair["end"]) == (shared.date.iloc[0], shared.date.iloc[-1])
+    assert pair["excess_pp"] == pytest.approx(100 * (
+        shared.close_stock.iloc[-1] / shared.close_stock.iloc[0]
+        - shared.close_index.iloc[-1] / shared.close_index.iloc[0]
+    ))
 
     # 2. PNG format streams valid PNG bytes
     r_png = client.get("/api/terminal/chart/2330?days=90&dark=true&format=png")

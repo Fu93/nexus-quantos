@@ -1990,6 +1990,8 @@ class UnifiedAssetEngine:
             verdict=verdict,
             dimensions=dimensions,
             raw_data={
+                "data_date": str(dates[-1])[:10],
+                "chart_pattern": m_patterns_list[0] if m_patterns_list else None,
                 "engine_health": self._health_snapshot(),
                 # AUDIT A-11: 供 core.staged_entry 用真實 ATR 計算階梯，
                 #   而不是以進場區寬度近似波動度。

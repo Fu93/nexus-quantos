@@ -45,6 +45,12 @@ export const ScheduleSchema = z.object({
 
 // ── /api/terminal/chart/{code}?format=meta ──
 export const ChartMetaSchema = z.object({
+  data_date: S,
+  bars: N,
+  comparison: z.object({
+    start: z.string(), end: z.string(), observations: z.number(),
+    stock_pct: z.number(), taiex_pct: z.number(), excess_pp: z.number(),
+  }).nullish(),
   status: z.string(),
   available: z.boolean(),
   code: z.string(),
