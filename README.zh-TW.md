@@ -26,7 +26,7 @@
 3. **反作弊 T+1 回測、HRP 階層風險平價與 Purged-CV ML 管線（`core/hrp_optimizer.py`、`tools/train_alpha_model.py`）**：`T+1` 開盤進場、`sl_first` 保守碰撞與 `sum(pnl_net) == Δequity` 精確對帳；整合 **Hierarchical Risk Parity (López de Prado 2016)** 與 Black–Litterman KKT 有界單純形並排對照（支援硬上限現金保留）、Bailey & López de Prado (2014) 非正態 DSR/PSR，以及可重現的 **Combinatorial Purged CV** 訓練腳本與即時 SHA-256 血統／過期告警。
 4. **雙介面零 CDN 架構（React 19 戰情室＋四象限彭博終端＋2K 雙軌生圖）**：
    - **四象限彭博終端 (`/terminal`)**：FDC3 跨象限連動、固定釘選 `[POP]/[MAX]`、K 線／AVWAP、微結構籌碼穿透、PIT 營收雷達、BL vs HRP 並排優化與 SHA-256 稽核／全球費率帶。
-   - **React 19 戰情室 (`/`)**：6 大整合樞紐（戰情總覽、訊號中心、2K 量化生圖、執行與配置［內建 BL/HRP 實驗室、全球 MarketSpec 費率試算與 SHA-256 稽核帳本］、績效與研究、系統維運［含 ML Purged-CV 血統與排程表］），支援 100% 雙語 **`[EN / 繁中]`**（`?lang=en`）、深淺主題與 Vitest 契約測試。
+   - **React 19 戰情室 (`/`)**：採用自託管離線 `IBM Plex` 字體與 **Swiss Quant Ledger × Graphite Instrument** 雙模設計（淺色紙本／深色石墨，支援 `?theme=light|dark`），嚴格隔離市場紅綠漲跌、空頭防禦琥珀色、衰減防護朱紅色與系統／SHA-256 鋼藍色語義；採左側常駐側邊導覽、原生 `<dialog>` **`Ctrl K / ⌘K` 快速指令面板**、區間歸零淨值與防禦空倉保護帶、動態曝險乘算矩陣、即時 OMS SHA-256 稽核鏈與 6 大整合樞紐，100% 雙語 **`EN | 繁中`**（`?lang=en`）與 Vitest 契約測試。
    - **雙軌 2K 量化生圖 (`/charts` 與終端 `<代碼> 2K`)**：同時產出 ~2K 高解析度三面板 PNG 與 100% 離線 TradingView Lightweight Charts v5.2.1 互動儀表板。
 5. **Fail-Closed 資安防護與現代化 CI 門檻**：純 ASGI 雙層認證（本機 loopback 零摩擦、對外綁定無 token 直接拒啟、WebSocket 同源 CSWSH 檢查）、`SecurityHeadersMiddleware`（含 CSP / HSTS）、串流分塊 2 MiB 上限 (`413`)、Token-Bucket 限流 (`429`)、錯誤脫敏、Ruff 語法與資安稽核、7 道 CI 靜態棘輪、Vitest 前端測試與 **1,190+ 項離線測試（總計收集 1,245+ 項，Python 3.12 & 3.13 雙矩陣）**。
 

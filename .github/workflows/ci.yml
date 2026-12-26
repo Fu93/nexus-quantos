@@ -260,7 +260,7 @@ jobs:
           docker run --rm nexus-quantos:test quantos friction --market LSE --side BUY --price 25 --shares 4000 | grep -q '"tax": 500.0'
           docker run -d --name quantos_smoke -e QUANTOS_API_TOKEN=ci-smoke-token -p 8501:8501 nexus-quantos:test
           for i in $(seq 1 30); do
-            if docker exec quantos_smoke curl -fsS http://localhost:8501/health | grep -q "2.1.0"; then
+            if docker exec quantos_smoke curl -fsS http://localhost:8501/health | grep -q "2.2.0"; then
               UNAUTH_CODE=$(docker exec quantos_smoke curl -s -o /dev/null -w "%{http_code}" http://localhost:8501/api/health)
               AUTH_CODE=$(docker exec quantos_smoke curl -s -o /dev/null -w "%{http_code}" -H "X-API-Token: ci-smoke-token" http://localhost:8501/api/health)
               echo "Container /api/health -> unauth=$UNAUTH_CODE auth=$AUTH_CODE"

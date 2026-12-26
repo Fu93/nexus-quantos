@@ -64,13 +64,56 @@ def get_live_taiex():
     }
 
 
+def _frozen_taiex_snapshot_quote(as_of_date: str | None = None) -> dict:
+    """Compute deterministic EOD close & daily % change from frozen price_cache/TAIEX.csv."""
+    try:
+        import pandas as pd
+        from core.paths import PRICE_CACHE_DIR
+        taiex_path = PRICE_CACHE_DIR / "TAIEX.csv"
+        if not taiex_path.exists():
+            return {"price": 0.0, "change": None, "volume": 0.0, "status": "FROZEN_SNAPSHOT"}
+        df = pd.read_csv(taiex_path)
+        if df.empty or "close" not in df.columns:
+            return {"price": 0.0, "change": None, "volume": 0.0, "status": "FROZEN_SNAPSHOT"}
+        df["date"] = df["date"].astype(str).str[:10]
+        if as_of_date:
+            df = df[df["date"] <= as_of_date[:10]]
+        df = df.sort_values("date").drop_duplicates(subset=["date"], keep="last")
+        if df.empty:
+            return {"price": 0.0, "change": None, "volume": 0.0, "status": "FROZEN_SNAPSHOT"}
+        last_close = float(df.iloc[-1]["close"])
+        chg = None
+        if len(df) >= 2:
+            prev_close = float(df.iloc[-2]["close"])
+            if prev_close > 0:
+                chg = round((last_close - prev_close) / prev_close * 100.0, 2)
+        return {
+            "price": round(last_close, 2),
+            "change": chg,
+            "volume": 0.0,
+            "status": "FROZEN_SNAPSHOT",
+        }
+    except Exception as exc:
+        logger.warning("[frozen_taiex] 無法讀取凍結快照 TAIEX: %s", exc)
+        return {"price": 0.0, "change": None, "volume": 0.0, "status": "FROZEN_SNAPSHOT"}
+
+
 def _compute_overview():
     """計算戰情室總覽（regime + 即時指數 + 成交量）。計算失敗時誠實回傳，不捏造指數。"""
     from api.services.report_health_service import build_report_health
 
+    data_health = build_report_health()
+    snap_mode = data_health.get("snapshot_mode") if isinstance(data_health, dict) else None
+    is_demo = bool(isinstance(snap_mode, dict) and snap_mode.get("is_demo"))
+    demo_as_of = snap_mode.get("as_of_date") if is_demo else None
+
     try:
         from taiwan_strategy.facade import get_market_regime_info
-        regime_tuple = get_market_regime_info()
+        if is_demo:
+            # 凍結示範快照模式必須離線讀取，嚴禁背景抓 Yahoo 覆寫冷凍的 price_cache/TAIEX.csv
+            regime_tuple = get_market_regime_info(as_of_date=demo_as_of, offline=True)
+        else:
+            regime_tuple = get_market_regime_info()
         regime_name = regime_tuple[0]
         info = regime_tuple[1]
     except Exception as e:
@@ -84,7 +127,7 @@ def _compute_overview():
     else:
         volume_billion = "N/A"
 
-    live_data = get_live_taiex()
+    live_data = _frozen_taiex_snapshot_quote(demo_as_of) if is_demo else get_live_taiex()
     has_live = bool(live_data.get("price") and live_data["price"] > 0)
     twse_close = round(live_data["price"] if has_live else (info.get("current_close") or 0.0), 2)
     # 沒有即時報價就沒有漲跌幅：舊碼填 0.0，前端顯示「+0%」。
@@ -105,7 +148,7 @@ def _compute_overview():
             "volume_billion": volume_billion,
             # Persisted-report truth, shared with /api/health and the terminal
             # diagnostics. Missing/stale/partial must stay visible here.
-            "data_health": build_report_health(),
+            "data_health": data_health,
         }
     }
 
@@ -130,6 +173,20 @@ def _overview_refresh():
 @router.get("/api/realtime_market")
 async def get_realtime_market():
     try:
+        from api.services.report_health_service import build_report_health
+        dh = build_report_health()
+        if isinstance(dh, dict) and (dh.get("snapshot_mode") or {}).get("is_demo"):
+            return {
+                "status": "ok",
+                "data": {
+                    "index": None,
+                    "change_pct": None,
+                    "volume_100m": None,
+                    "is_open": False,
+                    "timestamp": time.time(),
+                    "stale": True,
+                },
+            }
         from core.realtime_twse import get_realtime_index
         data = await asyncio.to_thread(get_realtime_index)
         if data:

@@ -2,15 +2,14 @@ import { lazy, Suspense } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import StatusBar from './components/StatusBar';
 import NavBar from './components/NavBar';
+import CommandPalette from './components/CommandPalette';
 import { ThemeProvider } from './theme/useTheme';
 import { LocaleProvider, useLocale } from './i18n/useLocale';
 import { ToastProvider } from './components/Toast';
 import ApiTokenModal from './components/ApiTokenModal';
 import ErrorBoundary from './components/ErrorBoundary';
-// 首頁保持 eager：首屏立即渲染，避免等待 chunk 下載
 import Overview from './pages/Overview';
 
-// 其餘頁面全部 lazy-load：僅在進入該路由時才動態下載對應 chunk
 const Signals = lazy(() => import('./pages/Signals'));
 const ChartStudio = lazy(() => import('./pages/ChartStudio'));
 const Execution = lazy(() => import('./pages/Execution'));
@@ -19,7 +18,7 @@ const OpsHub = lazy(() => import('./pages/OpsHub'));
 
 function PageLoader() {
   const { t } = useLocale();
-  return <div className="loading-placeholder">{t('載入中...', 'Loading...')}</div>;
+  return <div className="loading-placeholder">{t('載入工作區...', 'Loading workspace...')}</div>;
 }
 
 export default function App() {
@@ -27,31 +26,41 @@ export default function App() {
     <ThemeProvider>
       <LocaleProvider>
         <ToastProvider>
-          <StatusBar />
-          <NavBar />
-          <ApiTokenModal />
-          <ErrorBoundary>
-            <Suspense fallback={<PageLoader />}>
-              <Routes>
-                <Route path="/" element={<Overview />} />
-                <Route path="/signals" element={<Signals />} />
-                <Route path="/charts" element={<ChartStudio />} />
-                <Route path="/execution" element={<Execution />} />
-                <Route path="/research" element={<ResearchHub defaultTab="performance" />} />
-                <Route path="/ops" element={<OpsHub defaultTab="command" />} />
-                {/* 舊路由完全向下相容 */}
-                <Route path="/performance" element={<ResearchHub defaultTab="performance" />} />
-                <Route path="/strat-health" element={<ResearchHub defaultTab="strat-health" />} />
-                <Route path="/walkforward" element={<ResearchHub defaultTab="walkforward" />} />
-                <Route path="/factors" element={<ResearchHub defaultTab="factors" />} />
-                <Route path="/command" element={<OpsHub defaultTab="command" />} />
-                <Route path="/health" element={<OpsHub defaultTab="health" />} />
-                <Route path="*" element={<Navigate to="/" replace />} />
-              </Routes>
-            </Suspense>
-          </ErrorBoundary>
-          <div className="footer-note">
-            Nexus QuantOS v2.1.0 · Fail-Closed Quantitative Research, OMS &amp; Terminal · Powered by FastAPI + DuckDB + SQLite
+          <a href="#main-content" className="skip-link visually-hidden">
+            Skip to main content
+          </a>
+          <div className="app-shell">
+            <NavBar />
+            <div className="app-workspace">
+              <StatusBar />
+              <CommandPalette />
+              <ApiTokenModal />
+              <main id="main-content" className="app-main" tabIndex={-1}>
+                <ErrorBoundary>
+                  <Suspense fallback={<PageLoader />}>
+                    <Routes>
+                      <Route path="/" element={<Overview />} />
+                      <Route path="/signals" element={<Signals />} />
+                      <Route path="/charts" element={<ChartStudio />} />
+                      <Route path="/execution" element={<Execution />} />
+                      <Route path="/research" element={<ResearchHub defaultTab="performance" />} />
+                      <Route path="/ops" element={<OpsHub defaultTab="command" />} />
+                      <Route path="/performance" element={<ResearchHub defaultTab="performance" />} />
+                      <Route path="/strat-health" element={<ResearchHub defaultTab="strat-health" />} />
+                      <Route path="/walkforward" element={<ResearchHub defaultTab="walkforward" />} />
+                      <Route path="/factors" element={<ResearchHub defaultTab="factors" />} />
+                      <Route path="/command" element={<OpsHub defaultTab="command" />} />
+                      <Route path="/health" element={<OpsHub defaultTab="health" />} />
+                      <Route path="*" element={<Navigate to="/" replace />} />
+                    </Routes>
+                  </Suspense>
+                </ErrorBoundary>
+              </main>
+              <footer className="footer-note">
+                <span>Nexus QuantOS v2.2.0 · Fail-Closed Quantitative Research, Multi-Asset OMS &amp; Terminal</span>
+                <span className="mono">FastAPI · DuckDB · SQLite WAL · Zero-CDN</span>
+              </footer>
+            </div>
           </div>
         </ToastProvider>
       </LocaleProvider>

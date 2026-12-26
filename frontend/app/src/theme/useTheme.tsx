@@ -1,8 +1,7 @@
 // ============================================================
-// Theme 切換 — 最小骨架，未來可擴充為多主題。
-// 預設偏好：深色（Nexus QuantOS 預設深色主題）。
-// 持久化：localStorage['twq-theme'] → 'dark' | 'light'
-// 系統偏好：prefers-color-scheme（僅在無 localStorage 時使用）
+// Theme System — Stripe Dashboard x Apple HIG Dual-Mode Support
+// Priority: ?theme=light|dark URL param > localStorage > prefers-color-scheme
+// Cross-tab synced via BroadcastChannel + storage events.
 // ============================================================
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 
@@ -25,6 +24,8 @@ const DASH_STORAGE_KEY = 'dash_theme';
 
 function initialTheme(): ThemeMode {
   try {
+    const q = new URLSearchParams(window.location.search).get('theme');
+    if (q === 'light' || q === 'dark') return q;
     const saved = (localStorage.getItem(STORAGE_KEY) || localStorage.getItem(DASH_STORAGE_KEY)) as ThemeMode | null;
     if (saved === 'dark' || saved === 'light') return saved;
   } catch { /* ignore */ }
@@ -55,7 +56,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     } catch { /* ignore */ }
   }, [theme]);
 
-  // 跨分頁與多螢幕視窗即時廣播同步 (BroadcastChannel + storage event)
   useEffect(() => {
     let bc: BroadcastChannel | null = null;
     try {
@@ -106,15 +106,21 @@ export function useTheme(): ThemeContextValue {
   return useContext(ThemeContext);
 }
 
-/** ECharts 顏色配置輔助函式：確保圖表在深淺色模式下皆具備優良可讀性與對比度 */
+/** ECharts adaptive palette aligned with Swiss Quant Ledger x Graphite Instrument */
 export function getChartThemeColors(theme: ThemeMode) {
   const isDark = theme === 'dark';
   return {
-    splitLine: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)',
-    axisLabel: isDark ? '#8b949e' : '#5a6270',
-    legendText: isDark ? '#c9d1d9' : '#23272e',
-    tooltipBg: isDark ? '#161b22' : '#ffffff',
-    tooltipBorder: isDark ? '#30363d' : '#e9eaed',
-    tooltipText: isDark ? '#ffffff' : '#14161a',
+    splitLine: isDark ? 'rgba(255, 255, 255, 0.068)' : 'rgba(18, 19, 22, 0.08)',
+    zeroLine: isDark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(18, 19, 22, 0.24)',
+    axisLabel: isDark ? '#8b93a3' : '#666b75',
+    legendText: isDark ? '#d4d8e0' : '#2a2d34',
+    tooltipBg: isDark ? 'rgba(17, 20, 25, 0.96)' : 'rgba(255, 255, 255, 0.98)',
+    tooltipBorder: isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(18, 19, 22, 0.14)',
+    tooltipText: isDark ? '#f2f3f5' : '#121316',
+    primaryLine: isDark ? '#e5a93b' : '#14161a',
+    benchmarkLine: isDark ? '#f06a6a' : '#c43030',
+    amberLine: isDark ? '#e5a93b' : '#9a6510',
+    defenseArea: isDark ? 'rgba(245, 158, 11, 0.08)' : 'rgba(161, 82, 6, 0.075)',
+    defenseText: isDark ? '#f59e0b' : '#a15206',
   };
 }

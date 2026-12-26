@@ -252,6 +252,7 @@ export const PerformanceSchema = z.object({
 export const ExecutionRecordSchema = z.object({
   stock_id: z.string(),
   date: z.string(),
+  exit_date: S,
   direction: N,
   period: S,
   price: NumOrStr,
@@ -266,6 +267,7 @@ export const ExecutionRecordSchema = z.object({
 }).transform((val) => ({
   stock_id: val.stock_id,
   date: val.date,
+  exit_date: val.exit_date ?? null,
   direction: val.direction ?? 1,
   period: val.period ?? 'short',
   price: val.price ?? val.entry_price ?? null,

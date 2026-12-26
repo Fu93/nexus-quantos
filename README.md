@@ -27,9 +27,11 @@ Zero-CDN, FDC3-linked multi-panel workspace combining candlestick/AVWAP charts, 
 ![Taiwan Bloomberg-Style 4-Tile Terminal](docs/assets/terminal_4tile_preview.png)
 
 ### 2. React 19 + TypeScript 5.8 + ECharts 5 Command Center (`/`)
-Zero-CDN, runtime Zod-validated, 100% bilingual (`[EN / 繁中]` & `?lang=en`) 6-hub institutional cockpit (`Overview`, `Signals`, `2K Chart Studio`, `Execution & Allocation` [BL vs HRP Lab, Global MarketSpec Friction Calculator, SHA-256 OMS Audit Journal], `Performance & Research` [4 sub-tabs], and `System Ops` [Command Center + System Health with ML Purged-CV Provenance & Schedules]):
+Zero-CDN, self-hosted `IBM Plex Sans / Mono` (`.woff2`), runtime Zod-validated, 100% bilingual (`EN | 繁中` & `?lang=en`) **Swiss Quant Ledger × Graphite Instrument** dual-mode cockpit featuring strict semantic color isolation (market direction vs. Amber Defense Cap vs. Vermilion Decay Guard vs. Steel-Blue SHA-256 integrity), persistent Left Workspace Sidebar, native `<dialog>` **`Ctrl K / ⌘K` Spotlight Command Palette**, re-based `30D/60D/120D` NAV charting, Risk Gate equation matrix, live OMS SHA-256 verification rail, and Light/Dark parity (`?theme=light|dark`):
 
-![Nexus QuantOS React 19 Command Center](docs/assets/command_center_preview.png)
+![Nexus QuantOS React 19 Command Center — Light Appearance (Swiss Quant Ledger)](docs/assets/command_center_preview.png)
+
+![Nexus QuantOS React 19 Command Center — Dark Appearance (Precision Graphite Instrument)](docs/assets/command_center_dark_preview.png)
 
 ### 3. Dual-Track 2K Quantitative Chart Studio (`core/chart_engine.py` · `/charts` · `<TICKER> 2K`)
 Integrated directly into both the React 19 Command Center (`/charts`) and Bloomberg Terminal Tile 1 (`2330 2K` `<GO>`), rendering `~2K High-DPI` 3-panel PNGs alongside 100% offline TradingView v5.2 interactive HTML5 dashboards:
@@ -190,7 +192,7 @@ cd frontend/app && npm test
 
 ```text
 nexus-quantos/
-├── app.py                   # FastAPI ASGI entrypoint (Nexus QuantOS API v2.1.0)
+├── app.py                   # FastAPI ASGI entrypoint (Nexus QuantOS API v2.2.0)
 ├── main.py                  # Unified `quantos` CLI entrypoint (32 subcommands incl. friction/hrp/oms-audit)
 ├── cron_runner.py           # Scheduled Taipei pipelines, heartbeats & WAL-safe SQLite backups
 ├── core/                    # Core engines (oms/, market_spec, hrp_optimizer, pit_engine, BL, DSR, chart_engine)

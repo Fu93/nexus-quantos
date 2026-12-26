@@ -245,6 +245,7 @@ export interface PerformanceData {
 export interface ExecutionRecord {
   stock_id: string;
   date: string;
+  exit_date?: string | null;
   direction?: number; // 1=多頭, -1=放空
   period?: string; // long | mid | short
   price: number | null;

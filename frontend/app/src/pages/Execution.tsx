@@ -56,11 +56,10 @@ function ExecutionRow({
         <span style={{ marginRight: 8 }}>{rec.stock_id}</span>
         <button
           type="button"
-          className="btn-secondary"
-          style={{ padding: '1px 6px', fontSize: 11 }}
+          className="row-ghost-btn"
           onClick={() => onOpenChart(rec.stock_id.trim().split(/\s+/)[0])}
         >
-          {tr('2K 圖', '2K Chart')}
+          {tr('2K ↗', '2K ↗')}
         </button>
       </td>
       <td>

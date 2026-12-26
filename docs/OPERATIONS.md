@@ -1,4 +1,4 @@
-# Nexus QuantOS v2.1.0 — Operations & Deployment Guide
+# Nexus QuantOS v2.2.0 — Operations & Deployment Guide
 
 ## 1. Zero-Install Interactive Preview
 
@@ -52,7 +52,7 @@ docker compose --profile demo up --build quantos-demo
 
 - **4-Tile Bloomberg Terminal**: `http://127.0.0.1:8501/terminal?token=your-secret-token`
 - **React 19 Command Center**: `http://127.0.0.1:8501/?token=your-secret-token` (English UI: `&lang=en`)
-- **Liveness Probe (Unauthenticated)**: `http://127.0.0.1:8501/health` (returns lightweight `{"status": "ok", "version": "2.1.0"}` for container healthchecks)
+- **Liveness Probe (Unauthenticated)**: `http://127.0.0.1:8501/health` (returns lightweight `{"status": "ok", "version": "2.2.0"}` for container healthchecks)
 - **Full Diagnostics (Authenticated)**: `http://127.0.0.1:8501/api/health` (requires `X-API-Token` when `QUANTOS_API_TOKEN` is set; reports `ml_model_provenance`, `data_health`, `pytest`, and `schedules`)
 - **Container Hardening**: Runs under `tini` PID 1 as non-root `quantos` (UID `10001`), read-only root-owned `/app` code & `/opt/venv` (writable only on `/app/data`, `/app/logs`, `/app/reports`, `/app/price_cache`), `cap_drop: [ALL]`, and `no-new-privileges:true`
 - **Scheduled Daily Scan Profile**: `docker compose --profile cron up --build daily-scan` (`docker/daily_cron.sh` propagates non-zero exit codes fail-closed on scan or backup failure)

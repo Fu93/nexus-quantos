@@ -7,6 +7,7 @@ import { ThemeProvider } from '../theme/useTheme';
 import { ToastProvider } from '../components/Toast';
 import StatusBar from '../components/StatusBar';
 import NavBar from '../components/NavBar';
+import CommandPalette, { OPEN_COMMAND_PALETTE_EVENT } from '../components/CommandPalette';
 import ApiTokenModal from '../components/ApiTokenModal';
 import Health from '../pages/Health';
 import Execution from '../pages/Execution';
@@ -254,19 +255,32 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
     window.localStorage.clear();
   });
 
-  it('renders StatusBar & NavBar with v2.1.0 version and English labels under ?lang=en', () => {
+  it('renders StatusBar & NavBar with v2.2.0 version and English labels under ?lang=en', () => {
     const { container } = renderEn(
       <>
         <StatusBar />
         <NavBar />
       </>,
     );
-    expect(screen.getByText('v2.1.0')).toBeTruthy();
+    expect(screen.getByText('v2.2.0')).toBeTruthy();
     expect(screen.getByText(/COMMAND CENTER/i)).toBeTruthy();
     expect(screen.getByText('TWSE: Red=Up')).toBeTruthy();
-    // Toggle button label '[繁中]' is expected; everything else in chrome is English
-    const textWithoutToggle = (container.textContent || '').replace('[繁中]', '');
+    // Segmented language control displays '繁中'; everything else in chrome is English
+    const textWithoutToggle = (container.textContent || '').replace('繁中', '');
     expect(textWithoutToggle).not.toMatch(/[\u4e00-\u9fff]/);
+  });
+
+  it('opens native <dialog> CommandPalette on quantos:open-command-palette event', async () => {
+    const { container } = renderEn(<CommandPalette />);
+    const dlg = container.querySelector('dialog.quantos-dialog');
+    expect(dlg).toBeTruthy();
+    act(() => {
+      window.dispatchEvent(new CustomEvent(OPEN_COMMAND_PALETTE_EVENT));
+    });
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText(/Search tickers/i)).toBeTruthy();
+      expect(screen.getByText(/2K Chart Studio/i)).toBeTruthy();
+    });
   });
 
   it('renders Overview, Signals MACD Radar, and ChartStudio cleanly in English (?lang=en)', async () => {

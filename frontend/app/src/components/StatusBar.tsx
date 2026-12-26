@@ -1,30 +1,54 @@
 import { useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useData, useTrustState } from '../store/DataProvider';
-import { useTheme } from '../theme/useTheme';
 import { useLocale } from '../i18n/useLocale';
 import { useToast } from './Toast';
+import { IconRefresh, IconShield } from './Icons';
 
-// 大盤 regime 燈號輔助（台股語義：多頭紅燈、空頭綠燈）
-function regimeMeta(regime: string, t: (zh: string, en: string) => string): { dot: string; label: string } {
-  if (regime === 'bull') return { dot: 'on-gain', label: t('大盤：偏多', 'Regime: Bull') };
-  if (regime === 'bear') return { dot: 'on-loss', label: t('大盤：偏空 (斷路器)', 'Regime: Bear (CB)') };
-  return { dot: 'on-warn', label: t('大盤：中性', 'Regime: Neutral') };
+function routeTitle(pathname: string, t: (zh: string, en: string) => string): string {
+  if (pathname === '/' || pathname === '') return t('戰情總覽', 'Executive Overview');
+  if (pathname.startsWith('/signals')) return t('訊號中心', 'Signal Intelligence');
+  if (pathname.startsWith('/charts')) return t('2K 量化生圖工作坊', '2K Chart Studio');
+  if (pathname.startsWith('/execution')) return t('執行與配置實驗室', 'Execution & Allocation');
+  if (
+    pathname.startsWith('/research') ||
+    pathname.startsWith('/performance') ||
+    pathname.startsWith('/strat-health') ||
+    pathname.startsWith('/walkforward') ||
+    pathname.startsWith('/factors')
+  ) {
+    return t('績效與量化研究', 'Performance & Research');
+  }
+  return t('系統維運與健康監控', 'System Operations');
 }
 
+function regimeBadge(
+  regime: string,
+  t: (zh: string, en: string) => string,
+): { cls: string; dot: string; label: string; isDefense?: boolean } {
+  if (regime === 'bull') return { cls: 'is-gain', dot: 'on-gain', label: t('多頭格局 · 100%', 'Bull Regime · 100%') };
+  if (regime === 'bear') {
+    return {
+      cls: 'is-defense',
+      dot: 'on-defense',
+      label: t('空頭防禦 CB · 0% 上限', 'Bear Defense CB · 0% Cap'),
+      isDefense: true,
+    };
+  }
+  return { cls: 'is-warn', dot: 'on-warn', label: t('中性整理 · 50%', 'Neutral Regime · 50%') };
+}
+
+/**
+ * Quiet 50px Editorial Workspace Topbar with strict semantic channel separation.
+ * Market direction (Crimson/Jade) is isolated from Risk Defense (Amber+Shield) & System Health (Steel Blue).
+ */
 export default function StatusBar() {
+  const { pathname } = useLocation();
   const { data, refresh } = useData();
   const { ok, unknown, problems, demoMode } = useTrustState();
-  const { isEn, toggleLang, t } = useLocale();
-
-  const regime = data.overview?.regime?.regime ?? 'loading';
-  const rm =
-    regime === 'loading'
-      ? { dot: 'on-warn', label: t('大盤：載入中', 'Regime: Loading') }
-      : regimeMeta(regime, t);
-  const { theme, toggle } = useTheme();
+  const { isEn, t } = useLocale();
   const toast = useToast();
 
-  // 手動刷新狀態：idle → spinning → done → idle
   const [refreshState, setRefreshState] = useState<'idle' | 'spinning' | 'done'>('idle');
 
   const handleRefresh = async () => {
@@ -34,7 +58,7 @@ export default function StatusBar() {
       const res = await refresh();
       if (res.succeededCount > 0) {
         setRefreshState('done');
-        toast.success(t('資料已更新', 'Data refreshed'));
+        toast.success(t('資料已更新', 'Telemetry refreshed'));
         setTimeout(() => setRefreshState('idle'), 1500);
       } else {
         setRefreshState('idle');
@@ -46,106 +70,82 @@ export default function StatusBar() {
     }
   };
 
-  // 只有真的取得資料才顯示時間；曾嘗試但全數失敗 → 未取得。
+  const regime = data.overview?.regime?.regime ?? 'loading';
+  const rm =
+    regime === 'loading'
+      ? { cls: 'is-warn', dot: 'on-warn', label: t('載入中', 'Loading'), isDefense: false }
+      : regimeBadge(regime, t);
+
   const hasUpdate = data.lastUpdated != null;
   const attempted = data.succeededCount > 0 || data.failedEndpoints.length > 0;
-  const updateLabel = hasUpdate
-    ? `${data.lastUpdated!.toLocaleDateString('sv-SE')} ${data.lastUpdated!.toTimeString().split(' ')[0]}`
+  const updateTime = hasUpdate
+    ? data.lastUpdated!.toTimeString().split(' ')[0]
     : attempted
       ? t('未取得', 'Unavailable')
-      : t('載入中...', 'Loading...');
+      : '...';
+
+  const healthPillClass = demoMode.isDemo && ok ? 'is-info' : unknown ? 'is-warn' : ok ? 'is-ok' : 'is-crit';
+  const healthDotClass = demoMode.isDemo && ok ? 'on-info' : unknown ? 'on-warn' : ok ? 'on-ok' : 'on-crit';
 
   return (
-    <div className="statusbar">
-      <div className="statusbar-left">
-        <div className="brand">
-          <span className="mark" />
-          {t('NEXUS QUANTOS · 戰情室', 'NEXUS QUANTOS · COMMAND CENTER')}
-        </div>
-        <div className="meta-item meta-hide-mobile">
-          <span className="k">{t('版本', 'VER')}</span>
-          <span className="v">v2.1.0</span>
-        </div>
-        <div className="meta-item">
-          <span className="k">{t('最近更新', 'UPDATED')}</span>
-          <span className="v">{updateLabel}</span>
-        </div>
-      </div>
-      <div className="lights" role="status" aria-label={t('系統狀態指示燈', 'System Status Indicators')}>
-        <div
-          className="light"
-          title={
-            demoMode.isDemo
-              ? t(
-                  `官方凍結示範快照 (基準日 ${demoMode.asOfDate ?? 'FROZEN'}) · 內部完整性：${ok ? '正常' : problems.join('；')}`,
-                  `Frozen Official Demo Snapshot (as of ${demoMode.asOfDate ?? 'FROZEN'}) · Integrity: ${ok ? 'OK' : problems.join('; ')}`,
-                )
-              : unknown
-                ? t(`系統健康：未知（${problems.join('；')}）`, `Health: Unknown (${problems.join('; ')})`)
-                : t(
-                    `系統健康：${ok ? '正常' : `需注意（${problems.join('；')}）`}`,
-                    `Health: ${ok ? 'OK' : `Attention (${problems.join('; ')})`}`,
-                  )
-          }
-        >
+    <header className="workspace-topbar">
+      <div className="topbar-left">
+        <span className="topbar-title">{routeTitle(pathname, t)}</span>
+        {demoMode.isDemo && ok && (
           <span
-            className={`dot ${unknown ? 'on-warn' : ok ? 'on-ok' : 'on-crit'}`}
-            style={demoMode.isDemo && ok ? { background: '#38bdf8', boxShadow: '0 0 8px rgba(56,189,248,0.55)' } : undefined}
-            aria-hidden="true"
-          />
-          <span className="label">
-            {demoMode.isDemo && ok
-              ? t(`示範快照 ${demoMode.asOfDate ?? ''}`, `Demo ${demoMode.asOfDate ?? ''}`).trim()
-              : t(
-                  `系統健康 ${unknown ? '未知' : ok ? '正常' : '注意'}`,
-                  `Health ${unknown ? 'Unknown' : ok ? 'OK' : 'Alert'}`,
-                )}
-          </span>
-        </div>
-        <div className="light" title={rm.label}>
-          <span className={`dot ${rm.dot}`} aria-hidden="true" />
-          <span className="label">{rm.label}</span>
-        </div>
-        {isEn && (
-          <div
-            className="light meta-hide-mobile"
-            title="Taiwan equity convention: Red indicates positive gains, Green indicates losses"
+            className="inline-meta-tag"
+            title={t(
+              `官方凍結示範快照（真實 TWSE 歷史日線，基準日 ${demoMode.asOfDate ?? 'FROZEN'}）`,
+              `Frozen authentic TWSE historical snapshot (as of ${demoMode.asOfDate ?? 'FROZEN'})`,
+            )}
           >
-            <span className="label mono" style={{ fontSize: 10, opacity: 0.8 }}>TWSE: Red=Up</span>
-          </div>
+            <span className="dot on-info" aria-hidden="true" />
+            {t(`示範快照 · ${demoMode.asOfDate ?? 'FROZEN'}`, `Snapshot · ${demoMode.asOfDate ?? 'FROZEN'}`)}
+          </span>
         )}
+      </div>
+
+      <div className="topbar-right" role="status" aria-label={t('即時遙測狀態', 'Live Telemetry Status')}>
+        {!demoMode.isDemo && (
+          <span className={`status-pill ${healthPillClass}`} title={problems.join('; ') || 'OK'}>
+            <span className={`dot ${healthDotClass}`} aria-hidden="true" />
+            {t(
+              `系統 ${unknown ? '未知' : ok ? '正常' : '注意'}`,
+              `Health ${unknown ? 'Unknown' : ok ? 'OK' : 'Alert'}`,
+            )}
+          </span>
+        )}
+
+        <span className={`status-pill ${rm.cls}`}>
+          {rm.isDefense ? <IconShield size={12.5} /> : <span className={`dot ${rm.dot}`} aria-hidden="true" />}
+          {rm.label}
+        </span>
+
+        {isEn && (
+          <>
+            <span
+              className="meta-caption meta-hide-mobile"
+              title="Taiwan equity convention: Red indicates positive gains, Jade Green indicates losses"
+            >
+              TWSE: Red=Up
+            </span>
+            <span className="topbar-sep meta-hide-mobile" aria-hidden="true" />
+          </>
+        )}
+
+        <span className="meta-caption meta-hide-mobile">{updateTime}</span>
+
         <button
-          className={`light refresh-btn refresh-${refreshState}`}
+          type="button"
+          className={`icon-btn refresh-${refreshState}`}
           onClick={handleRefresh}
           aria-label={t('手動刷新資料', 'Refresh Data')}
-          title={refreshState === 'done' ? t('已更新', 'Updated') : t('手動刷新資料', 'Refresh Data')}
           disabled={refreshState === 'spinning'}
         >
-          <span className="refresh-icon" aria-hidden="true">⟳</span>
-          <span className="label">{refreshState === 'done' ? t('已更新', 'Done') : t('刷新', 'Refresh')}</span>
-        </button>
-        <button
-          className="light theme-toggle"
-          onClick={toggleLang}
-          aria-label={isEn ? 'Switch to Traditional Chinese' : '切換為英文介面'}
-          title={isEn ? 'Switch to Traditional Chinese (繁體中文)' : 'Switch to English UI'}
-        >
-          <span className="label mono">{isEn ? '[繁中]' : '[EN]'}</span>
-        </button>
-        <button
-          className="light theme-toggle"
-          onClick={toggle}
-          aria-label={t(
-            `切換主題，目前為${theme === 'dark' ? '深色模式' : '淺色模式'}`,
-            `Toggle theme (current: ${theme})`,
-          )}
-          title={t(`切換為${theme === 'dark' ? '淺色' : '深色'}主題`, `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`)}
-        >
-          <span className="label mono">
-            {theme === 'dark' ? t('[切換淺色]', '[Light]') : t('[切換深色]', '[Dark]')}
-          </span>
+          <IconRefresh size={13} />
+          <span className="meta-hide-mobile">{refreshState === 'done' ? t('已同步', 'Synced') : t('同步', 'Sync')}</span>
         </button>
       </div>
-    </div>
+    </header>
   );
 }

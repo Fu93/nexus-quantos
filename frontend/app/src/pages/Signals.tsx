@@ -151,15 +151,14 @@ function SignalRow({
                 <div style={{ marginTop: 10, display: 'flex', justifyContent: 'flex-end' }}>
                   <button
                     type="button"
-                    className="btn-secondary"
-                    style={{ padding: '4px 10px', fontSize: 12 }}
+                    className="row-ghost-btn"
                     onClick={(e) => {
                       e.stopPropagation();
                       const cleanCode = sig.stock_id.trim().split(/\s+/)[0];
                       onOpenChart(cleanCode);
                     }}
                   >
-                    {t('產出 2K 量化圖', 'Render 2K Chart')}
+                    {t('2K 圖 ↗', '2K ↗')}
                   </button>
                 </div>
               </div>
@@ -332,7 +331,7 @@ export default function Signals() {
         <div className="card" style={{ marginBottom: '1.25rem', border: '1px solid var(--line)', background: 'var(--bg-raised)', padding: '1rem' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              <span style={{ display: 'inline-block', width: '8px', height: '8px', borderRadius: '50%', background: 'var(--amber, #f59e0b)', boxShadow: '0 0 8px #f59e0b' }} />
+              <span style={{ display: 'inline-block', width: '7px', height: '7px', borderRadius: '50%', background: 'var(--brand)' }} />
               <strong style={{ fontSize: '0.95rem', letterSpacing: '0.05em' }}>
                 {t('MACD 關鍵 K 線待突破雷達 (SIGNAL_PENDING)', 'MACD Key-Bar Breakout Radar (SIGNAL_PENDING)')}
               </strong>
@@ -379,28 +378,28 @@ export default function Signals() {
                   </div>
 
                   {/* 關鍵K高低點區間 */}
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', background: 'rgba(255, 255, 255, 0.04)', padding: '4px 8px', borderRadius: '4px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', background: 'var(--bg-raised)', border: '1px solid var(--line-soft)', padding: '4px 8px', borderRadius: '4px' }}>
                     <span>{t('關鍵K低', 'Key Low')}: <strong className="mono" style={{ color: 'var(--text-dim)' }}>{m.key_low}</strong></span>
-                    <span>{t('關鍵K高', 'Key High')}: <strong className="mono" style={{ color: 'var(--cyan, #38bdf8)' }}>{m.key_high || m.entry_trigger}</strong></span>
+                    <span>{t('關鍵K高', 'Key High')}: <strong className="mono" style={{ color: 'var(--sys-nominal)' }}>{m.key_high || m.entry_trigger}</strong></span>
                     {m.atr && <span>ATR: <strong className="mono">{m.atr}</strong></span>}
                   </div>
 
                   {/* 觸發價與防守價 */}
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem' }}>
-                    <span style={{ color: 'var(--amber, #f59e0b)' }}>{t('攻擊觸發', 'Trigger')}: <strong className="mono">{m.entry_trigger}</strong></span>
-                    <span style={{ color: 'var(--crit)' }}>{t('防守停損', 'Stop Loss')}: <strong className="mono">{m.stop_price}</strong></span>
+                    <span style={{ color: 'var(--brand)' }}>{t('攻擊觸發', 'Trigger')}: <strong className="mono">{m.entry_trigger}</strong></span>
+                    <span style={{ color: 'var(--sys-alert)' }}>{t('防守停損', 'Stop Loss')}: <strong className="mono">{m.stop_price}</strong></span>
                   </div>
 
                   {/* 1.5R 與 2.5R 階梯出場 */}
                   {(tp1 || tp2) && (
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', color: 'var(--text-dim)' }}>
-                      {tp1 && <span>TP1 (1.5R): <strong className="mono" style={{ color: 'var(--green, #22c55e)' }}>{tp1}</strong></span>}
-                      {tp2 && <span>TP2 (2.5R): <strong className="mono" style={{ color: 'var(--green, #22c55e)' }}>{tp2}</strong></span>}
+                      {tp1 && <span>TP1 (1.5R): <strong className="mono" style={{ color: 'var(--gain)' }}>{tp1}</strong></span>}
+                      {tp2 && <span>TP2 (2.5R): <strong className="mono" style={{ color: 'var(--gain)' }}>{tp2}</strong></span>}
                     </div>
                   )}
 
                   {/* 零股部位尺寸建議 */}
-                  <div style={{ fontSize: '0.8rem', color: 'var(--cyan, #38bdf8)', borderTop: '1px dashed rgba(255, 255, 255, 0.08)', paddingTop: '4px', display: 'flex', justifyContent: 'space-between' }}>
+                  <div style={{ fontSize: '0.8rem', color: 'var(--sys-nominal)', borderTop: '1px solid var(--line-soft)', paddingTop: '5px', display: 'flex', justifyContent: 'space-between' }}>
                     <span>{t('建議部位 (0.5% 風險):', 'Suggested Size (0.5% Risk):')}</span>
                     <strong className="mono">
                       {suggestedShares > 0
@@ -415,14 +414,8 @@ export default function Signals() {
                       {m.active_strategies.map((st) => (
                         <span
                           key={st}
-                          style={{
-                            fontSize: '0.68rem',
-                            padding: '1px 6px',
-                            borderRadius: '3px',
-                            background: 'rgba(56, 189, 248, 0.15)',
-                            color: 'var(--cyan, #38bdf8)',
-                            border: '1px solid rgba(56, 189, 248, 0.3)'
-                          }}
+                          className="badge nominal"
+                          style={{ fontSize: '0.68rem' }}
                         >
                           {st.replace('_V1', '')}
                         </span>
@@ -431,24 +424,15 @@ export default function Signals() {
                     <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
                       <button
                         type="button"
+                        className="row-ghost-btn"
                         onClick={() => navigate(`/charts?symbol=${encodeURIComponent(m.code || m.symbol.split(' ')[0])}`)}
-                        style={{
-                          fontSize: '0.75rem',
-                          padding: '3px 8px',
-                          borderRadius: '4px',
-                          background: 'rgba(245, 158, 11, 0.16)',
-                          color: 'var(--amber, #f59e0b)',
-                          border: '1px solid rgba(245, 158, 11, 0.4)',
-                          cursor: 'pointer',
-                          fontWeight: 600,
-                          whiteSpace: 'nowrap',
-                        }}
                       >
-                        {t('2K 圖表', '2K Chart')}
+                        {t('2K ↗', '2K ↗')}
                       </button>
                       {suggestedShares > 0 && (
                         <button
                           type="button"
+                          className="btn-primary"
                           onClick={() => {
                             setOrderStatus(null);
                             setOrderModal({
@@ -459,17 +443,7 @@ export default function Signals() {
                               stop: stop,
                             });
                           }}
-                          style={{
-                            fontSize: '0.75rem',
-                            padding: '3px 8px',
-                            borderRadius: '4px',
-                            background: 'var(--blue, #2563eb)',
-                            color: '#fff',
-                            border: 'none',
-                            cursor: 'pointer',
-                            fontWeight: 500,
-                            whiteSpace: 'nowrap'
-                          }}
+                          style={{ fontSize: '0.74rem', padding: '3px 9px', minBlockSize: '26px' }}
                         >
                           {t('一鍵轉委託', 'Stage Order')}
                         </button>
@@ -534,15 +508,15 @@ export default function Signals() {
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span style={{ color: 'var(--text-dim)' }}>{t('買進觸發價 (LMT)：', 'Limit Entry Price:')}</span>
-                <strong className="mono" style={{ color: 'var(--amber, #f59e0b)' }}>{orderModal.price} {t('元', 'TWD')}</strong>
+                <strong className="mono" style={{ color: 'var(--brand)' }}>{orderModal.price} {t('元', 'TWD')}</strong>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span style={{ color: 'var(--text-dim)' }}>{t('防守停損價：', 'Stop Loss:')}</span>
-                <strong className="mono" style={{ color: 'var(--crit)' }}>{orderModal.stop} {t('元', 'TWD')}</strong>
+                <strong className="mono" style={{ color: 'var(--sys-alert)' }}>{orderModal.stop} {t('元', 'TWD')}</strong>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span style={{ color: 'var(--text-dim)' }}>{t('預算部位 (0.5% 風險)：', 'Position Size (0.5% Risk):')}</span>
-                <strong className="mono" style={{ color: 'var(--cyan, #38bdf8)' }}>{orderModal.shares.toLocaleString()} {t('股', 'sh')}</strong>
+                <strong className="mono" style={{ color: 'var(--sys-nominal)' }}>{orderModal.shares.toLocaleString()} {t('股', 'sh')}</strong>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span style={{ color: 'var(--text-dim)' }}>{t('預估名目金額：', 'Estimated Notional:')}</span>
@@ -612,12 +586,6 @@ export default function Signals() {
                 style={{
                   padding: '6px 16px',
                   fontSize: '0.85rem',
-                  background: 'var(--blue, #2563eb)',
-                  color: '#fff',
-                  border: 'none',
-                  borderRadius: '4px',
-                  cursor: orderSubmitting ? 'not-allowed' : 'pointer',
-                  fontWeight: 600,
                 }}
               >
                 {orderSubmitting ? t('送單中...', 'Submitting...') : t('確認委託', 'Confirm Order')}

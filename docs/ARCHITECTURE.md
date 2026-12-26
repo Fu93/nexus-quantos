@@ -1,4 +1,4 @@
-# Nexus QuantOS v2.1.0 — System Architecture
+# Nexus QuantOS v2.2.0 — System Architecture
 
 ## 1. Design Philosophy
 

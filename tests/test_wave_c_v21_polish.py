@@ -26,18 +26,18 @@ def test_version_parity_v21():
     from fastapi.testclient import TestClient
     import app as app_mod
 
-    assert APP_VERSION == "2.1.0"
+    assert APP_VERSION == "2.2.0"
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["version"] == "2.1.0"
+    assert pyproject["project"]["version"] == "2.2.0"
     pkg = json.loads((REPO_ROOT / "frontend" / "app" / "package.json").read_text(encoding="utf-8"))
-    assert pkg["version"] == "2.1.0"
+    assert pkg["version"] == "2.2.0"
 
     client = TestClient(app_mod.app)
     resp = client.get("/health")
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ok"
-    assert body["version"] == "2.1.0"
+    assert body["version"] == "2.2.0"
 
 
 def test_runtime_guard_supports_py312_and_py313(monkeypatch):

@@ -29,7 +29,7 @@ import time
 import uuid
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 
 DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB
 DEFAULT_RATE_LIMIT_RPM = 120

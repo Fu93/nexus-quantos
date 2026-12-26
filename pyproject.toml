@@ -1,6 +1,6 @@
 [project]
 name = "nexus-quantos"
-version = "2.1.0"
+version = "2.2.0"
 description = "Market-Agnostic, Fail-Closed Quantitative Research, Multi-Asset OMS & Institutional Terminal Platform"
 requires-python = ">=3.12"
 readme = "README.md"
