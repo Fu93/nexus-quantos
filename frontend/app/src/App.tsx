@@ -5,6 +5,7 @@ import NavBar from './components/NavBar';
 import { ThemeProvider } from './theme/useTheme';
 import { LocaleProvider, useLocale } from './i18n/useLocale';
 import { ToastProvider } from './components/Toast';
+import ApiTokenModal from './components/ApiTokenModal';
 import ErrorBoundary from './components/ErrorBoundary';
 // 首頁保持 eager：首屏立即渲染，避免等待 chunk 下載
 import Overview from './pages/Overview';
@@ -28,6 +29,7 @@ export default function App() {
         <ToastProvider>
           <StatusBar />
           <NavBar />
+          <ApiTokenModal />
           <ErrorBoundary>
             <Suspense fallback={<PageLoader />}>
               <Routes>
@@ -49,7 +51,7 @@ export default function App() {
             </Suspense>
           </ErrorBoundary>
           <div className="footer-note">
-            Nexus QuantOS v2.0.0 · Fail-Closed Quantitative Research, OMS &amp; Terminal · Powered by FastAPI + DuckDB + SQLite
+            Nexus QuantOS v2.1.0 · Fail-Closed Quantitative Research, OMS &amp; Terminal · Powered by FastAPI + DuckDB + SQLite
           </div>
         </ToastProvider>
       </LocaleProvider>

@@ -23,7 +23,7 @@ const LOOKBACK_OPTIONS = [90, 120, 180, 260] as const;
 export default function ChartStudio() {
   const { data } = useData();
   const { theme } = useTheme();
-  const { t } = useLocale();
+  const { lang, t } = useLocale();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialSym = (searchParams.get('symbol') || '2330').trim().split(/\s+/)[0] || '2330';
 
@@ -95,13 +95,18 @@ export default function ChartStudio() {
       setErrorMsg(null);
 
       try {
-        const m = await api.chartMeta(clean, targetDays, targetDark, forceRefresh);
+        const m = await api.chartMeta(clean, targetDays, targetDark, forceRefresh, lang);
         if (!m) {
           revokeBlobs();
           setPngUrl(null);
           setHtmlUrl(null);
           setMeta(null);
-          setErrorMsg('後端 2K 圖表引擎連線逾時或未回應，請確認 API 服務狀態。');
+          setErrorMsg(
+            t(
+              '後端 2K 圖表引擎連線逾時或未回應，請確認 API 服務狀態。',
+              '2K Chart Engine request timed out or failed; verify the FastAPI backend is running.',
+            ),
+          );
           return;
         }
 
@@ -115,11 +120,12 @@ export default function ChartStudio() {
 
         revokeBlobs();
         const darkQ = targetDark ? 'true' : 'false';
+        const langQ = encodeURIComponent(lang);
         const cacheBust = Date.now();
         const [pngBlob, htmlBlob] = await Promise.all([
-          api.fetchChartBlob(`/api/terminal/chart/${encodeURIComponent(clean)}?days=${targetDays}&dark=${darkQ}&format=png&_=${cacheBust}`),
+          api.fetchChartBlob(`/api/terminal/chart/${encodeURIComponent(clean)}?days=${targetDays}&dark=${darkQ}&lang=${langQ}&format=png&_=${cacheBust}`),
           m.html_available
-            ? api.fetchChartBlob(`/api/terminal/chart/${encodeURIComponent(clean)}?days=${targetDays}&dark=${darkQ}&format=html&_=${cacheBust}`)
+            ? api.fetchChartBlob(`/api/terminal/chart/${encodeURIComponent(clean)}?days=${targetDays}&dark=${darkQ}&lang=${langQ}&format=html&_=${cacheBust}`)
             : Promise.resolve(null),
         ]);
 
@@ -132,7 +138,7 @@ export default function ChartStudio() {
         setLoading(false);
       }
     },
-    [revokeBlobs],
+    [revokeBlobs, lang, t],
   );
 
   useEffect(() => {
@@ -330,15 +336,21 @@ export default function ChartStudio() {
         {loading ? (
           <div style={{ padding: '80px 24px', textAlign: 'center', color: 'var(--text-mid)' }}>
             <div className="mono" style={{ fontSize: 14, fontWeight: 600, marginBottom: 8, color: 'var(--text-bright)' }}>
-              [RENDERING] 正在執行 UnifiedAssetEngine 決策卡分析與 2K 三面板繪製 ({activeCode} · {days}日K)...
+              {t(
+                `[RENDERING] 正在執行 UnifiedAssetEngine 決策卡分析與 2K 三面板繪製 (${activeCode} · ${days}日K)...`,
+                `[RENDERING] Running UnifiedAssetEngine decision analysis & 2K 3-panel render (${activeCode} · ${days}D)...`,
+              )}
             </div>
             <div style={{ fontSize: 12.5, color: 'var(--text-dim)' }}>
-              涵蓋：主圖 K 線 + MA20/60/120 + SMC 缺口 + PE 估值河流 + Volume Profile POC + 五重共振進出場計畫 + MACD/RSI
+              {t(
+                '涵蓋：主圖 K 線 + MA20/60/120 + SMC 缺口 + PE 估值河流 + Volume Profile POC + 五重共振進出場計畫 + MACD/RSI',
+                'Layers: Candlesticks + MA20/60/120 + SMC FVG + PE Valuation River + Volume Profile POC + Risk-Bounded Trade Plan + MACD/RSI',
+              )}
             </div>
           </div>
         ) : errorMsg ? (
           <div style={{ padding: '48px 24px' }}>
-            <EmptyState icon="[ERROR]" title="2K 生圖服務通訊異常" description={errorMsg} />
+            <EmptyState icon="[ERROR]" title={t('2K 生圖服務通訊異常', '2K Chart Service Communication Error')} description={errorMsg} />
           </div>
         ) : meta && !meta.available ? (
           <div style={{ padding: '48px 24px' }}>
@@ -346,13 +358,19 @@ export default function ChartStudio() {
               icon="[FAIL-CLOSED]"
               title={
                 meta.reason === 'SYMBOL_NOT_IDENTIFIED'
-                  ? `查無證券代碼「${activeCode}」`
-                  : `標的「${activeCode}」尚無可用歷史 K 線資料`
+                  ? t(`查無證券代碼「${activeCode}」`, `Unrecognized Symbol "${activeCode}"`)
+                  : t(`標的「${activeCode}」尚無可用歷史 K 線資料`, `No Historical OHLCV Data for "${activeCode}"`)
               }
               description={
                 meta.reason === 'SYMBOL_NOT_IDENTIFIED'
-                  ? '該代碼不在台灣上市櫃證券主檔 (SecuritiesMaster) 或核准指數別名內，系統拒絕捏造圖表。'
-                  : `原因代碼：${meta.reason || 'NO_MARKET_DATA_FOR_CHART'}。系統嚴格恪守 Zero-Fake 原則，未載入真實 OHLCV 行情前絕不生成模擬或佔位假圖。`
+                  ? t(
+                      '該代碼不在台灣上市櫃證券主檔 (SecuritiesMaster) 或核准指數別名內，系統拒絕捏造圖表。',
+                      'This symbol is absent from SecuritiesMaster and approved index aliases; chart generation refused (fail-closed).',
+                    )
+                  : t(
+                      `原因代碼：${meta.reason || 'NO_MARKET_DATA_FOR_CHART'}。系統嚴格恪守 Zero-Fake 原則，未載入真實 OHLCV 行情前絕不生成模擬或佔位假圖。`,
+                      `Reason: ${meta.reason || 'NO_MARKET_DATA_FOR_CHART'}. Zero-Fake policy active: no synthetic or placeholder chart will be rendered without real OHLCV bars.`,
+                    )
               }
             />
           </div>
@@ -369,7 +387,7 @@ export default function ChartStudio() {
               src={pngUrl}
               alt={`${activeCode} 2K Institutional Quant Chart`}
               onClick={() => setLightboxOpen(true)}
-              title="點擊放大檢視 2K 原生解析度"
+              title={t('點擊放大檢視 2K 原生解析度', 'Click to inspect native 2K resolution')}
               style={{
                 maxWidth: '100%',
                 height: 'auto',

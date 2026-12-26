@@ -3,6 +3,11 @@ services:
     build: .
     image: nexus-quantos:local
     container_name: quantos_web_server
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     ports:
       - "127.0.0.1:8501:8501"
     volumes:
@@ -28,11 +33,17 @@ services:
     build: .
     image: nexus-quantos:local
     container_name: quantos_demo_server
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     ports:
       - "127.0.0.1:8501:8501"
     environment:
       - TZ=Asia/Taipei
       - PYTHONUNBUFFERED=1
+      - QUANTOS_STRATEGY_DB_PATH=/app/data/strategy.db
       - QUANTOS_API_TOKEN=${QUANTOS_API_TOKEN:?Set QUANTOS_API_TOKEN before starting}
     command: sh -c "python scripts/seed_demo_snapshot.py && exec python main.py serve --host 0.0.0.0 --port 8501"
     profiles:
@@ -49,6 +60,11 @@ services:
     build: .
     image: nexus-quantos:local
     container_name: quantos_daily_scan
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     volumes:
       - quantos-data:/app/data
       - quantos-logs:/app/logs

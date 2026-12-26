@@ -1,4 +1,4 @@
-# Nexus QuantOS v2.0.0 — Operations & Deployment Guide
+# Nexus QuantOS v2.1.0 — Operations & Deployment Guide
 
 ## 1. Zero-Install Interactive Preview
 
@@ -18,13 +18,18 @@ pip install -e ".[web,dev]"
 # Verify all 7 institutional pillars offline (no server or DB required)
 python examples/quickstart_flagship_tour.py
 
-# Optional: test & build the React 19 Command Center SPA (output -> frontend/dist)
+# Required on a fresh clone (frontend/dist is gitignored): test & build React 19 SPA
 cd frontend/app && npm ci && npm test && npm run build && cd ../..
 
 # Start API + 4-Tile Terminal + React 19 SPA on port 8501 (matches Docker)
 quantos serve --host 127.0.0.1 --port 8501
 # Or directly:
 python main.py serve --host 127.0.0.1 --port 8501
+
+# Standalone institutional CLI utilities
+quantos friction --market LSE --side BUY --price 25 --shares 4000
+quantos hrp --symbols 2330,2454,2317,2382 --days 120 --max-weight 0.30
+quantos oms-audit
 ```
 
 ---
@@ -47,7 +52,9 @@ docker compose --profile demo up --build quantos-demo
 
 - **4-Tile Bloomberg Terminal**: `http://127.0.0.1:8501/terminal?token=your-secret-token`
 - **React 19 Command Center**: `http://127.0.0.1:8501/?token=your-secret-token` (English UI: `&lang=en`)
-- **Health Probe**: `http://127.0.0.1:8501/health` (reports `version: "2.0.0"`, `ml_model_provenance`, and `data_health`)
+- **Liveness Probe (Unauthenticated)**: `http://127.0.0.1:8501/health` (returns lightweight `{"status": "ok", "version": "2.1.0"}` for container healthchecks)
+- **Full Diagnostics (Authenticated)**: `http://127.0.0.1:8501/api/health` (requires `X-API-Token` when `QUANTOS_API_TOKEN` is set; reports `ml_model_provenance`, `data_health`, `pytest`, and `schedules`)
+- **Container Hardening**: Runs under `tini` PID 1 as non-root `quantos` (UID `10001`), read-only root-owned `/app` code & `/opt/venv` (writable only on `/app/data`, `/app/logs`, `/app/reports`, `/app/price_cache`), `cap_drop: [ALL]`, and `no-new-privileges:true`
 - **Scheduled Daily Scan Profile**: `docker compose --profile cron up --build daily-scan` (`docker/daily_cron.sh` propagates non-zero exit codes fail-closed on scan or backup failure)
 - **Container CLI**: `docker run --rm nexus-quantos:local quantos --help`
 
@@ -61,7 +68,8 @@ Copy `.env.example` to `.env`. Key runtime controls:
 |---|---|---|
 | `QUANTOS_API_TOKEN` | Required if binding non-loopback (`0.0.0.0`) | Bearer / `X-API-Token` authentication for `/api/*`, `/decision`, `/media/charts/*`, `/reports/*`, `/docs`, and WebSocket endpoints |
 | `QUANTOS_STRATEGY_DB_PATH` | Optional (set to `/app/data/strategy.db` in Docker Compose) | Overrides SQLite `strategy.db` (and sibling `strategy_factor.duckdb`) path for persistent container volume storage |
-| `QUANTOS_CORS_ORIGINS` | Optional | Comma-separated explicit CORS origin allowlist (default: localhost loopback origins) |
+| `QUANTOS_OMS_JOURNAL_PATH` | Optional | Overrides the append-only SHA-256 OMS audit journal JSONL path (`data/oms_audit_journal.jsonl` by default) |
+| `QUANTOS_CORS_ORIGINS` | Optional | Comma-separated explicit CORS origin allowlist (default: localhost loopback origins; also enforces WebSocket Origin CSWSH check) |
 | `TZ` | Recommended (`Asia/Taipei`) | Aligns scheduled logs & terminal clock with TWSE/TAIFEX trading hours |
 | `LINE_CHANNEL_ID` / `LINE_CHANNEL_SECRET` / `LINE_USER_ID` | Optional | LINE push notifications via `cron_runner.py` |
 

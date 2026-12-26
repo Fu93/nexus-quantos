@@ -46,7 +46,10 @@ function ExecutionRow({
         : rec.period === 'short'
           ? tr('短線', 'Short')
           : '';
-  const slipDisplay = rec.slip_pct === 'OPEN' ? tr('未平倉', 'Open') : rec.slip_pct;
+  const slipDisplay =
+    rec.slip_pct === 'OPEN' || rec.slip_pct === '未平倉'
+      ? tr('未平倉', 'Open')
+      : rec.slip_pct;
   return (
     <tr>
       <td className="ticker">

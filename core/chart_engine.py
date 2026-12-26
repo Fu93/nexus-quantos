@@ -70,6 +70,54 @@ def clean_txt(s: str) -> str:
     return clean.replace('↳', '->').replace('*', '*').replace('[核心價值]', '').replace('[警告]', '').replace('[緊急警戒]', '').replace('[熔斷止損]', '').replace('[目標價]', '').strip()
 
 
+_EN_TERM_MAP = (
+    ("強勢共振買進 / 回踩積極做多", "Strong Confluence Buy / Pullback Long"),
+    ("強勢共振買進", "Strong Confluence Buy"),
+    ("回踩積極做多", "Pullback Long"),
+    ("拉回分批佈局", "Pullback Accumulate"),
+    ("逢低分批買進", "Scale-In Buy"),
+    ("觀望等待", "Neutral / Wait"),
+    ("區間觀望", "Range Watch"),
+    ("減碼避險", "Reduce / Hedge"),
+    ("偏空避險", "Bearish Hedge"),
+    ("放空警戒", "Short Watch"),
+    ("放量突破起攻錨點", "Volume Breakout Anchor"),
+    ("波段低點錨點", "Swing Low Anchor"),
+    ("波段高點錨點", "Swing High Anchor"),
+    ("區間低點錨點", "Range Low Anchor"),
+    ("區間高點錨點", "Range High Anchor"),
+    ("矩形整理", "Rectangle Consolidation"),
+    ("下降三角形", "Descending Triangle"),
+    ("上升三角形", "Ascending Triangle"),
+    ("對稱三角形", "Symmetrical Triangle"),
+    ("頭肩頂", "Head & Shoulders Top"),
+    ("頭肩底", "Inverse Head & Shoulders"),
+    ("雙重底", "Double Bottom"),
+    ("雙重頂", "Double Top"),
+    ("杯柄形態", "Cup & Handle"),
+    ("上升楔形", "Rising Wedge"),
+    ("下降楔形", "Falling Wedge"),
+    ("多頭旗形", "Bull Flag"),
+    ("空頭旗形", "Bear Flag"),
+    ("往下突破機率高", "Bearish Breakdown Bias"),
+    ("往上突破機率高", "Bullish Breakout Bias"),
+    ("跌破風險高", "Breakdown Risk"),
+    ("突破機會高", "Breakout Potential"),
+    ("多頭延續", "Bullish Continuation"),
+    ("空頭延續", "Bearish Continuation"),
+    ("雙向觀望", "Bi-Directional"),
+)
+
+
+def _translate_en_tag(text: str) -> str:
+    """Map well-known Chinese strategy/pattern labels to concise English when lang='en'."""
+    out = clean_txt(text)
+    for zh_k, en_v in _EN_TERM_MAP:
+        if zh_k in out:
+            out = out.replace(zh_k, en_v)
+    return out
+
+
 def setup_cjk_font() -> str:
     """自動偵測並配置跨平台最佳中文字型"""
     available_fonts = {f.name for f in fm.fontManager.ttflist}
@@ -208,11 +256,17 @@ class InstitutionalChartEngine:
         show_macd: bool = True,
         output_filename: Optional[str] = None,
         dark: bool = False,
+        lang: str = "zh-TW",
         **kwargs
     ) -> Optional[str]:
         """
         生成全維度機構級量化交易圖 (2K High-DPI PNG)
+        支援 lang="zh-TW"（繁體中文）與 lang="en"（International English）。
         """
+        is_en = str(lang or "zh-TW").strip().lower().startswith("en")
+        def _tr(zh: str, en: str) -> str:
+            return en if is_en else zh
+
         code = symbol.upper().replace('.TWO', '').replace('.TW', '').strip()
 
         # 1. 執行核心統一決策卡分析
@@ -437,15 +491,19 @@ class InstitutionalChartEngine:
         ax_main.bar(x_idx[down_mask], df['Open'][down_mask] - df['Close'][down_mask], width, bottom=df['Close'][down_mask], color='#26a69a', edgecolor='#26a69a')
 
         # 均線疊加
-        ax_main.plot(x_idx, df['MA20'], color='#ff9800', linewidth=1.3, alpha=0.9, label='MA20 月線')
+        ax_main.plot(x_idx, df['MA20'], color='#ff9800', linewidth=1.3, alpha=0.9, label=_tr('MA20 月線', 'MA20'))
         if not df['MA60'].isna().all():
-            ax_main.plot(x_idx, df['MA60'], color=ma60_color, linewidth=1.3, alpha=0.9, label='MA60 季線')
+            ax_main.plot(x_idx, df['MA60'], color=ma60_color, linewidth=1.3, alpha=0.9, label=_tr('MA60 季線', 'MA60'))
         if not df['MA120'].isna().all():
-            ax_main.plot(x_idx, df['MA120'], color='#ab47bc', linewidth=1.2, alpha=0.8, label='MA120 半年線')
+            ax_main.plot(x_idx, df['MA120'], color='#ab47bc', linewidth=1.2, alpha=0.8, label=_tr('MA120 半年線', 'MA120'))
 
         # 4.2. 基準對照：TAIEX 加權指數基準線 (投影至個股標尺，評估相對強弱 Alpha)
         if p_bench_series is not None and len(p_bench_series) == len(df):
-            taiex_label = f"TAIEX 基準 ({ret_taiex:+.1f}%, Alpha: {alpha_val:+.1f}%)"
+            taiex_label = (
+                f"TAIEX Benchmark ({ret_taiex:+.1f}%, Alpha: {alpha_val:+.1f}%)"
+                if is_en else
+                f"TAIEX 基準 ({ret_taiex:+.1f}%, Alpha: {alpha_val:+.1f}%)"
+            )
             ax_main.plot(x_idx, p_bench_series, color='#90caf9', linestyle='-.', linewidth=1.1, alpha=0.75, label=taiex_label, zorder=2)
 
         # 4.5. 訂單流 CVD (Cumulative Volume Delta) 全序列計算
@@ -474,7 +532,8 @@ class InstitutionalChartEngine:
             )
             if av_prof.get('status') == 'OK' and av_prof.get('anchors'):
                 p_anchor = av_prof['anchors'][0]
-                a_name = clean_txt(p_anchor.get('name', 'AVWAP'))
+                a_name_raw = p_anchor.get('name', 'AVWAP')
+                a_name = _translate_en_tag(a_name_raw) if is_en else clean_txt(a_name_raw)
                 a_series = p_anchor.get('series', [])
                 if a_series:
                     s_map = {s['time']: s for s in a_series}
@@ -549,7 +608,7 @@ class InstitutionalChartEngine:
                 # POC 核心控制線 (最大籌碼換手位)
                 ax_main.axhline(poc_price, color='#ff5252', linestyle=':', linewidth=1.2, alpha=0.85)
                 ax_main.text(
-                    len(df) - 1 - max_w, poc_price, f" POC籌碼峰: {poc_price:.1f} ",
+                    len(df) - 1 - max_w, poc_price, f" {_tr('POC籌碼峰', 'VP POC')}: {poc_price:.1f} ",
                     color='#ff5252', fontsize=8, va='bottom', ha='left', fontweight='bold',
                     bbox=dict(boxstyle='round,pad=0.2', facecolor=bbox_bg, edgecolor='#ff5252', alpha=0.85, linewidth=0.7)
                 )
@@ -605,10 +664,11 @@ class InstitutionalChartEngine:
                         ax_main.scatter(xs, ys, color='#4caf50', s=24, zorder=5)
             
             # 形態名稱標籤放置於左上方圖例右側，杜絕圖例重疊
-            pat_badges = [f"{clean_txt(e.get('type', ''))} ({clean_txt(e.get('dir', ''))})" for e in cont[:2] if e.get('type')]
+            _pat_fmt = _translate_en_tag if is_en else clean_txt
+            pat_badges = [f"{_pat_fmt(e.get('type', ''))} ({_pat_fmt(e.get('dir', ''))})" for e in cont[:2] if e.get('type')]
             if pat_badges:
                 ax_main.text(
-                    0.18, 0.95, f"[形態分析] {' ｜ '.join(pat_badges)}",
+                    0.18, 0.95, f"{_tr('[形態分析]', '[Patterns]')} {' | '.join(pat_badges)}",
                     transform=ax_main.transAxes, fontsize=9.5, fontweight='bold', color=text_primary,
                     va='top', ha='left',
                     bbox=dict(boxstyle='round,pad=0.35', facecolor=bbox_bg, edgecolor='#ff9800', alpha=0.85)
@@ -639,12 +699,12 @@ class InstitutionalChartEngine:
 
             if fair_price_val and fair_price_val > 0:
                 ax_main.axhline(fair_price_val, color=fair_color, linestyle='--', linewidth=1.6, alpha=0.95)
-                right_tags.append({'price': fair_price_val, 'text': f"基準合理價: {fair_price_val:.1f}", 'color': fair_color, 'bold': True})
+                right_tags.append({'price': fair_price_val, 'text': f"{_tr('基準合理價', 'Fair Value')}: {fair_price_val:.1f}", 'color': fair_color, 'bold': True})
 
         # 法人籌碼成本線
         if inst_cost and inst_cost > 0:
             ax_main.axhline(inst_cost, color=cost_color, linestyle='-.', linewidth=1.2, alpha=0.8)
-            right_tags.append({'price': inst_cost, 'text': f"法人籌碼成本: {inst_cost:.1f}", 'color': cost_color})
+            right_tags.append({'price': inst_cost, 'text': f"{_tr('法人籌碼成本', 'Inst. Cost')}: {inst_cost:.1f}", 'color': cost_color})
 
         # 事件錨定 AVWAP 成本線標記
         if av_anchor_tag:
@@ -656,36 +716,36 @@ class InstitutionalChartEngine:
                 down_target = (active_mp.get('target') or active_mp.get('target_price')) if active_mp else None
                 if down_target and down_target > 0:
                     ax_main.axhline(down_target, color='#ab47bc', linestyle='--', linewidth=1.3, alpha=0.9)
-                    right_tags.append({'price': down_target, 'text': f"下跌看: {down_target:.1f}", 'color': '#ab47bc', 'bold': True})
+                    right_tags.append({'price': down_target, 'text': f"{_tr('下跌看', 'Down Target')}: {down_target:.1f}", 'color': '#ab47bc', 'bold': True})
                 if card.stop_loss and card.stop_loss > 0:
                     sl = card.stop_loss
                     ax_main.axhline(sl, color='#f44336', linestyle='--', linewidth=1.4, alpha=0.9)
-                    right_tags.append({'price': sl, 'text': f"止損點: {sl:.1f}", 'color': '#f44336', 'bold': True})
+                    right_tags.append({'price': sl, 'text': f"{_tr('止損點', 'Stop Loss')}: {sl:.1f}", 'color': '#f44336', 'bold': True})
             else:
                 # 5重共振進場帶
                 if card.entry_range and len(card.entry_range) == 2:
                     e_lo, e_hi = card.entry_range
                     ax_main.fill_between(
                         [0, len(df) - 1], [e_lo, e_lo], [e_hi, e_hi],
-                        color='#66bb6a', alpha=0.18, label=f'強共識進場區 [{e_lo:.1f}~{e_hi:.1f}]'
+                        color='#66bb6a', alpha=0.18, label=f"{_tr('強共識進場區', 'Entry Zone')} [{e_lo:.1f}~{e_hi:.1f}]"
                     )
-                    right_tags.append({'price': (e_lo + e_hi) / 2.0, 'text': f"進場帶: {e_lo:.1f}~{e_hi:.1f}", 'color': '#81c784', 'bold': True})
+                    right_tags.append({'price': (e_lo + e_hi) / 2.0, 'text': f"{_tr('進場帶', 'Entry')}: {e_lo:.1f}~{e_hi:.1f}", 'color': '#81c784', 'bold': True})
 
                 # 止損
                 if card.stop_loss and card.stop_loss > 0:
                     sl = card.stop_loss
                     ax_main.axhline(sl, color='#f44336', linestyle='--', linewidth=1.4, alpha=0.9)
-                    right_tags.append({'price': sl, 'text': f"止損點: {sl:.1f}", 'color': '#f44336', 'bold': True})
+                    right_tags.append({'price': sl, 'text': f"{_tr('止損點', 'Stop Loss')}: {sl:.1f}", 'color': '#f44336', 'bold': True})
 
                 # TP1 & TP2
                 tp1 = raw_data.get('take_profit_1') if isinstance(raw_data, dict) else card.take_profit
                 tp2 = raw_data.get('take_profit_2') if isinstance(raw_data, dict) else None
                 if tp1 and tp1 > 0:
                     ax_main.axhline(tp1, color='#29b6f6', linestyle='--', linewidth=1.3, alpha=0.9)
-                    right_tags.append({'price': tp1, 'text': f"TP1 目標: {tp1:.1f}", 'color': '#29b6f6', 'bold': True})
+                    right_tags.append({'price': tp1, 'text': f"{_tr('TP1 目標', 'TP1 Target')}: {tp1:.1f}", 'color': '#29b6f6', 'bold': True})
                 if tp2 and tp2 > 0 and tp2 != fair_price_val:
                     ax_main.axhline(tp2, color='#ba68c8', linestyle=':', linewidth=1.3, alpha=0.9)
-                    right_tags.append({'price': tp2, 'text': f"TP2 樂觀: {tp2:.1f}", 'color': '#ba68c8'})
+                    right_tags.append({'price': tp2, 'text': f"{_tr('TP2 樂觀', 'TP2 Upside')}: {tp2:.1f}", 'color': '#ba68c8'})
 
         # 自適應拓展 Y 軸確保全標籤在視圖內，同時嚴格受限於 K 線主導原則 (K-Line Dominance)
         k_min = float(df['Low'].min())
@@ -745,8 +805,8 @@ class InstitutionalChartEngine:
         # 9. Panel 1: 成交量柱與爆量標記 (台股 1 張 = 1,000 股)
         colors_vol = np.where(up_mask, '#ef5350', '#26a69a')
         ax_vol.bar(x_idx, df['Volume'] / 1000.0, width=0.65, color=colors_vol, alpha=0.85)
-        ax_vol.plot(x_idx, df['VMA20'] / 1000.0, color=vma_color, linewidth=1.1, label='20MA 均量 (張)')
-        ax_vol.set_ylabel('成交量 (張)', color=text_secondary, fontsize=8.5)
+        ax_vol.plot(x_idx, df['VMA20'] / 1000.0, color=vma_color, linewidth=1.1, label=_tr('20MA 均量 (張)', '20MA Vol (Lots)'))
+        ax_vol.set_ylabel(_tr('成交量 (張)', 'Volume (Lots)'), color=text_secondary, fontsize=8.5)
 
         # 標註大戶爆量日 (成交量 > 1.8x 均量)
         high_vol_mask = (df['Volume'] > df['VMA20'] * 1.8) & (df['Volume'] > 0)
@@ -768,15 +828,17 @@ class InstitutionalChartEngine:
 
             # 外資累計庫存 (千張)
             if cum_foreign and len(cum_foreign) == len(df) and any(v != 0 for v in cum_foreign):
-                l_for, = ax_sec.plot(x_idx, cum_foreign, color='#2979ff', linewidth=1.3, alpha=0.85, label='外資累計')
+                _lbl_f = _tr('外資累計', 'Foreign Cum.')
+                l_for, = ax_sec.plot(x_idx, cum_foreign, color='#2979ff', linewidth=1.3, alpha=0.85, label=_lbl_f)
                 lines_sec.append(l_for)
-                labels_sec.append('外資累計')
+                labels_sec.append(_lbl_f)
 
             # 投信累計庫存 (千張)
             if cum_trust and len(cum_trust) == len(df) and any(v != 0 for v in cum_trust):
-                l_tru, = ax_sec.plot(x_idx, cum_trust, color='#ff9100', linewidth=1.3, alpha=0.85, label='投信累計')
+                _lbl_t = _tr('投信累計', 'Trust Cum.')
+                l_tru, = ax_sec.plot(x_idx, cum_trust, color='#ff9100', linewidth=1.3, alpha=0.85, label=_lbl_t)
                 lines_sec.append(l_tru)
-                labels_sec.append('投信累計')
+                labels_sec.append(_lbl_t)
 
             if lines_sec:
                 ax_sec.tick_params(colors=text_secondary, labelsize=8.0)
@@ -786,7 +848,7 @@ class InstitutionalChartEngine:
                 ax_sec.spines['bottom'].set_visible(False)
                 ax_sec.spines['left'].set_visible(False)
                 ax_sec.grid(False)
-                ax_sec.set_ylabel('法人/CVD (張)', color=text_secondary, fontsize=8.0)
+                ax_sec.set_ylabel(_tr('法人/CVD (張)', 'Inst / CVD (Lots)'), color=text_secondary, fontsize=8.0)
                 ax_sec.legend(lines_sec, labels_sec, loc='upper right', fontsize=7.5, facecolor=legend_bg, edgecolor=legend_edge, labelcolor=legend_text)
         except Exception:
             pass
@@ -794,11 +856,11 @@ class InstitutionalChartEngine:
         # 10. Panel 2: MACD 與 RSI 14 雙動能指標
         hist = df['MACD_HIST']
         colors_macd = np.where(hist >= 0, '#ef5350', '#26a69a')
-        ax_macd.bar(x_idx, hist, width=0.55, color=colors_macd, alpha=0.75, label='MACD 能量柱')
+        ax_macd.bar(x_idx, hist, width=0.55, color=colors_macd, alpha=0.75, label=_tr('MACD 能量柱', 'MACD Hist'))
         ax_macd.plot(x_idx, df['DIF'], color=macd_dif, linewidth=1.1, label='DIF')
         ax_macd.plot(x_idx, df['DEA'], color=macd_dea, linewidth=1.1, label='DEA')
         ax_macd.axhline(0, color=macd_zero, linestyle='-', linewidth=0.7, alpha=0.6)
-        ax_macd.set_ylabel('MACD 動能', color=text_secondary, fontsize=8.5)
+        ax_macd.set_ylabel(_tr('MACD 動能', 'MACD Momentum'), color=text_secondary, fontsize=8.5)
 
         # 疊加 RSI 資訊文字在右側
         latest_rsi = df['RSI14'].iloc[-1]
@@ -818,8 +880,8 @@ class InstitutionalChartEngine:
         # 11. 頂部三列式 HUD 機構戰情看板
         stock_name = clean_txt(card.symbol)
         price_now = card.price
-        action_str = clean_txt(card.action)
-        conf_str = f"{card.confidence:.1f}分"
+        action_str = _translate_en_tag(card.action) if is_en else clean_txt(card.action)
+        conf_str = f"{card.confidence:.1f} pts" if is_en else f"{card.confidence:.1f}分"
 
         val_desc_text = ""
         val_dim = next((d for d in card.dimensions if '估值' in d.get('name', '')), None)
@@ -829,16 +891,21 @@ class InstitutionalChartEngine:
                     val_desc_text = clean_txt(line)
                     break
 
-        hud_line1 = f"【{stock_name}】 現價: {price_now:.2f} ｜ 核心決策動作: 【{action_str}】 ｜ 綜合信心: {conf_str} ｜ 相對加權 Alpha: {alpha_val:+.1f}% (個股: {ret_stock:+.1f}% vs 加權: {ret_taiex:+.1f}%)"
-        # 2026-09-30 修復(debug-deep11): 舊碼 `if (fair_price_val and inst_cost) else f"...{fair_price_val:.2f}..."`
-        #   — 兩個分支都無條件格式化 fair_price_val, 但它來自 raw_data.get('fair_price'),
-        #   估值引擎對某些標的不給值時是 None → TypeError: unsupported format string,
-        #   generate_chart 直接拋錯 (實測在 2882 上觸發)。改為先轉安全顯示值。
+        if is_en:
+            hud_line1 = f"[{stock_name}] Last: {price_now:.2f} | Action: [{action_str}] | Conf: {conf_str} | Alpha vs TAIEX: {alpha_val:+.1f}% (Stock {ret_stock:+.1f}% vs TAIEX {ret_taiex:+.1f}%)"
+        else:
+            hud_line1 = f"【{stock_name}】 現價: {price_now:.2f} ｜ 核心決策動作: 【{action_str}】 ｜ 綜合信心: {conf_str} ｜ 相對加權 Alpha: {alpha_val:+.1f}% (個股: {ret_stock:+.1f}% vs 加權: {ret_taiex:+.1f}%)"
+
         _fp_txt = f"{fair_price_val:.2f}" if isinstance(fair_price_val, (int, float)) else "N/A"
         _ic_txt = f"{inst_cost:.2f}" if isinstance(inst_cost, (int, float)) else "N/A"
-        hud_line2 = (f"基準合理價: {_fp_txt} ｜ {val_desc_text} ｜ 法人持倉成本: {_ic_txt}"
-                     if isinstance(inst_cost, (int, float))
-                     else f"基準合理價: {_fp_txt} ｜ {val_desc_text}")
+        if is_en:
+            hud_line2 = (f"Fair Value: {_fp_txt} | Inst. Cost Basis: {_ic_txt}"
+                         if isinstance(inst_cost, (int, float))
+                         else f"Fair Value: {_fp_txt}")
+        else:
+            hud_line2 = (f"基準合理價: {_fp_txt} ｜ {val_desc_text} ｜ 法人持倉成本: {_ic_txt}"
+                         if isinstance(inst_cost, (int, float))
+                         else f"基準合理價: {_fp_txt} ｜ {val_desc_text}")
         hud_line2 = hud_line2.replace('$', '')
 
         # 實戰風控矩陣 (第三列 KPI)
@@ -847,7 +914,10 @@ class InstitutionalChartEngine:
             e_lo, e_hi = card.entry_range
             sl_txt = f"{card.stop_loss:.1f}" if (card.stop_loss and card.stop_loss > 0) else "N/A"
             tp_txt = f"{card.take_profit:.1f}" if (card.take_profit and card.take_profit > 0) else "N/A"
-            hud_line3 = f"實戰風控矩陣 ｜ 強共識進場帶: [{e_lo:.1f} ~ {e_hi:.1f}] ｜ 止損防守: {sl_txt} ｜ 目標止盈: {tp_txt}"
+            if is_en:
+                hud_line3 = f"Execution Risk Matrix | Consensus Entry: [{e_lo:.1f} - {e_hi:.1f}] | Stop Loss: {sl_txt} | TP1 Target: {tp_txt}"
+            else:
+                hud_line3 = f"實戰風控矩陣 ｜ 強共識進場帶: [{e_lo:.1f} ~ {e_hi:.1f}] ｜ 止損防守: {sl_txt} ｜ 目標止盈: {tp_txt}"
 
         fig.suptitle(hud_line1, fontsize=12.5, fontweight='bold', color=hud1_color, y=0.988)
         fig.text(0.5, 0.946, hud_line2, fontsize=9.5, color=hud2_color, ha='center')
@@ -857,7 +927,10 @@ class InstitutionalChartEngine:
         # 浮水印
         as_of_str = datetime.date.today().strftime("%Y-%m-%d")
         last_bar_str = df.index[-1].strftime("%Y-%m-%d") if len(df.index) > 0 else as_of_str
-        watermark = f"NEXUS QUANTOS TERMINAL ｜ 最後交易日: {last_bar_str} (產圖: {as_of_str}) ｜ 樣本窗: {n_win}日K ｜ 證交所產業分類/期交所/集保籌碼微觀核驗"
+        if is_en:
+            watermark = f"NEXUS QUANTOS TERMINAL | Last Bar: {last_bar_str} (Rendered: {as_of_str}) | Window: {n_win}D | TWSE / TAIFEX / TDCC Microstructure Verified"
+        else:
+            watermark = f"NEXUS QUANTOS TERMINAL ｜ 最後交易日: {last_bar_str} (產圖: {as_of_str}) ｜ 樣本窗: {n_win}日K ｜ 證交所產業分類/期交所/集保籌碼微觀核驗"
         fig.text(0.5, 0.012, watermark, fontsize=8, color=watermark_color, ha='center')
 
         # 統整圖例
@@ -888,6 +961,7 @@ class InstitutionalChartEngine:
             active_mp=active_mp, fvgs=fvgs, poc_price=poc_price,
             html_filename=kwargs.get("html_filename"),
             total_bars=n_total,
+            lang=lang,
         )
 
         print(f"[ChartEngine] 機構級全維度交易圖輸出成功: {out_path}")
@@ -905,8 +979,13 @@ class InstitutionalChartEngine:
         poc_price: Optional[float] = None,
         html_filename: Optional[str] = None,
         total_bars: Optional[int] = None,
+        lang: str = "zh-TW",
     ) -> str:
         """生成基於國際頂級標準 TradingView Lightweight Charts (v5.2) 的機構級全息互動交易終端 (100% 離線自包含)"""
+        is_en = str(lang or "zh-TW").strip().lower().startswith("en")
+        def _t(zh: str, en: str) -> str:
+            return en if is_en else zh
+
         html_path = os.path.join(self.output_dir, html_filename or f"{code}_interactive.html")
         
         # 1. 日 K 線數據與技術指標
@@ -1034,7 +1113,8 @@ class InstitutionalChartEngine:
             )
             if av_prof.get('status') == 'OK' and av_prof.get('anchors'):
                 p_anchor = av_prof['anchors'][0]
-                anchor_title = p_anchor.get('name', 'AVWAP')
+                anchor_raw = p_anchor.get('name', 'AVWAP')
+                anchor_title = _translate_en_tag(anchor_raw) if is_en else clean_txt(anchor_raw)
                 if not poc_price or poc_price <= 0:
                     poc_price = p_anchor.get('vp', {}).get('poc', 0)
                 for s in p_anchor.get('series', []):
@@ -1074,7 +1154,7 @@ class InstitutionalChartEngine:
         markers_json = json.dumps(markers, ensure_ascii=False)
 
         symbol_name = clean_txt(card.symbol)
-        action_text = clean_txt(card.action)
+        action_text = _translate_en_tag(card.action) if is_en else clean_txt(card.action)
         price_now = card.price
 
         is_bearish = bool(active_mp and active_mp.get('direction') == 'bearish')
@@ -1088,33 +1168,60 @@ class InstitutionalChartEngine:
         fp_txt = f"{fair_price:.2f}" if isinstance(fair_price, (int, float)) and fair_price > 0 else "N/A"
         ic_txt = f"{inst_cost:.2f}" if isinstance(inst_cost, (int, float)) and inst_cost > 0 else "N/A"
         if is_bearish:
-            sub_metrics_html = f"基準合理價: {fp_txt} ｜ 法人成本: {ic_txt} ｜ 止損防線: {stop_loss:.2f} ｜ 下跌看: {down_target:.2f}"
+            sub_metrics_html = (
+                f"Fair Value: {fp_txt} | Inst. Cost: {ic_txt} | Stop Loss: {stop_loss:.2f} | Down Target: {down_target:.2f}"
+                if is_en else
+                f"基準合理價: {fp_txt} ｜ 法人成本: {ic_txt} ｜ 止損防線: {stop_loss:.2f} ｜ 下跌看: {down_target:.2f}"
+            )
         else:
-            sub_metrics_html = f"基準合理價: {fp_txt} ｜ 法人成本: {ic_txt} ｜ 止損: {stop_loss:.2f} ｜ TP1: {tp1:.2f}"
+            sub_metrics_html = (
+                f"Fair Value: {fp_txt} | Inst. Cost: {ic_txt} | Stop Loss: {stop_loss:.2f} | TP1: {tp1:.2f}"
+                if is_en else
+                f"基準合理價: {fp_txt} ｜ 法人成本: {ic_txt} ｜ 止損: {stop_loss:.2f} ｜ TP1: {tp1:.2f}"
+            )
+
+        _lbl_entry_hi = _t('建議進場', 'Entry Hi')
+        _lbl_entry_lo = _t('進場下限', 'Entry Lo')
+        _lbl_stop = _t('止損防線', 'Stop Loss')
+        _lbl_tp1 = _t('第一目標', 'TP1 Target')
+        _lbl_down = _t('下跌看', 'Down Target')
+        _lbl_poc = _t('POC籌碼峰', 'VP POC')
+        _lbl_fair = _t('估值合理價', 'Fair Value')
+        _lbl_inst = _t('法人成本', 'Inst. Cost')
+        _hud_default = _t(
+            '游標懸停 K 棒即可查看精細 OHLCV、均線、AVWAP 與動能指標',
+            'Hover any bar to inspect OHLCV, MA20/60, AVWAP, CVD, MACD & RSI',
+        )
+        _hud_anchor_prompt = _t(
+            '[動態生根模式已啟動] 請點擊圖上任意一根 K 棒，系統將自該點起算 AVWAP 軌道與標準差通道',
+            '[Anchor Mode Active] Click any candle to re-anchor AVWAP & +/-1σ bands from that bar',
+        )
+        _btn_anchor_idle = _t('[點擊K棒重錨定]', '[Re-Anchor AVWAP]')
+        _btn_anchor_pick = _t('[點擊圖上任意K棒]', '[Click Any Bar]')
 
         entry_lines_js = ""
         if not is_bearish:
-            entry_lines_js = """
-        if (entryHi > 0) {
-            planPriceLines.push(candleSeries.createPriceLine({
+            entry_lines_js = f"""
+        if (entryHi > 0) {{
+            planPriceLines.push(candleSeries.createPriceLine({{
                 price: entryHi,
                 color: '#4caf50',
                 lineWidth: 2,
                 lineStyle: LightweightCharts.LineStyle.Dashed,
                 axisLabelVisible: true,
-                title: '建議進場'
-            }));
-        }
-        if (entryLo > 0) {
-            planPriceLines.push(candleSeries.createPriceLine({
+                title: {json.dumps(_lbl_entry_hi)}
+            }}));
+        }}
+        if (entryLo > 0) {{
+            planPriceLines.push(candleSeries.createPriceLine({{
                 price: entryLo,
                 color: '#81c784',
                 lineWidth: 1,
                 lineStyle: LightweightCharts.LineStyle.Dotted,
                 axisLabelVisible: true,
-                title: '進場下限'
-            }));
-        }
+                title: {json.dumps(_lbl_entry_lo)}
+            }}));
+        }}
 """
 
         # 5. 讀取本機 TradingView v5.2.1 實體，達成 100% 離線自包含
@@ -1125,12 +1232,18 @@ class InstitutionalChartEngine:
         else:
             lwc_engine_script = '<script src="https://unpkg.com/lightweight-charts@5.2.1/dist/lightweight-charts.standalone.production.js"></script>'
 
+        _html_lang_attr = "en" if is_en else "zh-TW"
+        _page_title_suffix = "Nexus QuantOS Institutional Interactive Terminal" if is_en else "Nexus QuantOS 機構級全息互動量化終端"
+        _escaped_sym = html.escape(str(symbol_name))
+        _escaped_action = html.escape(str(action_text))
+        _escaped_anchor = html.escape(str(anchor_title))
+
         html_content = f"""<!DOCTYPE html>
-<html lang="zh-TW">
+<html lang="{_html_lang_attr}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{symbol_name} ｜ Nexus QuantOS 機構級全息互動量化終端</title>
+    <title>{_escaped_sym} | {_page_title_suffix}</title>
     <style>
         * {{ margin: 0; padding: 0; box-sizing: border-box; }}
         body {{ background-color: #131722; color: #d1d4dc; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft JhengHei", Roboto, sans-serif; overflow: hidden; height: 100vh; display: flex; flex-direction: column; }}
@@ -1158,31 +1271,31 @@ class InstitutionalChartEngine:
 <body>
     <div class="header">
         <div class="title-group">
-            <h1>{html.escape(str(symbol_name))} <span>${price_now:.2f}</span> <span class="badge">{html.escape(str(action_text))}</span> <span class="tv-badge">TradingView v5.2</span></h1>
+            <h1>{_escaped_sym} <span>${price_now:.2f}</span> <span class="badge">{_escaped_action}</span> <span class="tv-badge">TradingView v5.2</span></h1>
             <div class="sub-metrics">{sub_metrics_html}</div>
         </div>
         <div class="controls">
             <div class="tf-group">
-                <button class="tf-btn active" id="tfDaily" onclick="switchTF('daily')">日K</button>
-                <button class="tf-btn" id="tfWeekly" onclick="switchTF('weekly')">週K</button>
+                <button class="tf-btn active" id="tfDaily" onclick="switchTF('daily')">{_t('日K', '1D')}</button>
+                <button class="tf-btn" id="tfWeekly" onclick="switchTF('weekly')">{_t('週K', '1W')}</button>
             </div>
-            <button class="btn active" id="btnMa" onclick="toggleMAs()">均線 (20/60)</button>
-            <button class="btn active" id="btnAvwap" onclick="toggleAvwap()">AVWAP ({html.escape(str(anchor_title))})</button>
-            <button class="btn active" id="btnPlan" onclick="togglePlan()">實戰計畫線</button>
-            <button class="btn active" id="btnFvg" onclick="toggleFvg()">SMC 缺口</button>
-            <button class="btn active" id="btnFair" onclick="toggleFair()">估值/成本</button>
-            <button class="btn active" id="btnVol" onclick="toggleVolume()">成交量</button>
-            <button class="btn" id="btnCvd" onclick="toggleCvd()">CVD 累計量</button>
+            <button class="btn active" id="btnMa" onclick="toggleMAs()">{_t('均線 (20/60)', 'MA (20/60)')}</button>
+            <button class="btn active" id="btnAvwap" onclick="toggleAvwap()">AVWAP ({_escaped_anchor})</button>
+            <button class="btn active" id="btnPlan" onclick="togglePlan()">{_t('實戰計畫線', 'Trade Plan')}</button>
+            <button class="btn active" id="btnFvg" onclick="toggleFvg()">{_t('SMC 缺口', 'SMC FVG')}</button>
+            <button class="btn active" id="btnFair" onclick="toggleFair()">{_t('估值/成本', 'Valuation')}</button>
+            <button class="btn active" id="btnVol" onclick="toggleVolume()">{_t('成交量', 'Volume')}</button>
+            <button class="btn" id="btnCvd" onclick="toggleCvd()">{_t('CVD 累計量', 'CVD')}</button>
             <button class="btn" id="btnMacd" onclick="toggleMacd()">MACD</button>
             <button class="btn" id="btnRsi" onclick="toggleRsi()">RSI(14)</button>
-            <button class="btn" id="btnAnchorMode" onclick="toggleAnchorMode()">[點擊K棒重錨定]</button>
-            <button class="btn btn-export" onclick="export4KChart()">[導出 4K 圖]</button>
-            <button class="btn" onclick="fitView()">全適應</button>
-            <button class="btn" onclick="toggleFullscreen()">全螢幕</button>
+            <button class="btn" id="btnAnchorMode" onclick="toggleAnchorMode()">{_btn_anchor_idle}</button>
+            <button class="btn btn-export" onclick="export4KChart()">{_t('[導出 4K 圖]', '[Export 4K PNG]')}</button>
+            <button class="btn" onclick="fitView()">{_t('全適應', 'Fit')}</button>
+            <button class="btn" onclick="toggleFullscreen()">{_t('全螢幕', 'Fullscreen')}</button>
         </div>
     </div>
     <div id="chart-wrapper">
-        <div class="hud-bar" id="hud">游標懸停 K 棒即可查看精細 OHLCV、均線、AVWAP 與動能指標</div>
+        <div class="hud-bar" id="hud">{_hud_default}</div>
         <div id="chart-container"></div>
         <canvas id="overlay-canvas"></canvas>
     </div>
@@ -1388,7 +1501,7 @@ class InstitutionalChartEngine:
                 lineWidth: 2,
                 lineStyle: LightweightCharts.LineStyle.Solid,
                 axisLabelVisible: true,
-                title: '止損防線'
+                title: {json.dumps(_lbl_stop)}
             }}));
         }}
         if (tp1 > 0) {{
@@ -1398,7 +1511,7 @@ class InstitutionalChartEngine:
                 lineWidth: 2,
                 lineStyle: LightweightCharts.LineStyle.Solid,
                 axisLabelVisible: true,
-                title: '第一目標'
+                title: {json.dumps(_lbl_tp1)}
             }}));
         }}
         if (downTarget > 0) {{
@@ -1408,7 +1521,7 @@ class InstitutionalChartEngine:
                 lineWidth: 2,
                 lineStyle: LightweightCharts.LineStyle.Solid,
                 axisLabelVisible: true,
-                title: '下跌看'
+                title: {json.dumps(_lbl_down)}
             }}));
         }}
         if (pocVal > 0) {{
@@ -1418,7 +1531,7 @@ class InstitutionalChartEngine:
                 lineWidth: 1.5,
                 lineStyle: LightweightCharts.LineStyle.Dotted,
                 axisLabelVisible: true,
-                title: 'POC籌碼峰'
+                title: {json.dumps(_lbl_poc)}
             }}));
         }}
 
@@ -1429,7 +1542,7 @@ class InstitutionalChartEngine:
                 lineWidth: 1.5,
                 lineStyle: LightweightCharts.LineStyle.Dashed,
                 axisLabelVisible: true,
-                title: '估值合理價'
+                title: {json.dumps(_lbl_fair)}
             }}));
         }}
         if (instVal > 0) {{
@@ -1439,7 +1552,7 @@ class InstitutionalChartEngine:
                 lineWidth: 1.5,
                 lineStyle: LightweightCharts.LineStyle.Dashed,
                 axisLabelVisible: true,
-                title: '法人成本'
+                title: {json.dumps(_lbl_inst)}
             }}));
         }}
 
@@ -1492,9 +1605,11 @@ class InstitutionalChartEngine:
         chart.timeScale().subscribeVisibleLogicalRangeChange(drawSMC);
 
         // 8. 即時十字準星 HUD 全維度數值聯動
+        const IS_EN = {json.dumps(is_en)};
+        const HUD_DEFAULT = {json.dumps(_hud_default)};
         chart.subscribeCrosshairMove(param => {{
             if (!param.time || !param.seriesData.get(candleSeries)) {{
-                hud.innerHTML = '游標懸停 K 棒即可查看精細 OHLCV、均線與動能指標';
+                hud.innerHTML = HUD_DEFAULT;
                 return;
             }}
             const c = param.seriesData.get(candleSeries);
@@ -1511,13 +1626,15 @@ class InstitutionalChartEngine:
             const color = chg >= 0 ? '#ef5350' : '#26a69a';
             const sign = chg >= 0 ? '+' : '';
 
-            let hudStr = `日期: <b>${{param.time}}</b> ｜ 開: <b>${{c.open}}</b> 高: <b>${{c.high}}</b> 低: <b>${{c.low}}</b> 收: <b style="color:${{color}}">${{c.close}} (${{sign}}${{chgPct}}%)</b> ｜ 量: <b>${{(v.value ? (v.value / 1000).toFixed(0) : '-')}}張</b>`;
-            if (m20) hudStr += ` ｜ MA20: <b>${{m20.value.toFixed(1)}}</b>`;
-            if (m60) hudStr += ` ｜ MA60: <b>${{m60.value.toFixed(1)}}</b>`;
-            if (av) hudStr += ` ｜ AVWAP: <b style="color:#f59e0b;">${{av.value.toFixed(1)}}</b>`;
-            if (cv) hudStr += ` ｜ CVD: <b style="color:#00e676;">${{(cv.value / 1000).toFixed(0)}}K</b>`;
-            if (mh) hudStr += ` ｜ MACD: <b>${{mh.value.toFixed(2)}}</b>`;
-            if (r) hudStr += ` ｜ RSI: <b>${{r.value.toFixed(1)}}</b>`;
+            let hudStr = IS_EN
+                ? `Date: <b>${{param.time}}</b> | O: <b>${{c.open}}</b> H: <b>${{c.high}}</b> L: <b>${{c.low}}</b> C: <b style="color:${{color}}">${{c.close}} (${{sign}}${{chgPct}}%)</b> | Vol: <b>${{(v.value ? (v.value / 1000).toFixed(0) : '-')}} lots</b>`
+                : `日期: <b>${{param.time}}</b> ｜ 開: <b>${{c.open}}</b> 高: <b>${{c.high}}</b> 低: <b>${{c.low}}</b> 收: <b style="color:${{color}}">${{c.close}} (${{sign}}${{chgPct}}%)</b> ｜ 量: <b>${{(v.value ? (v.value / 1000).toFixed(0) : '-')}}張</b>`;
+            if (m20) hudStr += ` | MA20: <b>${{m20.value.toFixed(1)}}</b>`;
+            if (m60) hudStr += ` | MA60: <b>${{m60.value.toFixed(1)}}</b>`;
+            if (av) hudStr += ` | AVWAP: <b style="color:#f59e0b;">${{av.value.toFixed(1)}}</b>`;
+            if (cv) hudStr += ` | CVD: <b style="color:#00e676;">${{(cv.value / 1000).toFixed(0)}}K</b>`;
+            if (mh) hudStr += ` | MACD: <b>${{mh.value.toFixed(2)}}</b>`;
+            if (r) hudStr += ` | RSI: <b>${{r.value.toFixed(1)}}</b>`;
 
             hud.innerHTML = hudStr;
         }});
@@ -1576,10 +1693,10 @@ class InstitutionalChartEngine:
             const btn = document.getElementById('btnAnchorMode');
             btn.classList.toggle('active', anchorMode);
             if (anchorMode) {{
-                btn.innerText = '[點擊圖上任意K棒]';
-                hud.innerHTML = '<span style="color:#f59e0b;font-weight:bold;">[動態生根模式已啟動] 請點擊圖上任意一根 K 棒，系統將自該點起算 AVWAP 軌道與標準差通道</span>';
+                btn.innerText = {json.dumps(_btn_anchor_pick)};
+                hud.innerHTML = '<span style="color:#f59e0b;font-weight:bold;">' + {json.dumps(_hud_anchor_prompt)} + '</span>';
             }} else {{
-                btn.innerText = '[點擊K棒重錨定]';
+                btn.innerText = {json.dumps(_btn_anchor_idle)};
             }}
         }}
 
@@ -1615,7 +1732,9 @@ class InstitutionalChartEngine:
             const lastClose = dailyCandleData[dailyCandleData.length - 1].close;
             const lastVwap = newVwap[newVwap.length - 1].value;
             const devPct = ((lastClose - lastVwap) / lastVwap * 100).toFixed(1);
-            hud.innerHTML = `<span style="color:#f59e0b;font-weight:bold;">[動態生根成功] 已自 ${{dailyCandleData[startIdx].time}} 起算 AVWAP 主力成本 ${{lastVwap}} (現價偏離 ${{devPct}}%)</span>`;
+            hud.innerHTML = IS_EN
+                ? `<span style="color:#f59e0b;font-weight:bold;">[AVWAP Anchored] From ${{dailyCandleData[startIdx].time}} | AVWAP ${{lastVwap}} (Dev ${{devPct}}%)</span>`
+                : `<span style="color:#f59e0b;font-weight:bold;">[動態生根成功] 已自 ${{dailyCandleData[startIdx].time}} 起算 AVWAP 主力成本 ${{lastVwap}} (現價偏離 ${{devPct}}%)</span>`;
         }}
 
         chart.subscribeClick(param => {{

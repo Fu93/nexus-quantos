@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Nexus QuantOS v2.0.0 — 15-Second End-to-End 7-Pillar Institutional Flagship Tour
+Nexus QuantOS v2.1.0 — 15-Second End-to-End 7-Pillar Institutional Flagship Tour
 ================================================================================
 Self-contained offline demonstration executing all 7 core quantitative &
 financial-engineering pillars directly on bundled real historical TWSE market bars
@@ -55,7 +55,7 @@ def run_tour(output_dir: Optional[Path] = None) -> int:
     symbols = ["2330", "2454", "2317", "2382", "2603"]
 
     print("=" * 82)
-    print("  NEXUS QUANTOS v2.0.0 — 7-PILLAR INSTITUTIONAL QUANT & OMS TOUR (OFFLINE)")
+    print("  NEXUS QUANTOS v2.1.0 — 7-PILLAR INSTITUTIONAL QUANT & OMS TOUR (OFFLINE)")
     print("=" * 82)
 
     # Load real frozen historical TWSE daily bars directly from examples/demo_snapshot/

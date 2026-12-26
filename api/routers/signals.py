@@ -847,7 +847,7 @@ def get_execution(start: str = "", end: str = ""):
             # 前端 Execution.tsx 相容欄位
             "price": entry,
             "exec_price": exit_p,
-            "slip_pct": f"{pnl_val:+.1f}%" if pnl_val is not None else "未平倉",
+            "slip_pct": f"{pnl_val:+.1f}%" if pnl_val is not None else "OPEN",
             "slip_type": "gain" if (pnl_val and pnl_val > 0) else ("loss" if (pnl_val and pnl_val < 0) else ("pending" if status == "OPEN" else "neutral")),
             "reason": t.get("exit_reason") or t.get("regime_at_entry") or "",
         })

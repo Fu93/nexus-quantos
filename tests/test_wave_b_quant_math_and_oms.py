@@ -118,7 +118,9 @@ def test_cross_market_cash_and_carry_does_not_self_cancel_into_phantom_pnl():
     assert "BTCUSDT_SPOT" in positions and positions["BTCUSDT_SPOT"]["direction"] == "LONG"
     assert "BTCUSDT_PERP" in positions and positions["BTCUSDT_PERP"]["direction"] == "SHORT"
     # Opening a hedged pair incurs entry fees only — NEVER phantom positive realized PnL!
-    assert broker.realized_pnl_usdt < 0.0
+    assert broker.realized_pnl_usdt == 0.0
+    assert broker.total_fees_usdt > 0.0
+    assert broker.net_realized_pnl_usdt < 0.0
 
 
 def test_cross_market_lead_lag_enforces_friction_and_short_sell_action():
@@ -248,9 +250,14 @@ def test_crypto_broker_solvency_subcent_liq_and_blended_leverage():
     pos = broker.get_positions()["BTCUSDT"]
     assert 5.0 < pos["leverage"] < 10.0
 
-    # Equity conservation with fee deducted from realized_pnl_usdt
+    # Equity conservation: total_equity == initial + realized_pnl - total_fees == initial + net_realized_pnl
     summ = broker.get_account_summary()
-    assert summ["total_equity_usdt"] == pytest.approx(summ["initial_equity_usdt"] + summ["realized_pnl_usdt"], abs=0.05)
+    assert summ["total_equity_usdt"] == pytest.approx(
+        summ["initial_equity_usdt"] + summ["net_realized_pnl_usdt"], abs=0.05
+    )
+    assert summ["net_realized_pnl_usdt"] == pytest.approx(
+        summ["realized_pnl_usdt"] - summ["total_fees_usdt"], abs=1e-4
+    )
 
     # Catastrophic close loss clamps collateral to 0, records deficit, blocks new opens
     r_crash = broker.submit_order("BTCUSDT", "SELL", price=30_000.0, lots=1.0)

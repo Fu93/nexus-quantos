@@ -147,8 +147,10 @@ export default function Performance() {
   if (curve.length > 0) {
     const first = curve[0].benchmark;
     const last = curve[curve.length - 1].benchmark;
-    // Backend /api/performance stores cumulative % return from day 0 (first === 0.0)
-    const ret = first !== 0 ? ((last - first) / Math.abs(first)) * 100 : last;
+    // Backend /api/performance stores cumulative % returns (e.g. 0.0 -> +14.2);
+    // compound accurately when first != 0 instead of dividing by tiny |first|.
+    const denom = 1 + first / 100;
+    const ret = Math.abs(first) < 1e-6 ? last : (denom > 0 ? ((1 + last / 100) / denom - 1) * 100 : last - first);
     taiexRet = Number.isFinite(ret) ? `${ret > 0 ? '+' : ''}${ret.toFixed(1)}%` : '--';
     lastDate = curve[curve.length - 1].date || '--';
   }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import * as sch from '../api/schemas';
 import { LocaleProvider } from '../i18n/useLocale';
@@ -7,8 +7,12 @@ import { ThemeProvider } from '../theme/useTheme';
 import { ToastProvider } from '../components/Toast';
 import StatusBar from '../components/StatusBar';
 import NavBar from '../components/NavBar';
+import ApiTokenModal from '../components/ApiTokenModal';
 import Health from '../pages/Health';
 import Execution from '../pages/Execution';
+import Overview from '../pages/Overview';
+import Signals from '../pages/Signals';
+import ChartStudio from '../pages/ChartStudio';
 
 vi.mock('../store/DataProvider', () => {
   const mockData = {
@@ -85,9 +89,38 @@ vi.mock('../store/DataProvider', () => {
 });
 
 vi.mock('../api/client', () => ({
+  AUTH_REQUIRED_EVENT: 'quantos:auth-required',
+  getApiToken: vi.fn().mockReturnValue(null),
+  setApiToken: vi.fn(),
   api: {
     unifiedPortfolio: vi.fn().mockResolvedValue({ status: 'DATA_UNAVAILABLE', message: 'Offline test' }),
     cryptoSignals: vi.fn().mockResolvedValue({ status: 'success', signals: [] }),
+    macdCandidatesEnvelope: vi.fn().mockResolvedValue({
+      status: 'success',
+      meta: {},
+      data: [
+        {
+          code: '2330',
+          symbol: '2330 TSMC',
+          current_close: 1050,
+          key_low: 1020,
+          key_high: 1060,
+          entry_trigger: 1060,
+          stop_price: 1020,
+          atr: 22.5,
+          active_strategies: ['MACD_BREAKOUT_V1'],
+        },
+      ],
+    }),
+    chartMeta: vi.fn().mockResolvedValue({
+      status: 'DATA_UNAVAILABLE',
+      available: false,
+      code: '2330',
+      days: 120,
+      dark: true,
+      reason: 'NO_MARKET_DATA_FOR_CHART',
+    }),
+    fetchChartBlob: vi.fn().mockResolvedValue(null),
     marketSpecs: vi.fn().mockResolvedValue([
       { code: 'TWSE', name: 'Taiwan Stock Exchange', currency: 'TWD' },
       { code: 'LSE', name: 'London Stock Exchange', currency: 'GBP' },
@@ -221,19 +254,49 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
     window.localStorage.clear();
   });
 
-  it('renders StatusBar & NavBar with v2.0.0 version and English labels under ?lang=en', () => {
+  it('renders StatusBar & NavBar with v2.1.0 version and English labels under ?lang=en', () => {
     const { container } = renderEn(
       <>
         <StatusBar />
         <NavBar />
       </>,
     );
-    expect(screen.getByText('v2.0.0')).toBeTruthy();
+    expect(screen.getByText('v2.1.0')).toBeTruthy();
     expect(screen.getByText(/COMMAND CENTER/i)).toBeTruthy();
     expect(screen.getByText('TWSE: Red=Up')).toBeTruthy();
     // Toggle button label '[繁中]' is expected; everything else in chrome is English
     const textWithoutToggle = (container.textContent || '').replace('[繁中]', '');
     expect(textWithoutToggle).not.toMatch(/[\u4e00-\u9fff]/);
+  });
+
+  it('renders Overview, Signals MACD Radar, and ChartStudio cleanly in English (?lang=en)', async () => {
+    const { container: ovContainer } = renderEn(<Overview />);
+    expect(ovContainer.textContent || '').toMatch(/TAIEX BENCHMARK/i);
+    expect(ovContainer.textContent || '').not.toMatch(/[\u4e00-\u9fff]/);
+
+    const { container: sigContainer } = renderEn(<Signals />);
+    await waitFor(() => {
+      expect(screen.getByText(/MACD Key-Bar Breakout Radar/i)).toBeTruthy();
+    });
+    expect(sigContainer.textContent || '').not.toMatch(/[\u4e00-\u9fff]/);
+
+    const { container: chartContainer } = renderEn(<ChartStudio />);
+    await waitFor(() => {
+      expect(screen.getByText(/No Historical OHLCV Data/i)).toBeTruthy();
+    });
+    expect(chartContainer.textContent || '').not.toMatch(/[\u4e00-\u9fff]/);
+  });
+
+  it('surfaces bilingual 401 ApiTokenModal when quantos:auth-required fires', async () => {
+    renderEn(<ApiTokenModal />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    act(() => {
+      window.dispatchEvent(new CustomEvent('quantos:auth-required'));
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('dialog')).toBeTruthy();
+      expect(screen.getByText(/API Token Authentication \(401\)/i)).toBeTruthy();
+    });
   });
 
   it('renders ML Provenance card and Registered Schedules table in Health under ?lang=en', () => {

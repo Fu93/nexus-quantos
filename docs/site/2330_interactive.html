@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-TW">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>2330 ｜ Nexus QuantOS 機構級全息互動量化終端</title>
+    <title>2330 | Nexus QuantOS Institutional Interactive Terminal</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { background-color: #131722; color: #d1d4dc; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft JhengHei", Roboto, sans-serif; overflow: hidden; height: 100vh; display: flex; flex-direction: column; }
@@ -41,31 +41,31 @@
 <body>
     <div class="header">
         <div class="title-group">
-            <h1>2330 <span>$2120.00</span> <span class="badge">等回撤至支撐區或突破壓力後回踩確認再進; 不宜追高</span> <span class="tv-badge">TradingView v5.2</span></h1>
-            <div class="sub-metrics">基準合理價: 1743.00 ｜ 法人成本: 2152.73 ｜ 止損: 1890.00 ｜ TP1: 2460.00</div>
+            <h1>2330 <span>$2120.00</span> <span class="badge">Strong Confluence Buy / Pullback Long</span> <span class="tv-badge">TradingView v5.2</span></h1>
+            <div class="sub-metrics">Fair Value: 2092.50 | Inst. Cost: 2152.73 | Stop Loss: 1890.00 | TP1: 2460.00</div>
         </div>
         <div class="controls">
             <div class="tf-group">
-                <button class="tf-btn active" id="tfDaily" onclick="switchTF('daily')">日K</button>
-                <button class="tf-btn" id="tfWeekly" onclick="switchTF('weekly')">週K</button>
+                <button class="tf-btn active" id="tfDaily" onclick="switchTF('daily')">1D</button>
+                <button class="tf-btn" id="tfWeekly" onclick="switchTF('weekly')">1W</button>
             </div>
-            <button class="btn active" id="btnMa" onclick="toggleMAs()">均線 (20/60)</button>
-            <button class="btn active" id="btnAvwap" onclick="toggleAvwap()">AVWAP (放量突破起攻錨點)</button>
-            <button class="btn active" id="btnPlan" onclick="togglePlan()">實戰計畫線</button>
-            <button class="btn active" id="btnFvg" onclick="toggleFvg()">SMC 缺口</button>
-            <button class="btn active" id="btnFair" onclick="toggleFair()">估值/成本</button>
-            <button class="btn active" id="btnVol" onclick="toggleVolume()">成交量</button>
-            <button class="btn" id="btnCvd" onclick="toggleCvd()">CVD 累計量</button>
+            <button class="btn active" id="btnMa" onclick="toggleMAs()">MA (20/60)</button>
+            <button class="btn active" id="btnAvwap" onclick="toggleAvwap()">AVWAP (Volume Breakout Anchor)</button>
+            <button class="btn active" id="btnPlan" onclick="togglePlan()">Trade Plan</button>
+            <button class="btn active" id="btnFvg" onclick="toggleFvg()">SMC FVG</button>
+            <button class="btn active" id="btnFair" onclick="toggleFair()">Valuation</button>
+            <button class="btn active" id="btnVol" onclick="toggleVolume()">Volume</button>
+            <button class="btn" id="btnCvd" onclick="toggleCvd()">CVD</button>
             <button class="btn" id="btnMacd" onclick="toggleMacd()">MACD</button>
             <button class="btn" id="btnRsi" onclick="toggleRsi()">RSI(14)</button>
-            <button class="btn" id="btnAnchorMode" onclick="toggleAnchorMode()">[點擊K棒重錨定]</button>
-            <button class="btn btn-export" onclick="export4KChart()">[導出 4K 圖]</button>
-            <button class="btn" onclick="fitView()">全適應</button>
-            <button class="btn" onclick="toggleFullscreen()">全螢幕</button>
+            <button class="btn" id="btnAnchorMode" onclick="toggleAnchorMode()">[Re-Anchor AVWAP]</button>
+            <button class="btn btn-export" onclick="export4KChart()">[Export 4K PNG]</button>
+            <button class="btn" onclick="fitView()">Fit</button>
+            <button class="btn" onclick="toggleFullscreen()">Fullscreen</button>
         </div>
     </div>
     <div id="chart-wrapper">
-        <div class="hud-bar" id="hud">游標懸停 K 棒即可查看精細 OHLCV、均線、AVWAP 與動能指標</div>
+        <div class="hud-bar" id="hud">Hover any bar to inspect OHLCV, MA20/60, AVWAP, CVD, MACD & RSI</div>
         <div id="chart-container"></div>
         <canvas id="overlay-canvas"></canvas>
     </div>
@@ -259,7 +259,7 @@
         const tp1 = 2460.0;
         const tpVal = 2460.0;
         const downTarget = 0;
-        const fairVal = 1743.0;
+        const fairVal = 2092.5;
         const instVal = 2152.73;
         const pocVal = 2401.0;
 
@@ -271,7 +271,7 @@
                 lineWidth: 2,
                 lineStyle: LightweightCharts.LineStyle.Dashed,
                 axisLabelVisible: true,
-                title: '建議進場'
+                title: "Entry Hi"
             }));
         }
         if (entryLo > 0) {
@@ -281,7 +281,7 @@
                 lineWidth: 1,
                 lineStyle: LightweightCharts.LineStyle.Dotted,
                 axisLabelVisible: true,
-                title: '進場下限'
+                title: "Entry Lo"
             }));
         }
 
@@ -292,7 +292,7 @@
                 lineWidth: 2,
                 lineStyle: LightweightCharts.LineStyle.Solid,
                 axisLabelVisible: true,
-                title: '止損防線'
+                title: "Stop Loss"
             }));
         }
         if (tp1 > 0) {
@@ -302,7 +302,7 @@
                 lineWidth: 2,
                 lineStyle: LightweightCharts.LineStyle.Solid,
                 axisLabelVisible: true,
-                title: '第一目標'
+                title: "TP1 Target"
             }));
         }
         if (downTarget > 0) {
@@ -312,7 +312,7 @@
                 lineWidth: 2,
                 lineStyle: LightweightCharts.LineStyle.Solid,
                 axisLabelVisible: true,
-                title: '下跌看'
+                title: "Down Target"
             }));
         }
         if (pocVal > 0) {
@@ -322,7 +322,7 @@
                 lineWidth: 1.5,
                 lineStyle: LightweightCharts.LineStyle.Dotted,
                 axisLabelVisible: true,
-                title: 'POC籌碼峰'
+                title: "VP POC"
             }));
         }
 
@@ -333,7 +333,7 @@
                 lineWidth: 1.5,
                 lineStyle: LightweightCharts.LineStyle.Dashed,
                 axisLabelVisible: true,
-                title: '估值合理價'
+                title: "Fair Value"
             }));
         }
         if (instVal > 0) {
@@ -343,7 +343,7 @@
                 lineWidth: 1.5,
                 lineStyle: LightweightCharts.LineStyle.Dashed,
                 axisLabelVisible: true,
-                title: '法人成本'
+                title: "Inst. Cost"
             }));
         }
 
@@ -396,9 +396,11 @@
         chart.timeScale().subscribeVisibleLogicalRangeChange(drawSMC);
 
         // 8. 即時十字準星 HUD 全維度數值聯動
+        const IS_EN = true;
+        const HUD_DEFAULT = "Hover any bar to inspect OHLCV, MA20/60, AVWAP, CVD, MACD & RSI";
         chart.subscribeCrosshairMove(param => {
             if (!param.time || !param.seriesData.get(candleSeries)) {
-                hud.innerHTML = '游標懸停 K 棒即可查看精細 OHLCV、均線與動能指標';
+                hud.innerHTML = HUD_DEFAULT;
                 return;
             }
             const c = param.seriesData.get(candleSeries);
@@ -415,13 +417,15 @@
             const color = chg >= 0 ? '#ef5350' : '#26a69a';
             const sign = chg >= 0 ? '+' : '';
 
-            let hudStr = `日期: <b>${param.time}</b> ｜ 開: <b>${c.open}</b> 高: <b>${c.high}</b> 低: <b>${c.low}</b> 收: <b style="color:${color}">${c.close} (${sign}${chgPct}%)</b> ｜ 量: <b>${(v.value ? (v.value / 1000).toFixed(0) : '-')}張</b>`;
-            if (m20) hudStr += ` ｜ MA20: <b>${m20.value.toFixed(1)}</b>`;
-            if (m60) hudStr += ` ｜ MA60: <b>${m60.value.toFixed(1)}</b>`;
-            if (av) hudStr += ` ｜ AVWAP: <b style="color:#f59e0b;">${av.value.toFixed(1)}</b>`;
-            if (cv) hudStr += ` ｜ CVD: <b style="color:#00e676;">${(cv.value / 1000).toFixed(0)}K</b>`;
-            if (mh) hudStr += ` ｜ MACD: <b>${mh.value.toFixed(2)}</b>`;
-            if (r) hudStr += ` ｜ RSI: <b>${r.value.toFixed(1)}</b>`;
+            let hudStr = IS_EN
+                ? `Date: <b>${param.time}</b> | O: <b>${c.open}</b> H: <b>${c.high}</b> L: <b>${c.low}</b> C: <b style="color:${color}">${c.close} (${sign}${chgPct}%)</b> | Vol: <b>${(v.value ? (v.value / 1000).toFixed(0) : '-')} lots</b>`
+                : `日期: <b>${param.time}</b> ｜ 開: <b>${c.open}</b> 高: <b>${c.high}</b> 低: <b>${c.low}</b> 收: <b style="color:${color}">${c.close} (${sign}${chgPct}%)</b> ｜ 量: <b>${(v.value ? (v.value / 1000).toFixed(0) : '-')}張</b>`;
+            if (m20) hudStr += ` | MA20: <b>${m20.value.toFixed(1)}</b>`;
+            if (m60) hudStr += ` | MA60: <b>${m60.value.toFixed(1)}</b>`;
+            if (av) hudStr += ` | AVWAP: <b style="color:#f59e0b;">${av.value.toFixed(1)}</b>`;
+            if (cv) hudStr += ` | CVD: <b style="color:#00e676;">${(cv.value / 1000).toFixed(0)}K</b>`;
+            if (mh) hudStr += ` | MACD: <b>${mh.value.toFixed(2)}</b>`;
+            if (r) hudStr += ` | RSI: <b>${r.value.toFixed(1)}</b>`;
 
             hud.innerHTML = hudStr;
         });
@@ -480,10 +484,10 @@
             const btn = document.getElementById('btnAnchorMode');
             btn.classList.toggle('active', anchorMode);
             if (anchorMode) {
-                btn.innerText = '[點擊圖上任意K棒]';
-                hud.innerHTML = '<span style="color:#f59e0b;font-weight:bold;">[動態生根模式已啟動] 請點擊圖上任意一根 K 棒，系統將自該點起算 AVWAP 軌道與標準差通道</span>';
+                btn.innerText = "[Click Any Bar]";
+                hud.innerHTML = '<span style="color:#f59e0b;font-weight:bold;">' + "[Anchor Mode Active] Click any candle to re-anchor AVWAP & +/-1\u03c3 bands from that bar" + '</span>';
             } else {
-                btn.innerText = '[點擊K棒重錨定]';
+                btn.innerText = "[Re-Anchor AVWAP]";
             }
         }
 
@@ -519,7 +523,9 @@
             const lastClose = dailyCandleData[dailyCandleData.length - 1].close;
             const lastVwap = newVwap[newVwap.length - 1].value;
             const devPct = ((lastClose - lastVwap) / lastVwap * 100).toFixed(1);
-            hud.innerHTML = `<span style="color:#f59e0b;font-weight:bold;">[動態生根成功] 已自 ${dailyCandleData[startIdx].time} 起算 AVWAP 主力成本 ${lastVwap} (現價偏離 ${devPct}%)</span>`;
+            hud.innerHTML = IS_EN
+                ? `<span style="color:#f59e0b;font-weight:bold;">[AVWAP Anchored] From ${dailyCandleData[startIdx].time} | AVWAP ${lastVwap} (Dev ${devPct}%)</span>`
+                : `<span style="color:#f59e0b;font-weight:bold;">[動態生根成功] 已自 ${dailyCandleData[startIdx].time} 起算 AVWAP 主力成本 ${lastVwap} (現價偏離 ${devPct}%)</span>`;
         }
 
         chart.subscribeClick(param => {

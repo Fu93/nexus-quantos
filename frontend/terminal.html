@@ -22,24 +22,68 @@
       } catch (_e) { /* ignore storage/history errors */ }
       var origFetch = window.fetch;
       if (typeof origFetch !== 'function') return;
+      var authModalShown = false;
+      function promptTerminalToken() {
+        if (authModalShown) return;
+        authModalShown = true;
+        var modal = document.getElementById('terminalAuthModal');
+        if (modal) {
+          modal.style.display = 'flex';
+          var inp = document.getElementById('terminalAuthInput');
+          if (inp) setTimeout(function() { inp.focus(); }, 30);
+        }
+      }
       window.fetch = function(input, init) {
         var token = null;
         try { token = localStorage.getItem(KEY); } catch (_e) { token = null; }
-        if (token) {
-          var urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : '');
-          var isApi = urlStr.indexOf('/api/') === 0 || urlStr.indexOf(window.location.origin + '/api/') === 0;
-          if (isApi) {
-            var nextInit = init ? Object.assign({}, init) : {};
-            var headers = new Headers(nextInit.headers || (input && input.headers) || undefined);
-            if (!headers.has('X-API-Token') && !headers.has('Authorization')) {
-              headers.set('X-API-Token', token);
-            }
-            nextInit.headers = headers;
-            return origFetch.call(this, input, nextInit);
+        var urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+        var isApi = urlStr.indexOf('/api/') === 0 || urlStr.indexOf(window.location.origin + '/api/') === 0;
+        var reqPromise;
+        if (token && isApi) {
+          var nextInit = init ? Object.assign({}, init) : {};
+          var headers = new Headers(nextInit.headers || (input && input.headers) || undefined);
+          if (!headers.has('X-API-Token') && !headers.has('Authorization')) {
+            headers.set('X-API-Token', token);
           }
+          nextInit.headers = headers;
+          reqPromise = origFetch.call(this, input, nextInit);
+        } else {
+          reqPromise = origFetch.call(this, input, init);
         }
-        return origFetch.call(this, input, init);
+        if (isApi && reqPromise && typeof reqPromise.then === 'function') {
+          return reqPromise.then(function(res) {
+            if (res && res.status === 401) {
+              promptTerminalToken();
+            }
+            return res;
+          });
+        }
+        return reqPromise;
       };
+      window.addEventListener('DOMContentLoaded', function() {
+        var saveBtn = document.getElementById('terminalAuthSave');
+        var dismissBtn = document.getElementById('terminalAuthDismiss');
+        var inputEl = document.getElementById('terminalAuthInput');
+        var modal = document.getElementById('terminalAuthModal');
+        if (saveBtn && inputEl) {
+          saveBtn.addEventListener('click', function() {
+            var val = (inputEl.value || '').trim();
+            if (!val) return;
+            try { localStorage.setItem(KEY, val); } catch (_e) {}
+            if (modal) modal.style.display = 'none';
+            authModalShown = false;
+            window.location.reload();
+          });
+          inputEl.addEventListener('keydown', function(e) {
+            if (e.key === 'Enter') saveBtn.click();
+          });
+        }
+        if (dismissBtn && modal) {
+          dismissBtn.addEventListener('click', function() {
+            modal.style.display = 'none';
+          });
+        }
+      });
     })();
   </script>
   <style>
@@ -11038,5 +11082,16 @@
     }
   </script>
   <div id="terminalHudNotice" style="display:none;position:fixed;bottom:14px;right:14px;z-index:9999;padding:7px 12px;font-family:Consolas,monospace;font-size:11px;border-radius:3px;box-shadow:0 6px 20px rgba(0,0,0,0.55);max-width:420px;"></div>
+  <div id="terminalAuthModal" role="dialog" aria-modal="true" aria-label="API Token Authentication" style="display:none;position:fixed;inset:0;z-index:10000;background:rgba(2,6,12,0.82);align-items:center;justify-content:center;padding:16px;">
+    <div style="width:100%;max-width:420px;background:#07111f;border:1px solid #ffb000;padding:16px;font-family:Consolas,monospace;color:#d1dbe5;box-shadow:0 12px 36px rgba(0,0,0,0.75);">
+      <div style="color:#ffb000;font-weight:700;font-size:12px;margin-bottom:8px;letter-spacing:0.6px;">API TOKEN AUTHENTICATION (HTTP 401)</div>
+      <div style="font-size:11px;color:#8ea4bf;line-height:1.5;margin-bottom:10px;">This terminal requires <code>QUANTOS_API_TOKEN</code> (stored locally in <code>localStorage</code> and sent via <code>X-API-Token</code>).</div>
+      <input id="terminalAuthInput" type="password" autocomplete="off" placeholder="Enter QUANTOS_API_TOKEN..." style="width:100%;padding:7px 8px;background:#02060c;border:1px solid #1e3a60;color:#e2e8f0;font-family:Consolas,monospace;font-size:12px;margin-bottom:10px;" />
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button id="terminalAuthDismiss" type="button" style="padding:5px 12px;background:#0e1b2c;border:1px solid #263f5f;color:#94a3b8;font-family:Consolas,monospace;font-size:11px;cursor:pointer;">CANCEL</button>
+        <button id="terminalAuthSave" type="button" style="padding:5px 12px;background:#ffb000;border:1px solid #ffb000;color:#000;font-weight:700;font-family:Consolas,monospace;font-size:11px;cursor:pointer;">SAVE &amp; RELOAD</button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>

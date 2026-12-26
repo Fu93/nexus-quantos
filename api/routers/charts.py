@@ -139,16 +139,16 @@ def _find_or_generate_chart(
     dark: bool = False,
     days: int = 120,
     refresh: bool = False,
+    lang: str = "zh-TW",
 ) -> Optional[Path]:
     """查找或即時渲染標的 2K 高解析度量化交易圖 (同時同步產出離線互動 HTML5 儀表板)。
 
-    修復紀錄：
-    1. 舊碼在 `reports/charts` 目錄尚未建立時直接 `return None`，導致全新 Clone 首發請求永遠 404。
-       現改為自動建立 `reports/charts` 並呼叫 `InstitutionalChartEngine(output_dir=...)` 按需渲染。
-    2. 檔名納入 `{days}d` 樣本窗標記並支援 `refresh=True` 強制重繪，避免切換 90D/120D/180D/260D 時誤讀舊快取。
+    支援 `lang="en"` 與 `lang="zh-TW"` 獨立快取鍵。
     """
     clamped_days = max(30, min(500, int(days or 120)))
-    suffix = "_quant_dark.png" if dark else "_quant.png"
+    is_en = str(lang or "zh-TW").strip().lower().startswith("en")
+    lang_tag = "_en" if is_en else ""
+    suffix = f"{lang_tag}_quant_dark.png" if dark else f"{lang_tag}_quant.png"
     charts_dir = REPO_ROOT / "reports" / "charts"
     charts_dir.mkdir(parents=True, exist_ok=True)
 
@@ -169,7 +169,7 @@ def _find_or_generate_chart(
             if _chart_is_valid(cand_p, dark):
                 return cand_p
 
-        if clamped_days in (90, 120):
+        if clamped_days in (90, 120) and not is_en:
             legacy_best = None
             legacy_date = ""
             pat_legacy = re.compile(rf"^{re.escape(code_str)}_(\d{{8}}){re.escape(suffix)}$")
@@ -188,20 +188,21 @@ def _find_or_generate_chart(
 
         today_ymd = datetime.now().strftime("%Y%m%d")
         out_fname = f"{code_str}_{today_ymd}_{clamped_days}d{suffix}"
-        html_fname = f"{code_str}_{today_ymd}_{clamped_days}d_interactive.html"
+        html_fname = f"{code_str}_{today_ymd}_{clamped_days}d{lang_tag}_interactive.html"
         with _CHART_RENDER_LOCK:
             engine = InstitutionalChartEngine(output_dir=str(charts_dir))
             gen_path = engine.generate_chart(
                 code_str,
                 days=clamped_days,
                 dark=dark,
+                lang="en" if is_en else "zh-TW",
                 output_filename=out_fname,
                 html_filename=html_fname,
             )
         _prune_chart_cache(charts_dir, max_files=80)
         if gen_path and os.path.exists(gen_path):
             return Path(gen_path)
-        logger.warning("[chart] 生成 %s 回傳空路徑（days=%s, dark=%s）", code_str, clamped_days, dark)
+        logger.warning("[chart] 生成 %s 回傳空路徑（days=%s, dark=%s, lang=%s）", code_str, clamped_days, dark, lang)
     except Exception as exc:
         logger.warning("[chart] 生成 %s 失敗 (%s: %s)", code_str, type(exc).__name__, exc)
 
@@ -229,16 +230,19 @@ def _find_or_generate_interactive_html(
     days: int = 120,
     dark: bool = True,
     refresh: bool = False,
+    lang: str = "zh-TW",
 ) -> Optional[Path]:
-    """確保當日 `{code}_{ymd}_{days}d_interactive.html` 離線互動圖表已按指定樣本窗生成。"""
+    """確保當日 `{code}_{ymd}_{days}d[_en]_interactive.html` 離線互動圖表已按指定樣本窗與語系生成。"""
     clamped_days = max(30, min(500, int(days or 120)))
+    is_en = str(lang or "zh-TW").strip().lower().startswith("en")
+    lang_tag = "_en" if is_en else ""
     charts_dir = REPO_ROOT / "reports" / "charts"
     charts_dir.mkdir(parents=True, exist_ok=True)
     today_ymd = datetime.now().strftime("%Y%m%d")
-    html_path = charts_dir / f"{code_str}_{today_ymd}_{clamped_days}d_interactive.html"
+    html_path = charts_dir / f"{code_str}_{today_ymd}_{clamped_days}d{lang_tag}_interactive.html"
     if not refresh and html_path.exists() and html_path.stat().st_size > 512:
         return html_path
-    _find_or_generate_chart(code_str, dark=dark, days=clamped_days, refresh=True)
+    _find_or_generate_chart(code_str, dark=dark, days=clamped_days, refresh=True, lang=lang)
     if html_path.exists() and html_path.stat().st_size > 512:
         return html_path
     return None
@@ -262,21 +266,26 @@ async def get_terminal_chart_route(
     days: int = 120,
     refresh: bool = False,
     format: str = "png",
+    lang: str = "zh-TW",
 ):
     """提供標的雙軌量化生圖服務：
     - `format=png` (預設): 串流 2K High-DPI 三面板量化實體圖 (`image/png`)
     - `format=html`: 串流 100% 離線自包含 TradingView v5.2 互動式量化交易儀表板 (`text/html`)
     - `format=meta`: 按需生成並回傳解析度、檔案大小、生成時間與雙軌端點資訊；若無真實行情則回傳 `DATA_UNAVAILABLE`
+    - `lang`: 支援 `zh-TW`（預設）與 `en`（International English）
     """
     code_str = str(code).strip()
     alias = resolve_terminal_alias(code_str)
     target = alias.code if alias is not None else code_str
     clamped_days = max(30, min(500, int(days or 120)))
     fmt = str(format or "png").strip().lower()
+    is_en = str(lang or "zh-TW").strip().lower().startswith("en")
+    norm_lang = "en" if is_en else "zh-TW"
+    lang_tag = "_en" if is_en else ""
 
     if fmt == "html":
         html_path = await asyncio.to_thread(
-            _find_or_generate_interactive_html, target, clamped_days, dark, refresh
+            _find_or_generate_interactive_html, target, clamped_days, dark, refresh, norm_lang
         )
         if html_path and html_path.exists():
             return FileResponse(
@@ -286,7 +295,7 @@ async def get_terminal_chart_route(
             )
         raise HTTPException(status_code=404, detail=f"Interactive chart for {code} unavailable (no market data)")
 
-    chart_path = await asyncio.to_thread(_find_or_generate_chart, target, dark, clamped_days, refresh)
+    chart_path = await asyncio.to_thread(_find_or_generate_chart, target, dark, clamped_days, refresh, norm_lang)
 
     if fmt == "meta":
         if not chart_path or not chart_path.exists():
@@ -301,9 +310,9 @@ async def get_terminal_chart_route(
                 }
             )
         today_ymd = datetime.now().strftime("%Y%m%d")
-        html_path = REPO_ROOT / "reports" / "charts" / f"{target}_{today_ymd}_{clamped_days}d_interactive.html"
+        html_path = REPO_ROOT / "reports" / "charts" / f"{target}_{today_ymd}_{clamped_days}d{lang_tag}_interactive.html"
         if not html_path.exists():
-            html_path = await asyncio.to_thread(_find_or_generate_interactive_html, target, clamped_days, dark, False) or html_path
+            html_path = await asyncio.to_thread(_find_or_generate_interactive_html, target, clamped_days, dark, False, norm_lang) or html_path
         w, h = await asyncio.to_thread(_inspect_chart_dimensions, chart_path)
         mtime_iso = datetime.fromtimestamp(chart_path.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
         dark_q = "true" if dark else "false"
@@ -314,6 +323,7 @@ async def get_terminal_chart_route(
                 "code": target,
                 "days": clamped_days,
                 "dark": bool(dark),
+                "lang": norm_lang,
                 "width": w,
                 "height": h,
                 "png_filename": chart_path.name,
@@ -321,8 +331,8 @@ async def get_terminal_chart_route(
                 "html_available": bool(html_path.exists()),
                 "html_size_bytes": int(html_path.stat().st_size) if html_path.exists() else 0,
                 "generated_at": mtime_iso,
-                "png_url": f"/api/terminal/chart/{target}?days={clamped_days}&dark={dark_q}&format=png",
-                "html_url": f"/api/terminal/chart/{target}?days={clamped_days}&dark={dark_q}&format=html",
+                "png_url": f"/api/terminal/chart/{target}?days={clamped_days}&dark={dark_q}&lang={norm_lang}&format=png",
+                "html_url": f"/api/terminal/chart/{target}?days={clamped_days}&dark={dark_q}&lang={norm_lang}&format=html",
             }
         )
 

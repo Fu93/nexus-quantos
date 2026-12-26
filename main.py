@@ -1098,13 +1098,15 @@ def cmd_readiness(args):
 def cmd_test(args):
     """執行全系統自動化回歸與契約測試套件"""
     print("\n" + "=" * 65)
-    print("  [自動化測試] 執行核心契約測試與排程健康檢定 (pytest)")
+    print("  [自動化測試] 執行核心量化與契約測試套件 (pytest)")
     print("=" * 65)
-    target = getattr(args, "target", "") or "tests/test_schedule_health.py"
+    target = getattr(args, "target", "") or "tests/test_core_invariants.py"
     cmd = [sys.executable, "-m", "pytest", target]
     if getattr(args, "verbose", False):
         cmd.append("-v")
-    subprocess.run(cmd, cwd=PWD)
+    res = subprocess.run(cmd, cwd=PWD)
+    if res.returncode != 0:
+        sys.exit(res.returncode)
 
 
 def cmd_workflow(args):
@@ -1114,9 +1116,8 @@ def cmd_workflow(args):
     if code:
         args.code = code
         args.code_opt = code
-        # workflow 子命令沒有宣告 analyze/plot 的選項, 委派前補齊預設值,
-        # 否則 cmd_analyze 讀 args.notify / args.plot 會 AttributeError。
-        for _attr, _default in (("notify", False), ("plot", False), ("view", "both")):
+        args.plot = bool(getattr(args, "chart", False) or getattr(args, "plot", False))
+        for _attr, _default in (("notify", False), ("view", "both")):
             if not hasattr(args, _attr):
                 setattr(args, _attr, _default)
         cmd_analyze(args)
@@ -1490,8 +1491,13 @@ def cmd_oms(args):
     """機構級訂單管理與即時動態防守系統 (OMS & Real-Time Defense)"""
     if getattr(args, "defense", ""):
         code = args.defense.replace('.TWO','').replace('.TW','').strip()
+        shares = getattr(args, "shares", None)
+        entry_price = getattr(args, "entry_price", None)
+        if shares is None or shares <= 0 or entry_price is None or entry_price <= 0:
+            print("[FAIL-CLOSED] `quantos oms --defense <CODE>` 必須顯式指定真實持倉參數 `--shares <股數> --entry-price <進場價>`，拒絕套用虛構預設部位。", file=sys.stderr)
+            sys.exit(2)
         print("=" * 72)
-        print(f"  [防守] [波幅棘輪] 啟動標的 {code} 即時微觀盤口與 Chandelier 2.0 防守")
+        print(f"  [防守] [波幅棘輪] 啟動標的 {code} 即時微觀盤口與 Chandelier 2.0 防守 ({shares:,} 股 @ {entry_price:.2f})")
         print("=" * 72)
         from core.oms.defense_listener import RealtimeDefenseListener
         from core.oms.router import UnifiedBrokerRouter
@@ -1499,7 +1505,7 @@ def cmd_oms(args):
         broker = UnifiedBrokerRouter.get_router(simulation=True)
         shm = SharedMemoryRingBuffer(name="twquant_mbo_ringbuffer", create=False)
         listener = RealtimeDefenseListener(broker_client=broker, shm_buffer=shm)
-        pos = listener.register_position(symbol=code, shares=1000, entry_price=100.0)
+        listener.register_position(symbol=code, shares=int(shares), entry_price=float(entry_price))
         listener.start()
         print(f"  • 標的 {code} 已註冊受動態防守保護，監聽共享記憶體中 (按 Ctrl+C 結束)...")
         try:
@@ -1538,15 +1544,97 @@ def cmd_oms(args):
 def cmd_serve(args):
     """啟動生產環境 FastAPI 戰情室後端伺服器"""
     import uvicorn
-    from api.auth import assert_bind_is_safe
+    from api.auth import ApiBindRefused, assert_bind_is_safe
     host = getattr(args, "host", "0.0.0.0")
     port = getattr(args, "port", 8501)
     reload = getattr(args, "reload", False)
-    assert_bind_is_safe(host, port)
+    try:
+        assert_bind_is_safe(host, port)
+    except ApiBindRefused as exc:
+        print(f"[SECURITY FAIL-CLOSED] {exc}", file=sys.stderr)
+        sys.exit(2)
     print("=" * 72)
     print(f"  [生產] [Web 服務] 啟動 FastAPI 戰情室服務於 http://{host}:{port}")
     print("=" * 72)
     uvicorn.run("app:app", host=host, port=port, reload=reload)
+
+
+def cmd_friction(args):
+    """跨市場法定交易摩擦試算 (TWSE / LSE / US / BINANCE_PERP)"""
+    from core.institutional_friction_engine import TaiwanFrictionEngine
+
+    fe = TaiwanFrictionEngine()
+    quote = fe.evaluate_market_order_cost(
+        market=args.market,
+        price=float(args.price),
+        shares=float(args.shares),
+        is_sell=(str(args.side).strip().upper() == "SELL"),
+        is_etf=bool(args.etf),
+        is_day_trade=bool(args.day_trade),
+        is_futures=bool(args.futures),
+        is_maker=bool(args.maker),
+    )
+    print(json.dumps(quote, indent=2, ensure_ascii=False))
+
+
+def cmd_hrp(args):
+    """階層風險平價 (HRP) 組合配置計算 (Lopez de Prado 2016)"""
+    import numpy as np
+    import pandas as pd
+    from core.hrp_optimizer import HierarchicalRiskParityOptimizer
+
+    symbols = [s.strip().upper() for s in str(args.symbols).split(",") if s.strip()]
+    if len(symbols) < 2:
+        print("[ERROR] HRP requires at least 2 comma-separated symbols (e.g. --symbols 2330,2454,2317)", file=sys.stderr)
+        sys.exit(2)
+
+    cache_dirs = [
+        os.path.join(PWD, "price_cache"),
+        os.path.join(PWD, "examples", "demo_snapshot", "price_cache"),
+    ]
+    series_map = {}
+    for sym in symbols:
+        for d in cache_dirs:
+            p = os.path.join(d, f"{sym}.csv")
+            if os.path.exists(p):
+                df = pd.read_csv(p)
+                if "date" in df.columns and "close" in df.columns:
+                    s = df.set_index(df["date"].astype(str).str[:10])["close"].astype(float).pct_change().dropna()
+                    if len(s) >= 20:
+                        series_map[sym] = s
+                        break
+    missing = [s for s in symbols if s not in series_map]
+    if missing:
+        print(f"[FAIL-CLOSED] Missing local OHLCV bars for symbols: {missing}", file=sys.stderr)
+        sys.exit(2)
+
+    aligned = pd.concat([series_map[s].rename(s) for s in symbols], axis=1).dropna()
+    if len(aligned) < 10:
+        print(f"[FAIL-CLOSED] Insufficient overlapping return bars ({len(aligned)} < 10)", file=sys.stderr)
+        sys.exit(2)
+
+    hist = [aligned[s].tolist() for s in symbols]
+    hrp = HierarchicalRiskParityOptimizer.from_returns(symbols=symbols, historical_returns=hist, linkage_method=args.linkage)
+    res = hrp.optimize(max_single_weight=float(args.max_weight))
+    print(json.dumps({
+        "symbols": res.symbols,
+        "ordered_symbols": res.ordered_symbols,
+        "weights": dict(zip(res.symbols, [round(w, 4) for w in res.weights])),
+        "diversification_ratio": round(res.diversification_ratio, 4),
+        "effective_n": round(res.effective_n, 4),
+        "overlapping_bars": int(len(aligned)),
+    }, indent=2, ensure_ascii=False))
+
+
+def cmd_oms_audit(args):
+    """檢驗 SHA-256 雜湊鏈 OMS 審計日誌完整性"""
+    from core.oms.router import UnifiedBrokerRouter
+
+    broker = UnifiedBrokerRouter.get_router(simulation=True)
+    summary = broker.get_audit_journal(limit=int(args.limit))
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    if not summary.get("chain_valid", False):
+        sys.exit(1)
 
 
 def main():
@@ -1691,7 +1779,7 @@ def main():
 
     # test (整合原 run.py)
     p_test = subparsers.add_parser("test", help="執行系統自動化回歸與契約測試 (pytest)")
-    p_test.add_argument("target", nargs="?", default="tests/test_schedule_health.py", help="測試目標路徑 (預設 tests/test_schedule_health.py)")
+    p_test.add_argument("target", nargs="?", default="tests/test_core_invariants.py", help="測試目標路徑 (預設 tests/test_core_invariants.py，全量請傳 tests/)")
     p_test.add_argument("-v", "--verbose", action="store_true", help="詳細輸出")
 
     # workflow (整合原 workflow.py)
@@ -1709,7 +1797,30 @@ def main():
     # oms
     p_oms = subparsers.add_parser("oms", help="機構級訂單管理與即時動態防守系統 (OMS 跨資產持倉與 Chandelier 防守)")
     p_oms.add_argument("--defense", type=str, default="", help="啟動特定代碼之動態波幅棘輪防守監聽器 (例: 2330)")
+    p_oms.add_argument("--shares", type=int, default=None, help="搭配 --defense 必選：真實持倉股數")
+    p_oms.add_argument("--entry-price", type=float, default=None, help="搭配 --defense 必選：真實進場成本價")
     p_oms.add_argument("--status", action="store_true", help="查詢統一券商路由器之現貨與加密期貨帳戶總覽")
+
+    # friction (v2.1 Multi-Market Statutory Friction CLI)
+    p_fric = subparsers.add_parser("friction", help="跨市場法定交易摩擦試算 (TWSE / LSE / US / BINANCE_PERP)")
+    p_fric.add_argument("--market", type=str, default="LSE", help="市場代碼 (TWSE / LSE / US / BINANCE_PERP)")
+    p_fric.add_argument("--side", type=str, choices=["BUY", "SELL"], default="BUY", help="買賣方向")
+    p_fric.add_argument("--price", type=float, required=True, help="委託價格")
+    p_fric.add_argument("--shares", type=float, required=True, help="委託股數或合約數量")
+    p_fric.add_argument("--etf", action="store_true", help="ETF 商品 (適用 ETF 減免稅率)")
+    p_fric.add_argument("--day-trade", action="store_true", help="當沖交易 (TWSE)")
+    p_fric.add_argument("--futures", action="store_true", help="指數期貨 (TWSE TAIFEX)")
+    p_fric.add_argument("--maker", action="store_true", help="Maker 掛單費率")
+
+    # hrp (v2.1 Hierarchical Risk Parity CLI)
+    p_hrp = subparsers.add_parser("hrp", help="階層風險平價 (HRP) 組合配置計算 (Lopez de Prado 2016)")
+    p_hrp.add_argument("--symbols", type=str, default="2330,2454,2317,2382,0050", help="逗號分隔標的清單")
+    p_hrp.add_argument("--max-weight", type=float, default=0.40, help="單一資產最大權重上限 (預設 0.40)")
+    p_hrp.add_argument("--linkage", type=str, default="single", choices=["single", "complete", "average", "ward"], help="階層分群連結演算法")
+
+    # oms-audit (v2.1 SHA-256 Hash-Chained OMS Audit Journal CLI)
+    p_omsa = subparsers.add_parser("oms-audit", help="檢驗 SHA-256 雜湊鏈 OMS 審計日誌完整性")
+    p_omsa.add_argument("--limit", type=int, default=25, help="顯示最近 N 筆審計事件")
 
     # serve
     p_serve = subparsers.add_parser("serve", help="啟動生產環境 FastAPI 戰情室後端服務")
@@ -1812,6 +1923,12 @@ def main():
         cmd_lakehouse(args)
     elif args.command == "oms":
         cmd_oms(args)
+    elif args.command == "friction":
+        cmd_friction(args)
+    elif args.command == "hrp":
+        cmd_hrp(args)
+    elif args.command == "oms-audit":
+        cmd_oms_audit(args)
     elif args.command == "serve":
         cmd_serve(args)
 

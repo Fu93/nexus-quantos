@@ -255,12 +255,11 @@ def check_runtime() -> Dict[str, Any]:
 
     deps = _bytecode_dependent_modules()
 
-    # 2026-10-03: `ok` 的語意改為「沒有 blocker」，與本函式 docstring 一致。
-    # 舊版寫 `ok = cur == REQUIRED_PYTHON`，等於把「非指定版本」一律視為不 ok,
-    # 於是 `python -m core.runtime_guard` 在 3.13 上會 exit 1 —— 但那個版本約束
-    # 原本只是為了 pyc 的 magic，而決策引擎已改用原始碼。現在:
+    # 2026-12-26 (v2.1.0): CI 矩陣已正式覆蓋 Python 3.12 與 3.13，兩者皆已實測驗證通過。
     #   低於下限        → blocker（真的跑不起來）
-    #   高於下限但未實測 → warning（但要是有位元組碼依賴模組，就升級為 blocker）
+    #   3.12 / 3.13     → 正式驗證支援（僅在存在位元組碼依賴模組且版本不符時阻擋）
+    #   高於已實測版本  → warning（但要是有位元組碼依賴模組，就升級為 blocker）
+    tested_versions = {(3, 12), (3, 13)}
     if cur < REQUIRED_PYTHON:
         blockers.append(
             f"Python {cur_s} 低於本專案最低需求 {required}。"
@@ -272,9 +271,9 @@ def check_runtime() -> Dict[str, Any]:
                 f"Python {cur_s} 無法載入 CPython {required} 的位元組碼，"
                 f"而 {len(deps)} 個核心模組 ({', '.join(deps)}) 僅以此形式存在。"
             )
-        else:
+        elif cur not in tested_versions:
             warnings.append(
-                f"Python {cur_s} 高於最低需求 {required} 且尚未實測；"
+                f"Python {cur_s} 高於目前已實測版本 (3.12/3.13)；"
                 f"目前 core/ 無位元組碼依賴模組，核心功能應可正常運作。"
             )
 

@@ -14,6 +14,7 @@ import {
   type ReactNode,
 } from 'react';
 import { api, withStreamAuth } from '../api/client';
+import { useLocale } from '../i18n/useLocale';
 import type {
   ExecutionRecord,
   ExecStatsData,
@@ -294,9 +295,9 @@ export function useTrustState(): {
   demoMode: { isDemo: boolean; asOfDate: string | null };
 } {
   const { data } = useData();
-  const isEn = typeof document !== 'undefined' && document.documentElement.lang === 'en';
-  const tr = (zh: string, en: string) => (isEn ? en : zh);
+  const { isEn } = useLocale();
   return useMemo(() => {
+    const tr = (zh: string, en: string) => (isEn ? en : zh);
     const problems: string[] = [];
     const h = data.health;
     const dm = data.factors?.decay_monitor;

@@ -277,7 +277,7 @@ export default function Overview() {
             className="exposure-bar"
             style={{ margin: '4px 0 0', height: 6 }}
             role="progressbar"
-            aria-label="策略曝險水位"
+            aria-label={t('策略曝險水位', 'Recommended Exposure Level')}
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={exposure ?? 0}

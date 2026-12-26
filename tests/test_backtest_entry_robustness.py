@@ -91,6 +91,7 @@ def test_constant_positive_returns_do_not_inflate_sharpe():
 def test_sortino_is_undefined_with_constant_downside_returns():
     from taiwan_strategy.backtest.engine import compute_backtest_metrics
 
+    # Full-sample downside semi-deviation around MAR=0: alternating +/-1% has positive downside dev -> Sortino == 0.0
     returns = pd.Series([0.01, -0.01] * 30)
     equity = pd.DataFrame({
         "daily_return": returns,
@@ -99,6 +100,14 @@ def test_sortino_is_undefined_with_constant_downside_returns():
     metrics = compute_backtest_metrics(equity)
 
     assert metrics["sharpe"] is not None
-    assert metrics["sortino"] is None
+    assert metrics["sortino"] == 0.0
     assert metrics["statistical_gate"]["dsr_evaluated"] is True
     assert metrics["statistical_gate"]["engine_observed_sharpe"] == metrics["sharpe"]
+
+    # Zero negative returns -> downside semi-deviation is 0 -> Sortino is undefined (None)
+    up_only = pd.Series([0.01, 0.02] * 30)
+    up_eq = pd.DataFrame({
+        "daily_return": up_only,
+        "total_equity": 1_000_000.0 * (1.0 + up_only).cumprod(),
+    })
+    assert compute_backtest_metrics(up_eq)["sortino"] is None

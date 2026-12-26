@@ -20,10 +20,14 @@ function resolveInitialLocale(): Locale {
     if (q === 'zh' || q === 'zh-tw') return 'zh-TW';
     const saved = window.localStorage.getItem(STORAGE_KEY);
     if (saved === 'en' || saved === 'zh-TW') return saved;
+    const navLang = (window.navigator?.language || '').trim().toLowerCase();
+    if (navLang) {
+      return navLang.startsWith('zh') ? 'zh-TW' : 'en';
+    }
   } catch {
     // fallback safely
   }
-  return 'zh-TW';
+  return 'en';
 }
 
 const LocaleContext = createContext<LocaleContextValue>({

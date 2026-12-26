@@ -11,7 +11,7 @@
 ![FastAPI](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
 ![DuckDB + Polars](https://img.shields.io/badge/Lakehouse-DuckDB%20%2B%20Polars-FFF000?logo=duckdb&logoColor=black)
 ![React 19 + TS](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TS%205.8%20%2B%20Vitest-61DAFB?logo=react&logoColor=black)
-![Offline Tests](https://img.shields.io/badge/Tests-1%2C168%2B%20Offline%20Passing-brightgreen)
+![Offline Tests](https://img.shields.io/badge/Tests-1%2C190%2B%20Offline%20Passing-brightgreen)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Fu93/nexus-quantos/blob/main/examples/nexus_quantos_tour.ipynb)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 
@@ -119,6 +119,9 @@ python examples/quickstart_flagship_tour.py
 
 # Unified CLI installed via pyproject.toml [project.scripts]
 quantos --help
+quantos friction --market LSE --side BUY --price 25 --shares 4000
+quantos hrp --symbols 2330,2454,2317,2382 --days 120 --max-weight 0.30
+quantos oms-audit
 ```
 
 ### 2. Launch Full Interactive Terminal & React 19 Command Center (Local Demo)
@@ -127,7 +130,7 @@ quantos --help
 # Optional: seed 12 real historical TWSE tickers + TAIEX + real engine-computed demo backtest/IC
 python scripts/seed_demo_snapshot.py
 
-# Optional: test & build the React 19 Command Center SPA
+# Required on a fresh clone (frontend/dist is gitignored): test & build the React 19 Command Center SPA
 cd frontend/app && npm ci && npm test && npm run build && cd ../..
 
 # Start FastAPI + 4-Tile Terminal + React 19 SPA on loopback (zero-friction local mode)
@@ -137,6 +140,7 @@ quantos serve --host 127.0.0.1 --port 8501
 Open in your browser:
 - **4-Tile Bloomberg Terminal**: `http://127.0.0.1:8501/terminal?symbol=2330`
 - **React 19 Command Center**: `http://127.0.0.1:8501/` (English UI: `http://127.0.0.1:8501/?lang=en`)
+- **Health Endpoints**: `/health` (unauthenticated liveness & version) · `/api/health` (full data health, ML Purged-CV provenance & schedule telemetry)
 - **Interactive OpenAPI Docs**: `http://127.0.0.1:8501/docs`
 
 *(Run `python scripts/seed_demo_snapshot.py --clean` at any time to restore an unseeded, strictly fail-closed checkout.)*
@@ -164,7 +168,7 @@ docker compose --profile demo up --build quantos-demo
 ### 4. Run the Offline Test, Frontend & Static Hygiene Suites
 
 ```bash
-# Full offline Python test suite (1,168+ passing offline / 1,227+ collected; Python 3.12 & 3.13)
+# Full offline Python test suite (1,190+ passing offline / 1,245+ collected; Python 3.12 & 3.13)
 python -m pytest tests/ -m "not live_data" -q
 
 # Core financial, OMS property-fuzzing & security hardening invariants
@@ -186,8 +190,8 @@ cd frontend/app && npm test
 
 ```text
 nexus-quantos/
-├── app.py                   # FastAPI ASGI entrypoint (Nexus QuantOS API v2.0.0)
-├── main.py                  # Unified `quantos` CLI entrypoint (29 subcommands)
+├── app.py                   # FastAPI ASGI entrypoint (Nexus QuantOS API v2.1.0)
+├── main.py                  # Unified `quantos` CLI entrypoint (32 subcommands incl. friction/hrp/oms-audit)
 ├── cron_runner.py           # Scheduled Taipei pipelines, heartbeats & WAL-safe SQLite backups
 ├── core/                    # Core engines (oms/, market_spec, hrp_optimizer, pit_engine, BL, DSR, chart_engine)
 ├── api/                     # 8 FastAPI routers, 14 services, pure-ASGI auth & perimeter security middleware
@@ -198,10 +202,11 @@ nexus-quantos/
 ├── tools/                   # Purged-CV ML trainer, backfill, lakehouse migration & 7 CI static ratchets
 ├── scripts/                 # Visual benchmark report generator, demo seeder/cleaner & scheduler helpers
 ├── research/                # Signal-edge & factor validation research suites
-├── tests/                   # 1,227+ collected pytest unit, contract, 2,000-step property-fuzz & invariant tests
+├── tests/                   # 1,245+ collected pytest unit, contract, 2,000-step property-fuzz & invariant tests
 ├── config/                  # TWSE/TPEx ISIN security master & exchange trading calendar
 ├── docs/                    # Architecture, Invariants, Operations, DB schema, Visual Benchmarks & GitHub Pages site/
 ├── CITATION.cff             # Structured software & foundational literature citations
+├── CODE_OF_CONDUCT.md       # Contributor Covenant v2.1 community standards
 ├── CONTRIBUTING.md          # Invariant rules & local CI verification guide
 ├── Dockerfile & docker-compose.yml
 └── .github/workflows/       # Node 24 CI (hygiene, frontend, py3.12/3.13 test, docker) & GitHub Pages deploy

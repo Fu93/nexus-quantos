@@ -5,6 +5,7 @@
    ============================================================ */
 
 :root {
+  color-scheme: dark;
   --statusbar-h:   50px;
   --bg:            #090c10;
   --bg-raised:     #0f141b;
@@ -58,6 +59,7 @@
 
 /* ===== 淺色主題（useTheme 掛 .theme-light class；token 同 shared.css） ===== */
 .theme-light {
+  color-scheme: light;
   --statusbar-h:   50px;
   --bg:            #f4f5f7;
   --bg-raised:     #ffffff;
@@ -692,6 +694,29 @@ tbody tr.expanded{ background: color-mix(in srgb, var(--accent) 7%, transparent)
   transition: filter 0.15s ease;
 }
 .btn-warning:hover { filter: brightness(1.15); }
+
+/* WCAG AA Contrast for light-theme primary/accent/warning buttons (white text on deep amber >= 5.4:1) */
+.theme-light .btn-primary,
+.theme-light .btn-accent,
+.theme-light .btn-warning {
+  color: #ffffff;
+}
+
+/* Native dark/light form controls parity */
+input, select, textarea {
+  background-color: var(--bg-panel);
+  color: var(--text-bright);
+  border-color: var(--line);
+}
+select option {
+  background-color: var(--bg-raised);
+  color: var(--text-bright);
+}
+.compact-table {
+  display: block;
+  overflow-x: auto;
+  max-width: 100%;
+}
 
 .btn-danger {
   background: var(--bad);

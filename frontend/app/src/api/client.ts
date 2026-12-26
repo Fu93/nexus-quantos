@@ -84,12 +84,25 @@ export function setApiToken(token: string): void {
   }
 }
 
-/** 為瀏覽器原生 EventSource / WebSocket URL 附加 ?token=（僅於設定 QUANTOS_API_TOKEN 時生效） */
+/** 為瀏覽器原生 EventSource / WebSocket URL 補齊 API_BASE 並附加 ?token=（僅於設定 QUANTOS_API_TOKEN 時生效） */
 export function withStreamAuth(url: string): string {
+  const fullUrl = url.startsWith('/') ? `${API_BASE}${url}` : url;
   const token = getApiToken();
-  if (!token) return url;
-  const sep = url.includes('?') ? '&' : '?';
-  return `${url}${sep}token=${encodeURIComponent(token)}`;
+  if (!token) return fullUrl;
+  const sep = fullUrl.includes('?') ? '&' : '?';
+  return `${fullUrl}${sep}token=${encodeURIComponent(token)}`;
+}
+
+export const AUTH_REQUIRED_EVENT = 'quantos:auth-required';
+
+function notifyAuthRequired(): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(AUTH_REQUIRED_EVENT));
+    }
+  } catch {
+    /* ignore */
+  }
 }
 
 function authHeaders(existing?: HeadersInit): Headers {
@@ -123,11 +136,10 @@ async function safeJson<T>(res: Promise<Response>, schema?: ZodTypeAny): Promise
   try {
     const r = await res;
     if (r.status === 401) {
-      // 明確區分「認證失敗」與「端點回空」—— 否則 401 會被當成
-      // 「這個 API 沒資料」而靜靜顯示空畫面，使用者只會以為壞掉了。
+      // 明確區分「認證失敗」與「端點回空」並廣播給 UI 彈出 Token 輸入視窗
+      notifyAuthRequired();
       console.error(
-        '[api] 401 未認證。後端已啟用 QUANTOS_API_TOKEN。\n' +
-          "       請在瀏覽器主控台執行 localStorage.setItem('QUANTOS_API_TOKEN', '<你的 token>') 後重整。",
+        '[api] 401 Unauthorized. QUANTOS_API_TOKEN is enabled on the backend; please enter your token in the Auth dialog.',
       );
       return null;
     }
@@ -272,11 +284,16 @@ export const api = {
     days = 120,
     dark = true,
     refresh = false,
+    lang = 'zh-TW',
   ): Promise<ChartMetaResponse | null> => {
     const clean = encodeURIComponent(code.trim());
-    const qs = `days=${days}&dark=${dark ? 'true' : 'false'}&refresh=${refresh ? 'true' : 'false'}&format=meta`;
+    const qs = `days=${days}&dark=${dark ? 'true' : 'false'}&refresh=${refresh ? 'true' : 'false'}&lang=${encodeURIComponent(lang)}&format=meta`;
     try {
       const r = await fetchWithTimeout(`/api/terminal/chart/${clean}?${qs}`, {}, 90000);
+      if (r.status === 401) {
+        notifyAuthRequired();
+        return null;
+      }
       if (r.status === 404) {
         let reason = 'SYMBOL_NOT_IDENTIFIED';
         try {
@@ -306,6 +323,10 @@ export const api = {
   fetchChartBlob: async (url: string): Promise<Blob | null> => {
     try {
       const r = await fetchWithTimeout(url, {}, 90000);
+      if (r.status === 401) {
+        notifyAuthRequired();
+        return null;
+      }
       if (!r.ok) return null;
       return await r.blob();
     } catch {

@@ -1,7 +1,8 @@
-# 量化系統 SQLite 資料庫結構綱要手冊 (Database Schema DDL)
+# Nexus QuantOS SQLite Database Schema Reference (量化系統 SQLite 資料庫結構綱要手冊)
 
-> 自動生成並嚴格核對倉庫內 `data/*.db` 中所有正式資料表與視圖。
-> 供系統架構審計、新模組開發、數據工程與線上排障速查。
+> **Overview (EN):** Authoritative DDL specification for all SQLite WAL databases used across Nexus QuantOS (`strategy.db` at repo root or `QUANTOS_STRATEGY_DB_PATH`, plus operational & market-data stores under `data/*.db`). All runtime connections are routed through `core/db_helper.py` (WAL mode, busy timeout, retry, read-only URI enforcement — zero raw `sqlite3.connect` calls).
+>
+> **總覽（繁中）：** 嚴格核對倉庫內所有正式 SQLite 資料表與視圖之結構綱要，供架構審計、數據工程與線上排障速查。
 
 ---
 
@@ -13,7 +14,7 @@
 | `data/circuit_breaker.db` | `trade_pnl`, `breaker_events`, `breaker_mutes` | 帳戶級三道硬斷路器 (L1 單筆 5% / L2 日損 8% / L3 週損 12%) 實時損益帳本與熔斷紀錄 (`core/circuit_breaker.py`) | 盤中/交易即時 |
 | `crypto_sig_hist.db` | `hist_scorestudy`, `hist_sig` | 加密策略歷史評分與訊號歸檔 | 盤中/盤後 |
 | `crypto_signals.db` | `crypto_break_events`, `crypto_ethbtc_research`, `crypto_sig` | 本地量化數據存儲 | 盤中/盤後 |
-| `institutional.db` | `institutional_daily`, `margin_daily`, `market_breadth_daily`, `regulatory_status`, `taifex_macro_daily`, `tdcc_distribution` | 本地量化數據存儲 | 盤中/盤後 |
+| `institutional.db` | `daily_quotes`, `monthly_revenue`, `eps_quarterly`, `dividends`, `institutional_daily`, `sync_log`, `margin_daily`, `market_breadth_daily`, `market_breadth_unavailable`, `regulatory_status`, `taifex_macro_daily`, `taifex_options_daily`, `tdcc_distribution` | TWSE/TPEx/TAIFEX 法人、融券/借券、市場寬度、月營收、季 EPS、期權 OI 與集保大戶分佈 (13 表) | 盤後/週更 |
 | `market_data.db` | `broker_branch_daily`, `institutional_daily`, `market` | 本地量化數據存儲 | 盤中/盤後 |
 | `research_trend_end.db` | `pool_snapshot`, `trend_end_samples` | 本地量化數據存儲 | 盤中/盤後 |
 | `run_history.db` | `run_history` | 本地量化數據存儲 | 盤中/盤後 |
@@ -134,6 +135,74 @@ CREATE TABLE crypto_sig (
 
 ### `institutional.db`
 
+#### Table / 資料表：`daily_quotes` (`core/market_data_sync.py`)
+
+```sql
+CREATE TABLE IF NOT EXISTS daily_quotes (
+    code TEXT NOT NULL,
+    date TEXT NOT NULL,
+    open REAL,
+    high REAL,
+    low REAL,
+    close REAL,
+    volume INTEGER,
+    PRIMARY KEY (code, date)
+);
+```
+
+#### Table / 資料表：`monthly_revenue` (`core/market_data_sync.py`)
+
+```sql
+CREATE TABLE IF NOT EXISTS monthly_revenue (
+    code TEXT NOT NULL,
+    year_month TEXT NOT NULL,
+    revenue REAL,
+    mom_pct REAL,
+    yoy_pct REAL,
+    PRIMARY KEY (code, year_month)
+);
+```
+
+#### Table / 資料表：`eps_quarterly` (`core/market_data_sync.py`)
+
+```sql
+CREATE TABLE IF NOT EXISTS eps_quarterly (
+    code TEXT NOT NULL,
+    year INTEGER NOT NULL,
+    season INTEGER NOT NULL,
+    eps REAL,
+    op_income REAL,
+    non_op_income REAL,
+    pre_tax_income REAL,
+    eps_annualized REAL,
+    PRIMARY KEY (code, year, season)
+);
+```
+
+#### Table / 資料表：`dividends` (`core/market_data_sync.py`)
+
+```sql
+CREATE TABLE IF NOT EXISTS dividends (
+    code TEXT NOT NULL,
+    year INTEGER NOT NULL,
+    cash_dividend REAL,
+    stock_dividend REAL,
+    record_date TEXT,
+    ex_date TEXT,
+    PRIMARY KEY (code, year)
+);
+```
+
+#### Table / 資料表：`sync_log` (`core/market_data_sync.py`)
+
+```sql
+CREATE TABLE IF NOT EXISTS sync_log (
+    task TEXT NOT NULL,
+    last_sync TEXT NOT NULL,
+    PRIMARY KEY (task)
+);
+```
+
 #### 資料表：`institutional_daily`
 
 ```sql
@@ -240,6 +309,35 @@ CREATE TABLE taifex_macro_daily (
             macro_risk_multiplier REAL DEFAULT 1.0,
             updated_at TEXT
         );
+```
+
+#### Table / 資料表：`market_breadth_unavailable` (`core/market_breadth_engine.py`)
+
+```sql
+CREATE TABLE IF NOT EXISTS market_breadth_unavailable (
+    date TEXT PRIMARY KEY,
+    reason TEXT NOT NULL,
+    detail TEXT,
+    attempted_at TEXT
+);
+```
+
+#### Table / 資料表：`taifex_options_daily` (`core/taifex_options_sync.py`)
+
+```sql
+CREATE TABLE IF NOT EXISTS taifex_options_daily (
+    trade_date TEXT,
+    contract_month TEXT,
+    expiry_date TEXT,
+    strike REAL,
+    option_type TEXT,
+    close_price REAL,
+    settlement_price REAL,
+    volume INTEGER,
+    open_interest INTEGER,
+    fetched_at TEXT,
+    PRIMARY KEY (trade_date, contract_month, strike, option_type)
+);
 ```
 
 #### 資料表：`tdcc_distribution`

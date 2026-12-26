@@ -56,6 +56,12 @@ class CryptoBrokerClient(BaseBrokerClient):
         self.orders: Dict[str, Order] = {}
         self.risk_gate = PreTradeRiskGate(max_single_lots=1000, max_notional_twd=100_000_000.0)
 
+    @property
+    def net_realized_pnl_usdt(self) -> float:
+        """Net realized PnL after trading fees (realized_pnl_usdt - total_fees_usdt)."""
+        with self._lock:
+            return self.realized_pnl_usdt - self.total_fees_usdt
+
     @staticmethod
     def calc_liquidation_price(entry_price: float, leverage: float, direction: str = "LONG", mmr: float = 0.005) -> float:
         """
@@ -306,9 +312,9 @@ class CryptoBrokerClient(BaseBrokerClient):
                         avg_p, eff_lev, curr_pos["direction"], self.default_mmr
                     )
 
-            # 3.4 手續費（計入 realized_pnl_usdt 以維持精確權益守恆）與防負保證金穿倉入帳
+            # 3.4 手續費（獨立記於 total_fees_usdt；realized_pnl_usdt 維持毛交易損益口徑以符合資產守恆：
+            #     collateral + locked - deficit == initial + realized_pnl - total_fees == initial + net_realized_pnl）
             self.collateral_usdt -= fee
-            self.realized_pnl_usdt -= fee
             self.total_fees_usdt += fee
             if self.collateral_usdt < 0.0:
                 self.deficit_liability_usdt += (-self.collateral_usdt)
@@ -353,6 +359,7 @@ class CryptoBrokerClient(BaseBrokerClient):
                 "total_equity_usdt": round(total_eq, 2),
                 "initial_equity_usdt": round(self.initial_equity_usdt, 2),
                 "realized_pnl_usdt": round(self.realized_pnl_usdt, 4),
+                "net_realized_pnl_usdt": round(self.realized_pnl_usdt - self.total_fees_usdt, 4),
                 "total_fees_usdt": round(self.total_fees_usdt, 4),
                 "open_positions_count": len(self.positions),
                 "positions": self.positions

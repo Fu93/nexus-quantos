@@ -252,7 +252,7 @@ export default function Health() {
           <span className="tbl">{t('管線狀態', 'Pipeline Status')}</span>
           <span
             className={`date ${
-              h?.pipeline_status === 'completed'
+              h?.pipeline_status === 'completed' || String(h?.pipeline_status || '').startsWith('SUCCESS')
                 ? 'ok'
                 : h?.pipeline_status === 'partial'
                   ? 'warn'

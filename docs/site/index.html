@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Nexus QuantOS v2.0.0 — Fail-Closed Quantitative Research, Multi-Asset OMS &amp; Terminal</title>
+  <title>Nexus QuantOS v2.1.0 — Fail-Closed Quantitative Research, Multi-Asset OMS &amp; Terminal</title>
   <meta name="description" content="Market-agnostic, fail-closed quantitative research platform, multi-asset OMS with SHA-256 cryptographic audit journal, Black-Litterman vs HRP optimizer, Almgren-Chriss execution, and 4-tile Bloomberg-style terminal." />
   <style>
     :root {
@@ -253,7 +253,7 @@
       <div class="brand">
         <span class="brand-dot" aria-hidden="true"></span>
         <span>NEXUS QUANTOS</span>
-        <span class="ver-pill">v2.0.0</span>
+        <span class="ver-pill">v2.1.0</span>
       </div>
       <nav class="nav-links" aria-label="Section Navigation">
         <a href="#live-chart" data-i18n="nav_chart">Interactive Chart</a>
@@ -285,24 +285,24 @@
 
       <div class="kpi-grid">
         <div class="kpi-card">
-          <div class="kpi-label">OFFLINE VERIFICATION</div>
-          <div class="kpi-val">1,168+ PASS</div>
-          <div class="kpi-sub">Py 3.12 &amp; 3.13 · 2,000-step OMS Fuzz</div>
+          <div class="kpi-label" data-i18n="kpi1_l">OFFLINE VERIFICATION</div>
+          <div class="kpi-val" data-i18n="kpi1_v">1,190+ PASS</div>
+          <div class="kpi-sub" data-i18n="kpi1_s">Py 3.12 &amp; 3.13 · 2,000-step OMS Fuzz</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">ACCOUNTING INVARIANT</div>
+          <div class="kpi-label" data-i18n="kpi2_l">ACCOUNTING INVARIANT</div>
           <div class="kpi-val">0.0100 TWD</div>
-          <div class="kpi-sub">|sum(pnl_net) - dEquity| &lt; 1.0</div>
+          <div class="kpi-sub" data-i18n="kpi2_s">|sum(pnl_net) - dEquity| &lt; 1.0</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">PRE-TRADE RISK GATE</div>
+          <div class="kpi-label" data-i18n="kpi3_l">PRE-TRADE RISK GATE</div>
           <div class="kpi-val">~18 us p50</div>
-          <div class="kpi-sub">SHA-256 Chain · 0.01 TWD Tamper Guard</div>
+          <div class="kpi-sub" data-i18n="kpi3_s">SHA-256 Chain · 0.01 TWD Tamper Guard</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">HRP VS BL VS 1/N</div>
+          <div class="kpi-label" data-i18n="kpi4_l">HRP VS BL VS 1/N</div>
           <div class="kpi-val">28.93% Vol</div>
-          <div class="kpi-sub">HRP &lt; BL (29.58%) &lt; 1/N (32.38%)</div>
+          <div class="kpi-sub" data-i18n="kpi4_s">HRP &lt; BL (29.58%) &lt; 1/N (32.38%)</div>
         </div>
       </div>
     </section>
@@ -315,14 +315,14 @@
             Rendered directly by <code>core/chart_engine.py</code> on frozen authentic TWSE historical bars. Scroll to zoom, drag to pan, inspect crosshair OHLCV, AVWAP, FVG zones, and institutional cost basis — 100% client-side with zero external CDN requests.
           </p>
         </div>
-        <a class="btn-ghost" href="2330_interactive.html" target="_blank" rel="noopener">OPEN STANDALONE HTML5</a>
+        <a class="btn-ghost" href="2330_interactive.html" target="_blank" rel="noopener" data-i18n="btn_standalone">OPEN STANDALONE HTML5</a>
       </div>
       <div class="chart-shell">
         <div class="chart-bar">
           <span>ENGINE: InstitutionalChartEngine (Track 2 · TradingView Lightweight Charts v5.2.1 Offline)</span>
           <span>SYMBOL: 2330.TW · AUTHENTIC FROZEN TWSE BARS · ZERO FABRICATION</span>
         </div>
-        <iframe class="chart-frame" src="2330_interactive.html" title="Nexus QuantOS 2330 Interactive Quant Chart" loading="lazy"></iframe>
+        <iframe class="chart-frame" src="2330_interactive.html" title="Nexus QuantOS 2330 Interactive Quant Chart" sandbox="allow-scripts allow-same-origin allow-downloads" loading="lazy"></iframe>
       </div>
     </section>
 
@@ -336,9 +336,9 @@
         </div>
       </div>
       <div class="tab-row" role="tablist">
-        <button class="tab-btn active" type="button" data-surface="terminal">4-Tile Bloomberg Terminal (/terminal)</button>
-        <button class="tab-btn" type="button" data-surface="cockpit">React 19 Command Center (/)</button>
-        <button class="tab-btn" type="button" data-surface="studio">2K Quant Chart Studio (/charts)</button>
+        <button class="tab-btn active" type="button" data-surface="terminal" data-i18n="tab_terminal">4-Tile Bloomberg Terminal (/terminal)</button>
+        <button class="tab-btn" type="button" data-surface="cockpit" data-i18n="tab_cockpit">React 19 Command Center (/)</button>
+        <button class="tab-btn" type="button" data-surface="studio" data-i18n="tab_studio">2K Quant Chart Studio (/charts)</button>
       </div>
       <div class="preview-card">
         <img id="surfaceImg" src="assets/terminal_4tile_preview.png" alt="Nexus QuantOS 4-Tile Institutional Terminal Preview" />
@@ -360,19 +360,19 @@
       <div class="bench-grid">
         <div class="preview-card">
           <img src="assets/benchmark_equity_drawdown.png" alt="T+1 Backtest Equity and Drawdown" loading="lazy" />
-          <div class="preview-caption">T+1 Open, SL-First Backtest Equity &amp; Drawdown — exact cash reconciliation (|sum(pnl_net) - dEquity| = 0.0100 TWD &lt; 1.0).</div>
+          <div class="preview-caption" data-i18n="bench1">T+1 Open, SL-First Backtest Equity &amp; Drawdown — exact cash reconciliation (|sum(pnl_net) - dEquity| = 0.0100 TWD &lt; 1.0).</div>
         </div>
         <div class="preview-card">
           <img src="assets/benchmark_almgren_chriss.png" alt="Almgren-Chriss HJB Execution Sweep" loading="lazy" />
-          <div class="preview-caption">Almgren-Chriss HJB Optimal Execution Sweep on 2330 TSMC (0.5% to 10% ADV) with Hamilton exact integer share conservation.</div>
+          <div class="preview-caption" data-i18n="bench2">Almgren-Chriss HJB Optimal Execution Sweep on 2330 TSMC (0.5% to 10% ADV) with Hamilton exact integer share conservation.</div>
         </div>
         <div class="preview-card">
           <img src="assets/benchmark_bl_vs_hrp.png" alt="Black-Litterman vs HRP vs 1/N" loading="lazy" />
-          <div class="preview-caption">Date-Aligned Black-Litterman vs Hierarchical Risk Parity (Lopez de Prado 2016) vs 1/N under Condat (2016) KKT 30% single-asset cap.</div>
+          <div class="preview-caption" data-i18n="bench3">Date-Aligned Black-Litterman vs Hierarchical Risk Parity (Lopez de Prado 2016) vs 1/N under Condat (2016) KKT 30% single-asset cap.</div>
         </div>
         <div class="preview-card">
           <img src="assets/benchmark_oms_latency.png" alt="OMS Pre-Trade Risk Gate Latency and Global MarketSpec Friction" loading="lazy" />
-          <div class="preview-caption">Pre-Trade Risk Gate micro-latency distribution (log scale) alongside cross-market statutory drag (LSE 0.50% SDRT, TWSE 0.30% sell tax, US RegNMS, Binance Perp).</div>
+          <div class="preview-caption" data-i18n="bench4">Pre-Trade Risk Gate micro-latency distribution (log scale) alongside cross-market statutory drag (LSE 0.50% SDRT, TWSE 0.30% sell tax, US RegNMS, Binance Perp).</div>
         </div>
       </div>
     </section>
@@ -387,13 +387,13 @@
         </div>
       </div>
       <div class="pillar-grid" style="margin-bottom: 18px;">
-        <div class="pillar"><div class="pillar-num">PILLAR 01</div><h3>T+1 Microstructure Backtest</h3><p>T+1 open entry, TWSE discrete tick alignment before 20% cap checks, conservative sl_first intrabar collision, and exact PnL == dEquity conservation.</p></div>
-        <div class="pillar"><div class="pillar-num">PILLAR 02</div><h3>Deflated Sharpe Ratio (DSR)</h3><p>Scale-invariant Bailey &amp; Lopez de Prado (2014) non-normal PSR/DSR adjusting for skewness, excess kurtosis, and multiple-testing trial count K.</p></div>
-        <div class="pillar"><div class="pillar-num">PILLAR 03</div><h3>Black-Litterman vs HRP</h3><p>Bayesian view blending alongside Lopez de Prado (2016) Hierarchical Risk Parity with exact Condat KKT bounded simplex projection and cash buffer.</p></div>
-        <div class="pillar"><div class="pillar-num">PILLAR 04</div><h3>Global MarketSpec Registry</h3><p>Decoupled statutory tax/levy/tick rules across TWSE, LSE (0.50% SDRT + GBP 1 PTM), US (RegNMS + SEC/FINRA), and Binance USDT-M Perpetuals.</p></div>
-        <div class="pillar"><div class="pillar-num">PILLAR 05</div><h3>Almgren-Chriss &amp; RLock OMS</h3><p>HJB optimal execution slicing with Hamilton conservation, thread-safe unidirectional FSM, atomic OVERFILL_GUARD, and TAIFEX margin liquidation.</p></div>
-        <div class="pillar"><div class="pillar-num">PILLAR 06</div><h3>SHA-256 Cryptographic Audit</h3><p>Restart-safe append-only SHA-256 hash-chained OMS ledger catching any 0.01 TWD historical mutation via HASH_MISMATCH, verified by 2,000-step fuzzing.</p></div>
-        <div class="pillar"><div class="pillar-num">PILLAR 07</div><h3>Purged-CV ML &amp; 2K Chart Studio</h3><p>CombinatorialPurgedCV XGBoost trainer with live SHA-256 provenance/drift guard plus dual-track 2K PNG &amp; offline TradingView v5.2 HTML5.</p></div>
+        <div class="pillar"><div class="pillar-num">PILLAR 01</div><h3 data-i18n="p1_h">T+1 Microstructure Backtest</h3><p data-i18n="p1_p">T+1 open entry, TWSE discrete tick alignment before 20% cap checks, conservative sl_first intrabar collision, and exact PnL == dEquity conservation.</p></div>
+        <div class="pillar"><div class="pillar-num">PILLAR 02</div><h3 data-i18n="p2_h">Deflated Sharpe Ratio (DSR)</h3><p data-i18n="p2_p">Scale-invariant Bailey &amp; Lopez de Prado (2014) non-normal PSR/DSR adjusting for skewness, excess kurtosis, and multiple-testing trial count K.</p></div>
+        <div class="pillar"><div class="pillar-num">PILLAR 03</div><h3 data-i18n="p3_h">Black-Litterman vs HRP</h3><p data-i18n="p3_p">Bayesian view blending alongside Lopez de Prado (2016) Hierarchical Risk Parity with exact Condat KKT bounded simplex projection and cash buffer.</p></div>
+        <div class="pillar"><div class="pillar-num">PILLAR 04</div><h3 data-i18n="p4_h">Global MarketSpec Registry</h3><p data-i18n="p4_p">Decoupled statutory tax/levy/tick rules across TWSE, LSE (0.50% SDRT + GBP 1 PTM), US (RegNMS + SEC/FINRA), and Binance USDT-M Perpetuals.</p></div>
+        <div class="pillar"><div class="pillar-num">PILLAR 05</div><h3 data-i18n="p5_h">Almgren-Chriss &amp; RLock OMS</h3><p data-i18n="p5_p">HJB optimal execution slicing with Hamilton conservation, thread-safe unidirectional FSM, atomic OVERFILL_GUARD, and TAIFEX margin liquidation.</p></div>
+        <div class="pillar"><div class="pillar-num">PILLAR 06</div><h3 data-i18n="p6_h">SHA-256 Cryptographic Audit</h3><p data-i18n="p6_p">Restart-safe append-only SHA-256 hash-chained OMS ledger catching any 0.01 TWD historical mutation via HASH_MISMATCH, verified by 2,000-step fuzzing.</p></div>
+        <div class="pillar"><div class="pillar-num">PILLAR 07</div><h3 data-i18n="p7_h">Purged-CV ML &amp; 2K Chart Studio</h3><p data-i18n="p7_p">Date-grouped CombinatorialPurgedCV XGBoost trainer with live SHA-256 provenance/drift guard plus bilingual 2K PNG &amp; offline TradingView v5.2 HTML5.</p></div>
       </div>
 
       <pre><code>git clone https://github.com/Fu93/nexus-quantos.git
@@ -403,7 +403,8 @@ pip install -e ".[web,dev]"
 # Verify all 7 institutional pillars offline in ~15 seconds
 python examples/quickstart_flagship_tour.py
 
-# Or launch the full interactive Terminal &amp; React 19 Command Center
+# Or build the React 19 SPA and launch the full interactive Terminal &amp; Command Center
+cd frontend/app &amp;&amp; npm ci &amp;&amp; npm run build &amp;&amp; cd ../..
 python scripts/seed_demo_snapshot.py
 quantos serve --host 127.0.0.1 --port 8501</code></pre>
     </section>
@@ -411,7 +412,7 @@ quantos serve --host 127.0.0.1 --port 8501</code></pre>
 
   <footer>
     <div class="container footer-flex">
-      <div>Nexus QuantOS v2.0.0 · MIT License · Educational &amp; Quantitative Financial Engineering Research Platform</div>
+      <div>Nexus QuantOS v2.1.0 · MIT License · Educational &amp; Quantitative Financial Engineering Research Platform</div>
       <div>
         <a href="https://github.com/Fu93/nexus-quantos" target="_blank" rel="noopener">Repository</a> ·
         <a href="https://github.com/Fu93/nexus-quantos/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a> ·
@@ -463,7 +464,38 @@ quantos serve --host 127.0.0.1 --port 8501</code></pre>
         bench_h2: "Reproducible Quantitative Benchmarks (Zero Fabrication)",
         bench_desc: "Every figure below is generated deterministically by python scripts/generate_benchmark_report.py directly from bundled real TWSE daily bars.",
         pillars_h2: "7 Verified Institutional Pillars (15-Second Offline Tour)",
-        pillars_desc: "Clone and verify every quantitative, microstructure, security, and cryptographic invariant locally in 15 seconds with zero database setup."
+        pillars_desc: "Clone and verify every quantitative, microstructure, security, and cryptographic invariant locally in 15 seconds with zero database setup.",
+        kpi1_l: "OFFLINE VERIFICATION",
+        kpi1_v: "1,190+ PASS",
+        kpi1_s: "Py 3.12 & 3.13 · 2,000-step OMS Fuzz",
+        kpi2_l: "ACCOUNTING INVARIANT",
+        kpi2_s: "|sum(pnl_net) - dEquity| < 1.0",
+        kpi3_l: "PRE-TRADE RISK GATE",
+        kpi3_s: "SHA-256 Chain · 0.01 TWD Tamper Guard",
+        kpi4_l: "HRP VS BL VS 1/N",
+        kpi4_s: "HRP < BL (29.58%) < 1/N (32.38%)",
+        btn_standalone: "OPEN STANDALONE HTML5",
+        tab_terminal: "4-Tile Bloomberg Terminal (/terminal)",
+        tab_cockpit: "React 19 Command Center (/)",
+        tab_studio: "2K Quant Chart Studio (/charts)",
+        bench1: "T+1 Open, SL-First Backtest Equity & Drawdown — exact cash reconciliation (|sum(pnl_net) - dEquity| = 0.0100 TWD < 1.0).",
+        bench2: "Almgren-Chriss HJB Optimal Execution Sweep on 2330 TSMC (0.5% to 10% ADV) with Hamilton exact integer share conservation.",
+        bench3: "Date-Aligned Black-Litterman vs Hierarchical Risk Parity (Lopez de Prado 2016) vs 1/N under Condat (2016) KKT 30% single-asset cap.",
+        bench4: "Pre-Trade Risk Gate micro-latency distribution (log scale) alongside cross-market statutory drag (LSE 0.50% SDRT, TWSE 0.30% sell tax, US RegNMS, Binance Perp).",
+        p1_h: "T+1 Microstructure Backtest",
+        p1_p: "T+1 open entry, TWSE discrete tick alignment before 20% cap checks, conservative sl_first intrabar collision, and exact PnL == dEquity conservation.",
+        p2_h: "Deflated Sharpe Ratio (DSR)",
+        p2_p: "Scale-invariant Bailey & Lopez de Prado (2014) non-normal PSR/DSR adjusting for skewness, excess kurtosis, and multiple-testing trial count K.",
+        p3_h: "Black-Litterman vs HRP",
+        p3_p: "Bayesian view blending alongside Lopez de Prado (2016) Hierarchical Risk Parity with exact Condat KKT bounded simplex projection and cash buffer.",
+        p4_h: "Global MarketSpec Registry",
+        p4_p: "Decoupled statutory tax/levy/tick rules across TWSE, LSE (0.50% SDRT + GBP 1 PTM), US (RegNMS + SEC/FINRA), and Binance USDT-M Perpetuals.",
+        p5_h: "Almgren-Chriss & RLock OMS",
+        p5_p: "HJB optimal execution slicing with Hamilton conservation, thread-safe unidirectional FSM, atomic OVERFILL_GUARD, and TAIFEX margin liquidation.",
+        p6_h: "SHA-256 Cryptographic Audit",
+        p6_p: "Restart-safe append-only SHA-256 hash-chained OMS ledger catching any 0.01 TWD historical mutation via HASH_MISMATCH, verified by 2,000-step fuzzing.",
+        p7_h: "Purged-CV ML & 2K Chart Studio",
+        p7_p: "Date-grouped CombinatorialPurgedCV XGBoost trainer with live SHA-256 provenance/drift guard plus bilingual 2K PNG & offline TradingView v5.2 HTML5."
       },
       zh: {
         nav_chart: "即時互動圖表",
@@ -484,7 +516,38 @@ quantos serve --host 127.0.0.1 --port 8501</code></pre>
         bench_h2: "100% 可重現視覺化量化基準（零假數據）",
         bench_desc: "以下四張圖表皆由 python scripts/generate_benchmark_report.py 直接在真實凍結台股歷史日線上重算產出。",
         pillars_h2: "15 秒離線驗證七大金融工程支柱",
-        pillars_desc: "免架設資料庫、免啟動伺服器，一行指令在本機驗證回測對帳、DSR、BL vs HRP、全球法規費率、Almgren-Chriss OMS、SHA-256 竄改偵測與 2K 生圖。"
+        pillars_desc: "免架設資料庫、免啟動伺服器，一行指令在本機驗證回測對帳、DSR、BL vs HRP、全球法規費率、Almgren-Chriss OMS、SHA-256 竄改偵測與 2K 生圖。",
+        kpi1_l: "離線不變量驗證",
+        kpi1_v: "1,190+ 通過",
+        kpi1_s: "Py 3.12 & 3.13 · 2,000 步 OMS 模糊測試",
+        kpi2_l: "會計帳目守恆",
+        kpi2_s: "|sum(pnl_net) - dEquity| < 1.0",
+        kpi3_l: "盤前風控延遲",
+        kpi3_s: "SHA-256 雜湊鏈 · 0.01 元竄改攔截",
+        kpi4_l: "HRP vs BL vs 等權",
+        kpi4_s: "HRP < BL (29.58%) < 1/N (32.38%)",
+        btn_standalone: "獨立開啟 HTML5 圖表",
+        tab_terminal: "四象限彭博終端 (/terminal)",
+        tab_cockpit: "React 19 戰情室 (/)",
+        tab_studio: "2K 量化生圖工作坊 (/charts)",
+        bench1: "T+1 開盤、SL 優先之回測權益與回撤曲線 — 精確現金對帳（|sum(pnl_net) - dEquity| = 0.0100 TWD < 1.0）。",
+        bench2: "2330 台積電 Almgren-Chriss HJB 最佳切單掃描（0.5% 至 10% ADV），嚴格滿足 Hamilton 整數股數守恆。",
+        bench3: "日期對齊之 Black-Litterman、HRP 階層風險平價與 1/N 等權在 Condat KKT 30% 單一上限下的實證比較。",
+        bench4: "盤前風控閘門微秒級延遲分佈（對數尺度）與全球四大市場法定摩擦成本對比（LSE 0.50% SDRT、台股證交稅、美股、幣安永續）。",
+        p1_h: "T+1 微觀結構回測引擎",
+        p1_p: "強制 T+1 開盤成交、20% 漲跌停前離散跳動對齊、保守 sl_first 同根碰撞順序與精確 PnL == dEquity 現金守恆。",
+        p2_h: "去膨脹夏普比率 (DSR)",
+        p2_p: "實作 Bailey & Lopez de Prado (2014) 尺度不變非正態 PSR/DSR，同時校正偏態、超額峰態與多重檢定次數 K。",
+        p3_h: "Black-Litterman vs HRP",
+        p3_p: "結合貝氏觀點融合與 Lopez de Prado (2016) HRP 階層風險平價，搭配精確 Condat KKT 有界單純形投影與現金保留。",
+        p4_h: "全球 MarketSpec 微結構註冊表",
+        p4_p: "將 TWSE、LSE（0.50% 買方 SDRT + £1 PTM）、美股 RegNMS 與幣安 USDT-M 永續合約法規費率與跳動單位完全解耦。",
+        p5_h: "Almgren-Chriss 與 RLock OMS",
+        p5_p: "HJB 最佳切單搭配 Hamilton 股數守恆、執行緒安全單向 FSM、原子超額成交攔截與期交所保證金追繳斷頭。",
+        p6_h: "SHA-256 密碼學不可竄改稽核",
+        p6_p: "支援重啟續鏈的附加式 SHA-256 稽核帳本，即時偵測任何 0.01 元歷史竄改，並通過 2,000 步屬性模糊測試。",
+        p7_h: "Purged-CV ML 與雙語 2K 生圖",
+        p7_p: "依交易日分群之 CombinatorialPurgedCV XGBoost 訓練與即時 SHA-256 血統監控，結合中英雙語 2K PNG 與離線 TradingView v5.2。"
       }
     };
 

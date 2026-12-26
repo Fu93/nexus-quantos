@@ -55,11 +55,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Runtime dynamic libs, timezone DB, CJK fonts for 2K Matplotlib charts & CA certs
+# Runtime dynamic libs, PID-1 signal reaper (tini), timezone DB, CJK fonts & CA certs
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     libgomp1 \
     curl \
+    tini \
     tzdata \
     fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/*
@@ -68,31 +69,31 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN groupadd -g 10001 quantos && \
     useradd -u 10001 -g quantos -m -s /bin/bash quantos
 
-# Copy compiled Python venv and React 19 production bundle from builder stages
-COPY --from=python-builder --chown=quantos:quantos /opt/venv /opt/venv
-COPY --from=frontend-builder --chown=quantos:quantos /build/dist /app/frontend/dist
+# Copy compiled Python venv and React 19 production bundle (root-owned, read-only to UID 10001)
+COPY --from=python-builder /opt/venv /opt/venv
+COPY --from=frontend-builder /build/dist /app/frontend/dist
 
-# Selective runtime COPY (zero frontend/app source bloat in runtime image layers)
-COPY --chown=quantos:quantos pyproject.toml README.md app.py main.py cron_runner.py /app/
-COPY --chown=quantos:quantos core /app/core
-COPY --chown=quantos:quantos api /app/api
-COPY --chown=quantos:quantos taiwan_strategy /app/taiwan_strategy
-COPY --chown=quantos:quantos pipelines /app/pipelines
-COPY --chown=quantos:quantos scripts /app/scripts
-COPY --chown=quantos:quantos tools /app/tools
-COPY --chown=quantos:quantos config /app/config
-COPY --chown=quantos:quantos docker /app/docker
-COPY --chown=quantos:quantos examples /app/examples
-COPY --chown=quantos:quantos models /app/models
-COPY --chown=quantos:quantos frontend/terminal.html frontend/terminal_fdc3.js frontend/index.html frontend/shared.css frontend/sw.js /app/frontend/
-COPY --chown=quantos:quantos frontend/vendor /app/frontend/vendor
+# Selective runtime COPY (read-only code layers; zero frontend/app source bloat)
+COPY pyproject.toml README.md app.py main.py cron_runner.py /app/
+COPY core /app/core
+COPY api /app/api
+COPY taiwan_strategy /app/taiwan_strategy
+COPY pipelines /app/pipelines
+COPY scripts /app/scripts
+COPY tools /app/tools
+COPY config /app/config
+COPY docker /app/docker
+COPY examples /app/examples
+COPY models /app/models
+COPY frontend/terminal.html frontend/terminal_fdc3.js frontend/index.html frontend/shared.css /app/frontend/
+COPY frontend/vendor /app/frontend/vendor
 
-# Install quantos CLI entry point into /opt/venv without network access & ensure writable runtime dirs
+# Install quantos CLI entry point into /opt/venv without network access;
+# keep code & /opt/venv root-owned (read-only) and grant write ownership ONLY to mutable runtime dirs
 RUN pip install --no-deps --no-build-isolation --no-cache-dir . && \
     chmod +x /app/docker/daily_cron.sh && \
     mkdir -p /app/data/cache /app/data/logs /app/data/results/daily_scan /app/logs /app/reports/charts /app/price_cache && \
-    chown quantos:quantos /app && \
-    chown -R quantos:quantos /app/data /app/logs /app/reports /app/price_cache /opt/venv
+    chown -R quantos:quantos /app/data /app/logs /app/reports /app/price_cache
 
 USER quantos
 EXPOSE 8501
@@ -100,4 +101,5 @@ EXPOSE 8501
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD curl -fsS http://localhost:8501/health || exit 1
 
+ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["python", "main.py", "serve", "--host", "0.0.0.0", "--port", "8501"]

@@ -1,6 +1,6 @@
 [project]
 name = "nexus-quantos"
-version = "2.0.0"
+version = "2.1.0"
 description = "Market-Agnostic, Fail-Closed Quantitative Research, Multi-Asset OMS & Institutional Terminal Platform"
 requires-python = ">=3.12"
 readme = "README.md"
@@ -70,12 +70,14 @@ ml = [
     "scikit-learn>=1.3.0",
     "lightgbm>=3.3.0",
     "xgboost>=2.0.0",
-    "plotly>=5.14.0",
 ]
-# Optional external data feeds (lazy-imported only)
+# Optional external data feeds & parsers (lazy-imported only)
 data = [
     "FinMind>=1.5.4",
     "yfinance>=0.2.0",
+    "beautifulsoup4>=4.12.0",
+    "lxml>=5.0.0",
+    "openpyxl>=3.1.0",
 ]
 # Development, testing & static hygiene tooling
 dev = [

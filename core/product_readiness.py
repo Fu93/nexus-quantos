@@ -74,7 +74,7 @@ def check_product_readiness() -> Dict[str, Any]:
                 f"source): 原始碼已還原且經位元組碼等價驗證，但實際載入的是 "
                 f"{os.path.basename(str(state.loaded_from))} —— "
                 "core/__init__.py 的 fallback finder 讓 .pyc 優先，故修改 .py 不會生效。"
-                "切換程序與回復方式見 docs/engine_bytecode_transition.md")
+                "架構與原始碼驗證規範見 docs/ARCHITECTURE.md")
         else:
             degradations.append(
                 "UnifiedAssetEngine runs from bytecode fallback "
@@ -131,8 +131,7 @@ def format_readiness_banner(report: Optional[Dict[str, Any]] = None,
     ue = r["unified_engine"]
     if not ue["has_source"] and ue["pyc_available"]:
         lines.append(f"     決策引擎來源: {ue['loaded_from']}")
-        lines.append("     注意: 這是位元組碼，原始碼不可稽核。修復進度見")
-        lines.append("           tools/recovered_candidates/README.md")
+        lines.append("     注意: 這是位元組碼，原始碼不可稽核。請檢查 docs/ARCHITECTURE.md。")
 
     lines.append(f"  [紙上交易] paper_only={r['paper_only']}（本系統尚未對接實盤下單）")
     lines.append("=" * 70)
