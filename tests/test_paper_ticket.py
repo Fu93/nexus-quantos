@@ -103,3 +103,42 @@ def test_market_order_uses_server_close_and_round_trip_costs(frozen):
     assert sale["price"] == 262 and sale["tax_twd"] == 786
     assert before - frozen.cash == pytest.approx(1234.02)
     assert frozen.get_audit_journal()["fills"] == 2
+
+
+def test_paper_quote_reports_real_buy_limit_without_creating_orders(frozen):
+    info = terminal.terminal_paper_quote("2603")
+    assert info.headers["cache-control"] == "no-store"
+    assert json.loads(info.body) == {
+        "code": "2603", "date": "2026-12-21", "reference": 251.5, "close": 262,
+        "band": [226.5, 276.5], "max_buy_lots": 7, "limiting_gate": "REJECT_POSITION_CAP",
+    }
+    assert not frozen.get_orders() and frozen.get_audit_journal()["total_events"] == 0
+    assert "POSITION_LIMIT_EXCEEDED" in _submit(262, lots=8)["error_reason"]
+    assert _submit(270, lots=7)["status"] == "FILLED"
+    assert json.loads(terminal.terminal_paper_quote("2603").body)["max_buy_lots"] == 0
+    assert frozen.get_audit_journal()["total_events"] == 2
+
+
+def test_paper_quote_respects_fees_lot_locks_and_drawdown(frozen):
+    frozen.risk_gate.max_single_lots = 3
+
+    def quote():
+        return json.loads(terminal.terminal_paper_quote("2603").body)
+
+    assert quote()["max_buy_lots"] == 3
+    frozen.risk_gate.max_single_position_pct = 1
+    frozen.cash = frozen.high_water_mark = 262_000
+    assert quote()["max_buy_lots"] == 0
+    frozen.cash = 262_225
+    assert quote()["max_buy_lots"] == 1
+    frozen.high_water_mark = 400_000
+    assert quote()["max_buy_lots"] == 0
+    assert not frozen.get_orders()
+
+
+def test_paper_quote_is_demo_only_and_never_invents_bars(frozen, monkeypatch):
+    with pytest.raises(HTTPException, match="DATA_UNAVAILABLE"):
+        terminal.terminal_paper_quote("2882")
+    monkeypatch.setattr(terminal, "FROZEN_DEMO", False)
+    with pytest.raises(HTTPException, match="404"):
+        terminal.terminal_paper_quote("2603")

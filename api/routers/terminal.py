@@ -506,6 +506,26 @@ def _historical_quote(code: str) -> tuple[str, float, float]:
     return dates[-1], closes[-2], closes[-1]
 
 
+@router.get("/api/terminal/paper-quote/{code}")
+def terminal_paper_quote(code: str):
+    """Account-specific buying capacity at the frozen close. Never creates an order."""
+    if not FROZEN_DEMO:
+        raise HTTPException(status_code=404, detail="Historical paper quote is only available in the demo")
+    from core.tick_mesh import ordinary_equity_band
+
+    sec = require_supplied_symbol(code, context="terminal/paper-quote", field="code", tradable=True)
+    date, reference, close = _historical_quote(sec.code)
+    ordinary = len(sec.code) == 4 and sec.code.isdigit() and not sec.code.startswith("00")
+    try:
+        caps = get_terminal_broker().snapshot_buy_capacity(sec.code, reference, close)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail="PAPER_QUOTE_UNAVAILABLE") from exc
+    return JSONResponse(content={
+        "code": sec.code, "date": date, "reference": reference, "close": close,
+        "band": ordinary_equity_band(reference) if ordinary else None, **caps,
+    }, headers={"Cache-Control": "no-store"})
+
+
 @router.post("/api/terminal/order")
 def terminal_order_route(req: TerminalOrderRequest):
     """[T-Terminal <EMS>] 機構級預先風控委託送單 (支援 LMT/MKT 與 TWAP/VWAP/ICEBERG 演算法)

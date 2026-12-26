@@ -777,6 +777,44 @@ class PaperBrokerClient(BaseBrokerClient):
             "margin_status": status_after,
         }
 
+    def snapshot_buy_capacity(self, symbol: str, reference: float, close: float) -> Dict[str, Any]:
+        """Size a whole-lot cash buy at the demo close without placing a test order.
+
+        For this single-price buy the size, exposure and cash constraints are
+        monotone. Every other gate is independent of size. Keep a single locked
+        view of the account throughout the search. Submit always rechecks it.
+        """
+        if self.market_spec.code != "TWSE" or _is_futures(symbol, {}):
+            raise ValueError("Snapshot sizing is only available for TWSE cash trades")
+        with self._lock:
+            reserved = self._get_reserved_resources()
+            pos = self.positions.get(symbol, {})
+            exposure = self._calc_position_notional(symbol, pos) if pos else 0.0
+            cb = self.get_circuit_breaker_status()
+            available = self.cash - reserved["cash"]
+            if not math.isfinite(available) or not math.isfinite(cb["current_equity"]):
+                raise ValueError("Invalid equity or cash balance")
+
+            def check(lots: int) -> RiskGateResult:
+                return self.risk_gate.evaluate_order(
+                    symbol=symbol, action=OrderAction.BUY, price=close, quantity=lots * 1000,
+                    cash_balance=max(0.0, available), account_equity=cb["current_equity"],
+                    circuit_breaker_tripped=cb["is_tripped"], current_position_side=pos.get("side"),
+                    current_position_value=exposure + reserved["position_value"].get(symbol, 0.0),
+                    position_commission_rate=self.commission_rate * self.broker_discount,
+                    minimum_commission_twd=BROKER_MIN_COMMISSION_TWD, is_futures_contract=False,
+                    reference_price=reference, snapshot_close=close,
+                )
+
+            lo, hi = 0, self.risk_gate.max_single_lots + 1
+            while lo + 1 < hi:
+                mid = (lo + hi) // 2
+                if check(mid).passed:
+                    lo = mid
+                else:
+                    hi = mid
+            return {"max_buy_lots": lo, "limiting_gate": check(hi).gate_code}
+
     def submit_order(
         self,
         symbol: str = "",
@@ -1637,6 +1675,7 @@ class PaperBrokerClient(BaseBrokerClient):
                 "unrealized_pnl_twd": round(unrealized, 2),
                 "deficit_liability_twd": round(getattr(self, "deficit_liability_twd", 0.0), 2),
                 "circuit_breaker": cb,
+                "drawdown_limit_pct": self.drawdown_circuit_breaker_pct,
                 "futures_margin": self.get_margin_status(),
                 "positions_count": len(self.positions),
                 "positions": self.positions
