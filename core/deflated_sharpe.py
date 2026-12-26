@@ -149,26 +149,49 @@ def _require_periods(periods_per_year: Optional[Any]) -> float:
 # =============================================================================
 # 統計矩
 # =============================================================================
-def calc_moments(returns: List[float]) -> Dict[str, float]:
+def calc_moments(returns: List[float], periods_per_year: int = 252) -> Dict[str, float]:
     """
     計算收益率序列之高階統計矩 (Mean, Variance, Skewness, Kurtosis, Sharpe Ratio)
     """
-    clean_r = [float(x) for x in returns if x is not None and not math.isnan(x)]
+    q = max(1, int(periods_per_year))
+    clean_r: List[float] = []
+    for x in returns:
+        if x is None or isinstance(x, bool):
+            continue
+        try:
+            fx = float(x)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(fx):
+            clean_r.append(fx)
     n = len(clean_r)
     if n < 3:
         return {
             "n": n, "mean": 0.0, "std": 0.0, "skewness": 0.0,
-            "kurtosis": 3.0, "excess_kurtosis": 0.0, "sharpe_ratio": 0.0
+            "kurtosis": 3.0, "excess_kurtosis": 0.0, "sharpe_ratio": 0.0,
+            "annualized_sharpe_ratio": 0.0
         }
 
     mean = sum(clean_r) / n
     diffs = [x - mean for x in clean_r]
     var = sum(d * d for d in diffs) / (n - 1)
-    std = math.sqrt(max(1e-12, var))
+    if var <= 1e-18:
+        # 零波動常數報酬序列不得以 1e-6 分母偽造數萬倍夏普比率
+        return {
+            "n": n,
+            "mean": mean,
+            "std": 0.0,
+            "skewness": 0.0,
+            "kurtosis": 3.0,
+            "excess_kurtosis": 0.0,
+            "sharpe_ratio": 0.0,
+            "annualized_sharpe_ratio": 0.0
+        }
+    std = math.sqrt(var)
 
     # 標準化矩 (以一致的母體二階矩標準化偏態與峰態)
     m2 = sum(d * d for d in diffs) / n
-    std_pop = math.sqrt(max(1e-12, m2))
+    std_pop = math.sqrt(max(1e-18, m2))
     m3 = sum(d ** 3 for d in diffs) / n
     m4 = sum(d ** 4 for d in diffs) / n
 
@@ -177,7 +200,7 @@ def calc_moments(returns: List[float]) -> Dict[str, float]:
     excess_kurt = kurtosis - 3.0
 
     sr = (mean / std) if std > 0 else 0.0
-    sr_ann = sr * math.sqrt(252)
+    sr_ann = sr * math.sqrt(q)
 
     return {
         "n": n,
@@ -357,7 +380,7 @@ def analyze_returns_dsr(
     var_trials 做任何年化縮放 (乘 252 會把基準夏普膨脹到 17+，使所有策略被拒)。
     var_trials 無預設值以外的隱含假設；轉接層請顯式傳入。
     """
-    m = calc_moments(returns)
+    m = calc_moments(returns, periods_per_year=periods_per_year)
     obs_sr = m["sharpe_ratio"]
     if annualized:
         obs_sr = obs_sr * math.sqrt(periods_per_year)
@@ -371,10 +394,11 @@ def analyze_returns_dsr(
         kurtosis=m["kurtosis"],
         periods_per_year=periods_per_year if annualized else None
     )
+    merged = dict(m)
+    merged.update(res)
     if annualized:
-        res["annualized_sharpe_ratio"] = round(obs_sr, 4)
-    res.update(m)
-    return res
+        merged["annualized_sharpe_ratio"] = m["annualized_sharpe_ratio"]
+    return merged
 
 
 __all__ = [

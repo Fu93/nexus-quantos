@@ -67,6 +67,23 @@ def _spearman_rank_ic(y_true: np.ndarray, y_pred: np.ndarray) -> float:
     return float(np.corrcoef(a, b)[0, 1])
 
 
+def _cross_sectional_rank_ic(
+    dates: np.ndarray, y_true: np.ndarray, y_pred: np.ndarray, min_cross_section: int = 5
+) -> Tuple[float, str]:
+    """Compute daily cross-sectional mean Spearman Rank IC (falling back to pooled if panel is narrow)."""
+    daily_ics: List[float] = []
+    unique_dates = np.unique(dates)
+    for dt in unique_dates:
+        m = dates == dt
+        if int(np.sum(m)) >= min_cross_section:
+            ic_d = _spearman_rank_ic(y_true[m], y_pred[m])
+            if math.isfinite(ic_d):
+                daily_ics.append(ic_d)
+    if len(daily_ics) >= 3:
+        return float(np.mean(daily_ics)), "daily_cross_sectional_mean"
+    return _spearman_rank_ic(y_true, y_pred), "pooled_fold_spearman"
+
+
 EXCLUDED_INDEX_SYMBOLS = frozenset({"TAIEX", "^TWII", "TWII", "0000", "IX0001"})
 
 
@@ -183,12 +200,14 @@ def run_purged_cv_training(
     )
 
     fold_ics: List[float] = []
+    fold_ic_methods: List[str] = []
     fold_rmses: List[float] = []
     fold_train_sizes: List[int] = []
     fold_test_sizes: List[int] = []
 
     X_all = dataset[feature_cols]
     y_all = dataset["target"].to_numpy(dtype=float)
+    dates_all = dataset["date"].to_numpy()
 
     for train_idx, test_idx in cpcv.split(event_times, label_end_times):
         if len(train_idx) < 30 or len(test_idx) < 10:
@@ -203,10 +222,11 @@ def run_purged_cv_training(
         )
         reg.fit(X_all.iloc[train_idx], y_all[train_idx])
         preds = np.asarray(reg.predict(X_all.iloc[test_idx]), dtype=float)
-        ic = _spearman_rank_ic(y_all[test_idx], preds)
+        ic, ic_method = _cross_sectional_rank_ic(dates_all[test_idx], y_all[test_idx], preds)
         rmse = float(np.sqrt(np.mean((y_all[test_idx] - preds) ** 2)))
         if math.isfinite(ic):
             fold_ics.append(ic)
+            fold_ic_methods.append(ic_method)
         if math.isfinite(rmse):
             fold_rmses.append(rmse)
         fold_train_sizes.append(int(len(train_idx)))
@@ -218,6 +238,11 @@ def run_purged_cv_training(
     oos_ic_mean = float(np.mean(fold_ics))
     oos_ic_std = float(np.std(fold_ics, ddof=1)) if len(fold_ics) > 1 else 0.0
     oos_rmse_mean = float(np.mean(fold_rmses))
+
+    try:
+        rel_price_dir = price_dir.resolve().relative_to(REPO_ROOT.resolve()).as_posix()
+    except ValueError:
+        rel_price_dir = price_dir.name
 
     provenance: Dict[str, Any] = {
         "schema_version": "1.0",
@@ -231,7 +256,7 @@ def run_purged_cv_training(
             "stride_days": int(stride_days),
         },
         "trained_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "source_price_dir": str(price_dir),
+        "source_price_dir": rel_price_dir,
         "symbols_count": len(price_panel),
         "symbols_sample": sorted(price_panel.keys())[:10],
         "n_samples": int(len(dataset)),
@@ -243,6 +268,11 @@ def run_purged_cv_training(
         "avg_test_size": round(float(np.mean(fold_test_sizes)), 1),
         "oos_rank_ic_mean": round(oos_ic_mean, 4),
         "oos_rank_ic_std": round(oos_ic_std, 4),
+        "oos_rank_ic_method": (
+            "daily_cross_sectional_mean"
+            if any(m == "daily_cross_sectional_mean" for m in fold_ic_methods)
+            else "pooled_fold_spearman"
+        ),
         "oos_rmse_mean": round(oos_rmse_mean, 6),
         "saved": False,
         "model_sha256": None,

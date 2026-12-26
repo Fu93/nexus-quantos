@@ -136,6 +136,7 @@ def classify_instrument(code: str) -> "InstrumentType":
         return InstrumentType.STOCK
     if c.startswith(ETF_CODE_PREFIX):
         return InstrumentType.ETF
-    if len(c) >= 5 and c.isdigit():
+    # 台股可轉債代號嚴格為 5 碼數字（例: 23301）；6 碼數字（03xxxx–08xxxx）為認購/認售權證，不可免徵證交稅
+    if len(c) == 5 and c.isdigit():
         return InstrumentType.CONVERTIBLE_BOND
     return InstrumentType.STOCK

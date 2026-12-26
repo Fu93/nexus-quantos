@@ -18,7 +18,7 @@ v5.0 Phase 3：滾動窗口驗證，偵測過擬合，確保策略穩健性。
     - 最大回撤一致性
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import List, Dict, Optional, Tuple, Any
 from pathlib import Path
 import pandas as pd
@@ -234,26 +234,15 @@ def run_walk_forward(
             if regime_at_date:
                 is_regime = {d: r for d, r in regime_at_date.items() if is_start <= d <= is_end}
             
-            # 參數網格搜尋
+            # 參數網格搜尋（以 dataclasses.replace 完整保留 base_config 所有微觀與風控設定）
             for param_stop in [1.5, 2.0, 2.5, 3.0]:
                 for param_hold in [10, 20, 30, 40]:
-                    is_config = BacktestConfig(
+                    is_config = replace(
+                        base_config,
                         start_date=is_start,
                         end_date=is_end,
-                        initial_capital=base_config.initial_capital,
-                        buy_fee=base_config.buy_fee,
-                        sell_fee=base_config.sell_fee,
-                        sell_tax=base_config.sell_tax,
-                        slippage=base_config.slippage,
-                        entry_mode=base_config.entry_mode,
-                        max_positions=base_config.max_positions,
-                        max_position_pct=base_config.max_position_pct,
-                        risk_per_trade=base_config.risk_per_trade,
-                        industry_limit=base_config.industry_limit,
-                        universe=base_config.universe,
-                        skip_suspended=base_config.skip_suspended,
                         override_stop_mult=param_stop,
-                        override_max_hold=param_hold
+                        override_max_hold=param_hold,
                     )
                     is_result = run_backtest(is_config, is_signals, is_prices, is_regime)
                     sharpe = _extract_sharpe(is_result.metrics)
@@ -274,26 +263,15 @@ def run_walk_forward(
             wr.is_metrics = {"total_trades": 0}
             wr.is_return = 0.0
 
-        # --- Out-of-Sample 回測 (使用 IS 最優參數) ---
+        # --- Out-of-Sample 回測 (使用 IS 最優參數並完整保留 base_config 設定) ---
         oos_signals = _filter_signals_by_date(signals_df, oos_start, oos_end)
         oos_prices = _filter_price_data_by_date(price_data, oos_start, oos_end)
-        oos_config = BacktestConfig(
+        oos_config = replace(
+            base_config,
             start_date=oos_start,
             end_date=oos_end,
-            initial_capital=base_config.initial_capital,
-            buy_fee=base_config.buy_fee,
-            sell_fee=base_config.sell_fee,
-            sell_tax=base_config.sell_tax,
-            slippage=base_config.slippage,
-            entry_mode=base_config.entry_mode,
-            max_positions=base_config.max_positions,
-            max_position_pct=base_config.max_position_pct,
-            risk_per_trade=base_config.risk_per_trade,
-            industry_limit=base_config.industry_limit,
-            universe=base_config.universe,
-            skip_suspended=base_config.skip_suspended,
             override_stop_mult=wr.best_stop_mult,
-            override_max_hold=wr.best_max_hold
+            override_max_hold=wr.best_max_hold,
         )
 
         if not oos_signals.empty and oos_prices:
@@ -425,21 +403,10 @@ def run_parameter_sensitivity_analysis(
         mod_risk = max(0.002, base_risk * (1.0 + var))
         mod_max_pos = max(0.02, base_max_pos * (1.0 + var))
 
-        cfg = BacktestConfig(
-            start_date=base_config.start_date,
-            end_date=base_config.end_date,
-            initial_capital=base_config.initial_capital,
-            buy_fee=base_config.buy_fee,
-            sell_fee=base_config.sell_fee,
-            sell_tax=base_config.sell_tax,
-            slippage=base_config.slippage,
-            entry_mode=base_config.entry_mode,
-            max_positions=base_config.max_positions,
+        cfg = replace(
+            base_config,
             max_position_pct=mod_max_pos,
             risk_per_trade=mod_risk,
-            industry_limit=base_config.industry_limit,
-            universe=base_config.universe,
-            skip_suspended=base_config.skip_suspended,
         )
 
         bt_res = run_backtest(cfg, signals_df, price_data)

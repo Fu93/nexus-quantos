@@ -259,7 +259,9 @@ def test_crypto_signals_exception_is_status_error(monkeypatch):
     out = signals.get_crypto_signals_route()
     assert out["status"] == "error"
     assert out["signals"] == []
-    assert "exchange offline" in out["reason"]
+    assert out["reason"]
+    assert "ref:" in out["reason"]
+    assert "exchange offline" not in out["reason"]
 
 
 def test_scan_cache_read_failure_is_reported(monkeypatch, tmp_path):

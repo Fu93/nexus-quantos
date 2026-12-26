@@ -195,7 +195,8 @@ class PaperBrokerClient(BaseBrokerClient):
         # 訂單儲存: {order_id: Order}
         self.orders: Dict[str, Order] = {}
         self.risk_gate = PreTradeRiskGate(
-            enforce_tick_snap=(self.market_spec.code == "TWSE")
+            enforce_tick_snap=True,
+            market_spec=self.market_spec,
         )
         from core.oms.event_log import OMSEventJournal
         self.audit_journal = OMSEventJournal(
@@ -276,8 +277,20 @@ class PaperBrokerClient(BaseBrokerClient):
                     reserved_cash += (futures_initial_margin(sym) * contracts + comm + tax)
                 else:
                     notional = rem_qty * o.price
-                    comm = max(20.0, notional * self.commission_rate * self.broker_discount)
-                    reserved_cash += (notional + comm)
+                    if self.market_spec.code != "TWSE":
+                        from core.market_spec import evaluate_cross_market_cost
+                        _q = evaluate_cross_market_cost(
+                            market=self.market_spec.code,
+                            price=o.price,
+                            shares=rem_qty,
+                            is_sell=False,
+                            is_etf=bool(o.details.get("is_etf", False)),
+                            is_maker=bool(o.details.get("is_maker", False)),
+                        )
+                        reserved_cash += (notional + float(_q["commission"]) + float(_q["tax"]) + float(_q["levy"]))
+                    else:
+                        comm = max(20.0, notional * self.commission_rate * self.broker_discount)
+                        reserved_cash += (notional + comm)
                 reserved_position_value[sym] = reserved_position_value.get(sym, 0.0) + notional
             elif o.action == OrderAction.SHORT_SELL:
                 is_fut = _is_futures(sym, o.details)
@@ -292,8 +305,21 @@ class PaperBrokerClient(BaseBrokerClient):
                 else:
                     notional = rem_qty * o.price
                     reserved_position_value[sym] = reserved_position_value.get(sym, 0.0) + notional
-                    comm = max(20.0, notional * self.commission_rate * self.broker_discount)
-                    tax = round(notional * _ssot_sell_tax_rate(code=sym, is_day_trade=False), 2)
+                    if self.market_spec.code != "TWSE":
+                        from core.market_spec import evaluate_cross_market_cost
+                        _q = evaluate_cross_market_cost(
+                            market=self.market_spec.code,
+                            price=o.price,
+                            shares=rem_qty,
+                            is_sell=True,
+                            is_etf=bool(o.details.get("is_etf", False)),
+                            is_maker=bool(o.details.get("is_maker", False)),
+                        )
+                        comm = float(_q["commission"])
+                        tax = float(_q["tax"]) + float(_q["levy"])
+                    else:
+                        comm = max(20.0, notional * self.commission_rate * self.broker_discount)
+                        tax = round(notional * _ssot_sell_tax_rate(code=sym, is_day_trade=False), 2)
                     margin_req = notional * 0.90
                 reserved_cash += (margin_req + comm + tax)
         return {
@@ -443,6 +469,27 @@ class PaperBrokerClient(BaseBrokerClient):
             return (px - p["avg_cost"]) * point_val * contracts
         return (px - p["avg_cost"]) * p["shares"]
 
+    def _calc_total_equity_unlocked(self) -> float:
+        """精確淨值守恆口徑：總淨值 = 現金 + Σ 部位權益 − 穿倉欠款負債 (deficit_liability_twd)。"""
+        return (
+            self.cash
+            + sum(self._calc_position_equity(sym, p) for sym, p in self.positions.items())
+            - float(getattr(self, "deficit_liability_twd", 0.0))
+        )
+
+    def _credit_cash_unlocked(self, amount: float) -> None:
+        """現金入帳時優先沖抵既有穿倉欠款 (deficit_liability_twd)，剩餘再計入可用現金。"""
+        amt = float(amount)
+        if amt <= 0.0:
+            self.cash += amt
+            return
+        deficit = float(getattr(self, "deficit_liability_twd", 0.0))
+        if deficit > 0.0:
+            repay = min(deficit, amt)
+            self.deficit_liability_twd = round(max(0.0, deficit - repay), 8)
+            amt -= repay
+        self.cash += amt
+
     def update_mark_to_market(self, prices: Optional[Dict[str, float]] = None) -> float:
         """更新開倉部位市值 (MTM) 與歷史高點 (High-Water Mark)"""
         with self._lock:
@@ -452,14 +499,14 @@ class PaperBrokerClient(BaseBrokerClient):
                     if clean_sym in self.positions:
                         self.positions[clean_sym]["last_price"] = float(px)
 
-            current_equity = self.cash + sum(self._calc_position_equity(sym, p) for sym, p in self.positions.items())
+            current_equity = self._calc_total_equity_unlocked()
             if current_equity > self.high_water_mark:
                 self.high_water_mark = current_equity
             return current_equity
 
     def get_circuit_breaker_status(self) -> Dict[str, Any]:
         with self._lock:
-            total_equity = self.cash + sum(self._calc_position_equity(sym, p) for sym, p in self.positions.items())
+            total_equity = self._calc_total_equity_unlocked()
             if total_equity > self.high_water_mark:
                 self.high_water_mark = total_equity
 
@@ -477,13 +524,17 @@ class PaperBrokerClient(BaseBrokerClient):
             else:
                 dd_pct = 0.0
             cb_limit = float(getattr(self, "drawdown_circuit_breaker_pct", 2.0))
-            tripped = dd_pct >= cb_limit
+            tripped = dd_pct >= cb_limit or float(getattr(self, "deficit_liability_twd", 0.0)) > 1e-9
             return {
                 "is_tripped": tripped,
                 "drawdown_pct": round(dd_pct, 2),
                 "high_water_mark": round(self.high_water_mark, 2),
                 "current_equity": round(total_equity, 2),
-                "reason": f"帳戶累計回撤達 {dd_pct:.2f}% (超過 {cb_limit:.1f}% 風控上限)" if tripped else ""
+                "reason": (
+                    f"帳戶尚有穿倉欠款 {self.deficit_liability_twd:,.2f} 元，禁止新增曝險"
+                    if float(getattr(self, "deficit_liability_twd", 0.0)) > 1e-9
+                    else (f"帳戶累計回撤達 {dd_pct:.2f}% (超過 {cb_limit:.1f}% 風控上限)" if tripped else "")
+                )
             }
 
     # ── 台指期維持率 / 追繳 / 強制平倉 (2026-10-17 新增, 獨立探針 probe_oms) ──────
@@ -525,86 +576,85 @@ class PaperBrokerClient(BaseBrokerClient):
         與券商「權益總值」口徑一致，也讓追繳可用補繳/減倉解除（不會成為死結）。
         僅現貨帳戶（無任何期貨部位）回 applicable=False，不虛構維持率。
         """
-        if prices:
-            for sym, px in prices.items():
-                clean = str(sym).replace(".TWO", "").replace(".TW", "").strip()
-                if clean not in self.positions:
-                    continue
-                try:
-                    mark = float(px)
-                except (TypeError, ValueError) as e:
-                    # 2026-10-18 (靜默失敗可觀測化): 壞價格會被跳過，維持率改用舊 last_price，
-                    #   這會直接影響追繳/斷頭判定；留 warning 讓「報價壞掉」可被看見。
-                    logger.warning(
-                        "get_margin_status INVALID_MARK_PRICE symbol=%s price=%r error=%s: %s",
-                        clean, px, type(e).__name__, e
-                    )
-                    continue
-                if math.isfinite(mark) and mark > 0:
-                    self.positions[clean]["last_price"] = mark
+        with self._lock:
+            if prices:
+                for sym, px in prices.items():
+                    clean = str(sym).replace(".TWO", "").replace(".TW", "").strip()
+                    if clean not in self.positions:
+                        continue
+                    try:
+                        mark = float(px)
+                    except (TypeError, ValueError) as e:
+                        # 2026-10-18 (靜默失敗可觀測化): 壞價格會被跳過，維持率改用舊 last_price，
+                        #   這會直接影響追繳/斷頭判定；留 warning 讓「報價壞掉」可被看見。
+                        logger.warning(
+                            "get_margin_status INVALID_MARK_PRICE symbol=%s price=%r error=%s: %s",
+                            clean, px, type(e).__name__, e
+                        )
+                        continue
+                    if math.isfinite(mark) and mark > 0:
+                        self.positions[clean]["last_price"] = mark
 
-        margin_deposit = 0.0
-        unrealized = 0.0
-        required = 0.0
-        unpriced: List[str] = []
-        per_position: List[Dict[str, Any]] = []
-        for sym, p in self.positions.items():
-            contracts = self._futures_contracts(sym, p)
-            if contracts <= 0:
-                continue
-            if futures_initial_margin(sym) <= 0.0:
-                # 保證金商品但 SSOT 查無基準（例如早期帳本遗留的非台指期商品）：
-                #   不得默默略過 —— 略過等於風控盲區；改以「無法計價」fail-closed，禁止新增期貨曝險。
-                unpriced.append(sym)
-                continue
-            pos_equity = self._calc_position_equity(sym, p)
-            pos_unrealized = self._calc_position_unrealized(sym, p)
-            maint = futures_maintenance_margin(sym, contracts)
-            margin_deposit += float(p.get("margin_deposit", 0.0))
-            unrealized += pos_unrealized
-            required += maint
-            per_position.append({
-                "symbol": sym,
-                "contracts": contracts,
-                "side": str(p.get("side", "LONG")).upper(),
-                "equity_twd": round(pos_equity, 2),
-                "unrealized_pnl_twd": round(pos_unrealized, 2),
-                "maintenance_margin_twd": round(maint, 2),
-                "ratio_pct": round(pos_equity / maint * 100.0, 2) if maint > 0 else None,
-            })
+            margin_deposit = 0.0
+            unrealized = 0.0
+            required = 0.0
+            unpriced: List[str] = []
+            per_position: List[Dict[str, Any]] = []
+            for sym, p in self.positions.items():
+                contracts = self._futures_contracts(sym, p)
+                if contracts <= 0:
+                    continue
+                if futures_initial_margin(sym) <= 0.0:
+                    # 保證金商品但 SSOT 查無基準（例如早期帳本遗留的非台指期商品）：
+                    #   不得默默略過 —— 略過等於風控盲區；改以「無法計價」fail-closed，禁止新增期貨曝險。
+                    unpriced.append(sym)
+                    continue
+                pos_equity = self._calc_position_equity(sym, p)
+                pos_unrealized = self._calc_position_unrealized(sym, p)
+                maint = futures_maintenance_margin(sym, contracts)
+                margin_deposit += float(p.get("margin_deposit", 0.0))
+                unrealized += pos_unrealized
+                required += maint
+                per_position.append({
+                    "symbol": sym,
+                    "contracts": contracts,
+                    "side": str(p.get("side", "LONG")).upper(),
+                    "equity_twd": round(pos_equity, 2),
+                    "unrealized_pnl_twd": round(pos_unrealized, 2),
+                    "maintenance_margin_twd": round(maint, 2),
+                    "ratio_pct": round(pos_equity / maint * 100.0, 2) if maint > 0 else None,
+                })
 
-        applicable = required > 0.0 or bool(unpriced)
-        account_equity = self.cash + sum(
-            self._calc_position_equity(sym, p) for sym, p in self.positions.items()
-        )
-        ratio: Optional[float] = None
-        if not applicable:
-            call_level = self.MARGIN_CALL_LEVEL_OK
-        elif unpriced and required <= 0.0:
-            call_level = self.MARGIN_CALL_LEVEL_CALL
-        else:
-            ratio = account_equity / required
-            if ratio < FUTURES_FORCED_LIQUIDATION_RATIO:
-                call_level = self.MARGIN_CALL_LEVEL_FORCED
-            elif ratio < FUTURES_MARGIN_CALL_RATIO:
+            applicable = required > 0.0 or bool(unpriced)
+            account_equity = self._calc_total_equity_unlocked()
+            ratio: Optional[float] = None
+            if not applicable:
+                call_level = self.MARGIN_CALL_LEVEL_OK
+            elif unpriced and required <= 0.0:
                 call_level = self.MARGIN_CALL_LEVEL_CALL
             else:
-                call_level = self.MARGIN_CALL_LEVEL_OK
+                ratio = account_equity / required
+                if ratio < FUTURES_FORCED_LIQUIDATION_RATIO:
+                    call_level = self.MARGIN_CALL_LEVEL_FORCED
+                elif ratio < FUTURES_MARGIN_CALL_RATIO:
+                    call_level = self.MARGIN_CALL_LEVEL_CALL
+                else:
+                    call_level = self.MARGIN_CALL_LEVEL_OK
 
-        return {
-            "status": "success",
-            "applicable": applicable,
-            "call_level": call_level,
-            "maintenance_ratio_pct": round(ratio * 100.0, 2) if ratio is not None else None,
-            "account_equity_twd": round(account_equity, 2) if applicable else None,
-            "futures_margin_deposit_twd": round(margin_deposit, 2),
-            "futures_unrealized_pnl_twd": round(unrealized, 2),
-            "maintenance_margin_required_twd": round(required, 2),
-            "margin_call_ratio_pct": FUTURES_MARGIN_CALL_RATIO * 100.0,
-            "forced_liquidation_ratio_pct": FUTURES_FORCED_LIQUIDATION_RATIO * 100.0,
-            "unpriced_margin_symbols": unpriced,
-            "positions": per_position,
-        }
+            return {
+                "status": "success",
+                "applicable": applicable,
+                "call_level": call_level,
+                "maintenance_ratio_pct": round(ratio * 100.0, 2) if ratio is not None else None,
+                "account_equity_twd": round(account_equity, 2) if applicable else None,
+                "futures_margin_deposit_twd": round(margin_deposit, 2),
+                "futures_unrealized_pnl_twd": round(unrealized, 2),
+                "maintenance_margin_required_twd": round(required, 2),
+                "margin_call_ratio_pct": FUTURES_MARGIN_CALL_RATIO * 100.0,
+                "forced_liquidation_ratio_pct": FUTURES_FORCED_LIQUIDATION_RATIO * 100.0,
+                "unpriced_margin_symbols": unpriced,
+                "positions": per_position,
+            }
 
     def _force_liquidate(self, sym: str, snapshot: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """以最新標記價強制平倉單一保證金部位（斷頭代沖銷）。
@@ -629,11 +679,16 @@ class PaperBrokerClient(BaseBrokerClient):
             else (mark - avg) * point_val * contracts
         net_pnl = gross_pnl - comm - tax
         cash_before = self.cash
-        raw_cash = cash_before + released_margin + net_pnl
-        self.cash = max(0.0, raw_cash)
-        deficit = max(0.0, -raw_cash)
-        if deficit > 0.0:
+        net_delta = released_margin + net_pnl
+        raw_cash = cash_before + net_delta
+        if raw_cash < 0.0:
+            self.cash = 0.0
+            deficit = -raw_cash
             self.deficit_liability_twd = getattr(self, "deficit_liability_twd", 0.0) + deficit
+        else:
+            deficit = 0.0
+            self.cash = cash_before
+            self._credit_cash_unlocked(net_delta)
         self.realized_pnl_twd += net_pnl
         self.positions.pop(sym, None)
         if hasattr(self, "audit_journal"):
@@ -913,6 +968,36 @@ class PaperBrokerClient(BaseBrokerClient):
                 "simulated": True
             }
 
+        # 1-00. 穿倉欠款鎖：存在未償還 deficit_liability_twd 時，嚴禁新增開倉（僅允許平倉減險抵債）
+        if act_enum in (OrderAction.BUY, OrderAction.SHORT_SELL) and float(getattr(self, "deficit_liability_twd", 0.0)) > 1e-9:
+            reject_reason = (
+                f"ACCOUNT_DEFICIT_LIABILITY: 帳戶尚有穿倉欠款 {self.deficit_liability_twd:,.2f} 元，"
+                f"禁止建立新倉（僅允許平倉減險優先償債）"
+            )
+            target_order.price = price
+            self.orders[oid] = target_order
+            OrderStateMachine.transition(target_order, OrderStatus.REJECTED, reason=reject_reason)
+            self._log_audit_event(
+                event_type="ORDER_REJECTED",
+                order_id=oid,
+                symbol=clean_sym,
+                action=act_enum.value,
+                quantity=qty,
+                price=price,
+                reason=reject_reason,
+            )
+            return {
+                "order_id": oid,
+                "status": OrderStatus.REJECTED.value,
+                "symbol": clean_sym,
+                "action": act_enum.value,
+                "price": price,
+                "quantity": qty,
+                "lots": qty // 1000,
+                "error_reason": reject_reason,
+                "simulated": True
+            }
+
         # 1-0. 期貨追繳鎖：維持率 < 100% 時禁止新增期貨曝險（平倉/回補不受限）。
         #   2026-10-17 新增(獨立探針 probe_oms): 沒有這道鎖，帳戶已觸追繳線仍可繼續加槓桿，
         #   維持率只會愈開愈低。現貨部位不受期貨保證金狀態影響（保證金商品専用）。
@@ -959,6 +1044,16 @@ class PaperBrokerClient(BaseBrokerClient):
                 }
 
         # 1. 前置風控評估
+        _eff_comm_rate = (
+            self.market_spec.commission_rate
+            if self.market_spec.code != "TWSE"
+            else (self.commission_rate * self.broker_discount)
+        )
+        _eff_min_comm = (
+            self.market_spec.min_commission
+            if self.market_spec.code != "TWSE"
+            else 20.0
+        )
         risk_res = self.risk_gate.evaluate_order(
             symbol=clean_sym,
             action=act_enum,
@@ -972,14 +1067,15 @@ class PaperBrokerClient(BaseBrokerClient):
             is_flow_veto_triggered=bool(target_order.details.get("is_flow_veto_triggered", False)),
             veto_reason=str(target_order.details.get("flow_veto_reason", "")),
             vpin_toxicity=target_order.details.get("vpin_toxicity"),
+            details=target_order.details,
             held_short_shares=held_short,
             short_margin_deposit=short_margin,
             short_avg_cost=short_avg,
             account_equity=cb_status["current_equity"],
             current_position_value=current_position_value,
             current_position_side=position_side,
-            position_commission_rate=self.commission_rate * self.broker_discount,
-            minimum_commission_twd=20.0,
+            position_commission_rate=_eff_comm_rate,
+            minimum_commission_twd=_eff_min_comm,
             # 2026-10-17 (SSOT 一致性): 風控必須與撮合/維持率引擎對「是否期貨」有一致認定，
             #   否則 asset_class=TAIFEX_FUTURE 但代號不在 SSOT 的商品會被當現貨套 20% 敞口上限
             #   （拒絕理由誤導），也讓 UNKNOWN_FUTURES_MARGIN 的 fail-closed 永遠到不了。
@@ -1148,6 +1244,12 @@ class PaperBrokerClient(BaseBrokerClient):
         # 冪等守門：終態訂單不得再次結算（防止重放雙重成交）
         if order.status in (OrderStatus.FILLED, OrderStatus.REJECTED, OrderStatus.CANCELLED):
             return order.status == OrderStatus.FILLED
+        if order.action in (OrderAction.BUY, OrderAction.SHORT_SELL) and float(getattr(self, "deficit_liability_twd", 0.0)) > 1e-9:
+            OrderStateMachine.transition(
+                order, OrderStatus.REJECTED,
+                reason=f"ACCOUNT_DEFICIT_LIABILITY_AT_MATCH: 帳戶尚有穿倉欠款 {self.deficit_liability_twd:,.2f} 元，拒絕建立新倉"
+            )
+            return False
         order.stock_id = order.stock_id.replace(".TWO", "").replace(".TW", "").strip()
         notional = order.price * order.quantity
         if self.market_spec.code != "TWSE":
@@ -1157,6 +1259,9 @@ class PaperBrokerClient(BaseBrokerClient):
                 price=order.price,
                 shares=order.quantity,
                 is_sell=(order.action in (OrderAction.SELL, OrderAction.SHORT_SELL)),
+                is_etf=bool(order.details.get("is_etf", False)),
+                is_day_trade=bool(order.details.get("is_day_trade", False)),
+                is_maker=bool(order.details.get("is_maker", False)),
             )
             comm = float(_ms_quote["commission"])
             _ms_tax_levy = float(_ms_quote["tax"]) + float(_ms_quote["levy"])
@@ -1211,7 +1316,7 @@ class PaperBrokerClient(BaseBrokerClient):
             #   曝險一律走 _order_exposure（契約乘數），不再用 price × quantity 高估 5 倍。
             projected_position_cost = current_value + self._order_exposure(
                 order.stock_id, order.price, order.quantity
-            ) + comm
+            ) + comm + tax
             permitted_qty = 0
             if math.isfinite(account_equity) and (
                 is_fut_order or projected_position_cost <= max_position_value
@@ -1271,8 +1376,18 @@ class PaperBrokerClient(BaseBrokerClient):
                 point_val = _futures_point_value(order.stock_id)
                 tax = round(order.price * point_val * contracts * INDEX_FUTURES_TAX_RATE, 2)  # 期交稅 (SSOT)
             else:
-                tax_rate = _ssot_sell_tax_rate(code=order.stock_id, is_day_trade=False)
-                tax = round(notional * tax_rate, 2)
+                if not self.market_spec.odd_lot_short_allowed and (order.quantity <= 0 or order.quantity % 1000 != 0):
+                    OrderStateMachine.transition(
+                        order,
+                        OrderStatus.REJECTED,
+                        reason=f"ODD_LOT_SHORT_PROHIBITED_AT_MATCH: 放空股數必須為 1,000 股整倍數 (實際 {order.quantity})"
+                    )
+                    return False
+                if _ms_tax_levy is not None:
+                    tax = float(_ms_tax_levy)
+                else:
+                    tax_rate = _ssot_sell_tax_rate(code=order.stock_id, is_day_trade=False)
+                    tax = round(notional * tax_rate, 2)
                 margin_req = notional * 0.90
             total_cash_required = margin_req + comm + tax
             if existing_pos and existing_pos.get("side") == "SHORT":
@@ -1333,14 +1448,15 @@ class PaperBrokerClient(BaseBrokerClient):
                     reason=f"POSITION_SIDE_MISMATCH: {order.stock_id} 為多頭，回補單不得改寫多頭持倉"
                 )
                 return False
-            tax = 0.0 # 買進回補無證交稅
+            tax = float(_ms_tax_levy) if _ms_tax_levy is not None else 0.0
             pos = self.positions.get(order.stock_id)
             if not pos or pos.get("side") != "SHORT" or pos["shares"] < order.quantity:
                 OrderStateMachine.transition(
                     order, OrderStatus.REJECTED,
                     reason=f"NO_SHORT_POSITION_TO_COVER: 當前融券部位不足以回補 {order.quantity:,} 股")
                 return False
-            if order.quantity <= 0 or order.quantity % 1000 != 0:
+            is_future = _is_futures(order.stock_id, pos)
+            if order.quantity <= 0 or ((not self.market_spec.odd_lot_short_allowed or is_future) and order.quantity % 1000 != 0):
                 OrderStateMachine.transition(
                     order,
                     OrderStatus.REJECTED,
@@ -1350,7 +1466,6 @@ class PaperBrokerClient(BaseBrokerClient):
                     ),
                 )
                 return False
-            is_future = _is_futures(order.stock_id, pos)
             cover_ratio = order.quantity / pos["shares"]
             released_margin = pos.get("margin_deposit", 0.0) * cover_ratio
             if is_future:
@@ -1375,8 +1490,8 @@ class PaperBrokerClient(BaseBrokerClient):
                     order, OrderStatus.REJECTED,
                     reason=f"INSUFFICIENT_CASH_TO_COVER_AT_MATCH: 結算後現金不足")
                 return False
-            # 歸還保證金並計入損益至可用現金
-            self.cash += (released_margin + net_pnl)
+            # 歸還保證金並計入損益至可用現金（若有既有穿倉欠款則優先償還）
+            self._credit_cash_unlocked(released_margin + net_pnl)
             self.realized_pnl_twd += net_pnl
             rem_shares = pos["shares"] - order.quantity
             if rem_shares > 0:
@@ -1436,7 +1551,7 @@ class PaperBrokerClient(BaseBrokerClient):
                         reason="INSUFFICIENT_CASH_TO_CLOSE_FUTURES: 期貨平倉結算後現金將為負值",
                     )
                     return False
-                self.cash += released_margin + net_pnl
+                self._credit_cash_unlocked(released_margin + net_pnl)
                 self.realized_pnl_twd += net_pnl
                 rem_shares = held - order.quantity
                 if rem_shares > 0:
@@ -1459,7 +1574,7 @@ class PaperBrokerClient(BaseBrokerClient):
                     tax_rate = _ssot_sell_tax_rate(code=order.stock_id, is_day_trade=_is_day_trade)
                     tax = round(notional * tax_rate, 2)
                 net_proceeds = notional - comm - tax
-                self.cash += net_proceeds
+                self._credit_cash_unlocked(net_proceeds)
 
                 pos = _pos if _pos else {"shares": 0, "avg_cost": 0.0}
                 rem_shares = max(0, pos["shares"] - order.quantity)
@@ -1493,7 +1608,7 @@ class PaperBrokerClient(BaseBrokerClient):
     def get_account_summary(self) -> Dict[str, Any]:
         with self._lock:
             mkt_val = sum(self._calc_position_equity(sym, p) for sym, p in self.positions.items())
-            tot_eq = self.cash + mkt_val
+            tot_eq = self._calc_total_equity_unlocked()
             if tot_eq > self.high_water_mark:
                 self.high_water_mark = tot_eq
             cb = self.get_circuit_breaker_status()
@@ -1693,27 +1808,47 @@ class PaperBrokerClient(BaseBrokerClient):
 
 
 class UnifiedBrokerRouter:
-    """全域唯一券商路由器實例管理 (分別維護模擬盤、實盤與加密貨幣實例，避免單例覆蓋)"""
+    """全域唯一券商路由器實例管理 (分別維護模擬盤、實盤、加密與跨市場實例，避免單例覆蓋)"""
+    _lock = threading.RLock()
     _sim_instance: Optional[BaseBrokerClient] = None
     _live_instance: Optional[BaseBrokerClient] = None
     _crypto_instance: Optional[BaseBrokerClient] = None
+    _market_instances: Dict[str, BaseBrokerClient] = {}
 
     @classmethod
     def get_router(cls, simulation: bool = True) -> BaseBrokerClient:
-        if simulation:
-            if cls._sim_instance is None:
-                cls._sim_instance = PaperBrokerClient()
-            return cls._sim_instance
-        else:
-            if cls._live_instance is None:
-                from core.broker_shioaji import ShioajiBrokerClient
-                cls._live_instance = ShioajiBrokerClient(simulation=False)
-            return cls._live_instance
+        with cls._lock:
+            if simulation:
+                if cls._sim_instance is None:
+                    import os
+                    j_path = os.environ.get("QUANTOS_OMS_JOURNAL_PATH", "").strip() or None
+                    cls._sim_instance = PaperBrokerClient(journal_path=j_path)
+                return cls._sim_instance
+            else:
+                if cls._live_instance is None:
+                    from core.broker_shioaji import ShioajiBrokerClient
+                    cls._live_instance = ShioajiBrokerClient(simulation=False)
+                return cls._live_instance
+
+    @classmethod
+    def get_market_router(cls, market: str, simulation: bool = True) -> BaseBrokerClient:
+        """取得指定多市場（如 US / LSE / TWSE）的券商客戶端。"""
+        from core.market_spec import get_market_spec
+        spec = get_market_spec(market)
+        if spec.code == "TWSE":
+            return cls.get_router(simulation=simulation)
+        if spec.code == "BINANCE_PERP":
+            return cls.get_crypto_router(simulation=simulation)
+        with cls._lock:
+            if spec.code not in cls._market_instances:
+                cls._market_instances[spec.code] = PaperBrokerClient(market_spec=spec)
+            return cls._market_instances[spec.code]
 
     @classmethod
     def get_crypto_router(cls, simulation: bool = True) -> BaseBrokerClient:
         """取得跨資產加密期貨券商路由客戶端"""
-        if cls._crypto_instance is None:
-            from core.oms.crypto_broker import CryptoBrokerClient
-            cls._crypto_instance = CryptoBrokerClient()
-        return cls._crypto_instance
+        with cls._lock:
+            if cls._crypto_instance is None:
+                from core.oms.crypto_broker import CryptoBrokerClient
+                cls._crypto_instance = CryptoBrokerClient()
+            return cls._crypto_instance

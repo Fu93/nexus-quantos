@@ -36,11 +36,16 @@ def build_features_for_date(stock_id: str, as_of_date: str, price_data: pd.DataF
                     except (TypeError, ValueError, ZeroDivisionError):
                         return np.nan
 
-                features['ret_5d']  = _safe_ret(closes[-1], closes[-5])  if len(closes) >= 5  else np.nan
-                features['ret_20d'] = _safe_ret(closes[-1], closes[-20]) if len(closes) >= 20 else np.nan
+                # 5 日報酬 = C_t / C_{t-5} - 1（需至少 6 根 K 棒）；20 日報酬 = C_t / C_{t-20} - 1（需至少 21 根）
+                features['ret_5d']  = _safe_ret(closes[-1], closes[-6])  if len(closes) >= 6  else np.nan
+                features['ret_20d'] = _safe_ret(closes[-1], closes[-21]) if len(closes) >= 21 else np.nan
                 
-                # 波動度
-                features['vol_20d'] = pd.Series(closes).pct_change().rolling(20).std().iloc[-1]
+                # 20 日報酬標準差（pct_change 首項為 NaN，需至少 21 根 K 棒才有完整 20 個報酬點）
+                features['vol_20d'] = (
+                    float(pd.Series(closes).pct_change().rolling(20).std().iloc[-1])
+                    if len(closes) >= 21
+                    else np.nan
+                )
                 
                 # 成交量
                 features['vol_ratio_5d'] = np.mean(volumes[-5:]) / np.mean(volumes[-20:]) if np.mean(volumes[-20:]) > 0 else 1

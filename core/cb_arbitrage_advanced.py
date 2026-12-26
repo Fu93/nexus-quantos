@@ -85,6 +85,8 @@ class AdvancedCBArbitrageEngine:
         theta_annual = term1 + term2 + term3
         theta_daily = float(theta_annual / 250.0)
 
+        # 每百元面額可轉債換股乘數 (100 / K) 對應之債券層級 Greeks
+        conv_ratio_per_100 = 100.0 / K
         return {
             "stock_price": round(S, 2),
             "conversion_price": round(K, 2),
@@ -100,7 +102,11 @@ class AdvancedCBArbitrageEngine:
                 "delta": round(delta, 4),
                 "gamma": round(gamma, 5),
                 "vega": round(vega, 4),
-                "theta_daily": round(theta_daily, 4)
+                "theta_daily": round(theta_daily, 4),
+                "bond_delta": round(delta * conv_ratio_per_100, 5),
+                "bond_gamma": round(gamma * conv_ratio_per_100, 6),
+                "bond_vega": round(vega * conv_ratio_per_100, 4),
+                "bond_theta_daily": round(theta_daily * conv_ratio_per_100, 4),
             }
         }
 

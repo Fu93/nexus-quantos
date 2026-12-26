@@ -96,11 +96,13 @@ class AdaptiveMicrostructurePegger:
         tot_vol = max(1, l2_snapshot.total_bid_volume + l2_snapshot.total_ask_volume)
         normalized_ofi = max(-1.0, min(1.0, l2_snapshot.ofi / tot_vol)) if tot_vol > 0 else 0.0
 
-        # 當做買方時，嚴重的負向 OFI 與負向 book_imbalance 代表有知情大賣單狂砸 (Adverse Selection)
-        if side == OrderAction.BUY:
+        # 當做買方 (BUY 或空單回補 BUY_TO_COVER) 時，嚴重的負向 OFI 與負向 book_imbalance
+        # 代表有知情大賣單狂砸 (Adverse Selection)
+        is_buy_side = side in (OrderAction.BUY, OrderAction.BUY_TO_COVER)
+        if is_buy_side:
             toxicity_score = max(0.0, -normalized_ofi * 0.6 - book_imbalance * 0.4)
             favorable_imbalance = book_imbalance > imbalance_skew_threshold
-        else: # SELL
+        else: # SELL / SHORT_SELL
             toxicity_score = max(0.0, normalized_ofi * 0.6 + book_imbalance * 0.4)
             favorable_imbalance = book_imbalance < -imbalance_skew_threshold
 
@@ -108,7 +110,7 @@ class AdaptiveMicrostructurePegger:
         # 情境 A: 毒性尖峰 (Toxicity Spike) -> 掠食者狂砸，若掛在買一會被逆向選擇擊穿
         if toxicity_score >= toxicity_threshold and urgency_factor < 1.5:
             # 戰術：退居深層被動防守掛單 (例如 Best Bid 向下退 1~2 檔)
-            if side == OrderAction.BUY:
+            if is_buy_side:
                 safe_price = tick_step(best_bid, -2)
                 queue_depth = sum(b.total_volume for b in bids[:2])
             else:
@@ -122,13 +124,17 @@ class AdaptiveMicrostructurePegger:
                 imbalance_ratio=book_imbalance,
                 toxicity_score=round(toxicity_score, 4),
                 queue_depth_ahead=queue_depth,
-                price_drift_ticks=-2 if side == OrderAction.BUY else 2,
+                price_drift_ticks=-2 if is_buy_side else 2,
                 rationale=f"高知情交易毒性 ({toxicity_score:.2f} >= {toxicity_threshold})，啟動深層被動防守掛單防逆向選擇。"
             )
 
-        # 情境 B: 急迫性極高且流動性有利 -> 主動吃單跨越買賣價差 (Spread Crossing)
-        if urgency_factor >= 2.0 or (favorable_imbalance and microprice > best_ask and side == OrderAction.BUY) or (favorable_imbalance and microprice < best_bid and side == OrderAction.SELL):
-            target_price = best_ask if side == OrderAction.BUY else best_bid
+        # 情境 B: 急迫性極高，或微觀價格強烈偏向對手盤 (>=85% 價差) 且流動性有利 -> 主動跨價差成交
+        # (註: microprice 為 bid/ask 凸組合，必然介於 [best_bid, best_ask]，舊式 > best_ask 永不成立)
+        spread = max(1e-9, best_ask - best_bid)
+        strong_buy_micro = favorable_imbalance and microprice >= best_bid + 0.85 * spread
+        strong_sell_micro = favorable_imbalance and microprice <= best_ask - 0.85 * spread
+        if urgency_factor >= 2.0 or (is_buy_side and strong_buy_micro) or ((not is_buy_side) and strong_sell_micro):
+            target_price = best_ask if is_buy_side else best_bid
             return MicrostructureTacticalAdvice(
                 target_price=target_price,
                 tactical_action="CROSS_SPREAD",
@@ -136,12 +142,12 @@ class AdaptiveMicrostructurePegger:
                 imbalance_ratio=book_imbalance,
                 toxicity_score=round(toxicity_score, 4),
                 queue_depth_ahead=0,
-                price_drift_ticks=1 if side == OrderAction.BUY else -1,
-                rationale="高執行急迫度或微觀價格突破價差，採主動跨價差立即鎖定成交。"
+                price_drift_ticks=1 if is_buy_side else -1,
+                rationale="高執行急迫度或微觀價格突破價差門檻，採主動跨價差立即鎖定成交。"
             )
 
         # 情境 C: 常態最佳排隊掛單 (Passive Queue Pegging)
-        if side == OrderAction.BUY:
+        if is_buy_side:
             # 咬合最佳買價
             target_price = best_bid
             queue_depth = bids[0].total_volume
@@ -329,6 +335,7 @@ class AlgoExecutor:
         """
         將母單均勻分解為 N 筆 TWAP 時間切片子單。
         """
+        num_slices = max(1, int(num_slices))
         parent_order.algo_type = ExecutionAlgoType.TWAP
         parent_order.total_slices = num_slices
 

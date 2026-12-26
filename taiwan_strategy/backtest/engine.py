@@ -539,11 +539,13 @@ def compute_backtest_metrics(equity_curve: pd.DataFrame) -> Dict:
         if returns.nunique(dropna=True) > 1 and np.isfinite(return_std) and return_std > 0
         else None
     )
-    downside_returns = returns[returns < 0]
-    downside_std = float(downside_returns.std()) if len(downside_returns) > 1 else float("nan")
+    # Sortino 採用標準全樣本下行半標準差 (Downside Semi-Deviation around MAR=0):
+    # sqrt(mean(min(r_t, 0)^2))，避免僅對負報酬子樣本取 std 造成極少虧損日指標扭曲
+    downside_diff = np.minimum(returns.to_numpy(dtype=float), 0.0)
+    downside_dev = float(np.sqrt(np.mean(downside_diff ** 2))) if np.any(downside_diff < 0.0) else float("nan")
     sortino = (
-        float(returns.mean()) / downside_std * np.sqrt(trading_days)
-        if downside_returns.nunique(dropna=True) > 1 and np.isfinite(downside_std) and downside_std > 0
+        float(returns.mean()) / downside_dev * np.sqrt(trading_days)
+        if np.isfinite(downside_dev) and downside_dev > 0
         else None
     )
 
@@ -1121,12 +1123,20 @@ def run_backtest(
             slippage_pct=round(pos.entry_slippage_pct, 4),
         ))
 
-    # 同步末日淨值快照，確保結算出場後的 equity_curve[-1].total_equity 與 sum(pnl_net) 精確守恆
+    # 同步末日淨值快照並重算末日 daily_return，確保結算出場後的 equity_curve[-1] 與 sum(pnl_net) 精確守恆
     if portfolio.equity_curve:
         final_eq = round(portfolio.cash + portfolio.market_value, 2)
+        prev_eq = (
+            portfolio.equity_curve[-2]["total_equity"]
+            if len(portfolio.equity_curve) >= 2
+            else config.initial_capital
+        )
         portfolio.equity_curve[-1]["cash"] = round(portfolio.cash, 2)
         portfolio.equity_curve[-1]["market_value"] = round(portfolio.market_value, 2)
         portfolio.equity_curve[-1]["total_equity"] = final_eq
+        portfolio.equity_curve[-1]["daily_return"] = (
+            (final_eq - prev_eq) / prev_eq if prev_eq > 0 else 0.0
+        )
         portfolio.equity_curve[-1]["open_positions"] = len(portfolio.positions)
 
     # 6. 計算指標
@@ -1390,6 +1400,14 @@ def _execute_entry(
         entry_slippage_pct=entry_slippage,
         regime_at_entry=str(entry_info.get("regime", "") or ""),
     )
+    # 記錄進場前一日收盤價（T 日收盤）供進場當日漲跌停判別（避免以 T+1 開盤價錯位判別跌停）
+    _ref_prev_close = entry_info.get("decision_close")
+    try:
+        _ref_prev_close_f = float(_ref_prev_close) if _ref_prev_close is not None else 0.0
+    except (TypeError, ValueError):
+        _ref_prev_close_f = 0.0
+    pos._prev_close = _ref_prev_close_f if _ref_prev_close_f > 0 else entry_price
+    pos._entry_mode = str(getattr(portfolio.config, "entry_mode", "T1_open"))
     portfolio.add_position(pos)
 
 
@@ -1519,7 +1537,13 @@ def _check_exit(
                     pos.trailing_stop = new_trailing
 
         # === 4. TP1 部分停利（賣出 50% 部位）===
-        if not pos.tp1_executed and pos.tp1_price > 0:
+        # 防時間穿越：T1_pullback_limit 於盤中跌回限價成交，當日不得拿可能早於成交發生的全日高點觸發停利
+        # （同日停損仍受強制檢查，遵守「嚴禁豁免進場當根止損」反作弊鐵律）
+        _skip_same_bar_tp = (
+            row["date"] == pos.entry_date
+            and getattr(pos, "_entry_mode", "") == "T1_pullback_limit"
+        )
+        if not _skip_same_bar_tp and not pos.tp1_executed and pos.tp1_price > 0:
             tp1_hit = (pos.direction == 1 and day_high >= pos.tp1_price) or \
                       (pos.direction == -1 and day_low <= pos.tp1_price)
             if tp1_hit:
@@ -1602,7 +1626,7 @@ def _check_exit(
                     _tp1_done_this_bar = True
 
         # === 4b. TP2 全部停利出場 ===
-        if not pos.tp2_executed and pos.tp2_price > 0:
+        if not _skip_same_bar_tp and not pos.tp2_executed and pos.tp2_price > 0:
             tp2_hit = (pos.direction == 1 and day_high >= pos.tp2_price) or \
                       (pos.direction == -1 and day_low <= pos.tp2_price)
             if tp2_hit:

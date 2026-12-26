@@ -197,10 +197,18 @@ class OptimalExecutionTrajectoryEngine:
 
         # Obtain market profile
         prof = cls.get_stock_market_profile(symbol)
+        # 顯式傳入覆寫值時不可靜默忽略 <= 0 或非有限值（fail-closed）
+        if price_override is not None and (not math.isfinite(float(price_override)) or float(price_override) <= 0.0):
+            raise ValueError(f"標的 {symbol} price_override 必須為正有限值 (收到 {price_override!r})")
+        if adv_override is not None and (not math.isfinite(float(adv_override)) or float(adv_override) <= 0.0):
+            raise ValueError(f"標的 {symbol} adv_override 必須為正有限值 (收到 {adv_override!r})")
+        if vol_override is not None and (not math.isfinite(float(vol_override)) or float(vol_override) <= 0.0):
+            raise ValueError(f"標的 {symbol} vol_override 必須為正有限值 (收到 {vol_override!r})")
+
         if prof is not None:
-            p0 = price_override if (price_override and price_override > 0) else prof["price"]
-            adv = adv_override if (adv_override and adv_override > 0) else prof["adv_20"]
-            vol_daily = vol_override if (vol_override and vol_override > 0) else prof["vol_daily"]
+            p0 = float(price_override) if price_override is not None else prof["price"]
+            adv = float(adv_override) if adv_override is not None else prof["adv_20"]
+            vol_daily = float(vol_override) if vol_override is not None else prof["vol_daily"]
         else:
             from core.data_provider import DataProvider
             # 取 21 日真實量價：同時供最新價、ADV 與日報酬波動率使用 (拒絕合成值)。
@@ -237,6 +245,13 @@ class OptimalExecutionTrajectoryEngine:
                 raise ValueError(
                     f"查無標的 {symbol} 之足夠報酬序列，拒絕以合成波動率估算執行成本"
                 )
+
+        if not math.isfinite(p0) or p0 <= 0.0:
+            raise ValueError(f"標的 {symbol} 價格無效 ({p0!r})，拒絕估算執行軌跡")
+        if not math.isfinite(adv) or adv <= 0.0:
+            raise ValueError(f"標的 {symbol} ADV 無效 ({adv!r})，拒絕估算執行軌跡")
+        if not math.isfinite(vol_daily) or vol_daily <= 0.0:
+            raise ValueError(f"標的 {symbol} 日波動率必須為正有限值 ({vol_daily!r})，拒絕估算執行軌跡")
 
         if total_shares <= 0:
             return ExecutionTrajectoryResult(
@@ -378,15 +393,16 @@ class OptimalExecutionTrajectoryEngine:
         for j in range(1, N + 1):
             t_j = j * tau
             n_j = alloc_trades[j - 1]
-            x_j = max(0.0, remaining_shares - n_j)
+            prev_rem = remaining_shares
+            x_j = max(0.0, prev_rem - n_j)
             if j == N:
                 x_j = 0.0
             remaining_shares = x_j
             cumulative_traded += n_j
 
             # Impact breakdown
-            # Permanent impact shifts market price (midpoint of slice execution: X0 - 0.5 * (remaining_shares + x_j))
-            executed_midpoint = X0 - 0.5 * (remaining_shares + x_j)
+            # Permanent impact shifts market price (exact midpoint of slice execution: X0 - 0.5 * (prev_rem + x_j))
+            executed_midpoint = X0 - 0.5 * (prev_rem + x_j)
             perm_impact_shift = gamma * executed_midpoint
             perm_bps = (perm_impact_shift / p0) * 10000.0
 
@@ -409,9 +425,11 @@ class OptimalExecutionTrajectoryEngine:
 
             gross_notional = round(n_j * tick_px, 2)
 
-            # Broker commission with floor
-            comm = max(cls.MIN_COMMISSION_TWD, gross_notional * cls.TWSE_COMMISSION_RATE * broker_discount)
-            comm = round(comm, 2)
+            # Broker commission with floor (zero-share slices incur 0 commission, never phantom NT$20)
+            if n_j <= 0.0 or gross_notional <= 0.0:
+                comm = 0.0
+            else:
+                comm = round(max(cls.MIN_COMMISSION_TWD, gross_notional * cls.TWSE_COMMISSION_RATE * broker_discount), 2)
 
             # Transaction tax
             tax = round(gross_notional * tax_rate, 2)
@@ -421,9 +439,11 @@ class OptimalExecutionTrajectoryEngine:
             total_tax += tax
 
             # Contribution to Expected Cost and Variance
+            # Use midpoint inventory over slice j so single-slice (N=1) execution accurately carries holding variance
             slice_cost = 0.5 * gamma * (n_j ** 2) + eta * (n_j ** 2) / tau
             expected_cost_sum += slice_cost
-            cost_variance_sum += variance_rate * tau * (x_j ** 2)
+            mid_inventory = 0.5 * (prev_rem + x_j)
+            cost_variance_sum += variance_rate * tau * (mid_inventory ** 2)
 
             slices.append(ExecutionSlice(
                 step=j,

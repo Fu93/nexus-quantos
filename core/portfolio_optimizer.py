@@ -111,6 +111,8 @@ def _covariance_matrix(returns_matrix: List[List[float]]) -> List[List[float]]:
     """
     從 returns_matrix（列表：每行=一資產，每列=一期）計算協方差矩陣。
     返回 n×n 樣本協方差矩陣（/ n-1 Bessel 修正）。
+    當期數不足 (n_obs < max(2*n_assets, 10)) 或樣本矩陣病態 (cond > 1e6) 時，
+    自動套用 Ledoit-Wolf 常數變異數對角收縮 (Constant-Variance Shrinkage) 以防反矩陣爆裂。
     優先採用 NumPy C/BLAS 高度向量化運算 (>900x 加速)；環境無 numpy 時平滑降級純 Python。
     """
     n_assets = len(returns_matrix)
@@ -126,6 +128,20 @@ def _covariance_matrix(returns_matrix: List[List[float]]) -> List[List[float]]:
             return [[float(cov_np)]]
         elif cov_np.ndim == 1:
             return [[float(x) for x in cov_np]]
+        # Ledoit-Wolf shrinkage guard when sample is rank-deficient or ill-conditioned
+        if n_assets >= 2:
+            eigvals = np.linalg.eigvalsh(cov_np)
+            min_eig = float(np.min(eigvals))
+            max_eig = float(np.max(eigvals))
+            ill_cond = (min_eig <= 1e-10) or (max_eig / max(min_eig, 1e-18) > 1e6)
+            if n_obs <= n_assets + 1 or ill_cond:
+                avg_var = float(np.mean(np.diag(cov_np)))
+                if not math.isfinite(avg_var) or avg_var <= 0.0:
+                    avg_var = 1e-4
+                target = avg_var * np.eye(n_assets)
+                # Shrinkage intensity scales smoothly up when n_obs <= n_assets
+                alpha = min(0.75, max(0.15, float(n_assets) / max(1.0, float(n_assets + n_obs))))
+                cov_np = (1.0 - alpha) * cov_np + alpha * target
         return cov_np.tolist()
     except Exception:
         pass
@@ -315,18 +331,19 @@ class BlackLittermanOptimizer:
 
     def _market_equilibrium_returns(self) -> List[float]:
         """
-        計算市場均衡隱含回報 (Market Equilibrium Returns)：
-        μ_eq = δ × Σ × w_mkt
-        其中 w_mkt 為市值加權組合權重。
+        計算市場均衡隱含「總預期回報」(Market Equilibrium Total Returns)：
+        μ_eq = r_f + δ × Σ × w_mkt
+        其中 w_mkt 為市值加權組合權重；加上日無風險利率 r_f 以確保後續計算
+        Sharpe = (w'μ - r_f) / σ_p 時不會對超額回報重複扣除兩次無風險利率。
         """
         total_cap = sum(self.market_caps) or 1.0
         w_mkt = [cap / total_cap for cap in self.market_caps]
 
-        # μ_eq = δ × Σ × w
+        # μ_eq = r_f + δ × Σ × w
         mu_eq = []
         for i in range(self.n):
             row_sum = sum(self.Sigma[i][j] * w_mkt[j] for j in range(self.n))
-            mu_eq.append(self.risk_aversion * row_sum)
+            mu_eq.append(self.risk_free_rate + self.risk_aversion * row_sum)
 
         return mu_eq
 
@@ -334,39 +351,41 @@ class BlackLittermanOptimizer:
         """
         從系統信心分構建 Black-Litterman Views：
         - P 矩陣（K×N）：每行代表一個 View，以絕對 View 形式表達（對角為 1）
-        - q 向量（K）：View 的預期超額回報
-        - Omega 矩陣（K×K）：View 不確定性協方差（對角矩陣）
+        - q 向量（K）：View 的總預期回報 (r_f + expected_excess)
+        - Omega 矩陣（K×K）：Idzorek 單調校準之 View 不確定性協方差
+          Ω_ii = ((1 - c) / c) * τ_ref * Σ_ii，其中 c = clip(conf/100, 0.01, 0.99)。
+          使 τ 不再於公式中代數消去，且信心趨近 100% 時後驗平滑收斂至觀點而非封頂於 50%。
 
         信心分映射邏輯：
-          做多: 信心分 > 75 → +18%, 60-75 → +10%, 50-60 → +4%
-          做空(HEDGE_SHORT): 信心分 > 75 → -18%, 60-75 → -10%, 50-60 → -4%
+          做多: 信心分 >= 75 → +18%, 60-75 → +10%, 50-60 → +4% (超額年化)
+          做空(HEDGE_SHORT): 信心分 >= 75 → -18%, 60-75 → -10%, 50-60 → -4%
           信心分 < 50  → 不包含在 Views 中（視為無觀點）
         """
         P_rows = []
         q_vals = []
         omega_diag = []
+        tau_ref = 0.05
 
         for i, (sym, conf) in enumerate(zip(self.symbols, self.confidence_scores)):
             is_short = (self.track_types[i] == 'HEDGE_SHORT')
             mult_dir = -1.0 if is_short else 1.0
+            c = min(0.99, max(0.01, float(conf) / 100.0))
             if conf >= 75.0:
-                expected_excess = (0.18 * mult_dir) / 252.0  # 年化18%轉日
-                omega_val = (self.tau * self.Sigma[i][i]) / (conf / 100.0)
+                expected_excess = (0.18 * mult_dir) / 252.0  # 年化18%超額轉日
             elif conf >= 60.0:
                 expected_excess = (0.10 * mult_dir) / 252.0
-                omega_val = (self.tau * self.Sigma[i][i]) / (conf / 100.0)
             elif conf >= 50.0:
                 expected_excess = (0.04 * mult_dir) / 252.0
-                omega_val = (self.tau * self.Sigma[i][i]) / (conf / 100.0)
             else:
                 # 低信心不納入 Views（無觀點）
                 continue
 
+            omega_val = ((1.0 - c) / c) * tau_ref * max(1e-10, float(self.Sigma[i][i]))
             row = [0.0] * self.n
             row[i] = 1.0
             P_rows.append(row)
-            q_vals.append(expected_excess)
-            omega_diag.append(max(1e-10, omega_val))
+            q_vals.append(self.risk_free_rate + expected_excess)
+            omega_diag.append(max(1e-12, omega_val))
 
         if not P_rows:
             self.diagnostics.append("無高信心 View，回退到純市場均衡組合")
@@ -380,7 +399,7 @@ class BlackLittermanOptimizer:
         """
         計算 Black-Litterman 混合預期回報向量 μ_BL：
         μ_BL = [(τΣ)⁻¹ + P'Ω⁻¹P]⁻¹ [(τΣ)⁻¹ μ_eq + P'Ω⁻¹q]
-        優先採用 NumPy 高性能矩陣算子求解，失敗時平滑降級至純 Python。
+        優先採用 NumPy 高性能矩陣算子求解，並在反矩陣前檢驗條件數 (cond > 1e8 時啟用自適應 Ridge)。
         若無特定觀點，後驗預期回報嚴格等於市場均衡先驗 μ_eq。
         """
         mu_eq = self._market_equilibrium_returns()
@@ -398,24 +417,34 @@ class BlackLittermanOptimizer:
             Omega_np = np.array(Omega, dtype=float)
 
             tau_Sigma = self.tau * Sigma_np
+            diag_mean = float(np.mean(np.diag(tau_Sigma))) if self.n > 0 else 1e-6
+            ridge_eps = max(1e-6, 1e-4 * abs(diag_mean))
+            cond_ts = float(np.linalg.cond(tau_Sigma))
+            min_eig_ts = float(np.min(np.linalg.eigvalsh(tau_Sigma)))
+            if not math.isfinite(cond_ts) or cond_ts > 1e8 or min_eig_ts <= 1e-12:
+                self.diagnostics.append(f"協方差矩陣病態 (cond={cond_ts:.2e})，自動啟用自適應 Ridge 正則化")
+                tau_Sigma = tau_Sigma + ridge_eps * np.eye(self.n)
             try:
                 tau_Sigma_inv = np.linalg.inv(tau_Sigma)
             except np.linalg.LinAlgError:
                 self.diagnostics.append("協方差矩陣奇異，改用Ridge正則化")
-                tau_Sigma_inv = np.linalg.inv(tau_Sigma + 1e-6 * np.eye(self.n))
+                tau_Sigma_inv = np.linalg.inv(tau_Sigma + ridge_eps * np.eye(self.n))
 
             try:
                 Omega_inv = np.linalg.inv(Omega_np)
             except np.linalg.LinAlgError:
                 diag_om = np.diag(Omega_np)
-                Omega_inv = np.diag(1.0 / np.maximum(1e-10, diag_om))
+                Omega_inv = np.diag(1.0 / np.maximum(1e-12, diag_om))
 
             POmegaP = P_np.T @ Omega_inv @ P_np
             A = tau_Sigma_inv + POmegaP
+            cond_a = float(np.linalg.cond(A))
+            if not math.isfinite(cond_a) or cond_a > 1e10:
+                A = A + max(1e-8, 1e-6 * float(np.mean(np.abs(np.diag(A))))) * np.eye(self.n)
             try:
                 A_inv = np.linalg.inv(A)
             except np.linalg.LinAlgError:
-                A_inv = np.linalg.inv(A + 1e-8 * np.eye(self.n))
+                A_inv = np.linalg.inv(A + 1e-6 * np.eye(self.n))
 
             b1 = tau_Sigma_inv @ mu_eq_np
             b2 = P_np.T @ (Omega_inv @ q_np)
@@ -639,6 +668,94 @@ class BlackLittermanOptimizer:
         w_proj = _project_bounded_simplex(w, self.asset_bounds, target_sum=1.0)
         return [round(float(wi), 6) for wi in w_proj]
 
+    def _compute_feasible_bounds_and_target(
+        self,
+        max_single_weight: float,
+        force_non_negative: bool = False,
+    ) -> Tuple[List[Tuple[float, float]], float, Dict[str, List[int]]]:
+        """計算同時滿足單檔上下界與產業中性化上限之可行權重界限與最大可配置比例 (其餘進現金緩衝)。"""
+        eff_bounds = [
+            (0.0 if force_non_negative else float(b[0]), float(min(b[1], max_single_weight)))
+            for b in self.asset_bounds
+        ]
+        sec_groups: Dict[str, List[int]] = {}
+        unmapped_indices: List[int] = []
+        if self.sector_map:
+            for i, sym in enumerate(self.symbols):
+                sec = self.sector_map.get(sym)
+                if sec:
+                    sec_groups.setdefault(sec, []).append(i)
+                else:
+                    unmapped_indices.append(i)
+            # 若同一產業內預設下限加總超過產業上限，等比例調降下限以維持可行性
+            for sec, idx_list in sec_groups.items():
+                pos_lo_sum = sum(max(0.0, eff_bounds[i][0]) for i in idx_list)
+                if pos_lo_sum > self.max_sector_weight and pos_lo_sum > 0:
+                    scale = self.max_sector_weight / pos_lo_sum
+                    for i in idx_list:
+                        if eff_bounds[i][0] > 0:
+                            eff_bounds[i] = (eff_bounds[i][0] * scale, eff_bounds[i][1])
+
+            sector_max_sum = sum(
+                min(sum(eff_bounds[i][1] for i in idx_list), float(self.max_sector_weight))
+                for idx_list in sec_groups.values()
+            ) + sum(eff_bounds[i][1] for i in unmapped_indices)
+        else:
+            sector_max_sum = sum(b[1] for b in eff_bounds)
+
+        box_max_sum = sum(b[1] for b in eff_bounds)
+        target_sum = min(1.0, box_max_sum, sector_max_sum)
+        return eff_bounds, max(0.0, float(target_sum)), sec_groups
+
+    def _enforce_sector_caps(
+        self,
+        w: List[float],
+        eff_bounds: List[Tuple[float, float]],
+        sec_groups: Dict[str, List[int]],
+        target_sum: float,
+    ) -> List[float]:
+        """在任意求解器（含梯度投影備援）後強制執行產業權重上限；溢出權重依剩餘空間再分配，餘額進現金。"""
+        if not sec_groups:
+            return w
+        out = [float(x) for x in w]
+        cap = float(self.max_sector_weight)
+        for _ in range(10):
+            excess = 0.0
+            for sec, idx_list in sec_groups.items():
+                sec_sum = sum(out[i] for i in idx_list)
+                if sec_sum > cap + 1e-9:
+                    scale = cap / sec_sum
+                    for i in idx_list:
+                        new_v = max(eff_bounds[i][0], out[i] * scale)
+                        excess += (out[i] - new_v)
+                        out[i] = new_v
+            if excess <= 1e-9:
+                break
+            # 將溢出部分補到尚有空間的標的（不違反單檔上限與所屬產業上限）
+            rem = min(excess, max(0.0, target_sum - sum(out)))
+            if rem <= 1e-9:
+                break
+            headroom: List[Tuple[int, float]] = []
+            for i in range(len(out)):
+                box_room = max(0.0, eff_bounds[i][1] - out[i])
+                if box_room <= 1e-9:
+                    continue
+                sec = self.sector_map.get(self.symbols[i]) if self.sector_map else None
+                if sec and sec in sec_groups:
+                    sec_room = max(0.0, cap - sum(out[j] for j in sec_groups[sec]))
+                    room = min(box_room, sec_room)
+                else:
+                    room = box_room
+                if room > 1e-9:
+                    headroom.append((i, room))
+            if not headroom:
+                break
+            tot_room = sum(r for _, r in headroom)
+            for i, room in headroom:
+                add = min(room, rem * (room / tot_room))
+                out[i] = min(eff_bounds[i][1], out[i] + add)
+        return out
+
     def _solve_scipy_slsqp(
         self,
         objective: str,
@@ -647,7 +764,8 @@ class BlackLittermanOptimizer:
     ) -> Optional[List[float]]:
         """
         採用 SciPy 現代凸優化器 (SLSQP / Sequential Least Squares Programming) 求解最優權重，
-        支援一般線性約束與台股產業中性化上限 (Sector Neutrality Constraints)。
+        支援一般線性約束與台股產業中性化上限 (Sector Neutrality Constraints)；
+        當產業上限總和小於 100% 時自動將目標投入縮減為最大可行總權重並將餘額轉入現金緩衝。
         """
         try:
             import numpy as np
@@ -663,56 +781,40 @@ class BlackLittermanOptimizer:
         mu_np = np.array(mu, dtype=float)
         rf = self.risk_free_rate
 
-        _eff_bounds = [
-            (float(b[0]), float(min(b[1], max_single_weight)))
-            for b in self.asset_bounds
-        ]
+        _eff_bounds, target_sum, sec_groups = self._compute_feasible_bounds_and_target(max_single_weight)
 
-        has_short = any(b[0] < 0 for b in self.asset_bounds)
-
-        constraints = []
-        if not has_short:
-            constraints.append({'type': 'eq', 'fun': lambda w: np.sum(w) - 1.0})
-        else:
-            constraints.append({'type': 'eq', 'fun': lambda w: np.sum(w) - 1.0})
+        constraints = [{'type': 'eq', 'fun': lambda w, ts=target_sum: np.sum(w) - ts}]
 
         # 產業中性化約束 (Sector Neutrality Constraint)
-        if self.sector_map:
-            sec_groups: Dict[str, List[int]] = {}
-            for i, sym in enumerate(self.symbols):
-                sec = self.sector_map.get(sym)
-                if sec:
-                    sec_groups.setdefault(sec, []).append(i)
+        for sec, idx_list in sec_groups.items():
+            min_sec_req = sum(_eff_bounds[i][0] for i in idx_list)
+            allowed_sec_cap = max(float(self.max_sector_weight), min_sec_req)
+            constraints.append({
+                'type': 'ineq',
+                'fun': lambda w, idx=idx_list, cap=allowed_sec_cap: cap - np.sum(w[idx])
+            })
 
-            for sec, idx_list in sec_groups.items():
-                min_sec_req = sum(_eff_bounds[i][0] for i in idx_list)
-                allowed_sec_cap = max(self.max_sector_weight, min_sec_req)
-                constraints.append({
-                    'type': 'ineq',
-                    'fun': lambda w, idx=idx_list, cap=allowed_sec_cap: cap - np.sum(w[idx])
-                })
+        # 建構滿足單檔與產業上限的可行起始點 w0
+        w0_raw = [max(0.01, b[0]) for b in _eff_bounds]
+        w0_proj = _project_bounded_simplex(w0_raw, _eff_bounds, target_sum=target_sum)
+        w0_proj = self._enforce_sector_caps(w0_proj, _eff_bounds, sec_groups, target_sum)
+        w0 = np.array(w0_proj, dtype=float)
 
         if objective == 'MAX_SHARPE':
             def obj(w):
                 port_ret = np.dot(w, mu_np)
                 port_var = np.dot(w, np.dot(Sigma_np, w))
                 port_vol = np.sqrt(max(1e-12, port_var))
-                excess_ret = port_ret - rf
+                excess_ret = port_ret - rf * np.sum(w)
                 if excess_ret < 0:
                     # 連續光滑過渡：在 excess_ret = 0 處保持 C0 連續 (極限均為 0)，
                     # 消除階躍跳變以滿足 SLSQP 平滑梯度假設，並對負超額收益與方差施加正向懲罰
                     return -excess_ret * port_vol + 0.5 * port_var * (-excess_ret)
                 return -excess_ret / port_vol
 
-            w0 = np.array([max(0.01, b[0]) for b in _eff_bounds], dtype=float)
-            w0_sum = np.sum(w0)
-            w0 = w0 / w0_sum if w0_sum > 0 else np.ones(n) / n
-
         elif objective == 'MIN_VARIANCE':
             def obj(w):
                 return 0.5 * np.dot(w, np.dot(Sigma_np, w))
-
-            w0 = np.ones(n, dtype=float) / n
 
         elif objective == 'RISK_PARITY':
             def obj(w):
@@ -722,8 +824,6 @@ class BlackLittermanOptimizer:
                 rc = w * mrc
                 target_rc = port_vol / n
                 return np.sum((rc - target_rc) ** 2)
-
-            w0 = np.ones(n, dtype=float) / n
         else:
             return None
 
@@ -831,25 +931,17 @@ class BlackLittermanOptimizer:
                     self.diagnostics.append(f"未知目標函數 {objective}，改用 MAX_SHARPE")
                     w = self._projected_gradient_max_sharpe(mu_bl)
 
-        # 3. 後處理：基於 KKT 精確有界單純形投影 (Exact Bounded Simplex Projection)
-        # 徹底根除傳統「先 clip 再除以 sum」破壞上限約束的嚴重漏洞，
-        # 並杜絕迭代調整時在 _deficit < 0 反向加權重的算術符號錯誤。
-        _eff_bounds = [
-            (0.0 if obj_norm == 'HRP' else _lo, min(_hi, max_single_weight))
-            for (_lo, _hi) in self.asset_bounds
-        ]
-        max_tot_allowed = sum(b[1] for b in _eff_bounds)
-        if max_tot_allowed >= 1.0:
-            w_proj = _project_bounded_simplex(w, _eff_bounds, target_sum=1.0)
-            w = [round(float(wi), 6) for wi in w_proj]
-            w_sum = sum(w)
-            cash_weight = max(0.0, round(1.0 - w_sum, 6))
-        else:
-            # 總權重受限於風控上限，剩餘資金全部留存為無風險現金緩衝
-            w_proj = _project_bounded_simplex(w, _eff_bounds, target_sum=max_tot_allowed)
-            w = [round(float(wi), 6) for wi in w_proj]
-            allocated = sum(w)
-            cash_weight = max(0.0, round(1.0 - allocated, 6))
+        # 3. 後處理：基於 KKT 精確有界單純形投影 + 強制產業中性化上限驗證
+        # 當單檔上限或產業上限使可行總權重 < 100% 時，餘額自動留存為無風險現金緩衝 (cash_weight)。
+        _eff_bounds, _target_sum, _sec_groups = self._compute_feasible_bounds_and_target(
+            max_single_weight, force_non_negative=(obj_norm == 'HRP')
+        )
+        w_proj = _project_bounded_simplex(w, _eff_bounds, target_sum=_target_sum)
+        if obj_norm != 'HRP' and _sec_groups:
+            w_proj = self._enforce_sector_caps(w_proj, _eff_bounds, _sec_groups, _target_sum)
+        w = [round(float(wi), 6) for wi in w_proj]
+        allocated = sum(w)
+        cash_weight = max(0.0, round(1.0 - allocated, 6))
 
         # 3.5 流動性容量約束與溢出再分配 (Liquidity Constraints & Spillover)
         prices = kwargs.get('prices')

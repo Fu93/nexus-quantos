@@ -127,18 +127,18 @@ class XGBoostAlphaModel:
             if f not in df.columns:
                 df[f] = np.nan
                 
-        # 確保順序
-        X = df[self.features]
+        # 確保順序並強制數值化（將 None / 非數值字串轉為 float NaN，避免 pandas object dtype 令 XGBoost 拋 ValueError）
+        X = df[self.features].apply(pd.to_numeric, errors="coerce").astype(float)
         
-        pred = self.model.predict(X)[0]
+        pred = float(self.model.predict(X)[0])
         
         # XGBoost 的 pred 是預期連續報酬，例如 0.02 (2%)
         # 為了跟系統的 confidence (0-100) 結合，我們進行一個簡單的轉換
         # 假設預期報酬在 -5% 到 +5% 之間
         base_score = 50.0
-        scaled_score = base_score + (pred * 1000)  # 2% -> 20 -> 70 分
+        scaled_score = base_score + (pred * 1000.0)  # 2% -> 20 -> 70 分
         
-        return max(0.0, min(100.0, scaled_score))
+        return float(max(0.0, min(100.0, scaled_score)))
 
 
 _CAPABILITY_CACHE = {"key": None, "result": None}
@@ -255,15 +255,16 @@ def model_capability() -> dict:
             "model_file_present": False,
             "provenance": provenance,
         }
-    # 檔案存在也不代表載得進去（版本不相容／檔案損毀）。實際載入一次並快取，
-    # 才不會把「有檔案」誤報成「推論可用」。
+    # 檔案存在也不代表載得進去（版本不相容／檔案損毀）。實際載入狀態快取鍵只綁定
+    # 模型檔案 mtime，provenance 每次動態計算（確保 age_days 不會在長駐進程內凍結過期）。
     try:
-        meta_mtime = MODEL_META_PATH.stat().st_mtime_ns if MODEL_META_PATH.exists() else None
-        cache_key = (str(MODEL_PATH), MODEL_PATH.stat().st_mtime_ns, meta_mtime)
+        cache_key = (str(MODEL_PATH), MODEL_PATH.stat().st_mtime_ns)
     except OSError:
         cache_key = None
-    if cache_key is not None and _CAPABILITY_CACHE["key"] == cache_key:
-        return dict(_CAPABILITY_CACHE["result"])
+    if cache_key is not None and _CAPABILITY_CACHE["key"] == cache_key and isinstance(_CAPABILITY_CACHE["result"], dict):
+        cached = dict(_CAPABILITY_CACHE["result"])
+        cached["provenance"] = provenance
+        return cached
     loaded = XGBoostAlphaModel().load()
     result = {
         "available": bool(loaded),
@@ -274,5 +275,5 @@ def model_capability() -> dict:
         "provenance": provenance,
     }
     _CAPABILITY_CACHE["key"] = cache_key
-    _CAPABILITY_CACHE["result"] = dict(result)
+    _CAPABILITY_CACHE["result"] = {k: v for k, v in result.items() if k != "provenance"}
     return result

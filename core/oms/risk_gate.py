@@ -190,7 +190,8 @@ class PreTradeRiskGate:
         enforce_friction_check: bool = False,
         min_net_rr: float = 1.3,
         streak_gate: Optional[StreakRiskGate] = None,
-        max_single_position_pct: float = MAX_SINGLE_POSITION_PCT
+        max_single_position_pct: float = MAX_SINGLE_POSITION_PCT,
+        market_spec: Optional[Any] = None,
     ):
         if not math.isfinite(max_single_position_pct) or not 0.0 < max_single_position_pct <= 1.0:
             raise ValueError("max_single_position_pct must be finite and in (0, 1]")
@@ -201,6 +202,13 @@ class PreTradeRiskGate:
         self.enforce_friction_check = enforce_friction_check
         self.min_net_rr = min_net_rr
         self.streak_gate = streak_gate or StreakRiskGate()
+        if market_spec is None:
+            self.market_spec = None
+        elif isinstance(market_spec, str):
+            from core.market_spec import get_market_spec
+            self.market_spec = get_market_spec(market_spec)
+        else:
+            self.market_spec = market_spec
 
     def evaluate_order(
         self,
@@ -269,7 +277,10 @@ class PreTradeRiskGate:
                 account_equity = float(account_equity)
             except (TypeError, ValueError, OverflowError):
                 account_equity = math.nan
-            if not math.isfinite(account_equity) or account_equity <= 0.0:
+            if not math.isfinite(account_equity):
+                return RiskGateResult(False, price, "INVALID_ACCOUNT_EQUITY: 帳戶淨值必須為有限數值", "REJECT_INVALID_CAPITAL")
+            # 帳戶穿倉 (account_equity <= 0) 僅阻擋增加風險的新開倉，不得封鎖平倉/減倉 (SELL / BUY_TO_COVER) 以免鎖死無法償債
+            if account_equity <= 0.0 and action in (OrderAction.BUY, OrderAction.SHORT_SELL):
                 return RiskGateResult(False, price, "INVALID_ACCOUNT_EQUITY: 帳戶淨值必須為有限正數", "REJECT_INVALID_CAPITAL")
         elif action in (OrderAction.BUY, OrderAction.SHORT_SELL):
             # Standalone gate callers may opt into the dynamic limit by supplying account equity;
@@ -366,10 +377,17 @@ class PreTradeRiskGate:
             size_mult = streak_eval.get("size_multiplier", 1.0)
             effective_max_lots = max(1, int(self.max_single_lots * size_mult))
 
-        # 2. 法定跳動檔位齒輪咬合 (Tick-Mesh Snapping)
+        # 2. 法定跳動檔位齒輪咬合 (Tick-Mesh Snapping — 支援多市場 MarketSpec)
+        _is_non_twse = self.market_spec is not None and getattr(self.market_spec, "code", "TWSE") != "TWSE"
+        _odd_lot_short_allowed = bool(getattr(self.market_spec, "odd_lot_short_allowed", False)) if self.market_spec is not None else False
         if self.enforce_tick_snap:
-            # 買單向上防追高 (或 round)，賣單向下防踩空 (或 round)
-            snapped_price = round_to_tick(price)
+            if _is_non_twse:
+                snapped_price = self.market_spec.snap_price(
+                    price, is_sell=(action in (OrderAction.SELL, OrderAction.SHORT_SELL))
+                )
+            else:
+                # 買單向上防追高 (或 round)，賣單向下防踩空 (或 round)
+                snapped_price = round_to_tick(price)
         else:
             snapped_price = price
 
@@ -440,13 +458,31 @@ class PreTradeRiskGate:
                 gate_code="REJECT_POSITION_CONFLICT"
             )
 
+        # 多市場法定稅費預估輔助（非 TWSE 時透過 core.market_spec 精確計算，含 LSE 0.50% SDRT + PTM / US SEC+TAF）
+        def _estimate_non_twse_fees(act: OrderAction) -> tuple[float, float]:
+            from core.market_spec import evaluate_cross_market_cost
+            _d = details or {}
+            q = evaluate_cross_market_cost(
+                market=self.market_spec.code,
+                price=snapped_price,
+                shares=quantity,
+                is_sell=(act in (OrderAction.SELL, OrderAction.SHORT_SELL)),
+                is_etf=bool(_d.get("is_etf", False)),
+                is_day_trade=bool(_d.get("is_day_trade", False)),
+                is_maker=bool(_d.get("is_maker", False)),
+            )
+            return float(q["commission"]), float(q["tax"]) + float(q["levy"])
+
         # 2026-10-17 修復(獨立探針 probe_oms): 單一標的 20% 曝險上限只適用「現貨部位」。
         #   期貨為保證金交易，1 口 TXF 名目即 400 萬（20,000 點 × 200 元），本來就遠高於
         #   一般帳戶淨值的 20%；套用同一上限會把合法避險單全部誤拒。期貨另有保證金充足性
         #   與單筆名目上限把關，此處與 router 撮合層的期貨放行口徑一致。
         if account_equity is not None and not is_future and action in (OrderAction.BUY, OrderAction.SHORT_SELL):
             estimated_costs = 0.0
-            if action == OrderAction.BUY:
+            if _is_non_twse:
+                _ec, _et = _estimate_non_twse_fees(action)
+                estimated_costs = _ec + _et
+            elif action == OrderAction.BUY:
                 estimated_costs = max(minimum_commission_twd, notional * position_commission_rate)
             elif not is_future:
                 estimated_costs = max(minimum_commission_twd, notional * position_commission_rate)
@@ -505,8 +541,8 @@ class PreTradeRiskGate:
 
         # 4-1. 融券/借券賣出微觀結構檢驗 (SHORT_SELL)
         if action == OrderAction.SHORT_SELL:
-            # 法定台股融券禁止零股 (必須 1,000 股整張)
-            if quantity % 1000 != 0 or quantity <= 0:
+            # 依市場法規檢驗零股放空限制（台股嚴禁零股融券；LSE/US 等允許單股放空）
+            if quantity <= 0 or ((not _odd_lot_short_allowed or is_future) and quantity % 1000 != 0):
                 return RiskGateResult(
                     passed=False,
                     snapped_price=snapped_price,
@@ -534,6 +570,10 @@ class PreTradeRiskGate:
                 est_tax = round(snapped_price * fut_point_val * contracts * INDEX_FUTURES_TAX_RATE, 2)
                 margin_required = margin_per * contracts + est_comm + est_tax
                 reject_msg = f"INSUFFICIENT_MARGIN: 台指期/小台放空需保證金與稅費共 {margin_required:,.0f} 元，帳戶可用現金僅 {cash_balance:,.0f} 元"
+            elif _is_non_twse:
+                est_comm, est_tax = _estimate_non_twse_fees(OrderAction.SHORT_SELL)
+                margin_required = notional * 0.90 + est_comm + est_tax
+                reject_msg = f"INSUFFICIENT_MARGIN: 放空需 90% 保證金與稅費共 {margin_required:,.2f}，帳戶可用現金僅 {cash_balance:,.2f}"
             else:
                 est_comm = max(minimum_commission_twd, notional * position_commission_rate)
                 est_tax = notional * sell_tax_rate(code=symbol) # 遵守 SSOT (股票 0.3%, ETF 0.1%)
@@ -584,6 +624,16 @@ class PreTradeRiskGate:
                                f"共 {total_required:,.0f} 元，帳戶可用現金僅 {cash_balance:,.0f} 元",
                         gate_code="REJECT_INSUFFICIENT_MARGIN"
                     )
+            elif _is_non_twse:
+                est_comm, est_tax = _estimate_non_twse_fees(OrderAction.BUY)
+                total_required = notional + est_comm + est_tax
+                if total_required > cash_balance:
+                    return RiskGateResult(
+                        passed=False,
+                        snapped_price=snapped_price,
+                        reason=f"INSUFFICIENT_CASH: 買進含稅費需 {total_required:,.2f}，帳戶可用現金僅 {cash_balance:,.2f}",
+                        gate_code="REJECT_INSUFFICIENT_FUNDS"
+                    )
             else:
                 est_comm = max(minimum_commission_twd, notional * position_commission_rate)
                 total_required = notional + est_comm
@@ -595,8 +645,8 @@ class PreTradeRiskGate:
                         gate_code="REJECT_INSUFFICIENT_FUNDS"
                     )
         elif action == OrderAction.BUY_TO_COVER:
-            # 台股融券/期貨回補皆須為整張/整口 (1,000 股倍數)，避免殘留無法交割之零股空單
-            if quantity % 1000 != 0 or quantity <= 0:
+            # 依市場法規檢驗回補單位（台股融券/期貨須 1,000 股整倍數；LSE/US 允許單股回補）
+            if quantity <= 0 or ((not _odd_lot_short_allowed or is_future) and quantity % 1000 != 0):
                 return RiskGateResult(
                     passed=False,
                     snapped_price=snapped_price,
@@ -613,9 +663,14 @@ class PreTradeRiskGate:
                     reason=f"NO_SHORT_POSITION_TO_COVER: 當前空頭部位 {held_short_shares:,} 股，不足以回補 {quantity:,} 股",
                     gate_code="REJECT_OVER_COVER"
                 )
+            est_tax = 0.0
             if is_future:
                 contracts = max(1, quantity // 1000)
                 est_comm = max(BROKER_MIN_COMMISSION_TWD, contracts * 50.0)
+                fut_point_val = 200.0 if "TXF" in symbol else 50.0
+                est_tax = round(snapped_price * fut_point_val * contracts * INDEX_FUTURES_TAX_RATE, 2)
+            elif _is_non_twse:
+                est_comm, est_tax = _estimate_non_twse_fees(OrderAction.BUY_TO_COVER)
             else:
                 est_comm = max(minimum_commission_twd, notional * position_commission_rate)
 
@@ -628,10 +683,10 @@ class PreTradeRiskGate:
                     gross_pnl = (short_avg_cost - snapped_price) * point_val * contracts
                 else:
                     gross_pnl = (short_avg_cost - snapped_price) * quantity
-                net_settlement = released_margin + gross_pnl - est_comm
+                net_settlement = released_margin + gross_pnl - est_comm - est_tax
                 required_extra_cash = max(0.0, -net_settlement)
             else:
-                required_extra_cash = est_comm
+                required_extra_cash = est_comm + est_tax
 
             if required_extra_cash > cash_balance:
                 return RiskGateResult(

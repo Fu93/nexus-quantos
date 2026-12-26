@@ -16,6 +16,7 @@ core/oms/crypto_broker.py
 
 import uuid
 import math
+import threading
 from typing import Dict, Any, List, Optional
 from datetime import datetime
 
@@ -38,6 +39,7 @@ class CryptoBrokerClient(BaseBrokerClient):
         default_leverage: float = 5.0,
         default_mmr: float = 0.005        # 0.5% 維持保證金率
     ):
+        self._lock = threading.RLock()
         self.collateral_usdt = float(initial_usdt)
         self.initial_equity_usdt = float(initial_usdt)
         self.maker_fee_rate = maker_fee_rate
@@ -46,6 +48,7 @@ class CryptoBrokerClient(BaseBrokerClient):
         self.default_mmr = default_mmr
         self.realized_pnl_usdt = 0.0
         self.total_fees_usdt = 0.0
+        self.deficit_liability_usdt = 0.0
 
         # 持倉: {symbol: {"size": float, "entry_price": float, "direction": "LONG"|"SHORT", "leverage": float, "liquidation_price": float}}
         self.positions: Dict[str, Dict[str, Any]] = {}
@@ -63,10 +66,10 @@ class CryptoBrokerClient(BaseBrokerClient):
         lev = max(1.0, float(leverage))
         if direction.upper() in ("LONG", "BUY"):
             liq = entry_price * (1.0 - (1.0 / lev) + mmr)
-            return max(0.01, round(liq, 4))
+            return max(0.0, round(liq, 8))
         else:
             liq = entry_price * (1.0 + (1.0 / lev) - mmr)
-            return round(liq, 4)
+            return round(liq, 8)
 
     def submit_order(
         self,
@@ -151,155 +154,210 @@ class CryptoBrokerClient(BaseBrokerClient):
                 "simulated": True
             }
         lev = float(leverage or self.default_leverage)
-        if not math.isfinite(lev) or lev < 1.0:
+        if not math.isfinite(lev) or lev < 1.0 or lev > 125.0:
             return {
                 "order_id": order_id,
                 "status": OrderStatus.REJECTED.value,
                 "symbol": clean_sym,
                 "action": norm_action.value,
-                "error_reason": f"INVALID_LEVERAGE: 槓桿必須 >= 1 (收到 {leverage!r})",
+                "error_reason": f"INVALID_LEVERAGE: 槓桿必須介於 [1, 125] (收到 {leverage!r})",
                 "simulated": True
             }
 
-        # 1. 建立訂單物件
-        order = Order(
-            order_id=order_id,
-            stock_id=clean_sym,
-            action=norm_action,
-            quantity=qty,
-            price=price,
-            order_type=OrderPriceType.MKT if order_type.upper() == "MKT" else OrderPriceType.LMT,
-            algo_type=ExecutionAlgoType.DIRECT
-        )
+        with self._lock:
+            # 1. 建立訂單物件
+            order = Order(
+                order_id=order_id,
+                stock_id=clean_sym,
+                action=norm_action,
+                quantity=qty,
+                price=price,
+                order_type=OrderPriceType.MKT if order_type.upper() == "MKT" else OrderPriceType.LMT,
+                algo_type=ExecutionAlgoType.DIRECT
+            )
 
-        # 2. 狀態機推入 SUBMITTED
-        OrderStateMachine.transition(order, OrderStatus.SUBMITTED)
-        self.orders[order_id] = order
+            # 2. 狀態機推入 SUBMITTED
+            OrderStateMachine.transition(order, OrderStatus.SUBMITTED)
+            self.orders[order_id] = order
 
-        # 3. 撮合與保證金結算
-        fee_rate = self.taker_fee_rate if order_type.upper() == "MKT" else self.maker_fee_rate
-        notional = qty * price
-        fee = notional * fee_rate
+            # 3. 撮合與保證金結算
+            fee_rate = self.taker_fee_rate if order_type.upper() == "MKT" else self.maker_fee_rate
+            notional = qty * price
+            fee = notional * fee_rate
 
-        # 2026-10-11 修復(P0-1 / P0-2, 深度審計): 舊碼：
-        #   (a) 開倉時 `self.risk_gate` 從未呼叫、`lev` 算出後從未使用，1,000 USDT 可開出
-        #       100,000 USDT 名目部位（100x 槓桿，宣稱 5x）→ 只扣手續費，帳戶無限擴張印鈔漏洞；
-        #   (b) 反向單以 `min(curr_pos["size"], qty)` 靜默截斷平倉量，卻對超出部分既不建反向倉
-        #       也不拒單，且仍回報 FILLED / filled_quantity=qty —— 超量部位被憑空丟棄卻生成虛假 PnL。
-        #   本修復引入正式「保證金凍結」會計：開倉量需凍結 notional/lev，平倉量釋放對應比例保證金；
-        #   超量反向單的剩餘量視為新建反向倉（附保證金），若保證金不足則整筆拒單（fail-closed），
-        #   回報的 filled_quantity 嚴格等於實際結算量。
-        curr_pos = self.positions.get(clean_sym)
-        close_qty = 0.0
-        open_qty = qty
-        if curr_pos is not None and curr_pos["size"] > 0:
-            same_dir = (curr_pos["direction"] == "LONG" and norm_action == OrderAction.BUY) or \
-                       (curr_pos["direction"] == "SHORT" and norm_action == OrderAction.SELL)
-            if same_dir:
-                open_qty = qty            # 同向加倉：全部為開倉
-            else:
-                close_qty = min(curr_pos["size"], qty)
-                open_qty = qty - close_qty   # 超量部分必須另建反向倉，不得靜默丟棄
+            curr_pos = self.positions.get(clean_sym)
+            close_qty = 0.0
+            open_qty = qty
+            if curr_pos is not None and curr_pos["size"] > 0:
+                same_dir = (curr_pos["direction"] == "LONG" and norm_action == OrderAction.BUY) or \
+                           (curr_pos["direction"] == "SHORT" and norm_action == OrderAction.SELL)
+                if same_dir:
+                    open_qty = qty            # 同向加倉：全部為開倉
+                else:
+                    close_qty = min(curr_pos["size"], qty)
+                    open_qty = qty - close_qty   # 超量部分必須另建反向倉，不得靜默丟棄
 
-        # 3.1 保證金充足性檢驗（開倉部分）
-        if open_qty > 0:
-            required_margin = (open_qty * price) / lev
-            required_total = required_margin + fee
-            if required_total > self.collateral_usdt:
-                OrderStateMachine.transition(
-                    order, OrderStatus.REJECTED,
-                    reason=f"INSUFFICIENT_MARGIN: 開倉需凍結 {required_margin:,.2f} USDT "
-                           f"(槓桿 {lev:.1f}x) + 手續費 {fee:,.2f}，可用保證金僅 {self.collateral_usdt:,.2f}"
+            # 3.0 穿倉欠款鎖與名目上限風控（僅阻擋開倉，允許純平倉減險）
+            if open_qty > 0:
+                if self.deficit_liability_usdt > 1e-9:
+                    OrderStateMachine.transition(
+                        order, OrderStatus.REJECTED,
+                        reason=f"ACCOUNT_DEFICIT_LIABILITY: 帳戶尚有穿倉欠款 {self.deficit_liability_usdt:,.2f} USDT，禁止建立新倉"
+                    )
+                    return {
+                        "order_id": order_id,
+                        "status": OrderStatus.REJECTED.value,
+                        "symbol": clean_sym,
+                        "action": norm_action.value,
+                        "error_reason": order.error_reason if hasattr(order, "error_reason") else "ACCOUNT_DEFICIT_LIABILITY",
+                        "simulated": True
+                    }
+                if notional > self.risk_gate.max_notional_twd:
+                    OrderStateMachine.transition(
+                        order, OrderStatus.REJECTED,
+                        reason=f"NOTIONAL_LIMIT_EXCEEDED: 名目金額 {notional:,.2f} USDT 超過單筆上限 {self.risk_gate.max_notional_twd:,.2f}"
+                    )
+                    return {
+                        "order_id": order_id,
+                        "status": OrderStatus.REJECTED.value,
+                        "symbol": clean_sym,
+                        "action": norm_action.value,
+                        "error_reason": order.error_reason if hasattr(order, "error_reason") else "NOTIONAL_LIMIT_EXCEEDED",
+                        "simulated": True
+                    }
+
+            # 3.1 預估平倉釋放資金後之保證金充足性檢驗（支援全倉反手不誤拒，並杜絕開倉穿倉）
+            est_close_delta = 0.0
+            if close_qty > 0 and curr_pos is not None:
+                est_pnl = (
+                    close_qty * (price - curr_pos["entry_price"])
+                    if curr_pos["direction"] == "LONG"
+                    else close_qty * (curr_pos["entry_price"] - price)
                 )
-                return {
-                    "order_id": order_id,
-                    "status": OrderStatus.REJECTED.value,
-                    "symbol": clean_sym,
-                    "action": norm_action.value,
-                    "error_reason": order.error_reason if hasattr(order, "error_reason") else "INSUFFICIENT_MARGIN",
-                    "simulated": True
-                }
+                est_release = curr_pos.get("margin_locked", 0.0) * (close_qty / max(curr_pos["size"], 1e-12))
+                est_close_delta = est_pnl + est_release
 
-        # 3.2 平倉段：實現損益並釋放對應比例之凍結保證金
-        if close_qty > 0 and curr_pos is not None:
-            if curr_pos["direction"] == "LONG":
-                pnl = close_qty * (price - curr_pos["entry_price"])
-            else:
-                pnl = close_qty * (curr_pos["entry_price"] - price)
-            release = curr_pos.get("margin_locked", 0.0) * (close_qty / max(curr_pos["size"], 1e-12))
-            self.realized_pnl_usdt += pnl
-            self.collateral_usdt += (pnl + release)
-            curr_pos["size"] -= close_qty
-            curr_pos["margin_locked"] = max(0.0, curr_pos.get("margin_locked", 0.0) - release)
-            curr_pos["shares"] = curr_pos["size"]
-            curr_pos["lots"] = curr_pos["size"]
-            if curr_pos["size"] <= 1e-12:
-                del self.positions[clean_sym]
-                curr_pos = None
+            if open_qty > 0:
+                projected_collateral = self.collateral_usdt + est_close_delta - self.deficit_liability_usdt
+                required_margin = (open_qty * price) / lev
+                required_total = required_margin + fee
+                if required_total > projected_collateral:
+                    OrderStateMachine.transition(
+                        order, OrderStatus.REJECTED,
+                        reason=f"INSUFFICIENT_MARGIN: 開倉需凍結 {required_margin:,.2f} USDT "
+                               f"(槓桿 {lev:.1f}x) + 手續費 {fee:,.2f}，可用保證金僅 {max(0.0, projected_collateral):,.2f}"
+                    )
+                    return {
+                        "order_id": order_id,
+                        "status": OrderStatus.REJECTED.value,
+                        "symbol": clean_sym,
+                        "action": norm_action.value,
+                        "error_reason": order.error_reason if hasattr(order, "error_reason") else "INSUFFICIENT_MARGIN",
+                        "simulated": True
+                    }
 
-        # 3.3 開倉段（含超量反向新倉）
-        if open_qty > 0:
-            lock_amt = (open_qty * price) / lev
-            # 保證金凍結：自可用保證金扣除，轉入部位 margin_locked（避免雙重計入淨值）
-            self.collateral_usdt -= lock_amt
-            if curr_pos is None:
-                pos_dir = "LONG" if norm_action == OrderAction.BUY else "SHORT"
-                liq_p = self.calc_liquidation_price(price, lev, pos_dir, self.default_mmr)
-                self.positions[clean_sym] = {
-                    "size": open_qty,
-                    "entry_price": price,
-                    "direction": pos_dir,
-                    "leverage": lev,
-                    "liquidation_price": liq_p,
-                    "margin_locked": lock_amt,
-                    "shares": open_qty,
-                    "lots": open_qty
-                }
-            else:
-                # 同向加倉
-                total_size = curr_pos["size"] + open_qty
-                avg_p = ((curr_pos["size"] * curr_pos["entry_price"]) + (open_qty * price)) / total_size
-                curr_pos["size"] = total_size
-                curr_pos["entry_price"] = avg_p
-                curr_pos["margin_locked"] = curr_pos.get("margin_locked", 0.0) + lock_amt
-                curr_pos["shares"] = total_size
-                curr_pos["lots"] = total_size
-                curr_pos["liquidation_price"] = self.calc_liquidation_price(avg_p, lev, curr_pos["direction"], self.default_mmr)
+            # 3.2 平倉段：實現損益並釋放對應比例之凍結保證金
+            if close_qty > 0 and curr_pos is not None:
+                if curr_pos["direction"] == "LONG":
+                    pnl = close_qty * (price - curr_pos["entry_price"])
+                else:
+                    pnl = close_qty * (curr_pos["entry_price"] - price)
+                release = curr_pos.get("margin_locked", 0.0) * (close_qty / max(curr_pos["size"], 1e-12))
+                self.realized_pnl_usdt += pnl
+                self.collateral_usdt += (pnl + release)
+                curr_pos["size"] -= close_qty
+                curr_pos["margin_locked"] = max(0.0, curr_pos.get("margin_locked", 0.0) - release)
+                curr_pos["shares"] = curr_pos["size"]
+                curr_pos["lots"] = curr_pos["size"]
+                if curr_pos["size"] <= 1e-12:
+                    del self.positions[clean_sym]
+                    curr_pos = None
 
-        # 3.4 手續費
-        self.collateral_usdt -= fee
-        self.total_fees_usdt += fee
+            # 3.3 開倉段（含超量反向新倉與混合有效槓桿重算）
+            if open_qty > 0:
+                lock_amt = (open_qty * price) / lev
+                self.collateral_usdt -= lock_amt
+                if curr_pos is None:
+                    pos_dir = "LONG" if norm_action == OrderAction.BUY else "SHORT"
+                    liq_p = self.calc_liquidation_price(price, lev, pos_dir, self.default_mmr)
+                    self.positions[clean_sym] = {
+                        "size": open_qty,
+                        "entry_price": price,
+                        "direction": pos_dir,
+                        "leverage": lev,
+                        "liquidation_price": liq_p,
+                        "margin_locked": lock_amt,
+                        "shares": open_qty,
+                        "lots": open_qty
+                    }
+                else:
+                    # 同向加倉：依總名目 / 總凍結保證金重算真實混合有效槓桿與強平價
+                    total_size = curr_pos["size"] + open_qty
+                    avg_p = ((curr_pos["size"] * curr_pos["entry_price"]) + (open_qty * price)) / total_size
+                    new_locked = curr_pos.get("margin_locked", 0.0) + lock_amt
+                    eff_lev = max(1.0, (total_size * avg_p) / max(new_locked, 1e-12))
+                    curr_pos["size"] = total_size
+                    curr_pos["entry_price"] = avg_p
+                    curr_pos["margin_locked"] = new_locked
+                    curr_pos["leverage"] = round(eff_lev, 4)
+                    curr_pos["shares"] = total_size
+                    curr_pos["lots"] = total_size
+                    curr_pos["liquidation_price"] = self.calc_liquidation_price(
+                        avg_p, eff_lev, curr_pos["direction"], self.default_mmr
+                    )
 
-        # 4. 轉為 FILLED
-        OrderStateMachine.transition(
-            order,
-            OrderStatus.FILLED,
-            filled_qty=qty,
-            avg_price=price,
-            commission=fee,
-            tax=0.0
-        )
+            # 3.4 手續費（計入 realized_pnl_usdt 以維持精確權益守恆）與防負保證金穿倉入帳
+            self.collateral_usdt -= fee
+            self.realized_pnl_usdt -= fee
+            self.total_fees_usdt += fee
+            if self.collateral_usdt < 0.0:
+                self.deficit_liability_usdt += (-self.collateral_usdt)
+                self.collateral_usdt = 0.0
+            elif self.deficit_liability_usdt > 0.0 and self.collateral_usdt > 0.0:
+                repay = min(self.deficit_liability_usdt, self.collateral_usdt)
+                self.deficit_liability_usdt = round(max(0.0, self.deficit_liability_usdt - repay), 8)
+                self.collateral_usdt -= repay
 
-        return {
-            "order_id": order_id,
-            "status": order.status.value,
-            "symbol": clean_sym,
-            "action": norm_action.value,
-            "filled_quantity": qty,
-            "filled_price": price,
-            "commission_usdt": round(fee, 4),
-            "account_equity_usdt": round(self.collateral_usdt + sum(p.get("margin_locked", 0.0) for p in self.positions.values()), 2)
-        }
+            # 4. 轉為 FILLED
+            OrderStateMachine.transition(
+                order,
+                OrderStatus.FILLED,
+                filled_qty=qty,
+                avg_price=price,
+                commission=fee,
+                tax=0.0
+            )
+
+            total_eq = self.collateral_usdt + sum(p.get("margin_locked", 0.0) for p in self.positions.values()) - self.deficit_liability_usdt
+            return {
+                "order_id": order_id,
+                "status": order.status.value,
+                "symbol": clean_sym,
+                "action": norm_action.value,
+                "filled_quantity": qty,
+                "filled_price": price,
+                "commission_usdt": round(fee, 4),
+                "deficit_liability_usdt": round(self.deficit_liability_usdt, 4),
+                "account_equity_usdt": round(total_eq, 2)
+            }
 
     def get_account_summary(self) -> Dict[str, Any]:
         """帳戶權益與保證金總覽"""
-        return {
-            "collateral_usdt": round(self.collateral_usdt, 2),
-            "initial_equity_usdt": round(self.initial_equity_usdt, 2),
-            "realized_pnl_usdt": round(self.realized_pnl_usdt, 2),
-            "open_positions_count": len(self.positions),
-            "positions": self.positions
-        }
+        with self._lock:
+            locked = sum(p.get("margin_locked", 0.0) for p in self.positions.values())
+            total_eq = self.collateral_usdt + locked - self.deficit_liability_usdt
+            return {
+                "collateral_usdt": round(self.collateral_usdt, 2),
+                "margin_locked_usdt": round(locked, 2),
+                "deficit_liability_usdt": round(self.deficit_liability_usdt, 4),
+                "total_equity_usdt": round(total_eq, 2),
+                "initial_equity_usdt": round(self.initial_equity_usdt, 2),
+                "realized_pnl_usdt": round(self.realized_pnl_usdt, 4),
+                "total_fees_usdt": round(self.total_fees_usdt, 4),
+                "open_positions_count": len(self.positions),
+                "positions": self.positions
+            }
 
     def get_positions(self) -> Dict[str, Dict[str, Any]]:
-        return self.positions
+        with self._lock:
+            return self.positions

@@ -61,10 +61,20 @@ class CombinatorialPurgedCV:
         """
         n_samples = len(event_times)
         indices = np.arange(n_samples)
-        split_bounds = np.linspace(0, n_samples, self.n_splits + 1, dtype=int)
+        unique_times = np.unique(event_times)
+        # 多標的橫斷面面板若存在重複交易日，按唯一日曆日切塊，確保同一交易日不會同時橫跨訓練集與測試集
+        if len(unique_times) >= self.n_splits and len(unique_times) < n_samples:
+            time_bounds = np.linspace(0, len(unique_times), self.n_splits + 1, dtype=int)
+            chunks = [
+                np.where((event_times >= unique_times[time_bounds[i]]) & (event_times <= unique_times[time_bounds[i + 1] - 1]))[0]
+                for i in range(self.n_splits)
+                if time_bounds[i + 1] > time_bounds[i]
+            ]
+        else:
+            split_bounds = np.linspace(0, n_samples, self.n_splits + 1, dtype=int)
+            chunks = [indices[split_bounds[i]:split_bounds[i + 1]] for i in range(self.n_splits)]
 
-        chunks = [indices[split_bounds[i]:split_bounds[i + 1]] for i in range(self.n_splits)]
-        test_combinations = list(itertools.combinations(range(self.n_splits), self.n_test_splits))
+        test_combinations = list(itertools.combinations(range(len(chunks)), self.n_test_splits))
         embargo_size = int(n_samples * self.embargo_pct)
 
         for combo in test_combinations:
@@ -78,15 +88,18 @@ class CombinatorialPurgedCV:
             # 針對每一個測試分塊個別執行 Purging 與 Embargoing
             for c in combo:
                 c_indices = chunks[c]
-                c_start = event_times[c_indices[0]]
-                c_end = label_end_times[c_indices[-1]]
+                if len(c_indices) == 0:
+                    continue
+                # 取整個測試分塊之真實最小起點與最大標籤終點（避免多標的面板末列標籤較短而漏清洗）
+                c_start = np.min(event_times[c_indices])
+                c_end = np.max(label_end_times[c_indices])
 
                 # 1. Purging: 清除標籤持有期與該測試分塊重疊之訓練樣本
                 purged_chunk = (label_end_times >= c_start) & (event_times <= c_end)
                 train_mask[purged_chunk] = False
 
                 # 2. Embargoing: 在測試分塊結束點之後插入冷卻期 (c_indices[-1] 本身屬於測試分塊，故從 +1 起算)
-                embargo_start = c_indices[-1] + 1
+                embargo_start = int(np.max(c_indices)) + 1
                 embargo_end = min(n_samples, embargo_start + embargo_size)
                 train_mask[embargo_start:embargo_end] = False
 

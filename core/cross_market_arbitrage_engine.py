@@ -323,6 +323,11 @@ class CrossMarketArbitrageEngine:
         expected_laggard_change_pct = leader_change_pct * beta
         expected_price = laggard_ref_price * (1.0 + expected_laggard_change_pct / 100.0)
         spread_pts = laggard_price - expected_price
+        spread_pct = abs(spread_pts) / max(abs(laggard_ref_price), 1e-9) * 100.0
+        _lag_upper = str(laggard_name or "").upper()
+        _is_tw_future = any(tok in _lag_upper for tok in ("TXF", "MTX", "MXF", "TMF"))
+        # 摩擦現實不變量：跨市場雙腿開平倉手續費 + 法定稅負 + 滑價門檻（台指期雙邊 ~0.15%，台股現股含 0.30% 證交稅 ~0.55%）
+        round_trip_friction_pct = 0.15 if _is_tw_future else 0.55
         eff_leader_price = float(leader_spot_price) if (leader_spot_price is not None and leader_spot_price > 0) else 0.0
 
         action = "HOLD"
@@ -336,23 +341,36 @@ class CrossMarketArbitrageEngine:
                 f"【結構破裂熔斷】價差殘差嚴重發散 (Z-Score: {z_score:+.2f} 超過限制)，"
                 f"半衰期失效，判定存在黑天鵝或重大脫鉤事件，強制禁止套利開倉！"
             )
+        elif abs(z_score) >= self.z_entry_threshold and spread_pct <= round_trip_friction_pct:
+            action = "HOLD"
+            rationale = (
+                f"摩擦成本保護：價差幅度 {spread_pct:.2f}% 未超過往返摩擦門檻 {round_trip_friction_pct:.2f}% "
+                f"(Z={z_score:+.2f}, Spread={spread_pts:+.1f} 點)，放棄假套利訊號。"
+            )
         elif z_score >= self.z_entry_threshold:
             action = "ENTER_ARBITRAGE"
-            short_leg = {"venue": "TW_STOCK", "symbol": laggard_name, "lots": 1, "action": "SELL", "price": laggard_price}
+            short_leg = {"venue": "TW_STOCK", "symbol": laggard_name, "lots": 1, "action": "SHORT_SELL", "price": laggard_price}
             long_leg = {"venue": "CRYPTO" if "BTC" in leader_name else "US_STOCK", "symbol": leader_name, "lots": 1, "action": "BUY", "price": eff_leader_price}
             rationale = (
                 f"跨市場 Lead-Lag 套利: 領先者 {leader_name} 變動 {leader_change_pct:+.2f}%, "
                 f"動態卡爾曼 Beta={beta:.2f}, 落後者 {laggard_name} 理論價 {expected_price:,.1f} vs 市價 {laggard_price:,.1f} "
-                f"(偏差 {spread_pts:+.1f} 點, Z-Score: {z_score:+.2f})。"
+                f"(偏差 {spread_pts:+.1f} 點 / {spread_pct:.2f}% > 摩擦 {round_trip_friction_pct:.2f}%, Z-Score: {z_score:+.2f})。"
             )
         elif z_score <= -self.z_entry_threshold:
             action = "ENTER_ARBITRAGE"
             long_leg = {"venue": "TW_STOCK", "symbol": laggard_name, "lots": 1, "action": "BUY", "price": laggard_price}
-            short_leg = {"venue": "CRYPTO" if "BTC" in leader_name else "US_STOCK", "symbol": leader_name, "lots": 1, "action": "SELL", "price": eff_leader_price}
+            _leader_venue = "CRYPTO" if "BTC" in leader_name else "US_STOCK"
+            short_leg = {
+                "venue": _leader_venue,
+                "symbol": leader_name,
+                "lots": 1,
+                "action": "SELL" if _leader_venue == "CRYPTO" else "SHORT_SELL",
+                "price": eff_leader_price,
+            }
             rationale = (
                 f"跨市場 Lead-Lag 套利: 領先者 {leader_name} 變動 {leader_change_pct:+.2f}%, "
                 f"動態卡爾曼 Beta={beta:.2f}, 落後者 {laggard_name} 理論價 {expected_price:,.1f} vs 市價 {laggard_price:,.1f} "
-                f"(偏差 {spread_pts:+.1f} 點, Z-Score: {z_score:+.2f})。"
+                f"(偏差 {spread_pts:+.1f} 點 / {spread_pct:.2f}% > 摩擦 {round_trip_friction_pct:.2f}%, Z-Score: {z_score:+.2f})。"
             )
         else:
             rationale = f"常態無套利平價區間內 (Z={z_score:+.2f}, Spread={spread_pts:+.1f} 點)。"
@@ -510,13 +528,37 @@ class CrossMarketArbitrageEngine:
 
         if self._is_crypto_venue(leg):
             crypto_router = self.router.get_crypto_router(simulation=True)
+            # 隔離現貨帳本 (CRYPTO_SPOT) 與永續合約帳本 (CRYPTO_PERP)，
+            # 杜絕期現套利雙腿以同一 symbol 路由至同一倉位自相抵銷而印出幽靈獲利。
+            raw_sym = str(leg.get("symbol", "") or "").strip().upper()
+            venue_upper = str(leg.get("venue", "") or "").strip().upper()
+            if raw_sym:
+                if venue_upper == "CRYPTO_SPOT" and not raw_sym.endswith("_SPOT"):
+                    book_sym = f"{raw_sym}_SPOT"
+                elif venue_upper == "CRYPTO_PERP" and not raw_sym.endswith("_PERP"):
+                    book_sym = f"{raw_sym}_PERP"
+                else:
+                    book_sym = raw_sym
+            else:
+                book_sym = ""
             # 加密以「顆」計價；quantity 即委託數量（允許小數），0 要讓券商拒收
             raw_qty = leg.get("quantity", leg.get("lots", None))
             return crypto_router.submit_order(
-                symbol=leg.get("symbol", ""),
+                symbol=book_sym,
                 action=action,
                 price=price,
                 lots=_as_float(raw_qty, 0.0)
+            )
+
+        venue_upper = str(leg.get("venue", "") or "").strip().upper()
+        if venue_upper in ("US_STOCK", "US", "LSE", "UK") and hasattr(self.router, "get_market_router"):
+            mkt_code = "US" if venue_upper in ("US_STOCK", "US") else "LSE"
+            mkt_router = self.router.get_market_router(mkt_code, simulation=True)
+            return mkt_router.submit_order(
+                symbol=leg.get("symbol", ""),
+                action=action,
+                price=price,
+                shares=int(_as_float(leg.get("quantity", leg.get("lots", 1)), 0.0))
             )
 
         tw_router = self.router.get_router(simulation=True)

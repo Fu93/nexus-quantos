@@ -160,7 +160,8 @@ class TaiwanFrictionEngine:
         daily_vol: float,
         is_day_trade: bool = False,
         holding_days: int = 0,
-        is_short: bool = False
+        is_short: bool = False,
+        contracts: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         完整評估單筆訂單的執行總摩擦成本 (含稅、佣金、滑價與借券融通成本)
@@ -174,8 +175,10 @@ class TaiwanFrictionEngine:
         #   notional <= 0（零股/空單）維持 0，不憑空產生 20 元低消。
         if instrument == InstrumentType.INDEX_FUTURES:
             # 期貨依口數計收固定手續費（每口約 NT$50），而非現股比例佣金 0.1425%
-            # 呼叫端若傳入大台 (200 元/點) 或小台 (50 元/點) 乘數作為 shares，自動換算口數
-            if shares >= 200 and abs(shares % 200) < 1e-6:
+            # 優先使用呼叫端顯式傳入的 contracts（消除 4 口小台 shares=200 與 1 口大台撞值歧義）
+            if contracts is not None:
+                n_contracts = max(1, int(contracts))
+            elif shares >= 200 and abs(shares % 200) < 1e-6:
                 n_contracts = max(1, int(round(shares / 200.0)))
             elif shares >= 50 and abs(shares % 50) < 1e-6:
                 n_contracts = max(1, int(round(shares / 50.0)))
@@ -262,14 +265,33 @@ class TaiwanFrictionEngine:
         notional = base["notional"]
         if notional <= 0.0:
             return {**base, "slippage": 0.0, "total_friction": 0.0, "friction_bps": 0.0}
-        half_tick = 0.5 * float(base["tick_size"])
-        part = float(shares) / max(adv_f, 1.0)
-        slip_per_sh = (
-            half_tick
-            + self.impact_eta * vol_f * math.sqrt(part) * float(price)
-            + 0.5 * self.impact_gamma * vol_f * part * float(price)
-        )
-        total_slip = slip_per_sh * float(shares)
+        if spec.code == "TWSE" and is_futures:
+            # 台指期 / 小台法定跳動為 1 指數點；曝險乘數為 notional / price (= point_value * n_contracts)
+            # 避免直接乘以 OMS 慣例 shares=1000 造成 5x–200x 滑價量綱錯位
+            qty_f = float(shares)
+            n_contracts = (
+                max(1, int(round(qty_f / 1000.0)))
+                if (qty_f >= 1000.0 and abs(qty_f % 1000.0) < 1e-6)
+                else max(1, int(round(qty_f)))
+            )
+            half_tick = 0.5 * 1.0
+            part = float(n_contracts) / max(adv_f, 1.0)
+            slip_per_pt = (
+                half_tick
+                + self.impact_eta * vol_f * math.sqrt(part) * float(price)
+                + 0.5 * self.impact_gamma * vol_f * part * float(price)
+            )
+            effective_units = notional / max(float(price), 1e-9)
+            total_slip = slip_per_pt * effective_units
+        else:
+            half_tick = 0.5 * float(base["tick_size"])
+            part = float(shares) / max(adv_f, 1.0)
+            slip_per_sh = (
+                half_tick
+                + self.impact_eta * vol_f * math.sqrt(part) * float(price)
+                + 0.5 * self.impact_gamma * vol_f * part * float(price)
+            )
+            total_slip = slip_per_sh * float(shares)
         total_friction = base["total_statutory_cost"] + total_slip
         return {
             **base,
