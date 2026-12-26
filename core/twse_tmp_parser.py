@@ -1,20 +1,15 @@
 # -*- coding: utf-8 -*-
-"""
-core/twse_tmp_parser.py
-================================================================================
-Taiwan Market Protocol (TMP) Binary Wire Protocol Parser & Packager.
-================================================================================
-Compliant with Taiwan Stock Exchange (TWSE) and Taipei Exchange (TPEx) specifications:
-- Format 1: Securities Master, Reference Price, 10% Daily Price Limits
-- Format 6: Continuous Matching (逐筆撮合) Trades & Best 5-Level Depth
-- Format 22: Order Book Depth Snapshot (5-Bid / 5-Ask Market-by-Price)
+"""Binary fixtures for local order-flow and security-master replay.
 
-100% Zero-Emoji Compliance. High-throughput binary zero-allocation unpacking.
+The field layout and additive check in this project define a local test format.
+No exchange feed compatibility or access is assumed.
 """
 
+import math
+import re
 import struct
-from typing import Dict, Any, List, Optional, Tuple
-from dataclasses import dataclass, field
+from typing import List, Optional, Tuple
+from dataclasses import dataclass
 
 
 # Binary Pack Formats (Network Byte Order / Big-Endian '>'):
@@ -83,13 +78,13 @@ class TMPFormat1Message:
 
 class TWSETMPParser:
     """
-    Taiwan Market Protocol (TMP) binary decoder and binary packet serializer.
+    Encoder and decoder for the project's fixed-width replay format.
     """
 
     @staticmethod
     def parse_header(raw_bytes: bytes, offset: int = 0) -> Optional[Tuple[TMPHeader, int]]:
         """Unpack 10-byte TMP Header."""
-        if len(raw_bytes) - offset < HEADER_SIZE:
+        if type(offset) is not int or offset < 0 or len(raw_bytes) - offset < HEADER_SIZE:
             return None
         subsys, msg_type, body_len, seq_num = struct.unpack_from(HEADER_FORMAT, raw_bytes, offset)
         return (
@@ -105,14 +100,15 @@ class TWSETMPParser:
     @classmethod
     def parse_format_6(cls, raw_bytes: bytes, offset: int = 0) -> Optional[Tuple[TMPFormat6Message, int]]:
         """
-        Unpack Format 6 Continuous Matching Trade & 5-Bid / 5-Ask message.
+        Decode one complete match frame without consuming the following frame.
         """
         hdr_res = cls.parse_header(raw_bytes, offset)
         if not hdr_res:
             return None
         header, body_offset = hdr_res
 
-        if len(raw_bytes) - body_offset < FORMAT_6_BODY_SIZE:
+        if (header.subsystem != 1 or header.msg_type != 6 or header.sequence_number == 0
+                or header.body_length != FORMAT_6_BODY_SIZE or len(raw_bytes) - body_offset < FORMAT_6_BODY_SIZE):
             return None
 
         unpacked = struct.unpack_from(FORMAT_6_BODY, raw_bytes, body_offset)
@@ -121,7 +117,10 @@ class TWSETMPParser:
             *rest
         ) = unpacked
 
-        symbol = sym_raw.decode("ascii", errors="replace").strip()
+        symbol = sym_raw.decode("ascii", errors="replace").rstrip(" ")
+        if (not re.fullmatch(r"[A-Z0-9]{1,6}", symbol) or flags & ~0x0F or not match_time_us
+                or not px_raw or not vol_raw or cum_vol < vol_raw):
+            return None
         match_price = round(px_raw / 100.0, 2)
         match_volume = vol_raw
 
@@ -136,19 +135,20 @@ class TWSETMPParser:
         ask_ints = rest[10:20]
         checksum = rest[20]
 
-        bids: List[TMPPriceLevel] = []
-        for i in range(0, 10, 2):
-            b_px = round(bid_ints[i] / 100.0, 2)
-            b_qty = bid_ints[i + 1]
-            if b_px > 0 and b_qty > 0:
-                bids.append(TMPPriceLevel(price=b_px, quantity=b_qty))
-
-        asks: List[TMPPriceLevel] = []
-        for i in range(0, 10, 2):
-            a_px = round(ask_ints[i] / 100.0, 2)
-            a_qty = ask_ints[i + 1]
-            if a_px > 0 and a_qty > 0:
-                asks.append(TMPPriceLevel(price=a_px, quantity=a_qty))
+        if checksum != (px_raw + vol_raw + cum_vol) & 0xFFFF:
+            return None
+        bids, asks = [], []
+        for raw, side, sign in ((bid_ints, bids, -1), (ask_ints, asks, 1)):
+            for i in range(0, 10, 2):
+                cents, qty = raw[i:i+2]
+                if not cents and not qty:
+                    continue
+                if (not cents or not qty or len(side) != i // 2
+                        or (side and (cents / 100 - side[-1].price) * sign <= 0)):
+                    return None
+                side.append(TMPPriceLevel(price=cents / 100, quantity=qty))
+        if bids and asks and bids[0].price >= asks[0].price:
+            return None
 
         msg = TMPFormat6Message(
             header=header,
@@ -177,7 +177,8 @@ class TWSETMPParser:
             return None
         header, body_offset = hdr_res
 
-        if len(raw_bytes) - body_offset < FORMAT_1_BODY_SIZE:
+        if (header.msg_type != 1 or header.body_length != FORMAT_1_BODY_SIZE
+                or len(raw_bytes) - body_offset < FORMAT_1_BODY_SIZE):
             return None
 
         unpacked = struct.unpack_from(FORMAT_1_BODY, raw_bytes, body_offset)
@@ -213,7 +214,7 @@ class TWSETMPParser:
         is_terminal_sweep: bool = True
     ) -> bytes:
         """
-        Serialize market data into standard TWSE Format 6 binary packet.
+        Serialize a match and depth into a local replay frame.
         """
         flags = 0
         if is_continuous:
@@ -221,22 +222,42 @@ class TWSETMPParser:
         if is_terminal_sweep:
             flags |= 0x08
 
-        hdr = struct.pack(HEADER_FORMAT, 1, 6, FORMAT_6_BODY_SIZE, seq_num)
+        def uint(value, bits=32):
+            if type(value) is not int or not 0 < value < 2**bits:
+                raise ValueError("Invalid positive replay integer")
+            return value
 
-        sym_bytes = symbol.encode("ascii").ljust(6, b" ")[:6]
-        px_int = int(round(match_price * 100))
-        vol_int = int(match_volume)
-        cum_int = int(cumulative_volume)
+        def price(value):
+            if type(value) not in (int, float) or not (0 < value < 2**32 / 100) or not math.isfinite(value):
+                raise ValueError("Invalid replay price")
+            scaled = value * 100
+            if abs(scaled - round(scaled)) > 1e-6:
+                raise ValueError("Replay prices require whole cents")
+            return uint(round(scaled))
 
-        bid_ints = [0] * 10
-        for i, (bp, bq) in enumerate(bids[:5]):
-            bid_ints[i * 2] = int(round(bp * 100))
-            bid_ints[i * 2 + 1] = int(bq)
+        def levels(side, sign):
+            if len(side) > 5:
+                raise ValueError("Replay frame holds five levels per side")
+            result = [0] * 10
+            for i, (px, qty) in enumerate(side):
+                cents = price(px)
+                if i and (cents - result[2*i - 2]) * sign <= 0:
+                    raise ValueError("Invalid depth ordering")
+                result[2*i:2*i+2] = [cents, uint(qty)]
+            return result
 
-        ask_ints = [0] * 10
-        for i, (ap, aq) in enumerate(asks[:5]):
-            ask_ints[i * 2] = int(round(ap * 100))
-            ask_ints[i * 2 + 1] = int(aq)
+        if (not isinstance(symbol, str) or not re.fullmatch(r"[A-Z0-9]{1,6}", symbol)
+                or type(is_terminal_sweep) is not bool or type(is_continuous) is not bool):
+            raise ValueError("Invalid replay symbol or flags")
+        hdr = struct.pack(HEADER_FORMAT, 1, 6, FORMAT_6_BODY_SIZE, uint(seq_num))
+        uint(match_time_us, 64)
+        sym_bytes = symbol.encode("ascii").ljust(6, b" ")
+        px_int = price(match_price)
+        vol_int = uint(match_volume)
+        cum_int = uint(cumulative_volume)
+        bid_ints, ask_ints = levels(bids, -1), levels(asks, 1)
+        if vol_int > cum_int or (bid_ints[0] and ask_ints[0] and bid_ints[0] >= ask_ints[0]):
+            raise ValueError("Inconsistent replay match or depth")
 
         checksum = (px_int + vol_int + cum_int) & 0xFFFF
 

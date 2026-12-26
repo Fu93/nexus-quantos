@@ -342,20 +342,18 @@ def get_terminal_liquidity_heatmap_route(
 
 @router.get("/api/terminal/orderflow/{code}")
 def get_terminal_orderflow_route(code: str):
-    """
-    [T-Terminal <ORDERFLOW> / <CVD>]
-    查詢機構級即時訂單流、微結構價格 (Micro-Price) 與累積量差 (CVD)
-    """
+    """Observed trades, estimated direction coverage and classified CVD."""
     try:
         from core.market_streamer import get_order_book
-        clean_code = code.replace(".TWO", "").replace(".TW", "").strip()
-        ob = get_order_book(clean_code)
-        snap = ob.order_flow.get_order_flow_snapshot()
-        return JSONResponse(content={
-            "status": "success",
-            "code": clean_code,
-            "order_flow": snap
-        })
+        clean_code = code.strip().upper().removesuffix(".TWO").removesuffix(".TW")
+        snap = get_order_book(clean_code).order_flow.get_order_flow_snapshot()
+        if (snap.get("symbol") != clean_code or snap.get("status") != "success"
+                or not snap.get("tick_count")):
+            return JSONResponse(content={
+                "status": "DATA_UNAVAILABLE", "reason": "NO_TICK_DATA",
+                "code": clean_code, "order_flow": None,
+            })
+        return JSONResponse(content={"status": "success", "code": clean_code, "order_flow": snap})
     except Exception as e:
         logger.error(f"[api/terminal/orderflow] 訂單流查詢失敗 {code}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/charts", e))

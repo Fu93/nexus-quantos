@@ -156,3 +156,8 @@ The sector view still covers 1,940 of 1,990 classified members in 34 industries.
 ### Daily range and volume
 
 - The historical `footprint` endpoint returns reported daily OHLC and share counts. Trade direction, CVD, absorption and bid/ask imbalances are unavailable from daily bars. The `liquidity_heatmap` endpoint returns a **price-by-session** matrix of estimated shares under the uniform range assumption above. These bins contain no resting orders. For every day, allocated plus excluded shares must equal reported volume. A custom `price_range_pct` is a fraction on either side of the last close. Keep excluded shares separate. See [daily volume tests](../tests/test_daily_volume_panels.py).
+
+### Trade direction and replay
+
+- Use a fresh `InstitutionalOrderFlowEngine` per session and symbol. Supply unique, time-ordered trades in one stated unit. Equal timestamps can represent separate executions. Compare prices to the **preceding** two-sided quote midpoint. At the midpoint or without a book use the last non-zero trade price move. Leave direction unknown when neither test resolves it. Classified buys + sells + unknown must equal observed volume. Publish CVD for classified volume only, with its coverage. Before any trades, `/api/terminal/orderflow/{code}` returns `NO_TICK_DATA`.
+- The binary sample codec is a local replay convention. Reject invalid lengths, duplicate sequence numbers and inconsistent totals. A cumulative volume gap invalidates prior quotes and tick direction. Count missed volume separately. Apply terminal depth **after** the corresponding execution. A daily bar or polled five-level book cannot establish session CVD. See [trade direction tests](../tests/test_order_flow_attribution.py).
