@@ -48,11 +48,11 @@ def test_publication_distinguishes_the_signal_day_from_the_later_close():
         assert equity > 0 and index > 0 and cash >= 0 and value >= 0
         assert equity == pytest.approx(cash + value, abs=.005)
         assert (positions == 0) == (value == 0)
-    for size, empty, mean_weight in ((30, 30, 0), (60, 50, 1.79), (120, 85, 4.74)):
+    for size, empty, mean_weight in ((30, 30, 0), (60, 50, 1.79), (120, 85, 5.68)):
         window = curve[-size:]
         assert sum(r[3] == 0 for r in window) == empty
         assert 100 * sum(r[5] / r[1] for r in window) / size == pytest.approx(mean_weight, abs=.005)
-    for size, strategy, taiex in ((30, 0, -7.7393), (60, .0333, -19.4503), (120, -1.7520, -13.7629)):
+    for size, strategy, taiex in ((30, 0, -7.7393), (60, .0352, -19.4503), (120, -1.9422, -13.7629)):
         for column, expected in ((1, strategy), (2, taiex)):
             actual = 100 * (curve[-1][column] / curve[-size][column] - 1)
             assert actual == pytest.approx(expected, abs=.0001)

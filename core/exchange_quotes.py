@@ -231,6 +231,8 @@ def merge_cache(cache, day, quote):
         if field not in keys + ("dates",) and isinstance(seq, list):
             raise ValueError("UNSUPPORTED_SERIES")
     if (cache.get("adj_factor") not in (None, 1.0) or cache.get("adjusted", False)
+            or cache.get("price_basis", "raw") != "raw"
+            or cache.get("volume_basis", "exchange") != "exchange"
             or cache.get("volume_unit", "shares") != "shares"):
         raise ValueError("UNSUPPORTED_BASIS")
     if (not all(isinstance(cache.get(k), list) and len(cache[k]) == len(dates) for k in keys)
@@ -252,7 +254,7 @@ def merge_cache(cache, day, quote):
         raise ValueError("NON_ADJACENT_DATE")
     if not _valid_bar(tuple(quote.get(k) for k in keys)):
         raise ValueError("INVALID_QUOTE")
-    updated = {**cache, "dates": dates.copy(), "volume_unit": "shares"}
+    updated = {**cache, "dates": dates.copy(), "volume_unit": "shares", "volume_basis": "exchange"}
     if insert:
         updated["dates"].insert(index, day)
     for key in keys:

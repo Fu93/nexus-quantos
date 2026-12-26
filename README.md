@@ -9,9 +9,9 @@
 
 ## Why did QuantOS skip Evergreen?
 
-On December 14, 2026, Evergreen Marine (`2603`) closed at NT$251.50 and qualified for a medium-term buy. The last 20 exits for that horizon had a 45% win rate and a trade Sharpe of −1.14. The negative Sharpe suspended new long positions. The bear-market rule would also have blocked the trade.
+On December 14, 2026, Evergreen Marine (`2603`) closed at NT$251.50 and qualified for a medium-term buy. The last 20 exits for that horizon had a 40% win rate and a trade Sharpe of −1.64. The negative Sharpe suspended new long positions. The bear-market rule would also have blocked the trade.
 
-[![QuantOS decision for Evergreen showing the risk check, 300 candidates and the full ledger](docs/assets/case_en.png)](https://fu93.github.io/nexus-quantos/?lang=en#decision)
+[![QuantOS decision for Evergreen showing the risk check, 311 candidates and the full ledger](docs/assets/case_en.png)](https://fu93.github.io/nexus-quantos/?lang=en#decision)
 
 [Start at the signal date](https://fu93.github.io/nexus-quantos/?lang=en#decision) and reveal the next closes when you're ready. Then [try a paper buy](https://fu93.github.io/nexus-quantos/?lang=en#paper) on **December 21**. The prior close was again NT$251.50. The new close was NT$262.
 
@@ -62,11 +62,13 @@ Open [the dashboard in English](http://127.0.0.1:8501/?lang=en). Follow **Why no
 
 | Experiment | Starting point | Result after costs |
 |---|---|---|
-| Dashboard scanner · 12 symbols | NT$1 million, Jan 23–Dec 21, 2026 | **+NT$12,914.55** across 219 sessions, including NT$29,076.55 in charges |
-| Same strategy · last 120 shared closes | Both series rebased on June 26, ending Dec 18 | **−1.75%** vs **−13.76%** for TAIEX. Maximum strategy drawdown **−3.38%** |
+| Dashboard scanner · 12 symbols | NT$1 million, Jan 23–Dec 21, 2026 | **+NT$6,616.55** across 219 sessions, including NT$29,724.00 in charges |
+| Same strategy · last 120 shared closes | Both series rebased on June 26, ending Dec 18 | **−1.94%** vs **−13.76%** for TAIEX. Maximum strategy drawdown **−4.03%** |
 | [Five-stock EMA stress test](docs/BENCHMARK_REPORT.md) · trading suspension disabled | NT$10 million, Jan 23–Dec 21, 2026 | **−NT$146,213.11** after NT$316,682.61 in charges |
 
-The benchmark window excludes dates without both closes. The strategy held only cash on **85 of 120 closes**, including every close from November 5 onward. The average daily ratio of market value to equity was **4.74%**. Holding so little stock limited losses as the index fell. These are small, selected, in-sample datasets with unadjusted prices. They cannot establish future returns or stock-picking skill.
+The benchmark window excludes dates without both closes. The strategy held only cash on **85 of 120 closes**, including every close from November 5 onward. The average daily ratio of market value to equity was **5.68%**. Holding so little stock limited losses as the index fell. Both samples are small and selected in advance. Neither includes dividends or establishes stock-picking skill.
+
+**One split changed the result.** The archive switches units partway through the history of ETF `0052`. Correcting the indicator inputs for its 7-for-1 split cut the original net profit from NT$12,914.55 to **NT$6,616.55**. Keeping the split correction and replacing archived volumes with TWSE full-day shares gave NT$7,384.53. [Reproduce the four runs and inspect the data](docs/DEMO_DATA.md).
 
 ### Would the EMA rule have worked on a different universe?
 
@@ -78,7 +80,7 @@ Run `python -I -S scripts/verify_holdout.py` from a source checkout to audit the
 
 ### Verify a claim
 
-- **Trace the 300 decisions.** The [scanner](scripts/seed_demo_snapshot.py) ran 74 times. Risk gates blocked 150 candidates and 79 already had positions. The [backtest](taiwan_strategy/backtest/engine.py) opened 71 positions. Partial exits explain the 119 exit fills. Export decisions, daily sessions and fills from the [local app](http://127.0.0.1:8501/signals?symbol=2603&lang=en) and check their run IDs. Match exits to decisions by symbol and signal date within the same run.
+- **Trace the 311 decisions.** The [scanner](scripts/seed_demo_snapshot.py) ran 74 times. Risk gates blocked 154 candidates and 83 already had positions. The [backtest](taiwan_strategy/backtest/engine.py) opened 74 positions. Partial exits explain the 123 exit fills. Export decisions, daily sessions and fills from the [local app](http://127.0.0.1:8501/signals?symbol=2603&lang=en) and check their run IDs. Match exits to decisions by symbol and signal date within the same run.
 - **Check the timeline.** The bundle is dated December 22. Only 7 of 12 symbols had eligible bars on December 21 and the final scan returned zero signals. TAIEX ends December 18. The index sample has closes only, so index ATR is unavailable. The [equity service](api/services/equity_service.py) compares only shared dates using cash plus marked holdings.
 - **Inspect a fill.** The research backtest enters at the next open with modeled impact. A same-bar stop takes priority over a target. The separate [paper ticket](docs/assets/replay_ticket_en.png) matches at one observed close. It models no intraday queue. The [risk gate](core/oms/risk_gate.py) and [broker](core/oms/router.py) recheck each submission.
 

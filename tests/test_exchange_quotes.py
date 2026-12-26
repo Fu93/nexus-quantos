@@ -201,7 +201,8 @@ def test_partial_result_discloses_each_cache_issue_and_index_failure(service, mo
     ({"dates": ["2026-12-18"]}, "NON_ADJACENT"), ({"dates": ["2026-12-24"]}, "NON_ADJACENT"),
     ({"dates": ["02.04"]}, "INVALID_DATE"), ({"dates": ["20261221"]}, "UNORDERED"),
     ({"adj_factors": [1.0]}, "UNSUPPORTED_SERIES"), ({"volume_unit": "lots"}, "UNSUPPORTED_BASIS"),
-    ({"adjusted": True}, "UNSUPPORTED_BASIS"),
+    ({"adjusted": True}, "UNSUPPORTED_BASIS"), ({"volume_basis": "archived_provider"}, "UNSUPPORTED_BASIS"),
+    ({"price_basis": "post_split_units"}, "UNSUPPORTED_BASIS"),
 ])
 def test_merge_rejects_unknown_or_broken_history_without_editing_input(change, reason):
     original = {**cache("2026-12-21"), **change}

@@ -22,7 +22,7 @@ def workspace(tmp_path, monkeypatch):
     return root
 
 
-def test_all_private_caches_match_original_traded_sessions(workspace):
+def test_all_private_caches_match_traded_sessions_in_the_declared_basis(workspace):
     demo.stage_inputs(workspace, bars_only=True)
     caches = sorted((workspace / "data/tw_cache").glob("*.json"))
     assert len(caches) == 12
@@ -31,6 +31,17 @@ def test_all_private_caches_match_original_traded_sessions(workspace):
         series = json.loads(cache.read_text(encoding="utf-8"))
         with (demo.SRC_SNAP_DIR / csv_path).open(encoding="utf-8-sig") as f:
             expected = [row for row in csv.DictReader(f) if float(row["volume"]) > 0]
+        assert series["volume_basis"] == "archived_provider"
+        if csv_path.stem == "0052":
+            assert series["split"]["resumed"] == "2025-11-26"
+            assert series["price_basis"] == "post_split_units"
+            assert series["dates"][15:19] == ["2025-11-14", "2025-11-17", "2025-11-18", "2025-11-26"]
+            assert series["c"][15:19] == [35.5, 35.57, 35.04, 35.35]
+            assert series["v"][15:18] == [5021929 * 7, 27624828, 73889823]
+            for row in expected[:16]:
+                for price in ("open", "high", "low", "close"):
+                    row[price] = str(round(float(row[price]) / 7, 8))
+                row["volume"] = str(int(row["volume"]) * 7)
         with (workspace / csv_path).open(encoding="utf-8-sig") as f:
             assert list(csv.DictReader(f)) == expected
         assert series["dates"] == [row["date"] for row in expected]
@@ -231,3 +242,21 @@ def test_unrecognized_or_changed_copy_cannot_be_converted(workspace):
         demo.stage_inputs(workspace, bars_only=False)
     with db_session(archive, readonly=True) as db:
         assert db.execute("SELECT volume FROM daily_quotes WHERE code='6488'").fetchone()[0] == 44
+
+
+def test_never_guess_split_from_a_price_gap(tmp_path):
+    path = tmp_path / "0052.csv"
+    path.write_text("date,close\n2025-11-14,248.5\n2025-11-17,35.57\n")
+    with pytest.raises(demo.DemoError, match="Unknown 0052"):
+        demo._split_history(path, [])
+
+
+def test_old_managed_workspace_kept_for_explicit_cleanup(workspace):
+    meta = demo.seed_demo(bars_only=True)
+    marker = workspace / demo.MARKER
+    marker.write_text(json.dumps({**meta, "format": 3}))
+    before = (workspace / "price_cache/0052.csv").read_bytes()
+    with pytest.raises(demo.DemoError, match="Older demo preserved"):
+        demo.seed_demo(bars_only=True)
+    assert (workspace / "price_cache/0052.csv").read_bytes() == before
+    assert demo.MARKER in demo.clean_demo(dry_run=True)

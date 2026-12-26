@@ -277,7 +277,8 @@
       decisions:t('Filter every candidate by its actual outcome and read the risk checks.', '依實際結果篩選每一筆候選，查看當時的風控依據。'),
       ticket:t('The local paper ticket shows fills, rejections, cash and holdings.', '本機模擬委託可查看成交、拒單、現金與持倉。'),
     };
-    const folder = location.pathname.includes('/docs/site/') ? '../assets/' : 'assets/';
+    const localDocs = location.pathname.includes('/docs/site/') || location.pathname.startsWith('/site/');
+    const folder = localDocs ? '../assets/' : 'assets/';
     const file = `${folder}replay_${view}_${zh?'zh':'en'}.png`;
     el('screen').src = file;
     el('screen-link').href = file;

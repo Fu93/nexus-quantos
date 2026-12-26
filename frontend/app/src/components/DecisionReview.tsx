@@ -165,7 +165,7 @@ export default function DecisionReview({ review, run }: Props) {
               <div><dt>{t('淨損益', 'Net P&L')}</dt><dd>{money(review.net_pnl)}</dd></div>
               <div><dt>{t('期末淨值', 'Closing NAV')}</dt><dd>NT$ {money(last.total_equity)}</dd></div>
             </dl>
-            <p>{t('每三個交易日及期末掃描。分批出場會產生多筆平倉。報價使用原始成交日資料，無股利或拆股調整。', 'Scans run every third session and at the end. A single entry can have several exits. Prices are unadjusted for dividends and splits.')}</p>
+            <p>{t('每三個交易日及期末掃描，可分批平倉。0052 暖機資料按 1 拆 7 換算。成交量沿用快照，未計股利。', 'Scans run every third session and at the end. Exits can be partial. The 0052 warm-up reflects its 7-for-1 split. Volumes follow the archive. Dividends are excluded.')}</p>
             <div className="decision-files">
               <button onClick={() => save('decisions')} type="button">{t('決策 CSV', 'Decisions CSV')} ↓</button>
               <button onClick={() => save('sessions')} type="button">{t('全期逐日 CSV', 'All sessions CSV')} ↓</button>

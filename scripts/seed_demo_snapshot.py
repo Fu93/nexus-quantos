@@ -35,7 +35,15 @@ SRC_SNAP_DIR = REPO_ROOT / "examples" / "demo_snapshot"
 DEMO_ROOT = REPO_ROOT / "data" / "quantos-demo"
 MARKER = "data/DEMO_SNAPSHOT.json"
 MODE = "FROZEN_HISTORICAL_DEMO_SNAPSHOT"
-FORMAT_VERSION = 3
+FORMAT_VERSION = 4
+# TWSE 1140019287. The archived provider switched to the new unit on
+# Nov 17, two observations early. All scan dates follow the resumption.
+_SPLIT_SOURCE = "8c5cf32894626927162b6542d63f52468c0f8e4bb993e954f17f0eda8449e7b2"
+_SPLIT = {
+    "symbol": "0052", "new_per_old": 7, "last_old_unit_session": "2025-11-18",
+    "resumed": "2025-11-26", "archive_in_new_units_from": "2025-11-17",
+    "notice": "TWSE 1140019287",
+}
 SUPPLEMENTS = {
     "institutional_demo.db": "institutional.db",
     "market_data_demo.db": "market_data.db",
@@ -118,6 +126,26 @@ def _quotes_in_shares(root: Path) -> None:
             raise DemoError("Exchange volume verification failed.")
 
 
+def _split_history(file: Path, rows: list[dict]) -> list[dict]:
+    """Convert only the 16 old-unit observations in the known 0052 fixture.
+
+    This is indicator history. There are no simulated orders before the split.
+    Keep Nov 17 and 18, which were already converted, and the suspension gap.
+    """
+    content = file.read_text(encoding="utf-8-sig").encode()
+    if hashlib.sha256(content).hexdigest() != _SPLIT_SOURCE:
+        raise DemoError("Unknown 0052 archive. Refusing to infer a split or volume basis.")
+    factor = _SPLIT["new_per_old"]
+    converted = []
+    for row in rows:
+        if row["date"] < _SPLIT["archive_in_new_units_from"]:
+            row = {**row, "volume": str(int(row["volume"]) * factor)}
+            for key in ("open", "high", "low", "close"):
+                row[key] = str(round(float(row[key]) / factor, 8))
+        converted.append(row)
+    return converted
+
+
 def stage_inputs(root: Path, *, bars_only: bool) -> list[str]:
     """Build the two cache formats from the same frozen OHLCV observations.
 
@@ -145,6 +173,9 @@ def stage_inputs(root: Path, *, bars_only: bool) -> list[str]:
             raise DemoError(f"No reference prices for {symbol}")
         with file.open(encoding="utf-8-sig", newline="") as stream:
             rows = list(csv.DictReader(stream))
+        split = symbol == _SPLIT["symbol"]
+        if split:
+            rows = _split_history(file, rows)
         values = {"dates": [], "o": [], "h": [], "l": [], "c": [], "v": []}
         retained = []
         for row in rows:
@@ -161,13 +192,17 @@ def stage_inputs(root: Path, *, bars_only: bool) -> list[str]:
                 values[key].append(value)
         if not retained:
             raise DemoError(f"No traded sessions for {symbol}")
-        if len(rows) != len(retained):
+        if split or len(rows) != len(retained):
             with file.open("w", encoding="utf-8", newline="") as stream:
                 writer = csv.DictWriter(stream, fieldnames=retained[0], lineterminator="\n")
                 writer.writeheader()
                 writer.writerows(retained)
         cache = json.loads(source.read_text(encoding="utf-8"))
         cache.update(values)
+        cache["volume_basis"] = "archived_provider"
+        if split:
+            cache["price_basis"] = "post_split_units"
+            cache["split"] = _SPLIT
         (root / rel).write_text(json.dumps(cache, allow_nan=False), encoding="utf-8")
     return list(plan)
 
@@ -204,7 +239,7 @@ def _verified_snapshot() -> dict:
     if not marker.is_file() or marker.is_symlink() or marker.parent.is_symlink():
         raise DemoError("Missing managed demo marker. Existing files were left untouched.")
     meta = json.loads(marker.read_text(encoding="utf-8"))
-    if not isinstance(meta, dict) or meta.get("mode") != MODE or meta.get("format") != FORMAT_VERSION:
+    if not isinstance(meta, dict) or meta.get("mode") != MODE or meta.get("format") not in (3, FORMAT_VERSION):
         raise DemoError("Unrecognized demo format. No changes made.")
     manifest = meta.get("manifest")
     if (not isinstance(manifest, dict) or not manifest or manifest != _manifest(DEMO_ROOT)
@@ -679,7 +714,9 @@ def _prepare(root: Path, bars_only: bool) -> dict:
         "run_id": computed.get("run_id"),
         "seeded_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": "examples/demo_snapshot/",
-        "price_basis": "observed_traded_bars_no_inferred_dividends",
+        "price_basis": "observed_traded_bars_0052_post_split_no_dividends",
+        "split": _SPLIT,
+        "bar_volume_basis": "archived_provider",
         "daily_quote_volume_unit": None if bars_only else "shares",
         "files": list(plan),
         "computed_backtest_signals": computed["signals"],
@@ -697,6 +734,8 @@ def seed_demo(dry_run: bool = False, bars_only: bool = False) -> dict:
         return {"files": list(_plan(bars_only))}
     if DEMO_ROOT.exists():
         meta = _verified_snapshot()
+        if meta["format"] != FORMAT_VERSION:
+            raise DemoError("Older demo preserved. Use --serve for the current replay, or inspect --clean --dry-run.")
         if meta.get("bars_only") != bars_only:
             raise DemoError("An intact demo of a different type exists. Inspect --clean --dry-run first.")
         return meta
@@ -718,8 +757,12 @@ def _serve_session(host: str, port: int, run_server) -> int:
             meta = _verified_snapshot()
             if meta.get("bars_only"):
                 raise DemoError("Bars-only snapshot cannot serve a full demo. Inspect --clean --dry-run.")
-            shutil.copytree(DEMO_ROOT, session)
-            _quotes_in_shares(session)
+            if meta["format"] == FORMAT_VERSION:
+                shutil.copytree(DEMO_ROOT, session)
+                _quotes_in_shares(session)
+            else:
+                print("[DEMO] Keeping the older workspace. Computing the current replay in a temporary directory.")
+                meta = _prepare(session, False)
         else:
             meta = _prepare(session, False)
         from scripts.demo_runtime import demo_environment, stage_runtime
