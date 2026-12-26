@@ -153,3 +153,53 @@ def test_bear_signal_cannot_open_a_long():
                           regime_at_date={"2026-03-31": "bear"})
     assert not result.trades
     assert result.equity_curve["open_positions"].sum() == 0
+
+
+def test_index_is_reusable_without_carrying_positions_or_future_liquidity():
+    from taiwan_strategy.backtest.engine import BacktestPrices, _prior_liquidity
+
+    frame = pd.read_csv(PRICES / "2382.csv", parse_dates=["date"])
+    frame = frame[frame.volume > 0]
+    original = frame.copy()
+    book = BacktestPrices({"2382": frame.iloc[::-1]})
+    series = book.bars["2382"]
+    assert series.liquidity("2026-04-01", include_close=False) == _prior_liquidity(
+        frame[frame.date < "2026-04-01"])
+    assert series.liquidity("2026-04-01", include_close=True) == _prior_liquidity(
+        frame[frame.date <= "2026-04-01"])
+    assert series.holding_sessions("2026-03-31", "2026-04-07") == len(
+        frame[(frame.date > "2026-03-31") & (frame.date <= "2026-04-07")])
+    signals = pd.DataFrame([_signal()])
+    first = run_backtest(_config(), signals, book)
+    run_backtest(_config(max_positions=0), signals, book)
+    again = run_backtest(_config(), signals, book)
+    assert again.trades == first.trades and again.decisions == first.decisions
+    pd.testing.assert_frame_equal(first.equity_curve, again.equity_curve)
+    pd.testing.assert_frame_equal(frame, original)
+
+
+def test_index_rejects_two_quotes_for_the_same_daily_session():
+    history = pd.read_csv(PRICES / "2382.csv")
+    with pytest.raises(ValueError, match="duplicate"):
+        run_backtest(_config(), pd.DataFrame([_signal()]), {"2382": pd.concat([history, history.iloc[[0]]])})
+
+
+def test_index_waits_for_first_session_in_that_instrument():
+    history = pd.read_csv(PRICES / "2382.csv")
+    history = history[history.volume > 0]
+    future = history[history.date > _config().start_date]
+    partial = history.drop(future.index[:2])
+    result = run_backtest(_config(), pd.DataFrame([_signal()]), {"2382": partial, "clock": history})
+    assert result.decisions[0]["entry_date"] == future.iloc[2].date
+    assert all(t.entry_date == future.iloc[2].date for t in result.trades)
+
+
+@pytest.mark.parametrize("mode", ["T1_open", "T1_open_slippage"])
+@pytest.mark.parametrize("bad", [None, "missing", float("inf"), -1.0])
+def test_corrupt_open_is_rejected_without_advancing_to_a_better_fill(mode, bad):
+    frame = pd.read_csv(PRICES / "2382.csv").astype({"open": object})
+    frame.loc[frame.date == "2026-04-01", "open"] = bad
+    result = run_backtest(_config(entry_mode=mode), pd.DataFrame([_signal()]), {"2382": frame})
+    assert not result.trades and not result.open_positions
+    assert [d["reason"] for d in result.decisions] == ["bad_entry_price"]
+    assert result.equity_curve["total_equity"].eq(_config().initial_capital).all()

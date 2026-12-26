@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 
 from core.trading_constants import TRADING_DAYS_PER_YEAR
-from .engine import BacktestConfig, BacktestResult, run_backtest
+from .engine import BacktestConfig, BacktestPrices, BacktestResult, run_backtest
 
 
 DEFAULT_TRAIN_DAYS = 120
@@ -178,11 +178,12 @@ def fit_parameters(
     if (not signals.signal_date.between(config.start_date, config.end_date).all()
             or any((frame.date > config.end_date).any() for frame in prices.values())):
         raise ValueError("Training slice crosses the fit boundary")
+    book = BacktestPrices(prices)
     best = None
     highest = -float("inf")
     for stop, hold in product(STOP_MULTIPLIERS, HOLD_LIMITS):
         cfg = replace(config, override_stop_mult=stop, override_max_hold=hold)
-        candidate = run_backtest(cfg, signals, prices, regimes)
+        candidate = run_backtest(cfg, signals, book, regimes)
         score = _daily_sharpe(candidate)
         if score is not None and isfinite(score) and score > highest:
             highest, best = score, candidate
