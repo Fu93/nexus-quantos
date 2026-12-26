@@ -262,6 +262,7 @@ class UnifiedAssetEngine:
         if not c or len(c) < 30:
             return None
 
+        observed_bars = (h, l, c, v)
         c = ta.clean(c); o = ta.clean(o); h = ta.clean(h); l = ta.clean(l)
         v = [x or 0 for x in v]
         # 2026-10-10 (bugfix): clean 只做向前填充；若整串全是 None（長期停牌/
@@ -749,88 +750,40 @@ class UnifiedAssetEngine:
         playbook_warnings = []
         try:
             from .market_microstructure_engine import analyze_market_microstructure
-            c_dict = {
-                'foreign_net_lots': getattr(chip_res, 'foreign_net_lots', 0.0),
-                'trust_net_lots': getattr(chip_res, 'trust_net_lots', 0.0),
-                'dealer_net_lots': getattr(chip_res, 'dealer_net_lots', 0.0),
-                'total_inst_lots': getattr(chip_res, 'total_inst_lots', 0.0),
-                'scalper_dump_lots': getattr(chip_res, 'scalper_dump_lots', 0),
-                'dump_impact_pct': getattr(chip_res, 'dump_impact_pct', 0.0),
-                'faction_purity': getattr(chip_res, 'faction_purity', 100.0),
-                'anchor_cost': getattr(chip_res, 'anchor_cost', 0.0),
-                'anchor_cost_60d': getattr(chip_res, 'anchor_cost_60d', 0.0),
-                'defense_zone': getattr(chip_res, 'defense_zone', ''),
-                'has_branch_data': getattr(chip_res, 'has_branch_data', False),
-                'top_buyers': getattr(chip_res, 'top_buyers', []),
-                'top_sellers': getattr(chip_res, 'top_sellers', []),
-                'top_foreign_buyers': getattr(chip_res, 'top_foreign_buyers', []),
-                'top_foreign_sellers': getattr(chip_res, 'top_foreign_sellers', []),
-                'scalper_actions': getattr(chip_res, 'scalper_actions', []),
-                'concentration_top15_pct': getattr(chip_res, 'concentration_top15_pct', 0.0),
-                'net_top15_diff': getattr(chip_res, 'net_top15_diff', 0),
-                'dominant_faction': getattr(chip_res, 'dominant_faction', '')
-            }
-            m_dict = {
-                'margin_diff': m_prof.get('margin_diff', 0) if m_prof else 0,
-                'short_diff': m_prof.get('short_diff', 0) if m_prof else 0,
-                'sbl_diff': m_prof.get('sbl_diff', 0) if m_prof else 0,
-                'sbl_utilization': m_prof.get('sbl_utilization', 0.0) if m_prof else 0.0,
-                'ssi': sq_prof.get('ssi', 0.0) if sq_prof else 0.0,
-                'days_to_cover': sq_prof.get('days_to_cover', 0.0) if sq_prof else 0.0
-            }
-            t_dict = {
-                'whale_streak': tdcc_prof.get('whale_streak', 0) if tdcc_prof else 0,
-                'retail_exit_streak': tdcc_prof.get('retail_exit_streak', 0) if tdcc_prof else 0
-            }
-            micro_prof = analyze_market_microstructure(
-                symbol=self.code,
-                highs=h, lows=l, closes=c, volumes=v,
-                chip_data=c_dict,
-                margin_data=m_dict,
-                tdcc_data=t_dict,
-                cost_data=cost_prof
-            )
-            if micro_prof:
-                cs = micro_prof['corwin_schultz']
-                illiq = micro_prof['amihud_illiquidity']
-                cvd = micro_prof['order_flow_cvd']
-                exec_m = micro_prof['execution']
-                spoof = micro_prof.get('spoofing', {})
-                pb = micro_prof.get('institutional_playbook', {})
-                
-                m_score = 70.0
-                if "吸收底背離" in cvd['divergence_tag'] or cvd['aggressor_buy_ratio_pct'] >= 55.0:
-                    m_score += 10.0
-                elif "派發頂背離" in cvd['divergence_tag'] or cvd['aggressor_buy_ratio_pct'] <= 45.0:
-                    m_score -= 10.0
-                if illiq['liquidity_tier'] in ('ULTRA_DEEP', 'HIGH_LIQUIDITY'):
-                    m_score += 5.0
-                elif illiq['liquidity_tier'] == 'ILLIQUID_DESERT':
-                    m_score -= 15.0
-
-                # A daily bar cannot identify cancellations, investor identity,
-                # or future positioning. Exclude all such narratives from scoring.
-                m_score = round(max(20.0, min(98.0, m_score)), 0)
-                
+            micro_prof = analyze_market_microstructure(self.code, *observed_bars, cost_data=cost_prof)
+            if micro_prof["status"] == "SUCCESS":
+                cs = micro_prof["corwin_schultz"]
+                illiq = micro_prof["amihud_illiquidity"]
+                cvd = micro_prof["order_flow_cvd"]
+                exec_m = micro_prof["execution"]
+                pb = micro_prof["institutional_playbook"]
+                location = cvd["clv_location_pct"]
+                m_score = 70 + (10 if location >= 55 else -10 if location <= 45 else 0)
+                if illiq["liquidity_tier"] in ("ULTRA_DEEP", "HIGH_LIQUIDITY"):
+                    m_score += 5
+                elif illiq["liquidity_tier"] == "ILLIQUID_DESERT":
+                    m_score -= 15
+                liquidity_cap_str = (
+                    f"單筆情境量 {exec_m['scenario_lots']:,} 張，"
+                    f"滑價假設 {exec_m['expected_slippage_ticks']:.2f} 檔"
+                )
                 micro_lines = [
-                    f"造市商有效價差 (Corwin-Schultz): {cs['spread_pct']:.3f}% (${cs['spread_dollars']:.2f}) ｜ 狀態: {cs['efficiency_desc']}",
-                    f"Amihud 缺乏流動性指標: {illiq['tier_label']} (每1億元衝擊: {illiq['price_impact_100m_pct']:.3f}%)",
-                    f"訂單流 CVD 動能: {cvd['divergence_tag']} ｜ 主動買盤比: {cvd['aggressor_buy_ratio_pct']:.1f}% ｜ 5日 Delta 淨量: {cvd['net_delta_5d']:+,.0f}張",
-                    f"演算法執行建議: 單筆安全容量 ≤ {exec_m['safe_single_order_lots']}張 ｜ 預期滑價: {exec_m['expected_slippage_ticks']} 檔 ｜ {exec_m['algo_guide']}"
+                    f"Corwin–Schultz 日線估計價差 {cs['spread_pct']:.3f}%（NT$ {cs['spread_dollars']:.3f}），"
+                    f"{cs['samples']} 組相鄰日，未校正隔夜跳空。",
+                    f"Amihud 非流動性比率 {illiq['illiq_ratio']:.4f}%／億元，{illiq['samples']} 筆。",
+                    f"量加權收盤位置 {location:.1f}%，五日 CLV 加權量 {cvd['net_delta_5d']:+,.1f} 張。",
+                    f"{liquidity_cap_str}。{exec_m['algo_guide']}",
+                    micro_prof["spoofing"]["desc"],
                 ]
-
-                if spoof and spoof.get("status") == "DATA_UNAVAILABLE":
-                    micro_lines.append(spoof["desc"])
-                if pb and pb.get("references"):
+                if pb["references"]:
                     micro_lines.append(f"{pb['playbook_title']} {pb['blueprint']}")
-                # [注意] 僅保留以當下資料計算之排隊撮合機率 (book_depth)；
-                liquidity_cap_str = f"單筆安全容量 ≤ {exec_m['safe_single_order_lots']}張 (預期滑價 {exec_m['expected_slippage_ticks']} 檔)"
-
                 dimensions.append({
-                    "name": "市場微觀結構與訂單流 (Microstructure & Order Flow)",
+                    "name": "日線價差與流動性 (Daily spread and liquidity)",
                     "score": int(m_score),
-                    "desc": "\n    ↳ ".join([""] + micro_lines).strip()
+                    "desc": "\n    ↳ ".join([""] + micro_lines).strip(),
                 })
+            else:
+                liquidity_cap_str = micro_prof["execution"]["algo_guide"]
             self._record_stage("market_microstructure", True)
         except Exception as e_micro:
             self._record_stage("market_microstructure", False, e_micro)
@@ -1635,9 +1588,11 @@ class UnifiedAssetEngine:
         from .trading_friction import TradingFrictionEngine
         slip_entry = 0.5
         slip_exit = 0.5
-        if micro_prof and micro_prof.get('execution'):
-            slip_entry = micro_prof['execution'].get('expected_slippage_ticks', 0.5)
-            slip_exit = slip_entry
+        # Only a complete daily spread estimate can replace the half-tick scenario.
+        daily_execution = (micro_prof or {}).get("execution") or {}
+        estimate = daily_execution.get("expected_slippage_ticks")
+        if estimate is not None:
+            slip_entry = slip_exit = estimate
 
         net_res_mkt = TradingFrictionEngine.calculate_net_rr(
             entry_price=price,
@@ -1671,9 +1626,12 @@ class UnifiedAssetEngine:
             f"微觀撮合穿價深度 (LimitFill 1-Tick): 委託簿排隊撮合必須實質穿透進場上緣至少 1 個法定 Tick (<= {one_tick_below:.2f}) 方成立成交，杜絕浮貼碰價排隊踏空幻覺",
             f"板塊共振失效: 族群領頭羊 [{leader_name}] 盤中若重挫翻黑逾 -3.0%  族群支撐結構瓦解，進場計畫即刻撤銷"
         ]
-        if micro_prof:
-            ex_m = micro_prof['execution']
-            invalidation_rules.append(f"微觀衝擊與單筆委託上限: 單筆不可超過 {ex_m['safe_single_order_lots']}張 (超過易引發 ≥ {ex_m['expected_slippage_ticks']} 檔滑價衝擊) ｜ {ex_m['algo_guide']}")
+        if daily_execution.get("available"):
+            invalidation_rules.append(f"{liquidity_cap_str}。{daily_execution['algo_guide']}")
+        elif estimate is None:
+            invalidation_rules.append(f"{liquidity_cap_str or '日線資料不足。'}市價情境採每邊半檔滑價假設。")
+        elif liquidity_cap_str:
+            invalidation_rules.append(liquidity_cap_str)
         if event_summary and event_summary.has_imminent_conference:
             invalidation_rules.append(f"法說會二元暴雷熔斷: 預計於 {event_summary.imminent_conference_desc} 召開法說會，若開盤跳空跌破關鍵防守線，進場計畫即刻作廢！")
         elif event_summary and event_summary.status == "POST_EVENT_DIGESTION":

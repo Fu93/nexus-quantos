@@ -47,3 +47,9 @@ Use [the operations guide](OPERATIONS.md) to reproduce the case. The replay uses
 - Round midpoint prices half up. Choose the smaller grid when stepping down across a band. A frozen close with an invalid tick cannot be a fill or an executable quote. An input limit can round to a legal price, but the historical demo fills only at the recorded close.
 - The cost estimator accepts the contract point value separately from the tick. The equity trajectory optimizer requires share volume. A net payoff ratio alone provides no estimate of expected return.
 - Regressions live in `tests/test_instrument_ticks.py` and `tests/test_terminal_playwright.py`.
+
+### Daily liquidity and order book observations
+
+- Volume enters the daily engine in shares. Derive five-day turnover participation once, then round down to whole lots. The model reports the smaller of 2.5% of average shares and a half-tick linear scenario using the Amihud ratio. The latter is absolute return in percent per NT$100 million of estimated HLC3 turnover. Zero lots is valid. An absent or zero denominator leaves capacity unavailable. The assumed slippage floor is half a tick.
+- Each of 20 adjacent high/low pairs must be usable before applying the spread to a plan. An unchanged high and low invalidates that pair. Corwin–Schultz here omits overnight adjustment. Nonnegative lag-one covariance cannot identify a Roll spread. Daily volume-weighted close location is descriptive and cannot recover signed trades or hidden orders.
+- Five-level OFI counts additions on the ask negatively. Only observed, signed prints contribute to volume buckets. The [TWSE auction rules](https://www.twse.com.tw/zh/products/system/trading.html) use a strict move beyond 3.5% in the last minute. At the open, a final-minute cancellation and modification ratio of at least 30% is an independent trigger. A price-only check cannot clear both conditions.

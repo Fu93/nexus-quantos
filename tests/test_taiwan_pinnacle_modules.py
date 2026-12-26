@@ -134,18 +134,21 @@ class TestTWSEMicrostructureModels:
         assert hidden_vol == 40.0
         assert detector.hidden_volume_tracker[200.0] == 40.0
 
-    def test_opening_auction_fake_pump_filter(self):
+    def test_opening_auction_scenario_does_not_impute_cancellation_intent(self):
         auction_filter = TWSEOpeningAuctionFilter(stock_beta=1.2, prev_close=100.0)
 
-        # 案例 1：台指期平盤，但試撮急拉至 109 元 (+9% 漲停)，撤單比率 25% -> 識別為幌騙
-        res_fake = auction_filter.estimate_fair_opening_price(
+        # A model can exclude an outlying indicative price without inferring intent.
+        outlier = auction_filter.estimate_fair_opening_price(
             txf_current_return=0.002,       # TXF 僅漲 0.2%
             adr_overnight_return=0.001,     # ADR 漲 0.1%
-            simulated_match_price=109.0,    # 試撮拉漲停
+            simulated_match_price=109.0,    # Indicative move of 9%
             simulated_cancel_ratio_last_min=0.25
         )
-        assert res_fake["is_fake_pump_detected"] is True
-        assert res_fake["estimated_fair_open"] < 103.0
+        assert outlier["is_fake_pump_detected"] is None
+        assert outlier["indicative_price_excluded"] is True
+        assert len(outlier["reasons"]) == 2
+        assert outlier["estimated_fair_open"] == outlier["macro_fair_anchor"]
+        assert outlier["estimated_fair_open"] < 103.0
 
         # 案例 2：台指期大漲 4%，試撮 105 元 -> 合理正常開盤
         res_valid = auction_filter.estimate_fair_opening_price(
@@ -154,7 +157,9 @@ class TestTWSEMicrostructureModels:
             simulated_match_price=105.0,
             simulated_cancel_ratio_last_min=0.05
         )
-        assert res_valid["is_fake_pump_detected"] is False
+        assert res_valid["is_fake_pump_detected"] is None
+        assert res_valid["indicative_price_excluded"] is False
+        assert res_valid["estimated_fair_open"] == pytest.approx(104.93)
 
     def test_volatility_interruption_guard_3_5_pct(self):
         auction_filter = TWSEOpeningAuctionFilter(stock_beta=1.0, prev_close=100.0)
