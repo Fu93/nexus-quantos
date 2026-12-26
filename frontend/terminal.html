@@ -795,6 +795,51 @@
     .vp-readout strong { color:#ffc34d; }
     .vp-cell-value { color:#a5f3fc; font-weight:bold; }
     .vp-note { margin:0; font:11px/1.45 system-ui,sans-serif; color:#a0b4ce; }
+    #activityPanel {
+      container-type:inline-size; display:grid; gap:8px; color:#d3e1f2;
+      font:12px/1.35 ui-monospace,monospace; font-variant-numeric:tabular-nums;
+    }
+    .hv-figures { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
+    .hv-figures div { background:#0d192b; padding:5px 8px; min-width:0; }
+    .hv-figures span { display:block; font:11px/1.35 system-ui,sans-serif; }
+    .hv-figures strong { font-size:17px; }
+    .hv-figures div:nth-child(1) { color:#53ded6; }
+    .hv-figures div:nth-child(2) { color:#c1acff; }
+    .hv-figures div:nth-child(3) { color:#ffcd73; }
+    .hv-graph { position:relative; margin:4px 8px 0 43px; }
+    .hv-plot { height:clamp(72px, 9.6vh, 160px); position:relative; }
+    .hv-volume { position:relative; height:clamp(24px, 4vh, 58px); margin:9px 0 1px; border-bottom:1px solid #223650; }
+    .hv-volume i { position:absolute; bottom:0; width:2.7%; transform:translateX(-50%); background:#95784a; }
+    .hv-volume i[data-current] { background:#ffcd73; }
+    .hv-volume span { position:absolute; left:-42px; right:0; color:#ffcd73; display:flex; gap:6px;
+      align-items:center; font-size:10px; line-height:1; transform:translateY(50%); }
+    .hv-volume span::after { content:""; flex:1; border-top:1px dashed #be9a60; }
+    @media (max-width:1023px) and (min-height:740px) {
+      .hv-plot { height:min(22vh,220px); }
+      .hv-volume { height:min(6vh,70px); }
+      #activityPanel :is(.vp-note,.vp-readout,.hv-figures span) { font-size:12px; }
+      #activityPanel .hv-figures strong { font-size:17px; }
+    }
+    .hv-plot svg { display:block; width:100%; height:100%; overflow:visible; }
+    .hv-y { position:absolute; inset:0 auto 0 -43px; display:flex; flex-direction:column;
+      justify-content:space-between; color:#9eb7d4; text-align:right; font-size:10px; line-height:0; }
+    .hv-x { display:flex; justify-content:space-between; color:#a0b4ce; font-size:11px; margin-left:41px; }
+    .hv-marker { position:absolute; top:-2px; bottom:-2px; width:1px; background:#d3e4fc; pointer-events:none; }
+    .hv-marker i { width:6px; height:6px; position:absolute; border-radius:50%;
+      border:1px solid #061221; transform:translate(-45%,-50%); }
+    .hv-graph input { position:absolute; inset:0 -8px; width:calc(100% + 16px); height:100%;
+      opacity:0; cursor:crosshair; margin:0; padding:0; touch-action:pan-y; }
+    .hv-graph:focus-within { outline:1px solid #a8caeb; outline-offset:4px; }
+    .hv-hint { border-top:1px solid #1c2f44; padding-top:5px; }
+    #activityPanel summary { cursor:pointer; color:#9bdeff; }
+    #activityPanel details p { margin:4px 0; }
+    .hv-flow { color:#b2c7e2; line-height:1.5; overflow-wrap:anywhere; }
+    @container (max-width:395px) {
+      .hv-figures strong { font-size:14px; }
+      .hv-figures div { padding:5px; }
+      .hv-figures span { font-size:10px; }
+      #activityPanel .vp-heading { gap:4px; }
+    }
     .vp-list { flex:1 0 130px; overflow:auto; min-height:0; }
     .vp-day {
       display:grid; grid-template-columns:51px minmax(46px,1fr) minmax(63px,16%) minmax(90px,18%);
@@ -1777,7 +1822,7 @@
           <button class="btn-tab" id="btnTabL2" onclick="switchTile2Tab('L2')">&lt;L2 DOM&gt; 最佳五檔</button>
           <button class="btn-tab" id="btnTabMap" onclick="switchTile2Tab('MAP')">&lt;MAP&gt; 類股熱圖</button>
           <button class="btn-tab" id="btnTabChain" onclick="switchTile2Tab('CHAIN')">&lt;CHAIN&gt; 供應鏈</button>
-          <button class="btn-tab" id="btnTabVpin" onclick="switchTile2Tab('VPIN')">&lt;VPIN&gt; 微觀毒性</button>
+          <button class="btn-tab" id="btnTabVpin" onclick="switchTile2Tab('VPIN')">&lt;HV&gt; 波動與量能</button>
           <button class="btn-tab" id="btnTabDisp" onclick="switchTile2Tab('DISP')">&lt;DISP&gt; 處置管制</button>
           <button class="btn-tab" id="btnTabOdd" onclick="switchTile2Tab('ODD')">&lt;ODD&gt; 盤中零股</button>
         </div>
@@ -2213,87 +2258,8 @@
           </div>
         </div>
 
-        <!-- Microstructure Factors Sub-Panel (OFI / VPIN / TSRV) -->
         <div id="panelVpinView" style="display:none;">
-          <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; margin-bottom:10px;">
-            <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--amber-terminal);">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">VPIN 知情交易毒性指標</span>
-                <span class="tag-whale" id="vpinRegimeBadge">--</span>
-              </div>
-              <div style="font-size:14px; font-weight:700; color:var(--amber-terminal);" id="vpinValue">
-                --
-              </div>
-              <div style="margin-top:4px; font-size:10px; color:var(--text-muted);" id="vpinBucketStatus">
-                計算交易量鐘桶化毒性
-              </div>
-            </div>
-
-            <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--tw-bull-red);">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">Rama Cont 訂單流失衡 (OFI)</span>
-                <span class="tag-scalper" id="ofiFlowBadge">--</span>
-              </div>
-              <div style="font-size:14px; font-weight:700; color:var(--tw-bull-red);" id="ofiLatestValue">
-                --
-              </div>
-              <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                累積失衡: <span id="ofiCumValue" style="color:#fff; font-weight:600;">--</span>
-              </div>
-            </div>
-
-            <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--cyan-terminal);">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">兩尺度去噪已實現波動率 (TSRV)</span>
-                <span class="tag-foreign">--</span>
-              </div>
-              <div style="font-size:14px; font-weight:700; color:var(--cyan-terminal);" id="tsrvValue">
-                --%
-              </div>
-              <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                過濾買賣跳動雜訊年化波動
-              </div>
-            </div>
-          </div>
-
-          <div id="vpinNarrativeBanner" class="alert-banner" style="margin-bottom:8px; font-size:11px;">
-            [微觀結構因子] 點擊標的載入 Easley VPIN 知情交易毒性指標與 Cont OFI 訂單流失衡分析...
-          </div>
-
-          <table class="quant-table" style="font-size:10px;">
-            <thead>
-              <tr>
-                <th>指標維度</th>
-                <th>學術理論源起</th>
-                <th>數值</th>
-                <th>風控閾值</th>
-                <th>機構交易意義</th>
-              </tr>
-            </thead>
-            <tbody id="vpinTableBody">
-              <tr>
-                <td style="font-weight:700; color:var(--amber-terminal);">VPIN 毒性機率</td>
-                <td>Easley et al. (2012) Journal of Finance</td>
-                <td id="vpinCellVal">--</td>
-                <td>&gt; 0.45 警戒 / &gt; 0.60 極端毒性</td>
-                <td>知情大單正在隱蔽倒貨或吸籌，造市商應擴大價差或撤單</td>
-              </tr>
-              <tr>
-                <td style="font-weight:700; color:var(--tw-bull-red);">OFI 委託流失衡</td>
-                <td>Rama Cont et al. (2014) Operations Research</td>
-                <td id="ofiCellVal">--</td>
-                <td>方向性向量偏離</td>
-                <td>買方委託隊列增補強於賣方，預示下階段極速價格推升動能</td>
-              </tr>
-              <tr>
-                <td style="font-weight:700; color:var(--cyan-terminal);">TSRV 兩尺度波動</td>
-                <td>Zhang, Mykland &amp; Ait-Sahalia (2005) JASA</td>
-                <td id="tsrvCellVal">--</td>
-                <td>濾除微觀反彈誤差</td>
-                <td>估算年化波動率，降低微觀結構雜訊的影響。</td>
-              </tr>
-            </tbody>
-          </table>
+          <div id="activityPanel"></div>
         </div>
 
         <!-- Exchange disclosures and a separate, historical turnover comparison. -->
@@ -3842,8 +3808,8 @@
             <td>Tile 2: Supply Chain</td>
           </tr>
           <tr>
-            <td style="color:var(--amber-terminal); font-weight:700;">VPIN / OFI / &lt;代碼&gt; VPIN</td>
-            <td>開啟 Easley VPIN 知情交易毒性指標、Rama Cont OFI 訂單流失衡與兩尺度波動率</td>
+            <td style="color:var(--amber-terminal); font-weight:700;">HV / OFI / VPIN / &lt;代碼&gt; HV</td>
+            <td>比較 20 日與 60 日波動率、相對成交量和委託流失衡</td>
             <td>Tile 2: Microstructure</td>
           </tr>
           <tr>
@@ -5086,7 +5052,7 @@
         switchTile3Tab("ARB");
         return;
       }
-      if (tokens[0] === "OFI" || tokens[0] === "VPIN") {
+      if (["HV", "OFI", "VPIN"].includes(tokens[0])) {
         resetTiles();
         switchTile2Tab("VPIN");
         return;
@@ -5334,7 +5300,7 @@
       } else if (second === "ANR" || second === "SURP") {
         loadAllTiles(sym);
         switchTile3Tab("ANR");
-      } else if (second === "VPIN" || second === "OFI") {
+      } else if (["HV", "OFI", "VPIN"].includes(second)) {
         loadAllTiles(sym);
         switchTile2Tab("VPIN");
       } else if (second === "BARRA") {
@@ -6071,7 +6037,7 @@
         WHALES: "PUBLIC FLOWS & REPORT COVERAGE", CHIP: "BROKER BRANCH FLOWS & CONCENTRATION",
         TDCC: "WEEKLY HOLDINGS BY SIZE", MARGIN: "CREDIT & SHORT SALES",
         COST: "VOLUME BY PRICE", L2: "DEPTH OF MARKET", MAP: "MARKET BREADTH & SECTOR ROTATION",
-        CHAIN: "INDUSTRY PEERS", VPIN: "VOLUME IMBALANCE",
+        CHAIN: "INDUSTRY PEERS", VPIN: "VOLATILITY & VOLUME",
         DISP: "EXCHANGE NOTICES & VOLUME", ODD: "ODD-LOT QUOTES",
       };
       updateBreadcrumb(currentSymbol, tab, descriptions[tab]);
@@ -6867,8 +6833,6 @@
       anr: ["anrRatingBadge", "anrRatingText", "anrCoverageText", "anrUpsideBadge", "anrTargetMedian",
         "anrTargetRange", "anrSurpCategory", "anrSurpPct", "anrSurpScore", "anrForwardEps",
         "anrYoyReported", "anrNarrativeBox"],
-      vpin: ["vpinRegimeBadge", "vpinValue", "vpinBucketStatus", "ofiFlowBadge", "ofiLatestValue",
-        "ofiCumValue", "tsrvValue", "vpinCellVal", "ofiCellVal", "tsrvCellVal"],
       tdcc: ["tdccRegimeBadge", "tdccSamples", "tdccHolders", "tdccPeopleChange", "tdccLargePeople",
         "tdccAverage", "tdccWhaleRatio", "tdccMidRatio", "tdccRetailRatio", "tdccCompare", "tdccInventory"],
       rev: ["peadStatusBadge"],
@@ -6921,6 +6885,7 @@
         ["breadthBarAdv", "breadthBarDec"].forEach(id => { document.getElementById(id).style.width = "0%"; });
       }
       if (panel === "cost") document.getElementById("costDistribution")?.replaceChildren();
+      if (panel === "vpin") window.QuantosVolume?.clear(document.getElementById("activityPanel"));
       if (panel === "heatmap" || panel === "footprint") {
         window.QuantosVolume?.clear(document.getElementById(panel + "View"));
       }
@@ -7383,51 +7348,7 @@
       const sym = sanitizeSymbol(symbol);
       await loadSymbolPanel("vpin", sym, () => panelJson(`/api/terminal/factors/microstructure/${sym}`), (d) => {
 
-        const vpinVal = d.vpin !== undefined ? d.vpin.toFixed(3) : "--";
-        const vpinElem = document.getElementById("vpinValue");
-        vpinElem.textContent = vpinVal;
-
-        const regime = d.toxicity_regime || "UNAVAILABLE";
-        const regimeBadge = document.getElementById("vpinRegimeBadge");
-        regimeBadge.textContent = regime;
-        if (d.is_toxic_alert) {
-          regimeBadge.className = "tag-whale";
-          regimeBadge.style.background = "rgba(255, 59, 48, 0.3)";
-        } else {
-          regimeBadge.className = "tag-foreign";
-          regimeBadge.style.background = "";
-        }
-
-        // 2026-10-17: OFI 在無真實五檔時為 null（SNAPSHOT/SIMULATED），不可呼叫 toFixed。
-        const ofiAvailable = d.latest_ofi !== null && d.latest_ofi !== undefined;
-        const ofiVal = ofiAvailable ? (d.latest_ofi >= 0 ? '+' : '') + d.latest_ofi.toFixed(0) : "--";
-        const ofiElem = document.getElementById("ofiLatestValue");
-        ofiElem.textContent = ofiVal;
-        ofiElem.style.color = !ofiAvailable ? "var(--tw-text-dim, #888)" : (d.latest_ofi >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
-
-        const cumOfi = (d.cum_ofi !== null && d.cum_ofi !== undefined) ? (d.cum_ofi >= 0 ? '+' : '') + d.cum_ofi.toFixed(0) : "--";
-        document.getElementById("ofiCumValue").textContent = cumOfi;
-
-        const ofiBadge = document.getElementById("ofiFlowBadge");
-        ofiBadge.textContent = ofiAvailable
-          ? ((d.latest_ofi) > 0 ? "BUY_IMBALANCE" : ((d.latest_ofi) < 0 ? "SELL_IMBALANCE" : "BALANCED"))
-          : `OFI ${d.ofi_data_quality || "UNAVAILABLE"}`;
-        ofiBadge.className = !ofiAvailable ? "tag-scalper" : ((d.latest_ofi) > 0 ? "tag-whale" : ((d.latest_ofi) < 0 ? "tag-foreign" : "tag-scalper"));
-
-        const tsrvVal = d.two_scale_realized_vol !== undefined ? (d.two_scale_realized_vol * 100).toFixed(2) + "%" : "--%";
-        document.getElementById("tsrvValue").textContent = tsrvVal;
-
-        document.getElementById("vpinCellVal").textContent = vpinVal;
-        document.getElementById("ofiCellVal").textContent = ofiVal;
-        document.getElementById("tsrvCellVal").textContent = tsrvVal;
-
-        const banner = document.getElementById("vpinNarrativeBanner");
-        banner.textContent = deskText`[微觀因子評估] ${d.comment || ''}`;
-        if (d.is_toxic_alert) {
-          banner.className = "alert-banner alert-danger";
-        } else {
-          banner.className = "alert-banner";
-        }
+        window.QuantosVolume.activity(document.getElementById("activityPanel"), d, sym, ticketText);
       });
     }
 

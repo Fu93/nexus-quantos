@@ -963,12 +963,12 @@ def get_terminal_gateway_metrics_route():
 
 @router.get("/api/terminal/factors/microstructure/{code}")
 def get_terminal_microstructure_factors_route(code: str):
-    """[T-Terminal <VPIN> / <OFI>] 查詢 Rama Cont 委託流失衡 (OFI)、Easley VPIN 與 TSRV 波動率"""
+    """Return separate daily statistics and sampled quote observations."""
     try:
         from core.microstructure_factors import get_microstructure_factor_suite
         res = get_microstructure_factor_suite(code)
         if res.get("status") == "error":
-            return JSONResponse(status_code=404, content=res)
+            return JSONResponse(status_code=422 if res.get("message") == "INVALID_SYMBOL" else 404, content=res)
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/factors/microstructure] 計算失敗: {e}", exc_info=True)

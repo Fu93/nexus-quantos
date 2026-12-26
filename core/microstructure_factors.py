@@ -1,330 +1,239 @@
-# -*- coding: utf-8 -*-
-"""
-core/microstructure_factors.py
-================================================================================
-高頻微觀結構因子庫 (High-Frequency Microstructure Factor Pipeline)
-================================================================================
-量化原理與模型體系：
-1. 訂單流失衡 (Order Flow Imbalance, OFI - Rama Cont et al., 2014):
-   OFI 捕捉深度委託量的微觀淨變動率，是短週期價格變動最強大的預測指標：
-   OFI_t = I_{P_{b,t} >= P_{b,t-1}} v_{b,t} - I_{P_{b,t} <= P_{b,t-1}} v_{b,t-1}
-           - I_{P_{a,t} <= P_{a,t-1}} v_{a,t} + I_{P_{a,t} >= P_{a,t-1}} v_{a,t-1}
-2. 知情交易毒性機率 (Volume-Synchronized Probability of Toxicity, VPIN - Easley et al., 2012):
-   採用成交量時鐘 (Volume Clock) 劃分等量桶，量化知情交易者對盤口造成的毒性衝擊：
-   VPIN = sum(|V_B - V_S|) / (N * V_bucket)
-   當 VPIN > 0.35 時，標示高毒性訂單流警報，預警機構倒貨與閃崩風險。
-3. 兩尺度已實現波動率 (Two-Scale Realized Volatility, TSRV - Zhang, Mykland, Aït-Sahalia, 2005):
-   利用子抽樣去除台股買賣報價跳動之微觀結構雜訊 (Bid-Ask Bounce Noise)。
-4. 輸出符合機構級終端規範，零 Emoji 裝飾。
-"""
+"""Keep daily close statistics, sampled quotes and execution data separate."""
+from __future__ import annotations
 
-import sys
 import logging
+from numbers import Real
+import re
+from statistics import median, stdev
+
 import numpy as np
 import polars as pl
-from typing import Dict, Any, List, Optional, Tuple
+
+from core.chart_observations import daily_chart_window
+from core.quote_observations import MAX_SAMPLES, observed_flow, quote_deltas, validate_top
+from core.trading_constants import TRADING_DAYS_PER_YEAR
 
 logger = logging.getLogger(__name__)
 
-if sys.platform == "win32":
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-        sys.stderr.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
-
 
 def calculate_ofi(quotes_df: pl.DataFrame, levels: int = 1) -> pl.DataFrame:
+    """One row per time-stamped two-sided quote in a continuous sampling period.
+
+    A first observation has no previous quote. Deeper levels of the same
+    observation must never be supplied as extra rows.
     """
-    基於 Polars 向量化運算 Rama Cont 訂單流失衡 (OFI)
-    支援單檔與多檔位深度加權。
-    輸入表需包含: bid_price_1, bid_volume_1, ask_price_1, ask_volume_1
-    """
-    if quotes_df.is_empty():
-        return quotes_df
+    if type(levels) is not int or levels != 1:
+        raise ValueError("Only best-quote OFI is supported")
+    rows = quotes_df.to_dicts()
+    observed_flow(rows)  # Includes timestamp, order and gap checks.
+    changes = [quote_deltas(prev, cur) for prev, cur in zip(rows, rows[1:])]
+    return (
+        quotes_df.with_columns(
+            pl.Series("delta_bid_vol", [None] * bool(rows) + [x[0] for x in changes], dtype=pl.Float64),
+            pl.Series("delta_ask_vol", [None] * bool(rows) + [x[1] for x in changes], dtype=pl.Float64),
+        )
+        .with_columns((pl.col("delta_bid_vol") - pl.col("delta_ask_vol")).alias("ofi"))
+        .with_columns(pl.col("ofi").cum_sum().alias("cum_ofi"))
+    )
 
-    # 確保必要欄位存在
-    required = ["bid_price_1", "bid_volume_1", "ask_price_1", "ask_volume_1"]
-    for col in required:
-        if col not in quotes_df.columns:
-            return quotes_df
 
-    df = quotes_df.with_columns([
-        pl.col("bid_price_1").shift(1).alias("prev_bp"),
-        pl.col("bid_volume_1").shift(1).alias("prev_bv"),
-        pl.col("ask_price_1").shift(1).alias("prev_ap"),
-        pl.col("ask_volume_1").shift(1).alias("prev_av"),
-    ]).with_columns([
-        # 買方增量 Delta Bid Volume (Rama Cont 2014)
-        pl.when(pl.col("prev_bp").is_null())
-          .then(0.0)
-          .when(pl.col("bid_price_1") > pl.col("prev_bp"))
-          .then(pl.col("bid_volume_1"))
-          .when(pl.col("bid_price_1") == pl.col("prev_bp"))
-          .then(pl.col("bid_volume_1") - pl.col("prev_bv"))
-          .otherwise(-pl.col("prev_bv"))
-          .alias("delta_bid_vol"),
+def _positive_vector(values) -> np.ndarray:
+    result = np.asarray(values)
+    if (result.ndim != 1 or result.dtype.kind not in "iuf" or not np.isfinite(result).all()
+            or (result <= 0).any() or (result > 1e12).any()):
+        raise ValueError("Expected a vector of finite, positive observations")
+    return result.astype(float)
 
-        # 賣方增量 Delta Ask Volume (Rama Cont 2014)
-        pl.when(pl.col("prev_ap").is_null())
-          .then(0.0)
-          .when(pl.col("ask_price_1") < pl.col("prev_ap"))
-          .then(pl.col("ask_volume_1"))
-          .when(pl.col("ask_price_1") == pl.col("prev_ap"))
-          .then(pl.col("ask_volume_1") - pl.col("prev_av"))
-          .otherwise(-pl.col("prev_av"))
-          .alias("delta_ask_vol"),
-    ]).with_columns([
-        (pl.col("delta_bid_vol") - pl.col("delta_ask_vol")).fill_null(0.0).alias("ofi")
-    ]).with_columns([
-        pl.col("ofi").cum_sum().alias("cum_ofi")
-    ])
 
-    return df
+def _whole_size(value, limit: int) -> int:
+    if (not isinstance(value, Real) or isinstance(value, bool) or not 0 < value <= limit
+            or int(value) != value):
+        raise ValueError("Expected a positive whole quantity within bounds")
+    return int(value)
 
 
 def calculate_vpin(
     trade_prices: np.ndarray,
     trade_volumes: np.ndarray,
-    bucket_size: Optional[float] = None,
-    window_buckets: int = 50
-) -> Dict[str, Any]:
+    bucket_size: float | None = None,
+    window_buckets: int = 50,
+) -> dict:
+    """Tick-rule absolute volume imbalance for a single ordered execution stream.
+
+    Set the bucket size in shares *before* this sample. Carry the last known
+    price-change sign through ties. Count all volume against the clock, but
+    reject windows containing unclassified shares or unfinished buckets.
+    This statistic cannot identify trader intent or calibrate an alert.
     """
-    量化知情交易毒性機率 (VPIN - Easley et al., 2012)
+    prices = _positive_vector(trade_prices)
+    sizes = _positive_vector(trade_volumes)
+    window = _whole_size(window_buckets, 10_000)
+    if sizes.size != prices.size or np.any(sizes % 1):
+        raise ValueError("Each execution must have a price and a whole share count")
+    result = {
+        "current_vpin": None, "toxicity_regime": "UNAVAILABLE", "is_toxic_alert": None,
+        "total_buckets": 0, "window_buckets": window, "bucket_size": None,
+        "vpin_series": [], "unclassified_shares": None, "partial_shares": None,
+        "basis": "tick_rule_absolute_imbalance", "volume_unit": "shares",
+    }
+    if bucket_size is None:
+        return {**result, "reason": "BUCKET_SIZE_REQUIRED"}
+    size = _whole_size(bucket_size, 10**12)
+    volumes = sizes.astype(np.int64).tolist()
+    total = sum(volumes)
+    full, partial = divmod(total, size)
+    first_move = next((i for i in range(1, len(prices)) if prices[i] != prices[i-1]), len(prices))
+    unknown = sum(volumes[:first_move])
+    start = (unknown + size - 1) // size
+    result.update(bucket_size=size, total_buckets=full, partial_shares=partial,
+                  unclassified_shares=unknown, excluded_buckets=min(full, start))
+    if full - start < window:
+        return {**result, "reason": "INSUFFICIENT_CLASSIFIED_VOLUME"}
+
+    # Bound memory for a block much larger than the bucket size. Retain the
+    # last 10,000 window values even if one print crosses billions of buckets.
+    start = max(start, full - window - 9_999)
+    left, right = start * size, full * size
+    imbalances = []
+    pos = unknown
+    signed = sign = 0
+    for i in range(first_move, len(prices)):
+        if prices[i] != prices[i-1]:
+            sign = 1 if prices[i] > prices[i-1] else -1
+        end = pos + volumes[i]
+        cursor = max(left, pos)
+        while cursor < min(end, right):
+            take = min(size - cursor % size, end - cursor)
+            signed += sign * take
+            cursor += take
+            if cursor % size == 0:
+                imbalances.append(abs(signed))
+                signed = 0
+        pos = end
+        if pos >= right:
+            break
+    sums = np.cumsum([0, *imbalances], dtype=np.int64)
+    series = ((sums[window:] - sums[:-window]) / (window * size)).tolist()
+    return {**result, "reason": None, "current_vpin": series[-1], "vpin_series": series,
+            "first_window_end_bucket": start + window}
+
+
+def calculate_two_scale_realized_volatility(prices: np.ndarray, slow_k: int = 5) -> float | None:
+    """Small-sample adjusted two-scale volatility over the supplied intraday span.
+
+    Input is a single, regularly sampled interval. No annualization. Negative
+    variance estimates cannot be reported as a zero-volatility observation.
     """
-    n_ticks = len(trade_prices)
-    if n_ticks < 5:
-        return {
-            "current_vpin": 0.0,
-            "toxicity_regime": "LOW",
-            "is_toxic_alert": False,
-            "total_buckets": 0,
-            "vpin_series": []
-        }
+    k = _whole_size(slow_k, 100_000)
+    if k < 2:
+        raise ValueError("Need two distinct sampling scales")
+    values = _positive_vector(prices)
+    n = len(values) - 1
+    if n < 2*k:
+        return None
+    logs = np.log(values)
+    fast = np.sum(np.diff(logs)**2)
+    slow = np.sum((logs[k:] - logs[:-k])**2) / k
+    ratio = (n - k + 1) / (k * n)
+    variance = (slow - ratio * fast) / (1 - ratio)
+    return float(np.sqrt(variance)) if variance >= 0 else None
 
-    # 自動推導合理桶容量：總成交量的 1/50 ~ 1/100
-    total_vol = float(np.sum(trade_volumes))
-    if bucket_size is None or bucket_size <= 0:
-        bucket_size = max(10.0, total_vol / 100.0)
 
-    price_diff = np.diff(trade_prices, prepend=trade_prices[0])
-
-    # Tick Rule 判定主動買賣方
-    tick_signs = np.zeros(n_ticks, dtype=np.int8)
-    curr_sign = 1
-    for i in range(n_ticks):
-        if price_diff[i] > 0:
-            curr_sign = 1
-        elif price_diff[i] < 0:
-            curr_sign = -1
-        tick_signs[i] = curr_sign
-
-    buy_vols = np.where(tick_signs == 1, trade_volumes, 0.0)
-    sell_vols = np.where(tick_signs == -1, trade_volumes, 0.0)
-
-    # 填充等量桶 (Volume Bucketing)
-    bucket_buy = []
-    bucket_sell = []
-    accum_vol = 0.0
-    accum_buy = 0.0
-    accum_sell = 0.0
-
-    for i in range(n_ticks):
-        v = float(trade_volumes[i])
-        b = float(buy_vols[i])
-        s = float(sell_vols[i])
-
-        while accum_vol + v >= bucket_size:
-            fraction = (bucket_size - accum_vol) / v
-            accum_buy += b * fraction
-            accum_sell += s * fraction
-            bucket_buy.append(accum_buy)
-            bucket_sell.append(accum_sell)
-
-            # 剩餘量進入下一桶
-            v -= (bucket_size - accum_vol)
-            b *= (1.0 - fraction)
-            s *= (1.0 - fraction)
-            accum_vol = 0.0
-            accum_buy = 0.0
-            accum_sell = 0.0
-
-        accum_vol += v
-        accum_buy += b
-        accum_sell += s
-
-    # 處理最後一桶未滿情況
-    if accum_vol > 0:
-        bucket_buy.append(accum_buy)
-        bucket_sell.append(accum_sell)
-
-    bucket_buy_arr = np.array(bucket_buy)
-    bucket_sell_arr = np.array(bucket_sell)
-    total_b = len(bucket_buy_arr)
-
-    if total_b < 2:
-        return {
-            "current_vpin": 0.0,
-            "toxicity_regime": "LOW",
-            "is_toxic_alert": False,
-            "total_buckets": total_b,
-            "vpin_series": []
-        }
-
-    effective_win = min(window_buckets, total_b)
-    abs_imbalance = np.abs(bucket_buy_arr - bucket_sell_arr)
-    vpin_series = []
-
-    for i in range(effective_win, total_b + 1):
-        win_imb = np.sum(abs_imbalance[i - effective_win:i])
-        vpin_val = win_imb / (effective_win * bucket_size)
-        vpin_series.append(round(float(min(1.0, vpin_val)), 4))
-
-    curr_vpin = vpin_series[-1] if vpin_series else 0.0
-
-    if curr_vpin >= 0.35:
-        regime = "HIGH_TOXICITY"
-        alert = True
-    elif curr_vpin >= 0.20:
-        regime = "MODERATE"
-        alert = False
-    else:
-        regime = "LOW"
-        alert = False
-
+def _daily_summary(code: str) -> dict | None:
+    """Show descriptive statistics on raw closes, using prior volume for comparison."""
+    bars = daily_chart_window(code, 81)
+    if not bars:
+        return None
+    returns = np.diff(np.log([bar["close"] for bar in bars])).tolist()
+    for i, bar in enumerate(bars):
+        prior = bars[i-1]["close"] if i else None
+        typical = median(x["volume"] for x in bars[i-20:i]) if i >= 20 else None
+        bar.update(
+            return_fraction=bar["close"] / prior - 1 if prior else None,
+            range_fraction=(bar["high"] - bar["low"]) / prior if prior else None,
+            prior_median_shares_20=typical,
+            relative_volume=bar["volume"] / typical if typical else None,
+        )
+        for window in (20, 60):
+            bar[f"volatility_{window}"] = (
+                stdev(returns[i-window:i]) * TRADING_DAYS_PER_YEAR ** 0.5 if i >= window else None
+            )
     return {
-        "current_vpin": curr_vpin,
-        "toxicity_regime": regime,
-        "is_toxic_alert": alert,
-        "total_buckets": total_b,
-        "vpin_series": vpin_series
+        "observations": bars, "as_of": bars[-1]["time"], "volume_unit": "shares",
+        "annual_sessions": TRADING_DAYS_PER_YEAR, "price_basis": "reported_close",
     }
 
 
-def calculate_two_scale_realized_volatility(prices: np.ndarray, slow_k: int = 5) -> float:
-    """
-    兩尺度已實現波動率 (Two-Scale Realized Volatility, TSRV)
-    過濾微觀買賣報價跳動雜訊 (Bid-Ask Bounce Noise)
-    """
-    n = len(prices)
-    if n < slow_k * 2:
-        return 0.0
+def _book_summary(code: str) -> dict:
+    from core.market_streamer import (
+        PROVENANCE_SIMULATED, get_order_book, is_trusted_book_snapshot, snapshot_provenance,
+    )
 
-    log_p = np.log(np.maximum(1e-4, prices))
-
-    # 1. 全部逐筆取樣的已實現變異數 (All-scale RV, 含微觀結構雜訊)
-    rv_all = np.sum(np.diff(log_p) ** 2)
-
-    # 2. 子取樣已實現變異數 (Subsampled RV)
-    rv_sub_sum = 0.0
-    for offset in range(slow_k):
-        sub_p = log_p[offset::slow_k]
-        if len(sub_p) > 1:
-            rv_sub_sum += np.sum(np.diff(sub_p) ** 2)
-
-    rv_avg = rv_sub_sum / slow_k
-    n_bar = (n - slow_k + 1.0) / slow_k
-
-    # 3. 偏差校正兩尺度估計量
-    # TSRV = RV_avg - (n_bar / n) * RV_all
-    tsrv_var = rv_avg - (n_bar / float(n)) * rv_all
-    tsrv_var = max(0.0, tsrv_var)
-
-    # 年化波動率 (假設每日 4.5 小時，每年 250 交易日)
-    annualized_vol = np.sqrt(tsrv_var * 250.0)
-    return round(float(annualized_vol), 4)
-
-
-def get_microstructure_factor_suite(symbol: str) -> Dict[str, Any]:
-    """
-    為終端 API 提供該標的之微觀結構因子全景矩陣
-    """
-    clean_code = str(symbol).replace(".TWO", "").replace(".TW", "").strip()
-    from core.data_provider import DataProvider
-    kline = DataProvider.get_kline(clean_code, days=5)
-
-    if not kline or len(kline.closes) == 0:
-        return {
-            "status": "error",
-            "message": f"無標的 {clean_code} 之行情數據"
-        }
-
-    prices = np.array(kline.closes, dtype=float)
-    volumes = np.array(kline.volumes, dtype=float)
-
-    # 計算 VPIN
-    vpin_res = calculate_vpin(prices, volumes)
-    # 計算兩尺度降噪波動率
-    tsrv_vol = calculate_two_scale_realized_volatility(prices)
-
-    # 從即時或收盤委託簿獲取真實最佳五檔計算 OFI
-    # 2026-10-17 (P0 盤口誠實性): 只接受 LIVE 且非空五檔；
-    #   SNAPSHOT (EOD) 無盤口 → OFI 不可用 (None)，不以 0.0 充當真實中性值；
-    #   SIMULATED → 直接拒絕並留觀測紀錄，絕不進入評分/訊號。
-    c = float(prices[-1])
-    latest_ofi: Optional[float] = None
-    cum_ofi: Optional[float] = None
-    ofi_provenance = "UNAVAILABLE"
-    rejected_sources: List[Dict[str, Any]] = []
+    result = {
+        "latest_ofi": None, **observed_flow([]), "ofi_available": False, "ofi_data_quality": "UNAVAILABLE",
+        "ofi_reason": "NO_CURRENT_BOOK", "rejected_sources": [], "top_imbalance": None,
+        "best_bid_lots": None, "best_ask_lots": None, "timestamp_ms": None,
+    }
     try:
-        from core.market_streamer import (
-            get_order_book,
-            snapshot_provenance,
-            is_trusted_book_snapshot,
-            PROVENANCE_SIMULATED,
-        )
-        ob = get_order_book(clean_code)
-        snap = ob.get_snapshot()
-        ofi_provenance = snapshot_provenance(snap)
-        if ofi_provenance == PROVENANCE_SIMULATED:
-            logger.warning(
-                "REJECTED_SIMULATED_MARKET_DATA consumer=microstructure_ofi symbol=%s",
-                clean_code,
-            )
-            rejected_sources.append({
-                "consumer": "microstructure_ofi",
-                "symbol": clean_code,
-                "source": "SIMULATED",
+        snap = get_order_book(code).get_snapshot()
+        quality = result["ofi_data_quality"] = snapshot_provenance(snap)
+        if quality == PROVENANCE_SIMULATED:
+            logger.warning("REJECTED_SIMULATED_MARKET_DATA consumer=microstructure_ofi symbol=%s", code)
+            result["rejected_sources"].append({
+                "consumer": "microstructure_ofi", "symbol": code, "source": "SIMULATED",
                 "reason": "simulated order book cannot produce OFI",
             })
-        elif is_trusted_book_snapshot(snap):
-            bids = snap.get("bids", [])
-            asks = snap.get("asks", [])
-            b_p = [float(b["price"]) for b in bids[:3]]
-            b_v = [int(b["lots"]) for b in bids[:3]]
-            a_p = [float(a["price"]) for a in asks[:3]]
-            a_v = [int(a["lots"]) for a in asks[:3]]
-            min_len = min(len(b_p), len(b_v), len(a_p), len(a_v))
-            if min_len > 0:
-                quotes_df = pl.DataFrame({
-                    "bid_price_1": b_p[:min_len],
-                    "bid_volume_1": b_v[:min_len],
-                    "ask_price_1": a_p[:min_len],
-                    "ask_volume_1": a_v[:min_len]
-                })
-                ofi_df = calculate_ofi(quotes_df)
-                if "ofi" in ofi_df.columns and len(ofi_df) > 0:
-                    latest_ofi = float(ofi_df["ofi"][-1])
-                if "cum_ofi" in ofi_df.columns and len(ofi_df) > 0:
-                    cum_ofi = float(ofi_df["cum_ofi"][-1])
-    except Exception as e:
-        logger.warning("OFI_UNAVAILABLE symbol=%s error=%s", clean_code, e)
-        latest_ofi = None
-        cum_ofi = None
+        if not is_trusted_book_snapshot(snap):
+            return result
+        if snap.get("code") != code:
+            raise ValueError("Book symbol mismatch")
+        bid, ask = snap["bids"][0], snap["asks"][0]
+        top = {
+            "timestamp_ms": snap.get("timestamp_ms"), "bid_price_1": bid["price"],
+            "bid_volume_1": bid["lots"], "ask_price_1": ask["price"], "ask_volume_1": ask["lots"],
+        }
+        validate_top(top)
+        bq, aq = int(bid["lots"]), int(ask["lots"])
+        stamp = top["timestamp_ms"]
+        if type(stamp) is not int or stamp <= 0:
+            raise ValueError("Missing quote time")
+        result.update(top_imbalance=(bq-aq)/(bq+aq), best_bid_lots=bq, best_ask_lots=aq,
+                      timestamp_ms=stamp, ofi_reason="NEED_NEXT_QUOTE")
+        history = snap.get("best_quotes", [])
+        if not isinstance(history, list) or len(history) > MAX_SAMPLES:
+            raise ValueError("Invalid quote history")
+        if history and any(history[-1][key] != value for key, value in top.items()):
+            raise ValueError("Last observation differs from current top of book")
+        flow = observed_flow(history)
+        if flow["ofi"] is not None:
+            result.update(**flow, latest_ofi=flow["ofi"], ofi_available=True, ofi_reason=None)
+    except (OSError, AttributeError, TypeError, ValueError, LookupError, OverflowError) as exc:
+        logger.warning("OFI_UNAVAILABLE symbol=%s error=%s", code, exc)
+        result["ofi_reason"] = "INVALID_OBSERVATIONS"
+    return result
 
-    ofi_text = f"{latest_ofi:+.0f}" if latest_ofi is not None else "N/A"
+
+def get_microstructure_factor_suite(symbol: str) -> dict:
+    """Public snapshots and daily bars cannot establish tick metrics."""
+    match = re.fullmatch(r"([A-Z0-9]{4,6})(?:\.TWO?)?", str(symbol).strip().upper())
+    if not match:
+        return {"status": "error", "message": "INVALID_SYMBOL"}
+    code = match.group(1)
+    try:
+        daily = _daily_summary(code)
+    except (OSError, AttributeError, TypeError, ValueError, LookupError, OverflowError) as exc:
+        logger.warning("DAILY_HISTORY_UNAVAILABLE symbol=%s error=%s", code, exc)
+        daily = None
+    book = _book_summary(code)
+    flow = book["latest_ofi"]
+    label = f"{flow:+.0f} lots" if flow is not None else "N/A"
+    available = daily is not None or book["top_imbalance"] is not None
     return {
-        "status": "success",
-        "symbol": clean_code,
-        "latest_price": c,
-        "vpin": vpin_res["current_vpin"],
-        "toxicity_regime": vpin_res["toxicity_regime"],
-        "is_toxic_alert": vpin_res["is_toxic_alert"],
-        "latest_ofi": latest_ofi,
-        "cum_ofi": cum_ofi,
-        "ofi_available": latest_ofi is not None,
-        "ofi_data_quality": ofi_provenance,
-        "rejected_sources": rejected_sources,
-        "two_scale_realized_vol": tsrv_vol,
-        "comment": f"知情交易毒性 VPIN: {vpin_res['current_vpin']:.3f} ({vpin_res['toxicity_regime']})；訂單流失衡 OFI: {ofi_text} ({ofi_provenance})；去噪波動率: {tsrv_vol:.2%}"
+        "status": "success" if available else "error", "symbol": code,
+        **({} if available else {"message": "DATA_UNAVAILABLE"}),
+        "daily": daily, "latest_price": daily["observations"][-1]["close"] if daily else None,
+        "latest_price_basis": "reported_close" if daily else None,
+        "vpin": None, "vpin_reason": "NO_EXECUTION_STREAM", "toxicity_regime": "UNAVAILABLE",
+        "is_toxic_alert": None, "two_scale_realized_vol": None, "tsrv_reason": "NO_INTRADAY_GRID",
+        **book, "comment": f"OFI: {label} · VPIN: N/A · TSRV: N/A",
     }

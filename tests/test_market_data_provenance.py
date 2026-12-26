@@ -108,8 +108,14 @@ def test_simulated_book_cannot_supply_odd_lot_price(monkeypatch, kline, caplog):
 
 
 def test_live_book_still_produces_ofi_and_odd_lot_numbers(monkeypatch, kline):
-    _use_book(monkeypatch, "LIVE")
+    snap = _use_book(monkeypatch, "LIVE")
+    snap.update(timestamp_ms=10000, best_quotes=[
+        dict(timestamp_ms=5000, bid_price_1=612, bid_volume_1=70, ask_price_1=613, ask_volume_1=110),
+        dict(timestamp_ms=10000, bid_price_1=612, bid_volume_1=100, ask_price_1=613, ask_volume_1=120),
+    ])
     ofi = get_microstructure_factor_suite("2330")
+    assert ofi["latest_ofi"] == ofi["cum_ofi"] == 20.0
+    assert ofi["ofi_intervals"] == 1
     assert ofi["ofi_available"] is True
     assert ofi["ofi_data_quality"] == "LIVE"
     assert isinstance(ofi["latest_ofi"], float)

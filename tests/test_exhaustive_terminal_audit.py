@@ -673,3 +673,76 @@ def test_depth_reconnect_ignores_replay_wrong_stream_old_quotes_and_previous_sub
     desk.evaluate(push, _public_depth(14))
     expect(desk.locator(".dom-row")).to_have_count(0)
     assert desk.evaluate("window.fallbackSource.closed")
+
+
+@pytest.mark.parametrize("lang,width", [("en", 320), ("zh-TW", 1440)])
+def test_volatility_panel_is_dated_reproducible_and_clears_on_symbol_change(desk, lang, width):
+    import csv
+    import math
+    from statistics import stdev
+
+    desk.set_viewport_size({"width": width, "height": 824})
+    open_desk(desk, lang)
+    if width < 1024:
+        desk.locator('.desk-nav [data-tile="tile2"]').click()
+    activate(desk, "Vpin")
+    root = desk.locator("#activityPanel")
+    expect(root).to_have_attribute("data-symbol", "2330")
+    expect(root.locator(".hv-figures strong")).to_have_text(["53.87%", "42.13%", "0.55×"])
+    expect(root.locator(".vp-readout")).to_contain_text("17,854,161")
+    expect(root.locator(".hv-flow")).to_contain_text("consecutive" if lang == "en" else "連續")
+    expect(root).not_to_contain_text("HIGH_TOXICITY")
+    expect(root.locator(".hv-volume i")).to_have_count(21)
+    slider = root.get_by_role("slider")
+    slider.press("Home")
+    expect(slider).to_have_attribute("aria-valuetext", re.compile("2026-11-23"))
+    expect(root.locator(".vp-readout")).to_have_attribute("data-date", "2026-11-23")
+    slider.press("End")
+    expect(root.locator(".vp-readout")).to_have_attribute("data-date", "2026-12-21")
+    root.locator("summary").press("Enter")
+    expect(root.locator("details p")).to_contain_text("√252")
+    assert root.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    with desk.expect_download() as save:
+        root.locator(".vp-download").click()
+    assert save.value.suggested_filename == "2330_volatility_2026-12-21.csv"
+    with save.value.path().open(encoding="utf-8-sig") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 81 and rows[0]["return_fraction"] == ""
+    for n in (20, 60):
+        closes = [float(row["close"]) for row in rows[-n-1:]]
+        value = stdev(math.log(b / a) for a, b in zip(closes, closes[1:])) * math.sqrt(252)
+        assert float(rows[-1][f"volatility_{n}"]) == pytest.approx(value)
+    cmd = desk.locator("#cmdInput")
+    cmd.fill("0050 HV")
+    cmd.press("Enter")
+    expect(root).to_have_attribute("data-symbol", "0050")
+    expect(root.locator(".vp-readout")).to_have_attribute("data-date", "2026-12-18")
+    expect(root).not_to_contain_text("17,854,161")
+    desk.route("**/api/terminal/factors/microstructure/2454*", lambda route: route.fulfill(
+        json={"status": "DATA_UNAVAILABLE", "reason": "NO_DAILY_OR_BOOK"}))
+    cmd.fill("2454 OFI")
+    cmd.press("Enter")
+    expect(desk.locator("#panelVpinView")).to_have_attribute("data-panel-state", "unavailable")
+    expect(root.locator(".vp-download")).to_have_count(0)
+    expect(root.locator(".hv-figures")).to_have_count(0)
+
+
+def test_volatility_panel_distinguishes_zero_flow_and_static_depth(desk):
+    open_desk(desk)
+    sample = dict(status="success", symbol="2330", daily=None, ofi_data_quality="LIVE",
+                  best_bid_lots=90, best_ask_lots=30, top_imbalance=0.5, timestamp_ms=1798082100000,
+                  ofi_available=True, ofi_basis="sampled_best_quotes", ofi_unit="lots",
+                  latest_ofi=0, cum_ofi=-15, ofi_intervals=3)
+    desk.route("**/api/terminal/factors/microstructure/2330*", lambda route: route.fulfill(json=sample))
+    activate(desk, "Vpin")
+    panel = desk.locator("#activityPanel")
+    expect(panel).to_contain_text("Top imbalance +50.00%")
+    expect(panel).to_contain_text("Latest OFI 0 lots")
+    expect(panel).to_contain_text("Total -15 lots")
+    expect(panel.locator(".vp-download")).to_have_count(0)
+    activate(desk, "Whales")
+    sample.update(ofi_available=False, latest_ofi=None, cum_ofi=None, ofi_intervals=0)
+    activate(desk, "Vpin")
+    expect(panel).to_contain_text("consecutive")
+    expect(panel).not_to_contain_text("-15 lots")
+    expect(panel).to_contain_text("Top imbalance +50.00%")

@@ -298,5 +298,179 @@
     draw();
   }
 
-  window.QuantosVolume = Object.freeze({clear, daily, heatmap});
+  const pct = value => Number.isFinite(value) ? number(value * 100, 2) + "%" : "—";
+  const sign = v => v > 0 ? "+" : "";
+
+  function volatilityHistory(root, daily, symbol, t) {
+    const bars = daily.observations;
+    const keys = ["time", "open", "high", "low", "close", "volume", "return_fraction", "range_fraction",
+      "volatility_20", "volatility_60", "prior_median_shares_20", "relative_volume"];
+    if (!Array.isArray(bars) || !bars.length || bars.length > 81 || daily.volume_unit !== "shares" ||
+        daily.price_basis !== "reported_close" || daily.annual_sessions !== 252 ||
+        daily.as_of !== bars.at(-1)?.time || !bars.every((b, i) =>
+          day(b.time) && (!i || b.time > bars[i-1].time) && Number.isSafeInteger(b.volume) &&
+          [b.open, b.high, b.low, b.close, b.volume].every(positive) &&
+          b.low <= Math.min(b.open, b.close) && Math.max(b.open, b.close) <= b.high &&
+          keys.slice(6).every((key, j) => i < [1, 1, 20, 60, 20, 20][j] ? b[key] === null :
+            Number.isFinite(b[key]) && (j === 0 || b[key] >= 0)))) {
+      throw new Error("INVALID_DAILY_VOLATILITY");
+    }
+    const csv = () => [
+      ["date", "open", "high", "low", "close", "volume_shares", ...keys.slice(6)],
+      ...bars.map(bar => keys.map(key => bar[key] ?? ""))
+    ];
+    heading(root, symbol, symbol + t(" · 年化波動率", " · Annualized volatility"), "volatility_" + daily.as_of, csv, t);
+    const figures = node("div", "hv-figures");
+    const readings = [t("20 日", "20 days"), t("60 日", "60 days"), t("相對成交量", "Rel. volume")].map(label => {
+      const tile = node("div");
+      const bold = node("strong");
+      tile.append(node("span", "", label), bold);
+      figures.append(tile);
+      return bold;
+    });
+    root.append(figures);
+
+    const rows = bars.slice(-21);
+    const readout = node("div", "vp-readout");
+    const select = i => {
+      const b = rows[i];
+      readings[0].textContent = pct(b.volatility_20);
+      readings[1].textContent = pct(b.volatility_60);
+      readings[2].textContent = b.relative_volume !== null ? number(b.relative_volume, 2) + "×" : "—";
+      readout.dataset.date = b.time;
+      const change = b.return_fraction === null ? "" : sign(b.return_fraction) + pct(b.return_fraction);
+      readout.replaceChildren(
+        node("strong", "", b.time),
+        node("span", "", t("收盤 ", "Close ") + price(b.close) + " " + change),
+        node("span", "", t("振幅 ", "Range ") + pct(b.range_fraction)),
+        node("span", "", number(b.volume, 0) + t(" 股", " shares")),
+      );
+      if (b.prior_median_shares_20 !== null) readout.append(node("span", "",
+        t("前 20 日中位數 ", "Prior 20-day median ") + number(b.prior_median_shares_20, 0, 1) + t(" 股", " shares")));
+    };
+    select(rows.length - 1);
+    if (bars.length >= 22) {
+      const chart = node("div", "hv-graph");
+      const plot = node("div", "hv-plot");
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 100 100");
+      svg.setAttribute("preserveAspectRatio", "none");
+      svg.setAttribute("aria-hidden", "true");
+      plot.append(svg);
+      const lines = [["volatility_20", "#53ded6"], ["volatility_60", "#c1acff"]];
+      const values = lines.flatMap(([key]) => rows.map(b => b[key]).filter(Number.isFinite));
+      const margin = Math.max(0.01, (Math.max(...values) - Math.min(...values)) * 0.12);
+      const high = Math.ceil((Math.max(...values) + margin) * 100) / 100;
+      const low = Math.max(0, Math.floor((Math.min(...values) - margin) * 100) / 100);
+      const y = n => 100 * (high - n) / (high - low);
+      const x = i => i * 100 / (rows.length - 1);
+      const draw = (points, color, weight) => {
+        const path = document.createElementNS(svg.namespaceURI, "polyline");
+        path.setAttribute("fill", "none");
+        path.setAttribute("points", points);
+        path.setAttribute("stroke", color);
+        path.setAttribute("stroke-width", weight);
+        path.setAttribute("vector-effect", "non-scaling-stroke");
+        svg.append(path);
+      };
+      const scale = node("div", "hv-y");
+      for (const v of [high, (high + low) / 2, low]) {
+        draw("0," + y(v) + " 100," + y(v), "#263951", "1");
+        scale.append(node("span", "", number(100 * v, 0, 1) + "%"));
+      }
+      const marker = node("div", "hv-marker");
+      lines.forEach(([key, color]) => {
+        draw(rows.map((b, i) => b[key] === null ? "" : x(i) + "," + y(b[key])).join(" "), color, "2");
+        const dot = node("i");
+        dot.style.background = color;
+        marker.append(dot);
+      });
+      const volume = node("div", "hv-volume");
+      const maxRatio = Math.max(1.2, ...rows.map(b => b.relative_volume ?? 0));
+      volume.setAttribute("aria-hidden", "true");
+      const columns = rows.map((b, i) => {
+        const col = node("i");
+        col.style.left = x(i) + "%";
+        col.hidden = b.relative_volume === null;
+        col.style.height = (b.relative_volume ?? 0) / maxRatio * 100 + "%";
+        volume.append(col);
+        return col;
+      });
+      const baseline = node("span", "", "1.0×");
+      baseline.style.bottom = 100 / maxRatio + "%";
+      volume.append(baseline);
+
+      const input = node("input");
+      Object.assign(input, {type: "range", min: 0, max: rows.length - 1, step: 1, value: rows.length - 1});
+      input.setAttribute("aria-label", t("查詢交易日", "Inspect session"));
+      input.oninput = () => {
+        const i = Number(input.value);
+        select(i);
+        marker.style.left = x(i) + "%";
+        columns.forEach((col, j) => col.toggleAttribute("data-current", i === j));
+        lines.forEach(([key], j) => {
+          const value = rows[i][key];
+          marker.children[j].hidden = value === null;
+          if (value !== null) marker.children[j].style.top = y(value) + "%";
+        });
+        input.setAttribute("aria-valuetext", rows[i].time + " · " +
+          Array.from(figures.children, tile => tile.firstChild.textContent + " " + tile.lastChild.textContent).join(" · "));
+      };
+      input.oninput();
+      plot.append(scale, marker);
+      chart.append(plot, volume, input);
+      const axis = node("div", "hv-x");
+      for (const i of [0, Math.floor(rows.length/2), rows.length-1]) {
+        axis.append(node("span", "", rows[i].time.slice(5)));
+      }
+      root.append(chart, axis);
+    }
+    const notes = node("details", "vp-note");
+    notes.append(node("summary", "", t("計算方式與資料範圍", "Method and coverage")), node("p", "", t(
+      "波動率採未還原收盤對數報酬的樣本標準差 × √252，除權息會影響數值。振幅為最高與最低的價差除以前次收盤。相對成交量以先前 20 個有成交日的股數中位數為基準。樣本不足時留空。",
+      "Volatility is the sample SD of log returns × √252. Unadjusted closes include the effects of corporate actions. Range divides the high–low spread by the previous close. Volume is relative to the prior 20 traded days’ median. A dash means insufficient data."
+    )), node("span", "", "CSV · " + bars[0].time + " – " + daily.as_of));
+    root.append(readout);
+    if (bars.length >= 22) root.append(node("p", "vp-note", t(
+      "拖曳或用方向鍵選日期。虛線標示前 20 日成交量中位數。",
+      "Drag or use arrow keys. The dashed line marks the prior 20-day median volume."
+    )));
+    root.append(notes);
+  }
+
+  function activity(root, data, symbol, t) {
+    if (!data || data.symbol !== symbol) throw new Error("INVALID_ACTIVITY");
+    clear(root);
+    if (data.daily) volatilityHistory(root, data.daily, symbol, t);
+    else root.append(node("p", "vp-note", symbol + t(" · 缺少完整日線", " · Daily data unavailable")));
+    root.dataset.symbol = symbol;
+    const valid = data.ofi_data_quality === "LIVE" && Number.isSafeInteger(data.timestamp_ms) &&
+      data.timestamp_ms > 0 && data.timestamp_ms < 8640000000000000 &&
+      Number.isFinite(data.top_imbalance) && Math.abs(data.top_imbalance) <= 1 &&
+      [data.best_bid_lots, data.best_ask_lots].every(n => positive(n) && Number.isSafeInteger(n));
+    const hasFlow = valid && data.ofi_available === true && data.ofi_unit === "lots" &&
+      data.ofi_basis === "sampled_best_quotes" && Number.isSafeInteger(data.latest_ofi) &&
+      Number.isSafeInteger(data.cum_ofi) && Number.isInteger(data.ofi_intervals) &&
+      data.ofi_intervals > 0 && data.ofi_intervals < 60;
+    const note = node("div", "hv-flow hv-hint");
+    if (valid) {
+      const stamp = new Date(data.timestamp_ms).toLocaleString("sv-SE", {timeZone: "Asia/Taipei"});
+      note.append(node("div", "", stamp + " TW · " + t("第一檔買賣量差比 ", "Top imbalance ") +
+        sign(data.top_imbalance) + pct(data.top_imbalance) + " · " + data.best_bid_lots + " / " +
+        data.best_ask_lots + t(" 張", " lots")));
+    }
+    if (hasFlow) {
+      note.append(node("div", "", t("最新 OFI ", "Latest OFI ") + sign(data.latest_ofi) + number(data.latest_ofi, 0) +
+        t(" 張 · 累計 ", " lots · Total ") + sign(data.cum_ofi) + number(data.cum_ofi, 0) +
+        t(" 張 · 取樣區間 ", " lots · Intervals ") + data.ofi_intervals));
+    } else {
+      note.append(node("div", "", t("OFI 需要連續兩筆雙邊報價。", "OFI requires consecutive two-sided quotes.")));
+    }
+    root.append(note, node("p", "vp-note", t(
+      "缺少完整逐筆成交與等時間隔盤中價格，無法計算 VPIN 與 TSRV。",
+      "VPIN needs an execution stream and TSRV needs evenly spaced intraday prices. Neither is supplied here."
+    )));
+  }
+
+  window.QuantosVolume = Object.freeze({clear, daily, heatmap, activity});
 })();
