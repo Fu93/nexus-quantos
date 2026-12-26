@@ -263,7 +263,7 @@ def _apply_dividend_adjust(df_x):
     try:
         if df_x is None or len(df_x) == 0:
             return df_x
-        # 除權息還原至少需要 open/close（跳空偵測）；max/min 以 high/low 兼容
+        # 僅處理有完整價量欄位的個股。max/min 以 high/low 兼容。
         cols = set(df_x.columns)
         if not {"open", "close"}.issubset(cols):
             return df_x
@@ -431,7 +431,7 @@ def get_price_cached(stock_id, lookback_days=400, offline=False):
     final_df = merged[merged["date"] >= pd.to_datetime(full_start)].reset_index(drop=True)
 
     # 在回傳前，進行股價還原 (防止 ATR 等波動率指標被除權息假跳空污染)
-    # TODO: 串接 FinMind TaiwanStockDividendResult 獲取真實除權息表，目前暫時傳入 None 依賴預設邏輯
+    # 缺少事件表時保留價量原值，避免用尚未發生的跳空回寫歷史。
     # 2026-10-03 (debug): 統一改用 _apply_dividend_adjust — 舊碼直呼 adjust_price_for_dividends，
     # 對 close-only 快取（如 TAIEX）在增量更新路徑仍會 KeyError('open') 崩潰。
     final_df = _apply_dividend_adjust(final_df)
