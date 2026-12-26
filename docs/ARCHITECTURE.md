@@ -38,7 +38,7 @@ flowchart TB
 
     subgraph UI["frontend/ (Dual Zero-CDN Presentation Surfaces)"]
         TERM["terminal.html + terminal_fdc3.js\n4-Tile Bloomberg Workspace (BL/HRP · SHA-256 Audit · MarketSpec)"]
-        SPA["frontend/app/\nReact 19 · TS 5.8 · Vite 6 · ECharts 5 · Zod 4 · Vitest · Full ?lang=en i18n"]
+        SPA["frontend/app/\nReact 19 · TS 5.8 · Vite 6 · ECharts 5 · Zod 4 · Vitest · EN and zh-TW"]
     end
 
     Core --> API
@@ -61,9 +61,20 @@ flowchart TB
 
 ---
 
-## 4. Presentation Layer & Zero-Install Showcase
+## 4. Historical replay and presentation
 
-- **Zero-Install GitHub Pages Showcase**: `https://fu93.github.io/nexus-quantos/` (`docs/site/`) — interactive offline TradingView v5.2 HTML5 chart (`2330`), visual benchmark tearsheet, and architectural walkthrough with zero server setup.
-- **Primary Interactive Terminal**: `/terminal` (`frontend/terminal.html` + `frontend/terminal_fdc3.js`) — offline-capable, zero-CDN 4-tile institutional workspace with pinned `[POP]`/`[MAX]` controls, Taipei (`TST`) clock, live BL/HRP side-by-side optimizer, SHA-256 OMS audit strip, and global `MarketSpec` friction quotes.
-- **Primary Modern SPA**: `/` (`frontend/app/` built to `frontend/dist/`) — Zero-CDN React 19 Command Center with 6 consolidated hubs (`Overview`, `Signals`, `2K Chart Studio`, `Execution & Allocation`, `Performance & Research` [4 sub-tabs], `System Ops` [2 sub-tabs]), full bilingual `[EN / 繁中]` (`?lang=en`), dark/light WCAG themes, and Vitest contract coverage.
-- **Compiled Report**: `/decision` (`tools/build_decision_dashboard.py`) — static decision matrix & 2K chart report.
+The [demo command](../scripts/seed_demo_snapshot.py) builds one session in a private directory. It stages only the selected source modules, web assets and bundled observations. The scanner calls the strategy facade with a date cutoff. Each candidate records the first rule that decided its outcome. Each closing session stores its cash, holdings and equity independently of exit events.
+
+| Surface | Input | What it shows |
+|---|---|---|
+| [Overview](../frontend/app/src/pages/Overview.tsx) | `demo_equity` joined by date to TAIEX | Common closing dates and an export of the rebased series |
+| [Historical decisions](../frontend/app/src/components/DecisionReview.tsx) | `demo_decisions`, `demo_equity`, `demo_fills` and `trade_records` | Candidate outcomes, session coverage, net P&L and links to the exit ledger |
+| [Chart Studio](../frontend/app/src/pages/ChartStudio.tsx) | Traded sessions, benchmark closes and a research card matched to the last observation | The price history can extend beyond the signal date. A research level is separate from a fill. |
+| [Guided paper ticket](../frontend/terminal.html) | `/api/terminal/paper-quote/{code}` and the session's paper broker | Verified close, reference price, remaining buy capacity, receipts and the paper journal |
+| [Static replay](site/index.html) | [Recorded case](site/case.js), two language variants of the chart and local screenshots | Selected historical data and recorded examples. No API or brokerage connection is required. |
+
+The [equity service](../api/services/equity_service.py) validates the run before exposing it. Exported tables include a run ID. For a candidate-to-exit match, also use the symbol and signal date. Several partial exits can belong to one position.
+
+The sample index file has dates and closes only. Benchmark returns can use these closes. The separate [position sizing module](../core/regime_sizing_engine.py) requires index highs and lows for average true range. Its missing-history warning in offline chart generation reflects that limitation. No missing high or low is inferred from the close.
+
+The React app and guided paper ticket support English and Traditional Chinese. The rest of the four-panel terminal is primarily in Chinese. See [operations](OPERATIONS.md) for the build and workspace boundaries.

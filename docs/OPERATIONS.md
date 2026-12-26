@@ -1,64 +1,56 @@
-# Nexus QuantOS v2.2.0 — Operations & Deployment Guide
+# Nexus QuantOS operations
 
-## 1. Zero-Install Interactive Preview
+## 1. Pick the right entry point
 
-Before installing anything locally, explore the live static showcase published on GitHub Pages:
-- **GitHub Pages Flagship Showcase**: `https://fu93.github.io/nexus-quantos/` (embedded 100% offline TradingView v5.2 interactive chart + visual benchmark tearsheet)
-- **Google Colab 7-Pillar Tour**: `examples/nexus_quantos_tour.ipynb`
+| Goal | Command or file | Where state lives |
+|---|---|---|
+| Inspect the case without dependencies | [GitHub Pages](https://fu93.github.io/nexus-quantos/) or open `docs/site/index.html` in a checkout | Static observations and recorded paper outcomes in `docs/site/case.js` |
+| Try the dashboard and paper broker | `quantos demo` | A private temporary session with its own database and in-memory paper account |
+| Reproduce the five-stock stress test | `python examples/quickstart_flagship_tour.py --output-dir reports` | Temporary input workspace. PNG and HTML go to the chosen output directory. |
+| Run with your own input data | `quantos serve --host 127.0.0.1 --port 8501` | Your configured workspace. Missing data can make features unavailable. |
 
----
-
-## 2. Local Development
+The [quick start](../README.md#quick-start) covers a fresh clone on macOS, Linux and Windows. Run the commands below from the repository root in the same Python environment. To change the dashboard, rebuild the React app and restart the demo so its temporary copy includes the new frontend.
 
 ```bash
-python -m venv .venv
-# Windows PowerShell: .venv\Scripts\Activate.ps1  |  macOS/Linux: source .venv/bin/activate
-pip install -e ".[web,dev]"
-
-# Verify all 7 institutional pillars offline (no server or DB required)
-python examples/quickstart_flagship_tour.py
-
-# Required on a fresh clone (frontend/dist is gitignored): test & build React 19 SPA
-cd frontend/app && npm ci && npm test && npm run build && cd ../..
-
-# Start API + 4-Tile Terminal + React 19 SPA on port 8501 (matches Docker)
-quantos serve --host 127.0.0.1 --port 8501
-# Or directly:
-python main.py serve --host 127.0.0.1 --port 8501
-
-# Standalone institutional CLI utilities
-quantos friction --market LSE --side BUY --price 25 --shares 4000
-quantos hrp --symbols 2330,2454,2317,2382 --days 120 --max-weight 0.30
-quantos oms-audit
+npm --prefix frontend/app ci
+npm --prefix frontend/app test
+npm --prefix frontend/app run build
+quantos demo --host 127.0.0.1 --port 8501
 ```
 
----
+Open [Overview](http://127.0.0.1:8501/?lang=en). Press Ctrl+C to stop. Everyone using the same demo server shares one simulated account. Start separate local instances on different ports for independent trials. A hard kill or power loss can leave a directory named `quantos-demo-*` under the system temporary directory. A new launch creates its own directory and does not reuse the old paper account.
 
-## 3. Docker Compose Deployment
+## 2. Optional preparation for repeated demos
+
+On a fresh clone, `quantos demo` runs the scanner and backtest before opening the HTTP port. You can precompute them once. Stop the running demo before switching inputs.
 
 ```bash
-# Set a strong API token first (fail-closed: compose refuses startup without QUANTOS_API_TOKEN)
-# macOS / Linux:
-export QUANTOS_API_TOKEN="your-secret-token"
-# Windows PowerShell:
-# $env:QUANTOS_API_TOKEN = "your-secret-token"
+python scripts/seed_demo_snapshot.py --dry-run
+python scripts/seed_demo_snapshot.py
+quantos demo
+```
 
-# Clean fail-closed production server (persists strategy.db inside quantos-data volume)
-docker compose up --build quantos-web
+The seeder writes under `data/quantos-demo/`. Each launch verifies the manifest and copies the prepared bundle into a new session. A prepared bundle retains its original run ID. Regenerate it after changing the scanner, cost model or fixtures. Run `python scripts/seed_demo_snapshot.py --clean --dry-run` to inspect the exact managed paths. Remove a verified bundle only when intended with `python scripts/seed_demo_snapshot.py --clean`. A missing ownership record, unexpected file, modified hash or symbolic link stops cleanup. Inspect and preserve any unknown files before trying again. A `--bars-only` bundle is insufficient to serve the dashboard.
 
-# OR one-command pre-seeded Demo Snapshot server (12 real TWSE stocks + TAIEX)
+The demo uses a private `QUANT_HOME`, strategy DB and paper journal settings. It disables Python network lookups and outbound socket connections for the replay and blocks pipeline jobs. These controls are application-level checks. Use container isolation if you require an operating system boundary. The browser talks to the local HTTP service.
+
+### Publishing the static case
+
+Run `python scripts/export_demo_case.py --check` to recompute the historical decision, common closes and all paper scenarios without replacing published data. To intentionally refresh the case, run `python scripts/export_demo_case.py`, review the changes in `docs/site/` and check the screenshots and both READMEs against the new output. Test the offline page from the checkout. The [Pages workflow](../.github/workflows/pages.yml) stages the site and PNG assets from `docs/assets/` after a matching change lands on `main`.
+
+## 3. Docker Compose
+
+Set `QUANTOS_API_TOKEN` to a fresh secret in the shell running Compose. The container binds internally to `0.0.0.0` and the published port is restricted to the local machine. Choose one profile at a time because both use host port 8501.
+
+```bash
 docker compose --profile demo up --build quantos-demo
 ```
 
-- **4-Tile Bloomberg Terminal**: `http://127.0.0.1:8501/terminal?token=your-secret-token`
-- **React 19 Command Center**: `http://127.0.0.1:8501/?token=your-secret-token` (English UI: `&lang=en`)
-- **Liveness Probe (Unauthenticated)**: `http://127.0.0.1:8501/health` (returns lightweight `{"status": "ok", "version": "2.2.0"}` for container healthchecks)
-- **Full Diagnostics (Authenticated)**: `http://127.0.0.1:8501/api/health` (requires `X-API-Token` when `QUANTOS_API_TOKEN` is set; reports `ml_model_provenance`, `data_health`, `pytest`, and `schedules`)
-- **Container Hardening**: Runs under `tini` PID 1 as non-root `quantos` (UID `10001`), read-only root-owned `/app` code & `/opt/venv` (writable only on `/app/data`, `/app/logs`, `/app/reports`, `/app/price_cache`), `cap_drop: [ALL]`, and `no-new-privileges:true`
-- **Scheduled Daily Scan Profile**: `docker compose --profile cron up --build daily-scan` (`docker/daily_cron.sh` propagates non-zero exit codes fail-closed on scan or backup failure)
-- **Container CLI**: `docker run --rm nexus-quantos:local quantos --help`
+Open [the dashboard](http://127.0.0.1:8501/) and enter the token in the authentication dialog. It is stored in this browser's local storage for the origin. Keep tokens out of links and screenshots. On a shared computer, clear the site's storage after use. The regular service starts with `docker compose up --build quantos-web` and keeps `strategy.db` in the `quantos-data` volume. The demo starts from its bundled inputs.
 
----
+- `/health` is an unauthenticated liveness probe. `/api/health` requires `X-API-Token` when the token is set.
+- The image uses `tini` and runs the service as UID `10001`. Code lives under `/app` and dependencies under `/opt/venv`.
+- Inspect the CLI with `docker run --rm nexus-quantos:local quantos --help`. The separate `cron` profile operates on regular data.
 
 ## 4. Environment Variables
 

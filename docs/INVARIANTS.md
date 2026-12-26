@@ -1,6 +1,20 @@
-# Nexus QuantOS v2.0.0 — Quantitative & Engineering Invariants
+# Quantitative and engineering invariants
 
-Every core invariant below is enforced by automated pytest, property-fuzzing, Vitest, Ruff, and static ratchet suites rather than documentation alone.
+## Historical replay
+
+| Check | Expected behavior | Regression tests |
+|---|---|---|
+| Account isolation | Only an intact, managed demo directory can be removed. A serving session uses its own copy and waits for the server to stop before cleanup. | [Workspace](../tests/test_demo_workspace.py) |
+| Execution timing | Next-open sizing uses information through the signal date. A later volume shock cannot change an earlier opening fill. Candidates compete for available capital in a deterministic order. | [Execution](../tests/test_point_in_time_execution.py) · [Price history](../tests/test_causal_history.py) |
+| Daily NAV | Cash plus marked holdings equals total equity. Join dates before rebasing the two series. Report an empty scan separately from an unscheduled date. | [Equity and decisions](../tests/test_equity_service.py) |
+| Cost accounting | Allocate entry charges once across partial exits. Match realized net P&L to the cash change in cents when flat. | [Execution](../tests/test_point_in_time_execution.py) · [Stress test](../tests/test_benchmark_fixture.py) |
+| Paper orders | Use the last two verified closes. For ordinary shares, round each band limit inward to a legal tick. An in-band limit still needs to cross the close. Sizing must not create orders. | [Ticket](../tests/test_paper_ticket.py) |
+| Allocation | Intersect close dates before calculating returns. Keep residual cash when the individual and sector limits prevent full investment. Identify every requested symbol without enough data. | [Portfolio](../tests/test_portfolio_evidence.py) |
+| Charts and publication | Drop non-traded sessions. Keep observation dates with values. Rebuild the decision, common closes and paper scenarios from the bundled data. | [Charts](../tests/test_chart_observations.py) · [Published case](../tests/test_published_case.py) |
+
+Use [the operations guide](OPERATIONS.md) to reproduce the case. The replay uses a selected sample and unadjusted traded prices. It does not model intraday queues or verify the original source of each upstream observation.
+
+## General contracts
 
 | Domain | Invariant | Authoritative Module(s) | Enforcing Test Suite(s) |
 |---|---|---|---|
