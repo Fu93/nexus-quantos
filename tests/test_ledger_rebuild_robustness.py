@@ -6,10 +6,9 @@ taiwan_strategy/risk/portfolio_accounting.py reconstruct_portfolio_ledger：
 - 無真實進場價（entry NULL＋無快取）曾以 100.0 幻想價格建倉，
   並把幻想數量寫回 trade_records。
 """
-import sqlite3
-
 import pandas as pd
 
+from core.db_helper import db_session
 from taiwan_strategy.risk.portfolio_accounting import reconstruct_portfolio_ledger
 
 
@@ -21,21 +20,19 @@ def _setup(tmp_path, trades):
     pd.DataFrame({"date": dates, "close": [100.0, 101.0, 102.0]}).to_csv(
         tmp_path / "price_cache" / "AAA.csv", index=False)
     db = str(tmp_path / "t.db")
-    con = sqlite3.connect(db)
-    con.execute("CREATE TABLE trade_records (id INTEGER PRIMARY KEY, date TEXT, stock_id TEXT,"
-                " short REAL, mid REAL, long REAL, entry_price REAL, atr_at_entry REAL,"
-                " stop_multiplier REAL, max_hold_days INTEGER, confidence_effective REAL,"
-                " confidence REAL, quantity REAL, position_value REAL, risk_budget REAL,"
-                " exit_date TEXT, exit_price REAL)")
-    con.execute("CREATE TABLE portfolio_equity (date TEXT PRIMARY KEY, cash REAL,"
-                " market_value REAL, total_equity REAL, drawdown_pct REAL)")
-    for i, t in enumerate(trades):
-        con.execute(
-            "INSERT INTO trade_records (date, stock_id, short, mid, long, entry_price,"
-            " atr_at_entry, stop_multiplier, max_hold_days, confidence_effective)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?)", (t + (70.0,))[:10])
-    con.commit()
-    con.close()
+    with db_session(db) as con:
+        con.execute("CREATE TABLE trade_records (id INTEGER PRIMARY KEY, date TEXT, stock_id TEXT,"
+                    " short REAL, mid REAL, long REAL, entry_price REAL, atr_at_entry REAL,"
+                    " stop_multiplier REAL, max_hold_days INTEGER, confidence_effective REAL,"
+                    " confidence REAL, quantity REAL, position_value REAL, risk_budget REAL,"
+                    " exit_date TEXT, exit_price REAL)")
+        con.execute("CREATE TABLE portfolio_equity (date TEXT PRIMARY KEY, cash REAL,"
+                    " market_value REAL, total_equity REAL, drawdown_pct REAL)")
+        for i, t in enumerate(trades):
+            con.execute(
+                "INSERT INTO trade_records (date, stock_id, short, mid, long, entry_price,"
+                " atr_at_entry, stop_multiplier, max_hold_days, confidence_effective)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)", (t + (70.0,))[:10])
     return db
 
 
@@ -55,7 +52,7 @@ def test_no_price_means_no_fantasy_position(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     out = reconstruct_portfolio_ledger(initial_capital=1_000_000, db_file=db)
     assert out["status"] == "success"
-    con = sqlite3.connect(db)
-    row = con.execute(
-        "SELECT quantity, position_value FROM trade_records WHERE stock_id='NODATA'").fetchone()
-    assert row[0] is None and row[1] is None
+    with db_session(db, readonly=True) as con:
+        row = con.execute(
+            "SELECT quantity, position_value FROM trade_records WHERE stock_id='NODATA'").fetchone()
+    assert row == (None, None)
