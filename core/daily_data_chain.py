@@ -278,6 +278,8 @@ def _sync_calendar(log_fn: LogFn = None) -> Dict[str, Any]:
         rep = backfill_calendar_from_market_data(min_coverage=50)
         details["backfill_added"] = len(rep.get("added") or [])
         details["backfill_no_coverage"] = len(rep.get("no_coverage") or [])
+        details["missing_sessions"] = rep.get("missing_sessions", [])
+        details["unexpected_sessions"] = rep.get("unexpected_sessions", [])
     except Exception as exc:
         details["backfill_error"] = f"{type(exc).__name__}:{exc}"
 
@@ -296,7 +298,8 @@ def _sync_calendar(log_fn: LogFn = None) -> Dict[str, Any]:
 
     if log_fn:
         log_fn(f"日曆: 官方校正={'OK' if updated else '沿用既有檔'}, "
-               f"市場回填新增 {details.get('backfill_added', 0)} 個休市日")
+               f"本地日線缺少 {len(details.get('missing_sessions', []))} 個交易日，"
+               f"非交易日紀錄 {len(details.get('unexpected_sessions', []))} 天")
     return _report(
         "calendar", "TWSE holidaySchedule + config/trading_calendar.json",
         expected_tw_date(), expected_tw_date(),

@@ -660,43 +660,23 @@ def cmd_sync(args):
     print("  [執行] [官方 Bulk 打包數據保鮮引擎] 開始執行全市場數據補檔...")
     print("=" * 65)
     t0 = time.time()
-    # 2026-09-30 新增(debug-deep11): 交易日曆先行校正。
-    #   本項必須排在最前 —— 「應有的最新交易日」(_expected_latest_tw_bar_day) 決定
-    #   K 線快取的新鮮度門檻與「盤中價是否可覆寫最後一根」, 日曆錯一格就全盤連鎖失準。
-    #   實測 2026-09-28 (孔子誕辰/教師節, 官方有列) 曾被誤判為交易日, 而全市場 494 檔
-    #   都沒有那根 K 棒。update_calendar_from_twse 過去因民國日期長度檢查寫錯而從未成功過。
     if args.type in ("all", "calendar"):
-        print("▶ 正在執行官方交易日曆同步 (TWSE holidaySchedule)...")
+        from datetime import date as calendar_date
+        from core.trading_calendar import update_calendar_from_twse, backfill_calendar_from_market_data
         try:
-            from core.trading_calendar import update_calendar_from_twse
-            if update_calendar_from_twse():
-                print("  [OK] 完成: 交易日曆已自 TWSE 校正")
+            year = calendar_date.fromisoformat(args.date).year if args.date else None
+            if update_calendar_from_twse(year):
+                print(f"  [OK] 已核對證交所{year or '最新'}年表，區分交易日、僅交割日及休市日。")
             else:
-                _fail("  [失敗] 交易日曆同步未成功 (端點不可用或回傳空集合), 沿用既有設定檔")
-        except Exception as e:
-            _fail(f"  [失敗] 交易日曆同步失敗: {e}")
-
-        # 2026-09-30 新增: 從全市場 K 線反推歷史休市日。
-        #   TWSE holidaySchedule 只回當期年度 (實測 27 筆全是 115 年=2026),
-        #   故 2016~2025 的休市日官方永遠不給。但 K 線快取有 10 年資料,
-        #   實測 2025-10-24 有 491/496 檔缺 K 線、2025-12-25 缺 493 檔,
-        #   is_trading_day() 卻都回 True → 回測憑空多出交易日, 排程整天偏移。
-        #   純本地掃描, 無網路請求。
-        print("▶ 正在從全市場 K 線反推歷史休市日...")
-        try:
-            from core.trading_calendar import backfill_calendar_from_market_data
-            _rep = backfill_calendar_from_market_data(min_coverage=50)
-            if _rep["added"]:
-                print(f"  [OK] 回填 {len(_rep['added'])} 個休市日: "
-                      f"{_rep['added'][:8]}"
-                      f"{' ...' if len(_rep['added']) > 8 else ''}")
-            else:
-                print("  [OK] 無需回填 (休市日已完整)")
-            if _rep["no_coverage"]:
-                print(f"  [注意] 有 {len(_rep['no_coverage'])} 天因涵蓋檔數不足 "
-                      f"而無法判定 (保守略過, 非錯誤)")
-        except Exception as e:
-            _fail(f"  [失敗] 歷史休市日回填失敗: {e}")
+                _fail("  [失敗] 證交所年表無法核對，保留原設定。")
+            check = backfill_calendar_from_market_data()
+            print(f"  [檢查] {check['total_files']} 檔本地日線，缺少 {len(check['missing_sessions'])} 個交易日，"
+                  f"另有 {len(check['unexpected_sessions'])} 個非交易日出現成交紀錄。")
+            for key in ("missing_sessions", "unexpected_sessions"):
+                if check[key]:
+                    print(f"  [待核對] {key} {check[key][:8]}")
+        except (OSError, ValueError) as exc:
+            _fail(f"  [失敗] 交易日曆檢查失敗 {exc}")
     if args.type in ("all", "quote"):
         print("▶ 正在執行全市場每日收盤行情同步 (TWSE MI_INDEX + TPEx Quotes)...")
         res_q = syncer.sync_daily_quotes(args.date)

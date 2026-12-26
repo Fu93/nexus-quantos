@@ -127,27 +127,19 @@ class TestDefaultHolidaySelfAudit(unittest.TestCase):
         self.assertFalse(is_trading_day(datetime.date(2027, 10, 10)))
 
     def test_predicted_years_are_declared(self):
-        """尚未官方公布的年度必須被標記, 不得假裝精確。
-
-        驗證的是「區塊標頭有標明預估」而非每一行都寫 ——
-        2027 區塊的標頭已標 `[預估: 證交所尚未公布, 以官方同步為準]`,
-        部分行另有「(預估)」註記。
-        """
+        """Every fallback year must be either published or explicitly estimated."""
         import re
-        p = os.path.join(BASE_DIR, "core", "trading_calendar.py")
-        src = open(p, encoding="utf-8").read()
-        r = audit_default_holidays()
-        self.assertTrue(r["predicted_years"],
-                        "應宣告哪些年度的休市表是預估值")
-        for year in r["predicted_years"]:
-            # 找該年度的區塊標頭 (含年份的預估標註)
-            m = re.search(r"^.*" + str(year) + r".*預估.*$", src, re.M)
-            self.assertIsNotNone(
-                m, f"{year} 年屬預估年度, 原始碼必須有區塊級的預估標註")
-        # 預估年度的條目數 > 0, 且區塊標註存在
-        predicted_count = sum(1 for d in _DEFAULT_HOLIDAYS
-                              if _parse_date(d).year in r["predicted_years"])
-        self.assertGreater(predicted_count, 0)
+        from core.trading_calendar import _PUBLISHED_FALLBACK_YEARS
+
+        src = (Path(BASE_DIR) / "core" / "trading_calendar.py").read_text(encoding="utf-8")
+        actual = {_parse_date(d).year for d in _DEFAULT_HOLIDAYS}
+        predicted = set(audit_default_holidays()["predicted_years"])
+        self.assertEqual(actual, _PUBLISHED_FALLBACK_YEARS | predicted)
+        self.assertFalse(_PUBLISHED_FALLBACK_YEARS & predicted)
+        self.assertIn(2027, _PUBLISHED_FALLBACK_YEARS)
+        for year in predicted:
+            self.assertRegex(src, re.compile(r"^.*" + str(year) + r".*預估.*$", re.M))
+            self.assertTrue(any(_parse_date(d).year == year for d in _DEFAULT_HOLIDAYS))
 
 
 def _day_comment(day):

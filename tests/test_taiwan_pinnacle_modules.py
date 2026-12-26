@@ -269,8 +269,8 @@ class TestTaiwanMandatoryRecallEngine:
         sched = TaiwanMandatoryRecallEngine.derive_ex_dividend_recall_schedule("2026-07-20")
         assert sched["book_closure_start_date"] == "2026-07-20"
         # 2026-07-20 為週一，往前推 6 個營業日
-        # 1: 07-17(五), 2: 07-16(四), 3: 07-15(三), 4: 07-14(二), 5: 07-13(一), 6: 07-10(五)
-        assert sched["last_recall_date"] == "2026-07-10"
+        # 1: 07-17(五), 2: 07-16(四), 3: 07-15(三), 4: 07-14(二), 5: 07-13(一), 07-10 颱風休市，6: 07-09(四)
+        assert sched["last_recall_date"] == "2026-07-09"
 
     def test_true_squeeze_index_calculation(self):
         # 距離回補僅剩 2 營業日，融券餘額高達 50,000 張 (日均量 10,000 張) -> 5 天成交量
