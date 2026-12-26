@@ -92,3 +92,9 @@ Use [the operations guide](OPERATIONS.md) to reproduce the case. The replay uses
 - `tdcc_bands.shares` stores integer shares. The legacy `total_shares` and `avg_shares_per_person` summary fields use lots. New imports support fractional lots. `custody_shares` is available only with the itemized publication. Over 400 lots includes positions over 1,000 lots. Aggregates use sums of the published percentages to keep old and new summaries comparable.
 - A one- or four-week change is the difference in percentage points between the two specific calendar weeks. A missing week stops a streak. The comparisons do not impute skipped weeks, household identities or future orders. An optional top-five buyer sensitivity calculation is conditional on full attribution to the largest band and never enters the score.
 - A band HHI uses percentages squared across the 15 bands. A grouped Gini assumes equal balances inside each band and gives a lower bound. Both require complete raw groups and zero adjustment. Account-level HHI and Gini stay unknown. See `tests/test_custody_publications.py`.
+
+### Published branch rankings
+
+- A branch report is a pair of dated leaderboards. Keep original ranks independently on the buy and sell sides, including gaps. Require nonnegative purchases and sales, a reconciled net in lots, a consistent direction, unique branches and ranks, and percentages in range. A missing side or contradictory record invalidates the spread.
+- The difference in lots and the difference in percentage points cover only the displayed leaders. Show counts on both sides. A zero spread does not mean zero turnover. Branch names and price-volume changes cannot identify investors or their holding periods.
+- Historical queries use local observations through the reporting cutoff. No missing date can trigger a request for today's ranking. See `tests/test_branch_reports.py`.

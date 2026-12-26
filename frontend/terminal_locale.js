@@ -8,6 +8,8 @@ globalThis.QuantosLocale = (() => {
   "use strict";
 
   const english = Object.freeze({
+    "榜內占比差": "Ranked spread",
+    "分點 {0} · 買方 {1} 家 ／ 賣方 {2} 家": "Branches {0} · {1} buyers / {2} sellers",
     "超過千張持股": "Shares in >1k lots",
     "千張週變動 {0}": "Weekly >1k {0}",
     "集保歸戶人數": "Holders",
@@ -222,12 +224,10 @@ globalThis.QuantosLocale = (() => {
     "法人淨額 · 張": "Institutional net · lots",
     "法人日報 {0}": "Reported {0}",
     "籌碼指標 · 覆蓋率": "Score · coverage",
-    "前十五名占比差": "Top 15 spread",
     "榜內淨額 · 張": "Ranked net · lots",
     "20 日加權典型價": "VWAP proxy · 20D",
     "淨額（張）": "Net lots",
     "點開分點可查看買進與賣出張數。上榜淨額僅代表已列出的分點。": "Expand a branch for gross buys and sells. Net lots cover ranked branches only.",
-    "分點排行 {0}": "Branch rankings {0}",
     "日線 {0} · 法人日報對齊 {1}/5": "Daily bars {0} · Matched reports {1}/5",
     "指標輸入不完整，暫不評分。占比差為買超榜與賣超榜占成交量比重之差。": "Incomplete inputs. Score withheld. Spread is net buyers’ share of volume minus net sellers’ share.",
     "指標綜合法人流量、均價偏離及量價走勢，僅供研究。": "Score combines institutional flows, price deviation and price–volume trends. For research only.",

@@ -1649,7 +1649,7 @@
             <div>籌碼指標 · 覆蓋率
               <b><span id="chipHudScore">—</span> · <span id="chipHudGrade">—</span></b>
             </div>
-            <div>前十五名占比差
+            <div>榜內占比差
               <b id="chipHudConc">—</b>
             </div>
             <div>榜內淨額 · 張
@@ -10129,7 +10129,10 @@
 
         const concentration = data.concentration || {};
         const put = (id, value) => { document.getElementById("chip" + id).textContent = value; };
-        put("StatusBanner", deskText`分點排行 ${data.branch_date || "—"}`);
+        const buyers = data.top_buyers || [], sellers = data.top_sellers || [];
+        put("StatusBanner", data.branch_date
+          ? deskText`分點 ${data.branch_date} · 買方 ${buyers.length} 家 ／ 賣方 ${sellers.length} 家`
+          : deskText("無券商分點數據"));
         put("MatchText", deskText`日線 ${data.price_date || "—"} · 法人日報對齊 ${Math.min(5, data.matched_institutional_sessions ?? 0)}/5`);
         put("HudScore", deskNumber(data.chip_score, 1));
         put("HudGrade", deskNumber(data.score_coverage_pct, 0, "%"));
@@ -10142,12 +10145,14 @@
         paintChipReports(data);
         const tbody = document.getElementById("chipTableBody");
         tbody.replaceChildren();
-        const buyers = data.top_buyers || [], sellers = data.top_sellers || [];
+        const byRank = list => new Map(list.map((item, i) => [item.rank ?? i + 1, item]));
+        const buyAt = byRank(buyers), sellAt = byRank(sellers);
+        const ranks = [...new Set([...buyAt.keys(), ...sellAt.keys()])].sort((a, b) => a - b);
         const maxLot = Math.max(1, ...[...buyers, ...sellers].map(row => Math.abs(row.net_lots || 0)));
-        for (let i = 0; i < Math.max(buyers.length, sellers.length); ++i) {
+        for (const rank of ranks) {
           const tr = tbody.insertRow();
-          tr.insertCell().textContent = String(i + 1);
-          for (const branch of [buyers[i], sellers[i]]) {
+          tr.insertCell().textContent = String(rank);
+          for (const branch of [buyAt.get(rank), sellAt.get(rank)]) {
             const name = tr.insertCell();
             const amount = tr.insertCell();
             if (!branch) {

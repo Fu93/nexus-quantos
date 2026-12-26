@@ -510,7 +510,7 @@ class UnifiedAssetEngine:
                     foreign = getattr(chip_res, f"foreign_{width}d_lots")
                     trust = getattr(chip_res, f"trust_{width}d_lots")
                     inst_multi_line += f"\n    ↳ {width} 日淨額（張） 外資 {foreign:+.1f}、投信 {trust:+.1f}"
-        scalper_line = f"\n    ↳ {chip_res.scalper_warning}" if chip_res.scalper_warning else ""
+        spike_line = f"\n    ↳ {chip_res.price_volume_note}" if chip_res.price_volume_note else ""
         chip_cost_str = "、".join(
             f"{width} 日 {getattr(chip_res, field):.2f}"
             for width, field in ((20, "anchor_cost"), (60, "anchor_cost_60d"))
@@ -653,7 +653,7 @@ class UnifiedAssetEngine:
             "coverage_pct": chip_res.score_coverage_pct,
             "desc": (
                 f"{conc_str}{inst_line}{inst_multi_line}{branch_str}{margin_line}{tdcc_line}{cost_str}"
-                f"\n    ↳ 成交量加權典型價 {chip_cost_str}{avwap_line}{obv_line}{scalper_line}"
+                f"\n    ↳ 成交量加權典型價 {chip_cost_str}{avwap_line}{obv_line}{spike_line}"
             )
         })
 

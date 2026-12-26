@@ -250,7 +250,8 @@ class TerminalChipService:
 
         def ranked_branch(row):
             return {
-                "bhid": row.get("bhid"), "name": row.get("name"), "branch_name": row.get("name"),
+                "rank": row.get("rank"), "bhid": row.get("bhid"),
+                "name": row.get("name"), "branch_name": row.get("name"),
                 "buy_lots": row.get("buy_lots"), "sell_lots": row.get("sell_lots"),
                 "net_lots": row.get("net_lots"), "ratio_pct": row.get("ratio_pct"),
                 "vwap_cost": None, "tag": None, "whale_type": None, "scalper_tag": None,
@@ -281,6 +282,8 @@ class TerminalChipService:
             "chip_score": round(res.chip_score, 1) if detail_available else None,
             "safety_grade": None,
             "branch_date": getattr(res, "branch_date", None) or None,
+            "full_branch_lists": bool(getattr(res, "full_branch_lists", False)),
+            "price_volume_spike": getattr(res, "price_volume_spike", None),
             "score_coverage_pct": detail_coverage,
             "score_components_missing": detail_missing,
             "concentration": {

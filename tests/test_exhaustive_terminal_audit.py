@@ -406,6 +406,12 @@ def test_chip_desk_separates_the_report_after_the_last_daily_bar(desk, lang, wid
     expect(reports).to_contain_text("unscored" if lang == "en" else "未計分")
     expect(desk.locator("#chipMatchText")).to_contain_text("2/5")
     expect(desk.locator("#chipHudScore")).to_have_text("—")
+    expect(desk.locator("#chipStatusBanner")).to_contain_text(
+        "15 buyers / 15 sellers" if lang == "en" else "買方 15 家 ／ 賣方 15 家")
+    rankings = desk.locator("#chipTableBody tr")
+    expect(rankings).to_have_count(15)
+    expect(rankings.first.locator("td").last).to_have_text("-8,713")
+    expect(desk.locator("#chipHudBreadth")).to_have_text("+2,550")
     assert reports.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
     command = desk.locator("#cmdInput")
     command.fill("2454 CHIP")

@@ -1,11 +1,9 @@
 # -*- coding: utf-8 -*-
 """
 core/broker_chip.py
-券商分點主力籌碼深度量化引擎 (Broker Branch & Institutional Chip Engine)
-精確計算多週期分點集中度、主力買賣家數差、主力錨定成本線、隔日沖特徵與籌碼安全邊際評級
+Match dated institutional flows to market volume, typical prices and published branch rankings.
 """
 import os
-import sys
 import math
 import json
 import logging
@@ -20,46 +18,12 @@ from core.paths import DATA_DIR, FROZEN_DEMO
 
 logger = logging.getLogger(__name__)
 
-# 台灣知名主力大戶與派系旗艦字典 (含精準主體 prefix、專屬後綴 suffix、主力類型與戰術風格)
-INSTITUTIONAL_WHALE_DIRECTORY = {
-    # --- 1. 知名極短線/隔日沖幫 (鎖漲停次日早盤無情摜壓倒貨) ---
-    "SCALPER_KGI_TP": {"name": "凱基台北", "prefix": "凱基", "suffix": "台北", "type": "SCALPER", "faction": "凱基幫 (隔日沖總舵主)", "style": "鎖漲停大單、隔日 09:00~09:15 開高狂倒"},
-    "SCALPER_YUANTA_TUCHENG": {"name": "元大土城永寧", "prefix": "元大", "suffix": "永寧", "type": "SCALPER", "faction": "土城幫 (永寧哥)", "style": "尾盤重金硬鎖漲停、隔日早盤開高無情倒貨"},
-    "SCALPER_KGI_SONGSHAN": {"name": "凱基松山", "prefix": "凱基", "suffix": "松山", "type": "SCALPER", "faction": "松山幫 (松山哥)", "style": "專打題材強勢飆股、點火速度快狠準、極短線隔日沖"},
-    "SCALPER_FUBON_JIANGUO": {"name": "富邦建國", "prefix": "富邦", "suffix": "建國", "type": "SCALPER", "faction": "建國幫", "style": "集中火力打亮燈、次日開高立即獲利下車"},
-    "SCALPER_HUANAN_HUWEI": {"name": "華南永昌虎尾", "prefix": "華南", "suffix": "虎尾", "type": "SCALPER", "faction": "虎尾幫 (中南部大戶)", "style": "雲林在地實力大戶、慣性隔日沖與短波段混搭"},
-    "SCALPER_MEGA_DATONG": {"name": "兆豐大同", "prefix": "兆豐", "suffix": "大同", "type": "SCALPER", "faction": "都會短線幫", "style": "專注中小型題材股、急拉爆量隔日倒"},
-    "SCALPER_IBF_DUNBEI": {"name": "國票敦北", "prefix": "國票", "suffix": "敦北", "type": "SCALPER", "faction": "敦北幫", "style": "台北老牌大戶、短線狙擊飆股"},
-    "SCALPER_CONCORD_YONGHE": {"name": "康和永和", "prefix": "康和", "suffix": "永和", "type": "SCALPER", "faction": "永和幫", "style": "地緣大戶、點火中小型股隔日沖"},
-    "SCALPER_PRESIDENT_TAICHUNG": {"name": "統一台中", "prefix": "統一", "suffix": "台中", "type": "SCALPER", "faction": "中部主力幫", "style": "中部游資大戶、鎖碼短沖"},
-    "SCALPER_CATHAY_DUNNAN": {"name": "國泰敦南", "prefix": "國泰", "suffix": "敦南", "type": "SCALPER", "faction": "敦南幫", "style": "老牌短線券商、尾盤點火次日調節"},
-
-    # --- 2. 老牌波段莊家 / 地緣大戶 (高度純度買盤、波段抱牢、不輕易洗出) ---
-    "SWING_HON_YUAN": {"name": "宏遠證券", "prefix": "宏遠", "suffix": "", "type": "SWING_WHALE", "faction": "宏遠老牌莊家", "style": "老牌波段莊家、鎖碼波段吃貨不輕易倒出"},
-    "SWING_SINO_ZHONGXIAO": {"name": "永豐金忠孝", "prefix": "永豐", "suffix": "忠孝", "type": "SWING_WHALE", "faction": "忠孝實力大戶 (忠孝哥)", "style": "深度基本面鎖碼、大波段抱牢、高勝率波段旗艦"},
-    "SWING_PRESIDENT_ZHONGLI": {"name": "統一中壢", "prefix": "統一", "suffix": "中壢", "type": "SWING_WHALE", "faction": "中壢波段幫", "style": "低調重倉進駐、中長波段持股"},
-    "SWING_CAPITAL_HAISHAN": {"name": "群益金鼎海山", "prefix": "群益", "suffix": "海山", "type": "SWING_WHALE", "faction": "海山波段幫", "style": "特定中小型股主力大本營、慣性波段操作"},
-    "SWING_HUANAN_NANJING": {"name": "華南永昌南京", "prefix": "華南", "suffix": "南京", "type": "SWING_WHALE", "faction": "南京實力大戶", "style": "大戶集散地、專攻成長波段股"},
-    "SWING_IBF_ANHE": {"name": "國票安和", "prefix": "國票", "suffix": "安和", "type": "SWING_WHALE", "faction": "安和大戶 (市場傳奇大戶)", "style": "重金重倉、波段大格局佈局"},
-
-    # --- 3. 外商量化高頻動量席位 (動量追價、高頻自沖、次日開高常出) ---
-    "QUANT_JPMORGAN": {"name": "摩根大通", "prefix": "摩根大通", "suffix": "", "type": "QUANT_FOREIGN", "faction": "小摩量化高頻", "style": "高頻量化動量程式單、極速買賣雙向自沖"},
-    "QUANT_MERRILL": {"name": "美林", "prefix": "美林", "suffix": "", "type": "QUANT_FOREIGN", "faction": "美林高頻隊", "style": "動量造市高頻、隔日沖與當沖混合、出脫極快"},
-    "QUANT_GS": {"name": "高盛", "prefix": "高盛", "suffix": "", "type": "QUANT_FOREIGN", "faction": "高盛動量量化", "style": "動量追價、短線持倉、快速翻轉"},
-    "QUANT_UBS": {"name": "瑞銀", "prefix": "瑞銀", "suffix": "", "type": "QUANT_FOREIGN", "faction": "瑞銀主動交易", "style": "機構與量化混合席位、短線動量進出"},
-
-    # --- 4. 權證避險與自營造市總部 (大額進出、含權證 Delta 避險與法人代客，非單一隔日沖) ---
-    "HQ_YUANTA": {"name": "元大證券", "prefix": "元大", "suffix": "總公司", "type": "INST_HQ", "faction": "元大總公司 (自營/避險/ETF)", "style": "自營操盤與權證避險重鎮、程式大額單密集"},
-    "HQ_KGI": {"name": "凱基證券", "prefix": "凱基", "suffix": "總公司", "type": "INST_HQ", "faction": "凱基總公司 (自營/權證避險)", "style": "權證發行與造市避險主力席位、大額代客進出"},
-    "HQ_FUBON": {"name": "富邦證券", "prefix": "富邦", "suffix": "總公司", "type": "INST_HQ", "faction": "富邦總部自營避險", "style": "權證與ETF避險大本營"},
-    "HQ_MEGA": {"name": "兆豐證券", "prefix": "兆豐", "suffix": "總公司", "type": "INST_HQ", "faction": "兆豐總部操盤席位", "style": "官股自營與大額法人席位"},
-    "HQ_CATHAY": {"name": "國泰證券", "prefix": "國泰", "suffix": "總公司", "type": "INST_HQ", "faction": "國泰總部自營避險", "style": "權證與ETF造市席位"},
-    "HQ_PRESIDENT": {"name": "統一證券", "prefix": "統一", "suffix": "總公司", "type": "INST_HQ", "faction": "統一總部自營避險", "style": "自營部主力操盤席位"}
-}
-
-# 向後相容別名與列表
+# Backward-compatible directory exports. A branch's identity cannot establish
+# the holding period, nationality or strategy of a client.
+INSTITUTIONAL_WHALE_DIRECTORY: Dict[str, Any] = {}
 SCALPER_BROKER_MAP = INSTITUTIONAL_WHALE_DIRECTORY
-SCALPER_BROKERS = list(INSTITUTIONAL_WHALE_DIRECTORY.keys()) + [v["name"] for v in INSTITUTIONAL_WHALE_DIRECTORY.values()]
+SCALPER_BROKERS: List[str] = []
+
 
 @dataclass
 class ChipAnalysisResult:
@@ -77,9 +41,11 @@ class ChipAnalysisResult:
     deviation_pct: float = 0.0         # 現價距主力成本偏離度 %
     deviation_60d_pct: float = 0.0     # 現價距季線成本偏離度 %
     dev_z_20d: float = 0.0             # 現價偏離 20d VWAP 之統計標準差 Z-Score
-    is_scalper_dominant: bool = False  # 是否有大量隔日沖介入
-    scalper_penetration_pct: float = 0.0 # 隔日沖券商滲透率 %
-    scalper_warning: str = ""          # 隔日沖警報與次日開盤防禦指引
+    is_scalper_dominant: Optional[bool] = None
+    scalper_penetration_pct: Optional[float] = None
+    scalper_warning: str = ""
+    price_volume_spike: Optional[float] = None
+    price_volume_note: str = ""
     digestion_guide: str = ""          # 隔日沖開盤早盤消化判讀指南
     dominant_faction: str = ""         # 主力派別: 【真波段主力鎖碼】/ 【隔日沖極限短線】/ 【散戶渙散出貨】
     tactics_playbook: str = ""         # 主力操盤手起手式判讀
@@ -92,8 +58,9 @@ class ChipAnalysisResult:
     score_dev: float = 0.0             # 成本偏離子項得分 (max 25)
     score_inst: Optional[float] = None            # 官方三大法人動向子項得分 (max 20)
     score_obv: float = 0.0             # 量能結構子項得分 (max 15)
-    score_breadth: float = 0.0         # 買賣家數子項得分 (max 10)
-    score_scalper: float = 0.0         # 隔日沖安全子項得分 (max 10)
+    score_breadth: Optional[float] = None
+    score_scalper: Optional[float] = None
+    score_price_volume: Optional[float] = None
     # 2026-10-20 (AUDIT): 分數必須標註哪些子項有真實輸入支撐，
     # 缺輸入時終端得以降級為 None，而非把中性預設分數當實測值。
     score_coverage_pct: float = 0.0    # 有真實輸入支撐的子權重總和 (0~100)
@@ -110,8 +77,8 @@ class ChipAnalysisResult:
     foreign_net_lots: Optional[float] = None      # 外陸資當日買賣超張數
     trust_net_lots: Optional[float] = None        # 投信當日買賣超張數
     dealer_net_lots: Optional[float] = None       # 自營商當日買賣超張數 (合計)
-    dealer_prop_lots: Optional[float] = None      # 自營商自行買賣張數 (真實操盤手單)
-    dealer_hedge_lots: Optional[float] = None     # 自營商避險張數 (權證/ETF Delta 避險單)
+    dealer_prop_lots: Optional[float] = None      # 自營商自行買賣張數
+    dealer_hedge_lots: Optional[float] = None     # 自營商避險張數
     dealer_tactics: str = ""           # 自營商真假買盤戰術解碼
     total_inst_lots: Optional[float] = None       # 三大法人合計當日買賣超張數
     inst_streak_foreign: Optional[int] = None       # 外資連買(+)或連賣(-)天數
@@ -142,17 +109,18 @@ class ChipAnalysisResult:
     inst_hq_actions: List[Dict[str, Any]] = field(default_factory=list)
     top_buyers: List[Dict[str, Any]] = field(default_factory=list)
     top_sellers: List[Dict[str, Any]] = field(default_factory=list)
-    net_top15_diff: int = 0
-    concentration_top15_pct: float = 0.0
-    foreign_custody_divergence: bool = False
+    full_branch_lists: bool = False
+    net_top15_diff: Optional[int] = None
+    concentration_top15_pct: Optional[float] = None
+    foreign_custody_divergence: Optional[bool] = None
     foreign_divergence_note: str = ""
     # 分點陣營血統與次日早盤隔日沖衝擊波
-    scalper_dump_lots: int = 0
+    scalper_dump_lots: Optional[int] = None
     faction_purity: Optional[float] = None
-    dump_impact_pct: float = 0.0
+    dump_impact_pct: Optional[float] = None
     early_morning_tactics: str = ""
-    quant_foreign_pct: float = 0.0     # % of recent volume from quant/foreign HFT brokers
-    swing_whale_pct: float = 0.0       # % concentration from swing whale brokers
+    quant_foreign_pct: Optional[float] = None
+    swing_whale_pct: Optional[float] = None
 
 
 class InstitutionalDataManager:
@@ -302,8 +270,8 @@ class BrokerChipEngine:
 
     @classmethod
     def get_scalper_directory(cls) -> Dict[str, Dict[str, str]]:
-        """回傳全市場核心隔日沖分點名冊與派系操盤手法特徵庫"""
-        return SCALPER_BROKER_MAP
+        """Legacy directory accessor. Ranked lots do not determine trading style."""
+        return {}
 
     def analyze_chips(self, code: str, o: Optional[List[float]] = None, h: Optional[List[float]] = None,
                       l: Optional[List[float]] = None, c: Optional[List[float]] = None, v: Optional[List[float]] = None,
@@ -355,8 +323,9 @@ class BrokerChipEngine:
         inst_date = inst_info.get("inst_date", "")
         inst_tag = inst_info.get("inst_conviction_tag", "")
 
-        # 0.1 抓取與解析真實券商分點穿透明細 (Broker Branch Pipeline)
-        branch_res = self.branch_pipeline.fetch_branch_details(code, SCALPER_BROKER_MAP)
+        branch_res = self.branch_pipeline.fetch_branch_details(
+            code, as_of_date=dates[-1] if dates else None,
+        )
         has_branch = branch_res.has_data
 
         # Match exact sessions before dividing a reported flow by trading volume.
@@ -437,11 +406,10 @@ class BrokerChipEngine:
         dev_z_20d = round((price - anchor_cost) / (vwap_std_20d + 1e-9), 2)
         defense_zone = f"{min(anchor_cost, anchor_cost_60d):.2f} ~ {max(anchor_cost, anchor_cost_60d):.2f}"
 
-        # 4. 隔日沖特定分點量化滲透率 (Scalper Penetration Rate)
-        scalper_penetration_pct = 0.0
-        scalper_warning = ""
-        is_scalper = False
-        if n >= 5:
+        # A price/volume change is observable without attributing it to any trader.
+        spike = None
+        spike_note = ""
+        if n >= 5 and min(v_clean[-5:]) > 0:
             day_gain = (c[-1] / (c[-2] + 1e-9) - 1.0) * 100.0
             prev_5_avg_v = (sum(v_clean[-5:-1]) / 4.0) + 1e-9
             vol_ratio = v_clean[-1] / prev_5_avg_v
@@ -452,15 +420,14 @@ class BrokerChipEngine:
                 gain_factor = min(2.5, max(0.5, (day_gain - 3.0) / 3.5))
                 vol_factor = min(2.8, max(0.8, (vol_ratio - 1.0) / 1.5))
                 close_factor = 1.25 if close_pos >= 0.80 else (0.85 if close_pos < 0.50 else 1.0)
-                raw_penetration = gain_factor * vol_factor * close_factor * 15.0
-                scalper_penetration_pct = round(min(75.0, raw_penetration), 1)
+                raw_spike = gain_factor * vol_factor * close_factor * 15.0
+                spike = round(min(75.0, raw_spike), 1)
             elif day_gain > 1.5 and vol_ratio >= 1.2:
-                scalper_penetration_pct = round(min(20.0, day_gain * 1.2 + (vol_ratio - 1.0) * 4.0), 1)
+                spike = round(min(20.0, day_gain * 1.2 + (vol_ratio - 1.0) * 4.0), 1)
             else:
-                scalper_penetration_pct = round(max(0.0, min(10.0, (vol_ratio - 1.0) * 3.0)), 1) if vol_ratio > 1.0 else 0.0
+                spike = round(max(0.0, min(10.0, (vol_ratio - 1.0) * 3.0)), 1) if vol_ratio > 1.0 else 0.0
 
-            is_scalper = scalper_penetration_pct >= 28.0
-            scalper_warning = f"短線價量變化指標 {scalper_penetration_pct:.1f} 分，無法推斷交易人或次日委託。"
+            spike_note = f"短線價量變化指標 {spike:.1f} 分，無法推斷交易人或次日委託。"
 
         # 5. OBV (能量潮指標) 與量能結構背離診斷
         obv = [0.0] * n
@@ -534,19 +501,7 @@ class BrokerChipEngine:
         else:
             score_obv = 10.0
 
-        # 短線急拉沖銷安全評分 (0 ~ 10 分)
-        if scalper_penetration_pct >= 28.0:
-            score_scalper = 0.0
-        elif scalper_penetration_pct >= 15.0:
-            score_scalper = 5.0
-        else:
-            score_scalper = 10.0
-
-        if has_branch:
-            # 依前15大買超與賣超差額比率計算真實分點結構分 (0~10分)
-            score_breadth = round(min(10.0, max(0.0, 5.0 + (branch_res.concentration_top15_pct * 0.3))), 1)
-        else:
-            score_breadth = 0.0
+        score_spike = None if spike is None else 0.0 if spike >= 28 else 5.0 if spike >= 15 else 10.0
 
         # Missing inputs remain visible as a coverage shortfall.
         score_components = (
@@ -559,7 +514,7 @@ class BrokerChipEngine:
         score_coverage_pct = round(sum(w for _, w, ok in score_components if ok), 1)
         score_components_missing = [name for name, _, ok in score_components if not ok]
 
-        total_score = (round(score_conc + score_dev + score_inst + score_obv + score_scalper, 1)
+        total_score = (round(score_conc + score_dev + score_inst + score_obv + score_spike, 1)
                        if not score_components_missing else None)
         # Published branch rankings contain no account-level identities or orders.
         is_trust_buying = has_inst and tn_lots > 0
@@ -575,7 +530,7 @@ class BrokerChipEngine:
         formula_detail = (
             f"法人淨額占量({score_conc:.1f}/25) + 成交均價偏離({score_dev:.1f}/25) + "
             f"法人淨額({score_inst:.1f}/25) + OBV({score_obv:.1f}/15) + "
-            f"價量變化({score_scalper:.1f}/10) = {total_score:.1f}"
+            f"價量變化({score_spike:.1f}/10) = {total_score:.1f}"
         ) if not score_components_missing else f"缺少輸入 {', '.join(score_components_missing)}"
 
         return ChipAnalysisResult(
@@ -593,9 +548,7 @@ class BrokerChipEngine:
             deviation_pct=dev_pct,
             deviation_60d_pct=dev_60d_pct,
             dev_z_20d=dev_z_20d,
-            is_scalper_dominant=is_scalper,
-            scalper_penetration_pct=scalper_penetration_pct,
-            scalper_warning=scalper_warning,
+            price_volume_spike=spike, price_volume_note=spike_note,
             digestion_guide=digestion_guide,
             dominant_faction=dominant_faction,
             tactics_playbook=tactics_playbook,
@@ -608,8 +561,7 @@ class BrokerChipEngine:
             score_dev=score_dev,
             score_inst=score_inst,
             score_obv=score_obv,
-            score_breadth=score_breadth,
-            score_scalper=score_scalper,
+            score_price_volume=score_spike,
             score_coverage_pct=score_coverage_pct,
             score_components_missing=score_components_missing,
             price_sessions=n, price_date=dates[-1] if dates else None,
@@ -651,9 +603,9 @@ class BrokerChipEngine:
             inst_hq_actions=[x.__dict__ for x in branch_res.inst_hq_actions] if hasattr(branch_res, 'inst_hq_actions') else [],
             top_buyers=[x.__dict__ for x in branch_res.top_buyers],
             top_sellers=[x.__dict__ for x in branch_res.top_sellers],
-            net_top15_diff=branch_res.net_top15_diff if has_branch else 0,
-            concentration_top15_pct=branch_res.concentration_top15_pct if has_branch else 0.0,
-            foreign_custody_divergence=False,
+            full_branch_lists=branch_res.full_lists,
+            net_top15_diff=branch_res.net_top15_diff,
+            concentration_top15_pct=branch_res.concentration_top15_pct,
             foreign_divergence_note="",
             early_morning_tactics=""
         )
