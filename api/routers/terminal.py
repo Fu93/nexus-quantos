@@ -991,35 +991,40 @@ def run_terminal_dsr_test_route(req: DSRRequest):
 
 
 @router.get("/api/terminal/disposal/{code}")
-def get_terminal_disposal_stock_route(code: str, order_size_lots: float = 10.0):
-    """[T-Terminal <DISP>] 查詢台股處置股 5分/20分盤撮合機制、AMII 累積撮合失衡估計與解處置倒數"""
+def get_terminal_disposal_stock_route(code: str, order_size_lots: float = 10.0, as_of_date: Optional[date] = None):
+    """Dated exchange restrictions and the order's share of historical average volume."""
     try:
         from core.disposal_stock_engine import DisposalStockEngine
+        from core.regulatory_guardrail import session_day
+
         engine = DisposalStockEngine()
-        status = engine.get_disposal_status(code)
-        slippage = engine.calculate_amii_and_slippage(code, order_size_lots=order_size_lots)
+        day = session_day(as_of_date)
+        if day > session_day():
+            raise ValueError("Not a completed session")
+        observation = engine.calculate_amii_and_slippage(code, order_size_lots=order_size_lots, as_of_date=day)
         return JSONResponse(content={
-            "status": "success",
-            "disposal_status": status,
-            "slippage_impact": slippage
+            "status": "success", "disposal_status": engine.get_disposal_status(code, day),
+            "slippage_impact": observation,
         })
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid symbol, lots or observation day")
     except Exception as e:
-        logger.error(f"[api/terminal/disposal] 處置股查詢失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/disposal_market")
-def get_terminal_disposal_market_route():
-    """[T-Terminal <DISP>] 獲取全市場監控中之處置股清單與撮合管制週期"""
+def get_terminal_disposal_market_route(as_of_date: Optional[date] = None):
+    """Return market coverage separately from the count of reported restrictions."""
     try:
         from core.disposal_stock_engine import DisposalStockEngine
-        engine = DisposalStockEngine()
-        disposals = engine.get_all_active_disposals()
-        return JSONResponse(content={
-            "status": "success",
-            "count": len(disposals),
-            "disposals": disposals
-        })
+        from core.regulatory_guardrail import session_day
+
+        day = session_day(as_of_date)
+        if day > session_day():
+            raise ValueError("Not a completed session")
+        return JSONResponse(content={"status": "success", **DisposalStockEngine().get_market_snapshot(day)})
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid observation day")
     except Exception as e:
         logger.error(f"[api/terminal/disposal_market] 處置股清單失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))

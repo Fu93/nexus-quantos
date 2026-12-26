@@ -91,6 +91,8 @@ def test_frozen_cli_keeps_incomplete_cards_out_of_entries(isolated, capsys, symb
     raw = card["raw_data"]
     assert card["direction"] == _card_signal(row)["direction"] == "NEUTRAL"
     assert card["regime"] == "UNKNOWN"
+    assert raw["regulatory_risk"]["status"] == "DATA_UNAVAILABLE"
+    assert "法規狀態不可用" in raw["plan"]["reasons"]
     assert not raw["plan"]["entry_allowed"] and raw["execution_masked"]
     assert raw["regime_multiplier"] == 0 and raw["kelly"] is None
     for field in ("entry_range", "staged_entry", "staged_ladder", "staged_exit",

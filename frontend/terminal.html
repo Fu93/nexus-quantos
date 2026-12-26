@@ -870,6 +870,18 @@
       #rankedBranches th:nth-child(odd):not(:first-child) { width:20%; }
     }
 
+    #panelDispView { container-type:inline-size; font-size:11px; color:#cbd8e8; line-height:1.5; overflow-wrap:anywhere; }
+    #panelDispView p { margin:5px 0 8px; }
+    #panelDispView .quant-table { width:100%; table-layout:fixed; }
+    #panelDispView th, #panelDispView td { white-space:normal; vertical-align:top; padding:5px 4px; font-size:11px; }
+    #panelDispView th:first-child { width:28%; }
+    #panelDispView th:nth-child(2) { width:16%; }
+    #panelDispView th:last-child { width:33%; }
+    #dispTableBody .disp-notice { cursor:pointer; color:var(--amber-terminal); padding:3px; background:none; border:0; border-bottom:1px dotted currentColor; font:inherit; }
+    #dispTableBody .disp-source { padding:7px; margin:4px 0; white-space:pre-wrap; max-height:156px; overflow:auto; color:#c5d6eb; background:#101d2e; }
+    #dispLots { width:78px; font-size:12px; padding:3px; }
+    #dispShare { color:var(--cyan-terminal); }
+    #dispLevelBadge { font-weight:600; color:var(--amber-terminal); }
     #panelCostView { container-type:inline-size; font-size:11px; color:#cbd8e8; line-height:1.5; }
     #costWindow { padding:4px; background:#0f192b; border:1px solid #3e5a7c; color:#d9eaff; }
     .price-refs { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin:6px 0; }
@@ -2063,73 +2075,34 @@
           </table>
         </div>
 
-        <!-- Disposal Stock Sub-Panel -->
+        <!-- Exchange disclosures and a separate, historical turnover comparison. -->
         <div id="panelDispView" style="display:none;">
-          <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; margin-bottom:10px;">
-            <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--tw-bull-red);">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">處置管制等級</span>
-                <span class="tag-whale" id="dispLevelBadge">--</span>
-              </div>
-              <div style="font-size:14px; font-weight:700; color:var(--tw-bull-red);" id="dispIntervalVal">
-                逐筆撮合 (無處置)
-              </div>
-              <div style="margin-top:4px; font-size:10px; color:var(--text-muted);" id="dispPreCollectDesc">
-                常態免預收款券
-              </div>
+          <div class="flows-head"><b id="dispTitle">—</b><span id="dispLevelBadge">—</span></div>
+          <div id="dispBanner" class="flows-note" role="status">—</div>
+          <div class="price-refs">
+            <div>
+              <span class="flows-note">公告撮合間隔</span>
+              <b id="dispIntervalVal">—</b>
+              <div id="dispEndDateVal">—</div>
+              <span class="flows-note" id="dispDaysTag">—</span>
             </div>
-
-            <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--amber-terminal);">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">解處置出關倒數</span>
-                <span class="tag-scalper" id="dispDaysTag">-- 天</span>
+            <div>
+              <div class="flows-row">
+                <label for="dispLots">比較張數</label>
+                <input class="form-input" id="dispLots" value="10" type="number" inputmode="numeric" min="1" max="1000000000" step="1" required>
               </div>
-              <div style="font-size:14px; font-weight:700; color:var(--amber-terminal);" id="dispEndDateVal">
-                --
-              </div>
-              <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                流動性折減: <span id="dispLiqDropVal" style="color:#fff; font-weight:600;">--%</span>
-              </div>
-            </div>
-
-            <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--cyan-terminal);">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">AMII 撮合失衡滑價衝擊</span>
-                <span class="tag-foreign" id="dispAmiiTier">--</span>
-              </div>
-              <div style="font-size:14px; font-weight:700; color:var(--cyan-terminal);" id="dispSlippageVal">
-                --% (-- 元)
-              </div>
-              <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                預估成交價: <span id="dispExecPriceVal" style="color:#fff; font-weight:600;">--</span>
-              </div>
+              <b id="dispShare" aria-live="polite">—</b>
+              <span class="flows-note" id="dispAdv">—</span>
+              <span class="flows-note" id="dispPriceDate">—</span>
             </div>
           </div>
-
-          <div id="dispBanner" class="alert-banner" style="margin-bottom:8px; font-size:11px;">
-            [處置股制度] 載入處置管制撮合與流動性失衡衝擊分析中...
-          </div>
-
-          <!-- Active Disposals Table -->
-          <div style="max-height:200px; overflow-y:auto; border:1px solid var(--border-color); margin-bottom:8px;">
-            <table class="quant-table" style="font-size:10px; margin-bottom:0;">
-              <thead>
-                <tr>
-                  <th>標的代碼</th>
-                  <th>股票名稱</th>
-                  <th>處置等級</th>
-                  <th>撮合頻率</th>
-                  <th>預收款券規定</th>
-                  <th>處置起訖期間</th>
-                  <th>剩餘交易日</th>
-                  <th>管制事由</th>
-                </tr>
-              </thead>
-              <tbody id="dispTableBody">
-                <tr><td colspan="8" style="text-align:center;color:var(--text-muted);">載入全市場處置股名單中...</td></tr>
-              </tbody>
-            </table>
-          </div>
+          <p class="flows-note">日均量只供比較。未取得集合競價委託與成交明細，無法估計滑價或成交價。</p>
+          <div class="flows-head"><b>處置公告</b><span id="dispSummary">—</span></div>
+          <table class="quant-table">
+            <thead><tr><th>代號／名稱</th><th>市場</th><th>撮合間隔</th><th>公告期間</th></tr></thead>
+            <tbody id="dispTableBody"></tbody>
+          </table>
+          <p class="flows-note">點代號可查看公告節錄。撮合與預收條件以交易所最新公告為準。</p>
         </div>
 
         <!-- Odd-Lot Arbitrage Sub-Panel -->
@@ -3674,7 +3647,7 @@
           </tr>
           <tr>
             <td style="color:var(--amber-terminal); font-weight:700;">DISP / &lt;代碼&gt; DISP</td>
-            <td>開啟台股處置股 5分/20分盤撮合機制、AMII 衝擊滑價模型與出關倒數</td>
+            <td>核對注意與處置公告、撮合間隔及張數占日均量的比例</td>
             <td>Tile 2: Disposal Stocks</td>
           </tr>
           <tr>
@@ -5887,7 +5860,7 @@
         updateBreadcrumb(currentSymbol, "VPIN", "INFORMED TRADING TOXICITY & OFI");
       } else if (tab === "DISP") {
         loadDisposalStockData(currentSymbol);
-        updateBreadcrumb(currentSymbol, "DISP", "DISPOSAL STOCKS AMII PENALTY");
+        updateBreadcrumb(currentSymbol, "DISP", "EXCHANGE NOTICES & VOLUME");
       } else if (tab === "ODD") {
         loadOddLotArbitrageData(currentSymbol);
         updateBreadcrumb(currentSymbol, "ODD", "ODD-LOT INTRADAY ARBITRAGE RADAR");
@@ -6702,8 +6675,8 @@
         "whalesPairStatus", "whalesLeaders", "whalesPairMethod", "whalesDaily", "whalesWeightedClose",
         "whalesWinRateSummary", "whalesEvents", "whalesEventMethod", "whalesGbaHq", "whalesGbaList",
         "whalesCbCount", "whalesCbList"],
-      disp: ["dispLevelBadge", "dispIntervalVal", "dispPreCollectDesc", "dispDaysTag",
-        "dispEndDateVal", "dispLiqDropVal", "dispAmiiTier", "dispSlippageVal", "dispExecPriceVal"],
+      disp: ["dispTitle", "dispLevelBadge", "dispIntervalVal", "dispDaysTag", "dispBanner",
+        "dispEndDateVal", "dispAdv", "dispShare", "dispSummary", "dispPriceDate"],
       odd: ["oddPricesVal", "oddGrossSpreadVal", "oddFrictionVal", "oddArbSignalBadge",
         "oddNetProfitVal", "oddActionText", "oddSource", "oddBanner"],
       attr: ["attrCumRet", "attrWinRate", "attrProfitFactor", "attrPayoffRatio", "attrSampleTrades",
@@ -6715,6 +6688,7 @@
     // Table bodies reset before paint / on failure (placeholder row instead of
     // rows that belong to the previous symbol).
     const PANEL_RESET_TABLES = {
+      disp: { id: "dispTableBody", colspan: 4, message: "—" },
       etfarb: { id: "etfTableBody", colspan: 6, message: "—" },
       chip: { id: "chipTableBody", colspan: 5, message: deskText("-- 分點籌碼資料不可用 (不以 0 代替) --") },
       rev: { id: "revTableBody", colspan: 6, message: deskText("-- 營收資料不可用 (不以 0 代替) --") },
@@ -6736,6 +6710,7 @@
         ["breadthBarAdv", "breadthBarDec"].forEach(id => { document.getElementById(id).style.width = "0%"; });
       }
       if (panel === "cost") document.getElementById("costDistribution")?.replaceChildren();
+      if (panel === "disp") dispAverageLots = null;
       (PANEL_RESET_FIELDS[panel] || []).forEach((id) => {
         const el = document.getElementById(id);
         if (el) el.textContent = "--";
@@ -6963,66 +6938,94 @@
       else if (currentTile4Tab === "ETFARB") loadEtfArbData();
     }
 
+    let dispAverageLots = null;
+    const dispLots = document.getElementById("dispLots");
+    function updateDispShare() {
+      const share = document.getElementById("dispShare");
+      if (!dispLots.validity.valid) {
+        share.textContent = deskText("請輸入有效的正整數");
+      } else if (!Number.isFinite(dispAverageLots) || dispAverageLots <= 0) {
+        share.textContent = deskText("日均量不足");
+      } else {
+        const pct = dispLots.valueAsNumber * 100 / dispAverageLots;
+        const shown = pct < .001 ? "<0.001%" : deskNumber(pct, 3, "%");
+        share.textContent = deskText`占日均量 ${shown}`;
+      }
+    }
+    dispLots.addEventListener("input", updateDispShare);
+
+    function displayInterval(value) {
+      return Number.isFinite(value) && value > 0 ? deskText`約 ${value} 分鐘` : deskText("未核實");
+    }
+
     async function loadDisposalStockData(symbol) {
       const sym = sanitizeSymbol(symbol);
+      resetPanelFields("disp");
       await loadSymbolPanel("disp", sym, async () => {
         const [disp, market] = await Promise.allSettled([
-          panelJson(`/api/terminal/disposal/${sym}?order_size_lots=10`),
+          panelJson(`/api/terminal/disposal/${encodeURIComponent(sym)}`),
           panelJson("/api/terminal/disposal_market")
         ]);
-        if (disp.status !== "fulfilled" && market.status !== "fulfilled") throw disp.reason;
-        return {
-          d: disp.status === "fulfilled" ? disp.value : null,
-          m: market.status === "fulfilled" ? market.value : null
-        };
+        if (disp.status !== "fulfilled") throw disp.reason;
+        return { d: disp.value, m: market.status === "fulfilled" ? market.value : null };
       }, ({ d, m }) => {
-        if (d) {
-          const s = d.disposal_status || {};
-          const slip = d.slippage_impact || {};
+        const s = d.disposal_status || {};
+        const activity = d.slippage_impact || {};
+        const write = (id, value) => { document.getElementById(id).textContent = value; };
+        write("dispTitle", `${sym} · ${s.as_of_date || "—"}`);
+        const statuses = {
+          NORMAL: deskText("清單未列名"),
+          WARNING: deskText("注意股票"),
+          DISPOSITION: deskText("處置期間")
+        };
+        write("dispLevelBadge", statuses[s.status] || deskText("狀態未核實"));
+        const complete = s.coverage === "COMPLETE";
+        write("dispBanner", complete
+          ? deskText("已核對同日上市及上櫃注意與處置公告。")
+          : deskText("當日清單不完整。未列名無法證明沒有限制，暫停新增模擬部位。"));
+        write("dispIntervalVal", s.status === "DISPOSITION" ? displayInterval(s.interval_minutes) : "—");
+        write("dispEndDateVal", s.start_date && s.end_date ? `${s.start_date} – ${s.end_date}` : "—");
+        write("dispDaysTag", Number.isInteger(s.days_remaining) ? deskText`距公告期末 ${s.days_remaining} 個日曆日` : "—");
+        dispAverageLots = activity.adv_lots;
+        write("dispAdv", Number.isFinite(dispAverageLots) ? deskText`20 日均量 ${deskNumber(dispAverageLots, 1)} 張` : "—");
+        write("dispPriceDate", activity.price_date ? deskText`行情截至 ${activity.price_date}` : "—");
+        updateDispShare();
 
-          const level = s.disposal_level || 0;
-          const levelBadge = document.getElementById("dispLevelBadge");
-          levelBadge.textContent = level > 0 ? `LEVEL ${level}` : "NORMAL";
-          levelBadge.className = level >= 2 ? "tag-whale" : (level === 1 ? "tag-scalper" : "tag-foreign");
-
-          document.getElementById("dispIntervalVal").textContent = s.interval_minutes > 0 ? deskText`每 ${s.interval_minutes} 分鐘人工撮合` : deskText("常態逐筆撮合 (無管制)");
-          document.getElementById("dispPreCollectDesc").textContent = s.pre_collection_desc || "--";
-          document.getElementById("dispDaysTag").textContent = s.days_remaining != null ? deskText`${s.days_remaining} 天` : deskText("-- 天");
-          document.getElementById("dispEndDateVal").textContent = s.end_date ? deskText`預估解處置: ${s.end_date}` : deskText("常態交易無管制期");
-          document.getElementById("dispLiqDropVal").textContent = s.liquidity_drop_pct != null ? `${s.liquidity_drop_pct}%` : "--%";
-
-          const amiiTier = document.getElementById("dispAmiiTier");
-          amiiTier.textContent = slip.risk_tier || "UNAVAILABLE";
-          amiiTier.className = (slip.risk_tier === "HIGH" || slip.risk_tier === "EXTREME_ILLIQUID" || !slip.risk_tier) ? "tag-scalper" : "tag-foreign";
-
-          const slipPct = (typeof slip.slippage_pct === "number" && Number.isFinite(slip.slippage_pct)) ? slip.slippage_pct : null;
-          const slipTwd = (typeof slip.slippage_twd === "number" && Number.isFinite(slip.slippage_twd)) ? slip.slippage_twd : null;
-          document.getElementById("dispSlippageVal").textContent = (slipPct === null && slipTwd === null)
-            ? "--"
-            : `${slipPct === null ? '--' : slipPct.toFixed(2) + '%'} (${slipTwd === null ? '--' : (slipTwd >= 0 ? '+' : '') + slipTwd.toFixed(2) + deskText(' 元')})`;
-          document.getElementById("dispExecPriceVal").textContent = `TWD ${slip.expected_execution_price || '--'}`;
-
-          const banner = document.getElementById("dispBanner");
-          banner.textContent = deskText`[處置股管制指引] ${s.comment || ''} | ${slip.warning || ''}`;
-          banner.className = level > 0 ? "alert-banner alert-danger" : "alert-banner";
-        }
-
-        if (m) {
-          const tbody = document.getElementById("dispTableBody");
-          tbody.innerHTML = "";
-          (m.disposals || []).forEach(row => {
-            const tr = document.createElement("tr");
-            tr.innerHTML = `
-              <td style="color:var(--amber-terminal); font-weight:700;">${escapeHtml(row.symbol)}</td>
-              <td style="color:#fff; font-weight:600;">${escapeHtml(row.name)}</td>
-              <td><span class="${row.disposal_level >= 2 ? 'tag-whale' : 'tag-scalper'}">${deskText`第 ${escapeHtml(row.disposal_level)} 級`}</span></td>
-              <td style="color:var(--cyan-terminal);">${deskText`${escapeHtml(row.interval_minutes)} 分鐘盤`}</td>
-              <td style="color:var(--text-muted); font-size:10px;">${escapeHtml(row.pre_collection_desc)}</td>
-              <td>${escapeHtml(row.start_date || '--')} ~ ${escapeHtml(row.end_date || '--')}</td>
-              <td style="color:var(--amber-terminal); font-weight:700;">${deskText`${escapeHtml(row.days_remaining)} 日`}</td>
-              <td style="color:var(--text-muted); font-size:10px;">${escapeHtml(row.reason || '--')}</td>
-            `;
-            tbody.appendChild(tr);
+        const body = document.getElementById("dispTableBody");
+        body.replaceChildren();
+        const sameDate = m && m.as_of_date && m.as_of_date === s.as_of_date;
+        const rows = sameDate ? m.disposals || [] : [];
+        write("dispSummary", !sameDate || m.coverage === "DATA_UNAVAILABLE" ? deskText("無可核對的公告")
+          : m.coverage === "COMPLETE" ? deskText`共 ${rows.length} 個代號` : deskText`部分清單 · ${rows.length} 個代號`);
+        for (const [index, row] of rows.entries()) {
+          const tr = body.insertRow();
+          const first = tr.insertCell();
+          const toggle = document.createElement("button");
+          toggle.type = "button";
+          toggle.className = "disp-notice";
+          toggle.textContent = row.symbol;
+          toggle.title = deskText("展開或收合公告");
+          toggle.setAttribute("aria-expanded", "false");
+          toggle.setAttribute("aria-controls", `dispDetail-${index}`);
+          first.append(toggle, document.createElement("br"), document.createTextNode(row.name || "—"));
+          tr.insertCell().textContent = row.market || "—";
+          tr.insertCell().textContent = displayInterval(row.interval_minutes);
+          tr.insertCell().textContent = `${row.start_date || "—"} – ${row.end_date || "—"}`;
+          const detail = body.insertRow();
+          detail.id = `dispDetail-${index}`;
+          detail.hidden = true;
+          const cell = detail.insertCell();
+          cell.colSpan = 4;
+          const text = document.createElement("div");
+          text.className = "disp-source";
+          text.translate = false;
+          text.tabIndex = 0;
+          text.textContent = (row.notices || []).map(n =>
+            `${n.announced_on || "—"} · ${n.reason || "—"}`).join("\n\n") || row.reason || "—";
+          cell.appendChild(text);
+          toggle.addEventListener("click", () => {
+            detail.hidden = !detail.hidden;
+            toggle.setAttribute("aria-expanded", String(!detail.hidden));
           });
         }
       });

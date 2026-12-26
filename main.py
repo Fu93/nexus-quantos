@@ -215,10 +215,13 @@ def cmd_analyze(args):
         rd = card.raw_data
         reg = rd.get('regulatory_risk')
         if reg and reg.get('status') == 'DISPOSITION':
-            disp_mode = "20分盤撮合(預收全部款券)" if reg.get('disposition_type') == '20_MIN' else "5分盤撮合"
-            safe_print(f"  [警報] 【證交所/櫃買處置管制警報】目前處於每【{disp_mode}】管制中 (期間: {reg.get('period', '')})！系統強制開倉預算歸零 0.0x！")
+            minutes = reg.get("interval_minutes")
+            mode = f"約每 {minutes} 分鐘撮合" if minutes else "撮合頻率未核實"
+            safe_print(f"  [處置] {reg.get('period', '')}，{mode}，新增部位預算 0%。")
         elif reg and reg.get('status') == 'WARNING':
-            safe_print(f"  [注意] 【注意股票警示】該股近期遭主管機關列入注意交易資訊，風控預算強制減半 0.5x！")
+            safe_print("  [注意] 列入注意股票，僅供觀察。")
+        elif reg and reg.get("status") == "DATA_UNAVAILABLE":
+            safe_print("  [資料不足] 無法確認當日注意與處置狀態。")
 
         breadth = rd.get('market_breadth')
         macro = rd.get('taifex_macro')

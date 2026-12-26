@@ -216,14 +216,18 @@ class OmniFeatureBus:
             disp_status = DisposalStockEngine().get_disposal_status(
                 clean_code, as_of_date=pit_date.isoformat() if pit_date else None
             )
-            disp_tier = int(disp_status.get("disposal_level", 0))
-            is_disp = bool(disp_status.get("is_disposed", False))
-            days_rem = int(disp_status.get("days_remaining", 0))
+            features["regulatory_status"] = disp_status["status"]
+            features["regulatory_date"] = disp_status["as_of_date"]
+            if disp_status["status"] == "DATA_UNAVAILABLE":
+                raise ValueError("REGULATORY_COVERAGE_UNAVAILABLE")
+            disp_tier = disp_status["disposal_level"]
+            is_disp = disp_status["is_disposed"]
+            days_rem = disp_status["days_remaining"]
             # 2026-10-17 (P0 決策鏈): 舊碼以 volumes[-1]*0.3 與 OHLC 自造「30 分鐘成交」，
             #   再餵給 DisposalUnfreezeDynamics 算倒貨指數。本函式沒有真實 30 分逐筆來源，
             #   因此需要的時候必須明確回報不可用，而不是捏造兩筆成交。
             di_30_calc = None
-            if is_disp and days_rem <= 2:
+            if is_disp and days_rem is not None and days_rem <= 2:
                 _rec("disposal_unfreeze_30m", False,
                      ValueError("NO_INTRADAY_30M_TRADES: 無真實 30 分鐘逐筆資料"))
             features["disposition_tier"] = disp_tier
@@ -232,6 +236,7 @@ class OmniFeatureBus:
             features["unfreeze_dump_index"] = None if di_30_calc is None else round(di_30_calc, 3)
             _rec("disposal_stock_engine", True)
         except Exception as e:
+            features["regulatory_status"] = "DATA_UNAVAILABLE"
             features["disposition_tier"] = None
             features["is_disposed"] = None
             features["disposal_days_remaining"] = None

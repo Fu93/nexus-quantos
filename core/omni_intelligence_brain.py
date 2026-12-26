@@ -452,11 +452,18 @@ class OmniIntelligenceCIOBrain:
                 "DATA_PROVENANCE: Dim2 處置資料未由呼叫端提供（非引擎回報無資料），以 legacy 中性基準 50 計分"
             )
 
-        if disposal_tier is None:
+        if data.get("regulatory_status") in ("DISPOSITION", "WARNING", "DATA_UNAVAILABLE"):
+            dim2_score = 15.0 if data["regulatory_status"] == "DISPOSITION" else None
+            veto_reasons.append({
+                "DISPOSITION": "公告處置期間不新增部位",
+                "WARNING": "注意股票僅供觀察",
+                "DATA_UNAVAILABLE": "當日監管清單未能確認",
+            }[data["regulatory_status"]])
+        elif disposal_tier is None:
             dim2_score = None
         elif disposal_tier >= 2:
             dim2_score = 15.0
-            veto_reasons.append("二次處置 20 分鐘撮合且 100% 預收款券，流動性枯竭，禁止做多")
+            veto_reasons.append("二次處置，暫停新增部位。撮合與預收條件以原公告為準")
         elif is_disposed and days_rem is not None and days_rem <= 2:
             # 處置股即將出關：必須有真實 30 分鐘微結構才算倒貨指數
             if di_30 is None:
@@ -473,7 +480,7 @@ class OmniIntelligenceCIOBrain:
                 verdicts.append("【處置即將出關·量能溫和換手中】")
         elif disposal_tier == 1:
             dim2_score = 40.0
-            verdicts.append("【處置一 (5分盤撮合)·流動性局部受限】")
+            verdicts.append("【第一次處置，實際撮合頻率以公告為準】")
         else:
             dim2_score = 50.0
 

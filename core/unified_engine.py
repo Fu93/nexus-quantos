@@ -1473,10 +1473,10 @@ class UnifiedAssetEngine:
         reg_guard_reason = reg_guard["reason"]
         if reg_guard["status"] == "DISPOSITION":
             regime_mult = 0.0
-            regime_label = f"處置股票排雷 ({reg_risk.get('disposition_type')}) 風控歸零 0.0x"
+            regime_label = "當日處置，新增部位預算 0%"
         elif reg_guard["status"] == "WARNING":
             regime_mult = min(regime_mult, 0.5)
-            regime_label += " [列為注意股票 風控減半 0.5x]"
+            regime_label += " [列為注意股票，僅供觀察]"
         elif reg_guard_unavailable:
             regime_mult = 0.0
             regime_label += f" [法規狀態不可用 風控歸零 0.0x: {reg_guard_reason}]"

@@ -50,9 +50,9 @@ class NoviceViewFormatter:
         reasons = plan.get("reasons") or []
         headline = "、".join(reasons) or (fields.get("verdict") if enabled else None)
         headline = headline or ("可查看模擬情境" if enabled else "目前資料不足或未通過風險檢查")
-        if regulatory == "DISPOSITION":
+        if not reasons and regulatory == "DISPOSITION":
             headline = "處置期間不建立新的模擬部位"
-        if regulatory == "DATA_UNAVAILABLE":
+        if not reasons and regulatory == "DATA_UNAVAILABLE":
             headline = "無法確認注意與處置清單，暫停新增模擬部位"
         coverage = evidence.get("chip_coverage_pct")
         chips = (f"籌碼模型的資料覆蓋率 {coverage:g}%。"

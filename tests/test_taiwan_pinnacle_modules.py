@@ -204,7 +204,7 @@ class TestDisposalStockPinnacle:
         assert any("週轉率過高" in r for r in res["attention_reasons"])
 
     def test_disposal_escalation_triggers(self):
-        # 連續 5 日注意 -> 晉級第 1 次處置 (5 分盤)
+        # A count threshold cannot establish the actual auction terms.
         esc1 = DisposalWarningStateMachine.evaluate_disposal_escalation_risk(
             consecutive_warning_days=5,
             warning_days_in_last_10=5,
@@ -213,10 +213,11 @@ class TestDisposalStockPinnacle:
         )
         assert esc1["is_escalation_likely"] is True
         assert esc1["predicted_next_level"] == 1
-        assert esc1["matching_cycle_minutes"] == 5
-        assert "10 張" in esc1["pre_collection_requirement"]
+        assert esc1["status"] == "SCENARIO"
+        assert esc1["matching_cycle_minutes"] is esc1["pre_collection_requirement"] is None
+        assert esc1["disposal_probability_pct"] is None
 
-        # 處置期再注意 -> 晉級第 2 次處置 (20 分盤，100% 圈存)
+        # The next level remains a scenario until the exchange posts a notice.
         esc2 = DisposalWarningStateMachine.evaluate_disposal_escalation_risk(
             consecutive_warning_days=5,
             warning_days_in_last_10=6,
@@ -224,8 +225,9 @@ class TestDisposalStockPinnacle:
             current_disposal_level=1
         )
         assert esc2["predicted_next_level"] == 2
-        assert esc2["matching_cycle_minutes"] == 20
-        assert "100%" in esc2["pre_collection_requirement"]
+        assert esc2["status"] == "SCENARIO"
+        assert esc2["matching_cycle_minutes"] is esc2["pre_collection_requirement"] is None
+        assert esc2["disposal_probability_pct"] is None
 
     def test_unfreeze_dump_index(self):
         # 模擬開盤 30 分鐘大舉出貨：賣壓 80%，VWAP 接近當日最低
