@@ -247,7 +247,7 @@ def normalize_and_annualize_eps(
     - Q4 (season=4) 全年結算, 直接回傳原始累計值。
 
     Args:
-        eps: 季度每股盈餘 (元)
+        eps: 本年度截至該季之累計每股盈餘 (元)
         season: 季別 (1-4)
         op_income: 營業利益 (可選)
         non_op_income: 業外收益 (可選)
@@ -270,7 +270,7 @@ def normalize_and_annualize_eps(
     op = _safe_float(op_income)
     pbt = _safe_float(pre_tax_income)
 
-    if op == 0.0 or pbt == 0.0:
+    if _clean_num(op_income) is None or pbt == 0.0:
         return round(eps_f * 4.0 / season_i, 2)
 
     if pbt <= 0.0 or eps_f <= 0.0:
@@ -290,6 +290,27 @@ def normalize_and_annualize_eps(
     # Core earnings: annualize; non-op earnings: keep as one-time (no multiplier)
     normalized = core_eps * (4.0 / season_i) + non_op_eps
     return round(normalized, 2)
+
+
+def _statement_number(*fields) -> float | None:
+    """Income statements allow group separators and parentheses for losses."""
+    for field in fields:
+        token = str(field).strip().replace("−", "-")
+        if token.startswith("(") and token.endswith(")"):
+            token = "-" + token[1:-1]
+        if re.fullmatch(r"[+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?", token):
+            value = float(token.replace(",", ""))
+            if math.isfinite(value):
+                return value
+    return None
+
+
+def _eps_period(year, season) -> tuple[str, int] | None:
+    """Accept ROC years or an explicit four-digit calendar year, never a partial period."""
+    y, q = str(year).strip(), str(season).strip()
+    if not re.fullmatch(r"(?:[0-9]{2,3}|(?:19|20)[0-9]{2})", y) or not re.fullmatch(r"0?[1-4]", q):
+        return None
+    return (str(int(y) + 1911) if len(y) < 4 else y, int(q))
 
 
 class MarketDataSync:
@@ -1291,17 +1312,20 @@ class MarketDataSync:
 
         twse = _http_json(_TWSE_URLS["eps"])
         for r in (twse if isinstance(twse, list) else []):
-            code = _clean_code(r.get("公司代號"))
-            season = _safe_int(r.get("季別"))
-            if not code or season not in (1, 2, 3, 4):
+            if not isinstance(r, dict):
                 continue
-            op = _clean_num(r.get("營業利益（損失）")) or _clean_num(r.get("營業利益"))
-            pbt = _clean_num(r.get("稅前淨利（淨損）")) or _clean_num(r.get("稅前淨利"))
-            eps = _clean_num(r.get("基本每股盈餘（元）")) or _clean_num(r.get("基本每股盈餘"))
+            code = str(r.get("公司代號", "")).strip()
+            period = _eps_period(r.get("年度"), r.get("季別"))
+            if not re.fullmatch(r"[0-9]{4,6}", code) or not period:
+                continue
+            year, season = period
+            op = _statement_number(r.get("營業利益（損失）"), r.get("營業利益"))
+            pbt = _statement_number(r.get("稅前淨利（淨損）"), r.get("稅前淨利"))
+            eps = _statement_number(r.get("基本每股盈餘（元）"), r.get("基本每股盈餘"))
             if eps is None:
                 continue
             ann = normalize_and_annualize_eps(eps, season, op, None, pbt)
-            rows.append({"code": code, "year": _roc_to_ad(r.get("年度")),
+            rows.append({"code": code, "year": year,
                          "season": season, "eps": eps, "op": op, "pbt": pbt,
                          "annualized": ann})
             twse_n += 1
@@ -1310,20 +1334,23 @@ class MarketDataSync:
 
         tpex = _http_json(_TPEX_URLS["eps"], tpex=True)
         for r in (tpex if isinstance(tpex, list) else []):
-            code = _clean_code(r.get("SecuritiesCompanyCode"))
-            season = _safe_int(r.get("季別"))
-            if not code or season not in (1, 2, 3, 4):
+            if not isinstance(r, dict):
                 continue
-            op = _clean_num(r.get("營業利益"))
-            non_op = _clean_num(r.get("營業外收入及支出"))
-            eps = _clean_num(r.get("基本每股盈餘"))
+            code = str(r.get("SecuritiesCompanyCode", "")).strip()
+            period = _eps_period(r.get("Year"), r.get("季別"))
+            if not re.fullmatch(r"[0-9]{4,6}", code) or not period:
+                continue
+            year, season = period
+            op = _statement_number(r.get("營業利益"))
+            non_op = _statement_number(r.get("營業外收入及支出"))
+            eps = _statement_number(r.get("基本每股盈餘"))
             if eps is None:
                 continue
             # TPEx 季報端點無「稅前淨利」, 以 營業利益 + 營業外收支 推算
             # (單一損益表下 稅前淨利 = 營業利益 + 營業外收入及支出)
             pbt = (op + non_op) if (op is not None and non_op is not None) else None
             ann = normalize_and_annualize_eps(eps, season, op, non_op, pbt)
-            rows.append({"code": code, "year": _roc_to_ad(r.get("Year")),
+            rows.append({"code": code, "year": year,
                          "season": season, "eps": eps, "op": op, "pbt": pbt,
                          "annualized": ann, "non_op": non_op})
             tpex_n += 1

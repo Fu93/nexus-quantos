@@ -557,16 +557,24 @@ def test_revenue_engine_queries_institutional_db(tmp_path, monkeypatch):
     assert series[0]["ym"] == "2024-01" and series[0]["revenue"] == 246.8
 
 
-def test_pit_engine_price_fallback_institutional_db():
-    """
-    Quant Invariant 5: PITFinancialService._load_prices_until must fall back to institutional.db daily_quotes
-    rather than synthesizing fake prices or failing prematurely.
-    """
-    from core.pit_engine import PITFinancialService
-    prices = PITFinancialService._load_prices_until("2330", as_of_date="2026-10-15", lookback=60)
-    assert isinstance(prices, list)
-    if prices:
-        assert all(p > 0 for p in prices)
+def test_pit_engine_price_fallback_institutional_db(tmp_path, monkeypatch):
+    """A historical window uses only local closes on or before the cutoff."""
+    from core import pit_engine
+    from core.data_provider import DataProvider
+    from core.db_helper import db_session
+
+    database = tmp_path / "institutional.db"
+    monkeypatch.setattr(pit_engine, "DB_PATH", str(database))
+    monkeypatch.setattr(pit_engine, "BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(DataProvider, "get_cached_close_series", lambda *a, **kw: None)
+    monkeypatch.setattr(DataProvider, "get_kline", lambda *a, **kw: pytest.fail("Unexpected live refresh"))
+    with db_session(database) as db:
+        db.execute("CREATE TABLE daily_quotes(code, date, close)")
+        db.executemany("INSERT INTO daily_quotes VALUES ('2330', ?, ?)",
+                       [(f"2026-09-{i:02d}", 100 + i) for i in range(1, 30)])
+    load = pit_engine.PITFinancialService._load_prices_until
+    assert load("2330", as_of_date="2026-09-19") == []
+    assert load("2330.TW", as_of_date="2026-09-24", lookback=20) == list(range(105, 125))
 
 
 def test_terminal_arbitrage_service_dynamic_wiring(monkeypatch):

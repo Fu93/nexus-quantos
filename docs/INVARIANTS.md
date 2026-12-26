@@ -11,6 +11,16 @@
 | Paper orders | Use the last two verified closes. For ordinary shares, round each band limit inward to a legal tick. An in-band limit still needs to cross the close. Sizing must not create orders. | [Ticket](../tests/test_paper_ticket.py) |
 | Allocation | Intersect close dates before calculating returns. Keep residual cash when the individual and sector limits prevent full investment. Identify every requested symbol without enough data. | [Portfolio](../tests/test_portfolio_evidence.py) |
 | Charts and publication | Drop non-traded sessions. Keep observation dates with values. Rebuild the decision, common closes and paper scenarios from the bundled data. | [Charts](../tests/test_chart_observations.py) · [Published case](../tests/test_published_case.py) |
+| Independent test periods | Select the roster before the test, keep empty sessions, match individual exit legs to prior signals and daily balances. Verify input fingerprints and paired block resampling. | [Protocol](../tests/test_holdout_protocol.py) · [Ledger](../tests/test_holdout_published.py) |
+| Filing units and cutoff | The official income statement reports year-to-date EPS. Keep standalone EPS, annualized estimates and trailing earnings separate. Use NT$ millions for revenue. Apply the cutoff before choosing the price window. | [EPS and valuation](../tests/test_filing_cutoffs.py) · [Revenue](../tests/test_revenue_contract.py) |
+
+The financials panel uses end-of-day reporting deadlines as an availability
+proxy. Actual publication timestamps, delayed filings and corrections remain
+unverified. Its read-only valuation scenario multiplies normalized annualized
+EPS by a revenue-growth-dependent P/E within the project's fixed 14–18× range.
+The chart divides historical closes by the same current annual estimate. The
+margin of safety uses the scenario value as its denominator. The upside
+percentage uses the dated close. An unavailable estimate leaves both blank.
 
 Use [the operations guide](OPERATIONS.md) to reproduce the case. The replay uses a selected sample and unadjusted traded prices. It does not model intraday queues or verify the original source of each upstream observation.
 

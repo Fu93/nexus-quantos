@@ -12,6 +12,7 @@ import time
 import logging
 import math
 import numpy as np
+from datetime import date
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple, Literal
 from dataclasses import asdict
@@ -439,7 +440,13 @@ def get_terminal_revenue_radar_route(code: str):
 
 @router.get("/api/terminal/financials_pit/{code}")
 def get_terminal_financials_pit_route(code: str, as_of_date: Optional[str] = None):
-    """[T-Terminal <FA>] 提供嚴格無偏 Point-in-Time 財報、EPS 季度序列與河流圖估值"""
+    """[FA] 依申報期限過濾年初至今累計 EPS 與年化估值情境。"""
+    if as_of_date is not None:
+        try:
+            if date.fromisoformat(as_of_date).isoformat() != as_of_date:
+                raise ValueError
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Expected as_of_date in YYYY-MM-DD format.") from None
     try:
         profile = TerminalFinancialService.get_financials_pit(code, as_of_date=as_of_date)
         return JSONResponse(content=profile)

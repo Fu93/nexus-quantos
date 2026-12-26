@@ -153,7 +153,7 @@ class TerminalFinancialService:
 
     @staticmethod
     def get_financials_pit(code: str, as_of_date: Optional[str] = None) -> Dict[str, Any]:
-        """提供嚴格無偏 Point-in-Time 財報、EPS 季度序列與河流圖估值"""
+        """依申報期限篩選財報，使用同一年度盈餘估算比較收盤價分布。"""
         from core.pit_engine import PITFinancialService
         clean_code = str(code).replace('.TWO', '').replace('.TW', '').strip()
         profile = PITFinancialService.get_pit_valuation_profile(clean_code, as_of_date=as_of_date)
@@ -164,11 +164,8 @@ class TerminalFinancialService:
             raw_px = profile.get("current_price")
             curr_p = float(raw_px) if raw_px is not None else None
             labels = [
-                ("-2sigma", "-2σ (極度低估 / 護城河)"),
-                ("-1sigma", "-1σ (偏低 / 安全邊際)"),
-                ("mean", "Mean (歷史均值合理價)"),
-                ("+1sigma", "+1σ (溢價擴張)"),
-                ("+2sigma", "+2σ (極度高估 / 獲利了結)")
+                ("-2sigma", "−2σ"), ("-1sigma", "−1σ"), ("mean", "μ"),
+                ("+1sigma", "+1σ"), ("+2sigma", "+2σ"),
             ]
             rivers = []
             for key, label in labels:
@@ -181,6 +178,7 @@ class TerminalFinancialService:
                     else None
                 )
                 rivers.append({
+                    "level": key,
                     "level_name": label,
                     "pe_multiple": f"{pe_mul:.1f}x" if pe_mul is not None else None,
                     "target_price": round(px_val, 2) if px_val is not None else None,

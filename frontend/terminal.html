@@ -890,6 +890,17 @@
       font-weight: 700;
       margin-bottom: 4px;
     }
+    #panelFaView > .panel-unavailable { position: static; margin-top: 8px; }
+    .fa-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; font-size: 11px; }
+    .fa-tools input { color-scheme: dark; min-height: 28px; }
+    .fa-tools button { min-height: 28px; }
+    .fa-cards { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(196px,100%),1fr)); gap:8px; margin-bottom:8px; }
+    .fa-cards > div { background:#162032; padding:8px; border-radius:3px; font-size: 11px; line-height: 1.65; }
+    .fa-cards strong { display:block; color:var(--cyan-terminal); font-size:12px; }
+    .fa-cards span { color:white; font-weight: 600; }
+    .fa-cards #faFairValue { color:var(--amber-terminal); }
+    #panelFaView .quant-table { width:100%; table-layout:fixed; }
+    #panelFaView .quant-table th, #panelFaView .quant-table td { white-space:normal; overflow-wrap:anywhere; padding:6px 3px; }
     .panel-unavailable .pu-detail {
       color: #cbd5e1;
       word-break: break-word;
@@ -2394,38 +2405,41 @@
 
         <!-- PIT Financials Sub-Panel -->
         <div id="panelFaView" style="display:none;">
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
-            <div style="background:#162032; padding:8px; border-radius:3px;">
-              <div style="color:var(--text-muted); font-size:10px;">PIT 認列季度 / 法定截止日</div>
-              <div id="faQuarterBadge" style="font-size:13px; font-weight:700; color:var(--cyan-terminal);">--</div>
-              <div style="margin-top:4px; font-size:11px;">
-                PIT 單季 EPS: <span id="faPitEps" style="color:#fff;font-weight:700;">--</span> 元 |
-                近四季累計: <span id="faTtmEps" style="color:#fff;font-weight:700;">--</span> 元
-              </div>
+          <div class="fa-tools">
+            <label for="faAsOf">查詢截止日</label>
+            <input type="date" id="faAsOf" class="form-input" min="1900-01-01" max="9999-12-31">
+            <button type="button" class="btn-action" id="faLatest">最新資料</button>
+          </div>
+          <div class="fa-cards" aria-live="polite">
+            <div>
+              <strong id="faQuarterBadge">--</strong>
+              <div>年初至今 EPS <span id="faPitEps">--</span> 元</div>
+              <div>年化估算 <span id="faAnnualEps">--</span> 元</div>
+              <div>近四季 EPS <span id="faTtmEps">--</span> 元</div>
             </div>
-            <div style="background:#162032; padding:8px; border-radius:3px;">
-              <div style="color:var(--text-muted); font-size:10px;">本益比河流圖 / 合理估值區間</div>
-              <div style="font-size:13px; font-weight:700; color:var(--amber-terminal);">
-                合理估值: <span id="faFairValue">--</span> 元
-              </div>
-              <div style="margin-top:4px; font-size:11px;">
-                安全邊際: <span id="faMarginSafety" style="font-weight:700;">--%</span>
-              </div>
+            <div>
+              <strong id="faClose">--</strong>
+              <div>情境估值 <span id="faFairValue">--</span> 元</div>
+              <div>情境本益比 <span id="faPe">--</span></div>
+              <div>安全邊際 <span id="faMarginSafety">--</span></div>
             </div>
           </div>
+          <p class="etf-hint" id="faNote" role="status">--</p>
           <table class="quant-table">
             <thead>
               <tr>
-                <th>河流圖級距</th>
-                <th>對應本益比倍數</th>
-                <th>估值價位 (TWD)</th>
-                <th>現價相對折溢價</th>
+                <th>標準差</th>
+                <th>本益比</th>
+                <th>對應股價 (元)</th>
+                <th>收盤價偏離</th>
               </tr>
             </thead>
             <tbody id="riverTableBody">
-              <tr><td colspan="4" style="text-align:center;color:var(--text-muted);">載入河流圖估值模型...</td></tr>
+              <tr><td colspan="4" style="text-align:center;color:var(--text-muted);">載入歷史區間…</td></tr>
             </tbody>
           </table>
+          <p class="etf-hint" id="faRange">--</p>
+          <p class="etf-hint">以申報期限近似資料可用日，未驗證實際公告時間與更正紀錄。年化估算由累計盈餘推算。安全邊際以情境估值為分母。</p>
         </div>
 
         <!-- Macro Arbitrage Sub-Panel -->
@@ -3651,7 +3665,7 @@
           </tr>
           <tr>
             <td style="color:var(--amber-terminal); font-weight:700;">&lt;代碼&gt; FA</td>
-            <td>載入嚴格 PIT 財報季度 EPS 與河流圖估值模型</td>
+            <td>查詢歷史財報與估值情境</td>
             <td>Tile 3: Financials</td>
           </tr>
           <tr>
@@ -5962,7 +5976,7 @@
         updateBreadcrumb(currentSymbol, "DES", "SECURITY DESCRIPTION & CAPITAL PROFILE");
       } else if (tab === "FA") {
         loadFaData(currentSymbol);
-        updateBreadcrumb(currentSymbol, "FA", "FINANCIAL ANALYSIS & VALUATION RIVERS");
+        updateBreadcrumb(currentSymbol, "FA", "FINANCIAL STATEMENTS & P/E SCENARIOS");
       } else if (tab === "ARB") {
         loadMacroArbitrageData();
         updateBreadcrumb(currentSymbol, "ARB", "TXF BASIS & ADR PARITY RADAR");
@@ -6723,7 +6737,7 @@
       cost: ["costWinnerStatusBadge", "costWinnerRatioTxt", "costTrappedRatioTxt",
         "costWinnerDesc", "costAvgHolderCost", "costAvgHolderPnl", "costResonanceBadge",
         "costDecayedVwap", "costDevPct", "costResonanceRange", "costTrustRadar", "costMagnetPull"],
-      fa: ["faQuarterBadge", "faPitEps", "faTtmEps", "faFairValue", "faMarginSafety"],
+      fa: ["faQuarterBadge", "faPitEps", "faAnnualEps", "faTtmEps", "faFairValue", "faMarginSafety", "faPe", "faClose", "faNote", "faRange"],
       chain: ["chainStockTitle", "chainTierBadge", "chainMoatBadge", "chainNodeDetail", "chainPipelineText"],
       cb: ["cbArbCountBadge", "cbArbCountTag", "cbUnderlyingBadge", "cbCurrentPriceBadge",
         "cbConvPriceBadge", "cbSharesBadge", "cbParityBadge", "cbPremiumBadge", "cbBondFloorBadge",
@@ -6766,7 +6780,7 @@
       etfarb: { id: "etfTableBody", colspan: 6, message: "—" },
       chip: { id: "chipTableBody", colspan: 7, message: deskText("-- 分點籌碼資料不可用 (不以 0 代替) --") },
       rev: { id: "revTableBody", colspan: 6, message: deskText("-- 營收資料不可用 (不以 0 代替) --") },
-      fa: { id: "riverTableBody", colspan: 4, message: deskText("-- 無河流圖估值資料 (API 未回傳) --") },
+      fa: { id: "riverTableBody", colspan: 4, message: deskText("-- 無可用本益比區間 --") },
       tdcc: { id: "tdccTableBody", colspan: 6, message: deskText("-- TDCC 資料不可用 --") },
       chain: { id: "chainPeersTableBody", colspan: 5, message: deskText("-- 同業資料不可用 --") },
       anr: { id: "anrValuationTableBody", colspan: 5, message: deskText("-- 估值資料不可用 --") }
@@ -10521,54 +10535,70 @@
       });
     }
 
+    const faAsOf = document.getElementById("faAsOf");
+    faAsOf.addEventListener("input", () => {
+      panelLoadSeq.fa = (panelLoadSeq.fa || 0) + 1;
+      resetPanelFields("fa");
+      clearPanelUnavailable("fa");
+    });
+    faAsOf.addEventListener("change", () => loadFaData(currentSymbol));
+    document.getElementById("faLatest").addEventListener("click", () => {
+      faAsOf.value = "";
+      loadFaData(currentSymbol);
+    });
+
     async function loadFaData(symbol) {
       const sym = sanitizeSymbol(symbol || currentSymbol);
-      await loadSymbolPanel("fa", sym, () => panelJson(`/api/terminal/financials_pit/${sym}`), (data) => {
-        const latestQ = data.latest_pit_quarter || {};
+      const query = faAsOf.value ? "?as_of_date=" + encodeURIComponent(faAsOf.value) : "";
+      resetPanelFields("fa");
+      clearPanelUnavailable("fa");
+      if (!faAsOf.validity.valid) {
+        document.getElementById("faNote").textContent = deskText("請選擇有效日期。");
+        return;
+      }
+      document.getElementById("faNote").textContent = deskText("載入歷史區間…");
+      await loadSymbolPanel("fa", sym, () => panelJson(`/api/terminal/financials_pit/${sym}${query}`), (data) => {
+        const q = data.latest_pit_quarter || {};
         const val = data.valuation || {};
-
-        const statutoryDeadline = latestQ.filing_deadline || latestQ.statutory_deadline || '--';
-        const qBadge = document.getElementById("faQuarterBadge");
-        if (qBadge) {
-          const qStr = latestQ.quarter_str || (latestQ.year && latestQ.season ? `${latestQ.year}Q${latestQ.season}` : '');
-          qBadge.textContent = qStr ? deskText`${qStr} (申報截止: ${statutoryDeadline})` : (statutoryDeadline !== '--' ? deskText`申報截止: ${statutoryDeadline}` : deskText('PIT 最新季報'));
+        const bands = data.pe_pb_bands;
+        const show = (id, value) => { document.getElementById(id).textContent = value; };
+        const amount = v => Number.isFinite(v) ? v.toFixed(2) : "--";
+        const percent = v => Number.isFinite(v) ? (v > 0 ? "+" : "") + v.toFixed(2) + "%" : "--";
+        if (q.quarter_str && q.filing_deadline) {
+          show("faQuarterBadge", deskText`${q.quarter_str} · 期限 ${q.filing_deadline}`);
         }
-        document.getElementById("faPitEps").textContent = (latestQ.eps !== undefined && latestQ.eps !== null) ? Number(latestQ.eps).toFixed(2) : '--';
-        const ttmEps = latestQ.eps_annualized || val.ttm_eps;
-        document.getElementById("faTtmEps").textContent = (ttmEps !== undefined && ttmEps !== null && Number(ttmEps) > 0) ? Number(ttmEps).toFixed(2) : '--';
-        document.getElementById("faFairValue").textContent = (val.fair_base !== undefined && val.fair_base !== null && Number(val.fair_base) > 0) ? Number(val.fair_base).toFixed(2) : '--';
-
-        const mos = val.margin_of_safety_pct;
-        const mosElem = document.getElementById("faMarginSafety");
-        if (mos !== undefined && mos !== null && val.fair_base && Number(val.fair_base) > 0) {
-          mosElem.textContent = `${Number(mos) >= 0 ? '+' : ''}${Number(mos).toFixed(1)}%`;
-          mosElem.style.color = Number(mos) >= 0 ? "var(--tw-bear-green)" : "var(--tw-bull-red)";
-        } else {
-          mosElem.textContent = `--%`;
-          mosElem.style.color = "var(--text-muted)";
+        show("faPitEps", amount(q.eps_ytd));
+        show("faAnnualEps", amount(q.eps_annualized));
+        show("faTtmEps", amount(q.eps_ttm));
+        if (data.price_date && Number.isFinite(data.current_price)) {
+          show("faClose", deskText`${data.price_date} 收盤 ${amount(data.current_price)}`);
         }
-
-        const tbody = document.getElementById("riverTableBody");
-        tbody.innerHTML = "";
-        const peRivers = (data.pe_pb_bands && data.pe_pb_bands.pe_rivers) ? data.pe_pb_bands.pe_rivers : [];
-        if (peRivers.length === 0) {
-          tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:var(--text-muted);">${deskText("-- 無河流圖估值資料 (API 未回傳)")}</td></tr>`;
-        } else {
-          peRivers.forEach(b => {
-            const tr = document.createElement("tr");
-            const spreadRaw = b.spread_pct;
-            const spreadNum = (spreadRaw === null || spreadRaw === undefined || spreadRaw === "") ? NaN : Number(spreadRaw);
-            const spread = Number.isFinite(spreadNum) ? spreadNum : null;
-            const spreadColor = spread === null ? "var(--text-muted)" : (spread >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
-            const levelLabel = b.level_name || (b.band_label || b.pe_multiple + 'x');
-            tr.innerHTML = `
-              <td style="font-weight:700; color:var(--amber-terminal);">${levelLabel}</td>
-              <td style="color:var(--cyan-terminal); font-weight:600;">${b.pe_multiple}</td>
-              <td style="font-weight:700; color:#fff;">TWD ${(b.target_price == null || !Number.isFinite(Number(b.target_price))) ? '--' : Number(b.target_price).toFixed(2)}</td>
-              <td style="color:${spreadColor}; font-weight:700;">${spread === null ? '--' : (spread >= 0 ? '+' : '') + spread.toFixed(2) + '%'}</td>
-            `;
-            tbody.appendChild(tr);
-          });
+        show("faFairValue", amount(val.fair_base));
+        show("faPe", Number.isFinite(val.scenario_pe) ? val.scenario_pe.toFixed(1) + "×" : "--");
+        show("faMarginSafety", percent(val.margin_of_safety_pct));
+        const reason = {
+          NO_POSITIVE_EPS: deskText("估值需要正的年化 EPS。"),
+          STALE_EPS: deskText("缺少當期財報，暫停估值。"),
+          NO_REVENUE_GROWTH: deskText("沒有營收年增率，暫停估值。"),
+          STALE_REVENUE: deskText("缺少當月營收，暫停估值。"),
+          INSUFFICIENT_PRICES: deskText("區間至少需要 20 筆收盤價。"),
+          PRICE_BEFORE_INPUTS: deskText("最近收盤早於財報或營收期限，暫停估值。"),
+        };
+        const range = val.pe_range;
+        const assumption = range?.length === 2 && Number.isFinite(val.revenue_yoy_pct)
+          ? deskText`依營收年增率 ${percent(val.revenue_yoy_pct)}，在固定 ${range[0]}–${range[1]} 倍區間內估算。`
+          : reason[val.reason] || deskText("無法估算。");
+        show("faNote", deskText`資料截至 ${data.as_of_date}。${assumption}`);
+        if (bands?.pe_rivers?.length) {
+          show("faRange", deskText`共 ${bands.data_points} 筆，從 ${bands.first_date} 到 ${bands.last_date}。歷史收盤價均除以本期年化 EPS，μ 代表平均。`);
+          const tbody = document.getElementById("riverTableBody");
+          tbody.replaceChildren();
+          for (const b of bands.pe_rivers) {
+            const row = tbody.insertRow();
+            for (const value of [b.level_name, b.pe_multiple, amount(b.target_price), percent(b.spread_pct)]) {
+              row.insertCell().textContent = value ?? "--";
+            }
+          }
         }
       });
     }
