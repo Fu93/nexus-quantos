@@ -355,3 +355,37 @@ def test_disposal_terms_volume_and_list_provenance(desk, lang, width):
     expect(desk.locator("#dispTitle")).to_have_text("2454 · 2026-12-22")
     expect(desk.locator(".disp-source:visible")).to_have_count(0)
     expect(desk.locator("#dispShare")).to_contain_text("1.016%")
+
+
+@pytest.mark.parametrize("lang,width", [("zh-TW", 1440), ("en", 320)])
+def test_margin_balances_are_dated_and_editable_loan_is_isolated(desk, lang, width):
+    desk.set_viewport_size({"width": width, "height": 900})
+    open_desk(desk, lang)
+    if width < 1024:
+        desk.locator('.desk-nav [data-tile="tile2"]').click()
+    activate(desk, "Margin")
+    expect(desk.locator("#marginAsOf")).to_contain_text("2026-12-22")
+    expect(desk.locator("#marginPriceDate")).to_contain_text("2026-12-21")
+    expect(desk.locator("#marginAlignment")).to_contain_text("different dates" if lang == "en" else "日期不同")
+    expect(desk.locator("#marginBalanceLots")).to_have_text("27,968")
+    expect(desk.locator("#marginDiff")).to_have_text("+555")
+    expect(desk.locator("#marginShortLots")).to_have_text("24")
+    expect(desk.locator("#marginShortRatio")).to_have_text("0.09%")
+    for key in ("Diff3", "Diff5", "ShortDiff5", "SblLots", "SblLimit"):
+        expect(desk.locator("#margin" + key)).to_have_text("—")
+    expect(desk.locator("#marginNoteBox")).to_contain_text("SBL statement unavailable" if lang == "en" else "缺少可核對")
+    expect(desk.locator("#marginAvgPeriod")).to_contain_text("241")
+    expect(desk.locator("#marginAvgCost")).to_have_text("2,171.02")
+    ratio = desk.locator("#marginLoanRatio")
+    for choice, mmr, px in [("", "168.5%", "1,693.39"), ("0.4", "252.8%", "1,128.93"),
+                            ("0.6", "168.5%", "1,693.39"), ("0.5", "202.2%", "1,411.16")]:
+        ratio.select_option(choice)
+        expect(desk.locator("#marginMmrBadge")).to_have_text(mmr)
+        expect(desk.locator("#marginPrice130")).to_have_text(px)
+    assert desk.locator("#panelMarginView").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    desk.locator("#cmdInput").fill("2454 MARGIN")
+    desk.locator("#cmdInput").press("Enter")
+    expect(desk.locator("#marginAsOf")).to_contain_text("2454")
+    expect(desk.locator("#marginBalanceLots")).to_have_text("10,569")
+    expect(ratio).to_have_value("")
+    expect(desk.locator("#marginMmrBadge")).to_have_text("196.5%")

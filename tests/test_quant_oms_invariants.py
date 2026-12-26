@@ -482,24 +482,33 @@ def test_convertible_bond_missing_price_does_not_trigger_discount_arbitrage():
     assert res["category"] == "NO_MARKET_PRICE"
 
 
-@pytest.mark.live_data
-def test_margin_chip_calc_short_squeeze_pure_python():
-    """
-    Quant Invariant 5 & AGENTS.md: margin_chip_engine must run purely in Python
-    without bytecode .pyc dependencies and compute real SSI.
-    """
+def test_margin_chip_calc_short_squeeze_pure_python(tmp_path):
+    """A real SQL read with known share units and a complete dated price window."""
+    from datetime import date
+    from core.db_helper import db_session
     from core.margin_chip_engine import calc_short_squeeze_model
-    res = calc_short_squeeze_model(
-        symbol="2330",
-        current_price=1000.0,
-        dates=["2026-10-15"],
-        closes=[980.0, 990.0, 1000.0] * 7,
-        volumes=[20_000_000.0] * 21
-    )
-    if res is not None:
-        assert "ssi" in res
-        assert "days_to_cover" in res
-        assert 0 <= res["ssi"] <= 100
+    from core.margin_history import _init
+    from core.trading_calendar import previous_trading_day
+
+    path = tmp_path / "isolated.db"
+    with db_session(path) as db:
+        _init(db)
+        db.execute("""INSERT INTO margin_daily
+            (date, stock_id, margin_balance, short_balance, market, updated_at)
+            VALUES ('2026-12-22','2330',1000,200,'TWSE','same')""")
+        db.execute("""INSERT INTO sbl_daily VALUES (
+            '2026-12-22','2330','甲','TWSE',300000,0,0,0,300000,24000,200000,'same')""")
+    sessions = [date(2026, 12, 22)]
+    for _ in range(19):
+        sessions.append(previous_trading_day(sessions[-1]))
+    dates = [day.isoformat() for day in reversed(sessions)]
+    closes = list(range(81, 101))
+    res = calc_short_squeeze_model("2330", 100, dates, closes, [100_000] * 20, path)
+    assert res["adv_lots"] == 100 and res["total_short_lots"] == 500
+    assert res["days_to_cover"] == 5
+    assert res["ssi"] == 56  # 40% * 40 + 40% * 50 + 20% * 100
+    no_volume = calc_short_squeeze_model("2330", 100, dates, closes, None, path)
+    assert no_volume["days_to_cover"] is no_volume["ssi"] is None
 
 
 def test_intraday_watchdog_live_no_orderbook_not_synthesized():

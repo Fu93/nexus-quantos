@@ -366,10 +366,10 @@ class OmniIntelligenceCIOBrain:
         針對指定標的執行六維全景情報穿透與完美風暴打分
         """
         data = raw_dim_data or {}
-        clean_code = str(symbol).replace('.TW', '').replace('.TWO', '').strip()
+        clean_code = str(symbol).strip().upper().removesuffix(".TWO").removesuffix(".TW")
 
         # 1. 感知當前市場總體制（無真實輸入 → DATA_UNAVAILABLE，不假裝 RANGE_CHOP）
-        regime_ctx = cls.detect_market_regime()
+        regime_ctx = {}
         if market_regime_override:
             if market_regime_override not in cls.REGIME_WEIGHT_MAP:
                 raise ValueError(f"UNKNOWN_REGIME_OVERRIDE: {market_regime_override}")
@@ -379,6 +379,7 @@ class OmniIntelligenceCIOBrain:
             weights = {k: cfg[k] for k in cls.DIMENSION_KEYS}
             risk_mul = cfg["risk_multiplier"]
         else:
+            regime_ctx = cls.detect_market_regime()
             regime = regime_ctx["regime"]
             weights = regime_ctx["weights"]
             risk_mul = float(regime_ctx["risk_multiplier"])
@@ -523,7 +524,6 @@ class OmniIntelligenceCIOBrain:
         mmr_status = _str_or_empty(data.get("mmr_status"))
         true_squeeze_index = _num(data.get("true_squeeze_index"))
         mandatory_recall_days = _int_or_none(data.get("mandatory_recall_days"))
-        margin_util = _num(data.get("margin_utilization_pct"))
 
         dim4_score = 50.0
         if "mmr_status" not in data:
@@ -538,22 +538,20 @@ class OmniIntelligenceCIOBrain:
             #  其餘狀態一律 50，讓無資料的標的看起來「剛好中性」。)
             dim4_score = None
             veto_reasons.append("DATA_UNAVAILABLE: 融資維持率引擎回報無資料，Dim4 不參與評分")
-        elif mmr_status == "LIQUIDATION_CASCADE":
-            dim4_score = 85.0  # 融資斷頭洗淨後的超跌黃金坑
-            verdicts.append("【散戶融資大斷頭·籌碼洗淨浮額沉澱買點】")
-        elif mmr_status == "MARGIN_CALL_WARNING":
-            dim4_score = 30.0
-            verdicts.append("【逼近 130% 融資追繳線·隨時有斷頭賣壓】")
-        squeeze_signal = true_squeeze_index is not None and true_squeeze_index >= 75.0
-        recall_signal = (
-            mandatory_recall_days is not None and 0 < mandatory_recall_days <= 10
-            and margin_util is not None and margin_util >= 20.0
-        )
-        if dim4_score is not None and (squeeze_signal or recall_signal):
-            dim4_score = max(dim4_score, 90.0)
-            squeeze_txt = f"{true_squeeze_index:.1f}" if true_squeeze_index is not None else "N/A"
-            recall_txt = str(mandatory_recall_days) if mandatory_recall_days is not None else "N/A"
-            verdicts.append(f"【真·逼空指數高達 {squeeze_txt} (強制回補剩餘 {recall_txt} 日)·融券無差別踩踏軋空】")
+        elif mmr_status in ("LIQUIDATION_CASCADE", "MARGIN_CALL_WARNING"):
+            dim4_score = 0.0 if mmr_status == "LIQUIDATION_CASCADE" else 30.0
+            veto_reasons.append("融資壓力情境低於 140%，暫停新增模擬部位。無法由均價推算實際追繳。")
+        elif mmr_status not in ("MMR_SAFE", "MMR_HEALTHY", "MMR_WATCH", "HEALTHY"):
+            dim4_score = None
+            veto_reasons.append("DATA_UNAVAILABLE: 無法辨識融資情境")
+
+        squeeze_signal = (mmr_status in ("MMR_SAFE", "MMR_HEALTHY", "HEALTHY")
+                          and true_squeeze_index is not None and 75.0 <= true_squeeze_index <= 100)
+        if mandatory_recall_days is not None and 0 <= mandatory_recall_days <= 10:
+            verdicts.append(f"回補情境剩餘 {mandatory_recall_days} 個交易日，無法由時程推論買盤或軋空。")
+        if squeeze_signal:
+            dim4_score = 90.0
+            verdicts.append(f"輸入的回補壓力情境分數 {true_squeeze_index:.1f}。分數不代表發生機率。")
         if dim4_score is not None:
             dim4_score = float(np.clip(dim4_score, 0.0, 100.0))
 
@@ -700,11 +698,8 @@ class OmniIntelligenceCIOBrain:
             boost *= 1.35
             boosters["ETF_CBAS_CONVEXITY_BOOST"] = 1.35
 
-        # 2. 地緣主力 + 籌碼洗淨/軋空乘數
-        if is_geo_accumulating and (
-            (true_squeeze_index is not None and true_squeeze_index >= 75.0)
-            or mmr_status == "LIQUIDATION_CASCADE"
-        ):
+        # 2. This scenario requires a separate score and a non-stressed margin band.
+        if is_geo_accumulating and squeeze_signal:
             boost *= 1.40
             boosters["GEO_SQUEEZE_RESONANCE_BOOST"] = 1.40
 
@@ -805,7 +800,7 @@ class OmniIntelligenceCIOBrain:
             if final_pss >= 85.0:
                 action = "ALPHA_CONVICTION_BUY"
                 target_pos = round(0.20 * risk_mul, 3)  # 單一標的最高上限 20%
-            elif true_squeeze_index is not None and true_squeeze_index >= 80.0:
+            elif squeeze_signal and true_squeeze_index >= 80.0 and final_pss >= 70.0:
                 action = "SQUEEZE_LONG"
                 target_pos = round(0.15 * risk_mul, 3)
             elif final_pss >= 70.0:

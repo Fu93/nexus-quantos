@@ -630,15 +630,17 @@ class TestDerivativesAndRecallInvariants:
         assert rep2.dimension_scores["dim5_derivatives_etf_flow"] == 65.0
         assert any("可轉債逼近 130" in v for v in rep1.key_verdicts)
 
-    def test_imminent_mandatory_recall_triggers_squeeze(self):
+    def test_imminent_recall_and_financing_alone_cannot_establish_short_demand(self):
         raw = {
             "mandatory_recall_days": 5,
             "margin_utilization_pct": 35.0,
             "true_squeeze_index": 60.0,
         }
         rep = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("2330", 100.0, raw_dim_data=raw)
-        assert rep.dimension_scores["dim4_credit_margin_squeeze"] == 90.0
-        assert any("軋空" in v for v in rep.key_verdicts)
+        assert rep.dimension_scores["dim4_credit_margin_squeeze"] == 50.0
+        assert any("無法由時程推論" in v for v in rep.key_verdicts)
+        assert rep.target_position_pct == 0
+        assert "GEO_SQUEEZE_RESONANCE_BOOST" not in rep.resonance_boosters
 
 
 class TestPreTradeRiskGateToxicityInvariants:

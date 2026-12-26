@@ -96,10 +96,10 @@ class StockChipSummary:
     trust_net_5d: float = 0.0            # 投信近5日買賣超 (張)
     dealer_net_5d: float = 0.0           # 自營商近5日買賣超 (張)
     inst_total_5d: float = 0.0           # 三大法人近5日合計 (張)
-    margin_balance: float = 0.0          # 融資餘額 (張)
-    margin_change_5d: float = 0.0        # 融資近5日增減 (張)
-    short_balance: float = 0.0           # 融券餘額 (張)
-    short_change_5d: float = 0.0         # 融券近5日增減 (張)
+    margin_balance: Optional[float] = None          # 融資餘額 (張)
+    margin_change_5d: Optional[float] = None        # 融資近5日增減 (張)
+    short_balance: Optional[float] = None           # 融券餘額 (張)
+    short_change_5d: Optional[float] = None         # 融券近5日增減 (張)
     major_broker_net: float = 0.0        # 前15大主力分點淨買超 (張)
     concentration_pct: float = 0.0       # 前15大主力集中度 (%)
     details: Dict[str, Any] = field(default_factory=dict)
@@ -816,10 +816,10 @@ class UnifiedDataProvider:
             from core.margin_chip_engine import get_margin_status
             m_res = get_margin_status(code)
             if m_res:
-                chip.margin_balance = float(m_res.get("margin_balance", 0.0))
-                chip.margin_change_5d = float(m_res.get("margin_change_5d", 0.0))
-                chip.short_balance = float(m_res.get("short_balance", 0.0))
-                chip.short_change_5d = float(m_res.get("short_change_5d", 0.0))
+                chip.margin_balance = m_res.get("margin_balance")
+                chip.margin_change_5d = m_res.get("margin_change_5d")
+                chip.short_balance = m_res.get("short_balance")
+                chip.short_change_5d = m_res.get("short_change_5d")
                 chip.details["margin"] = m_res
         except Exception as e:
             # 2026-10-18 (靜默失敗可觀測化): 舊碼吞掉例外 → 資券欄位留在 0，

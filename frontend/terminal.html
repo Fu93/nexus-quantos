@@ -882,6 +882,19 @@
     #dispLots { width:78px; font-size:12px; padding:3px; }
     #dispShare { color:var(--cyan-terminal); }
     #dispLevelBadge { font-weight:600; color:var(--amber-terminal); }
+    #panelMarginView { container-type:inline-size; font-size:11px; color:#cbd8e8; line-height:1.5; overflow-wrap:anywhere; }
+    #panelMarginView .flows-note { margin:4px 0 7px; }
+    #marginBalances { table-layout:fixed; width:100%; margin:5px 0; font-variant-numeric:tabular-nums; }
+    #marginBalances :is(th,td) { white-space:normal; text-align:right; padding:4px 3px; font-size:11px; }
+    #marginBalances th:first-child { text-align:left; width:19%; }
+    #marginBalances tbody th { background:#101929; color:#d8e4f2; }
+    #marginBalances tbody td:nth-child(2) { color:#eef6ff; font-weight:bold; }
+    #panelMarginView #marginMmrBadge { color:#65dce9; }
+    @container (max-width:410px) {
+      #marginBalances :is(th,td) { padding:5px 2px; font-size:10.5px; }
+      #marginBalances th:first-child, #marginBalances th:nth-child(2) { width:23%; }
+    }
+    #marginLoanRatio { padding:4px; background:#0f192b; border:1px solid #3e5a7c; color:#d9eaff; }
     #panelCostView { container-type:inline-size; font-size:11px; color:#cbd8e8; line-height:1.5; }
     #costWindow { padding:4px; background:#0f192b; border:1px solid #3e5a7c; color:#d9eaff; }
     .price-refs { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin:6px 0; }
@@ -1519,7 +1532,7 @@
           <button class="btn-tab active" id="btnTabWhales" onclick="switchTile2Tab('WHALES')" style="color:var(--amber-terminal); border-color:var(--amber-terminal); font-weight:700;">&lt;WHALES&gt; 籌碼概覽</button>
           <button class="btn-tab" id="btnTabChip" onclick="switchTile2Tab('CHIP')">&lt;CHIP&gt; 分點明細</button>
           <button class="btn-tab" id="btnTabTdcc" onclick="switchTile2Tab('TDCC')">&lt;TDCC&gt; 集保大戶</button>
-          <button class="btn-tab" id="btnTabMargin" onclick="switchTile2Tab('MARGIN')">&lt;MARGIN&gt; 融資斷頭</button>
+          <button class="btn-tab" id="btnTabMargin" onclick="switchTile2Tab('MARGIN')">&lt;MARGIN&gt; 資券</button>
           <button class="btn-tab" id="btnTabCost" onclick="switchTile2Tab('COST')">&lt;COST&gt; 量價分布</button>
           <button class="btn-tab" id="btnTabL2" onclick="switchTile2Tab('L2')">&lt;L2 DOM&gt; 最佳五檔</button>
           <button class="btn-tab" id="btnTabMap" onclick="switchTile2Tab('MAP')">&lt;MAP&gt; 類股熱圖</button>
@@ -1632,75 +1645,53 @@
           <div class="flows-note">點開分點可查看買進與賣出張數。上榜淨額僅代表已列出的分點。</div>
         </div>
 
-        <!-- Margin & Short Squeeze Sub-Panel -->
+        <!-- Exchange balances and a separate, adjustable model -->
         <div id="panelMarginView" style="display:none;">
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
-            <!-- MMR Waterfall Gauge -->
-            <div style="background:#0e1524; border:1px solid #1e293b; padding:8px 10px; border-radius:3px;">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-                <span style="color:var(--amber-terminal); font-weight:700; font-size:11px;">融資維持率與斷頭清算階梯 (MARGIN LIQUIDATION LADDER)</span>
-                <span id="marginMmrBadge" class="tag-whale">MMR: --%</span>
-              </div>
-              <div style="display:flex; flex-direction:column; gap:4px; font-size:11px;">
-                <div style="display:flex; justify-content:space-between; padding:3px 6px; background:#111a2c; border-radius:2px;">
-                  <span style="color:#94a3b8;">現行股價</span>
-                  <span id="marginCurrentPrice" style="color:#fff; font-weight:700;">$--</span>
-                </div>
-                <div style="display:flex; justify-content:space-between; padding:3px 6px; background:#111a2c; border-radius:2px;">
-                  <span style="color:#94a3b8;">融資持倉均價成本</span>
-                  <span id="marginAvgCost" style="color:#38bdf8; font-weight:700;">$--</span>
-                </div>
-                <div style="display:flex; justify-content:space-between; padding:3px 6px; background:rgba(245,158,11,0.1); border-left:3px solid var(--amber-terminal); border-radius:2px;">
-                  <span>140% 心理警戒防線</span>
-                  <span id="marginPrice140" style="color:var(--amber-terminal); font-weight:700;">$--</span>
-                </div>
-                <div style="display:flex; justify-content:space-between; padding:3px 6px; background:rgba(244,63,94,0.15); border-left:3px solid var(--tw-bull-red); border-radius:2px;">
-                  <span>130% 法定追繳觸發價 (散戶多殺多)</span>
-                  <span id="marginPrice130" style="color:var(--tw-bull-red); font-weight:700;">$--</span>
-                </div>
-                <div style="display:flex; justify-content:space-between; padding:3px 6px; background:rgba(239,68,68,0.25); border-left:3px solid #ef4444; border-radius:2px;">
-                  <span>120% 斷頭清倉價 (市價萬單強制砍)</span>
-                  <span id="marginPrice120" style="color:#ef4444; font-weight:700;">$--</span>
-                </div>
-                <div style="display:flex; justify-content:space-between; padding:3px 6px; background:rgba(16,185,129,0.15); border-left:3px solid var(--tw-bear-green); border-radius:2px;">
-                  <span>斷頭出清真空區 (主力超跌撿屍區間)</span>
-                  <span id="marginVacuumZone" style="color:var(--tw-bear-green); font-weight:700;">$-- ~ $--</span>
-                </div>
-              </div>
+          <div class="flows-head"><b id="marginAsOf">—</b><span id="marginSource">—</span></div>
+          <div class="flows-note" id="marginAlignment">—</div>
+          <table class="quant-table" id="marginBalances">
+            <thead><tr><th scope="col">單位為張</th><th scope="col">餘額</th><th scope="col">單日增減</th>
+              <th scope="col">3 日增減</th><th scope="col">5 日增減</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">融資</th><td id="marginBalanceLots">—</td><td id="marginDiff">—</td>
+                <td id="marginDiff3">—</td><td id="marginDiff5">—</td></tr>
+              <tr><th scope="row">融券</th><td id="marginShortLots">—</td><td id="marginShortDiff">—</td>
+                <td id="marginShortDiff3">—</td><td id="marginShortDiff5">—</td></tr>
+              <tr><th scope="row">借券賣出</th><td id="marginSblLots">—</td><td id="marginSblDiff">—</td>
+                <td id="marginSblDiff3">—</td><td id="marginSblDiff5">—</td></tr>
+            </tbody>
+          </table>
+          <div class="flows-head">
+            <span>券資比 <b id="marginShortRatio">—</b></span>
+            <span>次日借券賣出限額（股） <b id="marginSblLimit">—</b></span>
+          </div>
+          <div class="flows-note" id="marginNoteBox">—</div>
+          <div class="flows-head">
+            <b>融資維持率試算</b>
+            <label>假設融資成數
+              <select id="marginLoanRatio" disabled>
+                <option value="">依市場假設</option>
+                <option value="0.4">40%</option>
+                <option value="0.5">50%</option>
+                <option value="0.6">60%</option>
+              </select>
+            </label>
+          </div>
+          <div class="price-refs">
+            <div>
+              <div class="flows-row"><span id="marginPriceDate">—</span><b id="marginCurrentPrice">—</b></div>
+              <div class="flows-row"><span id="marginAvgPeriod">收盤均價</span><b id="marginAvgCost">—</b></div>
+              <div class="flows-row"><span id="marginPerShareLabel">每股融資金額</span><b id="marginPrincipal">—</b></div>
+              <div class="flows-row"><span>試算維持率</span><b id="marginMmrBadge" aria-live="polite">—</b></div>
             </div>
-            <!-- Short Squeeze & SBL Radar -->
-            <div style="background:#0e1524; border:1px solid #1e293b; padding:8px 10px; border-radius:3px;">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-                <span style="color:var(--amber-terminal); font-weight:700; font-size:11px;">融券籌碼與軋空潛力雷達 (SHORT SQUEEZE RADAR)</span>
-                <span id="marginSqueezeBadge" class="tag-scalper">軋空強度: --</span>
-              </div>
-              <div style="display:flex; flex-direction:column; gap:4px; font-size:11px;">
-                <div style="display:flex; justify-content:space-between; padding:3px 6px; background:#111a2c; border-radius:2px;">
-                  <span style="color:#94a3b8;">融資餘額 (張)</span>
-                  <span id="marginBalanceLots" style="color:#fff; font-weight:600;">--</span>
-                </div>
-                <div style="display:flex; justify-content:space-between; padding:3px 6px; background:#111a2c; border-radius:2px;">
-                  <span style="color:#94a3b8;">融券餘額 (張)</span>
-                  <span id="marginShortLots" style="color:#fff; font-weight:600;">--</span>
-                </div>
-                <div style="display:flex; justify-content:space-between; padding:3px 6px; background:#111a2c; border-radius:2px;">
-                  <span style="color:#94a3b8;">券資比 (%)</span>
-                  <span id="marginShortRatio" style="color:var(--amber-terminal); font-weight:700;">--%</span>
-                </div>
-                <div style="display:flex; justify-content:space-between; padding:3px 6px; background:#111a2c; border-radius:2px;">
-                  <span style="color:#94a3b8;">借券賣出餘額 (SBL Lots)</span>
-                  <span id="marginSblLots" style="color:#94a3b8;">--</span>
-                </div>
-                <div style="display:flex; justify-content:space-between; padding:3px 6px; background:#111a2c; border-radius:2px;">
-                  <span style="color:#94a3b8;">資券互動象限</span>
-                  <span id="margin4Quadrant" style="color:var(--cyan-terminal); font-weight:700;">--</span>
-                </div>
-                <div id="marginNoteBox" style="padding:4px 6px; background:rgba(245,158,11,0.1); border-radius:2px; font-size:10px; color:#fde68a;">
-                  無特殊停券管制
-                </div>
-              </div>
+            <div>
+              <b>維持率對應股價（元）</b>
+              <div class="flows-row"><span>140%</span><b id="marginPrice140">—</b></div>
+              <div class="flows-row"><span>130%</span><b id="marginPrice130">—</b></div>
+              <div class="flows-row"><span>120%</span><b id="marginPrice120">—</b></div>
             </div>
           </div>
+          <div class="flows-note">試算維持率為收盤價除以每股融資金額。實際借款、擔保品及追繳條件依個別帳戶而異。</div>
         </div>
 
         <!-- Dated price references and selected-volume window -->
@@ -5842,7 +5833,7 @@
         updateBreadcrumb(currentSymbol, "TDCC", "SHAREHOLDER BRACKETS & GINI INDEX");
       } else if (tab === "MARGIN") {
         loadMarginData(currentSymbol);
-        updateBreadcrumb(currentSymbol, "MARGIN", "MARGIN CALL & SHORT SQUEEZE WATERFALL");
+        updateBreadcrumb(currentSymbol, "MARGIN", "CREDIT & SHORT SALES");
       } else if (tab === "COST") {
         loadCostResonanceData(currentSymbol);
         updateBreadcrumb(currentSymbol, "COST", "CHIP COST RESONANCE & WINNER/TRAPPED MATRIX");
@@ -6640,9 +6631,11 @@
     // previous symbol's number. Placeholder text is deliberately neutral.
     const PANEL_RESET_FIELDS = {
       margin: ["marginMmrBadge", "marginCurrentPrice", "marginAvgCost", "marginPrice140",
-        "marginPrice130", "marginPrice120", "marginVacuumZone", "marginSqueezeBadge",
-        "marginBalanceLots", "marginShortLots", "marginShortRatio", "marginSblLots",
-        "margin4Quadrant", "marginNoteBox"],
+        "marginPrice130", "marginPrice120", "marginSource", "marginAlignment", "marginPriceDate",
+        "marginBalanceLots", "marginShortLots", "marginShortRatio", "marginSblLots", "marginAsOf",
+        "marginDiff", "marginDiff3", "marginDiff5", "marginShortDiff", "marginShortDiff3", "marginShortDiff5",
+        "marginSblDiff", "marginSblDiff3", "marginSblDiff5", "marginSblLimit", "marginNoteBox",
+        "marginAvgPeriod", "marginPrincipal", "marginPerShareLabel"],
       cost: ["costPriceDate", "costWindowDates", "costWinnerRatioTxt", "costTrappedRatioTxt",
         "costAvgHolderCost", "costAvgHolderPnl", "costDecayDates", "costDecayedVwap", "costTurnover",
         "costDevPct", "costTdccBase", "costDecayModel", "costResonanceRange", "costReferences",
@@ -6711,6 +6704,7 @@
       }
       if (panel === "cost") document.getElementById("costDistribution")?.replaceChildren();
       if (panel === "disp") dispAverageLots = null;
+      if (panel === "margin" && typeof resetMarginScenario === "function") resetMarginScenario();
       (PANEL_RESET_FIELDS[panel] || []).forEach((id) => {
         const el = document.getElementById(id);
         if (el) el.textContent = "--";
@@ -9940,60 +9934,68 @@
       });
     }
 
+    const loanChoice = document.getElementById("marginLoanRatio");
+    let marginScenario = null;
+    function resetMarginScenario() {
+      marginScenario = null;
+      loanChoice.disabled = true;
+      loanChoice.value = "";
+    }
+
+    function paintMarginScenario() {
+      if (!marginScenario || marginScenario.symbol !== currentSymbol) return;
+      const { mean, close, defaultRatio } = marginScenario;
+      const ratio = loanChoice.value === "" ? defaultRatio : Number(loanChoice.value);
+      const amount = mean * ratio;
+      document.getElementById("marginPerShareLabel").textContent = deskText`每股融資（${deskNumber(ratio * 100, 0, "%")}）`;
+      document.getElementById("marginPrincipal").textContent = deskNumber(amount, 2);
+      document.getElementById("marginMmrBadge").textContent = deskNumber(close / amount * 100, 1, "%");
+      for (const level of [120, 130, 140]) {
+        document.getElementById("marginPrice" + level).textContent = deskNumber(amount * level / 100, 2);
+      }
+    }
+    loanChoice.addEventListener("change", paintMarginScenario);
+
     async function loadMarginData(symbol) {
       const sym = sanitizeSymbol(symbol || currentSymbol);
+      resetPanelFields("margin");
       await loadSymbolPanel("margin", sym, () => panelJson(`/api/terminal/margin_profile/${sym}`), (data) => {
-        const ladder = data.ladder || {};
+        const write = (key, value) => { document.getElementById("margin" + key).textContent = value; };
         const profile = data.profile || {};
-        // 無真實資券 profile 時，K 棒推估的斷頭階梯不得當成實測維持率顯示
-        const profileAvailable = Object.keys(profile).length > 0;
-        const fmtPrice = (v) => (v !== null && v !== undefined && Number.isFinite(Number(v))) ? `$${Number(v).toFixed(2)}` : "$--";
-        const fmtLots = (v) => (v !== null && v !== undefined && Number.isFinite(Number(v))) ? Number(v).toLocaleString() : "--";
-
-        const mmrBadge = document.getElementById("marginMmrBadge");
-        if (mmrBadge) {
-          mmrBadge.title = ladder.cost_source === "HISTORICAL_KLINE_MA"
-            ? deskText("維持率由歷史 K 棒均價推估（非實際融資餘額成本）")
-            : "";
-          const mmr = (profileAvailable && typeof ladder.mmr_pct === "number" && Number.isFinite(ladder.mmr_pct)) ? ladder.mmr_pct : null;
-          mmrBadge.textContent = mmr === null
-            ? (profileAvailable ? "MMR: --" : deskText("MMR: -- (無資券資料)"))
-            : `MMR: ${mmr.toFixed(1)}% (${ladder.status_label || '--'})`;
-          mmrBadge.className = !ladder.stress_status ? "tag-scalper" : (ladder.stress_status === "LIQUIDATION_CASCADE" ? "tag-whale" : (ladder.stress_status === "MARGIN_CALL_WARNING" ? "tag-scalper" : "tag-foreign"));
+        const ladder = data.ladder || {};
+        const volume = (val, signed = false) => deskNumber(val, Number.isInteger(val) ? 0 : 3, "", signed);
+        write("AsOf", profile.date ? deskText`${sym} · 資券截至 ${profile.date}` : deskText`${sym} · 缺少資券資料`);
+        write("Source", profile.date ? deskText`${profile.market || "—"} · 最近 ${profile.history_count} 筆資券紀錄` : "—");
+        write("Alignment", !profile.date ? deskText("未取得融資餘額，暫停試算。")
+          : data.same_session ? deskText("資券與行情同日。")
+          : deskText("資券與行情日期不同，請分開閱讀。"));
+        write("BalanceLots", volume(profile.margin_balance));
+        write("ShortLots", volume(profile.short_balance));
+        write("SblLots", profile.sbl_verified ? volume(profile.sbl_balance) : "—");
+        for (const [key, label] of [["margin", ""], ["short", "Short"], ["sbl", "Sbl"]]) {
+          for (const period of ["", "3", "5"]) {
+            const value = profile[key + "_diff" + (period ? `_${period}d` : "")];
+            write(label + "Diff" + period, key === "sbl" && !profile.sbl_verified ? "—" : volume(value, true));
+          }
         }
-
-        const cpEl = document.getElementById("marginCurrentPrice"); if (cpEl) cpEl.textContent = fmtPrice(data.current_price ?? ladder.current_price);
-        const costEl = document.getElementById("marginAvgCost"); if (costEl) costEl.textContent = profileAvailable ? fmtPrice(ladder.margin_cost) : "$--";
-        const p140 = document.getElementById("marginPrice140"); if (p140) p140.textContent = profileAvailable ? fmtPrice(ladder.price_140_watch) : "$--";
-        const p130 = document.getElementById("marginPrice130"); if (p130) p130.textContent = profileAvailable ? fmtPrice(ladder.trigger_price_130) : "$--";
-        const p120 = document.getElementById("marginPrice120"); if (p120) p120.textContent = profileAvailable ? fmtPrice(ladder.price_120_dump) : "$--";
-        const vac = document.getElementById("marginVacuumZone");
-        if (vac && profileAvailable && ladder.vacuum_zone) {
-          vac.textContent = `$${Number(ladder.vacuum_zone[0]).toFixed(1)} ~ $${Number(ladder.vacuum_zone[1]).toFixed(1)}`;
-        }
-
-        // margin profile 真實欄名為 squeeze_intensity / short_margin_ratio / margin_balance…
-        const squeeze = profile.squeeze_level || profile.squeeze_intensity || null;
-        const sqBadge = document.getElementById("marginSqueezeBadge");
-        if (sqBadge) {
-          sqBadge.textContent = deskText`軋空評級: ${squeeze || 'UNAVAILABLE'}`;
-          sqBadge.className = !squeeze ? "tag-scalper" : (squeeze === "HIGH" ? "tag-whale" : (squeeze === "MODERATE" ? "tag-scalper" : "tag-foreign"));
-        }
-
-        const mbLots = document.getElementById("marginBalanceLots"); if (mbLots) mbLots.textContent = fmtLots(profile.margin_balance_lots ?? profile.margin_balance);
-        const msLots = document.getElementById("marginShortLots"); if (msLots) msLots.textContent = fmtLots(profile.short_balance_lots ?? profile.short_balance);
-        const msRatio = document.getElementById("marginShortRatio");
-        if (msRatio) {
-          const srRaw = profile.short_ratio_pct !== undefined ? profile.short_ratio_pct : profile.short_margin_ratio;
-          const sr = (typeof srRaw === "number" && Number.isFinite(srRaw)) ? srRaw : null;
-          msRatio.textContent = sr === null ? "--" : `${sr.toFixed(1)}%`;
-          msRatio.style.color = sr === null ? "var(--text-muted)" : (sr >= 25.0 ? "var(--tw-bull-red)" : (sr >= 15.0 ? "var(--amber-terminal)" : "#fff"));
-        }
-        const sbl = document.getElementById("marginSblLots"); if (sbl) sbl.textContent = fmtLots(profile.sbl_balance_lots ?? profile.sbl_balance);
-        const quad = document.getElementById("margin4Quadrant"); if (quad) quad.textContent = profile.status_4quadrant || profile.regime_desc || "--";
-        const noteBox = document.getElementById("marginNoteBox");
-        if (noteBox) {
-          noteBox.textContent = profile.note_warning || profile.note || profile.regime_desc || "--";
+        write("ShortRatio", deskNumber(profile.short_margin_ratio, 2, "%"));
+        write("SblLimit", profile.sbl_verified ? deskNumber(profile.sbl_limit_shares) : "—");
+        const notes = [];
+        if (profile.date && !profile.sbl_verified) notes.push(deskText("缺少可核對的借券報表。"));
+        if (profile.date && profile.history_count < 5) notes.push(deskText("多日增減須有連續交易日資料。"));
+        if (profile.note) notes.push(deskText`次日交易所註記 ${profile.note}`);
+        write("NoteBox", notes.join(" "));
+        write("PriceDate", deskText`收盤 ${data.price_date || "—"}`);
+        write("CurrentPrice", deskNumber(data.current_price, 2));
+        const usable = [profile.margin_balance, data.current_price, ladder.margin_cost, ladder.loan_ratio]
+          .every(value => Number.isFinite(value) && value > 0);
+        write("AvgPeriod", usable ? deskText`${ladder.cost_observations} 日收盤均價` : deskText("收盤均價"));
+        write("PerShareLabel", deskText("每股融資金額"));
+        if (usable) {
+          write("AvgCost", deskNumber(ladder.margin_cost, 2));
+          marginScenario = { symbol: sym, mean: ladder.margin_cost, close: data.current_price, defaultRatio: ladder.loan_ratio };
+          loanChoice.disabled = false;
+          paintMarginScenario();
         }
       });
     }

@@ -35,6 +35,7 @@ if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
 from core.engine_health import EngineHealthTracker
+from core.market_time import market_today
 from core.db_helper import get_db_connection
 
 BASE_DIR = ROOT_DIR
@@ -78,7 +79,7 @@ class OmniFeatureBus:
             except ValueError as exc:
                 raise ValueError(f"INVALID_AS_OF_DATE: {as_of_date!r}") from exc
         pit_excluded: Dict[str, str] = {}
-        pit_historical = pit_date is not None and pit_date < date.today()
+        pit_historical = pit_date is not None and pit_date < market_today()
 
         def _pit_skip(engine_name: str) -> bool:
             """歷史 as_of 下，跳過只能取得「最新快照」的引擎，避免 look-ahead。"""
@@ -320,70 +321,29 @@ class OmniFeatureBus:
                 _rec("broker_win_rate_engine", False, e)
 
         # ----------------------------------------------------------------------
-        # Dim 4: 信用槓桿踩踏 (Margin Liquidation Ladder, Short Ratio, Mandatory Recall)
+        # Dim 4: match published financing balances to the price session.
+        # A ratio does not measure intraday borrow demand or establish a statutory deadline.
         # ----------------------------------------------------------------------
-        # 2026-10-17 (P0 決策鏈): 這些欄位在引擎失敗時舊碼寫固定中性值，
-        #   讓 Dim4 看起來「剛好中性」。改為 None（unknown），由大腦跳過該證據。
-        mmr_stat = None
-        margin_util = None
-        short_spike = False
-        squeeze_index = None
-        mandatory_recall_days = None
+        features.update(
+            mmr_status=None, margin_date=None, margin_utilization_pct=None,
+            short_margin_ratio_pct=None, short_borrow_spike=None,
+            mandatory_recall_days=None, true_squeeze_index=None,
+        )
         try:
-            if _pit_skip("margin_chip_engine"):
-                raise _PitSkip()
             from core.margin_chip_engine import calculate_margin_liquidation_ladder, get_stock_margin_profile
-            ladder_res = calculate_margin_liquidation_ladder(clean_code, px, dates, closes)
-            margin_prof = get_stock_margin_profile(clean_code)
-            if margin_prof:
-                if ladder_res.get("mmr_pct") is not None:
-                    mmr_stat = ladder_res.get("stress_status")
-                raw_util = margin_prof.get("margin_utilization")
-                raw_short = margin_prof.get("short_ratio_pct", margin_prof.get("short_margin_ratio"))
-                margin_util = None if raw_util is None else float(raw_util)
-                if raw_short is not None:
-                    short_ratio = float(raw_short)
-                    squeeze_index = short_ratio * 1.5
-                    if short_ratio >= 25.0:
-                        short_spike = True
-
-            # 串接真實股東常會與除權息融券強制回補日曆
-            try:
-                from core.corporate_event_calendar import CorporateEventCalendar
-                from core.tw_mandatory_recall_engine import TaiwanMandatoryRecallEngine
-                events = CorporateEventCalendar().fetch_events(clean_code) or []
-                ref_dt = datetime.strptime(dates[-1], "%Y-%m-%d").date() if dates else date.today()
-                min_recall_days: Optional[int] = None
-                for ev in events:
-                    ev_type = getattr(ev, "event_type", "") or ""
-                    ev_date = getattr(ev, "event_date", "") or ""
-                    if not ev_date:
-                        continue
-                    sched = None
-                    if "shareholder" in ev_type.lower() or "股東" in str(getattr(ev, "event_name", "")):
-                        sched = TaiwanMandatoryRecallEngine.derive_agm_recall_schedule(ev_date)
-                    elif "dividend" in ev_type.lower() or "除" in str(getattr(ev, "event_name", "")):
-                        sched = TaiwanMandatoryRecallEngine.derive_ex_dividend_recall_schedule(ev_date)
-                    if sched and sched.get("last_recall_date"):
-                        r_dt = datetime.strptime(sched["last_recall_date"], "%Y-%m-%d").date()
-                        d_diff = (r_dt - ref_dt).days
-                        if 0 <= d_diff and (min_recall_days is None or d_diff < min_recall_days):
-                            min_recall_days = d_diff
-                mandatory_recall_days = min_recall_days
-            except Exception as e:
-                # 回補日曆失敗 → 維持 None（Unknown），不假裝「無回補」。
-                _rec("mandatory_recall_calendar", False, e)
-
+            session = str(dates[-1]) if dates else None
+            margin_prof = get_stock_margin_profile(clean_code, as_of_date=session)
+            if margin_prof and session and margin_prof.get("date") == session:
+                features["margin_date"] = session
+                features["margin_utilization_pct"] = margin_prof.get("margin_utilization")
+                features["short_margin_ratio_pct"] = margin_prof.get("short_margin_ratio")
+                if margin_prof.get("margin_balance"):
+                    ladder = calculate_margin_liquidation_ladder(clean_code, px, dates, closes)
+                    if ladder.get("mmr_pct") is not None:
+                        features["mmr_status"] = ladder["stress_status"]
             _rec("margin_chip_engine", True)
-        except _PitSkip:
-            pass
-        except Exception as e:
-            _rec("margin_chip_engine", False, e)
-        features["mmr_status"] = mmr_stat
-        features["margin_utilization_pct"] = margin_util
-        features["short_borrow_spike"] = short_spike
-        features["mandatory_recall_days"] = mandatory_recall_days
-        features["true_squeeze_index"] = None if squeeze_index is None else round(squeeze_index, 1)
+        except Exception as exc:
+            _rec("margin_chip_engine", False, exc)
 
         # ----------------------------------------------------------------------
         # Dim 5: 衍生品與被動資金 (CB Arbitrage, Taiwan ETF Rebalance, TAIFEX Macro)

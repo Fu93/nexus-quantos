@@ -35,7 +35,7 @@ class TestPointInTimeAsOf:
         excluded = early["_pit"]["excluded_engines"]
         for engine in (
             "revenue_engine", "analyst_consensus_engine", "tdcc_shareholder_engine",
-            "margin_chip_engine", "cb_arbitrage_engine", "valuation_engine",
+            "cb_arbitrage_engine", "valuation_engine",
         ):
             assert engine in excluded
             assert "PIT_HISTORICAL_AS_OF" in excluded[engine]
@@ -43,14 +43,14 @@ class TestPointInTimeAsOf:
         assert early["revenue_mom_yoy_high"] is None
         assert early["analyst_surprise"] is None
         assert early["tdcc_whale_change_pct"] is None
-        assert early["mmr_status"] is None
+        assert "margin_chip_engine" not in excluded
+        assert early["margin_date"] is None and early["mmr_status"] is None
         assert early["pe_band_position"] is None
 
-    @pytest.mark.live_data
     def test_two_as_of_values_produce_different_scores(self, pit_pair):
         (early, px_early), (late, px_late) = pit_pair
-        r_early = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("2330", px_early, early)
-        r_late = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("2330", px_late, late)
+        r_early = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("2330", px_early, early, "RANGE_CHOP")
+        r_late = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("2330", px_late, late, "RANGE_CHOP")
         assert r_early.perfect_storm_score != r_late.perfect_storm_score
         assert r_early.pit_context["latest_bar"] != r_late.pit_context["latest_bar"]
         # PIT 排除的維度（latest-only 籌碼/槓桿）必須被標為不可用。

@@ -159,7 +159,7 @@ def test_margin_reset_list_covers_the_audit_fields():
     assert "margin: [" in body
     for field in ("marginMmrBadge", "marginCurrentPrice", "marginAvgCost",
                   "marginPrice140", "marginPrice130", "marginPrice120",
-                  "marginVacuumZone", "marginNoteBox"):
+                  "marginPrincipal", "marginNoteBox"):
         assert f'"{field}"' in body, f"{field} missing from PANEL_RESET_FIELDS.margin"
 
 

@@ -542,7 +542,7 @@ class BarraRiskModel:
                 leverage = np.nan
 
             # Short crowding & Foreign ratio
-            if chip and chip.margin_balance is not None and chip.margin_balance > 0:
+            if chip and chip.short_balance is not None and chip.margin_balance is not None and chip.margin_balance > 0:
                 short_crowd = float(chip.short_balance / max(1.0, chip.margin_balance))
             else:
                 short_crowd = np.nan

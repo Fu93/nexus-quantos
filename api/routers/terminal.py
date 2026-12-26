@@ -289,7 +289,7 @@ def get_terminal_tdcc_history_route(code: str, weeks: int = 26):
 
 @router.get("/api/terminal/margin_profile/{code}")
 def get_terminal_margin_profile_route(code: str):
-    """[T-Terminal <MARGIN>] 提供台股信用交易融資清算階梯、斷頭維持率真空區與軋空潛力評估
+    """[T-Terminal <MARGIN>] 提供台股信用交易餘額與歷史均價融資情境
 
     Fail-closed: 標的已識別但查無可驗證行情 (例如 00631L 不在三級資料路由內)
     時回 200 DATA_UNAVAILABLE，而不是 500。500 會讓前端面板保留上一檔的
@@ -307,7 +307,7 @@ def get_terminal_margin_profile_route(code: str):
             "reason": "MARGIN_DATA_UNAVAILABLE",
             "code": token,
             "context": f"margin_profile/{token}",
-            "detail": f"查無 {token} 的可驗證行情，無法建立融資斷頭階梯；不以舊值或 0 代打。",
+            "detail": f"查無 {token} 的可驗證行情，無法建立融資情境。",
         })
 
 

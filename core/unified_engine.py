@@ -549,68 +549,41 @@ class UnifiedAssetEngine:
         sq_prof = None
         try:
             from .margin_chip_engine import get_stock_margin_profile, calc_margin_stress_model, calc_short_squeeze_model
-            m_prof = get_stock_margin_profile(self.code)
+            m_prof = get_stock_margin_profile(self.code, as_of_date=signal_date)
             if m_prof and m_prof.get("date") != signal_date:
                 m_prof = None
             if m_prof:
-                m_diff_str = f"+{m_prof['margin_diff']:,}張" if m_prof['margin_diff'] >= 0 else f"{m_prof['margin_diff']:,}張"
-                s_diff_str = f"+{m_prof['short_diff']:,}張" if m_prof['short_diff'] >= 0 else f"{m_prof['short_diff']:,}張"
-                
-                # 停券/停資狀態與原因穿透
-                susp_detail = ""
-                if m_prof.get('is_short_suspended'):
-                    reason = f"[{m_prof['suspension_reason']}]" if m_prof.get('suspension_reason') else ""
-                    susp_detail = f" (停券中{reason})"
-                elif m_prof.get('is_margin_suspended'):
-                    susp_detail = " (停資中)"
-                
-                # 券資比鈍化識別
-                if m_prof.get('is_short_suspended'):
-                    ratio_str = f"{m_prof['short_margin_ratio']:.1f}% (停券回補鈍化)"
-                else:
-                    ratio_str = f"{m_prof['short_margin_ratio']:.1f}%"
+                def lots(value):
+                    return f"{value:,} 張" if value is not None else "未取得"
 
-                squeeze_str = ""
-                if m_prof.get('is_short_squeeze') and not m_prof.get('is_short_suspended'):
-                    squeeze_str = f" ｜ 【高券資比軋空潛力 ({m_prof['squeeze_intensity']})】券資比高達 {m_prof['short_margin_ratio']:.1f}%！"
-                elif m_prof.get('retail_overhang'):
-                    squeeze_str = " ｜ 【散戶浮額沈重】融資大幅攀升，籌碼趨於凌亂"
-
-
-                sbl_parts = []
-                if m_prof.get('sbl_balance') is not None:
-                    sbl_diff_str = f"{m_prof['sbl_diff']:+,}張"
-                    sbl_parts.append(f"借券賣出: {m_prof['sbl_balance']:,}張 ({sbl_diff_str})")
-                    if m_prof.get('sbl_limit'):
-                        sbl_parts.append(f"可用放空限額: {m_prof['sbl_limit']:,}張 (額度使用率 {m_prof.get('sbl_utilization', 0):.1f}%)")
-                sbl_str = f" ｜ {' | '.join(sbl_parts)}" if sbl_parts else ""
-                
-                margin_line = f"\n    ↳ 信用交易與資券籌碼: 融資 {m_prof['margin_balance']:,}張 ({m_diff_str}, 使用率 {m_prof['margin_utilization']:.2f}%) | 融券 {m_prof['short_balance']:,}張 ({s_diff_str}{susp_detail}) | 券資比: {ratio_str}{squeeze_str}{sbl_str}"
-
-                # ── 融資維持率與 130% 斷頭壓力模型 (含三階清算階梯與真空反彈區) ──
+                ratio = m_prof.get("short_margin_ratio")
+                ratio_label = f"{ratio:.2f}%" if ratio is not None else "未取得"
+                margin_line = (
+                    f"\n    ↳ {signal_date} 信用交易，融資 {lots(m_prof.get('margin_balance'))}，"
+                    f"融券 {lots(m_prof.get('short_balance'))}，券資比 {ratio_label}，"
+                    f"借券賣出餘額 {lots(m_prof.get('sbl_balance'))}。"
+                )
                 try:
-                    # 2026-10-21 修復(靜默失效 BUILD): 舊碼多傳了 volumes（函式只收 4 個位置參數），
-                    #   TypeError 被 `except: pass` 吞掉 → margin_stress_prof 永遠是 None，
-                    #   LIQUIDATION_CASCADE 的 0.0x 風控與 MARGIN_CALL_WARNING 的 0.5x 從未生效。
-                    margin_stress_prof = calc_margin_stress_model(self.code, c[-1], dates, c)
-                    if margin_stress_prof:
-                        ladder_desc = f"140%警戒: ${margin_stress_prof.get('price_140_watch', 0):.2f}  130%追繳: ${margin_stress_prof['trigger_price_130']:.2f}  120%斷頭出清: ${margin_stress_prof.get('price_120_dump', 0):.2f}"
-                        stress_info = f"維持率 {margin_stress_prof['mmr_pct']:.1f}% ｜ 融資均價: ${margin_stress_prof['margin_cost']:.2f} ｜ 距130%追繳: {margin_stress_prof['distance_to_call_pct']:+.1f}% ｜ {margin_stress_prof['status_label']}\n    ↳  融資三階清算階梯: {ladder_desc} ｜ 斷頭超跌真空區: [${margin_stress_prof.get('vacuum_zone', (0, 0))[0]}~${margin_stress_prof.get('vacuum_zone', (0, 0))[1]}]"
-                        margin_line += f"\n    ↳  融資維持率與斷頭防守: {stress_info}"
-                    self._record_stage("chip_margin_stress", True)
-                except Exception as e_chip_margin_stress:
-                    self._record_stage("chip_margin_stress", False, e_chip_margin_stress)
-
-                # ── 雙軌空頭擠壓與回補天數模型 (Dual-Track Short Squeeze & Days-to-Cover Model) ──
+                    if m_prof.get("margin_balance"):
+                        margin_stress_prof = calc_margin_stress_model(self.code, c[-1], dates, c)
+                    measured = bool(margin_stress_prof and margin_stress_prof.get("mmr_pct") is not None)
+                    if measured:
+                        margin_line += f"\n    ↳  融資情境，{margin_stress_prof['desc']}"
+                    self._record_stage("chip_margin_stress", measured)
+                except Exception as exc:
+                    self._record_stage("chip_margin_stress", False, exc)
                 try:
                     sq_prof = calc_short_squeeze_model(self.code, c[-1], dates, c, v)
-                    if sq_prof:
-                        margin_line += f"\n    ↳  雙軌軋空動能模型: 軋空指數 SSI {sq_prof['ssi']}/100 ｜ 回補天數: {sq_prof['days_to_cover']:.1f}天 ｜ 總放空部位: {sq_prof['total_short_lots']:,}張 (融券: {sq_prof['short_balance']:,}張 + 借券賣: {sq_prof['sbl_balance']:,}張) ｜ {sq_prof['label']}"
-                    self._record_stage("chip_short_squeeze", True)
-                except Exception as e_chip_short_squeeze:
-                    self._record_stage("chip_short_squeeze", False, e_chip_short_squeeze)
-                
-                # 資券多空性格與土洋共振穿透
+                    measured = bool(sq_prof and sq_prof.get("ssi") is not None)
+                    if measured:
+                        margin_line += (
+                            f"\n    ↳  情境分數 SSI {sq_prof['ssi']}/100。融券與借券賣出餘額合計為"
+                            f"近 20 日均量的 {sq_prof['days_to_cover']:.2f} 倍，無法據此預測回補時間。"
+                        )
+                    self._record_stage("chip_short_squeeze", measured)
+                except Exception as exc:
+                    self._record_stage("chip_short_squeeze", False, exc)
+
             self._record_stage("chip_resonance", m_prof is not None)
         except Exception as e_chip_resonance:
             self._record_stage("chip_resonance", False, e_chip_resonance)
@@ -1393,9 +1366,9 @@ class UnifiedAssetEngine:
 
         # 融資斷頭壓力與事件錨定失效
         if margin_stress_prof and margin_stress_prof.get('stress_status') == 'LIQUIDATION_CASCADE':
-            invalidation_rules.append(f"融資全面斷頭熔斷: 現價已跌破 130% 融資斷頭線 (${margin_stress_prof['trigger_price_130']:.2f})，券商全面啟動市價斷頭拋售，嚴禁逆勢摸底接刀！")
+            invalidation_rules.append(f"融資情境低於 130% 門檻（${margin_stress_prof['trigger_price_130']:.2f}），暫停新增模擬部位。")
         elif margin_stress_prof and margin_stress_prof.get('stress_status') == 'MARGIN_CALL_WARNING':
-            invalidation_rules.append(f"融資斷頭多殺多預警: 現價已逼近 130% 融資追繳線 (${margin_stress_prof['trigger_price_130']:.2f})，若盤中跌破該線引爆斷頭賣壓，計畫即刻作廢！")
+            invalidation_rules.append(f"融資情境介於 130% 與 140% 之間，130% 對應價格為 ${margin_stress_prof['trigger_price_130']:.2f}。")
 
         if avwap_prof and avwap_prof.get('primary_anchor'):
             p_anc = avwap_prof['primary_anchor']
@@ -1441,20 +1414,15 @@ class UnifiedAssetEngine:
         # 融資斷頭風控調校
         if margin_stress_prof and margin_stress_prof.get('stress_status') == 'LIQUIDATION_CASCADE':
             regime_mult = 0.0
-            regime_label += " [融資跌破130%斷頭線 風控歸零 0.0x]"
+            regime_label += " [融資情境低於 130%，風險預算 0.0x]"
         elif margin_stress_prof and margin_stress_prof.get('stress_status') == 'MARGIN_CALL_WARNING':
             regime_mult = min(regime_mult, 0.5)
-            regime_label += " [逼近130%融資斷頭警戒 0.5x]"
+            regime_label += " [融資壓力情境達警戒值，風險上限 0.5x]"
 
 
         if avwap_prof and avwap_prof.get('primary_vp', {}).get('node_type') == 'VA_BREAKDOWN_BEAR':
             regime_mult = min(regime_mult, 0.7)
             regime_label += " [跌破籌碼價值區下界 0.7x]"
-
-        # 軋空噴出動能標註
-        if sq_prof and sq_prof.get('regime') == 'ACUTE_SQUEEZE':
-            regime_label += " [急性軋空動能增益]"
-
 
         reg_risk = None
         reg_guard = None
@@ -1756,6 +1724,7 @@ class UnifiedAssetEngine:
                 "regulatory_risk": reg_risk,
                 "market_breadth": breadth_info,
                 "taifex_macro": macro_info,
+                "short_interest": sq_prof,
                 "margin_chip": m_prof
             }
         )

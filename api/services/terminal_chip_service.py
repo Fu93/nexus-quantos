@@ -361,22 +361,24 @@ class TerminalChipService:
 
     @staticmethod
     def get_margin_profile(code: str) -> Dict[str, Any]:
-        """提供台股信用交易融資清算階梯、斷頭維持率真空區與軋空潛力評估"""
-        clean_code = str(code).replace('.TWO', '').replace('.TW', '').strip()
+        """Dated credit statements and a separate close-based financing scenario."""
+        clean_code = str(code).strip().upper().removesuffix(".TWO").removesuffix(".TW")
         from core.data_router import DataRouter
         from core.margin_chip_engine import calculate_margin_liquidation_ladder, get_stock_margin_profile
 
-        dates, _, highs, lows, closes, volumes = DataRouter().get_ohlcv(clean_code)
-        curr_price = closes[-1] if closes and isinstance(closes[-1], (int, float)) and np.isfinite(closes[-1]) and closes[-1] > 0 else None
-
-        ladder = calculate_margin_liquidation_ladder(clean_code, curr_price, dates, closes)
+        dates, _, _, _, closes, _ = DataRouter().get_ohlcv(clean_code)
+        if (not closes or not dates or len(dates) != len(closes) or type(closes[-1]) not in (int, float)
+                or not np.isfinite(closes[-1]) or closes[-1] <= 0):
+            raise ValueError("No usable close")
         profile = get_stock_margin_profile(clean_code)
-
+        ladder = None
+        if profile and profile.get("margin_balance"):
+            ladder = calculate_margin_liquidation_ladder(code, closes[-1], dates, closes)
         return {
-            "code": clean_code,
-            "current_price": curr_price,
-            "ladder": ladder,
-            "profile": profile
+            "code": clean_code, "status": "success" if profile else "PARTIAL",
+            "current_price": closes[-1], "price_date": dates[-1],
+            "ladder": ladder, "profile": profile,
+            "same_session": bool(profile and profile.get("date") == dates[-1]),
         }
 
     @staticmethod
