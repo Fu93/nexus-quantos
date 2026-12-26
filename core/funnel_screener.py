@@ -19,6 +19,7 @@ import json
 import csv
 import io
 import logging
+import math
 import ssl
 import urllib.request
 from typing import Dict, Any, List, Optional, Tuple
@@ -35,10 +36,17 @@ if sys.platform == "win32":
 from .signals import DecisionCard, MarketType, MarketRegime, SignalDirection
 from .unified_engine import UnifiedAssetEngine
 from .macro_params import RISK_FREE_RATE
-from core.db_helper import get_db_connection
+from core.db_helper import db_session
 
 # 2026-10-18 (静默失敗可観測化): 模組層 logger；既有函数内的 core.logger 匯入不受影響。
 logger = logging.getLogger(__name__)
+
+
+def _traded_close(close: float, shares: float) -> bool:
+    """A missing close or an empty session cannot establish a quote."""
+    return (math.isfinite(close) and close > 0 and math.isfinite(shares)
+            and shares > 0 and shares.is_integer() and math.isfinite(close * shares))
+
 
 @dataclass
 class FunnelCandidate:
@@ -143,6 +151,8 @@ class InstitutionalFunnelScreener:
                         except (ValueError, TypeError, AttributeError): tv = 0.0
                         try: cp = float(r[8].replace(',', ''))
                         except (ValueError, TypeError, AttributeError): cp = 0.0
+                        if not _traded_close(cp, shares):
+                            continue
                         try: chg = float(r[9].replace(',', ''))
                         except (ValueError, TypeError, AttributeError): chg = 0.0
                         
@@ -179,6 +189,8 @@ class InstitutionalFunnelScreener:
                     except (TypeError, ValueError): tv = 0.0
                     try: cp = float(str(r.get('Close', '0')).replace(',', ''))
                     except (TypeError, ValueError): cp = 0.0
+                    if not _traded_close(cp, shares):
+                        continue
                     try: chg = float(str(r.get('Change', '0')).replace(',', ''))
                     except (TypeError, ValueError): chg = 0.0
                     
@@ -198,16 +210,13 @@ class InstitutionalFunnelScreener:
         # 金融不變量 #5：若官方即時快照不可用，嘗試讀取本地 institutional.db 最新真實日線快照；
         # 嚴禁偽造 100.0 元與 1 億元假成交數據！
         if len(stocks) < 100:
-            import os
-            import sqlite3
             from core.logger import logger
             logger.warning("[FunnelScreener] 官方即時快照數據不足 (<100 檔)，嘗試回退讀取本地行情庫真實快照...")
             try:
-                base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-                inst_db = os.path.join(base_dir, "data", "institutional.db")
+                # A selected dataset must never fall back to another workspace.
+                inst_db = os.path.join(self.data_dir, "institutional.db")
                 if os.path.exists(inst_db):
-                    from core.db_helper import get_db_connection
-                    with get_db_connection(inst_db, readonly=True) as conn:
+                    with db_session(inst_db, readonly=True) as conn:
                         latest_row = conn.execute("SELECT MAX(date) FROM daily_quotes").fetchone()
                         latest_date = latest_row[0] if latest_row else None
                         if latest_date:
@@ -218,16 +227,23 @@ class InstitutionalFunnelScreener:
                             )
                             for c, cp, vol in cur.fetchall():
                                 clean_code = str(c).strip()
+                                if clean_code in stocks or not clean_code.isdigit() or clean_code.startswith("9"):
+                                    continue
+                                try:
+                                    close, shares = float(cp), float(vol)
+                                except (TypeError, ValueError, OverflowError):
+                                    continue
+                                if not _traded_close(close, shares):
+                                    continue
                                 meta = self.name_map.get(clean_code, {})
-                                tv = float(cp or 0.0) * float(vol or 0.0)
                                 stocks[clean_code] = FunnelCandidate(
                                     code=clean_code,
                                     name=meta.get('name', clean_code),
                                     board=meta.get('board', '.TW'),
-                                    close=float(cp or 0.0),
+                                    close=close,
                                     change_pct=0.0,
-                                    shares=int(vol or 0),
-                                    trade_value=tv,
+                                    shares=int(shares),
+                                    trade_value=close * shares,
                                     tier_tag="T1_DB_REAL"
                                 )
             except Exception as e:
@@ -302,26 +318,25 @@ class InstitutionalFunnelScreener:
         inst_5d_map = {}
         if os.path.exists(self.market_db_path):
             try:
-                con = get_db_connection(self.market_db_path)
-                cur = con.cursor()
-                cur.execute("""
-                    SELECT code, SUM(foreign_net) / 1000.0, SUM(trust_net) / 1000.0, SUM(total_net) / 1000.0
-                    FROM institutional_daily
-                    -- 2026-09-18 修復: 原子查詢取「最新5000列」再 GROUP BY — 全局 LIMIT 會被高頻
-                    -- 股票灌滿窗口, 低頻股票近5日被截斷計不到, 且高頻者可累加遠超5日。
-                    -- 改為「最近5個交易日」精確窗口, 各檔一律取最近5天加總。
-                    WHERE trade_date IN (
-                        SELECT DISTINCT trade_date FROM institutional_daily ORDER BY trade_date DESC LIMIT 5
-                    )
-                    GROUP BY code
-                """)
-                for row in cur.fetchall():
-                    inst_5d_map[row[0]] = {
-                        "foreign": row[1] or 0.0,
-                        "trust": row[2] or 0.0,
-                        "total": row[3] or 0.0
-                    }
-                con.close()
+                with db_session(self.market_db_path, readonly=True) as con:
+                    cur = con.cursor()
+                    cur.execute("""
+                        SELECT code, SUM(foreign_net) / 1000.0, SUM(trust_net) / 1000.0, SUM(total_net) / 1000.0
+                        FROM institutional_daily
+                        -- 2026-09-18 修復: 原子查詢取「最新5000列」再 GROUP BY — 全局 LIMIT 會被高頻
+                        -- 股票灌滿窗口, 低頻股票近5日被截斷計不到, 且高頻者可累加遠超5日。
+                        -- 改為「最近5個交易日」精確窗口, 各檔一律取最近5天加總。
+                        WHERE trade_date IN (
+                            SELECT DISTINCT trade_date FROM institutional_daily ORDER BY trade_date DESC LIMIT 5
+                        )
+                        GROUP BY code
+                    """)
+                    for row in cur.fetchall():
+                        inst_5d_map[row[0]] = {
+                            "foreign": row[1] or 0.0,
+                            "trust": row[2] or 0.0,
+                            "total": row[3] or 0.0
+                        }
             except Exception:
                 pass
 
