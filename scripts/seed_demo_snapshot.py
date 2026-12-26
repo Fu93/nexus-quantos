@@ -544,6 +544,13 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
             ),
         )
 
+    # SQLite's read-only WAL reader may create -shm/-wal sidecars. Seal the
+    # staged database in rollback-journal mode before hashing it. Only the
+    # disposable web copy needs concurrent writers.
+    with db_session(str(STRATEGY_DB_PATH), wal_mode=False) as conn:
+        if conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0].lower() != "delete":
+            raise DemoError("Could not seal the demo database for read-only inspection.")
+
     # Write daily scan cache CSV so GET /api/signals responds instantaneously offline
     daily_scan.mkdir(parents=True, exist_ok=True)
     ymd = end_date.replace("-", "")
