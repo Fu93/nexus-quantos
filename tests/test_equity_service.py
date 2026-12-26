@@ -2,7 +2,7 @@
 import pandas as pd
 import pytest
 
-from api.services.equity_service import aligned_performance, historical_review
+from api.services.equity_service import aligned_performance, health_history, historical_review
 
 
 def _benchmark():
@@ -52,6 +52,25 @@ def test_demo_review_refuses_one_cent_difference_or_wrong_run_or_dates(field, va
     exits[0][field] = value
     with pytest.raises(ValueError):
         historical_review(daily, decisions, exits)
+
+
+def test_health_uses_closing_equity_and_the_same_exit_order_as_the_breaker():
+    from taiwan_strategy.risk.decay_monitor import DecayMonitor
+
+    exits = [{"exit_date": f"2026-01-{i:02}", "pnl_pct": -1 if i % 3 == 0 else .2}
+             for i in range(1, 22)]
+    trades = pd.DataFrame(exits[::-1])
+    nav = [{"date": "2026-01-22", "total_equity": 77.36}, {"date": "2026-01-20", "total_equity": 154.32}]
+    daily, rolling = health_history(nav, trades)
+    assert daily == nav[::-1]
+    assert len(rolling) == 2
+    assert rolling[0]["equity"] == 154.32 and rolling[1]["equity"] is None
+    expected = DecayMonitor().evaluate_circuit_breaker(exits)
+    assert rolling[-1]["sharpe_20t"] == round(expected["sharpe"], 2)
+    assert rolling[-1]["win_rate_20t"] == round(expected["win_rate"] * 100, 1)
+    assert health_history([], trades.head(19)) == ([], [])
+    with pytest.raises(ValueError, match="equity"):
+        health_history([{"date": "2026-01-01", "total_equity": 0}], trades)
 
 
 def test_common_window_includes_unrealized_change_and_rebases_both_series():

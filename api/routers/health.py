@@ -334,7 +334,8 @@ async def get_strategy_health():
 
     rows = await asyncio.to_thread(
         db_query,
-        "SELECT date, exit_date, pnl_pct, confidence_effective, confidence, regime_at_entry, short, mid, long FROM trade_records WHERE pnl_pct IS NOT NULL ORDER BY date ASC"
+        "SELECT date, exit_date, pnl_pct, confidence_effective, confidence, regime_at_entry, short, mid, long "
+        "FROM trade_records WHERE pnl_pct IS NOT NULL AND exit_date IS NOT NULL ORDER BY exit_date, id"
     )
     closed_trades = pd.DataFrame(rows) if rows else pd.DataFrame()
 
@@ -358,24 +359,19 @@ async def get_strategy_health():
             closed_trades = closed_trades.copy()
             closed_trades["pnl_pct"] = pd.to_numeric(closed_trades["pnl_pct"], errors="coerce")
             closed_trades = closed_trades.dropna(subset=["pnl_pct"])
+            if "exit_date" in closed_trades.columns:
+                closed_trades = closed_trades.sort_values("exit_date", kind="stable")
             closed_count = len(closed_trades)
         except Exception:
             closed_count = 0
 
-    # 依交易紀錄真實「倉位權重」計算歷史峰值與當前淨值（缺 position_value 時採保守 10% 單倉權重）
-    start_capital = 1_000_000.0
-    cum_equity = start_capital
-    peak_eq = start_capital
-    has_pos_val = (not closed_trades.empty) and ("position_value" in closed_trades.columns)
-    if not closed_trades.empty and "pnl_pct" in closed_trades.columns:
-        for idx in range(len(closed_trades)):
-            row = closed_trades.iloc[idx]
-            pnl_p = float(row["pnl_pct"])
-            pos_v = float(row["position_value"]) if (has_pos_val and pd.notna(row["position_value"]) and float(row["position_value"]) > 0) else (cum_equity * 0.10)
-            cum_equity = max(1.0, cum_equity + pos_v * (pnl_p / 100.0))
-            if cum_equity > peak_eq:
-                peak_eq = cum_equity
-
+    from api.services.equity_service import health_history
+    nav_query = ("SELECT date, total_equity FROM demo_equity ORDER BY date" if FROZEN_DEMO
+                 else "SELECT date, total_equity FROM portfolio_equity ORDER BY date")
+    observations = await asyncio.to_thread(db_query, nav_query, strict=FROZEN_DEMO)
+    daily, rolling_history = health_history(observations, closed_trades)
+    cum_equity = daily[-1]["total_equity"] if daily else 0.0
+    peak_eq = max((row["total_equity"] for row in daily), default=0.0)
     dd_guard = DrawdownGuard(peak_equity=peak_eq, current_equity=cum_equity)
     monitor = HealthMonitor(drawdown_guard=dd_guard)
     if not closed_trades.empty:
@@ -384,36 +380,16 @@ async def get_strategy_health():
     health_status = monitor.evaluate(equity=cum_equity)
     status_dict = health_status.to_dict()
     sizing_mult = status_dict["position_size_factor"]
-    dd_status = dd_guard.get_status() if hasattr(dd_guard, "get_status") else {}
-    dd_pct = status_dict.get("drawdown_pct", dd_status.get("drawdown_pct", 0.0))
-    dd_state = status_dict.get("drawdown_state", dd_status.get("state", "NORMAL"))
-    can_open = status_dict.get("can_open_new", sizing_mult > 0)
+    dd_pct = dd_guard.drawdown_pct if daily else None
+    dd_state = dd_guard.state if daily else "UNAVAILABLE"
+    can_open = status_dict.get("can_open_new") if daily else None
+    if FROZEN_DEMO and daily:
+        regime = await asyncio.to_thread(
+            db_query, "SELECT regime FROM pipeline_runs ORDER BY run_date DESC LIMIT 1", strict=True,
+        )
+        if not regime or regime[0]["regime"] == "bear":
+            can_open = False
     has_closed = closed_count > 0
-
-    # Build rolling_history from closed trades if available (position-weighted + per-trade Sharpe scaling)
-    rolling_history = []
-    if not closed_trades.empty and "pnl_pct" in closed_trades.columns:
-        w_size = 20
-        cum_eq = start_capital
-        # 依平均每筆持有天數推估年化交易頻率 (預設 5 日持倉 => 50 筆/年，而非錯誤套用日頻 252)
-        est_trades_per_year = 50.0
-        for idx in range(len(closed_trades)):
-            row = closed_trades.iloc[idx]
-            pnl_p = float(row["pnl_pct"])
-            pos_v = float(row["position_value"]) if (has_pos_val and pd.notna(row["position_value"]) and float(row["position_value"]) > 0) else (cum_eq * 0.10)
-            cum_eq = max(1.0, cum_eq + pos_v * (pnl_p / 100.0))
-            window = closed_trades.iloc[max(0, idx - w_size + 1):idx + 1]
-            pnls = window["pnl_pct"].values
-            w_rate = float((pnls > 0).mean() * 100.0)
-            std_pnl = float(pnls.std(ddof=1)) if len(pnls) > 1 else 0.0
-            sh_val = float(pnls.mean() / std_pnl * (est_trades_per_year ** 0.5)) if std_pnl > 0 else 0.0
-            d_val = str(row.get("exit_date") or row.get("date") or f"T+{idx}")[:10]
-            rolling_history.append({
-                "date": d_val,
-                "win_rate_20t": round(w_rate, 1),
-                "sharpe_20t": round(sh_val, 2),
-                "equity": round(cum_eq, 2)
-            })
 
     if not has_closed:
         no_data_reasons = ["尚無已平倉交易紀錄，無法評估策略健康度 (INSUFFICIENT_DATA)"]
@@ -479,12 +455,13 @@ async def get_strategy_health():
             "win_rate_long": status_dict["win_rate_long"],
             "position_size_factor": sizing_mult,
             "can_open_new": can_open,
-            "drawdown_pct": round(float(dd_pct), 2),
+            "drawdown_pct": round(float(dd_pct), 2) if dd_pct is not None else None,
             "drawdown_state": dd_state,
             "avg_pnl_short": status_dict["avg_pnl_short"],
             "profit_factor": status_dict.get("profit_factor_short", 1.0),
             "consecutive_losses": status_dict["consecutive_losses"],
             "reasons": status_dict["reasons"],
-            "rolling_history": rolling_history[-60:],
+            "rolling_history": rolling_history,
+            "daily_equity": daily[-120:],
         }
     }

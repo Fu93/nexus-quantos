@@ -75,6 +75,33 @@ def _dated(frame: pd.DataFrame) -> pd.DataFrame:
     return frame.sort_values("date").set_index("date")
 
 
+def health_history(observations: list[dict], trades: pd.DataFrame) -> tuple[list[dict], list[dict]]:
+    """Separate closing NAV observations from trailing statistics per exit."""
+    from taiwan_strategy.risk.decay_monitor import DecayMonitor
+
+    nav = {}
+    if observations:
+        series = _dated(pd.DataFrame(observations))["total_equity"].astype(float)
+        if not (np.isfinite(series) & (series > 0)).all():
+            raise ValueError("Invalid health equity observation")
+        nav = {date.strftime("%Y-%m-%d"): float(value) for date, value in series.items()}
+    daily = [{"date": d, "total_equity": value} for d, value in nav.items()]
+    rolling = []
+    monitor = DecayMonitor()
+    window = monitor.rolling_window
+    if not trades.empty and {"exit_date", "pnl_pct"} <= set(trades.columns):
+        ordered = trades.dropna(subset=["exit_date", "pnl_pct"]).sort_values("exit_date", kind="stable")
+        recent = ordered.tail(60 + window - 1)[["exit_date", "pnl_pct"]].to_dict("records")
+        for end in range(window, len(recent) + 1):
+            rate = monitor.evaluate_circuit_breaker(recent[end - window:end])
+            date = str(recent[end - 1]["exit_date"])[:10]
+            rolling.append({
+                "date": date, "win_rate_20t": round(float(rate["win_rate"]) * 100, 1),
+                "sharpe_20t": round(float(rate["sharpe"]), 2), "equity": nav.get(date),
+            })
+    return daily, rolling
+
+
 def aligned_performance(benchmark: pd.DataFrame, observations: list[dict], exits: list[dict],
                         *, frozen: bool = False, window: int = 120) -> dict:
     """Compare close to close. An exit is not an observation of portfolio NAV."""

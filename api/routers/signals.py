@@ -1201,7 +1201,8 @@ def get_factors():
     dm = DecayMonitor(min_win_rate=0.35, min_sharpe=0.0, rolling_window=20)
 
     db_trades = db_query(
-        "SELECT pnl_pct FROM trade_records WHERE pnl_pct IS NOT NULL ORDER BY id DESC LIMIT 20"
+        "SELECT pnl_pct FROM trade_records WHERE pnl_pct IS NOT NULL AND exit_date IS NOT NULL "
+        "ORDER BY exit_date DESC, id DESC LIMIT 20"
     )
     db_trades = db_trades[::-1]
     dm_eval = dm.evaluate_circuit_breaker(db_trades)

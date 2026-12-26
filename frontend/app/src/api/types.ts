@@ -361,7 +361,7 @@ export interface RollingPoint {
   date: string;
   win_rate_20t: number;
   sharpe_20t: number;
-  equity: number;
+  equity: number | null;
 }
 
 export interface StratHealthData {
@@ -381,6 +381,7 @@ export interface StratHealthData {
   consecutive_losses?: number | null;
   reasons?: string[];
   rolling_history?: RollingPoint[];
+  daily_equity?: { date: string; total_equity: number }[];
 }
 
 // ── /api/factor_exposure ──

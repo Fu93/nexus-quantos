@@ -404,6 +404,7 @@ export const RollingPointSchema = z.object({
 });
 
 export const StratHealthSchema = z.object({
+  daily_equity: z.array(z.object({ date: z.string(), total_equity: z.number().positive() })).nullish(),
   has_closed_data: B,
   closed_trade_count: N,
   score: N,
@@ -448,7 +449,7 @@ export const StratHealthSchema = z.object({
     win_rate_short: val.win_rate_short ?? m.win_rate_short ?? null,
     win_rate_long: val.win_rate_long ?? m.win_rate_long ?? null,
     position_size_factor: factor ?? null,
-    can_open_new: val.can_open_new ?? (factor != null ? factor > 0 : null),
+    can_open_new: val.can_open_new ?? null,
     drawdown_pct: val.drawdown_pct ?? null,
     drawdown_state: val.drawdown_state ?? null,
     avg_pnl_short: val.avg_pnl_short ?? m.avg_pnl_short ?? null,
@@ -456,6 +457,7 @@ export const StratHealthSchema = z.object({
     consecutive_losses: val.consecutive_losses ?? m.consecutive_losses ?? null,
     reasons: val.reasons ?? val.warnings ?? [],
     rolling_history: val.rolling_history ?? [],
+    daily_equity: val.daily_equity ?? [],
   };
 }).nullish();
 
