@@ -848,6 +848,26 @@
       .flows-tabs button.btn-tab { padding: 5px; }
     }
 
+    #panelTdccView { container-type:inline-size; color:#cad8ea; font-size:11px; font-variant-numeric:tabular-nums; }
+    .tdcc-summary { display:grid; gap:4px; grid-template-columns:repeat(4,minmax(0,1fr)); }
+    .tdcc-summary > div { background:#0e1726; border:1px solid #22334b; padding:5px 7px; }
+    .tdcc-summary b { display:block; color:#e6f1ff; margin-top:3px; font-size:14px; overflow-wrap:anywhere; }
+    #tdccMeterRows { margin-top:8px; }
+    #tdccMeterRows label { display:grid; align-items:center; grid-template-columns:115px 1fr 60px; gap:5px; padding:3px 0; }
+    #tdccMeterRows b { text-align:right; color:#e6f1ff; }
+    #tdccMeterRows progress { width:100%; height:7px; appearance:none; border:0; background:#182c40; accent-color:#61c4e7; }
+    #tdccMeterRows progress::-webkit-progress-bar { background:#182c40; }
+    #tdccMeterRows progress::-webkit-progress-value { background:#61c4e7; }
+    #panelTdccView .flows-note { margin:6px 0; line-height:1.42; }
+    #panelTdccView :is(th,td) { padding:5px 3px; white-space:normal; overflow-wrap:anywhere; text-align:right; }
+    #panelTdccView :is(th,td):first-child { text-align:left; }
+    #tdccDetails summary { color:#b4dcec; padding:5px 1px; cursor:pointer; }
+    @container(max-width:500px) {
+      .tdcc-summary { grid-template-columns:repeat(2,minmax(0,1fr)); }
+      #panelTdccView :is(th,td) { font-size:10px; padding:5px 1px; }
+      #tdccBands td:first-child { max-width:85px; }
+      #tdccMeterRows label { grid-template-columns:100px 1fr 54px; }
+    }
     #panelChipView { container-type: inline-size; font-size:11px; color:#cad8ea; }
     .chip-summary { display:grid; gap:4px; grid-template-columns:repeat(4,minmax(0,1fr)); }
     .chip-summary > div { background:#0e1726; border:1px solid #22334b; padding:4px 6px; }
@@ -1564,7 +1584,7 @@
               <strong class="accent" id="whalesInstitutionalNet">—</strong>
               <small id="whalesCoverage">—</small>
             </div>
-            <div>千張以上持股
+            <div>超過千張持股
               <strong id="whalesTdccRatio">—</strong>
               <small id="whalesTdccDate">—</small>
             </div>
@@ -1742,46 +1762,40 @@
           <div class="flows-note">典型價 ＝（最高＋最低＋收盤）÷ 3。法人參考僅採用與股價同日的淨買超，不推算持倉。</div>
         </div>
 
-        <!-- TDCC Sub-Panel -->
+        <!-- TDCC weekly register -->
         <div id="panelTdccView" style="display:none;">
-          <div style="display:flex; justify-content:space-between; margin-bottom:8px; align-items:center;">
-            <div style="font-size:12px; font-weight:700;">
-              籌碼集中動態：<span id="tdccRegimeBadge" class="tag-whale">載入中...</span>
-            </div>
-            <div style="color:var(--text-muted); font-size:11px;">
-              千張大戶比: <span id="tdccWhaleRatio" style="color:var(--tw-bull-red);font-weight:700;">--%</span> |
-              散戶比: <span id="tdccRetailRatio" style="color:var(--tw-bear-green);font-weight:700;">--%</span>
-            </div>
+          <div class="flows-head"><b id="tdccRegimeBadge">—</b><span id="tdccSamples">—</span></div>
+          <div class="tdcc-summary">
+            <div>集保歸戶人數<b id="tdccHolders">—</b></div>
+            <div>人數週增減<b id="tdccPeopleChange">—</b></div>
+            <div>超過千張人數<b id="tdccLargePeople">—</b></div>
+            <div>人均持有（張）<b id="tdccAverage">—</b></div>
           </div>
-          <div style="background:#162032; padding:6px 8px; border-radius:3px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; font-size:10px;">
-            <div>
-              <span style="color:var(--text-muted);">集保 HHI 集中度:</span>
-              <span id="tdccHhiVal" style="color:var(--amber-terminal); font-weight:700;">--</span>
-            </div>
-            <div>
-              <span style="color:var(--text-muted);">散戶分歧比 (Divergence):</span>
-              <span id="tdccRetailDivVal" style="color:var(--cyan-terminal); font-weight:700;">--</span>
-            </div>
-            <div>
-              <span style="color:var(--text-muted);">結構 Alpha 綜合評分:</span>
-              <span id="tdccCompositeScoreVal" style="color:var(--tw-bull-red); font-weight:700;">-- / 100</span>
-            </div>
+          <div id="tdccMeterRows">
+            <label>超過 1,000 張<progress max="100" id="tdccLargeMeter" value="0"></progress><b id="tdccWhaleRatio">—</b></label>
+            <label>超過 400 張<progress max="100" id="tdccMidMeter" value="0"></progress><b id="tdccMidRatio">—</b></label>
+            <label>不超過 10 張<progress max="100" id="tdccSmallMeter" value="0"></progress><b id="tdccRetailRatio">—</b></label>
           </div>
-          <table class="quant-table">
+          <div class="flows-note">超過 400 張的級距包含超過千張的持股，不可相加。每列占比以當週集保庫存計算。</div>
+          <table class="quant-table" id="tdccHistory">
             <thead>
               <tr>
-                <th>統計日期</th>
-                <th>千張大戶比例 (%)</th>
-                <th>400張大戶比例 (%)</th>
-                <th>散戶持有比例 (%)</th>
-                <th>大戶週增減 (%)</th>
-                <th>基尼係數 (Gini)</th>
+                <th>資料日</th><th>&gt;1k</th><th>&gt;400</th><th>≤10</th><th>Δ1W</th><th>Δ4W</th>
               </tr>
             </thead>
-            <tbody id="tdccTableBody">
-              <tr><td colspan="6" style="text-align:center;color:var(--text-muted);">載入集保分佈中...</td></tr>
-            </tbody>
+            <tbody id="tdccTableBody"></tbody>
           </table>
+          <div class="flows-note">級距單位為張，占比為 %。Δ 為超過千張占比的週變化，單位為百分點。</div>
+          <div class="flows-note" id="tdccCompare">—</div>
+          <details id="tdccDetails" hidden>
+            <summary>各級距股數與人數</summary>
+            <div class="flows-note" id="tdccInventory">—</div>
+            <table class="quant-table" id="tdccBands">
+              <thead><tr><th>級距（股）</th><th>人數</th><th>股數</th><th>%</th></tr></thead>
+              <tbody id="tdccBandBody"></tbody>
+            </table>
+          </details>
+          <div class="flows-note">級距分布無法識別交易人、控股關係或買賣意圖。各級占比依原表列至小數兩位。</div>
         </div>
 
         <!-- L2 DOM Sub-Panel -->
@@ -6657,8 +6671,8 @@
         "anrYoyReported", "anrNarrativeBox"],
       vpin: ["vpinRegimeBadge", "vpinValue", "vpinBucketStatus", "ofiFlowBadge", "ofiLatestValue",
         "ofiCumValue", "tsrvValue", "vpinCellVal", "ofiCellVal", "tsrvCellVal"],
-      tdcc: ["tdccRegimeBadge", "tdccWhaleRatio", "tdccRetailRatio", "tdccHhiVal",
-        "tdccRetailDivVal", "tdccCompositeScoreVal"],
+      tdcc: ["tdccRegimeBadge", "tdccSamples", "tdccHolders", "tdccPeopleChange", "tdccLargePeople",
+        "tdccAverage", "tdccWhaleRatio", "tdccMidRatio", "tdccRetailRatio", "tdccCompare", "tdccInventory"],
       rev: ["peadStatusBadge"],
       chip: ["chipStatusBanner", "chipReports", "chipMatchText", "chipCoverageReason", "chipHudScore", "chipHudGrade", "chipHudConc", "chipHudBreadth", "chipHudCost"],
       des: ["desSymbolTitle", "desSectorBadge", "desMarketBadge", "desSharesOut",
@@ -6711,6 +6725,7 @@
       }
       if (panel === "cost") document.getElementById("costDistribution")?.replaceChildren();
       if (panel === "disp") dispAverageLots = null;
+      if (panel === "tdcc" && typeof resetTdcc === "function") resetTdcc();
       if (panel === "margin" && typeof resetMarginScenario === "function") resetMarginScenario();
       (PANEL_RESET_FIELDS[panel] || []).forEach((id) => {
         const el = document.getElementById(id);
@@ -10041,7 +10056,7 @@
         put("DevPct", gap(decay.deviation_pct));
         put("Turnover", pct(decay.cumulative_turnover_pct));
         put("TdccBase", decay.tdcc_date
-          ? deskText`集保股本 ${deskNumber(decay.total_shares_lots)} 張 · ${decay.tdcc_date}` : "—");
+          ? deskText`集保股本 ${deskNumber(decay.total_shares_lots, Number.isInteger(decay.total_shares_lots) ? 0 : 3)} 張 · ${decay.tdcc_date}` : "—");
         put("DecayModel", deskText`以同一份集保股本估算全期換手率。後續每換手 ${deskNumber(decay.half_life_turnover * 100, 0, "%")}，當日成交量權重減半。`);
         const names = {
           TURNOVER: deskText("換手衰減均價"), SMA20: deskText("20 日均價"), AVWAP: "AVWAP", POC: "POC",
@@ -10159,59 +10174,73 @@
       });
     }
 
+    function resetTdcc() {
+      document.getElementById("tdccBandBody")?.replaceChildren();
+      const detail = document.getElementById("tdccDetails");
+      if (detail) { detail.hidden = true; detail.open = false; }
+      for (const key of ["Large", "Mid", "Small"]) {
+        const meter = document.getElementById("tdcc" + key + "Meter");
+        if (meter) { meter.value = 0; meter.style.visibility = "hidden"; }
+      }
+    }
+
     async function loadTdccData(symbol) {
       const sym = sanitizeSymbol(symbol || currentSymbol);
-      await loadSymbolPanel("tdcc", sym, async () => {
-        const [hist, factors] = await Promise.allSettled([
-          panelJson(`/api/terminal/tdcc_history/${sym}?weeks=26`),
-          panelJson(`/api/terminal/factors/structural/${sym}`)
-        ]);
-        if (hist.status !== "fulfilled" && factors.status !== "fulfilled") {
-          throw (hist.status === "rejected" ? hist.reason : factors.reason);
+      await loadSymbolPanel("tdcc", sym, () => panelJson(`/api/terminal/tdcc_history/${sym}?weeks=26`), (data) => {
+        resetTdcc();
+        const row = data.profile || {};
+        const rows = data.history || [];
+        const put = (key, text) => { document.getElementById("tdcc" + key).textContent = text; };
+        const stamp = row.date || "—";
+        put("RegimeBadge", `TDCC · ${data.code || sym} · ${stamp}`);
+        put("Samples", deskText`共 ${rows.length} 期`);
+        put("Holders", deskNumber(row.total_shareholders));
+        put("PeopleChange", deskNumber(row.diff_1w_people, 0, "", true));
+        put("LargePeople", deskNumber(row.large_1000_people));
+        put("Average", deskNumber(row.avg_shares_per_person, row.avg_shares_per_person < .01 ? 6 : 2));
+
+        for (const [bar, field, percent] of [
+          ["Large", "WhaleRatio", row.large_1000_ratio],
+          ["Mid", "MidRatio", row.large_400_ratio],
+          ["Small", "RetailRatio", row.retail_10_ratio],
+        ]) {
+          const meter = document.getElementById("tdcc" + bar + "Meter");
+          const ok = Number.isFinite(percent) && percent >= 0 && percent <= 100;
+          put(field, ok ? deskNumber(percent, 2, "%") : "—");
+          if (ok) { meter.value = percent; meter.style.visibility = "visible"; }
         }
-        return {
-          historyPayload: hist.status === "fulfilled" ? hist.value : null,
-          factorPayload: factors.status === "fulfilled" ? factors.value : null
-        };
-      }, ({ historyPayload, factorPayload }) => {
-        if (factorPayload) {
-          const fData = factorPayload;
-          const hhiEl = document.getElementById("tdccHhiVal");
-          if (hhiEl) hhiEl.textContent = (fData.tdcc_hhi_concentration != null) ? fData.tdcc_hhi_concentration.toLocaleString() : '--';
-          const divEl = document.getElementById("tdccRetailDivVal");
-          if (divEl) divEl.textContent = (fData.retail_divergence_ratio != null) ? fData.retail_divergence_ratio.toFixed(2) : '--';
-          const compEl = document.getElementById("tdccCompositeScoreVal");
-          if (compEl) compEl.textContent = (fData.structural_composite_score != null) ? `${fData.structural_composite_score.toFixed(1)} / 100` : '--';
+        const tbody = document.getElementById("tdccTableBody");
+        tbody.replaceChildren();
+        for (const period of rows) {
+          const tr = tbody.insertRow();
+          tr.insertCell().textContent = period.date;
+          for (const key of ["large_1000_ratio", "large_400_ratio", "retail_10_ratio"]) {
+            tr.insertCell().textContent = deskNumber(period[key], 2);
+          }
+          for (const key of ["diff_1w_l1000", "diff_4w_l1000"]) {
+            const cell = tr.insertCell();
+            cell.textContent = deskNumber(period[key], 2, "", true);
+            cell.className = period[key] > 0 ? "val-up" : period[key] < 0 ? "val-down" : "val-neutral";
+          }
         }
-
-        if (historyPayload) {
-          const data = historyPayload;
-          const profile = data.profile || {};
-
-          document.getElementById("tdccRegimeBadge").textContent = profile.regime_label || profile.regime || "DATA_UNAVAILABLE";
-          document.getElementById("tdccWhaleRatio").textContent = profile.large_1000_ratio == null ? "--" : `${profile.large_1000_ratio}%`;
-          const topRetail = profile.retail_10_ratio !== undefined ? profile.retail_10_ratio : profile.retail_ratio;
-          document.getElementById("tdccRetailRatio").textContent = topRetail == null ? "--" : `${topRetail}%`;
-
-          const tbody = document.getElementById("tdccTableBody");
-          tbody.innerHTML = "";
-          (data.history || []).forEach(row => {
-            const tr = document.createElement("tr");
-            const changeVal = row.diff_1w_l1000 ?? row.weekly_change_1000 ?? null;
-            const retailVal = row.retail_10_ratio ?? row.retail_ratio ?? null;
-            const giniVal = row.gini !== undefined ? row.gini : (profile.gini !== undefined ? profile.gini : '--');
-            tr.innerHTML = `
-              <td>${row.date}</td>
-              <td style="color:var(--tw-bull-red);font-weight:600;">${row.large_1000_ratio == null ? '--' : row.large_1000_ratio + '%'}</td>
-              <td>${row.large_400_ratio == null ? '--' : row.large_400_ratio + '%'}</td>
-              <td style="color:var(--tw-bear-green);">${retailVal == null ? '--' : retailVal + '%'}</td>
-              <td style="color:${changeVal == null ? 'var(--text-muted)' : (changeVal >= 0 ? 'var(--tw-bull-red)' : 'var(--tw-bear-green)')}">
-                ${changeVal == null ? '--' : (changeVal >= 0 ? '+' : '') + changeVal + '%'}
-              </td>
-              <td>${typeof giniVal === 'number' ? giniVal.toFixed(3) : giniVal}</td>
-            `;
-            tbody.appendChild(tr);
-          });
+        const observed = [];
+        if (row.base_1w) observed.push(deskText`前週 ${row.base_1w}`);
+        if (row.base_4w) observed.push(deskText`四週前 ${row.base_4w}`);
+        put("Compare", observed.length ? observed.join(" · ") : deskText("缺少可比較的前週及四週前資料。"));
+        if (row.bands?.length === 15 && row.custody_shares > 0) {
+          const bands = document.getElementById("tdccBandBody");
+          const ends = [0, 999, 5000, 10000, 15000, 20000, 30000, 40000, 50000, 100000, 200000,
+            400000, 600000, 800000, 1000000];
+          for (const band of row.bands) {
+            const tr = bands.insertRow();
+            tr.insertCell().textContent = band.level === 15 ? ">1,000,000" :
+              `${deskNumber(ends[band.level - 1] + 1)}–${deskNumber(ends[band.level])}`;
+            tr.insertCell().textContent = deskNumber(band.people);
+            tr.insertCell().textContent = deskNumber(band.shares);
+            tr.insertCell().textContent = deskNumber(band.pct, 2);
+          }
+          put("Inventory", deskText`庫存 ${deskNumber(row.custody_shares)} 股 · 已扣除第 16 級調整數 ${deskNumber(row.adjustment_shares)} 股`);
+          document.getElementById("tdccDetails").hidden = false;
         }
       });
     }

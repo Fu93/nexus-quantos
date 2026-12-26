@@ -593,13 +593,13 @@ class UnifiedAssetEngine:
         tdcc_prof = None
         try:
             from .tdcc_shareholder_engine import get_stock_tdcc_profile
-            tdcc_prof = get_stock_tdcc_profile(self.code)
+            tdcc_prof = get_stock_tdcc_profile(self.code, as_of_date=signal_date)
             if tdcc_prof and not (tdcc_prof.get("date") and tdcc_prof["date"] <= signal_date):
                 tdcc_prof = None
             if tdcc_prof:
                 tdcc_line = (
                     f"\n    ↳ 集保 {tdcc_prof['date']}，股東 {tdcc_prof['total_shareholders']:,} 人，"
-                    f"千張以上占 {tdcc_prof['large_1000_ratio']:.2f}%。"
+                    f"超過千張級距占 {tdcc_prof['large_1000_ratio']:.2f}%。"
                     "持股分級無法識別特定分點或交易人。"
                 )
             self._record_stage("chip_tdcc_crosscheck", tdcc_prof is not None)

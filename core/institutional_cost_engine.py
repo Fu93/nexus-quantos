@@ -54,7 +54,7 @@ def _valid_bars(highs, lows, closes, volumes) -> bool:
     )
 
 
-def _share_snapshot(symbol: str, db_path, as_of: str | None) -> tuple[str | None, int | None]:
+def _share_snapshot(symbol: str, db_path, as_of: str | None) -> tuple[str | None, float | None]:
     """TDCC sync stores thousands of shares (lots), irrespective of company size."""
     if not Path(db_path).is_file() or (as_of is not None and not _day(as_of)):
         return None, None
@@ -66,19 +66,22 @@ def _share_snapshot(symbol: str, db_path, as_of: str | None) -> tuple[str | None
                    WHERE stock_id = ? AND date <= ? ORDER BY date DESC LIMIT 1""",
                 (code, as_of or "9999-12-31"),
             ).fetchone()
-        if row and _day(row[0]) and _positive(row[1]) and int(row[1]) == row[1]:
-            return row[0], int(row[1])
+        if row and _day(row[0]) and _positive(row[1]):
+            # Preserve sub-lot inventory from the current TDCC file.
+            shares = round(row[1] * 1000)
+            if shares > 0 and shares / 1000 == row[1]:
+                return row[0], row[1]
     except (OSError, sqlite3.Error) as exc:
         logger.debug("TDCC totals unavailable for %s: %s", code, exc)
     return None, None
 
 
-def get_total_shares_from_tdcc(symbol: str, db_path=DB_PATH, as_of: str | None = None) -> int | None:
+def get_total_shares_from_tdcc(symbol: str, db_path=DB_PATH, as_of: str | None = None) -> float | None:
     """Return the most recent disclosed lot count at or before as_of."""
     return _share_snapshot(symbol, db_path, as_of)[1]
 
 
-def calc_turnover_decay_cost(highs, lows, closes, volumes, total_shares_lots: int | None = None,
+def calc_turnover_decay_cost(highs, lows, closes, volumes, total_shares_lots: float | None = None,
                              half_life_turnover: float = 0.60, volume_in_lots: bool = False) -> dict[str, Any]:
     """Weight typical prices by volume and turnover *after* each observation.
 

@@ -114,7 +114,8 @@ class TerminalSecurityService:
 
         tdcc = get_stock_tdcc_profile(clean) or {}
         lots = _num(tdcc.get("total_shares"), positive=True)
-        shares = int(lots * 1000) if lots else None  # monthly and weekly TDCC files store lots
+        recorded = tdcc.get("custody_shares")
+        shares = recorded if type(recorded) is int and recorded > 0 else (round(lots * 1000) if lots else None)
         custody_date = tdcc.get("date")
         equity_proxy = shares * close if (shares and close and custody_date and custody_date <= close_date) else None
         market = _dated_multiples(clean) if not fund else {}
@@ -129,6 +130,7 @@ class TerminalSecurityService:
             "52w_high": high, "52w_low": low, "52w_position_pct": percentile,
             "52w_start": window[0][0] if window else None, "52w_observations": len(window),
             "tdcc_date": custody_date, "tdcc_shares": shares, "shares_outstanding": None,
+            "tdcc_share_precision": ("shares" if recorded else "whole_lots") if shares else None,
             "capital_stock_twd": None, "market_cap_twd": None, "market_cap_usd": None,
             "custody_value_estimate_twd": equity_proxy,
             "ttm_eps": earnings.get("eps_ttm"), "annualized_eps": earnings.get("eps_annualized"),

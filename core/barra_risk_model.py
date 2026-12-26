@@ -462,14 +462,13 @@ class BarraRiskModel:
 
             cur_price = float(closes[-1]) if closes else 0.0
 
-            # Size Factor: Market Cap derived dynamically from real statutory shares & price
+            # Custody inventory is a size proxy. A band's lot-to-share conversion is independent of firm size.
             tdcc_shares = None
             try:
                 from core.tdcc_shareholder_engine import get_stock_tdcc_profile
                 prof = get_stock_tdcc_profile(clean_sym)
-                if prof and prof.get("total_shares", 0) > 0:
-                    raw_s = int(prof["total_shares"])
-                    tdcc_shares = raw_s * 1000 if raw_s < 100_000_000 else raw_s
+                if prof and prof.get("total_shares") and prof["total_shares"] > 0:
+                    tdcc_shares = prof.get("custody_shares") or round(prof["total_shares"] * 1000)
             except Exception as e:
                 # 2026-10-18 (靜默失敗可觀測化): 取不到流通股數 → Size 因子落 NaN。
                 logger.warning(

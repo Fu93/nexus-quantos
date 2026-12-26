@@ -755,9 +755,9 @@ def cmd_sync(args):
     if args.type in ("all", "tdcc"):
         print("▶ 正在執行臺灣集中保管結算所 (TDCC) 集保戶股權分散表同步...")
         try:
-            from core.tdcc_shareholder_engine import sync_tdcc_data
-            t_cnt = sync_tdcc_data()
-            print(f"  [OK] 完成: 集保戶股權分散與散戶/大戶動向入庫 {t_cnt} 檔")
+            from core.tdcc_shareholder_engine import import_week
+            weekly = import_week(expected_date=args.date if args.type == "tdcc" else None)
+            print(f"  [OK] 集保資料日 {weekly['date']}，完成 {weekly['count']:,} 檔、{weekly['band_count']:,} 筆分級與總數核對")
         except Exception as e:
             _fail(f"  [失敗] 集保股權分散同步失敗: {e}")
     if args.type in ("all", "eps"):

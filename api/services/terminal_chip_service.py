@@ -76,6 +76,8 @@ class TerminalChipService:
         # Preserve the original five-source coverage contract. The optional
         # rankings, CB quotes and event history report their own sample counts.
         intra_est = tdcc_res.get("intraweek_estimate") or {}
+        if intra_est.get("status") != "SCENARIO_ONLY":
+            intra_est = {}
         if not intra_est.get("is_interpolated"):
             intra_est = None
         sbl_info = cb_res.get("sbl_info") or {}
@@ -98,7 +100,7 @@ class TerminalChipService:
         if chip_score_available:
             verdict.append(f"籌碼指標 {chip_res.chip_score:.1f} 分，輸入覆蓋率 {chip_coverage_pct:g}%。")
         if tdcc_res.get("large_1000_ratio") is not None:
-            verdict.append(f"千張以上集保持股占比 {tdcc_res['large_1000_ratio']:.2f}%。")
+            verdict.append(f"超過千張級距的集保持股占比 {tdcc_res['large_1000_ratio']:.2f}%。")
         if margin_available and margin_ladder_available:
             verdict.append(f"收盤均價模型估計融資維持率 {ladder_res['mmr_pct']:.2f}%。")
         if cost_available:
@@ -334,49 +336,14 @@ class TerminalChipService:
 
     @staticmethod
     def get_tdcc_history(code: str, weeks: int = 26) -> Dict[str, Any]:
-        """提供台股每週 TDCC 股權分散、千張大戶控盤比與散戶洗碼歷史時間序列"""
-        import os
-        from core.db_helper import get_db_connection
-        from core.tdcc_shareholder_engine import get_stock_tdcc_profile, DB_PATH
-        clean_code = str(code).replace('.TWO', '').replace('.TW', '').strip()
-        profile = get_stock_tdcc_profile(clean_code)
-
-        history = []
-        if os.path.exists(DB_PATH):
-            conn = get_db_connection(DB_PATH)
-            cur = conn.cursor()
-            cur.execute("""
-                SELECT date, total_shareholders, total_shares,
-                       large_1000_ratio, large_1000_people,
-                       large_400_ratio, large_400_people,
-                       retail_10_ratio, retail_10_people,
-                       avg_shares_per_person
-                FROM tdcc_distribution
-                WHERE stock_id = ?
-                ORDER BY date DESC
-                LIMIT ?
-            """, (clean_code, max(1, min(104, weeks))))
-            rows = cur.fetchall()
-            conn.close()
-
-            for r in rows:
-                history.append({
-                    "date": r[0],
-                    "total_shareholders": r[1],
-                    "total_shares": r[2],
-                    "large_1000_ratio": round(r[3], 2),
-                    "large_1000_people": r[4],
-                    "large_400_ratio": round(r[5], 2),
-                    "large_400_people": r[6],
-                    "retail_10_ratio": round(r[7], 2),
-                    "retail_10_people": r[8],
-                    "avg_shares_per_person": round(r[9], 2)
-                })
-
+        """Report weekly custody bands and date-specific changes from a single read."""
+        from core.tdcc_shareholder_engine import get_stock_tdcc_history
+        clean_code = str(code).upper().strip().removesuffix(".TWO").removesuffix(".TW")
+        history = get_stock_tdcc_history(clean_code, weeks=weeks)
         return {
-            "code": clean_code,
-            "profile": profile,
-            "history": history
+            "code": clean_code, "available": bool(history),
+            "reason": None if history else "TDCC_DATA_UNAVAILABLE",
+            "profile": history[0] if history else None, "history": history,
         }
 
     @staticmethod

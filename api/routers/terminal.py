@@ -278,7 +278,7 @@ def get_terminal_chip_details_route(code: str):
 
 @router.get("/api/terminal/tdcc_history/{code}")
 def get_terminal_tdcc_history_route(code: str, weeks: int = 26):
-    """[T-Terminal <TDCC>] 提供台股每週 TDCC 股權分散、千張大戶控盤比與散戶洗碼歷史時間序列"""
+    """[T-Terminal <TDCC>] 每週集保持股級距、人數及可供比較的週變動"""
     try:
         payload = TerminalChipService.get_tdcc_history(code, weeks=weeks)
         return JSONResponse(content=payload)
@@ -1682,7 +1682,7 @@ def get_terminal_security_description_route(code: str):
 
 @router.get("/api/terminal/factors/structural/{code}")
 def get_terminal_structural_factors_route(code: str):
-    """[T-Terminal <STRUCT>] 查詢台股特有 22 檔結構性 Alpha 因子 (TDCC籌碼熵值、隔日沖反轉、券資比擠壓)"""
+    """[T-Terminal <STRUCT>] 查詢集保級距占比、週變動差及對應資料日"""
     try:
         res = TerminalSecurityService.get_structural_factors(code)
         return JSONResponse(content=res)

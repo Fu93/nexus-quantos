@@ -422,3 +422,31 @@ def test_chip_desk_separates_the_report_after_the_last_daily_bar(desk, lang, wid
     expect(desk.locator("#panelChipView")).to_have_attribute("data-panel-state", "unavailable")
     expect(reports).not_to_contain_text("2,306.011")
     expect(reports).not_to_contain_text("188.507")
+
+
+@pytest.mark.parametrize("lang,width", [("en", 320), ("zh-TW", 1024)])
+def test_tdcc_single_report_never_supplies_prior_week_or_other_holders(desk, lang, width):
+    desk.set_viewport_size({"width": width, "height": 930})
+    open_desk(desk, lang)
+    if width < 1024:
+        desk.locator('.desk-nav [data-tile="tile2"]').click()
+    activate(desk, "Tdcc")
+    expect(desk.locator("#tdccRegimeBadge")).to_have_text("TDCC · 2330 · 2026-12-18")
+    expect(desk.locator("#tdccPeopleChange")).to_have_text("—")
+    expect(desk.locator("#tdccHolders")).to_have_text("3,397,562")
+    expect(desk.locator("#tdccWhaleRatio")).to_have_text("84.08%")
+    expect(desk.locator("#tdccLargeMeter")).to_have_attribute("value", "84.08")
+    expect(desk.locator("#tdccDetails")).to_be_hidden()
+    expect(desk.locator("#tdccTableBody tr")).to_have_count(1)
+    assert desk.locator("#tdccTableBody td").all_text_contents() == [
+        "2026-12-18", "84.08", "86.81", "6.42", "—", "—",
+    ]
+    assert desk.locator("#panelTdccView").evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    desk.route("**/api/terminal/tdcc_history/2454*", lambda route: route.fulfill(
+        json={"available": False, "reason": "TDCC_DATA_UNAVAILABLE"}))
+    desk.locator("#cmdInput").fill("2454 TDCC")
+    desk.locator("#cmdInput").press("Enter")
+    expect(desk.locator("#panelTdccView")).to_have_attribute("data-panel-state", "unavailable")
+    expect(desk.locator("#tdccLargeMeter")).to_be_hidden()
+    expect(desk.locator("#panelTdccView")).not_to_contain_text("3,397,562")
+    expect(desk.locator("#panelTdccView")).not_to_contain_text("84.08")
