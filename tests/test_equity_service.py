@@ -2,7 +2,7 @@
 import pandas as pd
 import pytest
 
-from api.services.equity_service import aligned_performance
+from api.services.equity_service import aligned_performance, historical_review
 
 
 def _benchmark():
@@ -15,6 +15,43 @@ def _observations():
         {"date": day, "total_equity": v, "open_positions": n, "run_id": "same-run"}
         for day, v, n in [("2026-01-02", 200, 1), ("2026-01-05", 190, 1), ("2026-01-06", 210, 0), ("2026-01-07", 207, 1)]
     ]
+
+
+def _run():
+    days = ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17"]
+    daily = [
+        {"date": day, "run_id": "a", "total_equity": v, "cash": v - n * 90,
+         "market_value": n * 90, "open_positions": n, "scanned_symbols": scanned, "universe_size": 3}
+        for day, v, n, scanned in zip(days, [100, 105, 110, 110], [0, 1, 0, 0], [3, None, 2, 1])
+    ]
+    decisions = [
+        {"run_id": "a", "stock_id": "2603", "signal_date": days[0], "reason": "entered", "entry_date": days[1]},
+        {"run_id": "a", "stock_id": "2603", "signal_date": days[2], "reason": "bear_long", "entry_date": None},
+    ]
+    exits = [{"run_id": "a", "stock_id": "2603", "signal_date": days[0], "entry_date": days[1],
+              "exit_date": days[2], "pnl_net": amount, "costs": .01} for amount in (2.20, 7.80)]
+    return daily, decisions, exits
+
+
+def test_scheduled_zero_is_distinct_from_missing_scan_and_tp1_is_not_another_entry():
+    review = historical_review(*_run())
+    days = review["sessions"]
+    assert [d["candidates"] for d in days] == [1, None, 1, 0]
+    assert [d["risk_blocked"] for d in days] == [0, None, 1, 0]
+    assert [d["entries"] for d in days] == [0, 1, 0, 0]
+    assert [d["exits"] for d in days] == [0, 0, 2, 0]
+    assert review["net_pnl"] == 10 and review["costs"] == .02
+    assert review["decisions"][0]["reason"] == "bear_long"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("run_id", "another"), ("pnl_net", 2.19), ("entry_date", "2026-12-14"), ("exit_date", "2026-12-13")
+])
+def test_demo_review_refuses_one_cent_difference_or_wrong_run_or_dates(field, value):
+    daily, decisions, exits = _run()
+    exits[0][field] = value
+    with pytest.raises(ValueError):
+        historical_review(daily, decisions, exits)
 
 
 def test_common_window_includes_unrealized_change_and_rebases_both_series():

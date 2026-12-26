@@ -642,21 +642,27 @@ def get_performance():
             f"基準行情檔讀取失敗: {e}", f"請檢查 {taiex_path.as_posix()} 格式與內容。"
         )
 
-    from api.services.equity_service import aligned_performance
+    from api.services.equity_service import aligned_performance, historical_review
 
     try:
         if FROZEN_DEMO:
             observations = db_query(
-                "SELECT e.* FROM demo_equity e JOIN pipeline_runs p ON e.run_id=p.run_id "
+                "SELECT e.*, p.universe_size FROM demo_equity e JOIN pipeline_runs p ON e.run_id=p.run_id "
                 "ORDER BY e.date", strict=True,
+            )
+            decisions = db_query("SELECT * FROM demo_decisions", strict=True)
+            exits = db_query(
+                "SELECT d.*, t.stock_id, t.date AS entry_date, t.exit_date "
+                "FROM demo_fills d JOIN trade_records t ON d.trade_id=t.id", strict=True,
             )
         else:
             observations = db_query(
                 "SELECT date, cash, market_value, total_equity FROM portfolio_equity ORDER BY date"
             )
-        exits = db_query("SELECT exit_date FROM trade_records WHERE exit_date IS NOT NULL",
-                         strict=FROZEN_DEMO)
+            exits = db_query("SELECT exit_date FROM trade_records WHERE exit_date IS NOT NULL")
         result = aligned_performance(df, observations, exits, frozen=FROZEN_DEMO)
+        if FROZEN_DEMO:
+            result["review"] = historical_review(observations, decisions, exits)
     except Exception as exc:
         logger.warning("Equity alignment failed (%s): %s", type(exc).__name__, exc)
         return _performance_unavailable("無法核對逐日淨值與基準價格", "請檢查回測批次、交易日期及價格。")
@@ -675,7 +681,7 @@ def get_execution(start: str = "", end: str = ""):
         where_sql += (" AND " if where_sql else " WHERE ") + " date <= ?"
         params.append(end)
 
-    demo_fields = ", d.signal_date, d.run_id, d.pnl_net" if FROZEN_DEMO else ""
+    demo_fields = ", d.signal_date, d.run_id, d.pnl_net, d.costs" if FROZEN_DEMO else ""
     demo_join = " JOIN demo_fills d ON d.trade_id=trade_records.id" if FROZEN_DEMO else ""
     trades_db = db_query(
         f"""SELECT stock_id, date, entry_price, atr_at_entry, stop_multiplier,
@@ -755,6 +761,7 @@ def get_execution(start: str = "", end: str = ""):
             "signal_date": t.get("signal_date"),
             "run_id": t.get("run_id"),
             "pnl_net": t.get("pnl_net"),
+            "costs": t.get("costs"),
             "quantity": t.get("quantity"),
             "entry_price": entry,
             "exit_price": exit_p,

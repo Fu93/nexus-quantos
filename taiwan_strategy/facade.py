@@ -219,6 +219,9 @@ def _valuation_from_snapshot(snapshot: Optional[Dict]) -> Tuple[Optional[str], O
     return "mid", val_detail
 
 
+MIN_SCAN_SESSIONS = 60
+
+
 def scan_market(
     as_of_date: Optional[str] = None,
     stock_ids: Optional[List[str]] = None,
@@ -347,10 +350,9 @@ def scan_market(
             if offline:
                 scan_market._indicator_cache[sid] = df_price
 
-        IPO_OBSERVATION_DAYS = 60
         idx = df_price["date"].searchsorted(as_of_date, side="right")
         df_price = df_price.iloc[:idx]
-        if len(df_price) < IPO_OBSERVATION_DAYS:
+        if len(df_price) < MIN_SCAN_SESSIONS:
             continue
             
         # 資料原子性閘門 (Data Atomicity Gate)

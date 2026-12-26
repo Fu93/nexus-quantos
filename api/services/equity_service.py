@@ -1,12 +1,70 @@
 """Return series from observed account values, on common closing dates only."""
 from __future__ import annotations
 
+from collections import Counter
 import math
 
 import numpy as np
 import pandas as pd
 
 from core.trading_constants import TRADING_DAYS_PER_YEAR
+
+
+def historical_review(observations: list[dict], decisions: list[dict], exits: list[dict]) -> dict:
+    """Account for each candidate and each exit in a single, closed T+1 run."""
+    if not observations:
+        raise ValueError("Missing historical run")
+    run_id = observations[0]["run_id"]
+    if not run_id or any(row["run_id"] != run_id for row in (*observations, *decisions, *exits)):
+        raise ValueError("Mixed or unidentified historical runs")
+    daily = sorted(observations, key=lambda item: item["date"])
+    by_date = {row["date"]: row for row in daily}
+    if len(by_date) != len(daily) or daily[0]["open_positions"] or daily[-1]["open_positions"]:
+        raise ValueError("Expected a closed run with unique daily observations")
+    ordered = sorted(decisions, key=lambda d: (d["signal_date"], d["stock_id"]), reverse=True)
+    candidates, blocked, entries = Counter(), Counter(), Counter()
+    entered, seen = set(), set()
+    for item in ordered:
+        day = item["signal_date"]
+        key = (item["stock_id"], day)
+        if key in seen or not by_date[day]["scanned_symbols"]:
+            raise ValueError("Missing scan or duplicate decision")
+        seen.add(key)
+        candidates[day] += 1
+        entry = item["entry_date"]
+        if item["reason"] == "entered":
+            if entry not in by_date or entry <= day:
+                raise ValueError("Invalid T+1 entry")
+            entries[entry] += 1
+            entered.add((*key, entry))
+        elif entry is not None:
+            raise ValueError("Rejected signal with an entry")
+        elif item["reason"] in {"circuit_breaker_long", "bear_long"}:
+            blocked[day] += 1
+    if entered != {(t["stock_id"], t["signal_date"], t["entry_date"]) for t in exits}:
+        raise ValueError("Decisions disagree with closed trades")
+    closed = Counter(t["exit_date"] for t in exits)
+    if any(t["exit_date"] not in by_date or t["exit_date"] < t["entry_date"] for t in exits):
+        raise ValueError("Invalid exit date")
+    net = sum(round(t["pnl_net"] * 100) for t in exits)
+    if net != round((daily[-1]["total_equity"] - daily[0]["total_equity"]) * 100):
+        raise ValueError("Daily equity and net P&L disagree")
+    sessions = []
+    for day, row in by_date.items():
+        n = row["scanned_symbols"]
+        if n is not None and not candidates[day] <= n <= row["universe_size"]:
+            raise ValueError("Invalid scan coverage")
+        sessions.append({
+            "date": day, "scanned_symbols": n, "candidates": candidates[day] if n is not None else None,
+            "risk_blocked": blocked[day] if n is not None else None,
+            "entries": entries[day], "exits": closed[day], "open_positions": row["open_positions"],
+            "cash": row["cash"], "market_value": row["market_value"], "total_equity": row["total_equity"],
+        })
+    return {
+        "universe_size": daily[-1]["universe_size"],
+        "net_pnl": net / 100, "costs": sum(round(t["costs"] * 100) for t in exits) / 100,
+        "sessions": sessions, "decisions": [{k: v for k, v in d.items() if k != "run_id"} for d in ordered],
+    }
 
 
 def _dated(frame: pd.DataFrame) -> pd.DataFrame:

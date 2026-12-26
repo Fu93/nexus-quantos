@@ -34,7 +34,7 @@ SRC_SNAP_DIR = REPO_ROOT / "examples" / "demo_snapshot"
 DEMO_ROOT = REPO_ROOT / "data" / "quantos-demo"
 MARKER = "data/DEMO_SNAPSHOT.json"
 MODE = "FROZEN_HISTORICAL_DEMO_SNAPSHOT"
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
 SUPPLEMENTS = {
     "institutional_demo.db": "institutional.db",
     "market_data_demo.db": "market_data.db",
@@ -188,7 +188,7 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
     from taiwan_strategy.backtest.bridge import _backtest_stop_multiplier
     from taiwan_strategy.backtest.engine import BacktestConfig, run_backtest
     from taiwan_strategy.db.schema import TABLE_SCHEMAS
-    from taiwan_strategy.facade import get_market_regime_info, scan_market
+    from taiwan_strategy.facade import MIN_SCAN_SESSIONS, get_market_regime_info, scan_market
 
     from core.paths import STRATEGY_DB_PATH
     if STRATEGY_DB_PATH.resolve() != (root / "strategy.db").resolve():
@@ -233,6 +233,7 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
 
     run_id = f"demo-{uuid.uuid4().hex[:12]}"
     regimes = {}
+    coverage = {}
     signals_rows = []
     factor_rows = []
     latest_scan_rows = []
@@ -247,20 +248,21 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
             print(f"[1/3] Historical scan · {step}/{len(eval_dates)} dates · {len(price_data)} symbols", flush=True)
         regime, _ = get_market_regime_info(as_of_date=d_str, offline=True)
         regimes[d_str] = regime
+        eligible = []
 
         # Record real technical factor snapshots for every demo symbol traded on d_str
         for code, full_df in price_data.items():
             sub = full_df[full_df["date"] <= d_str]
-            if len(sub) < 65 or str(sub.iloc[-1]["date"]) != d_str:
+            if len(sub) < MIN_SCAN_SESSIONS or str(sub.iloc[-1]["date"]) != d_str:
                 continue
             row_last = sub.iloc[-1]
             close_px = float(row_last["close"])
             if close_px <= 0:
                 continue
-            c20 = float(sub.iloc[-20]["close"]) if len(sub) >= 20 else close_px
-            rs_20 = round((close_px / c20 - 1.0) * 100.0, 2) if c20 > 0 else 0.0
-            c60 = float(sub.iloc[-60]["close"]) if len(sub) >= 60 else close_px
-            rs_60 = round((close_px / c60 - 1.0) * 100.0, 2) if c60 > 0 else 0.0
+            eligible.append(code)
+            rs_20 = round((close_px / float(sub.iloc[-21]["close"]) - 1.0) * 100.0, 2)
+            rs_60 = (round((close_px / float(sub.iloc[-61]["close"]) - 1.0) * 100.0, 2)
+                     if len(sub) > 60 else None)
             pit_snap = PITFinancialService.resolve_pit_fundamentals(code, d_str, None)
             pit_fund_score = pit_snap.get("fundamental_score") if pit_snap else None
             factor_rows.append((
@@ -280,9 +282,12 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
             ))
 
         # Run the authoritative production signal scanner offline with statutory PIT filtering
+        coverage[d_str] = len(eligible)
+        if not eligible:
+            continue
         daily_sigs = scan_market(
             as_of_date=d_str,
-            stock_ids=list(price_data.keys()),
+            stock_ids=eligible,
             apply_risk_controls=False,
             ignore_regime=False,
             offline=True,
@@ -298,8 +303,8 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
                 continue
             sub = price_data[code]
             sub = sub[sub["date"] <= d_str]
-            if sub.empty:
-                continue
+            if sub.empty or sub.iloc[-1]["date"] != d_str:
+                raise DemoError(f"Signal without a traded session for {code} on {d_str}")
             row_last = sub.iloc[-1]
             detail = sig.get("signal_details") or {}
             close_px = float(sig.get("entry_price") or detail.get("close") or row_last["close"] or 0.0)
@@ -364,7 +369,9 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
                     "confidence": rec["confidence"],
                     "confidence_effective": conf_eff,
                     "direction": "SHORT" if direction == -1 else "LONG",
-                    "short": direction,
+                    "short": direction if period == "short" else 0,
+                    "mid": direction if period == "mid" else 0,
+                    "long": direction if period == "long" else 0,
                     "entry_price": close_px,
                     "supertrend_dir": detail.get("supertrend_dir"),
                     "ml_enhanced": int(bool(detail.get("ml_enhanced", False))),
@@ -386,6 +393,13 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
         raise DemoError("The bundled scanner produced no signals.")
     print(f"[2/3] T+1 backtest · {len(signals_df)} signals", flush=True)
     bt_res = run_backtest(cfg, signals_df, price_data, regime_at_date=regimes)
+    decisions = bt_res.decisions
+    if len(decisions) != len(signals_rows) or len(signal_lookup) != len(signals_rows):
+        raise DemoError("Expected one decision per symbol and signal date.")
+    entries = {(d["stock_id"], d["signal_date"], d["entry_date"]) for d in decisions
+               if d["reason"] == "entered"}
+    if entries != {(t.stock_id, t.signal_date, t.entry_date) for t in bt_res.trades}:
+        raise DemoError("The decision history and executed trades disagree.")
     curve = bt_res.equity_curve
     if curve.empty or not curve["total_equity"].gt(0).all() or not curve["date"].is_unique:
         raise DemoError("The engine returned an invalid daily equity curve.")
@@ -414,23 +428,42 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
         )
 
         # Keep the run identity and the exact engine observations together.
-        # These two tables exist only in this disposable historical database.
+        # These tables exist only in this disposable historical database.
         conn.execute("""
             CREATE TABLE demo_equity (
                 run_id TEXT NOT NULL, date TEXT NOT NULL, cash REAL NOT NULL,
                 market_value REAL NOT NULL, total_equity REAL NOT NULL,
                 open_positions INTEGER NOT NULL, daily_return REAL NOT NULL,
+                scanned_symbols INTEGER,
                 PRIMARY KEY(run_id, date)
             )
         """)
-        conn.executemany("INSERT INTO demo_equity VALUES (?, ?, ?, ?, ?, ?, ?)", [
-            (run_id, r.date, r.cash, r.market_value, r.total_equity, int(r.open_positions), r.daily_return)
+        conn.executemany("INSERT INTO demo_equity VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
+            (run_id, r.date, r.cash, r.market_value, r.total_equity, int(r.open_positions),
+             r.daily_return, coverage.get(r.date))
             for r in curve.itertuples()
+        ])
+        conn.execute("""
+            CREATE TABLE demo_decisions (
+                run_id TEXT NOT NULL, signal_date TEXT NOT NULL,
+                stock_id TEXT NOT NULL, name TEXT NOT NULL, direction INTEGER NOT NULL,
+                period TEXT NOT NULL, close REAL NOT NULL, regime TEXT NOT NULL,
+                breaker_active INTEGER NOT NULL, sample_size INTEGER, win_rate REAL, trade_sharpe REAL,
+                reason TEXT NOT NULL, entry_date TEXT,
+                PRIMARY KEY(run_id, signal_date, stock_id)
+            )
+        """)
+        conn.executemany("INSERT INTO demo_decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+            (run_id, d["signal_date"], d["stock_id"], names[d["stock_id"]], d["direction"],
+             d["period"], signal_lookup[d["stock_id"], d["signal_date"]]["entry_price"], d["regime"],
+             int(d["breaker_active"]), d["sample_size"], d["win_rate"], d["trade_sharpe"],
+             d["reason"], d["entry_date"])
+            for d in decisions
         ])
         conn.execute("""
             CREATE TABLE demo_fills (
                 trade_id INTEGER PRIMARY KEY REFERENCES trade_records(id), run_id TEXT NOT NULL,
-                signal_date TEXT NOT NULL, pnl_net REAL NOT NULL
+                signal_date TEXT NOT NULL, pnl_net REAL NOT NULL, costs REAL NOT NULL
             )
         """)
         n_trades = 0
@@ -483,8 +516,8 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
                         round(float(t.entry_price) * int(getattr(t, "shares", 0) or 0), 2),
                     ),
                 )
-                conn.execute("INSERT INTO demo_fills VALUES (?, ?, ?, ?)",
-                             (saved.lastrowid, run_id, t.signal_date, t.pnl_net))
+                conn.execute("INSERT INTO demo_fills VALUES (?, ?, ?, ?, ?)",
+                             (saved.lastrowid, run_id, t.signal_date, t.pnl_net, t.costs))
                 n_trades += 1
 
         demo_regime = regimes[end_date]
@@ -505,8 +538,9 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
                 len(price_data),
                 demo_regime,
                 len(latest_scan_rows),
-                0,
-                100.0,
+                sum(d["signal_date"] == end_date and d["reason"] in {"bear_long", "circuit_breaker_long"}
+                    for d in decisions),
+                round(coverage[end_date] / len(price_data) * 100, 2),
             ),
         )
 
@@ -514,7 +548,7 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
     daily_scan.mkdir(parents=True, exist_ok=True)
     ymd = end_date.replace("-", "")
     scan_cols = [
-        "stock_id", "fund_score", "confidence", "confidence_effective", "short",
+        "stock_id", "fund_score", "confidence", "confidence_effective", "direction", "short", "mid", "long",
         "entry_price", "supertrend_dir", "ml_enhanced", "tech_score",
         "valuation_position", "tech_reason",
     ]
