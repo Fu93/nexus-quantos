@@ -9,6 +9,20 @@ from core.db_helper import db_session
 from taiwan_strategy.ml import alpha_model
 
 
+def test_warmup_can_precede_factors_but_invalid_schema_still_warns(tmp_path, caplog):
+    from taiwan_strategy import facade
+
+    path = tmp_path / "new.db"
+    with db_session(path) as db:
+        db.execute("CREATE TABLE unrelated (id)")
+    assert facade._session_factors(path, "2026-03-02") == {}
+    assert "No factor snapshot" not in caplog.text
+    with db_session(path) as db:
+        db.execute("CREATE TABLE factor_snapshots (stock_id)")
+    assert facade._session_factors(path, "2026-03-02") == {}
+    assert "No factor snapshot for 2026-03-02 (OperationalError)" in caplog.text
+
+
 def test_snapshot_cache_cannot_cross_workspaces_or_dates(tmp_path, monkeypatch):
     from taiwan_strategy import facade
 

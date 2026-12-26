@@ -34,7 +34,7 @@ class ModuleTier(str, Enum):
 
 MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
     # -------------------------------------------------------------------------
-    # Tier 1: 六維情報與閉環指揮中樞 (27 模組)
+    # Tier 1: 六維情報與閉環指揮中樞
     # -------------------------------------------------------------------------
     ModuleTier.LIVE_ORCHESTRATOR: [
         "omni_master_orchestrator",
@@ -68,7 +68,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
     ],
 
     # -------------------------------------------------------------------------
-    # Tier 2: 組合優化、硬風控與執行拆單 (31 模組)
+    # Tier 2: 組合優化、硬風控與執行拆單
     # -------------------------------------------------------------------------
     ModuleTier.LIVE_EXECUTION_AND_RISK: [
         # core/oms 子模組
@@ -107,7 +107,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
     ],
 
     # -------------------------------------------------------------------------
-    # Tier 3: 行情基礎設施、日曆與數據湖倉 (31 模組)
+    # Tier 3: 行情基礎設施、日曆與數據湖倉
     # -------------------------------------------------------------------------
     ModuleTier.LIVE_DATA_AND_INFRA: [
         "module_manifest",
@@ -127,6 +127,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "daily_data_chain",
         "fundamental_coverage",
         "mops_fundamentals",
+        "revenue_history",
         "fundamentals_backfill",
         "lakehouse_manager",
         "partitioned_lakehouse",
@@ -149,7 +150,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
     ],
 
     # -------------------------------------------------------------------------
-    # Tier 4: 特種戰術雷達、終端服務與待整合外圍 (61 模組)
+    # Tier 4: 特種戰術雷達、終端服務與待整合外圍
     # -------------------------------------------------------------------------
     ModuleTier.SHADOW_AND_AUXILIARY: [
         "source_health",

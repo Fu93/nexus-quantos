@@ -230,6 +230,12 @@ def _session_factors(db_file, as_of_date: str) -> dict[str, dict]:
         return {}
     try:
         with db_session(db_file, readonly=True, row_factory=True) as conn:
+            # On first boot the demo warms up the scanner before writing factors.
+            # An absent table is expected. An invalid schema still warrants a warning.
+            if not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name='factor_snapshots'"
+            ).fetchone():
+                return {}
             rows = conn.execute("SELECT * FROM factor_snapshots WHERE date=?", (as_of_date,))
             return {row["stock_id"]: dict(row) for row in rows}
     except (sqlite3.Error, IndexError) as exc:
