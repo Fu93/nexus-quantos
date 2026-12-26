@@ -15,70 +15,22 @@ import os as _p_os, sys as _p_sys
 for _p_d in (_p_os.path.dirname(_p_os.path.abspath(__file__)), _p_os.path.dirname(_p_os.path.dirname(_p_os.path.abspath(__file__)))):
     if _p_d not in _p_sys.path:
         _p_sys.path.insert(0, _p_d)
-import os, json, urllib.request, urllib.error, statistics, sys, time
-from datetime import datetime, timezone
+import json
+import os
+import subprocess as _subprocess
+import sys
+import threading
 
-# ── 併發抓取全區節流 (2026-08-27, 修 stage1 並行 30 檔誤殺雪崩) ──
-# 問題: 並行 8 線程同時打 Yahoo, 觸 429→重試→全部掉 yfinance 子進程雪崩。
-# 修法: ① Yahoo 抓取用全區 Semaphore 限並行數 ② 429 時全區退避 ③ fallback 全域串列。
-import threading, collections, subprocess as _subprocess
-
-# 2026-09-30 (debug-deep12): 盤後未結算的最後一根 K 棒 volume 為 null 的降級補值。
-try:
-    from core.forming_bar_fix import repair_forming_bar_volume
-except Exception:  # pragma: no cover - 匯入失敗時不影響主流程
-    repair_forming_bar_volume = None
-_FETCH_SEMA = threading.Semaphore(4)          # Yahoo 同時最多 4 個請求
-_FALLBACK_LOCK = threading.Lock()             # fallback 全域串列(同一時間只跑1個子進程)
-_FALLBACK_CACHE = {}                          # symbol+range -> 已抓結果快取
-_FETCH_429_TIME = [0.0]                       # 最近一次 429 時間戳(全區退避用)
-
-
-def _last_bar_is_forming(dates, settle_buffer_min=30):
-    """日線最後一根是否「尚未收盤」。
-
-    2026-09-30 新增(debug-deep11): 台股日線收盤 13:30, 這裡再加 settle_buffer_min 分鐘
-    的結算緩衝 (=14:00)。回傳 True 代表最後一根對應「今天且還沒收盤」→ 允許用
-    meta['regularMarketPrice'] 補/校正它; 回傳 False 代表那根已經是官方收盤價,
-    任何覆寫都會把盤中雜訊寫進已完成的 K 棒。
-
-    日曆層不可用 (非交易日時 _expected_latest_tw_bar_day 會回溯到前一交易日) 時,
-    採保守判定: 只有「最後一根日期 == 台北今天 且 現在早於 14:00」才算 forming。
-    """
-    try:
-        if not dates:
-            return False
-        last = str(dates[-1])[:10]
-        from datetime import timedelta
-        tp = datetime.now(timezone(timedelta(hours=8)))
-        # 09:00 前市場尚未開盤 (集合競價未起) → 不存在任何 forming 棒
-        if tp.hour < 9:
-            return False
-        if tp.hour < 14:
-            # 盤中: 最後一根必須是今天才可能是未收盤棒
-            return last == tp.strftime("%Y-%m-%d")
-        # 14:00 之後: 今日收盤棒已定案, 一律採用官方收盤
-        return False
-    except Exception:
-        return False
-
-
-def _should_backoff():
-    """距最近一次 429 尚在冷卻窗口內? 是則全區等待(避免雪崩)."""
-    dt = time.time() - _FETCH_429_TIME[0]
-    if dt < 2.0:  # 429 後 2 秒內, 全區降速
-        time.sleep(max(0.0, 2.0 - dt))
-        return True
-    return False
+_FALLBACK_LOCK = threading.Lock()
 
 
 def _yf_fallback(symbol, range_="1y"):
     """A2 備援: Yahoo 全面失敗時, 用 uv run yfinance 抓台股歷史K線。
-    全域串列(同時間只1個子進程) + 快取, 避免並行雪崩。
+    同一時間至多啟動一個備援子程序。
     回傳格式與 fetch_ohlcv 一致 (dates, o, h, l, c, v). 失敗拋例外. """
-    key = f"{symbol}|{range_}"
-    if key in _FALLBACK_CACHE:
-        return _FALLBACK_CACHE[key]
+    from core.data_router import _offline
+    if _offline():
+        raise RuntimeError("OFFLINE_MARKET_DATA")
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "yf_fallback.py")
     with _FALLBACK_LOCK:  # 全域串列: 同一時間只有 1 個 fallback 子進程
         try:
@@ -91,248 +43,30 @@ def _yf_fallback(symbol, range_="1y"):
             if "error" in js or not js.get("dates"):
                 raise RuntimeError(f"yf_fallback err: {js.get('error')}")
             out = (js["dates"], js["open"], js["high"], js["low"], js["close"], js["volume"])
-            _FALLBACK_CACHE[key] = out
             return out
         except Exception as e:
             raise RuntimeError(f"yf_fallback failed ({symbol}): {e}") from None
 
 
 def fetch_ohlcv(symbol, range_="1y", _retries=0, _used_fallback=False):
-    """抓取 OHLCV (機構級三級路由自愈版)。
-    1) 優先透過 DataRouter 三級路由 (官方端點 -> Yahoo+退避 -> 本地持久化快取)
-    2) 自動熔斷與斷線自愈，保證 100% 高可用性
-    """
-    if os.getenv("QUANTOS_FROZEN_DEMO") == "1":
-        from core.data_router import DataRouter
-        return DataRouter().get_ohlcv(symbol, range_)
-    if not _used_fallback and _retries == 0:
-        try:
-            from core.data_router import DataRouter
-            return DataRouter().get_ohlcv(symbol, range_)
-        except Exception as e:
-            print(f"[WARN] DataRouter 三級路由失敗，降級直連 Yahoo ({symbol}): {e}")
+    """Use the shared offline policy, retries, validation and dated cache."""
+    from core.data_router import DataRouter
 
-    if not _used_fallback:
-        with _FETCH_SEMA:  # 限並行, 避免同時打爆 Yahoo
-            url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1d&range={range_}"
-            try:
-                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-                with urllib.request.urlopen(req, timeout=20) as r:
-                    d = json.load(r)
-                res = d["chart"]["result"][0]
-                ts = res.get("timestamp", [])
-                q = res["indicators"]["quote"][0]
-                meta = res.get("meta", {})
-                dates = [datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d") for t in ts]
-                o, h, l, c, v = q["open"], q["high"], q["low"], q["close"], q["volume"]
-
-                # ── 核心修復：即時與最新收盤價校正 (2026-09-10) ──
-                # Yahoo Finance API 在盤中或盤後尚未跑完批次結算前，quote 陣列最後一根 close 常為 None (null)
-                # 而真實最新即時/收盤市價精準記錄在 meta['regularMarketPrice'] 中
-                #
-                # 2026-09-30 修復(debug-deep11): 原碼是 `if c[-1] is None or c[-1] != rp` → 無條件覆寫,
-                #   等於把「盤中即時價」寫成「一根已收盤日線棒的收盤價」。盤中執行掃描時,
-                #   所有 [-1] 指標 (ma20/ma60/vol_ratio)、突破判定、card.price 都建立在
-                #   一根還會再變動的 K 棒上 —— 這不是回測問題, 是生產訊號本身的前視。
-                #   改為「只在該根尚未收盤時才寫入」:
-                #     - 判準 = 台北時區, 該根日期 >= 今日 且 現在早於 14:00 (收盤 13:30 + 結算緩衝)
-                #     - 已收盤的日子一律採用 Yahoo 的官方收盤價, 不碰。
-                reg_price = meta.get("regularMarketPrice")
-                if reg_price is not None and len(c) > 0:
-                    try:
-                        rp = float(reg_price)
-                        if rp > 0 and _last_bar_is_forming(dates):
-                            # 當日尚未收盤 → 以即時價補齊/校正最後一根 (原意)
-                            if c[-1] is None or c[-1] != rp:
-                                c[-1] = rp
-                            if h and (h[-1] is None or rp > h[-1]):
-                                h[-1] = max(h[-1] if h[-1] is not None else rp, rp)
-                            if l and (l[-1] is None or rp < l[-1]):
-                                l[-1] = min(l[-1] if l[-1] is not None else rp, rp)
-                            if o and o[-1] is None:
-                                o[-1] = rp
-                    except (ValueError, TypeError):
-                        pass
-
-                    # 2026-09-30 修復(debug-deep12): 盤後結算未完成時, Yahoo 最後一根日線
-                    #   的 volume 會是 null (O=H=L=C=regularMarketPrice)。
-                    #   實測 2601_TW / 3064_TWO 於 09-30 皆出現 → 量比/均量/OBV 缺值。
-                    #   以「前一根成交量暫代」降級處理, 並標記為近似值。
-                    if v:
-                        try:
-                            _rep = repair_forming_bar_volume(dates, v)
-                            if _rep.get("patched"):
-                                # 注意: meta 為區域局部 dict, 僅供本函式內部標記;
-                                # 對外不傳回 (下游以 volume=None 判定缺值即可)。
-                                _volume_estimated = True
-                        except Exception:
-                            pass
-
-                return dates, o, h, l, c, v
-            except urllib.error.HTTPError as he:
-                if he.code == 429:  # 限流 → 全區退避, 避免並行雪崩
-                    _FETCH_429_TIME[0] = time.time()
-                raise
-            except Exception:
-                raise
-    # 到這裡表示 Yahoo 失敗(含重試上限後) → 走退避 + 備援
-    if _retries < 2 and not _used_fallback:
-        _should_backoff()
-        time.sleep(0.5 + _retries)   # 退避
-        return fetch_ohlcv(symbol, range_, _retries=_retries+1, _used_fallback=_used_fallback)
-    if not _used_fallback:
-        _should_backoff()
-        try:
-            return _yf_fallback(symbol, range_)
-        except Exception as fe:
-            raise RuntimeError(f"Yahoo+備援 皆失敗 ({symbol}): {fe}") from None
-    raise
+    return DataRouter().get_ohlcv(symbol, range_)
 
 
 def fetch_ohlcv_adj(symbol, range_="5y", _retries=0):
-    """抓取復權收盤價(adjclose)。台股有除權息, 未復權價會扭曲動量/報酬因子。
-    回傳 (dates, adj_close)。Yahoo chart events=div,splits 才回 adjclose。
-    用收盤復權價算動量(12-1)才正確。失敗拋例外。"""
-    if _retries == 0:
-        try:
-            from core.data_router import DataRouter
-            return DataRouter().get_ohlcv_adj(symbol, range_)
-        except Exception:
-            pass
+    """Adjusted closes only. Missing factors must not be forward filled."""
+    from core.data_router import DataRouter
 
-    url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1d"
-           f"&range={range_}&events=div,splits")
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=20) as r:
-            d = json.load(r)
-        res = d["chart"]["result"][0]
-        ts = res.get("timestamp", [])
-        meta = res.get("meta", {})
-        adj_src = res["indicators"].get("adjclose")
-        if not adj_src:
-            raise RuntimeError(f"{symbol}: Yahoo 未回 adjclose")
-        adj = adj_src[0].get("adjclose")
-        
-        # 校正最新一根復權收盤價
-        reg_price = meta.get("regularMarketPrice")
-        if reg_price is not None and len(adj) > 0:
-            try:
-                rp = float(reg_price)
-                if rp > 0 and (adj[-1] is None or adj[-1] != rp):
-                    adj[-1] = rp
-            except (ValueError, TypeError):
-                pass
-
-        dates = [datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d") for t in ts]
-        # 補 None: 用前值(偶發缺欄)
-        last = None
-        adj_clean = []
-        for x in adj:
-            if x is None:
-                adj_clean.append(last)
-            else:
-                adj_clean.append(x); last = x
-        return dates, adj_clean
-    except Exception as e:
-        if _retries < 3:
-            time.sleep(1.0 + _retries)
-            return fetch_ohlcv_adj(symbol, range_, _retries=_retries + 1)
-        raise RuntimeError(f"復權價抓取失敗 ({symbol}): {e}") from None
+    return DataRouter().get_ohlcv_adj(symbol, range_)
 
 
 def fetch_ohlcv_dual(symbol, range_="1y", _retries=0):
-    """單次請求抓取台股行情，同步生成前復權 (Smoothed) 與未還原 (Raw) 雙軌數據。
-    分析軌使用前復權四價 (o, h, l, c)，免疫除權息斷層；
-    執行軌保留未還原真實四價 (raw_o, raw_h, raw_l, raw_c) 與現價 (price)，供撮合與掛單。"""
-    if _retries == 0:
-        try:
-            from core.data_router import DataRouter
-            return DataRouter().get_ohlcv_dual(symbol, range_)
-        except Exception:
-            pass
+    """Separate original OHLC from the optional aligned adjusted track."""
+    from core.data_router import DataRouter
 
-    url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1d"
-           f"&range={range_}&events=div,splits")
-    with _FETCH_SEMA:
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=20) as r:
-                d = json.load(r)
-            res = d["chart"]["result"][0]
-            ts = res.get("timestamp", [])
-            q = res["indicators"]["quote"][0]
-            meta = res.get("meta", {})
-
-            dates = [datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d") for t in ts]
-            raw_o, raw_h, raw_l, raw_c, v = q["open"], q["high"], q["low"], q["close"], q["volume"]
-
-            # 復權收盤價
-            adj_src = res["indicators"].get("adjclose", [{}])[0].get("adjclose", [])
-            if not adj_src:
-                adj_src = raw_c[:]
-
-            raw_o = clean(raw_o); raw_h = clean(raw_h); raw_l = clean(raw_l); raw_c = clean(raw_c)
-            adj_c = clean(adj_src)
-            v_clean = [float(x or 0) for x in v]
-
-            # 校正最新收盤價
-            reg_price = meta.get("regularMarketPrice")
-            if reg_price is not None and len(raw_c) > 0:
-                try:
-                    rp = float(reg_price)
-                    if rp > 0:
-                        raw_c[-1] = rp
-                        adj_c[-1] = rp
-                        if raw_h and (raw_h[-1] is None or rp > raw_h[-1]):
-                            raw_h[-1] = max(raw_h[-1] if raw_h[-1] is not None else rp, rp)
-                        if raw_l and (raw_l[-1] is None or rp < raw_l[-1]):
-                            raw_l[-1] = min(raw_l[-1] if raw_l[-1] is not None else rp, rp)
-                        if raw_o and raw_o[-1] is None:
-                            raw_o[-1] = rp
-                except (ValueError, TypeError):
-                    pass
-
-            # 計算調整係數序列 k_i = adj_c_i / raw_c_i (Backward Adjustment Factor)
-            adj_factors = []
-            for a, c in zip(adj_c, raw_c):
-                if c and c > 0 and a and a > 0:
-                    adj_factors.append(a / c)
-                else:
-                    adj_factors.append(adj_factors[-1] if adj_factors else 1.0)
-
-            # 四價等比例前復權平滑
-            # 2026-09-29 修復(debug-deep9): clean() 不填前導 None — Yahoo 起點偶發 None 會讓
-            #   None*k TypeError → 整個 dual 流程 except 靜默降級為「未復權」。改 None 安全。
-            def _sm(arr):
-                return [round(x*k,3) if x is not None else None for x,k in zip(arr, adj_factors)]
-            smooth_o = _sm(raw_o); smooth_h = _sm(raw_h)
-            smooth_l = _sm(raw_l); smooth_c = _sm(raw_c)
-
-            return {
-                "dates": dates,
-                "o": smooth_o, "h": smooth_h, "l": smooth_l, "c": smooth_c,
-                "raw_o": raw_o, "raw_h": raw_h, "raw_l": raw_l, "raw_c": raw_c,
-                "v": v_clean,
-                "adj_factors": adj_factors,
-                "price": raw_c[-1] if raw_c else 0.0
-            }
-        except Exception as e:
-            if _retries < 2:
-                _should_backoff()
-                time.sleep(1.0 + _retries)
-                return fetch_ohlcv_dual(symbol, range_, _retries=_retries + 1)
-            # 退避降級至普通 fetch_ohlcv
-            d, ro, rh, rl, rc, rv = fetch_ohlcv(symbol, range_)
-            ro = clean(ro); rh = clean(rh); rl = clean(rl); rc = clean(rc)
-            return {
-                "dates": d,
-                "o": ro, "h": rh, "l": rl, "c": rc,
-                "raw_o": ro, "raw_h": rh, "raw_l": rl, "raw_c": rc,
-                "v": [float(x or 0) for x in rv],
-                "adj_factors": [1.0] * len(rc),
-                "price": rc[-1] if rc else 0.0
-            }
+    return DataRouter().get_ohlcv_dual(symbol, range_)
 
 
 def clean(vals):
@@ -467,7 +201,6 @@ def backtest(c, v, lookback=60, hold=5, signal="ema_cross"):
 
 # ─────────── 主程式 ───────────
 if __name__ == "__main__":
-    import os, sys as _sys
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import patterns
     import harmonic

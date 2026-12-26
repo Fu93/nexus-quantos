@@ -344,7 +344,7 @@ def test_p2_sanitizer_drops_missing_close():
     from core.data_router import DataSanitizer
     dates = ["2026-01-01", "2026-01-02", "2026-01-03"]
     out_d, o, h, l, c, v = DataSanitizer.sanitize_ohlcv(
-        dates, [10.0, 10.0, 10.0], [11.0, 11.0, 11.0], [9.0, 9.0, 9.0],
+        dates, [10.0, 10.0, 10.0], [11.0, 11.0, 12.0], [9.0, 9.0, 9.0],
         [10.0, None, 12.0], [1.0, 1.0, 1.0],
     )
     assert out_d == ["2026-01-01", "2026-01-03"]
