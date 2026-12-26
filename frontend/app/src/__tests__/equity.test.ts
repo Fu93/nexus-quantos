@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { equityCsv, equityWindow, flatSince } from '../api/equity';
+import { equityCsv, equityWindow, flatSince, longOnlyAllocation } from '../api/equity';
 import { PerformanceSchema } from '../api/schemas';
 
 const sample = [
@@ -27,6 +27,19 @@ describe('observed equity', () => {
   it('preserves the daily observations across the API boundary', () => {
     const parsed = PerformanceSchema.parse({ basis: 'backtest_mtm', equity_curve: sample });
     expect(parsed?.equity_curve?.[0]).toMatchObject(sample[0]);
+  });
+  it('averages each daily weight on the selected dates, including all-cash closes', () => {
+    const points = sample.map((p, i) => ({
+      ...p, cash: i === 0 ? 40 : 110, market_value: i === 0 ? 60 : 0,
+    }));
+    expect(longOnlyAllocation(points)).toEqual({ empty: 2, averagePct: 20 });
+    expect(longOnlyAllocation(equityWindow(points, 2))).toEqual({ empty: 2, averagePct: 0 });
+    expect(longOnlyAllocation([])).toBeNull();
+    expect(longOnlyAllocation(sample)).toBeNull();
+    for (const bad of [{ total_equity: 0 }, { market_value: NaN }, { open_positions: 0 },
+      { open_positions: null }, { cash: 39.99 }, { cash: 120, market_value: -20 }]) {
+      expect(longOnlyAllocation([points[1], { ...points[0], ...bad }])).toBeNull();
+    }
   });
   it('keeps signed percentages numeric and escapes untrusted labels', () => {
     const csv = equityCsv([{ date: '2026-12-21', strategy: -1.752, benchmark: -13.7629 }], '=1+2');

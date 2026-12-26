@@ -63,11 +63,11 @@
 
   function inspect(i, show = true) {
     selectedDay = Math.max(0, Math.min(visible.length - 1, i));
-    const {date, equity, strategy, benchmark, holdings} = visible[selectedDay];
+    const {date, equity, strategy, benchmark, holdings, market} = visible[selectedDay];
     const {x, y, bottom, w} = position;
     const px = x(selectedDay);
     const summary = [date, `${t('Strategy','策略')}  ${pct(strategy)}`, `TAIEX  ${pct(benchmark)}`,
-      `NAV  ${cash(equity)}`, `${t('Positions','收盤持倉')}  ${holdings}`].join('\n');
+      `NAV  ${cash(equity)}`, `${t('Positions','收盤持倉')}  ${holdings} · ${num(100*market/equity)}%`].join('\n');
     graph.setAttribute('aria-valuenow', selectedDay + 1);
     graph.setAttribute('aria-valuetext', summary.replaceAll('\n', ', '));
     const cursor = el('cursor');
@@ -88,10 +88,10 @@
     const rows = curve.slice(-windowSize);
     let peak = rows[0][1];
     let worst = 0;
-    visible = rows.map(([date, equity, index, holdings]) => {
+    visible = rows.map(([date, equity, index, holdings, balance, market]) => {
       peak = Math.max(peak,equity);
       worst = Math.min(worst, (equity/peak-1)*100);
-      return {date, equity, index, holdings,
+      return {date, equity, index, holdings, balance, market,
         strategy:(equity/rows[0][1]-1)*100, benchmark:(index/rows[0][2]-1)*100};
     });
     const last = visible.at(-1);
@@ -134,10 +134,13 @@
     text('plot-range',`${visible[0].date} — ${last.date}`);
     const flat = flatStart < n-1 ? visible[flatStart].date : null;
     const date = flat?.slice(5);
-    text('plot-note', flat ? t(
-      `Shading marks zero positions at every close since ${date} in this window. Both returns start at the first shared close.`,
-      `陰影代表區間內自 ${date} 起每日收盤皆空倉。兩條報酬率以第一個共同收盤日為起點。`)
-      : t('Each series starts at the first shared close.', '兩條報酬率以第一個共同收盤日為起點。'));
+    const empty = visible.filter(d => d.holdings === 0).length;
+    const avg = num(100 * visible.reduce((sum,d) => sum + d.market / d.equity, 0) / n);
+    const weights = t(
+      `All cash on ${empty} of ${n} closes. Average invested weight was ${avg}%.`,
+      `${n} 個共同收盤日中有 ${empty} 天空倉，平均持股比重為 ${avg}%。`);
+    const shade = flat ? t(` Shading shows the cash-only stretch from ${date}.`, `陰影為 ${date} 起的連續空倉期。`) : '';
+    text('plot-note', weights + shade + t(' Both returns start at the first shared close.', '兩條報酬率以首日收盤為起點。'));
     pressed('window',windowSize,'n');
   }
   for (const b of all('#window button')) b.onclick = () => { windowSize = Number(b.dataset.n); plot(); };
@@ -153,8 +156,9 @@
     if (e.key === 'Escape') inspect(visible.length-1,false);
   };
   el('download').onclick = () => {
-    const csv = ['date,total_equity_twd,open_positions,taiex_close,strategy_pct,taiex_pct',
-      ...visible.map(d => [d.date,d.equity,d.holdings,d.index,d.strategy.toFixed(8),d.benchmark.toFixed(8)].join(',')),
+    const csv = ['date,total_equity_twd,cash_twd,market_value_twd,open_positions,taiex_close,strategy_pct,taiex_pct',
+      ...visible.map(d => [d.date,d.equity,d.balance,d.market,d.holdings,d.index,
+        d.strategy.toFixed(8),d.benchmark.toFixed(8)].join(',')),
     ].join('\r\n')+'\r\n';
     const url = URL.createObjectURL(new Blob([csv], {type:'text/csv;charset=utf-8'}));
     const a = document.createElement('a');

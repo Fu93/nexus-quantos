@@ -82,7 +82,8 @@ def capture(root: Path) -> dict:
         raise ValueError("The featured decision has changed. Review the accompanying narrative.")
     # Keep machine epsilon from changing a published file between Python builds.
     last = {**last, "trade_sharpe": round(last["trade_sharpe"], 8)}
-    curve = [[p["date"], p["total_equity"], p["benchmark_close"], p["open_positions"]]
+    curve = [[p["date"], p["total_equity"], p["benchmark_close"], p["open_positions"],
+              p["cash"], p["market_value"]]
              for p in performance["equity_curve"]]
     with (root / f"price_cache/{SYMBOL}.csv").open(encoding="utf-8-sig") as f:
         bars = [[r["date"], *(float(r[k]) for k in ("open", "high", "low", "close", "volume"))]

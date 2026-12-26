@@ -11,6 +11,34 @@ type Props = { review: HistoricalReview; run: string };
 const money = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const isRiskBlock = (d: HistoricalDecision) => d.reason === 'bear_long' || d.reason === 'circuit_breaker_long';
 
+/** The bundled infrastructure reports have their own dates and universes.
+ * Every figure here belongs to the same backtest as the decision ledger. */
+export function BacktestSummary({ review }: { review: HistoricalReview }) {
+  const { t } = useLocale();
+  const { sessions, costs, net_pnl: net, universe_size: universe } = review;
+  const first = sessions[0];
+  const last = sessions.at(-1);
+  const scan = sessions.filter(day => day.scanned_symbols != null).at(-1);
+  if (!first || !last) return null;
+  const end = first.date.slice(0, 4) === last.date.slice(0, 4) ? last.date.slice(5) : last.date;
+  const fields = [
+    [t(`全期回測 · ${sessions.length} 日`, `Full run · ${sessions.length} days`), `${first.date} – ${end}`],
+    [t('全期已扣費用', 'Charges included'), `NT$ ${money(costs)}`],
+    [t('全期淨損益', 'Full run net P&L'), `NT$ ${net > 0 ? '+' : ''}${money(net)}`],
+    [t('最近掃描具備行情', 'Last scan coverage'), scan ? `${scan.date} · ${scan.scanned_symbols}/${universe}` : '—'],
+  ];
+  return (
+    <section className="infra-strip" aria-label={t('全期回測與掃描範圍', 'Full backtest and scan coverage')}>
+      {fields.map(([label, value]) => (
+        <div className="infra-cell" key={label}>
+          <span className="k">{label}</span>
+          <span className="v mono">{value}</span>
+        </div>
+      ))}
+    </section>
+  );
+}
+
 export function FlatPeriod({ review, start, end }: { review: HistoricalReview; start: string; end: string }) {
   const { t, isEn } = useLocale();
   const days = review.sessions.filter(s => s.date >= start && s.date <= end);

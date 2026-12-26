@@ -66,7 +66,7 @@ Open [the dashboard in English](http://127.0.0.1:8501/?lang=en). Follow **Why no
 | Same strategy · last 120 shared closes | Both series rebased on June 26, ending Dec 18 | **−1.75%** vs **−13.76%** for TAIEX. Maximum strategy drawdown **−3.38%** |
 | [Five-stock EMA stress test](docs/BENCHMARK_REPORT.md) · trading suspension disabled | NT$10 million, Jan 23–Dec 21, 2026 | **−NT$146,213.11** after NT$316,682.61 in charges |
 
-The benchmark window excludes dates without both closes. The strategy held no positions at any close from November 5 onward. Cash explains part of its relative performance during the index decline. These are small, selected, in-sample datasets with unadjusted prices. They cannot establish future returns or stock-picking skill.
+The benchmark window excludes dates without both closes. The strategy held only cash on **85 of 120 closes**, including every close from November 5 onward. The average daily ratio of market value to equity was **4.74%**. Holding so little stock limited losses as the index fell. These are small, selected, in-sample datasets with unadjusted prices. They cannot establish future returns or stock-picking skill.
 
 ### Verify a claim
 

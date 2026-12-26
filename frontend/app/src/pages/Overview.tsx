@@ -5,9 +5,9 @@ import { useData, useRealtimeMarket, useTrustState } from '../store/DataProvider
 import { api } from '../api/client';
 import type { OmsAuditJournalData } from '../api/types';
 import DemoPath from '../components/DemoPath';
-import { FlatPeriod } from '../components/DecisionReview';
+import { BacktestSummary, FlatPeriod } from '../components/DecisionReview';
 import { downloadCsv } from '../api/ledger';
-import { equityCsv, equityWindow, flatSince } from '../api/equity';
+import { equityCsv, equityWindow, flatSince, longOnlyAllocation } from '../api/equity';
 import CountUp from '../components/CountUp';
 import EChart from '../components/EChart';
 import { useTheme, getChartThemeColors } from '../theme/useTheme';
@@ -126,6 +126,7 @@ export default function Overview() {
 
   const latestPoint = curve.length > 0 ? curve[curve.length - 1] : null;
   const flatStart = flatSince(curve);
+  const allocation = demoMode.isDemo ? longOnlyAllocation(curve) : null;
   const stratNavPct = latestPoint?.strategy != null ? latestPoint.strategy : null;
   const bmPct = latestPoint?.benchmark != null ? latestPoint.benchmark : null;
   const excessReturn =
@@ -398,6 +399,12 @@ export default function Overview() {
                 {curve[0].date} – {latestPoint?.date} · {curve.length} {t('個共同交易日', 'common sessions')}
                 {data.performance?.basis === 'benchmark_only' && t(' · 缺少每日權益，僅顯示基準', ' · No daily equity, benchmark only')}
               </span>
+              {allocation && (
+                <span className="curve-allocation">
+                  {t(`收盤空倉 ${allocation.empty} 天 · 平均持股比重 ${allocation.averagePct.toFixed(2)}%`,
+                    `${allocation.empty} closes in cash · Avg. invested ${allocation.averagePct.toFixed(2)}%`)}
+                </span>
+              )}
               <button type="button" onClick={exportCurve}>{t('匯出逐日 CSV', 'Export daily CSV')} ↓</button>
             </div>
           )}
@@ -497,49 +504,51 @@ export default function Overview() {
           )}
         </section>
 
-        {/* 3. Hairline 4-Column Infrastructure & Data Integrity Strip (Above the 900px Fold) */}
-        <section className="infra-strip" aria-label={t('官方資料鏈與管線健康度', 'Infrastructure & Data Chain')}>
-          <div className="infra-cell">
-            <span className="k">{t('官方資料鏈 (8 域)', 'Official Data Chain')}</span>
-            <span
-              className="v mono"
-              style={{
-                color: data.health?.data_health?.daily_chain?.status === 'ok' ? 'var(--sys-nominal)' : 'var(--regime-defense)',
-              }}
-            >
-              {data.health?.data_health?.daily_chain?.status === 'ok'
-                ? t('8 域正常 · TWSE/TPEx', '8/8 Nominal · TWSE')
-                : data.health?.data_health?.daily_chain?.status ?? '—'}
-            </span>
-          </div>
-          <div className="infra-cell">
-            <span className="k">{t('基本面 PIT 覆蓋', 'Fundamentals PIT')}</span>
-            <span className="v mono">
-              {data.health?.data_health?.fundamentals?.coverage_pct != null
-                ? `${data.health.data_health.fundamentals.coverage_pct}% (${data.health.data_health.fundamentals.both_covered}/${data.health.data_health.fundamentals.universe_size})`
-                : '—'}
-            </span>
-          </div>
-          <div className="infra-cell">
-            <span className="k">{t('Purged-CV ML / 排程', 'ML Engine & Jobs')}</span>
-            <span
-              className="v mono"
-              style={{ color: data.health?.ml_model_status === 'Loaded' ? 'var(--sys-nominal)' : 'var(--regime-defense)' }}
-            >
-              {data.health?.ml_model_status ?? '—'}
-              {data.schedules && data.schedules.length > 0
-                ? ` · ${data.schedules.length} ${t('排程', 'jobs')}`
-                : ''}
-            </span>
-          </div>
-          <div className="infra-cell">
-            <span className="k">{t('最近掃描管線', 'Latest Pipeline')}</span>
-            <span className="v mono">
-              {review && scan ? `${scan.date} · ${scan.scanned_symbols} / ${review.universe_size}`
-                : latestRun ? `${latestRun.run_date} · ${latestRun.universe_size} syms` : '—'}
-            </span>
-          </div>
-        </section>
+        {demoMode.isDemo ? (
+          review && <BacktestSummary review={review} />
+        ) : (
+          <section className="infra-strip" aria-label={t('官方資料鏈與管線健康度', 'Infrastructure & Data Chain')}>
+            <div className="infra-cell">
+              <span className="k">{t('官方資料鏈 (8 域)', 'Official Data Chain')}</span>
+              <span
+                className="v mono"
+                style={{
+                  color: data.health?.data_health?.daily_chain?.status === 'ok' ? 'var(--sys-nominal)' : 'var(--regime-defense)',
+                }}
+              >
+                {data.health?.data_health?.daily_chain?.status === 'ok'
+                  ? t('8 域正常 · TWSE/TPEx', '8/8 Nominal · TWSE')
+                  : data.health?.data_health?.daily_chain?.status ?? '—'}
+              </span>
+            </div>
+            <div className="infra-cell">
+              <span className="k">{t('基本面 PIT 覆蓋', 'Fundamentals PIT')}</span>
+              <span className="v mono">
+                {data.health?.data_health?.fundamentals?.coverage_pct != null
+                  ? `${data.health.data_health.fundamentals.coverage_pct}% (${data.health.data_health.fundamentals.both_covered}/${data.health.data_health.fundamentals.universe_size})`
+                  : '—'}
+              </span>
+            </div>
+            <div className="infra-cell">
+              <span className="k">{t('Purged-CV ML / 排程', 'ML Engine & Jobs')}</span>
+              <span
+                className="v mono"
+                style={{ color: data.health?.ml_model_status === 'Loaded' ? 'var(--sys-nominal)' : 'var(--regime-defense)' }}
+              >
+                {data.health?.ml_model_status ?? '—'}
+                {data.schedules && data.schedules.length > 0
+                  ? ` · ${data.schedules.length} ${t('排程', 'jobs')}`
+                  : ''}
+              </span>
+            </div>
+            <div className="infra-cell">
+              <span className="k">{t('最近掃描管線', 'Latest Pipeline')}</span>
+              <span className="v mono">
+                {latestRun ? `${latestRun.run_date} · ${latestRun.universe_size} syms` : '—'}
+              </span>
+            </div>
+          </section>
+        )}
       </div>
 
       {/* ── RIGHT QUANT INSPECTOR RAIL (Zero BI Dials · Zero Duplicate Shortcuts) ── */}
