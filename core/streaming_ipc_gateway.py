@@ -41,6 +41,12 @@ class StreamingIPCGateway:
     _INSTANCE: Optional['StreamingIPCGateway'] = None
 
     @classmethod
+    def current_metrics(cls) -> Optional[Dict[str, Any]]:
+        """Inspect an existing publisher without starting one for a status check."""
+        instance = cls._INSTANCE
+        return instance.get_throughput_metrics() if instance is not None else None
+
+    @classmethod
     def get_instance(cls, enable_shm: bool = True) -> 'StreamingIPCGateway':
         if cls._INSTANCE is None:
             cls._INSTANCE = cls(use_zmq=False, buffer_capacity=65536, enable_shm=enable_shm)

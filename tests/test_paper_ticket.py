@@ -142,3 +142,24 @@ def test_paper_quote_is_demo_only_and_never_invents_bars(frozen, monkeypatch):
     monkeypatch.setattr(terminal, "FROZEN_DEMO", False)
     with pytest.raises(HTTPException, match="404"):
         terminal.terminal_paper_quote("2603")
+
+
+def test_order_history_is_newest_first_even_for_equal_timestamps(monkeypatch):
+    from types import SimpleNamespace
+
+    from core.oms import router
+
+    paper = PaperBrokerClient()
+    ids = iter(("EEEEEEEE", "11111111", "A0000000"))
+    monkeypatch.setattr(router.uuid, "uuid4", lambda: SimpleNamespace(hex=next(ids)))
+    monkeypatch.setattr(router, "market_now_str", lambda fmt: "2026-01-12 09:01:23")
+    receipts = [
+        paper.submit_order(code="2603", action=side, price=262, prev_close=256.5, lots=1)
+        for side in ("SELL", "BUY", "SELL")
+    ]
+    history = paper.get_orders()
+    assert [item["order_id"] for item in history] == [r["order_id"] for r in reversed(receipts)]
+    assert [item["status"] for item in history] == ["FILLED", "FILLED", "REJECTED"]
+    assert all(item["time"] == "09:01:23" for item in history)
+    assert history[0]["tax_twd"] == receipts[-1]["tax_twd"] == 786
+    assert history[1]["tax_twd"] == history[2]["tax_twd"] == 0

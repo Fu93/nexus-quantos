@@ -7,6 +7,8 @@ from typing import Any, Optional
 
 import requests
 
+from core.paths import FROZEN_DEMO
+
 _cache = {
     "timestamp": 0,
     "data": None
@@ -133,6 +135,8 @@ def get_realtime_index(include_ohlc: bool = True) -> Optional[dict[str, Any]]:
     A quick price check can precede a detailed request. The latter still gets
     the dated MIS turnover, without changing an earlier caller's result.
     """
+    if FROZEN_DEMO:
+        return None
     with _quote_lock:
         quote = _cached_quote(_cache, "tse_t00")
         if quote is None:
@@ -145,6 +149,8 @@ def get_realtime_index(include_ohlc: bool = True) -> Optional[dict[str, Any]]:
 
 def get_realtime_tpex() -> Optional[dict[str, Any]]:
     """Return TPEx's observed level. Missing trades and prior closes stay unknown."""
+    if FROZEN_DEMO:
+        return None
     with _tpex_lock:
         quote = _cached_quote(_tpex_cache, "otc_o00")
         return dict(quote) if quote is not None else None

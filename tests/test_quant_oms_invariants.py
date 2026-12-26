@@ -520,6 +520,7 @@ def test_intraday_watchdog_live_no_orderbook_not_synthesized():
     assert "state" in res
 
 
+@pytest.mark.live_data
 def test_terminal_mops_news_real_openapi_connection():
     """
     Quant Invariant 5: MOPS news endpoint must query real TWSE & TPEx OpenAPI,
@@ -531,6 +532,7 @@ def test_terminal_mops_news_real_openapi_connection():
     data = json.loads(resp.body.decode("utf-8"))
     assert data["source"] == "TWSE_TPEX_MOPS_OPENAPI"
     assert data["status"] in ("success", "empty")
+    assert set(data["fetched_at"]) == {"TWSE", "TPEx"}
     if data["items"]:
         item = data["items"][0]
         assert "code" in item
@@ -539,20 +541,20 @@ def test_terminal_mops_news_real_openapi_connection():
         assert item["market"] in ("TWSE", "TPEx")
 
 
-def test_revenue_engine_queries_institutional_db():
-    """
-    Quant Invariant 5: RevenueEngine must resolve monthly revenue from institutional.db,
-    preventing pipeline failure when external scrapers are blocked.
-    """
+def test_revenue_engine_queries_institutional_db(tmp_path, monkeypatch):
+    """The local path must work without a personal cache or a network fallback."""
+    import urllib.request
+
+    from core.db_helper import db_session
     from core.revenue_engine import RevenueEngine
-    eng = RevenueEngine()
-    series = eng.fetch_revenue_series("2330")
-    assert isinstance(series, list)
-    if series:
-        latest = series[-1]
-        assert "ym" in latest
-        assert "revenue" in latest
-        assert float(latest["revenue"]) > 0
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **kw: pytest.fail("Unexpected external read"))
+    with db_session(tmp_path / "institutional.db") as db:
+        db.execute("CREATE TABLE monthly_revenue (code, year_month, revenue, mom_pct, yoy_pct)")
+        db.execute("INSERT INTO monthly_revenue VALUES('2330','2024-01',246.8,0,NULL)")
+    series = RevenueEngine(data_dir=str(tmp_path)).fetch_revenue_series("2330")
+    assert len(series) == 1
+    assert series[0]["ym"] == "2024-01" and series[0]["revenue"] == 246.8
 
 
 def test_pit_engine_price_fallback_institutional_db():

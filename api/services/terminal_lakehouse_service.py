@@ -15,6 +15,8 @@ import threading
 import logging
 from typing import Optional, List, Dict, Any
 
+from core.paths import FROZEN_DEMO
+
 logger = logging.getLogger("twquant.api.terminal.lakehouse")
 
 
@@ -36,6 +38,10 @@ class TerminalLakehouseService:
     @classmethod
     def get_shm_ring_buffer(cls):
         """延遲加載並附加 SharedMemoryRingBuffer（執行緒安全）"""
+        # Neither attach to a producer's shared memory nor allocate a buffer
+        # when a historical demo has no order-level events.
+        if FROZEN_DEMO:
+            return None
         with cls._lock:
             if cls._shm_ring_buffer is None:
                 from core.shared_memory_ring_buffer import SharedMemoryRingBuffer
@@ -163,7 +169,8 @@ class TerminalLakehouseService:
     @classmethod
     def get_shm_metrics(cls) -> Dict[str, Any]:
         """取得跨行程共享記憶體環形緩衝區 (SharedMemoryRingBuffer) 核心效能與序列指標"""
-        shm = cls.get_shm_ring_buffer()
+        # A diagnostics request must not create or attach to shared memory.
+        shm = None if FROZEN_DEMO else cls._shm_ring_buffer
         if shm is None:
             return {
                 "status": "UNAVAILABLE",

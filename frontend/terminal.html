@@ -1212,7 +1212,7 @@
         <button class="bbg-key bbg-key-amber" onclick="executeCmd('DSR')" title="Deflated Sharpe Ratio Test">&lt;DSR&gt;</button>
         <button class="bbg-key bbg-key-amber" style="background:#b35309; border-color:#d97706; color:#fff;" onclick="executeCmd('SCREEN')" title="全市場主力大戶異動雷達">&lt;SCREEN&gt;</button>
         <button class="bbg-key bbg-key-red" onclick="pressCancelKey()" title="Clear Command Line">&lt;CANCEL&gt;</button>
-        <button class="bbg-key bbg-key-green" onclick="executeCmd('HELP')" title="[F1] Terminal Help System">&lt;HELP&gt;</button>
+        <button class="bbg-key bbg-key-green" onclick="executeCmd('HELP')" title="Terminal Help System">&lt;HELP&gt;</button>
         <button class="bbg-key bbg-key-green" id="btnBbgGo" onclick="submitCurrentCmd()" title="[Enter] Execute Command">&lt;GO&gt;</button>
       </div>
 
@@ -1380,8 +1380,8 @@
             </div>
             <div style="display:flex; gap:4px; align-items:center; flex-wrap:wrap;">
               <span id="chart2kMetaBadge" style="color:var(--amber-terminal); font-family:Consolas, monospace;">STANDBY</span>
-              <button class="btn-tab" id="btnDownload2kPng" onclick="download2kInstitutionalChart()" style="border-color:#22c55e; color:#22c55e;">[下載 2K PNG]</button>
-              <button class="btn-tab" onclick="open2kChartInNewTab()">[新分頁全螢幕]</button>
+              <button class="btn-tab" id="btnDownload2kPng" disabled onclick="download2kInstitutionalChart()" style="border-color:#22c55e; color:#22c55e;">[下載 2K PNG]</button>
+              <button class="btn-tab" id="btnOpen2k" disabled onclick="open2kChartInNewTab()">[新分頁全螢幕]</button>
             </div>
           </div>
           <div style="flex:1; position:relative; width:100%; height:100%; overflow:auto; display:flex; align-items:center; justify-content:center; background:#050a14;">
@@ -2917,7 +2917,7 @@
         <div id="panelMopsView" style="display:none; height:100%;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; flex-wrap:wrap; gap:4px;">
             <div style="display:flex; gap:4px; align-items:center;">
-              <span style="font-weight:700; color:var(--amber-terminal); font-size:11px;">[MOPS] 臺灣公開資訊觀測站即時重大訊息流</span>
+              <span style="font-weight:700; color:var(--amber-terminal); font-size:11px;">[MOPS] 公開資訊觀測站重大訊息</span>
               <span id="mopsScopeBadge" class="tag-foreign">全市場公告</span>
             </div>
             <div style="display:flex; gap:3px;">
@@ -2929,6 +2929,7 @@
             </div>
           </div>
 
+          <div id="mopsSourceNotice" role="status" style="color:var(--amber-terminal); padding:4px 0;" hidden></div>
           <!-- Dual pane: Table on left, preview on right -->
           <div style="display:grid; grid-template-columns:1.2fr 1fr; gap:8px; height:calc(100% - 32px); min-height:260px;">
             <div style="overflow-y:auto; border:1px solid #1a2f4a; background:#040912; max-height:280px;">
@@ -2951,7 +2952,7 @@
             <div style="background:#08101d; border:1px solid #1a2f4a; padding:8px 10px; display:flex; flex-direction:column; overflow-y:auto; max-height:280px;">
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; border-bottom:1px solid #1a2f4a; padding-bottom:4px;">
                 <span id="mopsDetailTitleBadge" style="font-weight:700; color:var(--amber-terminal); font-size:10.5px;">公告明細預覽</span>
-                <span id="mopsDetailUrgencyBadge" class="tag-whale">NORMAL</span>
+                <span id="mopsDetailUrgencyBadge" class="tag-foreign">—</span>
               </div>
               <div id="mopsDetailHead" style="font-weight:700; color:#fff; font-size:11.5px; margin-bottom:4px; line-height:1.4;">
                 點擊左側公告條目檢視完整申報書全文
@@ -3170,7 +3171,7 @@
               <table class="quant-table" style="font-size:10px; margin-bottom:0;">
                 <thead>
                   <tr>
-                    <th data-ticket-en="Time">委託時間</th>
+                    <th data-ticket-en="Time (Taipei)">委託時間（台北）</th>
                     <th data-ticket-en="Order ID">單號</th>
                     <th data-ticket-en="Symbol">代碼</th>
                     <th data-ticket-en="Side">買賣</th>
@@ -4247,6 +4248,15 @@
       });
     }
 
+    async function copyTickerValue(value, message) {
+      try {
+        await navigator.clipboard.writeText(value);
+        showBbgToast(message);
+      } catch {
+        showBbgToast(deskText`[COPY] 無法寫入剪貼簿。請手動複製 ${value}`, 10000);
+      }
+    }
+
     function onCtxAction(action) {
       const menu = document.getElementById("bbgContextMenu");
       if (menu) menu.style.display = "none";
@@ -4273,10 +4283,7 @@
           executeCmd(`${sym} CHIP`);
           break;
         case 'MOPS':
-          switchTile3Tab('MOPS');
-          if (typeof loadMopsData === "function") {
-            loadMopsData(sym);
-          }
+          executeCmd(`${sym} MOPS`);
           break;
         case 'FA':
           if (typeof executeCmd === "function") {
@@ -4295,25 +4302,16 @@
           }
           break;
         case 'COPY_CODE':
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(sym).catch(() => {});
-          }
-          showBbgToast(deskText`[COPY] 已複製證券代碼: ${sym}`);
+          copyTickerValue(sym, deskText`[COPY] 已複製證券代碼: ${sym}`);
           break;
         case 'COPY_BDP': {
           const bdpFormula = `=BDP("${sym}.TW", "PX_LAST")`;
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(bdpFormula).catch(() => {});
-          }
-          showBbgToast(deskText`[EXCEL] 已複製公式: ${bdpFormula}`);
+          copyTickerValue(bdpFormula, deskText`[EXCEL] 已複製公式: ${bdpFormula}`);
           break;
         }
         case 'COPY_BDH': {
           const bdhFormula = `=BDH("${sym}.TW", "PX_LAST", "-30D", "0D")`;
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(bdhFormula).catch(() => {});
-          }
-          showBbgToast(deskText`[EXCEL] 已複製歷史公式: ${bdhFormula}`);
+          copyTickerValue(bdhFormula, deskText`[EXCEL] 已複製歷史公式: ${bdhFormula}`);
           break;
         }
         case 'SET_ALRT':
@@ -4493,9 +4491,9 @@
           maximizeTile(popoutTileId);
         }
         document.title = `NEXUS QUANTOS [${popoutTileId.toUpperCase()}] - ${initSymbol}`;
-        const brand = document.querySelector(".brand-title");
+        const brand = document.querySelector(".brand-title .desk-markets");
         if (brand) {
-          brand.textContent = `QUANTOS [${popoutTileId.toUpperCase()}] | FDC3 CHANNEL: ${initChannel}`;
+          brand.textContent = ` [${popoutTileId.toUpperCase()}] | FDC3 CHANNEL: ${initChannel}`;
           brand.style.color = "var(--cyan-terminal)";
         }
         if (popoutTileId === "tile2") {
@@ -5476,16 +5474,16 @@
       if (!container) return;
       const t0 = performance.now();
       try {
-        const [sysRes, shioajiRes, gatewayRes, ipcRes, lakeRes] = await Promise.allSettled([
+        const [sysRes, accountRes, gatewayRes, ipcRes, lakeRes] = await Promise.allSettled([
           fetch("/api/terminal/system_diagnostics"),
-          fetch("/api/terminal/shioaji/pool_health"),
+          fetch("/api/terminal/account"),
           fetch("/api/terminal/gateway/metrics"),
           fetch("/api/terminal/ipc/shm_metrics"),
           fetch("/api/terminal/lakehouse/partitions_status")
         ]);
 
         const data = (sysRes.status === "fulfilled" && sysRes.value.ok) ? await sysRes.value.json() : {};
-        const shioajiData = (shioajiRes.status === "fulfilled" && shioajiRes.value.ok) ? await shioajiRes.value.json() : {};
+        const paperData = (accountRes.status === "fulfilled" && accountRes.value.ok) ? await accountRes.value.json() : {};
         const gatewayData = (gatewayRes.status === "fulfilled" && gatewayRes.value.ok) ? await gatewayRes.value.json() : {};
         const ipcData = (ipcRes.status === "fulfilled" && ipcRes.value.ok) ? await ipcRes.value.json() : {};
         const lakeData = (lakeRes.status === "fulfilled" && lakeRes.value.ok) ? await lakeRes.value.json() : {};
@@ -5554,8 +5552,8 @@
           </div>
         `).join('');
 
-        const sMetrics = shioajiData.metrics || {};
-        const sCb = sMetrics.circuit_breaker || {};
+        const confirmedPaper = paperData.simulation === true;
+        const tripped = confirmedPaper ? paperData.circuit_breaker?.is_tripped : null;
         const gMetrics = gatewayData.metrics || {};
         const shmStats = ipcData.shm_stats || {};
 
@@ -5608,24 +5606,24 @@
             </div>
           </div>
 
-          <!-- Section 2: Shioaji Broker Pool & IPC RingBuffer Gateway -->
+          <!-- Section 2: Paper account and optional process telemetry -->
           <div style="margin-bottom:12px;">
-            <div style="color:var(--cyan-terminal); font-size:11px; font-weight:bold; margin-bottom:6px; letter-spacing:0.5px;">2. BROKER POOL &amp; ULTRA-LOW LATENCY IPC GATEWAY</div>
+            <div style="color:var(--cyan-terminal); font-size:11px; font-weight:bold; margin-bottom:6px; letter-spacing:0.5px;">2. PAPER ACCOUNT &amp; MARKET DATA</div>
             <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; font-size:11px;">
               <div style="background:#080c14; border:1px solid #1a2333; padding:8px;">
-                <div style="color:var(--amber-terminal); font-weight:bold; margin-bottom:4px;">SHIOAJI MULTI-ACCOUNT POOL</div>
+                <div style="color:var(--amber-terminal); font-weight:bold; margin-bottom:4px;">PAPER ACCOUNT</div>
                 <div style="color:#94a3b8; font-size:10px; line-height:1.5;">
-                  <div>${deskText("帳號池連線數:")} <span style="color:#38bdf8; font-weight:600;">${sMetrics.active_connections ?? '--'} / ${sMetrics.pool_size ?? '--'}</span></div>
-                  <div>${deskText("執行模式:")} <span style="color:#e2e8f0; font-weight:600;">${sMetrics.is_simulation_mode ? 'SIMULATION' : 'LIVE'}</span></div>
-                  <div>${deskText("熔斷保險機制:")} <span style="color:${sCb.is_tripped ? '#ef4444' : '#22c55e'}; font-weight:600;">${sCb.is_tripped ? 'TRIPPED' : 'ARMED &amp; SAFE'}</span></div>
+                  <div>${deskText("持倉檔數")} <span style="color:#38bdf8; font-weight:600;">${confirmedPaper ? fmtTelemetry(paperData.positions_count, null, '') : '--'}</span></div>
+                  <div>${deskText("執行模式:")} <span style="color:#e2e8f0; font-weight:600;">${confirmedPaper ? (paperData.frozen_demo ? 'DEMO · PAPER' : 'PAPER') : 'UNVERIFIED'}</span></div>
+                  <div>${deskText("熔斷保險機制:")} <span style="color:${typeof tripped !== 'boolean' ? '#94a3b8' : tripped ? '#ef4444' : '#22c55e'}; font-weight:600;">${typeof tripped !== 'boolean' ? 'UNVERIFIED' : tripped ? 'TRIPPED' : 'CLEAR'}</span></div>
                 </div>
               </div>
               <div style="background:#080c14; border:1px solid #1a2333; padding:8px;">
                 <div style="color:var(--amber-terminal); font-weight:bold; margin-bottom:4px;">IPC SHARED MEMORY RINGBUFFER</div>
                 <div style="color:#94a3b8; font-size:10px; line-height:1.5;">
-                  <div>${deskText("SHM 緩衝區名稱:")} <span style="color:#e2e8f0;">${shmStats.name || 'twquant_mbo_ringbuffer'}</span></div>
-                  <div>${deskText("環形槽容量:")} <span style="color:#38bdf8; font-weight:600;">${shmStats.capacity ? shmStats.capacity.toLocaleString() : '32,768'} slots</span></div>
-                  <div>${deskText("單槽大小 / 記憶體:")} <span style="color:#e2e8f0;">${shmStats.slot_size_bytes || 128}B / ${(shmStats.total_size_bytes ? (shmStats.total_size_bytes / 1048576).toFixed(1) : '4.0')} MB</span></div>
+                  <div>${deskText("SHM 緩衝區名稱:")} <span style="color:#e2e8f0;">${esc(shmStats.name || '--')}</span></div>
+                  <div>${deskText("環形槽容量:")} <span style="color:#38bdf8; font-weight:600;">${fmtTelemetry(shmStats.capacity, null, ' slots')}</span></div>
+                  <div>${deskText("單槽大小 / 記憶體:")} <span style="color:#e2e8f0;">${fmtTelemetry(shmStats.slot_size_bytes, null, ' B')} / ${fmtTelemetry(Number.isFinite(shmStats.total_size_bytes) ? shmStats.total_size_bytes / 1048576 : null, 1, ' MB')}</span></div>
                 </div>
               </div>
               <div style="background:#080c14; border:1px solid #1a2333; padding:8px;">
@@ -5884,6 +5882,7 @@
 
     // Tile Switching
     function switchTile2Tab(tab) {
+      if (currentTile2Tab === "L2" && tab !== "L2") stopL2Stream();
       currentTile2Tab = tab;
       const bWhales = document.getElementById("btnTabWhales"); if (bWhales) bWhales.classList.toggle("active", tab === "WHALES");
       const bChip = document.getElementById("btnTabChip"); if (bChip) bChip.classList.toggle("active", tab === "CHIP");
@@ -6008,10 +6007,19 @@
       const sym = sanitizeSymbol(symbol || currentSymbol);
       const badge = document.getElementById("mopsScopeBadge");
       if (badge) badge.textContent = deskText`${sym}.TW 申報`;
+      currentMopsItems = [];
+      currentMopsStatus = "pending";
+      currentMopsNote = "…";
+      renderMopsTable();
       await loadSymbolPanel("mops", sym, () => panelJson(`/api/terminal/mops_news?code=${encodeURIComponent(sym)}&limit=30`), (data) => {
         currentMopsItems = data.items || [];
         currentMopsStatus = data.status || "ok";
-        currentMopsNote = data.note || "";
+        const notes = {
+          not_in_snapshot: deskText("這份歷史快照未收錄重大訊息。"),
+          unavailable: deskText("目前無法讀取公告來源。"),
+          partial: deskText`公告來源不完整，無法讀取 ${(data.missing_markets || []).join(", ")}`
+        };
+        currentMopsNote = notes[data.status] || data.note || "";
         renderMopsTable();
       });
     }
@@ -6035,6 +6043,9 @@
     function renderMopsTable() {
       const tbody = document.getElementById("mopsTableBody");
       if (!tbody) return;
+      const notice = document.getElementById("mopsSourceNotice");
+      notice.hidden = currentMopsStatus !== "partial";
+      notice.textContent = notice.hidden ? "" : currentMopsNote;
       let items = currentMopsItems;
       if (activeMopsCategory !== "ALL") {
         items = items.filter(x => x.category === activeMopsCategory);
@@ -6049,7 +6060,9 @@
         const headEl = document.getElementById("mopsDetailHead");
         const metaEl = document.getElementById("mopsDetailMeta");
         const bodyEl = document.getElementById("mopsDetailBody");
-        if (headEl) headEl.textContent = deskText("暫無公告項目");
+        document.getElementById("mopsDetailTitleBadge").textContent = deskText("公告明細預覽");
+        document.getElementById("mopsDetailUrgencyBadge").textContent = "—";
+        if (headEl) headEl.textContent = currentMopsNote ? "—" : deskText("暫無公告項目");
         if (metaEl) metaEl.textContent = deskText("來源: 臺灣公開資訊觀測站 (MOPS)");
         if (bodyEl) bodyEl.textContent = msg;
         return;
@@ -6059,13 +6072,13 @@
         const tr = document.createElement("tr");
         tr.style.cursor = "pointer";
         tr.onclick = () => selectMopsItem(item);
-        const cat = item.category || item.market || deskText("重訊");
-        const urg = item.urgency || "NORMAL";
+        const cat = deskText(item.category || item.market || "重訊");
+        const urg = item.urgency || "—";
         const isCritical = urg === "CRITICAL";
         const isHigh = urg === "HIGH";
         const catColor = isCritical ? 'var(--tw-bull-red)' : (isHigh ? 'var(--amber-terminal)' : 'var(--cyan-terminal)');
         tr.innerHTML = `
-          <td style="color:var(--text-muted); font-size:9px;">${escapeHtml(item.time || item.date || '--')}</td>
+          <td style="color:var(--text-muted); font-size:9px;">${escapeHtml([item.date, item.time].filter(Boolean).join(" ") || '--')}</td>
           <td style="font-weight:700; color:var(--amber-terminal);">${escapeHtml(item.code || '--')}</td>
           <td><span class="tag-foreign" style="border-color:${catColor}; color:${catColor}; font-size:9px;">${escapeHtml(cat)}</span></td>
           <td style="font-weight:600; color:#fff; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:210px;" title="${escapeHtml(item.title || '')}">${escapeHtml(item.title || '')}</td>
@@ -6083,8 +6096,8 @@
       const headEl = document.getElementById("mopsDetailHead");
       const metaEl = document.getElementById("mopsDetailMeta");
       const bodyEl = document.getElementById("mopsDetailBody");
-      const cat = item.category || item.market || deskText("重大訊息");
-      const urg = item.urgency || "NORMAL";
+      const cat = deskText(item.category || item.market || "重大訊息");
+      const urg = item.urgency || "—";
       const src = item.source || (item.market ? `MOPS (${item.market})` : deskText("臺灣公開資訊觀測站 (MOPS)"));
       if (titleBadge) titleBadge.textContent = `[${item.code || '--'} ${item.name || ''}] ${cat}`;
       if (urgBadge) {
@@ -6705,6 +6718,9 @@
         "costDecayedVwap", "costDevPct", "costResonanceRange", "costTrustRadar", "costMagnetPull"],
       fa: ["faQuarterBadge", "faPitEps", "faTtmEps", "faFairValue", "faMarginSafety"],
       chain: ["chainStockTitle", "chainTierBadge", "chainMoatBadge", "chainNodeDetail", "chainPipelineText"],
+      cb: ["cbArbCountBadge", "cbArbCountTag", "cbUnderlyingBadge", "cbCurrentPriceBadge",
+        "cbConvPriceBadge", "cbSharesBadge", "cbParityBadge", "cbPremiumBadge", "cbBondFloorBadge",
+        "cbDaysBadge", "cbAlertBanner"],
       anr: ["anrRatingBadge", "anrRatingText", "anrCoverageText", "anrUpsideBadge", "anrTargetMedian",
         "anrTargetRange", "anrSurpCategory", "anrSurpPct", "anrSurpScore", "anrForwardEps",
         "anrYoyReported", "anrNarrativeBox"],
@@ -6872,6 +6888,8 @@
       const sym = guided ? String(symbol).trim().toUpperCase().replace(/\.(TW|TWO)$/, "") : sanitizeSymbol(symbol);
       currentSymbol = sym;
       const seq = ++symbolLoadSeq;
+      if (chart2kState.symbol && sym !== chart2kState.symbol) clear2kChart();
+      if (currentTile2Tab === "L2") stopL2Stream();
       document.getElementById("chartSymbolBadge").textContent = `${sym}.TW`;
       document.getElementById("chipSymbolBadge").textContent = `${sym}.TW`;
       document.getElementById("pitSymbolBadge").textContent = `${sym}.TW`;
@@ -7091,7 +7109,7 @@
           const netElem = document.getElementById("oddNetProfitVal");
           netElem.textContent = netSpread === null
             ? deskText("-- bps (資料不可用)")
-            : deskText`${netSpread >= 0 ? '+' : ''}${netSpread.toFixed(1)} bps (NT$ ${data.net_profit_twd == null ? '--' : Number(data.net_profit_twd).toLocaleString()} /張)`;
+            : deskText`${netSpread >= 0 ? '+' : ''}${netSpread.toFixed(1)} bps (NT$ ${data.net_profit_twd == null ? '--' : twd(Number(data.net_profit_twd))} /張)`;
           netElem.style.color = netSpread === null ? "var(--text-muted)" : (data.is_arbitrage_profitable ? "var(--tw-bull-red)" : "var(--text-muted)");
 
           const badge = document.getElementById("oddArbSignalBadge");
@@ -8260,6 +8278,7 @@
         this.stopHeartbeat();
         clearTimeout(this.reconnectTimer);
         if (this.ws) {
+          this.ws.onopen = this.ws.onclose = this.ws.onerror = this.ws.onmessage = null;
           try { this.ws.close(); } catch (_) {}
           this.ws = null;
         }
@@ -8273,28 +8292,45 @@
 
     const terminalStreamClient = new TerminalStreamClient();
 
-    function connectL2Stream(symbol) {
-      const sym = sanitizeSymbol(symbol || currentSymbol);
-      fetch(`/api/terminal/orderbook/${sym}`)
-        .then(res => res.json())
-        .then(data => queueL2Render(data))
-        .catch(err => console.error("Initial L2 snapshot error:", err));
+    let l2Revision = 0;
+    function stopL2Stream() {
+      ++l2Revision;
+      terminalStreamClient.disconnect();
+      pendingL2Data = null;
+      prevL2Prices = { bids: {}, asks: {}, lastTradePrice: null };
+    }
 
-      terminalStreamClient.connect(sym);
+    async function connectL2Stream(symbol) {
+      const sym = sanitizeSymbol(symbol || currentSymbol);
+      stopL2Stream();
+      const revision = l2Revision;
+      const current = () => revision === l2Revision && sym === currentSymbol && currentTile2Tab === "L2";
+      renderL2Dom({});
+      terminalStreamClient.updateProtocol("—");
+      terminalStreamClient.updateStatus(deskText("[L2 STREAM: 連線中...]"), "tag-foreign");
+      try {
+        const res = await fetch(`/api/terminal/orderbook/${sym}`);
+        const data = res.ok ? await res.json() : null;
+        if (!current()) return;
+        if (!data) {
+          renderL2Dom({});
+          return;
+        }
+        renderL2Dom(data);
+        if (!data.frozen && !emsAccount?.frozen_demo) terminalStreamClient.connect(sym);
+      } catch {
+        if (current()) renderL2Dom({});
+      }
     }
 
     function renderL2Dom(data) {
       if (!data) return;
-
       const statusBadge = document.getElementById("l2StreamStatusBadge");
       if (statusBadge) {
-        if (data.is_live) {
-          statusBadge.textContent = deskText("[L2 STREAM: TWSE 即時撮合]");
-          statusBadge.className = "tag-whale";
-        } else {
-          statusBadge.textContent = deskText("[L2 STREAM: 交易所休市 - EOD 盤後]");
-          statusBadge.className = "tag-foreign";
-        }
+        const depth = (data.asks?.length || data.bids?.length) && data.is_live;
+        statusBadge.textContent = depth ? deskText("[L2 STREAM: TWSE 即時撮合]")
+          : data.frozen ? deskText("歷史快照未收錄五檔與逐筆成交。") : deskText("暫無可用五檔資料。");
+        statusBadge.className = depth ? "tag-whale" : "tag-foreign";
       }
 
       // Microprice Indicator
@@ -8311,7 +8347,7 @@
       // Order Flow Imbalance (OFI) Indicator
       const ofiElem = document.getElementById("l2OfiBadge");
       if (ofiElem) {
-        if (data.ofi !== undefined) {
+        if (Number.isFinite(data.ofi)) {
           const ofiVal = Number(data.ofi);
           ofiElem.textContent = deskText`${ofiVal >= 0 ? '+' : ''}${ofiVal.toFixed(1)} 張`;
           ofiElem.style.color = ofiVal >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
@@ -8324,14 +8360,14 @@
       // Spread Indicator
       const spreadElem = document.getElementById("l2SpreadBadge");
       if (spreadElem) {
-        if (data.spread_ticks !== undefined) {
-          spreadElem.textContent = `${data.spread_ticks} ticks (${data.spread_bps || 0} bps)`;
+        if (Number.isFinite(data.spread_ticks)) {
+          spreadElem.textContent = `${data.spread_ticks} ticks (${data.spread_bps ?? "--"} bps)`;
         } else {
           spreadElem.textContent = "-- ticks";
         }
       }
 
-      if (data.buy_pressure_pct !== undefined && data.sell_pressure_pct !== undefined) {
+      if (Number.isFinite(data.buy_pressure_pct) && Number.isFinite(data.sell_pressure_pct)) {
         const buyPct = Number(data.buy_pressure_pct);
         const sellPct = Number(data.sell_pressure_pct);
         const diff = (buyPct - sellPct).toFixed(1);
@@ -8363,7 +8399,7 @@
         totVolElem.textContent = tv === null ? deskText("總量: -- 張") : deskText`總量: ${tv.toLocaleString()} 張`;
       }
 
-      if (l2Num(data.current_price) !== null) {
+      if (l2Num(data.current_price) > 0) {
         const quotePriceElem = document.getElementById("chartQuotePrice");
         const changeTwd = l2Num(data.change_twd);
         const changePct = l2Num(data.change_pct);
@@ -8404,7 +8440,7 @@
         asksList.innerHTML = "";
         const asks = data.asks || [];
         if (asks.length === 0) {
-          asksList.innerHTML = `<div style="color:var(--text-muted);padding:10px 8px;text-align:center;font-size:11px;">${deskText("盤後休市 (暫無即時委賣掛單)")}</div>`;
+          asksList.innerHTML = `<div style="color:var(--text-muted);padding:10px 8px;text-align:center;font-size:11px;">${deskText("暫無委賣資料")}</div>`;
         } else {
           const maxAskLots = Math.max(...asks.map(a => a.lots || a.volume || 1), 1);
           const avgAskLots = asks.reduce((acc, a) => acc + (a.lots || a.volume || 0), 0) / asks.length;
@@ -8458,7 +8494,7 @@
         bidsList.innerHTML = "";
         const bids = data.bids || [];
         if (bids.length === 0) {
-          bidsList.innerHTML = `<div style="color:var(--text-muted);padding:10px 8px;text-align:center;font-size:11px;">${deskText("盤後休市 (暫無即時委買掛單)")}</div>`;
+          bidsList.innerHTML = `<div style="color:var(--text-muted);padding:10px 8px;text-align:center;font-size:11px;">${deskText("暫無委買資料")}</div>`;
         } else {
           const maxBidLots = Math.max(...bids.map(b => b.lots || b.volume || 1), 1);
           const avgBidLots = bids.reduce((acc, b) => acc + (b.lots || b.volume || 0), 0) / bids.length;
@@ -8950,11 +8986,22 @@
       days: 120,
       pngBlobUrl: null,
       htmlBlobUrl: null,
-      lastKey: "",
+      revision: 0,
+      symbol: null,
       meta: null,
     };
 
-    function _revokeChart2kBlobs() {
+    function clear2kChart() {
+      ++chart2kState.revision;
+      chart2kState.meta = null;
+      chart2kState.symbol = null;
+      close2kLightbox();
+      for (const id of ["chart2kImg", "chart2kLightboxImg", "chart2kIframe"]) {
+        document.getElementById(id)?.removeAttribute("src");
+      }
+      document.getElementById("btnDownload2kPng").disabled = true;
+      document.getElementById("btnOpen2k").disabled = true;
+      document.getElementById("chart2kMetaBadge").textContent = "—";
       if (chart2kState.pngBlobUrl) {
         try { URL.revokeObjectURL(chart2kState.pngBlobUrl); } catch (_e) {}
         chart2kState.pngBlobUrl = null;
@@ -8998,6 +9045,10 @@
       chart2kState.days = days;
       const darkQ = chart2kState.dark ? "true" : "false";
       const refreshQ = forceRefresh ? "true" : "false";
+      clear2kChart();
+      chart2kState.symbol = sym;
+      const revision = chart2kState.revision;
+      const current = () => chart2kState.revision === revision && currentSymbol === sym;
 
       const statusBox = document.getElementById("chart2kStatusBox");
       const imgEl = document.getElementById("chart2kImg");
@@ -9015,12 +9066,14 @@
 
       try {
         const metaResp = await fetch(`/api/terminal/chart/${encodeURIComponent(sym)}?days=${days}&dark=${darkQ}&lang=${deskLang}&refresh=${refreshQ}&format=meta`);
+        if (!current()) return;
         if (!metaResp.ok) {
           let reason = `HTTP ${metaResp.status}`;
           try {
             const errJson = await metaResp.json();
             reason = errJson.reason || errJson.detail || reason;
           } catch (_e) {}
+          if (!current()) return;
           chart2kState.meta = null;
           if (metaBadge) metaBadge.textContent = "UNAVAILABLE";
           if (statusBox) {
@@ -9031,6 +9084,7 @@
         }
 
         const meta = await metaResp.json();
+        if (!current()) return;
         chart2kState.meta = meta;
         if (!meta || !meta.available) {
           if (metaBadge) metaBadge.textContent = "DATA_UNAVAILABLE";
@@ -9041,7 +9095,6 @@
           return;
         }
 
-        _revokeChart2kBlobs();
         const dimTxt = (meta.width && meta.height) ? `${meta.width}x${meta.height}` : "2K";
         const kbTxt = meta.png_size_bytes ? `${Math.round(meta.png_size_bytes / 1024)}KB` : "";
         if (metaBadge) metaBadge.textContent = `${sym} | ${dimTxt} | ${days}D ${kbTxt}`;
@@ -9050,6 +9103,7 @@
           const htmlResp = await fetch(`/api/terminal/chart/${encodeURIComponent(sym)}?days=${days}&dark=${darkQ}&lang=${deskLang}&format=html&_=${Date.now()}`);
           if (!htmlResp.ok) throw new Error(`Interactive HTML HTTP ${htmlResp.status}`);
           const htmlBlob = await htmlResp.blob();
+          if (!current()) return;
           chart2kState.htmlBlobUrl = URL.createObjectURL(htmlBlob);
           if (statusBox) statusBox.style.display = "none";
           if (iframeEl) {
@@ -9060,6 +9114,7 @@
           const pngResp = await fetch(`/api/terminal/chart/${encodeURIComponent(sym)}?days=${days}&dark=${darkQ}&lang=${deskLang}&format=png&_=${Date.now()}`);
           if (!pngResp.ok) throw new Error(`2K PNG HTTP ${pngResp.status}`);
           const pngBlob = await pngResp.blob();
+          if (!current()) return;
           chart2kState.pngBlobUrl = URL.createObjectURL(pngBlob);
           if (statusBox) statusBox.style.display = "none";
           if (imgEl) {
@@ -9069,7 +9124,10 @@
           const lbImg = document.getElementById("chart2kLightboxImg");
           if (lbImg) lbImg.src = chart2kState.pngBlobUrl;
         }
+        document.getElementById("btnDownload2kPng").disabled = false;
+        document.getElementById("btnOpen2k").disabled = false;
       } catch (err) {
+        if (!current()) return;
         if (metaBadge) metaBadge.textContent = "ERROR";
         if (statusBox) {
           statusBox.style.color = "#f87171";
@@ -9079,6 +9137,8 @@
     }
 
     async function download2kInstitutionalChart() {
+      if (chart2kState.symbol !== currentSymbol || !chart2kState.meta?.available) return;
+      const revision = chart2kState.revision;
       const sym = sanitizeSymbol(currentSymbol);
       const days = chart2kState.days || 120;
       const darkQ = chart2kState.dark ? "true" : "false";
@@ -9091,7 +9151,9 @@
             showBbgToast(deskText`[2K] 無法下載 ${sym} 圖表 (HTTP ${resp.status})`);
             return;
           }
-          blobUrl = URL.createObjectURL(await resp.blob());
+          const png = await resp.blob();
+          if (revision !== chart2kState.revision) return;
+          blobUrl = URL.createObjectURL(png);
           tempCreated = true;
         }
         const a = document.createElement("a");
@@ -9110,6 +9172,8 @@
     }
 
     async function open2kChartInNewTab() {
+      if (chart2kState.symbol !== currentSymbol || !chart2kState.meta?.available) return;
+      const revision = chart2kState.revision;
       const sym = sanitizeSymbol(currentSymbol);
       const days = chart2kState.days || 120;
       const darkQ = chart2kState.dark ? "true" : "false";
@@ -9120,8 +9184,11 @@
           showBbgToast(deskText`[2K] 無法開啟 ${sym} 圖表 (HTTP ${resp.status})`);
           return;
         }
-        const url = URL.createObjectURL(await resp.blob());
+        const payload = await resp.blob();
+        if (revision !== chart2kState.revision) return;
+        const url = URL.createObjectURL(payload);
         window.open(url, "_blank", "noopener,noreferrer");
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
       } catch (err) {
         showBbgToast(deskText`[2K] 開啟失敗: ${err && err.message ? err.message : String(err)}`);
       }
@@ -10895,24 +10962,8 @@
             data.detail || data.error_reason || ticketText("委託未通過驗證", "Invalid order"), quote)}`;
           return;
         }
-        const now = new Date();
-        const timeStr = `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}:${String(now.getSeconds()).padStart(2,'0')}`;
+        // Use the server ledger for IDs, prices and Taipei execution times.
         const filledCode = data.symbol || data.code || code;
-
-        const blotterEntry = {
-          time: timeStr,
-          order_id: data.order_id || `ORD_${Date.now().toString().slice(-6)}`,
-          code: filledCode,
-          action: action,
-          order_type: data.algo_type && data.algo_type !== "DIRECT" ? data.algo_type : (data.order_type || orderType),
-          price: data.price ?? price,
-          lots: data.lots ?? lots,
-          status: data.status || "UNKNOWN",
-          commission: data.commission_twd || 0
-        };
-        emsBlotterOrders.unshift(blotterEntry);
-        renderOrderBlotter();
-
         if (data.status === "FILLED") {
           statusBox.className = "alert-banner alert-success";
           const algoNotice = isAlgo ? deskText` [${orderType} 演算法拆單已啟用]` : "";
@@ -10935,7 +10986,7 @@
           statusBox.textContent = `[${ticketText("風控拒絕", "Rejected")}] ${paperRejection(data.error_reason, quote)}`;
           playBloombergRejectBeep();
         }
-        await Promise.all([refreshAccountSummary(), loadTerminalAuditJournal()]);
+        await Promise.all([refreshAccountSummary(), loadOrderBlotter(), loadTerminalAuditJournal()]);
         if (compactDesk.matches) statusBox.scrollIntoView({ block: "nearest" });
       } catch (e) {
         statusBox.className = "alert-banner alert-danger";
@@ -10991,12 +11042,14 @@
       });
     }
 
+    let blotterRevision = 0;
     async function loadOrderBlotter() {
+      const revision = ++blotterRevision;
       try {
         const res = await fetch("/api/terminal/orders");
         if (res.ok) {
           const data = await res.json();
-          if (Array.isArray(data.orders)) {
+          if (revision === blotterRevision && Array.isArray(data.orders)) {
             emsBlotterOrders = data.orders;
             renderOrderBlotter();
           }
@@ -11243,14 +11296,21 @@
 
     async function loadConvertibleBondData(symbol) {
       const sym = sanitizeSymbol(symbol || currentSymbol);
+      cachedMarketCbs = [];
+      cachedUnderlyingCbs = [];
+      document.getElementById("cbGreeksContainer").style.display = "none";
       await loadSymbolPanel("cb", sym, async () => {
         const settled = await Promise.allSettled([
           panelJson(`/api/terminal/convertible_bonds/${sym}`),
-          panelJson("/api/terminal/convertible_bonds_market"),
-          panelJson(`/api/terminal/cb_greeks/${sym}`)
+          panelJson("/api/terminal/convertible_bonds_market")
         ]);
-        if (settled.every(s => s.status !== "fulfilled")) throw settled[0].reason;
-        return { underlyingRes: settled[0], marketRes: settled[1], greeksRes: settled[2] };
+        const [underlyingRes, marketRes] = settled;
+        if (underlyingRes.status !== "fulfilled") throw underlyingRes.reason;
+        const issue = underlyingRes.value.convertible_bonds?.[0]?.cb_code;
+        const [greeksRes] = issue ? await Promise.allSettled([
+          panelJson(`/api/terminal/cb_greeks/${sym}?cb_code=${encodeURIComponent(issue)}`)
+        ]) : [{ status: "unavailable" }];
+        return { underlyingRes, marketRes, greeksRes };
       }, ({ underlyingRes, marketRes, greeksRes }) => {
         if (marketRes.status === "fulfilled") {
           const mData = marketRes.value;
@@ -11333,7 +11393,7 @@
               document.getElementById("cbBondFloorBadge").textContent = deskText`${topCb.bond_floor} 元`;
               document.getElementById("cbDaysBadge").textContent = deskText`${topCb.days_to_put} 天`;
               document.getElementById("cbAlertBanner").className = "alert-banner";
-              document.getElementById("cbAlertBanner").textContent = deskText`[市場概況] 標的 ${sym} 本身未發行 CB，已自動為您切換至全市場 CB 監控（共追蹤 ${cachedMarketCbs.length} 檔，首選: ${topCb.cb_name} 平價 ${topCb.parity} 元，溢價率 ${topCb.premium_pct}%）。`;
+              document.getElementById("cbAlertBanner").textContent = deskText`[市場概況] 標的 ${sym} 查無可轉債資料。全市場清單共 ${cachedMarketCbs.length} 檔，第一筆為 ${topCb.cb_name} 平價 ${topCb.parity} 元，溢價率 ${topCb.premium_pct}%。`;
             } else {
               document.getElementById("cbUnderlyingBadge").textContent = "NONE";
               document.getElementById("cbCurrentPriceBadge").textContent = deskText("-- 元");
@@ -11344,7 +11404,7 @@
               document.getElementById("cbBondFloorBadge").textContent = deskText("-- 元");
               document.getElementById("cbDaysBadge").textContent = deskText("-- 天");
               document.getElementById("cbAlertBanner").className = "alert-banner";
-              document.getElementById("cbAlertBanner").textContent = deskText`[資訊提示] 標的 ${sym} 目前未發行掛牌中的上市櫃可轉債。`;
+              document.getElementById("cbAlertBanner").textContent = deskText`[資訊提示] 查無 ${sym} 的可轉債資料，無法確認發行情形。`;
             }
           }
         }

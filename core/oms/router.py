@@ -16,7 +16,7 @@ import threading
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Dict, Any, List, Optional
-from datetime import datetime
+from core.market_time import market_now_str
 
 logger = logging.getLogger(__name__)
 
@@ -932,8 +932,11 @@ class PaperBrokerClient(BaseBrokerClient):
                 algo_enum = ExecutionAlgoType.DIRECT
 
             oid = f"TW-OMS-{uuid.uuid4().hex[:8].upper()}"
+            received = market_now_str("%Y-%m-%d %H:%M:%S")
             target_order = Order(
                 order_id=oid,
+                created_at=received,
+                updated_at=received,
                 stock_id=clean_sym,
                 action=act_enum,
                 quantity=qty,
@@ -1729,8 +1732,14 @@ class PaperBrokerClient(BaseBrokerClient):
             }
 
     def get_orders(self) -> List[Dict[str, Any]]:
+        # Entries are appended under this lock, including rejected orders. UUIDs
+        # carry no ordering information and timestamps can share the same second.
+        with self._lock:
+            return self._blotter_unlocked()
+
+    def _blotter_unlocked(self) -> List[Dict[str, Any]]:
         result = []
-        for oid, o in self.orders.items():
+        for oid, o in reversed(self.orders.items()):
             t_str = "--:--:--"
             _ts_val = getattr(o, "timestamp", None) or getattr(o, "created_at", None)
             if _ts_val:
@@ -1749,9 +1758,11 @@ class PaperBrokerClient(BaseBrokerClient):
                 "filled_quantity": getattr(o, "filled_quantity", 0),
                 "status": o.status.value if hasattr(o.status, "value") else str(o.status),
                 "commission_twd": getattr(o, "commission_twd", 0.0),
+                "tax_twd": o.tax_twd,
+                "created_at": o.created_at,
                 "time": t_str
             })
-        return sorted(result, key=lambda x: x["order_id"], reverse=True)
+        return result
 
     def submit_batch_orders(
         self,

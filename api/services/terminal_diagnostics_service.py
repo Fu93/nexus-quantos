@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from core.market_time import market_today
+from core.paths import FROZEN_DEMO
 from core.model_cache import ModelCacheRegistry
 from core.db_helper import db_session
 from api.services.report_health_service import build_report_health
@@ -245,6 +246,12 @@ class TerminalDiagnosticsService:
                 state, reason = "PASS", ""
             checks["pure_factor_benchmarks"] = _check(
                 "data/pure_factor_benchmarks.json", state, bench_meta, reason
+            )
+        except FileNotFoundError:
+            checks["pure_factor_benchmarks"] = _check(
+                "data/pure_factor_benchmarks.json", "UNVERIFIED" if FROZEN_DEMO else "FAIL",
+                {"exists": False}, "Benchmark file is not included in the demo" if FROZEN_DEMO
+                else "Benchmark file not found",
             )
         except Exception as e:
             logger.warning("[system_diagnostics] pure_factor_benchmarks error: %s", e)

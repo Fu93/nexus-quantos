@@ -15,7 +15,6 @@ import numpy as np
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple, Literal
 from dataclasses import asdict
-from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
@@ -608,100 +607,26 @@ def terminal_account_route():
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
-_MOPS_CACHE: Dict[str, Any] = {"items": [], "cached_at": 0.0}
-
-def _fetch_real_mops_news() -> List[Dict[str, Any]]:
-    now = time.time()
-    if _MOPS_CACHE["items"] and (now - _MOPS_CACHE["cached_at"] < 180.0):
-        return _MOPS_CACHE["items"]
-
-    items = []
-    # 1. 串接 TWSE OpenAPI 官方重大訊息端點 (上市公司)
-    try:
-        import urllib.request
-        twse_url = "https://openapi.twse.com.tw/v1/opendata/t187ap04_L"
-        req = urllib.request.Request(twse_url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            if isinstance(data, list):
-                for raw_row in data:
-                    row = {str(k).strip(): str(v).strip() if v is not None else "" for k, v in raw_row.items()}
-                    c = row.get("公司代號") or row.get("Code")
-                    if c:
-                        items.append({
-                            "code": c,
-                            "name": row.get("公司名稱") or row.get("Name") or "",
-                            "title": row.get("主旨") or row.get("Title") or "",
-                            "date": row.get("發言日期") or row.get("出表日期") or row.get("Date") or "",
-                            "time": row.get("發言時間") or row.get("Time") or "",
-                            "content": row.get("說明") or row.get("內容") or row.get("Content") or "",
-                            "market": "TWSE"
-                        })
-    except Exception as e:
-        logger.warning(f"[mops_news] 連線 TWSE MOPS OpenAPI 失敗: {e}")
-
-    # 2. 串接 TPEx OpenAPI 官方重大訊息端點 (上櫃公司)
-    try:
-        import urllib.request
-        tpex_url = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap04_O"
-        req = urllib.request.Request(tpex_url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            if isinstance(data, list):
-                for raw_row in data:
-                    row = {str(k).strip(): str(v).strip() if v is not None else "" for k, v in raw_row.items()}
-                    c = row.get("SecuritiesCompanyCode") or row.get("公司代號") or row.get("Code")
-                    if c:
-                        items.append({
-                            "code": c,
-                            "name": row.get("CompanyName") or row.get("公司名稱") or row.get("Name") or "",
-                            "title": row.get("主旨") or row.get("Subject") or row.get("Title") or "",
-                            "date": row.get("Date") or row.get("發言日期") or row.get("出表日期") or "",
-                            "time": row.get("發言時間") or row.get("Time") or "",
-                            "content": row.get("說明") or row.get("內容") or row.get("Content") or "",
-                            "market": "TPEx"
-                        })
-    except Exception as e:
-        logger.warning(f"[mops_news] 連線 TPEx MOPS OpenAPI 失敗: {e}")
-
-    if items:
-        _MOPS_CACHE["items"] = items
-        _MOPS_CACHE["cached_at"] = now
-    return _MOPS_CACHE["items"]
-
-
 @router.get("/api/terminal/mops_news")
 def get_terminal_mops_news_route(code: Optional[str] = None, limit: int = 25):
-    """[T-Terminal <MOPS>] 台灣公開資訊觀測站重大訊息與董事會公告即時流 (TWSE & TPEx OpenAPI 直連)
+    """Official TWSE and TPEx material announcements, ordered by publication time."""
+    from api.services.terminal_filings import announcements
 
-    已接通官方真實 OpenAPI 資料源 (TWSE t187ap04_L 及 TPEx mopsfin_t187ap04_O)，
-    具備記憶體快取與代碼精確過濾，絕不捏造虛假公告。
-
-    Args:
-        code: 股票代碼 (可帶 .TW/.TWO 後綴)；空值代表全市場。
-        limit: 回傳筆數上限。
-    """
-    clean_code = (code or "").replace(".TW", "").replace(".TWO", "").strip()
-    all_news = _fetch_real_mops_news()
-    if clean_code:
-        filtered = [item for item in all_news if item["code"] == clean_code]
-    else:
-        filtered = all_news
-
-    res_items = filtered[:limit]
-    return JSONResponse(content={
-        "status": "success" if res_items else ("not_found" if clean_code else "empty"),
-        "total": len(res_items),
-        "code": clean_code or "ALL",
-        "as_of": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "source": "TWSE_TPEX_MOPS_OPENAPI",
-        "items": res_items,
-    })
+    if not 1 <= limit <= 500:
+        raise HTTPException(status_code=422, detail="Expected limit from 1 to 500")
+    clean = (code or "").strip().upper().removesuffix(".TWO").removesuffix(".TW")
+    return JSONResponse(content=announcements(clean, limit, frozen=FROZEN_DEMO))
 
 
 @router.get("/api/terminal/orderbook/{code}")
 def get_terminal_orderbook_route(code: str):
     """[T-Terminal <L2 DOM>] 查詢台股即時最佳五檔盤口深度 (5-Bid / 5-Ask) 與逐筆成交快照"""
+    if FROZEN_DEMO:
+        return JSONResponse(content={
+            "code": code, "frozen": True, "available": False, "is_live": False,
+            "source": "UNAVAILABLE", "status": "DATA_UNAVAILABLE", "reason": "NO_SNAPSHOT_DEPTH",
+            "asks": [], "bids": [], "recent_trades": [],
+        })
     try:
         from core.market_streamer import get_order_book
         ob = get_order_book(code)
@@ -993,11 +918,10 @@ def get_terminal_gateway_metrics_route():
     """[T-Terminal <GATEWAY>] 查詢高頻行情串流解耦閘道與無鎖環形緩衝區 (Disruptor RingBuffer) 指標"""
     try:
         from core.streaming_ipc_gateway import StreamingIPCGateway
-        gw = StreamingIPCGateway.get_instance()
-        metrics = gw.get_throughput_metrics()
+        metrics = None if FROZEN_DEMO else StreamingIPCGateway.current_metrics()
         return JSONResponse(content={
-            "status": "success",
-            "metrics": metrics
+            "status": "success" if metrics is not None else "UNAVAILABLE",
+            "metrics": metrics,
         })
     except Exception as e:
         logger.error(f"[api/terminal/gateway/metrics] 查詢失敗: {e}", exc_info=True)
