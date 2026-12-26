@@ -16,7 +16,6 @@ Nexus QuantOS — 全模組閉環整合與金融不變量端到端驗證測試�
 
 import os
 import unittest
-from unittest.mock import patch, MagicMock
 
 from core.omni_feature_bus import OmniFeatureBus
 from core.omni_intelligence_brain import OmniIntelligenceCIOBrain, OmniIntelligenceReport
@@ -24,6 +23,11 @@ from core.alpha_to_execution_pipeline import AlphaToExecutionPipeline, Rebalance
 from core.omni_master_orchestrator import OmniMasterOrchestrator
 from core.engine_health import EngineHealthTracker
 from core.oms.order import Order, OrderAction, OrderStatus
+
+
+pytestmark = pytest.mark.usefixtures("frozen_omni_market")
+AS_OF = "2026-09-30"
+OBSERVED_CLOSES = {"2330": 2480.0, "2317": 251.5, "2454": 4920.0}
 
 
 class TestOmniFeatureBus(unittest.TestCase):
@@ -35,9 +39,9 @@ class TestOmniFeatureBus(unittest.TestCase):
 
     def test_harvest_symbol_features_completeness(self):
         """測試採集單一標的特徵字典與健全度"""
-        features, px = self.bus.harvest_symbol_features("2330")
+        features, px = self.bus.harvest_symbol_features("2330", as_of_date=AS_OF)
         self.assertIsInstance(features, dict)
-        self.assertGreater(px, 0.0)
+        self.assertEqual(px, OBSERVED_CLOSES["2330"])
         
         # 驗證 6 大維度關鍵欄位皆存在
         required_keys = [
@@ -56,13 +60,22 @@ class TestOmniFeatureBus(unittest.TestCase):
     def test_harvest_batch_runs(self):
         """測試批量採集標的"""
         symbols = ["2330", "2317", "2454"]
-        batch_res = self.bus.harvest_batch(symbols)
+        batch_res = self.bus.harvest_batch(symbols, as_of_date=AS_OF)
         self.assertEqual(len(batch_res), 3)
         for s in symbols:
             self.assertIn(s, batch_res)
             feat, px = batch_res[s]
             self.assertIsInstance(feat, dict)
-            self.assertGreater(px, 0.0)
+            self.assertEqual(feat["_pit"]["latest_bar"], AS_OF)
+            self.assertEqual(px, OBSERVED_CLOSES[s])
+
+    def test_missing_bars_stay_unavailable_in_a_mixed_batch(self):
+        batch = self.bus.harvest_batch(["2330", "2882"], as_of_date=AS_OF)
+        self.assertEqual(batch["2330"][1], OBSERVED_CLOSES["2330"])
+        missing, price = batch["2882"]
+        self.assertEqual(price, 0.0)
+        self.assertTrue(missing["_data_unavailable"])
+        self.assertEqual(missing["_data_unavailable_reason"], "PIT_NO_MARKET_DATA")
 
 
 class TestOmniBrainAndAlphaPipeline(unittest.TestCase):
@@ -74,7 +87,7 @@ class TestOmniBrainAndAlphaPipeline(unittest.TestCase):
 
     def test_brain_evaluates_and_orthogonalizes(self):
         """驗證情報大腦評分與 Löwdin 正交化純度"""
-        feat, px = self.bus.harvest_symbol_features("2330")
+        feat, px = self.bus.harvest_symbol_features("2330", as_of_date=AS_OF)
         report = OmniIntelligenceCIOBrain.evaluate_omni_intelligence(
             symbol="2330",
             current_price=px,
@@ -152,6 +165,7 @@ class TestOmniMasterOrchestratorClosedLoop(unittest.TestCase):
         """驗證端到端 Dry-Run 閉環週期成功執行並輸出完整摘要"""
         summary = self.orchestrator.run_cycle(
             symbols=["2330", "2317"],
+            as_of_date=AS_OF,
             dry_run=True
         )
         self.assertEqual(summary["execution_status"], "DRY_RUN")
@@ -164,6 +178,7 @@ class TestOmniMasterOrchestratorClosedLoop(unittest.TestCase):
         """驗證實盤模擬 (Paper) 執行通過風控閘門與事後 TCA 分析"""
         summary = self.orchestrator.run_cycle(
             symbols=["2330", "2317"],
+            as_of_date=AS_OF,
             dry_run=False
         )
         # 驗證狀態非空

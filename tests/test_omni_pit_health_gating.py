@@ -11,8 +11,8 @@ from core.omni_feature_bus import OmniFeatureBus
 from core.omni_intelligence_brain import OmniIntelligenceCIOBrain
 
 
-@pytest.fixture(scope="module")
-def pit_pair():
+@pytest.fixture
+def pit_pair(frozen_omni_market):
     early, px_early = OmniFeatureBus().harvest_symbol_features("2330", as_of_date="2026-09-15")
     late, px_late = OmniFeatureBus().harvest_symbol_features("2330", as_of_date="2026-10-05")
     return (early, px_early), (late, px_late)
@@ -28,7 +28,7 @@ class TestPointInTimeAsOf:
         assert early["_pit"]["latest_bar"] != late["_pit"]["latest_bar"]
         assert early["_pit"]["bars_used"] < late["_pit"]["bars_used"]
         assert early["_closes"][-1] != late["_closes"][-1]
-        assert px_early != px_late
+        assert (px_early, px_late) == (2385.0, 2575.0)
 
     def test_latest_only_engines_are_excluded_with_reason(self, pit_pair):
         early, _ = pit_pair[0]
@@ -128,6 +128,7 @@ class TestEngineHealthGate:
         assert unhealthy.strategic_action == "AVOID_HOLD"
         assert unhealthy.target_position_pct == 0.0
 
+    @pytest.mark.usefixtures("frozen_omni_market", "unavailable_realtime_feeds")
     def test_real_margin_engine_failure_excludes_dim4_and_is_visible(self, monkeypatch):
         import core.margin_chip_engine as mce
 
