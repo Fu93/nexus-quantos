@@ -1225,6 +1225,26 @@
       .guided-paper #panelEmsView .form-row .form-label { flex-shrink: 0; }
       .guided-paper #panelEmsView .form-label { width: 64px; }
     }
+    #panelMapView, #panelChainView, #panelDesView { container-type:inline-size; }
+    #panelMapView .breadth-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin-bottom:10px; }
+    .breadth-grid > div > div:first-child, #panelChainView > div:first-child div,
+    #panelDesView > div:first-child > div:first-child { display:flex; flex-wrap:wrap; gap:5px; align-items:center; }
+    .breadth-grid > div > div:first-child { min-height:32px; }
+    .breadth-grid > div > div:first-child > span { white-space:normal; }
+    #panelMapView table.turnover-only tr > :nth-child(n+5) { display:none; }
+    #panelMapView .quant-table th { white-space:normal; line-height:1.25; }
+    #panelMapView .quant-table :is(th,td):first-child { white-space:normal; }
+    #scopeDate, #chainScope, #sectorScope, #desBusinessSummary, #breadthNarrativeBanner { line-height:1.5; }
+    @container (max-width:600px) {
+      #panelMapView .breadth-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px; }
+      #panelMapView .breadth-grid > div > div:first-child { min-height:0; }
+    }
+    @container (max-width:410px) {
+      #panelChainView .quant-table th { white-space:normal; line-height:1.25; }
+      #panelMapView .quant-table :is(th,td), #panelChainView .quant-table :is(th,td) { padding:5px 3px; }
+      #panelChainView .quant-table td:nth-child(2) { white-space:normal; word-break:break-word; }
+      #panelMapView .quant-table td:first-child { max-width:94px; }
+    }
   </style>
 </head>
 <body>
@@ -1824,10 +1844,10 @@
         <!-- Market Breadth & Sector Heatmap Sub-Panel -->
         <div id="panelMapView" style="display:none;">
           <!-- 4 Breadth Summary Badges -->
-          <div style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr; gap:8px; margin-bottom:10px;">
+          <div class="breadth-grid">
             <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--cyan-terminal);">
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">全市場騰落比 (ADR)</span>
+                <span style="color:var(--text-muted); font-size:10px;">上漲占比</span>
                 <span class="tag-whale" id="breadthRegimeTag">--</span>
               </div>
               <div style="font-size:14px; font-weight:700; color:var(--cyan-terminal);" id="breadthAdrVal">
@@ -1847,7 +1867,7 @@
                 -- 家
               </div>
               <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                漲停家數: <span id="limitUpCount" style="color:var(--tw-bull-red); font-weight:700;">-- 家</span>
+                <span>上市漲停</span> <span id="limitUpCount" style="color:var(--tw-bull-red); font-weight:700;">-- 家</span>
               </div>
             </div>
 
@@ -1860,20 +1880,20 @@
                 -- 家
               </div>
               <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                跌停家數: <span id="limitDownCount" style="color:var(--tw-bear-green); font-weight:700;">-- 家</span>
+                <span>上市跌停</span> <span id="limitDownCount" style="color:var(--tw-bear-green); font-weight:700;">-- 家</span>
               </div>
             </div>
 
             <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--amber-terminal);">
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">台積電掩護出貨偵測</span>
+                <span style="color:var(--text-muted); font-size:10px;">台積電與市場寬度</span>
                 <span class="tag-whale" id="tsmcCamoTag">--</span>
               </div>
               <div style="font-size:14px; font-weight:700; color:var(--amber-terminal);" id="tsmcChgVal">
                 --%
               </div>
               <div style="margin-top:4px; font-size:10px; color:var(--text-muted);" id="tsmcCamoStatusText">
-                無背離出貨現象
+                --
               </div>
             </div>
           </div>
@@ -1895,18 +1915,18 @@
             [市場寬度分析] 載入全市場上市櫃騰落數據中...
           </div>
 
-          <!-- Sector Rotation Heatmap Table -->
-          <div style="max-height:220px; overflow-y:auto; border:1px solid var(--border-color);">
+          <div id="sectorScope" style="margin:6px 0;color:var(--text-muted);font-size:10px;line-height:1.5;">--</div>
+          <div style="max-height:285px; overflow:auto; border:1px solid var(--border-color);">
             <table class="quant-table" style="font-size:10px; margin-bottom:0;">
-              <thead>
+              <thead style="position:sticky;top:0;background:var(--bg-panel,#111722);z-index:1;">
                 <tr>
-                  <th>產業族群主題</th>
+                  <th>產業</th>
+                  <th style="text-align:right;">涵蓋檔數</th>
+                  <th style="text-align:right;">金額（億元）</th>
+                  <th style="text-align:right;">占比</th>
+                  <th style="text-align:right;">漲跌樣本</th>
                   <th style="text-align:right;">平均漲跌幅</th>
-                  <th style="text-align:right;">資金成交比重</th>
-                  <th style="text-align:center;">吸金層級</th>
-                  <th style="text-align:right;">多頭擴散度</th>
-                  <th>族群領頭羊</th>
-                  <th>落後標的</th>
+                  <th style="text-align:right;">上漲占比</th>
                 </tr>
               </thead>
               <tbody id="sectorHeatmapTableBody">
@@ -1937,20 +1957,20 @@
 
           <!-- Chain Pipeline Flow Narrative -->
           <div style="background:#111726; border:1px solid #1e293b; padding:6px 10px; border-radius:2px; margin-bottom:8px; font-size:10px; color:var(--cyan-terminal);">
-            <span style="color:var(--text-muted); font-weight:700;">垂直供應鏈圖譜路徑: </span>
+            <span style="color:var(--text-muted); font-weight:700;">供應鏈路徑</span>
             <span id="chainPipelineText">--</span>
           </div>
 
-          <!-- Direct Peers Matrix -->
+          <div id="chainScope" style="margin:5px 0;font-size:10px;color:var(--text-muted);">--</div>
           <div style="max-height:220px; overflow-y:auto; border:1px solid var(--border-color);">
             <table class="quant-table" style="font-size:10px; margin-bottom:0;">
               <thead>
                 <tr>
                   <th>代碼</th>
-                  <th>同業競爭與聯動標的</th>
-                  <th style="text-align:right;">即時參考價 (TWD)</th>
-                  <th style="text-align:right;">即時漲跌幅 (%)</th>
-                  <th style="text-align:center;">快捷聯動</th>
+                  <th>公司或基金</th>
+                  <th style="text-align:right;">收盤價（元）</th>
+                  <th style="text-align:right;">漲跌幅</th>
+                  <th style="text-align:center;">開啟</th>
                 </tr>
               </thead>
               <tbody id="chainPeersTableBody">
@@ -2219,42 +2239,42 @@
           <div id="desStatusBanner" class="alert-banner" style="display:none; margin-bottom:6px; font-size:11px;"></div>
           <div style="background:#0a101d; border:1px solid #1e293b; padding:8px 12px; border-left:3px solid var(--amber-terminal); margin-bottom:8px; display:flex; justify-content:space-between; align-items:center;">
             <div>
-              <span id="desSymbolTitle" style="font-size:14px; font-weight:700; color:#fff;">2330.TW 台積電 (TSMC)</span>
+              <span id="desSymbolTitle" style="font-size:14px; font-weight:700; color:#fff;">--</span>
               <span id="desSectorBadge" class="tag-foreign" style="margin-left:8px;">--</span>
               <span id="desMarketBadge" class="tag-whale" style="margin-left:4px;">-- 上市櫃</span>
             </div>
             <div style="font-size:11px; color:var(--text-muted);">
-              計價幣別: <span style="color:#fff; font-weight:700;">TWD (新台幣)</span> ｜ 面額: <span style="color:#fff; font-weight:700;">NT$ 10.00</span>
+              TWD
             </div>
           </div>
 
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:8px;">
+          <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr)); gap:10px; margin-bottom:8px;">
             <!-- Left Column: Capital Structure & 52-Week Range -->
             <div style="background:#090e18; border:1px solid #1e293b; padding:10px; border-radius:2px;">
               <div style="font-size:11px; font-weight:700; color:var(--cyan-terminal); margin-bottom:8px; border-bottom:1px solid #1e293b; padding-bottom:4px;">
-                股本架構與 52 週行情 (CAPITAL STRUCTURE &amp; 52W RANGE)
+                集保股數與近 52 週收盤
               </div>
               <div style="display:flex; justify-content:space-between; margin-bottom:6px; font-size:11px;">
-                <span style="color:var(--text-muted);">發行總股數:</span>
+                <span style="color:var(--text-muted);">集保登記股數</span>
                 <span id="desSharesOut" style="font-weight:700; color:#fff;">-- 股</span>
               </div>
               <div style="display:flex; justify-content:space-between; margin-bottom:6px; font-size:11px;">
-                <span style="color:var(--text-muted);">實收資本額:</span>
-                <span id="desCapitalStock" style="font-weight:700; color:#fff;">NT$ -- 億</span>
+                <span style="color:var(--text-muted);">收盤價</span>
+                <span id="desClose" style="font-weight:700; color:#fff;">--</span>
               </div>
               <div style="display:flex; justify-content:space-between; margin-bottom:6px; font-size:11px;">
-                <span style="color:var(--text-muted);">總市值 (TWD):</span>
-                <span id="desMcapTwd" style="font-weight:700; color:var(--amber-terminal);">NT$ -- 兆</span>
+                <span style="color:var(--text-muted);">集保市值估算</span>
+                <span id="desMcapTwd" style="font-weight:700; color:var(--amber-terminal);">--</span>
               </div>
               <div style="display:flex; justify-content:space-between; margin-bottom:8px; font-size:11px;">
-                <span style="color:var(--text-muted);">總市值 (USD):</span>
-                <span id="desMcapUsd" style="font-weight:700; color:#38bdf8;">$ -- B</span>
+                <span style="color:var(--text-muted);">年化 EPS</span>
+                <span id="desAnnualEps" style="font-weight:700; color:#38bdf8;">--</span>
               </div>
               <div style="margin-top:10px; border-top:1px solid #172033; padding-top:6px;">
                 <div style="display:flex; justify-content:space-between; font-size:10px; margin-bottom:3px;">
-                  <span style="color:var(--tw-bear-green);">52W 低: <b id="des52wLow">--</b></span>
-                  <span style="color:var(--cyan-terminal);">目前分位: <b id="des52wPos">--%</b></span>
-                  <span style="color:var(--tw-bull-red);">52W 高: <b id="des52wHigh">--</b></span>
+                  <span style="color:var(--tw-bear-green);">區間低點 <b id="des52wLow">--</b></span>
+                  <span style="color:var(--cyan-terminal);">區間位置 <b id="des52wPos">--%</b></span>
+                  <span style="color:var(--tw-bull-red);">區間高點 <b id="des52wHigh">--</b></span>
                 </div>
                 <div style="height:6px; background:#1e293b; border-radius:3px; overflow:hidden;">
                   <div id="des52wBar" style="height:100%; width:0%; background:linear-gradient(90deg, var(--tw-bear-green), var(--amber-terminal), var(--tw-bull-red));"></div>
@@ -2265,7 +2285,7 @@
             <!-- Right Column: Valuation Multiples & Ownership -->
             <div style="background:#090e18; border:1px solid #1e293b; padding:10px; border-radius:2px;">
               <div style="font-size:11px; font-weight:700; color:var(--cyan-terminal); margin-bottom:8px; border-bottom:1px solid #1e293b; padding-bottom:4px;">
-                估值倍數與法人股權 (VALUATION &amp; OWNERSHIP METRICS)
+                市場估值與股權統計
               </div>
               <div style="display:flex; justify-content:space-between; margin-bottom:6px; font-size:11px;">
                 <span style="color:var(--text-muted);">本益比 P/E:</span>
@@ -2296,10 +2316,10 @@
 
           <!-- Business Profile Card -->
           <div style="background:#090e18; border:1px solid #1e293b; padding:8px 12px; border-radius:2px; font-size:11px; line-height:1.6;">
-            <div style="font-weight:700; color:var(--amber-terminal); margin-bottom:4px;">主要業務與營運概要 (BUSINESS PROFILE)</div>
-            <div id="desBusinessSummary" style="color:#cbd5e1; margin-bottom:6px;">載入營運摘要中...</div>
+            <div style="font-weight:700; color:var(--amber-terminal); margin-bottom:4px;">來源與觀測期間</div>
+            <div id="desBusinessSummary" style="white-space:pre-line;line-height:1.6;color:#cbd5e1; margin-bottom:6px;">--</div>
             <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-              <span style="color:var(--text-muted); font-size:10px;">產業主題標籤 (非財報營收拆分):</span>
+              <span style="color:var(--text-muted); font-size:10px;">主題標籤</span>
               <div id="desRevenueSources" style="display:flex; gap:6px; flex-wrap:wrap;"></div>
             </div>
           </div>
@@ -4676,7 +4696,7 @@
         const isActive = idx === selectedSuggestionIndex ? " active" : "";
         const sym = item.code || item.symbol || "";
         const mktBadge = item.market ? `[${item.market}]` : (item.board || "");
-        const sectorText = item.sector ? ` ${item.sector}` : "";
+        const sectorText = item.sector ? ` ${deskText(item.sector)}` : "";
         html += `
           <div class="cmd-suggestion-item${isActive}" onclick="selectSecurity('${sym}')">
             <div class="cmd-suggestion-main">
@@ -5292,7 +5312,7 @@
       tbody.innerHTML = items.map(item => {
         const code = sanitizeSymbol(item.code);
         const name = escapeHtml(item.name || code);
-        const sector = escapeHtml(item.sector || deskText("一般產業"));
+        const sector = escapeHtml(deskText(item.sector || "產業未分類"));
         const price = (item.spot_price != null) ? Number(item.spot_price).toFixed(2) : ((item.price != null) ? Number(item.price).toFixed(2) : "--");
 
         // 主力指標特徵欄渲染
@@ -6077,21 +6097,19 @@
         const titleEl = document.getElementById("desSymbolTitle");
         if (titleEl) titleEl.textContent = `${d.symbol} ${d.name}`;
         const secEl = document.getElementById("desSectorBadge");
-        if (secEl) secEl.textContent = d.sector || deskText("資料不可用");
+        if (secEl) secEl.textContent = deskText(d.sector || "資料不可用");
         const mktEl = document.getElementById("desMarketBadge");
-        if (mktEl) mktEl.textContent = deskText`${d.exchange || '--'} 上市櫃`;
+        if (mktEl) mktEl.textContent = d.exchange || "--";
 
         const dNum = (v) => (v !== null && v !== undefined && Number.isFinite(Number(v))) ? Number(v) : null;
         const dFmt = (v, digits, suffix) => { const n = dNum(v); return n === null ? `--${suffix}` : `${n.toFixed(digits)}${suffix}`; };
-        const shares = dNum(d.shares_outstanding);
-        const capital = dNum(d.capital_stock_twd);
-        const mcapTwd = dNum(d.market_cap_twd);
-        const mcapUsd = dNum(d.market_cap_usd);
-
-        document.getElementById("desSharesOut").textContent = shares === null ? deskText("-- 股") : deskText`${shares.toLocaleString()} 股`;
-        document.getElementById("desCapitalStock").textContent = capital === null ? "NT$ --" : deskText`NT$ ${(capital / 1e8).toFixed(1)} 億`;
-        document.getElementById("desMcapTwd").textContent = mcapTwd === null ? "NT$ --" : deskText`NT$ ${(mcapTwd / 1e12).toFixed(2)} 兆`;
-        document.getElementById("desMcapUsd").textContent = mcapUsd === null ? "$ --" : `$ ${(mcapUsd / 1e9).toFixed(2)} B`;
+        const shares = dNum(d.tdcc_shares);
+        const custody = dNum(d.custody_value_estimate_twd);
+        document.getElementById("desSharesOut").textContent = shares === null ? "--" : shares.toLocaleString();
+        document.getElementById("desClose").textContent = dFmt(d.current_price, 2, "");
+        document.getElementById("desMcapTwd").textContent = custody === null ? "--"
+          : ticketText(`${(custody / 1e8).toLocaleString("zh-TW", { maximumFractionDigits: 1 })} 億`, `NT$ ${(custody / 1e9).toLocaleString("en-US", { maximumFractionDigits: 2 })} B`);
+        document.getElementById("desAnnualEps").textContent = dFmt(d.annualized_eps, 2, "");
 
         document.getElementById("des52wLow").textContent = dFmt(d["52w_low"], 2, "");
         document.getElementById("des52wHigh").textContent = dFmt(d["52w_high"], 2, "");
@@ -6107,31 +6125,19 @@
         document.getElementById("desWhaleRatio").textContent = dFmt(d.whale_holding_ratio, 1, " %");
         document.getElementById("desTotalShareholders").textContent = (() => { const n = dNum(d.total_shareholders); return n === null ? deskText("-- 人") : deskText`${n.toLocaleString()} 人`; })();
 
-        document.getElementById("desBusinessSummary").textContent = d.business_summary || "--";
-        const revSourcesBox = document.getElementById("desRevenueSources");
-        if (revSourcesBox) {
-          revSourcesBox.innerHTML = "";
-          const srcs = Array.isArray(d.primary_revenue_sources) ? d.primary_revenue_sources : [];
-          if (srcs.length === 0) {
-            const sp = document.createElement("span");
-            sp.style.cssText = "color:var(--text-muted); font-size:10px;";
-            sp.textContent = deskText("-- 無營收來源資料 (API 未回傳)");
-            revSourcesBox.appendChild(sp);
-          } else {
-            srcs.forEach(src => {
-              const sp = document.createElement("span");
-              sp.className = "tag-whale";
-              sp.textContent = src;
-              revSourcesBox.appendChild(sp);
-            });
-            const note = document.createElement("span");
-            note.style.cssText = "color:var(--text-muted); font-size:9px; align-self:center;";
-            note.textContent = d.primary_revenue_sources_status === "SECTOR_ENGINE_THEMATIC_TAGS"
-              ? deskText("〔來源：產業分類標籤，非營收佔比〕")
-              : "";
-            if (note.textContent) revSourcesBox.appendChild(note);
-          }
-        }
+        const dates = [
+          d.price_date && ticketText(`收盤 ${d["52w_start"]} — ${d.price_date}，共 ${d["52w_observations"]} 筆`,
+                                      `Closes · ${d["52w_start"]} — ${d.price_date} · ${d["52w_observations"]} sessions`),
+          [
+            d.tdcc_date && ticketText(`集保 ${d.tdcc_date}`, `TDCC ${d.tdcc_date}`),
+            d.multiples_date && ticketText(`市場估值 ${d.multiples_date}`, `Multiples ${d.multiples_date}`),
+            d.earnings_period && `EPS ${d.earnings_period}`, d.roe_month && `ROE ${d.roe_month}`,
+          ].filter(Boolean).join(" · "),
+          custody !== null && ticketText("市值估算採集保登記股數乘收盤價。", "Value uses TDCC shares multiplied by the close."),
+        ].filter(Boolean);
+        document.getElementById("desBusinessSummary").textContent = dates.join("\n") || deskText("資料不可用");
+        const tags = document.getElementById("desRevenueSources");
+        tags.textContent = (d.thematic_tags || []).map(t => deskText(t)).join(" · ") || "--";
       });
     }
 
@@ -6558,7 +6564,7 @@
             const avgRet = attrNum(row.avg_return_pct);
             const rowPct = (v) => attrNum(v) === null ? "--" : `${v}%`;
             tr.innerHTML = `
-              <td style="color:#fff; font-weight:600;">${row.sector || '--'}</td>
+              <td style="color:#fff; font-weight:600;">${escapeHtml(deskText(row.sector || '--'))}</td>
               <td>${row.trade_count == null ? '--' : row.trade_count}</td>
               <td style="color:var(--cyan-terminal);">${rowPct(row.weight_pct)}</td>
               <td style="color:var(--text-muted);">${rowPct(row.market_weight_pct)}</td>
@@ -6669,7 +6675,7 @@
         "costDevPct", "costTdccBase", "costDecayModel", "costResonanceRange", "costReferences",
         "costMatchedReports", "costGroups"],
       fa: ["faQuarterBadge", "faPitEps", "faAnnualEps", "faTtmEps", "faFairValue", "faMarginSafety", "faPe", "faClose", "faNote", "faRange"],
-      chain: ["chainStockTitle", "chainTierBadge", "chainMoatBadge", "chainNodeDetail", "chainPipelineText"],
+      chain: ["chainScope", "chainThematicTags", "chainStockTitle", "chainTierBadge", "chainMoatBadge", "chainNodeDetail", "chainPipelineText"],
       cb: ["cbArbCountBadge", "cbArbCountTag", "cbUnderlyingBadge", "cbCurrentPriceBadge",
         "cbConvPriceBadge", "cbSharesBadge", "cbParityBadge", "cbPremiumBadge", "cbBondFloorBadge",
         "cbDaysBadge", "cbAlertBanner"],
@@ -6683,10 +6689,12 @@
       rev: ["peadStatusBadge"],
       chip: ["chipStatusBanner", "chipMatchText", "chipCoverageReason", "chipHudScore", "chipHudGrade", "chipHudConc", "chipHudBreadth", "chipHudCost"],
       des: ["desSymbolTitle", "desSectorBadge", "desMarketBadge", "desSharesOut",
-        "desCapitalStock", "desMcapTwd", "desMcapUsd", "des52wLow", "des52wPos", "des52wHigh",
+        "desClose", "desMcapTwd", "desAnnualEps", "desRevenueSources", "des52wLow", "des52wPos", "des52wHigh",
         "desPeVal", "desPbVal", "desDivYield", "desRoeVal", "desWhaleRatio",
         "desTotalShareholders", "desBusinessSummary"],
       chart: ["chartQuotePrice", "chartQuoteChange", "chartQuoteVol"],
+      map: ["breadthAdrVal", "breadthRegimeTag", "breadthRiskMul", "totalAdvCount", "totalDecCount", "twseAdvRatio",
+            "tpexAdvRatio", "limitUpCount", "limitDownCount", "tsmcChgVal", "tsmcCamoTag", "tsmcCamoStatusText", "breadthNarrativeBanner", "sectorScope"],
       heatmap: ["heatEngineBadge", "heatWhaleRes", "heatWhaleSup", "heatCvdVal"],
       whales: ["whalesVerdictBanner", "whalesSignalPills", "whalesInstitutionalNet", "whalesCoverage",
         "whalesTdccRatio", "whalesTdccDate", "whalesRetailRatio", "whales1wDiff", "whalesMmrPct",
@@ -6712,6 +6720,7 @@
       rev: { id: "revTableBody", colspan: 6, message: deskText("-- 營收資料不可用 (不以 0 代替) --") },
       fa: { id: "riverTableBody", colspan: 4, message: deskText("-- 無可用本益比區間 --") },
       tdcc: { id: "tdccTableBody", colspan: 6, message: deskText("-- TDCC 資料不可用 --") },
+      map: { id: "sectorHeatmapTableBody", colspan: 7, message: deskText("產業分析暫無可用報價") },
       chain: { id: "chainPeersTableBody", colspan: 5, message: deskText("-- 同業資料不可用 --") },
       anr: { id: "anrValuationTableBody", colspan: 5, message: deskText("-- 估值資料不可用 --") }
     };
@@ -6723,6 +6732,9 @@
     }
 
     function resetPanelFields(panel) {
+      if (panel === "map") {
+        ["breadthBarAdv", "breadthBarDec"].forEach(id => { document.getElementById(id).style.width = "0%"; });
+      }
       if (panel === "cost") document.getElementById("costDistribution")?.replaceChildren();
       (PANEL_RESET_FIELDS[panel] || []).forEach((id) => {
         const el = document.getElementById(id);
@@ -7894,7 +7906,7 @@
       await loadSymbolPanel("map", currentSymbol, async () => {
         const [breadth, heat] = await Promise.allSettled([
           panelJson("/api/terminal/market_breadth"),
-          panelJson("/api/terminal/sector_heatmap")
+          panelJson("/api/terminal/sector_heatmap?summary=true")
         ]);
         if (breadth.status !== "fulfilled" && heat.status !== "fulfilled") throw breadth.reason;
         return {
@@ -7912,7 +7924,10 @@
             ? "--" : `${Number(d.risk_multiplier).toFixed(2)}x`;
 
           const tag = document.getElementById("breadthRegimeTag");
-          tag.textContent = d.breadth_regime || "DATA_UNAVAILABLE";
+          tag.textContent = ({
+            BREADTH_STRONG: ticketText("偏強", "Strong"), BREADTH_NEUTRAL: ticketText("中性", "Neutral"),
+            BREADTH_WEAK: ticketText("偏弱", "Weak"), BREADTH_BLEEDING: ticketText("低迷", "Very weak")
+          })[d.breadth_regime] || "--";
           if (d.breadth_regime === "BREADTH_STRONG") {
             tag.className = "tag-foreign";
           } else if (d.breadth_regime === "BREADTH_BLEEDING" || d.breadth_regime === "BREADTH_WEAK") {
@@ -7938,20 +7953,20 @@
 
           const camoTag = document.getElementById("tsmcCamoTag");
           const camoText = document.getElementById("tsmcCamoStatusText");
-          if (d.is_tsmc_camouflage === true) {
-            camoTag.textContent = deskText("[拉積出貨警報]");
+          if (d.large_cap_divergence === true) {
+            camoTag.textContent = deskText("漲跌分歧");
             camoTag.className = "tag-scalper";
-            camoText.textContent = deskText("偵測到拉積掩護出貨背離！");
+            camoText.textContent = deskText("大型股與市場漲跌分歧");
             camoText.style.color = "var(--tw-bull-red)";
-          } else if (d.is_tsmc_camouflage === false) {
-            camoTag.textContent = "NORMAL";
+          } else if (d.large_cap_divergence === false) {
+            camoTag.textContent = ticketText("未觸發", "Clear");
             camoTag.className = "tag-whale";
-            camoText.textContent = deskText("全市場結構均衡無背離");
+            camoText.textContent = deskText("未觸發分歧門檻");
             camoText.style.color = "var(--text-muted)";
           } else {
-            camoTag.textContent = "DATA_UNAVAILABLE";
+            camoTag.textContent = "--";
             camoTag.className = "tag-scalper";
-            camoText.textContent = deskText("拉積背離判定缺少資料");
+            camoText.textContent = deskText("缺少同日比較資料");
             camoText.style.color = "var(--text-muted)";
           }
 
@@ -7962,39 +7977,44 @@
           advBar.style.width = `${safeAdr.toFixed(1)}%`;
           decBar.style.width = `${rawAdr === null ? 0 : (100.0 - safeAdr).toFixed(1)}%`;
 
-          document.getElementById("breadthNarrativeBanner").textContent = deskText`[市場寬度分析] ${bObj.narrative || '--'}`;
+          document.getElementById("breadthNarrativeBanner").textContent = rawAdr === null
+            ? deskText("市場寬度資料不足")
+            : `${d.date} · ${deskText("上漲占比")} ${rawAdr.toFixed(2)}% · ${deskText("排除平盤，漲跌停僅計上市。")}`;
         }
-
-        if (heat) {
-          const hObj = heat;
-          const sectors = hObj.sectors || [];
-          const tbody = document.getElementById("sectorHeatmapTableBody");
-          tbody.innerHTML = "";
-
-          sectors.forEach(s => {
-            const tr = document.createElement("tr");
-            const retColor = s.avg_pct >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
-            const retSign = s.avg_pct >= 0 ? "+" : "";
-
-            const leaderText = s.leader ? `${s.leader.name} (${s.leader.pct >= 0 ? '+' : ''}${s.leader.pct}%)` : "--";
-            const laggardText = s.laggard ? `${s.laggard.name} (${s.laggard.pct >= 0 ? '+' : ''}${s.laggard.pct}%)` : "--";
-
-            let levelClass = "tag-whale";
-            if (s.turnover_level && s.turnover_level.includes("超級吸金")) levelClass = "tag-scalper";
-            else if (s.turnover_level && s.turnover_level.includes("主流資金")) levelClass = "tag-foreign";
-
-            tr.innerHTML = `
-              <td style="font-weight:700; color:#fff;">${s.name}</td>
-              <td style="text-align:right; font-weight:700; color:${retColor};">${retSign}${s.avg_pct.toFixed(2)}%</td>
-              <td style="text-align:right; color:#fff;">${s.turnover_share_pct.toFixed(1)}%</td>
-              <td style="text-align:center;"><span class="${levelClass}">${s.turnover_level || deskText('常態')}</span></td>
-              <td style="text-align:right; color:var(--cyan-terminal);">${s.breadth_pct.toFixed(1)}%</td>
-              <td style="color:var(--tw-bull-red); font-weight:600;">${leaderText}</td>
-              <td style="color:var(--tw-bear-green);">${laggardText}</td>
-            `;
-            tbody.appendChild(tr);
+        const tbody = document.getElementById("sectorHeatmapTableBody");
+        const scope = document.getElementById("sectorScope");
+        const sectors = heat?.sectors || [];
+        tbody.closest("table").classList.toggle("turnover-only", !sectors.some(s => s.return_samples > 0));
+        if (!sectors.length) {
+          scope.textContent = deskText("產業分析暫無可用報價");
+          tbody.replaceChildren();
+          return;
+        }
+        const coverage = [heat.covered, heat.classified].filter(Number.isFinite).join("/");
+        const basis = heat.basis === "CLOSE_TIMES_SHARES" ? deskText("收盤價 × 成交股數") : deskText("申報成交額");
+        scope.textContent = [heat.date, `${deskText("涵蓋檔數")} ${coverage}`, basis,
+          sectors.some(s => s.return_samples > 0) ? "" : deskText("無前收，漲跌幅留空。")].filter(Boolean).join(" · ");
+        const number = (n, digits, unit = "") => Number.isFinite(n)
+          ? n.toLocaleString(englishTicket ? "en-US" : "zh-TW", { minimumFractionDigits: digits, maximumFractionDigits: digits }) + unit : "--";
+        tbody.replaceChildren();
+        sectors.forEach(s => {
+          const tr = tbody.insertRow();
+          const cells = [deskText(s.name || "--"), `${s.observed}/${s.members}`,
+            number(s.total_val_億, 2), number(s.turnover_share_pct, 2, "%"),
+            number(s.return_samples, 0), number(s.avg_pct, 2, "%"), number(s.breadth_pct, 1, "%")];
+          cells.forEach((text, i) => {
+            const cell = tr.insertCell();
+            cell.textContent = text;
+            cell.style.textAlign = i ? "right" : "left";
+            if (i === 3 && Number.isFinite(s.turnover_share_pct)) {
+              const width = Math.min(100, Math.max(0, s.turnover_share_pct));
+              cell.style.background = `linear-gradient(90deg,rgba(56,189,248,0.26) ${width}%,transparent ${width}%)`;
+              cell.style.color = "#bcecff";
+              cell.style.fontWeight = "700";
+            }
+            if (i === 5 && s.avg_pct) cell.style.color = s.avg_pct > 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
           });
-        }
+        });
       }, { global: true });
     }
 
@@ -8003,45 +8023,59 @@
       await loadSymbolPanel("chain", sym, () => panelJson(`/api/terminal/stock_chain/${sym}`), (json) => {
         const p = json.profile || {};
 
-        document.getElementById("chainStockTitle").textContent = `${p.name || sym} (${sym}.TW)`;
-        document.getElementById("chainTierBadge").textContent = p.tier || "--";
-        document.getElementById("chainMoatBadge").textContent = p.moat_leader_title || p.official_sector_name || "--";
-        document.getElementById("chainNodeDetail").textContent = p.node_detail || "--";
-        document.getElementById("chainPipelineText").textContent = p.supply_chain_chain || "--";
-
+        document.getElementById("chainStockTitle").textContent = `${p.name || sym} · ${p.symbol || sym}`;
+        const tier = document.getElementById("chainTierBadge");
+        tier.textContent = p.tier || p.classification_date || "--";
+        document.getElementById("chainMoatBadge").textContent = deskText(p.sector_name || "分類未收錄");
+        document.getElementById("chainNodeDetail").textContent = p.node_detail || deskText("未提供產品或客戶關係資料。");
+        document.getElementById("chainPipelineText").textContent = p.supply_chain_chain || deskText("未收錄供應鏈路徑");
         const tagsContainer = document.getElementById("chainThematicTags");
-        tagsContainer.innerHTML = "";
+        tagsContainer.replaceChildren();
         (p.thematic_tags || []).forEach(t => {
           const sp = document.createElement("span");
           sp.className = "tag-whale";
-          sp.textContent = t;
+          sp.textContent = deskText(t);
           tagsContainer.appendChild(sp);
         });
-
         const tbody = document.getElementById("chainPeersTableBody");
-        tbody.innerHTML = "";
+        tbody.replaceChildren();
         const peers = p.peers_matrix || [];
-        if (peers.length === 0) {
-          tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);">${deskText("無同業聯動資料")}</td></tr>`;
+        const relation = p.peer_basis === "DECLARED" ? deskText("直接同業") : deskText("同產業比較");
+        document.getElementById("chainScope").textContent = [
+          p.peer_date, `${relation} · ${peers.length}/${p.peer_candidates || 0}`,
+          peers.length && !peers.some(peer => Number.isFinite(peer.pct)) ? deskText("無前收，漲跌幅留空。") : ""
+        ].filter(Boolean).join(" · ");
+        if (!peers.length) {
+          const cell = tbody.insertRow().insertCell();
+          cell.colSpan = 5;
+          cell.style.textAlign = "center";
+          cell.textContent = deskText("比較資料不足");
           return;
         }
-
         peers.forEach(peer => {
-          const tr = document.createElement("tr");
-          const pctColor = peer.pct >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
-          const pctSign = peer.pct >= 0 ? "+" : "";
-          const pCode = sanitizeSymbol(peer.code);
-          const pName = escapeHtml(peer.name || pCode);
-          tr.innerHTML = `
-            <td style="font-weight:700;"><span class="bbg-ticker-link" onclick="executeCmd('${pCode} GP')">${pCode}</span></td>
-            <td style="color:#fff; font-weight:600;"><span class="bbg-ticker-link" style="color:#fff !important;" onclick="executeCmd('${pCode} GP')">${pName}</span></td>
-            <td style="text-align:right; font-weight:700;">${peer.close ? peer.close.toFixed(2) : '--'}</td>
-            <td style="text-align:right; font-weight:700; color:${pctColor};">${pctSign}${peer.pct ? peer.pct.toFixed(2) : '0.00'}%</td>
-            <td style="text-align:center;">
-              <button class="btn-tab" style="padding:1px 6px; font-size:9px;" onclick="executeCmd('${pCode} GP')">[LOAD]</button>
-            </td>
-          `;
-          tbody.appendChild(tr);
+          const row = tbody.insertRow();
+          const code = String(peer.code || "");
+          row.insertCell().textContent = code;
+          row.insertCell().textContent = peer.name || code;
+          const close = row.insertCell();
+          close.style.textAlign = "right";
+          close.textContent = Number.isFinite(peer.close) ? peer.close.toFixed(2) : "--";
+          const pct = row.insertCell();
+          pct.style.textAlign = "right";
+          pct.textContent = Number.isFinite(peer.pct)
+            ? `${peer.pct > 0 ? '+' : ''}${peer.pct.toFixed(2)}%` : "--";
+          if (peer.pct) pct.style.color = peer.pct > 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
+          const action = row.insertCell();
+          action.style.textAlign = "center";
+          if (/^[0-9]{4,6}[A-Z]?$/.test(code)) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "btn-tab";
+            btn.textContent = deskText("開啟");
+            btn.setAttribute("aria-label", `${deskText("開啟")} ${code}`);
+            btn.addEventListener("click", () => executeCmd(`${code} CHAIN`));
+            action.appendChild(btn);
+          }
         });
       });
     }
@@ -10313,7 +10347,7 @@
           const wPct = wVal === null ? null : (wVal * 100).toFixed(1);
           const hVal = numOrNull(hrpWeights[sym]);
           const hPct = hVal === null ? null : (hVal * 100).toFixed(1);
-          const sector = escapeHtml(sectors[sym] || deskText("資料不可用"));
+          const sector = escapeHtml(deskText(sectors[sym] || "資料不可用"));
           const tr = document.createElement("tr");
           tr.innerHTML = `
             <td><span class="bbg-ticker-link" onclick="executeCmd('${safeSym} GP')">${safeSym}.TW</span></td>

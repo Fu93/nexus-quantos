@@ -785,18 +785,21 @@ def get_terminal_market_breadth_route():
                 },
             )
 
-        adr = float(data.get("adr_pct", 0.0))
-        is_camo = data.get("is_tsmc_camouflage", False)
-        if is_camo:
-            narrative = "警告：偵測到台積電掩護出貨（拉積盤），權值股拉抬掩護中小型股大面走弱，建議收緊多頭暴險。"
-        elif adr >= 65.0:
-            narrative = f"市場內部多頭動能強勁，上漲家數佔比 {adr:.1f}%，漲停 {data.get('limit_up_count', 0)} 家，多頭健康擴散。"
-        elif 0.0 < adr <= 35.0:
-            narrative = f"市場內部寬度偏弱，下跌家數佔比 {(100.0 - adr):.1f}%，跌勢廣泛蔓延，防守警戒。"
-        elif adr == 0.0:
-            narrative = "市場內部寬度數據更新中或無即時報價。"
-        else:
-            narrative = f"市場多空處於動態平衡（騰落比 {adr:.1f}%），權值與中小型股呈現分歧輪動。"
+        adr = data.get("adr_pct")
+        measured = (type(adr) in (float, int) and math.isfinite(adr) and 0 <= adr <= 100
+                    and all(type(data.get(k)) is int and data[k] >= 0 for k in ("total_advance", "total_decline"))
+                    and data["total_advance"] + data["total_decline"] > 0)
+        if not measured or abs(100 * data["total_advance"] / (data["total_advance"] + data["total_decline"]) - adr) > .006:
+            return JSONResponse(content={
+                "status": "DATA_UNAVAILABLE", "data": {"breadth_regime": "DATA_UNAVAILABLE"},
+                "narrative": "上漲與下跌家數不足，或無法核對上漲占比。",
+            })
+        spread = data.get("is_tsmc_camouflage")
+        if data.get("tsmc_change_pct") is None or (not spread and not data.get("mega_cap_available")):
+            spread = None
+        data = {**data, "is_tsmc_camouflage": spread, "large_cap_divergence": spread,
+                "limit_count_scope": "TWSE", "denominator": "ADVANCES_PLUS_DECLINES"}
+        narrative = f"{data.get('date', '')} 上漲占漲跌家數的 {adr:.2f}%，排除平盤。漲跌停家數僅計上市。"
 
         return JSONResponse(content={
             "status": "success",
@@ -809,16 +812,20 @@ def get_terminal_market_breadth_route():
 
 
 @router.get("/api/terminal/sector_heatmap")
-def get_terminal_sector_heatmap_route():
+def get_terminal_sector_heatmap_route(summary: bool = False):
     """[T-Terminal <HEAT> / <ROT>] 台股產業族群即時動能熱圖與資金輪動矩陣"""
     try:
         from core.sector_engine import SectorEngine
         engine = SectorEngine()
         sectors = engine.rank_sectors()
         return JSONResponse(content={
-            "status": "success",
-            "count": len(sectors),
-            "sectors": sectors
+            "status": "success" if sectors else "DATA_UNAVAILABLE",
+            "count": len(sectors), "date": engine.quote_date, "basis": engine.turnover_basis,
+            "covered": sectors[0]["covered_universe_count"] if sectors else 0,
+            "scope": sectors[0]["scope"] if sectors else None,
+            "classified": len(engine.official_sectors) if not engine.sectors else None,
+            "sectors": ([{k: v for k, v in row.items() if k != "stocks"} for row in sectors]
+                        if summary else sectors)
         })
     except Exception as e:
         logger.error(f"[api/terminal/sector_heatmap] 產業熱圖計算失敗: {e}", exc_info=True)
@@ -834,7 +841,7 @@ def get_terminal_stock_chain_route(code: str):
         engine = SectorEngine()
         profile = engine.get_stock_profile(clean_code)
         return JSONResponse(content={
-            "status": "success",
+            "status": "success" if profile.get("classification_source") else "DATA_UNAVAILABLE",
             "code": clean_code,
             "profile": profile
         })

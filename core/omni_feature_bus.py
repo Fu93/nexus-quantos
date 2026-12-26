@@ -546,7 +546,7 @@ class OmniFeatureBus:
         theme = ""
         try:
             from core.sector_engine import SectorEngine
-            sec_prof = SectorEngine().get_stock_profile(clean_code)
+            sec_prof = SectorEngine().get_stock_profile(clean_code, include_peers=False)
             themes = sec_prof.get("core_themes", [])
             theme = themes[0] if themes else sec_prof.get("official_sector_name", "")
             _rec("sector_engine", True)

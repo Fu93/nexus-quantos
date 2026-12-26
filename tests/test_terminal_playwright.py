@@ -174,3 +174,42 @@ def test_ticket_changes_price_steps_across_etf_threshold_and_stock(desk):
     price.press("Tab")
     expect(price).to_have_value("50")
     expect(price).to_have_attribute("step", "0.1")
+
+
+@pytest.mark.parametrize("width,lang,industry", [(320, "en", "Semiconductors"), (1440, "zh-TW", "半導體業")])
+def test_industry_date_scope_and_peer_switch(desk, width, lang, industry):
+    desk.set_viewport_size({"width": width, "height": 920})
+    desk.goto(f"/terminal?lang={lang}&symbol=2330")
+    expect(desk.locator("#terminalMode")).to_be_visible()
+
+    def select(tile, key):
+        if width < 700:
+            desk.locator(f'.desk-nav button[data-tile="tile{tile}"]').click()
+        desk.locator("#btnTab" + key).click()
+        view = desk.locator("#panel" + key + "View")
+        expect(view).to_be_visible()
+        return view
+
+    overview = select(3, "Des")
+    expect(desk.locator("#desAnnualEps")).to_have_text("105.00")
+    expect(desk.locator("#desBusinessSummary")).to_contain_text("2026-12-21")
+    expect(desk.locator("#desSectorBadge")).to_have_text(industry)
+    expect(desk.locator("#desSharesOut")).to_have_text("25,932,364,000")
+    assert overview.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    market = select(2, "Map")
+    expect(desk.locator("#sectorScope")).to_contain_text("1940/1990")
+    expect(desk.locator("#sectorHeatmapTableBody tr")).to_have_count(34)
+    expect(desk.locator("#sectorHeatmapTableBody tr").first).to_contain_text(industry)
+    expect(desk.locator("#sectorHeatmapTableBody tr").first).to_contain_text("32.56%")
+    assert market.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    chain = select(2, "Chain")
+    expect(desk.locator("#chainStockTitle")).to_contain_text("2330.TW")
+    expect(desk.locator("#chainScope")).to_contain_text("2026-12-22")
+    expect(desk.locator("#chainMoatBadge")).to_have_text(industry)
+    row = desk.locator("#chainPeersTableBody tr").first
+    expect(row).to_contain_text("2454")
+    expect(row.locator("td").nth(3)).to_have_text("--")
+    assert chain.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    row.locator("button").click()
+    expect(desk.locator("#chainStockTitle")).to_contain_text("2454.TW")
+    expect(row).to_contain_text("2330")

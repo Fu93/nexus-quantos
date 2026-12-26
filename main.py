@@ -514,69 +514,49 @@ def cmd_crypto(args):
 
 
 def cmd_sector(args):
+    """Report only dated sector samples and supplied industry relationships."""
     from core.sector_engine import SectorEngine
     engine = SectorEngine()
-    
-    if args.name:
-        # 1. 檢查是否為股票代碼，若是則輸出該股的專屬三級供應鏈圖譜
-        if args.name.isdigit():
-            prof = engine.get_stock_profile(args.name)
-            sec_detail = engine.analyze_sector(prof["sector_id"])
-            print("=" * 72)
-            print(f"  [產業] [供應鏈圖譜深度剖析] {args.name} {prof.get('name', args.name)}")
-            print("=" * 72)
-            print(f"所屬產業: 【{prof['sector_name']}】({prof.get('category','')})")
-            print(f"供應鏈位階: {prof.get('tier', '核心模組')}")
-            print(f"產品業務節點: {prof.get('node_detail', '')}")
-            tags_str = " ".join([f"[{t}]" for t in prof.get("thematic_tags", [])])
-            print(f"核心題材標籤: {tags_str}")
-            print(f"供應鏈上下游: {prof.get('supply_chain_chain', '')}")
-            print("-" * 72)
-            if sec_detail:
-                print(f"族群全市場動能排名: 第 {sec_detail.get('rank')}/{sec_detail.get('total_sectors')} 名 | 族群平均漲幅: {sec_detail.get('avg_pct'):+.2f}%")
-                print(f"族群多頭擴散度: {sec_detail.get('breadth_pct')}% | 總成交金額: {sec_detail.get('total_val_億')} 億元")
-                if sec_detail.get("leader"):
-                    print(f"[執行] 族群領頭羊: {sec_detail['leader']['code']} {sec_detail['leader']['name']} ({sec_detail['leader']['pct']:+.2f}%)")
-            print("-" * 72)
-            print("【核心同業與即時連動矩陣】")
-            for p in prof.get("peers_matrix", []):
-                print(f"  • {p['code']:<5} {p['name']:<8} | 現價: {p['close']:>7.2f} | 漲跌: {p['pct']:>+6.2f}%")
-            print("=" * 72)
-            return
+    query = str(getattr(args, "name", "") or "").strip()
+    if query and (query[:4].isdigit() and len(query) >= 4):
+        profile = engine.get_stock_profile(query)
+        print(f"{profile['symbol']} {profile['name']} · {profile['sector_name'] or '分類未收錄'}")
+        if profile.get("classification_date"):
+            print(f"產業分類日期 {profile['classification_date']}")
+        if profile.get("tier") or profile.get("node_detail"):
+            print(" · ".join(x for x in (profile.get("tier"), profile.get("node_detail")) if x))
+        if profile.get("thematic_tags"):
+            print("、".join(profile["thematic_tags"]))
+        print(profile.get("supply_chain_chain") or "未收錄供應鏈關係。")
+        peers = profile["peers_matrix"]
+        if peers:
+            basis = "直接同業" if profile["peer_basis"] == "DECLARED" else "同產業比較"
+            print(f"{basis} · {profile['peer_date']} · 顯示 {len(peers)}/{profile['peer_candidates']} 檔")
+            for row in peers:
+                print(f"  {row['code']} {row['name']}  {row['close']:,.2f}  {_observation(row['pct'], '+.2f', '%')}")
+        return
 
-        sec = engine.analyze_sector(args.name)
-        if not sec:
-            print(f"[注意] 找不到與「{args.name}」相關的產業族群。")
-            return
-        print("=" * 65)
-        print(f"  [產業] [產業深度] {sec['name']} ({sec.get('category','')})")
-        print(f"  說明: {sec.get('description','')}")
-        print("=" * 65)
-        print(f"全市場動能排名: 第 {sec.get('rank')}/{sec.get('total_sectors')} 名 | 族群平均漲幅: {sec.get('avg_pct'):+.2f}%")
-        print(f"族群多頭擴散度: {sec.get('breadth_pct')}% | 總成交金額: {sec.get('total_val_億')} 億元")
-        if sec.get("leader"):
-            print(f"[執行] 族群領頭羊: {sec['leader']['code']} {sec['leader']['name']} ({sec['leader']['pct']:+.2f}%)")
-        if sec.get("laggard"):
-            print(f"[目標] 低檔潛力黑馬: {sec['laggard']['code']} {sec['laggard']['name']} ({sec['laggard']['pct']:+.2f}%)")
-        print("-" * 65)
-        print("【族群成分股列表】")
-        for s in sec.get("stocks", []):
-            print(f"  • {s['code']:<5} {s['name']:<8} | 現價: {s['close']:>7.2f} | 漲跌: {s['pct']:>+6.2f}%")
-        print("=" * 65)
-
+    if query:
+        match = engine.analyze_sector(query)
+        rows = [match] if match else []
     else:
-        rankings = engine.rank_sectors()
-        top_n = getattr(args, "top", 15) or 15
-        print("=" * 65)
-        print(f"  [評等] [產業族群動能排行榜 (Top {top_n})] 全市場主流概念鏈強弱總覽")
-        print("=" * 65)
-        print(f"{'排名':<4} {'族群名稱':<18} {'類別':<10} {'平均漲跌':<8} {'上漲佔比':<8} {'領頭羊'}")
-        print("-" * 65)
-        for idx, r in enumerate(rankings[:top_n], 1):
-            leader_str = f"{r['leader']['name']} ({r['leader']['pct']:+.1f}%)" if r.get('leader') else "N/A"
-            print(f"#{idx:<3} {r['name']:<18} {r['category']:<10} {r['avg_pct']:>+6.2f}%  {r['breadth_pct']:>5.1f}%   {leader_str}")
-        print("=" * 65)
-        print("[提示] 提示: 輸入 `python main.py sector <族群名稱或代碼>` 即可深度剖析成分股與黑馬！")
+        rows = engine.rank_sectors()[:max(1, int(getattr(args, "top", 15) or 15))]
+    if not rows:
+        print("找不到相符產業或缺少同日報價。")
+        return
+    basis = "收盤價 × 成交股數估算" if engine.turnover_basis == "CLOSE_TIMES_SHARES" else "申報成交額"
+    print(f"{engine.quote_date} · 產業成交額排序 · {basis} · 共 {rows[0]['covered_universe_count']:,} 檔")
+    print("產業  涵蓋檔數  金額（億元）  占比  可比漲跌樣本  平均漲跌  上漲占比")
+    for row in rows:
+        print(f"{row['name']}  {row['observed']}/{row['members']}  {_observation(row['total_val_億'])}  "
+              f"{_observation(row['turnover_share_pct'], '.2f', '%')}  {row['return_samples']}  "
+              f"{_observation(row['avg_pct'], '+.2f', '%')}  {_observation(row['breadth_pct'], '.1f', '%')}")
+        if query:
+            for stock in row["stocks"]:
+                print(f"  {stock['code']} {stock['name']}  {stock['close']:,.2f}  "
+                      f"{_observation(stock['pct'], '+.2f', '%')}")
+    print("— 表示缺少可比報價。")
+
 
 def _observation(value, fmt=".2f", unit=""):
     """A measured zero is different from a missing market observation."""
@@ -962,7 +942,8 @@ def cmd_inspect(args):
             print("-" * 72)
             print(f"【所屬產業與供應鏈生態鏈】")
             print(f"  • 產業名稱: 【{prof['sector_name']}】({prof.get('category','')})")
-            print(f"  • 供應鏈位階: {prof.get('tier', '關鍵成分股')} ｜ 業務: {prof.get('node_detail', '主營業務')}")
+            if prof.get("tier") or prof.get("node_detail"):
+                print("  • " + " ｜ ".join(s for s in (prof.get("tier"), prof.get("node_detail")) if s))
             tags_str = " ".join([f"[{t}]" for t in prof.get("thematic_tags", [])])
             if tags_str:
                 print(f"  • 核心題材標籤: {tags_str}")

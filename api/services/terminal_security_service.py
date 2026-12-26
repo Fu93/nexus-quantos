@@ -10,106 +10,137 @@ T-Terminal 個股描述、結構性因子與結構防守停損服務 (Terminal S
 - 大量換手 K 棒之結構支撐錨點防守停損線計算 (VolumeCostAnchorEngine)
 """
 import logging
+import json
+import math
+from datetime import date, timedelta
+from pathlib import Path
+import sqlite3
+
+from core.db_helper import db_session
+from core.paths import DATA_DIR
 from typing import Dict, Any, Tuple, Optional
 
 logger = logging.getLogger("twquant.api.terminal.security")
 
 
+def _num(value, *, positive=False):
+    if isinstance(value, bool):
+        return None
+    try:
+        value = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return value if math.isfinite(value) and (not positive or value > 0) else None
+
+
+def _dated_multiples(code):
+    path = Path(DATA_DIR) / "market_data.db"
+    if not path.is_file():
+        return {}
+    try:
+        with db_session(str(path), readonly=True) as db:
+            row = db.execute("SELECT snapshot_date, pe, pb, yield FROM market WHERE code=? "
+                             "ORDER BY snapshot_date DESC LIMIT 1", (code,)).fetchone()
+        if row and row[0]:
+            return {"date": date.fromisoformat(row[0]).isoformat(),
+                    "pe": _num(row[1], positive=True), "pb": _num(row[2], positive=True), "yield": _num(row[3])}
+    except (sqlite3.Error, ValueError, TypeError, OSError) as exc:
+        logger.warning("SECURITY_MULTIPLES_UNAVAILABLE code=%s reason=%s", code, exc)
+    return {}
+
+
+def _dated_roe(code, cutoff):
+    path = Path(DATA_DIR) / "roe_monthly.json"
+    if not path.is_file() or not cutoff:
+        return None, None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        values = data.get(code) if isinstance(data, dict) else None
+        reports = {}
+        for item in values if isinstance(values, list) else ():
+            if not isinstance(item, list) or len(item) != 2 or not isinstance(item[0], str):
+                continue
+            month, value = item[0], _num(item[1])
+            try:
+                date.fromisoformat(month + "-01")
+            except ValueError:
+                continue
+            if value is not None and month <= cutoff[:7]:
+                reports[month] = value
+        if reports:
+            month = max(reports)
+            return month, reports[month]
+    except (OSError, ValueError) as exc:
+        logger.warning("SECURITY_ROE_UNAVAILABLE code=%s reason=%s", code, exc)
+    return None, None
+
+
+def _close_window(series):
+    if not series or len(series) != 2 or len(series[0]) != len(series[1]):
+        return []
+    bars = []
+    for stamp, raw in zip(*series):
+        try:
+            day = date.fromisoformat(str(stamp))
+        except ValueError:
+            return []
+        price = _num(raw, positive=True)
+        if price is None or (bars and bars[-1][0] >= day):
+            return []
+        bars.append((day, price))
+    return [(d.isoformat(), v) for d, v in bars if d > bars[-1][0] - timedelta(weeks=52)]
+
+
 class TerminalSecurityService:
     @staticmethod
     def get_security_description(code: str) -> Dict[str, Any]:
-        """彭博經典 Security Description 全方位個股基本面概況"""
+        """Return independently dated price, custody and issuer observations."""
         from core.data_provider import DataProvider
+        from core.pit_engine import PITFinancialService
         from core.securities_master import SecuritiesMaster
-        from core.tdcc_shareholder_engine import get_stock_tdcc_profile
-
-        clean_code = str(code).replace('.TWO', '').replace('.TW', '').strip()
-        sec = SecuritiesMaster.get().lookup(clean_code)
-        name = sec.name if sec else clean_code
-        market = sec.market if sec else "TWSE"
-        # 無 SecMaster 分類時回傳 None，不自行分類為「一般產業」
-        sector = sec.sector if (sec and sec.sector) else None
-
-        kseries = DataProvider.get_cached_close_series(clean_code, days=260)
-        closes = kseries[1] if (kseries and len(kseries) > 1 and kseries[1]) else []
-        # 2026-10-20 (fail-closed 來源修正): 舊碼無 K 棒時用 curr_price=0.0、
-        #   hi=lo=0.0、52週位置=50.0 充當「中性」，使不存在的代號也得到一份
-        #   看起來量測過的 Security Description。缺價就是 None，位置也必須 None。
-        curr_price = float(closes[-1]) if closes else None
-        hi_52w = float(max(closes)) if closes else None
-        lo_52w = float(min(closes)) if closes else None
-        pct_52w = (
-            round(((curr_price - lo_52w) / (hi_52w - lo_52w)) * 100.0, 1)
-            if (curr_price is not None and hi_52w is not None and lo_52w is not None and hi_52w > lo_52w)
-            else None
-        )
-
-        tdcc = get_stock_tdcc_profile(clean_code) or {}
-        tot_shares_raw = tdcc.get("total_shares", 0)
-        tot_shares = tot_shares_raw * 1000 if (0 < tot_shares_raw < 100_000_000) else tot_shares_raw
-        if tot_shares <= 0:
-            tot_shares = None
-
-        capital_twd = tot_shares * 10.0 if tot_shares else None
-        mcap_twd = (curr_price * tot_shares) if (tot_shares and curr_price) else None
-        mcap_usd = (mcap_twd / 32.0) if mcap_twd else None
-
-        fin = DataProvider.get_financials(clean_code)
-        eps = float(fin.annualized_eps) if (fin and fin.annualized_eps is not None) else None
-        pe_ratio = float(fin.pe_ratio) if (fin and getattr(fin, "pe_ratio", 0.0) > 0) else (round(curr_price / eps, 2) if (eps and eps > 0 and curr_price) else None)
-        pb_ratio = float(fin.pb_ratio) if (fin and getattr(fin, "pb_ratio", 0.0) > 0) else (round(curr_price / float(fin.book_value_per_share), 2) if (fin and getattr(fin, "book_value_per_share", None) and float(fin.book_value_per_share) > 0 and curr_price) else None)
-        div_yield = float(fin.dividend_yield_pct) if (fin and fin.dividend_yield_pct is not None) else None
-        roe = float(fin.roe_pct) if (fin and fin.roe_pct is not None) else None
-
-        whale_holding = float(tdcc["large_1000_ratio"]) if (tdcc and "large_1000_ratio" in tdcc and tdcc["large_1000_ratio"] is not None) else None
-        retail_holding = float(tdcc["retail_10_ratio"]) if (tdcc and "retail_10_ratio" in tdcc and tdcc["retail_10_ratio"] is not None) else None
-        total_shareholders = int(tdcc["total_shareholders"]) if (tdcc and "total_shareholders" in tdcc and tdcc["total_shareholders"] is not None) else None
-
         from core.sector_engine import SectorEngine
-        sec_engine = SectorEngine()
-        prof = sec_engine.get_stock_profile(clean_code) or {}
-        niche = prof.get("sub_niche", "")
-        chain = prof.get("supply_chain_chain", "")
-        tags = prof.get("thematic_tags", [])
+        from core.tdcc_shareholder_engine import get_stock_tdcc_profile
+        clean = str(code).strip().upper().removesuffix(".TWO").removesuffix(".TW")
+        security = SecuritiesMaster.get().lookup(clean)
+        name = security.name if security else clean
+        fund = bool(security and security.kind == "ETF")
+        profile = SectorEngine().get_stock_profile(clean)
+        sector = profile.get("official_sector_name") or profile.get("sector_name") or (security.sector if security else None)
+        window = _close_window(DataProvider.get_cached_close_series(clean, days=260))
+        prices = [v for _, v in window]
+        close_date, close = window[-1] if window else (None, None)
+        high, low = max(prices, default=None), min(prices, default=None)
+        percentile = round(100 * (close - low) / (high - low), 1) if prices and high > low else None
 
-        bus_summary = f"{name} 為掛牌之 {sector} 企業" if sector else f"{name}（產業分類未收錄）"
-        if niche:
-            bus_summary += f"，主營領域涵蓋 {niche}"
-        if chain:
-            bus_summary += f"，居供應鏈 {chain} 地位"
-        bus_summary += "。"
-
-        # 2026-10-20 (AUDIT): 無主題標籤時不得用「{sector}相關業務」冒充營收來源；
-        # 空清單 + 明確狀態，前端顯示不可用。
-        primary_sources = list(tags) if tags else []
-        revenue_sources_status = "SECTOR_ENGINE_THEMATIC_TAGS" if primary_sources else "UNAVAILABLE"
-
+        tdcc = get_stock_tdcc_profile(clean) or {}
+        lots = _num(tdcc.get("total_shares"), positive=True)
+        shares = int(lots * 1000) if lots else None  # monthly and weekly TDCC files store lots
+        custody_date = tdcc.get("date")
+        equity_proxy = shares * close if (shares and close and custody_date and custody_date <= close_date) else None
+        market = _dated_multiples(clean) if not fund else {}
+        reports = PITFinancialService.get_pit_quarterly_eps(clean, close_date, 1) if close_date and not fund else []
+        earnings = reports[0] if reports else {}
+        roe_month, roe = _dated_roe(clean, close_date) if not fund else (None, None)
         return {
-            "symbol": f"{clean_code}.TW" if market == "TWSE" else f"{clean_code}.TWO",
-            "code": clean_code,
-            "name": name,
-            "exchange": market,
-            "sector": sector,
-            "currency": "TWD",
-            "current_price": curr_price,
-            "52w_high": hi_52w,
-            "52w_low": lo_52w,
-            "52w_position_pct": pct_52w,
-            "shares_outstanding": tot_shares,
-            "capital_stock_twd": capital_twd,
-            "market_cap_twd": mcap_twd,
-            "market_cap_usd": mcap_usd,
-            "ttm_eps": eps,
-            "pe_ratio": pe_ratio,
-            "pb_ratio": pb_ratio,
-            "dividend_yield_pct": div_yield,
-            "roe_pct": roe,
-            "whale_holding_ratio": whale_holding,
-            "retail_holding_ratio": retail_holding,
-            "total_shareholders": total_shareholders,
-            "business_summary": bus_summary,
-            "primary_revenue_sources": primary_sources,
-            "primary_revenue_sources_status": revenue_sources_status
+            "symbol": clean + (security.board if security else ""), "code": clean, "name": name,
+            "exchange": security.market if security else None, "kind": security.kind if security else None,
+            "sector": sector, "classification_date": profile.get("classification_date"), "currency": "TWD",
+            "current_price": close, "price_date": close_date,
+            "52w_high": high, "52w_low": low, "52w_position_pct": percentile,
+            "52w_start": window[0][0] if window else None, "52w_observations": len(window),
+            "tdcc_date": custody_date, "tdcc_shares": shares, "shares_outstanding": None,
+            "capital_stock_twd": None, "market_cap_twd": None, "market_cap_usd": None,
+            "custody_value_estimate_twd": equity_proxy,
+            "ttm_eps": earnings.get("eps_ttm"), "annualized_eps": earnings.get("eps_annualized"),
+            "earnings_period": earnings.get("quarter_str"), "multiples_date": market.get("date"),
+            "pe_ratio": market.get("pe"), "pb_ratio": market.get("pb"), "dividend_yield_pct": market.get("yield"),
+            "roe_month": roe_month, "roe_pct": roe,
+            "whale_holding_ratio": _num(tdcc.get("large_1000_ratio")),
+            "retail_holding_ratio": _num(tdcc.get("retail_10_ratio")),
+            "total_shareholders": _num(tdcc.get("total_shareholders"), positive=True),
+            "business_summary": f"{name}（{sector or '產業分類未收錄'}）",
+            "thematic_tags": profile.get("thematic_tags") or [],
+            "primary_revenue_sources": [], "primary_revenue_sources_status": "UNAVAILABLE",
         }
 
     @staticmethod

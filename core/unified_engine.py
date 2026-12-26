@@ -181,6 +181,17 @@ def tw_session_tag(now_tpe=None):
     return f"盤後籌碼完整審計 [{hour_min}]", " (T日 最新主力鎖碼)"
 
 
+def _observed_industry_breadth(profile, detail, as_of):
+    """Do not infer sector performance from a classification, rank or one member."""
+    if profile.get("classification_date") and profile["classification_date"] > as_of:
+        return None, "產業分類晚於分析日，未納入評分。"
+    if (not detail or detail.get("date") != as_of or detail.get("ma20_samples", 0) < 2
+            or detail.get("ma20_breadth_pct") is None):
+        return None, "缺少同日可比產業樣本，未納入評分。"
+    pct = detail["ma20_breadth_pct"]
+    return pct, f"產業內 {detail['ma20_samples']} 檔具足額日線，收盤高於 20 日均線占 {pct:.1f}%。"
+
+
 class UnifiedAssetEngine:
     def __init__(self, code: str, market: Optional[MarketType] = None):
         clean = code.strip()
@@ -292,121 +303,28 @@ class UnifiedAssetEngine:
         # ── A. 產業族群與三級供應鏈圖譜 (3-Tier Supply Chain & Sector Matrix) ──
         from .sector_engine import SectorEngine
         sec_engine = SectorEngine()
-        prof = sec_engine.get_stock_profile(self.code)
-        sec_detail = sec_engine.analyze_sector(self.code) or sec_engine.analyze_sector(prof["sector_id"])
-
-        regime_str = sec_detail.get('sector_regime', '【多空均衡】') if sec_detail else ""
-        turnover_share = sec_detail.get('turnover_share_pct', 0.0) if sec_detail else 0.0
-        turnover_lvl = sec_detail.get('turnover_level', '常態輪動') if sec_detail else ""
-        rs_5d = sec_detail.get('rs_5d', 0.0) if sec_detail else 0.0
-        ma20_b = sec_detail.get('ma20_breadth_pct', 0.0) if sec_detail else 0.0
-        rank_str = f"全市場第 {sec_detail.get('rank')}/{sec_detail.get('total_sectors')} 名" if sec_detail else "族群排名前列"
-        leader_str = f"領頭羊: {sec_detail['leader']['name']} ({sec_detail['leader']['pct']:+.1f}%)" if (sec_detail and sec_detail.get("leader")) else ""
-
-        stock_role = sec_detail.get('stock_role', '') if sec_detail else ""
-        role_desc = sec_detail.get('role_desc', '') if sec_detail else ""
-        tactics_str = sec_detail.get('tactics', '') if sec_detail else ""
-
-        # 若具備細分領域護城河龍頭地位，校正戰略定位標籤
-        moat_title = prof.get("moat_leader_title", "")
-        if moat_title and ("Follower" in stock_role or "跟隨" in stock_role):
-            stock_role = "【細分領域指標龍頭 (Sub-Sector Benchmark)】"
-            role_desc = f"{prof.get('sub_niche', '關鍵高階材料')}指標龍頭，受大板塊整理拖累，靜待下游傳導放量"
-
-        tags_str = " ".join([f"[{t}]" for t in prof.get("thematic_tags", [])])
-        peers_list = prof.get("peers_matrix", [])
-        peers_str = "、".join([f"{p['name']} ({p['pct']:>+5.1f}%)" for p in peers_list[:4]]) if peers_list else ""
-        chain_str = prof.get("supply_chain_chain", "")
-
-        sec_desc_lines = [
-            f"{regime_str} 【{prof['sector_name']}】[{prof.get('tier', '供應鏈核心')}] ({rank_str} | {turnover_lvl} 佔比 {turnover_share}%)",
-            f"    ↳ 板塊動態: 5日相對大盤 RS: {rs_5d:+.1f}pp | 月線多頭佔比: {ma20_b:.1f}% | {leader_str}",
-            f"    ↳ 個股戰略定位: {stock_role} — {role_desc}" if stock_role else "",
-            f"    ↳ 利基護城河: {moat_title}" if moat_title else "",
-            f"    ↳ 產品節點: {prof.get('node_detail', '')}",
-            f"    ↳ 核心題材: {tags_str}" if tags_str else "",
-        ]
-
-        # 深入解析物理微觀規格、客戶配額與利差敏感度
-        micro_specs = prof.get('micro_specs', {})
-        if micro_specs:
-            spec_strs = [f"{k}: {v}" for k, v in micro_specs.items()]
-            sec_desc_lines.append(f"    ↳  物理微觀規格與認證: {' | '.join(spec_strs[:2])}")
-            if len(spec_strs) > 2:
-                sec_desc_lines.append(f"       {' | '.join(spec_strs[2:])}")
-
-        client_alloc = prof.get('client_allocation', {})
-        if client_alloc:
-            alloc_strs = [f"{k}: {v}" for k, v in client_alloc.items()]
-            sec_desc_lines.append(f"    ↳  客戶配額與滲透: {' | '.join(alloc_strs)}")
-
-        margin_sens = prof.get('margin_sensitivity', {})
-        if margin_sens:
-            sens_strs = [f"{k}: {v}" for k, v in margin_sens.items()]
-            sec_desc_lines.append(f"    ↳  利差成本與毛利彈性: {' | '.join(sens_strs)}")
-
-        comp_matrix = prof.get('global_competitive_matrix', [])
-        if comp_matrix:
-            sec_desc_lines.append("    ↳  全球寡占競局:")
-            for comp in comp_matrix:
-                sec_desc_lines.append(f"       • {comp}")
-
-        lead_lag = prof.get('lead_lag_cycle', '')
-        if lead_lag:
-            sec_desc_lines.append(f"    ↳ 產業鏈營收傳導時序: {lead_lag}")
-
-        if chain_str:
-            sec_desc_lines.append(f"    ↳ 供應鏈傳導路徑: {chain_str}")
-        if peers_str:
-            sec_desc_lines.append(f"    ↳ 同業即時連動: {peers_str}")
-
-        intra_diag = sec_detail.get('intra_flow_diagnosis', '') if sec_detail else ""
-        if intra_diag:
-            sec_desc_lines.append(f"    ↳ 族群內部資金診斷: {intra_diag}")
-
-        if tactics_str:
-            sec_desc_lines.append(f"    ↳ 板塊戰術指南: {tactics_str}")
-
-        sec_desc = "\n".join([l for l in sec_desc_lines if l])
-
-        # 精算族群總評分 (連續定量模型：排名百分位 + 即時 RS 動態調節 + 族群內部分流 + 生態位加成)
-        sec_score = 70.0
-        sec_sub_formula = ""
-        if sec_detail:
-            rank = sec_detail.get('rank', 10)
-            total_secs = max(19, sec_detail.get('total_sectors', 19))
-            # 1. 全市場排名百分位基準分 (第1名92分，最後一名50分)
-            s_rank_base = round(92.0 - ((rank - 1) / max(1, total_secs - 1)) * 42.0, 1)
-            # 2. 5日相對大盤 RS 連續動態調節 (每 1pp 調節 1.5分，範圍 -8.0 ~ +8.0)
-            s_rs_adj = round(max(-8.0, min(8.0, rs_5d * 1.5)), 1)
-            # 3. 族群內部分流被抽血調節 (落後領頭羊幅度)
-            diff_l = abs(sec_detail.get('diff_vs_leader', 0.0))
-            s_disp_adj = round(-min(6.0, diff_l * 0.2), 1) if sec_detail.get('is_intra_divergence') else 0.0
-            # 4. 個股生態位戰略加成
-            if stock_role == "【族群領頭羊 (Sector Leader)】":
-                s_role_adj = 6.0
-            elif "龍頭" in stock_role or stock_role == "【中軍核心權重 (Core Pillar)】":
-                s_role_adj = 3.0
-            elif stock_role == "【族群拖累者 (Sector Drag)】":
-                s_role_adj = -10.0
-            else:
-                s_role_adj = 0.0
-
-            sec_score = round(max(40.0, min(100.0, s_rank_base + s_rs_adj + s_disp_adj + s_role_adj)), 1)
-            sec_sub_formula = f"排名基準({s_rank_base:.1f}，全市場第{rank}/{total_secs}名) + RS動態調節({s_rs_adj:+.1f}) + 族群內部分流({s_disp_adj:+.1f}) + 生態位加成({s_role_adj:+.1f}) = {sec_score:.1f}"
-            sec_desc_lines.append(f"    ↳ 產業評分推導: {sec_sub_formula}")
-        else:
-            sec_sub_formula = "族群常態基準分 = 70.0"
-
-        sec_desc = "\n".join([l for l in sec_desc_lines if l])
-
+        prof = sec_engine.get_stock_profile(self.code, include_peers=False)
+        signal_date = str(dates[-1])[:10]
+        sec_detail = sec_engine.analyze_sector(self.code)
+        if sec_detail and sec_detail.get("date") != signal_date:
+            sec_detail = None
+        sec_score, sec_sub_formula = _observed_industry_breadth(prof, sec_detail, signal_date)
+        industry = prof.get("sector_name") or "分類未收錄"
+        recorded = prof.get("classification_date")
+        sec_lines = [f"{industry}（分類日期 {recorded}）" if recorded else industry, sec_sub_formula]
+        if prof.get("node_detail"):
+            sec_lines.append(prof["node_detail"])
+        if prof.get("supply_chain_chain"):
+            sec_lines.append(prof["supply_chain_chain"])
         dimensions.append({
-            "name": "產業族群 (Sector)",
-            "score": sec_score,
-            "desc": sec_desc
+            "name": "產業族群 (Sector)", "score": sec_score if sec_score is not None else "N/A",
+            "desc": "\n    ↳ ".join(sec_lines),
         })
-
-
+        # A later classification can describe the security but is unavailable
+        # for historical sector-sensitive calculations.
+        if recorded and recorded > signal_date:
+            prof = {}
+            sec_detail = None
 
         ts_res = {}
         try:
@@ -892,7 +810,7 @@ class UnifiedAssetEngine:
         })
 
         # 依產業三級圖譜與週期特性自適應選擇估值模型 (整合 cyclical_detection 防止頂峰價值陷阱)
-        sec_name = prof.get("sector_name", "") if prof else ""
+        sec_name = prof.get("sector_name") or ""
         is_cyc = False
         cyc_reasons = []
         try:
@@ -915,7 +833,7 @@ class UnifiedAssetEngine:
             val_label = "Damodaran 獲利正常化模型 (景氣循環股)"
         elif "晶圓代工" in sec_name and (
             '先進' in sec_name or '龍頭' in sec_name or
-            (sec_detail and sec_detail.get('leader', {}).get('code') == self.code) or
+            (sec_detail and (sec_detail.get('leader') or {}).get('code') == self.code) or
             self.code == '2330'
         ):
             val_type = 'foundry_leader'
@@ -1197,7 +1115,13 @@ class UnifiedAssetEngine:
                 regime_weight_tag += f"（動態實證權重不可用: {type(e_dynw).__name__}；採體制靜態權重）"
 
         # 支柱 1: 產業族群 (Sector)
-        s_sec = float(sec_score)
+        s_sec = sec_score
+        if s_sec is None:
+            other = w_chip + w_rev + w_fund + w_tech
+            if other <= 0:
+                raise ValueError("No usable pillar weights")
+            w_sec = 0.
+            w_chip, w_rev, w_fund, w_tech = (w / other for w in (w_chip, w_rev, w_fund, w_tech))
 
         # 支柱 2: 主力籌碼 (Chips) (內部已納入 OBV 量能結構與主力成本)
         s_chip = float(chip_res.chip_score)
@@ -1238,7 +1162,7 @@ class UnifiedAssetEngine:
         tech_sub_formula = tech_res.formula_detail
 
         base_score = round(
-            s_sec * w_sec +
+            (s_sec * w_sec if s_sec is not None else 0) +
             s_chip * w_chip +
             revenue_term +
             s_fund * w_fund +
@@ -1246,9 +1170,9 @@ class UnifiedAssetEngine:
             1
         )
 
+        sector_text = f"產業 {w_sec*100:.0f}%×[{s_sec:.1f}]" if s_sec is not None else "產業 N/A"
         base_breakdown_str = (
-            f"[{regime_weight_tag}]  "
-            f"產業 {w_sec*100:.0f}%×[{s_sec:.1f}] + 籌碼 {w_chip*100:.0f}%×[{s_chip:.1f}] + "
+            f"[實際計分權重] {sector_text} + 籌碼 {w_chip*100:.0f}%×[{s_chip:.1f}] + "
             f"{revenue_text} + 基本 {w_fund*100:.0f}%×[{s_fund:.1f}] + 技術 {w_tech*100:.0f}%×[{s_tech:.1f}] = {base_score:.1f}"
         )
 
@@ -1615,7 +1539,6 @@ class UnifiedAssetEngine:
         rr_lim = net_res_lim.net_rr
 
         # 3. 訊號失效條件 (Invalidation Rules)
-        leader_name = sec_detail.get("leader", {}).get("name", "族群領頭羊") if sec_detail else "族群領頭羊"
         from .tick_mesh import tick_step
         one_tick_below = tick_step(entry_high, -1, is_etf=is_etf)
         invalidation_rules = [
@@ -1624,7 +1547,6 @@ class UnifiedAssetEngine:
             f"發條動力半衰期 (Time Decay): 日線信號有效窗口為 5 交易日 (Day 1~2: FRESH滿格  Day 3~4: DECAYING半衰  Day 5+: 自動作廢封存)",
             f"回踩品質與逆向選擇熔斷: 回踩進場區間需滿足量縮萎縮特徵 (盤中預估量或5分K均量 <= 5日均量 0.7倍)；若下殺爆量超過 5日均量 1.5 倍  判定為特定主力派發倒貨 (逆向選擇警報)，掛單即刻撤單熔斷，嚴禁接刀！",
             f"微觀撮合穿價深度 (LimitFill 1-Tick): 委託簿排隊撮合必須實質穿透進場上緣至少 1 個法定 Tick (<= {one_tick_below:.2f}) 方成立成交，杜絕浮貼碰價排隊踏空幻覺",
-            f"板塊共振失效: 族群領頭羊 [{leader_name}] 盤中若重挫翻黑逾 -3.0%  族群支撐結構瓦解，進場計畫即刻撤銷"
         ]
         if daily_execution.get("available"):
             invalidation_rules.append(f"{liquidity_cap_str}。{daily_execution['algo_guide']}")
@@ -1952,6 +1874,7 @@ class UnifiedAssetEngine:
                 },
                 "base_score": base_score,
                 "base_breakdown": base_breakdown_str,
+                "weight_policy": regime_weight_tag,
                 "pillar_weights": {"sector": w_sec, "chips": w_chip, "revenue": w_rev,
                                     "fundamental": w_fund, "technicals": w_tech},
                 "sub_pillar_formulas": {

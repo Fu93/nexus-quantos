@@ -1,18 +1,21 @@
 # -*- coding: utf-8 -*-
-"""
-core/sector_engine.py
-台股產業族群三級概念樹與供應鏈圖譜引擎 (Sector Tree & Supply Chain Engine)
-================================================================================
-由上而下 (Top-Down) 產業族群強弱分析、三級供應鏈 (上中下游) 深度圖譜、
-核心題材標籤 (GB200/CPO/CoWoS/PCIe 6.0) 與同業即時聯動矩陣
-"""
+"""Sector membership, declared supply-chain relationships and dated quote aggregates."""
 
-import os
-import sys
 import json
+import logging
+import math
+import os
+from datetime import date
+from pathlib import Path
+import sqlite3
 from typing import Dict, Any, List, Optional
 
-DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+from core.db_helper import db_session
+from core.paths import DATA_DIR
+from core.securities_master import SecuritiesMaster
+
+logger = logging.getLogger(__name__)
+
 TREE_PATH = os.path.join(DATA_DIR, "sector_tree.json")
 CHAIN_PATH = os.path.join(DATA_DIR, "stock_supply_chain.json")
 UNIVERSE_PATH = os.path.join(DATA_DIR, "universe_100.json")
@@ -56,244 +59,167 @@ OFFICIAL_SECTOR_NAMES = {
     '91': '存託憑證'
 }
 
+def _code(value):
+    return str(value or "").strip().upper().removesuffix(".TWO").removesuffix(".TW")
+
+
+def _day(value):
+    try:
+        day = str(value)[:10]
+        return date.fromisoformat(day).isoformat() if len(day) == 10 else None
+    except ValueError:
+        return None
+
+
+def _num(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _json(path, default=None):
+    try:
+        with Path(path).open(encoding="utf-8") as src:
+            return json.load(src)
+    except FileNotFoundError:
+        return default
+    except (OSError, ValueError) as exc:
+        logger.warning("SECTOR_FILE_UNAVAILABLE file=%s reason=%s", Path(path).name, exc)
+        return default
+
+
+def _mapping(path):
+    data = _json(path)
+    return {str(k): v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+
+
+def _members(values):
+    if not isinstance(values, (tuple, list)):
+        return []
+    return list(dict.fromkeys(_code(s) for s in values if isinstance(s, (str, int)) and _code(s)))
+
+
 class SectorEngine:
-    """高精度產業族群與三級供應鏈圖譜引擎"""
+    """Read local membership and point-in-time price panels without refreshing on query."""
 
-    def __init__(self, tree_path: str = TREE_PATH, chain_path: str = CHAIN_PATH, official_path: str = OFFICIAL_SECTOR_PATH):
-        self.tree_path = tree_path
-        self.chain_path = chain_path
-        self.official_path = official_path
-        self.sectors = self._load_tree()
-        self.supply_chains = self._load_chains()
+    def __init__(self, tree_path=None, chain_path=None, official_path=None, *, data_dir=None):
+        self.root = Path(data_dir or DATA_DIR)
+        self.tree_path = tree_path or self.root / "sector_tree.json"
+        self.chain_path = chain_path or self.root / "stock_supply_chain.json"
+        self.official_path = official_path or self.root / "stock_official_sectors.json"
+        self.sectors = _mapping(self.tree_path)
+        self.supply_chains = _mapping(self.chain_path)
         self.official_sectors = self._load_official_sectors()
+        self.master = SecuritiesMaster.get()
+        self.names = _mapping(self.root / "name_map.json")
+        self._groups = {}
+        for code, row in self.official_sectors.items():
+            sector = row.get("sector_code")
+            if not sector:
+                continue
+            key = f"official_{sector}"
+            group = self._groups.setdefault(key, {
+                "name": row["sector_name"], "category": "產業分類", "stocks": [],
+                "sector_code": sector, "source": "INDUSTRY",
+            })
+            group["stocks"].append(code)
+        self._quotes = None
+        self.quote_date = self.previous_date = None
+        self.turnover_basis = None
+        self._history = {}
 
-    def _load_tree(self) -> Dict[str, Any]:
-        if not os.path.exists(self.tree_path):
-            return {}
-        try:
-            with open(self.tree_path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except (OSError, ValueError) as e:
-            print(f"[WARN] 產業樹載入失敗 ({self.tree_path}): {e}")
-            return {}
+    def _load_official_sectors(self):
+        records = {}
+        db_path = self.root / "market_data.db"
+        if db_path.is_file():
+            try:
+                with db_session(str(db_path), readonly=True) as db:
+                    columns = {r[1] for r in db.execute("PRAGMA table_info(market)")}
+                    if {"code", "industry"} <= columns:
+                        day = "snapshot_date" if "snapshot_date" in columns else "NULL"
+                        for code, sector, as_of in db.execute(f"SELECT code, industry, {day} FROM market"):
+                            key = str(sector).zfill(2)
+                            if key in OFFICIAL_SECTOR_NAMES:
+                                records[_code(code)] = {
+                                    "sector_code": key, "sector_name": OFFICIAL_SECTOR_NAMES[key],
+                                    "classification_date": _day(as_of), "source": "MARKET_INDUSTRY",
+                                }
+            except (OSError, sqlite3.Error) as exc:
+                logger.warning("SECTOR_MARKET_UNAVAILABLE reason=%s", exc)
+        for code, item in _mapping(self.official_path).items():
+            key = str(item.get("sector_code") or "").zfill(2)
+            name = item.get("sector_name") or OFFICIAL_SECTOR_NAMES.get(key)
+            if name and key != "00":
+                records[_code(code)] = {
+                    **item, "sector_code": key, "sector_name": name, "source": "OFFICIAL_FILE",
+                    "classification_date": _day(item.get("snapshot_date") or item.get("date")),
+                }
+        return records
 
-    def _load_chains(self) -> Dict[str, Any]:
-        if not os.path.exists(self.chain_path):
-            return {}
-        try:
-            with open(self.chain_path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except (OSError, ValueError) as e:
-            print(f"[WARN] 供應鏈載入失敗 ({self.chain_path}): {e}")
-            return {}
-
-    def _load_official_sectors(self) -> Dict[str, Any]:
-        if not os.path.exists(self.official_path):
-            return {}
-        try:
-            with open(self.official_path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except (OSError, ValueError) as e:
-            print(f"[WARN] 官方分類載入失敗 ({self.official_path}): {e}")
-            return {}
-
-    def get_stock_profile(self, code: str) -> Dict[str, Any]:
-        """查詢單檔股票的精確三級供應鏈圖譜、產品節點與核心題材標籤"""
-        # 1. 優先查詢精確供應鏈圖譜
-        if code in self.supply_chains:
-            prof = dict(self.supply_chains[code])
-            off = self.official_sectors.get(code, {})
-            prof["sector_code"] = off.get("sector_code", "")
-            prof["official_sector_name"] = off.get("sector_name", "")
-            # 補齊同業即時真實行情與漲跌 (保證 100% 同步即時盤後最新收盤與漲跌幅)
-            import tw_technical as ta
-            name_map_path = os.path.join(DATA_DIR, "name_map.json")
-            name_map = {}
-            if os.path.exists(name_map_path):
-                try:
-                    with open(name_map_path, "r", encoding="utf-8") as nf:
-                        name_map = json.load(nf)
-                except (OSError, ValueError) as e:
-                    print(f"[WARN] 名稱對照表載入失敗: {e}")
-
-            peers_info = []
-            for p_code in prof.get("direct_peers", []):
-                p_name = name_map.get(p_code, {}).get("name", p_code) if p_code in name_map else p_code
-                board = name_map.get(p_code, {}).get("board", None) if p_code in name_map else None
-
-                p_close, p_pct = 0.0, 0.0
-                try:
-                    from core.data_provider import UnifiedDataProvider
-                    kline = UnifiedDataProvider.get_kline_data(p_code, auto_sync=False)
-                    if kline and len(kline.closes) >= 2:
-                        p_close = round(kline.closes[-1], 2)
-                        p_prev = kline.closes[-2]
-                        p_pct = round(((p_close - p_prev) / p_prev) * 100.0, 2) if p_prev > 0 else 0.0
-                except Exception:
-                    pass
-
-                if p_close > 0:
-                    peers_info.append({
-                        "code": p_code,
-                        "name": p_name,
-                        "pct": p_pct,
-                        "close": p_close
-                    })
-            prof["peers_matrix"] = peers_info
-            return prof
-
-
-        # 2. 若無獨立圖譜，從大類族群樹自動衍生 (Auto-Derive Peers & Live Matrix)
-        matched_secs = self.get_stock_sectors(code)
-        import tw_technical as ta
-        name_map_path = os.path.join(DATA_DIR, "name_map.json")
-        name_map = {}
-        try:
-            with open(name_map_path, "r", encoding="utf-8") as nf:
-                name_map = json.load(nf)
-        except Exception:
-            pass
-
-        if matched_secs and matched_secs[0]["id"] in self.sectors:
-            sec = matched_secs[0]
-            sec_stocks = self.sectors[sec["id"]].get("stocks", [])
-            peers = [s for s in sec_stocks if s != code][:5]
-            peers_info = []
-            for p_code in peers:
-                p_name = name_map.get(p_code, {}).get("name", p_code) if p_code in name_map else p_code
-                board = name_map.get(p_code, {}).get("board", None) if p_code in name_map else None
-                if not board:
-                    try:
-                        import scanner as sc
-                        board = sc.board_of(p_code)
-                    except Exception:
-                        pass
-                other_board = ".TW" if board == ".TWO" else ".TWO"
-                boards_to_try = [board, other_board] if board else [".TW", ".TWO"]
-
-                p_close, p_pct = 0.0, 0.0
-                for b_try in boards_to_try:
-                    try:
-                        dates, o, h, l, c, v = ta.fetch_ohlcv(p_code + b_try)
-                        if c and len(c) >= 2:
-                            p_close = round(c[-1], 2)
-                            p_prev = c[-2]
-                            p_pct = round(((c[-1] - p_prev) / p_prev) * 100.0, 2) if p_prev > 0 else 0.0
-                            break
-                    except Exception:
-                        continue
-
-                if p_close > 0:
-                    peers_info.append({
-                        "code": p_code,
-                        "name": p_name,
-                        "pct": p_pct,
-                        "close": p_close
-                    })
-
-            s_name = name_map.get(code, {}).get("name", code)
-            off = self.official_sectors.get(code, {})
-            sec_code = off.get("sector_code", "")
-            return {
-                "name": s_name,
-                "sector_id": sec["id"],
-                "sector_name": sec["name"],
-                "sector_code": sec_code,
-                "category": sec["category"],
-                "tier": "中游 (關鍵模組/元件製造)",
-                "node_detail": f"【{sec['name']}】關鍵核心產品供應商 / 支援產業高階應用",
-                "thematic_tags": [sec["name"].split("/")[0].strip(), sec["category"]],
-                "direct_peers": peers,
-                "peers_matrix": peers_info,
-                "supply_chain_chain": f"供應鏈上游原材料 -> 【{s_name}】關鍵製造/模組 -> 下游系統廠與終端客戶"
-            }
-
-        s_name = name_map.get(code, {}).get("name", code)
-        # 3. 若無主題概念樹匹配，從官方 34 類法定產業代碼精準解析 (100% 全市場覆蓋)
-        if code in self.official_sectors:
-            off = self.official_sectors[code]
-            sec_code = off.get("sector_code", "00")
-            sec_name = off.get("sector_name", "一般產業")
-            s_name = off.get("name", s_name)
-            peers = [c for c, inf in self.official_sectors.items() if inf.get("sector_code") == sec_code and c != code][:5]
-            peers_info = []
-            for p_code in peers:
-                p_name = self.official_sectors.get(p_code, {}).get("name", p_code)
-                board = self.official_sectors.get(p_code, {}).get("board", None)
-                if not board:
-                    try:
-                        import scanner as sc
-                        board = sc.board_of(p_code)
-                    except Exception:
-                        pass
-                other_board = ".TW" if board == ".TWO" else ".TWO"
-                boards_to_try = [board, other_board] if board else [".TW", ".TWO"]
-                for b_try in boards_to_try:
-                    try:
-                        dates, o, h, l, c, v = ta.fetch_ohlcv(p_code + b_try)
-                        if c and len(c) >= 2:
-                            p_close = round(c[-1], 2)
-                            p_prev = c[-2]
-                            p_pct = round(((c[-1] - p_prev) / p_prev) * 100.0, 2) if p_prev > 0 else 0.0
-                            break
-                    except Exception:
-                        continue
-                if p_close > 0:
-                    peers_info.append({
-                        "name": p_name,
-                        "pct": p_pct,
-                        "close": p_close
-                    })
-
-            return {
-                "name": s_name,
-                "sector_id": f"official_{sec_code}",
-                "sector_name": sec_name,
-                "sector_code": sec_code,
-                "category": sec_name,
-                "tier": "二級產業分類",
-                "node_detail": f"【{sec_name}】證交所產業分類成分股",
-                "thematic_tags": [sec_name],
-                "direct_peers": peers,
-                "peers_matrix": peers_info,
-                "supply_chain_chain": f"證交所【{sec_name}】標準體系  【{s_name}】"
-            }
-
-        return {
-            "name": s_name,
-            "sector_id": "other",
-            "sector_name": "獨立利基題材",
-            "category": "其他產業",
-            "tier": "專業利基領域",
-            "node_detail": f"【{s_name}】利基型產品與特殊應用領域專業供應商",
-            "thematic_tags": ["利基題材", "專業應用"],
-            "direct_peers": [],
-            "peers_matrix": [],
-            "supply_chain_chain": f"獨立專業供應鏈  【{s_name}】特化產品  垂直利基市場"
-        }
+    def _name(self, code):
+        security = self.master.lookup(code)
+        return (self.official_sectors.get(code, {}).get("name") or self.names.get(code, {}).get("name")
+                or (security.name if security else None) or code)
 
     def get_stock_sectors(self, code: str) -> List[Dict[str, str]]:
-        """查詢某檔個股所屬的產業族群"""
+        code = _code(code)
         results = []
         for sec_id, info in self.sectors.items():
-            if code in info.get("stocks", []):
-                results.append({
-                    "id": sec_id,
-                    "name": info.get("name", sec_id),
-                    "category": info.get("category", ""),
-                    "desc": info.get("description", "")
-                })
-        # 若未在概念樹中，自官方產業資料庫補齊
+            if code in _members(info.get("stocks")):
+                results.append({"id": sec_id, "name": info.get("name") or sec_id,
+                                "category": info.get("category", ""), "desc": info.get("description", "")})
         if not results and code in self.official_sectors:
             off = self.official_sectors[code]
             results.append({
-                "id": f"official_{off.get('sector_code', '00')}",
-                "name": off.get("sector_name", "一般產業"),
-                "sector_code": off.get("sector_code", "00"),
-                "category": off.get("sector_name", "一般產業"),
-                "desc": off.get("sector_name", "一般產業")
+                "id": f"official_{off['sector_code']}", "name": off["sector_name"],
+                "category": "產業分類", "desc": "", "sector_code": off["sector_code"],
             })
         return results
+
+    def get_stock_profile(self, code: str, *, include_peers: bool = True) -> Dict[str, Any]:
+        """A classification alone does not identify products, customers or suppliers."""
+        code = _code(code)
+        security = self.master.lookup(code)
+        official = self.official_sectors.get(code, {})
+        fund = security is not None and security.kind == "ETF"
+        chain = self.supply_chains.get(code, {})
+        sectors = self.get_stock_sectors(code)
+        sector = sectors[0] if sectors else {}
+        sec_id = chain.get("sector_id") or sector.get("id") or ("ETF" if fund else "other")
+        sec_name = (chain.get("sector_name") or sector.get("name") or ("ETF" if fund else None)
+                    or (security.sector if security else None))
+        group = self.sectors.get(sec_id) or self._groups.get(sec_id) or {}
+        direct = [x for x in _members(chain.get("direct_peers")) if x != code]
+        members = [x for x in _members(group.get("stocks")) if x != code]
+        # Keep sector constituents separate from any explicitly supplied direct peers.
+        peers = []
+        if include_peers and (direct or members):
+            quotes = self._get_cached_stock_stats()
+            if code in quotes:
+                peers = [quotes[c] for c in direct or members if c in quotes]
+                peers.sort(key=lambda r: (-(r.get("trade_val") or 0), r["code"]))
+                peers = peers[:5]
+        return {
+            **chain, "code": code, "name": chain.get("name") or self._name(code),
+            "symbol": code + (security.board if security else ""),
+            "sector_id": sec_id, "sector_name": sec_name, "sector_code": official.get("sector_code", ""),
+            "official_sector_name": official.get("sector_name"),
+            "classification_date": official.get("classification_date"),
+            "classification_source": ("CHAIN_FILE" if chain else "SECTOR_TREE" if sec_id in self.sectors else
+                                      official.get("source") or ("SECURITY_MASTER" if sec_name else None)),
+            "category": chain.get("category") or sector.get("category") or "",
+            "tier": chain.get("tier") or None, "node_detail": chain.get("node_detail") or None,
+            "supply_chain_chain": chain.get("supply_chain_chain") or None,
+            "thematic_tags": chain.get("thematic_tags") if isinstance(chain.get("thematic_tags"), list) else [],
+            "direct_peers": direct, "peers_matrix": peers, "peer_basis": "DECLARED" if direct else "SECTOR",
+            "peer_date": self.quote_date if peers else None,
+            "peer_previous_date": self.previous_date if peers else None,
+            "peer_candidates": len(direct or members),
+        }
 
     def suggest_val_type(
         self,
@@ -324,27 +250,17 @@ class SectorEngine:
         confidence = 'low'
         country_risk_prem = 0.0
 
+        code = _code(code)
         # 取得官方產業代碼
         off = self.official_sectors.get(code, {})
         sector_code = off.get('sector_code', '')
         sector_name = off.get('sector_name', '一般產業')
 
-        # 股名若未傳入，從 name_map 取
-        if not stock_name:
-            name_map_path = os.path.join(DATA_DIR, 'name_map.json')
-            if os.path.exists(name_map_path):
-                try:
-                    with open(name_map_path, 'r', encoding='utf-8') as nf:
-                        nm = json.load(nf)
-                    stock_name = nm.get(code, {}).get('name', '')
-                except (OSError, ValueError):
-                    stock_name = ''
-
-        # ── KY 股偵測 (名稱含 -KY / 公司業務集中中國) ──
+        stock_name = stock_name or self._name(code)
         is_ky = (stock_name or '').upper().endswith('-KY') or str(code).endswith('KY')
         if is_ky:
             country_risk_prem = 0.015   # KY 股建議加 1.5% ke
-            reasons.append('KY 股：中國業務集中，建議加計政治風險溢價 +1.5% ke')
+            reasons.append('KY 類別的模型折現率情境加計 1.5 個百分點，未推估營業地區')
 
         g = float(growth or 0)
         r = float(roe or 0)
@@ -430,412 +346,191 @@ class SectorEngine:
         }
 
     def _get_cached_stock_stats(self) -> Dict[str, Dict[str, Any]]:
-        """讀取全市場即時快照數據 (優先讀取每日由 TWSE/TPEx OpenAPI 產出的 live universe.json)"""
-        stock_stats = {}
-        u_file = os.path.join(DATA_DIR, "universe.json")
-        if os.path.exists(u_file):
-            try:
-                with open(u_file, "r", encoding="utf-8") as uf:
-                    u_data = json.load(uf)
-                if isinstance(u_data, dict):
-                    all_items = u_data.get("core", []) + u_data.get("satellite", [])
-                elif isinstance(u_data, list):
-                    all_items = u_data
-                for s in all_items:
-                    c = s.get("code")
-                    close = float(s.get("close", 0) or 0)
-                    change = float(s.get("change", 0) or 0)
-                    prev = close - change if (close - change) > 0 else close
-                    pct = round((change / prev * 100.0), 2) if prev > 0 else 0.0
-                    stock_stats[c] = {
-                        "name": s.get("name", c),
-                        "close": close,
-                        "change": change,
-                        "pct": pct,
-                        "trade_val": float(s.get("trade_value", 0) or 0)
-                    }
-            except (KeyError, TypeError, ValueError) as e:
-                print(f"[WARN] 統計項目解析跳過: {e}")
-        return stock_stats
+        """Use one cross-section, with a common preceding session for returns.
 
+        Published closes times traded shares are estimates of turnover. A
+        single dated cross-section is enough for those estimates, never for
+        changes, return ranks, breadth or relative performance.
+        """
+        if self._quotes is not None:
+            return self._quotes
+        quotes = {}
+        path = self.root / "institutional.db"
+        history = {}
+        days = []
+        if path.is_file():
+            try:
+                with db_session(str(path), readonly=True) as db:
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE name='daily_quotes'").fetchone():
+                        days = [d for d, in db.execute(
+                            "SELECT DISTINCT date FROM daily_quotes ORDER BY date DESC LIMIT 21"
+                        ) if _day(d) == d and d]
+                        if days:
+                            for code, day, px, vol in db.execute(
+                                "SELECT code, date, close, volume FROM daily_quotes WHERE date >= ?", (days[-1],)
+                            ):
+                                close, volume = _num(px), _num(vol)
+                                if close and close > 0 and volume and volume > 0 and math.isfinite(close * volume):
+                                    history.setdefault(_code(code), {})[day] = close, volume
+            except (OSError, sqlite3.Error) as exc:
+                logger.warning("SECTOR_QUOTES_UNAVAILABLE reason=%s", exc)
+                days = []
+        if days:
+            self.quote_date = days[0]
+            self.previous_date = days[1] if len(days) >= 2 else None
+            self.turnover_basis = "CLOSE_TIMES_SHARES"
+            self._history = history
+            self._days = days
+            for code, rows in history.items():
+                if days[0] not in rows:
+                    continue
+                close, volume = rows[days[0]]
+                previous = rows.get(self.previous_date)
+                quotes[code] = {
+                    "code": code, "name": self._name(code), "date": self.quote_date,
+                    "close": close, "trade_val": close * volume,
+                    "pct": round(100 * (close / previous[0] - 1), 4) if previous else None,
+                }
+        if not quotes:
+            data = _json(self.root / "universe.json", {})
+            day = _day(data.get("date") or data.get("as_of") or data.get("snapshot_date")) if isinstance(data, dict) else None
+            records = data if isinstance(data, list) else []
+            if isinstance(data, dict):
+                records = [r for k in ("core", "satellite") if isinstance(data.get(k), list) for r in data[k]]
+            for row in records:
+                if not isinstance(row, dict):
+                    continue
+                code = _code(row.get("code"))
+                close, change, value = (_num(row.get(k)) for k in ("close", "change", "trade_value"))
+                stamp = _day(row.get("date") or row.get("snapshot_date") or day)
+                if not code or not close or close < 0 or not stamp:
+                    continue
+                if not quotes or stamp > self.quote_date:
+                    quotes.clear()
+                    self.previous_date = None
+                    self.quote_date = stamp
+                if stamp == self.quote_date:
+                    quotes[code] = {
+                        "code": code, "date": stamp, "name": row.get("name") or self._name(code),
+                        "close": close, "trade_val": value if value and value > 0 else None,
+                        "pct": round(change / (close - change) * 100, 4)
+                        if change is not None and close > change else None,
+                    }
+            if quotes:
+                self.turnover_basis = "REPORTED_TURNOVER"
+        self._quotes = quotes
+        return quotes
 
     def rank_sectors(self) -> List[Dict[str, Any]]:
-        """掃描全市場各產業族群的當日動能、成交金額與多頭擴散度排行"""
-        stock_stats = self._get_cached_stock_stats()
-        name_map_path = os.path.join(DATA_DIR, "name_map.json")
-        name_map = {}
-        if os.path.exists(name_map_path):
-            try:
-                with open(name_map_path, "r", encoding="utf-8") as nf:
-                    name_map = json.load(nf)
-            except (OSError, ValueError) as e:
-                print(f"[WARN] 名稱對照表載入失敗: {e}")
-
-        total_market_val = sum(st.get("trade_val", 0.0) for st in stock_stats.values()) or 1.0
-
+        """Rank by turnover across unique covered members of the selected universe."""
+        quotes = self._get_cached_stock_stats()
+        groups = self.sectors or self._groups
+        membership = {k: _members(info.get("stocks")) for k, info in groups.items()}
+        covered = {c for codes in membership.values() for c in codes if c in quotes}
+        denominator = math.fsum(quotes[c]["trade_val"] or 0 for c in covered)
         rankings = []
-        for sec_id, info in self.sectors.items():
-            sec_name = info.get("name", sec_id)
-            stocks = info.get("stocks", [])
-            if not stocks:
+        for group_id, codes in membership.items():
+            info = groups[group_id]
+            rows = [quotes[code] for code in codes if code in quotes]
+            if not rows:
                 continue
-
-            pcts = []
-            total_val = 0
-            pos_count = 0
-            detail_stocks = []
-
-            for c in stocks:
-                st = stock_stats.get(c)
-                if st and float(st.get("close", 0) or 0) > 0 and float(st.get("trade_val", 0) or 0) > 0:
-                    pct = float(st.get("pct", 0.0) or 0.0)
-                    val = float(st.get("trade_val", 0.0) or 0.0)
-                    name = st.get("name", c)
-                    close = float(st.get("close", 0.0) or 0.0)
-                    is_active = True
-                else:
-                    name = name_map.get(c, {}).get("name", c) if c in name_map else (st.get("name", c) if st else c)
-                    pct = 0.0
-                    val = 0.0
-                    close = 0.0
-                    is_active = False
-
-                if is_active:
-                    pcts.append(pct)
-                    total_val += val
-                    if pct > 0:
-                        pos_count += 1
-
-                detail_stocks.append({
-                    "code": c,
-                    "name": name,
-                    "pct": pct,
-                    "close": close,
-                    "val": val,
-                    "is_active": is_active,
-                    "status": "正常交易" if is_active else "未列入核心池/無即時快照"
-                })
-
-            avg_pct = sum(pcts) / len(pcts) if pcts else 0.0
-            breadth = (pos_count / len(pcts) * 100.0) if pcts else 0.0
-            momentum_score = avg_pct * 10 + (breadth * 0.3)
-
-            turnover_share = round((total_val / total_market_val) * 100.0, 1)
-            if turnover_share >= 15.0:
-                turnover_level = "[觸發] 超級吸金主戰場"
-            elif turnover_share >= 5.0:
-                turnover_level = "[瞬態] 主流資金聚集區"
-            elif turnover_share >= 2.0:
-                turnover_level = "常態輪動板塊"
-            else:
-                turnover_level = "[WARN] 邊緣冷門板塊 (防假突破)"
-
-            sorted_by_pct = sorted(detail_stocks, key=lambda x: x["pct"], reverse=True)
-            leader = sorted_by_pct[0] if sorted_by_pct else None
-            laggard = sorted_by_pct[-1] if sorted_by_pct else None
-
+            rows.sort(key=lambda row: (-(row["trade_val"] or 0), row["code"]))
+            comparable = [row for row in rows if row["pct"] is not None]
+            n = len(comparable)
+            values = [r["trade_val"] for r in rows if r["trade_val"] is not None]
+            total = math.fsum(values) if values else None
+            share = 100 * total / denominator if total and denominator else None
+            avg = math.fsum(r["pct"] for r in comparable) / n if n else None
+            breadth = 100 * sum(r["pct"] > 0 for r in comparable) / n if n else None
             rankings.append({
-                "id": sec_id,
-                "name": sec_name,
-                "category": info.get("category", ""),
-                "description": info.get("description", ""),
-                "avg_pct": round(avg_pct, 2),
-                "breadth_pct": round(breadth, 1),
-                "total_val_億": round(total_val / 1e8, 1),
-                "turnover_share_pct": turnover_share,
-                "turnover_level": turnover_level,
-                "momentum_score": round(momentum_score, 1),
-                "leader": leader,
-                "laggard": laggard,
-                "stocks": detail_stocks
+                "id": group_id, "name": info.get("name") or group_id,
+                "category": info.get("category", ""), "description": info.get("description", ""),
+                "sector_code": info.get("sector_code"), "date": self.quote_date,
+                "previous_date": self.previous_date, "basis": self.turnover_basis,
+                "scope": "THEMES" if self.sectors else "INDUSTRY",
+                "covered_universe_count": len(covered), "members": len(codes),
+                "observed": len(rows), "return_samples": n, "turnover_samples": len(values),
+                "avg_pct": round(avg, 2) if avg is not None else None,
+                "breadth_pct": round(breadth, 1) if breadth is not None else None,
+                "total_val_億": round(total / 1e8, 2) if total else None,
+                "turnover_share_pct": round(share, 4) if share is not None else None,
+                "turnover_twd": total, "turnover_level": None,
+                "leader": max(comparable, key=lambda s: s["pct"]) if n >= 2 else None,
+                "laggard": min(comparable, key=lambda s: s["pct"]) if n >= 2 else None,
+                "stocks": rows,
             })
-
-        rankings.sort(key=lambda x: x["momentum_score"], reverse=True)
+        rankings.sort(key=lambda s: (-(s["turnover_twd"] or 0), s["id"]))
+        for rank, row in enumerate(rankings, 1):
+            row["rank"] = rank if row["turnover_twd"] else None
+            row["total_sectors"] = len(rankings)
         return rankings
 
     def analyze_sector(self, query: str) -> Optional[Dict[str, Any]]:
-        """
-        深度剖析指定族群 (支援族群名稱模糊搜尋 或 股票代碼反查，成分股即時連動刷新)
-        包含：
-        1. 族群多週期相對強度 (RS vs TAIEX 5d/20d)
-        2. 全市場成交金額吸金比重 (Turnover Share %)
-        3. 族群均線多頭健康度 (MA20 Breadth %)
-        4. 族群生命週期階段判定 (Regime & Tactics)
-        5. 標的在族群內的戰略角色定位 (Leader / Core Pillar / Inline / Drag)
-        """
-        matched_sec = None
-        target_code = query.strip() if (query.strip().isdigit() and len(query.strip()) >= 4) else None
-
-        for sec_id, info in self.sectors.items():
-            if query in sec_id or query in info.get("name", "") or query in info.get("category", ""):
-                matched_sec = sec_id
-                break
-            if query in info.get("stocks", []):
-                matched_sec = sec_id
-                target_code = query.strip()
-                break
-
-        if not matched_sec:
+        """Return dated observations for a sector or one of its constituents."""
+        query = str(query or "").strip()
+        if not query:
             return None
-
+        code = _code(query)
+        memberships = self.get_stock_sectors(code)
+        key = memberships[0]["id"] if memberships else query
         rankings = self.rank_sectors()
-        target_r = None
-        for idx, r in enumerate(rankings):
-            if r["id"] == matched_sec:
-                r["rank"] = idx + 1
-                r["total_sectors"] = len(rankings)
-                target_r = r
-                break
-
-        if not target_r:
+        match = next((row for row in rankings if key in (row["id"], row["name"])), None)
+        if not match and not code.isdigit():
+            matches = [row for row in rankings if query.casefold() in row["name"].casefold()]
+            match = matches[0] if len(matches) == 1 else None
+        if match is None:
             return None
+        days = getattr(self, "_days", [])
+        benchmark = self._history.get("^TWII") or self._history.get("TWII") or {}
+        for period in (5, 20):
+            key = f"rs_{period}d"
+            match[key] = None
+            match[key + "_samples"] = 0
+            if len(days) <= period or days[period] not in benchmark or days[0] not in benchmark:
+                continue
+            returns = [r["close"] / self._history[r["code"]][days[period]][0] - 1 for r in match["stocks"]
+                       if days[period] in self._history.get(r["code"], {})]
+            if returns:
+                index_return = benchmark[days[0]][0] / benchmark[days[period]][0] - 1
+                match[key] = round((math.fsum(returns) / len(returns) - index_return) * 100, 3)
+                match[key + "_samples"] = len(returns)
+        above = []
+        for row in match["stocks"]:
+            data = self._history.get(row["code"], {})
+            if len(days) >= 20 and all(day in data for day in days[:20]):
+                above.append(row["close"] > math.fsum(data[d][0] for d in days[:20]) / 20)
+        match["ma20_samples"] = len(above)
+        match["ma20_breadth_pct"] = round(100 * sum(above) / len(above), 1) if above else None
+        stock = next((r for r in match["stocks"] if r["code"] == code), None)
+        if stock and stock["pct"] is not None and match["leader"]:
+            match["alpha_vs_sec"] = round(stock["pct"] - match["avg_pct"], 2)
+            match["diff_vs_leader"] = round(stock["pct"] - match["leader"]["pct"], 2)
+        return match
 
-        # 針對目標族群成分股進行即時行情精確刷新 (保證領頭羊、同業連動與漲跌幅 100% 同步即時)
-        import tw_technical as ta
-        name_map_path = os.path.join(DATA_DIR, "name_map.json")
-        name_map = {}
-        if os.path.exists(name_map_path):
-            try:
-                with open(name_map_path, "r", encoding="utf-8") as nf:
-                    name_map = json.load(nf)
-            except (OSError, ValueError) as e:
-                print(f"[WARN] 名稱對照表載入失敗: {e}")
-
-        stocks = self.sectors[matched_sec].get("stocks", [])
-        detail_stocks = []
-        pcts = []
-        pos_count = 0
-        ma20_count = 0
-        total_val = target_r.get("total_val_億", 0.0) * 1e8
-
-        for c in stocks:
-            p_name = name_map.get(c, {}).get("name", c) if c in name_map else c
-            board = name_map.get(c, {}).get("board", None) if c in name_map else None
-            if not board:
-                try:
-                    import scanner as sc
-                    board = sc.board_of(c)
-                except Exception:
-                    pass
-            other_board = ".TW" if board == ".TWO" else ".TWO"
-            boards_to_try = [board, other_board] if board else [".TW", ".TWO"]
-
-            p_close, p_pct, p_val = 0.0, 0.0, 0.0
-            ret5, ret20 = 0.0, 0.0
-            is_above_ma20 = False
-            for b_try in boards_to_try:
-                try:
-                    dates, o, h, l, cl, v = ta.fetch_ohlcv(c + b_try)
-                    if cl and len(cl) >= 2:
-                        p_close = round(cl[-1], 2)
-                        p_prev = cl[-2]
-                        p_pct = round(((cl[-1] - p_prev) / p_prev) * 100.0, 2) if p_prev > 0 else 0.0
-                        p_val = (cl[-1] * (v[-1] or 0)) if v else 0.0
-                        ret5 = round(((cl[-1] / cl[-6]) - 1.0) * 100.0, 2) if len(cl) >= 6 else p_pct
-                        ret20 = round(((cl[-1] / cl[-21]) - 1.0) * 100.0, 2) if len(cl) >= 21 else ret5
-                        ma20 = sum(cl[-20:]) / 20.0 if len(cl) >= 20 else cl[-1]
-                        is_above_ma20 = (cl[-1] >= ma20)
-                        break
-                except Exception as e:
-                    continue
-
-            is_active = (p_close > 0)
-            if is_active:
-                pcts.append(p_pct)
-                if p_pct > 0:
-                    pos_count += 1
-                if is_above_ma20:
-                    ma20_count += 1
-
-            detail_stocks.append({
-                "code": c,
-                "name": p_name,
-                "pct": p_pct,
-                "close": p_close,
-                "val": p_val,
-                "ret5": ret5,
-                "ret20": ret20,
-                "is_above_ma20": is_above_ma20,
-                "is_active": is_active,
-                "status": "正常交易" if is_active else "無行情/暫無資料"
-            })
-
-        if detail_stocks:
-            active_stocks = [s for s in detail_stocks if s.get("is_active", True)]
-            sorted_by_pct = sorted(active_stocks, key=lambda x: x["pct"], reverse=True) if active_stocks else detail_stocks
-            target_r["leader"] = sorted_by_pct[0] if sorted_by_pct else None
-            target_r["laggard"] = sorted_by_pct[-1] if sorted_by_pct else None
-            avg_pct = round(sum(pcts) / len(pcts), 2) if pcts else 0.0
-            target_r["avg_pct"] = avg_pct
-            target_r["breadth_pct"] = round((pos_count / len(active_stocks)) * 100, 1) if active_stocks else 0.0
-            
-            ma20_breadth_pct = round((ma20_count / len(active_stocks)) * 100.0, 1) if active_stocks else 0.0
-            target_r["ma20_breadth_pct"] = ma20_breadth_pct
-
-            sec_5d_ret = round(sum(s.get("ret5", 0.0) for s in active_stocks) / len(active_stocks), 2) if active_stocks else 0.0
-            sec_20d_ret = round(sum(s.get("ret20", 0.0) for s in active_stocks) / len(active_stocks), 2) if active_stocks else 0.0
-            target_r["sec_5d_ret"] = sec_5d_ret
-            target_r["sec_20d_ret"] = sec_20d_ret
-
-            # 抓取加權指數計算相對強度 (RS vs TAIEX)
-            market_5d_ret = 0.0
-            market_20d_ret = 0.0
-            try:
-                d_m, o_m, h_m, l_m, cl_m, v_m = ta.fetch_ohlcv('^TWII')
-                c_clean = ta.clean(cl_m)
-                if len(c_clean) >= 6:
-                    market_5d_ret = round(((c_clean[-1] / c_clean[-6]) - 1.0) * 100.0, 2)
-                if len(c_clean) >= 21:
-                    market_20d_ret = round(((c_clean[-1] / c_clean[-21]) - 1.0) * 100.0, 2)
-            except (IndexError, TypeError, ZeroDivisionError) as e:
-                print(f"[WARN] 大盤報酬計算跳過: {e}")
-
-            rs_5d = round(sec_5d_ret - market_5d_ret, 2)
-            rs_20d = round(sec_20d_ret - market_20d_ret, 2)
-            target_r["rs_5d"] = rs_5d
-            target_r["rs_20d"] = rs_20d
-
-            # 族群生命週期與所屬階段判定
-            turnover_share = target_r.get("turnover_share_pct", 0.0)
-            breadth = target_r.get("breadth_pct", 0.0)
-
-            if rs_5d >= 1.0 and ma20_breadth_pct >= 65.0 and turnover_share >= 3.0:
-                sector_regime = "【強勢主流 (主升段強共振)】"
-                stage = "Stage 2 (主升段)"
-                tactics = "板塊全面吸金走強，均線多頭共振，回測支撐皆為優質買點"
-            elif rs_5d >= 0.0 and ma20_breadth_pct >= 50.0:
-                sector_regime = "【資金點火 (初升突破)】"
-                stage = "Stage 1 (初升期)"
-                tactics = "買氣聚集放量突破，跟隨族群領頭羊順勢操作"
-            elif avg_pct > 0.0 and (breadth < 45.0 or ma20_breadth_pct < 45.0):
-                sector_regime = "【高檔分歧 (內部結構分化)】"
-                stage = "Stage 3 (分歧期)"
-                tactics = "[WARN] 族群內部結構嚴重分化，僅少數個股拉抬，切忌盲目追高"
-            elif rs_5d < -1.0 or ma20_breadth_pct < 35.0:
-                sector_regime = "【弱勢修正 (退潮沉澱)】"
-                stage = "Stage 4 (修正期)"
-                tactics = "板塊資金失血整理，非市場重心，建議觀望或僅作跌深短打"
-            else:
-                sector_regime = "【多空均衡 (橫盤換手)】"
-                stage = "橫盤整理"
-                tactics = "多空勢均力敵，等待放量突破表態"
-
-            target_r["sector_regime"] = sector_regime
-            target_r["stage"] = stage
-            target_r["tactics"] = tactics
-
-            # 個股在族群內的戰略角色判定
-            if target_code:
-                target_stock = next((s for s in detail_stocks if s["code"] == target_code), None)
-                stock_role = "【成分股】"
-                role_desc = ""
-                alpha_vs_sec = 0.0
-                if target_stock:
-                    t_pct = target_stock["pct"]
-                    t_val = target_stock["val"]
-                    tot_val = sum(s["val"] for s in detail_stocks) or 1.0
-                    alpha_vs_sec = round(t_pct - avg_pct, 2)
-                    
-                    sorted_by_val = sorted(detail_stocks, key=lambda x: x["val"], reverse=True)
-                    is_pillar = (sorted_by_val and sorted_by_val[0]["code"] == target_code) or (t_val >= tot_val * 0.35 and tot_val > 0)
-                    is_leader = (sorted_by_pct and sorted_by_pct[0]["code"] == target_code and t_pct >= 2.0)
-                    is_laggard = (t_pct >= avg_pct and target_stock.get("ret5", 0) < sec_5d_ret)
-                    is_drag = (avg_pct >= 0.8 and (t_pct < 0 or t_pct < avg_pct - 2.0))
-
-                    if is_leader:
-                        stock_role = "【族群領頭羊 (Sector Leader)】"
-                        role_desc = f"今日大漲 {t_pct:+.1f}% 冠絕全族群，具備動態定錨領先指標意義"
-                    elif is_pillar:
-                        val_share = round((t_val / tot_val) * 100.0, 1)
-                        stock_role = "【中軍核心權重 (Core Pillar)】"
-                        role_desc = f"成交額佔全族群 {val_share}%，為法人大資金重鎮，決定族群趨勢基調"
-                    elif is_drag:
-                        stock_role = "【族群拖累者 (Sector Drag)】"
-                        role_desc = f"族群均漲 {avg_pct:+.1f}%，該股逆勢走弱 ({t_pct:+.1f}%)，提防特定賣壓或個股隱憂"
-                    elif is_laggard:
-                        stock_role = "【低檔落後補漲 (Laggard Catch-up)】"
-                        role_desc = f"前期漲幅落後，今日補漲噴出 ({t_pct:+.1f}%)，留意族群高檔輪動節奏"
-                    elif t_pct >= avg_pct:
-                        stock_role = "【強勢同步推進 (Inline Leader)】"
-                        role_desc = f"緊扣族群多頭節奏同步推進，結構穩健"
-                    else:
-                        stock_role = "【區間跟隨整理 (Follower)】"
-                        role_desc = f"漲跌幅走勢貼合族群 ({t_pct:+.1f}% vs {avg_pct:+.1f}%)，等待放量突破"
-
-                target_r["stock_role"] = stock_role
-                target_r["role_desc"] = role_desc
-                target_r["alpha_vs_sec"] = alpha_vs_sec
-
-                # 深入診斷：板塊全面失血 vs 族群內部分流 (Intra-Sector Capital Rotation & Diversion)
-                leader_s = target_r.get("leader")
-                diff_leader = round(t_pct - (leader_s["pct"] if leader_s else t_pct), 2)
-                target_r["diff_vs_leader"] = diff_leader
-
-                if leader_s and leader_s["pct"] >= 3.5 and diff_leader <= -3.5:
-                    target_r["intra_flow_diagnosis"] = f"[WARN] 族群內部分流抽血：板塊非全面失血，資金高度聚集於領頭羊 [{leader_s['name']} ({leader_s['pct']:+.1f}%)]，本標的落後 {abs(diff_leader):.1f}pp，處於族群內部被抽血狀態"
-                    target_r["is_intra_divergence"] = True
-                elif rs_5d < -2.0:
-                    target_r["intra_flow_diagnosis"] = "板塊全面退潮沉澱，資金集體失血觀望"
-                    target_r["is_intra_divergence"] = False
-                else:
-                    target_r["intra_flow_diagnosis"] = "族群內部資金流動常態，個股走勢緊扣板塊中樞"
-                    target_r["is_intra_divergence"] = False
-
-            target_r["stocks"] = detail_stocks
-
-        return target_r
-
-    def detect_index_squeeze_divergence(self, tsmc_pct: float = None, breadth_pct: float = None, target_date: str = None) -> dict:
-        """
-        「拉積盤」掩護出貨防護機制 (Index Squeeze Shield)
-        台積電/權值股獨強大漲，而市場漲跌家數或族群多頭擴散度大幅低落時，
-        觸發結構背離警報，防範追高。
-        """
-        if tsmc_pct is None:
-            tsmc_prof = self.get_stock_profile("2330")
-            tsmc_pct = float(tsmc_prof.get("pct", 0.0))
-
-        if breadth_pct is None:
-            rankings = self.rank_sectors()
-            if rankings:
-                breadth_pct = sum(r.get("breadth_pct", 50.0) for r in rankings) / len(rankings)
-            else:
-                breadth_pct = None
-
-        if breadth_pct is None:
-            return {
-                "is_squeeze": False,
-                "squeeze_level": "DATA_UNAVAILABLE",
-                "penalty_multiplier": 1.0,
-                "tsmc_pct": tsmc_pct,
-                "breadth_pct": None,
-                "warning_msg": "[資訊不足] 無法取得板塊擴散度，拉積盤模型標記為 DATA_UNAVAILABLE"
-            }
-
-        if tsmc_pct >= 3.0 and breadth_pct <= 30.0:
-            is_squeeze = True
-            squeeze_level = 'EXTREME_SQUEEZE'
-            penalty_multiplier = 0.50
-            warning_msg = f"[警報] 極端假拉積掩護出貨警報 (台積電 {tsmc_pct:+.2f}% 獨強 ｜ 全市場多頭擴散度僅 {breadth_pct:.1f}% <= 30%)"
-        elif tsmc_pct >= 1.5 and breadth_pct < 40.0:
-            is_squeeze = True
-            squeeze_level = 'MODERATE_SQUEEZE'
-            penalty_multiplier = 0.75
-            warning_msg = f"[注意] 拉積盤掩護出貨背離警戒 (台積電 {tsmc_pct:+.2f}% 獨強 ｜ 全市場多頭擴散度僅 {breadth_pct:.1f}% < 40%)"
+    def detect_index_squeeze_divergence(self, tsmc_pct=None, breadth_pct=None, target_date=None) -> dict:
+        """Compare a single return to a cross-section of distinct stocks on one date."""
+        if tsmc_pct is None or breadth_pct is None:
+            quotes = self._get_cached_stock_stats()
+            if not target_date or self.quote_date == target_date:
+                if tsmc_pct is None:
+                    tsmc_pct = quotes.get("2330", {}).get("pct")
+                if breadth_pct is None:
+                    observations = [row["pct"] for c, row in quotes.items()
+                                    if c in self.official_sectors and row["pct"] is not None]
+                    if len(observations) > 1:
+                        breadth_pct = 100 * sum(v > 0 for v in observations) / len(observations)
+        ret, breadth = _num(tsmc_pct), _num(breadth_pct)
+        if ret is None or breadth is None or not 0 <= breadth <= 100:
+            level, multiplier, warning = "DATA_UNAVAILABLE", 1., "缺少同日台積電報酬或上漲家數占比"
+        elif ret >= 3 and breadth <= 30:
+            level, multiplier, warning = "EXTREME_SQUEEZE", .5, "台積電漲幅達 3%，上漲占比不超過 30%"
+        elif ret >= 1.5 and breadth < 40:
+            level, multiplier, warning = "MODERATE_SQUEEZE", .75, "台積電漲幅達 1.5%，上漲占比低於 40%"
         else:
-            is_squeeze = False
-            squeeze_level = 'NORMAL'
-            penalty_multiplier = 1.0
-            warning_msg = ""
+            level, multiplier, warning = "NORMAL", 1., ""
+        return {"is_squeeze": level.endswith("_SQUEEZE"), "squeeze_level": level,
+                "penalty_multiplier": multiplier, "tsmc_pct": ret, "breadth_pct": breadth, "warning_msg": warning}
 
-        return {
-            "is_squeeze": is_squeeze,
-            "squeeze_level": squeeze_level,
-            "penalty_multiplier": penalty_multiplier,
-            "tsmc_pct": tsmc_pct,
-            "breadth_pct": round(breadth_pct, 1),
-            "warning_msg": warning_msg
-        }
 
 def detect_index_squeeze_divergence(tsmc_pct: float = None, breadth_pct: float = None, target_date: str = None) -> dict:
     """模組級捷徑函式：調用 SectorEngine 檢測拉積盤背離"""
