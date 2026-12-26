@@ -40,17 +40,20 @@ def _arbitrate_card(card):
     最後一道安全網 (作廢/破位/觀望/OFI毒性/監理排雷 → 把 entry_range/stop_loss/take_profit/
     staged_entry/rr_* 全部設 None), 但實測全庫零呼叫端 → 從未被執行過。此處接上。
 
-    回傳: 遮蔽後的 card (若被遮蔽則 raw_data['execution_masked']=True); 例外時原樣回傳,
-    仲裁層故障不得反向阻擋正常訊號 (fail-open 僅限於「仲裁器本身掛掉」)。
+    風險檢查失敗時僅保留觀察資料。
     """
     if card is None:
         return None
     try:
         from core.sanity_arbitration import SanityArbitrationGateway
         return SanityArbitrationGateway.arbitrate(card)
-    except Exception as e:
-        print(f"  [警告] 仲裁閘未執行 ({e}) — 本層不得阻擋, 交由各層自身閘門把關")
-        return card
+    except Exception as exc:
+        from core.decision_policy import mask_execution
+        card.action = "觀望"
+        card.verdict = f"風險檢查失敗 ({type(exc).__name__})"
+        masked = mask_execution(card)
+        masked.raw_data["plan_status"] = "BLOCKED"
+        return masked
 
 pwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 

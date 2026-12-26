@@ -678,9 +678,15 @@ class InstitutionalFunnelScreener:
         defensive_candidates: List[FunnelCandidate] = []
         lowbase_candidates: List[FunnelCandidate] = []  # 低基期反轉觀察軌 (不占常規名額)
 
+        from core.decision_policy import entry_blocked
+
         for c in actionable_setups:
             card = c.decision_card
             if not card:
+                continue
+            if entry_blocked(card):
+                c.track_type = "INVALIDATED"
+                c.tier_tag = "T4_VOID"
                 continue
 
             # 低基期反轉觀察軌: 僅標記輸出，絕不參與 ACTIVE/DEFENSIVE 常規名額競爭

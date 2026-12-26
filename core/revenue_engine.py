@@ -224,6 +224,7 @@ class RevenueEngine:
 
     def analyze_revenue(
         self, code: str, name: str = "", price_change_10d: Optional[float] = None,
+        *, as_of_date: Optional[str] = None,
     ) -> RevenueAnalysisResult:
         """綜合診斷月營收動能、前瞻 EPS 預估與評等"""
         if not name:
@@ -232,7 +233,7 @@ class RevenueEngine:
                 name = DataProvider.get_stock_name(code) or ""
             except Exception:
                 name = ""
-        as_of_date = report_date(self.data_dir)
+        as_of_date = report_date(self.data_dir, as_of_date)
         series = normalize_series(self.fetch_revenue_series(code), as_of_date)
         latest = series[-1] if series else {}
         month = latest.get("ym")

@@ -22,10 +22,14 @@ class SanityArbitrationGateway:
         if card is None:
             return None
 
+        from core.decision_policy import entry_blocked, mask_execution
+        if entry_blocked(card):
+            return mask_execution(card)
+
         price = getattr(card, 'price', 0.0) or 0.0
         tp = getattr(card, 'take_profit', None)
         entry_range = getattr(card, 'entry_range', None)
-        raw_data = getattr(card, 'raw_data', {}) or {}
+        raw_data = card.raw_data = getattr(card, 'raw_data', None) or {}
         lifecycle = raw_data.get('lifecycle', {}) or {}
 
         # ── 1. 生命週期作廢狀態仲裁 (SURGE_VOID / BROKEN / EXPIRED) ──
@@ -41,20 +45,20 @@ class SanityArbitrationGateway:
         # OFI/VPIN 訂單流毒性硬否決 (funnel_screener.py:547 同義, 此處補為可執行遮蔽)
         tox = getattr(card, 'order_flow_toxicity', None) or raw_data.get('order_flow_toxicity')
         tox_void = bool(isinstance(tox, dict) and tox.get('is_flow_veto_triggered'))
-        # 監理排雷: 處置股 / 注意股不得開立新倉
         reg_void = False
-        try:
-            from core.regulatory_guardrail import check_regulatory_risk
-            _code = str(getattr(card, 'symbol', '') or '').split()[0]
-            _reg = check_regulatory_risk(_code) if _code else None
-            if isinstance(_reg, dict):
-                reg_void = bool(_reg.get('is_disqualified')) or (
-                    str(_reg.get('status', '')).upper() == 'DISPOSITION')
-        except Exception:
-            reg_void = False
+        market = getattr(card, "market", None)
+        if getattr(market, "value", market) == "TW_STOCK" or market is None:
+            try:
+                from core.regulatory_guardrail import check_regulatory_risk
+                code = card.symbol.split()[0]
+                result = check_regulatory_risk(code, as_of_date=raw_data.get("data_date"))
+                reg_void = result.get("status") not in ("OK", "NORMAL", "UNRESTRICTED") or result.get("is_disqualified")
+            except Exception:
+                reg_void = True
 
         is_void = (
             life_state in ('EXPIRED_TARGET_HIT', 'EXPIRED_STRUCTURE_BROKEN', 'EXPIRED_TIME_DECAY')
+            or life_state == "DATE_MISMATCH"
             or 'BROKEN' in str(life_state)
             or keyword_void
             or tox_void
@@ -65,31 +69,15 @@ class SanityArbitrationGateway:
             if tox_void:
                 reason = str((tox or {}).get('veto_reason') or '訂單流毒性熔斷')
             elif reg_void:
-                reason = '監理排雷 (處置/注意股)'
+                reason = '法規狀態受限或不可用'
             else:
                 reason = lifecycle.get('cancellation_reason', '') or lifecycle.get('directive', '')
-            directive = lifecycle.get('directive', '')
-            raw_data['plan_status'] = 'VOID_CANCELLED'
-            
-            # 若原始 verdict 或 action 仍為買進，強制加入作廢標記
-            if hasattr(card, 'verdict') and "作廢" not in card.verdict:
-                card.verdict = f"[信號作廢] {card.verdict} (原因: {reason or directive})"
-            if hasattr(card, 'action') and "作廢" not in card.action:
-                card.action = f"計畫作廢 (觀望) ｜ {card.action}"
+            raw_data["plan_status"] = "VOID_CANCELLED"
+            card.action = "計畫作廢（觀望）"
+            card.verdict = f"本筆不提供進場計畫。{reason or '未通過風險檢查'}"
+            raw_data["masked_notice"] = card.verdict
+            return mask_execution(card)
 
-            # 執行物理點位遮蔽 (Fail-Closed 絕對安全防護，杜絕可執行點位外洩)
-            card.entry_range = None
-            card.stop_loss = None
-            card.take_profit = None
-            card.staged_entry = None
-            card.rr_ratio = None
-            card.rr_limit = None
-            card.rr_market = None
-            card.position_advice = "【禁止開倉下單】信號已失效，交易點位已安全遮蔽"
-            raw_data['execution_masked'] = True
-            raw_data['masked_notice'] = "│ 【執行指示】 信號已作廢/結構破位 — 交易點位已安全遮蔽 (禁止開倉下單) │"
-
-        # ── 2. 價格邏輯與階梯出場自洽性仲裁 ──
         staged_exit = raw_data.get('staged_exit', {})
         if staged_exit and isinstance(staged_exit, dict) and staged_exit.get('enabled'):
             t1 = staged_exit.get('tier1_1r', {})

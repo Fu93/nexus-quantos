@@ -105,9 +105,14 @@ def _card_signal(card: dict) -> dict:
         return None
 
     plan = str(raw.get("plan_status") or dc.get("plan_status") or "")
-    direction = _card_direction(str(dc.get("action") or ""), plan)
+    from core.decision_policy import entry_blocked
+    from types import SimpleNamespace
+    explicit_hold = entry_blocked(SimpleNamespace(raw_data=raw, plan_status=plan))
+    direction = "NEUTRAL" if explicit_hold else _card_direction(str(dc.get("action") or ""), plan)
     confidence = _finite_float_or_none(dc.get("confidence"))
-    fund = dimension("基本面")
+    evidence = raw.get("evidence") or {}
+    scores = evidence.get("scores") or {}
+    fund = _finite_float_or_none(scores.get("fundamental")) if scores else dimension("基本面")
     valuation = dimension("Valuation")
     st = _finite_float_or_none(dc.get("supertrend_dir", raw.get("supertrend_dir")))
     price = _finite_float_or_none(card.get("close"))
@@ -128,9 +133,11 @@ def _card_signal(card: dict) -> dict:
             "fund_score": fund,
             "supertrend_dir": int(st) if st in (-1, 0, 1) else None,
             "ml_enhanced": bool(ml) if ml in (0, 1) else None,
-            "tech_score": dimension("技術"),
+            "tech_score": _finite_float_or_none(scores.get("technicals")) if scores else dimension("技術"),
+            "observed_weight": _finite_float_or_none(evidence.get("observed_weight")),
+            "gate_reasons": (raw.get("plan") or {}).get("reasons", []) if isinstance(raw.get("plan"), dict) else [],
             "regime_label": raw.get("regime_label"),
-            "regime_multiplier": _finite_float_or_none(raw.get("regime_multiplier")),
+            "regime_multiplier": 0.0 if explicit_hold else _finite_float_or_none(raw.get("regime_multiplier")),
             "plan_status": plan or None,
             "engine_health": raw.get("engine_health") or {},
             "data_status": raw.get("data_status") or {},

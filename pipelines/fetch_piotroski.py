@@ -35,7 +35,7 @@ def _token():
             pass
     return os.environ.get('FINMIND_TOKEN','')
 
-TOKEN = _token()
+TOKEN = "" if os.getenv("QUANTOS_FROZEN_DEMO") == "1" else _token()
 
 def _finmind(ds, code, start="2018-01-01", retries=2):
     url = ('https://api.finmindtrade.com/api/v4/data?dataset=%s&data_id=%s&start_date=%s&token=%s' % (ds, code, start, TOKEN))
@@ -74,6 +74,8 @@ def get_fscore(code, use_cache=True):
         except Exception:
             pass
 
+    if os.getenv("QUANTOS_FROZEN_DEMO") == "1":
+        return []
     fin = _finmind("TaiwanStockFinancialStatements", clean_code)
     bal = _finmind("TaiwanStockBalanceSheet", clean_code)
     cf = _finmind("TaiwanStockCashFlowsStatement", clean_code)

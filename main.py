@@ -207,7 +207,7 @@ def cmd_analyze(args):
 
     session_header = f" | {card.session_tag}" if card.session_tag else ""
     safe_print(f"標的: {card.symbol} | 現價: {card.price:.2f}{session_header} | 市場狀態: {card.regime.value}")
-    safe_print(f"綜合結構分: {card.confidence:.1f}/100 [結構審計參考值] | 建議動作: 【{card.action}】")
+    safe_print(f"研究分數 {card.confidence:.1f}/100  |  狀態【{card.action}】")
     safe_print("  [注意] 系統定位宣告: 本指標為多維結構完整度與背離風險審計，未經統計勝率實證，非漲跌保證，僅供決策排雷參考。")
 
     # 宏觀天平與管制風控橫幅 (Macro Balance & Regulatory Guardrail Status)
@@ -223,13 +223,12 @@ def cmd_analyze(args):
         breadth = rd.get('market_breadth')
         macro = rd.get('taifex_macro')
         status_parts = []
-        if breadth:
-            status_parts.append(f"全市場騰落: {breadth.get('adr_pct', 50):.1f}% ({breadth.get('breadth_regime')})")
-            if breadth.get('is_tsmc_camouflage'):
-                status_parts.append("[警報]拉積盤掩護出貨警報")
-        if macro:
-            status_parts.append(f"外資台指期淨未平倉: {macro.get('foreign_tx_net_oi', 0):+}口")
-            status_parts.append(f"選擇權P/C: {macro.get('pc_ratio', 100):.1f}%")
+        if breadth and breadth.get("adr_pct") is not None:
+            status_parts.append(f"{breadth.get('date')} 上漲占比 {breadth['adr_pct']:.1f}%")
+        if macro and macro.get("foreign_tx_net_oi") is not None:
+            status_parts.append(f"{macro.get('date')} 外資台指期淨未平倉 {macro['foreign_tx_net_oi']:+} 口")
+        if macro and macro.get("pc_ratio") is not None:
+            status_parts.append(f"選擇權 P/C {macro['pc_ratio']:.1f}%")
         if status_parts:
             safe_print(f"  [宏觀] 【大盤寬度與期權宏觀】" + " ｜ ".join(status_parts))
 
@@ -262,7 +261,8 @@ def cmd_analyze(args):
     safe_print("-" * 65)
     safe_print("【多維度分析報告】")
     for dim in card.dimensions:
-        safe_print(f"  • {dim['name']} [{dim['score']}分]: {dim['desc']}")
+        score_label = f"{dim['score']} 分" if isinstance(dim["score"], (float, int)) else "未計分"
+        safe_print(f"  • {dim['name']} [{score_label}] {dim['desc']}")
     safe_print("-" * 65)
     safe_print("【實戰交易計畫與風控管理】")
     if card.raw_data and card.raw_data.get('plan_status'):
@@ -277,7 +277,7 @@ def cmd_analyze(args):
         if sg and sg.get('desc'):
             safe_print(f"    ↳ 微觀防守特性: {sg['desc']}")
     else:
-        safe_print(f"  • 交易執行指示 : [信號作廢/結構破位] 交易點位已安全遮蔽 (禁止開倉掛單)")
+        safe_print("  • 未提供可執行的模擬交易計畫。")
 
     if card.staged_entry and "作廢" not in getattr(card, 'action', ''):
         if card.staged_entry.get('enabled'):
@@ -312,12 +312,8 @@ def cmd_analyze(args):
         rr_lim_str = f"{card.rr_limit:.2f} : 1" if card.rr_limit else "N/A"
         rr_mkt_str = f"{card.rr_market:.2f} : 1" if card.rr_market else "N/A"
         safe_print(f"  • 雙軌真實淨盈虧比 : 回踩限價淨 RR [{rr_lim_str}] vs 現價市價淨 RR [{rr_mkt_str}] (已扣除雙向手續費+證交稅+滑價)")
-        if card.rr_market and card.rr_market < 1.0:
-            safe_print(f"    ↳ 戰術指引: [警示] 現價市價淨盈虧比已被摩擦成本吞噬 ({rr_mkt_str})，期望值為負，嚴禁現價市價開倉！請於回踩防守區分筆掛單 (淨 RR 升至 {rr_lim_str})。")
-        elif card.rr_market and card.rr_market < 1.3:
-            safe_print(f"    ↳ 戰術指引: [注意] 現價追高淨盈虧比狹窄 ({rr_mkt_str})，請耐心掛單於回踩區間，回踩後淨 RR 大幅升至 {rr_lim_str}")
+        safe_print("    ↳ 比率按假設成交價計算，未估計勝率與期望報酬。")
 
-    # 雙軌階梯出場與時間停損引擎 (Scaling Out & Time Stop)
     if card.raw_data and card.raw_data.get('staged_exit_str'):
         safe_print(f"  • 雙軌階梯出場指引 : {card.raw_data['staged_exit_str']}")
 
@@ -330,58 +326,49 @@ def cmd_analyze(args):
         safe_print("  • 訊號失效條件 (Invalidation Rules):")
         for rule in card.raw_data['invalidation_rules']:
             safe_print(f"    ↳ {rule}")
-    safe_print("  • 事後走勢審計 : 已自動存證至預測帳本 | 支援隨時執行 'python main.py audit' 檢驗歷史預測真實後續走勢")
 
     safe_print("=" * 65)
 
     # ── 自動登錄事後回饋帳本 (Empirical Ledger: 建立預測與結果之閉環) ──
-    try:
-        from core.empirical_tracker import EmpiricalTracker
-        tracker = EmpiricalTracker()
-        tracker.record_prediction(
-            symbol=card.symbol,
-            price=card.price,
-            confidence=card.confidence,
-            action=card.action,
-            base_score=card.raw_data.get('base_score', card.confidence) if card.raw_data else card.confidence,
-            penalties=card.raw_data.get('penalties', []) if card.raw_data else [],
-            plan_status=card.raw_data.get('plan_status', '') if card.raw_data else '',
-            entry_range=card.entry_range,
-            stop_loss=card.stop_loss,
-            take_profit=card.take_profit,
-            rr_ratio=card.rr_ratio
-        )
-    except Exception as e:
-        # 回饋帳本登錄失敗不中斷主流程，但必須留下線索 (預測閉環斷鏈將影響後續校準)
-        print(f"[注意] 事後回饋帳本登錄失敗: {e}")
+    from core.decision_policy import entry_blocked
+    blocked = entry_blocked(card)
+    if not blocked and os.getenv("QUANTOS_FROZEN_DEMO") != "1":
+        try:
+            from core.empirical_tracker import EmpiricalTracker
+            tracker = EmpiricalTracker()
+            tracker.record_prediction(
+                symbol=card.symbol,
+                price=card.price,
+                confidence=card.confidence,
+                action=card.action,
+                base_score=card.raw_data.get('base_score', card.confidence) if card.raw_data else card.confidence,
+                penalties=card.raw_data.get('penalties', []) if card.raw_data else [],
+                plan_status=card.raw_data.get('plan_status', '') if card.raw_data else '',
+                entry_range=card.entry_range,
+                stop_loss=card.stop_loss,
+                take_profit=card.take_profit,
+                rr_ratio=card.rr_ratio
+            )
+        except Exception as e:
+            # 回饋帳本登錄失敗不中斷主流程，但必須留下線索 (預測閉環斷鏈將影響後續校準)
+            print(f"[注意] 事後回饋帳本登錄失敗: {e}")
 
-    # ── 診斷結果匯出與儀表板隔離機制 ──
+        # ── 診斷結果匯出與儀表板隔離機制 ──
     if market == MarketType.TW_STOCK:
         try:
-            from core.data_provider import DataProvider
-            kline = DataProvider.get_kline(code, days=10)
-            stk_name = kline.name if (kline and getattr(kline, 'name', '')) else code
-            if kline and getattr(kline, 'board', ''):
-                stk_board = kline.board
-            else:
-                # 2026-09-29 修復(debug-deep9): 板別猜測統一走權威 registry(舊硬編清單
-                #   漏 6415/6409/6669/6533, 且把 2317(實為上市)誤列為需特判)
-                from core.board_registry import guess_board
-                stk_board = guess_board(code)
+            raw = card.raw_data or {}
+            plan = raw.get("plan") or {}
+            name = raw.get("stock_name") or card.symbol.partition(" ")[2]
             single_export = [{
-                "code": code,
-                "name": stk_name,
-                "symbol": f"{code} {stk_name}".strip(),
-                "board": stk_board,
-                "close": card.price,
-                "alpha_score": card.confidence,
-                "track_type": "ACTIVE" if "ON-HOLD" not in (card.raw_data.get('plan_status', '') if card.raw_data else '') else "DEFENSIVE",
-                "portfolio_weight_pct": 100.0,
-                "data_date": card.raw_data.get('latest_date', '') if card.raw_data else '',
-                "decision_card": card.to_dict()
+                "code": code, "name": name, "symbol": card.symbol, "board": raw.get("board"),
+                "close": card.price, "alpha_score": card.confidence,
+                "track_type": plan.get("status") or ("ON-HOLD" if blocked else "RESEARCH"),
+                "portfolio_weight_pct": 0.0 if blocked else None,
+                "max_allocation_pct": plan.get("max_allocation_pct"),
+                "data_date": raw.get("data_date") or raw.get("latest_date"),
+                "decision_card": card.to_dict(),
             }]
-            
-            # 單檔診斷專屬檔案 (始終輸出，不污染全市場掃描清單)
+
             inspect_out_p = os.path.join(PWD, "reports", f"inspected_{code}.json")
             os.makedirs(os.path.dirname(inspect_out_p), exist_ok=True)
             with open(inspect_out_p, "w", encoding="utf-8") as f:
@@ -426,7 +413,7 @@ def cmd_analyze(args):
         except Exception as e_dash:
             safe_print(f"  • [WARN] 診斷結果存檔異常: {e_dash}")
 
-    if args.notify:
+    if getattr(args, "notify", False):
         try:
             import crypto_futures as cf
             extra_notes = []

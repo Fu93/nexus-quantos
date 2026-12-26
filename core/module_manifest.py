@@ -212,6 +212,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "twse_tmp_parser",
         "tw_mandatory_recall_engine",
         "unified_engine",
+        "decision_policy",
         "valuation_calibration",
         "valuation_tracker",
         "whales_screener",

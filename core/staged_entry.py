@@ -50,6 +50,14 @@ def apply_staged_entry(card: Any, engine: Any = None) -> Any:
     if card is None:
         return card
 
+    from core.decision_policy import entry_blocked, mask_execution
+    if entry_blocked(card):
+        return mask_execution(card)
+    # The current unified model has already checked every tier after costs.
+    # Do not attach independent, unbudgeted ladders to a signed-off plan.
+    if (getattr(card, "raw_data", None) or {}).get("plan") is not None:
+        return card
+
     direction_value = getattr(getattr(card, "direction", None), "value", getattr(card, "direction", ""))
     action_text = str(getattr(card, "action", "")).upper()
     is_short = str(direction_value).upper() == "SHORT" or any(
