@@ -21,7 +21,7 @@ import json
 import tempfile
 from typing import Dict, Any, List, Optional
 from datetime import datetime
-from core.db_helper import get_db_connection
+from core.db_helper import db_session
 
 if sys.platform == "win32":
     try:
@@ -84,11 +84,11 @@ class AnalystConsensusEngine:
         if not os.path.exists(MARKET_DB_FILE):
             return res
         try:
-            conn = get_db_connection(MARKET_DB_FILE)
-            cur = conn.cursor()
-            cur.execute("SELECT pe, pb, yield, inst_total FROM market WHERE code = ? LIMIT 1;", (str(symbol).strip(),))
-            row = cur.fetchone()
-            conn.close()
+            with db_session(MARKET_DB_FILE, readonly=True) as conn:
+                row = conn.execute(
+                    "SELECT pe, pb, yield, inst_total FROM market WHERE code = ? LIMIT 1",
+                    (str(symbol).strip(),),
+                ).fetchone()
             if row:
                 res["pe"] = float(row[0]) if row[0] is not None else None
                 res["pb"] = float(row[1]) if row[1] is not None else None

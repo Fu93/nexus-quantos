@@ -13,7 +13,7 @@ import sqlite3
 import urllib.request
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple, Any
-from core.db_helper import get_db_connection
+from core.db_helper import db_session, get_db_connection
 from core.market_time import market_now
 
 DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "institutional.db")
@@ -377,29 +377,28 @@ def sync_taifex_macro(db_path: str = DB_PATH) -> int:
 def get_latest_taifex_macro(db_path: str = DB_PATH, target_date: Optional[str] = None) -> Optional[Dict[str, Any]]:
     if not os.path.exists(db_path):
         return None
-    conn = get_db_connection(db_path)
-    cursor = conn.cursor()
-    if target_date is not None:
-        cursor.execute("""
-            SELECT date, foreign_tx_net_oi, foreign_tx_long_oi, foreign_tx_short_oi, foreign_tx_daily_diff,
-                   foreign_mtx_net_oi, itrust_tx_net_oi, dealer_tx_net_oi,
-                   pc_ratio, put_oi, call_oi, macro_bias, macro_risk_multiplier
-            FROM taifex_macro_daily
-            WHERE date <= ?
-            ORDER BY date DESC
-            LIMIT 1
-        """, (target_date,))
-    else:
-        cursor.execute("""
-            SELECT date, foreign_tx_net_oi, foreign_tx_long_oi, foreign_tx_short_oi, foreign_tx_daily_diff,
-                   foreign_mtx_net_oi, itrust_tx_net_oi, dealer_tx_net_oi,
-                   pc_ratio, put_oi, call_oi, macro_bias, macro_risk_multiplier
-            FROM taifex_macro_daily
-            ORDER BY date DESC
-            LIMIT 1
-        """)
-    row = cursor.fetchone()
-    conn.close()
+    with db_session(db_path, readonly=True) as conn:
+        cursor = conn.cursor()
+        if target_date is not None:
+            cursor.execute("""
+                SELECT date, foreign_tx_net_oi, foreign_tx_long_oi, foreign_tx_short_oi, foreign_tx_daily_diff,
+                       foreign_mtx_net_oi, itrust_tx_net_oi, dealer_tx_net_oi,
+                       pc_ratio, put_oi, call_oi, macro_bias, macro_risk_multiplier
+                FROM taifex_macro_daily
+                WHERE date <= ?
+                ORDER BY date DESC
+                LIMIT 1
+            """, (target_date,))
+        else:
+            cursor.execute("""
+                SELECT date, foreign_tx_net_oi, foreign_tx_long_oi, foreign_tx_short_oi, foreign_tx_daily_diff,
+                       foreign_mtx_net_oi, itrust_tx_net_oi, dealer_tx_net_oi,
+                       pc_ratio, put_oi, call_oi, macro_bias, macro_risk_multiplier
+                FROM taifex_macro_daily
+                ORDER BY date DESC
+                LIMIT 1
+            """)
+        row = cursor.fetchone()
     if not row:
         return None
         

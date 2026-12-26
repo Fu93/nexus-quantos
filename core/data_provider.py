@@ -698,13 +698,12 @@ class UnifiedDataProvider:
         market_db = os.path.join(DATA_DIR, "market_data.db")
         if os.path.exists(market_db):
             try:
-                from core.db_helper import get_db_connection
-                con = get_db_connection(market_db)
-                cur = con.cursor()
+                from core.db_helper import db_session
                 clean_c = str(code).replace(".TWO", "").replace(".TW", "").strip()
-                cur.execute("SELECT pe, yield, pb FROM market WHERE code = ? LIMIT 1", (clean_c,))
-                row = cur.fetchone()
-                con.close()
+                with db_session(market_db, readonly=True) as con:
+                    row = con.execute(
+                        "SELECT pe, yield, pb FROM market WHERE code = ? LIMIT 1", (clean_c,)
+                    ).fetchone()
                 if row:
                     pe_val, y_val, pb_val = row
                     if pe_val is not None and float(pe_val) > 0:

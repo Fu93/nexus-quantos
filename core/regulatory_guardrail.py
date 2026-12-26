@@ -12,7 +12,7 @@ import urllib.request
 import ssl
 from datetime import datetime, date
 from typing import Dict, List, Optional, Tuple, Any, Union
-from core.db_helper import get_db_connection
+from core.db_helper import db_session, get_db_connection
 
 DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "institutional.db")
 
@@ -299,47 +299,46 @@ def check_regulatory_risk(
             'is_disqualified': True,
         }
 
-    conn = get_db_connection(db_path)
-    cursor = conn.cursor()
+    with db_session(db_path, readonly=True) as conn:
+        cursor = conn.cursor()
 
-    if as_of_date is not None:
-        if isinstance(as_of_date, datetime):
-            eval_date = as_of_date.date()
-            as_of_str = eval_date.strftime("%Y-%m-%d")
-        elif isinstance(as_of_date, date):
-            eval_date = as_of_date
-            as_of_str = eval_date.strftime("%Y-%m-%d")
-        else:
-            raw_str = str(as_of_date).strip().replace("/", "-")
-            if len(raw_str) == 8 and raw_str.isdigit():
-                as_of_str = f"{raw_str[:4]}-{raw_str[4:6]}-{raw_str[6:]}"
-            else:
-                as_of_str = raw_str[:10]
-            try:
-                eval_date = datetime.strptime(as_of_str, "%Y-%m-%d").date()
-            except (ValueError, TypeError):
-                eval_date = date.today()
+        if as_of_date is not None:
+            if isinstance(as_of_date, datetime):
+                eval_date = as_of_date.date()
                 as_of_str = eval_date.strftime("%Y-%m-%d")
+            elif isinstance(as_of_date, date):
+                eval_date = as_of_date
+                as_of_str = eval_date.strftime("%Y-%m-%d")
+            else:
+                raw_str = str(as_of_date).strip().replace("/", "-")
+                if len(raw_str) == 8 and raw_str.isdigit():
+                    as_of_str = f"{raw_str[:4]}-{raw_str[4:6]}-{raw_str[6:]}"
+                else:
+                    as_of_str = raw_str[:10]
+                try:
+                    eval_date = datetime.strptime(as_of_str, "%Y-%m-%d").date()
+                except (ValueError, TypeError):
+                    eval_date = date.today()
+                    as_of_str = eval_date.strftime("%Y-%m-%d")
 
-        cursor.execute("""
-            SELECT status, disposition_type, period, reason, date
-            FROM regulatory_status
-            WHERE stock_id = ? AND date <= ?
-            ORDER BY date DESC
-            LIMIT 1
-        """, (clean_id, as_of_str))
-    else:
-        eval_date = date.today()
-        cursor.execute("""
-            SELECT status, disposition_type, period, reason, date
-            FROM regulatory_status
-            WHERE stock_id = ?
-            ORDER BY date DESC
-            LIMIT 1
-        """, (clean_id,))
+            cursor.execute("""
+                SELECT status, disposition_type, period, reason, date
+                FROM regulatory_status
+                WHERE stock_id = ? AND date <= ?
+                ORDER BY date DESC
+                LIMIT 1
+            """, (clean_id, as_of_str))
+        else:
+            eval_date = date.today()
+            cursor.execute("""
+                SELECT status, disposition_type, period, reason, date
+                FROM regulatory_status
+                WHERE stock_id = ?
+                ORDER BY date DESC
+                LIMIT 1
+            """, (clean_id,))
 
-    row = cursor.fetchone()
-    conn.close()
+        row = cursor.fetchone()
 
     if not row:
         return {
