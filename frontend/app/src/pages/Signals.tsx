@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import DemoPath from '../components/DemoPath';
+import DecisionReview from '../components/DecisionReview';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useData, useTrustState } from '../store/DataProvider';
 import { useLocale } from '../i18n/useLocale';
@@ -286,6 +287,7 @@ export default function Signals() {
 
   useEffect(() => {
     let mounted = true;
+    if (demoMode.isDemo) return;
     api.macdCandidatesEnvelope('SIGNAL_PENDING')
       .then((res) => {
         if (!mounted) return;
@@ -303,7 +305,14 @@ export default function Signals() {
       })
       .catch(() => {});
     return () => { mounted = false; };
-  }, []);
+  }, [demoMode.isDemo]);
+
+  const report = data.performance;
+  if (demoMode.isDemo && report?.review && report.run_id && signals?.length === 0 &&
+      !scanUnavailable && !signalsFailed && !data.failedEndpoints.includes('performance') &&
+      report.review.sessions.at(-1)?.date === meta?.scan_date) {
+    return <DecisionReview key={report.run_id} review={report.review} run={report.run_id} />;
+  }
 
   return (
     <div className="view">

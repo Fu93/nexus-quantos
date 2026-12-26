@@ -5,6 +5,7 @@ import { useData, useRealtimeMarket, useTrustState } from '../store/DataProvider
 import { api } from '../api/client';
 import type { OmsAuditJournalData } from '../api/types';
 import DemoPath from '../components/DemoPath';
+import { FlatPeriod } from '../components/DecisionReview';
 import { downloadCsv } from '../api/ledger';
 import { equityCsv, equityWindow, flatSince } from '../api/equity';
 import CountUp from '../components/CountUp';
@@ -109,6 +110,8 @@ export default function Overview() {
   const dm = data.factors?.decay_monitor;
   const loading = !data.overview;
   const latestRun = data.pipelineRuns && data.pipelineRuns.length > 0 ? data.pipelineRuns[0] : null;
+  const review = demoMode.isDemo ? data.performance?.review : undefined;
+  const scan = review?.sessions.at(-1);
 
   const curve = useMemo(() => {
     const performance = data.performance;
@@ -122,6 +125,7 @@ export default function Overview() {
   };
 
   const latestPoint = curve.length > 0 ? curve[curve.length - 1] : null;
+  const flatStart = flatSince(curve);
   const stratNavPct = latestPoint?.strategy != null ? latestPoint.strategy : null;
   const bmPct = latestPoint?.benchmark != null ? latestPoint.benchmark : null;
   const excessReturn =
@@ -134,7 +138,6 @@ export default function Overview() {
     const hasStrat = curve.some((c) => c.strategy !== null && c.strategy !== undefined);
     const strategies = hasStrat ? curve.map((c) => (c.strategy != null ? c.strategy : null)) : [];
 
-    const flatStart = flatSince(curve);
     const bmName = t('TAIEX 累積報酬', 'TAIEX return');
     const stName = t('策略逐日淨值', 'Marked-to-market NAV');
     const flatLabel = t('收盤空倉', 'No positions at close');
@@ -258,7 +261,7 @@ export default function Overview() {
       },
       series,
     };
-  }, [curve, colors, theme, t]);
+  }, [curve, colors, theme, t, flatStart]);
 
   const drawdown = useMemo(() => {
     let peak = 1;
@@ -273,7 +276,7 @@ export default function Overview() {
   }, [curve]);
 
   const sizeFactor =
-    data.stratHealth?.has_closed_data ? (data.stratHealth.position_size_factor ?? 1) : null;
+    data.stratHealth?.has_closed_data ? (data.stratHealth.position_size_factor ?? null) : null;
   const netExposure =
     exposure != null && sizeFactor != null
       ? Math.round(exposure * sizeFactor)
@@ -398,6 +401,9 @@ export default function Overview() {
               <button type="button" onClick={exportCurve}>{t('匯出逐日 CSV', 'Export daily CSV')} ↓</button>
             </div>
           )}
+          {demoMode.isDemo && flatStart && latestPoint && data.performance?.review && (
+            <FlatPeriod review={data.performance.review} start={flatStart} end={latestPoint.date} />
+          )}
         </section>
 
         {/* 2. Clean Tabular T+1 Execution Ledger (Side·Horizon + Split Entry/Exit + Inline Return Bar) */}
@@ -406,7 +412,7 @@ export default function Overview() {
             <div>
               <h2>{demoMode.isDemo ? t('歷史回測交易', 'Historical backtest trades') : t('近期交易紀錄', 'Recent trades')}</h2>
               <p className="hairline-sub">
-                {t('嚴格 T+1 開盤成交與保守止損優先對帳', 'Strict T+1 open fills with conservative SL-first reconciliation')}
+                {t('次一交易日開盤成交，停損與停利同日觸發時先計停損', 'Next-session open fills. Stops take priority when both levels are hit.')}
               </p>
             </div>
             <button type="button" className="text-link-btn" onClick={() => navigate('/execution')}>
@@ -529,7 +535,8 @@ export default function Overview() {
           <div className="infra-cell">
             <span className="k">{t('最近掃描管線', 'Latest Pipeline')}</span>
             <span className="v mono">
-              {latestRun ? `${latestRun.run_date} · ${latestRun.universe_size} syms` : '—'}
+              {review && scan ? `${scan.date} · ${scan.scanned_symbols} / ${review.universe_size}`
+                : latestRun ? `${latestRun.run_date} · ${latestRun.universe_size} syms` : '—'}
             </span>
           </div>
         </section>
@@ -553,14 +560,14 @@ export default function Overview() {
             </div>
             <span className="risk-eq-op" aria-hidden="true">×</span>
             <div className="risk-eq-cell">
-              <span className="risk-eq-k">{t('衰減係數', 'Decay')}</span>
+              <span className="risk-eq-k">{t('健康係數', 'Sizing')}</span>
               <span className="risk-eq-v" style={{ color: dm?.is_triggered ? 'var(--sys-alert)' : 'var(--text-bright)' }}>
                 {sizeFactor != null ? `${sizeFactor}x` : '—'}
               </span>
             </div>
             <span className="risk-eq-op" aria-hidden="true">=</span>
             <div className="risk-eq-cell is-net">
-              <span className="risk-eq-k">{t('淨曝險', 'Net Exp')}</span>
+              <span className="risk-eq-k">{t('調整上限', 'Adj. cap')}</span>
               <span className="risk-eq-v" style={{ color: netExposure === 0 ? 'var(--regime-defense)' : 'var(--brand)' }}>
                 {netExposure != null ? `${netExposure}%` : '—'}
               </span>
@@ -602,7 +609,10 @@ export default function Overview() {
               )}
             </span>
             {dm?.reason && (
-              <span className="risk-diag-reason">{localizeDecayReason(dm.reason, isEn)}</span>
+              <span className="risk-diag-reason">
+                {review && t('全週期合併參考 · ', 'All horizons · ')}{localizeDecayReason(dm.reason, isEn)}
+                {review && <div>{t('回測開倉依各週期分別檢查。', 'Backtest entries are checked per horizon.')}</div>}
+              </span>
             )}
           </div>
         </div>
@@ -667,20 +677,30 @@ export default function Overview() {
               )}
             </div>
           ) : (
-            <div className="empty-inline">{t('這次掃描沒有候選標的。', 'No candidates in this scan.')}</div>
+            <div className="empty-inline">
+              {review && scan && <div>{scan.date} · {t('具備行情', 'Eligible')} {scan.scanned_symbols} / {review.universe_size}</div>}
+              {t('這次掃描沒有候選標的。', 'No candidates in this scan.')}
+              {review && <button className="text-link-btn" type="button" onClick={() => navigate('/signals')}>
+                {t(`回看全期 ${review.decisions.length} 筆決策`, `Explore ${review.decisions.length} decisions`)} →
+              </button>}
+            </div>
           )}
         </div>
 
         {/* Rail Block 3: Live OMS SHA-256 Cryptographic Audit Integrity */}
         <div className="rail-section">
           <div className="rail-head">
-            <strong>{t('OMS SHA-256 稽核鏈', 'OMS Audit Integrity')}</strong>
+            <strong>{demoMode.isDemo ? t('獨立模擬帳戶', 'Separate paper account') : t('OMS SHA-256 稽核鏈', 'OMS Audit Integrity')}</strong>
             <button type="button" className="text-link-btn" onClick={() => navigate('/execution')}>
               {t('帳本', 'Journal')} <IconArrowUpRight size={11.5} />
             </button>
           </div>
 
-          {auditJournal ? (
+          {demoMode.isDemo && auditJournal?.total_events === 0 ? (
+            <div className="empty-inline">
+              {t('尚未送出模擬委託。練習交易不影響回測淨值，結束示範後會清除。', 'No paper orders yet. These trades are separate from backtest NAV and reset when the demo stops.')}
+            </div>
+          ) : auditJournal ? (
             <div className="audit-ledger-block">
               <div className="audit-status-row">
                 <span className={`badge ${auditJournal.chain_valid ? 'nominal' : 'alert'}`} style={{ gap: 4 }}>

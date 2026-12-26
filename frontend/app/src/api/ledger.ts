@@ -1,4 +1,4 @@
-import type { ExecutionRecord } from './types';
+import type { ExecutionRecord, HistoricalReview } from './types';
 
 /** Keep negative numeric values numeric. Treat all label cells as data. */
 export function csvCell(value: string | number | null | undefined) {
@@ -9,12 +9,25 @@ export function csvCell(value: string | number | null | undefined) {
 }
 
 export function executionCsv(records: ExecutionRecord[]) {
-  const header = 'run_id,symbol,signal_date,entry_date,exit_date,direction,quantity,entry_price,exit_price,pnl_net_twd,reason';
+  const header = 'run_id,symbol,signal_date,entry_date,exit_date,direction,quantity,entry_price,exit_price,pnl_net_twd,reason,charges_twd';
   const rows = records.map(r => [
     r.run_id, r.stock_id, r.signal_date, r.date, r.exit_date, r.direction,
-    r.quantity, r.price, r.exec_price, r.pnl_net, r.reason,
+    r.quantity, r.price, r.exec_price, r.pnl_net, r.reason, r.costs,
   ].map(csvCell).join(','));
   return [header, ...rows].join('\r\n') + '\r\n';
+}
+
+export function reviewCsv(review: HistoricalReview, table: 'decisions' | 'sessions', run: string) {
+  const rows = review[table];
+  if (!rows.length) return '';
+  const fields = Object.keys(rows[0]);
+  return [
+    ['run_id', ...fields].join(','),
+    ...rows.map((row) => {
+      const cells: Record<string, string | number | null> = row;
+      return [run, ...fields.map((key) => cells[key])].map(csvCell).join(',');
+    }),
+  ].join('\r\n') + '\r\n';
 }
 
 export function downloadCsv(filename: string, csv: string) {

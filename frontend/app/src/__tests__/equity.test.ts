@@ -28,4 +28,8 @@ describe('observed equity', () => {
     const parsed = PerformanceSchema.parse({ basis: 'backtest_mtm', equity_curve: sample });
     expect(parsed?.equity_curve?.[0]).toMatchObject(sample[0]);
   });
+  it('keeps signed percentages numeric and escapes untrusted labels', () => {
+    const csv = equityCsv([{ date: '2026-12-21', strategy: -1.752, benchmark: -13.7629 }], '=1+2');
+    expect(csv).toContain(",-1.75200000,-13.76290000,'=1+2");
+  });
 });

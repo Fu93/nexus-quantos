@@ -86,6 +86,9 @@ function ExecutionRow({
         {rec.pnl_net != null
           ? `${rec.pnl_net.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${slipDisplay})`
           : slipDisplay}
+        {rec.costs != null && (
+          <small className="trade-charges">{tr('已扣費用', 'Charges included')} {rec.costs.toFixed(2)}</small>
+        )}
       </td>
       <td className="section-sub">{localizeExitReason(rec.reason, isEn)}</td>
     </tr>

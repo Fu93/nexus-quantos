@@ -3,6 +3,12 @@
 // 後端統一包裝為 { status, data, meta? }
 // ============================================================
 
+import type { z } from 'zod';
+import type { HistoricalReviewSchema } from './schemas';
+
+export type HistoricalReview = z.infer<typeof HistoricalReviewSchema>;
+export type HistoricalDecision = HistoricalReview['decisions'][number];
+
 export interface ApiEnvelope<T> {
   status: string;
   data: T;
@@ -250,6 +256,7 @@ export interface PerfMetrics {
 }
 
 export interface PerformanceData {
+  review?: HistoricalReview;
   basis?: 'backtest_mtm' | 'portfolio_mtm' | 'benchmark_only';
   benchmark_valid?: boolean;
   run_id?: string | null;
@@ -259,6 +266,7 @@ export interface PerformanceData {
 
 // ── /api/execution ──
 export interface ExecutionRecord {
+  costs?: number | null;
   signal_date?: string | null;
   quantity?: number | null;
   pnl_net?: number | null;

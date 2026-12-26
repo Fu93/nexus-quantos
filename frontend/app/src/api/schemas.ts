@@ -256,7 +256,25 @@ export const PerfMetricsSchema = z.object({
   note: S,
 }).nullish();
 
+export const HistoricalReviewSchema = z.object({
+  universe_size: z.number().int().positive(),
+  net_pnl: z.number(),
+  costs: z.number().nonnegative(),
+  decisions: z.array(z.object({
+    signal_date: z.string(), stock_id: z.string(), name: z.string(), direction: z.number(),
+    period: z.string(), close: z.number().positive(), regime: z.string(), reason: z.string(),
+    entry_date: z.string().nullable(), breaker_active: z.union([z.literal(0), z.literal(1)]),
+    sample_size: z.number().nullable(), win_rate: z.number().nullable(), trade_sharpe: z.number().nullable(),
+  })),
+  sessions: z.array(z.object({
+    date: z.string(), scanned_symbols: z.number().nullable(), candidates: z.number().nullable(),
+    risk_blocked: z.number().nullable(), entries: z.number(), exits: z.number(),
+    open_positions: z.number(), cash: z.number(), market_value: z.number(), total_equity: z.number(),
+  })).min(1),
+});
+
 export const PerformanceSchema = z.object({
+  review: HistoricalReviewSchema.optional(),
   basis: z.enum(['backtest_mtm', 'portfolio_mtm', 'benchmark_only']).optional(),
   run_id: S,
   benchmark_valid: B,
@@ -267,6 +285,7 @@ export const PerformanceSchema = z.object({
 // ── /api/execution ──
 export const ExecutionRecordSchema = z.object({
   signal_date: S,
+  costs: N,
   quantity: N,
   pnl_net: N,
   run_id: S,
@@ -287,6 +306,7 @@ export const ExecutionRecordSchema = z.object({
 }).transform((val) => ({
   stock_id: val.stock_id,
   signal_date: val.signal_date,
+  costs: val.costs,
   quantity: val.quantity,
   pnl_net: val.pnl_net,
   run_id: val.run_id,

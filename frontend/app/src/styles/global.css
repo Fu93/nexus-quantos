@@ -1087,6 +1087,8 @@
   .audit-kv .k { color: var(--text-dim); }
   .audit-kv .v { color: var(--text-bright); font-weight: 500; text-align: right; }
   .empty-inline { font-size: 0.78rem; color: var(--text-dim); padding: 6px 0; }
+  .editorial-rail .empty-inline { line-height: 1.75; color: var(--text-mid); }
+  .editorial-rail .empty-inline .text-link-btn { display: block; margin-top: .4rem; }
 
   /* ── Edge-to-Edge Cardless 2K Chart Studio ── */
   .studio-toolbar {
