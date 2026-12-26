@@ -174,7 +174,7 @@ async def websocket_mbo_stream(websocket: WebSocket, symbol: str):
     current_sym = require_equity_symbol(symbol, context="ws.stream").code
     await websocket.accept()
     revision = 0
-    replay = MBOOrderBookReconstructor(current_sym)
+    replay = MBOOrderBookReconstructor(current_sym, enforce_tw_ticks=True)
     send_lock = asyncio.Lock()
 
     async def send(payload: dict, *, expected_revision=None):
@@ -223,7 +223,7 @@ async def websocket_mbo_stream(websocket: WebSocket, symbol: str):
                     continue
                 revision += 1
                 current_sym = target
-                replay = MBOOrderBookReconstructor(current_sym)
+                replay = MBOOrderBookReconstructor(current_sym, enforce_tw_ticks=True)
                 await subscribe_ack()
             elif action == "order_event":
                 try:
@@ -244,7 +244,7 @@ async def websocket_mbo_stream(websocket: WebSocket, symbol: str):
                     "timestamp_ns": time.time_ns(),
                     "data": {**snap.to_dict(), "code": current_sym, "source": "CLIENT_REPLAY",
                              "is_live": False, "is_simulated": True, "data_quality": "SIMULATED",
-                             "orders_in_book": len(replay.orders)},
+                             "orders_in_book": snap.orders_in_book},
                 })
             else:
                 await error("UNKNOWN_ACTION")

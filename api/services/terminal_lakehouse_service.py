@@ -65,7 +65,7 @@ class TerminalLakehouseService:
             if clean_sym not in cls._mbo_engines:
                 from core.mbo_orderbook_engine import MBOOrderBookReconstructor
                 # POSTed replay events may never enter the market-tick IPC channel.
-                recon = MBOOrderBookReconstructor(symbol=clean_sym)
+                recon = MBOOrderBookReconstructor(symbol=clean_sym, enforce_tw_ticks=True)
                 cls._mbo_engines[clean_sym] = recon
             return cls._mbo_engines[clean_sym]
 
@@ -78,13 +78,13 @@ class TerminalLakehouseService:
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
         res = {**snapshot.to_dict(), "source": "CLIENT_REPLAY", "is_simulated": True,
                "is_live": False, "data_quality": "SIMULATED"}
-        n_orders = len(recon.orders)
+        n_orders = snapshot.orders_in_book
         res["reconstruction_latency_ms"] = elapsed_ms
         res["orders_in_book"] = n_orders
         res["available"] = n_orders > 0
         res["status"] = "OK" if n_orders > 0 else "DATA_UNAVAILABLE"
         if n_orders == 0:
-            res["reason"] = "NO_LIVE_MBO_EVENTS"
+            res["reason"] = "EMPTY_REPLAY_BOOK" if snapshot.last_event else "NO_LIVE_MBO_EVENTS"
         return res
 
     @classmethod

@@ -195,13 +195,13 @@ class MBOOrderEventRequest(BaseModel):
     # 同上：逐筆委託事件不得 quietly 掛到 2330 的訂單簿；嚴格驗證有限數值與邊界防止 DoS。
     symbol: Optional[str] = None
     action: int = Field(1, ge=1, le=4)  # 1=ADD, 2=MODIFY, 3=CANCEL, 4=EXECUTE
-    order_id: int = Field(..., ge=1)
+    order_id: int = Field(..., ge=1, lt=2**63)
     side: int = Field(1)  # 1=BUY, -1=SELL
     price: float = Field(..., ge=0.0, le=1e9, allow_inf_nan=False)
     volume: int = Field(..., ge=0, le=1_000_000_000)
     order_type: int = Field(1, ge=1, le=2)  # 1=LIMIT, 2=MARKET
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", strict=True)
 
 
 

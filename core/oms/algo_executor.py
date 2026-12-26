@@ -73,7 +73,7 @@ class AdaptiveMicrostructurePegger:
         asks = l2_snapshot.asks
 
         # 邊界保護：若盤口為空，降級為安全基準價
-        if not bids or not asks:
+        if not bids or not asks or l2_snapshot.ofi is None:
             return MicrostructureTacticalAdvice(
                 target_price=order.price,
                 tactical_action="PASSIVE_PEG",
@@ -82,7 +82,7 @@ class AdaptiveMicrostructurePegger:
                 toxicity_score=0.0,
                 queue_depth_ahead=0,
                 price_drift_ticks=0,
-                rationale="L2 盤口深度不足，維持原委託價與屬性。"
+                rationale="缺少雙邊深度或相鄰報價，維持原委託價與屬性。"
             )
 
         best_bid = bids[0].price
