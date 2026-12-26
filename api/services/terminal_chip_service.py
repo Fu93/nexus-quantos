@@ -373,34 +373,9 @@ class TerminalChipService:
 
     @staticmethod
     def get_whales_screener(radar: str = "all", limit: int = 25) -> Dict[str, Any]:
-        """全市場主力異動與大戶穿透批次掃描雷達"""
+        """Read and rank dated public reports. See the coverage information per source."""
         from core.whales_screener import WhalesScreenerEngine
-        engine = WhalesScreenerEngine.get()
-        radar_type = str(radar).lower().strip()
-
-        if radar_type == "accumulation":
-            data = engine.scan_accumulation(limit=limit)
-            return {"status": "SUCCESS", "radar": "accumulation", "count": len(data), "items": data}
-        elif radar_type in ("scalper", "scalpers"):
-            data = engine.scan_scalpers(limit=limit)
-            return {"status": "SUCCESS", "radar": "scalper", "count": len(data), "items": data}
-        elif radar_type in ("margin", "margin_cascade"):
-            data = engine.scan_margin_liquidation(limit=limit)
-            return {"status": "SUCCESS", "radar": "margin_cascade", "count": len(data), "items": data}
-        elif radar_type in ("squeeze", "short_squeeze"):
-            data = engine.scan_short_squeeze(limit=limit)
-            return {"status": "SUCCESS", "radar": "short_squeeze", "count": len(data), "items": data}
-        elif radar_type in ("geo", "geo_insider"):
-            data = engine.scan_geo_insiders(limit=limit)
-            return {"status": "SUCCESS", "radar": "geo_insider", "count": len(data), "items": data}
-        elif radar_type in ("cb", "cb_synergy"):
-            data = engine.scan_cb_synergy(limit=limit)
-            return {"status": "SUCCESS", "radar": "cb_synergy", "count": len(data), "items": data}
-        elif radar_type in ("syn", "syndicate", "syndicates"):
-            data = engine.scan_syndicates(limit=limit)
-            return {"status": "SUCCESS", "radar": "syndicate", "count": len(data), "items": data}
-        else:
-            return engine.scan_all_radars(limit_per_radar=limit)
+        return WhalesScreenerEngine.get().scan(radar, limit)
 
     @staticmethod
     def get_mandatory_short_recall_profile(

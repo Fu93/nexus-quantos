@@ -14,10 +14,10 @@ import math
 import numpy as np
 from datetime import date
 from pathlib import Path
-from typing import Optional, List, Dict, Any, Tuple, Literal
+from typing import Annotated, Optional, List, Dict, Any, Tuple, Literal
 from dataclasses import asdict
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -411,9 +411,14 @@ def get_terminal_whale_syndicate_route(code: str):
 @router.get("/api/terminal/whales_screener")
 def get_terminal_whales_screener_route(
     radar: str = "all",
-    limit: int = 25
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
 ):
-    """[T-Terminal <SCREEN>] 全市場主力異動與大戶穿透批次掃描雷達 (大戶吃貨、隔日沖排雷、斷頭撿屍、軋空引爆、地緣買盤、可轉債套利、集團鎖碼)"""
+    """[SCREEN] Dated public disclosures, measurements and sample sizes by category."""
+    from core.whales_screener import radar_name
+    try:
+        radar = radar_name(radar)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:
         payload = TerminalChipService.get_whales_screener(radar=radar, limit=limit)
         return JSONResponse(content=payload)

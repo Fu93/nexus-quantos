@@ -17,6 +17,9 @@ from statistics import correlation, StatisticsError
 from typing import Any
 
 from core.db_helper import db_session
+from core.institutional_flows import reporting_day
+from core.revenue_history import report_date
+from core.trading_calendar import is_trading_day
 from core.paths import DATA_DIR
 from core.securities_master import SecuritiesMaster
 
@@ -40,15 +43,16 @@ def _read_rankings(db: Path, code: str, limit: int) -> dict[Branch, dict[str, in
             """SELECT trade_date, broker_id, broker_name, buy_lots, sell_lots, net_lots
                FROM broker_branch_daily WHERE code = ? AND trade_date IN (
                  SELECT DISTINCT trade_date FROM broker_branch_daily
-                 WHERE code = ? ORDER BY trade_date DESC LIMIT ?
+                 WHERE code = ? AND trade_date <= ? ORDER BY trade_date DESC LIMIT ?
                ) ORDER BY trade_date, broker_id, broker_name""",
-            (code, code, limit),
+            (code, code, report_date(db.parent, reporting_day()), limit),
         ).fetchall()
     observations = defaultdict(dict)
     seen = {}
     for day, broker, name, buy, sell, net in rows:
         branch = str(broker or "").strip(), str(name or "").strip()
-        if not all(branch) or date.fromisoformat(str(day)).isoformat() != day:
+        session = date.fromisoformat(str(day))
+        if not all(branch) or session.isoformat() != day or not is_trading_day(session):
             raise ValueError("Missing branch or trading session")
         if not all(isinstance(n, int) for n in (buy, sell, net)) or min(buy, sell) < 0 or net != buy - sell:
             raise ValueError("Unreconciled branch lots")
