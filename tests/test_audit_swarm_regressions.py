@@ -186,13 +186,14 @@ def test_regime_history_self_heals_by_refetching_twii(tmp_path, monkeypatch):
     import core.regime_sizing_engine as rse
     from core.market_data_sync import MarketDataSync
 
+    from datetime import date, timedelta
     target = tmp_path / "TWII_index.json"
     bars = 140
 
     def _fake_heal(self):                    # replaces only the network hop
         target.write_text(json.dumps({
             "sym": "^TWII",
-            "dates": [f"2026-{i % 12 + 1:02d}-01" for i in range(bars)],
+            "dates": [(date(2026, 1, 1) + timedelta(days=i)).isoformat() for i in range(bars)],
             "n": bars,
             "o": [100.0 + i for i in range(bars)],
             "h": [101.0 + i for i in range(bars)],

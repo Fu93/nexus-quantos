@@ -11,6 +11,7 @@ core/unified_engine.py
 統合 SMC, 估值, 法人籌碼, 諧波形態, 基本面與風控
 """
 
+import math
 import os
 import sys
 from typing import Dict, Any, List, Optional
@@ -81,40 +82,44 @@ _INSTRUMENTED_STAGES = (
 UNKNOWN_RISK_MULTIPLIER = 0.33
 
 
-def evaluate_regime_sizing(confidence_score: float) -> Dict[str, Any]:
-    """解析大盤體制 × 半凱利調節。
-
-    2026-10-21 (靜默失效 BUILD): 抽成純函式以便驗證「讀取失敗 ⇒ 0.33x」的契約。
-    舊碼把 exception 吞掉，`regime_mult` 停在 1.0，卡片回報「大盤常態多頭、全額定倉」
-    —— 一則由失敗讀取產生的風控判決。此處的回傳值具備唯一來源：
-      ok=False  ⇒ risk_multiplier 必為 UNKNOWN_RISK_MULTIPLIER，且 label 含有原因。
-    """
+def evaluate_regime_sizing(
+    confidence_score: float, *, as_of_date: Optional[str] = None,
+    empirical_win_rate: Optional[float] = None, empirical_rr: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Separate a descriptive score, a dated market state and measured outcomes."""
     try:
         from .regime_sizing_engine import RegimeSizingEngine
-        reg_state = RegimeSizingEngine().detect_regime()
-        risk_mult = reg_state.risk_multiplier
-        label = f"{reg_state.regime_name} ({reg_state.risk_multiplier}x)"
-        is_cb = bool(reg_state.is_circuit_breaker)
-        kelly_info = RegimeSizingEngine.calculate_fractional_kelly_multiplier(confidence_score=confidence_score)
-        k_mul = kelly_info["kelly_risk_multiplier"]
-        if k_mul > 0 and not is_cb:
-            risk_mult = round(risk_mult * k_mul, 2)
-            label += f" [{kelly_info['label']}]"
+
+        engine = RegimeSizingEngine(allow_network_heal=as_of_date is None)
+        state = engine.detect_regime(as_of_date) if as_of_date is not None else engine.detect_regime()
+        observed = getattr(state, "as_of_date", None)
+        if state.regime_name == "UNKNOWN_REGIME":
+            raise ValueError(state.rationale)
+        if as_of_date is not None and observed != as_of_date:
+            raise ValueError(f"大盤日期 {observed} 與分析日 {as_of_date} 不符")
+        mult = state.risk_multiplier
+        if not math.isfinite(mult) or mult < 0 or mult > 1:
+            raise ValueError("大盤倍率無效")
+        label = f"{state.regime_name} ({mult}x)"
+        kelly = engine.calculate_fractional_kelly_multiplier(
+            confidence_score=confidence_score, empirical_win_rate=empirical_win_rate, empirical_rr=empirical_rr,
+        )
+        if state.is_circuit_breaker:
+            mult = 0.0
+        elif kelly["kelly_risk_multiplier"] is not None:
+            mult = round(mult * kelly["kelly_risk_multiplier"], 2)
+            label += f" [{kelly['label']}]"
         return {
-            "risk_multiplier": risk_mult,
-            "label": label,
-            "is_circuit_breaker": is_cb,
-            "ok": True,
-            "reason": None,
+            "risk_multiplier": mult, "label": label, "as_of_date": observed,
+            "regime_name": state.regime_name, "is_circuit_breaker": bool(state.is_circuit_breaker),
+            "kelly": kelly, "ok": True, "reason": None,
         }
     except Exception as exc:
         reason = f"{type(exc).__name__}: {exc}"
         return {
-            "risk_multiplier": UNKNOWN_RISK_MULTIPLIER,
-            "label": f"大盤體制不可用（{reason}）→ 未知視同風險 {UNKNOWN_RISK_MULTIPLIER}x",
-            "is_circuit_breaker": False,
-            "ok": False,
-            "reason": reason,
+            "risk_multiplier": UNKNOWN_RISK_MULTIPLIER, "label": f"大盤體制不可用（{reason}）",
+            "regime_name": "UNKNOWN_REGIME", "as_of_date": None, "is_circuit_breaker": False,
+            "kelly": None, "ok": False, "reason": reason,
         }
 
 
@@ -129,7 +134,7 @@ def classify_regulatory_risk(check_result=None, error: Optional[BaseException] =
         reason = f"{type(error).__name__}: {error}"
         return {"status": "DATA_UNAVAILABLE", "block_new_entries": True, "cap": 0.0,
                 "is_disposition": False, "reason": reason}
-    if check_result is None:
+    if not isinstance(check_result, dict):
         return {"status": "DATA_UNAVAILABLE", "block_new_entries": True, "cap": 0.0,
                 "is_disposition": False, "reason": "check_regulatory_risk() 無回傳值"}
     status = check_result.get("status")
@@ -139,8 +144,11 @@ def classify_regulatory_risk(check_result=None, error: Optional[BaseException] =
     if status == "WARNING":
         return {"status": "WARNING", "block_new_entries": False, "cap": 0.5,
                 "is_disposition": False, "reason": None}
-    return {"status": "UNRESTRICTED", "block_new_entries": False, "cap": None,
-            "is_disposition": False, "reason": None}
+    if status in ("OK", "NORMAL", "UNRESTRICTED") and not check_result.get("is_disqualified"):
+        return {"status": "UNRESTRICTED", "block_new_entries": False, "cap": None,
+                "is_disposition": False, "reason": None}
+    return {"status": "DATA_UNAVAILABLE", "block_new_entries": True, "cap": 0.0,
+            "is_disposition": False, "reason": check_result.get("reason") or f"無法確認法規狀態 ({status!r})"}
 
 
 def _taipei_now():
@@ -1036,11 +1044,11 @@ class UnifiedAssetEngine:
         #   使用者看不到任何「體制未知」的痕跡。改為：缺值/失敗 → 採盤整（防禦）權重
         #   並在權重標籤中直接揭露原因。
         market_reg_str = "未知"
-        market_reg_enum = MarketRegime.RANGE
+        market_reg_enum = MarketRegime.UNKNOWN
         market_reg_reason = None
         try:
             import market_regime as _mr
-            _mr_info = _mr.market_regime()
+            _mr_info = _mr.market_regime(as_of_date=signal_date)
             _m_stat = _mr_info.get("regime")
             if _m_stat == "空頭":
                 market_reg_str = "空頭"
@@ -1052,7 +1060,7 @@ class UnifiedAssetEngine:
                 market_reg_str = "多頭"
                 market_reg_enum = MarketRegime.BULL
             else:
-                market_reg_reason = f"market_regime() 回傳無法辨識的體制 {_m_stat!r}"
+                market_reg_reason = _mr_info.get("error") or f"無法辨識的體制 {_m_stat!r}"
             self._record_stage("market_regime", market_reg_str != "未知", None)
         except Exception as e_mreg:
             market_reg_reason = f"{type(e_mreg).__name__}: {e_mreg}"
@@ -1594,7 +1602,7 @@ class UnifiedAssetEngine:
         # 2026-10-21 修復(靜默失效 BUILD): 舊碼 `pass` 保留 regime_mult=1.0 與
         #   「大盤常態多頭」標籤 → 一次失敗的體制讀取變成「全額定倉」。決策邏輯已抽到
         #   evaluate_regime_sizing()，失敗必定回 0.33x 並带原因。
-        _regime = evaluate_regime_sizing(confidence)
+        _regime = evaluate_regime_sizing(confidence, as_of_date=signal_date)
         regime_mult = _regime["risk_multiplier"]
         regime_label = _regime["label"]
         is_cb = _regime["is_circuit_breaker"]
@@ -1627,9 +1635,9 @@ class UnifiedAssetEngine:
         reg_guard = None
         try:
             from .regulatory_guardrail import check_regulatory_risk
-            reg_risk = check_regulatory_risk(self.code)
+            reg_risk = check_regulatory_risk(self.code, as_of_date=signal_date)
             reg_guard = classify_regulatory_risk(reg_risk)
-            self._record_stage("regulatory_guardrail", True)
+            self._record_stage("regulatory_guardrail", reg_guard["status"] != "DATA_UNAVAILABLE", reg_guard["reason"])
         except Exception as e_reg:
             # 2026-10-21 修復(靜默失效 BUILD): 舊碼 `pass` 使處置股清單讀取失敗
             #   與「沒有任何法規限制」完全同形 → 卡片照樣用 ACTIVE 建議開倉。
@@ -1659,7 +1667,7 @@ class UnifiedAssetEngine:
         breadth_info = None
         try:
             from .market_breadth_engine import get_latest_market_breadth
-            breadth_info = get_latest_market_breadth()
+            breadth_info = get_latest_market_breadth(target_date=signal_date)
             if breadth_info:
                 b_mul = breadth_info.get('risk_multiplier', 1.0)
                 regime_mult = regime_mult * b_mul
@@ -1668,12 +1676,12 @@ class UnifiedAssetEngine:
                 mega_caps = breadth_info.get('mega_cap_symbols') or []
                 if breadth_info.get('is_tsmc_camouflage') and self.code not in mega_caps:
                     regime_mult = min(regime_mult, 0.5)
-                    regime_label += " [拉積盤/掩護出貨防禦 0.5x]"
+                    regime_label += " [權值股走強但市場寬度偏弱，倍率上限 0.5x]"
                 elif b_mul < 1.0:
                     regime_label += f" [寬度偏弱 {b_mul}x]"
             else:
                 regime_label += " [市場寬度不可用: 無回傳值]"
-            self._record_stage("market_breadth", True)
+            self._record_stage("market_breadth", bool(breadth_info))
         except Exception as e_breadth:
             # 寬度是「額外壓低風險」的訊號；讀不到時不適用任何乘數，但必須揭露它沒被套用。
             regime_label += f" [市場寬度不可用: {type(e_breadth).__name__}]"
@@ -1683,7 +1691,7 @@ class UnifiedAssetEngine:
         macro_info = None
         try:
             from .taifex_macro_engine import get_latest_taifex_macro
-            macro_info = get_latest_taifex_macro()
+            macro_info = get_latest_taifex_macro(target_date=signal_date)
             if macro_info:
                 m_mul = macro_info.get('macro_risk_multiplier', 1.0)
                 regime_mult = regime_mult * m_mul
@@ -1691,7 +1699,7 @@ class UnifiedAssetEngine:
                     regime_label += f" [期交所宏觀避險 {m_mul}x]"
             else:
                 regime_label += " [期交所宏觀天平不可用: 無回傳值]"
-            self._record_stage("taifex_macro", True)
+            self._record_stage("taifex_macro", bool(macro_info))
         except Exception as e_macro:
             regime_label += f" [期交所宏觀天平不可用: {type(e_macro).__name__}]"
             self._record_stage("taifex_macro", False, e_macro)

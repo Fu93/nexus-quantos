@@ -58,12 +58,9 @@ def test_regime_sizing_success_is_unchanged(monkeypatch):
         is_circuit_breaker = False
 
     monkeypatch.setattr(rse.RegimeSizingEngine, "detect_regime", lambda self: _State())
-    monkeypatch.setattr(
-        rse.RegimeSizingEngine,
-        "calculate_fractional_kelly_multiplier",
-        staticmethod(lambda confidence_score: {"kelly_risk_multiplier": 0.84, "label": "Kelly"}),
-    )
-    out = ue.evaluate_regime_sizing(70.0)
+    # p=.501333..., b=2 yields full Kelly .252 and a normalized half-Kelly of .84.
+    out = ue.evaluate_regime_sizing(70.0, empirical_win_rate=.501333333, empirical_rr=2.0)
+    assert out["kelly"]["kelly_risk_multiplier"] == 0.84
 
     assert out["ok"] is True
     assert out["risk_multiplier"] == 0.55
@@ -75,6 +72,11 @@ def test_regime_sizing_success_is_unchanged(monkeypatch):
     [
         (None, RuntimeError("db locked"), "DATA_UNAVAILABLE", True, 0.0),
         (None, None, "DATA_UNAVAILABLE", True, 0.0),
+        ({"status": "DATA_UNAVAILABLE"}, None, "DATA_UNAVAILABLE", True, 0.0),
+        ({"status": "NORMAL", "is_disqualified": True}, None, "DATA_UNAVAILABLE", True, 0.0),
+        ({"status": "unexpected"}, None, "DATA_UNAVAILABLE", True, 0.0),
+        ({"status": "NORMAL"}, None, "UNRESTRICTED", False, None),
+        ({}, None, "DATA_UNAVAILABLE", True, 0.0),
         ({"status": "DISPOSITION", "disposition_type": "20_MIN"}, None, "DISPOSITION", True, 0.0),
         ({"status": "WARNING"}, None, "WARNING", False, 0.5),
         ({"status": "OK"}, None, "UNRESTRICTED", False, None),

@@ -657,9 +657,10 @@ def test_p5_portfolio_hedge_sizes_from_real_twii(tmp_path):
     import json as _json
     from core.regime_sizing_engine import RegimeSizingEngine as E
 
+    from datetime import date, timedelta
     n = 70
     fixture = {
-        "dates": [f"2026-01-{i % 28 + 1:02d}" for i in range(n)],
+        "dates": [(date(2026, 1, 1) + timedelta(days=i)).isoformat() for i in range(n)],
         "c": [27000.0 + i for i in range(n)],
         "h": [27010.0 + i for i in range(n)],
         "l": [26990.0 + i for i in range(n)],

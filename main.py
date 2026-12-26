@@ -813,7 +813,10 @@ def cmd_event(args):
     regime_engine = RegimeSizingEngine()
     regime = regime_engine.detect_regime()
     print(f"\n【大盤體制檢定 (TWII Regime)】: {regime.as_of_date}")
-    print(f"  • 加權收盤: {regime.twii_close:,.0f} | 20MA: {regime.twii_ma20:,.0f} | 60MA: {regime.twii_ma60:,.0f}")
+    if regime.twii_close is None:
+        print("  • 大盤資料不足，無法計算進場部位")
+    else:
+        print(f"  • 加權收盤: {regime.twii_close:,.0f} | 20MA: {regime.twii_ma20:,.0f} | 60MA: {regime.twii_ma60:,.0f}")
     print(f"  • 體制狀態: {regime.regime_name} (風險乘數: {regime.risk_multiplier}x)")
     print(f"  • 體制說明: {regime.rationale}")
     if regime.is_circuit_breaker:
