@@ -8,6 +8,7 @@ globalThis.QuantosLocale = (() => {
   "use strict";
 
   const english = Object.freeze({
+    "依台幣股票或 ETF 的升降單位調整價格": "Prices round to the nearest tick for TWD stocks or ETFs",
     "<COST> 量價分布": "<COST> Price & volume",
     "成交量分布期間": "Volume window",
     "成交量分布估算": "Estimated volume distribution",
@@ -562,8 +563,6 @@ globalThis.QuantosLocale = (() => {
     "演算法切單:": "Slices",
     "委託價格:": "Price",
     "委託價格": "Order price",
-    "依台灣證交所法定六級跳動檔位自動吸附": "Prices round to the nearest legal TWSE tick.",
-    "檔位: 5.0": "Tick 5.0",
     "昨收": "Prior close",
     "委託張數:": "Lots",
     "委託張數": "Lots",

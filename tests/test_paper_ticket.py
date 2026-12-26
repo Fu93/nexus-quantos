@@ -110,7 +110,7 @@ def test_paper_quote_reports_real_buy_limit_without_creating_orders(frozen):
     assert info.headers["cache-control"] == "no-store"
     assert json.loads(info.body) == {
         "code": "2603", "date": "2026-12-21", "reference": 251.5, "close": 262,
-        "band": [226.5, 276.5], "max_buy_lots": 7, "limiting_gate": "REJECT_POSITION_CAP",
+        "band": [226.5, 276.5], "tick_size": 0.5, "max_buy_lots": 7, "limiting_gate": "REJECT_POSITION_CAP",
     }
     assert not frozen.get_orders() and frozen.get_audit_journal()["total_events"] == 0
     assert "POSITION_LIMIT_EXCEEDED" in _submit(262, lots=8)["error_reason"]

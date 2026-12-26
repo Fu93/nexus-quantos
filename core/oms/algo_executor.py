@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 from core.oms.order import Order, OrderStatus, OrderAction, OrderPriceType, ExecutionAlgoType
 from core.optimal_execution_trajectory import OptimalExecutionTrajectoryEngine, ExecutionTrajectoryResult
-from core.tick_mesh import round_to_tick, floor_to_tick, ceil_to_tick, tick_step
+from core.tick_mesh import round_to_tick, tick_step, tw_tick_flags
 from core.mbo_orderbook_engine import L2Snapshot
 # 2026-10-12 SSOT: 券商折讓自單一事實來源取用 (0.60)。舊碼本地硬編 0.30,
 #   使 Almgren-Chriss 的執行成本/滑價/VaR 系統性低估約 50%。
@@ -111,10 +111,10 @@ class AdaptiveMicrostructurePegger:
         if toxicity_score >= toxicity_threshold and urgency_factor < 1.5:
             # 戰術：退居深層被動防守掛單 (例如 Best Bid 向下退 1~2 檔)
             if is_buy_side:
-                safe_price = tick_step(best_bid, -2)
+                safe_price = tick_step(best_bid, -2, **tw_tick_flags(order.stock_id))
                 queue_depth = sum(b.total_volume for b in bids[:2])
             else:
-                safe_price = tick_step(best_ask, 2)
+                safe_price = tick_step(best_ask, 2, **tw_tick_flags(order.stock_id))
                 queue_depth = sum(a.total_volume for a in asks[:2])
 
             return MicrostructureTacticalAdvice(
@@ -311,7 +311,7 @@ class AlgoExecutor:
                 stock_id=parent_order.stock_id,
                 action=parent_order.action,
                 quantity=child_qty,
-                price=round_to_tick(s.discrete_tick_price),
+                price=round_to_tick(s.discrete_tick_price, **tw_tick_flags(parent_order.stock_id)),
                 status=OrderStatus.PENDING,
                 order_type=parent_order.order_type,
                 algo_type=ExecutionAlgoType.ALMGREN_CHRISS,
@@ -386,7 +386,7 @@ class AlgoExecutor:
             urgency_factor=urgency_factor
         )
 
-        child_order.price = round_to_tick(advice.target_price)
+        child_order.price = round_to_tick(advice.target_price, **tw_tick_flags(child_order.stock_id))
         child_order.order_type = advice.suggested_order_type
         child_order.details["tactical_advice"] = {
             "action": advice.tactical_action,

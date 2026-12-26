@@ -3039,8 +3039,8 @@
               </div>
               <div class="form-row">
                 <span class="form-label" data-ticket-en="Price">委託價格:</span>
-                <input type="number" id="orderPrice" aria-label="委託價格" class="form-input" placeholder="0.0" step="5.0" style="width:110px;" oninput="updateOrderTickSizeUI()" onblur="this.value = snapToLegalTick(this.value); updateOrderTickSizeUI();">
-                <span id="orderTickSizeTag" class="tag-foreign" style="font-size:9px; margin-left:4px;" title="依台灣證交所法定六級跳動檔位自動吸附">檔位: 5.0</span>
+                <input type="number" id="orderPrice" aria-label="委託價格" class="form-input" placeholder="0.0" step="any" style="width:110px;" onblur="if (this.value) this.value = snapToLegalTick(this.value); updateOrderValue();">
+                <span id="orderTickSizeTag" class="tag-foreign" style="font-size:9px; margin-left:4px;" title="依台幣股票或 ETF 的升降單位調整價格">--</span>
                 <span style="color:var(--text-muted); font-size:10px; margin-left:4px;">(<span data-ticket-en="Prior">昨收</span> <span id="orderPrevClose">--</span>)</span>
               </div>
               <div class="form-row">
@@ -3890,7 +3890,7 @@
         orderCode: "Symbol", orderPrice: "Order price", orderLots: "Lots", orderTypeSelect: "Order type",
         orderTifSelect: "Time in force"
       })) document.getElementById(id).setAttribute("aria-label", label);
-      document.getElementById("orderTickSizeTag").title = "Price rounds to the nearest TWSE price tick";
+      document.getElementById("orderTickSizeTag").title = "Prices round to the nearest tick for TWD stocks or ETFs";
     }
 
     function fullDeskUrl(symbol) {
@@ -3960,6 +3960,7 @@
         if (seq !== paperQuoteSeq || quote !== currentQuote) return;
         if (cap.code !== quote.symbol || !cap.date || !Number.isFinite(cap.close) || cap.close <= 0 ||
             !Number.isFinite(cap.reference) || cap.reference <= 0 ||
+            cap.tick_size !== getTwseTickSize(cap.close, cap.code) ||
             !Number.isInteger(cap.max_buy_lots) || cap.max_buy_lots < 0) throw new Error("INVALID_PAPER_QUOTE");
         if (document.body.classList.contains("guided-paper") && !quote.date) {
           Object.assign(quote, { price: cap.close, prev_close: cap.reference, date: cap.date });
@@ -10448,9 +10449,10 @@
       setOrderLots(Math.min(500, maxLots));
     }
 
-    function getTwseTickSize(price) {
+    function getTwseTickSize(price, symbol = document.getElementById("orderCode")?.value || currentSymbol) {
       const p = Number(price);
-      if (isNaN(p) || p <= 0) return 0.5;
+      if (!Number.isFinite(p) || p <= 0) return 0;
+      if (sanitizeSymbol(symbol).startsWith("00")) return p < 50 ? 0.01 : 0.05;
       if (p < 10) return 0.01;
       if (p < 50) return 0.05;
       if (p < 100) return 0.10;
@@ -10460,10 +10462,10 @@
     }
 
     function snapToLegalTick(price) {
-      let p = Number(price);
-      if (isNaN(p) || p <= 0) return 0;
+      const p = Number(price);
       const tick = getTwseTickSize(p);
-      const snapped = Math.round(p / tick) * tick;
+      if (!tick) return 0;
+      const snapped = Math.round((p + Number.EPSILON * p) / tick) * tick;
       const decimals = tick < 0.1 ? 2 : (tick < 1 ? 1 : 0);
       return Number(snapped.toFixed(decimals));
     }
@@ -10471,12 +10473,12 @@
     function updateOrderTickSizeUI() {
       const priceInput = document.getElementById("orderPrice");
       if (!priceInput) return;
-      const val = parseFloat(priceInput.value) || currentQuote.price;
-      if (!val) {
+      const tick = getTwseTickSize(priceInput.value);
+      if (!tick) {
+        priceInput.step = "any";
         document.getElementById("orderTickSizeTag").textContent = "--";
         return;
       }
-      const tick = getTwseTickSize(val);
       priceInput.step = tick;
       const badge = document.getElementById("orderTickSizeTag");
       if (badge) {

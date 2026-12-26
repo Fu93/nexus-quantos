@@ -89,17 +89,17 @@ class MarketSpec:
     finra_taf_cap: float = 0.0
     regulatory_reference: str = ""
 
-    def tick_size(self, price: float) -> float:
+    def tick_size(self, price: float, *, is_etf: bool = False, is_futures: bool = False) -> float:
         if self.code == "TWSE":
-            return float(_twse_tick_size(price))
+            return float(_twse_tick_size(price, is_etf=is_etf, is_futures=is_futures))
         if self.code == "LSE":
             return _lse_tick_size(price)
         if self.code == "US":
             return _us_tick_size(price)
         return _binance_perp_tick_size(price)
 
-    def snap_price(self, price: float, is_sell: bool) -> float:
-        t = self.tick_size(price)
+    def snap_price(self, price: float, is_sell: bool, *, is_etf: bool = False, is_futures: bool = False) -> float:
+        t = self.tick_size(price, is_etf=is_etf, is_futures=is_futures)
         if t <= 0 or not math.isfinite(price) or price <= 0:
             return float(price)
         # Conservative adverse-selection snap: floor for sell, ceil for buy
@@ -238,6 +238,8 @@ def evaluate_cross_market_cost(
         raise ValueError("price and shares must be non-negative finite numbers")
 
     if spec.code == "TWSE" and is_futures and qty > 0.0:
+        if not math.isfinite(futures_point_value) or futures_point_value <= 0:
+            raise ValueError("futures_point_value must be positive and finite")
         # Support OMS convention (1 contract = 1,000 shares) as well as explicit small contract counts
         if qty >= 1000.0 and abs(qty % 1000.0) < 1e-6:
             n_contracts = max(1, int(round(qty / 1000.0)))
@@ -258,7 +260,7 @@ def evaluate_cross_market_cost(
             "levy": 0.0,
             "total_statutory_cost": 0.0,
             "statutory_bps": 0.0,
-            "tick_size": spec.tick_size(px),
+            "tick_size": spec.tick_size(px, is_etf=is_etf, is_futures=is_futures),
             "snapped_price": px,
         }
 
@@ -304,6 +306,6 @@ def evaluate_cross_market_cost(
         "levy": round(levy, 4),
         "total_statutory_cost": round(total_cost, 4),
         "statutory_bps": round(bps, 3),
-        "tick_size": spec.tick_size(px),
-        "snapped_price": spec.snap_price(px, is_sell=is_sell),
+        "tick_size": spec.tick_size(px, is_etf=is_etf, is_futures=is_futures),
+        "snapped_price": spec.snap_price(px, is_sell=is_sell, is_etf=is_etf, is_futures=is_futures),
     }

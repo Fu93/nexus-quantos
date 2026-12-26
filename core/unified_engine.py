@@ -1544,11 +1544,13 @@ class UnifiedAssetEngine:
 
 
         # 2026-10-21: 舊碼 raw_data 硬寫 tick_aligned=True，即使對齊失敗也這麼說。
+        from .tick_mesh import tw_tick_flags
+        is_etf = tw_tick_flags(self.code)["is_etf"]
         tick_aligned = False
         try:
             from .tick_mesh import align_trade_plan_ticks, round_to_tick
-            (entry_low, entry_high), sl, tp = align_trade_plan_ticks(entry_low, entry_high, sl, tp)
-            entry_mid = round_to_tick((entry_low + entry_high) / 2.0)
+            (entry_low, entry_high), sl, tp = align_trade_plan_ticks(entry_low, entry_high, sl, tp, is_etf=is_etf)
+            entry_mid = round_to_tick((entry_low + entry_high) / 2.0, is_etf=is_etf)
             tick_aligned = True
             self._record_stage("tick_alignment", True)
         except Exception as e_tick_alignment:
@@ -1582,7 +1584,7 @@ class UnifiedAssetEngine:
         r_unit = max(0.5, round(entry_mid - sl, 2)) if (entry_mid > sl) else max(0.5, round(atr_val, 2))
         try:
             from .tick_mesh import round_to_tick as _r_tick
-            target_1r = _r_tick(entry_mid + r_unit)
+            target_1r = _r_tick(entry_mid + r_unit, is_etf=is_etf)
         except Exception:
             target_1r = round(entry_mid + r_unit, 2)
         gain_1r_pct = round((target_1r - entry_mid) / entry_mid * 100.0, 2) if entry_mid > 0 else 0.0
@@ -1642,7 +1644,8 @@ class UnifiedAssetEngine:
             stop_loss=sl,
             take_profit=tp,
             slippage_ticks_entry=slip_entry,
-            slippage_ticks_exit=slip_exit
+            slippage_ticks_exit=slip_exit,
+            code=self.code,
         )
         rr_mkt = net_res_mkt.net_rr
 
@@ -1651,20 +1654,21 @@ class UnifiedAssetEngine:
             stop_loss=sl,
             take_profit=tp,
             slippage_ticks_entry=0.5,
-            slippage_ticks_exit=slip_exit
+            slippage_ticks_exit=slip_exit,
+            code=self.code,
         )
         rr_lim = net_res_lim.net_rr
 
         # 3. 訊號失效條件 (Invalidation Rules)
         leader_name = sec_detail.get("leader", {}).get("name", "族群領頭羊") if sec_detail else "族群領頭羊"
-        from .tick_mesh import get_tick_size
-        tick_unit = get_tick_size(entry_high)
+        from .tick_mesh import tick_step
+        one_tick_below = tick_step(entry_high, -1, is_etf=is_etf)
         invalidation_rules = [
             f"價格破位失效: 盤中若實質跌破關鍵防守線 {sl:.2f}{sl_basis}  訊號即刻作廢，嚴禁逆勢摸底接刀",
             f"未踩先噴提前作廢 (Premature Surge): 盤中若未回踩進場區間即提前噴過第一目標價 {tp:.2f}  判定多頭動能提前釋放，後續拉回視為主動出貨，掛單強制熔斷撤單！",
             f"發條動力半衰期 (Time Decay): 日線信號有效窗口為 5 交易日 (Day 1~2: FRESH滿格  Day 3~4: DECAYING半衰  Day 5+: 自動作廢封存)",
             f"回踩品質與逆向選擇熔斷: 回踩進場區間需滿足量縮萎縮特徵 (盤中預估量或5分K均量 <= 5日均量 0.7倍)；若下殺爆量超過 5日均量 1.5 倍  判定為特定主力派發倒貨 (逆向選擇警報)，掛單即刻撤單熔斷，嚴禁接刀！",
-            f"微觀撮合穿價深度 (LimitFill 1-Tick): 委託簿排隊撮合必須實質穿透進場上緣至少 1 個法定 Tick (<= {entry_high - tick_unit:.2f}) 方成立成交，杜絕浮貼碰價排隊踏空幻覺",
+            f"微觀撮合穿價深度 (LimitFill 1-Tick): 委託簿排隊撮合必須實質穿透進場上緣至少 1 個法定 Tick (<= {one_tick_below:.2f}) 方成立成交，杜絕浮貼碰價排隊踏空幻覺",
             f"板塊共振失效: 族群領頭羊 [{leader_name}] 盤中若重挫翻黑逾 -3.0%  族群支撐結構瓦解，進場計畫即刻撤銷"
         ]
         if micro_prof:
@@ -1873,7 +1877,8 @@ class UnifiedAssetEngine:
                 stop_loss=t1_sl,
                 take_profit=t1_tp,
                 slippage_ticks_entry=slip_entry,
-                slippage_ticks_exit=slip_exit
+                slippage_ticks_exit=slip_exit,
+                code=self.code,
             )
             t1_rr = t1_friction.net_rr or 0.0
 

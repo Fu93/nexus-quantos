@@ -35,7 +35,7 @@ from typing import Dict, Any, List, Optional, Tuple
 from dataclasses import dataclass, field, asdict
 import numpy as np
 
-from core.tick_mesh import round_to_tick, floor_to_tick, ceil_to_tick
+from core.tick_mesh import tw_tick_flags, floor_to_tick, ceil_to_tick
 # 2026-10-11 (摩擦 SSOT): 佣金/稅率自單一事實來源取用，不再本地硬編。
 from core.trading_constants import STATUTORY_COMMISSION_RATE, BROKER_MIN_COMMISSION_TWD, sell_tax_rate, DEFAULT_BROKER_DISCOUNT
 
@@ -196,7 +196,9 @@ class OptimalExecutionTrajectoryEngine:
             mode_clean = "SWING"
 
         # Obtain market profile
-        prof = cls.get_stock_market_profile(symbol)
+        flags = tw_tick_flags(symbol)
+        if flags["is_futures"]:
+            raise ValueError("Cash-equity trajectories require share volume and cannot price index futures")
         # 顯式傳入覆寫值時不可靜默忽略 <= 0 或非有限值（fail-closed）
         if price_override is not None and (not math.isfinite(float(price_override)) or float(price_override) <= 0.0):
             raise ValueError(f"標的 {symbol} price_override 必須為正有限值 (收到 {price_override!r})")
@@ -205,7 +207,11 @@ class OptimalExecutionTrajectoryEngine:
         if vol_override is not None and (not math.isfinite(float(vol_override)) or float(vol_override) <= 0.0):
             raise ValueError(f"標的 {symbol} vol_override 必須為正有限值 (收到 {vol_override!r})")
 
-        if prof is not None:
+        supplied = all(value is not None for value in (price_override, adv_override, vol_override))
+        prof = None if supplied else cls.get_stock_market_profile(symbol)
+        if supplied:
+            p0, adv, vol_daily = float(price_override), float(adv_override), float(vol_override)
+        elif prof is not None:
             p0 = float(price_override) if price_override is not None else prof["price"]
             adv = float(adv_override) if adv_override is not None else prof["adv_20"]
             vol_daily = float(vol_override) if vol_override is not None else prof["vol_daily"]
@@ -419,9 +425,9 @@ class OptimalExecutionTrajectoryEngine:
 
             # Legal tick mesh rounding
             if side_clean == "BUY":
-                tick_px = ceil_to_tick(impact_px)
+                tick_px = ceil_to_tick(impact_px, **flags)
             else:
-                tick_px = floor_to_tick(impact_px)
+                tick_px = floor_to_tick(impact_px, **flags)
 
             gross_notional = round(n_j * tick_px, 2)
 

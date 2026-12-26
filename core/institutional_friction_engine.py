@@ -96,20 +96,11 @@ class TaiwanFrictionEngine:
         self.impact_gamma = impact_gamma
 
     @staticmethod
-    def get_tick_size(price: float) -> float:
-        """依據台灣證券交易所股票升降單位表"""
-        if price < 10.0:
-            return 0.01
-        elif price < 50.0:
-            return 0.05
-        elif price < 100.0:
-            return 0.10
-        elif price < 500.0:
-            return 0.50
-        elif price < 1000.0:
-            return 1.00
-        else:
-            return 5.00
+    def get_tick_size(price: float, *, instrument: InstrumentType = InstrumentType.STOCK) -> float:
+        from core.tick_mesh import get_tick_size
+
+        return get_tick_size(price, is_etf=instrument == InstrumentType.ETF,
+                             is_futures=instrument == InstrumentType.INDEX_FUTURES)
 
     @staticmethod
     def calculate_transaction_tax(
@@ -139,13 +130,15 @@ class TaiwanFrictionEngine:
         price: float,
         order_shares: float,
         adv_shares: float,
-        daily_volatility: float
+        daily_volatility: float,
+        *,
+        instrument: InstrumentType = InstrumentType.STOCK,
     ) -> float:
         """
         Almgren-Chriss 平方根市場衝擊模型
         返回每股滑價金額 (NT$)
         """
-        half_tick = 0.5 * self.get_tick_size(price)
+        half_tick = 0.5 * self.get_tick_size(price, instrument=instrument)
         participation_ratio = order_shares / max(adv_shares, 1.0)
         temp_impact = self.impact_eta * daily_volatility * math.sqrt(participation_ratio) * price
         perm_impact = self.impact_gamma * daily_volatility * participation_ratio * price
@@ -193,7 +186,7 @@ class TaiwanFrictionEngine:
             )
         tax = notional * self.calculate_transaction_tax(instrument, is_sell, is_day_trade)
         slippage_per_share = self.calculate_market_impact_slippage(
-            price, shares, adv_shares, daily_vol
+            price, shares, adv_shares, daily_vol, instrument=instrument
         )
         total_slippage = slippage_per_share * shares
 
@@ -238,6 +231,7 @@ class TaiwanFrictionEngine:
         is_etf: bool = False,
         is_day_trade: bool = False,
         is_futures: bool = False,
+        futures_point_value: float = 200.0,
         is_maker: bool = False,
     ) -> Dict[str, Any]:
         """Cross-market friction evaluation delegating statutory rules to core.market_spec (TWSE/LSE/US/BINANCE_PERP)."""
@@ -260,6 +254,7 @@ class TaiwanFrictionEngine:
             is_etf=is_etf,
             is_day_trade=is_day_trade,
             is_futures=is_futures,
+            futures_point_value=futures_point_value,
             is_maker=is_maker,
             commission_rate_override=tw_override,
         )
@@ -275,7 +270,7 @@ class TaiwanFrictionEngine:
                 if (qty_f >= 1000.0 and abs(qty_f % 1000.0) < 1e-6)
                 else max(1, int(round(qty_f)))
             )
-            half_tick = 0.5 * 1.0
+            half_tick = 0.5 * float(base["tick_size"])
             part = float(n_contracts) / max(adv_f, 1.0)
             slip_per_pt = (
                 half_tick

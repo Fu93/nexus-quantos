@@ -503,11 +503,13 @@ def _historical_quote(code: str) -> tuple[str, float, float]:
     """Use only completed bars from the same private cache as the chart."""
     from core.data_provider import DataProvider
 
+    from core.tick_mesh import is_valid_tick_price, tw_tick_flags
+
     history = DataProvider.get_cached_close_series(code, days=2)
     if not history or len(history[0]) != 2 or len(history[1]) != 2:
         raise HTTPException(status_code=409, detail="DATA_UNAVAILABLE: 歷史快照沒有兩筆有效收盤價")
     dates, closes = history
-    if dates[0] >= dates[1] or not all(math.isfinite(p) and p > 0 for p in closes):
+    if dates[0] >= dates[1] or not all(is_valid_tick_price(p, **tw_tick_flags(code)) for p in closes):
         raise HTTPException(status_code=409, detail="DATA_UNAVAILABLE: 歷史收盤價或日期無效")
     return dates[-1], closes[-2], closes[-1]
 
@@ -517,17 +519,19 @@ def terminal_paper_quote(code: str):
     """Account-specific buying capacity at the frozen close. Never creates an order."""
     if not FROZEN_DEMO:
         raise HTTPException(status_code=404, detail="Historical paper quote is only available in the demo")
-    from core.tick_mesh import ordinary_equity_band
+    from core.tick_mesh import get_tick_size, ordinary_equity_band, tw_tick_flags
 
     sec = require_supplied_symbol(code, context="terminal/paper-quote", field="code", tradable=True)
     date, reference, close = _historical_quote(sec.code)
-    ordinary = len(sec.code) == 4 and sec.code.isdigit() and not sec.code.startswith("00")
+    flags = tw_tick_flags(sec.code)
+    ordinary = len(sec.code) == 4 and sec.code.isdigit() and not flags["is_etf"]
     try:
         caps = get_terminal_broker().snapshot_buy_capacity(sec.code, reference, close)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail="PAPER_QUOTE_UNAVAILABLE") from exc
     return JSONResponse(content={
         "code": sec.code, "date": date, "reference": reference, "close": close,
+        "tick_size": get_tick_size(close, **flags),
         "band": ordinary_equity_band(reference) if ordinary else None, **caps,
     }, headers={"Cache-Control": "no-store"})
 

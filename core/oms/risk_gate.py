@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from core.oms.order import Order, OrderAction
-from core.tick_mesh import round_to_tick, floor_to_tick, ceil_to_tick, ordinary_equity_band
+from core.tick_mesh import round_to_tick, is_valid_tick_price, ordinary_equity_band
 from core.trading_friction import TradingFrictionEngine
 # 2026-10-11 (摩擦 SSOT): 事前閘門的估費必須與撮合段同一口徑（法定費率×折讓 + 單筆低消）。
 from core.trading_constants import (
@@ -25,6 +25,7 @@ from core.trading_constants import (
     DEFAULT_BROKER_DISCOUNT,
     INDEX_FUTURES_TAX_RATE,
     futures_initial_margin,
+    ETF_CODE_PREFIX,
     sell_tax_rate,
 )
 from core.oms.policy import (
@@ -382,14 +383,17 @@ class PreTradeRiskGate:
         # 2. 法定跳動檔位齒輪咬合 (Tick-Mesh Snapping — 支援多市場 MarketSpec)
         _is_non_twse = self.market_spec is not None and getattr(self.market_spec, "code", "TWSE") != "TWSE"
         _odd_lot_short_allowed = bool(getattr(self.market_spec, "odd_lot_short_allowed", False)) if self.market_spec is not None else False
+        is_future = (futures_initial_margin(symbol) > 0 if is_futures_contract is None
+                     else bool(is_futures_contract))
+        code = symbol.split(".")[0]
+        is_etf = not is_future and code.startswith(ETF_CODE_PREFIX)
         if self.enforce_tick_snap:
             if _is_non_twse:
                 snapped_price = self.market_spec.snap_price(
                     price, is_sell=(action in (OrderAction.SELL, OrderAction.SHORT_SELL))
                 )
             else:
-                # 買單向上防追高 (或 round)，賣單向下防踩空 (或 round)
-                snapped_price = round_to_tick(price)
+                snapped_price = round_to_tick(price, is_etf=is_etf, is_futures=is_future)
         else:
             snapped_price = price
 
@@ -402,19 +406,10 @@ class PreTradeRiskGate:
                 gate_code="REJECT_SIZE_CAP"
             )
 
-        # 2026-10-17 (SSOT): 商品類別一律由 trading_constants.futures_initial_margin 判定，
-        #   舊碼硬寫 "TXF"/"MTX" 子字串會漏掉第四代小台代號 MXF（被當現貨要求 2,000 萬價款）。
-        #   呼叫端（router）可傳 is_futures_contract 帶入與撮合、維持率引擎完全一致的認定，
-        #   避免風控把「asset_class=TAIFEX_FUTURE 但代號不在 SSOT」的商品當現貨處理。
-        if is_futures_contract is None:
-            is_future = futures_initial_margin(symbol) > 0.0
-        else:
-            is_future = bool(is_futures_contract)
         # A reference belongs to a specific session. A stale or malformed
         # supplied value must not silently turn the band check off.
-        code = symbol.split(".")[0]
         ordinary_share = (not _is_non_twse and not is_future and len(code) == 4
-                          and code.isdigit() and not code.startswith("00"))
+                          and code.isdigit() and not is_etf)
         if ordinary_share and reference_price is not None:
             try:
                 low, high = ordinary_equity_band(reference_price)
@@ -424,10 +419,14 @@ class PreTradeRiskGate:
             if not low <= price <= high or not low <= snapped_price <= high:
                 return RiskGateResult(False, snapped_price, f"PRICE_BAND: 委託價格超出 {low:g} – {high:g} 元",
                                       "REJECT_PRICE_BAND")
+        if snapped_price <= 0:
+            return RiskGateResult(False, snapped_price, "INVALID_PRICE: 委託價低於最小跳動單位",
+                                  "REJECT_INVALID_PRICE")
         if snapshot_close is not None:
             # A frozen bar supplies one executable price, not a live order book.
             # Recalculate all downstream risk and cash checks at that price.
-            if (not math.isfinite(snapshot_close) or snapshot_close <= 0 or
+            if (isinstance(snapshot_close, bool) or not math.isfinite(snapshot_close) or snapshot_close <= 0 or
+                    (not _is_non_twse and not is_valid_tick_price(snapshot_close, is_etf=is_etf, is_futures=is_future)) or
                     (ordinary_share and (reference_price is None or not low <= snapshot_close <= high))):
                 return RiskGateResult(False, snapped_price, "INVALID_SNAPSHOT_PRICE: 收盤價無法核對",
                                       "REJECT_SNAPSHOT")

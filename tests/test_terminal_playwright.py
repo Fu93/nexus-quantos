@@ -147,3 +147,30 @@ def test_paper_round_trip_rejection_and_reload_reconcile_to_cash(desk):
     assert account["simulation"] and account["frozen_demo"]
     assert account["positions"] == {}
     assert account["cash_balance_twd"] == pytest.approx(10_000_000 - 2 * 224.01 - 786, abs=.01)
+
+
+def test_ticket_changes_price_steps_across_etf_threshold_and_stock(desk):
+    with desk.expect_response("**/paper-quote/0050") as quote:
+        desk.goto("/terminal?lang=en&view=ems&symbol=0050")
+    assert quote.value.json()["tick_size"] == 0.05
+    expect(desk.locator("#orderBand")).to_contain_text("Buy up to 22 lots")
+    price = desk.locator("#orderPrice")
+    expect(price).to_have_value("90")
+    for typed, expected, step in [
+        ("49.99", "49.99", "0.01"), ("50.024", "50", "0.05"), ("50.025", "50.05", "0.05"),
+        ("90.05", "90.05", "0.05"), ("", "", "any")
+    ]:
+        price.fill(typed)
+        price.press("Tab")
+        expect(price).to_have_value(expected)
+        expect(price).to_have_attribute("step", step)
+        expect(desk.locator("#orderTickSizeTag")).to_have_text("Tick NT$ " + step if expected else "--")
+    code = desk.locator("#orderCode")
+    code.fill("2603")
+    code.press("Tab")
+    expect(price).to_have_value("262")
+    expect(price).to_have_attribute("step", "0.5")
+    price.fill("49.99")
+    price.press("Tab")
+    expect(price).to_have_value("50")
+    expect(price).to_have_attribute("step", "0.1")
