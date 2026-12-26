@@ -128,6 +128,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "fundamental_coverage",
         "mops_fundamentals",
         "revenue_history",
+        "margin_history",
         "fundamentals_backfill",
         "lakehouse_manager",
         "partitioned_lakehouse",
