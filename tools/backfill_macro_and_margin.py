@@ -12,13 +12,11 @@ Fetches:
 import os
 import sys
 import time
-import json
 import sqlite3
 import urllib.error
 import urllib.request
-import ssl
 from datetime import datetime, timedelta, date
-from typing import Dict, List, Any, Optional, Tuple
+from typing import Dict, List, Any, Tuple
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE_DIR)
@@ -33,30 +31,6 @@ from core.taifex_macro_engine import (  # noqa: E402 - path set above
 
 DB_PATH = os.path.join(BASE_DIR, "data", "institutional.db")
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-
-
-def _clean_int(val: Any) -> int:
-    if val is None:
-        return 0
-    s = str(val).replace(",", "").strip()
-    if not s or s in ("--", "N/A", "-"):
-        return 0
-    try:
-        return int(float(s))
-    except ValueError:
-        return 0
-
-
-def _clean_float(val: Any) -> float:
-    if val is None:
-        return 0.0
-    s = str(val).replace(",", "").replace("%", "").strip()
-    if not s or s in ("--", "N/A", "-"):
-        return 0.0
-    try:
-        return float(s)
-    except ValueError:
-        return 0.0
 
 
 def _clamped_url_range(start_d: str, end_d: str) -> Tuple[str, str]:
@@ -203,247 +177,20 @@ def backfill_taifex_history(start_year: int = 2021, end_year: int = 2026):
 
 
 def fetch_twse_margin_date(trade_date: str) -> List[Tuple]:
-    """Fetch TWSE MI_MARGN for a specific date (YYYY-MM-DD)."""
-    d_str = trade_date.replace("-", "")
-    url = f"https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN?response=json&selectType=ALL&date={d_str}"
-    req = urllib.request.Request(url, headers=UA)
-    rows = []
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            data = json.load(resp)
-        if data.get("stat") != "OK":
-            return []
-        tables = data.get("tables", [])
-        if len(tables) < 2:
-            return []
-        t_stock = tables[1]
-        now_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-        for r in t_stock.get("data", []):
-            if len(r) < 16:
-                continue
-            code = str(r[0]).strip()
-            name = str(r[1]).strip()
-            if not code or len(code) > 6 or not code[:4].isdigit():
-                continue
-
-            mbuy = _clean_int(r[2])
-            msell = _clean_int(r[3])
-            mrepay = _clean_int(r[4])
-            mprev = _clean_int(r[5])
-            mbal = _clean_int(r[6])
-            mlim = _clean_int(r[7])
-            mdiff = mbal - mprev
-            m_util = round((mbal / mlim * 100.0), 2) if mlim > 0 else 0.0
-
-            sbuy = _clean_int(r[8])
-            ssell = _clean_int(r[9])
-            srepay = _clean_int(r[10])
-            sprev = _clean_int(r[11])
-            sbal = _clean_int(r[12])
-            slim = _clean_int(r[13])
-            sdiff = sbal - sprev
-            s_util = round((sbal / slim * 100.0), 2) if slim > 0 else 0.0
-
-            sm_ratio = round((sbal / mbal * 100.0), 2) if mbal > 0 else 0.0
-            offset = _clean_int(r[14])
-            note = str(r[15]).strip()
-
-            rows.append(
-                (
-                    trade_date,
-                    code,
-                    name,
-                    mbuy,
-                    msell,
-                    mrepay,
-                    mbal,
-                    mdiff,
-                    mlim,
-                    m_util,
-                    sbuy,
-                    ssell,
-                    srepay,
-                    sbal,
-                    sdiff,
-                    slim,
-                    s_util,
-                    sm_ratio,
-                    0,
-                    0,
-                    0,
-                    "TWSE",
-                    now_ts,
-                    note,
-                    0,
-                )
-            )
-    except Exception as e:
-        print(f"[Margin] TWSE error for {trade_date}: {e}")
-    return rows
+    """Dated TWSE lots and matched borrowing statements."""
+    from core.margin_history import credit_rows
+    return credit_rows("TWSE", trade_date)
 
 
 def fetch_tpex_margin_date(trade_date: str) -> List[Tuple]:
-    """Fetch TPEx margin balance for a specific date (YYYY-MM-DD)."""
-    # TPEx expects ROC date YYY/MM/DD
-    try:
-        parts = trade_date.split("-")
-        roc_y = int(parts[0]) - 1911
-        roc_str = f"{roc_y:03d}/{parts[1]}/{parts[2]}"
-    except Exception:
-        return []
-
-    url = f"https://www.tpex.org.tw/web/stock/margin_trading/margin_balance/margin_bal_result.php?l=zh-tw&o=json&d={roc_str}&s=0,asc"
-    ctx = ssl.create_default_context()
-    req = urllib.request.Request(url, headers=UA)
-    rows = []
-    try:
-        with urllib.request.urlopen(req, timeout=20, context=ctx) as resp:
-            data = json.load(resp)
-        tables = data.get("tables", [])
-        if not tables:
-            return []
-        t0 = tables[0]
-        now_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-        for r in t0.get("data", []):
-            if len(r) < 18:
-                continue
-            code = str(r[0]).strip()
-            name = str(r[1]).strip()
-            if not code or len(code) > 6 or not code[:4].isdigit():
-                continue
-
-            mprev = _clean_int(r[2])
-            mbuy = _clean_int(r[3])
-            msell = _clean_int(r[4])
-            mrepay = _clean_int(r[5])
-            mbal = _clean_int(r[6])
-            offset = _clean_int(r[7])
-            m_util = _clean_float(r[8])
-            mlim = _clean_int(r[9])
-            mdiff = mbal - mprev
-
-            sprev = _clean_int(r[10])
-            ssell = _clean_int(r[11])
-            sbuy = _clean_int(r[12])
-            srepay = _clean_int(r[13])
-            sbal = _clean_int(r[14])
-            s_util = _clean_float(r[16])
-            slim = _clean_int(r[17])
-            sdiff = sbal - sprev
-            sm_ratio = round((sbal / mbal * 100.0), 2) if mbal > 0 else 0.0
-            note = str(r[19]).strip() if len(r) > 19 else ""
-
-            rows.append(
-                (
-                    trade_date,
-                    code,
-                    name,
-                    mbuy,
-                    msell,
-                    mrepay,
-                    mbal,
-                    mdiff,
-                    mlim,
-                    m_util,
-                    sbuy,
-                    ssell,
-                    srepay,
-                    sbal,
-                    sdiff,
-                    slim,
-                    s_util,
-                    sm_ratio,
-                    0,
-                    0,
-                    0,
-                    "TPEX",
-                    now_ts,
-                    note,
-                    0,
-                )
-            )
-    except Exception as e:
-        print(f"[Margin] TPEx error for {trade_date}: {e}")
-    return rows
+    """Dated TPEx lots and matched borrowing statements."""
+    from core.margin_history import credit_rows
+    return credit_rows("TPEX", trade_date)
 
 
-def backfill_margin_recent_dates(num_days: int = 30):
-    """Backfill margin data for the most recent trading days."""
-    print(f"[*] Starting Margin flow backfill for last {num_days} days...")
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS margin_daily (
-            date TEXT NOT NULL,
-            stock_id TEXT NOT NULL,
-            stock_name TEXT,
-            margin_buy INTEGER,
-            margin_sell INTEGER,
-            margin_cash_repay INTEGER,
-            margin_balance INTEGER,
-            margin_diff INTEGER,
-            margin_limit INTEGER,
-            margin_utilization REAL,
-            short_buy INTEGER,
-            short_sell INTEGER,
-            short_stock_repay INTEGER,
-            short_balance INTEGER,
-            short_diff INTEGER,
-            short_limit INTEGER,
-            short_utilization REAL,
-            short_margin_ratio REAL,
-            sbl_balance INTEGER,
-            sbl_diff INTEGER,
-            sbl_sell INTEGER,
-            market TEXT,
-            updated_at TEXT,
-            note TEXT,
-            sbl_limit INTEGER,
-            PRIMARY KEY (date, stock_id)
-        )
-    """)
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_margin_stock_date ON margin_daily (stock_id, date DESC)")
-    conn.commit()
-
-    # Get distinct dates from institutional_daily as known trading days
-    cursor.execute("SELECT DISTINCT trade_date FROM institutional_daily ORDER BY trade_date DESC LIMIT ?", (num_days,))
-    trading_dates = [r[0] for r in cursor.fetchall()]
-
-    total_rows = 0
-    for d in trading_dates:
-        # Check if already present
-        cursor.execute("SELECT COUNT(1) FROM margin_daily WHERE date = ?", (d,))
-        if cursor.fetchone()[0] > 100:
-            print(f"  [-] Date {d} already has margin data, skipping.")
-            continue
-
-        twse_rows = fetch_twse_margin_date(d)
-        time.sleep(0.5)
-        tpex_rows = fetch_tpex_margin_date(d)
-        time.sleep(0.5)
-
-        all_rows = twse_rows + tpex_rows
-        if all_rows:
-            cursor.executemany(
-                """
-                INSERT OR REPLACE INTO margin_daily (
-                    date, stock_id, stock_name, margin_buy, margin_sell, margin_cash_repay,
-                    margin_balance, margin_diff, margin_limit, margin_utilization,
-                    short_buy, short_sell, short_stock_repay, short_balance, short_diff,
-                    short_limit, short_utilization, short_margin_ratio, sbl_balance,
-                    sbl_diff, sbl_sell, market, updated_at, note, sbl_limit
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-                all_rows,
-            )
-            conn.commit()
-            total_rows += len(all_rows)
-            print(f"  [+] Date {d}: synced {len(twse_rows)} TWSE + {len(tpex_rows)} TPEx margin records.")
-
-    conn.close()
-    print(f"[SUCCESS] Margin backfill completed: {total_rows} records.")
+def backfill_margin_recent_dates(num_days: int = 30, db_path=None) -> int:
+    from core.margin_history import backfill
+    return backfill(num_days, db_path or DB_PATH)
 
 
 def backfill_market_breadth_from_parquet():

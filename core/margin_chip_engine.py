@@ -350,14 +350,12 @@ def calc_short_squeeze_model(
     }
 
 
-def sync_margin_data(db_path: str = DB_PATH) -> int:
-    """同步信用交易與借券賣出資料至 institutional.db。純 Python 實作。"""
-    try:
-        from tools.backfill_macro_and_margin import backfill_margin_recent_dates
-        backfill_margin_recent_dates(num_days=5)
-        return 0
-    except Exception as e:
-        return -1
+def sync_margin_data(db_path: str = DB_PATH, trade_date=None) -> int:
+    """Write one requested date or the last five sessions. Propagate any failed import."""
+    from core.margin_history import backfill, sync_session
+    if trade_date is not None:
+        return sync_session(db_path, trade_date)
+    return backfill(5, db_path)
 
 
 def get_margin_status(code: str) -> Optional[Dict[str, float]]:

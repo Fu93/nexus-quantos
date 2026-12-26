@@ -713,8 +713,9 @@ def cmd_sync(args):
         print("▶ 正在執行全市場信用交易與借券賣出同步 (TWSE MI_MARGN + TPEx Margin + SBL)...")
         try:
             from core.margin_chip_engine import sync_margin_data
-            m_cnt = sync_margin_data()
-            print(f"  [OK] 完成: 信用交易與借券賣出入庫 {m_cnt} 檔")
+            m_cnt = sync_margin_data(trade_date=args.date)
+            scope = args.date or "最近五個交易日"
+            print(f"  [OK] {scope}，完成信用交易與借券餘額核對，共 {m_cnt:,} 筆資券紀錄")
         except Exception as e:
             _fail(f"  [失敗] 信用交易同步失敗: {e}")
     if args.type in ("all", "regulatory"):
@@ -780,7 +781,7 @@ def cmd_sync(args):
         for _m in _sync_failures:
             print(f"  - {_m.strip()}")
     else:
-        print(f"[完成] 全流程完成！總耗時: {elapsed:.2f} 秒 (官方 OpenAPI Bulk 直連，零限流風險)")
+        print(f"[完成] 全流程完成！總耗時: {elapsed:.2f} 秒 (官方公開資料)")
     print("=" * 65)
     if _sync_failures:
         raise SystemExit(1)
