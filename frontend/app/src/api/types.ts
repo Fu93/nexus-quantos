@@ -4,7 +4,7 @@
 // ============================================================
 
 import type { z } from 'zod';
-import type { HistoricalReviewSchema } from './schemas';
+import type { HistoricalReviewSchema, WfWindowSchema, WalkforwardSchema } from './schemas';
 
 export type HistoricalReview = z.infer<typeof HistoricalReviewSchema>;
 export type HistoricalDecision = HistoricalReview['decisions'][number];
@@ -306,25 +306,8 @@ export interface PipelineRun {
 }
 
 // ── /api/walkforward ──
-export interface WfWindow {
-  window_id: number;
-  is_period: string;
-  oos_period: string;
-  is_return: string;
-  oos_return: string;
-  overfit_ratio: string;
-  status: string;
-}
-
-export interface WalkforwardData {
-  oos_avg_return: string;
-  oos_positive_ratio: string;
-  avg_overfit_ratio: number | null;
-  is_overfitted: boolean;
-  consistency_score: string;
-  recommendation: string;
-  windows: WfWindow[];
-}
+export type WfWindow = z.infer<typeof WfWindowSchema>;
+export type WalkforwardData = z.infer<typeof WalkforwardSchema>;
 
 // ── /api/factors ──
 export interface FeatureImportance {

@@ -1665,3 +1665,8 @@
   .trade-ledger tr { padding: 10px; }
   .trade-ledger tr td { font-size: .73rem; }
 }
+
+.wf-view, .wf-view .grid > *, .wf-view .table-card { min-width: 0; }
+.wf-view .table-card:focus-visible { outline: 2px solid var(--accent); }
+.wf-view .table-card :is(th, td) { white-space: nowrap; }
+.wf-view .wf-method { color: var(--text-mid); font-size: .86rem; line-height: 1.65; }

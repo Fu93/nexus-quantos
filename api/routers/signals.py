@@ -30,8 +30,9 @@ _IC_HORIZON = 5
 _FACTORS_CACHE = {"ts": 0.0, "result": None}
 _FACTORS_TTL = 300
 
-_WALKWOFOR_CACHE = {"ts": 0.0, "result": None}
-_WALKWOFOR_TTL = 600
+_WALKFORWARD_CACHE = {"key": None, "ts": 0.0, "result": None}
+_WALKFORWARD_TTL = 600
+_WALKFORWARD_LOCK = threading.Lock()
 
 _performance_cache = None
 _performance_cache_mtime = None
@@ -859,143 +860,78 @@ def get_exec_stats():
     }
 
 
+def _walkforward_unavailable(reason, message, *, error=False):
+    from taiwan_strategy.backtest.walkforward import WalkForwardResult, walkforward_summary_to_dict
+
+    data = walkforward_summary_to_dict(WalkForwardResult(recommendation="ERROR" if error else "DATA_UNAVAILABLE"))
+    data.update(source="error" if error else "empty", reason=reason)
+    return {"status": "error" if error else "unavailable", "message": message, "data": data}
+
+
+def _walkforward_files(folder: Path):
+    inputs = folder / "signals.parquet"
+    prices = folder / "prices"
+    if not inputs.is_file() or not prices.is_dir():
+        return ()
+    files = [inputs, *sorted(prices.glob("*.parquet"))]
+    signatures = []
+    for path in files:
+        stat = path.stat()
+        signatures.append((path, stat.st_mtime_ns, stat.st_size, stat.st_ino))
+    return tuple(signatures)
+
+
 @router.get("/api/walkforward")
 def get_walkforward():
+    """Share an expensive fit only while the exact underlying dataset still exists."""
     import pandas as pd
+    from taiwan_strategy.backtest.engine import BacktestConfig
+    from taiwan_strategy.backtest.walkforward import (
+        DEFAULT_TRAIN_DAYS, DEFAULT_TEST_DAYS, MIN_WINDOWS, run_walk_forward, walkforward_summary_to_dict,
+    )
 
-    wf_dir = Path("data") / "results" / "walkforward"
-    signals_path = wf_dir / "signals.parquet"
-    prices_dir = wf_dir / "prices"
-
-    _now = time.time()
-    if _WALKWOFOR_CACHE["result"] is not None and (_now - _WALKWOFOR_CACHE["ts"]) < _WALKWOFOR_TTL:
-        return _WALKWOFOR_CACHE["result"]
-
-    if not (signals_path.exists() and prices_dir.is_dir()):
-        return {
-            "status": "unavailable",
-            "message": "Walk-Forward cache not populated (expected data/results/walkforward/signals.parquet and prices/).",
-            "data": {
-                "total_windows": 0,
-                "oos_avg_return": None,
-                "oos_std_return": None,
-                "oos_positive_ratio": None,
-                "oos_avg_sharpe": None,
-                "avg_overfit_ratio": None,
-                "is_overfitted": None,
-                "consistency_score": None,
-                "recommendation": "DATA_UNAVAILABLE",
-                "windows": [],
-                "source": "empty",
-                "reason": "WALKFORWARD_CACHE_MISSING",
-            }
-        }
-
+    folder = Path("data/results/walkforward").resolve()
     try:
-        signals_df = pd.read_parquet(signals_path)
-        price_data = {}
-        for pq in sorted(prices_dir.glob("*.parquet")):
-            price_data[pq.stem] = pd.read_parquet(pq)
+        with _WALKFORWARD_LOCK:
+            key = _walkforward_files(folder)
+            if not key:
+                return _walkforward_unavailable(
+                    "WALKFORWARD_CACHE_MISSING", "Missing walk-forward signals.parquet or prices/.",
+                )
+            cache = _WALKFORWARD_CACHE
+            if key == cache["key"] and time.monotonic() - cache["ts"] < _WALKFORWARD_TTL:
+                return cache["result"]
 
-        if signals_df.empty or not price_data:
-            return {
-                "status": "unavailable",
-                "message": "Walk-Forward parquet inputs are empty.",
-                "data": {
-                    "total_windows": 0,
-                    "oos_avg_return": None,
-                    "oos_std_return": None,
-                    "oos_positive_ratio": None,
-                    "oos_avg_sharpe": None,
-                    "avg_overfit_ratio": None,
-                    "is_overfitted": None,
-                    "consistency_score": None,
-                    "recommendation": "DATA_UNAVAILABLE",
-                    "windows": [],
-                    "source": "empty",
-                    "reason": "WALKFORWARD_INPUT_EMPTY",
-                }
+            signals = pd.read_parquet(key[0][0])
+            prices = {p.stem: pd.read_parquet(p) for p, *_ in key[1:]}
+            if signals.empty or not prices or not any(len(frame) for frame in prices.values()):
+                return _walkforward_unavailable("WALKFORWARD_INPUT_EMPTY", "Walk-forward inputs are empty.")
+
+            # Exclude the indicator warm-up, but keep all sessions after the last signal.
+            start = pd.to_datetime(signals.signal_date).min().date().isoformat()
+            sessions = {
+                day for frame in prices.values()
+                for day in pd.to_datetime(frame.date).dt.strftime("%Y-%m-%d") if day >= start
             }
-
-        all_dates = sorted(
-            str(d) for pdf in price_data.values() if "date" in pdf.columns for d in pdf["date"].dropna().unique()
-        )
-        start_d = all_dates[0] if all_dates else "2024-01-01"
-        end_d = all_dates[-1] if all_dates else "2026-12-31"
-
-        from taiwan_strategy.backtest.engine import BacktestConfig
-        from taiwan_strategy.backtest.walkforward import run_walk_forward
-
-        base_cfg = BacktestConfig(start_date=start_d, end_date=end_d)
-        wf_kwargs = {}
-        if len(all_dates) < 440 and len(all_dates) >= 150:
-            wf_kwargs = {"train_days": 80, "test_days": 30, "step_days": 30}
-        wf = run_walk_forward(
-            signals_df=signals_df,
-            price_data=price_data,
-            base_config=base_cfg,
-            **wf_kwargs,
-        )
-
-        windows_data = [
-            {
-                "window_id": int(w.window_id),
-                "is_start": str(w.is_start),
-                "is_end": str(w.is_end),
-                "oos_start": str(w.oos_start),
-                "oos_end": str(w.oos_end),
-                "is_period": f"{w.is_start} ~ {w.is_end}",
-                "oos_period": f"{w.oos_start} ~ {w.oos_end}",
-                "is_return": round(float(w.is_return), 4),
-                "oos_return": round(float(w.oos_return), 4),
-                "overfit_ratio": round(float(w.overfit_ratio), 4),
-                "status": "OK" if float(w.overfit_ratio) >= 0.5 else "OVERFIT",
-                "oos_trades": int(w.oos_trades),
-                "best_stop_mult": float(w.best_stop_mult),
-                "best_max_hold": int(w.best_max_hold),
-            }
-            for w in wf.windows
-        ]
-
-        resp = {
-            "status": "success" if windows_data else "unavailable",
-            "data": {
-                "total_windows": int(wf.total_windows),
-                "oos_avg_return": round(float(wf.oos_avg_return), 4) if windows_data else None,
-                "oos_std_return": round(float(wf.oos_std_return), 4) if windows_data else None,
-                "oos_positive_ratio": round(float(wf.oos_positive_ratio), 4) if windows_data else None,
-                "oos_avg_sharpe": round(float(wf.oos_avg_sharpe), 4) if windows_data else None,
-                "avg_overfit_ratio": round(float(wf.avg_overfit_ratio), 4) if windows_data else None,
-                "is_overfitted": bool(wf.is_overfitted) if windows_data else None,
-                "consistency_score": round(float(wf.consistency_score), 4) if windows_data else None,
-                "recommendation": str(wf.recommendation or ""),
-                "windows": windows_data,
-                "source": "real_backfill" if windows_data else "insufficient",
-            }
-        }
-        _WALKWOFOR_CACHE["ts"] = time.time()
-        _WALKWOFOR_CACHE["result"] = resp
-        return resp
-    except Exception as e:
+            if not sessions:
+                return _walkforward_unavailable("WALKFORWARD_INPUT_EMPTY", "No sessions in the scan interval.")
+            cfg = BacktestConfig(start_date=start, end_date=max(sessions))
+            options = {}
+            if len(sessions) < DEFAULT_TRAIN_DAYS + MIN_WINDOWS * DEFAULT_TEST_DAYS:
+                options = {"train_days": 80, "test_days": 30, "step_days": 30}
+            wf = run_walk_forward(signals, prices, cfg, **options)
+            if key != _walkforward_files(folder):
+                return _walkforward_unavailable("WALKFORWARD_INPUT_CHANGED", "Inputs changed during validation.")
+            data = walkforward_summary_to_dict(wf)
+            data["source"] = "real_backfill" if wf.windows else "insufficient"
+            response = {"status": "success" if wf.windows else "unavailable", "data": data}
+            cache.update(key=key, ts=time.monotonic(), result=response)
+            return response
+    except Exception as exc:
         from api.middleware.security import sanitize_error_detail
-        return {
-            "status": "error",
-            "message": sanitize_error_detail(logger, "api/walkforward", e),
-            "data": {
-                "total_windows": 0,
-                "oos_avg_return": None,
-                "oos_std_return": None,
-                "oos_positive_ratio": None,
-                "oos_avg_sharpe": None,
-                "avg_overfit_ratio": None,
-                "is_overfitted": None,
-                "consistency_score": None,
-                "recommendation": "ERROR",
-                "windows": [],
-                "source": "error",
-                "reason": "WALKFORWARD_INTERNAL_ERROR",
-            }
-        }
+        return _walkforward_unavailable(
+            "WALKFORWARD_INTERNAL_ERROR", sanitize_error_detail(logger, "api/walkforward", exc), error=True,
+        )
 
 
 def _load_factor_snapshots_frame():

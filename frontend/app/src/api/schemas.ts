@@ -345,24 +345,35 @@ export const PipelineRunSchema = z.object({
 
 // ── /api/walkforward ──
 export const WfWindowSchema = z.object({
-  window_id: N,
-  is_period: S,
-  oos_period: S,
-  is_return: NumOrStr,
-  oos_return: NumOrStr,
-  overfit_ratio: NumOrStr,
-  status: S,
+  window_id: z.number().int().nonnegative(),
+  is_period: z.string(),
+  oos_period: z.string(),
+  is_return: z.number().nullable(),
+  oos_return: z.number(),
+  is_trades: z.number().int().nonnegative(),
+  oos_trades: z.number().int().nonnegative(),
+  best_stop_mult: z.number().positive().nullable(),
+  best_max_hold: z.number().int().positive().nullable(),
+  overfit_ratio: z.number().nullable(),
+  status: z.enum(['OK', 'OVERFIT', 'NO_FIT', 'FLAT', 'NONPOSITIVE_IS']),
 });
 
 export const WalkforwardSchema = z.object({
-  oos_avg_return: NumOrStr,
-  oos_positive_ratio: NumOrStr,
-  avg_overfit_ratio: N,
-  is_overfitted: B,
-  consistency_score: NumOrStr,
-  recommendation: S,
-  windows: z.array(WfWindowSchema).nullish(),
-}).nullish();
+  train_days: z.number().int().positive(),
+  test_days: z.number().int().positive(),
+  step_days: z.number().int().positive(),
+  cash_windows: z.number().int().nonnegative(),
+  comparable_windows: z.number().int().nonnegative(),
+  unused_sessions: z.number().int().nonnegative(),
+  oos_avg_return: z.number().nullable(),
+  oos_positive_ratio: z.number().min(0).max(1).nullable(),
+  avg_overfit_ratio: z.number().nullable(),
+  is_overfitted: z.boolean().nullable(),
+  consistency_score: z.number().min(0).max(100).nullable(),
+  recommendation: z.string(),
+  windows: z.array(WfWindowSchema),
+  reason: S,
+});
 
 // ── /api/factors ──
 export const FeatureImportanceSchema = z.object({

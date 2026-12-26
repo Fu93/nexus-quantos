@@ -43,6 +43,7 @@ export interface DataState {
   execStats: ExecStatsData | null;
   pipelineRuns: PipelineRun[] | null;
   walkforward: WalkforwardData | null;
+  sliceErrors: Partial<Record<LazySliceKey, boolean>>;
   factors: FactorsData | null;
   stratHealth: StratHealthData | null;
   factorExposure: FactorExposureRow[] | null;
@@ -65,6 +66,7 @@ const EMPTY: DataState = {
   execStats: null,
   pipelineRuns: null,
   walkforward: null,
+  sliceErrors: {},
   factors: null,
   stratHealth: null,
   factorExposure: null,
@@ -83,7 +85,7 @@ export type LazySliceKey = 'walkforward' | 'factorExposure' | 'execStats' | 'sch
 interface DataContextValue {
   data: DataState;
   refresh: () => Promise<RefreshResult>;
-  ensureSlice: (key: LazySliceKey) => void;
+  ensureSlice: (key: LazySliceKey, force?: boolean) => void;
 }
 
 const DataContext = createContext<DataContextValue>({
@@ -108,13 +110,16 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
   // 分層懶載入：高成本研究/排程端點（150s WFO、PowerShell schedules、factor_exposure、exec_stats）
   // 僅在進入對應分頁時按需抓取，避免首頁冷啟動 14 併發風暴。
-  const ensureSlice = useCallback((key: LazySliceKey) => {
+  const ensureSlice = useCallback((key: LazySliceKey, force = false) => {
     const now = Date.now();
     if (sliceInFlightRef.current[key]) return;
     const lastTs = sliceFetchedAtRef.current[key] ?? 0;
-    if (now - lastTs < SLICE_TTL_MS) return;
+    if (!force && now - lastTs < SLICE_TTL_MS) return;
 
     sliceInFlightRef.current[key] = true;
+    setData((prev) => prev.sliceErrors[key]
+      ? { ...prev, sliceErrors: { ...prev.sliceErrors, [key]: false } }
+      : prev);
     const loader =
       key === 'walkforward'
         ? api.walkforward()
@@ -127,13 +132,14 @@ export function DataProvider({ children }: { children: ReactNode }) {
     Promise.resolve(loader)
       .then((res) => {
         if (!mounted.current) return;
+        if (res == null) throw new Error("Slice unavailable");
         sliceFetchedAtRef.current[key] = Date.now();
-        if (res != null) {
-          setData((prev) => ({ ...prev, [key]: res }));
-        }
+        setData((prev) => ({ ...prev, [key]: res, sliceErrors: { ...prev.sliceErrors, [key]: false } }));
       })
       .catch(() => {
-        // 保留既有狀態，不中斷介面
+        if (mounted.current) {
+          setData((prev) => ({ ...prev, sliceErrors: { ...prev.sliceErrors, [key]: true } }));
+        }
       })
       .finally(() => {
         sliceInFlightRef.current[key] = false;
