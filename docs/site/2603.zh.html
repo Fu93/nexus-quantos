@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>2603 | Nexus QuantOS 機構級全息互動量化終端</title>
+    <title>2603 長榮 | Nexus QuantOS · 歷史走勢圖</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { background-color: #131722; color: #d1d4dc; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft JhengHei", Roboto, sans-serif; overflow: hidden; height: 100vh; display: flex; flex-direction: column; }
@@ -24,24 +24,47 @@
         #chart-wrapper { min-height: 0; flex: 1; position: relative; width: 100%; height: 100%; background: #131722; }
         #chart-container { width: 100%; height: 100%; }
         #overlay-canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
-        .hud-bar { position: absolute; top: 8px; left: 14px; font-size: 11.5px; display: flex; gap: 10px; background: rgba(19, 23, 34, 0.92); padding: 4px 11px; border-radius: 4px; border: 1px solid #2a2e39; z-index: 5; pointer-events: none; }
-        .btn:disabled { opacity: .42; cursor: not-allowed; }
         .btn:focus-visible, .tf-btn:focus-visible { outline: 2px solid #ffc857; outline-offset: 2px; }
         .tv-badge { color: #9cbaff; border-color: #476593; }
         .title-group { flex: 1 1 40%; min-width: 0; }
         .title-group h1 { flex-wrap: wrap; }
         .controls { flex: 1 1 60%; justify-content: flex-end; }
-        .hud-bar { display: block; max-width: calc(100% - 28px); line-height: 1.6; }
+        .hud-bar { position: static; display: flex; flex-wrap: wrap; gap: 1px 17px; flex: none; width: 100%;
+            background: #131722; border: 0; border-radius: 0; border-bottom: 1px solid #303646; padding: 9px 16px;
+            line-height: 1.6; font-variant-numeric: tabular-nums; color: #a6b1c5; font-size: 12px; }
+        .hud-bar span { white-space: nowrap; }
+        .hud-bar b { font-weight: 600; color: #eff3fa; }
+        .btn:disabled { color: #aab4c7; background: #222837; cursor: default; }
+        #chart-wrapper:focus-visible { outline: 2px solid #ffc857; outline-offset: -2px; }
+        dialog { width: min(44rem, 94vw); max-height: 90dvh; margin: auto; border: 1px solid #51596c;
+            padding: clamp(14px, 3vw, 25px); background: #181e2b; color: #f1f5ff; border-radius: 9px; }
+        dialog::backdrop { background: #080e18bc; }
+        dialog h2 { font-size: 1.08rem; line-height: 1.5; padding: 3px 0 10px; }
+        dialog form { float: right; margin-left: 8px; }
+        dialog form .btn { padding: 6px 12px; font-size: .86rem; }
+        dialog dl { clear: both; }
+        dialog dl div { display: grid; grid-template-columns: 2fr 3fr; gap: 10px; padding: 8px 0;
+            font-size: .86rem; line-height: 1.5; border-top: 1px solid #333d50; }
+        dialog dt, dialog p { color: #b8c4db; }
+        dialog dd { text-align: right; font-variant-numeric: tabular-nums; }
+        dialog p { margin-top: .8rem; font-size: .85rem; line-height: 1.55; }
+        @media (max-height: 480px) {
+            .title-group .sub-metrics, .title-group .tv-badge { display: none; }
+            body .hud-bar { max-height: 3rem; }
+        }
         @media (max-width: 880px) {
             body { height: 100dvh; }
             .header { display: block; padding: 9px 10px 6px; }
             .title-group h1 { font-size: 14px; line-height: 1.4; }
-            .sub-metrics { line-height: 1.5; color: #cfdaed; }
             .tv-badge { display: none; }
             .controls { margin-top: 6px; overflow: auto; flex-wrap: nowrap; justify-content: flex-start; padding: 3px; }
             .controls > *, .tf-btn { flex: none; white-space: nowrap; }
-            .btn, .tf-btn { min-height: 33px; font-size: 12px; }
-            .hud-bar { font-size: 11px; max-height: 7.3em; overflow: hidden; }
+            .btn, .tf-btn { min-height: 36px; font-size: 12px; }
+            .hud-bar { font-size: 12px; height: 5.3em; align-content: flex-start; padding: 4px 11px; gap: 0 10px; line-height: 1.5; overflow: auto; pointer-events: auto; }
+            .controls { scroll-padding-inline: 4px; scrollbar-width: thin; }
+            .sub-metrics { display: none; }
+            .title-group h1 { gap: 4px 8px; }
+            .badge { font-size: 10.5px; }
         }
     </style>
     <script>
@@ -59,31 +82,40 @@
 <body>
     <div class="header">
         <div class="title-group">
-            <h1>2603 <span>$262.00</span> <span class="badge">歷史研究 · 訊號不代表可開倉</span> <span class="tv-badge">TradingView v5.2</span></h1>
-            <div class="sub-metrics">2026-12-21 · 研究情境 ｜ 停損 240.50 ｜ 第一目標 298.50 ｜ 合理價 N/A ｜ 法人成本 253.51</div>
+            <h1>2603 長榮 <span>$262.00</span> <span class="badge">歷史研究 · 訊號不代表可開倉</span> <span class="tv-badge">TradingView v5.2</span></h1>
+            <div class="sub-metrics">2026-12-21  |  20 日成交量加權典型價 253.51  |  情境價 786.40 · 2026Q3 年化 EPS 43.69 × 假設本益比 18.0 (14–18)</div>
         </div>
-        <div class="controls">
+        <div class="controls" role="group" aria-label="走勢圖設定">
             <div class="tf-group">
                 <button class="tf-btn active" id="tfDaily" onclick="switchTF('daily')">日K</button>
                 <button class="tf-btn" id="tfWeekly" onclick="switchTF('weekly')">週K</button>
             </div>
+            <button class="btn" id="btnDetails" aria-haspopup="dialog" onclick="document.getElementById('chartDetails').showModal()">明細</button>
+            <button class="btn" id="btnFit" onclick="fitView()">全期</button>
             <button class="btn active" id="btnMa" onclick="toggleMAs()">均線 (20/60)</button>
             <button class="btn active" id="btnAvwap" onclick="toggleAvwap()">AVWAP (放量突破起攻錨點)</button>
             <button class="btn active" id="btnPlan" onclick="togglePlan()">研究價位</button>
             <button class="btn active" id="btnFvg" onclick="toggleFvg()">SMC 缺口</button>
-            <button class="btn active" id="btnFair" onclick="toggleFair()">估值/成本</button>
+            <button class="btn active" id="btnFair" onclick="toggleFair()">估值與均價</button>
             <button class="btn active" id="btnVol" onclick="toggleVolume()">成交量</button>
-            <button class="btn" id="btnCvd" onclick="toggleCvd()">CVD 估計</button>
+            <button class="btn" id="btnCvd" onclick="toggleCvd()">收盤位置加權量 A/D</button>
             <button class="btn" id="btnMacd" onclick="toggleMacd()">MACD</button>
             <button class="btn" id="btnRsi" onclick="toggleRsi()">RSI(14)</button>
             <button class="btn" id="btnAnchorMode" onclick="toggleAnchorMode()">[點擊K棒重錨定]</button>
             <button class="btn btn-export" onclick="export4KChart()">匯出 4K PNG</button>
-            <button class="btn" onclick="fitView()">全適應</button>
-            <button class="btn" onclick="toggleFullscreen()">全螢幕</button>
+            <button class="btn" id="btnFull" onclick="toggleFullscreen()">全螢幕</button>
         </div>
     </div>
-    <div id="chart-wrapper">
-        <div class="hud-bar" id="hud">游標懸停 K 棒即可查看精細 OHLCV、均線、AVWAP 與動能指標</div>
+    <dialog id="chartDetails" aria-labelledby="detail-title">
+        <form method="dialog"><button class="btn" autofocus>關閉</button></form>
+        <h2 id="detail-title">2603 長榮 · 日線明細</h2>
+        <dl><div><dt>資料日期</dt><dd>2026-12-21</dd></div><div><dt>情境估值</dt><dd>情境價 786.40 · 2026Q3 年化 EPS 43.69 × 假設本益比 18.0 (14–18)</dd></div><div><dt>營收年增率</dt><dd>2026-11 · +83.57%</dd></div><div><dt>20 日加權典型價</dt><dd>253.51</dd></div><div><dt>估算量峰</dt><dd>254.46</dd></div></dl>
+        <p>典型價為每日最高、最低、收盤三價的平均，再依當日成交量加權。無法從日線推算法人持倉成本。情境價依年化 EPS 與假設本益比計算，採法定申報期限，未核對實際公告時點。</p>
+        <p>A/D 依收盤價在當日高低之間的位置加權成交量，自本次日線首日累計。最高與最低相同時，權重為零。估算量峰來自日線分布。</p>
+        <p>點選 K 棒查看資料。也可以聚焦圖表，用方向鍵、Home 或 End 移動，重設錨點時按 Enter 確認。</p>
+    </dialog>
+    <div class="hud-bar" id="hud">移到 K 棒查看價量與指標。A/D 依收盤位置加權成交量，本益比情境採法定申報期限。</div>
+    <div id="chart-wrapper" role="region" tabindex="0" aria-label="使用左右鍵瀏覽 K 棒" aria-describedby="hud">
         <div id="chart-container"></div>
         <canvas id="overlay-canvas"></canvas>
     </div>
@@ -111,8 +143,10 @@
         const overlayCtx = overlayCanvas.getContext('2d');
         const hud = document.getElementById('hud');
 
+        const compact = () => container.clientWidth <= 880;
         let currentTf = 'daily';
-        let showFvg = true;
+        let showFvg = !compact();
+        document.getElementById('btnFvg').classList.toggle('active',showFvg);
         let showMacd = false;
         let showRsi = false;
 
@@ -138,11 +172,11 @@
             rightPriceScale: {
                 borderColor: '#2a2e39',
                 autoScale: true,
-                scaleMargins: { top: 0.06, bottom: 0.26 }
+                scaleMargins: { top: 0.055, bottom: 0.22 }
             },
             timeScale: {
                 borderColor: '#2a2e39',
-                timeVisible: true,
+                timeVisible: false,
                 secondsVisible: false
             }
         });
@@ -214,12 +248,12 @@
         });
         avwapLowerSeries.setData(avwapLowerData);
 
-        // 4.6. 微觀訂單流 CVD 序列 (置底副圖 翡翠綠)
+        // 4.6. Accumulation/distribution line (shares)
         const cvdSeries = chart.addSeries(LightweightCharts.LineSeries, {
             color: '#00e676',
             lineWidth: 1.5,
             priceScaleId: 'cvd_scale',
-            title: 'CVD',
+            title: 'A/D',
             visible: false
         });
         cvdSeries.priceScale().applyOptions({
@@ -271,38 +305,17 @@
         const planPriceLines = [];
         const fairPriceLines = [];
 
-        const entryHi = 258.5;
-        const entryLo = 247.0;
-        const stopLoss = 240.5;
-        const stopVal = 240.5;
-        const tp1 = 298.5;
-        const tpVal = 298.5;
+        const entryHi = 0;
+        const entryLo = 0;
+        const stopLoss = 0;
+        const stopVal = 0;
+        const tp1 = 0;
+        const tpVal = 0;
         const downTarget = 0;
-        const fairVal = 0;
+        const fairVal = 786.4;
         const instVal = 253.51;
         const pocVal = 254.46;
 
-
-        if (entryHi > 0) {
-            planPriceLines.push(candleSeries.createPriceLine({
-                price: entryHi,
-                color: '#4caf50',
-                lineWidth: 2,
-                lineStyle: LightweightCharts.LineStyle.Dashed,
-                axisLabelVisible: true,
-                title: "\u9032\u5834\u4e0a\u9650"
-            }));
-        }
-        if (entryLo > 0) {
-            planPriceLines.push(candleSeries.createPriceLine({
-                price: entryLo,
-                color: '#81c784',
-                lineWidth: 1,
-                lineStyle: LightweightCharts.LineStyle.Dotted,
-                axisLabelVisible: true,
-                title: "\u9032\u5834\u4e0b\u9650"
-            }));
-        }
 
         if (stopLoss > 0) {
             planPriceLines.push(candleSeries.createPriceLine({
@@ -341,7 +354,7 @@
                 lineWidth: 1.5,
                 lineStyle: LightweightCharts.LineStyle.Dotted,
                 axisLabelVisible: true,
-                title: "POC\u7c4c\u78bc\u5cf0"
+                title: "\u4f30\u7b97\u91cf\u5cf0"
             }));
         }
 
@@ -352,7 +365,7 @@
                 lineWidth: 1.5,
                 lineStyle: LightweightCharts.LineStyle.Dashed,
                 axisLabelVisible: true,
-                title: "\u4f30\u503c\u5408\u7406\u50f9"
+                title: "\u672c\u76ca\u6bd4\u60c5\u5883"
             }));
         }
         if (instVal > 0) {
@@ -362,7 +375,7 @@
                 lineWidth: 1.5,
                 lineStyle: LightweightCharts.LineStyle.Dashed,
                 axisLabelVisible: true,
-                title: "\u6cd5\u4eba\u6210\u672c"
+                title: "20 \u65e5\u52a0\u6b0a\u5178\u578b\u50f9"
             }));
         }
 
@@ -380,6 +393,12 @@
             overlayCtx.clearRect(0, 0, w, h);
 
             if (!showFvg || fvgZones.length === 0 || currentTf !== 'daily') return;
+            const visible = chart.timeScale().width();
+            const printed = [];
+            overlayCtx.save();
+            overlayCtx.beginPath();
+            overlayCtx.rect(0,0,visible,h);
+            overlayCtx.clip();
 
             fvgZones.forEach(f => {
                 const x1 = chart.timeScale().timeToCoordinate(f.startDate);
@@ -407,47 +426,102 @@
                     // 標籤
                     overlayCtx.fillStyle = isBull ? '#ffd54f' : '#b39ddb';
                     overlayCtx.font = '10px monospace';
-                    overlayCtx.fillText(`FVG [${f.bottom}~${f.top}]`, x1 + 4, boxY + 11);
+                    const label = 'FVG ' + f.bottom + '–' + f.top;
+                    const labelWidth = overlayCtx.measureText(label).width + 10;
+                    if (w >= 760 && x1 >= 0 && x1 + labelWidth < visible && boxW >= labelWidth &&
+                        boxH > 13 && !printed.some(y => Math.abs(y-boxY) < 14)) {
+                        overlayCtx.fillText(label, x1 + 4, boxY + 11);
+                        printed.push(boxY);
+                    }
                 }
             });
+            overlayCtx.restore();
         }
 
+        for (const [id, items] of [['btnPlan', planPriceLines], ['btnFair', fairPriceLines]]) {
+            if (!items.length) {
+                document.getElementById(id).disabled = true;
+                document.getElementById(id).classList.remove('active');
+            }
+        }
         chart.timeScale().subscribeVisibleTimeRangeChange(drawSMC);
         chart.timeScale().subscribeVisibleLogicalRangeChange(drawSMC);
 
         // 8. 即時十字準星 HUD 全維度數值聯動
         const IS_EN = false;
-        const HUD_DEFAULT = "\u6e38\u6a19\u61f8\u505c K \u68d2\u5373\u53ef\u67e5\u770b\u7cbe\u7d30 OHLCV\u3001\u5747\u7dda\u3001AVWAP \u8207\u52d5\u80fd\u6307\u6a19";
+        let selectedBar = dailyCandleData.length - 1;
+        const barsForView = () => currentTf === 'daily' ? dailyCandleData : weeklyCandleData;
+        let activeAnchor = avwapData;
+        function inspectBar(index) {
+            const c = barsForView()[index];
+            if (!c) return;
+            selectedBar = index;
+            const day = c.time;
+            const amount = currentTf === 'daily' ? volumeData[index]?.value : c.volume;
+            const change = (c.close / c.open - 1) * 100;
+            const entries = [];
+            function add(label, value, color) {
+                if (value == null) return;
+                const cell = document.createElement('span');
+                const text = document.createElement('b');
+                text.textContent = value;
+                if (color) text.style.color = color;
+                cell.append(label ? label + ' ' : '', text);
+                entries.push(cell);
+            }
+            add('',day);
+            add(IS_EN ? 'O' : '開', c.open);
+            add(IS_EN ? 'H' : '高', c.high);
+            add(IS_EN ? 'L' : '低', c.low);
+            add(IS_EN ? 'C' : '收', c.close, change >= 0 ? '#ff8581' : '#34d3c1');
+            add(IS_EN ? 'vs open' : '相對開盤', (change > 0 ? '+' : '') + change.toFixed(2) + '%');
+            if (Number.isFinite(amount)) {
+                add(IS_EN ? 'Vol' : '量', (amount/1000).toLocaleString('en-US', {maximumFractionDigits: 3}) + (IS_EN ? ' lots' : ' 張'));
+            }
+            if (currentTf === 'daily') {
+                const field = list => list.find(bar => bar.time === day)?.value;
+                if (showMa) {
+                    add('MA20',field(ma20Data)?.toFixed(2),'#ffa63c');
+                    add('MA60',field(ma60Data)?.toFixed(2),'#59c9f9');
+                }
+                if (showAvwap) add('AVWAP',field(activeAnchor)?.toFixed(2),'#ffc857');
+                if (showCvd && field(cvdData) != null)
+                    add('A/D',(field(cvdData)/1000).toFixed(3) + (IS_EN ? ' lots' : ' 張'),'#39db99');
+                if (showMacd) add('MACD',field(macdHistData)?.toFixed(2));
+                if (showRsi) add('RSI',field(rsiData)?.toFixed(1));
+            }
+            hud.replaceChildren(...entries);
+            hud.dataset.date = day;
+        }
+
         chart.subscribeCrosshairMove(param => {
-            if (!param.time || !param.seriesData.get(candleSeries)) {
-                hud.innerHTML = HUD_DEFAULT;
+            if (!param.time || anchorMode) return;
+            inspectBar(barsForView().findIndex(bar => bar.time === param.time));
+        });
+        wrapper.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && anchorMode) {
+                toggleAnchorMode();
+                inspectBar(selectedBar);
                 return;
             }
-            const c = param.seriesData.get(candleSeries);
-            const v = param.seriesData.get(volumeSeries) || {};
-            const m20 = param.seriesData.get(ma20Series);
-            const m60 = param.seriesData.get(ma60Series);
-            const av = param.seriesData.get(avwapSeries);
-            const cv = param.seriesData.get(cvdSeries);
-            const mh = param.seriesData.get(macdHistSeries);
-            const r = param.seriesData.get(rsiSeries);
-
-            const chg = c.close - c.open;
-            const chgPct = ((chg / c.open) * 100).toFixed(2);
-            const color = chg >= 0 ? '#ef5350' : '#26a69a';
-            const sign = chg >= 0 ? '+' : '';
-
-            let hudStr = IS_EN
-                ? `Date: <b>${param.time}</b> | O: <b>${c.open}</b> H: <b>${c.high}</b> L: <b>${c.low}</b> C: <b style="color:${color}">${c.close} (${sign}${chgPct}%)</b> | Vol: <b>${(v.value ? (v.value / 1000).toFixed(0) : '-')} lots</b>`
-                : `日期: <b>${param.time}</b> ｜ 開: <b>${c.open}</b> 高: <b>${c.high}</b> 低: <b>${c.low}</b> 收: <b style="color:${color}">${c.close} (${sign}${chgPct}%)</b> ｜ 量: <b>${(v.value ? (v.value / 1000).toFixed(0) : '-')}張</b>`;
-            if (m20) hudStr += ` | MA20: <b>${m20.value.toFixed(1)}</b>`;
-            if (m60) hudStr += ` | MA60: <b>${m60.value.toFixed(1)}</b>`;
-            if (av) hudStr += ` | AVWAP: <b style="color:#f59e0b;">${av.value.toFixed(1)}</b>`;
-            if (cv) hudStr += ` | CVD: <b style="color:#00e676;">${(cv.value / 1000).toFixed(0)}K</b>`;
-            if (mh) hudStr += ` | MACD: <b>${mh.value.toFixed(2)}</b>`;
-            if (r) hudStr += ` | RSI: <b>${r.value.toFixed(1)}</b>`;
-
-            hud.innerHTML = hudStr;
+            if (event.key === 'Enter' && anchorMode) {
+                event.preventDefault();
+                recalcAnchorFromIndex(selectedBar);
+                return;
+            }
+            const last = barsForView().length - 1;
+            const next = {ArrowLeft: selectedBar-1, ArrowRight: selectedBar+1, Home: 0, End: last}[event.key];
+            if (!Number.isFinite(next)) return;
+            event.preventDefault();
+            inspectBar(Math.min(last,Math.max(0,next)));
+            const c = barsForView()[selectedBar];
+            const range = chart.timeScale().getVisibleLogicalRange();
+            if (range && (selectedBar < range.from || selectedBar > range.to)) {
+                const width = range.to - range.from;
+                const start = Math.max(0, Math.min(selectedBar - width/2, last - width));
+                chart.timeScale().setVisibleLogicalRange({from: start, to: start + width});
+            }
+            chart.setCrosshairPosition(c.close, c.time, candleSeries);
         });
 
         // 9. 功能控制與多週期切換
@@ -462,7 +536,8 @@
             document.getElementById('tfWeekly').classList.toggle('active', weekly);
             if (anchorMode) toggleAnchorMode();
             for (const id of ["btnMa", "btnAvwap", "btnCvd", "btnMacd", "btnRsi", "btnFvg", "btnAnchorMode"]) {
-                document.getElementById(id).disabled = weekly;
+                document.getElementById(id).disabled = weekly ||
+                    (id === 'btnFvg' && !fvgZones.length) || (id === 'btnAvwap' && !activeAnchor.length);
             }
             // Hidden daily points still occupy time slots in Lightweight
             // Charts. Remove them while displaying the weekly candles.
@@ -481,7 +556,7 @@
                 patternMarkers?.setMarkers(markersData);
                 dailySeries.forEach((series, i) => series.setData(savedSeries[i]));
             }
-            hud.textContent = HUD_DEFAULT;
+            inspectBar(barsForView().length - 1);
             fitView();
         }
 
@@ -493,7 +568,10 @@
             document.getElementById('btnMa').classList.toggle('active', showMa);
         }
 
-        let showAvwap = true;
+        let showAvwap = !!activeAnchor.length;
+        document.getElementById('btnAvwap').disabled = !showAvwap;
+        document.getElementById('btnAvwap').classList.toggle('active',showAvwap);
+        document.getElementById('btnFvg').disabled = !fvgZones.length;
         function toggleAvwap() {
             showAvwap = !showAvwap;
             avwapSeries.applyOptions({ visible: showAvwap });
@@ -519,6 +597,7 @@
                 hud.innerHTML = '<span style="color:#f59e0b;font-weight:bold;">' + "[\u52d5\u614b\u751f\u6839\u6a21\u5f0f\u5df2\u555f\u52d5] \u8acb\u9ede\u64ca\u5716\u4e0a\u4efb\u610f\u4e00\u6839 K \u68d2\uff0c\u7cfb\u7d71\u5c07\u81ea\u8a72\u9ede\u8d77\u7b97 AVWAP \u8ecc\u9053\u8207\u6a19\u6e96\u5dee\u901a\u9053" + '</span>';
             } else {
                 btn.innerText = "[\u9ede\u64caK\u68d2\u91cd\u9328\u5b9a]";
+                inspectBar(selectedBar);
             }
         }
 
@@ -530,7 +609,8 @@
             const newLower = [];
             for (let i = startIdx; i < dailyCandleData.length; i++) {
                 const c = dailyCandleData[i];
-                const v = volumeData[i] ? volumeData[i].value : 1;
+                const v = volumeData[i]?.value;
+                if (!Number.isFinite(v) || v <= 0 || volumeData[i].time !== c.time) return;
                 const tp = (c.high + c.low + c.close) / 3;
                 cumPV += tp * v;
                 cumP2V += (tp * tp) * v;
@@ -545,12 +625,16 @@
                 }
             }
             showAvwap = true;
+            activeAnchor = newVwap;
+            if (anchorMode) toggleAnchorMode();
+            document.getElementById('btnAvwap').textContent = 'AVWAP · ' + dailyCandleData[startIdx].time;
             avwapSeries.setData(newVwap);
             avwapUpperSeries.setData(newUpper);
             avwapLowerSeries.setData(newLower);
             avwapSeries.applyOptions({ visible: true });
             avwapUpperSeries.applyOptions({ visible: true });
             avwapLowerSeries.applyOptions({ visible: true });
+            document.getElementById('btnAvwap').disabled = false;
             document.getElementById('btnAvwap').classList.add('active');
             const lastClose = dailyCandleData[dailyCandleData.length - 1].close;
             const lastVwap = newVwap[newVwap.length - 1].value;
@@ -561,19 +645,21 @@
         }
 
         chart.subscribeClick(param => {
-            if (!anchorMode || !param || !param.time) return;
+            if (!param?.time) return;
+            if (!anchorMode) {
+                inspectBar(barsForView().findIndex(bar => bar.time === param.time));
+                return;
+            }
             const clickedTime = param.time;
             const idx = dailyCandleData.findIndex(c => c.time === clickedTime);
-            if (idx >= 0) {
-                recalcAnchorFromIndex(idx);
-            }
+            if (idx >= 0) recalcAnchorFromIndex(idx);
         });
 
         let showPlan = true;
         function togglePlan() {
             showPlan = !showPlan;
             planPriceLines.forEach(pl => {
-                try { pl.applyOptions({ lineVisible: showPlan, axisLabelVisible: showPlan }); } catch(e){}
+                try { pl.applyOptions({ lineVisible: showPlan, axisLabelVisible: showPlan && !compact() }); } catch(e){}
             });
             document.getElementById('btnPlan').classList.toggle('active', showPlan);
         }
@@ -588,7 +674,7 @@
         function toggleFair() {
             showFair = !showFair;
             fairPriceLines.forEach(pl => {
-                try { pl.applyOptions({ lineVisible: showFair, axisLabelVisible: showFair }); } catch(e){}
+                try { pl.applyOptions({ lineVisible: showFair, axisLabelVisible: showFair && !compact() }); } catch(e){}
             });
             document.getElementById('btnFair').classList.toggle('active', showFair);
         }
@@ -619,6 +705,9 @@
             setTimeout(drawSMC, 40);
         }
 
+        if (!document.fullscreenEnabled || !document.documentElement.requestFullscreen) {
+            document.getElementById('btnFull').hidden = true;
+        }
         function toggleFullscreen() {
             if (!document.fullscreenElement) {
                 document.documentElement.requestFullscreen().catch(() => {});
@@ -632,12 +721,15 @@
             const originalRange = chart.timeScale().getVisibleLogicalRange();
             const dpr = window.devicePixelRatio || 1;
             const view = { width: container.clientWidth, height: container.clientHeight };
-            const filename = "2603".replace(/[^0-9A-Za-z_一-鿿-]/g, '_');
-            const date = "2026-12-21";
+            const name = document.querySelector('.title-group h1').firstChild.textContent.trim();
+            const filename = name.replace(/[^0-9A-Za-z_一-鿿-]/g, '_');
+            const visible = chart.timeScale().getVisibleRange();
+            const date = visible?.to || "2026-12-21";
+            const top = 112;
             try {
                 // Force a full render at the new backing resolution before
                 // taking the screenshot, retaining the visible bar range.
-                captureSize = { width: Math.ceil(3840 / dpr), height: Math.ceil(2160 / dpr) };
+                captureSize = { width: Math.ceil(3840 / dpr), height: Math.ceil((2160 - top) / dpr) };
                 chart.resize(captureSize.width, captureSize.height, true);
                 chart.applyOptions({ layout: { fontSize: Math.max(12, Math.round(22 / dpr)) } });
                 if (originalRange) chart.timeScale().setVisibleLogicalRange(originalRange);
@@ -647,8 +739,22 @@
                 out.width = 3840;
                 out.height = 2160;
                 const ctx = out.getContext('2d');
-                ctx.drawImage(photo, 0, 0, out.width, out.height);
-                ctx.drawImage(overlayCanvas, 0, 0, out.width, out.height);
+                ctx.fillStyle = '#181e2b';
+                ctx.fillRect(0, 0, out.width, top);
+                ctx.fillStyle = '#ffc857';
+                ctx.fillRect(0, 0, 12, top);
+                ctx.textBaseline = 'middle';
+                ctx.font = 'bold 42px sans-serif';
+                ctx.fillStyle = '#f1f5ff';
+                ctx.fillText('Nexus QuantOS   /   ' + name, 54, top/2);
+                const tf = currentTf === 'daily' ? (IS_EN ? 'Daily' : '日線') : (IS_EN ? 'Weekly' : '週線');
+                const interval = visible ? visible.from + '    –    ' + date : date;
+                ctx.textAlign = 'right';
+                ctx.fillStyle = '#c1ccdf';
+                ctx.font = '34px sans-serif';
+                ctx.fillText(tf + '    ·    ' + interval + (IS_EN ? '    ·    Historical study' : '    ·    歷史研究'), out.width-54, top/2);
+                ctx.drawImage(photo, 0, top, out.width, out.height-top);
+                ctx.drawImage(overlayCanvas, 0, top, out.width, out.height-top);
                 const link = document.createElement('a');
                 link.download = filename + '_' + date + '_' + currentTf + '_3840x2160.png';
                 link.href = out.toDataURL('image/png');
@@ -662,13 +768,36 @@
             }
         }
 
-        window.addEventListener('resize', () => {
-            chart.resize(container.clientWidth, container.clientHeight);
+        function updateLabels() {
+            for (const item of [...dailySeries, volumeSeries]) {
+                item.applyOptions({lastValueVisible: false, priceLineVisible: false, title:''});
+            }
+            for (const [lines, enabled] of [[planPriceLines,showPlan],[fairPriceLines,showFair]]) {
+                for (const line of lines) line.applyOptions({axisLabelVisible: enabled && !compact()});
+            }
+        }
+        const buttons = document.querySelectorAll('.controls .tf-btn, .controls button[id]:not(#btnDetails):not(#btnFit):not(#btnFull)');
+        for (const btn of buttons) {
+            const update = () => btn.setAttribute('aria-pressed', String(btn.classList.contains('active')));
+            new MutationObserver(() => {
+                update();
+                if (!anchorMode) inspectBar(selectedBar);
+            }).observe(btn, {attributes:true, attributeFilter:['class']});
+            update();
+        }
+        new ResizeObserver(() => {
+            if (captureSize || !container.clientWidth || !container.clientHeight) return;
+            chart.resize(container.clientWidth, container.clientHeight, true);
+            updateLabels();
             drawSMC();
-        });
-
+        }).observe(container);
+        updateLabels();
+        inspectBar(selectedBar);
         setTimeout(() => {
-            fitView();
+            if (compact() && currentTf === 'daily' && dailyCandleData.length > 55) {
+                const last = dailyCandleData.length - 1;
+                chart.timeScale().setVisibleLogicalRange({from: last-50, to: last+3});
+            } else fitView();
             drawSMC();
         }, 60);
     </script>

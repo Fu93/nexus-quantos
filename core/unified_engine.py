@@ -802,6 +802,7 @@ class UnifiedAssetEngine:
         from .pit_engine import PITFinancialService
         fair_price = fair_bear = fair_bull = bands = margin_pct = s_val = None
         scenario = {}
+        valuation_inputs = None
         valuation_reason = "ETF 不適用個股盈餘模型" if is_etf else "缺少合時的財報、月營收或同日收盤價"
         valuation_desc = valuation_reason
         try:
@@ -820,6 +821,16 @@ class UnifiedAssetEngine:
                     f"{scenario['pe_range'][1]:g} 倍。估值區間 {fair_bear:.2f} 至 {fair_bull:.2f}，"
                     f"基準 {fair_price:.2f}，安全邊際 {margin_pct:+.1f}%。未驗證實際公告或更正時點。"
                 )
+                valuation_inputs = {
+                    "annualized_eps": latest["eps_annualized"],
+                    "quarter": latest["quarter_str"],
+                    "earnings_deadline": latest["filing_deadline"],
+                    "revenue_month": profile["latest_pit_revenue"]["year_month"],
+                    "revenue_deadline": profile["latest_pit_revenue"]["filing_deadline"],
+                    "revenue_yoy_pct": scenario["revenue_yoy_pct"],
+                    "assumed_pe": scenario["scenario_pe"],
+                    "pe_range": scenario["pe_range"],
+                }
                 valuation_reason = None
         except Exception as exc:
             self._record_stage("eps_history", False, exc)
@@ -1360,9 +1371,12 @@ class UnifiedAssetEngine:
         elif liquidity_cap_str:
             invalidation_rules.append(liquidity_cap_str)
         if event_summary and event_summary.has_imminent_conference:
-            invalidation_rules.append(f"法說會二元暴雷熔斷: 預計於 {event_summary.imminent_conference_desc} 召開法說會，若開盤跳空跌破關鍵防守線，進場計畫即刻作廢！")
+            invalidation_rules.append(f"法說會預定於 {event_summary.imminent_conference_desc} 召開。若開盤跌破計畫停損價，取消模擬進場。")
         elif event_summary and event_summary.status == "POST_EVENT_DIGESTION":
-            invalidation_rules.append(f"法說會利多出盡熔斷: 官方最新法說會剛召開，若盤中跌破主力成本防線 ({chip_res.anchor_cost:.2f})，判定為主力藉利多出脫派發，計畫即刻作廢！")
+            if chip_res.vwap_sessions >= 20:
+                invalidation_rules.append(
+                    f"法說會後若跌破 20 日成交量加權典型價（{chip_res.anchor_cost:.2f}），取消模擬進場。"
+                )
 
         # 融資斷頭壓力與事件錨定失效
         if margin_stress_prof and margin_stress_prof.get('stress_status') == 'LIQUIDATION_CASCADE':
@@ -1661,7 +1675,9 @@ class UnifiedAssetEngine:
                 "staged_exit": staged_exit,
                 "staged_exit_str": staged_exit_str,
                 "playbook_warnings": playbook_warnings,
-                "inst_cost": inst_cost,
+                "inst_cost": None,  # Actual investor holdings and execution prices are unknown.
+                "volume_weighted_typical_20": inst_cost if chip_res.vwap_sessions >= 20 else None,
+                "valuation_inputs": valuation_inputs,
                 "decayed_vwap": cost_prof['decay_cost']['decayed_vwap'] if (cost_prof and 'decay_cost' in cost_prof) else None,
                 "decay_turnover_pct": cost_prof['decay_cost']['cumulative_turnover_pct'] if (cost_prof and 'decay_cost' in cost_prof) else None,
                 "decay_cycles": cost_prof['decay_cost']['turnover_cycles'] if (cost_prof and 'decay_cost' in cost_prof) else None,

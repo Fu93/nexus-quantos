@@ -6,7 +6,7 @@ core/chart_data_service.py
 ================================================================================
 本模組做為前後端協同之權威資料適配層：
 1. 聚合多時間週期 (日K / 週K) 行情，提供可用指標 (MA/VolMA/MACD/RSI/Chandelier)
-2. 以收盤價在日內高低區間的位置和成交量估算 CVD
+2. 計算收盤位置加權成交量（A/D 線）
 3. 提取 SMC 智慧金錢向量 (FVG 缺口框體 / 價值區 POC/VAH/VAL)
 4. 對接 core/anchored_vwap_engine，生成多錨點 (法人建倉/法說會/放量突破) 動態時序曲線
 5. 列出與收盤價相符的研究價位 (Entry Zone, Stop Loss, TP1/TP2, RR)
@@ -32,7 +32,7 @@ from core.anchored_vwap_engine import (
 )
 import structure_filter as sf
 from core.indicators import macd_series, rsi_series
-from core.chart_observations import research_levels, weekly_bars
+from core.chart_observations import close_location_volume, research_levels, traded_bars, weekly_bars
 from core.unified_engine import UnifiedAssetEngine
 from trailing_stop import chandelier
 
@@ -56,18 +56,13 @@ class ChartDataService:
         if not kline or len(kline.closes) == 0:
             return None
 
-        # 過濾成交量為 0 的休市日假 K 棒
-        raw_n = len(kline.closes)
-        valid_indices = [i for i in range(raw_n) if kline.volumes[i] is not None and kline.volumes[i] > 0]
-        if not valid_indices:
+        try:
+            dates, opens, highs, lows, closes, volumes = traded_bars(
+                kline.dates, kline.opens, kline.highs, kline.lows, kline.closes, kline.volumes
+            )
+        except (TypeError, ValueError) as exc:
+            logging.getLogger(__name__).warning("Unusable chart history for %s (%s)", code, exc)
             return None
-
-        dates = [str(kline.dates[i])[:10] for i in valid_indices]
-        opens = [float(kline.opens[i]) for i in valid_indices]
-        highs = [float(kline.highs[i]) for i in valid_indices]
-        lows = [float(kline.lows[i]) for i in valid_indices]
-        closes = [float(kline.closes[i]) for i in valid_indices]
-        volumes = [float(kline.volumes[i]) for i in valid_indices]
         n = len(closes)
 
         if n < 20:
@@ -109,16 +104,11 @@ class ChartDataService:
         except Exception:
             chandelier_series = [None] * n
 
-        # The CVD proxy resets at the first visible session, as on the PNG.
+        # Keep the legacy JSON field for existing chart clients.
         start_cut = max(0, n - days)
-        cum_cvd = 0.0
-        cvd_series = []
-        for i in range(start_cut, n):
-            rng = highs[i] - lows[i]
-            pos = (closes[i] - lows[i]) / rng if rng > 0 else 0.5
-            delta = volumes[i] * (2.0 * pos - 1.0)
-            cum_cvd += delta
-            cvd_series.append(round(cum_cvd, 1))
+        cvd_series = close_location_volume(
+            highs[start_cut:], lows[start_cut:], closes[start_cut:], volumes[start_cut:]
+        )
 
         dif, dea, macd_hist = macd_series(closes)
         rsi14 = rsi_series(closes)
@@ -273,6 +263,8 @@ class ChartDataService:
                 "chandelier": daily_chandelier,
                 "cvd": daily_cvd,
                 "cvd_basis": "close_location_volume_proxy",
+                "accumulation_distribution": daily_cvd,
+                "accumulation_distribution_unit": "shares",
                 "macd": {
                     "hist": macd_hist_records,
                     "dif": dif_records,
