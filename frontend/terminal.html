@@ -1110,6 +1110,99 @@
       letter-spacing: 0.3px;
     }
 
+    #whalesScreenerModal {
+      margin:auto; padding:18px; border:1px solid #416787; color:#d7e5f6; background:#070f1d;
+      font-size:13px; width:min(1160px, 96vw); max-width:100vw; max-height:96dvh;
+      height:min(850px, 92dvh); box-shadow:0 22px 70px #0009; overflow:auto; color-scheme:dark;
+    }
+    #whalesScreenerModal::backdrop { background:rgba(2,5,10,.82); }
+    #whalesScreenerModal[open] { display:flex; flex-direction:column; gap:14px; }
+    #whalesScreenerModal :is(button,input,select) {
+      border:1px solid #32455e; padding:7px 10px; background:#0d1b2e; min-width:0;
+      font:inherit; color:#d7e5f6; min-height:34px;
+    }
+    #whalesScreenerModal :is(button,select) { cursor:pointer; }
+    #whalesScreenerModal button:hover { background:#16324c; border-color:#6494ba; color:white; }
+    #whalesScreenerModal :focus-visible { outline:2px solid #73d6ff; outline-offset:1px; }
+    #whalesScreenerModal .screen-title {
+      padding:0; border:0; background:transparent; height:auto; flex-shrink:0; overflow:visible;
+      display:flex; align-items:center; justify-content:space-between;
+    }
+    .screen-title div { display:flex; align-items:baseline; gap:14px; }
+    .screen-title strong { color:var(--amber-terminal); letter-spacing:.12em; font-size:14px; }
+    .screen-title h2 { color:#eef5fc; font-size:17px; line-height:1.3; }
+    .screen-categories { display:grid; grid-template-columns:repeat(8,minmax(0,1fr)); gap:5px; }
+    #whalesScreenerModal .screen-categories button {
+      font-size:12px; text-align:left; display:flex; align-items:center; justify-content:space-between;
+      gap:3px; padding:10px 8px; color:#b7c9dd;
+    }
+    .screen-categories b { font-size:11px; color:#8cb2d2; }
+    #whalesScreenerModal button[aria-pressed="true"] {
+      color:#ffd479; border-color:var(--amber-terminal); background:#332613; font-weight:700;
+    }
+    .screen-categories button[aria-pressed="true"] b { color:inherit; }
+    .screen-tools, .screen-foot { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+    #whalesScreenerSearch { flex:1 1 150px; max-width:340px; }
+    #whalesScreenerSearch::placeholder { color:#94a9bd; }
+    .screen-foot, #whalesScreenerStats { color:#a8bbcf; font-size:12px; line-height:1.5; }
+    .screen-foot { justify-content:space-between; }
+    #whalesScreenerStats { margin-left:auto; }
+    #screenMethod { color:#bed1e6; padding:11px 12px; background:#0a1829; line-height:1.6; }
+    #screenEmpty { color:#c7d5e5; text-align:center; line-height:1.7; padding:44px 16px; }
+    .screen-scroll { flex:1 1 auto; overflow:auto; min-height:135px; border:1px solid #253951; }
+    .screen-scroll table { width:100%; border-collapse:separate; border-spacing:0; table-layout:fixed; }
+    .screen-scroll :is(th,td) {
+      padding:11px 10px; text-align:left; line-height:1.5; overflow-wrap:anywhere; white-space:normal;
+      border-bottom:1px solid #203149; font-variant-numeric:tabular-nums;
+    }
+    .screen-scroll th { color:#acbfd3; font-size:12px; background:#102038; position:sticky; top:0; z-index:1; }
+    .screen-scroll th:nth-child(1) { width:20%; }
+    .screen-scroll th:nth-child(2) { width:120px; }
+    .screen-scroll th:nth-child(3) { width:11%; }
+    .screen-scroll th:nth-child(4) { width:13%; }
+    .screen-scroll th:nth-child(5) { width:18%; }
+    .screen-scroll td:nth-child(2), .screen-scroll td:nth-child(6) { color:#b3c7df; }
+    .screen-scroll :is(th,td):nth-child(3) { text-align:right; }
+    .screen-scroll td:nth-child(4) { color:#83d8fa; }
+    .screen-scroll td:nth-child(5) { font-weight:700; color:#edf4fb; }
+    #whalesScreenerModal .screen-scroll button {
+      text-align:left; border:0; background:none; padding:0; color:var(--amber-terminal);
+      font-weight:bold; min-height:28px; overflow-wrap:anywhere;
+    }
+    #whalesScreenerModal .screen-scroll button:hover { text-decoration:underline; }
+    .screen-scroll tr:is(:hover,:focus-within) td { background:#0c2036; }
+    @media(max-width:1000px) {
+      .screen-categories { grid-template-columns:repeat(4,minmax(0,1fr)); }
+      #whalesScreenerStats { margin-left:0; }
+      .screen-scroll :is(th,td) { padding:9px 6px; }
+    }
+    @media(max-width:780px) {
+      #whalesScreenerModal { width:100vw; height:100dvh; max-height:100dvh; padding:10px; border:none; }
+      #whalesScreenerModal[open] { gap:10px; }
+      .screen-title div { gap:7px; }
+      .screen-title strong, .screen-title h2 { font-size:13px; }
+      #whalesScreenerModal .screen-categories button { flex-direction:column; padding:6px 2px; font-size:11px; }
+      .screen-tools { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:6px; }
+      #whalesScreenerStats { grid-column:1/-1; }
+      #whalesScreenerModal :is(button,input,select) { padding:6px; font-size:12px; min-height:38px; }
+      .screen-scroll thead { position:absolute; clip-path:inset(100%); width:1px; height:1px; overflow:hidden; }
+      .screen-scroll thead :is(tr, th) { display:block; width:max-content !important; padding:0; }
+      .screen-scroll table, .screen-scroll tbody { display:block; }
+      .screen-scroll tr {
+        display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+        align-items:center; border-top:1px solid #2c405a; padding:6px 0;
+      }
+      .screen-scroll td { padding:4px 8px; border:0; font-size:12px; }
+      .screen-scroll td:nth-child(1) { grid-area:1/1; }
+      .screen-scroll td:nth-child(2) { grid-area:1/2; text-align:right; }
+      .screen-scroll td:nth-child(3) { grid-area:2/2; }
+      .screen-scroll td:nth-child(4) { grid-area:2/1; }
+      .screen-scroll td:nth-child(5), .screen-scroll td:nth-child(6) { grid-column:1/-1; text-wrap:pretty; }
+      .screen-scroll td:nth-child(3)::before { content:attr(data-label) " "; color:#a8bbcf; }
+      #screenMethod, #whalesScreenerStats, .screen-foot { font-size:11px; }
+      #screenElapsed { display:none; }
+    }
+
     /* Modal System */
     .modal-overlay {
       display: none;
@@ -1171,7 +1264,7 @@
       background: rgba(255, 176, 0, 0.18) !important;
       color: #ffffff !important;
     }
-    .desk-nav { display: none; }
+    .desk-nav, #compactScreen { display: none; }
     #terminalMode { color: #72d6fb; letter-spacing: .06em; padding-left: 10px; }
     .paper-policy { padding: 10px 0; line-height: 1.65; color: #b8cee1; }
     .ems-source { font-weight: 500; color: #acbfd5; margin-top: 6px; }
@@ -1203,6 +1296,11 @@
       .bloomberg-yellow-keys, .cmd-hints, .cmd-prompt, .grid-splitter-v, .grid-splitter-h { display: none !important; }
       .bbg-keys-cmd-row, .cmd-bar-container, .cmd-bar-wrapper { min-width: 0 !important; width: 100%; height: 38px; }
       input.cmd-input { width: 100%; min-width: 0; height: 34px; padding: 0 10px; font-size: 16px; }
+      #compactScreen {
+        display:block; min-height:32px; padding:2px 8px; font:600 12px system-ui,sans-serif;
+        color:var(--amber-terminal); background:#201a10; border:1px solid #69481e; cursor:pointer;
+      }
+      .cmd-input::placeholder { color:#94aabb; }
       .desk-nav { display: flex; gap: 1px; background: #172137; }
       .desk-nav button { flex: 1; height: 40px; font: 600 13px system-ui, sans-serif; color: #b1c9df; border: 0; background: #09111d; }
       .desk-nav button[aria-pressed="true"] { background: #282012; color: #ffbf48; box-shadow: inset 0 -2px #ffbf48; }
@@ -1210,9 +1308,10 @@
       .terminal-grid .tile { display: none; min-width: 0; flex: 1; }
       body[data-mobile-tile="tile1"] #tile1, body[data-mobile-tile="tile2"] #tile2,
       body[data-mobile-tile="tile3"] #tile3, body[data-mobile-tile="tile4"] #tile4 { display: flex; }
-      .tile-header { height: 42px; gap: 5px; overflow-x: auto; }
-      .tile-header .tile-title, .tile-actions-pin { display: none; }
-      .tile-controls { display: flex; gap: 6px; flex-shrink: 0; min-width: max-content; overflow: visible; }
+      .tile-header { height: 42px; gap: 5px; }
+      .tile-header .tile-title > :first-child, .tile-actions-pin, #tile4 .tile-title { display:none; }
+      .tile-badge { font-size:11px; padding:5px 3px; max-width:28vw; overflow:hidden; text-overflow:ellipsis; }
+      .tile-controls { gap:6px; }
       .tile-controls .btn-tab { height: 30px; padding: 3px 9px; font-size: 11px; }
       .tile-content { padding: 10px; min-width: 0; }
       #panelEmsView > div:first-child { grid-template-columns: minmax(0, 1fr) !important; }
@@ -1317,7 +1416,7 @@
         <span id="bbgLinkStatus" class="status-online-dot">--</span>
         <span id="bbgPingDot" class="status-ping-dot" title="Server Round-Trip Latency">RTT: --</span>
         <span id="bbgClock" class="clock-display">--:--:-- TST</span>
-        <button class="btn-tab" style="border:1px solid #f97316; color:#f97316; font-weight:700; font-size:9.5px; padding:1px 6px;" onclick="openWhalesScreenerModal()" title="全市場主力異動與大戶穿透雷達 (SCREEN)">[WHALES SCREEN 主力雷達]</button>
+        <button class="btn-tab" style="border:1px solid #f97316; color:#f97316; font-weight:700; font-size:9.5px; padding:1px 6px;" onclick="openWhalesScreenerModal()" title="市場日報與週報 (SCREEN)">[市場篩選]</button>
         <button class="btn-tab" style="border:1px solid #38bdf8; color:#38bdf8; font-weight:700; font-size:9.5px; padding:1px 6px;" onclick="openSystemDiagnosticsModal()" title="System Diagnostics &amp; Scoped Data Telemetry">[SYS DIAGNOSTICS]</button>
         <button class="btn-tab" style="border:1px solid var(--amber-terminal); color:var(--amber-terminal); font-weight:700; font-size:9.5px; padding:1px 6px;" onclick="exportTerminalSnapshot()" title="Export Institutional Snapshot (ALT+G)">[EXP / ALT+G]</button>
         <button class="locale-switch" type="button" id="deskLanguage">EN</button>
@@ -1368,8 +1467,8 @@
       <div class="cmd-bar-container">
         <div class="cmd-bar-wrapper">
           <div class="cmd-prompt">QUANTOS &gt;</div>
-          <!-- 2026-10-20: 佔位文字縮短，使 1280 寬的 214px 輸入框不再把提示句截一半 -->
-          <input type="text" id="cmdInput" class="cmd-input" placeholder="CMD: 2330 GP / 2454 CHIP / PORT / HELP" autocomplete="off" spellcheck="false">
+          <input type="text" id="cmdInput" class="cmd-input" placeholder="2330 GP / HELP" aria-label="終端指令" autocomplete="off" spellcheck="false">
+          <button id="compactScreen" aria-haspopup="dialog" aria-controls="whalesScreenerModal" onclick="openWhalesScreenerModal()">SCREEN</button>
           <div class="cmd-hints">
             <span class="cmd-chip" style="color:#f97316; font-weight:bold;" onclick="executeCmd('SCREEN')">SCREEN</span>
             <span class="cmd-chip" onclick="executeCmd('2330 GP')">2330 GP</span>
@@ -3742,72 +3841,52 @@
     </div>
   </div>
 
-  <!-- Whales & Smart Money Screener Modal -->
-  <div class="modal-overlay" id="whalesScreenerModal" style="display:none;">
-    <div class="modal-card" style="width: 1160px; max-width: 96vw; max-height: 90vh; display: flex; flex-direction: column; overflow: hidden; border: 2px solid #f97316; background: #080c14; padding: 14px;">
-      <div class="modal-header" style="border-bottom: 1px solid #334155; padding-bottom: 8px; margin-bottom: 8px;">
-        <div class="modal-title" style="display:flex; align-items:center; gap:10px;">
-          <span style="color:#f97316; font-size:15px; font-weight:800;">[WHALES SCREENER] TAIWAN SMART MONEY RADAR</span>
-          <span style="font-size:12px; color:#94a3b8; font-weight:600;">全市場主力異動與大戶穿透雷達</span>
-          <span style="background:rgba(249,115,22,0.15); color:#f97316; border:1px solid #f97316; font-size:10px; padding:1px 6px; border-radius:2px;">涵蓋率依資料來源而異</span>
-        </div>
-        <div class="close-modal" onclick="closeWhalesScreenerModal()" style="color:#94a3b8; font-size:16px; cursor:pointer;">[X]</div>
-      </div>
-
-      <!-- Tab Buttons Ribbon -->
-      <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px; border-bottom:1px solid #1e293b; padding-bottom:6px;">
-        <button class="btn-tab active" id="btnWhalesMaster" onclick="switchWhalesScreenerTab('master')">[全市場熱點 Master]</button>
-        <button class="btn-tab" id="btnWhalesAcc" onclick="switchWhalesScreenerTab('accumulation')">[持股集中度]</button>
-        <button class="btn-tab" id="btnWhalesScalper" onclick="switchWhalesScreenerTab('scalper')">[短線分點]</button>
-        <button class="btn-tab" id="btnWhalesMargin" onclick="switchWhalesScreenerTab('margin_cascade')">[融資情境]</button>
-        <button class="btn-tab" id="btnWhalesSqueeze" onclick="switchWhalesScreenerTab('short_squeeze')">[券資比]</button>
-        <button class="btn-tab" id="btnWhalesGeo" onclick="switchWhalesScreenerTab('geo_insider')">[分點距離]</button>
-        <button class="btn-tab" id="btnWhalesCb" onclick="switchWhalesScreenerTab('cb_synergy')">[可轉債溢價]</button>
-        <button class="btn-tab" id="btnWhalesSyn" onclick="switchWhalesScreenerTab('syndicate')">[分點相關]</button>
-      </div>
-
-      <!-- Search & Status Toolbar -->
-      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:8px; flex-wrap:wrap;">
-        <div style="display:flex; align-items:center; gap:8px;">
-          <input type="text" id="whalesScreenerSearch" class="form-input" placeholder="過濾代碼 / 名稱 / 產業 / 券商分點..." style="width:260px;" oninput="filterWhalesScreenerTable(this.value)">
-          <button class="btn-tab" style="border:1px solid var(--amber-terminal); color:var(--amber-terminal);" onclick="loadWhalesScreenerData(currentWhalesRadarTab, true)">[重新掃描 REFRESH]</button>
-        </div>
-        <div id="whalesScreenerStats" style="font-size:11px; color:#94a3b8; font-family:monospace;">
-          載入雷達遙測數據中...
-        </div>
-      </div>
-
-      <!-- Table Body Container -->
-      <div style="flex:1; overflow-y:auto; overflow-x:hidden; border:1px solid #1e293b; background:#05080e; min-height:360px;">
-        <table class="quant-table" style="table-layout:fixed; width:100%; border-collapse:collapse; font-size:11px;">
-          <thead style="position:sticky; top:0; background:#0e1626; z-index:10; border-bottom:1px solid #334155;">
-            <tr id="whalesTableHeaderRow">
-              <th style="padding:6px 8px; text-align:left; width:130px;">代碼 / 標的名稱</th>
-              <th style="padding:6px 8px; text-align:left; width:80px;">產業</th>
-              <th style="padding:6px 8px; text-align:right; width:75px;">現價</th>
-              <th style="padding:6px 8px; text-align:left; width:230px;">核心主力特徵指標</th>
-              <th style="padding:6px 8px; text-align:center; width:95px;">戰術標籤</th>
-              <th style="padding:6px 8px; text-align:left;">操盤手戰術診斷與指引</th>
-              <th style="padding:6px 8px; text-align:center; width:80px;">操作</th>
-            </tr>
-          </thead>
-          <tbody id="whalesTableBody">
-            <tr>
-              <td colspan="7" style="text-align:center; padding:30px; color:#64748b;">全市場籌碼正在計算中 (SCANNING WHOLE MARKET SMART MONEY)...</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <!-- Modal Footer -->
-      <div style="margin-top:10px; display:flex; justify-content:space-between; align-items:center; border-top:1px solid #1e293b; padding-top:8px;">
-        <div style="font-size:10px; color:#64748b;">
-          [NOTE] 提示：點擊任何股票代碼或 <span style="color:#22c55e; font-weight:bold;">[載入終端 &lt;GO&gt;]</span> 即可一鍵載入該股全維度 K 線與主力穿透面板。
-        </div>
-        <button class="btn-tab" onclick="closeWhalesScreenerModal()">[ESC / 關閉 CLOSE]</button>
-      </div>
+  <!-- Market reports. Native dialog confines keyboard focus to the screener. -->
+  <dialog id="whalesScreenerModal" aria-labelledby="screenHeading">
+    <div class="screen-title">
+      <div><strong>SCREEN</strong><h2 id="screenHeading">市場日報與週報</h2></div>
+      <button type="button" class="close-modal" onclick="closeWhalesScreenerModal()" autofocus>關閉 Esc</button>
     </div>
-  </div>
+    <div class="screen-categories" role="group" aria-label="報表分類">
+      <button id="btnWhalesMaster" data-radar="master"><span>總覽</span><b></b></button>
+      <button id="btnWhalesAcc" data-radar="accumulation"><span>千張持股</span><b></b></button>
+      <button id="btnWhalesScalper" data-radar="scalper"><span>榜內淨額</span><b></b></button>
+      <button id="btnWhalesMargin" data-radar="margin_cascade"><span>融資減少</span><b></b></button>
+      <button id="btnWhalesSqueeze" data-radar="short_squeeze"><span>券資比率</span><b></b></button>
+      <button id="btnWhalesGeo" data-radar="geo_insider"><span>分點地名</span><b></b></button>
+      <button id="btnWhalesCb" data-radar="cb_synergy"><span>轉債溢價</span><b></b></button>
+      <button id="btnWhalesSyn" data-radar="syndicate"><span>分點配對</span><b></b></button>
+    </div>
+    <div class="screen-tools">
+      <input type="search" id="whalesScreenerSearch" title="代號、名稱、產業或分點" autocomplete="off" aria-label="搜尋已顯示的結果" placeholder="代號、名稱、產業或分點">
+      <select id="screenLimit" aria-label="每個分類顯示筆數">
+        <option value="10">10 筆</option>
+        <option value="30" selected>30 筆</option>
+        <option value="100">100 筆</option>
+      </select>
+      <button type="button" id="screenRefresh">重讀報表</button>
+      <div id="whalesScreenerStats" role="status"></div>
+    </div>
+    <div class="screen-scroll" tabindex="0" role="region" aria-label="篩選結果">
+      <p id="screenMethod"></p>
+      <table aria-labelledby="screenHeading" aria-describedby="screenMethod">
+        <thead><tr id="whalesTableHeaderRow">
+          <th scope="col">代號／名稱</th>
+          <th scope="col">報表日期</th>
+          <th scope="col">同日收盤</th>
+          <th scope="col">報表分類</th>
+          <th scope="col">觀察值</th>
+          <th scope="col">計算依據</th>
+        </tr></thead>
+        <tbody id="whalesTableBody"></tbody>
+      </table>
+      <p id="screenEmpty" hidden></p>
+    </div>
+    <div class="screen-foot">
+      <span>選取代號查看明細。各報表日期可能不同。</span>
+      <span id="screenElapsed"></span>
+    </div>
+  </dialog>
 
   <!-- Bloomberg Floating Context Menu -->
   <div id="bbgContextMenu" style="display:none; position:fixed; z-index:9999; background:#040912; border:1.5px solid var(--amber-terminal); box-shadow:0 6px 20px rgba(0,0,0,0.9); min-width:230px; font-family:'JetBrains Mono', Consolas, monospace; font-size:10.5px; border-radius:0;">
@@ -5148,248 +5227,217 @@
     }
 
     // ==========================================
-    // Whales & Smart Money Screener Module
-    // ==========================================
+    // The report dialog owns one request at a time. Closing, refreshing or
+    // changing the display limit must invalidate both stale data and late errors.
+    const reportDialog = document.getElementById("whalesScreenerModal");
+    const screenSearch = document.getElementById("whalesScreenerSearch");
+    const screenSize = document.getElementById("screenLimit");
+    const screenStats = document.getElementById("whalesScreenerStats");
+    const screenEmpty = document.getElementById("screenEmpty");
+    const screenElapsed = document.getElementById("screenElapsed");
+    const screenBody = document.getElementById("whalesTableBody");
+    const screenMethod = document.getElementById("screenMethod");
+    const screenTabs = [...reportDialog.querySelectorAll("[data-radar]")];
+    const screenLabels = Object.fromEntries(screenTabs.map(button =>
+      [button.dataset.radar, button.querySelector("span").textContent]));
+    const screenMethods = {
+      master: deskText("各分類輪流顯示一筆。數字為本次載入筆數，破折號表示缺少可用資料。"),
+      accumulation: deskText("集保週報。持有逾千張的比率週增至少 0.2 個百分點，十張以下比率未增加。依週增幅排序。"),
+      scalper: deskText("買超榜與賣超榜淨額相加，依絕對值排序。各取已公布的前 15 名，筆數可能不足。"),
+      margin_cascade: deskText("融資餘額至少 300 張，單日減少超過 200 張。依減少張數排序，無法判定賣出原因。"),
+      short_squeeze: deskText("融券餘額至少 150 張，除以融資餘額後至少為 20%。依券資比排序。"),
+      geo_insider: deskText("買超前三名的分點名稱含地名，買超至少 150 張或占成交量 5%。依張數排序，地名僅取自名稱。"),
+      cb_synergy: deskText("以同日轉債價格除以轉換價值再減一，依溢價率由低到高排序。未扣除交易成本。"),
+      syndicate: deskText("取至少五日上榜紀錄中累計買進量前 25 檔。近十次日報內，兩分點共同上榜至少五日、同買至少三日，淨額相關係數至少 0.5。"),
+    };
+    const screenReasons = {
+      NEED_PRIOR_WEEK: deskText("缺少相鄰兩週的集保資料。"),
+      NEED_COMMON_DAYS: deskText("缺少至少五個共同上榜日，或樣本無法計算相關係數。"),
+      NO_DENOMINATOR: deskText("沒有可用的正融資餘額。"),
+      NEED_DATED_QUOTES: deskText("缺少可配對的同日現股、轉換價及轉債價格。"),
+      INVALID_REPORT: deskText("報表缺欄、格式錯誤或數字無法核對。"),
+      NO_REPORT: deskText("本機沒有這類報表。"),
+    };
     let currentWhalesRadarTab = "master";
-    let whalesScreenerFullData = null;
-    let currentWhalesDisplayedItems = [];
+    let screenData = null;
+    let screenRequest = null;
 
     async function openWhalesScreenerModal(initialTab) {
-      const modal = document.getElementById("whalesScreenerModal");
-      if (modal) modal.style.display = "flex";
-      if (initialTab) {
-        currentWhalesRadarTab = (initialTab === "all" ? "master" : initialTab);
-      }
-      updateWhalesScreenerTabUI();
-      await loadWhalesScreenerData(currentWhalesRadarTab, false);
+      if (!reportDialog.open) reportDialog.showModal();
+      screenSearch.placeholder = compactDesk.matches ? deskText("搜尋條件") : deskText("代號、名稱、產業或分點");
+      screenData = null;
+      switchWhalesScreenerTab(initialTab || "master");
+      if (!compactDesk.matches) screenSearch.focus();
+      await loadWhalesScreenerData();
     }
 
     function closeWhalesScreenerModal() {
-      const modal = document.getElementById("whalesScreenerModal");
-      if (modal) modal.style.display = "none";
+      screenRequest?.abort();
+      screenRequest = null;
+      screenData = null;
+      reportDialog.close();
     }
+
+    reportDialog.addEventListener("cancel", event => {
+      event.preventDefault();
+      closeWhalesScreenerModal();
+    });
+    // Keep desk shortcuts (including Escape and "/") out of the modal.
+    reportDialog.addEventListener("keydown", event => {
+      event.stopPropagation();
+      if (event.key === "Escape" && !event.isComposing) {
+        event.preventDefault();
+        closeWhalesScreenerModal();
+      }
+    });
+    for (const button of screenTabs) {
+      button.addEventListener("click", () => switchWhalesScreenerTab(button.dataset.radar));
+    }
+    screenSearch.addEventListener("input", renderWhalesScreenerForCurrentTab);
+    screenSize.addEventListener("change", loadWhalesScreenerData);
+    document.getElementById("screenRefresh").addEventListener("click", loadWhalesScreenerData);
 
     function switchWhalesScreenerTab(tabName) {
-      currentWhalesRadarTab = (tabName === "all" ? "master" : tabName);
-      updateWhalesScreenerTabUI();
-      const searchInput = document.getElementById("whalesScreenerSearch");
-      if (searchInput) searchInput.value = "";
-      if (whalesScreenerFullData) {
+      currentWhalesRadarTab = Object.hasOwn(screenLabels, tabName) ? tabName : "master";
+      for (const button of screenTabs) {
+        button.setAttribute("aria-pressed", String(button.dataset.radar === currentWhalesRadarTab));
+      }
+      screenSearch.value = "";
+      screenMethod.textContent = screenMethods[currentWhalesRadarTab];
+      if (screenData) renderWhalesScreenerForCurrentTab();
+    }
+
+    async function loadWhalesScreenerData() {
+      screenRequest?.abort();
+      const request = new AbortController();
+      screenRequest = request;
+      screenData = null;
+      screenBody.replaceChildren();
+      screenElapsed.textContent = "";
+      screenEmpty.hidden = true;
+      screenStats.textContent = deskText("讀取報表中…");
+      for (const button of screenTabs) button.querySelector("b").textContent = "…";
+      const timer = setTimeout(() => request.abort(), 15000);
+      try {
+        const response = await fetch("/api/terminal/whales_screener?limit=" + screenSize.value, {
+          signal: request.signal, cache: "no-store",
+        });
+        if (!response.ok) throw new Error("SCREEN_STATUS");
+        const data = await response.json();
+        if (screenRequest !== request) return;
+        if (!["SUCCESS", "DATA_UNAVAILABLE"].includes(data?.status) || !data.coverage ||
+            screenTabs.some(({dataset: {radar}}) => {
+              const rows = data[radar + "_radar"];
+              return !Array.isArray(rows) || rows.length !== data.counts?.[radar] ||
+                (radar !== "master" && !data.coverage[radar]) ||
+                rows.some(row => !row || !/^[0-9]{2}[0-9A-Z]{2,6}$/.test(row.code)
+                  || !Object.hasOwn(data.coverage, row.radar) || !Object.hasOwn(screenLabels, row.radar));
+            })) throw new Error("SCREEN_FORMAT");
+        screenData = data;
+        for (const button of screenTabs) {
+          const key = button.dataset.radar;
+          const unavailable = key === "master" ? data.status === "DATA_UNAVAILABLE"
+            : data.coverage[key].status === "UNAVAILABLE";
+          button.querySelector("b").textContent = unavailable ? "—" : String(data.counts[key]);
+        }
+        screenElapsed.textContent = deskText`查詢耗時 ${deskNumber(data.elapsed_ms, 1, " ms")}`;
         renderWhalesScreenerForCurrentTab();
-      } else {
-        loadWhalesScreenerData(tabName, false);
+      } catch {
+        if (screenRequest !== request) return;
+        screenData = null;
+        screenBody.replaceChildren();
+        screenStats.textContent = screenElapsed.textContent = "";
+        for (const button of screenTabs) button.querySelector("b").textContent = "—";
+        screenEmpty.hidden = false;
+        screenEmpty.textContent = deskText("報表未能載入。請重新讀取。");
+      } finally {
+        clearTimeout(timer);
+        if (screenRequest === request) screenRequest = null;
       }
     }
 
-    function updateWhalesScreenerTabUI() {
-      const btnMap = {
-        "master": "btnWhalesMaster",
-        "accumulation": "btnWhalesAcc",
-        "scalper": "btnWhalesScalper",
-        "margin_cascade": "btnWhalesMargin",
-        "short_squeeze": "btnWhalesSqueeze",
-        "geo_insider": "btnWhalesGeo",
-        "cb_synergy": "btnWhalesCb",
-        "syndicate": "btnWhalesSyn"
-      };
-      Object.entries(btnMap).forEach(([k, btnId]) => {
-        const btn = document.getElementById(btnId);
-        if (btn) {
-          if (k === currentWhalesRadarTab) {
-            btn.classList.add("active");
-            btn.style.borderColor = "#f97316";
-            btn.style.color = "#f97316";
-          } else {
-            btn.classList.remove("active");
-            btn.style.borderColor = "";
-            btn.style.color = "";
-          }
-        }
-      });
-    }
-
-    async function loadWhalesScreenerData(tabName, forceRefresh = false) {
-      const tbody = document.getElementById("whalesTableBody");
-      const statsBox = document.getElementById("whalesScreenerStats");
-      if (!tbody) return;
-
-      if (!whalesScreenerFullData || forceRefresh) {
-        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:32px; color:#94a3b8;"><span style="color:#f97316; font-weight:bold;">${deskText("[CALC] 全市場籌碼深度穿透運算中")}</span> (SCANNING WHOLE MARKET SMART MONEY · ZERO-MOCK)...</td></tr>`;
-        if (statsBox) statsBox.textContent = deskText("即時穿透運算中 (CONNECTING QUANT KERNEL)...");
-        try {
-          const t0 = performance.now();
-          const res = await fetch("/api/terminal/whales_screener?limit=30");
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const data = await res.json();
-          whalesScreenerFullData = data;
-          const rtt = (performance.now() - t0).toFixed(1);
-          if (statsBox) {
-            const counts = data.counts || {};
-            statsBox.innerHTML = `${deskText("掃描延遲:")} <span style="color:#22c55e;">${data.elapsed_ms || rtt}ms</span> ${deskText("| 涵蓋:")} <span style="color:#38bdf8;">${deskText`集中度(${counts.accumulation || 0})·短線(${counts.scalper || 0})·融資(${counts.margin_cascade || 0})·券資比(${counts.short_squeeze || 0})·地緣(${counts.geo_insider || 0})·可轉債(${counts.cb_synergy || 0})·分點相關(${counts.syndicate || 0})`}</span> ${deskText("| 資料庫: 涵蓋率依訊號而異")}`;
-          }
-        } catch (e) {
-          console.error("[WhalesScreener] 載入失敗:", e);
-          tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:24px; color:#ef4444;">${deskText`掃描失敗: ${escapeHtml(e.message)}`}</td></tr>`;
-          if (statsBox) statsBox.textContent = deskText`掃描錯誤: ${e.message}`;
-          return;
-        }
+    function screenObservation(row) {
+      const lots = value => deskText`${deskNumber(value)} 張`;
+      const signedLots = value => deskText`${deskNumber(value, 0, "", true)} 張`;
+      const pp = value => deskNumber(value, 2, " pp", true);
+      switch (row.radar) {
+        case "accumulation":
+          return [deskText`週變化 ${pp(row.diff_whale_1000)}`,
+            deskText`逾千張占比 ${deskNumber(row.whale_1000_ratio, 2, "%")} · 十張以下週變化 ${pp(row.diff_retail)}`];
+        case "scalper":
+          return [signedLots(row.spread_lots),
+            deskText`買方 ${row.buyer_count} 家 · 賣方 ${row.seller_count} 家 · 占比差 ${pp(row.spread_pp)}`];
+        case "margin_cascade":
+          return [deskText`日變化 ${signedLots(row.margin_diff)}`, deskText`融資餘額 ${lots(row.margin_balance)}`];
+        case "short_squeeze":
+          return [deskNumber(row.short_ratio_pct, 2, "%"),
+            deskText`融券 ${lots(row.short_balance)} ／ 融資 ${lots(row.margin_balance)}`];
+        case "geo_insider":
+          return [signedLots(row.net_lots),
+            deskText`第 ${row.rank} 名 · ${row.geo_broker} · ${deskNumber(row.ratio_pct, 2, "%")}`];
+        case "cb_synergy":
+          return [deskNumber(row.cpr_pct, 2, "%", true),
+            deskText`${row.cb_code} 市價 ${deskNumber(row.cb_market_price, 2)} ／ 轉換價值 ${deskNumber(row.parity_price, 2)}`];
+        case "syndicate":
+          return ["r = " + deskNumber(row.pair_screen?.correlation, 3),
+            deskText`${row.members.map(item => item.name).join(" · ")} · 共同上榜 ${row.pair_screen.common_sessions} 日`];
       }
-      renderWhalesScreenerForCurrentTab();
     }
 
     function renderWhalesScreenerForCurrentTab() {
-      if (!whalesScreenerFullData) return;
-      let items = [];
-      if (currentWhalesRadarTab === "master" || currentWhalesRadarTab === "all") {
-        items = whalesScreenerFullData.master_radar || [];
-      } else if (currentWhalesRadarTab === "accumulation") {
-        items = whalesScreenerFullData.accumulation_radar || [];
-      } else if (currentWhalesRadarTab === "scalper") {
-        items = whalesScreenerFullData.scalper_radar || [];
-      } else if (currentWhalesRadarTab === "margin_cascade") {
-        items = whalesScreenerFullData.margin_cascade_radar || [];
-      } else if (currentWhalesRadarTab === "short_squeeze") {
-        items = whalesScreenerFullData.short_squeeze_radar || [];
-      } else if (currentWhalesRadarTab === "geo_insider") {
-        items = whalesScreenerFullData.geo_insider_radar || [];
-      } else if (currentWhalesRadarTab === "cb_synergy") {
-        items = whalesScreenerFullData.cb_synergy_radar || [];
-      } else if (currentWhalesRadarTab === "syndicate") {
-        items = whalesScreenerFullData.syndicate_radar || [];
+      if (!screenData) return;
+      const key = currentWhalesRadarTab;
+      const stats = screenData.coverage[key];
+      const rows = screenData[key + "_radar"];
+      const query = screenSearch.value.trim().toLocaleLowerCase().replaceAll("臺", "台");
+      const entries = rows.filter(item => !query ||
+        [item.code, item.name, item.sector, item.geo_broker, item.cb_code, screenLabels[item.radar],
+          ...(item.members || []).map(member => member.name)]
+          .some(field => field && String(field).toLocaleLowerCase().replaceAll("臺", "台").includes(query)));
+      const loaded = Object.values(screenData.coverage).filter(info => info.evaluated > 0).length;
+      let coverageText = deskText`可計算 ${loaded} / ${screenTabs.length - 1} 類`;
+      if (stats) {
+        const date = stats.source_date ? deskText`最近報表 ${stats.source_date} · ` : "";
+        coverageText = date + (stats.status === "UNAVAILABLE" ? deskText("資料不足")
+          : deskText`檢視 ${deskNumber(stats.evaluated)} 筆 · 符合 ${deskNumber(stats.matched)} 筆`);
+        if (stats.rejected) coverageText += deskText` · 排除 ${deskNumber(stats.rejected)} 筆`;
       }
-      currentWhalesDisplayedItems = items;
-      const searchInput = document.getElementById("whalesScreenerSearch");
-      const filterKw = searchInput ? searchInput.value.trim().toLowerCase() : "";
-      if (filterKw) {
-        filterWhalesScreenerTable(filterKw);
-      } else {
-        renderWhalesTableRows(items);
+      screenStats.textContent = coverageText + deskText` · 顯示 ${entries.length} / ${rows.length}`;
+      screenEmpty.hidden = entries.length !== 0;
+      if (!entries.length) {
+        if (rows.length) screenEmpty.textContent = deskText("載入的結果中找不到相符項目。請修改搜尋詞或增加筆數。");
+        else if (stats?.status === "NO_MATCHES") screenEmpty.textContent = deskText("已檢查報表，沒有符合條件的項目。");
+        else screenEmpty.textContent = screenReasons[stats?.reason] || deskText("本機沒有可用的報表。");
+      }
+      screenBody.replaceChildren();
+      reportDialog.querySelector(".screen-scroll").scrollTop = 0;
+      const priceLabel = document.querySelector("#whalesTableHeaderRow th:nth-child(3)").textContent;
+      for (const row of entries) {
+        const tr = screenBody.insertRow();
+        const ticker = document.createElement("button");
+        ticker.type = "button";
+        ticker.textContent = row.name && row.name !== row.code ? row.code + " · " + row.name : row.code;
+        ticker.addEventListener("click", () => selectStockFromScreener(row));
+        tr.insertCell().appendChild(ticker);
+        tr.insertCell().textContent = row.trade_date || "—";
+        const close = tr.insertCell();
+        close.dataset.label = priceLabel;
+        close.textContent = row.trade_date && row.price_date === row.trade_date ? deskNumber(row.price, 2) : "—";
+        tr.insertCell().textContent = screenLabels[row.radar];
+        for (const value of screenObservation(row)) tr.insertCell().textContent = value;
       }
     }
 
-    function filterWhalesScreenerTable(kw) {
-      if (!currentWhalesDisplayedItems) return;
-      const cleanKw = (kw || "").trim().toLowerCase();
-      if (!cleanKw) {
-        renderWhalesTableRows(currentWhalesDisplayedItems);
-        return;
-      }
-      const filtered = currentWhalesDisplayedItems.filter(item => {
-        const c = String(item.code || "").toLowerCase();
-        const n = String(item.name || "").toLowerCase();
-        const s = String(item.sector || "").toLowerCase();
-        const v = String(item.verdict || "").toLowerCase();
-        const t = String(item.tactics || "").toLowerCase();
-        const b = String(item.scalper_brokers || item.geo_broker || item.cb_name || item.syndicate_name || "").toLowerCase();
-        return c.includes(cleanKw) || n.includes(cleanKw) || s.includes(cleanKw) || v.includes(cleanKw) || t.includes(cleanKw) || b.includes(cleanKw);
-      });
-      renderWhalesTableRows(filtered);
-    }
-
-    function renderWhalesTableRows(items) {
-      const tbody = document.getElementById("whalesTableBody");
-      if (!tbody) return;
-      if (!items || items.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:24px; color:#64748b;">${deskText("無符合當前條件之標的 (NO MATCHING RECORDS)")}</td></tr>`;
-        return;
-      }
-
-      tbody.innerHTML = items.map(item => {
-        const code = sanitizeSymbol(item.code);
-        const name = escapeHtml(item.name || code);
-        const sector = escapeHtml(deskText(item.sector || "產業未分類"));
-        const price = (item.spot_price != null) ? Number(item.spot_price).toFixed(2) : ((item.price != null) ? Number(item.price).toFixed(2) : "--");
-
-        // 主力指標特徵欄渲染
-        let featureHtml = "";
-        if (item.tag === "ACCUMULATION") {
-          featureHtml = `
-            <div style="color:var(--tw-bull-red); font-weight:700;">${deskText`千張大戶 ${escapeHtml(item.whale_1000_ratio)}% (${item.diff_whale_1000 > 0 ? '+' : ''}${escapeHtml(item.diff_whale_1000)}%)`}</div>
-            <div style="color:#94a3b8; font-size:10px;">${deskText`散戶 ${escapeHtml(item.retail_ratio)}% (${item.diff_retail > 0 ? '+' : ''}${escapeHtml(item.diff_retail)}%) | 股東 ${item.diff_shareholders > 0 ? '+' : ''}${escapeHtml(item.diff_shareholders)}人`}</div>
-          `;
-        } else if (item.tag === "SCALPER") {
-          featureHtml = `
-            <div style="color:var(--amber-terminal); font-weight:700;">${deskText`隔日沖買超 ${item.total_scalper_lots == null ? '--' : Number(item.total_scalper_lots).toLocaleString()} 張 (${item.scalper_ratio_pct == null ? '--' : escapeHtml(item.scalper_ratio_pct)}%)`}</div>
-            <div style="color:#94a3b8; font-size:10px; max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(item.scalper_brokers || '')}">${escapeHtml(item.scalper_brokers || deskText('知名隔日沖主力席位'))}</div>
-          `;
-        } else if (item.tag === "MARGIN_CASCADE") {
-          const mmrColor = item.mmr_pct < 130 ? 'var(--tw-bear-green)' : (item.mmr_pct < 140 ? 'var(--amber-terminal)' : '#38bdf8');
-          featureHtml = `
-            <div style="color:${mmrColor}; font-weight:700;">${deskText`融資維持率 ${escapeHtml(item.mmr_pct)}% (追繳價 ${escapeHtml(item.trigger_price_130 || '--')})`}</div>
-            <div style="color:#94a3b8; font-size:10px;">${deskText`單日融資增減 ${item.margin_diff > 0 ? '+' : ''}${escapeHtml(item.margin_diff)} 張 | 在資 ${escapeHtml(item.margin_balance)} 張`}</div>
-          `;
-        } else if (item.tag === "SHORT_SQUEEZE") {
-          featureHtml = `
-            <div style="color:#c084fc; font-weight:700;">${deskText`券資比 ${item.short_ratio_pct == null ? '--' : escapeHtml(item.short_ratio_pct)}% (在券 ${item.short_balance == null ? '--' : Number(item.short_balance).toLocaleString()} 張)`}</div>
-            <div style="color:#94a3b8; font-size:10px;">${deskText`融券單日 ${item.short_diff > 0 ? '+' : ''}${escapeHtml(item.short_diff)} 張 | 軋空強度 ${escapeHtml(item.radar_score)}`}</div>
-          `;
-        } else if (item.tag === "GEO_INSIDER") {
-          featureHtml = `
-            <div style="color:#22d3ee; font-weight:700;">${deskText`${escapeHtml(item.geo_location)}地緣買盤: ${escapeHtml(item.geo_broker)}`}</div>
-            <div style="color:#94a3b8; font-size:10px;">${deskText`買超 ${item.buy_lots == null ? '--' : Number(item.buy_lots).toLocaleString()} 張 (佔比 ${item.ratio_pct == null ? '--' : escapeHtml(item.ratio_pct)}%)`}</div>
-          `;
-        } else if (item.tag === "CB_SYNERGY") {
-          const cprColor = item.cpr_pct < 0 ? '#38bdf8' : (item.cpr_pct > 20 ? 'var(--amber-terminal)' : 'var(--tw-bull-red)');
-          featureHtml = `
-            <div style="color:#f59e0b; font-weight:700;">${deskText`${escapeHtml(item.cb_name)} (轉換價 $${escapeHtml(item.conversion_price)})`}</div>
-            <div style="color:#94a3b8; font-size:10px;">${deskText("溢價率")} <span style="color:${cprColor}; font-weight:700;">${escapeHtml(item.cpr_pct)}%</span> ${deskText`| 距強贖 ${escapeHtml(item.dist_to_call_pct)}%`}</div>
-          `;
-        } else if (item.tag === "SYNDICATE") {
-          const stats = item.pair_screen || {};
-          featureHtml = `
-            <div style="color:#f59e0b; font-weight:700;">${escapeHtml((item.members || []).map(member => member.name).join(" × "))}</div>
-            <div style="color:#acbed5; font-size:10px;">${escapeHtml(item.price_date || "—")} · r = ${deskNumber(stats.correlation, 3)} · n = ${deskNumber(stats.common_sessions)}</div>
-          `;
-        } else {
-          featureHtml = `<div style="color:#e2e8f0;">${deskText`主力動能評分: ${escapeHtml(item.radar_score || '--')}`}</div>`;
-        }
-
-        // 標籤樣式
-        let tagBadge = "";
-        if (item.tag === "ACCUMULATION") {
-          tagBadge = `<span style="background:rgba(255,59,48,0.2); color:var(--tw-bull-red); border:1px solid var(--tw-bull-red); padding:2px 6px; border-radius:2px; font-weight:700;">${deskText("大戶吃貨")}</span>`;
-        } else if (item.tag === "SCALPER") {
-          tagBadge = `<span style="background:rgba(255,176,0,0.2); color:var(--amber-terminal); border:1px solid var(--amber-terminal); padding:2px 6px; border-radius:2px; font-weight:700;">${deskText("隔日沖排雷")}</span>`;
-        } else if (item.tag === "MARGIN_CASCADE") {
-          tagBadge = `<span style="background:rgba(0,230,118,0.15); color:var(--tw-bear-green); border:1px solid var(--tw-bear-green); padding:2px 6px; border-radius:2px; font-weight:700;">${deskText("斷頭撿屍")}</span>`;
-        } else if (item.tag === "SHORT_SQUEEZE") {
-          tagBadge = `<span style="background:rgba(168,85,247,0.2); color:#c084fc; border:1px solid #c084fc; padding:2px 6px; border-radius:2px; font-weight:700;">${deskText("極度軋空")}</span>`;
-        } else if (item.tag === "GEO_INSIDER") {
-          tagBadge = `<span style="background:rgba(6,182,212,0.2); color:#22d3ee; border:1px solid #22d3ee; padding:2px 6px; border-radius:2px; font-weight:700;">${deskText("地緣買盤")}</span>`;
-        } else if (item.tag === "CB_SYNERGY") {
-          tagBadge = `<span style="background:rgba(245,158,11,0.2); color:#f59e0b; border:1px solid #f59e0b; padding:2px 6px; border-radius:2px; font-weight:700;">${escapeHtml(item.state_label || deskText('可轉債套利'))}</span>`;
-        } else if (item.tag === "SYNDICATE") {
-          tagBadge = `<span style="background:rgba(249,115,22,0.2); color:#f97316; border:1px solid #f97316; padding:2px 6px; border-radius:2px; font-weight:700;">${deskText("分點相關")}</span>`;
-        } else {
-          tagBadge = `<span style="background:rgba(56,189,248,0.2); color:#38bdf8; border:1px solid #38bdf8; padding:2px 6px; border-radius:2px; font-weight:700;">${deskText("主力熱點")}</span>`;
-        }
-
-        return `
-          <tr style="border-bottom:1px solid #1a2333; transition:background 0.15s;" onmouseover="this.style.background='#0e1726'" onmouseout="this.style.background=''">
-            <td style="padding:6px 8px;">
-              <span class="bbg-ticker-link" style="color:var(--amber-terminal); font-weight:bold; cursor:pointer;" onclick="selectStockFromScreener('${code}')">${code}</span>
-              <span style="color:#e2e8f0; margin-left:4px;">${name}</span>
-            </td>
-            <td style="padding:6px 8px; color:#94a3b8;">${sector}</td>
-            <td style="padding:6px 8px; text-align:right; font-weight:700; color:#e2e8f0;">${price}</td>
-            <td style="padding:6px 8px;">${featureHtml}</td>
-            <td style="padding:6px 8px; text-align:center;">${tagBadge}</td>
-            <td style="padding:6px 8px;">
-              <div style="color:#e2e8f0; font-weight:600; font-size:11px;">${escapeHtml(item.verdict || '')}</div>
-              <div style="color:#64748b; font-size:10px; margin-top:2px;">${item.tag === "SYNDICATE" ? deskText("限上榜分點，無法推論交易意圖。") : escapeHtml(item.tactics || '')}</div>
-            </td>
-            <td style="padding:6px 8px; text-align:center;">
-              <button class="btn-tab" style="background:#22c55e; color:#000; font-weight:bold; padding:3px 8px; border:none; border-radius:2px; cursor:pointer; font-size:10px;" onclick="selectStockFromScreener('${code}')" title="${escapeHtml(deskText("載入個股至終端 <GO>"))}">${escapeHtml(deskText("<GO> 載入"))}</button>
-            </td>
-          </tr>
-        `;
-      }).join('');
-    }
-
-    function selectStockFromScreener(code) {
-      if (!code) return;
+    function selectStockFromScreener(row) {
+      const target = {
+        accumulation: "TDCC", scalper: "CHIP", margin_cascade: "MARGIN", short_squeeze: "MARGIN",
+        geo_insider: "CHIP", cb_synergy: "CB", syndicate: "WHALES",
+      }[row.radar];
+      if (!target) return;
       closeWhalesScreenerModal();
-      executeWithResolvedSymbol(code, "WHALES");
+      executeWithResolvedSymbol(row.code, target);
+      if (target === "WHALES") switchWhalesSubDeck("syn");
+      if (compactDesk.matches) selectDeskTile(target === "CB" ? "tile3" : "tile2");
     }
 
     // System Diagnostics Modal
@@ -6057,7 +6105,7 @@
         const hit = (j.results || []).find((x) =>
           [x.code, x.symbol, x.name].some((v) => String(v || "").toUpperCase() === token));
         return hit
-          ? { known: true, kind: String(hit.kind || "").toUpperCase() }
+          ? { known: true, kind: String(hit.kind || "").toUpperCase(), board: hit.board }
           : { known: false, kind: "" };
       } catch (e) {
         return null;
@@ -6845,9 +6893,13 @@
       const seq = ++symbolLoadSeq;
       if (chart2kState.symbol && sym !== chart2kState.symbol) clear2kChart();
       if (currentTile2Tab === "L2") stopL2Stream();
-      document.getElementById("chartSymbolBadge").textContent = `${sym}.TW`;
-      document.getElementById("chipSymbolBadge").textContent = `${sym}.TW`;
-      document.getElementById("pitSymbolBadge").textContent = `${sym}.TW`;
+      const paintSymbol = board => {
+        const suffix = [".TW", ".TWO"].includes(board) ? board : "";
+        for (const id of ["chartSymbolBadge", "chipSymbolBadge", "pitSymbolBadge"]) {
+          document.getElementById(id).textContent = sym + suffix;
+        }
+      };
+      paintSymbol();
       document.getElementById("orderCode").value = sym;
       currentQuote = { price: 0, prev_close: 0 };
       document.getElementById("orderPrice").value = "";
@@ -6876,6 +6928,7 @@
       const identity = await terminalSymbolKnown(sym);
       if (seq !== symbolLoadSeq) return;  // 使用者已切到別的標的
       currentInstrumentKind = (identity && identity.kind) ? identity.kind : "";
+      if (identity?.known && currentInstrumentKind !== "INDEX") paintSymbol(identity.board);
       if (identity && identity.known === false) {
         setTileUnknownOverlay(sym);
         return;
