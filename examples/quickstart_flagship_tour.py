@@ -1,22 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-Nexus QuantOS v2.2.0 — 15-Second End-to-End 7-Pillar Institutional Flagship Tour
-================================================================================
-Self-contained offline demonstration executing all 7 core quantitative &
-financial-engineering pillars directly on bundled real historical TWSE market bars
-(examples/demo_snapshot/price_cache/*.csv — zero network, zero synthetic data):
+"""Seven offline checks for accounting, risk, allocation, execution and charts.
 
-  [1] T+1 Portfolio Backtest Engine (TWSE tick mesh, statutory tax/fee, SL-first, PnL==dEquity)
-  [2] Non-Normal Statistical Significance (Bailey & Lopez de Prado 2014 PSR & DSR)
-  [3] Black-Litterman vs Hierarchical Risk Parity (HRP) + Exact KKT Bounded Simplex (Condat 2016)
-  [4] Pluggable Global MarketSpec Statutory Friction (TWSE / LSE SDRT / US RegNMS / BINANCE_PERP)
-  [5] Almgren-Chriss HJB Optimal Execution Slicing + Multi-Asset OMS Cash Conservation
-  [6] Deterministic SHA-256 Hash-Chained OMS Audit Journal + Live 0.01 TWD Tamper Probe
-  [7] Publication-Grade 2K Quantitative Chart Engine + Offline TradingView v5.2 HTML5
-
-Usage:
-    python examples/quickstart_flagship_tour.py [--output-dir reports]
+Run with python examples/quickstart_flagship_tour.py --output-dir reports
+The five-stock stress test also drives docs/BENCHMARK_REPORT.md.
 """
 
 from __future__ import annotations
@@ -29,7 +16,7 @@ import tempfile
 import sys
 import time
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Optional
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -55,85 +42,37 @@ def run_tour(output_dir: Optional[Path] = None) -> int:
 
     offline_only()
     t0 = time.perf_counter()
-    import pandas as pd
 
     from core.chart_engine import InstitutionalChartEngine
     from core.deflated_sharpe import analyze_returns_dsr
     from core.hrp_optimizer import HierarchicalRiskParityOptimizer
-    from core.indicators import calc_indicators
     from core.market_spec import evaluate_cross_market_cost
     from core.oms.algo_executor import AlgoExecutor
     from core.oms.order import Order, OrderAction, OrderPriceType
     from core.oms.router import PaperBrokerClient
     from core.portfolio_optimizer import BlackLittermanOptimizer
     from core.tick_mesh import round_to_tick
-    from taiwan_strategy.backtest.engine import BacktestConfig, run_backtest
+    from scripts.benchmark_fixture import (
+        MARKET_CAPS, SECTORS, VIEW_SCORES, allocation_sample, load_bars, run_stress_test,
+    )
 
     snap_pc = REPO_ROOT / "price_cache"
-    symbols = ["2330", "2454", "2317", "2382", "2603"]
+    symbols = list(SECTORS)
 
     print("=" * 82)
-    print("  NEXUS QUANTOS v2.2.0 — 7-PILLAR INSTITUTIONAL QUANT & OMS TOUR (OFFLINE)")
+    print("  NEXUS QUANTOS · OFFLINE RESEARCH & PAPER TRADING")
     print("=" * 82)
 
-    # Load real frozen historical TWSE daily bars directly from examples/demo_snapshot/
-    price_data: Dict[str, pd.DataFrame] = {}
-    for sym in symbols + ["0050"]:
-        csv_path = snap_pc / f"{sym}.csv"
-        if not csv_path.exists():
-            raise FileNotFoundError(f"Missing bundled historical fixture: {csv_path}")
-        df = pd.read_csv(csv_path)
-        df["date"] = df["date"].astype(str).str[:10]
-        price_data[sym] = calc_indicators(df)
-
-    all_dates = sorted({d for df in price_data.values() for d in df["date"].tolist()})
-    start_d, end_d = all_dates[65], all_dates[-1]
-    print("  Frozen prices · illustrative signal rules · paper account · no live orders")
-    print(f"[DATA] Loaded {len(price_data)} real TWSE equity/ETF series ({len(all_dates)} trading days: {all_dates[0]} -> {end_d})")
-
-    # -------------------------------------------------------------------------
-    # PILLAR 1: T+1 Portfolio Backtest with TWSE Microstructure Friction
-    # -------------------------------------------------------------------------
-    sig_rows = []
-    for d_str in all_dates[65::4]:
-        for sym in symbols:
-            sub = price_data[sym][price_data[sym]["date"] <= d_str]
-            if len(sub) < 65 or str(sub.iloc[-1]["date"]) != d_str:
-                continue
-            last = sub.iloc[-1]
-            close_px = float(last["close"])
-            ema21 = float(last.get("ema21", close_px) or close_px)
-            atr_v = float(last.get("atr", 0.0) or 0.0)
-            c20 = float(sub.iloc[-20]["close"])
-            if close_px > ema21 and close_px > c20 * 1.02 and atr_v > 0:
-                sig_rows.append({
-                    "stock_id": sym,
-                    "signal_date": d_str,
-                    "period": "short",
-                    "direction": 1,
-                    "entry_price": close_px,
-                    "stop_price": round_to_tick(close_px - 2.0 * atr_v),
-                    "atr": round(atr_v, 2),
-                    "stop_mult": 2.0,
-                    "confidence": 78.0,
-                    "industry": "Semiconductors" if sym in ("2330", "2454") else "Hardware_Shipping",
-                })
-
-    cfg = BacktestConfig(
-        start_date=start_d,
-        end_date=end_d,
-        initial_capital=10_000_000.0,
-        entry_mode="T1_open",
-        intrabar_policy="sl_first",
-        enable_circuit_breaker=False,
-    )
-    bt = run_backtest(cfg, pd.DataFrame(sig_rows), price_data)
+    price_data = load_bars(snap_pc)
+    print("  No live orders · unadjusted frozen prices · sample paper account")
+    print("  Five-stock EMA stress test · breaker disabled · separate from the dashboard scanner")
+    bt = run_stress_test(price_data)
     closed_pnl_sum = sum(float(t.pnl_net) for t in bt.trades)
     eq_col = "total_equity"
-    final_eq = float(bt.equity_curve.iloc[-1][eq_col]) if not bt.equity_curve.empty else cfg.initial_capital
+    final_eq = float(bt.equity_curve.iloc[-1][eq_col])
     print(f"\n[1/7] T+1 Backtest Engine (entry=T1_open, collision=sl_first, statutory TWSE tax/fees)")
-    print(f"      Window: {start_d} -> {end_d} | Closed Trades: {len(bt.trades)} | Final Equity: TWD {final_eq:,.0f}")
-    print(f"      Win Rate: {bt.metrics.get('win_rate_pct', 0):.1f}% | Profit Factor: {bt.metrics.get('profit_factor', 0):.2f} | Realized Net PnL: TWD {closed_pnl_sum:+,.0f}")
+    print(f"      Window: {bt.config.start_date} to {bt.config.end_date} | {len(bt.trades)} exit fills | Closing NAV TWD {final_eq:,.2f}")
+    print(f"      Win Rate: {bt.metrics.get('win_rate_pct', 0):.1f}% | Profit Factor: {bt.metrics.get('profit_factor', 0):.2f} | Realized Net PnL: TWD {closed_pnl_sum:+,.2f}")
 
     # -------------------------------------------------------------------------
     # PILLAR 2: Bailey & Lopez de Prado (2014) Non-Normal PSR / DSR (Fail-Closed)
@@ -155,17 +94,8 @@ def run_tour(output_dir: Optional[Path] = None) -> int:
     # -------------------------------------------------------------------------
     # PILLAR 3: Black-Litterman vs Hierarchical Risk Parity (HRP) + KKT Simplex
     # -------------------------------------------------------------------------
-    ret_frames = []
-    for sym in symbols:
-        _sdf = price_data[sym][["date", "close"]].dropna().copy()
-        _sdf["date"] = _sdf["date"].astype(str).str[:10]
-        _sdf = _sdf.drop_duplicates(subset=["date"], keep="last").set_index("date").sort_index()
-        ret_frames.append(_sdf["close"].pct_change().dropna().rename(sym))
-    aligned_rets = pd.concat(ret_frames, axis=1, join="inner").dropna().tail(160)
-    assert len(aligned_rets) >= 60, f"Insufficient common trading dates for covariance: {len(aligned_rets)}"
-    hist_rets: List[List[float]] = [aligned_rets[sym].tolist() for sym in symbols]
-    mkt_caps = [52.0e12, 2.2e12, 2.9e12, 1.1e12, 0.45e12]
-    confs = [86.0, 79.0, 74.0, 77.0, 68.0]
+    dates, hist_rets = allocation_sample(price_data)
+    mkt_caps, confs = list(MARKET_CAPS), list(VIEW_SCORES)
     bl = BlackLittermanOptimizer(
         symbols=symbols,
         historical_returns=hist_rets,
@@ -183,7 +113,7 @@ def run_tour(output_dir: Optional[Path] = None) -> int:
     bl_str = " | ".join(f"{s}:{w*100:.1f}%" for s, w in zip(opt_res.symbols, opt_res.weights))
     hrp_str = " | ".join(f"{s}:{w*100:.1f}%" for s, w in zip(hrp_res.symbols, hrp_res.weights))
     print(f"\n[3/7] Black-Litterman vs Hierarchical Risk Parity (HRP) · Exact KKT Cap <= 30.0%")
-    print(f"      Aligned Window: {aligned_rets.index[0]} -> {aligned_rets.index[-1]} ({len(aligned_rets)} common trading days)")
+    print(f"      Common closes {dates[0]} to {dates[-1]} ({len(dates) - 1} returns) · illustrative market caps and views")
     print(f"      BL  ({bl.solver_name}) -> {bl_str} (Vol={opt_res.expected_portfolio_volatility:.2f}%)")
     print(f"      HRP ({hrp_res.solver_name}) -> {hrp_str} (Vol={hrp_res.expected_annual_volatility_pct:.2f}%, EffN={hrp_res.effective_n:.2f})")
     print(f"      HRP Quasi-Diag Order: {' -> '.join(hrp_res.ordered_symbols)} [SIMPLICES & CAPS PASS]")
@@ -266,7 +196,7 @@ def run_tour(output_dir: Optional[Path] = None) -> int:
 
     elapsed = time.perf_counter() - t0
     print("=" * 82)
-    print(f"  7/7 functional checks completed in {elapsed:.2f}s · sample P&L TWD {closed_pnl_sum:+,.0f}")
+    print(f"  7/7 functional checks completed in {elapsed:.2f}s · sample P&L TWD {closed_pnl_sum:+,.2f}")
     print("  Illustrative in-sample backtest. These checks do not establish profitability.")
     print("=" * 82)
     return 0

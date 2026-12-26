@@ -29,7 +29,7 @@ def stage_runtime(root: Path, *, web: bool) -> None:
         inputs.extend(p.relative_to(SOURCE).as_posix() for p in (SOURCE / "frontend/dist").rglob("*")
                       if p.is_file())
     else:
-        inputs.append("examples/quickstart_flagship_tour.py")
+        inputs.extend(("examples/quickstart_flagship_tour.py", "scripts/benchmark_fixture.py"))
     for name in inputs:
         source = SOURCE / name
         target = root / name
