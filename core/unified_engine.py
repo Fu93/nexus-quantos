@@ -524,43 +524,30 @@ class UnifiedAssetEngine:
 
         from .broker_chip import BrokerChipEngine
         chip_engine = BrokerChipEngine()
-        chip_res = chip_engine.analyze_chips(self.code, o, h, l, c, v)
+        chip_res = chip_engine.analyze_chips(self.code, o, h, l, c, v, dates=dates)
         inst_cost = chip_res.anchor_cost
 
-        # 官方三大法人動態 (交易所即時與歷史發布 - 含自營商避險解耦與20d波段)
-        if chip_res.total_inst_lots != 0 or chip_res.trust_net_lots != 0 or chip_res.foreign_net_lots != 0 or chip_res.dealer_net_lots != 0:
-            ratio_str = f" | 法人佔比: {chip_res.inst_volume_ratio:.1f}%" if chip_res.inst_volume_ratio > 0 else ""
-            date_tag = f" [{chip_res.inst_date}]" if chip_res.inst_date else ""
-            dealer_split = f"自營合計: {chip_res.dealer_net_lots:+.1f}張 (自行: {chip_res.dealer_prop_lots:+.1f}張 ｜ 避險: {chip_res.dealer_hedge_lots:+.1f}張)"
-            inst_line = f"\n    ↳ 官方三大法人{date_tag}: 合計 {chip_res.total_inst_lots:+.1f}張 (外資: {chip_res.foreign_net_lots:+.1f}張 ｜ 投信: {chip_res.trust_net_lots:+.1f}張 ｜ {dealer_split}){ratio_str}"
-            if chip_res.dealer_tactics:
-                inst_line += f"\n    ↳  自營商真假買盤穿透: {chip_res.dealer_tactics}"
-            
-            streak_parts = []
-            if chip_res.inst_streak_foreign != 0 or chip_res.foreign_5d_lots != 0:
-                s_f = f"連買{chip_res.inst_streak_foreign}日" if chip_res.inst_streak_foreign > 0 else f"連賣{abs(chip_res.inst_streak_foreign)}日"
-                streak_parts.append(f"外資5日 {chip_res.foreign_5d_lots:+.1f}張 / 20日 {chip_res.foreign_20d_lots:+.1f}張 ({s_f})")
-            if chip_res.trust_net_lots != 0 or chip_res.trust_5d_lots != 0 or chip_res.trust_20d_lots != 0:
-                s_t = f"連買{chip_res.inst_streak_trust}日" if chip_res.inst_streak_trust > 0 else f"連賣{abs(chip_res.inst_streak_trust)}日"
-                streak_parts.append(f"投信5日 {chip_res.trust_5d_lots:+.1f}張 / 20日 {chip_res.trust_20d_lots:+.1f}張 ({s_t})")
-            elif chip_res.trust_net_lots == 0:
-                streak_parts.append("投信未顯著著墨")
-            streak_str = " ｜ ".join(streak_parts)
-            inst_multi_line = f"\n    ↳ 法人多週期波段水位: {streak_str} ｜ 格局: {chip_res.inst_conviction_tag}"
-        else:
-            inst_line = "\n    ↳ 官方三大法人: 本標的無顯著法人進駐 (純內資主力/散戶游資盤)"
-            inst_multi_line = ""
+        # Keep each publication date beside its observation. Branch counts
+        # and future trades cannot be reconstructed from the two top-15 lists.
+        inst_line, inst_multi_line = "", ""
+        if chip_res.inst_date:
+            inst_line = (
+                f"\n    ↳ 法人日報 {chip_res.inst_date} 合計 {chip_res.total_inst_lots:+.1f} 張"
+                f"（外資 {chip_res.foreign_net_lots:+.1f}、投信 {chip_res.trust_net_lots:+.1f}、"
+                f"自營 {chip_res.dealer_net_lots:+.1f} 張）"
+            )
+            for width in (5, 20):
+                if chip_res.matched_inst_sessions >= width:
+                    foreign = getattr(chip_res, f"foreign_{width}d_lots")
+                    trust = getattr(chip_res, f"trust_{width}d_lots")
+                    inst_multi_line += f"\n    ↳ {width} 日淨額（張） 外資 {foreign:+.1f}、投信 {trust:+.1f}"
+        scalper_line = f"\n    ↳ {chip_res.scalper_warning}" if chip_res.scalper_warning else ""
+        chip_cost_str = "、".join(
+            f"{width} 日 {getattr(chip_res, field):.2f}"
+            for width, field in ((20, "anchor_cost"), (60, "anchor_cost_60d"))
+            if chip_res.vwap_sessions >= width
+        ) or "資料不足"
 
-        # 短線急拉爆量沖銷風險評估
-        if chip_res.scalper_penetration_pct >= 28.0:
-            scalper_line = f"\n    ↳ {chip_res.scalper_warning}"
-        elif chip_res.scalper_penetration_pct >= 15.0:
-            scalper_line = f"\n    ↳ {chip_res.scalper_warning}"
-        else:
-            scalper_line = f"\n    ↳ 短線急拉爆量沖銷風險: {chip_res.scalper_penetration_pct:.1f}% (比例極低，未見急拉倒貨隱患)"
-
-        chip_cost_str = f"20日短波段 VWAP: {chip_res.anchor_cost:.2f} (偏離 {chip_res.deviation_pct:+.1f}%, Z: {chip_res.dev_z_20d:+.2f}σ) | 60日季線 VWAP: {chip_res.anchor_cost_60d:.2f} (偏離 {chip_res.deviation_60d_pct:+.1f}%)"
-        
         # ── 事件錨定 VWAP (Anchored VWAP: 法人轉折/法說會/突破錨點) ──
         avwap_line = ""
         avwap_prof = None
@@ -578,42 +565,13 @@ class UnifiedAssetEngine:
             self._record_stage("anchored_vwap", False, e_anchored_vwap)
 
         obv_line = f"\n    ↳ 量能結構 (OBV): {chip_res.obv_status} — {chip_res.volume_structure_desc}"
-        if chip_res.is_inst_backed:
-            conc_str = f"官方三大法人集中度 {chip_res.concentration_5d:+.1f}% (5日K棒量能偏向 {chip_res.kline_vol_skew_5d:+.1f}%)"
-        else:
-            conc_str = f"5日K棒量能偏向 {chip_res.kline_vol_skew_5d:+.1f}% (無官方法人著墨)"
-
-
-        branch_lines = []
+        conc_str = chip_res.summary
+        branch_str = ""
         if chip_res.has_branch_data:
-            d_tag = f" [{chip_res.branch_date}]" if chip_res.branch_date else ""
-            if chip_res.top_foreign_sellers:
-                f_sellers = [f"{x['name']}: 賣超 {abs(x['net_lots'])}張 ({x['ratio_pct']}%)" for x in chip_res.top_foreign_sellers[:5]]
-                branch_lines.append(f"\n    ↳  外資賣超分點穿透{d_tag}: " + " | ".join(f_sellers))
-            if chip_res.top_foreign_buyers:
-                f_buyers = [f"{x['name']}: 買超 {x['net_lots']}張 ({x['ratio_pct']}%)" for x in chip_res.top_foreign_buyers[:3]]
-                branch_lines.append(f"\n    ↳  外資買超分點穿透: " + " | ".join(f_buyers))
-            if chip_res.foreign_custody_divergence:
-                branch_lines.append(f"\n    ↳ {chip_res.foreign_divergence_note}")
-            if getattr(chip_res, 'swing_whales', None):
-                sw_items = [f"{x['name']}(+{x['net_lots']}張, 鎖碼純度{x.get('lock_purity_pct', 100.0):.0f}%)" for x in chip_res.swing_whales[:3]]
-                branch_lines.append(f"\n    ↳  實質波段莊家鎖碼: " + " | ".join(sw_items))
-            if chip_res.scalper_actions:
-                sc_items = [f"{x['name']}({x.get('scalper_tag', '隔日沖')}) {'賣超' if x['net_lots'] < 0 else '買超'} {abs(x['net_lots'])}張" for x in chip_res.scalper_actions[:3]]
-                branch_lines.append(f"\n    ↳  隔日沖分點警戒: " + " | ".join(sc_items))
-            if getattr(chip_res, 'quant_foreign_actions', None):
-                qf_items = [f"{x['name']}({x.get('scalper_tag', '量化席位')}) {'賣超' if x['net_lots'] < 0 else '買超'} {abs(x['net_lots'])}張" for x in chip_res.quant_foreign_actions[:3]]
-                branch_lines.append(f"\n    ↳  外商量化高頻動態: " + " | ".join(qf_items))
-            if getattr(chip_res, 'inst_hq_actions', None):
-                hq_items = [f"{x['name']} {'賣超' if x['net_lots'] < 0 else '買超'} {abs(x['net_lots'])}張" for x in chip_res.inst_hq_actions[:2]]
-                branch_lines.append(f"\n    ↳ 券商總部/自營避險: " + " | ".join(hq_items))
-            top_b = f"{chip_res.top_buyers[0]['name']} (+{chip_res.top_buyers[0]['net_lots']}張)" if chip_res.top_buyers else "無"
-            top_s = f"{chip_res.top_sellers[0]['name']} (-{abs(chip_res.top_sellers[0]['net_lots'])}張)" if chip_res.top_sellers else "無"
-            net_15_label = f"淨差 {chip_res.net_top15_diff:+}張 (集中度 {chip_res.concentration_top15_pct:+.1f}%)"
-            branch_lines.append(f"\n    ↳ 盤後前15大分點: {net_15_label} | 買一: {top_b} | 賣一: {top_s}")
-            if getattr(chip_res, 'faction_purity', None) is not None:
-                branch_lines.append(f"\n    ↳ 分點陣營血統: 純度 {chip_res.faction_purity:.1f}% ｜ 隔日沖鎖單: {chip_res.scalper_dump_lots}張 (早盤衝擊係數 {chip_res.dump_impact_pct:.1f}%)\n    ↳ 早盤戰術: {chip_res.early_morning_tactics}")
-        branch_str = "".join(branch_lines)
+            branch_str = (
+                f"\n    ↳ 分點排行 {chip_res.branch_date}，榜內淨額 {chip_res.net_top15_diff:+,} 張"
+                f"（買超 {len(chip_res.top_buyers)} 家，賣超 {len(chip_res.top_sellers)} 家）"
+            )
 
         # 信用交易與借券賣出分析 (Margin & SBL Intelligence)
         margin_line = ""
@@ -782,7 +740,11 @@ class UnifiedAssetEngine:
         dimensions.append({
             "name": f"主力分點籌碼 (Chips){chips_time_tag}",
             "score": chip_res.chip_score,
-            "desc": f"{chip_res.dominant_faction} {chip_res.safety_grade} | {conc_str}{inst_line}{inst_multi_line}{branch_str}{margin_line}{tdcc_line}{cost_str}\n    ↳ 主力成本錨定: {chip_cost_str}{avwap_line}\n    ↳ 主力防守共振區間: {chip_res.defense_zone}{obv_line}{scalper_line}\n    ↳ 操盤手起手式: {chip_res.tactics_playbook}\n    ↳ 盤中消化導引: {chip_res.digestion_guide}"
+            "coverage_pct": chip_res.score_coverage_pct,
+            "desc": (
+                f"{conc_str}{inst_line}{inst_multi_line}{branch_str}{margin_line}{tdcc_line}{cost_str}"
+                f"\n    ↳ 成交量加權典型價 {chip_cost_str}{avwap_line}{obv_line}{scalper_line}"
+            )
         })
 
         # ── C2. 市場微觀結構與訂單流 (Market Microstructure & Order Flow Engine) ──

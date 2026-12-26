@@ -245,7 +245,7 @@ class OmniFeatureBus:
         if not _pit_skip("broker_chip_engine"):
             try:
                 from core.broker_chip import BrokerChipEngine
-                chip_res = BrokerChipEngine().analyze_chips(clean_code, o=opens, h=highs, l=lows, c=closes, v=volumes)
+                chip_res = BrokerChipEngine().analyze_chips(clean_code, o=opens, h=highs, l=lows, c=closes, v=volumes, dates=dates)
                 _rec("broker_chip_engine", True)
             except Exception as e:
                 _rec("broker_chip_engine", False, e)
@@ -259,7 +259,7 @@ class OmniFeatureBus:
                 tdcc_res = get_stock_tdcc_profile_with_intraweek_estimate(clean_code) or {}
                 # 引擎實際回傳 large_1000_ratio；current_large_ratio 為舊鍵，保留相容。
                 raw_ratio = tdcc_res.get("current_large_ratio", tdcc_res.get("large_1000_ratio"))
-                raw_delta = (tdcc_res.get("intraweek_estimate") or {}).get("ratio_delta")
+                raw_delta = tdcc_res.get("diff_1w_l1000") if tdcc_res.get("history_count", 0) >= 2 else None
                 # 缺值就是 None；不可用 50.0 / 0.0 冒充「剛好中性」。
                 whale_pct = None if raw_ratio is None else float(raw_ratio)
                 whale_change = None if raw_delta is None else float(raw_delta)
@@ -273,75 +273,46 @@ class OmniFeatureBus:
         features["tdcc_whale_change_pct"] = whale_change
 
         # 3.3 Geo Branch Engine (15km 地緣分點)
-        is_geo = None
+        features["nearest_branch_km"] = None
         if not _pit_skip("geo_branch_engine"):
-            is_geo = False
             try:
                 from core.geo_branch_engine import GeoBranchEngine
                 geo_res = GeoBranchEngine.get().detect_geo_anomalies(clean_code)
-                is_geo = bool(geo_res.get("is_geo_insider_active"))
+                features["nearest_branch_km"] = geo_res.get("nearest_dist_km")
                 _rec("geo_branch_engine", True)
             except Exception as e:
                 _rec("geo_branch_engine", False, e)
-        features["is_geo_accumulating"] = is_geo
+        features["is_geo_accumulating"] = None
 
-        # 3.4 Whale Syndicate Engine (主力合謀網絡)
-        syn_score = None
-        is_pumping = None
-        syn_phase = None
+        # 3.4 Ranked branches disclose net flows. They cannot establish common
+        # ownership, an accumulation phase or intent to move the market.
+        features["syndicate_score"] = None
+        features["is_syndicate_pumping"] = None
+        features["syndicate_lifecycle_phase"] = None
+        features["branch_flow_correlation"] = None
         if not _pit_skip("whale_syndicate_engine"):
-            is_pumping = False
             try:
                 from core.whale_syndicate_engine import whale_syndicate_engine
-                syn_res = whale_syndicate_engine.analyze_syndicate(clean_code)
-                syn_phase = syn_res.get("lifecycle_phase")
-                if syn_res.get("has_data") and syn_res.get("syndicate_member_count", 0) > 0:
-                    if syn_phase == "MARKUP_IGNITION":
-                        syn_score = 85.0
-                        is_pumping = True
-                    elif syn_phase == "QUIET_ACCUMULATION" and syn_res.get("total_inventory_lots", 0) > 0:
-                        syn_score = 70.0
-                        is_pumping = True
-                    elif syn_phase == "MARKDOWN_CASCADE":
-                        syn_score = 25.0
-                        is_pumping = False
-                    else:
-                        syn_score = 65.0
-                        is_pumping = bool(syn_res.get("syndicate_member_count", 0) >= 2)
-                # 無資料時 syn_score/phase 保持 None（不再寫 50/NONE 充當中性）。
+                ranking = whale_syndicate_engine.analyze_syndicate(clean_code)
+                features["branch_flow_correlation"] = (ranking.get("pair_screen") or {}).get("correlation")
                 _rec("whale_syndicate_engine", True)
             except Exception as e:
                 _rec("whale_syndicate_engine", False, e)
-        features["syndicate_score"] = syn_score
-        features["is_syndicate_pumping"] = is_pumping
-        features["syndicate_lifecycle_phase"] = syn_phase
 
-        # 3.5 Broker Win Rate Engine (高勝率券商分點戰績)
-        win_rate = None
-        has_winner = None
-        has_trap = None
+        # Historical direction matches are descriptive and not actionable signals.
+        features["top_broker_win_rate"] = None
+        features["has_winner_broker"] = None
+        features["branch_sample_count"] = None
+        features["has_contrarian_trap"] = None
         if not _pit_skip("broker_win_rate_engine"):
-            has_winner = False
-            has_trap = False
             try:
                 from core.broker_win_rate_engine import broker_win_rate_engine
-                wr_res = broker_win_rate_engine.analyze_stock_brokers(clean_code)
-                winners = wr_res.get("winner_brokers") or []
-                losers = wr_res.get("loser_brokers") or []
-                if winners:
-                    raw_wr = winners[0].get("win_rate_pct")
-                    win_rate = None if raw_wr is None else float(raw_wr)
-                    has_winner = win_rate is not None and win_rate >= 60.0
-                elif losers:
-                    raw_wr = losers[0].get("win_rate_pct")
-                    win_rate = None if raw_wr is None else float(raw_wr)
-                    has_trap = True
+                events = broker_win_rate_engine.analyze_stock_brokers(clean_code)
+                if events.get("has_data"):
+                    features["branch_sample_count"] = events.get("completed_events")
                 _rec("broker_win_rate_engine", True)
             except Exception as e:
                 _rec("broker_win_rate_engine", False, e)
-        features["top_broker_win_rate"] = win_rate
-        features["has_winner_broker"] = has_winner
-        features["has_contrarian_trap"] = has_trap
 
         # ----------------------------------------------------------------------
         # Dim 4: 信用槓桿踩踏 (Margin Liquidation Ladder, Short Ratio, Mandatory Recall)
@@ -359,10 +330,11 @@ class OmniFeatureBus:
             from core.margin_chip_engine import calculate_margin_liquidation_ladder, get_stock_margin_profile
             ladder_res = calculate_margin_liquidation_ladder(clean_code, px, dates, closes)
             margin_prof = get_stock_margin_profile(clean_code)
-            mmr_stat = ladder_res.get("stress_status")
             if margin_prof:
+                if ladder_res.get("mmr_pct") is not None:
+                    mmr_stat = ladder_res.get("stress_status")
                 raw_util = margin_prof.get("margin_utilization")
-                raw_short = margin_prof.get("short_ratio_pct")
+                raw_short = margin_prof.get("short_ratio_pct", margin_prof.get("short_margin_ratio"))
                 margin_util = None if raw_util is None else float(raw_util)
                 if raw_short is not None:
                     short_ratio = float(raw_short)

@@ -15,7 +15,6 @@ import sys
 import time
 import pytest
 
-pytestmark = pytest.mark.live_data
 from pathlib import Path
 from fastapi.testclient import TestClient
 
@@ -46,12 +45,14 @@ class TestTier1CoreEngineInvariants:
         assert lat > 24.0 and lon > 120.0, f"Invalid HQ coordinate: ({lat}, {lon})"
         assert tag != ""
 
+    @pytest.mark.live_data
     def test_gba_engine_execution(self):
         from core.geo_branch_engine import GeoBranchEngine
         geo_res = GeoBranchEngine.get().detect_geo_anomalies("2330")
         assert geo_res.get("has_data") is True
         assert geo_res.get("headquarters") is not None
 
+    @pytest.mark.live_data
     def test_cb_analysis_and_invariants(self):
         from core.cb_arbitrage_engine import cb_arbitrage_engine
         cb_res_2382 = cb_arbitrage_engine.get_cb_analysis_for_stock("2382")
@@ -71,6 +72,7 @@ class TestTier1CoreEngineInvariants:
         call_trigger_actual = top_cb_2382.get("call_trigger_price")
         assert call_trigger_expected == call_trigger_actual, f"Expected {call_trigger_expected}, got {call_trigger_actual}"
 
+    @pytest.mark.live_data
     def test_cb_sbl_arbitrage_closure(self):
         from core.cb_arbitrage_engine import cb_arbitrage_engine
         cb_res_2382 = cb_arbitrage_engine.get_cb_analysis_for_stock("2382")
@@ -101,28 +103,35 @@ class TestTier1CoreEngineInvariants:
         assert "odd_short_shares" in plan
 
 
+    @pytest.mark.live_data
     def test_whale_syndicate_engine(self):
         from core.whale_syndicate_engine import whale_syndicate_engine
         syn_res_2330 = whale_syndicate_engine.analyze_syndicate("2330", lookback_days=10)
         assert syn_res_2330.get("has_data") is True
 
-        vwap_val = syn_res_2330.get("syndicate_vwap", 0.0)
-        inventory_val = syn_res_2330.get("total_inventory_lots", 0)
-        assert vwap_val > 0 and inventory_val != 0
+        assert syn_res_2330["observed_net_lots"] == sum(r["net_lots"] for r in syn_res_2330["daily"])
+        assert 0 < syn_res_2330["trade_dates_analyzed"] <= 10
+        assert syn_res_2330["has_pseudo_foreign"] is None
+        assert syn_res_2330["total_inventory_lots"] is None
+        assert syn_res_2330["syndicate_vwap"] is None
+        if syn_res_2330["pair_available"]:
+            assert syn_res_2330["pair_screen"]["common_sessions"] >= 5
+            assert syn_res_2330["pair_screen"]["correlation"] >= 0.50
 
-        pseudo_foreign_seats = syn_res_2330.get("pseudo_foreign_seats", [])
-        assert len(pseudo_foreign_seats) > 0
-
-        intraday_def = syn_res_2330.get("intraday_defense", {})
-        assert "defense_status" in intraday_def
-
+    @pytest.mark.live_data
     def test_broker_win_rate_engine(self):
         from core.broker_win_rate_engine import broker_win_rate_engine
-        win_rate_res = broker_win_rate_engine.analyze_stock_brokers("2330")
-        assert win_rate_res.get("has_data") is True
-        assert len(win_rate_res.get("winner_brokers", [])) > 0
-        assert len(win_rate_res.get("loser_brokers", [])) > 0
+        study = broker_win_rate_engine.analyze_stock_brokers("2330")
+        assert study["ranked_branches"] > 0
+        if study["has_data"]:
+            assert study["profiles"]
+            for row in study["profiles"]:
+                assert study["minimum_events"] <= row["total_trades"] <= study["lookback_events"]
+                assert row["win_rate_pct"] == round(100 * row["wins"] / row["total_trades"], 1)
+        else:
+            assert study["reason"] in ("NO_PRICES", "INSUFFICIENT_COMPLETED_EVENTS")
 
+    @pytest.mark.live_data
     def test_tdcc_intraweek_interpolation(self):
         from core.tdcc_shareholder_engine import get_stock_tdcc_profile_with_intraweek_estimate
         tdcc_dyn = get_stock_tdcc_profile_with_intraweek_estimate("2330")
@@ -132,6 +141,7 @@ class TestTier1CoreEngineInvariants:
         assert "estimated_large_1000_ratio" in intra_data
 
 
+@pytest.mark.live_data
 class TestTier2ApiEndpoints:
     """Tier 2: RESTful API 響應與數據合規 (TestClient)"""
 
@@ -173,6 +183,7 @@ class TestTier2ApiEndpoints:
         assert "winner_brokers" in r.json()
 
 
+@pytest.mark.live_data
 class TestTier3PerformanceBenchmarks:
     """Tier 3: 效能與延遲基準測試 (Latency Benchmarks < 500ms)"""
 
@@ -200,45 +211,15 @@ class TestTier4FrontendContract:
         expected_element_ids = [
             "panelWhalesView",
             "whalesVerdictBanner",
-            "whalesChipScore",
-            "whalesSafetyGrade",
-            "whalesTdccRatio",
-            "whalesTdccRegime",
-            "whalesTdccIntraweek",
-            "whalesMmrPct",
-            "whalesMmrStatus",
-            "whalesWinnerRatio",
-            "whalesDecayedCost",
-            # GBA 元素
-            "whalesGbaScore",
-            "whalesGbaStatus",
-            "whalesGbaBroker",
-            "whalesGbaHq",
-            "whalesGbaList",
-            # CB 元素
-            "whalesCbCpr",
-            "whalesCbStatus",
-            "whalesCbDesc",
-            "whalesCbSblLoop",
-            "whalesCbCount",
-            "whalesCbList",
-            # Win-Rate Ranking 元素
-            "whalesWinRateSummary",
-            "whalesWinnersList",
-            "whalesLosersList",
-            # Syndicate 元素
-            "whalesSynName",
-            "whalesSynPseudoBadge",
-            "whalesSynDefenseBadge",
-            "whalesSynDefenseBias",
-            "whalesSynPhase",
-            "whalesSynPnl",
-            "whalesSynVwap",
-            "whalesSynInventory",
-            "whalesSynMemberCount",
-            "whalesSynMembersBox",
-            "whalesSynTactics",
-            # Screener Modal 元素
+            "whalesInstitutionalNet", "whalesCoverage", "whalesSignalPills",
+            "whalesTdccRatio", "whalesTdccDate", "whales1wDiff", "whalesRetailRatio",
+            "whalesMmrPct", "whalesMmrStatus", "whalesWinnerRatio", "whalesDecayedCost",
+            "whalesNetLots", "whalesRange", "whalesDaily", "whalesWeightedClose",
+            "whalesGbaHq", "whalesGbaList", "whalesCbCount", "whalesCbList",
+            "whalesWinRateSummary", "whalesEventMethod", "whalesEvents",
+            "whalesPairStatus", "whalesPairMethod", "whalesLeaders",
+            "btnWhalesDeckSyn", "btnWhalesDeckPlaybook", "btnWhalesDeckWinners",
+            "btnWhalesDeckGba", "btnWhalesDeckCb",
             "whalesScreenerModal",
             "btnWhalesMaster",
             "btnWhalesAcc",

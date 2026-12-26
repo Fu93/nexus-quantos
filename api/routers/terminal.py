@@ -331,7 +331,7 @@ def get_terminal_cost_resonance_route(code: str):
 
 @router.get("/api/terminal/whales_penetration/{code}")
 def get_terminal_whales_penetration_route(code: str):
-    """[T-Terminal <WHALES>] 一站式全景主力穿透總裁雷達：整合分點、集保、斷頭階梯、共振成本與意圖綜判"""
+    """[T-Terminal <WHALES>] 彙整分點排行、集保、資券、成本模型與資料日期"""
     try:
         payload = TerminalChipService.get_whales_penetration(code)
         return JSONResponse(content=payload)
@@ -359,7 +359,7 @@ def get_terminal_mandatory_recall_route(
 
 @router.get("/api/terminal/broker_track_record/{code}")
 def get_terminal_broker_track_record_route(code: str):
-    """[T-Terminal <WHALES>] 查詢特定個股核心券商分點之歷史波段勝率與常勝/反指標評級"""
+    """[T-Terminal <WHALES>] 上榜分點淨額方向與後五根日線收盤價變化的歷史對照"""
     try:
         from core.broker_win_rate_engine import broker_win_rate_engine
         clean_code = str(code).replace('.TWO', '').replace('.TW', '').strip()
@@ -398,7 +398,7 @@ def get_terminal_cb_synergy_route(code: str):
 
 @router.get("/api/terminal/whale_syndicate/{code}")
 def get_terminal_whale_syndicate_route(code: str):
-    """[T-Terminal <SYNDICATE>] 主力合謀集團分群、假外資穿透與操盤生命週期引擎"""
+    """[T-Terminal <SYNDICATE>] 上榜分點買賣超與共同交易日相關係數"""
     try:
         clean_code = str(code).replace('.TWO', '').replace('.TW', '').strip()
         from core.whale_syndicate_engine import whale_syndicate_engine

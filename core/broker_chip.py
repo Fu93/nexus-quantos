@@ -64,11 +64,11 @@ class ChipAnalysisResult:
     code: str
     price: float
     chip_score: float                  # 0.0 ~ 100.0
-    safety_grade: str                  # "AAA級", "A級", "B級", "警戒"
+    safety_grade: str                  # Legacy display field, no implied investment safety
     concentration_1d: float            # 1日推估集中度 %
     concentration_5d: float            # 5日推估集中度 %
     concentration_20d: Optional[float] # 20日推估集中度 % (無官方三大法人資料時為 None)
-    broker_breadth_diff: int           # 買賣家數差 (負值代表少數大戶買、多數散戶賣)
+    broker_breadth_diff: Optional[int]  # Full-market counts cannot be inferred from ranked flows.
     anchor_cost: float                 # 主力/法人加權錨定成本 (20日 Typical Price VWAP)
     anchor_cost_60d: float = 0.0       # 季線長波段主力成本 (60日 Typical Price VWAP)
     defense_zone: str = ""             # 主力多週期成本防線區間
@@ -96,6 +96,11 @@ class ChipAnalysisResult:
     # 缺輸入時終端得以降級為 None，而非把中性預設分數當實測值。
     score_coverage_pct: float = 0.0    # 有真實輸入支撐的子權重總和 (0~100)
     score_components_missing: List[str] = field(default_factory=list)
+    institutional_sessions: int = 0
+    price_sessions: int = 0
+    price_date: Optional[str] = None
+    vwap_sessions: int = 0
+    matched_inst_sessions: int = 0
     formula_detail: str = ""           # 第二層子權重明細公式
     # 官方三大法人交易所真實數據與真實集中度
     inst_date: str = ""                # 官方發布日期
@@ -140,7 +145,7 @@ class ChipAnalysisResult:
     foreign_divergence_note: str = ""
     # 分點陣營血統與次日早盤隔日沖衝擊波
     scalper_dump_lots: int = 0
-    faction_purity: float = 100.0
+    faction_purity: Optional[float] = None
     dump_impact_pct: float = 0.0
     early_morning_tactics: str = ""
     quant_foreign_pct: float = 0.0     # % of recent volume from quant/foreign HFT brokers
@@ -484,41 +489,8 @@ class InstitutionalDataManager:
         t_20d_lots = round(sum(r[2] for r in rows_20) / 1000.0, 1)
         tot_20d_lots = round(sum(r[4] for r in rows_20) / 1000.0, 1)
 
-        # ── 自營商戰術解碼 (Dealer Tactic Decode) ──
-        if abs(dn_lots) >= 30.0:
-            if dh_lots > 0 and dh_lots >= abs(dn_lots) * 0.65:
-                pct = int(dh_lots / (abs(dn_lots) + 1e-9) * 100.0)
-                dealer_tactics = f"【權證/ETF被動避險買盤】自營單日+{dn_lots:+.1f}張中避險佔比高達 {pct}% (+{dh_lots:.1f}張)！實質為散戶搶進認購權證引發之券商Delta被動對沖，次日慎防散戶獲利了結引發反向解避險賣壓！"
-            elif dh_lots < 0 and abs(dh_lots) >= abs(dn_lots) * 0.65:
-                pct = int(abs(dh_lots) / (abs(dn_lots) + 1e-9) * 100.0)
-                dealer_tactics = f"【權證解避險或認售賣盤】自營調節 {dn_lots:+.1f}張中 {pct}% 為避險部位拋出 ({dh_lots:+.1f}張)，非自營操盤手看壞基本面。"
-            elif dp_lots >= 50.0:
-                dealer_tactics = f"【自營操盤手主動建倉】自營自行買超 {dp_lots:+.1f}張 (避險僅 {dh_lots:+.1f}張)，券商自營部真金白銀進駐，短波段爆發力強！"
-            elif dp_lots <= -50.0:
-                dealer_tactics = f"【自營操盤手短打出脫】自營自行出脫 {dp_lots:+.1f}張，短線籌碼逢高拔檔兌現。"
-            else:
-                dealer_tactics = f"自營商自行 {dp_lots:+.1f}張 ｜ 避險 {dh_lots:+.1f}張 (混合常態造市)"
-        else:
-            dealer_tactics = "自營商著墨清淡 (影響微弱)"
-
-        if tn_lots >= 100.0 and streak_trust >= 2:
-            tag = "【投信積極認養鎖碼】"
-        elif tn_lots > 0 and tot_lots > 500.0 and fn_lots > 0:
-            tag = "【外資投信同步大舉作多】"
-        elif fn_lots >= 1000.0 and streak_foreign >= 2:
-            tag = "【外資主力波段鎖碼】"
-        elif tot_lots < -300.0 and fn_lots < -300.0 and tn_lots <= 0:
-            tag = "【外資主力大幅倒貨調節】"
-        elif fn_lots < -100.0 and tn_lots > 50.0:
-            tag = "【土洋對作 (投信抗衡外資倒貨)】"
-        elif fn_lots > 100.0 and tn_lots < -50.0:
-            tag = "【土洋對作 (外資進場投信調節)】"
-        elif abs(tot_lots) < 50.0 and tn_lots == 0.0:
-            tag = "【法人著墨清淡 (純內資/散戶盤)】"
-        elif tot_lots > 0:
-            tag = "【法人偏多小幅承接】"
-        else:
-            tag = "【法人偏空調節整理】"
+        dealer_tactics = f"自營商自行 {dp_lots:+.1f} 張，避險 {dh_lots:+.1f} 張"
+        tag = "法人淨買超" if tot_lots > 0 else "法人淨賣超" if tot_lots < 0 else "法人淨額為零"
 
         return {
             "has_data": True,
@@ -526,6 +498,7 @@ class InstitutionalDataManager:
             "error": "",
             "inst_date": inst_date,
             "inst_days_available": len(rows),
+            "institutional_dates": [row[0] for row in rows[:20]],
             "foreign_net_lots": fn_lots,
             "trust_net_lots": tn_lots,
             "dealer_net_lots": dn_lots,
@@ -561,7 +534,8 @@ class BrokerChipEngine:
 
     def analyze_chips(self, code: str, o: Optional[List[float]] = None, h: Optional[List[float]] = None,
                       l: Optional[List[float]] = None, c: Optional[List[float]] = None, v: Optional[List[float]] = None,
-                      inst_flow: Optional[int] = None, inst_streak: int = 0) -> ChipAnalysisResult:
+                      inst_flow: Optional[int] = None, inst_streak: int = 0,
+                      dates: Optional[List[str]] = None) -> ChipAnalysisResult:
         """
         全維度主力籌碼精確計算:
         包含官方三大法人真實進出、多週期 VWAP 主力加權成本、OBV 背離與隔日沖滲透率。
@@ -569,13 +543,21 @@ class BrokerChipEngine:
         if c is None or len(c) == 0:
             try:
                 from .data_router import DataRouter
-                _, o, h, l, c, v = DataRouter().get_ohlcv(code)
+                dates, o, h, l, c, v = DataRouter().get_ohlcv(code)
             except Exception:
                 o, h, l, c, v = [], [], [], [], []
 
         n = len(c) if c else 0
+        if (not n or any(not series or len(series) != n for series in (o, h, l, v))
+                or any(not isinstance(x, (float, int)) or not math.isfinite(x) or x <= 0
+                       for prices in (o, h, l, c) for x in prices)
+                or any(not isinstance(x, (float, int)) or not math.isfinite(x) or x < 0 for x in v)):
+            n, o, h, l, c, v, dates = 0, [], [], [], [], [], []
         price = c[-1] if c else 0.0
-        v_clean = [x or 0 for x in v] if v else []
+        v_clean = list(v) if v else []
+        dates = [str(d)[:10] for d in dates] if dates and len(dates) == n else []
+        if any(a >= b for a, b in zip(dates, dates[1:])):
+            dates = []
 
         # 0. 讀取官方三大法人交易所日報快取
         inst_info = self.inst_mgr.get_stock_institutional(code)
@@ -604,9 +586,18 @@ class BrokerChipEngine:
         branch_res = self.branch_pipeline.fetch_branch_details(code, SCALPER_BROKER_MAP)
         has_branch = branch_res.has_data
 
+        # Match exact sessions before dividing a reported flow by trading volume.
+        # The database may contain 60 reports, but its five-day sum uses only five.
+        matched = 0
+        if has_inst:
+            for trade_day, report_day in zip(reversed(dates), inst_info.get("institutional_dates", ())):
+                if trade_day != report_day:
+                    break
+                matched += 1
+
         # 計算法人佔當日成交量比例
         inst_vol_ratio = 0.0
-        if n > 0 and v_clean[-1] > 0 and has_inst:
+        if matched and v_clean[-1] > 0:
             inst_vol_ratio = round(abs(tot_inst_lots * 1000.0) / v_clean[-1] * 100.0, 1)
 
         recent_5_vol = sum(v_clean[-5:]) if n >= 5 else sum(v_clean)
@@ -617,11 +608,11 @@ class BrokerChipEngine:
         kline_vol_skew_5d = round(((up_vol_5 - down_vol_5) / (recent_5_vol + 1e-9)) * 100.0, 2)
 
         inst_days = inst_info.get("inst_days_available", 0)
-        is_inst_backed = has_inst and inst_days > 0 and recent_5_vol > 0
+        is_inst_backed = matched >= 5 and min(v_clean[-5:]) > 0
 
         if is_inst_backed:
             # 以實際官方法人日報對應天數之總成交量作為分母，計算真實三大法人集中度
-            denom_vol = sum(v_clean[-inst_days:]) if n >= inst_days else recent_5_vol
+            denom_vol = recent_5_vol
             inst_conc_5d_pct = round((tot_5d_lots * 1000.0) / (denom_vol + 1e-9) * 100.0, 2)
             foreign_conc_5d_pct = round((f_5d_lots * 1000.0) / (denom_vol + 1e-9) * 100.0, 2)
             trust_conc_5d_pct = round((t_5d_lots * 1000.0) / (denom_vol + 1e-9) * 100.0, 2)
@@ -634,7 +625,7 @@ class BrokerChipEngine:
             conc_5d = round(kline_vol_skew_5d * 0.20, 2)
 
         # 1日真實三大法人集中度 (佔當日成交量%)
-        if has_inst and n > 0 and v_clean[-1] > 0:
+        if matched and v_clean[-1] > 0:
             conc_1d = round((tot_inst_lots * 1000.0) / v_clean[-1] * 100.0, 2)
         else:
             conc_1d = 0.0
@@ -642,13 +633,14 @@ class BrokerChipEngine:
         up_vol_20 = sum(v_clean[i] for i in range(max(0, n-20), n) if c[i] >= o[i])
         down_vol_20 = sum(v_clean[i] for i in range(max(0, n-20), n) if c[i] < o[i])
         kline_vol_skew_20d = round(((up_vol_20 - down_vol_20) / (recent_20_vol + 1e-9)) * 100.0, 2)
-        if has_inst and recent_20_vol > 0:
+        if matched >= 20 and min(v_clean[-20:]) > 0:
             conc_20d = round((tot_20d_lots * 1000.0) / (recent_20_vol + 1e-9) * 100.0, 2)
         else:
             conc_20d = None
 
-        # 2. 買賣家數差: 結合真實券商分點買賣超張數差 (若有分點明細)
-        broker_breadth = branch_res.net_top15_diff if has_branch else 0
+        # Two top-15 lists give net lots, not the count of buyers minus sellers.
+        broker_breadth = None
+        vwap_sessions = next((days for days in (60, 20) if n >= days and min(v_clean[-days:]) > 0), 0)
 
         # 3. 主力/法人錨定成本線計算 (Volume-Weighted Average Price, VWAP)
         # 業界嚴謹標準：採 Typical Price = (H + L + C) / 3 結合成交量加權
@@ -698,13 +690,8 @@ class BrokerChipEngine:
             else:
                 scalper_penetration_pct = round(max(0.0, min(10.0, (vol_ratio - 1.0) * 3.0)), 1) if vol_ratio > 1.0 else 0.0
 
-            if scalper_penetration_pct >= 28.0:
-                is_scalper = True
-                scalper_warning = f"[風控警戒] 短線急拉爆量警戒 (沖銷風險 {scalper_penetration_pct:.1f}%) | 單日漲幅過急且換手偏高，次日早盤防獲利了結賣壓，嚴禁早盤追高！"
-            elif scalper_penetration_pct >= 15.0:
-                scalper_warning = f"[動態警示] 短線放量急漲 (沖銷風險 {scalper_penetration_pct:.1f}%) | 預期次日早盤震盪加劇，留意急拉爆量調節點"
-            else:
-                scalper_warning = f"短線急拉風險低 ({scalper_penetration_pct:.1f}%) | 盤面推進節奏穩健"
+            is_scalper = scalper_penetration_pct >= 28.0
+            scalper_warning = f"短線價量變化指標 {scalper_penetration_pct:.1f} 分，無法推斷交易人或次日委託。"
 
         # 5. OBV (能量潮指標) 與量能結構背離診斷
         obv = [0.0] * n
@@ -717,26 +704,27 @@ class BrokerChipEngine:
                 obv[i] = obv[i-1]
 
         is_distributing = False
-        obv_status = "常態量能換手"
-        vol_structure_desc = "量能結構維持區間常態換手，未見極端派發或恐慌殺盤。"
-
-        if n >= 20:
+        obv_status = "樣本不足"
+        vol_structure_desc = "需至少 20 筆量價資料。"
+        if n >= 20 and recent_20_vol > 0:
             p_max_20 = max(c[-20:])
             p_curr = c[-1]
-            obv_max_20 = max(obv[-20:])
-            obv_curr = obv[-1]
-
-            # 高檔頂背離判定：現價創20日新高（或偏離主力成本 >= 5%），但 OBV 未同步過高
-            if (p_curr >= p_max_20 * 0.99 or dev_pct >= 5.0) and obv_curr < obv_max_20 * 0.90:
-                is_distributing = True
-                obv_status = "[警示] 頂背離 (量價背離派發)"
-                vol_structure_desc = "股價處於偏離成本高位，但能量潮(OBV)未同步創高，高檔換手伴隨特定主力暗中出脫派發，非純健康鎖碼！"
-            elif p_curr >= p_max_20 * 0.98 and obv_curr >= obv_max_20 * 0.95:
-                obv_status = "[優良] 價量齊揚 (健康鎖碼)"
-                vol_structure_desc = "股價創高伴隨 OBV 能量潮同步登頂，主力大單真實推進，量能結構健康！"
-            elif p_curr <= min(c[-20:]) * 1.03 and obv[-1] > obv[-10]:
-                obv_status = "[優良] 底背離 (暗中吸籌)"
-                vol_structure_desc = "股價低檔震盪但 OBV 出現底背離，特定低調分點正於暗中承接籌碼。"
+            # OBV has an arbitrary origin and can be negative. Compare its
+            # distance from the rolling high to the *range*, not the level.
+            obv_high = max(obv[-20:])
+            span = obv_high - min(obv[-20:])
+            drawdown = (obv_high - obv[-1]) / span if span > 0 else None
+            obv_status = "無明顯背離"
+            vol_structure_desc = "OBV 僅反映收盤方向與成交量，無法識別交易人。"
+            if drawdown is not None:
+                if (p_curr >= p_max_20 * 0.99 or dev_pct >= 5.0) and drawdown > 0.10:
+                    is_distributing = True
+                    obv_status = "量價頂背離"
+                elif p_curr >= p_max_20 * 0.98 and drawdown <= 0.05:
+                    obv_status = "價量齊揚"
+                elif p_curr <= min(c[-20:]) * 1.03 and obv[-1] > obv[-10]:
+                    obv_status = "量價底背離"
+                vol_structure_desc = f"OBV 距 20 日高點為該期全距的 {drawdown:.1%}。"
 
         # 6. 多維籌碼評分 (0 ~ 100) — 100% 依據客觀真實數據，徹底剔除虛構分點指標
         # 集中度 25%, 成本偏離 25%, 官方法人 25%, OBV結構 15%, 短線急拉安全 10%
@@ -756,7 +744,7 @@ class BrokerChipEngine:
             score_dev = round(max(0.0, 25.0 - abs(dev_pct - (-2.0)) * 1.5), 1)
 
         # 官方法人評分 (真實交易所數據, 0 ~ 25 分)
-        if has_inst:
+        if matched:
             if tn_lots >= 100.0 or (fn_lots >= 1000.0 and s_foreign >= 2):
                 score_inst = 25.0
             elif tot_inst_lots > 0 and tn_lots >= 0:
@@ -799,130 +787,31 @@ class BrokerChipEngine:
         # 兩者都不得被當成實測籌碼分數。
         score_components = (
             ("concentration_institutional", 25.0, bool(is_inst_backed)),
-            ("cost_anchor", 25.0, n >= 1),
-            ("institutional_flow", 25.0, bool(has_inst)),
-            ("obv_structure", 15.0, n >= 20),
-            ("scalper_safety", 10.0, n >= 5),
+            ("cost_anchor", 25.0, vwap_sessions >= 20),
+            ("institutional_flow", 25.0, matched >= 1),
+            ("obv_structure", 15.0, n >= 20 and recent_20_vol > 0),
+            ("price_volume_spike", 10.0, n >= 5 and min(v_clean[-5:]) > 0),
         )
         score_coverage_pct = round(sum(w for _, w, ok in score_components if ok), 1)
         score_components_missing = [name for name, _, ok in score_components if not ok]
 
-        # 7. 主力操盤手派系與結論判定
-        is_inst_dumping = has_inst and (tot_inst_lots < -300.0 or fn_lots < -300.0 or tot_5d_lots < -800.0)
-        is_trust_buying = has_inst and (tn_lots >= 100.0 or (tn_lots > 20.0 and s_trust >= 2) or t_5d_lots >= 300.0)
-
-        if is_inst_dumping:
-            dominant_faction = "【三大法人反手大幅調節】"
-            tactics_playbook = f"三大法人單日淨出脫 {tot_inst_lots:+.1f}張 (外資調節 {fn_lots:+.1f}張，累計淨額 {tot_5d_lots:+.1f}張)，法人高檔撤退，短線承接賣壓沉重，切勿盲目追高接刀！"
-        elif is_trust_buying:
-            dominant_faction = "【投信積極認養鎖碼】"
-            tactics_playbook = f"投信連續 {s_trust}日買超 (累計 {t_5d_lots:+.1f}張)，聰明錢進駐鎖碼，回測主力成本 {anchor_cost:.2f} 為優質防守買點。"
-        elif is_distributing:
-            dominant_faction = "【高檔量價背離派發】"
-            tactics_playbook = f"現價高於60日VWAP({dev_60d_pct:+.1f}%)且OBV頂背離，主力高檔悄悄換手派發，嚴禁追高追價！"
-        elif is_scalper:
-            dominant_faction = "【短線爆量急拉沖銷】"
-            tactics_playbook = f"單日放量急拉(沖銷風險 {scalper_penetration_pct:.1f}%)，明日早盤 09:00~09:20 極高機率獲利結套賣壓出籠，嚴禁早盤追高，多單建議逢高拔檔或待回測洗盤企穩"
-        elif is_inst_backed and conc_5d >= 3.0:
-            dominant_faction = "【真波段法人主力鎖碼】"
-            tactics_playbook = f"法人主力連續吸籌 (官方三大法人集中度 {conc_5d:+.1f}%)，現價貼近主力成本 {anchor_cost:.2f}，回測為安全買點。"
-        elif is_inst_backed and conc_5d <= -3.0:
-            dominant_faction = "【法人主力持續調節出貨】"
-            tactics_playbook = f"三大法人籌碼持續流出 (官方集中度 {conc_5d:+.1f}%)，累計出脫 {tot_5d_lots:+.1f}張，散戶籌碼分散接刀，嚴防破位下跌。"
-        elif not is_inst_backed and kline_vol_skew_5d >= 40.0:
-            dominant_faction = "【內資主力買盤主導】"
-            tactics_playbook = f"5日K棒量能明顯偏多 (偏向度 {kline_vol_skew_5d:+.1f}%)，內資大戶進駐，回測主力成本 {anchor_cost:.2f} 具支撐力道。"
-        elif not is_inst_backed and kline_vol_skew_5d <= -40.0:
-            dominant_faction = "【盤面賣壓主導出貨】"
-            tactics_playbook = f"5日K棒量能全面收黑 (偏向度 {kline_vol_skew_5d:+.1f}%)，特定賣壓持續倒貨，嚴防向下破位。"
-        else:
-            dominant_faction = "【多空均衡換手整理】"
-            tactics_playbook = f"主力籌碼均勻換手，現價距20d成本偏離 {dev_pct:+.1f}%、60d成本偏離 {dev_60d_pct:+.1f}%，等待放量突破。"
-
-        # 若有分點穿透資料且外資倒貨，將主要外商分點精確納入戰術解讀
-        if has_branch and branch_res.top_foreign_sellers and (is_inst_dumping or fn_lots < -100.0):
-            foreign_dump_str = "、".join([f"{x.name}(-{abs(x.net_lots)}張)" for x in branch_res.top_foreign_sellers[:4]])
-            tactics_playbook += f" 外資主要倒貨分點: 【{foreign_dump_str}】。"
-
-        if has_branch:
-            # 1. 隔日沖分點動態 (鎖漲停隔日摜壓)
-            if branch_res.scalper_actions:
-                big_scalpers = [f"{x.name}({x.scalper_tag} {'賣超' if x.net_lots < 0 else '買超'} {abs(x.net_lots)}張)" for x in branch_res.scalper_actions if abs(x.net_lots) >= 50]
-                if big_scalpers:
-                    tactics_playbook += f" [隔日沖動態]: 【{'、'.join(big_scalpers[:2])}】。"
-            # 2. 波段主力 / 實質鎖碼大戶 (老牌莊家與高純度真波段)
-            if hasattr(branch_res, 'swing_whales') and branch_res.swing_whales:
-                big_swings = [f"{x.name}(+{x.net_lots}張, 鎖碼純度{getattr(x, 'lock_purity_pct', 100.0):.0f}%)" for x in branch_res.swing_whales if x.net_lots >= 30]
-                if big_swings:
-                    tactics_playbook += f" [波段鎖碼大戶]: 【{'、'.join(big_swings[:2])}】。"
-
-        # 8. 安全等級判定
-        if is_distributing:
-            grade = "[警戒級] 派發警戒級 (高檔量價背離 - 謹防主力出貨)"
-        elif is_inst_dumping:
-            grade = "[警戒級] 法人調節警戒級 (外資或三大法人大幅出脫)"
-        elif total_score >= 80 and -2.0 <= dev_pct <= 5.0 and not is_scalper:
-            grade = "[AAA級] (黃金安全邊際 - 主力鎖碼+貼近護盤成本)"
-        elif total_score >= 70 and not is_scalper:
-            grade = "[A級] (主力籌碼良好 - 偏多推進)"
-        elif is_scalper:
-            grade = "[警戒級] 急拉沖銷警戒級 (短線急拉過熱 - 謹防開高倒貨)"
-        elif total_score >= 55:
-            grade = "[B級] (題材籌碼 - 需注意短線震盪)"
-        else:
-            grade = "[警戒級] 籌碼渙散 (籌碼渙散 / 主力獲利調節中)"
-
-        if is_scalper:
-            digestion_guide = "【早盤賣壓化解判準】09:00~09:15 換手量需 > 昨量 20% 且價格站穩開盤價，方為強勢換手；若破開盤價則確認倒貨，嚴防開高走低。"
-        elif is_inst_dumping:
-            digestion_guide = "【法人賣壓化解判準】在外資賣超未見縮減或止跌回升前，任何早盤衝高皆屬解套調節波，觀察 20日 VWAP 防守力度。"
-        elif is_distributing:
-            digestion_guide = "【量能警訊指引】量價背離期間，任何量縮弱勢反彈皆為減碼防線，回踩主力成本防守線前不宜盲目加倉。"
-        else:
-            digestion_guide = "籌碼結構乾淨，未見短線急拉過熱隱患，重點關注多週期主力成本防線之支撐力度。"
-
-        conc_label = f"{inst_days}日官方三大法人籌碼集中度 {conc_5d:+.1f}%" if is_inst_backed else f"5日K棒量能偏向 {kline_vol_skew_5d:+.1f}%"
-        summary = f"{dominant_faction} | {grade} | {conc_label} | 主力成本 20d: {anchor_cost:.2f} (偏離 {dev_pct:+.1f}%)"
-
-        conc_term = f"法人集中度({score_conc:.1f}/25)" if is_inst_backed else f"量能偏向({score_conc:.1f}/25)"
-        formula_detail = f"{conc_term} + 成本偏離({score_dev:.1f}/25) + 官方法人({score_inst:.1f}/25) + OBV結構({score_obv:.1f}/15) + 短線安全({score_scalper:.1f}/10) = {total_score:.1f}"
-
-        # 9. 外資分點真實身分勾稽檢驗 (Foreign Custody Discrepancy Check)
-        foreign_custody_divergence = False
-        foreign_divergence_note = ""
-        if has_branch and fn_lots >= 300.0 and not branch_res.top_foreign_buyers:
-            foreign_custody_divergence = True
-            foreign_divergence_note = f"[外資勾稽警訊]: 官方外資買超 {fn_lots:+.1f}張，但前15大買方無外商分點 (研判為分散託管或非典型外資，未見外資主力集中鎖碼)"
-
-        # 10. 分點陣營血統純度與次日早盤隔日沖賣壓衝擊計量 (Branch Faction DNA & Dump Impact)
-        scalper_dump_lots = 0
-        faction_purity = 100.0
-        dump_impact_pct = 0.0
-        early_morning_tactics = ""
-        if has_branch:
-            # 隔日沖券商今日買超總張數 (預計次日開盤出脫)
-            scalper_buys = [x.net_lots for x in branch_res.scalper_actions if x.net_lots > 0]
-            scalper_dump_lots = sum(scalper_buys)
-            
-            # 前 15 大買方總淨買超
-            top_buyers_net_sum = sum([x.net_lots for x in branch_res.top_buyers if x.net_lots > 0])
-            if top_buyers_net_sum > 0:
-                faction_purity = max(0.0, min(100.0, 100.0 * (1.0 - scalper_dump_lots / float(top_buyers_net_sum))))
-            else:
-                faction_purity = 100.0
-                
-            # 計算早盤 09:00~09:15 消化胃納 (以 5 日均量 10% 為基準)
-            avg_v5 = sum(v[-5:]) / min(len(v), 5) if v else 1000.0
-            daily_vol_lots = avg_v5 / 1000.0 if avg_v5 > 50000 else avg_v5
-            open_cap_15m = max(50.0, daily_vol_lots * 0.10)
-            dump_impact_pct = (scalper_dump_lots / open_cap_15m) * 100.0
-            
-            if scalper_dump_lots > 0 and dump_impact_pct >= 25.0:
-                early_morning_tactics = f"【隔日沖拋壓警報】隔日沖累計鎖單 {scalper_dump_lots}張，次日 09:00~09:15 預估賣壓佔早盤胃納 {dump_impact_pct:.1f}%！嚴禁 09:00 開盤追價，靜待 09:20 賣壓出盡確認站穩開盤價再行介入。"
-            elif faction_purity >= 80.0:
-                early_morning_tactics = f"【純波段鎖碼】分點血統純度高達 {faction_purity:.1f}%，無顯著隔日沖短打游資，買盤多屬波段或在地實質大戶，早盤籌碼安定度極高。"
-            else:
-                early_morning_tactics = f"【混合型籌碼】隔日沖與波段主力並存 (純度 {faction_purity:.1f}%)，次日早盤注意開盤換手節奏。"
+        # Retain the numeric model for compatibility, separate from observations.
+        # Published branch rankings contain no account-level identities or orders.
+        is_trust_buying = has_inst and tn_lots > 0
+        dominant_faction = f"法人日報 {inst_date}" if has_inst else "缺少法人日報"
+        grade = ""
+        tactics_playbook = "分點排行榜僅涵蓋部分成交，無法還原持股、交易人或買賣意圖。"
+        digestion_guide = f"模型輸入覆蓋率 {score_coverage_pct:g}%。"
+        conc_label = (f"五日法人淨額占量 {conc_5d:+.2f}%" if is_inst_backed
+                      else f"五日法人淨額占量缺少完整對應樣本（已對齊 {min(5, matched)}/5 日）")
+        summary = f"{dominant_faction} | {conc_label} | {digestion_guide}"
+        if vwap_sessions >= 20:
+            summary += f" | 20 日成交量加權典型價 {anchor_cost:.2f} (偏離 {dev_pct:+.1f}%)"
+        formula_detail = (
+            f"法人淨額占量({score_conc:.1f}/25) + 成交均價偏離({score_dev:.1f}/25) + "
+            f"法人淨額({score_inst:.1f}/25) + OBV({score_obv:.1f}/15) + "
+            f"價量變化({score_scalper:.1f}/10) = {total_score:.1f}"
+        ) if not score_components_missing else f"缺少輸入 {', '.join(score_components_missing)}"
 
         return ChipAnalysisResult(
             code=code,
@@ -958,6 +847,9 @@ class BrokerChipEngine:
             score_scalper=score_scalper,
             score_coverage_pct=score_coverage_pct,
             score_components_missing=score_components_missing,
+            price_sessions=n, price_date=dates[-1] if dates else None,
+            vwap_sessions=vwap_sessions, institutional_sessions=inst_days,
+            matched_inst_sessions=matched,
             formula_detail=formula_detail,
             inst_date=inst_date,
             foreign_net_lots=fn_lots,
@@ -996,12 +888,9 @@ class BrokerChipEngine:
             top_sellers=[x.__dict__ for x in branch_res.top_sellers],
             net_top15_diff=branch_res.net_top15_diff if has_branch else 0,
             concentration_top15_pct=branch_res.concentration_top15_pct if has_branch else 0.0,
-            foreign_custody_divergence=foreign_custody_divergence,
-            foreign_divergence_note=foreign_divergence_note,
-            scalper_dump_lots=scalper_dump_lots,
-            faction_purity=round(faction_purity, 1),
-            dump_impact_pct=round(dump_impact_pct, 1),
-            early_morning_tactics=early_morning_tactics
+            foreign_custody_divergence=False,
+            foreign_divergence_note="",
+            early_morning_tactics=""
         )
 
 

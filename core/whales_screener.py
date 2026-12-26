@@ -541,11 +541,7 @@ class WhalesScreenerEngine:
         return results[:limit]
 
     def scan_syndicates(self, limit: int = 25) -> List[Dict[str, Any]]:
-        """
-        7. 【主力合謀集團與操盤生命週期雷達】(SYNDICATE)
-        掃描全市場具備顯著主力合謀鎖碼、假外資過水或處於拉抬/派發階段之標的。
-        零 EMOJI 合規。
-        """
+        """Screen pairs of branches with recurring, positively correlated ranked net flows."""
         if not MKT_DB_PATH.exists():
             return []
 
@@ -570,31 +566,19 @@ class WhalesScreenerEngine:
             futures = [pool.submit(whale_syndicate_engine.analyze_syndicate, code, 10) for code in top_codes]
             for fut in futures:
                 syn = fut.result()
-                if not syn.get("has_data") or syn.get("syndicate_member_count", 0) == 0:
+                if not syn.get("pair_available"):
                     continue
-
-                code = syn.get("stock_id", "")
-                score = min(100.0, max(40.0, 50.0 + (syn.get("holding_pct", 0.0) * 8.0) + abs(syn.get("unrealized_pnl_pct", 0.0) * 1.2)))
+                screen = syn["pair_screen"]
                 results.append({
-                    "code": code,
-                    "name": syn.get("name", code),
-                    "sector": syn.get("sector", "一般產業"),
-                    "price": syn.get("spot_price", 0.0),
-                    "syndicate_name": syn.get("syndicate_name", "主力陣營"),
-                    "syndicate_type": syn.get("syndicate_type", ""),
-                    "syndicate_member_count": syn.get("syndicate_member_count", 0),
-                    "total_inventory_lots": syn.get("total_inventory_lots", 0),
-                    "holding_pct": syn.get("holding_pct", 0.0),
-                    "syndicate_vwap": syn.get("syndicate_vwap", 0.0),
-                    "unrealized_pnl_pct": syn.get("unrealized_pnl_pct", 0.0),
-                    "lifecycle_phase": syn.get("lifecycle_phase", ""),
-                    "phase_label": syn.get("phase_label", ""),
-                    "has_pseudo_foreign": syn.get("has_pseudo_foreign", False),
-                    "radar_score": round(score, 1),
-                    "tag": "SYNDICATE",
-                    "tag_label": syn.get("phase_label", "集團鎖碼"),
-                    "verdict": f"【{syn.get('syndicate_name')}·{syn.get('phase_label')}】",
-                    "tactics": syn.get("tactics_guidance", "")
+                    "code": syn["stock_id"], "name": syn["name"], "sector": syn["sector"],
+                    "price": syn["spot_price"], "price_date": syn["latest_date"],
+                    "syndicate_name": syn["syndicate_name"], "syndicate_type": syn["syndicate_type"],
+                    "syndicate_member_count": syn["syndicate_member_count"],
+                    "members": syn["members"], "pair_screen": screen,
+                    "radar_score": round(100 * screen["correlation"], 2),
+                    "tag": "SYNDICATE", "tag_label": "上榜分點淨額相關",
+                    "verdict": f"r = {screen['correlation']:.3f} · n = {screen['common_sessions']}",
+                    "tactics": "排名僅涵蓋上榜分點。相關性無法識別帳戶或交易意圖。",
                 })
 
         results.sort(key=lambda x: x["radar_score"], reverse=True)
@@ -632,7 +616,7 @@ class WhalesScreenerEngine:
         for itm in scalper_list[:7]:
             master_list.append(dict(itm, radar_source="隔日沖排雷"))
         for itm in syn_list[:7]:
-            master_list.append(dict(itm, radar_source="集團鎖碼"))
+            master_list.append(dict(itm, radar_source="分點淨額相關"))
         for itm in squeeze_list[:7]:
             master_list.append(dict(itm, radar_source="極度軋空"))
         for itm in geo_list[:7]:

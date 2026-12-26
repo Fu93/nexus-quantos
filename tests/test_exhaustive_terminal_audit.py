@@ -249,3 +249,52 @@ def test_basis_is_manual_only_and_editing_invalidates_prior_result(desk, lang, w
     expect(desk.locator("#basisFuture")).to_have_value("")
     expect(desk.locator("#etfBasisValue")).to_have_text("—")
     assert desk.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+@pytest.mark.parametrize("lang,width", [("en", 320), ("zh-TW", 1440)])
+def test_ranked_flows_reconcile_with_details_without_making_ownership_claims(desk, lang, width):
+    desk.set_viewport_size({"width": width, "height": 960})
+    open_desk(desk, lang)
+    if width < 1024:
+        desk.locator('.desk-nav [data-tile="tile2"]').click()
+    expect(desk.locator("#whalesVerdictBanner")).to_contain_text("2026-12-18")
+    expect(desk.locator("#whalesVerdictBanner")).to_contain_text("30")
+    expect(desk.locator("#whalesSignalPills")).to_contain_text("2026-12-21")
+    expect(desk.locator("#whalesTdccRatio")).to_have_text("84.08%")
+    expect(desk.locator("#whales1wDiff")).to_have_text("No prior period" if lang == "en" else "缺少前期比較")
+    expect(desk.locator("#whalesNetLots")).to_have_text("+2,550")
+    expect(desk.locator("#whalesPairStatus")).to_contain_text("Correlation unavailable" if lang == "en" else "無法比較相關性")
+    expect(desk.locator("#whalesLeaders .flows-row")).to_have_count(5)
+    expect(desk.locator("#whalesLeaders")).to_contain_text("+4,219")
+    assert not re.search("AAA|假外資|聯盟|無風險", desk.locator("#panelWhalesView").text_content())
+    for key, expected in [
+        ("Playbook", "20,823 − 18,273 = +2,550"),
+        ("Winners", "Pending 30" if lang == "en" else "待觀察 30"),
+        ("Gba", "+77"),
+        ("Cb", "No local convertible bond quotes" if lang == "en" else "本地缺少可轉債報價"),
+        ("Syn", "+4,219"),
+    ]:
+        btn = desk.locator("#btnWhalesDeck" + key)
+        btn.click()
+        expect(btn).to_have_attribute("aria-pressed", "true")
+        expect(desk.locator("#deckWhales" + key)).to_contain_text(expected)
+        expect(desk.locator(".flows-tabs [aria-pressed=true]")).to_have_count(1)
+        assert desk.locator("#panelWhalesView").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    expect(desk.locator("#whalesWeightedClose")).to_contain_text("2,125.00")
+    activate(desk, "Chip")
+    expect(desk.locator("#chipHudBreadth")).to_have_text("+2,550")
+    expect(desk.locator("#chipHudGrade")).to_have_text("75%")
+    expect(desk.locator("#chipHudScore")).to_have_text("—")
+    expect(desk.locator("#chipMatchText")).to_contain_text("2/5")
+    rows = desk.locator("#chipTableBody tr")
+    expect(rows).to_have_count(15)
+    totals = [
+        sum(int(v.replace(",", "")) for v in rows.locator(f"td:nth-child({col})").all_text_contents())
+        for col in (3, 5)
+    ]
+    assert totals == [20823, -18273]
+    first = rows.first.locator("details").first
+    first.locator("summary").click()
+    expect(first).to_contain_text("6,150")
+    expect(first).to_contain_text("1,931")
+    assert desk.locator("#panelChipView").evaluate("el => el.scrollWidth <= el.clientWidth + 1")

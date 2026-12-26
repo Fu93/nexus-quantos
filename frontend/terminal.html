@@ -818,10 +818,57 @@
     }
     .quant-table tr:hover { background: #0a1829; }
 
-    /* Whales HUD 卡片：grid 軌道可低於內容最小寬，內容自己換行，
-       不得把第三張卡推出面板外 (2026-10-20, 1280 fit) */
-    #whalesMetricsGrid > div { min-width: 0; }
-    #whalesMetricsGrid > div > div { min-width: 0; }
+    #panelWhalesView {
+      container-type: inline-size; color: #d3e0ef; font-size: 11px;
+      font-variant-numeric: tabular-nums; line-height: 1.45; overflow-wrap: anywhere;
+    }
+    .flows-head, .flows-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 4px 10px; flex-wrap: wrap;
+    }
+    .flows-head { color: #cbd8e8; margin: 0 0 5px; }
+    .flows-head b { color: var(--amber-terminal); }
+    #whalesMetricsGrid {
+      display: grid; grid-template-columns: repeat(3,minmax(0,1fr));
+      gap: 1px; background: #22334b; border: 1px solid #22334b;
+    }
+    #whalesMetricsGrid > div { min-width: 0; background: #0e1726; padding: 5px 8px; }
+    #whalesMetricsGrid strong { display: block; font-size: 15px; color: #e6f0ff; }
+    #whalesMetricsGrid strong.accent { color: #54cff7; }
+    #whalesMetricsGrid small, .flows-note { display: block; color: #9dadc5; font-size: 10.5px; }
+    .flows-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 7px 0 5px; }
+    .flows-tabs button.btn-tab { font-size: 11px; padding: 3px 8px; }
+    .flows-tabs button[aria-pressed="true"] { color: var(--amber-terminal); border-color: var(--amber-terminal); }
+    .flows-row { border-bottom: 1px solid #1a283c; padding: 3px 0; }
+    .flows-row b { color: #d8e7fb; }
+    .flows-row span:last-child { color: #a7c1da; text-align: right; }
+    #panelWhalesView .flows-note { margin: 4px 0; }
+    #whalesPairStatus { color: #a4d5ed; margin: 4px 0; }
+    @container (max-width: 465px) {
+      #whalesMetricsGrid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+      .flows-tabs button.btn-tab { padding: 5px; }
+    }
+
+    #panelChipView { container-type: inline-size; font-size:11px; color:#cad8ea; }
+    .chip-summary { display:grid; gap:4px; grid-template-columns:repeat(4,minmax(0,1fr)); }
+    .chip-summary > div { background:#0e1726; border:1px solid #22334b; padding:4px 6px; }
+    .chip-summary b { display:block; color:#e6f1ff; font-size:13px; margin-top:2px; }
+    #panelChipView .flows-note { padding:6px 0; }
+    #rankedBranches { table-layout:fixed; }
+    #rankedBranches th, #rankedBranches td { white-space:normal; overflow-wrap:anywhere; padding:5px 3px; }
+    #rankedBranches th:first-child { width:7%; }
+    #rankedBranches th:nth-child(odd):not(:first-child) { width:18%; }
+    #rankedBranches :is(td,th):nth-child(odd):not(:first-child) { text-align:right; }
+    #rankedBranches td:nth-child(odd):not(:first-child) {
+      font-variant-numeric:tabular-nums; background:linear-gradient(currentColor,currentColor) bottom right / var(--size,0) 2px no-repeat;
+    }
+    #rankedBranches :is(td,th):nth-child(4) { border-left:1px solid #253752; padding-left:5px; }
+    #rankedBranches summary { color:#e0ebf9; cursor:pointer; }
+    #rankedBranches details { color:#a8bbd2; }
+    @container (max-width: 480px) {
+      .chip-summary { grid-template-columns: repeat(2,minmax(0,1fr)); }
+      #rankedBranches th, #rankedBranches td { font-size:10.5px; padding:6px 1px; }
+      #rankedBranches th:nth-child(odd):not(:first-child) { width:20%; }
+    }
 
     /* Bloomberg Badges */
     .tag-whale {
@@ -1424,7 +1471,7 @@
           <span class="tile-badge" id="chipSymbolBadge">2330.TW</span>
         </div>
         <div class="tile-controls">
-          <button class="btn-tab active" id="btnTabWhales" onclick="switchTile2Tab('WHALES')" style="color:var(--amber-terminal); border-color:var(--amber-terminal); font-weight:700;">&lt;WHALES&gt; 主力全景</button>
+          <button class="btn-tab active" id="btnTabWhales" onclick="switchTile2Tab('WHALES')" style="color:var(--amber-terminal); border-color:var(--amber-terminal); font-weight:700;">&lt;WHALES&gt; 籌碼概覽</button>
           <button class="btn-tab" id="btnTabChip" onclick="switchTile2Tab('CHIP')">&lt;CHIP&gt; 分點明細</button>
           <button class="btn-tab" id="btnTabTdcc" onclick="switchTile2Tab('TDCC')">&lt;TDCC&gt; 集保大戶</button>
           <button class="btn-tab" id="btnTabMargin" onclick="switchTile2Tab('MARGIN')">&lt;MARGIN&gt; 融資斷頭</button>
@@ -1442,217 +1489,102 @@
         </div>
       </div>
       <div class="tile-content">
-        <!-- Master Whales Cockpit Sub-Panel -->
-        <!-- Master Whales Cockpit Sub-Panel -->
+        <!-- Published branch rankings and holder snapshots -->
         <div id="panelWhalesView">
-          <!-- Top Cockpit Header & Primary Verdict -->
-          <div id="whalesVerdictContainer" style="background:#0b111e; border:1px solid #1e293b; border-left:4px solid var(--amber-terminal); border-radius:3px; padding:6px 10px; margin-bottom:6px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-              <div id="whalesVerdictBanner" style="color:#fff; font-size:12px; font-weight:700; flex:1 1 auto; min-width:0; white-space:normal; line-height:1.3;">
-                [主力資金意圖] 載入中...
-              </div>
-              <button class="btn-tab" style="border:1px solid #f97316; color:#f97316; padding:1px 8px; font-size:10px; font-weight:700; cursor:pointer; flex-shrink:0; margin-left:8px;" onclick="openWhalesScreenerModal('master')">[全市場大戶雷達 SCREENER]</button>
+          <div class="flows-head">
+            <b id="whalesVerdictBanner">—</b>
+            <span id="whalesSignalPills">—</span>
+          </div>
+          <div id="whalesMetricsGrid">
+            <div>法人淨額 · 張
+              <strong class="accent" id="whalesInstitutionalNet">—</strong>
+              <small id="whalesCoverage">—</small>
             </div>
-            <!-- Secondary Signals Chips -->
-            <div id="whalesSignalPills" style="display:flex; gap:4px; flex-wrap:wrap; margin-top:4px;">
-              <!-- Pills inserted dynamically -->
+            <div>千張以上持股
+              <strong id="whalesTdccRatio">—</strong>
+              <small id="whalesTdccDate">—</small>
+            </div>
+            <div>十張以下持股
+              <strong id="whalesRetailRatio">—</strong>
+              <small id="whales1wDiff">—</small>
+            </div>
+            <div>融資維持率估算
+              <strong id="whalesMmrPct">—</strong>
+              <small id="whalesMmrStatus">—</small>
+            </div>
+            <div>現價以下估計量占比
+              <strong id="whalesWinnerRatio">—</strong>
+              <small id="whalesDecayedCost">—</small>
+            </div>
+            <div>榜內累計淨額 · 張
+              <strong class="accent" id="whalesNetLots">—</strong>
+              <small id="whalesRange">—</small>
             </div>
           </div>
-
-          <!-- 6 Microstructure Metrics HUD Cards -->
-          <div id="whalesMetricsGrid" style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:6px; margin-bottom:6px;">
-            <div style="background:#0e1524; border:1px solid #1e293b; padding:5px 8px; border-radius:3px;">
-              <div style="color:var(--text-muted); font-size:10px;">主力籌碼評分 / 集中度</div>
-              <div style="display:flex; justify-content:space-between; align-items:baseline; margin-top:1px;">
-                <span id="whalesChipScore" style="color:var(--amber-terminal); font-size:15px; font-weight:700;">--</span>
-                <span id="whalesTop15Conc" style="font-size:11px; color:#fff;">前15: --%</span>
-              </div>
-              <div id="whalesSafetyGrade" style="font-size:10px; color:#94a3b8; margin-top:1px; white-space:normal; line-height:1.25;">--</div>
-            </div>
-            <div style="background:#0e1524; border:1px solid #1e293b; padding:5px 8px; border-radius:3px;">
-              <div style="color:var(--text-muted); font-size:10px;">千張大戶持股 / 狀態機</div>
-              <div style="display:flex; justify-content:space-between; align-items:baseline; margin-top:1px;">
-                <span id="whalesTdccRatio" style="color:var(--tw-bull-red); font-size:15px; font-weight:700;">--%</span>
-                <span id="whalesTdccRegime" class="tag-whale">--</span>
-              </div>
-              <div style="font-size:10px; color:#94a3b8; margin-top:1px; display:flex; flex-wrap:wrap; justify-content:space-between; column-gap:6px; row-gap:1px;">
-                <span>大戶週增: <span id="whales1wDiff" style="color:var(--tw-bull-red); font-weight:700;">--%</span> | 散戶: <span id="whalesRetailRatio" style="color:#94a3b8;">--%</span></span>
-                <span id="whalesTdccIntraweek" style="color:#38bdf8;">動態: --%</span>
-              </div>
-            </div>
-            <div style="background:#0e1524; border:1px solid #1e293b; padding:5px 8px; border-radius:3px;">
-              <div style="color:var(--text-muted); font-size:10px;">融資維持率 / 追繳線</div>
-              <div style="display:flex; justify-content:space-between; align-items:baseline; margin-top:1px;">
-                <span id="whalesMmrPct" style="color:#38bdf8; font-size:15px; font-weight:700;">--%</span>
-                <span id="whalesMmrStatus" style="font-size:10px;">--</span>
-              </div>
-              <div style="font-size:10px; color:#94a3b8; margin-top:1px;">距130%追繳: <span id="whalesDist130" style="color:var(--amber-terminal); font-weight:700;">--%</span></div>
-            </div>
-            <div style="background:#0e1524; border:1px solid #1e293b; padding:5px 8px; border-radius:3px;">
-              <div style="color:var(--text-muted); font-size:10px;">換手衰減成本 / 獲利盤</div>
-              <div style="display:flex; justify-content:space-between; align-items:baseline; margin-top:1px;">
-                <span id="whalesWinnerRatio" style="font-size:15px; font-weight:700;">--%</span>
-                <span id="whalesWinnerLabel" style="font-size:10px; color:#fff;">--</span>
-              </div>
-              <div style="font-size:10px; color:#94a3b8; margin-top:1px;">衰減成本: <span id="whalesDecayedCost" style="color:var(--amber-terminal); font-weight:700;">$--</span></div>
-            </div>
-            <div style="background:#0e1524; border:1px solid #1e293b; padding:5px 8px; border-radius:3px;">
-              <div style="color:var(--text-muted); font-size:10px;">地緣分點異常 (GBA 雷達)</div>
-              <div style="display:flex; justify-content:space-between; align-items:baseline; margin-top:1px;">
-                <span id="whalesGbaScore" style="color:#22d3ee; font-size:15px; font-weight:700;">--</span>
-                <span id="whalesGbaStatus" class="tag-foreign" style="font-size:10px;">--</span>
-              </div>
-              <div id="whalesGbaBroker" style="font-size:10px; color:#94a3b8; margin-top:1px; white-space:normal; line-height:1.25;">分點: --</div>
-            </div>
-            <div style="background:#0e1524; border:1px solid #1e293b; padding:5px 8px; border-radius:3px;">
-              <div style="color:var(--text-muted); font-size:10px;">可轉債套利 (CB 聯動)</div>
-              <div style="display:flex; justify-content:space-between; align-items:baseline; margin-top:1px;">
-                <span id="whalesCbCpr" style="color:#f59e0b; font-size:15px; font-weight:700;">--%</span>
-                <span id="whalesCbStatus" class="tag-whale" style="font-size:10px;">--</span>
-              </div>
-              <div id="whalesCbDesc" style="font-size:10px; color:#94a3b8; margin-top:1px; white-space:normal; line-height:1.25;">距強贖: --%</div>
-              <div id="whalesCbSblLoop" style="font-size:9px; color:#a78bfa; margin-top:1px; white-space:normal; line-height:1.25; display:none;">借券閉環: --</div>
-            </div>
+          <div class="flows-tabs" role="group" aria-label="分點與持股研究">
+            <button class="btn-tab active" id="btnWhalesDeckSyn" aria-controls="deckWhalesSyn" aria-pressed="true" onclick="switchWhalesSubDeck('syn')">分點排行</button>
+            <button class="btn-tab" id="btnWhalesDeckPlaybook" aria-controls="deckWhalesPlaybook" aria-pressed="false" onclick="switchWhalesSubDeck('playbook')">逐日淨額</button>
+            <button class="btn-tab" id="btnWhalesDeckWinners" aria-controls="deckWhalesWinners" aria-pressed="false" onclick="switchWhalesSubDeck('winners')">後續走勢</button>
+            <button class="btn-tab" id="btnWhalesDeckGba" aria-controls="deckWhalesGba" aria-pressed="false" onclick="switchWhalesSubDeck('gba')">分點距離</button>
+            <button class="btn-tab" id="btnWhalesDeckCb" aria-controls="deckWhalesCb" aria-pressed="false" onclick="switchWhalesSubDeck('cb')">可轉債報價</button>
           </div>
-
-          <!-- Whales Sub-Deck Switcher -->
-          <div style="background:#090e18; border:1px solid #1e293b; border-radius:3px; margin-top:6px; display:flex; flex-direction:column; overflow:hidden;">
-            <!-- Sub-Deck Nav Tabs -->
-            <div style="display:flex; background:#0e1626; border-bottom:1px solid #1e293b; padding:2px 4px; gap:4px;">
-              <button class="btn-tab active" id="btnWhalesDeckSyn" onclick="switchWhalesSubDeck('syn')" style="font-size:10px; font-weight:700; padding:2px 8px; color:var(--amber-terminal); border-color:var(--amber-terminal);">[集團操盤室 SYNDICATE]</button>
-              <button class="btn-tab" id="btnWhalesDeckGba" onclick="switchWhalesSubDeck('gba')" style="font-size:10px; padding:2px 8px;">[地緣穿透 GBA]</button>
-              <button class="btn-tab" id="btnWhalesDeckCb" onclick="switchWhalesSubDeck('cb')" style="font-size:10px; padding:2px 8px;">[可轉債聯動 CB]</button>
-              <button class="btn-tab" id="btnWhalesDeckWinners" onclick="switchWhalesSubDeck('winners')" style="font-size:10px; padding:2px 8px;">[分點勝率榜 WINNERS]</button>
-              <button class="btn-tab" id="btnWhalesDeckPlaybook" onclick="switchWhalesSubDeck('playbook')" style="font-size:10px; padding:2px 8px;">[戰術劇本 PLAYBOOK]</button>
-            </div>
-
-            <!-- Sub-Deck Panel 1: Syndicate Cockpit (Default) -->
-            <div id="deckWhalesSyn" style="padding:6px 8px; height:140px; overflow-y:auto;">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <div style="display:flex; align-items:center; gap:6px;">
-                  <span id="whalesSynName" style="color:#fff; font-weight:700; font-size:11px;">--</span>
-                  <span id="whalesSynPseudoBadge" class="tag-scalper" style="font-size:9px; display:none;">假外資通道席位</span>
-                </div>
-                <div style="display:flex; align-items:center; gap:6px;">
-                  <span id="whalesSynDefenseBadge" class="tag-foreign" style="font-size:9px;">成本防守: --</span>
-                  <span id="whalesSynDefenseBias" style="font-size:10px; font-weight:700; color:#38bdf8;">乖離: --%</span>
-                  <span id="whalesSynPhase" class="tag-whale" style="font-size:9px;">--</span>
-                  <span id="whalesSynPnl" style="font-size:11px; font-weight:700; color:#38bdf8;">浮盈: --%</span>
-                </div>
-              </div>
-              <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:4px; margin-bottom:4px; font-size:10px;">
-                <div style="background:#05080e; padding:3px 6px; border-radius:2px; border:1px solid #151d2c;">
-                  <span style="color:#94a3b8;">集團加權成本:</span> <span id="whalesSynVwap" style="color:var(--amber-terminal); font-weight:700;">$--</span>
-                </div>
-                <div style="background:#05080e; padding:3px 6px; border-radius:2px; border:1px solid #151d2c;">
-                  <span style="color:#94a3b8;">集團累計庫存:</span> <span id="whalesSynInventory" style="color:#fff; font-weight:700;">-- 張</span>
-                </div>
-                <div style="background:#05080e; padding:3px 6px; border-radius:2px; border:1px solid #151d2c;">
-                  <span style="color:#94a3b8;">核心協同分點:</span> <span id="whalesSynMemberCount" style="color:#38bdf8; font-weight:700;">-- 家聯手</span>
-                </div>
-              </div>
-              <div id="whalesSynMembersBox" style="font-size:10px; color:#cbd5e1; margin-bottom:2px;">
-                <div style="color:#64748b; padding:2px 0;">載入合謀分點名冊中...</div>
-              </div>
-              <div id="whalesSynTactics" style="color:#94a3b8; font-size:9px; border-top:1px dashed #1e293b; padding-top:2px;">
-                載入操盤週期指引中...
-              </div>
-            </div>
-
-            <!-- Sub-Deck Panel 2: GBA Proximity -->
-            <div id="deckWhalesGba" style="display:none; padding:6px 8px; height:140px; overflow-y:auto;">
-              <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #1e293b; padding-bottom:3px; margin-bottom:4px;">
-                <span style="color:#22d3ee; font-weight:700; font-size:11px;">[地緣分點穿透 GBA]</span>
-                <span id="whalesGbaHq" style="color:#94a3b8; font-size:10px;">公司聚落: --</span>
-              </div>
-              <div id="whalesGbaList" style="font-size:10px; color:#cbd5e1;">
-                <div style="color:#64748b; padding:4px 0;">載入地緣分點中...</div>
-              </div>
-            </div>
-
-            <!-- Sub-Deck Panel 3: CB Arbitrage -->
-            <div id="deckWhalesCb" style="display:none; padding:6px 8px; height:140px; overflow-y:auto;">
-              <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #1e293b; padding-bottom:3px; margin-bottom:4px;">
-                <span style="color:#f59e0b; font-weight:700; font-size:11px;">[可轉債現貨聯動與套利閉環]</span>
-                <span id="whalesCbCount" style="color:#94a3b8; font-size:10px;">流通: -- 檔</span>
-              </div>
-              <div id="whalesCbList" style="font-size:10px; color:#cbd5e1;">
-                <div style="color:#64748b; padding:4px 0;">載入可轉債狀態中...</div>
-              </div>
-            </div>
-
-            <!-- Sub-Deck Panel 4: Win-Rate Ranking -->
-            <div id="deckWhalesWinners" style="display:none; padding:6px 8px; height:140px; overflow-y:auto;">
-              <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #1e293b; padding-bottom:3px; margin-bottom:4px;">
-                <span style="color:#38bdf8; font-weight:700; font-size:11px;">[分點波段勝率戰績排行榜]</span>
-                <span id="whalesWinRateSummary" style="color:#94a3b8; font-size:10px;">常勝主力 vs 反指標</span>
-              </div>
-              <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
-                <div>
-                  <div style="color:var(--tw-bull-red); font-size:10px; font-weight:700; margin-bottom:2px;">常勝主力分點 (高勝率 / 多方獲利):</div>
-                  <div id="whalesWinnersList" style="font-size:10px; color:#cbd5e1;">載入常勝分點中...</div>
-                </div>
-                <div>
-                  <div style="color:var(--tw-bear-green); font-size:10px; font-weight:700; margin-bottom:2px;">反指標分點 (追高接刀 / 逆勢套牢):</div>
-                  <div id="whalesLosersList" style="font-size:10px; color:#cbd5e1;">載入反指標分點中...</div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Sub-Deck Panel 5: Playbook -->
-            <div id="deckWhalesPlaybook" style="display:none; padding:6px 8px; height:140px; overflow-y:auto;">
-              <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #1e293b; padding-bottom:3px; margin-bottom:4px;">
-                <span style="color:var(--amber-terminal); font-weight:700; font-size:11px;">主力操盤戰術解析 &amp; 派系指紋 (TACTICS PLAYBOOK)</span>
-                <span id="whalesDominantFaction" class="tag-scalper">--</span>
-              </div>
-              <div id="whalesTacticsText" style="color:#e2e8f0; font-size:11px; line-height:1.5;">載入中...</div>
-            </div>
+          <div id="deckWhalesSyn">
+            <div id="whalesPairStatus">—</div>
+            <div class="flows-note">上榜分點累計買超前五名 · 僅計入上榜日</div>
+            <div id="whalesLeaders">—</div>
+            <div class="flows-note">分點資料無法識別帳戶、持股成本或交易意圖。未上榜日視為缺值。</div>
+            <div id="whalesPairMethod" class="flows-note">—</div>
+          </div>
+          <div id="deckWhalesPlaybook" style="display:none;">
+            <div class="flows-note">日期 · 分點數 ／ 買超合計 − 賣超合計 ＝ 淨額（張）</div>
+            <div id="whalesDaily">—</div>
+            <div id="whalesWeightedClose">—</div>
+            <div class="flows-note">以當日上榜分點的正淨額加權同日收盤價。缺少對應報價時留白。</div>
+          </div>
+          <div id="deckWhalesWinners" style="display:none;">
+            <div id="whalesWinRateSummary">—</div>
+            <div id="whalesEvents">—</div>
+            <div class="flows-note" id="whalesEventMethod">—</div>
+            <div class="flows-note">買超後上漲或賣超後下跌計為命中。樣本可能重疊，未計成本，無法推論分點實際獲利。</div>
+          </div>
+          <div id="deckWhalesGba" style="display:none;">
+            <div id="whalesGbaHq">—</div>
+            <div id="whalesGbaList">—</div>
+            <div class="flows-note">距離為地名座標估算，僅涵蓋可定位分點。無法藉此判斷投資人所在地。</div>
+          </div>
+          <div id="deckWhalesCb" style="display:none;">
+            <div id="whalesCbCount">—</div>
+            <div id="whalesCbList">—</div>
           </div>
         </div>
 
         <!-- Chip Sub-Panel -->
         <div id="panelChipView" style="display:none;">
-          <div id="chipStatusBanner" class="alert-banner" style="display:none; margin-bottom:6px; font-size:11px;"></div>
-          <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin-bottom:8px;">
-            <div style="background:#0e1524; border:1px solid #1e293b; padding:4px 8px; border-radius:2px;">
-              <div style="color:var(--text-muted); font-size:10px;">籌碼評分 / 評級</div>
-              <div style="display:flex; justify-content:space-between; align-items:center;">
-                <span id="chipHudScore" style="color:var(--amber-terminal); font-weight:700; font-size:13px;">--</span>
-                <span id="chipHudGrade" class="tag-foreign" style="font-size:10px;">--</span>
-              </div>
+          <div class="flows-head"><b id="chipStatusBanner">—</b><span id="chipMatchText">—</span></div>
+          <div class="chip-summary">
+            <div>籌碼指標 · 覆蓋率
+              <b><span id="chipHudScore">—</span> · <span id="chipHudGrade">—</span></b>
             </div>
-            <div style="background:#0e1524; border:1px solid #1e293b; padding:4px 8px; border-radius:2px;">
-              <div style="color:var(--text-muted); font-size:10px;">前15大買賣集中度</div>
-              <span id="chipHudConc" style="color:#fff; font-weight:700; font-size:13px;">--%</span>
+            <div>前十五名占比差
+              <b id="chipHudConc">—</b>
             </div>
-            <div style="background:#0e1524; border:1px solid #1e293b; padding:4px 8px; border-radius:2px;">
-              <div style="color:var(--text-muted); font-size:10px;">主力買賣家數差</div>
-              <span id="chipHudBreadth" style="color:var(--cyan-terminal); font-weight:700; font-size:13px;">-- 家</span>
+            <div>榜內淨額 · 張
+              <b id="chipHudBreadth">—</b>
             </div>
-            <div style="background:#0e1524; border:1px solid #1e293b; padding:4px 8px; border-radius:2px;">
-              <div style="color:var(--text-muted); font-size:10px;">主力錨定成本 (20日)</div>
-              <span id="chipHudCost" style="color:var(--amber-terminal); font-weight:700; font-size:13px;">$--</span>
+            <div>20 日加權典型價
+              <b id="chipHudCost">—</b>
             </div>
           </div>
-          <div id="scalperAlertBox" class="alert-banner" style="display:none;">
-            [ALERT] 隔日沖券商高集中度警報：早盤開盤 15 分鐘潛在倒貨賣壓防範！
-          </div>
-          <table class="quant-table">
+          <div id="chipCoverageReason" class="flows-note">—</div>
+          <table class="quant-table" id="rankedBranches">
             <thead>
-              <tr>
-                <th>買方券商</th>
-                <th>買超(張)</th>
-                <th style="width:70px;">買力矩</th>
-                <th>賣方券商</th>
-                <th>賣超(張)</th>
-                <th style="width:70px;">賣力矩</th>
-                <th>席位屬性</th>
-              </tr>
+              <tr><th>#</th><th>買超分點</th><th>淨額（張）</th><th>賣超分點</th><th>淨額（張）</th></tr>
             </thead>
             <tbody id="chipTableBody">
-              <tr><td colspan="7" style="text-align:center;color:var(--text-muted);">載入券商分點數據中...</td></tr>
+              <tr><td colspan="5">載入券商分點數據中...</td></tr>
             </tbody>
           </table>
+          <div class="flows-note">點開分點可查看買進與賣出張數。上榜淨額僅代表已列出的分點。</div>
         </div>
 
         <!-- Margin & Short Squeeze Sub-Panel -->
@@ -3823,13 +3755,13 @@
       <!-- Tab Buttons Ribbon -->
       <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px; border-bottom:1px solid #1e293b; padding-bottom:6px;">
         <button class="btn-tab active" id="btnWhalesMaster" onclick="switchWhalesScreenerTab('master')">[全市場熱點 Master]</button>
-        <button class="btn-tab" id="btnWhalesAcc" onclick="switchWhalesScreenerTab('accumulation')">[大戶偷吃貨 Accumulation]</button>
-        <button class="btn-tab" id="btnWhalesScalper" onclick="switchWhalesScreenerTab('scalper')">[隔日沖排雷 Scalpers]</button>
-        <button class="btn-tab" id="btnWhalesMargin" onclick="switchWhalesScreenerTab('margin_cascade')">[融資斷頭撿屍 Liquidation]</button>
-        <button class="btn-tab" id="btnWhalesSqueeze" onclick="switchWhalesScreenerTab('short_squeeze')">[極度軋空引爆 Short Squeeze]</button>
-        <button class="btn-tab" id="btnWhalesGeo" onclick="switchWhalesScreenerTab('geo_insider')">[地緣神秘買盤 Geo Insiders]</button>
-        <button class="btn-tab" id="btnWhalesCb" onclick="switchWhalesScreenerTab('cb_synergy')">[可轉債套利 CB Synergy]</button>
-        <button class="btn-tab" id="btnWhalesSyn" onclick="switchWhalesScreenerTab('syndicate')">[集團鎖碼 Syndicate]</button>
+        <button class="btn-tab" id="btnWhalesAcc" onclick="switchWhalesScreenerTab('accumulation')">[持股集中度]</button>
+        <button class="btn-tab" id="btnWhalesScalper" onclick="switchWhalesScreenerTab('scalper')">[短線分點]</button>
+        <button class="btn-tab" id="btnWhalesMargin" onclick="switchWhalesScreenerTab('margin_cascade')">[融資情境]</button>
+        <button class="btn-tab" id="btnWhalesSqueeze" onclick="switchWhalesScreenerTab('short_squeeze')">[券資比]</button>
+        <button class="btn-tab" id="btnWhalesGeo" onclick="switchWhalesScreenerTab('geo_insider')">[分點距離]</button>
+        <button class="btn-tab" id="btnWhalesCb" onclick="switchWhalesScreenerTab('cb_synergy')">[可轉債溢價]</button>
+        <button class="btn-tab" id="btnWhalesSyn" onclick="switchWhalesScreenerTab('syndicate')">[分點相關]</button>
       </div>
 
       <!-- Search & Status Toolbar -->
@@ -5290,7 +5222,7 @@
           const rtt = (performance.now() - t0).toFixed(1);
           if (statsBox) {
             const counts = data.counts || {};
-            statsBox.innerHTML = `${deskText("掃描延遲:")} <span style="color:#22c55e;">${data.elapsed_ms || rtt}ms</span> ${deskText("| 涵蓋:")} <span style="color:#38bdf8;">${deskText`大戶吃貨(${counts.accumulation || 0})·隔日沖(${counts.scalper || 0})·斷頭撿屍(${counts.margin_cascade || 0})·軋空(${counts.short_squeeze || 0})·地緣(${counts.geo_insider || 0})·可轉債(${counts.cb_synergy || 0})·集團鎖碼(${counts.syndicate || 0})`}</span> ${deskText("| 資料庫: 涵蓋率依訊號而異")}`;
+            statsBox.innerHTML = `${deskText("掃描延遲:")} <span style="color:#22c55e;">${data.elapsed_ms || rtt}ms</span> ${deskText("| 涵蓋:")} <span style="color:#38bdf8;">${deskText`集中度(${counts.accumulation || 0})·短線(${counts.scalper || 0})·融資(${counts.margin_cascade || 0})·券資比(${counts.short_squeeze || 0})·地緣(${counts.geo_insider || 0})·可轉債(${counts.cb_synergy || 0})·分點相關(${counts.syndicate || 0})`}</span> ${deskText("| 資料庫: 涵蓋率依訊號而異")}`;
           }
         } catch (e) {
           console.error("[WhalesScreener] 載入失敗:", e);
@@ -5400,10 +5332,10 @@
             <div style="color:#94a3b8; font-size:10px;">${deskText("溢價率")} <span style="color:${cprColor}; font-weight:700;">${escapeHtml(item.cpr_pct)}%</span> ${deskText`| 距強贖 ${escapeHtml(item.dist_to_call_pct)}%`}</div>
           `;
         } else if (item.tag === "SYNDICATE") {
-          const pnlColor = item.unrealized_pnl_pct > 0 ? 'var(--tw-bull-red)' : (item.unrealized_pnl_pct < 0 ? 'var(--tw-bear-green)' : '#38bdf8');
+          const stats = item.pair_screen || {};
           featureHtml = `
-            <div style="color:#f59e0b; font-weight:700;">${deskText`${escapeHtml(item.syndicate_name)} (${escapeHtml(item.syndicate_member_count)}家聯手)`}</div>
-            <div style="color:#94a3b8; font-size:10px;">${deskText`成本 $${escapeHtml(item.syndicate_vwap ?? '--')} | 浮盈`} <span style="color:${pnlColor}; font-weight:700;">${item.unrealized_pnl_pct == null ? '--' : (item.unrealized_pnl_pct >= 0 ? '+' : '') + escapeHtml(item.unrealized_pnl_pct) + '%'}</span> ${deskText`| 庫存 ${item.total_inventory_lots == null ? '--' : Number(item.total_inventory_lots).toLocaleString()}張`}</div>
+            <div style="color:#f59e0b; font-weight:700;">${escapeHtml((item.members || []).map(member => member.name).join(" × "))}</div>
+            <div style="color:#acbed5; font-size:10px;">${escapeHtml(item.price_date || "—")} · r = ${deskNumber(stats.correlation, 3)} · n = ${deskNumber(stats.common_sessions)}</div>
           `;
         } else {
           featureHtml = `<div style="color:#e2e8f0;">${deskText`主力動能評分: ${escapeHtml(item.radar_score || '--')}`}</div>`;
@@ -5424,7 +5356,7 @@
         } else if (item.tag === "CB_SYNERGY") {
           tagBadge = `<span style="background:rgba(245,158,11,0.2); color:#f59e0b; border:1px solid #f59e0b; padding:2px 6px; border-radius:2px; font-weight:700;">${escapeHtml(item.state_label || deskText('可轉債套利'))}</span>`;
         } else if (item.tag === "SYNDICATE") {
-          tagBadge = `<span style="background:rgba(249,115,22,0.2); color:#f97316; border:1px solid #f97316; padding:2px 6px; border-radius:2px; font-weight:700;">${escapeHtml(item.phase_label || deskText('集團鎖碼'))}</span>`;
+          tagBadge = `<span style="background:rgba(249,115,22,0.2); color:#f97316; border:1px solid #f97316; padding:2px 6px; border-radius:2px; font-weight:700;">${deskText("分點相關")}</span>`;
         } else {
           tagBadge = `<span style="background:rgba(56,189,248,0.2); color:#38bdf8; border:1px solid #38bdf8; padding:2px 6px; border-radius:2px; font-weight:700;">${deskText("主力熱點")}</span>`;
         }
@@ -5441,7 +5373,7 @@
             <td style="padding:6px 8px; text-align:center;">${tagBadge}</td>
             <td style="padding:6px 8px;">
               <div style="color:#e2e8f0; font-weight:600; font-size:11px;">${escapeHtml(item.verdict || '')}</div>
-              <div style="color:#64748b; font-size:10px; margin-top:2px;">${escapeHtml(item.tactics || '')}</div>
+              <div style="color:#64748b; font-size:10px; margin-top:2px;">${item.tag === "SYNDICATE" ? deskText("限上榜分點，無法推論交易意圖。") : escapeHtml(item.tactics || '')}</div>
             </td>
             <td style="padding:6px 8px; text-align:center;">
               <button class="btn-tab" style="background:#22c55e; color:#000; font-weight:bold; padding:3px 8px; border:none; border-radius:2px; cursor:pointer; font-size:10px;" onclick="selectStockFromScreener('${code}')" title="${escapeHtml(deskText("載入個股至終端 <GO>"))}">${escapeHtml(deskText("<GO> 載入"))}</button>
@@ -6750,20 +6682,19 @@
       tdcc: ["tdccRegimeBadge", "tdccWhaleRatio", "tdccRetailRatio", "tdccHhiVal",
         "tdccRetailDivVal", "tdccCompositeScoreVal"],
       rev: ["peadStatusBadge"],
-      chip: ["chipHudScore", "chipHudGrade", "chipHudConc", "chipHudBreadth", "chipHudCost"],
+      chip: ["chipStatusBanner", "chipMatchText", "chipCoverageReason", "chipHudScore", "chipHudGrade", "chipHudConc", "chipHudBreadth", "chipHudCost"],
       des: ["desSymbolTitle", "desSectorBadge", "desMarketBadge", "desSharesOut",
         "desCapitalStock", "desMcapTwd", "desMcapUsd", "des52wLow", "des52wPos", "des52wHigh",
         "desPeVal", "desPbVal", "desDivYield", "desRoeVal", "desWhaleRatio",
         "desTotalShareholders", "desBusinessSummary"],
       chart: ["chartQuotePrice", "chartQuoteChange", "chartQuoteVol"],
       heatmap: ["heatEngineBadge", "heatWhaleRes", "heatWhaleSup", "heatCvdVal"],
-      whales: ["whalesChipScore", "whalesTop15Conc", "whalesSafetyGrade", "whalesTdccRatio",
-        "whalesRetailRatio", "whales1wDiff", "whalesMmrPct", "whalesWinnerRatio",
-        "whalesDecayedCost", "whalesGbaScore", "whalesSynName", "whalesSynPnl",
-        "whalesSynVwap", "whalesSynInventory", "whalesSynMemberCount",
-        "whalesSynDefenseBadge", "whalesSynDefenseBias", "whalesSynPhase",
-        "whalesDominantFaction", "whalesTacticsText", "whalesWinnerLabel",
-        "whalesMmrStatus", "whalesTdccRegime", "whalesGbaStatus", "whalesGbaBroker"],
+      whales: ["whalesVerdictBanner", "whalesSignalPills", "whalesInstitutionalNet", "whalesCoverage",
+        "whalesTdccRatio", "whalesTdccDate", "whalesRetailRatio", "whales1wDiff", "whalesMmrPct",
+        "whalesMmrStatus", "whalesWinnerRatio", "whalesDecayedCost", "whalesNetLots", "whalesRange",
+        "whalesPairStatus", "whalesLeaders", "whalesPairMethod", "whalesDaily", "whalesWeightedClose",
+        "whalesWinRateSummary", "whalesEvents", "whalesEventMethod", "whalesGbaHq", "whalesGbaList",
+        "whalesCbCount", "whalesCbList"],
       disp: ["dispLevelBadge", "dispIntervalVal", "dispPreCollectDesc", "dispDaysTag",
         "dispEndDateVal", "dispLiqDropVal", "dispAmiiTier", "dispSlippageVal", "dispExecPriceVal"],
       odd: ["oddPricesVal", "oddGrossSpreadVal", "oddFrictionVal", "oddArbSignalBadge",
@@ -6778,7 +6709,7 @@
     // rows that belong to the previous symbol).
     const PANEL_RESET_TABLES = {
       etfarb: { id: "etfTableBody", colspan: 6, message: "—" },
-      chip: { id: "chipTableBody", colspan: 7, message: deskText("-- 分點籌碼資料不可用 (不以 0 代替) --") },
+      chip: { id: "chipTableBody", colspan: 5, message: deskText("-- 分點籌碼資料不可用 (不以 0 代替) --") },
       rev: { id: "revTableBody", colspan: 6, message: deskText("-- 營收資料不可用 (不以 0 代替) --") },
       fa: { id: "riverTableBody", colspan: 4, message: deskText("-- 無可用本益比區間 --") },
       tdcc: { id: "tdccTableBody", colspan: 6, message: deskText("-- TDCC 資料不可用 --") },
@@ -9873,361 +9804,102 @@
       });
     }
 
-    // Tile 2: Whales Sub-Deck Switcher
     function switchWhalesSubDeck(tabKey) {
-      const decks = ['syn', 'gba', 'cb', 'winners', 'playbook'];
-      decks.forEach(k => {
-        const deckEl = document.getElementById('deckWhales' + k.charAt(0).toUpperCase() + k.slice(1));
-        const btnEl = document.getElementById('btnWhalesDeck' + k.charAt(0).toUpperCase() + k.slice(1));
-        if (deckEl) deckEl.style.display = (k === tabKey) ? 'block' : 'none';
-        if (btnEl) {
-          if (k === tabKey) {
-            btnEl.classList.add('active');
-            btnEl.style.color = 'var(--amber-terminal)';
-            btnEl.style.borderColor = 'var(--amber-terminal)';
-          } else {
-            btnEl.classList.remove('active');
-            btnEl.style.color = '';
-            btnEl.style.borderColor = '';
-          }
-        }
+      document.querySelectorAll(".flows-tabs button").forEach(button => {
+        const active = button.id.toLowerCase() === "btnwhalesdeck" + tabKey;
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-pressed", String(active));
+        document.getElementById(button.getAttribute("aria-controls")).style.display = active ? "block" : "none";
       });
     }
 
-    // Tile 2: Smart Money & Whales Microstructure Radar Loaders
+    function deskNumber(value, decimals = 0, unit = "", signed = false) {
+      if (!Number.isFinite(value)) return "—";
+      const magnitude = value.toLocaleString("en-US", {
+        minimumFractionDigits: decimals, maximumFractionDigits: decimals,
+        signDisplay: signed ? "exceptZero" : "auto"
+      });
+      return magnitude + unit;
+    }
+
+    function paintFlowRows(id, rows, missing) {
+      const container = document.getElementById(id);
+      container.replaceChildren();
+      if (!rows.length) container.textContent = missing;
+      for (const [title, detail] of rows) {
+        const row = document.createElement("div");
+        row.className = "flows-row";
+        const name = document.createElement("b");
+        const stats = document.createElement("span");
+        name.textContent = title;
+        stats.textContent = detail;
+        row.append(name, stats);
+        container.append(row);
+      }
+    }
+
     async function loadWhalesPenetrationData(symbol) {
       const sym = sanitizeSymbol(symbol || currentSymbol);
       await loadSymbolPanel("whales", sym, () => panelJson(`/api/terminal/whales_penetration/${sym}`), (data) => {
+        const chip = data.chip_summary || {}, tdcc = data.tdcc_summary || {}, margin = data.margin_summary || {};
+        const cost = data.cost_summary || {}, geo = data.geo_summary || {}, cb = data.cb_summary || {};
+        const syn = data.syndicate_summary || {}, stats = syn.pair_screen || {}, events = data.broker_win_rate_profile || {};
+        const put = (id, value) => { document.getElementById("whales" + id).textContent = value; };
+        const pct = n => deskNumber(n, 2, "%");
+        const cash = n => deskNumber(n, 2);
+        const lots = n => deskNumber(n, 0, "", true);
+        const missing = deskText("缺少上榜分點資料");
+        const days = syn.trade_dates || [];
+        put("VerdictBanner", syn.available
+          ? deskText`${syn.latest_date} · ${days.length} 日 · ${syn.branch_count} 個上榜分點`
+          : (syn.reason === "INVALID_RANKINGS" ? deskText("分點資料未通過核對") : missing));
+        put("SignalPills", deskText`收盤 ${cash(data.current_price)} · ${data.price_date || "—"}`);
+        put("InstitutionalNet", deskNumber(chip.institutional_net_lots, 1, "", true));
+        put("Coverage", deskText`法人日報 ${chip.institutional_date || "—"}`);
+        put("TdccRatio", pct(tdcc.whale_1000_ratio));
+        put("TdccDate", deskText`集保 ${tdcc.date || "—"}`);
+        put("RetailRatio", pct(tdcc.retail_ratio));
+        put("1wDiff", !tdcc.available ? "—" : Number.isFinite(tdcc.diff_1w_whale)
+          ? deskText`千張週變動 ${deskNumber(tdcc.diff_1w_whale, 2, " pp", true)}`
+          : deskText("缺少前期比較"));
+        put("MmrPct", deskNumber(margin.mmr_pct, 1, "%"));
+        put("MmrStatus", margin.ladder_available && margin.available
+          ? deskText`${deskNumber(margin.cost_observations)} 筆收盤均價模型` : deskText("缺少資券或股價資料"));
+        put("WinnerRatio", deskNumber(cost.winner_ratio_pct, 1, "%"));
+        put("DecayedCost", deskText`衰減均價 ${cash(cost.decayed_vwap)}`);
+        put("NetLots", lots(syn.observed_net_lots));
+        put("Range", days.length > 1 ? `${days[0]} → ${syn.latest_date}` : syn.latest_date || "—");
 
-        // 1. Verdict Banner & Signal Pills
-        const banner = document.getElementById("whalesVerdictBanner");
-        const pillsContainer = document.getElementById("whalesSignalPills");
-        const list = data.smart_money_verdict || [];
-        const missingInputs = Array.isArray(data.missing_inputs) ? data.missing_inputs : [];
-        const primary = data.primary_verdict || (list.length > 0 ? list[0] : null);
+        put("PairStatus", !syn.available ? "—" : syn.pair_available
+          ? deskText`${syn.members.map(row => row.name).join(" × ")} · r = ${deskNumber(stats.correlation, 3)} · 共同 ${stats.common_sessions} 日 · 同向買超 ${stats.both_buying} 日`
+          : stats.comparable_pairs > 0 ? deskText`已比較 ${stats.comparable_pairs} 組，無組合符合門檻`
+          : deskText`無法比較相關性 · 至少需 ${stats.minimum_common_sessions} 個共同上榜日及非固定淨額`);
+        put("PairMethod", !syn.available ? "" :
+          deskText`買超前 ${stats.max_candidates} 名兩兩比較，取同向買超至少 ${stats.minimum_both_buying} 日且 r ≥ ${stats.minimum_correlation} 的最高相關組。僅供描述。`);
+        paintFlowRows("whalesLeaders", (syn.leaders || []).map(row => [
+          `${row.id}  ${row.name}`, deskText`${row.observations} 日 · ${lots(row.net_lots)} 張`
+        ]), syn.available ? deskText("榜內無累計買超分點") : missing);
+        paintFlowRows("whalesDaily", (syn.daily || []).slice().reverse().map(row => [
+          `${row.date} · ${row.branches}`,
+          `${deskNumber(row.net_buy_lots)} − ${deskNumber(row.net_sell_lots)} = ${lots(row.net_lots)}`
+        ]), missing);
+        put("WeightedClose", deskText`淨買超加權收盤 ${cash(syn.net_buy_weighted_close)} · 末日收盤 ${cash(syn.spot_price)} · 差距 ${deskNumber(syn.close_gap_pct, 2, "%", true)}`);
 
-        if (banner) {
-          if (primary === null) {
-            const missingText = missingInputs.length ? deskText` · 缺: ${missingInputs.join(' / ')}` : '';
-            banner.textContent = deskText`[主力資金意圖] DATA_UNAVAILABLE${missingText}`;
-            banner.style.color = "var(--text-muted)";
-          } else {
-            banner.textContent = deskText`[主力資金意圖] ${primary}`;
-            const isDanger = list.some(x => x.includes("倒貨") || x.includes("斷頭") || x.includes("追繳"));
-            const isIgnition = list.some(x => x.includes("主升點火") || x.includes("大戶吃貨") || x.includes("軋空"));
-            banner.style.color = isDanger ? "var(--tw-bear-green)" : (isIgnition ? "var(--tw-bull-red)" : "var(--amber-terminal)");
-          }
-        }
-
-        if (pillsContainer) {
-          const secondarySignals = list.slice(1);
-          if (secondarySignals.length > 0) {
-            pillsContainer.innerHTML = secondarySignals.map(sig => {
-              const cleanSig = sig.replace(/^[【\[]/, '').replace(/[】\]]$/, '');
-              const parts = cleanSig.split(/[·:]/);
-              const chipText = parts[0].trim();
-              const chipHint = parts.length > 1 ? parts.slice(1).join(' · ').trim() : cleanSig;
-
-              let cls = "tag-foreign";
-              if (sig.includes("大戶") || sig.includes("吸籌") || sig.includes("主升") || sig.includes("常勝") || sig.includes("獲利")) cls = "tag-whale";
-              else if (sig.includes("倒貨") || sig.includes("斷頭") || sig.includes("套牢") || sig.includes("反指標")) cls = "tag-bear";
-              else if (sig.includes("隔日沖") || sig.includes("追繳") || sig.includes("假外資") || sig.includes("警示") || sig.includes("防守")) cls = "tag-scalper";
-              return `<span class="${cls}" style="font-size:9px; font-weight:700; padding:1px 6px; border-radius:2px; cursor:help;" title="${chipHint}">${chipText}</span>`;
-            }).join("");
-          } else if (missingInputs.length > 0) {
-            pillsContainer.innerHTML = `<span class="tag-scalper" style="font-size:9px; padding:1px 6px;" title="${missingInputs.join(', ')}">${deskText("訊號來源 DATA_UNAVAILABLE")}</span>`;
-          } else {
-            pillsContainer.innerHTML = `<span class="tag-foreign" style="font-size:9px; padding:1px 6px;">${deskText("無其他顯著訊號")}</span>`;
-          }
-        }
-
-        // 2. Chip HUD
-        const chip = data.chip_summary || {};
-        const scoreEl = document.getElementById("whalesChipScore");
-        if (scoreEl) {
-          scoreEl.textContent = chip.chip_score ?? "--";
-          const missParts = Array.isArray(chip.score_components_missing) ? chip.score_components_missing : [];
-          scoreEl.title = chip.chip_score == null
-            ? deskText`籌碼評分不可用：缺 ${missParts.length ? missParts.join(', ') : 'input'}（覆蓋 ${chip.score_coverage_pct ?? 0}%）`
-            : deskText`籌碼評分覆蓋 ${chip.score_coverage_pct ?? 100}%（Missing: ${missParts.length})`;
-        }
-        const hudNum = (v) => (typeof v === "number" && Number.isFinite(v)) ? v : null;
-        const top15Val = hudNum(chip.concentration_top15_pct);
-        const top15El = document.getElementById("whalesTop15Conc"); if (top15El) top15El.textContent = deskText`前15: ${top15Val === null ? '--' : top15Val + '%'}`;
-        const gradeEl = document.getElementById("whalesSafetyGrade"); if (gradeEl) gradeEl.textContent = chip.safety_grade || "--";
-
-        // 3. TDCC HUD
-        const tdcc = data.tdcc_summary || {};
-        const tdccWhaleVal = hudNum(tdcc.whale_1000_ratio);
-        const tdccEl = document.getElementById("whalesTdccRatio"); if (tdccEl) tdccEl.textContent = tdccWhaleVal === null ? "--%" : `${tdccWhaleVal}%`;
-        const regimeEl = document.getElementById("whalesTdccRegime"); if (regimeEl) regimeEl.textContent = tdcc.regime_label || tdcc.regime || "--";
-        const retailVal = hudNum(tdcc.retail_ratio);
-        const retailEl = document.getElementById("whalesRetailRatio"); if (retailEl) retailEl.textContent = retailVal === null ? "--%" : `${retailVal}%`;
-        const diff1wEl = document.getElementById("whales1wDiff");
-        if (diff1wEl) {
-          const d = hudNum(tdcc.diff_1w_whale);
-          diff1wEl.textContent = d === null ? "--%" : `${d >= 0 ? '+' : ''}${d}%`;
-          diff1wEl.style.color = d === null ? "var(--text-muted)" : (d >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
-        }
-        const intraEl = document.getElementById("whalesTdccIntraweek");
-        if (intraEl) {
-          const intra = tdcc.intraweek_estimate;
-          if (intra && intra.is_interpolated) {
-            intraEl.textContent = deskText`動態微調: 估計 ${intra.estimated_large_1000_ratio}% (${intra.ratio_delta >= 0 ? '+' : ''}${intra.ratio_delta}%)`;
-            intraEl.style.color = intra.ratio_delta > 0.05 ? "var(--tw-bull-red)" : (intra.ratio_delta < -0.05 ? "var(--tw-bear-green)" : "#38bdf8");
-          } else {
-            intraEl.textContent = deskText("動態微調: 週中籌碼相對平穩");
-          }
-        }
-
-        // 4. Margin HUD
-        const margin = data.margin_summary || {};
-        const mmrVal = hudNum(margin.mmr_pct);
-        const mmrEl = document.getElementById("whalesMmrPct");
-        if (mmrEl) {
-          mmrEl.textContent = mmrVal === null ? "--%" : `${mmrVal}%`;
-          mmrEl.title = margin.mmr_source === "HISTORICAL_KLINE_MA"
-            ? deskText("維持率由歷史 K 棒均價推估（非實際融資餘額成本）")
-            : "";
-        }
-        const mmrStatusEl = document.getElementById("whalesMmrStatus");
-        if (mmrStatusEl) {
-          mmrStatusEl.textContent = margin.status_label || "--";
-          mmrStatusEl.style.color = margin.stress_status === "LIQUIDATION_CASCADE" ? "var(--tw-bear-green)" : (margin.stress_status === "MARGIN_CALL_WARNING" ? "var(--amber-terminal)" : "var(--tw-bull-red)");
-        }
-        const dist130El = document.getElementById("whalesDist130");
-        if (dist130El) {
-          const dist = hudNum(margin.distance_to_call_pct);
-          dist130El.textContent = dist === null ? "--%" : `${dist >= 0 ? '+' : ''}${dist}%`;
-          dist130El.style.color = dist === null ? "var(--text-muted)" : (dist < 5.0 ? "var(--tw-bear-green)" : (dist < 15.0 ? "var(--amber-terminal)" : "#38bdf8"));
-        }
-
-        // 5. Cost HUD
-        const cost = data.cost_summary || {};
-        const winnerEl = document.getElementById("whalesWinnerRatio");
-        if (winnerEl) {
-          const w = hudNum(cost.winner_ratio_pct);
-          winnerEl.textContent = w === null ? "--%" : `${w}%`;
-          winnerEl.style.color = w === null ? "var(--text-muted)" : (w >= 60.0 ? "var(--tw-bull-red)" : (w <= 40.0 ? "var(--tw-bear-green)" : "var(--amber-terminal)"));
-        }
-        const winnerLabelEl = document.getElementById("whalesWinnerLabel"); if (winnerLabelEl) winnerLabelEl.textContent = cost.winner_status_label || "--";
-        const decayedCostEl = document.getElementById("whalesDecayedCost"); if (decayedCostEl) decayedCostEl.textContent = `$${cost.decayed_vwap ? Number(cost.decayed_vwap).toFixed(1) : "--"}`;
-
-        // 6. Tactics
-        const factionEl = document.getElementById("whalesDominantFaction"); if (factionEl) factionEl.textContent = chip.dominant_faction || "--";
-        const tacticsEl = document.getElementById("whalesTacticsText"); if (tacticsEl) tacticsEl.textContent = chip.tactics_playbook || "--";
-
-        // 7. GBA HUD & Drill-down
-        const geo = data.geo_summary || {};
-        const gbaScoreEl = document.getElementById("whalesGbaScore");
-        const gbaScoreVal = hudNum(geo.top_gba_score);
-        const geoDist = hudNum(geo.nearest_dist_km);
-        if (gbaScoreEl) {
-          gbaScoreEl.textContent = gbaScoreVal !== null ? String(gbaScoreVal) : (geoDist !== null ? `${geoDist.toFixed(1)} km` : "--");
-        }
-        const geoAvailable = geo.available !== false;
-        const gbaStatusEl = document.getElementById("whalesGbaStatus");
-        if (gbaStatusEl) {
-          if (!geoAvailable) {
-            gbaStatusEl.textContent = "DATA_UNAVAILABLE";
-            gbaStatusEl.className = "tag-scalper";
-          } else {
-            gbaStatusEl.textContent = geo.is_geo_insider_active ? deskText("異常急買") : (geo.nearest_dist_km <= 15.0 ? deskText("常態地緣") : deskText("外地席位"));
-            gbaStatusEl.className = geo.is_geo_insider_active ? "tag-whale" : "tag-foreign";
-          }
-        }
-        const gbaBrokerEl = document.getElementById("whalesGbaBroker");
-        if (gbaBrokerEl) {
-          if (!geoAvailable) {
-            gbaBrokerEl.textContent = deskText("-- (分點資料不可用)");
-          } else {
-            const topA = (geo.anomalies && geo.anomalies.length > 0) ? geo.anomalies[0] : ((geo.geo_items && geo.geo_items.length > 0) ? geo.geo_items[0] : null);
-            if (topA) {
-              gbaBrokerEl.textContent = deskText`${topA.broker_name || topA.broker_id} (距 ${topA.distance_km}km | ${topA.buy_lots}張)`;
-            } else {
-              gbaBrokerEl.textContent = geo.headquarters ? deskText`總部: ${geo.headquarters}` : deskText("無地緣異常席位");
-            }
-          }
-        }
-        const gbaHqEl = document.getElementById("whalesGbaHq");
-        if (gbaHqEl) gbaHqEl.textContent = deskText`公司聚落: ${geoAvailable ? (geo.headquarters || deskText('一般聚落')) : '--'}`;
-        const gbaListEl = document.getElementById("whalesGbaList");
-        if (gbaListEl) {
-          const items = geo.geo_items || [];
-          if (!geoAvailable) {
-            gbaListEl.innerHTML = `<div style="color:#64748b; padding:4px 0;">${deskText("分點明細 DATA_UNAVAILABLE")}</div>`;
-          } else if (items.length === 0) {
-            gbaListEl.innerHTML = `<div style="color:#64748b; padding:4px 0;">${deskText("無 15km 以內之在地分點顯著買超")}</div>`;
-          } else {
-            gbaListEl.innerHTML = items.map(itm => {
-              const isA = itm.is_geo_anomaly;
-              const clr = isA ? '#22d3ee' : '#94a3b8';
-              return `<div style="display:flex; justify-content:space-between; align-items:center; padding:2px 0; border-bottom:1px dashed #1e293b;">
-                <span style="color:${clr}; font-weight:${isA ? '700' : '400'};">${escapeHtml(itm.broker_name)} (${escapeHtml(itm.distance_km)}km)</span>
-                <span>${deskText("買超")} <b style="color:#fff;">${escapeHtml(itm.buy_lots)}</b> ${deskText("張 | 佔")} <b style="color:#fff;">${escapeHtml(itm.ratio_pct)}%</b> | GBA <b style="color:${isA ? '#22d3ee' : '#94a3b8'};">${escapeHtml(itm.gba_score)}</b></span>
-              </div>`;
-            }).join('');
-          }
-        }
-
-        // 8. CB HUD & Drill-down
-        const cb = data.cb_summary || {};
-        const cbCprEl = document.getElementById("whalesCbCpr");
-        const cbStatusEl = document.getElementById("whalesCbStatus");
-        const cbDescEl = document.getElementById("whalesCbDesc");
-        const cbCountEl = document.getElementById("whalesCbCount");
-        const cbListEl = document.getElementById("whalesCbList");
-        const cbSblEl = document.getElementById("whalesCbSblLoop");
-
-        if (cb.has_cb && cb.top_cb) {
-          const topCb = cb.top_cb;
-          if (cbCprEl) {
-            cbCprEl.textContent = `${topCb.cpr_pct >= 0 ? '+' : ''}${topCb.cpr_pct}%`;
-            cbCprEl.style.color = topCb.cpr_pct < 0 ? '#38bdf8' : (topCb.cpr_pct > 20 ? 'var(--amber-terminal)' : 'var(--tw-bull-red)');
-          }
-          if (cbStatusEl) {
-            cbStatusEl.textContent = topCb.state_label || "--";
-            cbStatusEl.className = topCb.state && topCb.state.includes("130") ? "tag-whale" : (topCb.state === "DISCOUNT_ARBITRAGE" ? "tag-scalper" : "tag-foreign");
-          }
-          if (cbDescEl) {
-            cbDescEl.textContent = deskText`距強贖: ${topCb.dist_to_call_pct ?? '--'}% | ${topCb.cb_name} ($${topCb.conversion_price})`;
-          }
-          if (cbCountEl) cbCountEl.textContent = deskText`流通: ${cb.cb_count} 檔`;
-          if (cbSblEl) {
-            const sbl = cb.sbl_info || {};
-            cbSblEl.textContent = deskText`借券閉環: ${sbl.arbitrage_loop_label || deskText('無借券套利跡象')}`;
-            cbSblEl.style.color = sbl.arbitrage_loop_status === "DELTA_HEDGED_LOCKED" ? "#a78bfa" : (sbl.arbitrage_loop_status === "CALL_PUMPING_SPOT" ? "#f59e0b" : "#94a3b8");
-          }
-          if (cbListEl) {
-            const list = cb.cb_list || [];
-            cbListEl.innerHTML = list.map(c => {
-              const cprColor = c.cpr_pct < 0 ? '#38bdf8' : (c.cpr_pct > 20 ? 'var(--amber-terminal)' : 'var(--tw-bull-red)');
-              return `<div style="padding:3px 0; border-bottom:1px dashed #1e293b;">
-                <div style="display:flex; justify-content:space-between; align-items:center;">
-                  <span style="color:#f59e0b; font-weight:700;">${escapeHtml(c.cb_name)} (${escapeHtml(c.cb_code)})</span>
-                  <span class="tag-foreign" style="font-size:9px;">${escapeHtml(c.state_label)}</span>
-                </div>
-                <div style="display:flex; justify-content:space-between; color:#94a3b8; margin-top:2px;">
-                  <span>${deskText`轉換價 $${escapeHtml(c.conversion_price)} | 強贖 $${escapeHtml(c.call_trigger_price)}`}</span>
-                  <span>${deskText("溢價率:")} <b style="color:${cprColor};">${escapeHtml(c.cpr_pct)}%</b></span>
-                </div>
-                <div style="color:#64748b; font-size:9px; margin-top:1px;">${escapeHtml(c.tactics_note)}</div>
-              </div>`;
-            }).join('');
-          }
-        } else {
-          if (cbCprEl) cbCprEl.textContent = deskText("無CB");
-          if (cbStatusEl) {
-            cbStatusEl.textContent = deskText("無掛牌可轉債");
-            cbStatusEl.className = "tag-foreign";
-          }
-          if (cbDescEl) cbDescEl.textContent = deskText("未發行或已全數轉換贖回");
-          if (cbCountEl) cbCountEl.textContent = deskText("流通: 0 檔");
-          if (cbSblEl) cbSblEl.textContent = deskText("借券閉環: 無CB流通");
-          if (cbListEl) cbListEl.innerHTML = `<div style="color:#64748b; padding:4px 0;">${deskText("標的目前市場上無發行中之可轉換公司債 (CB)")}</div>`;
-        }
-
-        // 8.5 Broker Win-Rate Ranking
-        const winRate = data.broker_win_rate_profile || {};
-        const winSumEl = document.getElementById("whalesWinRateSummary");
-        if (winSumEl) winSumEl.textContent = winRate.summary || "--";
-        const winListEl = document.getElementById("whalesWinnersList");
-        if (winListEl) {
-          const winners = winRate.winner_brokers || [];
-          if (winners.length === 0) {
-            winListEl.innerHTML = `<div style="color:#64748b; padding:2px 0;">${deskText("無統計顯著之高勝率分點")}</div>`;
-          } else {
-            winListEl.innerHTML = winners.map(w => {
-              return `<div style="display:flex; justify-content:space-between; align-items:center; padding:1px 0; border-bottom:1px dashed #151d2c;">
-                <span style="color:var(--tw-bull-red); font-weight:700;">${escapeHtml(w.broker_name)}</span>
-                <span>${deskText("勝率")} <b style="color:#fff;">${escapeHtml(w.win_rate_pct)}%</b> ${deskText`(${escapeHtml(w.total_trades)}次 | 均報`} <b style="color:var(--tw-bull-red);">${w.avg_return_pct > 0 ? '+' : ''}${escapeHtml(w.avg_return_pct)}%</b>)</span>
-              </div>`;
-            }).join('');
-          }
-        }
-        const losListEl = document.getElementById("whalesLosersList");
-        if (losListEl) {
-          const losers = winRate.loser_brokers || [];
-          if (losers.length === 0) {
-            losListEl.innerHTML = `<div style="color:#64748b; padding:2px 0;">${deskText("無顯著反指標套牢分點")}</div>`;
-          } else {
-            losListEl.innerHTML = losers.map(l => {
-              return `<div style="display:flex; justify-content:space-between; align-items:center; padding:1px 0; border-bottom:1px dashed #151d2c;">
-                <span style="color:var(--tw-bear-green); font-weight:700;">${escapeHtml(l.broker_name)}</span>
-                <span>${deskText("勝率")} <b style="color:#fff;">${escapeHtml(l.win_rate_pct)}%</b> ${deskText`(${escapeHtml(l.total_trades)}次 | 均報`} <b style="color:var(--tw-bear-green);">${escapeHtml(l.avg_return_pct)}%</b>)</span>
-              </div>`;
-            }).join('');
-          }
-        }
-
-        // 9. Whale Syndicate & Lifecycle HUD
-        const syn = data.syndicate_summary || {};
-        const synNameEl = document.getElementById("whalesSynName");
-        const synPseudoBadge = document.getElementById("whalesSynPseudoBadge");
-        const synPhaseEl = document.getElementById("whalesSynPhase");
-        const synPnlEl = document.getElementById("whalesSynPnl");
-        const synVwapEl = document.getElementById("whalesSynVwap");
-        const synInvEl = document.getElementById("whalesSynInventory");
-        const synMemberCountEl = document.getElementById("whalesSynMemberCount");
-        const synMembersBox = document.getElementById("whalesSynMembersBox");
-        const synTacticsEl = document.getElementById("whalesSynTactics");
-        const synDefenseBadge = document.getElementById("whalesSynDefenseBadge");
-        const synDefenseBias = document.getElementById("whalesSynDefenseBias");
-
-        if (syn.member_count > 0) {
-          if (synNameEl) synNameEl.textContent = syn.syndicate_name || "--";
-          if (synPseudoBadge) synPseudoBadge.style.display = syn.has_pseudo_foreign ? "inline-block" : "none";
-          if (synPhaseEl) {
-            synPhaseEl.textContent = syn.phase_label || "--";
-            synPhaseEl.className = syn.lifecycle_phase === "DISTRIBUTION_CHURN" ? "tag-scalper" : (syn.lifecycle_phase === "MARKUP_IGNITION" ? "tag-whale" : "tag-foreign");
-          }
-          if (synPnlEl) {
-            const pnl = hudNum(syn.unrealized_pnl_pct);
-            synPnlEl.textContent = pnl === null ? deskText("浮盈: --") : deskText`浮盈: ${pnl >= 0 ? '+' : ''}${pnl}%`;
-            synPnlEl.style.color = pnl === null ? "var(--text-muted)" : (pnl > 0 ? "var(--tw-bull-red)" : (pnl < 0 ? "var(--tw-bear-green)" : "#38bdf8"));
-          }
-          if (synVwapEl) synVwapEl.textContent = `$${syn.syndicate_vwap || '--'}`;
-          if (synInvEl) synInvEl.textContent = deskText`${syn.inventory_lots == null ? '--' : Number(syn.inventory_lots).toLocaleString()} 張 (${syn.holding_pct == null ? '--' : syn.holding_pct}%)`;
-          if (synMemberCountEl) synMemberCountEl.textContent = deskText`${syn.member_count} 家聯手`;
-
-          const def = syn.intraday_defense || {};
-          if (synDefenseBadge) {
-            synDefenseBadge.textContent = def.defense_label || "--";
-            synDefenseBadge.className = def.defense_status === "CRITICAL_DEFENSE_ZONE" ? "tag-scalper" : (def.defense_status === "COST_BREAKDOWN_DANGER" ? "tag-bear" : "tag-foreign");
-          }
-          if (synDefenseBias) {
-            const b = hudNum(def.vwap_bias_pct);
-            synDefenseBias.textContent = b === null ? deskText("乖離: --") : deskText`乖離: ${b >= 0 ? '+' : ''}${b}%`;
-            synDefenseBias.style.color = b === null ? "var(--text-muted)" : (b >= 8.0 ? "var(--tw-bull-red)" : (b < -3.0 ? "var(--tw-bear-green)" : "#38bdf8"));
-          }
-
-          if (synMembersBox) {
-            const mems = syn.members || [];
-            synMembersBox.innerHTML = mems.map(m => {
-              const pseudoTag = m.is_pseudo_foreign ? `<span class="tag-scalper" style="font-size:8px; margin-left:4px;">${deskText("假外資通道")}</span>` : '';
-              return `<div style="display:flex; justify-content:space-between; align-items:center; padding:2px 0; border-bottom:1px dashed #151d2c;">
-                <span><b style="color:#e2e8f0;">${escapeHtml(m.broker_name || m.broker_id)}</b>${pseudoTag}</span>
-                <span>${deskText("淨買超")} <b style="color:${m.net_lots == null ? 'var(--text-muted)' : (m.net_lots >= 0 ? 'var(--tw-bull-red)' : 'var(--tw-bear-green)')};">${m.net_lots == null ? '--' : Number(m.net_lots).toLocaleString()}</b> ${deskText("張")}</span>
-              </div>`;
-            }).join('');
-          }
-          if (synTacticsEl) {
-            synTacticsEl.innerHTML = `<span style="color:var(--amber-terminal); font-weight:700;">${deskText("操盤策略:")}</span> ${escapeHtml(syn.tactics_guidance || syn.phase_desc || '')}`;
-          }
-        } else {
-          // API 未回傳集團資料時僅顯示不可用標記，不捏造散戶主力故事與 0 部位
-          if (synNameEl) synNameEl.textContent = "--";
-          if (synPseudoBadge) synPseudoBadge.style.display = "none";
-          if (synPhaseEl) synPhaseEl.textContent = "--";
-          if (synPnlEl) synPnlEl.textContent = deskText("浮盈: --");
-          if (synVwapEl) synVwapEl.textContent = "$--";
-          if (synInvEl) synInvEl.textContent = deskText("-- 張 (--%)");
-          if (synMemberCountEl) synMemberCountEl.textContent = "--";
-          if (synDefenseBadge) synDefenseBadge.textContent = "--";
-          if (synDefenseBias) synDefenseBias.textContent = deskText("乖離: --");
-          if (synMembersBox) synMembersBox.innerHTML = `<div style="color:#64748b; padding:2px 0;">${deskText("近期無特定券商分點高度協同鎖碼跡象")}</div>`;
-          if (synTacticsEl) synTacticsEl.textContent = deskText("市場籌碼處於自然流動分佈狀態。");
-        }
+        put("WinRateSummary", deskText`完整 ${deskNumber(events.completed_events)} · 待觀察 ${deskNumber(events.pending_events)} · 缺價 ${deskNumber(events.missing_price_events)}`);
+        put("EventMethod", !events.minimum_events ? "—" :
+          deskText`單日買賣超絕對值 ≥ ${events.minimum_net_lots} 張，觀察後續 ${events.horizon_bars} 根日線。每分點最近 ${events.lookback_events} 筆完整樣本，至少 ${events.minimum_events} 筆才列示。`);
+        paintFlowRows("whalesEvents", (events.profiles || []).map(row => [
+          `${row.broker_name} · ${row.last_outcome}`,
+          deskText`命中 ${row.wins}/${row.total_trades} · 平均方向變動 ${deskNumber(row.avg_return_pct, 2, "%", true)}`
+        ]), deskText("完整樣本不足"));
+        put("GbaHq", `${geo.date || "—"} · ${geo.headquarters || "—"}`);
+        paintFlowRows("whalesGbaList", (geo.geo_items || []).map(row => [
+          row.broker_name, deskText`約 ${deskNumber(row.distance_km, 1)} km · ${lots(row.net_lots)} 張`
+        ]), deskText("缺少可定位的分點"));
+        put("CbCount", cb.has_cb ? deskText`${cb.quote_date || "—"} · ${cb.cb_count} 筆可轉債報價` : deskText("本地缺少可轉債報價"));
+        paintFlowRows("whalesCbList", (cb.cb_list || []).map(row => [
+          `${row.cb_code} ${row.cb_name}`, deskText`轉換價 ${cash(row.conversion_price)} · 溢價率 ${pct(row.cpr_pct)}`
+        ]), deskText("無法判定是否有流通中的可轉債"));
       });
     }
 
@@ -10358,76 +10030,48 @@
         return panelJson(`/api/terminal/chip_details/${sym}`);
       }, (data) => {
 
-        // 1. HUD Cards
-        const hudScore = document.getElementById("chipHudScore"); if (hudScore) hudScore.textContent = data.chip_score ?? "--";
-        const hudGrade = document.getElementById("chipHudGrade"); if (hudGrade) hudGrade.textContent = data.safety_grade || "--";
-        const chipNum = (v) => (typeof v === "number" && Number.isFinite(v)) ? v : null;
-        const concVal = chipNum((data.concentration || {}).top15_conc_pct);
-        const hudConc = document.getElementById("chipHudConc"); if (hudConc) hudConc.textContent = concVal === null ? "--%" : `${concVal}%`;
-        const hudBreadth = document.getElementById("chipHudBreadth");
-        if (hudBreadth) {
-          const bDiff = chipNum(data.broker_breadth_diff);
-          hudBreadth.textContent = bDiff === null ? deskText("-- 家") : deskText`${bDiff >= 0 ? '+' : ''}${bDiff} 家`;
-          hudBreadth.style.color = bDiff === null ? "var(--text-muted)" : (bDiff >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
-        }
-        const hudCost = document.getElementById("chipHudCost");
-        if (hudCost) {
-          const c20 = (data.anchor_cost || {}).cost_20d;
-          hudCost.textContent = c20 ? `$${Number(c20).toFixed(1)}` : "$--";
-        }
-
-        // 2. Scalper Alert
-        const alertBox = document.getElementById("scalperAlertBox");
-        const scalperAlert = data.scalper_alert || {};
-        const isScalper = scalperAlert.is_scalper_dominant;
-        if (isScalper) {
-          alertBox.style.display = "block";
-          alertBox.textContent = deskText`[ALERT] 隔日沖券商高集中度警報：隔日沖倒貨估計 ${scalperAlert.scalper_dump_lots == null ? '--' : scalperAlert.scalper_dump_lots} 張，${scalperAlert.early_morning_tactics || '--'}！`;
-        } else {
-          alertBox.style.display = "none";
-        }
-
-        // 3. Force-Bar Table Rendering
+        const concentration = data.concentration || {};
+        const put = (id, value) => { document.getElementById("chip" + id).textContent = value; };
+        put("StatusBanner", deskText`分點排行 ${data.branch_date || "—"}`);
+        put("MatchText", deskText`日線 ${data.price_date || "—"} · 法人日報對齊 ${Math.min(5, data.matched_institutional_sessions ?? 0)}/5`);
+        put("HudScore", deskNumber(data.chip_score, 1));
+        put("HudGrade", deskNumber(data.score_coverage_pct, 0, "%"));
+        put("HudConc", deskNumber(concentration.top15_conc_pct, 2, " pp", true));
+        put("HudBreadth", deskNumber(concentration.top15_diff_lots, 0, "", true));
+        put("HudCost", deskNumber(data.anchor_cost?.cost_20d, 2));
+        put("CoverageReason", data.chip_score == null
+          ? deskText("指標輸入不完整，暫不評分。占比差為買超榜與賣超榜占成交量比重之差。")
+          : deskText("指標綜合法人流量、均價偏離及量價走勢，僅供研究。"));
         const tbody = document.getElementById("chipTableBody");
-        tbody.innerHTML = "";
-        const buyers = data.top_buyers || [];
-        const sellers = data.top_sellers || [];
-        const maxLen = Math.max(buyers.length, sellers.length);
-
-        if (maxLen === 0) {
-          tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);">${deskText("無券商分點數據")}</td></tr>`;
-        } else {
-          // 計算全體最大張數以標準化力矩條
-          const maxLot = Math.max(
-            ...buyers.map(b => b.net_lots || 0),
-            ...sellers.map(s => Math.abs(s.net_lots || 0)),
-            1
-          );
-
-          for (let i = 0; i < maxLen; i++) {
-            const b = buyers[i] || { name: "-", net_lots: 0, tag: "-" };
-            const s = sellers[i] || { name: "-", net_lots: 0, tag: "-" };
-            const bName = b.branch_name || b.name || b.bhid || "-";
-            const sName = s.branch_name || s.name || s.bhid || "-";
-            const tagClass = b.tag === "WHALE" ? "tag-whale" : (b.tag === "SCALPER" ? "tag-scalper" : "tag-foreign");
-
-            const bLots = Math.max(0, b.net_lots || 0);
-            const sLots = Math.abs(s.net_lots || 0);
-            const bBarPct = Math.min(100, Math.round((bLots / maxLot) * 100));
-            const sBarPct = Math.min(100, Math.round((sLots / maxLot) * 100));
-
-            const tr = document.createElement("tr");
-            tr.innerHTML = `
-              <td style="color:#fff;font-weight:600;">${bName}</td>
-              <td style="color:var(--tw-bull-red); font-weight:700;">${bLots > 0 ? "+" + Number(bLots).toLocaleString() : "-"}</td>
-              <td><div style="background:var(--tw-bull-red); width:${bBarPct}%; height:5px; border-radius:1px;"></div></td>
-              <td style="color:#fff;font-weight:600;">${sName}</td>
-              <td style="color:var(--tw-bear-green); font-weight:700;">${sLots > 0 ? "-" + Number(sLots).toLocaleString() : "-"}</td>
-              <td><div style="background:var(--tw-bear-green); width:${sBarPct}%; height:5px; border-radius:1px;"></div></td>
-              <td><span class="${tagClass}">[${b.tag || 'MAIN'}]</span></td>
-            `;
-            tbody.appendChild(tr);
+        tbody.replaceChildren();
+        const buyers = data.top_buyers || [], sellers = data.top_sellers || [];
+        const maxLot = Math.max(1, ...[...buyers, ...sellers].map(row => Math.abs(row.net_lots || 0)));
+        for (let i = 0; i < Math.max(buyers.length, sellers.length); ++i) {
+          const tr = tbody.insertRow();
+          tr.insertCell().textContent = String(i + 1);
+          for (const branch of [buyers[i], sellers[i]]) {
+            const name = tr.insertCell();
+            const amount = tr.insertCell();
+            if (!branch) {
+              name.textContent = amount.textContent = "—";
+              continue;
+            }
+            const detail = document.createElement("details");
+            const summary = document.createElement("summary");
+            summary.textContent = branch.branch_name || branch.name || branch.bhid || "—";
+            detail.append(summary, deskText`${branch.bhid || "—"} · 買 ${deskNumber(branch.buy_lots)} · 賣 ${deskNumber(branch.sell_lots)}`);
+            name.append(detail);
+            amount.textContent = deskNumber(branch.net_lots, 0, "", true);
+            if (Number.isFinite(branch.net_lots)) {
+              amount.style.color = branch.net_lots >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
+              amount.style.setProperty("--size", Math.min(100, Math.abs(branch.net_lots) / maxLot * 100) + "%");
+            }
           }
+        }
+        if (!tbody.rows.length) {
+          const cell = tbody.insertRow().insertCell();
+          cell.colSpan = 5;
+          cell.textContent = deskText("無券商分點數據");
         }
       });
     }
