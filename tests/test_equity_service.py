@@ -1,0 +1,64 @@
+"""Never infer NAV, exposure, or historical returns from a list of exits."""
+import pandas as pd
+import pytest
+
+from api.services.equity_service import aligned_performance
+
+
+def _benchmark():
+    return pd.DataFrame({"date": ["2026-01-01", "2026-01-02", "2026-01-05", "2026-01-06"],
+                         "close": [95, 100, 102, 101]})
+
+
+def _observations():
+    return [
+        {"date": day, "total_equity": v, "open_positions": n, "run_id": "same-run"}
+        for day, v, n in [("2026-01-02", 200, 1), ("2026-01-05", 190, 1), ("2026-01-06", 210, 0), ("2026-01-07", 207, 1)]
+    ]
+
+
+def test_common_window_includes_unrealized_change_and_rebases_both_series():
+    out = aligned_performance(_benchmark(), _observations(), [{"exit_date": "2026-01-06"}], frozen=True)
+    assert out["basis"] == "backtest_mtm"
+    assert out["run_id"] == "same-run"
+    points = out["equity_curve"]
+    assert [p["date"] for p in points] == ["2026-01-02", "2026-01-05", "2026-01-06"]
+    assert [p["strategy"] for p in points] == [0, -5, 5]
+    assert [p["benchmark"] for p in points] == [0, 2, 1]
+    assert [p["open_positions"] for p in points] == [1, 1, 0]
+    assert out["metrics"]["max_drawdown"] == -5
+    assert out["metrics"]["excess_return"] == 4
+    assert out["metrics"]["trade_count"] == 1
+    tail = aligned_performance(_benchmark(), _observations(), [], window=2)
+    assert tail["equity_curve"][0]["strategy"] == 0
+    assert tail["metrics"]["total_return"] == pytest.approx((210 / 190 - 1) * 100)
+
+
+def test_exits_alone_never_create_an_equity_series():
+    trades = [{"exit_date": "2026-01-05", "position_value": 0, "pnl_pct": 45}]
+    out = aligned_performance(_benchmark(), [], trades)
+    assert out["basis"] == "benchmark_only"
+    assert all(p["strategy"] is None for p in out["equity_curve"])
+    assert out["metrics"]["sharpe_ratio"] is None
+    with pytest.raises(ValueError, match="Missing"):
+        aligned_performance(_benchmark(), [], trades, frozen=True)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("total_equity", float("nan")), ("total_equity", 0), ("open_positions", -1),
+    ("run_id", "other-run"), ("date", "2026-01-05"),
+])
+def test_refuse_invalid_or_unrelated_observations(field, value):
+    obs = _observations()
+    obs[0][field] = value
+    with pytest.raises(ValueError):
+        aligned_performance(_benchmark(), obs, [], frozen=True)
+
+
+def test_bad_or_disjoint_benchmark_never_appears_as_zero_performance():
+    benchmark = _benchmark()
+    benchmark.loc[1, "close"] = 0
+    with pytest.raises(ValueError):
+        aligned_performance(benchmark, _observations(), [], frozen=True)
+    with pytest.raises(ValueError):
+        aligned_performance(benchmark.head(1), _observations(), [], frozen=True)

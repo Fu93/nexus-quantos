@@ -5,6 +5,7 @@ import type { ChartMetaResponse } from '../api/types';
 import { useData } from '../store/DataProvider';
 import { useTheme } from '../theme/useTheme';
 import { useLocale } from '../i18n/useLocale';
+import DemoPath from '../components/DemoPath';
 import EmptyState from '../components/EmptyState';
 
 const PRESET_TICKERS = [
@@ -191,6 +192,7 @@ export default function ChartStudio() {
 
   return (
     <div className="view-flush">
+      <DemoPath step="charts" symbol={activeCode} />
       <h1 className="visually-hidden">
         {t('2K 機構級量化生圖工作坊', '2K Quantitative Chart Studio')}
       </h1>

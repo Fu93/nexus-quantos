@@ -269,6 +269,8 @@ def _load_demo_snapshot_meta(root: Path) -> Optional[Dict[str, Any]]:
             "is_demo": True,
             "mode": "FROZEN_HISTORICAL_DEMO_SNAPSHOT",
             "as_of_date": as_of or None,
+            "scan_date": raw.get("scan_date"),
+            "run_id": raw.get("run_id"),
             "source": str(raw.get("source") or "examples/demo_snapshot/"),
             "note": str(raw.get("note") or "Frozen real TWSE historical snapshot for offline demo."),
         }

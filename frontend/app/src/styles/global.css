@@ -1535,3 +1535,70 @@
     }
   }
 }
+
+/* Keep the historical session and the current research step visible on small screens. */
+.demo-path, .demo-case, .curve-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.demo-path {
+  padding: 10px 14px;
+  border: 1px solid color-mix(in oklab, var(--brand) 28%, var(--line));
+  background: color-mix(in oklab, var(--brand) 4%, var(--bg-raised));
+  border-radius: var(--radius-md);
+  justify-content: space-between;
+  margin-bottom: 14px;
+  font-size: .8rem;
+}
+.editorial-main > .demo-path { margin: 0; }
+.view-flush > .demo-path { margin: 12px 20px 2px; }
+.demo-step { font: 600 .72rem var(--mono); color: var(--brand); white-space: nowrap; }
+.demo-case b { color: var(--text-bright); white-space: nowrap; font-weight: 600; }
+.demo-context { color: var(--text-mid); line-height: 1.55; }
+.demo-path a {
+  color: var(--brand);
+  font-weight: 600;
+  padding: 4px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.demo-path a:hover, .curve-foot button:hover { text-decoration: underline; }
+.curve-foot {
+  color: var(--text-mid);
+  font: .73rem var(--mono);
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.curve-foot button { background: transparent; border: none; color: var(--brand); font-size: inherit; }
+@media (max-width: 780px) {
+  .demo-path { padding: 11px 13px; align-items: flex-start; }
+  .demo-case { flex-wrap: wrap; gap: 6px 12px; }
+  .demo-context { flex-basis: 100%; }
+  .demo-path a { padding: 0; }
+  .view-flush > .demo-path { margin: 12px; }
+}
+@media (max-width: 640px) {
+  .topbar-left:has(.inline-meta-tag) .topbar-title { display: none; }
+  .topbar-left .inline-meta-tag { display: inline-flex; font-size: .66rem; padding: 3px 6px; }
+  .workspace-topbar { padding: 0 10px; gap: 5px; }
+  .hero-inline-stats { width: 100%; justify-content: space-between; }
+  .hero-inline-stats .inline-stat { padding: 0 9px; }
+  .hero-inline-stats .inline-stat:first-child { padding-left: 0; }
+  .hero-caption, .hairline-section-head { flex-wrap: wrap; }
+  .curve-foot { font-size: .69rem; gap: 6px; }
+  .curve-foot button { padding: 4px 0; }
+  .view { min-width: 0; padding: 16px; }
+}
+@media (max-width: 370px) {
+  .workspace-topbar .status-pill svg, .inline-meta-tag .dot { display: none; }
+  .topbar-left .inline-meta-tag { font-size: .59rem; }
+}
+.demo-label-short { display: none; }
+@media (max-width: 500px) {
+  .demo-label-wide { display: none; }
+  .demo-label-short { display: inline; }
+}
+@media (max-width: 359px) {
+  .topbar-left .inline-meta-tag time { display: none; }
+}

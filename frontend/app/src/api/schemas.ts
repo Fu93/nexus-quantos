@@ -165,6 +165,8 @@ const DataHealthComponentSchema = z.object({
 
 const SnapshotModeSchema = z.object({
   is_demo: B,
+  scan_date: S,
+  run_id: S,
   mode: S,
   as_of_date: S,
   live_expected_tw_date: S,
@@ -224,13 +226,18 @@ export const HealthSchema = z.object({
 
 // ── /api/performance ──
 export const EquityPointSchema = z.object({
+  open_positions: N,
+  total_equity: N,
+  cash: N,
+  market_value: N,
+  benchmark_close: N,
   date: z.string(),
   benchmark: N,
   strategy: N,
   benchmark_return: N,
   strategy_return: N,
 }).transform((val) => ({
-  date: val.date,
+  ...val,
   benchmark: val.benchmark ?? val.benchmark_return ?? null,
   strategy: val.strategy ?? val.strategy_return ?? null,
   benchmark_return: val.benchmark_return ?? val.benchmark ?? null,
@@ -244,12 +251,19 @@ export const PerfMetricsSchema = z.object({
 }).nullish();
 
 export const PerformanceSchema = z.object({
+  basis: z.enum(['backtest_mtm', 'portfolio_mtm', 'benchmark_only']).optional(),
+  run_id: S,
+  benchmark_valid: B,
   equity_curve: z.array(EquityPointSchema).nullish(),
   metrics: PerfMetricsSchema,
 }).nullish();
 
 // ── /api/execution ──
 export const ExecutionRecordSchema = z.object({
+  signal_date: S,
+  quantity: N,
+  pnl_net: N,
+  run_id: S,
   stock_id: z.string(),
   date: z.string(),
   exit_date: S,
@@ -266,6 +280,10 @@ export const ExecutionRecordSchema = z.object({
   status: S,
 }).transform((val) => ({
   stock_id: val.stock_id,
+  signal_date: val.signal_date,
+  quantity: val.quantity,
+  pnl_net: val.pnl_net,
+  run_id: val.run_id,
   date: val.date,
   exit_date: val.exit_date ?? null,
   direction: val.direction ?? 1,

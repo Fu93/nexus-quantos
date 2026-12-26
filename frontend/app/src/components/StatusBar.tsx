@@ -100,7 +100,9 @@ export default function StatusBar() {
             )}
           >
             <span className="dot on-info" aria-hidden="true" />
-            {t(`示範快照 · ${demoMode.asOfDate ?? 'FROZEN'}`, `Snapshot · ${demoMode.asOfDate ?? 'FROZEN'}`)}
+            <span className="demo-label-wide">{t('示範快照', 'Snapshot')}</span>
+            <span className="demo-label-short">{t('示範', 'Demo')}</span>
+            {demoMode.asOfDate && <time dateTime={demoMode.asOfDate}>{demoMode.asOfDate}</time>}
           </span>
         )}
       </div>

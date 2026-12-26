@@ -41,6 +41,12 @@ export default function StratHealth() {
   const { isEn, t } = useLocale();
   const colors = useMemo(() => getChartThemeColors(theme), [theme]);
   const sh = data.stratHealth;
+  const cap = data.overview?.exposure;
+  const pause = cap === 0 || data.factors?.decay_monitor?.is_triggered === true ||
+    sh?.position_size_factor === 0 || sh?.can_open_new === false;
+  const gateNote = pause ? t('策略暫停開倉', 'Strategy entries paused')
+    : sh?.can_open_new === true ? t('健康檢查通過，仍須風控核准', 'Health check passed. Risk approval required.')
+    : t('等待風控資料', 'Risk state pending');
 
   const hasData = sh?.has_closed_data === true && (sh?.closed_trade_count ?? 0) > 0;
   const lc = (sh?.level && LEVEL_COLORS[sh.level]) || 'var(--text-mid)';
@@ -199,11 +205,11 @@ export default function StratHealth() {
           noteColor={hasData && (sh.win_rate_short ?? 0) >= 50 ? 'var(--ok)' : 'var(--warn)'}
         />
         <KpiCard
-          title={t('可用倉位乘數', 'Position Size Multiplier')}
+          title={t('健康度倉位乘數', 'Health sizing multiplier')}
           value={hasData ? sh.position_size_factor : '--'}
           unit="×"
-          note={hasData ? (sh.can_open_new ? t('可開新倉', 'New entries allowed') : t('暫停開新倉', 'New entries paused')) : t('待首筆平倉評估', 'Pending first close')}
-          noteColor={hasData ? (sh.can_open_new ? 'var(--ok)' : 'var(--crit)') : 'var(--text-mid)'}
+          note={gateNote}
+          noteColor={pause ? 'var(--warn)' : 'var(--text-mid)'}
         />
         <KpiCard
           title={t('回撤 %', 'Drawdown %')}

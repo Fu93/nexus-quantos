@@ -18,7 +18,7 @@ from typing import Optional, List, Dict, Any, Tuple
 
 from fastapi import APIRouter
 from api.database import db_query
-from core.paths import STRATEGY_DB_PATH, DAILY_SCAN_DIR, PRICE_CACHE_DIR
+from core.paths import STRATEGY_DB_PATH, DAILY_SCAN_DIR, PRICE_CACHE_DIR, FROZEN_DEMO
 
 logger = logging.getLogger("twquant.api")
 router = APIRouter(tags=["signals"])
@@ -604,6 +604,8 @@ def get_performance():
         return {"status": "success", "data": _performance_cache}
 
     if not taiex_path.exists() or taiex_path.stat().st_size == 0:
+        if FROZEN_DEMO:
+            return _performance_unavailable("示範快照缺少加權指數", "請重新建立示範工作區。")
         try:
             from tools.fetch_taiex_cache import fetch_taiex_history
             rows = fetch_taiex_history()
@@ -640,108 +642,25 @@ def get_performance():
             f"基準行情檔讀取失敗: {e}", f"請檢查 {taiex_path.as_posix()} 格式與內容。"
         )
 
-    df = df.sort_values("date").drop_duplicates(subset=["date"], keep="last").tail(120).reset_index(drop=True)
-    if df.empty:
-        return _performance_unavailable(
-            f"基準行情檔無可用資料列: {taiex_path.as_posix()}",
-            "請先產出 TAIEX 基準價格快取 (price_cache/TAIEX.csv) 後重試。",
-        )
+    from api.services.equity_service import aligned_performance
 
-    window_start = df.iloc[0]["date"].strftime("%Y-%m-%d")
-    window_end = df.iloc[-1]["date"].strftime("%Y-%m-%d")
-    trade_rows = db_query(
-        "SELECT exit_date, pnl_pct, position_value FROM trade_records "
-        "WHERE exit_date IS NOT NULL AND pnl_pct IS NOT NULL "
-        "ORDER BY exit_date ASC"
-    )
-    trade_rows = [
-        tr for tr in trade_rows
-        if window_start <= str(tr["exit_date"])[:10] <= window_end
-    ]
-
-    trade_pnl_by_date = {}
-    for tr in trade_rows:
-        d = str(tr["exit_date"])[:10]
-        val = float(tr["pnl_pct"] or 0.0)
-        pos_val = float(tr.get("position_value") or 0.0) if isinstance(tr, dict) else 0.0
-        trade_pnl_by_date.setdefault(d, []).append((val, pos_val))
-
-    first_close = df.iloc[0]["close"]
-    has_trades = len(trade_rows) > 0
-    initial_capital = 1_000_000.0
-    portfolio_equity = initial_capital
-    strategy_nav = 1.0
-    equity_curve = []
-    strat_daily_returns = []
-
-    # 2026-10-10 (bugfix): 基準首日收盤為 0/NaN 時整條 benchmark_return 會爆成 inf/nan。
     try:
-        first_close_f = float(first_close)
-    except (TypeError, ValueError):
-        first_close_f = 0.0
-    _bench_valid = first_close_f != 0 and not pd.isna(first_close_f)
-    for _, row in df.iterrows():
-        d_str = row["date"].strftime("%Y-%m-%d")
-        b_ret = (row["close"] - first_close_f) / first_close_f * 100.0 if _bench_valid else 0.0
-
-        if d_str in trade_pnl_by_date:
-            day_trades = trade_pnl_by_date[d_str]
-            day_pnl_twd = 0.0
-            for pnl_pct, pos_val in day_trades:
-                # 以真實倉位市值計入投組損益；若舊紀錄無 position_value，採保守單倉 10% 權重，
-                # 避免把單筆個股漲跌當成 100% 全倉槓桿疊乘。
-                notional = pos_val if pos_val > 0 else (portfolio_equity * 0.10)
-                day_pnl_twd += notional * (pnl_pct / 100.0)
-            prev_eq = max(portfolio_equity, 1.0)
-            portfolio_equity = max(portfolio_equity + day_pnl_twd, 1.0)
-            day_ret = (portfolio_equity / prev_eq) - 1.0
-            strategy_nav = portfolio_equity / initial_capital
-            strat_ret = (strategy_nav - 1.0) * 100.0
-            strat_daily_returns.append(day_ret)
+        if FROZEN_DEMO:
+            observations = db_query(
+                "SELECT e.* FROM demo_equity e JOIN pipeline_runs p ON e.run_id=p.run_id "
+                "ORDER BY e.date", strict=True,
+            )
         else:
-            strat_ret = (strategy_nav - 1.0) * 100.0 if has_trades else None
-            strat_daily_returns.append(0.0)
-
-        equity_curve.append({
-            "date": d_str,
-            "benchmark": round(b_ret, 2),
-            "strategy": round(strat_ret, 2) if strat_ret is not None else None,
-            "benchmark_return": round(b_ret, 2),
-            "strategy_return": round(strat_ret, 2) if strat_ret is not None else None,
-        })
-
-    strat_total_return = round((strategy_nav - 1.0) * 100.0, 2) if has_trades else None
-    bench_total_return = round(equity_curve[-1]["benchmark_return"], 2)
-    alpha = (
-        round(strat_total_return - bench_total_return, 2)
-        if strat_total_return is not None
-        else None
-    )
-
-    if has_trades and len(strat_daily_returns) > 1:
-        s_s = pd.Series(strat_daily_returns)
-        mean_r = s_s.mean()
-        std_r = s_s.std()
-        sharpe = round(float((mean_r / std_r) * (252 ** 0.5)), 2) if std_r > 0 else 0.0
-        nav_series = pd.Series([1.0 + r["strategy_return"] / 100.0 for r in equity_curve])
-        peak = nav_series.cummax()
-        dd = (nav_series - peak) / peak
-        max_dd = round(float(dd.min()) * 100.0, 2)
-    else:
-        sharpe = None
-        max_dd = None
-
-    _performance_cache = {
-        "equity_curve": equity_curve,
-        "metrics": {
-            "total_return": strat_total_return,
-            "benchmark_return": bench_total_return,
-            "alpha": alpha,
-            "sharpe_ratio": sharpe,
-            "max_drawdown": max_dd,
-            "trade_count": len(trade_rows),
-        },
-    }
+            observations = db_query(
+                "SELECT date, cash, market_value, total_equity FROM portfolio_equity ORDER BY date"
+            )
+        exits = db_query("SELECT exit_date FROM trade_records WHERE exit_date IS NOT NULL",
+                         strict=FROZEN_DEMO)
+        result = aligned_performance(df, observations, exits, frozen=FROZEN_DEMO)
+    except Exception as exc:
+        logger.warning("Equity alignment failed (%s): %s", type(exc).__name__, exc)
+        return _performance_unavailable("無法核對逐日淨值與基準價格", "請檢查回測批次、交易日期及價格。")
+    _performance_cache = result
     _performance_cache_mtime = current_mtime
     return {"status": "success", "data": _performance_cache}
 
@@ -756,11 +675,13 @@ def get_execution(start: str = "", end: str = ""):
         where_sql += (" AND " if where_sql else " WHERE ") + " date <= ?"
         params.append(end)
 
+    demo_fields = ", d.signal_date, d.run_id, d.pnl_net" if FROZEN_DEMO else ""
+    demo_join = " JOIN demo_fills d ON d.trade_id=trade_records.id" if FROZEN_DEMO else ""
     trades_db = db_query(
         f"""SELECT stock_id, date, entry_price, atr_at_entry, stop_multiplier,
                   exit_date, exit_price, exit_reason, pnl_pct, regime_at_entry, confidence, confidence_effective,
-                  short, mid, long
-           FROM trade_records{where_sql} ORDER BY date DESC, id DESC""",
+                  short, mid, long, quantity{demo_fields}
+           FROM trade_records{demo_join}{where_sql} ORDER BY date DESC, id DESC""",
         tuple(params),
     )
 
@@ -831,6 +752,10 @@ def get_execution(start: str = "", end: str = ""):
         trades.append({
             "stock_id": t.get("stock_id"),
             "date": t.get("date"),
+            "signal_date": t.get("signal_date"),
+            "run_id": t.get("run_id"),
+            "pnl_net": t.get("pnl_net"),
+            "quantity": t.get("quantity"),
             "entry_price": entry,
             "exit_price": exit_p,
             "exit_date": t.get("exit_date"),

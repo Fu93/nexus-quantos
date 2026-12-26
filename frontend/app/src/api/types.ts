@@ -166,6 +166,8 @@ export interface DataHealthComponent {
 
 export interface SnapshotMode {
   is_demo?: boolean | null;
+  scan_date?: string | null;
+  run_id?: string | null;
   mode?: string | null;
   as_of_date?: string | null;
   live_expected_tw_date?: string | null;
@@ -225,6 +227,11 @@ export interface HealthData {
 
 // ── /api/performance ──
 export interface EquityPoint {
+  open_positions?: number | null;
+  cash?: number | null;
+  market_value?: number | null;
+  total_equity?: number | null;
+  benchmark_close?: number | null;
   date: string;
   benchmark: number;
   strategy: number | null;
@@ -237,12 +244,19 @@ export interface PerfMetrics {
 }
 
 export interface PerformanceData {
+  basis?: 'backtest_mtm' | 'portfolio_mtm' | 'benchmark_only';
+  benchmark_valid?: boolean;
+  run_id?: string | null;
   equity_curve: EquityPoint[];
   metrics: PerfMetrics;
 }
 
 // ── /api/execution ──
 export interface ExecutionRecord {
+  signal_date?: string | null;
+  quantity?: number | null;
+  pnl_net?: number | null;
+  run_id?: string | null;
   stock_id: string;
   date: string;
   exit_date?: string | null;

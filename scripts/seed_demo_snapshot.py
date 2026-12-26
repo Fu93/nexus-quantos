@@ -31,7 +31,7 @@ SRC_SNAP_DIR = REPO_ROOT / "examples" / "demo_snapshot"
 DEMO_ROOT = REPO_ROOT / "data" / "quantos-demo"
 MARKER = "data/DEMO_SNAPSHOT.json"
 MODE = "FROZEN_HISTORICAL_DEMO_SNAPSHOT"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 SUPPLEMENTS = {
     "institutional_demo.db": "institutional.db",
     "market_data_demo.db": "market_data.db",
@@ -120,7 +120,7 @@ def clean_demo(dry_run: bool = False) -> List[str]:
     return owned
 
 
-def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> Dict[str, int]:
+def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
     """Run the authoritative indicator, PIT signal scanner, and T+1 backtest engines on frozen historical bars.
 
     Strictly Zero-Fake / Zero-Heuristic:
@@ -180,6 +180,8 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> Dict[str,
     all_dates = sorted({d for df in price_data.values() for d in df["date"].tolist()})
     start_date, end_date = all_dates[65], all_dates[-1]
 
+    run_id = f"demo-{uuid.uuid4().hex[:12]}"
+    regimes = {}
     signals_rows = []
     factor_rows = []
     latest_scan_rows = []
@@ -190,8 +192,8 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> Dict[str,
         eval_dates.append(all_dates[-1])
 
     for d_str in eval_dates:
-        regime_info = get_market_regime_info(as_of_date=d_str, offline=True)
-        regime = regime_info[0] if isinstance(regime_info, tuple) else "bull"
+        regime, _ = get_market_regime_info(as_of_date=d_str, offline=True)
+        regimes[d_str] = regime
 
         # Record real technical factor snapshots for every demo symbol traded on d_str
         for code, full_df in price_data.items():
@@ -325,7 +327,16 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> Dict[str,
         intrabar_policy="sl_first",
         enable_circuit_breaker=True,
     )
-    bt_res = run_backtest(cfg, signals_df, price_data) if not signals_df.empty else None
+    if signals_df.empty:
+        raise DemoError("The bundled scanner produced no signals.")
+    bt_res = run_backtest(cfg, signals_df, price_data, regime_at_date=regimes)
+    curve = bt_res.equity_curve
+    if curve.empty or not curve["total_equity"].gt(0).all() or not curve["date"].is_unique:
+        raise DemoError("The engine returned an invalid daily equity curve.")
+    difference = curve.iloc[-1]["total_equity"] - cfg.initial_capital - sum(t.pnl_net for t in bt_res.trades)
+    # Each closed leg and the closing equity are independently rounded to cents.
+    if abs(difference) > (len(bt_res.trades) + 1) * 0.005 + 1e-6:
+        raise DemoError("Closed net P&L does not reconcile to the final engine equity.")
 
     # Persist real computed results into strategy.db
     with db_session(str(STRATEGY_DB_PATH), commit_on_exit=True) as conn:
@@ -342,20 +353,34 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> Dict[str,
             factor_rows,
         )
 
+        # Keep the run identity and the exact engine observations together.
+        # These two tables exist only in this disposable historical database.
+        conn.execute("""
+            CREATE TABLE demo_equity (
+                run_id TEXT NOT NULL, date TEXT NOT NULL, cash REAL NOT NULL,
+                market_value REAL NOT NULL, total_equity REAL NOT NULL,
+                open_positions INTEGER NOT NULL, daily_return REAL NOT NULL,
+                PRIMARY KEY(run_id, date)
+            )
+        """)
+        conn.executemany("INSERT INTO demo_equity VALUES (?, ?, ?, ?, ?, ?, ?)", [
+            (run_id, r.date, r.cash, r.market_value, r.total_equity, int(r.open_positions), r.daily_return)
+            for r in curve.itertuples()
+        ])
+        conn.execute("""
+            CREATE TABLE demo_fills (
+                trade_id INTEGER PRIMARY KEY REFERENCES trade_records(id), run_id TEXT NOT NULL,
+                signal_date TEXT NOT NULL, pnl_net REAL NOT NULL
+            )
+        """)
         n_trades = 0
-        if bt_res and bt_res.trades:
+        if bt_res.trades:
             for t in bt_res.trades:
                 t_name = names[t.stock_id]
                 t_ind = industries[t.stock_id]
-                sig_date = str(getattr(t, "signal_date", "") or str(t.entry_date))[:10]
-                matched_sig = signal_lookup.get((t.stock_id, sig_date))
-                if matched_sig is None:
-                    # T+1 entry: find the most recent signal strictly prior to entry_date
-                    cands = [
-                        v for (sc, sd), v in signal_lookup.items()
-                        if sc == t.stock_id and sd < str(t.entry_date)[:10]
-                    ]
-                    matched_sig = max(cands, key=lambda x: x["signal_date"]) if cands else {}
+                matched_sig = signal_lookup[(t.stock_id, t.signal_date)]
+                if t.signal_date >= t.entry_date or matched_sig["regime"] != t.regime_at_entry:
+                    raise DemoError("Backtest trade is inconsistent with its point-in-time signal.")
 
                 t_period = getattr(t, "period", None) or matched_sig.get("period", "short")
                 t_dir = int(getattr(t, "direction", matched_sig.get("direction", 1)) or 1)
@@ -364,9 +389,9 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> Dict[str,
                 t_conf_eff = matched_sig.get("confidence_effective")
                 t_atr = getattr(t, "atr", None) or matched_sig.get("atr")
                 t_stop_mult = matched_sig.get("stop_mult", 2.0)
-                t_regime = matched_sig.get("regime", "bull")
+                t_regime = t.regime_at_entry
 
-                conn.execute(
+                saved = conn.execute(
                     """
                     INSERT INTO trade_records
                     (date, stock_id, name, industry, fund_score, confidence, confidence_effective,
@@ -398,18 +423,11 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> Dict[str,
                         round(float(t.entry_price) * int(getattr(t, "shares", 0) or 0), 2),
                     ),
                 )
+                conn.execute("INSERT INTO demo_fills VALUES (?, ?, ?, ?)",
+                             (saved.lastrowid, run_id, t.signal_date, t.pnl_net))
                 n_trades += 1
 
-        # Compute authentic end-date market regime from TAIEX instead of hardcoding "bull"
-        demo_regime = "sideway"
-        try:
-            from taiwan_strategy.facade import get_market_regime_info
-            _reg, _ = get_market_regime_info(as_of_date=end_date, offline=True)
-            if _reg:
-                demo_regime = str(_reg)
-        except Exception:
-            demo_regime = "sideway"
-
+        demo_regime = regimes[end_date]
         now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         conn.execute(
             """
@@ -418,7 +436,7 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> Dict[str,
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                f"demo-{uuid.uuid4().hex[:8]}",
+                run_id,
                 end_date,
                 now_iso,
                 now_iso,
@@ -455,7 +473,8 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> Dict[str,
             cols = [c for c in ("date", "open", "high", "low", "close", "volume", "atr") if c in pdf.columns]
             pdf[cols].to_parquet(prices_pq_dir / f"{code}.parquet", index=False)
 
-    return {"signals": len(signals_rows), "trades": n_trades}
+    return {"signals": len(signals_rows), "trades": n_trades, "scan_date": end_date,
+            "run_id": run_id, "initial_capital": cfg.initial_capital}
 
 
 def _prepare(root: Path, bars_only: bool) -> dict:
@@ -495,6 +514,9 @@ def _prepare(root: Path, bars_only: bool) -> dict:
         "mode": MODE,
         "bars_only": bars_only,
         "as_of_date": as_of,
+        "scan_date": computed.get("scan_date"),
+        "initial_capital": computed.get("initial_capital"),
+        "run_id": computed.get("run_id"),
         "seeded_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": "examples/demo_snapshot/",
         "files": list(plan),

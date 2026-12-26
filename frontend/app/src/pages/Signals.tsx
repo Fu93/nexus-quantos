@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import DemoPath from '../components/DemoPath';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useData, useTrustState } from '../store/DataProvider';
 import { useLocale } from '../i18n/useLocale';
 import { formatTickerDisplay, localizeTechReason } from '../i18n/localizeData';
@@ -182,7 +183,8 @@ export default function Signals() {
   const { isEn, t } = useLocale();
   const navigate = useNavigate();
   const [expanded, setExpanded] = useState<number | null>(null);
-  const [search, setSearch] = useState('');
+  const [params] = useSearchParams();
+  const [search, setSearch] = useState(() => params.get('symbol') ?? '');
   const [sortField, setSortField] = useState<'stock_id' | 'close' | 'confidence' | 'valuation' | 'direction'>('confidence');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [orderModal, setOrderModal] = useState<{
@@ -206,7 +208,7 @@ export default function Signals() {
 
   const signals = data.signals;
   const meta = data.signalsMeta;
-  const isStale = !demoMode.isDemo && !!(meta && meta.is_stale);
+  const isStale = !!meta?.is_stale;
   const signalsFailed = data.failedEndpoints.includes('signals');
   const scanTimedOut = !!meta?.timed_out;
   const scanFailed = !!meta?.scan_failed;
@@ -226,7 +228,7 @@ export default function Signals() {
         : signalsFailed
           ? t('資料更新失敗 · 顯示上次資料', 'Refresh failed · showing cached')
           : meta && meta.source === 'cache'
-            ? `${t('掃描日', 'Scan')} ${meta.scan_date || 'N/A'}${isStale ? t(' · 備援舊資料', ' · stale cache') : t(' · 最新', ' · latest')}`
+            ? `${t('掃描日', 'Scan')} ${meta.scan_date || 'N/A'}${demoMode.isDemo ? t(' · 歷史快照', ' · historical snapshot') : isStale ? t(' · 備援舊資料', ' · stale cache') : t(' · 最新', ' · latest')}`
             : t('即時掃描', 'Live Scan');
 
   // 排序 + 搜尋後的訊號列表
@@ -305,15 +307,16 @@ export default function Signals() {
 
   return (
     <div className="view">
+      <DemoPath step="signals" />
       <SectionHead
-        title={t('今日訊號', 'Active Signals')}
+        title={demoMode.isDemo ? t('歷史候選訊號', 'Historical candidates') : t('今日訊號', 'Active Signals')}
         sub={`${t('依信心值降序', 'Sorted by confidence')} · ${srcLabel}`}
         right={
           <span className="section-sub mono">
             {scanLabel ?? (signals ? t(`${signals.length} 檔選股`, `${signals.length} picks`) : signalsUnavailable ? t('資料不可用', 'Unavailable') : '...')}
           </span>
         }
-        stale={isStale}
+        stale={isStale && !demoMode.isDemo}
       />
 
       {scanUnavailable && hasSignals && (
@@ -603,7 +606,7 @@ export default function Signals() {
         </div>
       )}
 
-      {isStale && (
+      {isStale && !demoMode.isDemo && (
         <div className="stale-banner">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
