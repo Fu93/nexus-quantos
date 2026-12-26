@@ -168,9 +168,30 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-pip-py${{ matrix.python-version }}-
 
-      - name: Install CJK Fonts & Python Dependencies
+      - name: Cache Traditional Chinese test fonts
+        uses: actions/cache@v6
+        with:
+          path: ~/.local/share/fonts/quantos
+          key: ${{ runner.os }}-noto-cjk-v1
+
+      - name: Ensure Traditional Chinese glyphs for charts and Chromium
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          # Only extract the regular typeface from the signed Ubuntu package.
+          # Restored user fonts never run an installer or require root access.
+          fonts="$HOME/.local/share/fonts/quantos"
+          if [[ ! -s "$fonts/NotoSansCJK-Regular.ttc" ]]; then
+            sudo apt-get update
+            mkdir -p "$fonts" "$RUNNER_TEMP/typography"
+            cd "$RUNNER_TEMP/typography"
+            apt-get download fonts-noto-cjk
+            dpkg-deb --extract fonts-noto-cjk_*.deb unpacked
+            cp unpacked/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc "$fonts/"
+          fi
+          fc-cache -f "$fonts"
+          fc-list :lang=zh-tw family | grep -F 'Noto Sans CJK TC'
+
+      - name: Install Python dependencies
+        run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[web,dev]" "scikit-learn>=1.3,<2" "xgboost-cpu>=2.1,<4"
 
