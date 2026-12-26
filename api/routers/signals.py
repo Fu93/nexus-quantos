@@ -18,7 +18,8 @@ from typing import Optional, List, Dict, Any, Tuple
 
 from fastapi import APIRouter
 from api.database import db_query
-from core.paths import STRATEGY_DB_PATH, DAILY_SCAN_DIR, PRICE_CACHE_DIR, FROZEN_DEMO
+from core.market_time import market_now, market_today
+from core.paths import STRATEGY_DB_PATH, DAILY_SCAN_DIR, PRICE_CACHE_DIR, FROZEN_DEMO, RUNTIME_ROOT
 
 logger = logging.getLogger("twquant.api")
 router = APIRouter(tags=["signals"])
@@ -66,6 +67,77 @@ def _ml_enhanced_available() -> bool:
         return False
 
 
+def _finite_float_or_none(value):
+    try:
+        parsed = float(value)
+        return parsed if math.isfinite(parsed) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _card_direction(action: str, status: str) -> str | None:
+    """A defensive decision or an unrecognized card cannot authorize a side."""
+    action = action.strip().upper()
+    plan = status.upper()
+    if (any(k in plan for k in ("ON-HOLD", "DEFENSIVE", "BLOCKED", "暫緩", "禁止掛單"))
+            or any(k in action for k in ("嚴禁", "禁止", "觀望", "暫緩", "等待", "等回撤"))
+            or action in {"NEUTRAL", "HOLD", "WAIT", "AVOID", "NO TRADE"}):
+        return "NEUTRAL"
+    short = action in {"SHORT", "SELL SHORT"} or any(k in action for k in ("放空", "做空", "追空", "開空"))
+    long = action in {"LONG", "BUY"} or any(k in action for k in ("買進", "做多", "開多"))
+    if short == long:
+        return None
+    return "SHORT" if short else "LONG"
+
+
+def _card_signal(card: dict) -> dict:
+    code = str(card.get("code") or card.get("stock_id") or "").strip()
+    if not code:
+        raise ValueError("A decision card needs a symbol")
+    dc = card.get("decision_card") or {}
+    raw = dc.get("raw_data") or {}
+    name = str(card.get("name") or "").strip()
+
+    def dimension(keyword):
+        for item in dc.get("dimensions") or []:
+            if keyword in str(item.get("name", "")):
+                return _finite_float_or_none(item.get("score"))
+        return None
+
+    plan = str(raw.get("plan_status") or dc.get("plan_status") or "")
+    direction = _card_direction(str(dc.get("action") or ""), plan)
+    confidence = _finite_float_or_none(dc.get("confidence"))
+    fund = dimension("基本面")
+    valuation = dimension("Valuation")
+    st = _finite_float_or_none(dc.get("supertrend_dir", raw.get("supertrend_dir")))
+    price = _finite_float_or_none(card.get("close"))
+    # Installed ML capability says nothing about how this historical row was scored.
+    ml = raw.get("ml_enhanced", dc.get("ml_enhanced"))
+    return {
+        "stock_id": f"{code} {name}".strip(),
+        "fund_score": fund,
+        "score": _finite_float_or_none(card.get("alpha_score")),
+        "confidence": confidence,
+        "confidence_effective": confidence,
+        "direction": direction,
+        "short": {"SHORT": -1, "NEUTRAL": 0, "LONG": 1}.get(direction),
+        "tech_reason": str(raw.get("tech_reason") or ""),
+        "valuation_position": None if valuation is None else str(valuation),
+        "signal_details": {
+            "close": price if price is not None and price > 0 else None,
+            "fund_score": fund,
+            "supertrend_dir": int(st) if st in (-1, 0, 1) else None,
+            "ml_enhanced": bool(ml) if ml in (0, 1) else None,
+            "tech_score": dimension("技術"),
+            "regime_label": raw.get("regime_label"),
+            "regime_multiplier": _finite_float_or_none(raw.get("regime_multiplier")),
+            "plan_status": plan or None,
+            "engine_health": raw.get("engine_health") or {},
+            "data_status": raw.get("data_status") or {},
+        },
+    }
+
+
 def _load_latest_short_signals():
     from core.trading_calendar import previous_trading_day
 
@@ -76,82 +148,27 @@ def _load_latest_short_signals():
     files = sorted(scan_dir.glob("daily_short_signals_*.csv"), reverse=True) if scan_dir.exists() else []
 
     if not files:
-        repo_root = Path(__file__).resolve().parent.parent.parent
-        cards_file = repo_root / "reports" / "latest_cards.json"
+        cards_file = RUNTIME_ROOT / "reports" / "latest_cards.json"
         if cards_file.exists():
             try:
-                with open(cards_file, "r", encoding="utf-8") as f:
-                    cards = json.load(f)
-                signals = []
-                ml_enhanced_available = _ml_enhanced_available()
-                for c in cards:
-                    code = str(c.get("code") or c.get("stock_id") or "")
-                    name = str(c.get("name") or "")
-                    score = float(c.get("alpha_score", 0.0) or 0.0)
-                    close_p = float(c.get("close", 0) or 0)
-                    dc = c.get("decision_card") or {}
-                    real_conf = float(dc.get("confidence") or score)
-                    dims = dc.get("dimensions") or []
-
-                    def _dim_score(keyword, default=0.0):
-                        for d in dims:
-                            if keyword in str(d.get("name", "")):
-                                try:
-                                    return float(d.get("score"))
-                                except Exception:
-                                    return default
-                        return default
-
-                    val_score = _dim_score("Valuation", 0.0)
-                    fund_score = _dim_score("基本面", score) or score
-                    tech_score = _dim_score("技術", score) or score
-                    action = str(dc.get("action", "") or "")
-                    is_short = ("放空" in action) or ("做空" in action) or ("short" in action.lower())
-                    # 2026-10-18 修復(AUDIT A-15): 舊碼固定 supertrend_dir=1，前端永遠顯示「多頭」。
-                    #   改讀卡片真實值；缺值回 None（前端顯示「未取得」），不偽造方向。
-                    raw_card = dc.get("raw_data") or {}
-                    st_dir = dc.get("supertrend_dir")
-                    if st_dir is None:
-                        st_dir = raw_card.get("supertrend_dir")
-                    if st_dir is not None:
-                        try:
-                            st_dir = int(float(st_dir))
-                        except (TypeError, ValueError):
-                            st_dir = None
-                    # 2026-10-21: 卡片是 UnifiedAssetEngine 的輸出；把它的可用性狀態一併帶進
-                    #   訊號面板，否則「引擎 fail-closed」在畫面上與「正常卡片」完全一樣。
-                    engine_health = raw_card.get("engine_health") or {}
-                    data_status = raw_card.get("data_status") or {}
-                    signals.append({
-                        "stock_id": f"{code} {name}".strip() if name else code,
-                        "fund_score": fund_score,
-                        "score": score,
-                        "confidence": real_conf,
-                        "confidence_effective": real_conf,
-                        "direction": "SHORT" if is_short else "LONG",
-                        "short": -1 if is_short else 1,
-                        "tech_reason": f"量化多因子精選 ({c.get('track_type', 'ALPHA')})",
-                        "valuation_position": str(val_score),
-                        "signal_details": {
-                            "close": close_p,
-                            "fund_score": fund_score,
-                            "supertrend_dir": st_dir,
-                            "ml_enhanced": ml_enhanced_available,
-                            "tech_score": tech_score,
-                            "regime_label": raw_card.get("regime_label"),
-                            "regime_multiplier": raw_card.get("regime_multiplier"),
-                            "plan_status": raw_card.get("plan_status"),
-                            "engine_health": engine_health,
-                            "data_status": data_status,
-                        },
-                    })
-                # 2026-10-11 修復(P2-7, 深度審計): 舊碼硬編碼 return signals, "2026-09-27", False，
-                #   使 latest_cards.json（實測為活路徑）永遠回報同一個掃描日且 is_stale 恆為 False
-                #   → 前端永遠看不到「快照已過期」。改由檔案 mtime 推導真實掃描日，並與下方 CSV
-                #   路徑採同一 previous_trading_day 新鮮度判準。
-                scan_date_iso = datetime.fromtimestamp(cards_file.stat().st_mtime).strftime("%Y-%m-%d")
+                with cards_file.open(encoding="utf-8") as stream:
+                    cards = json.load(stream)
+                if not isinstance(cards, list):
+                    raise ValueError("Invalid decision card list")
+                _ml_enhanced_available()
+                signals = [_card_signal(card) for card in cards]
+                now = market_now()
+                written = datetime.fromtimestamp(cards_file.stat().st_mtime, tz=now.tzinfo).date()
+                scan_date_iso = written.isoformat()
                 try:
-                    is_stale_cards = _date.fromisoformat(scan_date_iso) < previous_trading_day(_date.today())
+                    # A newly exported old observation is still old. Use the
+                    # oldest observation when a file contains several vintages.
+                    dates = [
+                        _date.fromisoformat(str(c["data_date"])[:10]) if c.get("data_date") else written
+                        for c in cards
+                    ] or [written]
+                    scan_date_iso = min(dates).isoformat()
+                    is_stale_cards = min(dates) < previous_trading_day(now.date()) or max(dates) > now.date()
                 except Exception as exc:
                     # 無法判定新鮮度時不得宣稱最新（fail closed：標成過期）。
                     is_stale_cards = True
@@ -190,15 +207,6 @@ def _load_latest_short_signals():
     if df is None or df.empty:
         return [], scan_date_iso, False
 
-    def _finite_float_or_none(val):
-        if val is None:
-            return None
-        try:
-            fv = float(val)
-            return fv if math.isfinite(fv) else None
-        except (TypeError, ValueError):
-            return None
-
     def _clean_str_or_empty(val):
         if val is None:
             return ""
@@ -226,24 +234,22 @@ def _load_latest_short_signals():
         else:
             direction_val = None
         fund_score = _finite_float_or_none(r.get("fund_score"))
-        if fund_score is None:
-            fund_score = _finite_float_or_none(r.get("score"))
         tech_score = _finite_float_or_none(r.get("tech_score"))
         conf_val = _finite_float_or_none(r.get("confidence"))
         conf_eff_val = _finite_float_or_none(r.get("confidence_effective"))
         if conf_eff_val is None:
             conf_eff_val = conf_val
         close_val = _finite_float_or_none(r.get("entry_price"))
-        tech_reason = _clean_str_or_empty(r.get("tech_reason")) or "多因子趨勢強勢"
+        tech_reason = _clean_str_or_empty(r.get("tech_reason"))
         val_pos = _clean_str_or_empty(r.get("valuation_position")) or None
         st_raw = _finite_float_or_none(r.get("supertrend_dir"))
         st_dir = int(st_raw) if st_raw is not None else None
         ml_raw = _finite_float_or_none(r.get("ml_enhanced"))
-        ml_enhanced = bool(ml_raw) if ml_raw is not None else False
+        ml_enhanced = bool(ml_raw) if ml_raw in (0, 1) else None
         signals.append({
             "stock_id": _clean_str_or_empty(r.get("stock_id")),
             "fund_score": fund_score,
-            "score": fund_score,
+            "score": _finite_float_or_none(r.get("score")),
             "confidence": conf_val,
             "confidence_effective": conf_eff_val,
             "direction": direction_val,
@@ -264,8 +270,8 @@ def _load_latest_short_signals():
     if scan_date_iso:
         try:
             scan_d = _date.fromisoformat(scan_date_iso)
-            latest_close = previous_trading_day(_date.today())
-            is_stale = scan_d < latest_close
+            today = market_today()
+            is_stale = not previous_trading_day(today) <= scan_d <= today
         except Exception as exc:
             _SIGNAL_CACHE_STATE["status"] = "STALE_CHECK_ERROR"
             _SIGNAL_CACHE_STATE["reason"] = f"{type(exc).__name__}: {exc}"
@@ -338,7 +344,7 @@ async def get_signals():
     signals, timed_out, scan_error = await asyncio.to_thread(_run_scan_with_timeout, 120)
     meta = {
         "source": "live",
-        "scan_date": datetime.now().strftime("%Y-%m-%d"),
+        "scan_date": market_today().isoformat(),
         "timed_out": timed_out,
         "scan_failed": bool(scan_error),
         "cache_state": dict(_SIGNAL_CACHE_STATE),

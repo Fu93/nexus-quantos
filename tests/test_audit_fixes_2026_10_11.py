@@ -386,19 +386,23 @@ def test_p2_db_query_strict_and_no_leak(monkeypatch, tmp_path):
 
 def test_p2_signals_scan_date_not_hardcoded(monkeypatch, tmp_path):
     """P2-7: legacy cards 分支的掃描日與 is_stale 必須由檔案 mtime 推導，不得硬編碼。"""
-    import os as _os
-    from datetime import datetime as _dt
-    import pytest
+    from datetime import datetime, timedelta, timezone
     import api.routers.signals as sig
-    empty = tmp_path / "daily_scan"
-    empty.mkdir()
-    monkeypatch.setattr(sig, "DAILY_SCAN_DIR", empty)
-    cards = sig.Path(sig.__file__).resolve().parent.parent.parent / "reports" / "latest_cards.json"
-    if not cards.exists():
-        pytest.skip("reports/latest_cards.json 不存在")
-    expected = _dt.fromtimestamp(_os.path.getmtime(cards)).strftime("%Y-%m-%d")
+
+    monkeypatch.setattr(sig, "DAILY_SCAN_DIR", tmp_path / "missing")
+    monkeypatch.setattr(sig, "RUNTIME_ROOT", tmp_path)
+    now = datetime(2026, 10, 12, 8, 30, tzinfo=timezone(timedelta(hours=8)))
+    monkeypatch.setattr(sig, "market_now", lambda: now)
+    cards = tmp_path / "reports/latest_cards.json"
+    cards.parent.mkdir()
+    cards.write_text('[{"code":"2330","decision_card":{"action":"觀望防守"}}]', encoding="utf-8")
+    # 16:15 UTC is already the next calendar day in Taipei.
+    stamp = datetime(2026, 10, 4, 16, 15, tzinfo=timezone.utc).timestamp()
+    os.utime(cards, (stamp, stamp))
     signals, scan_date, is_stale = sig._load_latest_short_signals()
-    assert scan_date == expected
+    assert scan_date == "2026-10-05"
+    assert signals[0]["direction"] == "NEUTRAL"
+    assert is_stale is True
     assert isinstance(is_stale, bool)
 
 

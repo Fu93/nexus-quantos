@@ -55,7 +55,7 @@ function SignalRow({
   // 優先使用後端正規化 direction ('LONG' | 'SHORT')；fallback 依生產掃描器語義 (+1=多, -1=空)
   const dirUpper = (sig.direction || '').toUpperCase();
   const direction =
-    dirUpper === 'LONG'
+    dirUpper === 'NEUTRAL' ? 'neutral' : dirUpper === 'LONG'
       ? 'long'
       : dirUpper === 'SHORT'
         ? 'short'
@@ -84,7 +84,7 @@ function SignalRow({
           : t('盤整', 'Range');
   const disp = formatTickerDisplay(sig.stock_id, isEn);
   const techReason = localizeTechReason(sig.tech_reason, isEn) || t('無特別型態', 'No special pattern');
-  const isML = details.ml_enhanced ? true : false;
+  const isML = details.ml_enhanced;
 
   return (
     <>
@@ -108,8 +108,10 @@ function SignalRow({
           <ValuationBadge val={sig.valuation_position} t={t} />
         </td>
         <td>
-          {direction === null ? (
-            <span className="badge" style={{ color: 'var(--text-dim)' }}>{t('未取得', 'N/A')}</span>
+          {direction === null || direction === 'neutral' ? (
+            <span className="badge" style={{ color: 'var(--text-dim)' }}>
+              {direction === 'neutral' ? t('中立', 'Neutral') : t('未取得', 'N/A')}
+            </span>
           ) : (
             <span className={`badge${direction === 'long' ? ' long' : ' short'}`}>
               {direction === 'long' ? t('多', 'L') : t('空', 'S')}
@@ -149,7 +151,7 @@ function SignalRow({
                 </div>
                 <div className="factor-row text-row">
                   <span className="factor-label">{t('模型引擎', 'Scoring Engine')}</span>
-                  <span className="factor-engine">{isML ? 'XGBoost ML Engine' : 'Static Rule Engine'}</span>
+                  <span className="factor-engine">{isML == null ? t('未取得', 'N/A') : isML ? 'XGBoost' : t('固定規則', 'Static rules')}</span>
                 </div>
               </div>
               <div className="waterfall">
@@ -251,6 +253,7 @@ export default function Signals() {
           const du = (s.direction || '').toUpperCase();
           if (du === 'LONG') return 1;
           if (du === 'SHORT') return -1;
+          if (du === 'NEUTRAL') return 0;
           return s.short ?? null;
         }
       }

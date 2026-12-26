@@ -113,3 +113,69 @@ class TestScanWorkerCapturesFailure:
         assert signals == []
         assert timed_out is True
         assert error is None
+
+
+@pytest.mark.parametrize(("action", "plan", "direction", "sign"), [
+    ("強勢共振買進 / 回踩積極做多", "ACTIVE", "LONG", 1),
+    ("反彈掛單做空", "ACTIVE", "SHORT", -1),
+    ("觀望防守 / 嚴防補跌", "", "NEUTRAL", 0),
+    ("等待站上做多", "", "NEUTRAL", 0),
+    ("做多", "暫緩掛單 (ON-HOLD)", "NEUTRAL", 0),
+    ("SHORT", "DEFENSIVE", "NEUTRAL", 0),
+    ("禁止放空", "", "NEUTRAL", 0),
+    ("UNKNOWN", "", None, None),
+    ("", "", None, None),
+])
+def test_legacy_cards_preserve_wait_and_missing_fields(action, plan, direction, sign):
+    import json
+    from api.routers.signals import _card_signal
+
+    row = _card_signal({
+        "code": "2330", "alpha_score": 91, "close": "nan",
+        "decision_card": {"action": action, "confidence": 0, "dimensions": [
+            {"name": "技術面", "score": 0}, {"name": "Valuation", "score": "NaN"},
+        ], "raw_data": {"plan_status": plan, "supertrend_dir": "nan"}},
+    })
+    assert row["direction"] == direction and row["short"] == sign
+    assert row["confidence"] == 0 and row["fund_score"] is None
+    assert row["score"] == 91 and row["valuation_position"] is None
+    assert row["signal_details"]["tech_score"] == 0
+    for key in ("supertrend_dir", "ml_enhanced", "close"):
+        assert row["signal_details"][key] is None
+    json.dumps(row, allow_nan=False)
+
+
+def test_card_vintage_survives_a_later_export(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime, timezone
+
+    monkeypatch.setattr(signals_module, "RUNTIME_ROOT", tmp_path)
+    monkeypatch.setattr(signals_module, "DAILY_SCAN_DIR", tmp_path / "scans")
+    monkeypatch.setattr(signals_module, "market_now", lambda: datetime(2026, 12, 18, tzinfo=timezone.utc))
+    monkeypatch.setattr(signals_module, "_ml_enhanced_available", lambda: True)
+    file = tmp_path / "reports/latest_cards.json"
+    file.parent.mkdir()
+    cards = [{"code": "2330", "data_date": "2026-11-11"}, {"code": "2317", "data_date": "2026-12-18"}]
+    file.write_text(json.dumps(cards), encoding="utf-8")
+    rows, day, stale = signals_module._load_latest_short_signals()
+    assert stale and day == "2026-11-11"
+    assert all(r["signal_details"]["ml_enhanced"] is None for r in rows)
+    assert all(r["confidence"] is None for r in rows)
+    cards[0]["data_date"] = "broken"
+    file.write_text(json.dumps(cards), encoding="utf-8")
+    assert signals_module._load_latest_short_signals()[2]
+    assert signals_module._SIGNAL_CACHE_STATE["status"] == "STALE_CHECK_ERROR"
+    file.write_text("{}", encoding="utf-8")
+    assert signals_module._load_latest_short_signals()[0] is None
+    assert signals_module._SIGNAL_CACHE_STATE["status"] == "CARDS_PARSE_ERROR"
+
+
+def test_no_default_bullish_reason_or_implicit_fundamental_score_in_csv(tmp_path, monkeypatch):
+    monkeypatch.setattr(signals_module, "DAILY_SCAN_DIR", tmp_path)
+    file = tmp_path / "daily_short_signals_20261218.csv"
+    file.write_text("stock_id,score,direction,short\n2330,88,NEUTRAL,0\n", encoding="utf-8")
+    rows, day, _ = signals_module._load_latest_short_signals()
+    row = rows[0]
+    assert day == "2026-12-18" and row["direction"] == "NEUTRAL"
+    assert row["fund_score"] is None and row["score"] == 88
+    assert not row["tech_reason"] and row["signal_details"]["ml_enhanced"] is None
