@@ -3,7 +3,7 @@
 core/data_provider.py
 全資產統一數據供應外觀 (Unified Data Provider Facade)
 ================================================================================
-本模組提供系統單一、強型別、具備執行期高命中率 LRU 快取之數據存取門面。
+本模組提供系統單一、強型別、具備執行期時效快取之數據存取門面。
 整合全台股與加密期貨所有數據源：
 1. 【K線行情】: 本地 tw_cache 優先讀取 + 智能 board (.TW/.TWO) 判定 + 降級官方/Yahoo 獲取
 2. 【籌碼數據】: 三大法人 (外資/投信/自營商) + 信用交易 (融資融券) + 券商分點
@@ -13,20 +13,21 @@ core/data_provider.py
 
 特點：
 - 嚴格採用 Context Manager (with open) 讀寫檔案，徹底消除 ResourceWarning。
-- 內建進程級字典與時間戳快取，提升密集回測與漏斗鑽探效能 5~10 倍。
+- 內建進程級字典與時間戳快取。
 """
 
 import os
 import sys
 import json
 import logging
+from copy import deepcopy
 import math
 import re
 import sqlite3
 import time
 import threading
-from datetime import datetime, date, timedelta
-from typing import Dict, Any, List, Optional, Tuple, Union
+from datetime import date
+from typing import Dict, Any, List, Optional, Tuple
 from dataclasses import dataclass, field
 
 _log = logging.getLogger(__name__)
@@ -66,6 +67,9 @@ class StockKlineData:
     raw_highs: List[float] = field(default_factory=list)
     raw_lows: List[float] = field(default_factory=list)
     adj_factors: List[float] = field(default_factory=list)
+    excluded_rows: int = 0
+    price_basis: str = "raw"
+    volume_basis: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -86,7 +90,10 @@ class StockKlineData:
             "raw_opens": self.raw_opens,
             "raw_highs": self.raw_highs,
             "raw_lows": self.raw_lows,
-            "adj_factors": self.adj_factors
+            "adj_factors": self.adj_factors,
+            "excluded_rows": self.excluded_rows,
+            "price_basis": self.price_basis,
+            "volume_basis": self.volume_basis,
         }
 
 
@@ -134,7 +141,7 @@ class UnifiedDataProvider:
     """
 
     # 進程內記憶體快取
-    _memory_cache: Dict[str, Any] = {}
+    _memory_cache: Dict[Any, Any] = {}
     _cache_ttl: Dict[str, float] = {}
     _name_map_cache: Optional[Dict[str, Any]] = None
 
@@ -167,7 +174,7 @@ class UnifiedDataProvider:
         data = cls._read_json_safe(p, default={})
         with cls._cache_lock:
             if cls._name_map_cache is None:
-                cls._name_map_cache = data
+                cls._name_map_cache = data if isinstance(data, dict) else {}
             return cls._name_map_cache
 
     @classmethod
@@ -180,8 +187,14 @@ class UnifiedDataProvider:
 
     @classmethod
     def get_latest_market_date(cls) -> str:
-        """取得台股全市場最新交易日（如 2330 權值龍頭之最新收盤日）"""
-        cache_key = "latest_market_date"
+        """Latest local traded session, bounded by the last completed market day."""
+        from core.data_router import _expected_latest_tw_bar_day
+
+        try:
+            expected = _expected_latest_tw_bar_day().isoformat()
+        except Exception:
+            expected = ""
+        cache_key = ("latest_market_date", TW_CACHE_DIR, expected)
         now = time.time()
         with cls._cache_lock:
             if cache_key in cls._memory_cache:
@@ -189,35 +202,45 @@ class UnifiedDataProvider:
                 if now < exp:
                     return res
 
-        # 優先查詢權值龍頭 2330 (台積電)
-        k_tsmc = cls.get_kline("2330", days=5)
-        if k_tsmc and k_tsmc.latest_date:
-            with cls._cache_lock:
-                cls._memory_cache[cache_key] = (k_tsmc.latest_date, now + 300.0)
-            return k_tsmc.latest_date
-
-        # 次之檢查 tw_cache 快取檔最新日期
+        latest = ""
         try:
-            if os.path.exists(TW_CACHE_DIR):
-                for f in os.listdir(TW_CACHE_DIR):
-                    if f.endswith("_TW.json") or f.endswith("_TWO.json"):
-                        data = cls._read_json_safe(os.path.join(TW_CACHE_DIR, f))
-                        if isinstance(data, dict) and data.get("dates"):
-                            d = data["dates"][-1]
-                            with cls._cache_lock:
-                                cls._memory_cache[cache_key] = (d, now + 300.0)
-                            return d
-        except Exception as e:
-            _log.warning("[data_provider] get_latest_market_date tw_cache 讀取失敗: %s", e)
+            from core.lakehouse_manager import LakehouseManager
 
-        # 快取完全不可用時不得把「今天」冒充成最新行情日期；
-        # 使用交易日曆給出應有的市場日，讓缺行情的標的在新鮮度閘門被拒絕。
-        try:
-            from core.data_router import _expected_latest_tw_bar_day
-            return _expected_latest_tw_bar_day().strftime("%Y-%m-%d")
+            mgr = LakehouseManager.get_instance()
+            if mgr.is_healthy():
+                records = mgr.query_sql(
+                    "SELECT MAX(date) FROM daily_bars WHERE board IN ('.TW', '.TWO') AND date <= ?",
+                    (expected or "9999-12-31",),
+                )
+                if records and records[0][0]:
+                    latest = records[0][0]
         except Exception as exc:
-            _log.warning("[data_provider] 決定最新台股市場日期失敗: %s", exc)
-            return ""
+            _log.warning("LAKEHOUSE_DATE_UNAVAILABLE type=%s", type(exc).__name__)
+        try:
+            if latest != expected or not latest:
+                files = sorted(os.listdir(TW_CACHE_DIR), key=lambda f: f != "2330_TW.json")
+                for filename in files:
+                    match = re.fullmatch(r"([A-Z0-9]{4,8})_(TWO?)\.json", filename)
+                    if not match:
+                        continue
+                    raw = cls._read_json_safe(os.path.join(TW_CACHE_DIR, filename))
+                    data = cls._validated_history(raw, match[1], "." + match[2])
+                    if data:
+                        latest = max(latest, next((d for d in reversed(data["dates"])
+                                                   if not expected or d <= expected), ""))
+                    if latest and latest == expected:
+                        break
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            _log.warning("LATEST_MARKET_DATE_UNAVAILABLE type=%s", type(exc).__name__)
+        if latest:
+            with cls._cache_lock:
+                cls._memory_cache[cache_key] = (latest, now + 300.0)
+            return latest
+
+        # The expected day is only a freshness boundary for an empty store.
+        return expected
 
     @staticmethod
     def _expected_latest_bar_date() -> str:
@@ -233,63 +256,115 @@ class UnifiedDataProvider:
             _log.warning("[data_provider] _expected_latest_bar_date 計算失敗: %s", e)
             return ""
 
+    @staticmethod
+    def _validated_history(raw, code, board):
+        """Keep columns in the same units, on the same board and observed dates."""
+        from core.data_router import DataSanitizer
+
+        if not isinstance(raw, dict) or raw.get("board", board) != board or raw.get("code", code) != code:
+            return None
+        split = raw.get("split") or {}
+        split_replay = (
+            FROZEN_DEMO and raw.get("price_basis") == "post_split_units" and isinstance(split, dict)
+            and split.get("symbol") == code and type(split.get("new_per_old")) is int
+            and split["new_per_old"] > 1
+        )
+        if raw.get("adjusted") or (raw.get("price_basis", "raw") != "raw" and not split_replay):
+            return None
+        if raw.get("volume_unit", "shares") != "shares":
+            return None
+        keys = ("dates", "o", "h", "l", "c", "v")
+        if not all(isinstance(raw.get(k), (list, tuple)) for k in keys):
+            return None
+        # A mixed adjusted/raw record must supply its full underlying track.
+        if any("raw_"+key in raw and raw["raw_"+key] != raw[key] for key in "ohlc"):
+            if not all(isinstance(raw.get("raw_"+k), (list, tuple)) for k in "ohlc"):
+                return None
+            raw = {**raw, **{key: raw["raw_"+key] for key in "ohlc"}}
+        columns = DataSanitizer.sanitize_ohlcv(*(raw[k] for k in keys))
+        if board != ".index" and 0 in columns[-1]:
+            keep = [i for i, size in enumerate(columns[-1]) if size]
+            columns = tuple([col[i] for i in keep] for col in columns)
+        if not columns[0]:
+            return None
+        obj = dict(zip(keys, columns, strict=True))
+        omitted = raw.get("excluded_rows", 0)
+        if type(omitted) is not int or omitted < 0:
+            return None
+        obj.update(board=board, price_basis=raw.get("price_basis", "raw"), split=split,
+                   volume_basis=raw.get("volume_basis"),
+                   excluded_rows=omitted + len(raw["dates"]) - len(columns[0]))
+        return obj
+
     @classmethod
     def _load_cached_kline(cls, code: str, boards_to_try: List[str]) -> Tuple[Optional[Dict[str, Any]], str]:
-        """依 DuckDB Parquet 湖倉與 tw_cache JSON 之最新日期擇優讀取"""
-        lake_kdata, lake_board = None, ".TW"
+        """Compare only validated candidates, using their last genuine session."""
+        candidates = []
+
+        def add(raw, board):
+            if board in boards_to_try:
+                valid = cls._validated_history(raw, code, board)
+                if valid:
+                    candidates.append((valid, board))
+
+        for board in boards_to_try:
+            path = os.path.join(TW_CACHE_DIR, f"{code}_{board.lstrip('.')}.json")
+            add(cls._read_json_safe(path), board)
         try:
             from core.lakehouse_manager import LakehouseManager
+
             mgr = LakehouseManager.get_instance()
             if mgr.is_healthy():
-                kdata = mgr.get_kline(code, days=500)
-                if kdata and kdata.get("c") and len(kdata["c"]) >= 10:
-                    lake_board = kdata.get("board", boards_to_try[0] if boards_to_try else ".TW")
-                    lake_kdata = kdata
-        except Exception as e:
-            _log.warning("[data_provider] _load_cached_kline lakehouse 讀取失敗 (%s): %s", code, e)
+                for board in boards_to_try:
+                    lake = mgr.get_kline(code + board, days=2**31 - 1)
+                    if isinstance(lake, dict) and lake.get("board") == board:
+                        add(lake, board)
+        except Exception as exc:
+            _log.warning("LAKEHOUSE_KLINE_UNAVAILABLE symbol=%s type=%s", code, type(exc).__name__)
 
-        cache_kdata, cache_board = None, ".TW"
-        for b in boards_to_try:
-            cf_path = os.path.join(TW_CACHE_DIR, f"{code}_{b.lstrip('.')}.json")
-            if os.path.exists(cf_path):
-                raw_data = cls._read_json_safe(cf_path)
-                if raw_data and raw_data.get("c") and len(raw_data["c"]) >= 10:
-                    cache_kdata = raw_data
-                    cache_board = b
-                    break
-
-        if lake_kdata and cache_kdata:
-            lake_d = (lake_kdata.get("dates") or [""])[-1]
-            cache_d = (cache_kdata.get("dates") or [""])[-1]
-            if cache_d > lake_d:
-                return cache_kdata, cache_board
-            return lake_kdata, lake_board
-        if lake_kdata:
-            return lake_kdata, lake_board
-        if cache_kdata:
-            return cache_kdata, cache_board
-        return None, ".TW"
+        if not candidates:
+            return None, ""
+        # An inferred venue does not override another explicit venue. At
+        # equal recency prefer the longer history and keep one source intact.
+        return max(candidates, key=lambda item: (item[0]["dates"][-1], len(item[0]["dates"])))
 
     @classmethod
-    def get_cached_close_series(cls, code: str, days: int = 250) -> Optional[Tuple[List[str], List[float]]]:
-        """唯讀取得本地快取的 (日期, 收盤) 序列 —— **絕不觸發網路補抓**。
-
-        2026-10-03 新增: 給 API 端點 (如 <PORT> 投組最佳化) 使用。與 ``get_kline`` 不同，
-        這裡不做過期補抓，因此可在請求路徑與測試中安全呼叫；回傳的資料一定來自
-        真實抓取後落地的快取。缺日期欄位或資料不足時回傳 None (呼叫端需誠實處理)。
-        """
+    def _history_request(cls, code: str):
+        """Resolve a stock or benchmark once for every history reader."""
+        if not isinstance(code, str):
+            return None
+        symbol = code.strip().upper()
+        if symbol in ("^TWII", "TWII", "^TWOII", "TWOII"):
+            return symbol.lstrip("^"), [".index"], symbol.lstrip("^")
+        match = re.fullmatch(r"([A-Z0-9]{4,8})(\.TWO?)?", symbol)
+        if not match:
+            return None
+        code, explicit = match.groups()
         meta = cls.get_name_map().get(code, {})
-        board = meta.get("board", "")
-        # 2026-10-11 修復(P1-1, 深度審計): 舊碼 `[board, ".TW", ".TWO"] if board else [".TW",".TWO"]`
-        #   允許跨板回退 → 同號不同公司(實測 11 組)的價格被張冠李戴。改為板別已知時僅讀該板。
-        if board in (".TW", ".TWO"):
-            boards = [board]
+        if not isinstance(meta, dict):
+            return None
+        board = meta.get("board")
+        if board in (".TW", ".TWO") and explicit and explicit != board:
+            return None
+        if explicit or board in (".TW", ".TWO"):
+            boards = [explicit or board]
         else:
             from core.board_registry import guess_board
             primary = guess_board(code)
             boards = [primary, ".TWO" if primary == ".TW" else ".TW"]
+        return code, boards, meta.get("name", code)
+
+    @classmethod
+    def get_cached_close_series(cls, code: str, days: int = 250) -> Optional[Tuple[List[str], List[float]]]:
+        """Read ordered, positive local closes without any network or secondary-board fallback."""
+        request = cls._history_request(code)
+        if not request or type(days) is not int or days < 1:
+            return None
+        explicit = "." in code
+        code, boards, _ = request
         raw, _used = cls._load_cached_kline(code, boards)
-        if not raw:
+        if not raw and not explicit and boards != [".index"]:
+            # The legacy close-only table has no exchange or index field.
             # 2026-10-17 (P0 對外 API 誠實性): 舊碼用不存在的 cls.DATA_DIR → 快取未命中即
             #   AttributeError。改回模組層級的真實資料目錄常數（與本檔其餘路徑一致）。
             db_path = os.path.join(DATA_DIR, "institutional.db")
@@ -323,7 +398,9 @@ class UnifiedDataProvider:
         out_c: List[float] = []
         for d, c in zip(dates, closes):
             try:
-                day = date.fromisoformat(str(d)[:10]).isoformat()
+                day = date.fromisoformat(d).isoformat()
+                if d != day:
+                    return None
                 fc = float(c)
             except (TypeError, ValueError, OverflowError):
                 return None
@@ -384,192 +461,77 @@ class UnifiedDataProvider:
 
     @classmethod
     def get_kline(cls, code: str, days: int = 250) -> Optional[StockKlineData]:
-        """
-        取得指定台股之標準 K 線行情資料：
-        1. 優先讀取本地 tw_cache 快取檔
-        2. 智能容錯匹配 .TW 或 .TWO
-        3. 本地快取落後「應有的最新交易日」時自動補抓 (2026-09-30 debug-deep10)
-        4. 本地缺失或補抓失敗則調用 tw_technical.fetch_ohlcv 降級抓取
-        """
-        cache_key = f"kline_{code}_{days}"
+        """Read a window of validated observations. Never carry a close across a hole."""
+        from core.data_router import DataRouter, _offline
+
+        request = cls._history_request(code)
+        if not request or type(days) is not int or days < 1:
+            return None
+        code, boards, stock_name = request
+        is_index = boards == [".index"]
+        offline = FROZEN_DEMO or _offline()
         now = time.time()
+        expected = cls._expected_latest_bar_date()
+        cache_key = ("kline", TW_CACHE_DIR, code, tuple(boards), days, offline, FROZEN_DEMO, expected)
         with cls._cache_lock:
             if cache_key in cls._memory_cache:
-                res, exp = cls._memory_cache[cache_key]
-                if now < exp:
-                    expected = cls._expected_latest_bar_date()
-                    last_attempt = cls._refresh_attempted.get(code)
-                    is_in_cooldown = last_attempt is not None and (now - last_attempt < cls._refresh_retry_cooldown)
-                    if not expected or not res.latest_date or res.latest_date >= expected or (res.is_stale and is_in_cooldown):
-                        return res
+                result, expires = cls._memory_cache[cache_key]
+                attempted = cls._refresh_attempted.get(code)
+                cooldown = attempted is not None and now - attempted < cls._refresh_retry_cooldown
+                if now < expires and (offline or not expected or result.latest_date == expected or cooldown):
+                    return deepcopy(result)
 
-        nmap = cls.get_name_map()
-        meta = nmap.get(code, {})
-        stock_name = meta.get("name", code)
-        board = meta.get("board", "")
+        def load_local():
+            candidate, venue = cls._load_cached_kline(code, boards)
+            if venue not in boards:
+                return None, ""
+            return cls._validated_history(candidate, code, venue), venue
 
-        # 決定嘗試之 board
-        # 2026-10-11 修復(P1-1, 深度審計): 舊碼在 name_map 無板別時無條件回退
-        #   [".TW", ".TWO"]，而同一組數字代號可能同時存在於上市與上櫃(實測 11 組)。
-        #   實測價差: 6147 216.0 vs 226.0 (+4.63%)、3081 3000 vs 2960、8299 2100 vs 2060
-        #   —— 這是「不同公司」的報價被當成同一檔。舊碼取第一個存在的檔案，
-        #   於是上櫃公司代號會靜默讀到上市同名代號的價格。
-        #   改為: 板別已知 → 僅用該板(禁跨板回退); 板別未知 → 以代號規則猜測為主板，
-        #   次板僅在「主板檔案不存在」時作為最後手段，且必定標記 is_stale/board_mismatch。
-        board_is_authoritative = board in (".TW", ".TWO")
-        if board_is_authoritative:
-            boards_to_try = [board]
-        else:
-            from core.board_registry import guess_board
-            primary_board = guess_board(code)
-            secondary_board = ".TWO" if primary_board == ".TW" else ".TW"
-            boards_to_try = [primary_board, secondary_board]
+        raw, used_board = load_local()
+        if raw and not offline and not is_index and expected and raw["dates"][-1] < expected:
+            if cls._refresh_stale_kline(code, used_board):
+                refreshed, venue = load_local()
+                if refreshed and refreshed["dates"][-1] >= raw["dates"][-1]:
+                    raw, used_board = refreshed, venue
 
-        raw_data, used_board = cls._load_cached_kline(code, boards_to_try)
-
-        if FROZEN_DEMO and not raw_data:
-            return None
-
-        # 跨板回退偵測: 板別已知卻由他板供資料，或未知板別而實際命中非主猜板 → 標記不一致
-        board_mismatch = False
-        if raw_data and used_board:
-            if board_is_authoritative:
-                board_mismatch = (used_board != board)
-            else:
-                board_mismatch = (used_board != boards_to_try[0])
-
-        # 2026-09-30 修復(debug-deep10): 過期快取自動保鮮 — 舊碼讀完 tw_cache 直接回傳,
-        #   零新鮮度判斷、零補抓。實測 472 檔快取有 341 檔停在 2~5 個交易日前, 消費端
-        #   (決策卡注水 / sector_engine / valuation_tracker) 靜默吃到舊價, 儀表板甚至
-        #   因「K線過舊」直接丟棄整張候選卡(6→5, 實測 2436 消失)。此處以與 DataRouter
-        #   一致的語義判準補抓一次並重讀; 補不到仍回舊資料(不變 None), 但標記 is_stale。
-        _exp_bar = cls._expected_latest_bar_date()
-        if not FROZEN_DEMO and raw_data and _exp_bar and (raw_data.get("dates") or [""])[-1] < _exp_bar:
-            fetch_board = board if board in (".TW", ".TWO") else used_board
-            if cls._refresh_stale_kline(code, fetch_board):
-                raw_data, used_board = cls._load_cached_kline(code, boards_to_try)
-
-        dates, o, h, l, c, v, raw_c = [], [], [], [], [], [], []
-
-        if raw_data:
-            dates = raw_data.get("dates", [])
-            c = raw_data.get("c", [])
-            o = raw_data.get("o", c[:])
-            h = raw_data.get("h", c[:])
-            l = raw_data.get("l", c[:])
-            v = raw_data.get("v", [0.0] * len(c))
-            raw_c = raw_data.get("raw_c", c[:])
-            is_cached = True
-        else:
-            # 降級：使用 tw_technical 即時拉取
-            try:
-                import tw_technical as ta
-                for b in boards_to_try:
-                    sym = code + b
-                    dates, o, h, l, c, v = ta.fetch_ohlcv(sym)
-                    if c and len(c) >= 10:
-                        used_board = b
-                        raw_c = c[:]
+        cached = raw is not None
+        if not raw and not offline:
+            for venue in boards:
+                try:
+                    ticker = "^"+code if is_index else code+venue
+                    fetched = DataRouter().get_ohlcv(ticker)
+                    series = dict(zip(("dates", "o", "h", "l", "c", "v"), fetched, strict=True))
+                    raw = cls._validated_history(series, code, venue)
+                    if raw:
+                        used_board = venue
                         break
-            except Exception as e:
-                _log.warning("[data_provider] tw_technical.fetch_ohlcv 降級抓取失敗 (%s): %s", code, e)
-            is_cached = False
-
-        min_required_bars = min(10, max(1, days))
-        if not c or len(c) < min_required_bars:
+                except Exception as exc:
+                    _log.warning("KLINE_SOURCE_UNAVAILABLE symbol=%s board=%s type=%s",
+                                 code, venue, type(exc).__name__)
+        if not raw:
             return None
 
-        # 2026-09-30 修復(debug-deep10): 快取裡只要有一格 null/髒值, 舊碼的
-        # float(x) 就讓整個 get_kline 拋 TypeError (未捕捉) → 該標的一條龍全滅
-        # (實測 3064 最後一根成交量為 null 就在掃描中爆掉)。缺值以同棒收盤價 /
-        # 0 補齊, 不讓單格髒值殺死整條序列。
-        def _f(val: Any, fallback: Any) -> float:
-            if val is None:
-                return float(fallback or 0.0)
-            try:
-                fv = float(val)
-            except (TypeError, ValueError):
-                return float(fallback or 0.0)
-            if fv != fv or fv in (float("inf"), float("-inf")):   # NaN / inf
-                return float(fallback or 0.0)
-            return fv
-
-        # 切片取近 N 日
-        if len(c) > days:
-            c = c[-days:]
-            o = o[-days:]
-            h = h[-days:]
-            l = l[-days:]
-            v = v[-days:]
-            dates = dates[-days:] if dates else []
-            raw_c = raw_c[-days:] if raw_c else c[:]
-
-        # 數值健全性防線：前向填充 (Forward-Fill) 內部缺失收盤價 (假日/流動性空缺, 屬合法)。
-        def _is_real_close(x: Any) -> bool:
-            try:
-                fv = float(x)
-            except (TypeError, ValueError):
-                return False
-            return fv == fv and fv > 0.0 and fv not in (float("inf"), float("-inf"))
-
-        clean_closes: List[float] = []
-        for i, val in enumerate(c):
-            fv = _f(val, clean_closes[-1] if clean_closes else 0.0)
-            if fv <= 0 and clean_closes:
-                fv = clean_closes[-1]
-            clean_closes.append(fv)
-
-        # 2026-10-09 修復(deep-audit H4): 頭/尾的缺失收盤必須誠實丟棄——
-        #   (1) 舊碼把末端 null 前向填充卻保留空資料當天的 date → 造出當天從未成交的假 bar;
-        #   (2) 開頭即 null 時 clean_closes 為空 → 回退 0.0, 序列頭出現真正的 0 價。
-        #   以「原始收盤是否為真實正值」定首尾邊界, 只對界內空缺做前向填充, 界外整根丟棄。
-        real_idx = [i for i, x in enumerate(c) if _is_real_close(x)]
-        if not real_idx:
-            return None  # 完全沒有真實收盤 → fail-honest, 不靜態捏造一條序列
-        lo, hi = real_idx[0], real_idx[-1]
-        clean_closes = clean_closes[lo:hi + 1]
-        if len(clean_closes) < min_required_bars:
-            return None  # 修剪後真實 bar 不足 → 誠實回資料不足
-
-        clean_opens: List[float] = []
-        clean_highs: List[float] = []
-        clean_lows: List[float] = []
-        # 2026-10-17 修復(獨立探針 probe_failclosed): 缺漏的 O/H/L 舊碼以「前一根收盤」
-        #   補值（prev_c），等於在序列中發明一個從未成交的價點，且與另一條清洗路徑口徑
-        #   不一致（DataSanitizer 已定案：O/H/L 缺失一律退化為「當根真實收盤」，見
-        #   core/data_router.py 不變量 5）。改為一律同棒收盤退化，兩路徑口徑對齊。
-        for j, ref_c in enumerate(clean_closes):
-            i = lo + j
-            clean_opens.append(_f(o[i] if i < len(o) else None, ref_c))
-            clean_highs.append(_f(h[i] if i < len(h) else None, max(ref_c, clean_opens[-1])))
-            clean_lows.append(_f(l[i] if i < len(l) else None, min(ref_c, clean_opens[-1])))
-
-        dates_t = dates[lo:hi + 1] if len(dates) >= hi + 1 else dates[:len(clean_closes)]
-        v_t = v[lo:hi + 1] if len(v) >= hi + 1 else v[:len(clean_closes)]
-        raw_c_t = raw_c[lo:hi + 1] if len(raw_c) >= hi + 1 else raw_c[:len(clean_closes)]
-
-        kline_obj = StockKlineData(
-            code=code,
-            name=stock_name,
-            board=used_board,
-            dates=dates_t,
-            opens=clean_opens,
-            highs=clean_highs,
-            lows=clean_lows,
-            closes=clean_closes,
-            volumes=[_f(x, 0.0) for x in v_t],
-            raw_closes=[_f(x, clean_closes[j] if j < len(clean_closes) else 0.0) for j, x in enumerate(raw_c_t)],
-            latest_close=clean_closes[-1] if clean_closes else 0.0,
-            latest_date=dates_t[-1] if dates_t else "",
-            is_cached=is_cached,
-            # 2026-10-11 (P1-1): 板別不一致(跨板回退命中)一律視為不可信，標記 is_stale，
-            # 讓消費端能區分「新鮮的同板資料」與「可能來自他公司代號的資料」。
-            is_stale=bool(board_mismatch or (_exp_bar and dates_t and dates_t[-1] < _exp_bar))
+        # A recorded zero can be meaningful for price-only indices. It is
+        # not a traded session for an individual stock or ETF.
+        if len(raw["dates"]) < min(10, days):
+            return None
+        dates, opens, highs, lows, closes, volumes = (
+            raw[key][-days:] for key in ("dates", "o", "h", "l", "c", "v")
         )
-
-        # 寫入記憶體快取 (快取 60 秒)
-        cls._memory_cache[cache_key] = (kline_obj, now + 60.0)
-        return kline_obj
+        result = StockKlineData(
+            code=code, name=stock_name, board=used_board, dates=dates, opens=opens, highs=highs,
+            lows=lows, closes=closes, volumes=volumes, raw_closes=closes.copy(),
+            raw_opens=opens.copy(), raw_highs=highs.copy(), raw_lows=lows.copy(),
+            latest_close=closes[-1], latest_date=dates[-1], is_cached=cached,
+            is_stale=bool(expected and dates[-1] != expected),
+            excluded_rows=raw["excluded_rows"],
+            price_basis=raw["price_basis"], volume_basis=raw["volume_basis"],
+        )
+        with cls._cache_lock:
+            if len(cls._memory_cache) >= 2048:
+                cls._memory_cache.pop(next(iter(cls._memory_cache)))
+            cls._memory_cache[cache_key] = (deepcopy(result), now + 60.0)
+        return result
 
     @classmethod
     def get_kline_data(cls, code: str, days: int = 250, auto_sync: bool = False) -> Optional[StockKlineData]:
@@ -590,7 +552,11 @@ class UnifiedDataProvider:
             "l": k.lows,
             "c": k.closes,
             "v": k.volumes,
-            "raw_c": k.raw_closes
+            "raw_c": k.raw_closes,
+            "board": k.board,
+            "price_basis": k.price_basis,
+            "volume_basis": k.volume_basis,
+            "excluded_rows": k.excluded_rows,
         }
 
     @classmethod
