@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { Link, MemoryRouter } from 'react-router-dom';
 import * as sch from '../api/schemas';
 import { api } from '../api/client';
 import {
@@ -330,6 +330,28 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
       expect(screen.getByText(/No Historical OHLCV Data/i)).toBeTruthy();
     });
     expect(chartContainer.textContent || '').not.toMatch(/[\u4e00-\u9fff]/);
+  });
+
+  it('follows an in-page chart navigation and discards a late response for the old symbol', async () => {
+    let resolveOld!: (value: Awaited<ReturnType<typeof api.chartMeta>>) => void;
+    const pending = new Promise<Awaited<ReturnType<typeof api.chartMeta>>>((resolve) => { resolveOld = resolve; });
+    const generation = '14883552bdbf44699d8d1b2026b70330';
+    vi.mocked(api.chartMeta).mockResolvedValueOnce(pending).mockResolvedValueOnce({
+      status: 'OK', available: true, code: '2603', days: 120, dark: true, html_available: true, generation,
+    });
+    vi.mocked(api.fetchChartBlob).mockClear();
+    renderEn(<><Link to="/charts?symbol=2603">Other ticker</Link><ChartStudio /></>);
+    await waitFor(() => expect(api.chartMeta).toHaveBeenLastCalledWith('2330', 120, expect.any(Boolean), false, 'en'));
+    fireEvent.click(screen.getByText('Other ticker'));
+    await waitFor(() => expect(api.fetchChartBlob).toHaveBeenCalledTimes(2));
+    for (const format of ['png', 'html']) {
+      expect(api.fetchChartBlob).toHaveBeenCalledWith(expect.stringContaining(`format=${format}&generation=${generation}`));
+    }
+    expect(screen.getByDisplayValue('2603')).toBeTruthy();
+    await act(async () => resolveOld({ status: 'OK', available: true, code: '2330', days: 120, dark: true }));
+    expect(api.fetchChartBlob).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Redraw' }));
+    await waitFor(() => expect(api.chartMeta).toHaveBeenLastCalledWith('2603', 120, expect.any(Boolean), true, 'en'));
   });
 
   it('surfaces bilingual 401 ApiTokenModal when quantos:auth-required fires', async () => {

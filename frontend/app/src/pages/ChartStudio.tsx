@@ -20,10 +20,6 @@ const PRESET_TICKERS = [
 
 const LOOKBACK_OPTIONS = [90, 120, 180, 260] as const;
 
-/**
- * Edge-to-Edge Cardless 2K Quantitative Chart Studio.
- * Single 46px toolbar + compact quick-pick strip + full-bleed 3-panel 2K canvas (no box-in-box).
- */
 export default function ChartStudio() {
   const { data } = useData();
   const { demoMode } = useTrustState();
@@ -31,20 +27,25 @@ export default function ChartStudio() {
   const { theme } = useTheme();
   const { lang, t } = useLocale();
   const [searchParams, setSearchParams] = useSearchParams();
-  const initialSym = (searchParams.get('symbol') || '2330').trim().split(/\s+/)[0] || '2330';
-
-  const [inputCode, setInputCode] = useState(initialSym);
-  const [activeCode, setActiveCode] = useState(initialSym);
+  // The palette can navigate from one chart to another without remounting this page.
+  const activeCode = (searchParams.get('symbol') || '').trim().split(/\s+/)[0].toUpperCase() || '2330';
+  const [inputCode, setInputCode] = useState(activeCode);
+  useEffect(() => setInputCode(activeCode), [activeCode]);
+  const entered = inputCode.trim().split(/\s+/)[0].toUpperCase();
   const [days, setDays] = useState<number>(120);
   const [dark, setDark] = useState<boolean>(theme !== 'light');
-  const [track, setTrack] = useState<'PNG' | 'HTML'>('PNG');
+  const [track, setTrack] = useState<'PNG' | 'HTML'>(() =>
+    window.matchMedia?.('(max-width: 780px)').matches ? 'HTML' : 'PNG',
+  );
 
   const [loading, setLoading] = useState<boolean>(false);
   const [meta, setMeta] = useState<ChartMetaResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [pngUrl, setPngUrl] = useState<string | null>(null);
   const [htmlUrl, setHtmlUrl] = useState<string | null>(null);
-  const [lightboxOpen, setLightboxOpen] = useState<boolean>(false);
+  const preview = useRef<HTMLDialogElement>(null);
+  const viewport = useRef<HTMLDivElement>(null);
+  const [fit, setFit] = useState(false);
 
   const blobRefs = useRef<{ png: string | null; html: string | null }>({ png: null, html: null });
 
@@ -62,15 +63,6 @@ export default function ChartStudio() {
   useEffect(() => {
     return () => revokeBlobs();
   }, [revokeBlobs]);
-
-  useEffect(() => {
-    if (!lightboxOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setLightboxOpen(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [lightboxOpen]);
 
   const quickPickChips = useMemo(() => {
     const presetEnMap = new Map(PRESET_TICKERS.map((p) => [p.code, t(p.zh, p.en)]));
@@ -98,6 +90,7 @@ export default function ChartStudio() {
       if (!clean) return;
 
       const request = ++renderRequest.current;
+      preview.current?.close();
       setLoading(true);
       setErrorMsg(null);
       setMeta(null);
@@ -172,10 +165,26 @@ export default function ChartStudio() {
     const clean = sym.trim().split(/\s+/)[0].toUpperCase();
     if (!clean) return;
     setInputCode(clean);
-    setActiveCode(clean);
+    if (clean === activeCode) {
+      void renderChart(activeCode, days, dark, true);
+      return;
+    }
     const next = new URLSearchParams(searchParams);
     next.set('symbol', clean);
     setSearchParams(next, { replace: true });
+  };
+
+  const inspectImage = () => {
+    setFit(false);
+    preview.current?.showModal();
+    // The latest candles are at the right of the first panel.
+    requestAnimationFrame(() => {
+      const area = viewport.current;
+      if (!area) return;
+      area.scrollLeft = area.scrollWidth - area.clientWidth;
+      area.scrollTop = Math.max(0, area.scrollHeight * 0.3 - area.clientHeight / 2);
+      area.focus({ preventScroll: true });
+    });
   };
 
   const handleDownloadPng = () => {
@@ -212,13 +221,12 @@ export default function ChartStudio() {
         {t('2K 機構級量化生圖工作坊', '2K Quantitative Chart Studio')}
       </h1>
 
-      {/* 1. Single-Row 46px Edge-to-Edge Studio Toolbar (One Primary CTA, Zero Box-in-Box) */}
-      <div className="studio-toolbar" role="toolbar" aria-label={t('圖表引擎控制列', 'Chart Engine Controls')}>
+      <div className="studio-toolbar" role="group" aria-label={t('圖表控制列', 'Chart controls')}>
         <form
-          className="studio-group"
+          className="studio-group studio-query"
           onSubmit={(e) => {
             e.preventDefault();
-            handleSelectSymbol(inputCode);
+            if (!loading) handleSelectSymbol(inputCode);
           }}
         >
           <input
@@ -228,11 +236,23 @@ export default function ChartStudio() {
             value={inputCode}
             onChange={(e) => setInputCode(e.target.value)}
             aria-label={t('輸入股票或指數代碼', 'Enter ticker symbol')}
+            autoComplete="off"
+            spellCheck={false}
           />
-          <button type="submit" className="btn-primary" disabled={loading}>
-            {loading ? t('渲染中...', 'Rendering...') : t('產出圖表', 'Render')}
+          <button type="submit" className="btn-primary" disabled={loading || !entered}>
+            {loading ? t('繪製中…', 'Rendering…') : entered === activeCode
+              ? t('重繪', 'Redraw') : t('查詢', 'Render')}
           </button>
-
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={loading}
+            onClick={() => setDark((v) => !v)}
+          >
+            {dark ? t('PNG 深色', 'Dark PNG') : t('PNG 淺色', 'Light PNG')}
+          </button>
+        </form>
+        <div className="studio-group studio-modes">
           <div className="segmented-ctrl" role="group" aria-label={t('回看區間', 'Lookback Window')}>
             {LOOKBACK_OPTIONS.map((d) => (
               <button
@@ -247,35 +267,14 @@ export default function ChartStudio() {
               </button>
             ))}
           </div>
-
-          <button
-            type="button"
-            className="btn-secondary"
-            disabled={loading}
-            onClick={() => setDark((v) => !v)}
-          >
-            {dark ? t('底稿：深色', 'Canvas: Dark') : t('底稿：淺色', 'Canvas: Light')}
-          </button>
-
-          <button
-            type="button"
-            className="btn-secondary"
-            disabled={loading}
-            onClick={() => renderChart(activeCode, days, dark, true)}
-          >
-            {t('重繪', 'Redraw')}
-          </button>
-        </form>
-
-        <div className="studio-group">
-          <div className="segmented-ctrl" role="group" aria-label={t('輸出軌道', 'Chart Track')}>
+          <div className="segmented-ctrl" role="group" aria-label={t('圖表模式', 'Chart Track')}>
             <button
               type="button"
               className={`seg-btn${track === 'PNG' ? ' active' : ''}`}
               aria-pressed={track === 'PNG'}
               onClick={() => setTrack('PNG')}
             >
-              {t('2K 實體圖', '2K PNG')}
+              2K PNG
             </button>
             <button
               type="button"
@@ -284,29 +283,29 @@ export default function ChartStudio() {
               onClick={() => setTrack('HTML')}
               disabled={!htmlUrl && !loading}
             >
-              {t('互動 HTML5', 'Interactive')}
+              {t('互動圖', 'Interactive')}
             </button>
           </div>
-
+        </div>
+        <div className="studio-group studio-exports">
           {pngUrl && (
             <button type="button" className="btn-secondary" onClick={handleDownloadPng}>
-              {t('匯出 PNG', 'PNG')}
+              {t('下載 PNG', 'Save PNG')}
             </button>
           )}
           {htmlUrl && (
             <button type="button" className="btn-secondary" onClick={handleDownloadHtml}>
-              {t('匯出 HTML', 'HTML')}
+              {t('下載 HTML', 'Save HTML')}
             </button>
           )}
           {(pngUrl || htmlUrl) && (
             <button type="button" className="btn-secondary" onClick={handleOpenNewTab}>
-              {t('全螢幕', 'Fullscreen')}
+              {t('新分頁', 'Open tab')} <span aria-hidden="true">↗</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* 2. Compact 32px Quick Pick Strip (Unified Brand Accent) */}
       <div className="studio-quickbar" role="group" aria-label={t('快速切換標的', 'Quick Pick Symbols')}>
         <span className="studio-quick-label">{t('快速選股', 'PRESETS')}</span>
         {quickPickChips.map((item) => (
@@ -325,20 +324,20 @@ export default function ChartStudio() {
         ))}
       </div>
 
-      {/* 3. Full-Bleed Edge-to-Edge 2K Canvas (All 3 Panels Visible Above Fold) */}
-      <div className={`studio-canvas${!dark ? ' is-light-canvas' : ''}`}>
+      <div className={`studio-canvas${!dark && track === 'PNG' ? ' is-light-canvas' : ''}`}
+        aria-busy={loading} aria-live="polite">
         {loading ? (
           <div style={{ padding: '72px 24px', textAlign: 'center', color: 'var(--text-mid)' }}>
             <div className="mono" style={{ fontSize: '0.88rem', fontWeight: 600, marginBottom: 8, color: 'var(--text-bright)' }}>
               {t(
-                `[RENDERING] UnifiedAssetEngine 決策分析與 2K 三面板繪製 (${activeCode} · ${days}D)...`,
-                `[RENDERING] UnifiedAssetEngine analysis & 2K 3-panel render (${activeCode} · ${days}D)...`,
+                `正在繪製 ${activeCode} 最近 ${days} 個交易日的走勢…`,
+                `Preparing ${activeCode} · last ${days} sessions…`,
               )}
             </div>
             <div style={{ fontSize: '0.78rem', color: 'var(--text-dim)' }}>
               {t(
-                '主圖 K 線 + MA20/60/120 + SMC FVG + PE 估值河流 + Volume Profile POC + 五重共振計畫 + MACD/RSI',
-                'Candlesticks + MA20/60/120 + SMC FVG + PE Valuation River + Volume Profile POC + Risk-Bounded Plan + MACD/RSI',
+                '圖表就緒後可下載 PNG 或離線互動版。',
+                'You can save both the PNG and the offline interactive chart.',
               )}
             </div>
           </div>
@@ -380,17 +379,16 @@ export default function ChartStudio() {
             className="studio-iframe"
           />
         ) : pngUrl ? (
-          <img
-            src={pngUrl}
-            alt={`${activeCode} 2K Institutional Quant Chart`}
-            onClick={() => setLightboxOpen(true)}
-            title={t('點擊放大檢視 2K 原生解析度', 'Click to inspect native 2K resolution')}
-            className="studio-img"
-          />
+          <button type="button" className="studio-zoom"
+            aria-label={t('檢視原始大小', 'Inspect at actual size')}
+            aria-haspopup="dialog" onClick={inspectImage}>
+            <img src={pngUrl} alt={t(`${activeCode} 日線圖`, `${activeCode} daily chart`)}
+              title={t('點擊放大檢視 2K 原生解析度', 'Click to inspect native 2K resolution')}
+              className="studio-img" />
+          </button>
         ) : null}
       </div>
 
-      {/* 4. Crisp 28px Spec Footer */}
       <div className="studio-specbar">
         <span>
           {meta?.available
@@ -406,51 +404,31 @@ export default function ChartStudio() {
         </span>
       </div>
 
-      {lightboxOpen && pngUrl && (
-        <div
-          onClick={() => setLightboxOpen(false)}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 9999,
-            background: 'rgba(7, 9, 11, 0.95)',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 16,
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              width: '100%',
-              maxWidth: 1680,
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              marginBottom: 10,
-            }}
-          >
-            <span className="mono" style={{ color: '#f2f3f5', fontWeight: 600, fontSize: '0.8rem' }}>
-              {activeCode} · {meta?.width ?? '--'}×{meta?.height ?? '--'} px · {days}D
-            </span>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button type="button" className="btn-primary" onClick={handleDownloadPng}>
-                {t('下載 2K PNG 原圖', 'Download 2K PNG')}
+      {pngUrl && (
+        <dialog ref={preview} className="studio-preview" aria-labelledby="preview-title"
+          onClick={(event) => { if (event.target === event.currentTarget) preview.current?.close(); }}>
+          <header>
+            <strong className="mono" id="preview-title">
+              {activeCode} · {meta?.width}×{meta?.height} px · {meta?.bars ?? days}D
+            </strong>
+            <div className="studio-group">
+              <button type="button" className="btn-secondary" onClick={() => setFit(!fit)}>
+                {fit ? t('原始大小', 'Actual size') : t('符合視窗', 'Fit window')}
               </button>
-              <button type="button" className="btn-secondary" onClick={() => setLightboxOpen(false)}>
+              <button type="button" className="btn-secondary" onClick={handleDownloadPng}>
+                {t('下載 PNG', 'Save PNG')}
+              </button>
+              <button type="button" className="btn-primary" onClick={() => preview.current?.close()}>
                 {t('關閉', 'Close')}
               </button>
             </div>
+          </header>
+          <div ref={viewport} className={`studio-viewport${fit ? ' is-fit' : ''}`} role="region"
+            aria-label={t('可捲動的原始圖表', 'Scrollable chart')} tabIndex={0}>
+            <img src={pngUrl} alt={t(`${activeCode} 原始圖表`, `${activeCode} full resolution`)}
+              width={meta?.width ?? undefined} height={meta?.height ?? undefined} />
           </div>
-          <img
-            src={pngUrl}
-            alt={`${activeCode} Fullscreen 2K Chart`}
-            onClick={(e) => e.stopPropagation()}
-            style={{ maxWidth: '96vw', maxHeight: '88vh', objectFit: 'contain' }}
-          />
-        </div>
+        </dialog>
       )}
     </div>
   );
