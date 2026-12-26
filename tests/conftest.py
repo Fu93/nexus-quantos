@@ -13,6 +13,13 @@ from urllib.request import urlopen
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def offline_reports(request, monkeypatch):
+    """Avoid spawning automatic report downloads in offline test runs."""
+    if request.node.get_closest_marker("live_data") is None:
+        monkeypatch.setenv("QUANTOS_OFFLINE", "1")
+
+
 @pytest.fixture(scope="module")
 def paper_origin(tmp_path_factory):
     """One isolated server per test module. No production files or inherited accounts."""

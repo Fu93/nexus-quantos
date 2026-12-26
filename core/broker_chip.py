@@ -17,6 +17,7 @@ from typing import Dict, Any, List, Optional
 from dataclasses import dataclass, field
 
 from core.db_helper import get_db_connection, db_session
+from core.paths import DATA_DIR, FROZEN_DEMO
 
 # 台灣知名主力大戶與派系旗艦字典 (含精準主體 prefix、專屬後綴 suffix、主力類型與戰術風格)
 INSTITUTIONAL_WHALE_DIRECTORY = {
@@ -204,6 +205,8 @@ class InstitutionalDataManager:
 
     def _sync_market_if_needed(self, blocking: bool = False):
         """若快取尚無近期交易日資料，向交易所同步最新日報 (預設非阻塞背景執行，不卡頓查詢)"""
+        if FROZEN_DEMO or os.getenv("QUANTOS_OFFLINE") == "1":
+            return
         now = time.monotonic()
         if (now - InstitutionalDataManager._last_sync_ts) < InstitutionalDataManager._SYNC_MIN_INTERVAL:
             return
@@ -521,7 +524,7 @@ class InstitutionalDataManager:
 
 class BrokerChipEngine:
     def __init__(self, data_dir: Optional[str] = None):
-        self.data_dir = data_dir or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+        self.data_dir = data_dir or os.fspath(DATA_DIR)
         db_path = os.path.join(self.data_dir, "market_data.db")
         self.inst_mgr = InstitutionalDataManager(db_path)
         from .broker_branch_pipeline import BrokerBranchPipeline

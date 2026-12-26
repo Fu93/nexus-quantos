@@ -115,6 +115,7 @@ python_functions = ["test_*"]
 filterwarnings = [
     # SQLite finalizers can run much later than the test that opened the handle.
     "error:unclosed database:ResourceWarning",
+    "error::pytest.PytestUnhandledThreadExceptionWarning",
     "error:Exception ignored in.*sqlite3.Connection:pytest.PytestUnraisableExceptionWarning",
 ]
 markers = [

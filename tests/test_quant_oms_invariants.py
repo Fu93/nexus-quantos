@@ -355,10 +355,19 @@ def test_terminal_chip_service_get_omni_intelligence_profile_with_price(monkeypa
     Quant Invariant 5: get_omni_intelligence_profile with explicit current_price must not raise UnboundLocalError.
     """
     import core.data_router as dr
+    import core.broker_chip as chips
     monkeypatch.setattr(dr, "TW_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(chips, "DATA_DIR", tmp_path)
+    monkeypatch.delenv("QUANTOS_OFFLINE", raising=False)
+    monkeypatch.setattr(chips, "FROZEN_DEMO", True)
+    from types import SimpleNamespace
+    monkeypatch.setattr(chips, "threading", SimpleNamespace(
+        Thread=lambda *a, **kw: pytest.fail("Unexpected institutional background sync"),
+    ))
     from api.services.terminal_chip_service import TerminalChipService
     res = TerminalChipService.get_omni_intelligence_profile("2330", current_price=1000.0)
-    assert res is not None
+    assert res["status"] in ("DATA_UNAVAILABLE", "SUCCESS")
+    assert res["symbol"] == "2330" and "dimension_scores" in res
 
 
 def test_missing_trade_cache_resolves_via_datarouter(monkeypatch, tmp_path):
