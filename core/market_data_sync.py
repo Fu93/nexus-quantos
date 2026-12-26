@@ -1214,15 +1214,15 @@ class MarketDataSync:
                 revenue = _clean_num(r.get("營業收入-當月營收"))
                 if not code or not ym or revenue is None:
                     continue
-                if revenue > 10000.0:
-                    revenue = round(revenue / 1000.0, 2)
+                # MOPS t187ap05 reports NT$ thousands for every issuer. SQLite
+                # and revenue_monthly.json use millions, including small issuers.
+                revenue = revenue / 1000.0
                 mom = _clean_num(r.get("營業收入-上月比較增減(%)"))
                 yoy = _clean_num(r.get("營業收入-去年同月增減(%)"))
                 if yoy is None:
                     last_y = _clean_num(r.get("營業收入-去年當月營收"))
-                    if last_y and last_y > 10000.0:
-                        last_y = last_y / 1000.0
-                    yoy = ((revenue / last_y - 1.0) * 100.0) if last_y else None
+                    if last_y is not None and last_y > 0:
+                        yoy = (revenue / (last_y / 1000.0) - 1.0) * 100.0
                 rows.append({"code": code, "ym": ym, "revenue": revenue,
                              "mom": mom, "yoy": yoy})
                 if is_tpex:
@@ -1269,7 +1269,7 @@ class MarketDataSync:
             series = db.get(r["code"])
             if not isinstance(series, list):
                 series = []
-            item = {"ym": r["ym"], "revenue": round(r["revenue"], 2)}
+            item = {"ym": r["ym"], "revenue": round(r["revenue"], 3)}
             if r["mom"] is not None:
                 item["mom"] = round(r["mom"], 2)
             if r["yoy"] is not None:

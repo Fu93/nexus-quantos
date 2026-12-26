@@ -2258,7 +2258,7 @@
           <button class="btn-tab" id="btnTabArb" onclick="switchTile3Tab('ARB')">&lt;ARB&gt; 宏觀套利</button>
           <button class="btn-tab" id="btnTabDeriv" onclick="switchTile3Tab('DERIV')">&lt;DERIV&gt; 選擇權</button>
           <button class="btn-tab" id="btnTabCb" onclick="switchTile3Tab('CB')">&lt;CB&gt; 可轉債</button>
-          <button class="btn-tab" id="btnTabAnr" onclick="switchTile3Tab('ANR')">&lt;ANR&gt; 法人共識</button>
+          <button class="btn-tab" id="btnTabAnr" onclick="switchTile3Tab('ANR')">&lt;ANR&gt; 營收模型</button>
           <button class="btn-tab" id="btnTabMops" onclick="switchTile3Tab('MOPS')">&lt;MOPS&gt; 重大訊息</button>
         </div>
         <div class="tile-actions-pin">
@@ -2361,10 +2361,10 @@
         <div id="panelRevView">
           <div style="display:flex; justify-content:space-between; margin-bottom:8px; font-size:11px;">
             <div>
-              <span class="tag-foreign">[PIT 法定合規]</span> 次月 10 日嚴格截斷，杜絕未來資訊洩漏
+              <span class="tag-foreign">[公告月份截點]</span> 模型採次月 10 日作為可用日
             </div>
             <div>
-              PEAD 漂移動能: <span id="peadStatusBadge" class="tag-whale">--</span>
+              營收動能 <span id="peadStatusBadge" class="tag-whale">--</span>
             </div>
           </div>
           <div id="revStatusBanner" class="alert-banner" style="display:none; margin-bottom:6px; font-size:11px;"></div>
@@ -2372,15 +2372,15 @@
             <thead>
               <tr>
                 <th>年月</th>
-                <th>當月營收 (億元)</th>
+                <th>營收 (百萬元)</th>
                 <th>月增率 (MoM %)</th>
                 <th>年增率 (YoY %)</th>
-                <th>3個月移動平均</th>
-                <th>季節性 Z-Score</th>
+                <th>3 個月平均 (百萬元)</th>
+                <th>營收 Z-Score</th>
               </tr>
             </thead>
             <tbody id="revTableBody">
-              <tr><td colspan="6" style="text-align:center;color:var(--text-muted);">載入無偏營收序列中...</td></tr>
+              <tr><td colspan="6" style="text-align:center;color:var(--text-muted);">載入月營收…</td></tr>
             </tbody>
           </table>
         </div>
@@ -2840,34 +2840,34 @@
           <div style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr; gap:8px; margin-bottom:10px;">
             <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--amber-terminal);">
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">法人共識綜合評等</span>
-                <span id="anrRatingBadge" class="tag-whale">BUY</span>
+                <span style="color:var(--text-muted); font-size:10px;">營收模型比較</span>
+                <span id="anrRatingBadge" class="tag-foreign">—</span>
               </div>
               <div style="font-size:14px; font-weight:700; color:var(--amber-terminal);" id="anrRatingText">
                 --
               </div>
               <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                覆蓋狀況: <span id="anrCoverageText" style="color:#fff; font-weight:600;">正式法人追蹤</span>
+                覆蓋狀況: <span id="anrCoverageText" style="color:#fff; font-weight:600;">—</span>
               </div>
             </div>
 
             <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--cyan-terminal);">
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">前瞻目標價中位數</span>
+                <span style="color:var(--text-muted); font-size:10px;">模型基準估值</span>
                 <span id="anrUpsideBadge" class="tag-scalper">--%</span>
               </div>
               <div style="font-size:14px; font-weight:700; color:var(--cyan-terminal);" id="anrTargetMedian">
                 -- 元
               </div>
               <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                目標區間: <span id="anrTargetRange" style="color:#fff; font-weight:600;">-- ~ -- 元</span>
+                情境區間 <span id="anrTargetRange" style="color:#fff; font-weight:600;">-- ~ -- 元</span>
               </div>
             </div>
 
             <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--tw-bull-red);">
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">盈餘意外預期差 (SURP)</span>
-                <span id="anrSurpCategory" class="tag-foreign">BEAT</span>
+                <span style="color:var(--text-muted); font-size:10px;">營收預期差 (SURP)</span>
+                <span id="anrSurpCategory" class="tag-foreign">—</span>
               </div>
               <div style="font-size:14px; font-weight:700; color:var(--tw-bull-red);" id="anrSurpPct">
                 --%
@@ -2879,8 +2879,8 @@
 
             <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--tw-bear-green);">
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">前瞻預估 EPS / 成長</span>
-                <span id="anrForwardEpsTag" class="tag-whale">FY+1</span>
+                <span style="color:var(--text-muted); font-size:10px;">情境 EPS / 營收年增率</span>
+                <span id="anrForwardEpsTag" class="tag-foreign">SCENARIO</span>
               </div>
               <div style="font-size:14px; font-weight:700; color:var(--tw-bear-green);" id="anrForwardEps">
                 -- 元
@@ -2893,7 +2893,7 @@
 
           <!-- Analyst Narrative Commentary Card -->
           <div style="background:#111726; border:1px solid #1e293b; border-left:3px solid var(--cyan-terminal); padding:8px 12px; margin-bottom:10px; font-size:11px; line-height:1.6;" id="anrNarrativeBox">
-            載入法人共識評價報告中...
+            載入營收模型…
           </div>
 
           <!-- Valuation Bands Matrix Table -->
@@ -2904,7 +2904,7 @@
                 <th>預估前瞻本益比倍數</th>
                 <th>目標價位 (TWD)</th>
                 <th>相較現價潛在上行/下行</th>
-                <th>機構投資論點摘要</th>
+                <th>模型假設</th>
               </tr>
             </thead>
             <tbody id="anrValuationTableBody">
@@ -5989,7 +5989,7 @@
         updateBreadcrumb(currentSymbol, "CB", "CONVERTIBLE BOND ARBITRAGE DESK");
       } else if (tab === "ANR") {
         loadAnalystConsensusData(currentSymbol);
-        updateBreadcrumb(currentSymbol, "ANR", "ANALYST CONSENSUS & SURPRISE RADAR");
+        updateBreadcrumb(currentSymbol, "ANR", "REVENUE EXPECTATIONS & SCENARIOS");
       } else if (tab === "MOPS") {
         loadMopsData(currentSymbol);
         updateBreadcrumb(currentSymbol, "MOPS", "TAIWAN MOPS REALTIME FILINGS & NEWS");
@@ -6705,7 +6705,7 @@
         "costDecayedVwap", "costDevPct", "costResonanceRange", "costTrustRadar", "costMagnetPull"],
       fa: ["faQuarterBadge", "faPitEps", "faTtmEps", "faFairValue", "faMarginSafety"],
       chain: ["chainStockTitle", "chainTierBadge", "chainMoatBadge", "chainNodeDetail", "chainPipelineText"],
-      anr: ["anrRatingText", "anrCoverageText", "anrUpsideBadge", "anrTargetMedian",
+      anr: ["anrRatingBadge", "anrRatingText", "anrCoverageText", "anrUpsideBadge", "anrTargetMedian",
         "anrTargetRange", "anrSurpCategory", "anrSurpPct", "anrSurpScore", "anrForwardEps",
         "anrYoyReported", "anrNarrativeBox"],
       vpin: ["vpinRegimeBadge", "vpinValue", "vpinBucketStatus", "ofiFlowBadge", "ofiLatestValue",
@@ -6746,7 +6746,7 @@
       fa: { id: "riverTableBody", colspan: 4, message: deskText("-- 無河流圖估值資料 (API 未回傳) --") },
       tdcc: { id: "tdccTableBody", colspan: 6, message: deskText("-- TDCC 資料不可用 --") },
       chain: { id: "chainPeersTableBody", colspan: 5, message: deskText("-- 同業資料不可用 --") },
-      anr: { id: "anrValuationTableBody", colspan: 4, message: deskText("-- 估值資料不可用 --") }
+      anr: { id: "anrValuationTableBody", colspan: 5, message: deskText("-- 估值資料不可用 --") }
     };
 
     const panelLoadSeq = Object.create(null);
@@ -10406,9 +10406,12 @@
       const sym = sanitizeSymbol(symbol || currentSymbol);
       const banner = document.getElementById("revStatusBanner");
       await loadSymbolPanel("rev", sym, () => panelJson(`/api/terminal/revenue_radar/${sym}`), (data) => {
-        if (banner) banner.style.display = "none";
-
-        document.getElementById("peadStatusBadge").textContent = data.rating ? `${data.rating} (${data.pead_status || ''})` : deskText("-- (API 未回傳)");
+        if (banner) {
+          banner.style.display = data.score_available ? "none" : "block";
+          banner.textContent = deskText("已公告的營收可供查閱。連續月份或同比資料不足，暫不評分。");
+        }
+        document.getElementById("peadStatusBadge").textContent = data.score_available
+          ? `${String(data.rating).split(" ")[0]} · ${data.score}/100` : "—";
 
         const tbody = document.getElementById("revTableBody");
         tbody.innerHTML = "";
@@ -10421,7 +10424,7 @@
           };
           const ym = row.year_month || row.ym || '--';
           const rVal = rowNum(row.revenue_million !== undefined && row.revenue_million !== null ? row.revenue_million : row.revenue);
-          const fmtRev = (v) => (v >= 1000 ? (v / 100).toFixed(2) : v.toFixed(2));
+          const fmtRev = (v) => v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 3 });
           const rText = rVal === null ? '--' : fmtRev(rVal);
           const mVal = rowNum(row.mom_pct !== undefined ? row.mom_pct : row.mom);
           const yVal = rowNum(row.yoy_pct !== undefined ? row.yoy_pct : row.yoy);
@@ -10432,7 +10435,7 @@
             ? '<td style="color:var(--text-muted);">--</td>'
             : `<td style="color:${v >= 0 ? 'var(--tw-bull-red)' : 'var(--tw-bear-green)'}">${v >= 0 ? '+' : ''}${v.toFixed(1)}%</td>`;
           tr.innerHTML = `
-            <td>${ym}</td>
+            <td>${escapeHtml(ym)}</td>
             <td style="color:#fff;font-weight:600;">${rText}</td>
             ${pctCell(mVal)}
             ${pctCell(yVal)}
@@ -11395,10 +11398,16 @@
       await loadSymbolPanel("anr", sym, () => panelJson(`/api/terminal/analyst_consensus/${sym}`), (resJson) => {
         const c = resJson.consensus || {};
 
-        const ratingText = (typeof c.rating_consensus === "string" && c.rating_consensus.trim() !== "") ? c.rating_consensus : null;
-        document.getElementById("anrRatingText").textContent = ratingText === null ? deskText("-- (無評等)") : ratingText;
+        document.getElementById("anrRatingBadge").textContent = {
+          PRIOR_YEAR_TREND: "YoY", PRIOR_THREE_MONTHS: "3M"
+        }[c.model_method] ?? "—";
+        const comparison = {
+          BIG_BEAT: deskText("明顯高於模型"), BEAT: deskText("高於模型"),
+          IN_LINE: deskText("接近模型"), MISS: deskText("低於模型"), BIG_MISS: deskText("明顯低於模型")
+        };
+        document.getElementById("anrRatingText").textContent = comparison[c.surprise_category] ?? "—";
         document.getElementById("anrCoverageText").textContent = (typeof c.has_formal_coverage === "boolean")
-          ? (c.has_formal_coverage ? deskText("正式法人覆蓋") : deskText("量化模型推導"))
+          ? (c.has_formal_coverage ? deskText("正式法人覆蓋") : deskText("模型推估，無研報來源"))
           : deskText("-- (覆蓋狀態未回傳)");
         
         const upside = (c.upside_pct !== undefined && c.upside_pct !== null) ? Number(c.upside_pct) : null;
@@ -11423,9 +11432,9 @@
 
         document.getElementById("anrForwardEps").textContent = c.expected_eps_fy ? deskText`${c.expected_eps_fy} 元` : deskText('-- 元');
         document.getElementById("anrYoyReported").textContent = (typeof c.yoy_reported === "number" && Number.isFinite(c.yoy_reported))
-          ? `${c.yoy_reported >= 0 ? '+' : ''}${c.yoy_reported}%` : '--';
+          ? `${c.yoy_reported >= 0 ? '+' : ''}${c.yoy_reported.toFixed(2)}%` : '--';
 
-        document.getElementById("anrNarrativeBox").textContent = c.comment || deskText("暫無法人評析文字");
+        document.getElementById("anrNarrativeBox").textContent = (englishTicket ? c.comment_en : c.comment) || deskText("無模型說明");
 
         // Valuation table
         const tbody = document.getElementById("anrValuationTableBody");
@@ -11441,9 +11450,9 @@
           const bearUp = (c.target_low && curr) ? ((c.target_low - curr) / curr * 100).toFixed(1) : null;
 
           const rows = [
-            { scenario: deskText("樂觀情境 (Bull Case / +15%)"), pe: bullPe, target: c.target_high ? deskText`${c.target_high} 元` : deskText("-- 元"), up: bullUp, note: deskText("產業超級循環推升本益比重估 (Re-rating)") },
-            { scenario: deskText("共識基準 (Base Case / Consensus)"), pe: basePe, target: c.target_median ? deskText`${c.target_median} 元` : deskText("-- 元"), up: baseUp, note: deskText("預估營收獲利達標，維持合理成長動能") },
-            { scenario: deskText("保守情境 (Bear Case / -15%)"), pe: bearPe, target: c.target_low ? deskText`${c.target_low} 元` : deskText("-- 元"), up: bearUp, note: deskText("宏觀景氣逆風或資本支出放緩下修估值") }
+            { scenario: deskText("樂觀情境 (Bull Case / +15%)"), pe: bullPe, target: c.target_high ? deskText`${c.target_high} 元` : deskText("-- 元"), up: bullUp, note: deskText("基準本益比增加 15%") },
+            { scenario: deskText("基準情境"), pe: basePe, target: c.target_median ? deskText`${c.target_median} 元` : deskText("-- 元"), up: baseUp, note: deskText("本益比維持不變") },
+            { scenario: deskText("保守情境 (Bear Case / -15%)"), pe: bearPe, target: c.target_low ? deskText`${c.target_low} 元` : deskText("-- 元"), up: bearUp, note: deskText("基準本益比降低 15%") }
           ];
           rows.forEach(r => {
             const tr = document.createElement("tr");

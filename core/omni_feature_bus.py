@@ -470,10 +470,11 @@ class OmniFeatureBus:
         # 6.1 Revenue Engine
         rev_ath = None
         if not _pit_skip("revenue_engine"):
-            rev_ath = False
             try:
                 from core.revenue_engine import RevenueEngine
                 rev_res = RevenueEngine().analyze_revenue(clean_code)
+                if rev_res.score is None:
+                    raise ValueError("Insufficient monthly revenue history")
                 rev_ath = bool(rev_res.is_ath or rev_res.yoy_pct >= 25.0)
                 _rec("revenue_engine", True)
             except Exception as e:
@@ -558,9 +559,11 @@ class OmniFeatureBus:
             try:
                 from core.analyst_consensus_engine import AnalystConsensusEngine
                 cons = AnalystConsensusEngine().evaluate_stock_consensus(clean_code, current_price=px)
-                surp_cat = cons.get("surprise_cat")
+                surp_cat = cons.get("surprise_category")
                 raw_upside = cons.get("upside_pct")
                 upside = None if raw_upside is None else float(raw_upside)
+                if surp_cat is None and upside is None:
+                    raise ValueError("No model expectations or valuation scenario")
                 _rec("analyst_consensus_engine", True)
             except Exception as e:
                 _rec("analyst_consensus_engine", False, e)

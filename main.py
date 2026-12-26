@@ -578,57 +578,58 @@ def cmd_sector(args):
         print("=" * 65)
         print("[提示] 提示: 輸入 `python main.py sector <族群名稱或代碼>` 即可深度剖析成分股與黑馬！")
 
+def _observation(value, fmt=".2f", unit=""):
+    """A measured zero is different from a missing market observation."""
+    return "—" if value is None else f"{value:{fmt}}{unit}"
+
+
 def cmd_revenue(args):
     from core.revenue_engine import RevenueEngine
     engine = RevenueEngine()
 
     if args.code:
-        res = engine.analyze_revenue(args.code)
-        print("=" * 70)
-        print(f"  [成長] [月營收動能 & EPS 預估鎖定] {res.code} {res.symbol_name}")
-        print("=" * 70)
-        print(f"綜合評級: {res.rating} (評分: {res.score:.1f}/100)")
-        print(f"診斷結論: {res.comment}")
-        print("-" * 70)
-        print("【關鍵量化指標】")
-        ath_desc = f"* 創歷史新高 (+{res.ath_intensity_pct:.1f}%)" if res.is_ath else f"創 {res.n_month_high} 個月新高"
-        print(f"  • 最新月份: {res.latest_month} | 月營收: {res.revenue:,.2f} 百萬元 ({ath_desc})")
-        print(f"  • 雙增動能: MoM {res.mom_pct:>+6.2f}% | YoY {res.yoy_pct:>+6.2f}%")
-        print(f"  • 營收加速度 (alpha_rev): {res.alpha_rev:>+6.2f} pp (YoY 擴張速度)")
-        print(f"  • 季節標準化 Z-Score: {res.z_score:>+6.2f} (大於 +1.5 代表異常爆發)")
-        if res.projected_annual_eps is not None and res.projected_q_eps is not None:
-            print(f"  • 前瞻年化 EPS: ${res.projected_annual_eps:.2f} | 預估單季 EPS: ${res.projected_q_eps:.2f} (預估年增 {res.projected_q_eps_growth:>+6.2f}%)")
-        else:
-            print(f"  • 前瞻獲利狀態: 處於虧損/轉機期 (不適用前瞻本益比) | 預估年化成長率: 0.0%")
-        print(f"  • PEAD 盈餘公告漂移定價: {res.pead_status}")
-        print("-" * 70)
-        print("【近 6 個月營收明細】")
-        print(f"  {'月份':<10} {'營收 (百萬)':<15} {'MoM 月增':<12} {'YoY 年增'}")
-        for h in res.history:
-            print(f"  {h['ym']:<10} {h['revenue']:>12,.2f}  {h['mom']:>+10.2f}%  {h['yoy']:>+10.2f}%")
-        print("=" * 70)
-    else:
-        top_n = getattr(args, "top", 15) or 15
-        print("=" * 70)
-        print(f"  [評等] [全市場月營收雙增動能排行榜 (Top {top_n})] (Top Monthly Revenue Momentum)")
-        print("=" * 70)
-        # 掃描 universe 代表性核心清單
-        universe_codes = ["2330", "2454", "2317", "2382", "3035", "3661", "3443", "6669", "3008", "2379", "3374", "6415", "6907", "2603", "2002", "3081", "4979", "6290", "1727", "2615", "6426"]
-        results = []
-        for c in universe_codes:
-            try:
-                r = engine.analyze_revenue(c)
-                results.append(r)
-            except Exception:
-                pass
-        results.sort(key=lambda x: (1 if x.is_ath else 0, x.yoy_pct or 0, x.alpha_rev or 0), reverse=True)
-        print(f"{'代碼':<6} {'名稱':<8} {'評級':<12} {'最新營收(M)':<12} {'MoM%':<8} {'YoY%':<8} {'加速度':<8} {'PEAD狀態'}")
-        print("-" * 70)
-        for r in results[:top_n]:
-            ath_star = "*" if r.is_ath else " "
-            print(f"{ath_star}{r.code:<5} {r.symbol_name:<8} {r.rating.split(' ')[0]:<12} {r.revenue:>10,.1f}  {r.mom_pct:>+6.1f}%  {r.yoy_pct:>+6.1f}%  {r.alpha_rev:>+6.1f}pp  {r.pead_status.split(' ')[0]}")
-        print("=" * 70)
-        print("[提示] 提示: 輸入 `python main.py revenue <股票代碼>` 即可查看該檔營收前瞻明細！")
+        report = engine.analyze_revenue(args.code)
+        print(f"\n[月營收] {report.code} {report.symbol_name}  |  基準日 {report.as_of_date}")
+        if not report.history:
+            print("DATA_UNAVAILABLE  沒有可用的月營收資料。")
+            return
+        print("月份         營收 (百萬元)        月增        年增")
+        for row in report.history[-6:]:
+            print(
+                f"{row['ym']}  {row['revenue']:>17,.2f}  "
+                f"{_observation(row['mom'], '+.2f', '%'):>10}  {_observation(row['yoy'], '+.2f', '%'):>10}"
+            )
+        if report.score is None:
+            print("已有公告數字，缺少計算動能所需的連續月份或同比資料。")
+            return
+        print(f"{report.rating} ({report.score:.1f}/100)  {report.comment}")
+        if report.is_ath:
+            print("觀測期間營收新高")
+        print(f"年增率變化 {report.alpha_rev:+.2f} pp  |  Z-Score {_observation(report.z_score, '+.2f')}")
+        print(f"前瞻年化 EPS {_observation(report.projected_annual_eps)}  |  單季估計 {_observation(report.projected_q_eps)}")
+        print(f"價格反應  {report.pead_status or '資料不足'}")
+        return
+
+    top_n = getattr(args, "top", 15) or 15
+    codes = ["2330", "2454", "2317", "2382", "3035", "3661", "3443", "6669", "3008", "2379", "3374", "6415", "6907", "2603", "2002", "3081", "4979", "6290", "1727", "2615", "6426"]
+    ranked = []
+    for code in codes:
+        try:
+            row = engine.analyze_revenue(code)
+            if row.score is not None:
+                ranked.append(row)
+        except (OSError, ValueError) as exc:
+            print(f"[{code}] 資料讀取失敗 ({type(exc).__name__})")
+    ranked.sort(key=lambda r: (r.is_ath, r.yoy_pct, r.alpha_rev), reverse=True)
+    print(f"\n[月營收動能] 追蹤清單可評分 {len(ranked)}/{len(codes)}  |  前 {top_n} 名")
+    print("代碼    公司        評級      營收 (百萬元)       月增       年增     加速度")
+    for row in ranked[:top_n]:
+        print(
+            f"{row.code:<6} {row.symbol_name:<8} {row.rating.split()[0]:<5}"
+            f"{row.revenue:>16,.2f} {row.mom_pct:>+8.1f}% {row.yoy_pct:>+8.1f}% {row.alpha_rev:>+8.1f} pp"
+        )
+    print("輸入 quantos revenue <股票代碼> 查看單一標的。")
+
 
 def cmd_darkhorse(args):
     from core.darkhorse_engine import DarkHorseEngine
@@ -1163,50 +1164,29 @@ def cmd_macro(args):
 
 
 def cmd_consensus(args):
-    """彭博級分析師共識與預期差模型 (SURP / Expectation Gap)"""
+    """Compare reported revenue with the estimate formed from earlier months."""
     from core.analyst_consensus_engine import get_consensus_card
-    from core.data_provider import DataProvider
 
+    print("[SURP] 月營收模型預期差  |  未接入分析師研報")
     code = getattr(args, "code", "") or getattr(args, "code_opt", "")
     if code:
-        k = DataProvider.get_kline(code, days=5)
-        cur_px = float(k.latest_close) if k and k.latest_close else 0.0
-        card = get_consensus_card(code, current_price=cur_px)
-        print("=" * 72)
-        print(f"  [台版彭博] 分析師共識與預期差評估: {card['symbol']} {card.get('name', '')}")
-        print("=" * 72)
-        print(f"【最新營收期別】: {card['period']}")
-        print(f"  • 實際公告營收: {card['actual_revenue_display']} (YoY: {card.get('yoy_reported', 0):+.2f}%)")
-        print(f"  • 市場共識預期: {card['expected_revenue_display']}")
-        print(f"  • 預期差驚喜度: {card['surprise_pct']:+.2f}%  [{card['surprise_label']}]")
-        print("-" * 72)
-        print("【基本面估值與前瞻目標價】:")
-        print(f"  • 前瞻目標中位數: {card['target_median']} 元 (區間: {card['target_low']} ~ {card['target_high']} 元)")
-        if card['current_price'] > 0:
-            print(f"  • 最新收盤與空間: {card['current_price']} 元 -> 潛在空間 {card['upside_pct']:+.2f}%")
-        print(f"  • 機構評等共識  : {card['rating_consensus']}")
-        if card.get('expected_eps_fy'):
-            print(f"  • 預估前瞻 EPS  : {card['expected_eps_fy']} 元")
-        print("-" * 72)
-        print(f"【量化基本面解碼】: {card['comment']}")
-        print("=" * 72)
-    else:
-        print("=" * 78)
-        print("  [台版彭博] 核心標的分析師預期差與營收驚喜度榜單 (SURP Radar)")
-        print("=" * 78)
-        header = f"{'代碼':<6} {'名稱':<8} {'實際營收':>12} {'共識預期':>12} {'預期差 SURP':>12} {'目標價':>8} {'評等':<8}"
-        print(header)
-        print("-" * 78)
-        for sym in ["2330", "2454", "2317", "2382", "3231", "3490", "2603", "3037", "2308", "2345"]:
-            k = DataProvider.get_kline(sym, days=5)
-            px = float(k.latest_close) if k and k.latest_close else 0.0
-            c = get_consensus_card(sym, current_price=px)
-            row = (
-                f"{c['symbol']:<6} {c.get('name',''):<8} {c['actual_revenue_display']:>12} "
-                f"{c['expected_revenue_display']:>12} {c['surprise_pct']:>+10.2f}% {c['target_median']:>8.1f} {c['rating_consensus']:<8}"
-            )
-            print(row)
-        print("=" * 78)
+        card = get_consensus_card(code)
+        print(f"{card['symbol']} {card.get('name', '')}  |  營收期別 {card['period'] or '—'}")
+        print(f"公告營收  {card['actual_revenue_display']}  |  年增 {_observation(card['yoy_reported'], '+.2f', '%')}")
+        print(f"模型預期  {card['expected_revenue_display']}  |  預期差 {_observation(card['surprise_pct'], '+.2f', '%')}")
+        print(f"基準估值  {_observation(card['target_median'])}  |  範圍 {_observation(card['target_low'])} ~ {_observation(card['target_high'])}")
+        print(f"收盤價  {_observation(card['current_price'])}  |  估值差距 {_observation(card['upside_pct'], '+.2f', '%')}")
+        print(f"前瞻 EPS  {_observation(card['expected_eps_fy'])}")
+        print(card["comment"])
+        return
+    print("代碼    名稱           公告營收         模型預期       預期差     基準估值")
+    for sym in ["2330", "2454", "2317", "2382", "3231", "3490", "2603", "3037", "2308", "2345"]:
+        card = get_consensus_card(sym)
+        print(
+            f"{sym:<6} {card.get('name', ''):<8} {card['actual_revenue_display']:>15} "
+            f"{card['expected_revenue_display']:>15} {_observation(card['surprise_pct'], '+.2f', '%'):>10} "
+            f"{_observation(card['target_median']):>10}"
+        )
 
 
 def cmd_attribution(args):

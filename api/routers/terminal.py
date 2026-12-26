@@ -932,10 +932,7 @@ def get_terminal_convertible_bonds_market_route():
 
 @router.get("/api/terminal/analyst_consensus/{code}")
 def get_terminal_analyst_consensus_route(code: str):
-    """[T-Terminal <ANR> / <SURP>] 外資與投信法人共識分析、盈餘意外預期差 (SURP)
-
-    Fail-closed: 法人共識模型以財報共識為輸入，未識別代號由 router 層閘門擋下 (404)。
-    """
+    """以先前公告的月營收估算預期差，另列模型估值情境。未接入分析師研報。"""
     try:
         from core.analyst_consensus_engine import AnalystConsensusEngine
         from core.data_provider import DataProvider

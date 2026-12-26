@@ -47,6 +47,7 @@ def test_mops():
 
 def test_revenue():
     from core.revenue_engine import RevenueEngine
+    from main import _observation
     print_section("2. REVENUE ENGINE (SQLite institutional.db monthly_revenue)")
     
     engine = RevenueEngine()
@@ -54,12 +55,15 @@ def test_revenue():
     recent = series[-6:] if len(series) >= 6 else series
     print(f"台積電 (2330) 真實歷史月營收時間序列 (最近 {len(recent)} 個月):")
     for s in recent:
-        print(f"  * {s.get('ym')}: 營收={s.get('revenue'):,} 百萬新台幣 | MoM={s.get('mom'):+0.2f}% | YoY={s.get('yoy'):+0.2f}%")
+        print(f"  * {s.get('ym')}: 營收={s.get('revenue'):,} 百萬新台幣 | MoM={_observation(s.get('mom'), '+.2f', '%')} | YoY={_observation(s.get('yoy'), '+.2f', '%')}")
         
     analysis = engine.analyze_revenue("2330")
     print("\n營收動能綜合診斷評級:")
     print(f"  * 標的代號: {analysis.code} ({analysis.symbol_name})")
     print(f"  * 最新申報月份: {analysis.latest_month}")
+    if analysis.score is None:
+        print("  DATA_UNAVAILABLE  月營收歷史不足以評分")
+        return
     print(f"  * 最新單月營收: {analysis.revenue:,} 百萬元")
     print(f"  * 年增率 (YoY): {analysis.yoy_pct:+.2f}% | 月增率 (MoM): {analysis.mom_pct:+.2f}%")
     print(f"  * 評級結果: {analysis.rating} (量化總分: {analysis.score:.1f})")
@@ -81,7 +85,8 @@ def test_pit_financials():
     
     latest_rev = profile.get('latest_pit_revenue') or {}
     print(f"  * 最新 PIT 月營收: {latest_rev.get('year_month')} (法定申報死線: {latest_rev.get('filing_deadline')})")
-    print(f"    - 單月營收: {latest_rev.get('revenue_million'):,} 百萬元 | YoY: {latest_rev.get('yoy_pct'):+0.2f}%")
+    from main import _observation
+    print(f"    - 單月營收: {_observation(latest_rev.get('revenue_million'), ',.2f', ' 百萬元')} | YoY: {_observation(latest_rev.get('yoy_pct'), '+.2f', '%')}")
     
     val = profile.get('valuation') or {}
     print(f"  * 內在合理價值估算 (Fair Value Appraisal):")

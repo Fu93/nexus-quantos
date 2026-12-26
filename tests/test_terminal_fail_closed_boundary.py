@@ -69,7 +69,11 @@ class TestUnknownSymbolIsRefused:
         assert body["status"] in ("success", "DATA_UNAVAILABLE")
         if body["status"] == "success":
             assert body["available"] is True
-            assert isinstance(body["score"], (int, float))
+            if body["score_available"]:
+                assert isinstance(body["score"], (int, float))
+            else:
+                assert body["history"] and body["revenue"] is not None
+                assert body["score"] is body["rating"] is body["pead_status"] is None
         else:
             assert body["available"] is False
             assert body["score"] is None

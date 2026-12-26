@@ -140,77 +140,20 @@ class PITFinancialService:
         獲取符合 PIT 申報時序的月營收歷史列表 (由新至舊排列)。
         嚴格過濾掉 deadline > as_of_date 之尚未公告數據。
         """
-        clean_code = str(code).replace(".TWO", "").replace(".TW", "").strip()
-        if not as_of_date:
-            as_of_date = datetime.date.today().strftime("%Y-%m-%d")
-        as_of_str = str(as_of_date)[:10]
+        from core.revenue_history import local_history
 
-        results = []
-
-        # 優先從 institutional.db 查詢
-        if os.path.exists(DB_PATH):
-            try:
-                conn = get_db_connection(DB_PATH)
-                try:
-                    cur = conn.cursor()
-                    as_of_ym = as_of_str[:7]
-                    cur.execute(
-                        "SELECT year_month, revenue, mom_pct, yoy_pct FROM monthly_revenue "
-                        "WHERE code = ? AND year_month <= ? ORDER BY year_month DESC LIMIT ?",
-                        (clean_code, as_of_ym, months + 6)
-                    )
-                    rows = cur.fetchall()
-                finally:
-                    conn.close()
-
-                for ym, rev, mom, yoy in rows:
-                    if not ym or len(ym) != 7 or not ym.replace("-", "").isdigit():
-                        continue
-                    deadline = PointInTimeCalendar.get_revenue_deadline(ym)
-                    if deadline <= as_of_str:
-                        results.append({
-                            "year_month": ym,
-                            "revenue_million": round(float(rev or 0.0) / 1000.0, 2) if rev and rev > 1e6 else round(float(rev or 0.0), 2),
-                            "mom_pct": round(float(mom or 0.0), 2),
-                            "yoy_pct": round(float(yoy or 0.0), 2),
-                            "filing_deadline": deadline,
-                            "pit_compliant": True
-                        })
-                    if len(results) >= months:
-                        break
-            except Exception:
-                results = []
-
-        # 備援：若 DB 查無數據，讀取 data/revenue_monthly.json
-        if not results:
-            json_path = os.path.join(BASE_DIR, "data", "revenue_monthly.json")
-            if os.path.exists(json_path):
-                try:
-                    with open(json_path, "r", encoding="utf-8") as f:
-                        all_rev = json.load(f)
-                    records = all_rev.get(clean_code, [])
-                    # 依年月由新至舊
-                    records_sorted = sorted(records, key=lambda x: x.get("ym", ""), reverse=True)
-                    for r in records_sorted:
-                        ym = r.get("ym", "")
-                        if not ym:
-                            continue
-                        deadline = PointInTimeCalendar.get_revenue_deadline(ym)
-                        if deadline <= as_of_str:
-                            results.append({
-                                "year_month": ym,
-                                "revenue_million": round(float(r.get("revenue", 0.0)), 2),
-                                "mom_pct": round(float(r.get("mom", 0.0)), 2),
-                                "yoy_pct": round(float(r.get("yoy", 0.0)), 2),
-                                "filing_deadline": deadline,
-                                "pit_compliant": True
-                            })
-                        if len(results) >= months:
-                            break
-                except Exception:
-                    pass
-
-        return results
+        if months <= 0:
+            return []
+        rows = local_history(code, os.path.join(BASE_DIR, "data"), db_path=DB_PATH, as_of=as_of_date)
+        return [
+            {
+                "year_month": row["ym"], "revenue_million": row["revenue"],
+                "mom_pct": row["mom"], "yoy_pct": row["yoy"],
+                "filing_deadline": PointInTimeCalendar.get_revenue_deadline(row["ym"]),
+                "pit_compliant": True,
+            }
+            for row in reversed(rows[-months:])
+        ]
 
     @classmethod
     def get_pit_quarterly_eps(
@@ -372,9 +315,9 @@ class PITFinancialService:
         計算標的在基準日 as_of_date 下的法定 PIT 估值河流圖與合理價
         """
         clean_code = str(code).replace(".TWO", "").replace(".TW", "").strip()
-        if not as_of_date:
-            as_of_date = datetime.date.today().strftime("%Y-%m-%d")
+        from core.revenue_history import report_date
 
+        as_of_date = report_date(os.path.join(BASE_DIR, "data"), as_of_date)
         quarterly_list = cls.get_pit_quarterly_eps(clean_code, as_of_date=as_of_date, quarters=8)
         revenue_list = cls.get_pit_revenue_history(clean_code, as_of_date=as_of_date, months=12)
 
@@ -403,14 +346,15 @@ class PITFinancialService:
         bands = calc_pe_pb_bands(prices, latest_eps_annual) if (prices and latest_eps_annual and latest_eps_annual > 0) else None
 
         # 估值評價模型：僅在真實價格、真實年化 EPS 與真實營收齊備時計算
-        if curr_px and latest_eps_annual and latest_eps_annual > 0 and revenue_list:
+        if (curr_px and latest_eps_annual and latest_eps_annual > 0 and revenue_list
+                and revenue_list[0].get("yoy_pct") is not None and revenue_list[0].get("revenue_million") is not None):
             appraisal = fair_value(
                 stock_type="auto",
                 code=clean_code,
                 current_price=curr_px,
                 eps=latest_eps_annual,
-                growth=revenue_list[0].get("yoy_pct", 0.0),
-                revenue=revenue_list[0].get("revenue_million", 0.0),
+                growth=revenue_list[0]["yoy_pct"],
+                revenue=revenue_list[0]["revenue_million"],
                 bands=bands
             )
             fair_base = appraisal.get("fair_base") or appraisal.get("fair") or curr_px

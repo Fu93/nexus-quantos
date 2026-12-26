@@ -40,14 +40,14 @@ class TerminalFinancialService:
         score / rating / pead_status。
         """
         from core.revenue_engine import RevenueEngine
-        from core.pit_engine import PITFinancialService
+        from core.pit_engine import PointInTimeCalendar
+        from core.revenue_history import prior_month
         from core.securities_master import normalize_token
         clean_code = normalize_token(code)
         engine = RevenueEngine()
         res = engine.analyze_stock(clean_code)
-        pit_history = PITFinancialService.get_pit_revenue_history(clean_code, months=12)
-
-        raw_source = res.history if res.history and len(res.history) >= 3 else (pit_history or res.history)
+        # A single filing has observable sales but cannot establish momentum.
+        raw_source = res.history
         latest_month = str(res.latest_month or "")
         if not raw_source or latest_month in ("", "N/A"):
             payload = {
@@ -69,6 +69,7 @@ class TerminalFinancialService:
                 "pead_status": None,
                 "rating": None,
                 "score": None,
+                "score_available": False,
                 "comment": None,
                 "filing_deadline": None,
                 "pit_compliant": False,
@@ -100,7 +101,8 @@ class TerminalFinancialService:
                 )
             ma_3m = (
                 round(sum(window_revs) / len(window_revs), 2)
-                if window_revs and all(v is not None for v in window_revs)
+                if len(window_revs) == 3 and all(v is not None for v in window_revs)
+                and sorted_source[start_idx].get("ym") == prior_month(ym_str, 2)
                 else None
             )
             hist_list.append({
@@ -113,8 +115,8 @@ class TerminalFinancialService:
                 "ma_3m": ma_3m,
                 # 只有當期月營收有季節性 Z-Score；其餘月份未計算，必須回傳 null 而非捏造 0.0
                 "z_score": round(res.z_score, 2) if (i == len(sorted_source) - 1 and res.z_score is not None) else None,
-                "filing_deadline": f"{ym_str[:4]}-{int(ym_str[5:7])+1:02d}-10" if len(ym_str) == 7 and int(ym_str[5:7]) < 12 else (f"{int(ym_str[:4])+1}-01-10" if len(ym_str) == 7 else "--"),
-                "pit_compliant": True
+                "filing_deadline": PointInTimeCalendar.get_revenue_deadline(ym_str),
+                "pit_compliant": PointInTimeCalendar.is_revenue_available(ym_str, res.as_of_date),
             })
         hist_list.reverse()
 
@@ -139,6 +141,9 @@ class TerminalFinancialService:
             "pead_status": res.pead_status,
             "rating": res.rating,
             "score": round(res.score, 1) if res.score is not None else None,
+            "score_available": res.score is not None,
+            "as_of_date": res.as_of_date,
+            "revenue_unit": "NTD_million",
             "comment": res.comment,
             "filing_deadline": res.filing_deadline,
             "pit_compliant": res.pit_compliant,

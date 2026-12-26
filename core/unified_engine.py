@@ -893,18 +893,26 @@ class UnifiedAssetEngine:
         try:
             from .revenue_engine import RevenueEngine
             rev_engine = RevenueEngine()
-            price_chg_10d = ((c[-1] - c[-10]) / c[-10] * 100.0) if n >= 10 else 0.0
-            rev_res = rev_engine.analyze_revenue(self.code, price_change_10d=price_chg_10d)
-            ath_tag = " 創歷史新高" if rev_res.is_ath else f" (創{rev_res.n_month_high}月新高)" if rev_res.n_month_high >= 6 else ""
-            decomp_line = f"\n    ↳ 營收量價拆解: {rev_res.decomposition_summary}" if rev_res.is_commodity_sensitive else ""
+            price_chg_10d = ((c[-1] / c[-11] - 1) * 100) if n >= 11 and c[-11] > 0 else None
+            report = rev_engine.analyze_revenue(self.code, price_change_10d=price_chg_10d)
+            if report.score is None:
+                raise ValueError("Insufficient comparable monthly revenue")
+            rev_res = report
+            ath_tag = " 觀測期新高" if rev_res.is_ath else f" (創{rev_res.n_month_high}月新高)" if rev_res.n_month_high >= 6 else ""
+            z_text = f"{rev_res.z_score:+.2f}" if rev_res.z_score is not None else "N/A"
             if rev_res.projected_annual_eps is not None and rev_res.projected_annual_eps > 0:
-                eps_proj_str = f"前瞻年化 EPS: ${rev_res.projected_annual_eps:.2f} (預估單季約 ${rev_res.projected_q_eps:.2f} | 年增 {rev_res.projected_q_eps_growth:+.1f}%) | PEAD: {rev_res.pead_status}"
+                eps_proj_str = f"前瞻年化 EPS: ${rev_res.projected_annual_eps:.2f} (預估單季約 ${rev_res.projected_q_eps:.2f} | 年增 {rev_res.projected_q_eps_growth:+.1f}%)"
             else:
-                eps_proj_str = f"前瞻獲利狀態: 處於虧損/轉機期 (不適用前瞻PE) | PEAD: {rev_res.pead_status}"
+                eps_proj_str = "前瞻 EPS 資料不足"
             dimensions.append({
                 "name": "月營收動能 (Revenue)",
                 "score": int(rev_res.score),
-                "desc": f"【{rev_res.rating}】{rev_res.latest_month} 營收 {rev_res.revenue:,.1f}M{ath_tag}\n    ↳ MoM: {rev_res.mom_pct:+.1f}% | YoY: {rev_res.yoy_pct:+.1f}% (加速度 {rev_res.alpha_rev:+.1f}pp | Z-Score: {rev_res.z_score:+.2f}){decomp_line}\n    ↳ {eps_proj_str}"
+                "desc": (
+                    f"【{rev_res.rating}】{rev_res.latest_month} 營收 {rev_res.revenue:,.1f}M{ath_tag}"
+                    f"\n    ↳ MoM: {rev_res.mom_pct:+.1f}% | YoY: {rev_res.yoy_pct:+.1f}% "
+                    f"(加速度 {rev_res.alpha_rev:+.1f}pp | Z-Score: {z_text})"
+                    f"\n    ↳ {eps_proj_str} | PEAD: {rev_res.pead_status or 'N/A'}"
+                ),
             })
             self._record_stage("revenue_engine", True)
         except Exception as e_rev:
@@ -1031,7 +1039,7 @@ class UnifiedAssetEngine:
         # 估值使用前瞻全年度年化 EPS，成長率合理封頂於 40% 以符 Damodaran 前瞻估值實務
         # [WARN] 嚴格杜絕循環論證 (Circular Tautology): 嚴禁以 price * 0.05 偽造 EPS 或以 price * 0.5 偽造 BVPS！
         eps_calc = rev_res.projected_annual_eps if (rev_res and rev_res.projected_annual_eps is not None and rev_res.projected_annual_eps > 0) else None
-        growth_calc = max(10, min(40, rev_res.projected_q_eps_growth)) if (rev_res and rev_res.projected_q_eps_growth > 0) else 15
+        growth_calc = max(10, min(40, rev_res.projected_q_eps_growth)) if (rev_res and rev_res.projected_q_eps_growth is not None and rev_res.projected_q_eps_growth > 0) else 15
         
         # 景氣循環股正常化參數準備 (依杜邦會計等式: BVPS = EPS / ROE，杜絕盲猜 PB=2.0)
         bvps_est = round(eps_calc / (curr_roe / 100.0), 2) if (eps_calc and curr_roe > 0) else None
@@ -1294,16 +1302,22 @@ class UnifiedAssetEngine:
         # 支柱 2: 主力籌碼 (Chips) (內部已納入 OBV 量能結構與主力成本)
         s_chip = float(chip_res.chip_score)
 
-        # 支柱 3: 月營收動能 (Revenue) (內部已完成量價去通膨拆解)
+        # Exclude a missing pillar and report the weights actually used.
         if rev_res:
             s_rev = float(rev_res.score)
+            revenue_term = s_rev * w_rev
+            revenue_text = f"營收 {w_rev*100:.0f}%×[{s_rev:.1f}]"
         else:
-            # 資料缺失：給予真正中性 50 分（非偏多的 65），並插入明確警示
-            s_rev = 50.0
+            remaining = w_sec + w_chip + w_fund + w_tech
+            if remaining <= 0:
+                raise ValueError("No usable pillar weights")
+            w_sec, w_chip, w_fund, w_tech = (w / remaining for w in (w_sec, w_chip, w_fund, w_tech))
+            w_rev = revenue_term = 0.0
+            revenue_text = "營收 N/A"
             dimensions.append({
-                'name': '月營收動能 (Revenue) ',
-                'score': 'N/A',
-                'desc': ' 月營收歷史資料不足或抓取失敗，本支柱以中性 50 分計入加權（原始公式保守處理，非偏多假設）。',
+                "name": "月營收動能 (Revenue)",
+                "score": "N/A",
+                "desc": "缺少連續月營收或同比資料。其餘支柱按比例重新加權。",
             })
         # 支柱 4: 估值與品質 (Fund & Valuation)
 
@@ -1326,7 +1340,7 @@ class UnifiedAssetEngine:
         base_score = round(
             s_sec * w_sec +
             s_chip * w_chip +
-            s_rev * w_rev +
+            revenue_term +
             s_fund * w_fund +
             s_tech * w_tech,
             1
@@ -1335,7 +1349,7 @@ class UnifiedAssetEngine:
         base_breakdown_str = (
             f"[{regime_weight_tag}]  "
             f"產業 {w_sec*100:.0f}%×[{s_sec:.1f}] + 籌碼 {w_chip*100:.0f}%×[{s_chip:.1f}] + "
-            f"營收 {w_rev*100:.0f}%×[{s_rev:.1f}] + 基本 {w_fund*100:.0f}%×[{s_fund:.1f}] + 技術 {w_tech*100:.0f}%×[{s_tech:.1f}] = {base_score:.1f}"
+            f"{revenue_text} + 基本 {w_fund*100:.0f}%×[{s_fund:.1f}] + 技術 {w_tech*100:.0f}%×[{s_tech:.1f}] = {base_score:.1f}"
         )
 
         # 2. 跨維度矛盾懲罰項明細帳 (Cross-Dimensional Divergence Penalties)

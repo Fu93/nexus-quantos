@@ -223,6 +223,8 @@ class DarkHorseEngine:
         # 4. 營收轉機維度 (Turnaround Revenue)
         rev_engine = RevenueEngine()
         rev_res = rev_engine.analyze_revenue(clean_code)
+        if rev_res.score is None:
+            return None
         rev_yoy = float(rev_res.yoy_pct)
         rev_alpha = float(rev_res.alpha_rev)
         rev_rating = rev_res.rating

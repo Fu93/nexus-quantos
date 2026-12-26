@@ -1322,10 +1322,11 @@ def enrich_cards_with_kline(cards_data, embed_b64: bool = False):
             px_val = float(c_item.get("close", 0.0) or 0.0)
             c_item["consensus_data"] = get_consensus_card(code, current_price=px_val)
         except Exception as e_cons:
+            print(f"[WARN] Revenue model unavailable for {code} ({type(e_cons).__name__})")
             c_item["consensus_data"] = {
-                "symbol": code, "surprise_pct": 0.0, "surprise_label": "資料建置中",
-                "surprise_category": "IN_LINE", "target_median": px_val,
-                "rating_consensus": "觀察", "comment": f"共識模型計算中 ({e_cons})"
+                "symbol": code, "surprise_pct": None, "surprise_label": "資料不足",
+                "surprise_category": None, "target_median": None,
+                "rating_consensus": None, "comment": "月營收模型資料不可用",
             }
 
         # 遞迴清潔所有文字欄位
@@ -3119,7 +3120,7 @@ def generate_html(cards_data):
             <div class="panel" id="consensusPanel" style="margin-bottom: 12px; background: var(--bg-card); border: 1px solid var(--border); border-radius: 6px; padding: 12px;">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
                     <div style="display: flex; align-items: center; gap: 8px;">
-                        <span style="font-size: 13px; font-weight: 700; color: var(--blue);">[SURP] 分析師預期差與機構共識評估</span>
+                        <span style="font-size: 13px; font-weight: 700; color: var(--blue);">[SURP] 月營收預期差與模型估值</span>
                         <span id="consensusBadge" style="font-size: 11px; padding: 2px 8px; border-radius: 4px; font-weight: 700; background: rgba(59,130,246,0.1); color: var(--blue);">—</span>
                     </div>
                     <div style="font-size: 11px; color: var(--text-muted);" id="consensusPeriod">營收期別: —</div>
@@ -3130,15 +3131,15 @@ def generate_html(cards_data):
                         <div id="consActualRev" style="font-size: 13px; font-weight: 700; color: var(--text-bright); margin-top: 2px;">—</div>
                     </div>
                     <div style="background: var(--bg-base); padding: 8px 10px; border-radius: 4px; border: 1px solid var(--border);">
-                        <div style="font-size: 10.5px; color: var(--text-muted);">市場共識預期營收</div>
+                        <div style="font-size: 10.5px; color: var(--text-muted);">模型預期營收</div>
                         <div id="consExpectedRev" style="font-size: 13px; font-weight: 700; color: var(--text-bright); margin-top: 2px;">—</div>
                     </div>
                     <div style="background: var(--bg-base); padding: 8px 10px; border-radius: 4px; border: 1px solid var(--border);">
-                        <div style="font-size: 10.5px; color: var(--text-muted);">券商共識目標價</div>
+                        <div style="font-size: 10.5px; color: var(--text-muted);">模型基準估值</div>
                         <div id="consTargetPx" style="font-size: 13px; font-weight: 700; color: var(--text-bright); margin-top: 2px;">—</div>
                     </div>
                     <div style="background: var(--bg-base); padding: 8px 10px; border-radius: 4px; border: 1px solid var(--border);">
-                        <div style="font-size: 10.5px; color: var(--text-muted);">隱含空間 / 機構評等</div>
+                        <div style="font-size: 10.5px; color: var(--text-muted);">估值相對收盤價</div>
                         <div id="consUpsideRating" style="font-size: 13px; font-weight: 700; color: var(--text-bright); margin-top: 2px;">—</div>
                     </div>
                 </div>
@@ -4441,22 +4442,21 @@ def generate_html(cards_data):
                 const isBeat = Number(cons.surprise_pct || 0) > 0;
                 const catColor = isBeat ? 'var(--red)' : (Number(cons.surprise_pct || 0) < -2 ? 'var(--green)' : 'var(--blue)');
                 const catBg = isBeat ? 'rgba(239,68,68,0.12)' : (Number(cons.surprise_pct || 0) < -2 ? 'rgba(34,197,94,0.12)' : 'rgba(59,130,246,0.12)');
-                elConsBadge.innerText = cons.surprise_label || '符合預期';
+                elConsBadge.innerText = cons.surprise_label || '樣本不足';
                 elConsBadge.style.color = catColor;
                 elConsBadge.style.background = catBg;
 
                 if (elConsPeriod) elConsPeriod.innerText = `營收期別: ${{cons.period || '當期'}}`;
-                if (elConsActual) elConsActual.innerText = `${{cons.actual_revenue_display || '—'}} (YoY ${{cons.yoy_reported ? (cons.yoy_reported > 0 ? '+' : '') + Number(cons.yoy_reported).toFixed(1) + '%' : '—'}})`;
+                if (elConsActual) elConsActual.innerText = `${{cons.actual_revenue_display || '—'}} (YoY ${{Number.isFinite(cons.yoy_reported) ? (cons.yoy_reported > 0 ? '+' : '') + Number(cons.yoy_reported).toFixed(1) + '%' : '—'}})`;
                 if (elConsExpected) elConsExpected.innerText = cons.expected_revenue_display || '—';
                 if (elConsTarget) elConsTarget.innerText = `${{cons.target_median || '—'}} 元 (區間: ${{cons.target_low || '—'}} ~ ${{cons.target_high || '—'}})`;
                 if (elConsUpside) {{
-                    const upVal = Number(cons.upside_pct || 0);
-                    const upStr = `${{upVal > 0 ? '+' : ''}}${{upVal.toFixed(1)}}%`;
-                    elConsUpside.innerHTML = `<span style="color: ${{upVal > 0 ? 'var(--red)' : 'var(--text-main)'}}; font-weight:700;">${{upStr}}</span> · ${{cons.rating_consensus || '買進'}}`;
+                    const upVal = cons.upside_pct;
+                    elConsUpside.textContent = Number.isFinite(upVal) ? `${{upVal > 0 ? '+' : ''}}${{upVal.toFixed(1)}}%` : '—';
                 }}
                 if (elConsComment) {{
                     const coverTag = cons.has_formal_coverage ? `[券商覆蓋: ${{cons.analyst_count}} 家]` : `[動態統計估算]`;
-                    elConsComment.innerHTML = `<strong style="color: var(--blue);">${{coverTag}}</strong> ${{cons.comment || '暫無券商觀點'}}`;
+                    elConsComment.textContent = `${{coverTag}} ${{cons.comment || '樣本不足'}}`;
                 }}
             }}
 

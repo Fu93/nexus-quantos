@@ -36,6 +36,12 @@ describe('standalone desk language contract', () => {
     expect(en(value)).toBe(value);
   });
 
+  it('keeps the unloaded valuation panel free of ratings and positive surprise claims', () => {
+    for (const id of ['anrRatingBadge', 'anrSurpCategory', 'anrCoverageText']) {
+      expect(doc.getElementById(id)?.textContent?.trim()).toBe('—');
+    }
+  });
+
   it('translates every Chinese label and accessibility attribute before data is rendered', () => {
     const missing = new Set<string>();
     function check(label: string | null) {
