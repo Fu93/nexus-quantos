@@ -4,7 +4,7 @@ api/routers/views.py
 HTML dashboards, frontend workspaces, and static built asset handlers.
 Zero-emoji compliant.
 """
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from fastapi import APIRouter
 from fastapi.responses import HTMLResponse, Response
 
@@ -32,14 +32,23 @@ _STATIC_ALLOWLIST_FILES = frozenset({"shared.css", "terminal_fdc3.js"})
 
 @router.get("/static/{file_path:path}")
 def serve_static_asset(file_path: str):
-    """白名單靜態資源服務：僅開放終端所需資產 (shared.css, terminal_fdc3.js, vendor/*)，避免暴露 frontend/app/src 原始碼。"""
+    """白名單靜態資源服務：僅開放終端所需資產 (shared.css, terminal_fdc3.js, vendor/*)，嚴格防止路徑遍歷。"""
     clean_rel = file_path.lstrip("/").replace("\\", "/")
-    if clean_rel not in _STATIC_ALLOWLIST_FILES and not clean_rel.startswith("vendor/"):
-        return Response("Not Found", status_code=404)
-    fe_root = frontend_dir.resolve()
-    target = (fe_root / clean_rel).resolve()
-    if not target.is_relative_to(fe_root):
+    rel_parts = PurePosixPath(clean_rel).parts
+    if not rel_parts or any(part in ("..", ".", "") or ":" in part for part in rel_parts):
         return Response("Forbidden", status_code=403)
+    fe_root = frontend_dir.resolve()
+    if clean_rel in _STATIC_ALLOWLIST_FILES:
+        target = (fe_root / clean_rel).resolve()
+        if not target.is_relative_to(fe_root):
+            return Response("Forbidden", status_code=403)
+    elif rel_parts[0] == "vendor" and len(rel_parts) >= 2:
+        vendor_root = (frontend_dir / "vendor").resolve()
+        target = (fe_root / clean_rel).resolve()
+        if not target.is_relative_to(vendor_root):
+            return Response("Forbidden", status_code=403)
+    else:
+        return Response("Not Found", status_code=404)
     if not target.is_file():
         return Response("Not Found", status_code=404)
     media_type = _ASSET_MIME.get(target.suffix.lower(), "application/octet-stream")
@@ -48,11 +57,15 @@ def serve_static_asset(file_path: str):
 
 @router.get("/assets/{file_path:path}")
 def serve_asset(file_path: str):
+    clean_rel = file_path.lstrip("/").replace("\\", "/")
+    rel_parts = PurePosixPath(clean_rel).parts
+    if not rel_parts or any(part in ("..", ".", "") or ":" in part for part in rel_parts):
+        return Response("Forbidden", status_code=403)
     asset_dir = dist_dir / "assets"
     if not asset_dir.is_dir():
         return Response("Not Found", status_code=404)
     asset_root = asset_dir.resolve()
-    target = (asset_root / file_path).resolve()
+    target = (asset_root / clean_rel).resolve()
     if not target.is_relative_to(asset_root):
         return Response("Forbidden", status_code=403)
     if not target.is_file():

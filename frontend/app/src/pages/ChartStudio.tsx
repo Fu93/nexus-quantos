@@ -359,6 +359,7 @@ export default function ChartStudio() {
         ) : track === 'HTML' && htmlUrl ? (
           <iframe
             src={htmlUrl}
+            sandbox="allow-scripts allow-downloads"
             title={`Nexus QuantOS Interactive Chart ${activeCode}`}
             style={{ width: '100%', height: '74vh', minHeight: 560, border: 'none', display: 'block', background: '#131722' }}
           />

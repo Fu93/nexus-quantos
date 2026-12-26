@@ -187,14 +187,14 @@ class AlmgrenChrissExecutionRequest(BaseModel):
 
 
 class MBOOrderEventRequest(BaseModel):
-    # 同上：逐筆委託事件不得 quietly 掛到 2330 的訂單簿。
+    # 同上：逐筆委託事件不得 quietly 掛到 2330 的訂單簿；嚴格驗證有限數值與邊界防止 DoS。
     symbol: Optional[str] = None
-    action: int = 1  # 1=ADD, 2=MODIFY, 3=CANCEL, 4=EXECUTE
-    order_id: int
-    side: int = 1  # 1=BUY, -1=SELL
-    price: float
-    volume: int
-    order_type: int = 1  # 1=LIMIT, 2=MARKET
+    action: int = Field(1, ge=1, le=4)  # 1=ADD, 2=MODIFY, 3=CANCEL, 4=EXECUTE
+    order_id: int = Field(..., ge=1)
+    side: int = Field(1)  # 1=BUY, -1=SELL
+    price: float = Field(..., ge=0.0, le=1e9, allow_inf_nan=False)
+    volume: int = Field(..., ge=0, le=1_000_000_000)
+    order_type: int = Field(1, ge=1, le=2)  # 1=LIMIT, 2=MARKET
 
     model_config = ConfigDict(extra="ignore")
 
@@ -1555,6 +1555,8 @@ def post_mbo_order_event_route(req: MBOOrderEventRequest):
     Fail-closed: 訂單事件不得默默掛到 2330 的簿；代號必須由呼叫端提供且可識別。
     """
     sec = require_supplied_symbol(req.symbol, context="mbo/order_event", field="symbol")
+    if req.side not in (1, -1):
+        raise HTTPException(status_code=422, detail="side must be 1 (BUY) or -1 (SELL)")
     try:
         res = TerminalLakehouseService.process_order_event(
             symbol=sec.code,
@@ -1566,6 +1568,8 @@ def post_mbo_order_event_route(req: MBOOrderEventRequest):
             order_type=req.order_type
         )
         return JSONResponse(content=res)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.error(f"[api/terminal/mbo/order_event] 異常: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))

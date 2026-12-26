@@ -19,6 +19,7 @@ Mathematical & Structural Principles:
 import sys
 import time
 import math
+import threading
 from typing import Dict, Any, List, Optional, Tuple
 from collections import deque
 from dataclasses import dataclass, field, asdict
@@ -104,12 +105,15 @@ class MBOOrderBookReconstructor:
     Maintains in-memory FIFO queue per price level and publishes to SharedMemory IPC.
     """
 
+    MAX_ACTIVE_ORDERS = 5000
+
     def __init__(
         self,
         symbol: str,
         ipc_buffer: Optional[SharedMemoryRingBuffer] = None,
         tick_size: float = 0.5
     ):
+        self._lock = threading.RLock()
         self.symbol = symbol
         self.ipc_buffer = ipc_buffer
         self.tick_size = tick_size
@@ -147,41 +151,51 @@ class MBOOrderBookReconstructor:
         Returns the updated L2 order book snapshot and broadcasts to shared memory.
         """
         ts = timestamp_ns if timestamp_ns is not None else time.time_ns()
+        if not isinstance(price, (int, float)) or not math.isfinite(float(price)) or float(price) < 0.0:
+            raise ValueError(f"INVALID_MBO_PRICE: price must be finite and >= 0 (got {price})")
+        if not isinstance(volume, int) or volume < 0 or volume > 1_000_000_000:
+            raise ValueError(f"INVALID_MBO_VOLUME: volume out of bounds (got {volume})")
+        if side not in (MBOSide.BUY, MBOSide.SELL):
+            raise ValueError(f"INVALID_MBO_SIDE: side must be 1 or -1 (got {side})")
 
-        if action == MBOAction.ADD:
-            self._handle_add(order_id, side, price, volume, order_type, ts)
-        elif action == MBOAction.MODIFY:
-            self._handle_modify(order_id, volume, ts)
-        elif action == MBOAction.CANCEL:
-            self._handle_cancel(order_id, volume, ts)
-        elif action == MBOAction.EXECUTE:
-            self._handle_execute(order_id, price, volume, ts)
+        with self._lock:
+            if action == MBOAction.ADD and order_id not in self.orders and len(self.orders) >= self.MAX_ACTIVE_ORDERS:
+                raise ValueError(f"MBO_BOOK_CAPACITY_EXCEEDED: max {self.MAX_ACTIVE_ORDERS} resting orders per symbol")
 
-        snapshot = self.get_l2_snapshot()
+            if action == MBOAction.ADD:
+                self._handle_add(order_id, side, float(price), volume, order_type, ts)
+            elif action == MBOAction.MODIFY:
+                self._handle_modify(order_id, volume, ts)
+            elif action == MBOAction.CANCEL:
+                self._handle_cancel(order_id, volume, ts)
+            elif action == MBOAction.EXECUTE:
+                self._handle_execute(order_id, float(price), volume, ts)
 
-        # Publish to Shared Memory IPC if configured
-        if self.ipc_buffer:
-            bid1 = snapshot.bids[0].price if snapshot.bids else 0.0
-            bid_vol1 = snapshot.bids[0].total_volume if snapshot.bids else 0
-            ask1 = snapshot.asks[0].price if snapshot.asks else 0.0
-            ask_vol1 = snapshot.asks[0].total_volume if snapshot.asks else 0
+            snapshot = self.get_l2_snapshot()
 
-            self.ipc_buffer.write_slot(
-                msg_type=action + 1,  # 2=MBO_ADD, 3=MBO_MODIFY, 4=MBO_CANCEL, 5=MBO_EXEC
-                symbol=self.symbol,
-                price=price,
-                volume=volume,
-                side=side,
-                order_id=order_id,
-                bid1=bid1,
-                ask1=ask1,
-                bid_vol1=bid_vol1,
-                ask_vol1=ask_vol1,
-                ofi=snapshot.ofi,
-                timestamp_ns=ts
-            )
+            # Publish to Shared Memory IPC if configured
+            if self.ipc_buffer:
+                bid1 = snapshot.bids[0].price if snapshot.bids else 0.0
+                bid_vol1 = snapshot.bids[0].total_volume if snapshot.bids else 0
+                ask1 = snapshot.asks[0].price if snapshot.asks else 0.0
+                ask_vol1 = snapshot.asks[0].total_volume if snapshot.asks else 0
 
-        return snapshot
+                self.ipc_buffer.write_slot(
+                    msg_type=action + 1,  # 2=MBO_ADD, 3=MBO_MODIFY, 4=MBO_CANCEL, 5=MBO_EXEC
+                    symbol=self.symbol,
+                    price=float(price),
+                    volume=volume,
+                    side=side,
+                    order_id=order_id,
+                    bid1=bid1,
+                    ask1=ask1,
+                    bid_vol1=bid_vol1,
+                    ask_vol1=ask_vol1,
+                    ofi=snapshot.ofi,
+                    timestamp_ns=ts
+                )
+
+            return snapshot
 
     def _handle_add(self, order_id: int, side: int, price: float, volume: int, order_type: int, ts: int):
         if volume <= 0:
@@ -331,6 +345,10 @@ class MBOOrderBookReconstructor:
         Aggregates L3 orders into Best-N L2 Order Book depth snapshot.
         Calculates Microprice, Book Imbalance, and Order Flow Imbalance (OFI).
         """
+        with self._lock:
+            return self._get_l2_snapshot_unlocked(depth=depth)
+
+    def _get_l2_snapshot_unlocked(self, depth: int = 5) -> L2Snapshot:
         sorted_bid_prices = sorted(self.bids.keys(), reverse=True)
         sorted_ask_prices = sorted(self.asks.keys())
 
@@ -428,36 +446,37 @@ class MBOOrderBookReconstructor:
         """
         Determines queue priority and volume ahead for an order in the book.
         """
-        if order_id not in self.orders:
-            return None
+        with self._lock:
+            if order_id not in self.orders:
+                return None
 
-        target = self.orders[order_id]
-        book = self.bids if target.side == MBOSide.BUY else self.asks
-        if target.price not in book:
-            return None
+            target = self.orders[order_id]
+            book = self.bids if target.side == MBOSide.BUY else self.asks
+            if target.price not in book:
+                return None
 
-        q = book[target.price]
-        orders_ahead = 0
-        volume_ahead = 0
+            q = book[target.price]
+            orders_ahead = 0
+            volume_ahead = 0
 
-        for o in q:
-            if o.order_id == order_id:
-                break
-            orders_ahead += 1
-            volume_ahead += o.volume
+            for o in q:
+                if o.order_id == order_id:
+                    break
+                orders_ahead += 1
+                volume_ahead += o.volume
 
-        total_price_vol = sum(o.volume for o in q)
-        rank_pct = (volume_ahead / total_price_vol * 100.0) if total_price_vol > 0 else 0.0
+            total_price_vol = sum(o.volume for o in q)
+            rank_pct = (volume_ahead / total_price_vol * 100.0) if total_price_vol > 0 else 0.0
 
-        return {
-            "order_id": order_id,
-            "symbol": self.symbol,
-            "side": "BUY" if target.side == MBOSide.BUY else "SELL",
-            "price": target.price,
-            "order_volume": target.volume,
-            "orders_ahead": orders_ahead,
-            "volume_ahead": volume_ahead,
-            "total_level_volume": total_price_vol,
-            "queue_percentile": round(rank_pct, 1),
-            "is_at_head": bool(orders_ahead == 0)
-        }
+            return {
+                "order_id": order_id,
+                "symbol": self.symbol,
+                "side": "BUY" if target.side == MBOSide.BUY else "SELL",
+                "price": target.price,
+                "order_volume": target.volume,
+                "orders_ahead": orders_ahead,
+                "volume_ahead": volume_ahead,
+                "total_level_volume": total_price_vol,
+                "queue_percentile": round(rank_pct, 1),
+                "is_at_head": bool(orders_ahead == 0)
+            }

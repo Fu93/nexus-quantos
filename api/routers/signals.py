@@ -583,8 +583,9 @@ def get_performance():
         taiex_path = _cwd_taiex
     else:
         taiex_path = PRICE_CACHE_DIR / "TAIEX.csv"
-    strat_db_p = _repo_root / "strategy.db"
-    strat_wal_p = _repo_root / "strategy.db-wal"
+    from core.paths import STRATEGY_DB_PATH
+    strat_db_p = Path(STRATEGY_DB_PATH)
+    strat_wal_p = Path(f"{strat_db_p}-wal")
     try:
         current_mtime = (
             str(taiex_path.resolve()),
@@ -1060,7 +1061,7 @@ def get_walkforward():
                 "recommendation": "ERROR",
                 "windows": [],
                 "source": "error",
-                "reason": f"{type(e).__name__}: {e}",
+                "reason": "WALKFORWARD_INTERNAL_ERROR",
             }
         }
 
@@ -1321,6 +1322,6 @@ def get_crypto_signals_route(limit: int = 50):
             payload["status"] = "success" if not payload.get("error") else "error"
         return payload
     except Exception as e:
-        reason = f"{type(e).__name__}: {e}"
-        logger.warning("[crypto/signals] 取得加密訊號失敗: %s", reason)
-        return {"status": "error", "data": None, "signals": [], "reason": reason, "error": reason}
+        from api.middleware.security import sanitize_error_detail
+        ref = sanitize_error_detail(logger, "crypto/signals", e)
+        return {"status": "error", "data": None, "signals": [], "reason": ref, "error": ref}

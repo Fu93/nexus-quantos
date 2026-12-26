@@ -1204,7 +1204,7 @@
               準備呼叫 InstitutionalChartEngine 渲染 2K 三面板量化交易圖...
             </div>
             <img id="chart2kImg" alt="2K Institutional Quant Chart" onclick="open2kLightbox()" title="點擊開啟全螢幕高解析度檢視" style="display:none; max-width:100%; max-height:100%; object-fit:contain; cursor:zoom-in;" />
-            <iframe id="chart2kIframe" title="Nexus QuantOS Interactive TradingView Chart" style="display:none; width:100%; height:100%; border:none; background:#131722;"></iframe>
+            <iframe id="chart2kIframe" sandbox="allow-scripts allow-downloads" title="Nexus QuantOS Interactive TradingView Chart" style="display:none; width:100%; height:100%; border:none; background:#131722;"></iframe>
           </div>
         </div>
       </div>
@@ -4945,7 +4945,7 @@
           }
         } catch (e) {
           console.error("[WhalesScreener] 載入失敗:", e);
-          tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:24px; color:#ef4444;">掃描失敗: ${e.message}</td></tr>`;
+          tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:24px; color:#ef4444;">掃描失敗: ${escapeHtml(e.message)}</td></tr>`;
           if (statsBox) statsBox.textContent = `掃描錯誤: ${e.message}`;
           return;
         }
@@ -5012,52 +5012,52 @@
 
       tbody.innerHTML = items.map(item => {
         const code = sanitizeSymbol(item.code);
-        const name = item.name || code;
-        const sector = item.sector || "一般產業";
+        const name = escapeHtml(item.name || code);
+        const sector = escapeHtml(item.sector || "一般產業");
         const price = (item.spot_price != null) ? Number(item.spot_price).toFixed(2) : ((item.price != null) ? Number(item.price).toFixed(2) : "--");
 
         // 主力指標特徵欄渲染
         let featureHtml = "";
         if (item.tag === "ACCUMULATION") {
           featureHtml = `
-            <div style="color:var(--tw-bull-red); font-weight:700;">千張大戶 ${item.whale_1000_ratio}% (${item.diff_whale_1000 > 0 ? '+' : ''}${item.diff_whale_1000}%)</div>
-            <div style="color:#94a3b8; font-size:10px;">散戶 ${item.retail_ratio}% (${item.diff_retail > 0 ? '+' : ''}${item.diff_retail}%) | 股東 ${item.diff_shareholders > 0 ? '+' : ''}${item.diff_shareholders}人</div>
+            <div style="color:var(--tw-bull-red); font-weight:700;">千張大戶 ${escapeHtml(item.whale_1000_ratio)}% (${item.diff_whale_1000 > 0 ? '+' : ''}${escapeHtml(item.diff_whale_1000)}%)</div>
+            <div style="color:#94a3b8; font-size:10px;">散戶 ${escapeHtml(item.retail_ratio)}% (${item.diff_retail > 0 ? '+' : ''}${escapeHtml(item.diff_retail)}%) | 股東 ${item.diff_shareholders > 0 ? '+' : ''}${escapeHtml(item.diff_shareholders)}人</div>
           `;
         } else if (item.tag === "SCALPER") {
           featureHtml = `
-            <div style="color:var(--amber-terminal); font-weight:700;">隔日沖買超 ${item.total_scalper_lots == null ? '--' : item.total_scalper_lots.toLocaleString()} 張 (${item.scalper_ratio_pct == null ? '--' : item.scalper_ratio_pct}%)</div>
+            <div style="color:var(--amber-terminal); font-weight:700;">隔日沖買超 ${item.total_scalper_lots == null ? '--' : Number(item.total_scalper_lots).toLocaleString()} 張 (${item.scalper_ratio_pct == null ? '--' : escapeHtml(item.scalper_ratio_pct)}%)</div>
             <div style="color:#94a3b8; font-size:10px; max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(item.scalper_brokers || '')}">${escapeHtml(item.scalper_brokers || '知名隔日沖主力席位')}</div>
           `;
         } else if (item.tag === "MARGIN_CASCADE") {
           const mmrColor = item.mmr_pct < 130 ? 'var(--tw-bear-green)' : (item.mmr_pct < 140 ? 'var(--amber-terminal)' : '#38bdf8');
           featureHtml = `
-            <div style="color:${mmrColor}; font-weight:700;">融資維持率 ${item.mmr_pct}% (追繳價 ${item.trigger_price_130 || '--'})</div>
-            <div style="color:#94a3b8; font-size:10px;">單日融資增減 ${item.margin_diff > 0 ? '+' : ''}${item.margin_diff} 張 | 在資 ${item.margin_balance} 張</div>
+            <div style="color:${mmrColor}; font-weight:700;">融資維持率 ${escapeHtml(item.mmr_pct)}% (追繳價 ${escapeHtml(item.trigger_price_130 || '--')})</div>
+            <div style="color:#94a3b8; font-size:10px;">單日融資增減 ${item.margin_diff > 0 ? '+' : ''}${escapeHtml(item.margin_diff)} 張 | 在資 ${escapeHtml(item.margin_balance)} 張</div>
           `;
         } else if (item.tag === "SHORT_SQUEEZE") {
           featureHtml = `
-            <div style="color:#c084fc; font-weight:700;">券資比 ${item.short_ratio_pct == null ? '--' : item.short_ratio_pct}% (在券 ${item.short_balance == null ? '--' : item.short_balance.toLocaleString()} 張)</div>
-            <div style="color:#94a3b8; font-size:10px;">融券單日 ${item.short_diff > 0 ? '+' : ''}${item.short_diff} 張 | 軋空強度 ${item.radar_score}</div>
+            <div style="color:#c084fc; font-weight:700;">券資比 ${item.short_ratio_pct == null ? '--' : escapeHtml(item.short_ratio_pct)}% (在券 ${item.short_balance == null ? '--' : Number(item.short_balance).toLocaleString()} 張)</div>
+            <div style="color:#94a3b8; font-size:10px;">融券單日 ${item.short_diff > 0 ? '+' : ''}${escapeHtml(item.short_diff)} 張 | 軋空強度 ${escapeHtml(item.radar_score)}</div>
           `;
         } else if (item.tag === "GEO_INSIDER") {
           featureHtml = `
-            <div style="color:#22d3ee; font-weight:700;">${item.geo_location}地緣買盤: ${item.geo_broker}</div>
-            <div style="color:#94a3b8; font-size:10px;">買超 ${item.buy_lots == null ? '--' : item.buy_lots.toLocaleString()} 張 (佔比 ${item.ratio_pct == null ? '--' : item.ratio_pct}%)</div>
+            <div style="color:#22d3ee; font-weight:700;">${escapeHtml(item.geo_location)}地緣買盤: ${escapeHtml(item.geo_broker)}</div>
+            <div style="color:#94a3b8; font-size:10px;">買超 ${item.buy_lots == null ? '--' : Number(item.buy_lots).toLocaleString()} 張 (佔比 ${item.ratio_pct == null ? '--' : escapeHtml(item.ratio_pct)}%)</div>
           `;
         } else if (item.tag === "CB_SYNERGY") {
           const cprColor = item.cpr_pct < 0 ? '#38bdf8' : (item.cpr_pct > 20 ? 'var(--amber-terminal)' : 'var(--tw-bull-red)');
           featureHtml = `
-            <div style="color:#f59e0b; font-weight:700;">${item.cb_name} (轉換價 $${item.conversion_price})</div>
-            <div style="color:#94a3b8; font-size:10px;">溢價率 <span style="color:${cprColor}; font-weight:700;">${item.cpr_pct}%</span> | 距強贖 ${item.dist_to_call_pct}%</div>
+            <div style="color:#f59e0b; font-weight:700;">${escapeHtml(item.cb_name)} (轉換價 $${escapeHtml(item.conversion_price)})</div>
+            <div style="color:#94a3b8; font-size:10px;">溢價率 <span style="color:${cprColor}; font-weight:700;">${escapeHtml(item.cpr_pct)}%</span> | 距強贖 ${escapeHtml(item.dist_to_call_pct)}%</div>
           `;
         } else if (item.tag === "SYNDICATE") {
           const pnlColor = item.unrealized_pnl_pct > 0 ? 'var(--tw-bull-red)' : (item.unrealized_pnl_pct < 0 ? 'var(--tw-bear-green)' : '#38bdf8');
           featureHtml = `
-            <div style="color:#f59e0b; font-weight:700;">${item.syndicate_name} (${item.syndicate_member_count}家聯手)</div>
-            <div style="color:#94a3b8; font-size:10px;">成本 $${item.syndicate_vwap ?? '--'} | 浮盈 <span style="color:${pnlColor}; font-weight:700;">${item.unrealized_pnl_pct == null ? '--' : (item.unrealized_pnl_pct >= 0 ? '+' : '') + item.unrealized_pnl_pct + '%'}</span> | 庫存 ${item.total_inventory_lots == null ? '--' : Number(item.total_inventory_lots).toLocaleString()}張</div>
+            <div style="color:#f59e0b; font-weight:700;">${escapeHtml(item.syndicate_name)} (${escapeHtml(item.syndicate_member_count)}家聯手)</div>
+            <div style="color:#94a3b8; font-size:10px;">成本 $${escapeHtml(item.syndicate_vwap ?? '--')} | 浮盈 <span style="color:${pnlColor}; font-weight:700;">${item.unrealized_pnl_pct == null ? '--' : (item.unrealized_pnl_pct >= 0 ? '+' : '') + escapeHtml(item.unrealized_pnl_pct) + '%'}</span> | 庫存 ${item.total_inventory_lots == null ? '--' : Number(item.total_inventory_lots).toLocaleString()}張</div>
           `;
         } else {
-          featureHtml = `<div style="color:#e2e8f0;">主力動能評分: ${item.radar_score || '--'}</div>`;
+          featureHtml = `<div style="color:#e2e8f0;">主力動能評分: ${escapeHtml(item.radar_score || '--')}</div>`;
         }
 
         // 標籤樣式
@@ -5073,9 +5073,9 @@
         } else if (item.tag === "GEO_INSIDER") {
           tagBadge = `<span style="background:rgba(6,182,212,0.2); color:#22d3ee; border:1px solid #22d3ee; padding:2px 6px; border-radius:2px; font-weight:700;">地緣買盤</span>`;
         } else if (item.tag === "CB_SYNERGY") {
-          tagBadge = `<span style="background:rgba(245,158,11,0.2); color:#f59e0b; border:1px solid #f59e0b; padding:2px 6px; border-radius:2px; font-weight:700;">${item.state_label || '可轉債套利'}</span>`;
+          tagBadge = `<span style="background:rgba(245,158,11,0.2); color:#f59e0b; border:1px solid #f59e0b; padding:2px 6px; border-radius:2px; font-weight:700;">${escapeHtml(item.state_label || '可轉債套利')}</span>`;
         } else if (item.tag === "SYNDICATE") {
-          tagBadge = `<span style="background:rgba(249,115,22,0.2); color:#f97316; border:1px solid #f97316; padding:2px 6px; border-radius:2px; font-weight:700;">${item.phase_label || '集團鎖碼'}</span>`;
+          tagBadge = `<span style="background:rgba(249,115,22,0.2); color:#f97316; border:1px solid #f97316; padding:2px 6px; border-radius:2px; font-weight:700;">${escapeHtml(item.phase_label || '集團鎖碼')}</span>`;
         } else {
           tagBadge = `<span style="background:rgba(56,189,248,0.2); color:#38bdf8; border:1px solid #38bdf8; padding:2px 6px; border-radius:2px; font-weight:700;">主力熱點</span>`;
         }
@@ -5091,8 +5091,8 @@
             <td style="padding:6px 8px;">${featureHtml}</td>
             <td style="padding:6px 8px; text-align:center;">${tagBadge}</td>
             <td style="padding:6px 8px;">
-              <div style="color:#e2e8f0; font-weight:600; font-size:11px;">${item.verdict || ''}</div>
-              <div style="color:#64748b; font-size:10px; margin-top:2px;">${item.tactics || ''}</div>
+              <div style="color:#e2e8f0; font-weight:600; font-size:11px;">${escapeHtml(item.verdict || '')}</div>
+              <div style="color:#64748b; font-size:10px; margin-top:2px;">${escapeHtml(item.tactics || '')}</div>
             </td>
             <td style="padding:6px 8px; text-align:center;">
               <button class="btn-tab" style="background:#22c55e; color:#000; font-weight:bold; padding:3px 8px; border:none; border-radius:2px; cursor:pointer; font-size:10px;" onclick="selectStockFromScreener('${code}')" title="載入個股至終端 &lt;GO&gt;">&lt;GO&gt; 載入</button>
@@ -5309,7 +5309,7 @@
           refreshElem.textContent = `LAST CHECK: ${data.timestamp || '--'} (${roundtripMs}ms)`;
         }
       } catch (err) {
-        container.innerHTML = `<div style="color:#ef4444; padding:15px; font-size:12px;">FAILED TO LOAD DIAGNOSTICS: ${err.message}</div>`;
+        container.innerHTML = `<div style="color:#ef4444; padding:15px; font-size:12px;">FAILED TO LOAD DIAGNOSTICS: ${escapeHtml(err.message)}</div>`;
       }
     }
 
@@ -5959,13 +5959,19 @@
 
         const zColor = Math.abs(p.current_z_score) >= p.z_entry_threshold ? "var(--amber-terminal)" : (p.current_z_score >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
 
+        const symY = sanitizeSymbol(p.symbol_y);
+        const symX = sanitizeSymbol(p.symbol_x);
+        const safePair = escapeHtml(p.pair_name || `${symY}/${symX}`);
+        const safeCluster = escapeHtml(p.cluster_name || "--");
+        const safePairArg = String(p.pair_name || `${symY}/${symX}`).replace(/['"\\<>]/g, "");
+
         html += `
           <tr>
             <td style="font-weight:700;">
-              <span style="color:#fff;">${p.pair_name}</span>
-              <div style="font-size:9px;"><span class="bbg-ticker-link" onclick="executeCmd('${p.symbol_y} GP')">${p.symbol_y}</span> vs <span class="bbg-ticker-link" onclick="executeCmd('${p.symbol_x} GP')">${p.symbol_x}</span></div>
+              <span style="color:#fff;">${safePair}</span>
+              <div style="font-size:9px;"><span class="bbg-ticker-link" onclick="executeCmd('${symY} GP')">${symY}</span> vs <span class="bbg-ticker-link" onclick="executeCmd('${symX} GP')">${symX}</span></div>
             </td>
-            <td><span class="tag-foreign" style="font-size:9px;">${p.cluster_name}</span></td>
+            <td><span class="tag-foreign" style="font-size:9px;">${safeCluster}</span></td>
             <td style="text-align:right; font-family:monospace;">${p.beta.toFixed(3)}</td>
             <td style="text-align:right;">${cointBadge}</td>
             <td style="text-align:right; color:var(--tw-bear-green); font-weight:600;">${p.half_life_days.toFixed(1)}d</td>
@@ -5973,7 +5979,7 @@
             <td style="text-align:right; color:var(--text-muted); font-size:9px;">&plusmn;${p.z_entry_threshold.toFixed(2)}</td>
             <td style="text-align:center;">${sigBadge}</td>
             <td style="text-align:center;">
-              <button class="mini-btn" style="border-color:var(--amber-terminal); color:var(--amber-terminal);" onclick="runQuickPairsBacktest('${p.symbol_y}', '${p.symbol_x}', '${p.pair_name}')">回測 [GO]</button>
+              <button class="mini-btn" style="border-color:var(--amber-terminal); color:var(--amber-terminal);" onclick="runQuickPairsBacktest('${symY}', '${symX}', '${safePairArg}')">回測 [GO]</button>
             </td>
           </tr>
         `;
@@ -6650,14 +6656,14 @@
           (m.disposals || []).forEach(row => {
             const tr = document.createElement("tr");
             tr.innerHTML = `
-              <td style="color:var(--amber-terminal); font-weight:700;">${row.symbol}</td>
-              <td style="color:#fff; font-weight:600;">${row.name}</td>
-              <td><span class="${row.disposal_level >= 2 ? 'tag-whale' : 'tag-scalper'}">第 ${row.disposal_level} 級</span></td>
-              <td style="color:var(--cyan-terminal);">${row.interval_minutes} 分鐘盤</td>
-              <td style="color:var(--text-muted); font-size:10px;">${row.pre_collection_desc}</td>
-              <td>${row.start_date || '--'} ~ ${row.end_date || '--'}</td>
-              <td style="color:var(--amber-terminal); font-weight:700;">${row.days_remaining} 日</td>
-              <td style="color:var(--text-muted); font-size:10px;">${row.reason || '--'}</td>
+              <td style="color:var(--amber-terminal); font-weight:700;">${escapeHtml(row.symbol)}</td>
+              <td style="color:#fff; font-weight:600;">${escapeHtml(row.name)}</td>
+              <td><span class="${row.disposal_level >= 2 ? 'tag-whale' : 'tag-scalper'}">第 ${escapeHtml(row.disposal_level)} 級</span></td>
+              <td style="color:var(--cyan-terminal);">${escapeHtml(row.interval_minutes)} 分鐘盤</td>
+              <td style="color:var(--text-muted); font-size:10px;">${escapeHtml(row.pre_collection_desc)}</td>
+              <td>${escapeHtml(row.start_date || '--')} ~ ${escapeHtml(row.end_date || '--')}</td>
+              <td style="color:var(--amber-terminal); font-weight:700;">${escapeHtml(row.days_remaining)} 日</td>
+              <td style="color:var(--text-muted); font-size:10px;">${escapeHtml(row.reason || '--')}</td>
             `;
             tbody.appendChild(tr);
           });
@@ -6720,7 +6726,7 @@
             const tr = document.createElement("tr");
             const spColor = row.spread_bps >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
             tr.innerHTML = `
-              <td style="color:var(--amber-terminal); font-weight:700;">${row.symbol}</td>
+              <td style="color:var(--amber-terminal); font-weight:700;">${escapeHtml(row.symbol)}</td>
               <td>${row.lot_price != null ? row.lot_price.toFixed(1) : '--'}</td>
               <td>${row.odd_price != null ? row.odd_price.toFixed(1) : '--'}</td>
               <td style="color:${spColor}; font-weight:700; text-align:right;">${row.spread_bps != null ? (row.spread_bps >= 0 ? '+' : '') + row.spread_bps.toFixed(1) : '--'}</td>
@@ -6729,7 +6735,7 @@
                 ${row.net_profit_twd != null ? (row.net_profit_twd >= 0 ? '+' : '') + row.net_profit_twd.toFixed(0) : '--'}
               </td>
               <td style="text-align:center;">
-                <span class="${row.is_profitable ? 'tag-whale' : 'tag-foreign'}">${row.signal}</span>
+                <span class="${row.is_profitable ? 'tag-whale' : 'tag-foreign'}">${escapeHtml(row.signal)}</span>
               </td>
             `;
             tbody.appendChild(tr);
@@ -7656,13 +7662,15 @@
           const tr = document.createElement("tr");
           const pctColor = peer.pct >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
           const pctSign = peer.pct >= 0 ? "+" : "";
+          const pCode = sanitizeSymbol(peer.code);
+          const pName = escapeHtml(peer.name || pCode);
           tr.innerHTML = `
-            <td style="font-weight:700;"><span class="bbg-ticker-link" onclick="executeCmd('${peer.code} GP')">${peer.code}</span></td>
-            <td style="color:#fff; font-weight:600;"><span class="bbg-ticker-link" style="color:#fff !important;" onclick="executeCmd('${peer.code} GP')">${peer.name}</span></td>
+            <td style="font-weight:700;"><span class="bbg-ticker-link" onclick="executeCmd('${pCode} GP')">${pCode}</span></td>
+            <td style="color:#fff; font-weight:600;"><span class="bbg-ticker-link" style="color:#fff !important;" onclick="executeCmd('${pCode} GP')">${pName}</span></td>
             <td style="text-align:right; font-weight:700;">${peer.close ? peer.close.toFixed(2) : '--'}</td>
             <td style="text-align:right; font-weight:700; color:${pctColor};">${pctSign}${peer.pct ? peer.pct.toFixed(2) : '0.00'}%</td>
             <td style="text-align:center;">
-              <button class="btn-tab" style="padding:1px 6px; font-size:9px;" onclick="executeCmd('${peer.code} GP')">[LOAD]</button>
+              <button class="btn-tab" style="padding:1px 6px; font-size:9px;" onclick="executeCmd('${pCode} GP')">[LOAD]</button>
             </td>
           `;
           tbody.appendChild(tr);
@@ -9564,8 +9572,8 @@
               const isA = itm.is_geo_anomaly;
               const clr = isA ? '#22d3ee' : '#94a3b8';
               return `<div style="display:flex; justify-content:space-between; align-items:center; padding:2px 0; border-bottom:1px dashed #1e293b;">
-                <span style="color:${clr}; font-weight:${isA ? '700' : '400'};">${itm.broker_name} (${itm.distance_km}km)</span>
-                <span>買超 <b style="color:#fff;">${itm.buy_lots}</b> 張 | 佔 <b style="color:#fff;">${itm.ratio_pct}%</b> | GBA <b style="color:${isA ? '#22d3ee' : '#94a3b8'};">${itm.gba_score}</b></span>
+                <span style="color:${clr}; font-weight:${isA ? '700' : '400'};">${escapeHtml(itm.broker_name)} (${escapeHtml(itm.distance_km)}km)</span>
+                <span>買超 <b style="color:#fff;">${escapeHtml(itm.buy_lots)}</b> 張 | 佔 <b style="color:#fff;">${escapeHtml(itm.ratio_pct)}%</b> | GBA <b style="color:${isA ? '#22d3ee' : '#94a3b8'};">${escapeHtml(itm.gba_score)}</b></span>
               </div>`;
             }).join('');
           }
@@ -9605,14 +9613,14 @@
               const cprColor = c.cpr_pct < 0 ? '#38bdf8' : (c.cpr_pct > 20 ? 'var(--amber-terminal)' : 'var(--tw-bull-red)');
               return `<div style="padding:3px 0; border-bottom:1px dashed #1e293b;">
                 <div style="display:flex; justify-content:space-between; align-items:center;">
-                  <span style="color:#f59e0b; font-weight:700;">${c.cb_name} (${c.cb_code})</span>
-                  <span class="tag-foreign" style="font-size:9px;">${c.state_label}</span>
+                  <span style="color:#f59e0b; font-weight:700;">${escapeHtml(c.cb_name)} (${escapeHtml(c.cb_code)})</span>
+                  <span class="tag-foreign" style="font-size:9px;">${escapeHtml(c.state_label)}</span>
                 </div>
                 <div style="display:flex; justify-content:space-between; color:#94a3b8; margin-top:2px;">
-                  <span>轉換價 $${c.conversion_price} | 強贖 $${c.call_trigger_price}</span>
-                  <span>溢價率: <b style="color:${cprColor};">${c.cpr_pct}%</b></span>
+                  <span>轉換價 $${escapeHtml(c.conversion_price)} | 強贖 $${escapeHtml(c.call_trigger_price)}</span>
+                  <span>溢價率: <b style="color:${cprColor};">${escapeHtml(c.cpr_pct)}%</b></span>
                 </div>
-                <div style="color:#64748b; font-size:9px; margin-top:1px;">${c.tactics_note}</div>
+                <div style="color:#64748b; font-size:9px; margin-top:1px;">${escapeHtml(c.tactics_note)}</div>
               </div>`;
             }).join('');
           }
@@ -9640,8 +9648,8 @@
           } else {
             winListEl.innerHTML = winners.map(w => {
               return `<div style="display:flex; justify-content:space-between; align-items:center; padding:1px 0; border-bottom:1px dashed #151d2c;">
-                <span style="color:var(--tw-bull-red); font-weight:700;">${w.broker_name}</span>
-                <span>勝率 <b style="color:#fff;">${w.win_rate_pct}%</b> (${w.total_trades}次 | 均報 <b style="color:var(--tw-bull-red);">${w.avg_return_pct > 0 ? '+' : ''}${w.avg_return_pct}%</b>)</span>
+                <span style="color:var(--tw-bull-red); font-weight:700;">${escapeHtml(w.broker_name)}</span>
+                <span>勝率 <b style="color:#fff;">${escapeHtml(w.win_rate_pct)}%</b> (${escapeHtml(w.total_trades)}次 | 均報 <b style="color:var(--tw-bull-red);">${w.avg_return_pct > 0 ? '+' : ''}${escapeHtml(w.avg_return_pct)}%</b>)</span>
               </div>`;
             }).join('');
           }
@@ -9654,8 +9662,8 @@
           } else {
             losListEl.innerHTML = losers.map(l => {
               return `<div style="display:flex; justify-content:space-between; align-items:center; padding:1px 0; border-bottom:1px dashed #151d2c;">
-                <span style="color:var(--tw-bear-green); font-weight:700;">${l.broker_name}</span>
-                <span>勝率 <b style="color:#fff;">${l.win_rate_pct}%</b> (${l.total_trades}次 | 均報 <b style="color:var(--tw-bear-green);">${l.avg_return_pct}%</b>)</span>
+                <span style="color:var(--tw-bear-green); font-weight:700;">${escapeHtml(l.broker_name)}</span>
+                <span>勝率 <b style="color:#fff;">${escapeHtml(l.win_rate_pct)}%</b> (${escapeHtml(l.total_trades)}次 | 均報 <b style="color:var(--tw-bear-green);">${escapeHtml(l.avg_return_pct)}%</b>)</span>
               </div>`;
             }).join('');
           }
@@ -9707,13 +9715,13 @@
             synMembersBox.innerHTML = mems.map(m => {
               const pseudoTag = m.is_pseudo_foreign ? `<span class="tag-scalper" style="font-size:8px; margin-left:4px;">假外資通道</span>` : '';
               return `<div style="display:flex; justify-content:space-between; align-items:center; padding:2px 0; border-bottom:1px dashed #151d2c;">
-                <span><b style="color:#e2e8f0;">${m.broker_name || m.broker_id}</b>${pseudoTag}</span>
+                <span><b style="color:#e2e8f0;">${escapeHtml(m.broker_name || m.broker_id)}</b>${pseudoTag}</span>
                 <span>淨買超 <b style="color:${m.net_lots == null ? 'var(--text-muted)' : (m.net_lots >= 0 ? 'var(--tw-bull-red)' : 'var(--tw-bear-green)')};">${m.net_lots == null ? '--' : Number(m.net_lots).toLocaleString()}</b> 張</span>
               </div>`;
             }).join('');
           }
           if (synTacticsEl) {
-            synTacticsEl.innerHTML = `<span style="color:var(--amber-terminal); font-weight:700;">操盤策略:</span> ${syn.tactics_guidance || syn.phase_desc || ''}`;
+            synTacticsEl.innerHTML = `<span style="color:var(--amber-terminal); font-weight:700;">操盤策略:</span> ${escapeHtml(syn.tactics_guidance || syn.phase_desc || '')}`;
           }
         } else {
           // API 未回傳集團資料時僅顯示不可用標記，不捏造散戶主力故事與 0 部位
@@ -10146,14 +10154,15 @@
           return;
         }
         Object.entries(weights).forEach(([sym, w]) => {
+          const safeSym = sanitizeSymbol(sym);
           const wVal = numOrNull(w);
           const wPct = wVal === null ? null : (wVal * 100).toFixed(1);
           const hVal = numOrNull(hrpWeights[sym]);
           const hPct = hVal === null ? null : (hVal * 100).toFixed(1);
-          const sector = sectors[sym] || "資料不可用";
+          const sector = escapeHtml(sectors[sym] || "資料不可用");
           const tr = document.createElement("tr");
           tr.innerHTML = `
-            <td><span class="bbg-ticker-link" onclick="executeCmd('${sym} GP')">${sym}.TW</span></td>
+            <td><span class="bbg-ticker-link" onclick="executeCmd('${safeSym} GP')">${safeSym}.TW</span></td>
             <td style="color:var(--tw-bull-red);font-weight:700;">${wPct === null ? '--' : wPct + '%'}</td>
             <td style="color:#4ade80;font-weight:700;">${hPct === null ? '--' : hPct + '%'}</td>
             <td>${sector}</td>
@@ -10857,21 +10866,22 @@
       list.forEach(b => {
         const isArb = b.arbitrage_flag;
         const premColor = b.premium_pct < 0 ? "var(--tw-bull-red)" : (b.premium_pct > 15 ? "var(--tw-bear-green)" : "var(--amber-terminal)");
+        const uCode = sanitizeSymbol(b.underlying_code);
         const row = document.createElement("tr");
         if (isArb) row.style.background = "rgba(255, 59, 48, 0.1)";
         row.innerHTML = `
-          <td style="font-weight:700; color:var(--amber-terminal);">${b.cb_code}</td>
-          <td style="font-weight:600;">${b.cb_name}</td>
-          <td><span class="bbg-ticker-link" onclick="executeCmd('${b.underlying_code} GP')">${b.underlying_code}</span> <span style="color:#fff; margin-left:3px;">${b.underlying_name}</span></td>
-          <td>${b.spot_price}</td>
-          <td>${b.conversion_price}</td>
-          <td style="font-weight:700; color:var(--cyan-terminal);">${b.parity}</td>
-          <td style="font-weight:700;">${b.cb_market_price}</td>
-          <td style="font-weight:700; color:${premColor};">${b.premium_pct >= 0 ? '+' : ''}${b.premium_pct}%</td>
-          <td>${b.bond_floor}</td>
-          <td><span class="tag-foreign">${b.credit_rating}</span></td>
-          <td><span class="${isArb ? 'tag-scalper' : 'tag-whale'}">${b.category_label}</span></td>
-          <td>${isArb ? `<button class="btn-tab" style="font-size:9px; padding:1px 4px; border-color:var(--tw-bull-red); color:var(--tw-bull-red);" onclick="executeCmd('${b.underlying_code} CB')">執行套利</button>` : `<span style="color:var(--text-muted);">-</span>`}</td>
+          <td style="font-weight:700; color:var(--amber-terminal);">${escapeHtml(b.cb_code)}</td>
+          <td style="font-weight:600;">${escapeHtml(b.cb_name)}</td>
+          <td><span class="bbg-ticker-link" onclick="executeCmd('${uCode} GP')">${uCode}</span> <span style="color:#fff; margin-left:3px;">${escapeHtml(b.underlying_name)}</span></td>
+          <td>${escapeHtml(b.spot_price)}</td>
+          <td>${escapeHtml(b.conversion_price)}</td>
+          <td style="font-weight:700; color:var(--cyan-terminal);">${escapeHtml(b.parity)}</td>
+          <td style="font-weight:700;">${escapeHtml(b.cb_market_price)}</td>
+          <td style="font-weight:700; color:${premColor};">${b.premium_pct >= 0 ? '+' : ''}${escapeHtml(b.premium_pct)}%</td>
+          <td>${escapeHtml(b.bond_floor)}</td>
+          <td><span class="tag-foreign">${escapeHtml(b.credit_rating)}</span></td>
+          <td><span class="${isArb ? 'tag-scalper' : 'tag-whale'}">${escapeHtml(b.category_label)}</span></td>
+          <td>${isArb ? `<button class="btn-tab" style="font-size:9px; padding:1px 4px; border-color:var(--tw-bull-red); color:var(--tw-bull-red);" onclick="executeCmd('${uCode} CB')">執行套利</button>` : `<span style="color:var(--text-muted);">-</span>`}</td>
         `;
         tbody.appendChild(row);
       });

@@ -9,8 +9,11 @@ import time
 import asyncio
 import logging
 from datetime import datetime
+from urllib.parse import urlparse
 from fastapi import APIRouter, Request, Depends, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
+
+from api.middleware.security import parse_cors_origins
 
 from api.dependencies import (
     EventBroadcaster,
@@ -60,8 +63,9 @@ async def stream_events(request: Request, bus: EventBroadcaster = Depends(get_ev
 async def stream_logs(request: Request, tm: ProcessTaskManager = Depends(get_task_manager)):
     """即時任務日誌串流 (SSE)，採非阻塞 async generator 避免耗盡 AnyIO 執行緒池。"""
     async def log_generator():
-        log_file = tm._current_log_file
-        proc = tm._active_process
+        with tm._lock:
+            log_file = tm._current_log_file
+            proc = tm._active_process
         if not log_file or not log_file.exists():
             yield "data: --- No active task logs ---\n\n"
             return
@@ -70,7 +74,7 @@ async def stream_logs(request: Request, tm: ProcessTaskManager = Depends(get_tas
                 while True:
                     if await request.is_disconnected():
                         break
-                    line = f.readline()
+                    line = await asyncio.to_thread(f.readline)
                     if line:
                         clean_line = line.rstrip("\r\n")
                         yield f"data: {clean_line}\n\n"
@@ -81,8 +85,8 @@ async def stream_logs(request: Request, tm: ProcessTaskManager = Depends(get_tas
                         await asyncio.sleep(0.3)
         except asyncio.CancelledError:
             pass
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("[stream/logs] log stream ended: %s", exc)
 
     return StreamingResponse(
         log_generator(),
@@ -105,7 +109,7 @@ async def stream_terminal_l2_route(code: str, request: Request):
     from core.market_streamer import get_order_book
     from api.routers.terminal import _get_mbo_reconstructor
     ob = await asyncio.to_thread(get_order_book, clean_code)
-    recon = _get_mbo_reconstructor(clean_code)
+    recon = await asyncio.to_thread(_get_mbo_reconstructor, clean_code)
 
     async def l2_generator():
         try:
@@ -138,8 +142,8 @@ async def stream_terminal_l2_route(code: str, request: Request):
                 await asyncio.sleep(0.5)
         except asyncio.CancelledError:
             pass
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("[stream/l2] L2 stream terminated for %s: %s", clean_code, exc)
 
     return StreamingResponse(
         l2_generator(),
@@ -152,6 +156,23 @@ async def stream_terminal_l2_route(code: str, request: Request):
     )
 
 
+def _is_ws_origin_allowed(websocket: WebSocket) -> bool:
+    """Validate browser Origin header on WebSocket handshake to prevent CSWSH."""
+    origin = (websocket.headers.get("origin") or "").strip()
+    if not origin:
+        return True
+    if origin in set(parse_cors_origins()):
+        return True
+    try:
+        parsed_origin = urlparse(origin)
+        req_host = (websocket.headers.get("host") or "").strip().lower()
+        if req_host and (parsed_origin.netloc or "").lower() == req_host:
+            return True
+    except ValueError:
+        return False
+    return False
+
+
 @router.websocket("/ws/terminal/stream/mbo/{symbol}")
 async def websocket_mbo_stream(websocket: WebSocket, symbol: str):
     """
@@ -162,6 +183,9 @@ async def websocket_mbo_stream(websocket: WebSocket, symbol: str):
     2. 心跳 Ping-Pong 與雙向事件指令 (subscribe, order_event, ping)。
     3. 超低延遲異步非阻塞分發。
     """
+    if not _is_ws_origin_allowed(websocket):
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     current_sym = symbol.replace(".TWO", "").replace(".TW", "").strip()
     from api.routers.terminal import _get_mbo_reconstructor

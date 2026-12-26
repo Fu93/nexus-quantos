@@ -327,7 +327,7 @@ async def get_terminal_chart_route(
         )
 
     if chart_path and os.path.exists(chart_path):
-        cache_hdr = "no-cache" if refresh else "public, max-age=3600"
+        cache_hdr = "no-cache" if refresh else "private, max-age=3600"
         return FileResponse(chart_path, media_type="image/png", headers={"Cache-Control": cache_hdr})
     raise HTTPException(status_code=404, detail=f"Chart for {code} not found")
 

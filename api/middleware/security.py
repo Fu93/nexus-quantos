@@ -20,6 +20,7 @@ Pure-ASGI Security & Production Hardening Middleware Suite
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import json
 import logging
 import os
@@ -33,17 +34,43 @@ APP_VERSION = "2.0.0"
 DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB
 DEFAULT_RATE_LIMIT_RPM = 120
 DEFAULT_RATE_LIMIT_BURST = 30
+MAX_RATE_LIMIT_BUCKETS = 10_000
+
+DEFAULT_CSP_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "font-src 'self' data:; "
+    "connect-src 'self' ws: wss:; "
+    "frame-src 'self' blob:; "
+    "frame-ancestors 'self'; "
+    "base-uri 'self'; "
+    "object-src 'none'"
+)
+
+DEFAULT_SECURITY_HEADERS: Dict[str, str] = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "SAMEORIGIN",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "Content-Security-Policy": DEFAULT_CSP_POLICY,
+}
 
 RATE_LIMITED_PREFIXES: Tuple[str, ...] = (
     "/api/terminal/order",
-    "/api/terminal/batch_order",
     "/api/terminal/optimize_portfolio",
-    "/api/terminal/rebalance",
+    "/api/terminal/oms/rebalance_plan",
+    "/api/terminal/execution/almgren_chriss",
+    "/api/terminal/mbo/order_event",
+    "/api/terminal/rebuild",
     "/api/terminal/statarb/",
     "/api/terminal/chart/",
+    "/api/terminal/whales_screener",
+    "/api/walkforward",
+    "/api/signals/macd_candidates",
     "/api/trigger/",
-    "/api/tasks/",
-    "/api/charts/generate",
+    "/api/task/",
 )
 
 
@@ -111,12 +138,19 @@ class SecurityHeadersMiddleware:
                             v = f"{v_str}; charset=utf-8".encode("latin-1")
                     updated.append((k, v))
 
-                defaults = (
+                defaults = [
                     (b"x-content-type-options", b"nosniff"),
                     (b"x-frame-options", b"SAMEORIGIN"),
                     (b"referrer-policy", b"strict-origin-when-cross-origin"),
                     (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
+                    (b"content-security-policy", DEFAULT_CSP_POLICY.encode("ascii")),
+                ]
+                is_https = scope.get("scheme") == "https" or any(
+                    hk.lower() == b"x-forwarded-proto" and hv.strip().lower() == b"https"
+                    for hk, hv in (scope.get("headers") or [])
                 )
+                if is_https:
+                    defaults.append((b"strict-transport-security", b"max-age=31536000; includeSubDomains"))
                 for hk, hv in defaults:
                     if hk not in header_keys:
                         updated.append((hk, hv))
@@ -171,20 +205,26 @@ class RequestSizeLimitMiddleware:
 
         received_bytes = 0
         response_started = False
+        limit_exceeded = False
 
         async def guarded_send(message: Dict[str, Any]) -> None:
             nonlocal response_started
+            if limit_exceeded and not response_started:
+                raise _BodyTooLargeError()
             if message.get("type") == "http.response.start":
                 response_started = True
             await send(message)
 
         async def guarded_receive() -> Dict[str, Any]:
-            nonlocal received_bytes
+            nonlocal received_bytes, limit_exceeded
+            if limit_exceeded:
+                raise _BodyTooLargeError()
             msg = await receive()
             if msg.get("type") == "http.request":
                 chunk = msg.get("body") or b""
                 received_bytes += len(chunk)
                 if received_bytes > self.max_body_bytes:
+                    limit_exceeded = True
                     raise _BodyTooLargeError()
             return msg
 
@@ -201,6 +241,18 @@ class RequestSizeLimitMiddleware:
                         "detail": f"Request body exceeds limit of {self.max_body_bytes} bytes.",
                     },
                 )
+                return
+
+        if limit_exceeded and not response_started:
+            await _send_json_error(
+                send,
+                413,
+                {
+                    "status": "error",
+                    "code": "PAYLOAD_TOO_LARGE",
+                    "detail": f"Request body exceeds limit of {self.max_body_bytes} bytes.",
+                },
+            )
 
 
 class TokenBucketRateLimitMiddleware:
@@ -225,18 +277,21 @@ class TokenBucketRateLimitMiddleware:
         self.burst = max(1, int(burst if burst is not None else min(DEFAULT_RATE_LIMIT_BURST, max(1, self.rpm))))
         self.prefixes = prefixes
         self._lock = threading.Lock()
-        # ip -> (tokens, last_monotonic_ts)
-        self._buckets: Dict[str, Tuple[float, float]] = {}
+        # OrderedDict for O(1) LRU eviction: ip -> (tokens, last_monotonic_ts)
+        self._buckets: "OrderedDict[str, Tuple[float, float]]" = OrderedDict()
 
     def _allow(self, client_key: str) -> Tuple[bool, int]:
         now = time.monotonic()
         refill_per_sec = self.rpm / 60.0
         with self._lock:
-            if len(self._buckets) > 4096:
-                # Evict stale entries older than 5 minutes
-                cutoff = now - 300.0
-                self._buckets = {k: v for k, v in self._buckets.items() if v[1] >= cutoff}
-            tokens, last_ts = self._buckets.get(client_key, (float(self.burst), now))
+            entry = self._buckets.get(client_key)
+            if entry is not None:
+                tokens, last_ts = entry
+                self._buckets.move_to_end(client_key)
+            else:
+                tokens, last_ts = float(self.burst), now
+                while len(self._buckets) >= MAX_RATE_LIMIT_BUCKETS:
+                    self._buckets.popitem(last=False)
             elapsed = max(0.0, now - last_ts)
             tokens = min(float(self.burst), tokens + elapsed * refill_per_sec)
             if tokens >= 1.0:

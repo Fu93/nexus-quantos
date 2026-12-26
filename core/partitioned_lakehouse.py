@@ -22,6 +22,7 @@ import re
 import sys
 import time
 import math
+import threading
 import logging
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -80,6 +81,7 @@ class PartitionedLakehouseEngine:
     """
 
     def __init__(self, in_memory: bool = True):
+        self._lock = threading.RLock()
         self.db_path = ":memory:" if in_memory else str(LAKEHOUSE_DIR / "duckdb.db")
         self._conn = duckdb.connect(database=self.db_path)
         self._sqlite_conn: Optional[duckdb.DuckDBPyConnection] = None
@@ -229,7 +231,8 @@ class PartitionedLakehouseEngine:
             ORDER BY momentum_pct DESC
             LIMIT {top_n_i};
         """
-        rows = self._conn.execute(query).fetchall()
+        with self._lock:
+            rows = self._conn.execute(query).fetchall()
         return [
             {
                 "rank": r[5],
@@ -273,10 +276,11 @@ class PartitionedLakehouseEngine:
             sym_filter = f"AND code IN ({placeholders})"
             params.extend(clean_syms)
 
-        # 加入動態視窗日期過濾
+        # 加入動態視窗日期過濾（嚴格限縮於 1..3650 天）
         date_filter = ""
         if days and days > 0:
-            date_filter = f"AND date >= (SELECT strftime(CAST(MAX(date) AS DATE) - INTERVAL '{int(days * 1.5)} days', '%Y-%m-%d') FROM {source_tbl})"
+            clamped_days = max(1, min(3650, int(days)))
+            date_filter = f"AND date >= (SELECT strftime(CAST(MAX(date) AS DATE) - INTERVAL '{int(clamped_days * 1.5)} days', '%Y-%m-%d') FROM {source_tbl})"
 
         params.append(clean_bench)
         query = f"""
@@ -319,7 +323,8 @@ class PartitionedLakehouseEngine:
             FROM stats
             ORDER BY beta DESC;
         """
-        rows = self._conn.execute(query, params).fetchall()
+        with self._lock:
+            rows = self._conn.execute(query, params).fetchall()
         return [
             {
                 "symbol": r[0],
@@ -369,102 +374,100 @@ class PartitionedLakehouseEngine:
         db_path_str = str(target_db).replace("\\", "/")
 
         try:
-            # Get latest close price from daily_bars
-            latest_row = self._conn.execute(
-                "SELECT close FROM daily_bars WHERE code = ? ORDER BY date DESC LIMIT 1",
-                [clean_code]
-            ).fetchone()
-            curr_price = float(latest_row[0]) if latest_row else 0.0
+            with self._lock:
+                # Get latest close price from daily_bars
+                latest_row = self._conn.execute(
+                    "SELECT close FROM daily_bars WHERE code = ? ORDER BY date DESC LIMIT 1",
+                    [clean_code]
+                ).fetchone()
+                curr_price = float(latest_row[0]) if latest_row else 0.0
 
-            sqlite_conn = self._get_sqlite_conn(db_path_str)
+                sqlite_conn = self._get_sqlite_conn(db_path_str)
 
-            tables = [r[0] for r in sqlite_conn.execute("SELECT table_name FROM information_schema.tables WHERE table_catalog = 'mkt_db' OR table_schema = 'mkt_db'").fetchall()]
+                tables = [r[0] for r in sqlite_conn.execute("SELECT table_name FROM information_schema.tables WHERE table_catalog = 'mkt_db' OR table_schema = 'mkt_db'").fetchall()]
 
-            # 依 lookback_days 構建日期過濾（僅拼接已轉型之整數，並以參數綁定日期門檻）
-            date_clause_daily = ""
-            date_clause_trades = ""
-            date_params_daily: List[Any] = [clean_code]
-            date_params_trades: List[Any] = [clean_code]
-            if lookback_days_i > 0:
-                cutoff_iso = (datetime.now() - timedelta(days=lookback_days_i)).strftime("%Y-%m-%d")
-                date_clause_daily = "AND trade_date >= ?"
-                date_clause_trades = "AND trade_date >= ?"
-                date_params_daily.append(cutoff_iso)
-                date_params_trades.append(cutoff_iso)
+                # 依 lookback_days 構建日期過濾（僅拼接已轉型之整數，並以參數綁定日期門檻）
+                date_clause_daily = ""
+                date_clause_trades = ""
+                date_params_daily: List[Any] = [clean_code]
+                date_params_trades: List[Any] = [clean_code]
+                if lookback_days_i > 0:
+                    cutoff_iso = (datetime.now() - timedelta(days=lookback_days_i)).strftime("%Y-%m-%d")
+                    date_clause_daily = "AND trade_date >= ?"
+                    date_clause_trades = "AND trade_date >= ?"
+                    date_params_daily.append(cutoff_iso)
+                    date_params_trades.append(cutoff_iso)
 
-            brokers = []
-            if "broker_branch_daily" in tables:
-                query = f"""
-                    SELECT
-                        broker_id,
-                        broker_name,
-                        SUM(buy_lots) AS total_buy_lots,
-                        SUM(sell_lots) AS total_sell_lots,
-                        SUM(net_lots) AS net_lots
-                    FROM mkt_db.broker_branch_daily
-                    WHERE code = ? {date_clause_daily}
-                    GROUP BY broker_id, broker_name
-                    HAVING SUM(buy_lots + sell_lots) > 0
-                    ORDER BY ABS(SUM(net_lots)) DESC
-                    LIMIT {top_n_i};
-                """
-                rows = sqlite_conn.execute(query, date_params_daily).fetchall()
-                for r in rows:
-                    b_id, b_name, b_vol, s_vol, net_vol = r
-                    clean_id = str(b_id).strip()
-                    display_name = BROKER_ID_MAP.get(clean_id, b_name)
-                    # 無分批進場成本時，誠實記錄名目部位暴險 (Notional Market Value)，不使用偽造之固定百分比
-                    notional_exposure = net_vol * curr_price * 1000.0 if net_vol != 0 else 0.0
-                    brokers.append({
-                        "broker_id": clean_id,
-                        "broker_name": display_name,
-                        "buy_lots": b_vol,
-                        "sell_lots": s_vol,
-                        "net_lots": net_vol,
-                        "current_price": curr_price,
-                        "notional_exposure_twd": round(notional_exposure, 0),
-                        "estimated_mtm_pnl_twd": 0.0
-                    })
-            elif "broker_trades" in tables:
-                query = f"""
-                    SELECT
-                        broker_name,
-                        SUM(buy_vol) AS total_buy_lots,
-                        SUM(sell_vol) AS total_sell_lots,
-                        SUM(buy_vol - sell_vol) AS net_lots,
-                        ROUND(SUM(buy_vol * buy_price) / NULLIF(SUM(buy_vol), 0), 2) AS avg_buy_price,
-                        ROUND(SUM(sell_vol * sell_price) / NULLIF(SUM(sell_vol), 0), 2) AS avg_sell_price
-                    FROM mkt_db.broker_trades
-                    WHERE code = ? {date_clause_trades}
-                    GROUP BY broker_name
-                    HAVING SUM(buy_vol + sell_vol) > 0
-                    ORDER BY ABS(SUM(buy_vol - sell_vol)) DESC
-                    LIMIT {top_n_i};
-                """
-                rows = sqlite_conn.execute(query, date_params_trades).fetchall()
-                for r in rows:
-                    b_name, b_vol, s_vol, net_vol, avg_bp, avg_sp = r
-                    avg_bp = avg_bp or 0.0
-                    avg_sp = avg_sp or 0.0
-                    # 雙向支援多頭 (淨買超) 與空頭 (淨賣超) 之逐筆成交浮動損益 (MTM PnL)
-                    if net_vol > 0 and avg_bp > 0:
-                        unrealized_pnl = net_vol * (curr_price - avg_bp) * 1000.0
-                    elif net_vol < 0 and avg_sp > 0:
-                        unrealized_pnl = abs(net_vol) * (avg_sp - curr_price) * 1000.0
-                    else:
-                        unrealized_pnl = 0.0
-                    brokers.append({
-                        "broker_name": b_name,
-                        "buy_lots": b_vol,
-                        "sell_lots": s_vol,
-                        "net_lots": net_vol,
-                        "avg_buy_price": avg_bp,
-                        "avg_sell_price": avg_sp,
-                        "current_price": curr_price,
-                        "estimated_mtm_pnl_twd": round(unrealized_pnl, 0)
-                    })
+                brokers = []
+                if "broker_branch_daily" in tables:
+                    query = f"""
+                        SELECT
+                            broker_id,
+                            broker_name,
+                            SUM(buy_lots) AS total_buy_lots,
+                            SUM(sell_lots) AS total_sell_lots,
+                            SUM(net_lots) AS net_lots
+                        FROM mkt_db.broker_branch_daily
+                        WHERE code = ? {date_clause_daily}
+                        GROUP BY broker_id, broker_name
+                        HAVING SUM(buy_lots + sell_lots) > 0
+                        ORDER BY ABS(SUM(net_lots)) DESC
+                        LIMIT {top_n_i};
+                    """
+                    rows = sqlite_conn.execute(query, date_params_daily).fetchall()
+                    for r in rows:
+                        b_id, b_name, b_vol, s_vol, net_vol = r
+                        clean_id = str(b_id).strip()
+                        display_name = BROKER_ID_MAP.get(clean_id, b_name)
+                        notional_exposure = net_vol * curr_price * 1000.0 if net_vol != 0 else 0.0
+                        brokers.append({
+                            "broker_id": clean_id,
+                            "broker_name": display_name,
+                            "buy_lots": b_vol,
+                            "sell_lots": s_vol,
+                            "net_lots": net_vol,
+                            "current_price": curr_price,
+                            "notional_exposure_twd": round(notional_exposure, 0),
+                            "estimated_mtm_pnl_twd": 0.0
+                        })
+                elif "broker_trades" in tables:
+                    query = f"""
+                        SELECT
+                            broker_name,
+                            SUM(buy_vol) AS total_buy_lots,
+                            SUM(sell_vol) AS total_sell_lots,
+                            SUM(buy_vol - sell_vol) AS net_lots,
+                            ROUND(SUM(buy_vol * buy_price) / NULLIF(SUM(buy_vol), 0), 2) AS avg_buy_price,
+                            ROUND(SUM(sell_vol * sell_price) / NULLIF(SUM(sell_vol), 0), 2) AS avg_sell_price
+                        FROM mkt_db.broker_trades
+                        WHERE code = ? {date_clause_trades}
+                        GROUP BY broker_name
+                        HAVING SUM(buy_vol + sell_vol) > 0
+                        ORDER BY ABS(SUM(buy_vol - sell_vol)) DESC
+                        LIMIT {top_n_i};
+                    """
+                    rows = sqlite_conn.execute(query, date_params_trades).fetchall()
+                    for r in rows:
+                        b_name, b_vol, s_vol, net_vol, avg_bp, avg_sp = r
+                        avg_bp = avg_bp or 0.0
+                        avg_sp = avg_sp or 0.0
+                        if net_vol > 0 and avg_bp > 0:
+                            unrealized_pnl = net_vol * (curr_price - avg_bp) * 1000.0
+                        elif net_vol < 0 and avg_sp > 0:
+                            unrealized_pnl = abs(net_vol) * (avg_sp - curr_price) * 1000.0
+                        else:
+                            unrealized_pnl = 0.0
+                        brokers.append({
+                            "broker_name": b_name,
+                            "buy_lots": b_vol,
+                            "sell_lots": s_vol,
+                            "net_lots": net_vol,
+                            "avg_buy_price": avg_bp,
+                            "avg_sell_price": avg_sp,
+                            "current_price": curr_price,
+                            "estimated_mtm_pnl_twd": round(unrealized_pnl, 0)
+                        })
 
-            # 保持連線池活躍，不關閉連線
             return {
                 "symbol": clean_code,
                 "current_price": curr_price,
@@ -473,7 +476,7 @@ class PartitionedLakehouseEngine:
             }
         except Exception as e:
             logger.warning(f"[query_broker_accumulated_pnl] 查詢例外: {e}")
-            return {"symbol": clean_code, "brokers": [], "error": str(e)}
+            return {"symbol": clean_code, "brokers": [], "error": "BROKER_PNL_QUERY_ERROR"}
 
     def zero_copy_scan_symbol(self, code: str, limit: int = 300) -> Optional[pl.DataFrame]:
         """
@@ -497,14 +500,17 @@ class PartitionedLakehouseEngine:
             ORDER BY date DESC
             LIMIT {limit_i};
         """
-        arrow_table = self._conn.execute(query, [clean_code]).arrow()
+        with self._lock:
+            arrow_table = self._conn.execute(query, [clean_code]).arrow()
         return pl.from_arrow(arrow_table)
 
     def _view_exists(self, view_name: str) -> bool:
         try:
-            r = self._conn.execute(
-                f"SELECT 1 FROM information_schema.tables WHERE table_name = '{view_name}'"
-            ).fetchone()
+            with self._lock:
+                r = self._conn.execute(
+                    "SELECT 1 FROM information_schema.tables WHERE table_name = ?",
+                    [view_name],
+                ).fetchone()
             return bool(r)
         except (duckdb.Error, AttributeError):
             return False

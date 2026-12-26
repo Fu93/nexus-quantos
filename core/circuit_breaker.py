@@ -18,6 +18,10 @@ from core.db_helper import db_session
 logger = logging.getLogger('CircuitBreaker')
 
 
+class CircuitBreakerQueryError(RuntimeError):
+    """Raised when circuit_breaker.db cannot be queried, enforcing thread-safe fail-closed."""
+
+
 class CircuitBreaker:
     """帳戶級別熔斷器 — 追蹤單筆/日/週 P&L，觸發時凍結交易"""
 
@@ -89,8 +93,6 @@ class CircuitBreaker:
         if not isinstance(equity, (int, float)) or not math.isfinite(equity) or equity <= 0:
             return False, "帳戶權益為零、負數或非有限值 (NaN/Inf)"
 
-        self._pnl_query_failed = False
-
         # 2026-12-25 (Wave 4): 按層級查詢手動靜音，避免重置 L2_DAILY 順帶靜音 L3_WEEKLY。
         mute_l2 = self._active_mute("L2_DAILY")
         mute_l3 = self._active_mute("L3_WEEKLY")
@@ -103,10 +105,11 @@ class CircuitBreaker:
             return False, "未實現浮虧數值異常 (NaN/Inf)"
         floating_loss = min(0.0, _u)
 
-        # L2: 日損檢查 (已實現虧損 + 當前持倉浮動虧損)
+        # L2: 日損檢查 (已實現虧損 + 當前持倉浮動虧損) — 以區域例外隔離並發狀態，徹底根除 fail-open 競態
         if not mute_l2:
-            daily_pnl = self._get_daily_pnl(trade_type) if trade_type is not None else self._get_daily_pnl()
-            if self._pnl_query_failed:
+            try:
+                daily_pnl = self._get_daily_pnl(trade_type, _raise_on_error=True) if trade_type is not None else self._get_daily_pnl(_raise_on_error=True)
+            except CircuitBreakerQueryError:
                 return False, "斷路器 PnL 資料庫不可用，為防止風控失效暫停新開倉"
             effective_daily_pnl = daily_pnl + floating_loss
             daily_loss_pct = abs(effective_daily_pnl) / equity if effective_daily_pnl < 0 else 0.0
@@ -119,8 +122,9 @@ class CircuitBreaker:
 
         # L3: 週損檢查 (已實現虧損 + 當前持倉浮動虧損)
         if not mute_l3:
-            weekly_pnl = self._get_weekly_pnl(trade_type) if trade_type is not None else self._get_weekly_pnl()
-            if self._pnl_query_failed:
+            try:
+                weekly_pnl = self._get_weekly_pnl(trade_type, _raise_on_error=True) if trade_type is not None else self._get_weekly_pnl(_raise_on_error=True)
+            except CircuitBreakerQueryError:
                 return False, "斷路器 PnL 資料庫不可用，為防止風控失效暫停新開倉"
             effective_weekly_pnl = weekly_pnl + floating_loss
             weekly_loss_pct = abs(effective_weekly_pnl) / equity if effective_weekly_pnl < 0 else 0.0
@@ -204,10 +208,17 @@ class CircuitBreaker:
             return " AND trade_type IN ('tw_stock', 'twse', 'tpex')", []
         return " AND trade_type = ?", [trade_type]
 
-    def _get_daily_pnl(self, trade_type: Optional[str] = None) -> float:
+    def _market_now(self) -> datetime:
+        try:
+            from core.market_time import market_now
+            return market_now().replace(tzinfo=None)
+        except Exception:
+            return datetime.now()
+
+    def _get_daily_pnl(self, trade_type: Optional[str] = None, _raise_on_error: bool = False) -> float:
         """查詢今日累計已實現 P&L (支援 trade_type 隔離)"""
         try:
-            today = datetime.now().strftime('%Y-%m-%d')
+            today = self._market_now().strftime('%Y-%m-%d')
             clause, params = self._trade_type_sql_clause(trade_type)
             with db_session(self.db_path) as conn:
                 row = conn.execute(
@@ -217,14 +228,15 @@ class CircuitBreaker:
                 return row[0] if row else 0.0
         except Exception as e:
             logger.error("查詢日PnL失敗: %s", e)
-            self._pnl_query_failed = True
             self._alert_pnl_query_failopen("daily", e)
+            if _raise_on_error:
+                raise CircuitBreakerQueryError(f"daily PnL query failed: {e}") from e
             return 0.0
 
-    def _get_weekly_pnl(self, trade_type: Optional[str] = None) -> float:
+    def _get_weekly_pnl(self, trade_type: Optional[str] = None, _raise_on_error: bool = False) -> float:
         """查詢本週累計已實現 P&L (支援 trade_type 隔離)"""
         try:
-            now = datetime.now()
+            now = self._market_now()
             week_start = (now - timedelta(days=now.weekday())).strftime('%Y-%m-%d')
             clause, params = self._trade_type_sql_clause(trade_type)
             with db_session(self.db_path) as conn:
@@ -235,8 +247,9 @@ class CircuitBreaker:
                 return row[0] if row else 0.0
         except Exception as e:
             logger.error("查詢週PnL失敗: %s", e)
-            self._pnl_query_failed = True
             self._alert_pnl_query_failopen("weekly", e)
+            if _raise_on_error:
+                raise CircuitBreakerQueryError(f"weekly PnL query failed: {e}") from e
             return 0.0
 
     def _alert_pnl_query_failopen(self, ctx: str, e: Exception):

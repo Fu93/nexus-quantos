@@ -5,12 +5,17 @@ without modifying any core execution logic or database schemas.
 """
 
 import os
+import re
 import glob
 import json
+import logging
 import sqlite3
 import datetime
 from typing import Dict, Any, List, Optional
 from core.db_helper import get_db_connection
+
+logger = logging.getLogger("twquant.api.data_bridge")
+_SAFE_SQL_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -31,7 +36,6 @@ def get_system_health() -> Dict[str, Any]:
     health: Dict[str, Any] = {
         "status": "healthy" if readiness["ready"] else "degraded",
         "timestamp": datetime.datetime.now().isoformat(),
-        "base_dir": BASE_DIR,
         "databases": {},
         "latest_report_date": None,
         "active_modules_count": active_module_count,
@@ -156,8 +160,8 @@ def get_crypto_signals(limit: int = 50) -> Dict[str, Any]:
             
             target_table = "crypto_sig" if "crypto_sig" in tables else (tables[0] if tables else None)
 
-            if target_table:
-                cur.execute(f"SELECT * FROM {target_table} ORDER BY rowid DESC LIMIT ?", (limit,))
+            if target_table and _SAFE_SQL_IDENT_RE.match(target_table):
+                cur.execute(f'SELECT * FROM "{target_table}" ORDER BY rowid DESC LIMIT ?', (limit,))
                 raw_rows = [dict(row) for row in cur.fetchall()]
                 # Format fields for frontend
                 formatted_signals = []
@@ -173,11 +177,12 @@ def get_crypto_signals(limit: int = 50) -> Dict[str, Any]:
                         "timestamp": r.get("ts")
                     })
                 res["signals"] = formatted_signals
-                cur.execute(f"SELECT count(*) FROM {target_table}")
+                cur.execute(f'SELECT count(*) FROM "{target_table}"')
                 res["total_recorded"] = cur.fetchone()[0]
             conn.close()
         except Exception as e:
-            res["error"] = str(e)
+            from api.middleware.security import sanitize_error_detail
+            res["error"] = sanitize_error_detail(logger, "data_bridge:crypto_signals", e)
 
     return res
 

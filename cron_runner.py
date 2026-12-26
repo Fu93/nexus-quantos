@@ -203,7 +203,10 @@ def cmd_backup():
     """2026-09-29: 每日離峰備份 — sqlite online backup API(WAL 安全, 非檔案複製)
     + 關鍵 JSON/紙上交易 CSV。保留 _BACKUP_KEEP_DAYS 天。掛在 paper 任務(01:00)前置。
     2026-10-03: 備份清單改由 _backup_plan() 決定（含不可重建的帳本；大型快取僅週日）。"""
+    from core.paths import STRATEGY_DB_PATH
+
     made = []
+    failed = []
     try:
         dbs, files = _backup_plan()
         day = market_today().isoformat()
@@ -215,13 +218,15 @@ def cmd_backup():
                                   os.path.join(dest, dbn)):
                     made.append(dbn)
             except Exception as e:
+                failed.append(f"{dbn}: {e}")
                 log("backup", f"[警告] {dbn} 備份失敗: {e}")
-        # 補齊根目錄核心策略庫 strategy.db（trade_records / pipeline_runs / factor_snapshots）
+        # 補齊核心策略庫 strategy.db（支援 QUANTOS_STRATEGY_DB_PATH 持久磁碟區）
         try:
-            if _backup_sqlite(os.path.join(PWD, "strategy.db"),
+            if _backup_sqlite(str(STRATEGY_DB_PATH),
                               os.path.join(dest, "strategy.db")):
                 made.append("strategy.db")
         except Exception as e:
+            failed.append(f"strategy.db: {e}")
             log("backup", f"[警告] strategy.db 備份失敗: {e}")
         for fn in files:
             src = os.path.join(PWD, "data", fn)
@@ -235,9 +240,12 @@ def cmd_backup():
         removed = _rotate_backups()
         if removed:
             log("backup", f"輪替刪除: {removed}")
+        if failed:
+            log("backup", f"[FAIL] 備份部分失敗 ({len(failed)}): {failed} | 成功: {made}")
+            return 1
         log("backup", f"完成: {made} → {dest}")
         return 0
-    except Exception as e:
+    except Exception:
         log("backup", f"例外: {traceback.format_exc()[-300:]}")
         return 1
 
@@ -246,6 +254,9 @@ def cmd_doctor():
     """2026-09-29: 排程鏈健檢 — 掛在每日 crypto 任務尾端(不新增排程), 亦可手動跑。
     ① 各任務距上次成功是否超過 PERIOD_MAX_HOURS; ② 關鍵 DB quick_check。
     有異常時經 LINE 推送(失敗靜默, 不影響主任務 rc)。"""
+    from core.db_helper import db_session
+    from core.paths import STRATEGY_DB_PATH
+
     issues = []
     for name, max_h in PERIOD_MAX_HOURS.items():
         age = _last_success_age_hours(name)
@@ -253,15 +264,15 @@ def cmd_doctor():
             issues.append(f"  {name}: 無成功記錄或最近一次未成功")
         elif age > max_h:
             issues.append(f"  {name}: {age:.0f} 小時未成功 (上限 {max_h}h)")
-    # 關鍵 DB 完整性快檢
-    for dbn in _BACKUP_DBS:
-        p = os.path.join(PWD, "data", dbn)
+    # 關鍵 DB 完整性快檢（含 QUANTOS_STRATEGY_DB_PATH）
+    db_checks = [(dbn, os.path.join(PWD, "data", dbn)) for dbn in _BACKUP_DBS]
+    db_checks.append(("strategy.db", str(STRATEGY_DB_PATH)))
+    for dbn, p in db_checks:
         if not os.path.exists(p):
             continue
         try:
-            con = get_db_connection(p)
-            r = con.execute("PRAGMA quick_check").fetchone()
-            con.close()
+            with db_session(p, readonly=True) as con:
+                r = con.execute("PRAGMA quick_check").fetchone()
             if not r or r[0] != "ok":
                 issues.append(f"  {dbn}: quick_check={r and r[0]}")
         except Exception as e:
@@ -276,7 +287,7 @@ def cmd_doctor():
         _cf.notify_line(msg)
     except Exception:
         pass
-    return 0
+    return 1 if issues else 0
 
 
 def run_crypto(force=False):

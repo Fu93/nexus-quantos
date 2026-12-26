@@ -28,13 +28,15 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from core.paths import STRATEGY_DB_PATH
+
 SRC_DIR = REPO_ROOT / "examples" / "demo_snapshot" / "tw_cache"
 SRC_PRICE_DIR = REPO_ROOT / "examples" / "demo_snapshot" / "price_cache"
 SRC_SNAP_DIR = REPO_ROOT / "examples" / "demo_snapshot"
 DST_DIR = REPO_ROOT / "data" / "tw_cache"
 DST_PRICE_DIR = REPO_ROOT / "price_cache"
 MARKER_FILE = REPO_ROOT / "data" / "DEMO_SNAPSHOT.json"
-STRAT_DB = REPO_ROOT / "strategy.db"
+STRAT_DB = Path(STRATEGY_DB_PATH)
 DAILY_SCAN_DIR = REPO_ROOT / "data" / "results" / "daily_scan"
 WF_DIR = REPO_ROOT / "data" / "results" / "walkforward"
 
@@ -438,7 +440,7 @@ def seed_demo(dry_run: bool = False, bars_only: bool = False) -> dict:
         computed = _compute_real_demo_artifacts(demo_codes)
 
     as_of_date = None
-    dc_src = SRC_DIR / "daily_chain_report.json"
+    dc_src = SRC_SNAP_DIR / "daily_chain_report.json"
     if dc_src.is_file():
         try:
             as_of_date = str(json.loads(dc_src.read_text(encoding="utf-8")).get("target_date") or "")[:10] or None

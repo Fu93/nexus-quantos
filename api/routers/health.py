@@ -228,7 +228,7 @@ async def health(request: Request):
 async def get_schedules():
     return JSONResponse(
         content={"status": "success", "data": await asyncio.to_thread(_query_registered_schedules)},
-        headers={"Cache-Control": "public, max-age=300"},
+        headers={"Cache-Control": "private, max-age=300"},
     )
 
 
@@ -239,19 +239,16 @@ async def get_health():
 
     bridge_health = await asyncio.to_thread(get_system_health)
     report_health = await asyncio.to_thread(build_report_health, REPO_ROOT)
-    price_cache_dir = PRICE_CACHE_DIR
-    if price_cache_dir.exists():
-        csvs = list(price_cache_dir.glob("*.csv"))
-        if csvs:
-            latest_file = max(csvs, key=os.path.getmtime)
-            cache_mtime = datetime.fromtimestamp(os.path.getmtime(latest_file)).strftime("%Y-%m-%d %H:%M")
-            cache_count = len(csvs)
-        else:
-            cache_mtime = "無資料"
-            cache_count = 0
-    else:
-        cache_mtime = "無資料"
-        cache_count = 0
+    def _scan_price_cache():
+        price_cache_dir = PRICE_CACHE_DIR
+        if price_cache_dir.exists():
+            csvs = list(price_cache_dir.glob("*.csv"))
+            if csvs:
+                latest_file = max(csvs, key=os.path.getmtime)
+                return datetime.fromtimestamp(os.path.getmtime(latest_file)).strftime("%Y-%m-%d %H:%M"), len(csvs)
+        return "無資料", 0
+
+    cache_mtime, cache_count = await asyncio.to_thread(_scan_price_cache)
 
     runs = await asyncio.to_thread(
         db_query,
@@ -264,10 +261,15 @@ async def get_health():
     ml_available = False
     try:
         from taiwan_strategy.ml.alpha_model import model_capability
-        ml_cap = model_capability()
+        ml_cap = await asyncio.to_thread(model_capability)
         ml_status = str(ml_cap.get("status") or "Unavailable")
         ml_available = bool(ml_cap.get("available"))
-        ml_provenance = ml_cap.get("provenance")
+        raw_prov = ml_cap.get("provenance")
+        if isinstance(raw_prov, dict):
+            # Never expose absolute host filesystem path over public/authenticated JSON
+            ml_provenance = {k: v for k, v in raw_prov.items() if k != "meta_path"}
+            if "meta_path" in raw_prov and raw_prov["meta_path"]:
+                ml_provenance["meta_file"] = Path(str(raw_prov["meta_path"])).name
     except Exception as exc:
         logger.warning("[api/health] ML 能力探測失敗: %s", exc)
         ml_status = "Unavailable (probe failed)"
@@ -286,9 +288,13 @@ async def get_health():
     if report_health.get("status") != "ok":
         overall_status = "degraded"
 
+    from api.middleware.security import APP_VERSION
+    pytest_hist = await asyncio.to_thread(_load_pytest_history)
+
     return {
         "status": "success",
         "data": {
+            "version": APP_VERSION,
             "price_cache_time": cache_mtime,
             "price_cache_count": cache_count,
             "db_status": "connected" if db_ok else "error",
@@ -308,7 +314,7 @@ async def get_health():
             "paper_only": bridge_health["paper_only"],
             "readiness": bridge_health["readiness"],
             "databases": bridge_health["databases"],
-            "pytest": {**_run_pytest_cached(), "history": _load_pytest_history()},
+            "pytest": {**_run_pytest_cached(), "history": pytest_hist},
         }
     }
 

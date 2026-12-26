@@ -73,6 +73,7 @@ from api.services.terminal_symbol_guard import (  # noqa: E402
 
 from api.middleware.security import (  # noqa: E402
     APP_VERSION,
+    DEFAULT_SECURITY_HEADERS,
     RequestSizeLimitMiddleware,
     SecurityHeadersMiddleware,
     TokenBucketRateLimitMiddleware,
@@ -95,6 +96,12 @@ app = FastAPI(
 
 @app.exception_handler(SymbolNotIdentified)
 async def _symbol_not_identified_handler(request: Request, exc: SymbolNotIdentified):
+    if request.scope.get("type") == "websocket":
+        try:
+            await request.close(code=1008)
+        except Exception:
+            pass
+        return None
     return JSONResponse(
         status_code=404,
         content=symbol_refusal_payload(
@@ -106,6 +113,12 @@ async def _symbol_not_identified_handler(request: Request, exc: SymbolNotIdentif
 @app.exception_handler(SymbolRegistryUnavailable)
 async def _symbol_registry_unavailable_handler(request: Request, exc: SymbolRegistryUnavailable):
     # 主檔沒載入時，不能把「無法驗證」講成「此代號不存在」。
+    if request.scope.get("type") == "websocket":
+        try:
+            await request.close(code=1011)
+        except Exception:
+            pass
+        return None
     return JSONResponse(status_code=503, content=registry_unavailable_payload(exc.context))
 
 
@@ -121,10 +134,18 @@ logger.setLevel(logging.INFO)
 
 @app.exception_handler(Exception)
 async def _unhandled_exception_handler(request: Request, exc: Exception):
+    if request.scope.get("type") == "websocket":
+        sanitize_error_detail(logger, f"unhandled_ws:{request.scope.get('path', '')}", exc)
+        try:
+            await request.close(code=1011)
+        except Exception:
+            pass
+        return None
     ref_msg = sanitize_error_detail(logger, f"unhandled:{request.url.path}", exc)
     return JSONResponse(
         status_code=500,
         content={"status": "error", "detail": ref_msg},
+        headers=dict(DEFAULT_SECURITY_HEADERS),
     )
 
 

@@ -11,6 +11,7 @@ T-Terminal Lakehouse, MBO 微觀結構與共享記憶體服務 (Terminal Lakehou
 - 跨行程共享記憶體環形緩衝區 (SharedMemoryRingBuffer) 核心指標監控
 """
 import time
+import threading
 import logging
 from typing import Optional, List, Dict, Any
 
@@ -18,46 +19,49 @@ logger = logging.getLogger("twquant.api.terminal.lakehouse")
 
 
 class TerminalLakehouseService:
+    _lock = threading.RLock()
     _mbo_engines: Dict[str, Any] = {}
     _shm_ring_buffer: Optional[Any] = None
     _lakehouse_engine: Optional[Any] = None
 
     @classmethod
     def get_lakehouse_engine(cls):
-        """延遲加載並快取 PartitionedLakehouseEngine 單例"""
-        if cls._lakehouse_engine is None:
-            from core.partitioned_lakehouse import PartitionedLakehouseEngine
-            cls._lakehouse_engine = PartitionedLakehouseEngine()
-        return cls._lakehouse_engine
+        """延遲加載並快取 PartitionedLakehouseEngine 單例（執行緒安全）"""
+        with cls._lock:
+            if cls._lakehouse_engine is None:
+                from core.partitioned_lakehouse import PartitionedLakehouseEngine
+                cls._lakehouse_engine = PartitionedLakehouseEngine()
+            return cls._lakehouse_engine
 
     @classmethod
     def get_shm_ring_buffer(cls):
-        """延遲加載並附加 SharedMemoryRingBuffer"""
-        if cls._shm_ring_buffer is None:
-            from core.shared_memory_ring_buffer import SharedMemoryRingBuffer
-            try:
-                # 優先以 Reader 模式附加既有 Buffer，避免多 Worker 並發啟動時銷毀進行中的共享記憶體
-                cls._shm_ring_buffer = SharedMemoryRingBuffer(name="twquant_mbo_ringbuffer", create=False)
-            except Exception:
+        """延遲加載並附加 SharedMemoryRingBuffer（執行緒安全）"""
+        with cls._lock:
+            if cls._shm_ring_buffer is None:
+                from core.shared_memory_ring_buffer import SharedMemoryRingBuffer
                 try:
-                    cls._shm_ring_buffer = SharedMemoryRingBuffer(name="twquant_mbo_ringbuffer", capacity=32768, create=True)
+                    cls._shm_ring_buffer = SharedMemoryRingBuffer(name="twquant_mbo_ringbuffer", create=False)
                 except Exception:
                     try:
-                        cls._shm_ring_buffer = SharedMemoryRingBuffer(name="twquant_mbo_ringbuffer", create=False)
+                        cls._shm_ring_buffer = SharedMemoryRingBuffer(name="twquant_mbo_ringbuffer", capacity=32768, create=True)
                     except Exception:
-                        cls._shm_ring_buffer = None
-        return cls._shm_ring_buffer
+                        try:
+                            cls._shm_ring_buffer = SharedMemoryRingBuffer(name="twquant_mbo_ringbuffer", create=False)
+                        except Exception:
+                            cls._shm_ring_buffer = None
+            return cls._shm_ring_buffer
 
     @classmethod
     def get_mbo_reconstructor(cls, symbol: str):
-        """獲取或初始化特定標的之 MBO 重構器實例 (嚴守 Zero-Mock: 無真實逐筆事件前絕不注入合成掛單)"""
+        """獲取或初始化特定標的之 MBO 重構器實例 (嚴守 Zero-Mock + 執行緒安全)"""
         clean_sym = symbol.replace(".TWO", "").replace(".TW", "").strip()
-        if clean_sym not in cls._mbo_engines:
-            from core.mbo_orderbook_engine import MBOOrderBookReconstructor
-            shm = cls.get_shm_ring_buffer()
-            recon = MBOOrderBookReconstructor(symbol=clean_sym, ipc_buffer=shm)
-            cls._mbo_engines[clean_sym] = recon
-        return cls._mbo_engines[clean_sym]
+        with cls._lock:
+            if clean_sym not in cls._mbo_engines:
+                from core.mbo_orderbook_engine import MBOOrderBookReconstructor
+                shm = cls.get_shm_ring_buffer()
+                recon = MBOOrderBookReconstructor(symbol=clean_sym, ipc_buffer=shm)
+                cls._mbo_engines[clean_sym] = recon
+            return cls._mbo_engines[clean_sym]
 
     @classmethod
     def get_reconstructed_book(cls, symbol: str) -> Dict[str, Any]:

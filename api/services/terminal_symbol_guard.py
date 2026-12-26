@@ -283,11 +283,16 @@ async def require_terminal_symbols_from_body(request: HTTPConnection) -> None:
     """
     if request.scope.get("type") != "http" or not isinstance(request, Request):
         return
+    if (request.method or "").upper() in ("GET", "HEAD", "OPTIONS"):
+        return
     content_type = (request.headers.get("content-type") or "").lower()
     if "json" not in content_type:
         return
+    from api.middleware.security import _BodyTooLargeError
     try:
         raw = await request.body()
+    except _BodyTooLargeError:
+        raise
     except Exception:
         return
     if not raw or not raw.strip():

@@ -118,7 +118,7 @@ def _clear_task_progress() -> None:
 
 
 def _force_kill_process_tree(proc: subprocess.Popen) -> None:
-    """Terminate process tree completely to prevent zombie crawlers."""
+    """Terminate process tree completely to prevent zombie crawlers (Windows & POSIX process group)."""
     try:
         if os.name == "nt":
             subprocess.run(
@@ -126,11 +126,20 @@ def _force_kill_process_tree(proc: subprocess.Popen) -> None:
                 capture_output=True, timeout=15,
             )
         else:
-            proc.terminate()
+            import signal
             try:
-                proc.wait(timeout=10)
+                pgid = os.getpgid(proc.pid)
+                os.killpg(pgid, signal.SIGTERM)
+                try:
+                    proc.wait(timeout=10)
+                except Exception:
+                    os.killpg(pgid, signal.SIGKILL)
             except Exception:
-                proc.kill()
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except Exception:
+                    proc.kill()
     except Exception:
         try:
             proc.kill()
@@ -240,13 +249,16 @@ class ProcessTaskManager:
                 f.write(f"--- Starting {header_title} at {datetime.now()} ---\n")
 
             with open(self._current_log_file, "a", encoding="utf-8") as log_fh:
-                self._active_process = subprocess.Popen(
-                    cmd_args,
-                    stdout=log_fh,
-                    stderr=subprocess.STDOUT,
-                    cwd=str(BASE_DIR),
-                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
-                )
+                popen_kwargs: Dict[str, Any] = {
+                    "stdout": log_fh,
+                    "stderr": subprocess.STDOUT,
+                    "cwd": str(BASE_DIR),
+                }
+                if os.name == "nt":
+                    popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+                else:
+                    popen_kwargs["start_new_session"] = True
+                self._active_process = subprocess.Popen(cmd_args, **popen_kwargs)
             self._active_start = datetime.now()
             self._active_task_name = task_name
 
@@ -285,7 +297,10 @@ class ProcessTaskManager:
             _clear_task_progress()
             return True, f"{task_label} 已送出停止指令", str(log_file or "")
         except Exception as e:
-            return False, f"停止任務失敗: {e}", str(log_file or "")
+            import logging
+            from api.middleware.security import sanitize_error_detail
+            ref = sanitize_error_detail(logging.getLogger("twquant.api.dependencies"), "stop_task", e)
+            return False, f"停止任務失敗 ({ref})", str(log_file or "")
 
     def get_status(self) -> Dict[str, Any]:
         progress = {}
