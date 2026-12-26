@@ -125,7 +125,11 @@ def test_failed_load_clears_previous_symbol_values(tmp_path):
     assert "loadSymbolPanel" in primitive and "panelJson" in primitive
 
     harness = tmp_path / "panel_contract.js"
-    harness.write_text(primitive + "\n" + JS_HARNESS, encoding="utf-8")
+    locale = TERMINAL_HTML.with_name("terminal_locale.js").read_text(encoding="utf-8")
+    harness.write_text(
+        locale + "\nconst deskText = QuantosLocale.translator('zh-TW');\n" + primitive + "\n" + JS_HARNESS,
+        encoding="utf-8",
+    )
 
     result = subprocess.run(
         ["node", str(harness)],

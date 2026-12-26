@@ -52,7 +52,7 @@ npm --prefix frontend/app run build
 
 </details>
 
-Open [the dashboard in English](http://127.0.0.1:8501/?lang=en). Follow **Why no entry? → Check prices → Open paper ticket**. The guided flow supports English and Traditional Chinese. The [full four-panel terminal](http://127.0.0.1:8501/terminal) is primarily in Chinese.
+Open [the dashboard in English](http://127.0.0.1:8501/?lang=en). Follow **Why no entry? → Check prices → Open paper ticket**. The [four-panel terminal](http://127.0.0.1:8501/terminal?lang=en) also has an English / 繁體中文 switch. Issuer names, broker branches and source documents retain their original wording.
 
 `quantos demo` builds a private workspace and starts a separate NT$10 million paper account. Press Ctrl+C to end the session. A normal shutdown discards its orders. Use `quantos serve` for your own workspace. See [Docker, optional caching and data paths](docs/OPERATIONS.md) for details.
 

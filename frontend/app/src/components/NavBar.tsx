@@ -163,13 +163,13 @@ export default function NavBar() {
           <div className="sidebar-group">
             <div className="sidebar-group-title">{t('獨立終端', 'Workstation')}</div>
             <a
-              href="/terminal"
+              href={`/terminal?lang=${isEn ? 'en' : 'zh-TW'}`}
               target="_blank"
               rel="noopener noreferrer"
               className="sidebar-link sidebar-link-ext"
             >
               <IconTerminal size={15} />
-              <span>{t('四象限彭博終端', '4-Tile Terminal')}</span>
+              <span>{t('四象限終端', '4-Tile Terminal')}</span>
               <IconArrowUpRight size={13} style={{ marginLeft: 'auto', opacity: 0.6 }} />
             </a>
           </div>

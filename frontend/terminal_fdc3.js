@@ -172,7 +172,7 @@ class TerminalFDC3Broker {
       "tile4": "BARRA_RISK_AND_EMS"
     };
     const label = tileNames[tileId] || tileId.toUpperCase();
-    const url = `/terminal?popout=${encodeURIComponent(tileId)}&symbol=${encodeURIComponent(currentSymbol)}&channel=${encodeURIComponent(this.channelColor)}`;
+    const url = `/terminal?popout=${encodeURIComponent(tileId)}&symbol=${encodeURIComponent(currentSymbol)}&channel=${encodeURIComponent(this.channelColor)}&lang=${encodeURIComponent(document.documentElement.lang)}`;
     const windowName = `TTerminal_${tileId}_${Date.now()}`;
     const features = "width=1280,height=850,menubar=no,toolbar=no,location=no,status=no,resizable=yes";
     const popoutWin = window.open(url, windowName, features);

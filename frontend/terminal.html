@@ -6,6 +6,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230c1821' rx='7'/%3E%3Cpath d='M20 20l7 7M24 15a9 9 0 1 1-18 0 9 9 0 1 1 18 0' stroke='%2367dbc8' stroke-width='3' fill='none'/%3E%3C/svg%3E">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="stylesheet" href="/static/shared.css">
+  <script src="/static/terminal_locale.js"></script>
   <script src="/static/terminal_fdc3.js"></script>
   <script>
     (function initQuantosApiAuth() {
@@ -193,6 +194,13 @@
       align-items: center;
       gap: 6px;
     }
+    .locale-switch {
+      border: 1px solid #3c7080; background: #102633; color: #92e7e2;
+      border-radius: 3px; cursor: pointer; font: 600 11px system-ui, sans-serif;
+      min-width: 40px; padding: 1px 6px; line-height: 16px;
+    }
+    .locale-switch:focus-visible { outline: 2px solid var(--amber-terminal); }
+    .locale-switch:hover { background: #174257; }
     .status-online-dot {
       background: rgba(0, 230, 118, 0.12);
       color: #00e676;
@@ -863,6 +871,7 @@
 
     /* Panel load contract: a failed/refused load covers the pane so no value
        from the previous symbol stays readable (see loadSymbolPanel()). */
+    [data-panel-state="unavailable"] { min-height: 150px; }
     .panel-unavailable {
       position: absolute;
       inset: 0;
@@ -888,7 +897,7 @@
     .panel-unavailable .pu-foot {
       margin-top: 6px;
       font-size: 10px;
-      color: #64748b;
+      color: #97a8bf;
     }
 
     /* Form Controls */
@@ -1041,9 +1050,15 @@
     #orderStatusBox { overflow-wrap: anywhere; line-height: 1.6; }
     @media (max-width: 1023px) {
       html, body { width: 100%; height: 100dvh; min-width: 0; min-height: 0; overflow: hidden; }
-      .header-top { height: 34px; }
+      .header-top { height: 38px; }
+      .locale-switch { min-height: 30px; }
+      #terminalMode { padding-left: 0; letter-spacing: 0; }
+      #deskHome { font-size: 0 !important; padding: 6px !important; }
+      #deskHome::after { content: "HOME"; font-size: 10px; }
+      .brand-title { min-width: 0; overflow: hidden; }
+      .header-status-box { flex-shrink: 0; }
       .brand-title { white-space: nowrap; font-size: 11px; }
-      .header-status-box > :not(a[href="/"]), .desk-markets, .hotkey-banner, .macro-tape-wrapper,
+      .header-status-box > :not(#deskHome, #deskLanguage), .desk-markets, .hotkey-banner, .macro-tape-wrapper,
       .bloomberg-yellow-keys, .cmd-hints, .cmd-prompt, .grid-splitter-v, .grid-splitter-h { display: none !important; }
       .bbg-keys-cmd-row, .cmd-bar-container, .cmd-bar-wrapper { min-width: 0 !important; width: 100%; height: 38px; }
       input.cmd-input { width: 100%; min-width: 0; height: 34px; padding: 0 10px; font-size: 16px; }
@@ -1126,7 +1141,8 @@
   <nav class="paper-header" aria-label="模擬練習">
     <a id="paperOverview" href="/" data-ticket-en="← Overview">← 返回戰情總覽</a>
     <strong>NEXUS QUANTOS · DEMO / PAPER</strong>
-    <a id="fullDesk" href="/terminal" data-ticket-en="Full terminal (中文) →">開啟完整終端 →</a>
+    <button class="locale-switch" type="button" id="paperLanguage">EN</button>
+    <a id="fullDesk" href="/terminal" data-ticket-en="Full terminal →">開啟完整終端 →</a>
   </nav>
 
   <!-- Top Header & Command Bar (1:1 Bloomberg Terminal Architecture) -->
@@ -1143,7 +1159,8 @@
         <button class="btn-tab" style="border:1px solid #f97316; color:#f97316; font-weight:700; font-size:9.5px; padding:1px 6px;" onclick="openWhalesScreenerModal()" title="全市場主力異動與大戶穿透雷達 (SCREEN)">[WHALES SCREEN 主力雷達]</button>
         <button class="btn-tab" style="border:1px solid #38bdf8; color:#38bdf8; font-weight:700; font-size:9.5px; padding:1px 6px;" onclick="openSystemDiagnosticsModal()" title="System Diagnostics &amp; Scoped Data Telemetry">[SYS DIAGNOSTICS]</button>
         <button class="btn-tab" style="border:1px solid var(--amber-terminal); color:var(--amber-terminal); font-weight:700; font-size:9.5px; padding:1px 6px;" onclick="exportTerminalSnapshot()" title="Export Institutional Snapshot (ALT+G)">[EXP / ALT+G]</button>
-        <a class="btn-tab" href="/" style="border:1px solid #64748b; color:#cbd5e1; font-weight:700; font-size:9.5px; padding:1px 6px; text-decoration:none;" title="Open React Command Center">[CMD CENTER]</a>
+        <button class="locale-switch" type="button" id="deskLanguage">EN</button>
+        <a id="deskHome" class="btn-tab" href="/" style="border:1px solid #64748b; color:#cbd5e1; font-weight:700; font-size:9.5px; padding:1px 6px; text-decoration:none;" title="Open React Command Center">[CMD CENTER]</a>
         <a class="btn-tab" href="/docs" style="border:1px solid #64748b; color:#cbd5e1; font-weight:700; font-size:9.5px; padding:1px 6px; text-decoration:none;" title="Open FastAPI OpenAPI Docs">[API DOCS]</a>
       </div>
     </div>
@@ -2061,7 +2078,7 @@
                 <td>Zhang, Mykland &amp; Ait-Sahalia (2005) JASA</td>
                 <td id="tsrvCellVal">--</td>
                 <td>濾除微觀反彈誤差</td>
-                <td>消除微觀結構反彈彈跳噪聲，提供純淨真實年化波動率基準</td>
+                <td>估算年化波動率，降低微觀結構雜訊的影響。</td>
               </tr>
             </tbody>
           </table>
@@ -2167,7 +2184,7 @@
 
             <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--amber-terminal);">
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">無風險淨套利空間</span>
+                <span style="color:var(--text-muted); font-size:10px;">估算淨價差</span>
                 <span class="tag-scalper" id="oddArbSignalBadge">--</span>
               </div>
               <div style="font-size:14px; font-weight:700; color:var(--amber-terminal);" id="oddNetProfitVal">
@@ -3256,7 +3273,7 @@
               <div id="attrCumRet" style="font-size:13px; font-weight:700; color:var(--tw-bull-red);">--%</div>
             </div>
             <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
-              <div id="attrWinRateLabel" style="color:var(--text-muted); font-size:10px;">實戰勝率 (--勝/--負)</div>
+              <div id="attrWinRateLabel" style="color:var(--text-muted); font-size:10px;">觀察勝率 (--勝/--負)</div>
               <div id="attrWinRate" style="font-size:13px; font-weight:700; color:var(--cyan-terminal);">--%</div>
             </div>
             <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
@@ -3273,7 +3290,7 @@
           <div style="background:#162032; padding:8px; border-radius:2px; margin-bottom:8px; font-size:11px;">
             <div style="font-weight:700; color:var(--cyan-terminal); margin-bottom:6px; display:flex; justify-content:space-between;">
               <span>Brinson-Fachler 多因子超額收益三元分解 (0050 同期基準)</span>
-              <span id="attrSampleTrades" style="color:var(--text-muted);">-- 筆實盤樣本</span>
+              <span id="attrSampleTrades" style="color:var(--text-muted);">-- 筆已結算樣本</span>
             </div>
             <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px;">
               <div style="background:#111726; padding:6px; border-radius:2px;">
@@ -3431,7 +3448,7 @@
               <div id="dsrZScoreVal" style="font-size:13px; font-weight:700; color:var(--amber-terminal);">--</div>
             </div>
             <div style="background:#162032; padding:6px; border-radius:2px; text-align:center; border-top:2px solid var(--tw-bull-red);">
-              <div style="color:var(--text-muted); font-size:10px;">真實 Alpha 機率 (PSR)</div>
+              <div style="color:var(--text-muted); font-size:10px;">機率夏普比率 (PSR)</div>
               <div id="dsrPsrVal" style="font-size:13px; font-weight:700; color:var(--tw-bull-red);">--%</div>
             </div>
           </div>
@@ -3441,7 +3458,7 @@
           </div>
 
           <div style="background:#111726; border:1px solid #1e293b; padding:8px 12px; border-radius:2px; font-size:11px; line-height:1.6;" id="dsrCommentBox">
-            依據《Advances in Financial Machine Learning》第 8 章：隨著量化回測試錯參數組合增加 (K &gt; 100)，最高夏普比率的期望值 E[max SR] 大幅攀升。DSR 考量收益率非正態性 (偏態與超額峰態)，在 95% 置信度下精確剔除統計偶發性過擬合策略。
+            嘗試的策略組合愈多，僅憑運氣就能觀察到的最高夏普比率也會升高。DSR 調整多重試驗與報酬非常態的影響，結果取決於試驗次數、變異數與抽樣假設。
           </div>
         </div>
 
@@ -3577,8 +3594,8 @@
           </div>
 
           <div style="margin-top:8px; font-size:10px; color:var(--text-muted); line-height:1.5;">
-            * <strong>正價差套利 (Cash &amp; Carry)</strong>：期貨價格高於正套利上界時觸發，操作策略為「買進現貨股票籃子 + 賣出台指期貨」，到期前收斂無風險獲利。<br>
-            * <strong>逆價差套利 (Reverse Cash &amp; Carry)</strong>：期貨價格低於逆套利下界時觸發，操作策略為「借券賣出現貨股票籃子 + 買進台指期貨」，需嚴密監控 SBL 借券費率與除權息強補日。
+            * <strong>正價差套利 (Cash &amp; Carry)</strong>。期貨價格高於估算上界時，比較買進現貨籃子與賣出台指期貨的價差。手續費、成交時間差與追蹤誤差可能抵銷收益。<br>
+            * <strong>逆價差套利 (Reverse Cash &amp; Carry)</strong>。低於估算下界時，比較借券賣出現貨籃子與買進台指期貨的價差。需檢查借券費率、可借數量及強制回補日。
           </div>
         </div>
       </div>
@@ -3590,7 +3607,7 @@
   <div class="modal-overlay" id="helpModal">
     <div class="modal-card">
       <div class="modal-header">
-        <div class="modal-title">T-TERMINAL COMMAND SYNTAX REFERENCE</div>
+        <div class="modal-title">NEXUS QUANTOS · COMMAND REFERENCE</div>
         <div class="close-modal" onclick="closeHelpModal()">[X]</div>
       </div>
       <table class="quant-table">
@@ -3694,7 +3711,7 @@
           </tr>
           <tr>
             <td style="color:var(--amber-terminal); font-weight:700;">ODD / &lt;代碼&gt; ODD</td>
-            <td>開啟盤中零股 1 秒撮合價差雷達與扣除稅費之無風險套利空間</td>
+            <td>比較盤中零股與整股報價及扣除稅費後的價差</td>
             <td>Tile 2: Odd Lot Arbitrage</td>
           </tr>
           <tr>
@@ -3714,13 +3731,13 @@
           </tr>
           <tr>
             <td style="color:var(--amber-terminal); font-weight:700;">&lt;TICKER&gt; [TT] EQUITY &lt;FUNC&gt; &lt;GO&gt;</td>
-            <td>標準彭博終端指令 (如 2330 TT EQUITY GP &lt;GO&gt;、2454 EQUITY CHIP &lt;GO&gt;)</td>
-            <td>Bloomberg Mnemonic Parser</td>
+            <td>終端指令 (如 2330 TT EQUITY GP &lt;GO&gt;、2454 EQUITY CHIP &lt;GO&gt;)</td>
+            <td>Command parser</td>
           </tr>
           <tr>
             <td style="color:var(--amber-terminal); font-weight:700;">&lt;YELLOW KEYS&gt; (F1~F8)</td>
-            <td>彭博實體/虛擬黃鍵: F1=HELP, F2=CMDTY, F3=INDEX, F4=CRNCY, F5=GOVT, F6=CORP, F8=EQUITY</td>
-            <td>Bloomberg Yellow Keys Ribbon</td>
+            <td>快速鍵: F1=HELP, F2=CMDTY, F3=INDEX, F4=CRNCY, F5=GOVT, F6=CORP, F8=EQUITY</td>
+            <td>Function keys</td>
           </tr>
           <tr>
             <td style="color:var(--amber-terminal); font-weight:700;">&lt;代碼&gt; MOPS / NEWS</td>
@@ -3739,7 +3756,7 @@
           </tr>
           <tr>
             <td style="color:var(--cyan-terminal); font-weight:700;">滑鼠右鍵點擊 (Right-Click)</td>
-            <td>召喚彭博上下文選單，一鍵跨視窗穿梭、複製標的代碼或匯出 =BDP() / =BDH() Excel 公式</td>
+            <td>開啟右鍵選單，一鍵跨視窗穿梭、複製標的代碼或匯出 =BDP() / =BDH() Excel 公式</td>
             <td>Contextual Right-Click Desk</td>
           </tr>
         </tbody>
@@ -3779,7 +3796,7 @@
         <div class="modal-title" style="display:flex; align-items:center; gap:10px;">
           <span style="color:#f97316; font-size:15px; font-weight:800;">[WHALES SCREENER] TAIWAN SMART MONEY RADAR</span>
           <span style="font-size:12px; color:#94a3b8; font-weight:600;">全市場主力異動與大戶穿透雷達</span>
-          <span style="background:rgba(249,115,22,0.15); color:#f97316; border:1px solid #f97316; font-size:10px; padding:1px 6px; border-radius:2px;">100% 官方資料庫穿透</span>
+          <span style="background:rgba(249,115,22,0.15); color:#f97316; border:1px solid #f97316; font-size:10px; padding:1px 6px; border-radius:2px;">涵蓋率依資料來源而異</span>
         </div>
         <div class="close-modal" onclick="closeWhalesScreenerModal()" style="color:#94a3b8; font-size:16px; cursor:pointer;">[X]</div>
       </div>
@@ -3843,7 +3860,7 @@
   <div id="bbgContextMenu" style="display:none; position:fixed; z-index:9999; background:#040912; border:1.5px solid var(--amber-terminal); box-shadow:0 6px 20px rgba(0,0,0,0.9); min-width:230px; font-family:'JetBrains Mono', Consolas, monospace; font-size:10.5px; border-radius:0;">
     <div style="background:#091220; padding:5px 8px; border-bottom:1px solid #1a2f4a; color:var(--amber-terminal); font-weight:700; display:flex; justify-content:space-between; align-items:center;">
       <span id="ctxMenuSymbolBadge">2330.TW</span>
-      <span style="font-size:9px; color:#64748b;">[BLOOMBERG DESK]</span>
+      <span style="font-size:9px; color:#64748b;">[NEXUS QUANTOS]</span>
     </div>
     <div class="ctx-item" onclick="onCtxAction('GP')">
       <span>&lt;GP&gt; 圖表分析</span><span style="color:#64748b;">[F1]</span>
@@ -3907,19 +3924,59 @@
     let currentQuote = { price: 0.0, prev_close: 0.0 };
     let emsAccount = null;
     const ticketQuery = new URLSearchParams(location.search);
-    const englishTicket = ticketQuery.get("view") === "ems" && ticketQuery.get("lang") === "en";
+    const { lang: deskLang, text: deskText } = QuantosLocale.initialize();
+    const englishTicket = deskLang === "en";
+    for (const id of ["paperOverview", "deskHome"]) document.getElementById(id).href = "/?lang=" + deskLang;
+    for (const button of document.querySelectorAll(".locale-switch")) {
+      button.textContent = englishTicket ? "中文" : "EN";
+      button.title = englishTicket ? "Switch to Traditional Chinese" : "切換為英文";
+      button.setAttribute("aria-label", button.title);
+      button.addEventListener("click", switchDeskLanguage);
+    }
     const ticketText = (zh, en) => englishTicket ? en : zh;
     if (englishTicket) {
-      document.documentElement.lang = "en";
-      document.title = "Paper order · Nexus QuantOS";
+      if (ticketQuery.get("view") === "ems") document.title = "Paper order · Nexus QuantOS";
       document.querySelector(".paper-header").setAttribute("aria-label", "Paper trading");
-      document.getElementById("paperOverview").href = "/?lang=en";
       document.querySelectorAll("[data-ticket-en]").forEach(node => { node.textContent = node.dataset.ticketEn; });
       for (const [id, label] of Object.entries({
         orderCode: "Symbol", orderPrice: "Order price", orderLots: "Lots", orderTypeSelect: "Order type",
         orderTifSelect: "Time in force"
       })) document.getElementById(id).setAttribute("aria-label", label);
       document.getElementById("orderTickSizeTag").title = "Price rounds to the nearest TWSE price tick";
+    }
+
+    function fullDeskUrl(symbol) {
+      return "/terminal?" + new URLSearchParams({ symbol, lang: deskLang });
+    }
+
+    function switchDeskLanguage() {
+      if (submittingTicket) return;
+      const url = new URL(location.href);
+      url.searchParams.delete("token");
+      url.searchParams.set("lang", englishTicket ? "zh-TW" : "en");
+      url.searchParams.set("symbol", currentSymbol);
+      // Restore only the display context. Never persist a draft or replay an order.
+      const desk = {
+        tile: document.body.dataset.mobileTile,
+        tabs: [currentTile1Mode, currentTile2Tab, currentTile3Tab, currentTile4Tab]
+      };
+      history.replaceState({ desk }, "", url);
+      location.reload();
+    }
+
+    function restoreDeskPanels() {
+      const saved = history.state?.desk;
+      if (!saved) return;
+      history.replaceState(null, "", location.href);
+      if (ticketQuery.get("view") === "ems" || !Array.isArray(saved.tabs)) return;
+      const current = [currentTile1Mode, currentTile2Tab, currentTile3Tab, currentTile4Tab];
+      [switchTile1Mode, switchTile2Tab, switchTile3Tab, switchTile4Tab].forEach((switchTab, i) => {
+        const tab = saved.tabs[i];
+        const controls = document.querySelectorAll(`#tile${i + 1} .tile-controls button`);
+        if (tab !== current[i] && [...controls].some(el =>
+            el.getAttribute("onclick") === `${switchTab.name}('${tab}')`)) switchTab(tab);
+      });
+      if (/^tile[1-4]$/.test(saved.tile)) selectDeskTile(saved.tile);
     }
 
     function paperRejection(reason, quote) {
@@ -4223,14 +4280,14 @@
           if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(sym).catch(() => {});
           }
-          showBbgToast(`[COPY] 已複製證券代碼: ${sym}`);
+          showBbgToast(deskText`[COPY] 已複製證券代碼: ${sym}`);
           break;
         case 'COPY_BDP': {
           const bdpFormula = `=BDP("${sym}.TW", "PX_LAST")`;
           if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(bdpFormula).catch(() => {});
           }
-          showBbgToast(`[EXCEL] 已複製公式: ${bdpFormula}`);
+          showBbgToast(deskText`[EXCEL] 已複製公式: ${bdpFormula}`);
           break;
         }
         case 'COPY_BDH': {
@@ -4238,7 +4295,7 @@
           if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(bdhFormula).catch(() => {});
           }
-          showBbgToast(`[EXCEL] 已複製歷史公式: ${bdhFormula}`);
+          showBbgToast(deskText`[EXCEL] 已複製歷史公式: ${bdhFormula}`);
           break;
         }
         case 'SET_ALRT':
@@ -4268,11 +4325,11 @@
     function setPromptAlert(sym) {
       const currentP = currentQuote && currentQuote.price ? currentQuote.price : 0;
       const defVal = currentP > 0 ? (currentP * 1.02).toFixed(2) : "1000";
-      const pStr = prompt(`[ALRT] 設定 ${sym} 警戒價 (目前市價: ${currentP}):`, defVal);
+      const pStr = prompt(deskText`[ALRT] 設定 ${sym} 警戒價 (目前市價: ${currentP}):`, defVal);
       if (!pStr) return;
       const targetP = parseFloat(pStr);
       if (isNaN(targetP) || targetP <= 0) {
-        showTerminalNotice("請輸入有效的目標價格 (Invalid target price)", true);
+        showTerminalNotice(deskText("請輸入有效的目標價格 (Invalid target price)"), true);
         return;
       }
       const condition = (currentP > 0 && targetP >= currentP) ? "ABOVE" : "BELOW";
@@ -4290,7 +4347,7 @@
         createdAt: new Date().toLocaleTimeString()
       });
       saveAlerts();
-      showBbgToast(`[ALRT 警報已啟動] ${symbol} 當價格 ${condition === 'ABOVE' ? '>=' : '<='} ${targetPrice} 時發出警報`);
+      showBbgToast(deskText`[ALRT 警報已啟動] ${symbol} 當價格 ${condition === 'ABOVE' ? '>=' : '<='} ${targetPrice} 時發出警報`);
     }
 
     function triggerAudioVisualAlert(alertItem, currentPrice) {
@@ -4322,7 +4379,7 @@
         }, 600);
       }
 
-      showBbgToast(`[ALERT 觸發] ${alertItem.symbol} 市價 ${currentPrice} 已達到目標價 ${alertItem.targetPrice}!`, 6000);
+      showBbgToast(deskText`[ALERT 觸發] ${alertItem.symbol} 市價 ${currentPrice} 已達到目標價 ${alertItem.targetPrice}!`, 6000);
     }
 
     function checkActiveAlerts(symbol, currentPrice) {
@@ -4359,7 +4416,8 @@
     // Initialization
     window.addEventListener("DOMContentLoaded", async () => {
       const urlParams = new URLSearchParams(window.location.search);
-      const popoutTileId = urlParams.get("popout") || urlParams.get("tile");
+      const tileParam = urlParams.get("popout") || urlParams.get("tile");
+      const popoutTileId = /^tile[1-4]$/.test(tileParam) ? tileParam : null;
       const initSymbol = urlParams.get("symbol") || "2330";
       const initChannel = urlParams.get("channel") || "GREEN";
       const ticket = urlParams.get("view") === "ems";
@@ -4416,16 +4474,17 @@
           popEl.classList.add("popout-target");
           maximizeTile(popoutTileId);
         }
-        document.title = `BLOOMBERG SATELLITE [${popoutTileId.toUpperCase()}] - ${initSymbol}`;
+        document.title = `NEXUS QUANTOS [${popoutTileId.toUpperCase()}] - ${initSymbol}`;
         const brand = document.querySelector(".brand-title");
         if (brand) {
-          brand.textContent = `BLOOMBERG SATELLITE WINDOW [${popoutTileId.toUpperCase()}] | FDC3 CHANNEL: ${initChannel}`;
+          brand.textContent = `QUANTOS [${popoutTileId.toUpperCase()}] | FDC3 CHANNEL: ${initChannel}`;
           brand.style.color = "var(--cyan-terminal)";
         }
         if (popoutTileId === "tile2") {
           switchTile2Tab("L2");
         }
       }
+      restoreDeskPanels();
     });
 
     // 彭博功能麵包屑導航路徑即時更新
@@ -4464,7 +4523,7 @@
           const col = isUp ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
           const chg = (c.close - c.open).toFixed(2);
           const chgPct = ((c.close / Math.max(0.01, c.open) - 1) * 100).toFixed(2);
-          hud.innerHTML = `[${c.time || ''}] 開:<b style="color:#fff;">${c.open.toFixed(1)}</b> 高:<b style="color:var(--tw-bull-red);">${c.high.toFixed(1)}</b> 低:<b style="color:var(--tw-bear-green);">${c.low.toFixed(1)}</b> 收:<b style="color:${col};">${c.close.toFixed(1)}</b> (${isUp ? '+' : ''}${chg}) 量:<b style="color:var(--cyan-terminal);">${Number(c.volume || 0).toLocaleString()}</b>`;
+          hud.innerHTML = `${deskText`[${c.time || ''}] 開:`}<b style="color:#fff;">${c.open.toFixed(1)}</b> ${deskText("高:")}<b style="color:var(--tw-bull-red);">${c.high.toFixed(1)}</b> ${deskText("低:")}<b style="color:var(--tw-bear-green);">${c.low.toFixed(1)}</b> ${deskText("收:")}<b style="color:${col};">${c.close.toFixed(1)}</b> ${deskText`(${isUp ? '+' : ''}${chg}) 量:`}<b style="color:var(--cyan-terminal);">${Number(c.volume || 0).toLocaleString()}</b>`;
         }
       });
 
@@ -4680,11 +4739,11 @@
               <span class="cmd-suggestion-meta">${escapeHtml(mktBadge)}${escapeHtml(sectorText)}</span>
             </div>
             <div class="cmd-suggestion-actions" onclick="event.stopPropagation()">
-              <button class="cmd-quick-btn" onclick="executeCmd('${escapeHtml(sym)} GP'); hideSuggestions();">GP 圖表</button>
-              <button class="cmd-quick-btn" onclick="executeCmd('${escapeHtml(sym)} CHIP'); hideSuggestions();">CHIP 籌碼</button>
-              <button class="cmd-quick-btn" onclick="executeCmd('${escapeHtml(sym)} FA'); hideSuggestions();">FA 財報</button>
-              <button class="cmd-quick-btn" onclick="executeCmd('${escapeHtml(sym)} REV'); hideSuggestions();">REV 營收</button>
-              <button class="cmd-quick-btn" onclick="executeCmd('${escapeHtml(sym)} TDCC'); hideSuggestions();">TDCC 大戶</button>
+              <button class="cmd-quick-btn" onclick="executeCmd('${escapeHtml(sym)} GP'); hideSuggestions();">${deskText("GP 圖表")}</button>
+              <button class="cmd-quick-btn" onclick="executeCmd('${escapeHtml(sym)} CHIP'); hideSuggestions();">${deskText("CHIP 籌碼")}</button>
+              <button class="cmd-quick-btn" onclick="executeCmd('${escapeHtml(sym)} FA'); hideSuggestions();">${deskText("FA 財報")}</button>
+              <button class="cmd-quick-btn" onclick="executeCmd('${escapeHtml(sym)} REV'); hideSuggestions();">${deskText("REV 營收")}</button>
+              <button class="cmd-quick-btn" onclick="executeCmd('${escapeHtml(sym)} TDCC'); hideSuggestions();">${deskText("TDCC 大戶")}</button>
             </div>
           </div>
         `;
@@ -5122,7 +5181,7 @@
       const rows = document.querySelectorAll("#helpModal table tbody tr");
       rows.forEach(r => {
         r.style.cursor = "pointer";
-        r.title = "點擊直接於指令列執行此功能";
+        r.title = deskText("點擊直接於指令列執行此功能");
         r.addEventListener("click", () => {
           const firstCol = r.querySelector("td");
           if (!firstCol) return;
@@ -5204,8 +5263,8 @@
       if (!tbody) return;
 
       if (!whalesScreenerFullData || forceRefresh) {
-        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:32px; color:#94a3b8;"><span style="color:#f97316; font-weight:bold;">[CALC] 全市場籌碼深度穿透運算中</span> (SCANNING WHOLE MARKET SMART MONEY · ZERO-MOCK)...</td></tr>`;
-        if (statsBox) statsBox.textContent = "即時穿透運算中 (CONNECTING QUANT KERNEL)...";
+        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:32px; color:#94a3b8;"><span style="color:#f97316; font-weight:bold;">${deskText("[CALC] 全市場籌碼深度穿透運算中")}</span> (SCANNING WHOLE MARKET SMART MONEY · ZERO-MOCK)...</td></tr>`;
+        if (statsBox) statsBox.textContent = deskText("即時穿透運算中 (CONNECTING QUANT KERNEL)...");
         try {
           const t0 = performance.now();
           const res = await fetch("/api/terminal/whales_screener?limit=30");
@@ -5215,12 +5274,12 @@
           const rtt = (performance.now() - t0).toFixed(1);
           if (statsBox) {
             const counts = data.counts || {};
-            statsBox.innerHTML = `掃描延遲: <span style="color:#22c55e;">${data.elapsed_ms || rtt}ms</span> | 涵蓋: <span style="color:#38bdf8;">大戶吃貨(${counts.accumulation || 0})·隔日沖(${counts.scalper || 0})·斷頭撿屍(${counts.margin_cascade || 0})·軋空(${counts.short_squeeze || 0})·地緣(${counts.geo_insider || 0})·可轉債(${counts.cb_synergy || 0})·集團鎖碼(${counts.syndicate || 0})</span> | 資料庫: 100% 官方真實數據`;
+            statsBox.innerHTML = `${deskText("掃描延遲:")} <span style="color:#22c55e;">${data.elapsed_ms || rtt}ms</span> ${deskText("| 涵蓋:")} <span style="color:#38bdf8;">${deskText`大戶吃貨(${counts.accumulation || 0})·隔日沖(${counts.scalper || 0})·斷頭撿屍(${counts.margin_cascade || 0})·軋空(${counts.short_squeeze || 0})·地緣(${counts.geo_insider || 0})·可轉債(${counts.cb_synergy || 0})·集團鎖碼(${counts.syndicate || 0})`}</span> ${deskText("| 資料庫: 涵蓋率依訊號而異")}`;
           }
         } catch (e) {
           console.error("[WhalesScreener] 載入失敗:", e);
-          tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:24px; color:#ef4444;">掃描失敗: ${escapeHtml(e.message)}</td></tr>`;
-          if (statsBox) statsBox.textContent = `掃描錯誤: ${e.message}`;
+          tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:24px; color:#ef4444;">${deskText`掃描失敗: ${escapeHtml(e.message)}`}</td></tr>`;
+          if (statsBox) statsBox.textContent = deskText`掃描錯誤: ${e.message}`;
           return;
         }
       }
@@ -5280,78 +5339,78 @@
       const tbody = document.getElementById("whalesTableBody");
       if (!tbody) return;
       if (!items || items.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:24px; color:#64748b;">無符合當前條件之標的 (NO MATCHING RECORDS)</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:24px; color:#64748b;">${deskText("無符合當前條件之標的 (NO MATCHING RECORDS)")}</td></tr>`;
         return;
       }
 
       tbody.innerHTML = items.map(item => {
         const code = sanitizeSymbol(item.code);
         const name = escapeHtml(item.name || code);
-        const sector = escapeHtml(item.sector || "一般產業");
+        const sector = escapeHtml(item.sector || deskText("一般產業"));
         const price = (item.spot_price != null) ? Number(item.spot_price).toFixed(2) : ((item.price != null) ? Number(item.price).toFixed(2) : "--");
 
         // 主力指標特徵欄渲染
         let featureHtml = "";
         if (item.tag === "ACCUMULATION") {
           featureHtml = `
-            <div style="color:var(--tw-bull-red); font-weight:700;">千張大戶 ${escapeHtml(item.whale_1000_ratio)}% (${item.diff_whale_1000 > 0 ? '+' : ''}${escapeHtml(item.diff_whale_1000)}%)</div>
-            <div style="color:#94a3b8; font-size:10px;">散戶 ${escapeHtml(item.retail_ratio)}% (${item.diff_retail > 0 ? '+' : ''}${escapeHtml(item.diff_retail)}%) | 股東 ${item.diff_shareholders > 0 ? '+' : ''}${escapeHtml(item.diff_shareholders)}人</div>
+            <div style="color:var(--tw-bull-red); font-weight:700;">${deskText`千張大戶 ${escapeHtml(item.whale_1000_ratio)}% (${item.diff_whale_1000 > 0 ? '+' : ''}${escapeHtml(item.diff_whale_1000)}%)`}</div>
+            <div style="color:#94a3b8; font-size:10px;">${deskText`散戶 ${escapeHtml(item.retail_ratio)}% (${item.diff_retail > 0 ? '+' : ''}${escapeHtml(item.diff_retail)}%) | 股東 ${item.diff_shareholders > 0 ? '+' : ''}${escapeHtml(item.diff_shareholders)}人`}</div>
           `;
         } else if (item.tag === "SCALPER") {
           featureHtml = `
-            <div style="color:var(--amber-terminal); font-weight:700;">隔日沖買超 ${item.total_scalper_lots == null ? '--' : Number(item.total_scalper_lots).toLocaleString()} 張 (${item.scalper_ratio_pct == null ? '--' : escapeHtml(item.scalper_ratio_pct)}%)</div>
-            <div style="color:#94a3b8; font-size:10px; max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(item.scalper_brokers || '')}">${escapeHtml(item.scalper_brokers || '知名隔日沖主力席位')}</div>
+            <div style="color:var(--amber-terminal); font-weight:700;">${deskText`隔日沖買超 ${item.total_scalper_lots == null ? '--' : Number(item.total_scalper_lots).toLocaleString()} 張 (${item.scalper_ratio_pct == null ? '--' : escapeHtml(item.scalper_ratio_pct)}%)`}</div>
+            <div style="color:#94a3b8; font-size:10px; max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(item.scalper_brokers || '')}">${escapeHtml(item.scalper_brokers || deskText('知名隔日沖主力席位'))}</div>
           `;
         } else if (item.tag === "MARGIN_CASCADE") {
           const mmrColor = item.mmr_pct < 130 ? 'var(--tw-bear-green)' : (item.mmr_pct < 140 ? 'var(--amber-terminal)' : '#38bdf8');
           featureHtml = `
-            <div style="color:${mmrColor}; font-weight:700;">融資維持率 ${escapeHtml(item.mmr_pct)}% (追繳價 ${escapeHtml(item.trigger_price_130 || '--')})</div>
-            <div style="color:#94a3b8; font-size:10px;">單日融資增減 ${item.margin_diff > 0 ? '+' : ''}${escapeHtml(item.margin_diff)} 張 | 在資 ${escapeHtml(item.margin_balance)} 張</div>
+            <div style="color:${mmrColor}; font-weight:700;">${deskText`融資維持率 ${escapeHtml(item.mmr_pct)}% (追繳價 ${escapeHtml(item.trigger_price_130 || '--')})`}</div>
+            <div style="color:#94a3b8; font-size:10px;">${deskText`單日融資增減 ${item.margin_diff > 0 ? '+' : ''}${escapeHtml(item.margin_diff)} 張 | 在資 ${escapeHtml(item.margin_balance)} 張`}</div>
           `;
         } else if (item.tag === "SHORT_SQUEEZE") {
           featureHtml = `
-            <div style="color:#c084fc; font-weight:700;">券資比 ${item.short_ratio_pct == null ? '--' : escapeHtml(item.short_ratio_pct)}% (在券 ${item.short_balance == null ? '--' : Number(item.short_balance).toLocaleString()} 張)</div>
-            <div style="color:#94a3b8; font-size:10px;">融券單日 ${item.short_diff > 0 ? '+' : ''}${escapeHtml(item.short_diff)} 張 | 軋空強度 ${escapeHtml(item.radar_score)}</div>
+            <div style="color:#c084fc; font-weight:700;">${deskText`券資比 ${item.short_ratio_pct == null ? '--' : escapeHtml(item.short_ratio_pct)}% (在券 ${item.short_balance == null ? '--' : Number(item.short_balance).toLocaleString()} 張)`}</div>
+            <div style="color:#94a3b8; font-size:10px;">${deskText`融券單日 ${item.short_diff > 0 ? '+' : ''}${escapeHtml(item.short_diff)} 張 | 軋空強度 ${escapeHtml(item.radar_score)}`}</div>
           `;
         } else if (item.tag === "GEO_INSIDER") {
           featureHtml = `
-            <div style="color:#22d3ee; font-weight:700;">${escapeHtml(item.geo_location)}地緣買盤: ${escapeHtml(item.geo_broker)}</div>
-            <div style="color:#94a3b8; font-size:10px;">買超 ${item.buy_lots == null ? '--' : Number(item.buy_lots).toLocaleString()} 張 (佔比 ${item.ratio_pct == null ? '--' : escapeHtml(item.ratio_pct)}%)</div>
+            <div style="color:#22d3ee; font-weight:700;">${deskText`${escapeHtml(item.geo_location)}地緣買盤: ${escapeHtml(item.geo_broker)}`}</div>
+            <div style="color:#94a3b8; font-size:10px;">${deskText`買超 ${item.buy_lots == null ? '--' : Number(item.buy_lots).toLocaleString()} 張 (佔比 ${item.ratio_pct == null ? '--' : escapeHtml(item.ratio_pct)}%)`}</div>
           `;
         } else if (item.tag === "CB_SYNERGY") {
           const cprColor = item.cpr_pct < 0 ? '#38bdf8' : (item.cpr_pct > 20 ? 'var(--amber-terminal)' : 'var(--tw-bull-red)');
           featureHtml = `
-            <div style="color:#f59e0b; font-weight:700;">${escapeHtml(item.cb_name)} (轉換價 $${escapeHtml(item.conversion_price)})</div>
-            <div style="color:#94a3b8; font-size:10px;">溢價率 <span style="color:${cprColor}; font-weight:700;">${escapeHtml(item.cpr_pct)}%</span> | 距強贖 ${escapeHtml(item.dist_to_call_pct)}%</div>
+            <div style="color:#f59e0b; font-weight:700;">${deskText`${escapeHtml(item.cb_name)} (轉換價 $${escapeHtml(item.conversion_price)})`}</div>
+            <div style="color:#94a3b8; font-size:10px;">${deskText("溢價率")} <span style="color:${cprColor}; font-weight:700;">${escapeHtml(item.cpr_pct)}%</span> ${deskText`| 距強贖 ${escapeHtml(item.dist_to_call_pct)}%`}</div>
           `;
         } else if (item.tag === "SYNDICATE") {
           const pnlColor = item.unrealized_pnl_pct > 0 ? 'var(--tw-bull-red)' : (item.unrealized_pnl_pct < 0 ? 'var(--tw-bear-green)' : '#38bdf8');
           featureHtml = `
-            <div style="color:#f59e0b; font-weight:700;">${escapeHtml(item.syndicate_name)} (${escapeHtml(item.syndicate_member_count)}家聯手)</div>
-            <div style="color:#94a3b8; font-size:10px;">成本 $${escapeHtml(item.syndicate_vwap ?? '--')} | 浮盈 <span style="color:${pnlColor}; font-weight:700;">${item.unrealized_pnl_pct == null ? '--' : (item.unrealized_pnl_pct >= 0 ? '+' : '') + escapeHtml(item.unrealized_pnl_pct) + '%'}</span> | 庫存 ${item.total_inventory_lots == null ? '--' : Number(item.total_inventory_lots).toLocaleString()}張</div>
+            <div style="color:#f59e0b; font-weight:700;">${deskText`${escapeHtml(item.syndicate_name)} (${escapeHtml(item.syndicate_member_count)}家聯手)`}</div>
+            <div style="color:#94a3b8; font-size:10px;">${deskText`成本 $${escapeHtml(item.syndicate_vwap ?? '--')} | 浮盈`} <span style="color:${pnlColor}; font-weight:700;">${item.unrealized_pnl_pct == null ? '--' : (item.unrealized_pnl_pct >= 0 ? '+' : '') + escapeHtml(item.unrealized_pnl_pct) + '%'}</span> ${deskText`| 庫存 ${item.total_inventory_lots == null ? '--' : Number(item.total_inventory_lots).toLocaleString()}張`}</div>
           `;
         } else {
-          featureHtml = `<div style="color:#e2e8f0;">主力動能評分: ${escapeHtml(item.radar_score || '--')}</div>`;
+          featureHtml = `<div style="color:#e2e8f0;">${deskText`主力動能評分: ${escapeHtml(item.radar_score || '--')}`}</div>`;
         }
 
         // 標籤樣式
         let tagBadge = "";
         if (item.tag === "ACCUMULATION") {
-          tagBadge = `<span style="background:rgba(255,59,48,0.2); color:var(--tw-bull-red); border:1px solid var(--tw-bull-red); padding:2px 6px; border-radius:2px; font-weight:700;">大戶吃貨</span>`;
+          tagBadge = `<span style="background:rgba(255,59,48,0.2); color:var(--tw-bull-red); border:1px solid var(--tw-bull-red); padding:2px 6px; border-radius:2px; font-weight:700;">${deskText("大戶吃貨")}</span>`;
         } else if (item.tag === "SCALPER") {
-          tagBadge = `<span style="background:rgba(255,176,0,0.2); color:var(--amber-terminal); border:1px solid var(--amber-terminal); padding:2px 6px; border-radius:2px; font-weight:700;">隔日沖排雷</span>`;
+          tagBadge = `<span style="background:rgba(255,176,0,0.2); color:var(--amber-terminal); border:1px solid var(--amber-terminal); padding:2px 6px; border-radius:2px; font-weight:700;">${deskText("隔日沖排雷")}</span>`;
         } else if (item.tag === "MARGIN_CASCADE") {
-          tagBadge = `<span style="background:rgba(0,230,118,0.15); color:var(--tw-bear-green); border:1px solid var(--tw-bear-green); padding:2px 6px; border-radius:2px; font-weight:700;">斷頭撿屍</span>`;
+          tagBadge = `<span style="background:rgba(0,230,118,0.15); color:var(--tw-bear-green); border:1px solid var(--tw-bear-green); padding:2px 6px; border-radius:2px; font-weight:700;">${deskText("斷頭撿屍")}</span>`;
         } else if (item.tag === "SHORT_SQUEEZE") {
-          tagBadge = `<span style="background:rgba(168,85,247,0.2); color:#c084fc; border:1px solid #c084fc; padding:2px 6px; border-radius:2px; font-weight:700;">極度軋空</span>`;
+          tagBadge = `<span style="background:rgba(168,85,247,0.2); color:#c084fc; border:1px solid #c084fc; padding:2px 6px; border-radius:2px; font-weight:700;">${deskText("極度軋空")}</span>`;
         } else if (item.tag === "GEO_INSIDER") {
-          tagBadge = `<span style="background:rgba(6,182,212,0.2); color:#22d3ee; border:1px solid #22d3ee; padding:2px 6px; border-radius:2px; font-weight:700;">地緣買盤</span>`;
+          tagBadge = `<span style="background:rgba(6,182,212,0.2); color:#22d3ee; border:1px solid #22d3ee; padding:2px 6px; border-radius:2px; font-weight:700;">${deskText("地緣買盤")}</span>`;
         } else if (item.tag === "CB_SYNERGY") {
-          tagBadge = `<span style="background:rgba(245,158,11,0.2); color:#f59e0b; border:1px solid #f59e0b; padding:2px 6px; border-radius:2px; font-weight:700;">${escapeHtml(item.state_label || '可轉債套利')}</span>`;
+          tagBadge = `<span style="background:rgba(245,158,11,0.2); color:#f59e0b; border:1px solid #f59e0b; padding:2px 6px; border-radius:2px; font-weight:700;">${escapeHtml(item.state_label || deskText('可轉債套利'))}</span>`;
         } else if (item.tag === "SYNDICATE") {
-          tagBadge = `<span style="background:rgba(249,115,22,0.2); color:#f97316; border:1px solid #f97316; padding:2px 6px; border-radius:2px; font-weight:700;">${escapeHtml(item.phase_label || '集團鎖碼')}</span>`;
+          tagBadge = `<span style="background:rgba(249,115,22,0.2); color:#f97316; border:1px solid #f97316; padding:2px 6px; border-radius:2px; font-weight:700;">${escapeHtml(item.phase_label || deskText('集團鎖碼'))}</span>`;
         } else {
-          tagBadge = `<span style="background:rgba(56,189,248,0.2); color:#38bdf8; border:1px solid #38bdf8; padding:2px 6px; border-radius:2px; font-weight:700;">主力熱點</span>`;
+          tagBadge = `<span style="background:rgba(56,189,248,0.2); color:#38bdf8; border:1px solid #38bdf8; padding:2px 6px; border-radius:2px; font-weight:700;">${deskText("主力熱點")}</span>`;
         }
 
         return `
@@ -5369,7 +5428,7 @@
               <div style="color:#64748b; font-size:10px; margin-top:2px;">${escapeHtml(item.tactics || '')}</div>
             </td>
             <td style="padding:6px 8px; text-align:center;">
-              <button class="btn-tab" style="background:#22c55e; color:#000; font-weight:bold; padding:3px 8px; border:none; border-radius:2px; cursor:pointer; font-size:10px;" onclick="selectStockFromScreener('${code}')" title="載入個股至終端 &lt;GO&gt;">&lt;GO&gt; 載入</button>
+              <button class="btn-tab" style="background:#22c55e; color:#000; font-weight:bold; padding:3px 8px; border:none; border-radius:2px; cursor:pointer; font-size:10px;" onclick="selectStockFromScreener('${code}')" title="${escapeHtml(deskText("載入個股至終端 <GO>"))}">${escapeHtml(deskText("<GO> 載入"))}</button>
             </td>
           </tr>
         `;
@@ -5538,25 +5597,25 @@
               <div style="background:#080c14; border:1px solid #1a2333; padding:8px;">
                 <div style="color:var(--amber-terminal); font-weight:bold; margin-bottom:4px;">SHIOAJI MULTI-ACCOUNT POOL</div>
                 <div style="color:#94a3b8; font-size:10px; line-height:1.5;">
-                  <div>帳號池連線數: <span style="color:#38bdf8; font-weight:600;">${sMetrics.active_connections ?? '--'} / ${sMetrics.pool_size ?? '--'}</span></div>
-                  <div>執行模式: <span style="color:#e2e8f0; font-weight:600;">${sMetrics.is_simulation_mode ? 'SIMULATION' : 'LIVE'}</span></div>
-                  <div>熔斷保險機制: <span style="color:${sCb.is_tripped ? '#ef4444' : '#22c55e'}; font-weight:600;">${sCb.is_tripped ? 'TRIPPED' : 'ARMED &amp; SAFE'}</span></div>
+                  <div>${deskText("帳號池連線數:")} <span style="color:#38bdf8; font-weight:600;">${sMetrics.active_connections ?? '--'} / ${sMetrics.pool_size ?? '--'}</span></div>
+                  <div>${deskText("執行模式:")} <span style="color:#e2e8f0; font-weight:600;">${sMetrics.is_simulation_mode ? 'SIMULATION' : 'LIVE'}</span></div>
+                  <div>${deskText("熔斷保險機制:")} <span style="color:${sCb.is_tripped ? '#ef4444' : '#22c55e'}; font-weight:600;">${sCb.is_tripped ? 'TRIPPED' : 'ARMED &amp; SAFE'}</span></div>
                 </div>
               </div>
               <div style="background:#080c14; border:1px solid #1a2333; padding:8px;">
                 <div style="color:var(--amber-terminal); font-weight:bold; margin-bottom:4px;">IPC SHARED MEMORY RINGBUFFER</div>
                 <div style="color:#94a3b8; font-size:10px; line-height:1.5;">
-                  <div>SHM 緩衝區名稱: <span style="color:#e2e8f0;">${shmStats.name || 'twquant_mbo_ringbuffer'}</span></div>
-                  <div>環形槽容量: <span style="color:#38bdf8; font-weight:600;">${shmStats.capacity ? shmStats.capacity.toLocaleString() : '32,768'} slots</span></div>
-                  <div>單槽大小 / 記憶體: <span style="color:#e2e8f0;">${shmStats.slot_size_bytes || 128}B / ${(shmStats.total_size_bytes ? (shmStats.total_size_bytes / 1048576).toFixed(1) : '4.0')} MB</span></div>
+                  <div>${deskText("SHM 緩衝區名稱:")} <span style="color:#e2e8f0;">${shmStats.name || 'twquant_mbo_ringbuffer'}</span></div>
+                  <div>${deskText("環形槽容量:")} <span style="color:#38bdf8; font-weight:600;">${shmStats.capacity ? shmStats.capacity.toLocaleString() : '32,768'} slots</span></div>
+                  <div>${deskText("單槽大小 / 記憶體:")} <span style="color:#e2e8f0;">${shmStats.slot_size_bytes || 128}B / ${(shmStats.total_size_bytes ? (shmStats.total_size_bytes / 1048576).toFixed(1) : '4.0')} MB</span></div>
                 </div>
               </div>
               <div style="background:#080c14; border:1px solid #1a2333; padding:8px;">
                 <div style="color:var(--amber-terminal); font-weight:bold; margin-bottom:4px;">L2/L3 TICK GATEWAY</div>
                 <div style="color:#94a3b8; font-size:10px; line-height:1.5;">
-                  <div>已發布微觀 Tick: <span style="color:#38bdf8; font-weight:600;">${fmtTelemetry(gMetrics.total_published, null, '')}</span></div>
-                  <div>微觀吞吐率: <span style="color:#22c55e; font-weight:600;">${fmtTelemetry(gMetrics.ticks_per_second, 1, ' ticks/s')}</span></div>
-                  <div>頻寬吞吐: <span style="color:#e2e8f0;">${fmtTelemetry(typeof gMetrics.bytes_per_second === 'number' ? gMetrics.bytes_per_second / 1024 : null, 1, ' KB/s')}</span></div>
+                  <div>${deskText("已發布微觀 Tick:")} <span style="color:#38bdf8; font-weight:600;">${fmtTelemetry(gMetrics.total_published, null, '')}</span></div>
+                  <div>${deskText("微觀吞吐率:")} <span style="color:#22c55e; font-weight:600;">${fmtTelemetry(gMetrics.ticks_per_second, 1, ' ticks/s')}</span></div>
+                  <div>${deskText("頻寬吞吐:")} <span style="color:#e2e8f0;">${fmtTelemetry(typeof gMetrics.bytes_per_second === 'number' ? gMetrics.bytes_per_second / 1024 : null, 1, ' KB/s')}</span></div>
                 </div>
               </div>
             </div>
@@ -5566,7 +5625,7 @@
           <div style="margin-bottom:12px;">
             <div style="color:var(--cyan-terminal); font-size:11px; font-weight:bold; margin-bottom:6px; letter-spacing:0.5px; display:flex; justify-content:space-between;">
               <span>3. GROUND-TRUTH EMPIRICAL DATA LAKE &amp; LAKEHOUSE</span>
-              <span style="font-weight:normal; color:#94a3b8; font-size:10px;">PARQUET 分區: ${lakeData.total_files ?? '--'} 檔 (${lakeData.total_size_mb ?? '--'} MB)</span>
+              <span style="font-weight:normal; color:#94a3b8; font-size:10px;">${deskText`PARQUET 分區: ${lakeData.total_files ?? '--'} 檔 (${lakeData.total_size_mb ?? '--'} MB)`}</span>
             </div>
             <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px;">
               ${tablesHtml}
@@ -5574,7 +5633,7 @@
           </div>
 
           <div style="background:#080c14; border:1px solid #1e293b; padding:8px; font-size:10px; color:#94a3b8; line-height:1.4;">
-            <span style="color:#22c55e; font-weight:bold;">[DATA PROVENANCE]:</span> 各模組於回應中標示資料來源與缺值狀態；未取得之數值一律以 DATA_UNAVAILABLE / -- 呈現，不以中性值或常數代填。
+            <span style="color:#22c55e; font-weight:bold;">[DATA PROVENANCE]:</span> ${deskText("各模組於回應中標示資料來源與缺值狀態；未取得之數值一律以 DATA_UNAVAILABLE / -- 呈現，不以中性值或常數代填。")}
           </div>
         `;
 
@@ -5930,7 +5989,7 @@
     async function loadMopsData(symbol) {
       const sym = sanitizeSymbol(symbol || currentSymbol);
       const badge = document.getElementById("mopsScopeBadge");
-      if (badge) badge.textContent = `${sym}.TW 申報`;
+      if (badge) badge.textContent = deskText`${sym}.TW 申報`;
       await loadSymbolPanel("mops", sym, () => panelJson(`/api/terminal/mops_news?code=${encodeURIComponent(sym)}&limit=30`), (data) => {
         currentMopsItems = data.items || [];
         currentMopsStatus = data.status || "ok";
@@ -5967,13 +6026,13 @@
         // 「無相符之公告訊息」，會讓使用者誤以為有資料、只是被分類篩掉。
         const msg = (currentMopsStatus !== "ok" && currentMopsNote)
           ? currentMopsNote
-          : "無相符之公告訊息";
+          : deskText("無相符之公告訊息");
         tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:var(--text-muted);">${escapeHtml(msg)}</td></tr>`;
         const headEl = document.getElementById("mopsDetailHead");
         const metaEl = document.getElementById("mopsDetailMeta");
         const bodyEl = document.getElementById("mopsDetailBody");
-        if (headEl) headEl.textContent = "暫無公告項目";
-        if (metaEl) metaEl.textContent = "來源: 臺灣公開資訊觀測站 (MOPS)";
+        if (headEl) headEl.textContent = deskText("暫無公告項目");
+        if (metaEl) metaEl.textContent = deskText("來源: 臺灣公開資訊觀測站 (MOPS)");
         if (bodyEl) bodyEl.textContent = msg;
         return;
       }
@@ -5982,7 +6041,7 @@
         const tr = document.createElement("tr");
         tr.style.cursor = "pointer";
         tr.onclick = () => selectMopsItem(item);
-        const cat = item.category || item.market || "重訊";
+        const cat = item.category || item.market || deskText("重訊");
         const urg = item.urgency || "NORMAL";
         const isCritical = urg === "CRITICAL";
         const isHigh = urg === "HIGH";
@@ -6006,17 +6065,17 @@
       const headEl = document.getElementById("mopsDetailHead");
       const metaEl = document.getElementById("mopsDetailMeta");
       const bodyEl = document.getElementById("mopsDetailBody");
-      const cat = item.category || item.market || "重大訊息";
+      const cat = item.category || item.market || deskText("重大訊息");
       const urg = item.urgency || "NORMAL";
-      const src = item.source || (item.market ? `MOPS (${item.market})` : "臺灣公開資訊觀測站 (MOPS)");
+      const src = item.source || (item.market ? `MOPS (${item.market})` : deskText("臺灣公開資訊觀測站 (MOPS)"));
       if (titleBadge) titleBadge.textContent = `[${item.code || '--'} ${item.name || ''}] ${cat}`;
       if (urgBadge) {
         urgBadge.textContent = urg;
         urgBadge.className = urg === "CRITICAL" ? "tag-scalper" : (urg === "HIGH" ? "tag-whale" : "tag-foreign");
       }
       if (headEl) headEl.textContent = item.title || "";
-      if (metaEl) metaEl.textContent = `${src} ｜ 申報時間: ${item.date || '--'} ${item.time || ''}`;
-      if (bodyEl) bodyEl.textContent = item.content || item.summary || "無詳細內文";
+      if (metaEl) metaEl.textContent = deskText`${src} ｜ 申報時間: ${item.date || '--'} ${item.time || ''}`;
+      if (bodyEl) bodyEl.textContent = item.content || item.summary || deskText("無詳細內文");
     }
 
     // 以既有 resolver (200) 先確認代號是否存在，避免每切一次未知標的就讓
@@ -6045,7 +6104,7 @@
       await loadSymbolPanel("des", sym, async () => {
         const known = await terminalSymbolKnown(sym);
         if (known && known.known === false) {
-          const err = new Error(`代號 '${sym}' 不在證券主檔內 (SYMBOL_NOT_IDENTIFIED)`);
+          const err = new Error(deskText`代號 '${sym}' 不在證券主檔內 (SYMBOL_NOT_IDENTIFIED)`);
           err.reason = "SYMBOL_NOT_IDENTIFIED";
           err.expected = true;
           throw err;
@@ -6057,9 +6116,9 @@
         const titleEl = document.getElementById("desSymbolTitle");
         if (titleEl) titleEl.textContent = `${d.symbol} ${d.name}`;
         const secEl = document.getElementById("desSectorBadge");
-        if (secEl) secEl.textContent = d.sector || "資料不可用";
+        if (secEl) secEl.textContent = d.sector || deskText("資料不可用");
         const mktEl = document.getElementById("desMarketBadge");
-        if (mktEl) mktEl.textContent = `${d.exchange || '--'} 上市櫃`;
+        if (mktEl) mktEl.textContent = deskText`${d.exchange || '--'} 上市櫃`;
 
         const dNum = (v) => (v !== null && v !== undefined && Number.isFinite(Number(v))) ? Number(v) : null;
         const dFmt = (v, digits, suffix) => { const n = dNum(v); return n === null ? `--${suffix}` : `${n.toFixed(digits)}${suffix}`; };
@@ -6068,9 +6127,9 @@
         const mcapTwd = dNum(d.market_cap_twd);
         const mcapUsd = dNum(d.market_cap_usd);
 
-        document.getElementById("desSharesOut").textContent = shares === null ? "-- 股" : `${shares.toLocaleString()} 股`;
-        document.getElementById("desCapitalStock").textContent = capital === null ? "NT$ --" : `NT$ ${(capital / 1e8).toFixed(1)} 億`;
-        document.getElementById("desMcapTwd").textContent = mcapTwd === null ? "NT$ --" : `NT$ ${(mcapTwd / 1e12).toFixed(2)} 兆`;
+        document.getElementById("desSharesOut").textContent = shares === null ? deskText("-- 股") : deskText`${shares.toLocaleString()} 股`;
+        document.getElementById("desCapitalStock").textContent = capital === null ? "NT$ --" : deskText`NT$ ${(capital / 1e8).toFixed(1)} 億`;
+        document.getElementById("desMcapTwd").textContent = mcapTwd === null ? "NT$ --" : deskText`NT$ ${(mcapTwd / 1e12).toFixed(2)} 兆`;
         document.getElementById("desMcapUsd").textContent = mcapUsd === null ? "$ --" : `$ ${(mcapUsd / 1e9).toFixed(2)} B`;
 
         document.getElementById("des52wLow").textContent = dFmt(d["52w_low"], 2, "");
@@ -6080,12 +6139,12 @@
         const bar52 = document.getElementById("des52wBar");
         if (bar52) bar52.style.width = pos52 === null ? "0%" : `${Math.min(100, Math.max(0, pos52))}%`;
 
-        document.getElementById("desPeVal").textContent = (typeof d.pe_ratio === "number" && Number.isFinite(d.pe_ratio)) ? `${d.pe_ratio} x` : "-- (未回傳)";
+        document.getElementById("desPeVal").textContent = (typeof d.pe_ratio === "number" && Number.isFinite(d.pe_ratio)) ? `${d.pe_ratio} x` : deskText("-- (未回傳)");
         document.getElementById("desPbVal").textContent = dFmt(d.pb_ratio, 2, " x");
         document.getElementById("desDivYield").textContent = dFmt(d.dividend_yield_pct, 2, " %");
         document.getElementById("desRoeVal").textContent = dFmt(d.roe_pct, 1, " %");
         document.getElementById("desWhaleRatio").textContent = dFmt(d.whale_holding_ratio, 1, " %");
-        document.getElementById("desTotalShareholders").textContent = (() => { const n = dNum(d.total_shareholders); return n === null ? "-- 人" : `${n.toLocaleString()} 人`; })();
+        document.getElementById("desTotalShareholders").textContent = (() => { const n = dNum(d.total_shareholders); return n === null ? deskText("-- 人") : deskText`${n.toLocaleString()} 人`; })();
 
         document.getElementById("desBusinessSummary").textContent = d.business_summary || "--";
         const revSourcesBox = document.getElementById("desRevenueSources");
@@ -6095,7 +6154,7 @@
           if (srcs.length === 0) {
             const sp = document.createElement("span");
             sp.style.cssText = "color:var(--text-muted); font-size:10px;";
-            sp.textContent = "-- 無營收來源資料 (API 未回傳)";
+            sp.textContent = deskText("-- 無營收來源資料 (API 未回傳)");
             revSourcesBox.appendChild(sp);
           } else {
             srcs.forEach(src => {
@@ -6107,7 +6166,7 @@
             const note = document.createElement("span");
             note.style.cssText = "color:var(--text-muted); font-size:9px; align-self:center;";
             note.textContent = d.primary_revenue_sources_status === "SECTOR_ENGINE_THEMATIC_TAGS"
-              ? "〔來源：產業分類標籤，非營收佔比〕"
+              ? deskText("〔來源：產業分類標籤，非營收佔比〕")
               : "";
             if (note.textContent) revSourcesBox.appendChild(note);
           }
@@ -6177,15 +6236,15 @@
 
     async function loadStatArbData() {
       const banner = document.getElementById("statarbAlertBanner");
-      banner.textContent = "[掃描中] 正在調用 Engle-Granger 與 OU 隨機微積分引擎計算台股聚類協整殘差...";
+      banner.textContent = deskText("[掃描中] 正在調用 Engle-Granger 與 OU 隨機微積分引擎計算台股聚類協整殘差...");
       banner.className = "alert-banner";
       await loadSymbolPanel("statarb", currentSymbol, () => panelJson("/api/terminal/statarb/scan"), (data) => {
         cachedStatArbPairs = data.pairs || [];
 
-        document.getElementById("statarbTimeBadge").textContent = `更新: ${data.as_of_time}`;
-        document.getElementById("statarbTotalPairs").textContent = `${data.total_pairs} 組`;
-        document.getElementById("statarbCointCount").textContent = `${data.cointegrated_count} 組`;
-        document.getElementById("statarbActiveSignals").textContent = `${data.active_signal_count} 個機會`;
+        document.getElementById("statarbTimeBadge").textContent = deskText`更新: ${data.as_of_time}`;
+        document.getElementById("statarbTotalPairs").textContent = deskText`${data.total_pairs} 組`;
+        document.getElementById("statarbCointCount").textContent = deskText`${data.cointegrated_count} 組`;
+        document.getElementById("statarbActiveSignals").textContent = deskText`${data.active_signal_count} 個機會`;
 
         let totalHL = 0, hlCount = 0;
         cachedStatArbPairs.forEach(p => {
@@ -6195,13 +6254,13 @@
           }
         });
         const avgHl = hlCount > 0 ? (totalHL / hlCount).toFixed(1) : "--";
-        document.getElementById("statarbAvgHalfLife").textContent = `${avgHl} 天`;
+        document.getElementById("statarbAvgHalfLife").textContent = deskText`${avgHl} 天`;
 
         if (data.active_signal_count > 0) {
-          banner.textContent = `[套利警報] 偵測到 ${data.active_signal_count} 組配對偏離超出動態閥值 (Z-Score 極值)，具備統計套利均值回歸交易機會！`;
+          banner.textContent = deskText`[套利警報] 偵測到 ${data.active_signal_count} 組配對偏離超出動態閥值 (Z-Score 極值)，價差未必回歸，成交價格也可能不同。`;
           banner.className = "alert-banner alert-warning";
         } else {
-          banner.textContent = `[均衡狀態] 目前全市場監控配對均處於正常波動帶區間，持續執行毫秒級協整殘差追蹤。`;
+          banner.textContent = deskText(`[均衡狀態] 本次觀測的配對均在估算區間內。`);
           banner.className = "alert-banner";
         }
 
@@ -6216,7 +6275,7 @@
         : cachedStatArbPairs.filter(p => p.cluster_id === currentStatArbCluster);
 
       if (!list || list.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);">該聚類目前無符合條件之配對標的</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);">${deskText("該聚類目前無符合條件之配對標的")}</td></tr>`;
         return;
       }
 
@@ -6229,11 +6288,11 @@
 
         let sigBadge = `<span style="color:var(--text-muted);">NEUTRAL</span>`;
         if (p.signal === "LONG_SPREAD") {
-          sigBadge = `<span class="tag-foreign" style="background:#064e3b; color:#34d399; font-weight:700;">多價差 (LONG)</span>`;
+          sigBadge = `<span class="tag-foreign" style="background:#064e3b; color:#34d399; font-weight:700;">${deskText("多價差 (LONG)")}</span>`;
         } else if (p.signal === "SHORT_SPREAD") {
-          sigBadge = `<span class="tag-scalper" style="background:#7f1d1d; color:#f87171; font-weight:700;">空價差 (SHORT)</span>`;
+          sigBadge = `<span class="tag-scalper" style="background:#7f1d1d; color:#f87171; font-weight:700;">${deskText("空價差 (SHORT)")}</span>`;
         } else if (p.signal === "EXIT") {
-          sigBadge = `<span class="tag-whale" style="color:var(--amber-terminal);">平倉獲利</span>`;
+          sigBadge = `<span class="tag-whale" style="color:var(--amber-terminal);">${deskText("平倉獲利")}</span>`;
         }
 
         const zColor = Math.abs(p.current_z_score) >= p.z_entry_threshold ? "var(--amber-terminal)" : (p.current_z_score >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
@@ -6258,7 +6317,7 @@
             <td style="text-align:right; color:var(--text-muted); font-size:9px;">&plusmn;${p.z_entry_threshold.toFixed(2)}</td>
             <td style="text-align:center;">${sigBadge}</td>
             <td style="text-align:center;">
-              <button class="mini-btn" style="border-color:var(--amber-terminal); color:var(--amber-terminal);" onclick="runQuickPairsBacktest('${symY}', '${symX}', '${safePairArg}')">回測 [GO]</button>
+              <button class="mini-btn" style="border-color:var(--amber-terminal); color:var(--amber-terminal);" onclick="runQuickPairsBacktest('${symY}', '${symX}', '${safePairArg}')">${deskText("回測 [GO]")}</button>
             </td>
           </tr>
         `;
@@ -6268,7 +6327,7 @@
 
     // 後端拒絕 (未知/未提供代號) 時，回測卡不得保留任何看起來算過的數字。
     function setPairsBacktestUnavailable(message) {
-      document.getElementById("statarbBtTitle").textContent = `配對回測判定: DATA_UNAVAILABLE。${message}`;
+      document.getElementById("statarbBtTitle").textContent = deskText`配對回測判定: DATA_UNAVAILABLE。${message}`;
       ["statarbBtRet", "statarbBtSharpe", "statarbBtMdd", "statarbBtTrades", "statarbBtWinRate"].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.textContent = "--";
@@ -6288,21 +6347,21 @@
       const card = document.getElementById("statarbBacktestCard");
       card.style.display = "block";
       if (!symY || !symX) {
-        setPairsBacktestUnavailable("缺少配對兩腳代號，不代入預設配對。");
+        setPairsBacktestUnavailable(deskText("缺少配對兩腳代號，不代入預設配對。"));
         return;
       }
       // 身分預檢：未知代號不發必定 404 的請求，主控台保持乾淨。
       const [idY, idX] = await Promise.all([terminalSymbolKnown(symY), terminalSymbolKnown(symX)]);
       if ((idY && idY.known === false) || (idX && idX.known === false)) {
         const bad = idY && idY.known === false ? symY : symX;
-        setPairsBacktestUnavailable(`無法識別配對代號 ${bad}，未送出回測請求。`);
+        setPairsBacktestUnavailable(deskText`無法識別配對代號 ${bad}，未送出回測請求。`);
         return;
       }
       if ((idY && idY.kind === "INDEX") || (idX && idX.kind === "INDEX")) {
-        setPairsBacktestUnavailable("市場指數不能作為配對交易回測的主體；指數沒有可交易現股。");
+        setPairsBacktestUnavailable(deskText("市場指數不能作為配對交易回測的主體；指數沒有可交易現股。"));
         return;
       }
-      document.getElementById("statarbBtTitle").textContent = `正在回測: ${name} (${symY} vs ${symX})...`;
+      document.getElementById("statarbBtTitle").textContent = deskText`正在回測: ${name} (${symY} vs ${symX})...`;
 
       try {
         const [btRes, ouRes] = await Promise.allSettled([
@@ -6323,20 +6382,20 @@
           const ouData = await ouRes.value.json();
           if (ouData.calibration) {
             const c = ouData.calibration;
-            ouInfo = ` | OU 均值回歸 θ: ${c.theta.toFixed(2)}, 半衰期: ${c.half_life_days.toFixed(1)}天`;
+            ouInfo = deskText` | OU 均值回歸 θ: ${c.theta.toFixed(2)}, 半衰期: ${c.half_life_days.toFixed(1)}天`;
           } else {
-            ouInfo = " | OU 校準判定: DATA_UNAVAILABLE";
+            ouInfo = deskText(" | OU 校準判定: DATA_UNAVAILABLE");
           }
         } else if (ouRes.status === "fulfilled") {
-          ouInfo = ` | OU 校準判定: DATA_UNAVAILABLE (${await readRefusalReason(ouRes.value)})`;
+          ouInfo = deskText` | OU 校準判定: DATA_UNAVAILABLE (${await readRefusalReason(ouRes.value)})`;
         }
 
         if (btRes.status === "fulfilled" && !btRes.value.ok) {
-          setPairsBacktestUnavailable(`後端拒絕計算 (${await readRefusalReason(btRes.value)})`);
+          setPairsBacktestUnavailable(deskText`後端拒絕計算 (${await readRefusalReason(btRes.value)})`);
           return;
         }
         if (btRes.status === "rejected") {
-          setPairsBacktestUnavailable(`請求失敗 (${btRes.reason && btRes.reason.message ? btRes.reason.message : "unknown"})`);
+          setPairsBacktestUnavailable(deskText`請求失敗 (${btRes.reason && btRes.reason.message ? btRes.reason.message : "unknown"})`);
           return;
         }
 
@@ -6345,18 +6404,18 @@
           const perf = data.result?.performance || {};
           const num = (v) => (typeof v === "number" && Number.isFinite(v));
           if (!num(perf.annualized_return_pct) || !num(perf.sharpe_ratio) || !num(perf.max_drawdown_pct)) {
-            setPairsBacktestUnavailable(`後端未回傳完整績效欄位${ouInfo}`);
+            setPairsBacktestUnavailable(deskText`後端未回傳完整績效欄位${ouInfo}`);
             return;
           }
-          document.getElementById("statarbBtTitle").textContent = `配對回測結果: ${name} (初始本金 1,000萬 NTD / VIP 1.5折)${ouInfo}`;
+          document.getElementById("statarbBtTitle").textContent = deskText`配對回測結果: ${name} (初始本金 1,000萬 NTD / VIP 1.5折)${ouInfo}`;
           document.getElementById("statarbBtRet").textContent = `${perf.annualized_return_pct >= 0 ? '+' : ''}${perf.annualized_return_pct}%`;
           document.getElementById("statarbBtSharpe").textContent = perf.sharpe_ratio;
           document.getElementById("statarbBtMdd").textContent = `${perf.max_drawdown_pct}%`;
-          document.getElementById("statarbBtTrades").textContent = `${perf.total_trades} 次`;
+          document.getElementById("statarbBtTrades").textContent = deskText`${perf.total_trades} 次`;
           document.getElementById("statarbBtWinRate").textContent = `${perf.win_rate_pct}%`;
         }
       } catch (err) {
-        document.getElementById("statarbBtTitle").textContent = `回測執行失敗: ${err.message}`;
+        document.getElementById("statarbBtTitle").textContent = deskText`回測執行失敗: ${err.message}`;
       }
     }
 
@@ -6365,7 +6424,7 @@
       const price = parseFloat(document.getElementById("orderPrice").value) || currentPrice;
       const box = document.getElementById("trailStopResults");
       if (!code || !Number.isFinite(price) || price <= 0) {
-        if (box) box.textContent = "資料不可用: 缺少標的代碼或有效價格，不以預設 1000 元計算停損階梯。";
+        if (box) box.textContent = deskText("資料不可用: 缺少標的代碼或有效價格，不以預設 1000 元計算停損階梯。");
         return;
       }
       // EMS is a user draft: never overlay the ticket; clear only the ladder.
@@ -6400,40 +6459,40 @@
     async function loadEtfArbData() {
       await loadSymbolPanel("etfarb", currentSymbol, () => panelJson("/api/terminal/statarb/etf_monitor"), (data) => {
 
-        document.getElementById("etfTxfPriceVal").textContent = `${data.txf_reference_price} 點`;
-        document.getElementById("etfDaysVal").textContent = `${data.days_to_expiry} 天`;
+        document.getElementById("etfTxfPriceVal").textContent = deskText`${data.txf_reference_price} 點`;
+        document.getElementById("etfDaysVal").textContent = deskText`${data.days_to_expiry} 天`;
 
         const monitors = data.etf_monitors || [];
         const m0050 = monitors.find(m => m.etf_code === "0050");
         if (m0050) {
           const bColor = m0050.actual_basis >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
           const bElem = document.getElementById("etf0050BasisVal");
-          bElem.textContent = `${m0050.actual_basis >= 0 ? '+' : ''}${m0050.actual_basis} 點`;
+          bElem.textContent = deskText`${m0050.actual_basis >= 0 ? '+' : ''}${m0050.actual_basis} 點`;
           bElem.style.color = bColor;
         }
 
         const activeCount = monitors.filter(m => m.is_actionable).length;
         const globalStatusElem = document.getElementById("etfGlobalStatusVal");
         if (activeCount > 0) {
-          globalStatusElem.textContent = `${activeCount} 檔具套利空間`;
+          globalStatusElem.textContent = deskText`${activeCount} 檔具套利空間`;
           globalStatusElem.style.color = "var(--amber-terminal)";
-          document.getElementById("etfAlertBanner").textContent = `[套利機會] 偵測到 ${activeCount} 檔 ETF 現貨合成籃子穿透無套利上下邊界，具備無風險現期套利機會！`;
+          document.getElementById("etfAlertBanner").textContent = deskText`[價差觀察] 偵測到 ${activeCount} 檔 ETF 籃子超出估算區間，費用、追蹤誤差及成交風險可能抵銷價差。`;
           document.getElementById("etfAlertBanner").className = "alert-banner alert-warning";
         } else {
-          globalStatusElem.textContent = "全市場區間均衡";
+          globalStatusElem.textContent = deskText("全市場區間均衡");
           globalStatusElem.style.color = "var(--tw-bear-green)";
-          document.getElementById("etfAlertBanner").textContent = "[區間均衡] 所有主要 ETF 現貨合成籃子均受限於上下無套利邊界 (No-Arbitrage Bands) 之內，無顯著套利空間。";
+          document.getElementById("etfAlertBanner").textContent = deskText("[區間均衡] 所有主要 ETF 現貨合成籃子均受限於上下無套利邊界 (No-Arbitrage Bands) 之內，無顯著套利空間。");
           document.getElementById("etfAlertBanner").className = "alert-banner";
         }
 
         const tbody = document.getElementById("etfTableBody");
         let html = "";
         monitors.forEach(m => {
-          let sigTag = `<span style="color:var(--text-muted);">NEUTRAL 觀望</span>`;
+          let sigTag = `<span style="color:var(--text-muted);">${deskText("NEUTRAL 觀望")}</span>`;
           if (m.signal === "CASH_AND_CARRY_ARBITRAGE") {
-            sigTag = `<span class="tag-foreign" style="background:#064e3b; color:#34d399; font-weight:700;">買現貨 / 空期貨</span>`;
+            sigTag = `<span class="tag-foreign" style="background:#064e3b; color:#34d399; font-weight:700;">${deskText("買現貨 / 空期貨")}</span>`;
           } else if (m.signal === "REVERSE_CASH_AND_CARRY_ARBITRAGE") {
-            sigTag = `<span class="tag-scalper" style="background:#7f1d1d; color:#f87171; font-weight:700;">空現貨 / 多期貨</span>`;
+            sigTag = `<span class="tag-scalper" style="background:#7f1d1d; color:#f87171; font-weight:700;">${deskText("空現貨 / 多期貨")}</span>`;
           }
 
           const basisColor = m.actual_basis >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
@@ -6485,11 +6544,11 @@
           const winRate = attrNum(attr.win_rate_pct);
           document.getElementById("attrWinRate").textContent = winRate === null ? "--" : `${winRate}%`;
           if (attr.win_count !== undefined && attr.loss_count !== undefined) {
-            document.getElementById("attrWinRateLabel").textContent = `實戰勝率 (${attr.win_count}勝/${attr.loss_count}負)`;
+            document.getElementById("attrWinRateLabel").textContent = deskText`觀察勝率 (${attr.win_count}勝/${attr.loss_count}負)`;
           }
           document.getElementById("attrProfitFactor").textContent = attr.profit_factor ?? "--";
           document.getElementById("attrPayoffRatio").textContent = attr.payoff_efficiency_ratio == null ? "--" : `${attr.payoff_efficiency_ratio}x`;
-          document.getElementById("attrSampleTrades").textContent = attr.total_settled_trades == null ? "-- 筆實盤樣本" : `${attr.total_settled_trades} 筆實盤樣本`;
+          document.getElementById("attrSampleTrades").textContent = attr.total_settled_trades == null ? deskText("-- 筆已結算樣本") : deskText`${attr.total_settled_trades} 筆已結算樣本`;
 
           const b = attr.brinson_attribution || {};
           const beta = attrNum(b.market_beta_contribution);
@@ -6556,9 +6615,9 @@
           el.className = "symbol-unknown-overlay";
           tile.appendChild(el);
         }
-        el.innerHTML = `<div><div style="color:var(--amber-terminal);font-weight:700;margin-bottom:6px;">[DATA_UNAVAILABLE] 未知標的</div>`
-          + `<div>${escapeHtml(sym)} 不在證券主檔內 (SYMBOL_NOT_IDENTIFIED)</div>`
-          + `<div style="margin-top:6px;font-size:10px;">已停止載入；不保留前一個標的的數據，也不以 0 或中性評等代替。</div></div>`;
+        el.innerHTML = `<div><div style="color:var(--amber-terminal);font-weight:700;margin-bottom:6px;">${deskText("[DATA_UNAVAILABLE] 未知標的")}</div>`
+          + `<div>${deskText`${escapeHtml(sym)} 不在證券主檔內 (SYMBOL_NOT_IDENTIFIED)`}</div>`
+          + `<div style="margin-top:6px;font-size:10px;">${deskText("已停止載入；不保留前一個標的的數據，也不以 0 或中性評等代替。")}</div></div>`;
       });
     }
     function clearTileUnknownOverlay() {
@@ -6664,12 +6723,12 @@
     // Table bodies reset before paint / on failure (placeholder row instead of
     // rows that belong to the previous symbol).
     const PANEL_RESET_TABLES = {
-      chip: { id: "chipTableBody", colspan: 7, message: "-- 分點籌碼資料不可用 (不以 0 代替) --" },
-      rev: { id: "revTableBody", colspan: 6, message: "-- 營收資料不可用 (不以 0 代替) --" },
-      fa: { id: "riverTableBody", colspan: 4, message: "-- 無河流圖估值資料 (API 未回傳) --" },
-      tdcc: { id: "tdccTableBody", colspan: 6, message: "-- TDCC 資料不可用 --" },
-      chain: { id: "chainPeersTableBody", colspan: 5, message: "-- 同業資料不可用 --" },
-      anr: { id: "anrValuationTableBody", colspan: 4, message: "-- 估值資料不可用 --" }
+      chip: { id: "chipTableBody", colspan: 7, message: deskText("-- 分點籌碼資料不可用 (不以 0 代替) --") },
+      rev: { id: "revTableBody", colspan: 6, message: deskText("-- 營收資料不可用 (不以 0 代替) --") },
+      fa: { id: "riverTableBody", colspan: 4, message: deskText("-- 無河流圖估值資料 (API 未回傳) --") },
+      tdcc: { id: "tdccTableBody", colspan: 6, message: deskText("-- TDCC 資料不可用 --") },
+      chain: { id: "chainPeersTableBody", colspan: 5, message: deskText("-- 同業資料不可用 --") },
+      anr: { id: "anrValuationTableBody", colspan: 4, message: deskText("-- 估值資料不可用 --") }
     };
 
     const panelLoadSeq = Object.create(null);
@@ -6712,9 +6771,9 @@
       const _esc = (typeof escapeHtml === "function")
         ? escapeHtml
         : (v) => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-      box.innerHTML = `<div class="pu-title">[${_esc(tag)}] ${_esc(sym)} 的 ${_esc(panel.toUpperCase())} 面板未載入</div>`
+      box.innerHTML = `<div class="pu-title">${deskText`[${_esc(tag)}] ${_esc(sym)} 的 ${_esc(panel.toUpperCase())} 面板未載入`}</div>`
         + `<div class="pu-detail">${_esc(tag)}: ${_esc(String(detail || ""))}</div>`
-        + `<div class="pu-foot">已清除前一個標的的數值；不以 0、中性評等或舊資料代替。</div>`;
+        + `<div class="pu-foot">${deskText("已清除前一個標的的數值；不以 0、中性評等或舊資料代替。")}</div>`;
       view.appendChild(box);
       view.setAttribute("data-panel-state", "unavailable");
     }
@@ -6761,7 +6820,7 @@
         resetPanelFields(panel);
         showPanelUnavailable(
           panel, sym, "SYMBOL_NOT_EQUITY",
-          `代號 '${sym}' 是市場指數，不是個股/ETF/特別股；指數沒有營收、融資餘額或公司簡介，不能作為公司分析的主體。請改用指數走勢端點。`
+          deskText`代號 '${sym}' 是市場指數，不是個股/ETF/特別股；指數沒有營收、融資餘額或公司簡介，不能作為公司分析的主體。請改用指數走勢端點。`
         );
         return null;
       }
@@ -6804,7 +6863,7 @@
       document.getElementById("orderPrevClose").textContent = "--";
       document.getElementById("orderSource").textContent = ticketText("等候標的報價", "Waiting for quote");
       document.getElementById("orderBand").hidden = true;
-      document.getElementById("fullDesk").href = "/terminal?symbol=" + encodeURIComponent(sym);
+      document.getElementById("fullDesk").href = fullDeskUrl(sym);
       document.getElementById("orderStatusBox").style.display = "none";
       updateOrderValue();
       if (guided) {
@@ -6926,10 +6985,10 @@
           levelBadge.textContent = level > 0 ? `LEVEL ${level}` : "NORMAL";
           levelBadge.className = level >= 2 ? "tag-whale" : (level === 1 ? "tag-scalper" : "tag-foreign");
 
-          document.getElementById("dispIntervalVal").textContent = s.interval_minutes > 0 ? `每 ${s.interval_minutes} 分鐘人工撮合` : "常態逐筆撮合 (無管制)";
+          document.getElementById("dispIntervalVal").textContent = s.interval_minutes > 0 ? deskText`每 ${s.interval_minutes} 分鐘人工撮合` : deskText("常態逐筆撮合 (無管制)");
           document.getElementById("dispPreCollectDesc").textContent = s.pre_collection_desc || "--";
-          document.getElementById("dispDaysTag").textContent = s.days_remaining != null ? `${s.days_remaining} 天` : "-- 天";
-          document.getElementById("dispEndDateVal").textContent = s.end_date ? `預估解處置: ${s.end_date}` : "常態交易無管制期";
+          document.getElementById("dispDaysTag").textContent = s.days_remaining != null ? deskText`${s.days_remaining} 天` : deskText("-- 天");
+          document.getElementById("dispEndDateVal").textContent = s.end_date ? deskText`預估解處置: ${s.end_date}` : deskText("常態交易無管制期");
           document.getElementById("dispLiqDropVal").textContent = s.liquidity_drop_pct != null ? `${s.liquidity_drop_pct}%` : "--%";
 
           const amiiTier = document.getElementById("dispAmiiTier");
@@ -6940,11 +6999,11 @@
           const slipTwd = (typeof slip.slippage_twd === "number" && Number.isFinite(slip.slippage_twd)) ? slip.slippage_twd : null;
           document.getElementById("dispSlippageVal").textContent = (slipPct === null && slipTwd === null)
             ? "--"
-            : `${slipPct === null ? '--' : slipPct.toFixed(2) + '%'} (${slipTwd === null ? '--' : (slipTwd >= 0 ? '+' : '') + slipTwd.toFixed(2) + ' 元'})`;
+            : `${slipPct === null ? '--' : slipPct.toFixed(2) + '%'} (${slipTwd === null ? '--' : (slipTwd >= 0 ? '+' : '') + slipTwd.toFixed(2) + deskText(' 元')})`;
           document.getElementById("dispExecPriceVal").textContent = `TWD ${slip.expected_execution_price || '--'}`;
 
           const banner = document.getElementById("dispBanner");
-          banner.textContent = `[處置股管制指引] ${s.comment || ''} | ${slip.warning || ''}`;
+          banner.textContent = deskText`[處置股管制指引] ${s.comment || ''} | ${slip.warning || ''}`;
           banner.className = level > 0 ? "alert-banner alert-danger" : "alert-banner";
         }
 
@@ -6956,11 +7015,11 @@
             tr.innerHTML = `
               <td style="color:var(--amber-terminal); font-weight:700;">${escapeHtml(row.symbol)}</td>
               <td style="color:#fff; font-weight:600;">${escapeHtml(row.name)}</td>
-              <td><span class="${row.disposal_level >= 2 ? 'tag-whale' : 'tag-scalper'}">第 ${escapeHtml(row.disposal_level)} 級</span></td>
-              <td style="color:var(--cyan-terminal);">${escapeHtml(row.interval_minutes)} 分鐘盤</td>
+              <td><span class="${row.disposal_level >= 2 ? 'tag-whale' : 'tag-scalper'}">${deskText`第 ${escapeHtml(row.disposal_level)} 級`}</span></td>
+              <td style="color:var(--cyan-terminal);">${deskText`${escapeHtml(row.interval_minutes)} 分鐘盤`}</td>
               <td style="color:var(--text-muted); font-size:10px;">${escapeHtml(row.pre_collection_desc)}</td>
               <td>${escapeHtml(row.start_date || '--')} ~ ${escapeHtml(row.end_date || '--')}</td>
-              <td style="color:var(--amber-terminal); font-weight:700;">${escapeHtml(row.days_remaining)} 日</td>
+              <td style="color:var(--amber-terminal); font-weight:700;">${deskText`${escapeHtml(row.days_remaining)} 日`}</td>
               <td style="color:var(--text-muted); font-size:10px;">${escapeHtml(row.reason || '--')}</td>
             `;
             tbody.appendChild(tr);
@@ -6986,13 +7045,13 @@
           const data = d.data || {};
           const fric = data.friction_breakdown || {};
 
-          document.getElementById("oddPricesVal").textContent = `整股: ${data.lot_price || '--'} | 零股: ${data.odd_price || '--'}`;
+          document.getElementById("oddPricesVal").textContent = deskText`整股: ${data.lot_price || '--'} | 零股: ${data.odd_price || '--'}`;
           const grossSpread = (typeof data.spread_bps === "number" && Number.isFinite(data.spread_bps)) ? data.spread_bps : null;
           const grossColor = grossSpread === null ? "var(--text-muted)" : (grossSpread >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
           const grossElem = document.getElementById("oddGrossSpreadVal");
           grossElem.textContent = grossSpread === null
-            ? "-- bps (資料不可用)"
-            : `${grossSpread >= 0 ? '+' : ''}${grossSpread.toFixed(1)} bps (${(data.price_diff_twd == null) ? '--' : (data.price_diff_twd >= 0 ? '+' : '') + data.price_diff_twd + ' 元'})`;
+            ? deskText("-- bps (資料不可用)")
+            : `${grossSpread >= 0 ? '+' : ''}${grossSpread.toFixed(1)} bps (${(data.price_diff_twd == null) ? '--' : (data.price_diff_twd >= 0 ? '+' : '') + data.price_diff_twd + deskText(' 元')})`;
           grossElem.style.color = grossColor;
 
           document.getElementById("oddFrictionVal").textContent = `${fric.total_friction_bps !== undefined ? fric.total_friction_bps : '--'} bps (NT$ ${fric.total_friction_twd !== undefined ? fric.total_friction_twd : '--'})`;
@@ -7000,8 +7059,8 @@
           const netSpread = (typeof data.net_spread_bps === "number" && Number.isFinite(data.net_spread_bps)) ? data.net_spread_bps : null;
           const netElem = document.getElementById("oddNetProfitVal");
           netElem.textContent = netSpread === null
-            ? "-- bps (資料不可用)"
-            : `${netSpread >= 0 ? '+' : ''}${netSpread.toFixed(1)} bps (NT$ ${data.net_profit_twd == null ? '--' : Number(data.net_profit_twd).toLocaleString()} /張)`;
+            ? deskText("-- bps (資料不可用)")
+            : deskText`${netSpread >= 0 ? '+' : ''}${netSpread.toFixed(1)} bps (NT$ ${data.net_profit_twd == null ? '--' : Number(data.net_profit_twd).toLocaleString()} /張)`;
           netElem.style.color = netSpread === null ? "var(--text-muted)" : (data.is_arbitrage_profitable ? "var(--tw-bull-red)" : "var(--text-muted)");
 
           const badge = document.getElementById("oddArbSignalBadge");
@@ -7009,11 +7068,11 @@
           badge.className = data.signal ? (data.is_arbitrage_profitable ? "tag-whale" : "tag-foreign") : "tag-scalper";
 
           document.getElementById("oddActionText").textContent = !data.signal
-            ? "資料不可用 (API 未回傳套利訊號)"
-            : (data.is_arbitrage_profitable ? "具備淨無風險套利空間" : "價差低於手續費+交易稅摩擦");
+            ? deskText("資料不可用 (API 未回傳套利訊號)")
+            : (data.is_arbitrage_profitable ? deskText("估算價差高於模型費用") : deskText("價差低於手續費+交易稅摩擦"));
 
           const banner = document.getElementById("oddBanner");
-          banner.textContent = `[零股套利操作指引] ${data.action_guidance || ''}`;
+          banner.textContent = deskText`[零股套利操作指引] ${data.action_guidance || ''}`;
           banner.className = data.is_arbitrage_profitable ? "alert-banner" : "alert-banner";
         }
 
@@ -7085,7 +7144,7 @@
         document.getElementById("tsrvCellVal").textContent = tsrvVal;
 
         const banner = document.getElementById("vpinNarrativeBanner");
-        banner.textContent = `[微觀因子評估] ${d.comment || ''}`;
+        banner.textContent = deskText`[微觀因子評估] ${d.comment || ''}`;
         if (d.is_toxic_alert) {
           banner.className = "alert-banner alert-danger";
         } else {
@@ -7110,16 +7169,16 @@
         const exposures = decomp.portfolio_factor_exposures || {};
         const mcr = decomp.factor_marginal_risk_contributions || {};
         const factorInterp = {
-          "Size": "大型市值龍頭 vs 小型股流動性溢價敏感度 (ln(市值))",
-          "Beta_Volatility": "60日高 Beta 投機性波動溢價與劇烈回撤暴露",
-          "Momentum": "台股 12M-1M 動能延續或高檔均值回歸風險",
-          "Value_EP": "本益比反轉與價值低估防禦因子 (E/P)",
-          "Dividend_Yield": "現金殖利率防禦屬性與除息行情敏感度",
-          "Earnings_Quality": "Piotroski F-score 與實質營運現金流品質",
-          "Liquidity_Turnover": "60日股份換手率與巨額委託衝擊成本",
-          "Leverage_Debt": "財務槓桿與負債權益比率信用風險",
-          "Short_Crowding": "融資融券使用率與空頭踩踏擁擠度",
-          "Foreign_Ratio": "外資機構集中持股與跨國資金流向敏感度"
+          "Size": deskText("大型市值龍頭 vs 小型股流動性溢價敏感度 (ln(市值))"),
+          "Beta_Volatility": deskText("60日高 Beta 投機性波動溢價與劇烈回撤暴露"),
+          "Momentum": deskText("台股 12M-1M 動能延續或高檔均值回歸風險"),
+          "Value_EP": deskText("本益比反轉與價值低估防禦因子 (E/P)"),
+          "Dividend_Yield": deskText("現金殖利率防禦屬性與除息行情敏感度"),
+          "Earnings_Quality": deskText("Piotroski F-score 與實質營運現金流品質"),
+          "Liquidity_Turnover": deskText("60日股份換手率與巨額委託衝擊成本"),
+          "Leverage_Debt": deskText("財務槓桿與負債權益比率信用風險"),
+          "Short_Crowding": deskText("融資融券使用率與空頭踩踏擁擠度"),
+          "Foreign_Ratio": deskText("外資機構集中持股與跨國資金流向敏感度")
         };
 
         const pctrDict = decomp.factor_percentage_risk_contributions || {};
@@ -7143,7 +7202,7 @@
               ${pctrVal === null ? '--' : pctrVal.toFixed(1) + '%'}
             </td>
             <td style="color:var(--text-muted); font-size:10px;">
-              ${factorInterp[factor] || 'Barra GEM 風格系統風險因子'}
+              ${factorInterp[factor] || deskText('Barra GEM 風格系統風險因子')}
             </td>
           `;
           tbody.appendChild(tr);
@@ -7160,7 +7219,7 @@
 
         const condBadge = document.getElementById("orthoCondNumBadge");
         if (condBadge) {
-          condBadge.textContent = `條件數 κ: ${data.condition_number || '--'} (${data.is_system_stable ? '穩定' : '需降維'})`;
+          condBadge.textContent = deskText`條件數 κ: ${data.condition_number || '--'} (${data.is_system_stable ? deskText('穩定') : deskText('需降維')})`;
           condBadge.className = data.is_system_stable ? "tag-foreign" : "tag-scalper";
         }
 
@@ -7169,18 +7228,18 @@
         const crowdings = data.crowding_reports || [];
 
         const factorNames = {
-          "MICRO_OFI": "微觀訂單流不平衡 (Microstructure OFI/VPIN)",
-          "TDCC_WHALE": "集保千張大戶持股週變動率 (TDCC Concentration)",
-          "BROKER_SYN": "外資五大主力券商分點買賣超 (Foreign Syndicate)",
-          "PEAD_SURPRISE": "營收盈餘公布後漂移 (Revenue PEAD)",
-          "VAL_BASIS": "資券互鎖與價值基差 (Margin/Borrow Basis)"
+          "MICRO_OFI": deskText("微觀訂單流不平衡 (Microstructure OFI/VPIN)"),
+          "TDCC_WHALE": deskText("集保千張大戶持股週變動率 (TDCC Concentration)"),
+          "BROKER_SYN": deskText("外資五大主力券商分點買賣超 (Foreign Syndicate)"),
+          "PEAD_SURPRISE": deskText("營收盈餘公布後漂移 (Revenue PEAD)"),
+          "VAL_BASIS": deskText("資券互鎖與價值基差 (Margin/Borrow Basis)")
         };
         const orderRank = {
-          "MICRO_OFI": "1. 毫秒微觀 (先驗)",
-          "TDCC_WHALE": "2. 週度集保 (因果序2)",
-          "BROKER_SYN": "3. 日度分點 (因果序3)",
-          "PEAD_SURPRISE": "4. 月度財報 (因果序4)",
-          "VAL_BASIS": "5. 結構基差 (後驗殘差)"
+          "MICRO_OFI": deskText("1. 毫秒微觀 (先驗)"),
+          "TDCC_WHALE": deskText("2. 週度集保 (因果序2)"),
+          "BROKER_SYN": deskText("3. 日度分點 (因果序3)"),
+          "PEAD_SURPRISE": deskText("4. 月度財報 (因果序4)"),
+          "VAL_BASIS": deskText("5. 結構基差 (後驗殘差)")
         };
 
         vifs.forEach(v => {
@@ -7192,7 +7251,7 @@
             <td style="color:var(--text-muted);">${orderRank[v.factor_name] || '--'}</td>
             <td style="text-align:right; font-weight:700; color:${v.vif < 5 ? 'var(--tw-bear-green)' : 'var(--tw-bull-red)'};">${v.vif.toFixed(2)}</td>
             <td style="text-align:center;"><span class="${v.is_collinear ? 'tag-scalper' : 'tag-foreign'}">${v.status}</span></td>
-            <td style="text-align:right; font-weight:600; color:var(--cyan-terminal);">${dec.half_life_days !== undefined ? dec.half_life_days + ' 天' : '--'}</td>
+            <td style="text-align:right; font-weight:600; color:var(--cyan-terminal);">${dec.half_life_days !== undefined ? dec.half_life_days + deskText(' 天') : '--'}</td>
             <td style="text-align:right; font-weight:700; color:#fff;">${crw.composite_fci !== undefined ? crw.composite_fci.toFixed(2) : '--'}</td>
             <td style="text-align:center;"><span class="${!crw.regime || crw.regime === 'CROWDED' || crw.regime === 'EXTREME' ? 'tag-scalper' : 'tag-whale'}">${crw.regime || '--'}</span></td>
           `;
@@ -7225,17 +7284,17 @@
         // 不代入 2330：沒有標的就沒有排程，讓使用者明說要執行哪一檔。
         const sym = ((document.getElementById("orderCode") && document.getElementById("orderCode").value) || "").trim();
         if (!sym) {
-          setAcUnavailable("請先在委託列指定標的代碼；伺服器不以預設 2330 排程。");
+          setAcUnavailable(deskText("請先在委託列指定標的代碼；伺服器不以預設 2330 排程。"));
           return;
         }
         // 身分預檢：未知代號不發必定 404 的請求，主控台保持乾淨。
         const identity = await terminalSymbolKnown(sym);
         if (identity && identity.known === false) {
-          setAcUnavailable(`無法識別標的 ${sym}，未送出排程請求。`);
+          setAcUnavailable(deskText`無法識別標的 ${sym}，未送出排程請求。`);
           return;
         }
         if (identity && identity.kind === "INDEX") {
-          setAcUnavailable("市場指數沒有可交易現股，不能排程執行。");
+          setAcUnavailable(deskText("市場指數沒有可交易現股，不能排程執行。"));
           return;
         }
         const lots = parseInt((document.getElementById("orderLots") && document.getElementById("orderLots").value) || "50", 10);
@@ -7257,13 +7316,13 @@
           })
         });
         if (!res.ok) {
-          setAcUnavailable(`後端拒絕計算 (${await readRefusalReason(res)})`);
+          setAcUnavailable(deskText`後端拒絕計算 (${await readRefusalReason(res)})`);
           return;
         }
         const json = await res.json();
         const data = json.data || {};
         if (json.status !== "success" || !Array.isArray(data.slices) || data.slices.length === 0) {
-          setAcUnavailable("後端未回傳排程切片，無法宣稱執行成本。");
+          setAcUnavailable(deskText("後端未回傳排程切片，無法宣稱執行成本。"));
           return;
         }
 
@@ -7316,8 +7375,8 @@
       banner.style.background = "";
       banner.style.borderLeftColor = "var(--text-muted)";
       banner.style.color = "var(--text-muted)";
-      banner.textContent = `[DSR 檢驗] 判定: DATA_UNAVAILABLE。${message}`;
-      document.getElementById("dsrCommentBox").textContent = "無檢定結果：缺少必要輸入或後端拒絕計算，不以預設值代替。";
+      banner.textContent = deskText`[DSR 檢驗] 判定: DATA_UNAVAILABLE。${message}`;
+      document.getElementById("dsrCommentBox").textContent = deskText("無檢定結果：缺少必要輸入或後端拒絕計算，不以預設值代替。");
     }
 
     async function runDsrTest() {
@@ -7335,11 +7394,11 @@
       if (srText === "" || trialsText === "" || periodsText === "" ||
           !Number.isFinite(sr) || !Number.isFinite(trials) || !Number.isFinite(periods) ||
           trials < 1 || periods <= 2) {
-        setDsrUnavailable("實測夏普率 SR、試錯總數 K、觀測期數 T 必須由使用者明確提供 (K >= 1, T > 2)。");
+        setDsrUnavailable(deskText("實測夏普率 SR、試錯總數 K、觀測期數 T 必須由使用者明確提供 (K >= 1, T > 2)。"));
         return;
       }
       if (vText === "" || !Number.isFinite(vTrials) || vTrials <= 0) {
-        setDsrUnavailable("缺少必填的「試驗夏普變異數 V」。DSR 的基準門檻 SR* = sqrt(V)·c(K) 取決於本輪研究實際試過的策略夏普離散度，伺服器不得代填。");
+        setDsrUnavailable(deskText("缺少必填的「試驗夏普變異數 V」。DSR 的基準門檻 SR* = sqrt(V)·c(K) 取決於本輪研究實際試過的策略夏普離散度，伺服器不得代填。"));
         return;
       }
 
@@ -7376,28 +7435,28 @@
           banner.style.background = "";
           banner.style.borderLeftColor = "var(--text-muted)";
           banner.style.color = "var(--text-muted)";
-          banner.textContent = `[DSR 檢驗] 判定: DATA_UNAVAILABLE。後端未回傳顯著性判定，無法宣稱 Alpha 真偽。`;
+          banner.textContent = deskText(`[DSR 檢驗] 判定: DATA_UNAVAILABLE。後端未回傳顯著性判定，無法宣稱 Alpha 真偽。`);
         } else if (d.is_stat_significant) {
           banner.className = "alert-banner";
           banner.style.background = "rgba(0, 229, 255, 0.15)";
           banner.style.borderLeftColor = "var(--cyan-terminal)";
           banner.style.color = "var(--cyan-terminal)";
-          banner.textContent = `[DSR 檢驗通過] 判定: PASS_TRUE_ALPHA (真實 Alpha)。在 K=${trials} 次試錯 (V=${vTrials}) 下，觀察夏普率 ${sr.toFixed(2)} 超越最高期望基準 (PSR = ${psrPct === null ? '--' : psrPct + '%'})。`;
+          banner.textContent = deskText`[DSR 檢驗通過] 判定: PASS_TRUE_ALPHA。在 K=${trials} 次試錯 (V=${vTrials}) 下，觀察夏普率 ${sr.toFixed(2)} 超越最高期望基準 (PSR = ${psrPct === null ? '--' : psrPct + '%'})。檢定結果無法保證未來報酬。`;
         } else {
           banner.className = "alert-banner alert-danger";
-          banner.textContent = `[DSR 檢驗拒絕] 判定: REJECT_P_HACKED_OVERFIT (偽 Alpha 過擬合)。在試錯 ${trials} 次 (V=${vTrials}) 後，夏普率 ${sr.toFixed(2)} 未達 95% 顯著性門檻，高度機率為數據窺探 (Data Mining) 偏差！`;
+          banner.textContent = deskText`[DSR 檢驗拒絕] 判定: REJECT_P_HACKED_OVERFIT。在試錯 ${trials} 次 (V=${vTrials}) 後，夏普率 ${sr.toFixed(2)} 未達 95% 顯著性門檻，需檢查樣本選擇偏差。`;
         }
 
         document.getElementById("dsrCommentBox").textContent = d.comment || "";
       }, { global: true, silentOverlay: true, onFailure: (reason, detail) =>
-        setDsrUnavailable(`後端拒絕計算 (${reason})${detail ? ": " + detail : ""}`) });
+        setDsrUnavailable(deskText`後端拒絕計算 (${reason})${detail ? ": " + detail : ""}`) });
     }
 
     async function loadMacroArbitrageData() {
       await loadSymbolPanel("arb", currentSymbol, () => panelJson("/api/terminal/macro_arbitrage"), async (data) => {
 
         if (data.frozen) {
-          document.getElementById("arbBasisRegime").textContent = "歷史示範";
+          document.getElementById("arbBasisRegime").textContent = deskText("歷史示範");
           document.getElementById("arbPlaybookBanner").textContent = data.detail;
           return;
         }
@@ -7409,17 +7468,17 @@
         document.getElementById("arbBasisRegime").textContent = basis.regime || "DATA_UNAVAILABLE";
         const basisPtsEl = document.getElementById("arbBasisPoints");
         if (hasBasis) {
-          basisPtsEl.textContent = `${rawBasis >= 0 ? '+' : ''}${rawBasis.toFixed(2)} 點 (${rawBasis >= 0 ? '+' : ''}${basisPct.toFixed(2)}%)`;
+          basisPtsEl.textContent = deskText`${rawBasis >= 0 ? '+' : ''}${rawBasis.toFixed(2)} 點 (${rawBasis >= 0 ? '+' : ''}${basisPct.toFixed(2)}%)`;
           basisPtsEl.style.color = rawBasis >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
         } else {
-          basisPtsEl.textContent = "-- (期貨報價不可用)";
+          basisPtsEl.textContent = deskText("-- (期貨報價不可用)");
           basisPtsEl.style.color = "var(--text-muted)";
         }
         const adjBasis = basis.adjusted_basis;
         document.getElementById("arbAdjBasis").textContent = (typeof adjBasis === "number")
-          ? `${adjBasis >= 0 ? '+' : ''}${adjBasis.toFixed(1)} 點 (年化: ${(typeof basis.annualized_yield_pct === 'number' && Number.isFinite(basis.annualized_yield_pct)) ? basis.annualized_yield_pct.toFixed(1) : '--'}%)`
-          : "-- (除息點數無實證估值)";
-        document.getElementById("arbBasisAction").textContent = `套利導引: ${basis.arbitrage_action || '--'}`;
+          ? deskText`${adjBasis >= 0 ? '+' : ''}${adjBasis.toFixed(1)} 點 (年化: ${(typeof basis.annualized_yield_pct === 'number' && Number.isFinite(basis.annualized_yield_pct)) ? basis.annualized_yield_pct.toFixed(1) : '--'}%)`
+          : deskText("-- (除息點數無實證估值)");
+        document.getElementById("arbBasisAction").textContent = deskText`套利導引: ${basis.arbitrage_action || '--'}`;
 
         // 2. TSMC ADR Parity
         const adr = data.adr_parity || {};
@@ -7429,7 +7488,7 @@
         document.getElementById("arbAdrPremium").textContent = (premPct === null ? "--" : `${premPct >= 0 ? '+' : ''}${premPct.toFixed(2)}%`) + ` (Z: ${zScore === null ? '--' : (zScore >= 0 ? '+' : '') + zScore.toFixed(2)})`;
         document.getElementById("arbAdrTwdPrice").textContent = (typeof adr.adr_equivalent_tw_price === 'number') ? `TWD ${adr.adr_equivalent_tw_price.toFixed(2)}` : "TWD --";
         document.getElementById("arbTwPrice").textContent = (typeof adr.tsmc_tw_price === 'number') ? adr.tsmc_tw_price.toFixed(1) : "--";
-        document.getElementById("arbAdrAction").textContent = `均值回歸: ${adr.action_guidance || '--'}`;
+        document.getElementById("arbAdrAction").textContent = deskText`均值回歸: ${adr.action_guidance || '--'}`;
 
         // 3. Institutional TAIFEX Flow
         const flow = data.institutional_flow || {};
@@ -7438,14 +7497,14 @@
         const pcRatio = (typeof flow.pc_ratio === "number" && Number.isFinite(flow.pc_ratio)) ? flow.pc_ratio : null;
         document.getElementById("arbMacroBias").textContent = flow.macro_bias || "DATA_UNAVAILABLE";
         const foreignEl = document.getElementById("arbForeignOi");
-        foreignEl.textContent = foreignOi === null ? "-- 口 (籌碼資料不可用)" : `${foreignOi.toLocaleString()} 口`;
+        foreignEl.textContent = foreignOi === null ? deskText("-- 口 (籌碼資料不可用)") : deskText`${foreignOi.toLocaleString()} 口`;
         foreignEl.style.color = foreignOi === null ? "var(--text-muted)" : (foreignOi >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
-        document.getElementById("arbItrustOi").textContent = trustOi === null ? "-- 口" : `${trustOi >= 0 ? '+' : ''}${trustOi.toLocaleString()} 口`;
+        document.getElementById("arbItrustOi").textContent = trustOi === null ? deskText("-- 口") : deskText`${trustOi >= 0 ? '+' : ''}${trustOi.toLocaleString()} 口`;
         document.getElementById("arbPcRatio").textContent = pcRatio === null ? "--" : `${pcRatio}%`;
         const scoreText = (data.composite_sentiment_score !== undefined && data.composite_sentiment_score !== null)
           ? `${data.composite_sentiment_score} / 100 [${data.composite_sentiment_label || 'DATA_UNAVAILABLE'}]`
           : `-- / 100`;
-        document.getElementById("arbCompositeScore").textContent = `宏觀情緒評分: ${scoreText}`;
+        document.getElementById("arbCompositeScore").textContent = deskText`宏觀情緒評分: ${scoreText}`;
 
         // 4. Update Header Macro Telemetry Strip
         const spotPrice = basis.spot_price || 0;
@@ -7486,7 +7545,7 @@
         }
 
         // 5. Playbook Banner
-        document.getElementById("arbPlaybookBanner").textContent = `[跨市場套利指引] 基差機制: ${basis.explanation} | ADR導引: ${adr.action_guidance}`;
+        document.getElementById("arbPlaybookBanner").textContent = deskText`[跨市場套利指引] 基差機制: ${basis.explanation} | ADR導引: ${adr.action_guidance}`;
 
         // 5. Fetch 60-day ADR history table
         const histRes = await fetch("/api/terminal/adr_parity_history?days=60");
@@ -7497,11 +7556,11 @@
           (histData.history || []).slice(0, 10).forEach(row => {
             const tr = document.createElement("tr");
             const hasZ = typeof row.z_score === "number" && Number.isFinite(row.z_score);
-            const statusTag = !hasZ ? "[歷史基準樣本不足]" : (row.z_score >= 1.8 ? "[放空 ADR / 作多現貨]" : (row.z_score <= -1.8 ? "[折價擴大 / 偏空現貨]" : "[常態均衡區間]"));
+            const statusTag = !hasZ ? deskText("[歷史基準樣本不足]") : (row.z_score >= 1.8 ? deskText("[放空 ADR / 作多現貨]") : (row.z_score <= -1.8 ? deskText("[折價擴大 / 偏空現貨]") : deskText("[常態均衡區間]")));
             const tagClass = !hasZ ? "tag-foreign" : (row.z_score >= 1.8 ? "tag-scalper" : (row.z_score <= -1.8 ? "tag-whale" : "tag-foreign"));
             const band = (typeof row.lower_2std === "number" && typeof row.upper_2std === "number")
-              ? `${row.lower_2std.toFixed(1)}% ~ ${row.upper_2std.toFixed(1)}% (均值: ${row.mean}%)`
-              : "-- (樣本不足)";
+              ? deskText`${row.lower_2std.toFixed(1)}% ~ ${row.upper_2std.toFixed(1)}% (均值: ${row.mean}%)`
+              : deskText("-- (樣本不足)");
             tr.innerHTML = `
               <td>${row.date}</td>
               <td style="color:#fff; font-weight:700;">${row.premium_pct.toFixed(2)}%</td>
@@ -7522,22 +7581,22 @@
             const nightJson = await nightRes.json();
             const n = nightJson.arbitrage || {};
             const impliedEl = document.getElementById("nightImpliedTsmcVal");
-            if (impliedEl) impliedEl.textContent = `${n.implied_tsmc_twd || '--'} 元`;
+            if (impliedEl) impliedEl.textContent = deskText`${n.implied_tsmc_twd || '--'} 元`;
             const deltaEl = document.getElementById("nightTsmcDeltaVal");
             if (deltaEl) deltaEl.textContent = n.tsmc_delta_twd == null ? "(Δ --)" : `(Δ ${n.tsmc_delta_twd >= 0 ? '+' : ''}${n.tsmc_delta_twd})`;
             const impactEl = document.getElementById("nightTsmcImpactVal");
             if (impactEl) {
-              impactEl.textContent = n.tsmc_index_impact_pts == null ? "-- 點" : `${n.tsmc_index_impact_pts >= 0 ? '+' : ''}${n.tsmc_index_impact_pts} 點`;
+              impactEl.textContent = n.tsmc_index_impact_pts == null ? deskText("-- 點") : deskText`${n.tsmc_index_impact_pts >= 0 ? '+' : ''}${n.tsmc_index_impact_pts} 點`;
               impactEl.style.color = n.tsmc_index_impact_pts == null ? "var(--text-muted)" : (n.tsmc_index_impact_pts >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
             }
             const betaEl = document.getElementById("nightTechBetaVal");
-            if (betaEl) betaEl.textContent = n.us_tech_beta_pts == null ? "-- 點" : `${n.us_tech_beta_pts >= 0 ? '+' : ''}${n.us_tech_beta_pts} 點`;
+            if (betaEl) betaEl.textContent = n.us_tech_beta_pts == null ? deskText("-- 點") : deskText`${n.us_tech_beta_pts >= 0 ? '+' : ''}${n.us_tech_beta_pts} 點`;
             const fairEl = document.getElementById("nightTxFairVal");
-            if (fairEl) fairEl.textContent = n.synthetic_tx_fair == null ? "-- 點" : `${n.synthetic_tx_fair} 點`;
+            if (fairEl) fairEl.textContent = n.synthetic_tx_fair == null ? deskText("-- 點") : deskText`${n.synthetic_tx_fair} 點`;
             const spreadEl = document.getElementById("nightBasisSpreadVal");
             if (spreadEl) {
               const sp = (typeof n.basis_spread_pts === "number" && Number.isFinite(n.basis_spread_pts)) ? n.basis_spread_pts : null;
-              spreadEl.textContent = sp === null ? "(價差: --)" : `(價差: ${sp >= 0 ? '+' : ''}${sp} 點)`;
+              spreadEl.textContent = sp === null ? deskText("(價差: --)") : deskText`(價差: ${sp >= 0 ? '+' : ''}${sp} 點)`;
               spreadEl.style.color = sp === null ? "var(--text-muted)" : (sp >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
             }
             const sigBadge = document.getElementById("nightArbSignalBadge");
@@ -7558,7 +7617,7 @@
             if (n.parity_consistent === false) {
               const spEl = document.getElementById("nightBasisSpreadVal");
               if (spEl) {
-                spEl.textContent = "輸入不一致，不可解讀";
+                spEl.textContent = deskText("輸入不一致，不可解讀");
                 spEl.style.color = "var(--amber-terminal)";
               }
             }
@@ -7570,8 +7629,8 @@
               const src = nightJson.tx_price_source;
               const ns = nightJson.night_session || {};
               const srcLabel = src === "TAIFEX_NIGHT"
-                ? `期交所夜盤 ${nightJson.tx_price}點 @${ns.close_date || "?"} ${ns.close_time || "?"}`
-                : (src === "caller" ? `呼叫端指定 ${nightJson.tx_price}點` : "來源未知");
+                ? deskText`期交所夜盤 ${nightJson.tx_price}點 @${ns.close_date || "?"} ${ns.close_time || "?"}`
+                : (src === "caller" ? deskText`呼叫端指定 ${nightJson.tx_price}點` : deskText("來源未知"));
               noteEl.textContent = `${n.action_note || "--"}　[${srcLabel}]`;
             }
           } else {
@@ -7583,12 +7642,12 @@
              "nightTechBetaVal", "nightTxFairVal", "nightBasisSpreadVal"]
               .forEach((id) => {
                 const el = document.getElementById(id);
-                if (el) { el.textContent = "資料缺漏"; el.style.color = "var(--amber-terminal)"; }
+                if (el) { el.textContent = deskText("資料缺漏"); el.style.color = "var(--amber-terminal)"; }
               });
             const sigBadge = document.getElementById("nightArbSignalBadge");
             if (sigBadge) { sigBadge.textContent = "N/A"; sigBadge.className = "tag-whale"; }
             const noteEl = document.getElementById("nightArbActionNote");
-            if (noteEl) noteEl.textContent = `夜盤台指期行情不可用：${why}`;
+            if (noteEl) noteEl.textContent = deskText`夜盤台指期行情不可用：${why}`;
           }
         } catch (e) {
           console.error("Night session arb fetch error:", e);
@@ -7614,38 +7673,38 @@
           // 2026-10-04: OI 缺失時後端會回 null（而非 0），這裡必須顯示「資料缺漏」
           // 而非用 || 0 把它渲染成假值「0 點」—— 那等於把誠實降級又包回誤導。
           const fmtNum = (v, suffix, digits = 0) =>
-            (v === null || v === undefined) ? "資料缺漏"
+            (v === null || v === undefined) ? deskText("資料缺漏")
               : `${Number(v).toLocaleString(undefined, { maximumFractionDigits: digits })}${suffix}`;
 
           // 1. Max pain card
           const maxPain = (d.max_pain_strike === null || d.max_pain_strike === undefined)
-            ? "資料缺漏" : `${d.max_pain_strike} 點`;
+            ? deskText("資料缺漏") : deskText`${d.max_pain_strike} 點`;
           document.getElementById("derivMaxPainBadge").textContent = maxPain;
           document.getElementById("derivMaxPainPoint").textContent = maxPain;
           document.getElementById("derivMaxPainTwd").textContent =
             (d.min_pain_value_twd === null || d.min_pain_value_twd === undefined)
-              ? "資料缺漏" : `NT$ ${Number(d.min_pain_value_twd).toLocaleString()}`;
+              ? deskText("資料缺漏") : `NT$ ${Number(d.min_pain_value_twd).toLocaleString()}`;
 
           // 2. Call Wall
           document.getElementById("derivCallWallStrike").textContent =
-            (d.call_wall_strike === null || d.call_wall_strike === undefined) ? "資料缺漏" : `${d.call_wall_strike} 點`;
-          document.getElementById("derivCallWallOi").textContent = fmtNum(d.call_wall_oi, " 口");
+            (d.call_wall_strike === null || d.call_wall_strike === undefined) ? deskText("資料缺漏") : deskText`${d.call_wall_strike} 點`;
+          document.getElementById("derivCallWallOi").textContent = fmtNum(d.call_wall_oi, deskText(" 口"));
 
           // 3. Put Wall
           document.getElementById("derivPutWallStrike").textContent =
-            (d.put_wall_strike === null || d.put_wall_strike === undefined) ? "資料缺漏" : `${d.put_wall_strike} 點`;
-          document.getElementById("derivPutWallOi").textContent = fmtNum(d.put_wall_oi, " 口");
+            (d.put_wall_strike === null || d.put_wall_strike === undefined) ? deskText("資料缺漏") : deskText`${d.put_wall_strike} 點`;
+          document.getElementById("derivPutWallOi").textContent = fmtNum(d.put_wall_oi, deskText(" 口"));
 
           // 4. P/C ratio
           document.getElementById("derivPcRatioText").textContent = fmtNum(d.pc_ratio_oi, "%", 2);
           document.getElementById("derivPcVolText").textContent = fmtNum(d.pc_ratio_volume, "%", 2);
           const biasTag = document.getElementById("derivMmBiasTag");
           const bias = d.market_maker_bias || "OI_DATA_UNAVAILABLE";
-          biasTag.textContent = bias === "OI_DATA_UNAVAILABLE" ? "OI 資料缺漏" : bias;
+          biasTag.textContent = bias === "OI_DATA_UNAVAILABLE" ? deskText("OI 資料缺漏") : bias;
           biasTag.className = (bias === "OI_DATA_UNAVAILABLE" || bias.includes("BEAR")) ? "tag-scalper" : (bias.includes("BULL") ? "tag-foreign" : "tag-whale");
 
           // 5. Narrative Banner
-          document.getElementById("derivNarrativeBanner").textContent = `[衍生品盤勢分析] ${d.narrative || '--'}`;
+          document.getElementById("derivNarrativeBanner").textContent = deskText`[衍生品盤勢分析] ${d.narrative || '--'}`;
 
           // 6. Strike Ladder Table
           const tbody = document.getElementById("derivStrikeTableBody");
@@ -7700,10 +7759,10 @@
           document.getElementById("hedgeRegimeBadge").textContent = hedge.regime || "DATA_UNAVAILABLE";
           const hedgeRatio = (typeof hedge.recommended_hedge_ratio === "number") ? `${Math.round(hedge.recommended_hedge_ratio * 100)}%` : "--";
           document.getElementById("hedgeRatioVal").textContent = hedgeRatio;
-          document.getElementById("hedgeTxfContracts").textContent = hedge.txf_contracts == null ? "-- 口 (大台)" : `${hedge.txf_contracts} 口 (大台)`;
-          document.getElementById("hedgeMtxContracts").textContent = hedge.mtx_contracts == null ? "-- 口 (小台)" : `${hedge.mtx_contracts} 口 (小台)`;
+          document.getElementById("hedgeTxfContracts").textContent = hedge.txf_contracts == null ? deskText("-- 口 (大台)") : deskText`${hedge.txf_contracts} 口 (大台)`;
+          document.getElementById("hedgeMtxContracts").textContent = hedge.mtx_contracts == null ? deskText("-- 口 (小台)") : deskText`${hedge.mtx_contracts} 口 (小台)`;
           document.getElementById("hedgeMarginVal").textContent = (typeof hedge.est_margin_required === "number") ? `NT$ ${hedge.est_margin_required.toLocaleString()}` : "NT$ --";
-          document.getElementById("hedgeActionPlanText").textContent = `執行建議: ${hedge.action_plan || '--'}`;
+          document.getElementById("hedgeActionPlanText").textContent = deskText`執行建議: ${hedge.action_plan || '--'}`;
         }
 
         // 7. Fetch Gatheral SVI Volatility Surface & Greeks Matrix
@@ -7859,13 +7918,13 @@
           }
 
           const bwInt = (v, suffix) => (typeof v === "number" && Number.isFinite(v)) ? `${v.toLocaleString()}${suffix}` : `--${suffix}`;
-          document.getElementById("totalAdvCount").textContent = bwInt(d.total_advance, " 家");
+          document.getElementById("totalAdvCount").textContent = bwInt(d.total_advance, deskText(" 家"));
           document.getElementById("twseAdvRatio").textContent = `TWSE: ${bwInt(d.twse_advance, "")}`;
-          document.getElementById("limitUpCount").textContent = bwInt(d.limit_up_count, " 家");
+          document.getElementById("limitUpCount").textContent = bwInt(d.limit_up_count, deskText(" 家"));
 
-          document.getElementById("totalDecCount").textContent = bwInt(d.total_decline, " 家");
+          document.getElementById("totalDecCount").textContent = bwInt(d.total_decline, deskText(" 家"));
           document.getElementById("tpexAdvRatio").textContent = `TPEx: ${bwInt(d.tpex_decline, "")}`;
-          document.getElementById("limitDownCount").textContent = bwInt(d.limit_down_count, " 家");
+          document.getElementById("limitDownCount").textContent = bwInt(d.limit_down_count, deskText(" 家"));
 
           const tsmcChg = (typeof d.tsmc_change_pct === "number" && Number.isFinite(d.tsmc_change_pct)) ? d.tsmc_change_pct : null;
           document.getElementById("tsmcChgVal").textContent = tsmcChg === null ? "--" : `${tsmcChg >= 0 ? '+' : ''}${tsmcChg.toFixed(2)}%`;
@@ -7874,19 +7933,19 @@
           const camoTag = document.getElementById("tsmcCamoTag");
           const camoText = document.getElementById("tsmcCamoStatusText");
           if (d.is_tsmc_camouflage === true) {
-            camoTag.textContent = "[拉積出貨警報]";
+            camoTag.textContent = deskText("[拉積出貨警報]");
             camoTag.className = "tag-scalper";
-            camoText.textContent = "偵測到拉積掩護出貨背離！";
+            camoText.textContent = deskText("偵測到拉積掩護出貨背離！");
             camoText.style.color = "var(--tw-bull-red)";
           } else if (d.is_tsmc_camouflage === false) {
             camoTag.textContent = "NORMAL";
             camoTag.className = "tag-whale";
-            camoText.textContent = "全市場結構均衡無背離";
+            camoText.textContent = deskText("全市場結構均衡無背離");
             camoText.style.color = "var(--text-muted)";
           } else {
             camoTag.textContent = "DATA_UNAVAILABLE";
             camoTag.className = "tag-scalper";
-            camoText.textContent = "拉積背離判定缺少資料";
+            camoText.textContent = deskText("拉積背離判定缺少資料");
             camoText.style.color = "var(--text-muted)";
           }
 
@@ -7897,7 +7956,7 @@
           advBar.style.width = `${safeAdr.toFixed(1)}%`;
           decBar.style.width = `${rawAdr === null ? 0 : (100.0 - safeAdr).toFixed(1)}%`;
 
-          document.getElementById("breadthNarrativeBanner").textContent = `[市場寬度分析] ${bObj.narrative || '--'}`;
+          document.getElementById("breadthNarrativeBanner").textContent = deskText`[市場寬度分析] ${bObj.narrative || '--'}`;
         }
 
         if (heat) {
@@ -7922,7 +7981,7 @@
               <td style="font-weight:700; color:#fff;">${s.name}</td>
               <td style="text-align:right; font-weight:700; color:${retColor};">${retSign}${s.avg_pct.toFixed(2)}%</td>
               <td style="text-align:right; color:#fff;">${s.turnover_share_pct.toFixed(1)}%</td>
-              <td style="text-align:center;"><span class="${levelClass}">${s.turnover_level || '常態'}</span></td>
+              <td style="text-align:center;"><span class="${levelClass}">${s.turnover_level || deskText('常態')}</span></td>
               <td style="text-align:right; color:var(--cyan-terminal);">${s.breadth_pct.toFixed(1)}%</td>
               <td style="color:var(--tw-bull-red); font-weight:600;">${leaderText}</td>
               <td style="color:var(--tw-bear-green);">${laggardText}</td>
@@ -7957,7 +8016,7 @@
         tbody.innerHTML = "";
         const peers = p.peers_matrix || [];
         if (peers.length === 0) {
-          tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);">無同業聯動資料</td></tr>';
+          tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);">${deskText("無同業聯動資料")}</td></tr>`;
           return;
         }
 
@@ -8031,15 +8090,15 @@
         const tokQs = tok ? `?token=${encodeURIComponent(tok)}` : "";
         const wsUrl = `${wsProto}//${window.location.host}/ws/terminal/stream/mbo/${sym}${tokQs}`;
 
-        this.updateStatus("[L2 STREAM: 連線中...]", "tag-foreign");
-        this.updateProtocol("[WS: 連線中]");
+        this.updateStatus(deskText("[L2 STREAM: 連線中...]"), "tag-foreign");
+        this.updateProtocol(deskText("[WS: 連線中]"));
 
         try {
           this.ws = new WebSocket(wsUrl);
 
           this.ws.onopen = () => {
             this.protocol = "WS";
-            this.updateStatus("[L2 STREAM: WS 雙向微秒級直連]", "tag-whale");
+            this.updateStatus(deskText("[L2 STREAM: WebSocket 已連線]"), "tag-whale");
             this.updateProtocol("[WS: MBO L3]");
             this.startHeartbeat();
             if (this.sse) {
@@ -8091,7 +8150,7 @@
       fallbackToSSE(sym) {
         if (this.sse) return;
         this.protocol = "SSE";
-        this.updateStatus("[L2 STREAM: SSE 單向推播模式]", "tag-scalper");
+        this.updateStatus(deskText("[L2 STREAM: SSE 單向推播模式]"), "tag-scalper");
         this.updateProtocol("[SSE: FALLBACK]");
 
         try {
@@ -8100,7 +8159,7 @@
           const tokQs = tok ? `?token=${encodeURIComponent(tok)}` : "";
           this.sse = new EventSource(`/api/terminal/stream/l2/${sym}${tokQs}`);
           this.sse.addEventListener("connected", () => {
-            this.updateStatus("[L2 STREAM: SSE 連線就緒]", "tag-scalper");
+            this.updateStatus(deskText("[L2 STREAM: SSE 連線就緒]"), "tag-scalper");
           });
           this.sse.addEventListener("l2_update", (e) => {
             try {
@@ -8111,7 +8170,7 @@
             }
           });
           this.sse.onerror = () => {
-            this.updateStatus("[L2 STREAM: 串流重連中...]", "tag-foreign");
+            this.updateStatus(deskText("[L2 STREAM: 串流重連中...]"), "tag-foreign");
           };
         } catch (e) {
           console.error("[TerminalStreamClient] SSE init failed:", e);
@@ -8194,10 +8253,10 @@
       const statusBadge = document.getElementById("l2StreamStatusBadge");
       if (statusBadge) {
         if (data.is_live) {
-          statusBadge.textContent = "[L2 STREAM: TWSE 即時撮合]";
+          statusBadge.textContent = deskText("[L2 STREAM: TWSE 即時撮合]");
           statusBadge.className = "tag-whale";
         } else {
-          statusBadge.textContent = "[L2 STREAM: 交易所休市 - EOD 盤後]";
+          statusBadge.textContent = deskText("[L2 STREAM: 交易所休市 - EOD 盤後]");
           statusBadge.className = "tag-foreign";
         }
       }
@@ -8218,7 +8277,7 @@
       if (ofiElem) {
         if (data.ofi !== undefined) {
           const ofiVal = Number(data.ofi);
-          ofiElem.textContent = `${ofiVal >= 0 ? '+' : ''}${ofiVal.toFixed(1)} 張`;
+          ofiElem.textContent = deskText`${ofiVal >= 0 ? '+' : ''}${ofiVal.toFixed(1)} 張`;
           ofiElem.style.color = ofiVal >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
         } else {
           ofiElem.textContent = "--";
@@ -8240,16 +8299,16 @@
         const buyPct = Number(data.buy_pressure_pct);
         const sellPct = Number(data.sell_pressure_pct);
         const diff = (buyPct - sellPct).toFixed(1);
-        const diffText = diff >= 0 ? `(買盤佔優 +${diff}%)` : `(賣盤佔優 ${diff}%)`;
+        const diffText = diff >= 0 ? deskText`(買盤佔優 +${diff}%)` : deskText`(賣盤佔優 ${diff}%)`;
         const pressureElem = document.getElementById("l2PressureBadge");
         if (pressureElem) {
-          pressureElem.textContent = `委買 ${buyPct}% | 委賣 ${sellPct}% ${diffText}`;
+          pressureElem.textContent = deskText`委買 ${buyPct}% | 委賣 ${sellPct}% ${diffText}`;
           pressureElem.style.color = buyPct >= 50 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
         }
       } else {
         const pressureElem = document.getElementById("l2PressureBadge");
         if (pressureElem) {
-          pressureElem.textContent = `委買 --% | 委賣 --%`;
+          pressureElem.textContent = deskText(`委買 --% | 委賣 --%`);
           pressureElem.style.color = "var(--text-muted)";
         }
       }
@@ -8258,14 +8317,14 @@
       const cvdElem = document.getElementById("l2CvdBadge");
       if (cvdElem) {
         const cvdVal = l2Num(data.cumulative_cvd_lots);
-        cvdElem.textContent = cvdVal === null ? "CVD: --" : `${cvdVal >= 0 ? '+' : ''}${cvdVal.toLocaleString()} 張`;
+        cvdElem.textContent = cvdVal === null ? "CVD: --" : deskText`${cvdVal >= 0 ? '+' : ''}${cvdVal.toLocaleString()} 張`;
         cvdElem.style.color = cvdVal === null ? "var(--text-muted)" : (cvdVal >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
       }
 
       const totVolElem = document.getElementById("l2TotalVolumeBadge");
       if (totVolElem) {
         const tv = l2Num(data.total_volume_lots);
-        totVolElem.textContent = tv === null ? "總量: -- 張" : `總量: ${tv.toLocaleString()} 張`;
+        totVolElem.textContent = tv === null ? deskText("總量: -- 張") : deskText`總量: ${tv.toLocaleString()} 張`;
       }
 
       if (l2Num(data.current_price) !== null) {
@@ -8309,7 +8368,7 @@
         asksList.innerHTML = "";
         const asks = data.asks || [];
         if (asks.length === 0) {
-          asksList.innerHTML = '<div style="color:var(--text-muted);padding:10px 8px;text-align:center;font-size:11px;">盤後休市 (暫無即時委賣掛單)</div>';
+          asksList.innerHTML = `<div style="color:var(--text-muted);padding:10px 8px;text-align:center;font-size:11px;">${deskText("盤後休市 (暫無即時委賣掛單)")}</div>`;
         } else {
           const maxAskLots = Math.max(...asks.map(a => a.lots || a.volume || 1), 1);
           const avgAskLots = asks.reduce((acc, a) => acc + (a.lots || a.volume || 0), 0) / asks.length;
@@ -8333,7 +8392,7 @@
 
             const row = document.createElement("div");
             row.className = `dom-row ${isWall ? 'dom-wall-level' : ''} ${flashClass}`;
-            row.title = `點擊自動填入委賣價 ${price.toFixed(2)} [單擊閃電下單]`;
+            row.title = deskText`點擊自動填入委賣價 ${price.toFixed(2)} [僅填入價格]`;
             row.onclick = () => fillOrderPrice(price, 'SELL');
 
             // Columns: [ 空 | 空 | 價格中軸 (綠) | 賣量 | 委賣深度進度條 (綠) ]
@@ -8342,13 +8401,13 @@
               <div></div>
               <div style="text-align:center; position:relative; z-index:2;">
                 <b style="color:var(--tw-bear-green); font-size:12px;">${price.toFixed(2)}</b>
-                <span style="font-size:9px; color:var(--text-muted); margin-left:2px;">賣${lvl}</span>
+                <span style="font-size:9px; color:var(--text-muted); margin-left:2px;">${deskText`賣${lvl}`}</span>
               </div>
               <div style="text-align:right; font-weight:700; color:#fff; position:relative; z-index:2; padding-right:8px;">
                 ${lots.toLocaleString()}
               </div>
               <div style="position:relative; font-size:9px; color:var(--text-muted); text-align:left; z-index:2;">
-                (${orders}筆)
+                ${deskText`(${orders}筆)`}
                 <div style="position:absolute; top:0; bottom:0; left:0; width:${depthPct}%; background:rgba(0,230,118,0.25); pointer-events:none; transition:width 0.15s ease-out;"></div>
               </div>
             `;
@@ -8363,7 +8422,7 @@
         bidsList.innerHTML = "";
         const bids = data.bids || [];
         if (bids.length === 0) {
-          bidsList.innerHTML = '<div style="color:var(--text-muted);padding:10px 8px;text-align:center;font-size:11px;">盤後休市 (暫無即時委買掛單)</div>';
+          bidsList.innerHTML = `<div style="color:var(--text-muted);padding:10px 8px;text-align:center;font-size:11px;">${deskText("盤後休市 (暫無即時委買掛單)")}</div>`;
         } else {
           const maxBidLots = Math.max(...bids.map(b => b.lots || b.volume || 1), 1);
           const avgBidLots = bids.reduce((acc, b) => acc + (b.lots || b.volume || 0), 0) / bids.length;
@@ -8385,13 +8444,13 @@
 
             const row = document.createElement("div");
             row.className = `dom-row ${isWall ? 'dom-wall-level' : ''} ${flashClass}`;
-            row.title = `點擊自動填入委買價 ${price.toFixed(2)} [單擊閃電下單]`;
+            row.title = deskText`點擊自動填入委買價 ${price.toFixed(2)} [僅填入價格]`;
             row.onclick = () => fillOrderPrice(price, 'BUY');
 
             // Columns: [ 委買深度進度條 (紅) | 買量 | 價格中軸 (紅) | 空 | 空 ]
             row.innerHTML = `
               <div style="position:relative; font-size:9px; color:var(--text-muted); text-align:right; z-index:2; padding-right:4px;">
-                (${orders}筆)
+                ${deskText`(${orders}筆)`}
                 <div style="position:absolute; top:0; bottom:0; right:0; width:${depthPct}%; background:rgba(255,59,48,0.25); pointer-events:none; transition:width 0.15s ease-out;"></div>
               </div>
               <div style="text-align:left; font-weight:700; color:#fff; position:relative; z-index:2; padding-left:8px;">
@@ -8399,7 +8458,7 @@
               </div>
               <div style="text-align:center; position:relative; z-index:2;">
                 <b style="color:var(--tw-bull-red); font-size:12px;">${price.toFixed(2)}</b>
-                <span style="font-size:9px; color:var(--text-muted); margin-left:2px;">買${lvl}</span>
+                <span style="font-size:9px; color:var(--text-muted); margin-left:2px;">${deskText`買${lvl}`}</span>
               </div>
               <div></div>
               <div style="font-size:9px; color:var(--text-muted); text-align:center;">${isWall ? '<span class="tag-whale" style="font-size:8px;padding:0 2px;">WALL</span>' : ''}</div>
@@ -8415,7 +8474,7 @@
         tradesBody.innerHTML = "";
         const trades = data.recent_trades || [];
         if (trades.length === 0) {
-          tradesBody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:10px;">目前尚無逐筆撮合成交紀錄</td></tr>';
+          tradesBody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:10px;">${deskText("目前尚無逐筆撮合成交紀錄")}</td></tr>`;
         } else {
           trades.slice(0, 8).forEach((t, idx) => {
             const tr = document.createElement("tr");
@@ -8434,7 +8493,7 @@
               <td>${t.time}</td>
               <td style="color:${isBuy ? 'var(--tw-bull-red)' : 'var(--tw-bear-green)'}; font-weight:700;">${t.price.toFixed(2)}</td>
               <td style="color:#fff; font-weight:600;">${t.lots}</td>
-              <td><span class="${isBuy ? 'tag-whale' : 'tag-foreign'}">[${isBuy ? '外盤' : '內盤'}]</span></td>
+              <td><span class="${isBuy ? 'tag-whale' : 'tag-foreign'}">[${isBuy ? deskText('外盤') : deskText('內盤')}]</span></td>
               <td style="color:${t.direction === 'UPTICK' ? 'var(--tw-bull-red)' : (t.direction === 'DOWNTICK' ? 'var(--tw-bear-green)' : 'var(--text-muted)')}; font-weight:600;">
                 ${t.direction}
               </td>
@@ -8455,7 +8514,7 @@
       if (typeof switchTile4Tab === "function") switchTile4Tab("EMS");
       playBloombergBeep();
       if (typeof showBbgToast === "function") {
-        showBbgToast(`[L2 LADDER] 已帶入 ${side === 'SELL' ? '委賣' : '委買'} 價格: NT$ ${snapped.toFixed(2)} (自動吸附合法檔位)`);
+        showBbgToast(deskText`[L2 LADDER] 已帶入 ${side === 'SELL' ? deskText('委賣') : deskText('委買')} 價格: NT$ ${snapped.toFixed(2)} (自動吸附合法檔位)`);
       }
       const panelEms = document.getElementById("panelEmsView");
       if (panelEms) {
@@ -8891,7 +8950,7 @@
       const btn = document.getElementById("btn2kThemeDark");
       if (btn) {
         btn.classList.toggle("active", chart2kState.dark);
-        btn.textContent = chart2kState.dark ? "深色底稿" : "淺色出版";
+        btn.textContent = chart2kState.dark ? deskText("深色底稿") : deskText("淺色出版");
       }
       load2kInstitutionalChart(currentSymbol, false);
     }
@@ -8914,12 +8973,12 @@
       if (statusBox) {
         statusBox.style.display = "block";
         statusBox.style.color = "#38bdf8";
-        statusBox.textContent = `[RENDERING] 正在呼叫 InstitutionalChartEngine 渲染 ${sym} (${days}日K / ${chart2kState.dark ? "深色" : "淺色"})...`;
+        statusBox.textContent = deskText`[RENDERING] 正在呼叫 InstitutionalChartEngine 渲染 ${sym} (${days}日K / ${chart2kState.dark ? deskText("深色") : deskText("淺色")})...`;
       }
       if (metaBadge) metaBadge.textContent = "RENDERING...";
 
       try {
-        const metaResp = await fetch(`/api/terminal/chart/${encodeURIComponent(sym)}?days=${days}&dark=${darkQ}&refresh=${refreshQ}&format=meta`);
+        const metaResp = await fetch(`/api/terminal/chart/${encodeURIComponent(sym)}?days=${days}&dark=${darkQ}&lang=${deskLang}&refresh=${refreshQ}&format=meta`);
         if (!metaResp.ok) {
           let reason = `HTTP ${metaResp.status}`;
           try {
@@ -8930,7 +8989,7 @@
           if (metaBadge) metaBadge.textContent = "UNAVAILABLE";
           if (statusBox) {
             statusBox.style.color = "#f87171";
-            statusBox.textContent = `[FAIL-CLOSED] 無法生成 ${sym} 之 2K 量化圖 (${reason})。未備妥真實行情前絕不顯示假圖。`;
+            statusBox.textContent = deskText`[FAIL-CLOSED] 無法生成 ${sym} 之 2K 量化圖 (${reason})。未備妥真實行情前絕不顯示假圖。`;
           }
           return;
         }
@@ -8941,7 +9000,7 @@
           if (metaBadge) metaBadge.textContent = "DATA_UNAVAILABLE";
           if (statusBox) {
             statusBox.style.color = "#f59e0b";
-            statusBox.textContent = `[DATA_UNAVAILABLE] ${sym} 尚無足夠本地或即時歷史 K 線 (${meta && meta.reason ? meta.reason : "NO_MARKET_DATA"})。`;
+            statusBox.textContent = deskText`[DATA_UNAVAILABLE] ${sym} 尚無足夠本地或即時歷史 K 線 (${meta && meta.reason ? meta.reason : "NO_MARKET_DATA"})。`;
           }
           return;
         }
@@ -8952,7 +9011,7 @@
         if (metaBadge) metaBadge.textContent = `${sym} | ${dimTxt} | ${days}D ${kbTxt}`;
 
         if (chart2kState.track === "HTML") {
-          const htmlResp = await fetch(`/api/terminal/chart/${encodeURIComponent(sym)}?days=${days}&dark=${darkQ}&format=html&_=${Date.now()}`);
+          const htmlResp = await fetch(`/api/terminal/chart/${encodeURIComponent(sym)}?days=${days}&dark=${darkQ}&lang=${deskLang}&format=html&_=${Date.now()}`);
           if (!htmlResp.ok) throw new Error(`Interactive HTML HTTP ${htmlResp.status}`);
           const htmlBlob = await htmlResp.blob();
           chart2kState.htmlBlobUrl = URL.createObjectURL(htmlBlob);
@@ -8962,7 +9021,7 @@
             iframeEl.style.display = "block";
           }
         } else {
-          const pngResp = await fetch(`/api/terminal/chart/${encodeURIComponent(sym)}?days=${days}&dark=${darkQ}&format=png&_=${Date.now()}`);
+          const pngResp = await fetch(`/api/terminal/chart/${encodeURIComponent(sym)}?days=${days}&dark=${darkQ}&lang=${deskLang}&format=png&_=${Date.now()}`);
           if (!pngResp.ok) throw new Error(`2K PNG HTTP ${pngResp.status}`);
           const pngBlob = await pngResp.blob();
           chart2kState.pngBlobUrl = URL.createObjectURL(pngBlob);
@@ -8978,7 +9037,7 @@
         if (metaBadge) metaBadge.textContent = "ERROR";
         if (statusBox) {
           statusBox.style.color = "#f87171";
-          statusBox.textContent = `[ERROR] 2K 生圖引擎通訊失敗: ${err && err.message ? err.message : String(err)}`;
+          statusBox.textContent = deskText`[ERROR] 2K 生圖引擎通訊失敗: ${err && err.message ? err.message : String(err)}`;
         }
       }
     }
@@ -8991,9 +9050,9 @@
         let blobUrl = chart2kState.pngBlobUrl;
         let tempCreated = false;
         if (!blobUrl) {
-          const resp = await fetch(`/api/terminal/chart/${encodeURIComponent(sym)}?days=${days}&dark=${darkQ}&format=png`);
+          const resp = await fetch(`/api/terminal/chart/${encodeURIComponent(sym)}?days=${days}&dark=${darkQ}&lang=${deskLang}&format=png`);
           if (!resp.ok) {
-            showBbgToast(`[2K] 無法下載 ${sym} 圖表 (HTTP ${resp.status})`);
+            showBbgToast(deskText`[2K] 無法下載 ${sym} 圖表 (HTTP ${resp.status})`);
             return;
           }
           blobUrl = URL.createObjectURL(await resp.blob());
@@ -9008,9 +9067,9 @@
         if (tempCreated) {
           setTimeout(() => { try { URL.revokeObjectURL(blobUrl); } catch (_e) {} }, 3000);
         }
-        showBbgToast(`[2K] 已下載 ${sym} 出版級 2K 量化交易圖`);
+        showBbgToast(deskText`[2K] 已下載 ${sym} 出版級 2K 量化交易圖`);
       } catch (err) {
-        showBbgToast(`[2K] 下載失敗: ${err && err.message ? err.message : String(err)}`);
+        showBbgToast(deskText`[2K] 下載失敗: ${err && err.message ? err.message : String(err)}`);
       }
     }
 
@@ -9020,15 +9079,15 @@
       const darkQ = chart2kState.dark ? "true" : "false";
       const fmt = chart2kState.track === "HTML" ? "html" : "png";
       try {
-        const resp = await fetch(`/api/terminal/chart/${encodeURIComponent(sym)}?days=${days}&dark=${darkQ}&format=${fmt}`);
+        const resp = await fetch(`/api/terminal/chart/${encodeURIComponent(sym)}?days=${days}&dark=${darkQ}&lang=${deskLang}&format=${fmt}`);
         if (!resp.ok) {
-          showBbgToast(`[2K] 無法開啟 ${sym} 圖表 (HTTP ${resp.status})`);
+          showBbgToast(deskText`[2K] 無法開啟 ${sym} 圖表 (HTTP ${resp.status})`);
           return;
         }
         const url = URL.createObjectURL(await resp.blob());
         window.open(url, "_blank", "noopener,noreferrer");
       } catch (err) {
-        showBbgToast(`[2K] 開啟失敗: ${err && err.message ? err.message : String(err)}`);
+        showBbgToast(deskText`[2K] 開啟失敗: ${err && err.message ? err.message : String(err)}`);
       }
     }
 
@@ -9086,7 +9145,7 @@
 
       if (mode === "FOOTPRINT") {
         loadFootprintData(currentSymbol);
-        updateBreadcrumb(currentSymbol, "FP", "CANDLE-DERIVED VOLUME CLUSTER (DAILY OHLCV · 非逐筆 L2)");
+        updateBreadcrumb(currentSymbol, "FP", deskText("CANDLE-DERIVED VOLUME CLUSTER (DAILY OHLCV · 非逐筆 L2)"));
       } else if (mode === "HEATMAP") {
         loadLiquidityHeatmap(currentSymbol);
         updateBreadcrumb(currentSymbol, "HEATMAP", "DAILY VOLUME-AT-PRICE PROFILE (HVN/LVN MATRIX)");
@@ -9183,7 +9242,7 @@
         ctx.fillStyle = "#64748b";
         ctx.font = "12px Consolas, monospace";
         ctx.textAlign = "center";
-        ctx.fillText("無深度熱圖數據 (NO LIQUIDITY HEATMAP DATA)", width / 2, height / 2);
+        ctx.fillText(deskText("無深度熱圖數據 (NO LIQUIDITY HEATMAP DATA)"), width / 2, height / 2);
         return;
       }
 
@@ -9338,7 +9397,7 @@
         ctx.fillStyle = "#ffb000";
         ctx.font = "9px Consolas, monospace";
         ctx.textAlign = "left";
-        ctx.fillText("CVD (累積量差)", 6, cvdTop + 12);
+        ctx.fillText(deskText("CVD (累積量差)"), 6, cvdTop + 12);
       }
 
       // Interactive Bookmap Depth Inspection Tooltip
@@ -9522,7 +9581,7 @@
         ctx.fillStyle = "#64748b";
         ctx.font = "12px Consolas, monospace";
         ctx.textAlign = "center";
-        ctx.fillText("無微觀足跡資料 (NO FOOTPRINT DATA AVAILABLE)", width / 2, height / 2);
+        ctx.fillText(deskText("無微觀足跡資料 (NO FOOTPRINT DATA AVAILABLE)"), width / 2, height / 2);
         return;
       }
 
@@ -9551,11 +9610,11 @@
       ctx.font = "11px 'Consolas', monospace";
       ctx.fillStyle = "#ffb000";
       ctx.textAlign = "left";
-      ctx.fillText(`[FOOTPRINT CLUSTERS: ${fpData.code}] POC: ${fpData.summary.latest_poc} | Net CVD: ${fpData.summary.net_cumulative_delta >= 0 ? '+' : ''}${fpData.summary.net_cumulative_delta} 張`, 10, 16);
+      ctx.fillText(deskText`[FOOTPRINT CLUSTERS: ${fpData.code}] POC: ${fpData.summary.latest_poc} | Net CVD: ${fpData.summary.net_cumulative_delta >= 0 ? '+' : ''}${fpData.summary.net_cumulative_delta} 張`, 10, 16);
 
       ctx.textAlign = "right";
       ctx.fillStyle = "#94a3b8";
-      ctx.fillText("[黃框: POC | 紅字: 3x 買方失衡 | 綠字: 3x 賣方失衡]", width - 10, 16);
+      ctx.fillText(deskText("[黃框: POC | 紅字: 3x 買方失衡 | 綠字: 3x 賣方失衡]"), width - 10, 16);
 
       const n = bars.length;
       const leftMargin = 30;
@@ -9725,11 +9784,11 @@
 
         if (banner) {
           if (primary === null) {
-            const missingText = missingInputs.length ? ` · 缺: ${missingInputs.join(' / ')}` : '';
-            banner.textContent = `[主力資金意圖] DATA_UNAVAILABLE${missingText}`;
+            const missingText = missingInputs.length ? deskText` · 缺: ${missingInputs.join(' / ')}` : '';
+            banner.textContent = deskText`[主力資金意圖] DATA_UNAVAILABLE${missingText}`;
             banner.style.color = "var(--text-muted)";
           } else {
-            banner.textContent = `[主力資金意圖] ${primary}`;
+            banner.textContent = deskText`[主力資金意圖] ${primary}`;
             const isDanger = list.some(x => x.includes("倒貨") || x.includes("斷頭") || x.includes("追繳"));
             const isIgnition = list.some(x => x.includes("主升點火") || x.includes("大戶吃貨") || x.includes("軋空"));
             banner.style.color = isDanger ? "var(--tw-bear-green)" : (isIgnition ? "var(--tw-bull-red)" : "var(--amber-terminal)");
@@ -9752,9 +9811,9 @@
               return `<span class="${cls}" style="font-size:9px; font-weight:700; padding:1px 6px; border-radius:2px; cursor:help;" title="${chipHint}">${chipText}</span>`;
             }).join("");
           } else if (missingInputs.length > 0) {
-            pillsContainer.innerHTML = `<span class="tag-scalper" style="font-size:9px; padding:1px 6px;" title="${missingInputs.join(', ')}">訊號來源 DATA_UNAVAILABLE</span>`;
+            pillsContainer.innerHTML = `<span class="tag-scalper" style="font-size:9px; padding:1px 6px;" title="${missingInputs.join(', ')}">${deskText("訊號來源 DATA_UNAVAILABLE")}</span>`;
           } else {
-            pillsContainer.innerHTML = `<span class="tag-foreign" style="font-size:9px; padding:1px 6px;">無其他顯著訊號</span>`;
+            pillsContainer.innerHTML = `<span class="tag-foreign" style="font-size:9px; padding:1px 6px;">${deskText("無其他顯著訊號")}</span>`;
           }
         }
 
@@ -9765,12 +9824,12 @@
           scoreEl.textContent = chip.chip_score ?? "--";
           const missParts = Array.isArray(chip.score_components_missing) ? chip.score_components_missing : [];
           scoreEl.title = chip.chip_score == null
-            ? `籌碼評分不可用：缺 ${missParts.length ? missParts.join(', ') : 'input'}（覆蓋 ${chip.score_coverage_pct ?? 0}%）`
-            : `籌碼評分覆蓋 ${chip.score_coverage_pct ?? 100}%（Missing: ${missParts.length})`;
+            ? deskText`籌碼評分不可用：缺 ${missParts.length ? missParts.join(', ') : 'input'}（覆蓋 ${chip.score_coverage_pct ?? 0}%）`
+            : deskText`籌碼評分覆蓋 ${chip.score_coverage_pct ?? 100}%（Missing: ${missParts.length})`;
         }
         const hudNum = (v) => (typeof v === "number" && Number.isFinite(v)) ? v : null;
         const top15Val = hudNum(chip.concentration_top15_pct);
-        const top15El = document.getElementById("whalesTop15Conc"); if (top15El) top15El.textContent = `前15: ${top15Val === null ? '--' : top15Val + '%'}`;
+        const top15El = document.getElementById("whalesTop15Conc"); if (top15El) top15El.textContent = deskText`前15: ${top15Val === null ? '--' : top15Val + '%'}`;
         const gradeEl = document.getElementById("whalesSafetyGrade"); if (gradeEl) gradeEl.textContent = chip.safety_grade || "--";
 
         // 3. TDCC HUD
@@ -9790,10 +9849,10 @@
         if (intraEl) {
           const intra = tdcc.intraweek_estimate;
           if (intra && intra.is_interpolated) {
-            intraEl.textContent = `動態微調: 估計 ${intra.estimated_large_1000_ratio}% (${intra.ratio_delta >= 0 ? '+' : ''}${intra.ratio_delta}%)`;
+            intraEl.textContent = deskText`動態微調: 估計 ${intra.estimated_large_1000_ratio}% (${intra.ratio_delta >= 0 ? '+' : ''}${intra.ratio_delta}%)`;
             intraEl.style.color = intra.ratio_delta > 0.05 ? "var(--tw-bull-red)" : (intra.ratio_delta < -0.05 ? "var(--tw-bear-green)" : "#38bdf8");
           } else {
-            intraEl.textContent = "動態微調: 週中籌碼相對平穩";
+            intraEl.textContent = deskText("動態微調: 週中籌碼相對平穩");
           }
         }
 
@@ -9804,7 +9863,7 @@
         if (mmrEl) {
           mmrEl.textContent = mmrVal === null ? "--%" : `${mmrVal}%`;
           mmrEl.title = margin.mmr_source === "HISTORICAL_KLINE_MA"
-            ? "維持率由歷史 K 棒均價推估（非實際融資餘額成本）"
+            ? deskText("維持率由歷史 K 棒均價推估（非實際融資餘額成本）")
             : "";
         }
         const mmrStatusEl = document.getElementById("whalesMmrStatus");
@@ -9849,39 +9908,39 @@
             gbaStatusEl.textContent = "DATA_UNAVAILABLE";
             gbaStatusEl.className = "tag-scalper";
           } else {
-            gbaStatusEl.textContent = geo.is_geo_insider_active ? "異常急買" : (geo.nearest_dist_km <= 15.0 ? "常態地緣" : "外地席位");
+            gbaStatusEl.textContent = geo.is_geo_insider_active ? deskText("異常急買") : (geo.nearest_dist_km <= 15.0 ? deskText("常態地緣") : deskText("外地席位"));
             gbaStatusEl.className = geo.is_geo_insider_active ? "tag-whale" : "tag-foreign";
           }
         }
         const gbaBrokerEl = document.getElementById("whalesGbaBroker");
         if (gbaBrokerEl) {
           if (!geoAvailable) {
-            gbaBrokerEl.textContent = "-- (分點資料不可用)";
+            gbaBrokerEl.textContent = deskText("-- (分點資料不可用)");
           } else {
             const topA = (geo.anomalies && geo.anomalies.length > 0) ? geo.anomalies[0] : ((geo.geo_items && geo.geo_items.length > 0) ? geo.geo_items[0] : null);
             if (topA) {
-              gbaBrokerEl.textContent = `${topA.broker_name || topA.broker_id} (距 ${topA.distance_km}km | ${topA.buy_lots}張)`;
+              gbaBrokerEl.textContent = deskText`${topA.broker_name || topA.broker_id} (距 ${topA.distance_km}km | ${topA.buy_lots}張)`;
             } else {
-              gbaBrokerEl.textContent = geo.headquarters ? `總部: ${geo.headquarters}` : "無地緣異常席位";
+              gbaBrokerEl.textContent = geo.headquarters ? deskText`總部: ${geo.headquarters}` : deskText("無地緣異常席位");
             }
           }
         }
         const gbaHqEl = document.getElementById("whalesGbaHq");
-        if (gbaHqEl) gbaHqEl.textContent = `公司聚落: ${geoAvailable ? (geo.headquarters || '一般聚落') : '--'}`;
+        if (gbaHqEl) gbaHqEl.textContent = deskText`公司聚落: ${geoAvailable ? (geo.headquarters || deskText('一般聚落')) : '--'}`;
         const gbaListEl = document.getElementById("whalesGbaList");
         if (gbaListEl) {
           const items = geo.geo_items || [];
           if (!geoAvailable) {
-            gbaListEl.innerHTML = `<div style="color:#64748b; padding:4px 0;">分點明細 DATA_UNAVAILABLE</div>`;
+            gbaListEl.innerHTML = `<div style="color:#64748b; padding:4px 0;">${deskText("分點明細 DATA_UNAVAILABLE")}</div>`;
           } else if (items.length === 0) {
-            gbaListEl.innerHTML = `<div style="color:#64748b; padding:4px 0;">無 15km 以內之在地分點顯著買超</div>`;
+            gbaListEl.innerHTML = `<div style="color:#64748b; padding:4px 0;">${deskText("無 15km 以內之在地分點顯著買超")}</div>`;
           } else {
             gbaListEl.innerHTML = items.map(itm => {
               const isA = itm.is_geo_anomaly;
               const clr = isA ? '#22d3ee' : '#94a3b8';
               return `<div style="display:flex; justify-content:space-between; align-items:center; padding:2px 0; border-bottom:1px dashed #1e293b;">
                 <span style="color:${clr}; font-weight:${isA ? '700' : '400'};">${escapeHtml(itm.broker_name)} (${escapeHtml(itm.distance_km)}km)</span>
-                <span>買超 <b style="color:#fff;">${escapeHtml(itm.buy_lots)}</b> 張 | 佔 <b style="color:#fff;">${escapeHtml(itm.ratio_pct)}%</b> | GBA <b style="color:${isA ? '#22d3ee' : '#94a3b8'};">${escapeHtml(itm.gba_score)}</b></span>
+                <span>${deskText("買超")} <b style="color:#fff;">${escapeHtml(itm.buy_lots)}</b> ${deskText("張 | 佔")} <b style="color:#fff;">${escapeHtml(itm.ratio_pct)}%</b> | GBA <b style="color:${isA ? '#22d3ee' : '#94a3b8'};">${escapeHtml(itm.gba_score)}</b></span>
               </div>`;
             }).join('');
           }
@@ -9907,12 +9966,12 @@
             cbStatusEl.className = topCb.state && topCb.state.includes("130") ? "tag-whale" : (topCb.state === "DISCOUNT_ARBITRAGE" ? "tag-scalper" : "tag-foreign");
           }
           if (cbDescEl) {
-            cbDescEl.textContent = `距強贖: ${topCb.dist_to_call_pct ?? '--'}% | ${topCb.cb_name} ($${topCb.conversion_price})`;
+            cbDescEl.textContent = deskText`距強贖: ${topCb.dist_to_call_pct ?? '--'}% | ${topCb.cb_name} ($${topCb.conversion_price})`;
           }
-          if (cbCountEl) cbCountEl.textContent = `流通: ${cb.cb_count} 檔`;
+          if (cbCountEl) cbCountEl.textContent = deskText`流通: ${cb.cb_count} 檔`;
           if (cbSblEl) {
             const sbl = cb.sbl_info || {};
-            cbSblEl.textContent = `借券閉環: ${sbl.arbitrage_loop_label || '無借券套利跡象'}`;
+            cbSblEl.textContent = deskText`借券閉環: ${sbl.arbitrage_loop_label || deskText('無借券套利跡象')}`;
             cbSblEl.style.color = sbl.arbitrage_loop_status === "DELTA_HEDGED_LOCKED" ? "#a78bfa" : (sbl.arbitrage_loop_status === "CALL_PUMPING_SPOT" ? "#f59e0b" : "#94a3b8");
           }
           if (cbListEl) {
@@ -9925,23 +9984,23 @@
                   <span class="tag-foreign" style="font-size:9px;">${escapeHtml(c.state_label)}</span>
                 </div>
                 <div style="display:flex; justify-content:space-between; color:#94a3b8; margin-top:2px;">
-                  <span>轉換價 $${escapeHtml(c.conversion_price)} | 強贖 $${escapeHtml(c.call_trigger_price)}</span>
-                  <span>溢價率: <b style="color:${cprColor};">${escapeHtml(c.cpr_pct)}%</b></span>
+                  <span>${deskText`轉換價 $${escapeHtml(c.conversion_price)} | 強贖 $${escapeHtml(c.call_trigger_price)}`}</span>
+                  <span>${deskText("溢價率:")} <b style="color:${cprColor};">${escapeHtml(c.cpr_pct)}%</b></span>
                 </div>
                 <div style="color:#64748b; font-size:9px; margin-top:1px;">${escapeHtml(c.tactics_note)}</div>
               </div>`;
             }).join('');
           }
         } else {
-          if (cbCprEl) cbCprEl.textContent = "無CB";
+          if (cbCprEl) cbCprEl.textContent = deskText("無CB");
           if (cbStatusEl) {
-            cbStatusEl.textContent = "無掛牌可轉債";
+            cbStatusEl.textContent = deskText("無掛牌可轉債");
             cbStatusEl.className = "tag-foreign";
           }
-          if (cbDescEl) cbDescEl.textContent = "未發行或已全數轉換贖回";
-          if (cbCountEl) cbCountEl.textContent = "流通: 0 檔";
-          if (cbSblEl) cbSblEl.textContent = "借券閉環: 無CB流通";
-          if (cbListEl) cbListEl.innerHTML = `<div style="color:#64748b; padding:4px 0;">標的目前市場上無發行中之可轉換公司債 (CB)</div>`;
+          if (cbDescEl) cbDescEl.textContent = deskText("未發行或已全數轉換贖回");
+          if (cbCountEl) cbCountEl.textContent = deskText("流通: 0 檔");
+          if (cbSblEl) cbSblEl.textContent = deskText("借券閉環: 無CB流通");
+          if (cbListEl) cbListEl.innerHTML = `<div style="color:#64748b; padding:4px 0;">${deskText("標的目前市場上無發行中之可轉換公司債 (CB)")}</div>`;
         }
 
         // 8.5 Broker Win-Rate Ranking
@@ -9952,12 +10011,12 @@
         if (winListEl) {
           const winners = winRate.winner_brokers || [];
           if (winners.length === 0) {
-            winListEl.innerHTML = `<div style="color:#64748b; padding:2px 0;">無統計顯著之高勝率分點</div>`;
+            winListEl.innerHTML = `<div style="color:#64748b; padding:2px 0;">${deskText("無統計顯著之高勝率分點")}</div>`;
           } else {
             winListEl.innerHTML = winners.map(w => {
               return `<div style="display:flex; justify-content:space-between; align-items:center; padding:1px 0; border-bottom:1px dashed #151d2c;">
                 <span style="color:var(--tw-bull-red); font-weight:700;">${escapeHtml(w.broker_name)}</span>
-                <span>勝率 <b style="color:#fff;">${escapeHtml(w.win_rate_pct)}%</b> (${escapeHtml(w.total_trades)}次 | 均報 <b style="color:var(--tw-bull-red);">${w.avg_return_pct > 0 ? '+' : ''}${escapeHtml(w.avg_return_pct)}%</b>)</span>
+                <span>${deskText("勝率")} <b style="color:#fff;">${escapeHtml(w.win_rate_pct)}%</b> ${deskText`(${escapeHtml(w.total_trades)}次 | 均報`} <b style="color:var(--tw-bull-red);">${w.avg_return_pct > 0 ? '+' : ''}${escapeHtml(w.avg_return_pct)}%</b>)</span>
               </div>`;
             }).join('');
           }
@@ -9966,12 +10025,12 @@
         if (losListEl) {
           const losers = winRate.loser_brokers || [];
           if (losers.length === 0) {
-            losListEl.innerHTML = `<div style="color:#64748b; padding:2px 0;">無顯著反指標套牢分點</div>`;
+            losListEl.innerHTML = `<div style="color:#64748b; padding:2px 0;">${deskText("無顯著反指標套牢分點")}</div>`;
           } else {
             losListEl.innerHTML = losers.map(l => {
               return `<div style="display:flex; justify-content:space-between; align-items:center; padding:1px 0; border-bottom:1px dashed #151d2c;">
                 <span style="color:var(--tw-bear-green); font-weight:700;">${escapeHtml(l.broker_name)}</span>
-                <span>勝率 <b style="color:#fff;">${escapeHtml(l.win_rate_pct)}%</b> (${escapeHtml(l.total_trades)}次 | 均報 <b style="color:var(--tw-bear-green);">${escapeHtml(l.avg_return_pct)}%</b>)</span>
+                <span>${deskText("勝率")} <b style="color:#fff;">${escapeHtml(l.win_rate_pct)}%</b> ${deskText`(${escapeHtml(l.total_trades)}次 | 均報`} <b style="color:var(--tw-bear-green);">${escapeHtml(l.avg_return_pct)}%</b>)</span>
               </div>`;
             }).join('');
           }
@@ -10000,12 +10059,12 @@
           }
           if (synPnlEl) {
             const pnl = hudNum(syn.unrealized_pnl_pct);
-            synPnlEl.textContent = pnl === null ? "浮盈: --" : `浮盈: ${pnl >= 0 ? '+' : ''}${pnl}%`;
+            synPnlEl.textContent = pnl === null ? deskText("浮盈: --") : deskText`浮盈: ${pnl >= 0 ? '+' : ''}${pnl}%`;
             synPnlEl.style.color = pnl === null ? "var(--text-muted)" : (pnl > 0 ? "var(--tw-bull-red)" : (pnl < 0 ? "var(--tw-bear-green)" : "#38bdf8"));
           }
           if (synVwapEl) synVwapEl.textContent = `$${syn.syndicate_vwap || '--'}`;
-          if (synInvEl) synInvEl.textContent = `${syn.inventory_lots == null ? '--' : Number(syn.inventory_lots).toLocaleString()} 張 (${syn.holding_pct == null ? '--' : syn.holding_pct}%)`;
-          if (synMemberCountEl) synMemberCountEl.textContent = `${syn.member_count} 家聯手`;
+          if (synInvEl) synInvEl.textContent = deskText`${syn.inventory_lots == null ? '--' : Number(syn.inventory_lots).toLocaleString()} 張 (${syn.holding_pct == null ? '--' : syn.holding_pct}%)`;
+          if (synMemberCountEl) synMemberCountEl.textContent = deskText`${syn.member_count} 家聯手`;
 
           const def = syn.intraday_defense || {};
           if (synDefenseBadge) {
@@ -10014,36 +10073,36 @@
           }
           if (synDefenseBias) {
             const b = hudNum(def.vwap_bias_pct);
-            synDefenseBias.textContent = b === null ? "乖離: --" : `乖離: ${b >= 0 ? '+' : ''}${b}%`;
+            synDefenseBias.textContent = b === null ? deskText("乖離: --") : deskText`乖離: ${b >= 0 ? '+' : ''}${b}%`;
             synDefenseBias.style.color = b === null ? "var(--text-muted)" : (b >= 8.0 ? "var(--tw-bull-red)" : (b < -3.0 ? "var(--tw-bear-green)" : "#38bdf8"));
           }
 
           if (synMembersBox) {
             const mems = syn.members || [];
             synMembersBox.innerHTML = mems.map(m => {
-              const pseudoTag = m.is_pseudo_foreign ? `<span class="tag-scalper" style="font-size:8px; margin-left:4px;">假外資通道</span>` : '';
+              const pseudoTag = m.is_pseudo_foreign ? `<span class="tag-scalper" style="font-size:8px; margin-left:4px;">${deskText("假外資通道")}</span>` : '';
               return `<div style="display:flex; justify-content:space-between; align-items:center; padding:2px 0; border-bottom:1px dashed #151d2c;">
                 <span><b style="color:#e2e8f0;">${escapeHtml(m.broker_name || m.broker_id)}</b>${pseudoTag}</span>
-                <span>淨買超 <b style="color:${m.net_lots == null ? 'var(--text-muted)' : (m.net_lots >= 0 ? 'var(--tw-bull-red)' : 'var(--tw-bear-green)')};">${m.net_lots == null ? '--' : Number(m.net_lots).toLocaleString()}</b> 張</span>
+                <span>${deskText("淨買超")} <b style="color:${m.net_lots == null ? 'var(--text-muted)' : (m.net_lots >= 0 ? 'var(--tw-bull-red)' : 'var(--tw-bear-green)')};">${m.net_lots == null ? '--' : Number(m.net_lots).toLocaleString()}</b> ${deskText("張")}</span>
               </div>`;
             }).join('');
           }
           if (synTacticsEl) {
-            synTacticsEl.innerHTML = `<span style="color:var(--amber-terminal); font-weight:700;">操盤策略:</span> ${escapeHtml(syn.tactics_guidance || syn.phase_desc || '')}`;
+            synTacticsEl.innerHTML = `<span style="color:var(--amber-terminal); font-weight:700;">${deskText("操盤策略:")}</span> ${escapeHtml(syn.tactics_guidance || syn.phase_desc || '')}`;
           }
         } else {
           // API 未回傳集團資料時僅顯示不可用標記，不捏造散戶主力故事與 0 部位
           if (synNameEl) synNameEl.textContent = "--";
           if (synPseudoBadge) synPseudoBadge.style.display = "none";
           if (synPhaseEl) synPhaseEl.textContent = "--";
-          if (synPnlEl) synPnlEl.textContent = "浮盈: --";
+          if (synPnlEl) synPnlEl.textContent = deskText("浮盈: --");
           if (synVwapEl) synVwapEl.textContent = "$--";
-          if (synInvEl) synInvEl.textContent = "-- 張 (--%)";
+          if (synInvEl) synInvEl.textContent = deskText("-- 張 (--%)");
           if (synMemberCountEl) synMemberCountEl.textContent = "--";
           if (synDefenseBadge) synDefenseBadge.textContent = "--";
-          if (synDefenseBias) synDefenseBias.textContent = "乖離: --";
-          if (synMembersBox) synMembersBox.innerHTML = `<div style="color:#64748b; padding:2px 0;">近期無特定券商分點高度協同鎖碼跡象</div>`;
-          if (synTacticsEl) synTacticsEl.textContent = "市場籌碼處於自然流動分佈狀態。";
+          if (synDefenseBias) synDefenseBias.textContent = deskText("乖離: --");
+          if (synMembersBox) synMembersBox.innerHTML = `<div style="color:#64748b; padding:2px 0;">${deskText("近期無特定券商分點高度協同鎖碼跡象")}</div>`;
+          if (synTacticsEl) synTacticsEl.textContent = deskText("市場籌碼處於自然流動分佈狀態。");
         }
       });
     }
@@ -10061,11 +10120,11 @@
         const mmrBadge = document.getElementById("marginMmrBadge");
         if (mmrBadge) {
           mmrBadge.title = ladder.cost_source === "HISTORICAL_KLINE_MA"
-            ? "維持率由歷史 K 棒均價推估（非實際融資餘額成本）"
+            ? deskText("維持率由歷史 K 棒均價推估（非實際融資餘額成本）")
             : "";
           const mmr = (profileAvailable && typeof ladder.mmr_pct === "number" && Number.isFinite(ladder.mmr_pct)) ? ladder.mmr_pct : null;
           mmrBadge.textContent = mmr === null
-            ? (profileAvailable ? "MMR: --" : "MMR: -- (無資券資料)")
+            ? (profileAvailable ? "MMR: --" : deskText("MMR: -- (無資券資料)"))
             : `MMR: ${mmr.toFixed(1)}% (${ladder.status_label || '--'})`;
           mmrBadge.className = !ladder.stress_status ? "tag-scalper" : (ladder.stress_status === "LIQUIDATION_CASCADE" ? "tag-whale" : (ladder.stress_status === "MARGIN_CALL_WARNING" ? "tag-scalper" : "tag-foreign"));
         }
@@ -10084,7 +10143,7 @@
         const squeeze = profile.squeeze_level || profile.squeeze_intensity || null;
         const sqBadge = document.getElementById("marginSqueezeBadge");
         if (sqBadge) {
-          sqBadge.textContent = `軋空評級: ${squeeze || 'UNAVAILABLE'}`;
+          sqBadge.textContent = deskText`軋空評級: ${squeeze || 'UNAVAILABLE'}`;
           sqBadge.className = !squeeze ? "tag-scalper" : (squeeze === "HIGH" ? "tag-whale" : (squeeze === "MODERATE" ? "tag-scalper" : "tag-foreign"));
         }
 
@@ -10167,7 +10226,7 @@
       await loadSymbolPanel("chip", sym, async () => {
         const known = await terminalSymbolKnown(sym);
         if (known && known.known === false) {
-          const err = new Error(`代號 '${sym}' 不在證券主檔內 (SYMBOL_NOT_IDENTIFIED)`);
+          const err = new Error(deskText`代號 '${sym}' 不在證券主檔內 (SYMBOL_NOT_IDENTIFIED)`);
           err.reason = "SYMBOL_NOT_IDENTIFIED";
           err.expected = true;
           throw err;
@@ -10184,7 +10243,7 @@
         const hudBreadth = document.getElementById("chipHudBreadth");
         if (hudBreadth) {
           const bDiff = chipNum(data.broker_breadth_diff);
-          hudBreadth.textContent = bDiff === null ? "-- 家" : `${bDiff >= 0 ? '+' : ''}${bDiff} 家`;
+          hudBreadth.textContent = bDiff === null ? deskText("-- 家") : deskText`${bDiff >= 0 ? '+' : ''}${bDiff} 家`;
           hudBreadth.style.color = bDiff === null ? "var(--text-muted)" : (bDiff >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
         }
         const hudCost = document.getElementById("chipHudCost");
@@ -10199,7 +10258,7 @@
         const isScalper = scalperAlert.is_scalper_dominant;
         if (isScalper) {
           alertBox.style.display = "block";
-          alertBox.textContent = `[ALERT] 隔日沖券商高集中度警報：隔日沖倒貨估計 ${scalperAlert.scalper_dump_lots == null ? '--' : scalperAlert.scalper_dump_lots} 張，${scalperAlert.early_morning_tactics || '--'}！`;
+          alertBox.textContent = deskText`[ALERT] 隔日沖券商高集中度警報：隔日沖倒貨估計 ${scalperAlert.scalper_dump_lots == null ? '--' : scalperAlert.scalper_dump_lots} 張，${scalperAlert.early_morning_tactics || '--'}！`;
         } else {
           alertBox.style.display = "none";
         }
@@ -10212,7 +10271,7 @@
         const maxLen = Math.max(buyers.length, sellers.length);
 
         if (maxLen === 0) {
-          tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);">無券商分點數據</td></tr>`;
+          tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);">${deskText("無券商分點數據")}</td></tr>`;
         } else {
           // 計算全體最大張數以標準化力矩條
           const maxLot = Math.max(
@@ -10313,7 +10372,7 @@
       await loadSymbolPanel("rev", sym, () => panelJson(`/api/terminal/revenue_radar/${sym}`), (data) => {
         if (banner) banner.style.display = "none";
 
-        document.getElementById("peadStatusBadge").textContent = data.rating ? `${data.rating} (${data.pead_status || ''})` : "-- (API 未回傳)";
+        document.getElementById("peadStatusBadge").textContent = data.rating ? `${data.rating} (${data.pead_status || ''})` : deskText("-- (API 未回傳)");
 
         const tbody = document.getElementById("revTableBody");
         tbody.innerHTML = "";
@@ -10359,7 +10418,7 @@
         const qBadge = document.getElementById("faQuarterBadge");
         if (qBadge) {
           const qStr = latestQ.quarter_str || (latestQ.year && latestQ.season ? `${latestQ.year}Q${latestQ.season}` : '');
-          qBadge.textContent = qStr ? `${qStr} (申報截止: ${statutoryDeadline})` : (statutoryDeadline !== '--' ? `申報截止: ${statutoryDeadline}` : 'PIT 最新季報');
+          qBadge.textContent = qStr ? deskText`${qStr} (申報截止: ${statutoryDeadline})` : (statutoryDeadline !== '--' ? deskText`申報截止: ${statutoryDeadline}` : deskText('PIT 最新季報'));
         }
         document.getElementById("faPitEps").textContent = (latestQ.eps !== undefined && latestQ.eps !== null) ? Number(latestQ.eps).toFixed(2) : '--';
         const ttmEps = latestQ.eps_annualized || val.ttm_eps;
@@ -10380,7 +10439,7 @@
         tbody.innerHTML = "";
         const peRivers = (data.pe_pb_bands && data.pe_pb_bands.pe_rivers) ? data.pe_pb_bands.pe_rivers : [];
         if (peRivers.length === 0) {
-          tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:var(--text-muted);">-- 無河流圖估值資料 (API 未回傳)</td></tr>`;
+          tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:var(--text-muted);">${deskText("-- 無河流圖估值資料 (API 未回傳)")}</td></tr>`;
         } else {
           peRivers.forEach(b => {
             const tr = document.createElement("tr");
@@ -10444,7 +10503,7 @@
         if (clusterEl) {
           if (hrp && Array.isArray(hrp.ordered_symbols) && hrp.ordered_symbols.length > 0) {
             const cashPct = value => numOrNull(value) === null ? "--" : (value * 100).toFixed(2) + "%";
-            clusterEl.textContent = `${data.sample_start} – ${data.sample_end} · 主組合現金 ${cashPct(data.cash_weight)} · HRP 對照現金 ${cashPct(hrp.cash_weight)} · N 含現金 · ${hrp.ordered_symbols.join(" → ")}`;
+            clusterEl.textContent = deskText`${data.sample_start} – ${data.sample_end} · 主組合現金 ${cashPct(data.cash_weight)} · HRP 對照現金 ${cashPct(hrp.cash_weight)} · N 含現金 · ${hrp.ordered_symbols.join(" → ")}`;
             clusterEl.style.display = "block";
           } else {
             clusterEl.style.display = "none";
@@ -10458,7 +10517,7 @@
         const tbody = document.getElementById("portWeightsTableBody");
         tbody.innerHTML = "";
         if (Object.keys(weights).length === 0) {
-          tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);">-- 無可用權重 (API 未回傳)</td></tr>';
+          tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);">${deskText("-- 無可用權重 (API 未回傳)")}</td></tr>`;
           return;
         }
         Object.entries(weights).forEach(([sym, w]) => {
@@ -10467,7 +10526,7 @@
           const wPct = wVal === null ? null : (wVal * 100).toFixed(1);
           const hVal = numOrNull(hrpWeights[sym]);
           const hPct = hVal === null ? null : (hVal * 100).toFixed(1);
-          const sector = escapeHtml(sectors[sym] || "資料不可用");
+          const sector = escapeHtml(sectors[sym] || deskText("資料不可用"));
           const tr = document.createElement("tr");
           tr.innerHTML = `
             <td><span class="bbg-ticker-link" onclick="executeCmd('${safeSym} GP')">${safeSym}.TW</span></td>
@@ -10584,7 +10643,7 @@
       if (p === null || !(p > 0)) {
         if (hint) {
           hint.className = "tag-scalper";
-          hint.textContent = "無法計算 MAX: 缺少有效報價";
+          hint.textContent = deskText("無法計算 MAX: 缺少有效報價");
           hint.style.background = "";
           hint.style.color = "var(--text-muted)";
         }
@@ -10593,7 +10652,7 @@
       if (!(Number.isFinite(cash) && cash > 0)) {
         if (hint) {
           hint.className = "tag-scalper";
-          hint.textContent = "無法計算 MAX: 帳戶可用現金未回報";
+          hint.textContent = deskText("無法計算 MAX: 帳戶可用現金未回報");
           hint.style.background = "";
           hint.style.color = "var(--text-muted)";
         }
@@ -10663,13 +10722,13 @@
       if (algoRow && algoDesc) {
         if (ot === "TWAP") {
           algoRow.style.display = "flex";
-          algoDesc.textContent = "均時分批切單 (預設 30分鐘 / 5批執行，平滑衝擊)";
+          algoDesc.textContent = deskText("均時分批切單 (預設 30分鐘 / 5批執行，平滑衝擊)");
         } else if (ot === "VWAP") {
           algoRow.style.display = "flex";
-          algoDesc.textContent = "成交量曲線動態追蹤 (按台股日中成交量 U-Curve 加權分派)";
+          algoDesc.textContent = deskText("成交量曲線動態追蹤 (按台股日中成交量 U-Curve 加權分派)");
         } else if (ot === "ICEBERG") {
           algoRow.style.display = "flex";
-          algoDesc.textContent = "冰山單 (盤面固定顯露 1 張，隱藏總張數於後台委託池)";
+          algoDesc.textContent = deskText("冰山單 (盤面固定顯露 1 張，隱藏總張數於後台委託池)");
         } else {
           algoRow.style.display = "none";
         }
@@ -10727,13 +10786,13 @@
         }
         if (val + fee <= availCash && availCash > 0) {
           checkTag.className = "tag-foreign";
-          checkTag.textContent = "額度充足 √";
+          checkTag.textContent = deskText("額度充足 √");
           checkTag.style.background = "rgba(0, 230, 118, 0.2)";
           checkTag.style.color = "var(--tw-bear-green)";
         } else {
           const diff = Math.round((val + fee) - availCash);
           checkTag.className = "tag-scalper";
-          checkTag.textContent = `現金不足 (差額 NT$ ${diff.toLocaleString()})`;
+          checkTag.textContent = deskText`現金不足 (差額 NT$ ${diff.toLocaleString()})`;
           checkTag.style.background = "rgba(255, 59, 48, 0.2)";
           checkTag.style.color = "var(--tw-bull-red)";
         }
@@ -10817,7 +10876,7 @@
 
         if (data.status === "FILLED") {
           statusBox.className = "alert-banner alert-success";
-          const algoNotice = isAlgo ? ` [${orderType} 演算法拆單已啟用]` : "";
+          const algoNotice = isAlgo ? deskText` [${orderType} 演算法拆單已啟用]` : "";
           const costs = [data.commission_twd, data.tax_twd, data.price, data.filled_quantity];
           const lines = [`[${ticketText("模擬成交", "Paper fill")}] ${action} ${filledCode} · ${data.filled_quantity ?? "--"} ${ticketText("股", "shares")} × NT$ ${data.price ?? price}${algoNotice}`];
           if (costs.every(Number.isFinite)) {
@@ -10831,7 +10890,7 @@
           playBloombergBeep();
         } else if (data.status === "SUBMITTED" || data.status === "PARTIALLY_FILLED") {
           statusBox.className = "alert-banner alert-success";
-          statusBox.textContent = `[委託已送出] ${data.order_id}: ${action} ${filledCode} ${data.lots ?? lots}張 @ ${data.price ?? price} TWD (${data.status})`;
+          statusBox.textContent = deskText`[委託已送出] ${data.order_id}: ${action} ${filledCode} ${data.lots ?? lots}張 @ ${data.price ?? price} TWD (${data.status})`;
         } else if (data.status === "REJECTED") {
           statusBox.className = "alert-banner alert-danger";
           statusBox.textContent = `[${ticketText("風控拒絕", "Rejected")}] ${paperRejection(data.error_reason, quote)}`;
@@ -10876,7 +10935,7 @@
           ? `<span style="color:#64748b; font-size:8px;">[${isRejected ? ticketText("已拒", "Rejected") : ticketText("已撤", "Cancelled")}]</span>`
           : (isFilled
               ? `<span style="color:var(--tw-bull-red); font-size:8px; font-weight:700;">[${ticketText("已成", "Filled")}]</span>`
-              : `<button class="btn-tab" style="font-size:8px; padding:0 3px;" onclick="cancelTerminalOrder('${safeOid}')">[撤單]</button>`);
+              : `<button class="btn-tab" style="font-size:8px; padding:0 3px;" onclick="cancelTerminalOrder('${safeOid}')">${deskText("[撤單]")}</button>`);
 
         tr.innerHTML = `
           <td style="color:var(--text-muted); font-size:9px;">${escapeHtml(o.time)}</td>
@@ -10913,7 +10972,7 @@
       if (sb) {
         sb.style.display = "block";
         sb.className = "alert-banner";
-        sb.textContent = `[EMS 撤單中] 正在向券商交易網關送出撤單請求: ${orderId}...`;
+        sb.textContent = deskText`[EMS 撤單中] 正在送出撤單請求: ${orderId}...`;
       }
       try {
         const res = await fetch("/api/terminal/order/cancel", {
@@ -10928,20 +10987,20 @@
           renderOrderBlotter();
           if (sb) {
             sb.className = "alert-banner alert-success";
-            sb.textContent = `[撤單確認] ${orderId} 成功撤單 (CANCELED)`;
+            sb.textContent = deskText`[撤單確認] ${orderId} 成功撤單 (CANCELED)`;
           }
           playBloombergBeep();
         } else {
           if (sb) {
             sb.className = "alert-banner alert-danger";
-            sb.textContent = `[撤單失敗] ${data.message || '券商網關拒絕撤單'}`;
+            sb.textContent = deskText`[撤單失敗] ${data.message || deskText('撤單請求遭拒')}`;
           }
           playBloombergRejectBeep();
         }
       } catch (e) {
         if (sb) {
           sb.className = "alert-banner alert-danger";
-          sb.textContent = `[撤單異常] 通訊錯誤: ${e.message}`;
+          sb.textContent = deskText`[撤單異常] 通訊錯誤: ${e.message}`;
         }
         playBloombergRejectBeep();
       }
@@ -10966,7 +11025,7 @@
         const equity = accNum(data.total_equity_twd);
         const focused = data.frozen_demo && new URLSearchParams(location.search).get("view") === "ems";
         document.body.classList.toggle("guided-paper", Boolean(focused));
-        document.getElementById("fullDesk").href = "/terminal?symbol=" + encodeURIComponent(currentSymbol);
+        document.getElementById("fullDesk").href = fullDeskUrl(currentSymbol);
         document.getElementById("accCashBalance").textContent = cash === null ? "TWD --" : `TWD ${twd(cash)}`;
         document.getElementById("accEquity").textContent = equity === null ? "TWD --" : `TWD ${twd(equity)}`;
         const isTripped = Boolean(data.circuit_breaker_active || (data.circuit_breaker && data.circuit_breaker.is_tripped));
@@ -10978,15 +11037,15 @@
         // 「機構模擬閘道」，把「不知道」講成了對交易環境的事實陳述。
         const gatewayEnvEl = document.getElementById("accGatewayEnv");
         if (data.simulation === true) {
-          gatewayEnvEl.textContent = data.frozen_demo ? ticketText("PAPER 歷史模擬", "PAPER · Snapshot") : "PAPER 模擬";
+          gatewayEnvEl.textContent = data.frozen_demo ? ticketText("PAPER 歷史模擬", "PAPER · Snapshot") : deskText("PAPER 模擬");
           gatewayEnvEl.className = "tag-scalper";
           gatewayEnvEl.style.color = "";
         } else if (data.simulation === false) {
-          gatewayEnvEl.textContent = "永豐 SHIOAJI 實盤";
+          gatewayEnvEl.textContent = deskText("永豐 SHIOAJI 實盤");
           gatewayEnvEl.className = "tag-foreign";
           gatewayEnvEl.style.color = "";
         } else {
-          gatewayEnvEl.textContent = "環境狀態未回報";
+          gatewayEnvEl.textContent = deskText("環境狀態未回報");
           gatewayEnvEl.className = "tag-foreign";
           gatewayEnvEl.style.color = "var(--text-muted)";
         }
@@ -11010,7 +11069,7 @@
       const dateInput = document.getElementById("avwapCustomDate");
       const anchorDate = dateInput ? dateInput.value : "";
       if (!anchorDate) {
-        showTerminalNotice("請先選擇基準錨點日期 (Select an anchor date)", true);
+        showTerminalNotice(deskText("請先選擇基準錨點日期 (Select an anchor date)"), true);
         return;
       }
       try {
@@ -11054,7 +11113,7 @@
       ctx.fillRect(0, 0, 1920, 60);
       ctx.fillStyle = "#ffb000";
       ctx.font = "bold 20px Consolas, monospace";
-      ctx.fillText("TAIWAN BLOOMBERG TERMINAL (T-TERMINAL) [INSTITUTIONAL QUANT SUITE]", 30, 38);
+      ctx.fillText("NEXUS QUANTOS | TAIWAN EQUITIES", 30, 38);
 
       const nowStr = new Date().toISOString().replace("T", " ").substring(0, 19);
       ctx.fillStyle = "#64748b";
@@ -11103,7 +11162,7 @@
       ctx.font = "13px Consolas, monospace";
       ctx.fillText(`Security: ${_txt("desSymbolTitle", currentSymbol)} (${_txt("desSectorBadge", "--")})`, 35, 634);
       ctx.fillStyle = "#94a3b8";
-      ctx.fillText(`PIT Badge: ${_txt("pitSymbolBadge", currentSymbol)} | Statutory TWSE Art. 36 Zero-Lookahead`, 35, 662);
+      ctx.fillText(`PIT Badge: ${_txt("pitSymbolBadge", currentSymbol)} | Point-in-time report cutoff`, 35, 662);
 
       // Tile 4: Real live Portfolio BL/HRP & OMS SHA-256 Audit telemetry
       ctx.fillStyle = "#00e5ff";
@@ -11114,7 +11173,7 @@
       ctx.fillText(`Return: ${_txt("portExpRet", "--")} | Vol (BL/HRP): ${_txt("portExpVol", "--")} | Sharpe: ${_txt("portSharpe", "--")}`, 985, 634);
       ctx.fillText(`HRP Div/N: ${_txt("portHrpDiv", "--")} | ${_txt("portHrpClusterBar", "Run <PORT> for cluster order")}`, 985, 662);
       ctx.fillStyle = "#4ade80";
-      ctx.fillText(`OMS Audit: ${_txt("emsAuditBadge", "CHAIN_VALID")} | ${_txt("emsAuditMeta", "")}`, 985, 690);
+      ctx.fillText(`OMS Audit: ${_txt("emsAuditBadge", "UNCHECKED")} | ${_txt("emsAuditMeta", "")}`, 985, 690);
       ctx.fillStyle = "#94a3b8";
       ctx.fillText(`Friction: ${_txt("emsFrictionQuoteVal", "--")} (${_txt("emsFrictionQuoteSub", "")})`, 985, 718);
 
@@ -11122,7 +11181,7 @@
       ctx.fillStyle = "rgba(255, 176, 0, 0.05)";
       ctx.font = "bold 56px Consolas, monospace";
       ctx.textAlign = "center";
-      ctx.fillText("CONFIDENTIAL - INSTITUTIONAL QUANT TRADING DESK", 960, 550);
+      ctx.fillText("NEXUS QUANTOS · RESEARCH SNAPSHOT", 960, 550);
 
       // Export as PNG
       offCanvas.toBlob(blob => {
@@ -11130,7 +11189,7 @@
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = `T-TERMINAL_${currentSymbol}_${Date.now()}.png`;
+        a.download = `Nexus-QuantOS_${currentSymbol}_${Date.now()}.png`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
@@ -11157,7 +11216,7 @@
         if (marketRes.status === "fulfilled") {
           const mData = marketRes.value;
           cachedMarketCbs = mData.bonds || [];
-          document.getElementById("cbArbCountBadge").textContent = `${mData.arbitrage_count || 0} 檔套利機會`;
+          document.getElementById("cbArbCountBadge").textContent = deskText`${mData.arbitrage_count || 0} 檔套利機會`;
           document.getElementById("cbArbCountBadge").style.color = (mData.arbitrage_count > 0) ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
           document.getElementById("cbArbCountTag").textContent = (mData.arbitrage_count > 0) ? "ARBITRAGE ACTIVE" : "MONITORING";
         }
@@ -11175,10 +11234,10 @@
             const cbShares = cbNum(g.target_short_shares);
             const cbOdd = cbNum(g.odd_lot_remainder);
             const cbHedge = cbNum(g.hedge_ratio_pct);
-            document.getElementById("cbShortLotsVal").textContent = `${cbLots === null ? '--' : cbLots} 張 (${cbShares === null ? '--' : cbShares.toLocaleString()} 股)`;
-            document.getElementById("cbOddRemainderVal").textContent = `${cbOdd === null ? '--' : cbOdd} 股`;
+            document.getElementById("cbShortLotsVal").textContent = deskText`${cbLots === null ? '--' : cbLots} 張 (${cbShares === null ? '--' : cbShares.toLocaleString()} 股)`;
+            document.getElementById("cbOddRemainderVal").textContent = deskText`${cbOdd === null ? '--' : cbOdd} 股`;
             document.getElementById("cbHedgeRatioVal").textContent = cbHedge === null ? "--%" : `${cbHedge}%`;
-            document.getElementById("cbHedgeRegNote").textContent = `法規對沖指引: ${g.regulatory_note || '依證券交易法規，借券融券賣出標的現股以達成 Delta-Neutral 避險。'}`;
+            document.getElementById("cbHedgeRegNote").textContent = deskText`法規對沖指引: ${g.regulatory_note || deskText('以放空現股進行避險需確認可借數量、費用及交易限制。')}`;
           } else if (gBox) {
             gBox.style.display = "none";
           }
@@ -11193,26 +11252,26 @@
           if (cachedUnderlyingCbs.length > 0) {
             const topCb = cachedUnderlyingCbs[0];
             document.getElementById("cbUnderlyingBadge").textContent = topCb.cb_code;
-            document.getElementById("cbCurrentPriceBadge").textContent = `${topCb.cb_market_price} 元`;
-            document.getElementById("cbConvPriceBadge").textContent = `${topCb.conversion_price} 元`;
-            document.getElementById("cbParityBadge").textContent = `${topCb.parity} 元`;
-            document.getElementById("cbSharesBadge").textContent = `${topCb.shares_per_bond.toLocaleString()} 股`;
+            document.getElementById("cbCurrentPriceBadge").textContent = deskText`${topCb.cb_market_price} 元`;
+            document.getElementById("cbConvPriceBadge").textContent = deskText`${topCb.conversion_price} 元`;
+            document.getElementById("cbParityBadge").textContent = deskText`${topCb.parity} 元`;
+            document.getElementById("cbSharesBadge").textContent = deskText`${topCb.shares_per_bond.toLocaleString()} 股`;
             
             const premVal = topCb.premium_pct;
             const premElem = document.getElementById("cbPremiumBadge");
             premElem.textContent = `${premVal >= 0 ? '+' : ''}${premVal.toFixed(2)}%`;
             premElem.style.color = premVal < 0 ? "var(--tw-bull-red)" : (premVal > 15 ? "var(--tw-bear-green)" : "var(--amber-terminal)");
 
-            document.getElementById("cbBondFloorBadge").textContent = `${topCb.bond_floor} 元`;
-            document.getElementById("cbDaysBadge").textContent = `${topCb.days_to_put} 天`;
+            document.getElementById("cbBondFloorBadge").textContent = deskText`${topCb.bond_floor} 元`;
+            document.getElementById("cbDaysBadge").textContent = deskText`${topCb.days_to_put} 天`;
 
             const alertBanner = document.getElementById("cbAlertBanner");
             if (topCb.arbitrage_flag) {
               alertBanner.className = "alert-banner alert-danger";
-              alertBanner.textContent = `[套利窗口] ${topCb.cb_name} (${topCb.cb_code}) 呈現折價 ${topCb.premium_pct}%！法規融券鎖定可換現股，扣除法定摩擦成本淨套利預估: +${topCb.net_arbitrage_yield_pct}%！`;
+              alertBanner.textContent = deskText`[價差觀察] ${topCb.cb_name} (${topCb.cb_code}) 呈現折價 ${topCb.premium_pct}%，扣除模型費用後價差估算: +${topCb.net_arbitrage_yield_pct}%。請先確認券源、時點與成交條件。`;
             } else {
               alertBanner.className = "alert-banner";
-              alertBanner.textContent = `[可轉債評價] ${topCb.cb_name} (${topCb.cb_code}) 當前平價 ${topCb.parity} 元，溢價率 ${topCb.premium_pct}%，純債底價 ${topCb.bond_floor} 元 (信評: ${topCb.credit_rating})，分類: ${topCb.category_label}。`;
+              alertBanner.textContent = deskText`[可轉債評價] ${topCb.cb_name} (${topCb.cb_code}) 當前平價 ${topCb.parity} 元，溢價率 ${topCb.premium_pct}%，純債底價 ${topCb.bond_floor} 元 (信評: ${topCb.credit_rating})，分類: ${topCb.category_label}。`;
             }
           } else {
             currentCbScope = "ALL";
@@ -11224,29 +11283,29 @@
             if (cachedMarketCbs.length > 0) {
               const topCb = cachedMarketCbs[0];
               document.getElementById("cbUnderlyingBadge").textContent = `${topCb.underlying_code} (${topCb.cb_code})`;
-              document.getElementById("cbCurrentPriceBadge").textContent = `${topCb.cb_market_price} 元`;
-              document.getElementById("cbConvPriceBadge").textContent = `${topCb.conversion_price} 元`;
-              document.getElementById("cbParityBadge").textContent = `${topCb.parity} 元`;
-              document.getElementById("cbSharesBadge").textContent = `${topCb.shares_per_bond.toLocaleString()} 股`;
+              document.getElementById("cbCurrentPriceBadge").textContent = deskText`${topCb.cb_market_price} 元`;
+              document.getElementById("cbConvPriceBadge").textContent = deskText`${topCb.conversion_price} 元`;
+              document.getElementById("cbParityBadge").textContent = deskText`${topCb.parity} 元`;
+              document.getElementById("cbSharesBadge").textContent = deskText`${topCb.shares_per_bond.toLocaleString()} 股`;
               const premVal = topCb.premium_pct;
               const premElem = document.getElementById("cbPremiumBadge");
               premElem.textContent = `${premVal >= 0 ? '+' : ''}${premVal.toFixed(2)}%`;
               premElem.style.color = premVal < 0 ? "var(--tw-bull-red)" : (premVal > 15 ? "var(--tw-bear-green)" : "var(--amber-terminal)");
-              document.getElementById("cbBondFloorBadge").textContent = `${topCb.bond_floor} 元`;
-              document.getElementById("cbDaysBadge").textContent = `${topCb.days_to_put} 天`;
+              document.getElementById("cbBondFloorBadge").textContent = deskText`${topCb.bond_floor} 元`;
+              document.getElementById("cbDaysBadge").textContent = deskText`${topCb.days_to_put} 天`;
               document.getElementById("cbAlertBanner").className = "alert-banner";
-              document.getElementById("cbAlertBanner").textContent = `[市場概況] 標的 ${sym} 本身未發行 CB，已自動為您切換至全市場 CB 監控（共追蹤 ${cachedMarketCbs.length} 檔，首選: ${topCb.cb_name} 平價 ${topCb.parity} 元，溢價率 ${topCb.premium_pct}%）。`;
+              document.getElementById("cbAlertBanner").textContent = deskText`[市場概況] 標的 ${sym} 本身未發行 CB，已自動為您切換至全市場 CB 監控（共追蹤 ${cachedMarketCbs.length} 檔，首選: ${topCb.cb_name} 平價 ${topCb.parity} 元，溢價率 ${topCb.premium_pct}%）。`;
             } else {
               document.getElementById("cbUnderlyingBadge").textContent = "NONE";
-              document.getElementById("cbCurrentPriceBadge").textContent = "-- 元";
+              document.getElementById("cbCurrentPriceBadge").textContent = deskText("-- 元");
               document.getElementById("cbConvPriceBadge").textContent = "--";
-              document.getElementById("cbParityBadge").textContent = "-- 元";
-              document.getElementById("cbSharesBadge").textContent = "-- 股";
+              document.getElementById("cbParityBadge").textContent = deskText("-- 元");
+              document.getElementById("cbSharesBadge").textContent = deskText("-- 股");
               document.getElementById("cbPremiumBadge").textContent = "--%";
-              document.getElementById("cbBondFloorBadge").textContent = "-- 元";
-              document.getElementById("cbDaysBadge").textContent = "-- 天";
+              document.getElementById("cbBondFloorBadge").textContent = deskText("-- 元");
+              document.getElementById("cbDaysBadge").textContent = deskText("-- 天");
               document.getElementById("cbAlertBanner").className = "alert-banner";
-              document.getElementById("cbAlertBanner").textContent = `[資訊提示] 標的 ${sym} 目前未發行掛牌中的上市櫃可轉債。`;
+              document.getElementById("cbAlertBanner").textContent = deskText`[資訊提示] 標的 ${sym} 目前未發行掛牌中的上市櫃可轉債。`;
             }
           }
         }
@@ -11267,7 +11326,7 @@
       tbody.innerHTML = "";
       const list = (currentCbScope === "UNDERLYING") ? cachedUnderlyingCbs : cachedMarketCbs;
       if (list.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="12" style="text-align:center;color:var(--text-muted);">無可轉債數據</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="12" style="text-align:center;color:var(--text-muted);">${deskText("無可轉債數據")}</td></tr>`;
         return;
       }
       list.forEach(b => {
@@ -11288,7 +11347,7 @@
           <td>${escapeHtml(b.bond_floor)}</td>
           <td><span class="tag-foreign">${escapeHtml(b.credit_rating)}</span></td>
           <td><span class="${isArb ? 'tag-scalper' : 'tag-whale'}">${escapeHtml(b.category_label)}</span></td>
-          <td>${isArb ? `<button class="btn-tab" style="font-size:9px; padding:1px 4px; border-color:var(--tw-bull-red); color:var(--tw-bull-red);" onclick="executeCmd('${uCode} CB')">執行套利</button>` : `<span style="color:var(--text-muted);">-</span>`}</td>
+          <td>${isArb ? `<button class="btn-tab" style="font-size:9px; padding:1px 4px; border-color:var(--tw-bull-red); color:var(--tw-bull-red);" onclick="executeCmd('${uCode} CB')">${deskText("查看價差")}</button>` : `<span style="color:var(--text-muted);">-</span>`}</td>
         `;
         tbody.appendChild(row);
       });
@@ -11301,10 +11360,10 @@
         const c = resJson.consensus || {};
 
         const ratingText = (typeof c.rating_consensus === "string" && c.rating_consensus.trim() !== "") ? c.rating_consensus : null;
-        document.getElementById("anrRatingText").textContent = ratingText === null ? "-- (無評等)" : ratingText;
+        document.getElementById("anrRatingText").textContent = ratingText === null ? deskText("-- (無評等)") : ratingText;
         document.getElementById("anrCoverageText").textContent = (typeof c.has_formal_coverage === "boolean")
-          ? (c.has_formal_coverage ? "正式法人覆蓋" : "量化模型推導")
-          : "-- (覆蓋狀態未回傳)";
+          ? (c.has_formal_coverage ? deskText("正式法人覆蓋") : deskText("量化模型推導"))
+          : deskText("-- (覆蓋狀態未回傳)");
         
         const upside = (c.upside_pct !== undefined && c.upside_pct !== null) ? Number(c.upside_pct) : null;
         const upElem = document.getElementById("anrUpsideBadge");
@@ -11316,8 +11375,8 @@
           upElem.className = "tag-foreign";
         }
 
-        document.getElementById("anrTargetMedian").textContent = c.target_median ? `${c.target_median} 元` : '-- 元';
-        document.getElementById("anrTargetRange").textContent = (c.target_low && c.target_high) ? `${c.target_low} ~ ${c.target_high} 元` : '-- ~ -- 元';
+        document.getElementById("anrTargetMedian").textContent = c.target_median ? deskText`${c.target_median} 元` : deskText('-- 元');
+        document.getElementById("anrTargetRange").textContent = (c.target_low && c.target_high) ? deskText`${c.target_low} ~ ${c.target_high} 元` : deskText('-- ~ -- 元');
 
         const surp = (typeof c.surprise_pct === "number" && Number.isFinite(c.surprise_pct)) ? c.surprise_pct : null;
         const surpElem = document.getElementById("anrSurpPct");
@@ -11326,11 +11385,11 @@
         document.getElementById("anrSurpCategory").textContent = c.surprise_category || "--";
         document.getElementById("anrSurpScore").textContent = c.surprise_score == null ? "-- / 10" : `${c.surprise_score} / 10`;
 
-        document.getElementById("anrForwardEps").textContent = c.expected_eps_fy ? `${c.expected_eps_fy} 元` : '-- 元';
+        document.getElementById("anrForwardEps").textContent = c.expected_eps_fy ? deskText`${c.expected_eps_fy} 元` : deskText('-- 元');
         document.getElementById("anrYoyReported").textContent = (typeof c.yoy_reported === "number" && Number.isFinite(c.yoy_reported))
           ? `${c.yoy_reported >= 0 ? '+' : ''}${c.yoy_reported}%` : '--';
 
-        document.getElementById("anrNarrativeBox").textContent = c.comment || "暫無法人評析文字";
+        document.getElementById("anrNarrativeBox").textContent = c.comment || deskText("暫無法人評析文字");
 
         // Valuation table
         const tbody = document.getElementById("anrValuationTableBody");
@@ -11346,9 +11405,9 @@
           const bearUp = (c.target_low && curr) ? ((c.target_low - curr) / curr * 100).toFixed(1) : null;
 
           const rows = [
-            { scenario: "樂觀情境 (Bull Case / +15%)", pe: bullPe, target: c.target_high ? `${c.target_high} 元` : "-- 元", up: bullUp, note: "產業超級循環推升本益比重估 (Re-rating)" },
-            { scenario: "共識基準 (Base Case / Consensus)", pe: basePe, target: c.target_median ? `${c.target_median} 元` : "-- 元", up: baseUp, note: "預估營收獲利達標，維持合理成長動能" },
-            { scenario: "保守情境 (Bear Case / -15%)", pe: bearPe, target: c.target_low ? `${c.target_low} 元` : "-- 元", up: bearUp, note: "宏觀景氣逆風或資本支出放緩下修估值" }
+            { scenario: deskText("樂觀情境 (Bull Case / +15%)"), pe: bullPe, target: c.target_high ? deskText`${c.target_high} 元` : deskText("-- 元"), up: bullUp, note: deskText("產業超級循環推升本益比重估 (Re-rating)") },
+            { scenario: deskText("共識基準 (Base Case / Consensus)"), pe: basePe, target: c.target_median ? deskText`${c.target_median} 元` : deskText("-- 元"), up: baseUp, note: deskText("預估營收獲利達標，維持合理成長動能") },
+            { scenario: deskText("保守情境 (Bear Case / -15%)"), pe: bearPe, target: c.target_low ? deskText`${c.target_low} 元` : deskText("-- 元"), up: bearUp, note: deskText("宏觀景氣逆風或資本支出放緩下修估值") }
           ];
           rows.forEach(r => {
             const tr = document.createElement("tr");
@@ -11393,7 +11452,7 @@
           b.type = "button";
           b.className = `tab-scroll-btn ${dir}`;
           b.textContent = dir === "left" ? "\u2039" : "\u203a";
-          b.title = dir === "left" ? "上一頁分頁" : "下一頁分頁";
+          b.title = dir === "left" ? deskText("上一頁分頁") : deskText("下一頁分頁");
           b.setAttribute("aria-label", b.title);
           b.addEventListener("click", () => {
             const step = Math.max(120, Math.round(strip.clientWidth * 0.7));

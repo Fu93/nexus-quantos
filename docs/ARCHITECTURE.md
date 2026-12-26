@@ -77,4 +77,4 @@ The [equity service](../api/services/equity_service.py) validates the run before
 
 The sample index file has dates and closes only. Benchmark returns can use these closes. The separate [position sizing module](../core/regime_sizing_engine.py) requires index highs and lows for average true range. Its missing-history warning in offline chart generation reflects that limitation. No missing high or low is inferred from the close.
 
-The React app and guided paper ticket support English and Traditional Chinese. The rest of the four-panel terminal is primarily in Chinese. See [operations](OPERATIONS.md) for the build and workspace boundaries.
+The React app, paper ticket and four-panel terminal share the `nexus_quantos_lang` preference. `?lang=en` or `?lang=zh-TW` overrides it for direct links. The standalone desk loads `terminal_locale.js`, translates the initial markup once, then interpolates message templates at render time. Source documents, names and user input remain intact. See [operations](OPERATIONS.md) for the build and workspace boundaries.

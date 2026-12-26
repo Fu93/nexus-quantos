@@ -25,7 +25,7 @@ def stage_runtime(root: Path, *, web: bool) -> None:
         inputs.extend(p.relative_to(SOURCE).as_posix() for p in (SOURCE / package).rglob("*.py"))
     if web:
         inputs.extend(("main.py", "app.py", "frontend/terminal.html", "frontend/terminal_fdc3.js",
-                       "frontend/index.html", "frontend/shared.css"))
+                       "frontend/terminal_locale.js", "frontend/index.html", "frontend/shared.css"))
         inputs.extend(p.relative_to(SOURCE).as_posix() for p in (SOURCE / "frontend/dist").rglob("*")
                       if p.is_file())
     else:
