@@ -144,6 +144,9 @@ jobs:
     needs: [hygiene]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      OMP_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -169,7 +172,7 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk
           python -m pip install --upgrade pip
-          python -m pip install -e ".[web,dev]"
+          python -m pip install -e ".[web,dev]" "scikit-learn>=1.3,<2" "xgboost-cpu>=2.1,<4"
 
       - name: Run Core Quantitative & OMS Invariants
         run: |
@@ -187,7 +190,7 @@ jobs:
 
       - name: Run Full Offline Pytest Suite with Coverage
         run: |
-          python -m pytest tests/ -q \
+          python -m pytest tests/ -q -rs \
             -m "not live_data" \
             -n logical \
             --dist loadscope \

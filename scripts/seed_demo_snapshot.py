@@ -225,9 +225,8 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
         names[code], industries[code] = security.name, name
 
     # Clear any cached state on scan_market from previous calls in the same process
-    for attr in ("_indicator_cache", "_factor_db_cache"):
-        if hasattr(scan_market, attr):
-            delattr(scan_market, attr)
+    if hasattr(scan_market, "_indicator_cache"):
+        delattr(scan_market, "_indicator_cache")
 
     all_dates = sorted({d for df in price_data.values() for d in df["date"].tolist()})
     start_date, end_date = all_dates[65], all_dates[-1]

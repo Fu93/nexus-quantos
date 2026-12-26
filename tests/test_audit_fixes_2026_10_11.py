@@ -514,20 +514,34 @@ def test_p3_black_litterman_excludes_synthetic_inputs(monkeypatch):
 
 def test_p3_ml_pipeline_rejects_random_labels(tmp_path):
     """P3-2: 未接入真實標籤前，ML pipeline 必須拒絕以 np.random 合成標籤。"""
-    pytest.importorskip("lightgbm")
-    pytest.importorskip("xgboost")
-    import sqlite3
     import importlib.util
-    import pathlib
+    from pathlib import Path
     import pandas as pd
-    db = tmp_path / "crypto.db"
-    conn = sqlite3.connect(db)
-    pd.DataFrame({"struct": [1.0, 2.0], "rsi": [30.0, 40.0]}).to_sql("crypto_sig", conn, index=False)
-    conn.commit()
-    conn.close()
-    mod_path = pathlib.Path(__file__).resolve().parent.parent / "research" / "ml" / "ml_pipeline.py"
+    from core.db_helper import db_session
+    from tools.train_alpha_model import build_training_panel
+
+    root = Path(__file__).resolve().parents[1]
+    # The public trainer must use an actual future quote and must not label
+    # the unfinished tail. Altering the future cannot change today's inputs.
+    prices = pd.read_csv(root / "examples/demo_snapshot/price_cache/2330.csv")
+    prices = prices[prices.volume > 0].iloc[:36].reset_index(drop=True)
+    assert build_training_panel({"2330": prices.iloc[:-1]}).empty
+    original = build_training_panel({"2330": prices})
+    assert len(original) == 1
+    row = original.iloc[0]
+    assert row.date == prices.date[25] and row.label_end_date == prices.date[35]
+    assert row.target == pytest.approx(prices.close[35] / prices.close[25] - 1)
+    prices.loc[35, "close"] = prices.close[34]
+    changed = build_training_panel({"2330": prices})
+    pd.testing.assert_frame_equal(original.drop(columns="target"), changed.drop(columns="target"))
+    assert changed.target[0] == pytest.approx(prices.close[34] / prices.close[25] - 1)
+
+    mod_path = root / "research/ml/ml_pipeline.py"
     if not mod_path.exists():
-        pytest.skip("ml_pipeline.py 不存在")
+        return
+    db = tmp_path / "crypto.db"
+    with db_session(db) as conn:
+        pd.DataFrame({"struct": [1.0, 2.0], "rsi": [30.0, 40.0]}).to_sql("crypto_sig", conn, index=False)
     spec = importlib.util.spec_from_file_location("ml_pipeline_under_test", mod_path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
