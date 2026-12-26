@@ -578,3 +578,98 @@ def test_volume_inspector_keyboard_download_and_failed_refresh(desk, tmp_path, l
         activate(desk, key, panel)
         expect(readout).to_have_attribute("data-date", dates[-1])
         expect(root.locator(".panel-unavailable")).to_have_count(0)
+
+
+def _public_depth(seconds=0, **changes):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    stamp = datetime(2026, 12, 24, 11, 15, seconds, tzinfo=ZoneInfo("Asia/Taipei"))
+    values = {
+        "code": "2330", "status": "success", "is_live": True, "is_simulated": False,
+        "source": "TWSE_MIS_LIVE", "data_quality": "LIVE", "data_date": "2026-12-24",
+        "quote_time": stamp.strftime("%H:%M:%S"), "timestamp_ms": int(stamp.timestamp()*1000),
+        "current_price": 2120, "total_volume_lots": 13512, "spread_ticks": 1, "microprice": 2116.185,
+        "ofi": None, "ofi_intervals": 0, "ofi_basis": "sampled_best_quotes",
+        "bids": [{"price": 2115-i*5, "lots": qty, "level": i+1}
+                 for i, qty in enumerate([95, 273, 470, 387, 287])],
+        "asks": [{"price": 2120+i*5, "lots": qty, "level": i+1}
+                 for i, qty in enumerate([306, 188, 487, 503, 492])],
+        "recent_trades": [{"time": "11:15:00", "price": 2120, "lots": 1664, "side": None, "direction": None}],
+    }
+    return {**values, **changes}
+
+
+@pytest.mark.parametrize("width,lang", [(320, "en"), (1440, "zh-TW")])
+def test_depth_selection_only_fills_the_price_and_does_not_replace_chart(desk, width, lang):
+    desk.set_viewport_size({"width": width, "height": 860})
+    open_desk(desk, lang)
+    if width < 1024:
+        desk.locator('.desk-nav [data-tile="tile2"]').click()
+    activate(desk, "L2")
+    expect(desk.locator("#l2Daily")).to_be_visible()
+    desk.locator("#l2Daily").click()
+    expect(desk.locator("#footprintView")).to_have_attribute("data-symbol", "2330")
+
+    submitted = []
+    desk.on("request", lambda req: submitted.append(req.url) if req.method == "POST"
+            and ("order" in req.url or "execute" in req.url) else None)
+    desk.route("**/api/terminal/orderbook/2330", lambda route: route.fulfill(json=_public_depth()))
+    if width < 1024:
+        desk.locator('.desk-nav [data-tile="tile2"]').click()
+    activate(desk, "L2")
+    expect(desk.locator("#panelL2View .dom-row")).to_have_count(10)
+    assert desk.locator("#panelL2View").evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    expect(desk.locator("#l2PressureBadge")).to_contain_text("43.3%")
+    expect(desk.locator("#l2MicropriceBadge")).to_have_text("2,116.185")
+    expect(desk.locator("#l2TradesTableBody")).to_contain_text("1,664")
+    expect(desk.locator("#l2TradesTableBody td").last).to_have_text("—")
+    expect(desk.locator("#l2OfiBadge")).to_have_text("--")
+    expect(desk.locator("#l2CvdBadge")).to_have_text("--")
+    desk.locator("#l2AsksList button").first.press("Enter")
+    expect(desk.locator("#orderPrice")).to_be_visible()
+    expect(desk.locator("#orderPrice")).to_have_value("2120.00")
+    expect(desk.locator("#chartQuotePrice")).to_have_text(re.compile("2,?195.*"))
+    assert not submitted
+
+
+def test_depth_reconnect_ignores_replay_wrong_stream_old_quotes_and_previous_subscription(desk):
+    import json
+    # Exercise the browser WebSocket implementation and retain the SSE callback
+    # to deliver one final late event after leaving this panel.
+    desk.add_init_script("""window.EventSource = class {
+      constructor(url) { this.url = url; this.handlers = {}; window.fallbackSource = this; }
+      addEventListener(name, cb) { this.handlers[name] = cb; }
+      close() { this.closed = true; }
+    }""")
+    channels = []
+    desk.route_web_socket("**/ws/terminal/stream/mbo/2330*", lambda channel: channels.append(channel))
+    open_desk(desk)
+    activate(desk, "L2")
+    expect(desk.locator("#l2StreamStatusBadge")).to_contain_text("not included")
+    desk.evaluate("terminalStreamClient.connect('2330')")
+    expect(desk.locator("#l2ProtocolBadge")).to_contain_text("WS · MIS")
+    socket = channels[0]
+
+    def update(data, **fields):
+        socket.send(json.dumps({"type": "l2_update", "symbol": "2330", "data": data, **fields}))
+
+    update(_public_depth(5, ofi=8, ofi_intervals=1))
+    expect(desk.locator("#l2OfiBadge")).to_have_text("+8 lots")
+    update(_public_depth(2, ofi=3, ofi_intervals=1))
+    update(_public_depth(7, ofi=1, ofi_intervals=1), symbol="2603")
+    update(_public_depth(8, ofi=2, ofi_intervals=1, is_simulated=True))
+    update(_public_depth(9, ofi=4, ofi_intervals=1), trigger="order_event")
+    update(_public_depth(6, ofi=0, ofi_intervals=2))
+    expect(desk.locator("#l2OfiBadge")).to_have_text("0 lots")
+    socket.close()
+    expect(desk.locator("#l2ProtocolBadge")).to_contain_text("SSE")
+    expect(desk.locator(".dom-row")).to_have_count(0)
+    push = "msg => window.fallbackSource.handlers.l2_update({data:JSON.stringify(msg)})"
+    desk.evaluate(push, _public_depth(12))
+    expect(desk.locator("#l2BidsList button")).to_have_count(5)
+    desk.evaluate("window.fallbackSource.onerror()")
+    expect(desk.locator(".dom-row")).to_have_count(0)
+    activate(desk, "Whales")
+    desk.evaluate(push, _public_depth(14))
+    expect(desk.locator(".dom-row")).to_have_count(0)
+    assert desk.evaluate("window.fallbackSource.closed")

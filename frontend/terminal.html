@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/static/shared.css">
   <script src="/static/terminal_locale.js"></script>
   <script src="/static/terminal_volume.js"></script>
+  <script src="/static/terminal_depth.js"></script>
   <script src="/static/terminal_fdc3.js"></script>
   <script>
     (function initQuantosApiAuth() {
@@ -738,48 +739,41 @@
     /* ================================================================
        BLOOMBERG DOM ORDER BOOK LADDER
     ================================================================ */
-    .dom-ladder-wrapper {
-      background: #02060c;
-      border: 1px solid var(--border-terminal);
-      margin-bottom: 6px;
-      overflow: hidden;
-      font-size: 10px;
+    #panelL2View { font-size:12px; line-height:1.45; font-variant-numeric:tabular-nums; }
+    #panelL2View [hidden] { display:none; }
+    #panelL2View p { margin:6px 0 10px; color:#99aec5; font-size:11px; }
+    .l2-source, .l2-reference {
+      display:flex; align-items:center; justify-content:space-between;
+      flex-wrap:wrap; gap:4px 10px; margin:5px 0; color:#a6b9cc; font-size:11px;
     }
-    .dom-ladder-header {
-      background: #071220;
-      border-bottom: 1px solid var(--border-terminal);
-      display: grid;
-      grid-template-columns: 75px 1fr 90px 1fr 75px;
-      padding: 3px 6px;
-      font-weight: 700;
-      color: var(--cyan-terminal);
-      text-align: center;
-      font-size: 9.5px;
-      letter-spacing: 0.5px;
-    }
+    .l2-source strong { color:var(--cyan-terminal); }
+    #l2StreamStatusBadge { font:inherit; color:#a6b9cc; flex:1; }
+    #panelL2View[data-live] #l2StreamStatusBadge { color:var(--cyan-terminal); }
+    #l2Empty { border-left:2px solid var(--amber-terminal); background:#0c1725; padding:10px 12px; margin:10px 0; }
+    #l2Empty h3 { color:#eef5fd; margin:0; font-size:14px; }
+    #l2Empty .btn-tab { color:var(--amber-terminal); border:1px solid #485367; padding:6px 9px; margin:0 5px 3px 0; }
+    .l2-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(86px,1fr)); gap:4px; }
+    .l2-metrics > div { padding:5px 7px; background:#0e1725; }
+    .l2-metrics span { color:#97adc7; font-size:10px; }
+    .l2-metrics strong { display:block; color:#f2f6fa; }
+    #l2PressureBadge { margin:8px 0 4px; text-align:center; }
+    .l2-ratio { height:3px; background:var(--tw-bear-green); margin-bottom:6px; }
+    .l2-ratio div { height:100%; background:var(--tw-bull-red); }
+    .l2-book { display:grid; grid-template-columns:1fr 1fr; gap:6px; text-align:center; }
+    .l2-book strong { color:#bacce1; font-size:11px; }
     .dom-row {
-      display: grid;
-      grid-template-columns: 75px 1fr 90px 1fr 75px;
-      padding: 2px 4px;
-      align-items: center;
-      border-bottom: 1px solid #08101a;
-      position: relative;
-      cursor: pointer;
-      transition: background 0.08s;
+      background-color:#080f19; display:flex; font:inherit; font-size:12px;
+      border:0; align-items:center; justify-content:space-between; width:100%;
+      min-height:28px; margin:2px 0; color:#eef4fb; padding:3px 7px; cursor:pointer;
     }
-    .dom-row:hover { background: rgba(255, 176, 0, 0.12) !important; }
-    .dom-wall-level { outline: 1px solid var(--amber-terminal); }
-    .dom-spread-row {
-      background: #06111f;
-      border-top: 1px solid #162942;
-      border-bottom: 1px solid #162942;
-      padding: 3px 8px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      font-size: 9.5px;
-      color: var(--cyan-terminal);
-      font-weight: 700;
+    .dom-row:hover, .dom-row:focus-visible { outline:1px solid var(--amber-terminal); }
+    #l2BidsList .dom-row b { color:var(--tw-bull-red); }
+    #l2AsksList .dom-row b { color:var(--tw-bear-green); }
+    #l2AsksList .dom-row { flex-direction:row-reverse; }
+    #l2Sampled .quant-table :is(th,td) { font-size:11px; padding:4px; text-align:right; }
+    @media(max-width:600px) {
+      .dom-row { min-height:38px; padding:4px; font-size:11px; }
+      .l2-metrics { grid-template-columns:1fr 1fr; }
     }
 
     /* Charts */
@@ -2042,71 +2036,42 @@
           <div class="flows-note">級距分布無法識別交易人、控股關係或買賣意圖。各級占比依原表列至小數兩位。</div>
         </div>
 
-        <!-- L2 DOM Sub-Panel -->
+        <!-- Public depth and sampled (not exhaustive) time and sales. -->
         <div id="panelL2View" style="display:none;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; font-size:11px; flex-wrap:wrap; gap:6px;">
-            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-              <span id="l2StreamStatusBadge" class="tag-foreign">[L2 STREAM: 連線中]</span>
-              <span id="l2ProtocolBadge" class="mbo-metric-tag" style="background:rgba(56,189,248,0.2); color:#38bdf8; border:1px solid #38bdf8;">[WS: MBO L3]</span>
-              <span style="color:var(--text-muted);">微觀價格:</span>
-              <span id="l2MicropriceBadge" style="color:var(--cyan-terminal); font-weight:700;">--</span>
-              <span style="color:var(--text-muted);">OFI:</span>
-              <span id="l2OfiBadge" style="color:var(--amber-terminal); font-weight:700;">--</span>
-              <span style="color:var(--text-muted);">買賣氣勢:</span>
-              <span id="l2PressureBadge" style="color:var(--tw-bull-red); font-weight:700;">委買 --% | 委賣 --%</span>
-            </div>
-            <div style="display:flex; gap:12px; align-items:center;">
-              <span>價差: <strong id="l2SpreadBadge" style="color:#fff;">-- ticks</strong></span>
-              <span>累積量差 CVD: <span id="l2CvdBadge" style="color:var(--amber-terminal); font-weight:700;">-- 張</span></span>
-            </div>
+          <div class="l2-source">
+            <strong id="l2StreamStatusBadge" role="status"></strong>
+            <span id="l2ProtocolBadge">—</span>
           </div>
-
-          <!-- Institutional Vertical Depth Ladder (TT DOM) -->
-          <div class="dom-ladder-wrapper" id="domLadderContainer">
-            <div class="dom-ladder-header">
-              <span>委買深度 (DEPTH)</span>
-              <span>買量 (LOTS)</span>
-              <span>價格中軸 (PRICE)</span>
-              <span>賣量 (LOTS)</span>
-              <span>委賣深度 (DEPTH)</span>
-            </div>
-            <!-- Asks (Descending: 賣5 -> 賣1) -->
-            <div id="l2AsksList" style="display:flex; flex-direction:column;">
-              <div style="padding:10px; text-align:center; color:var(--text-muted);">載入委賣五檔中...</div>
-            </div>
-            <!-- Inside Market Spread & Microprice Indicator -->
-            <div class="dom-spread-row" id="domSpreadRow">
-              <span style="color:var(--tw-bear-green);">[ASK] 賣一最佳報價 (BEST ASK)</span>
-              <span id="domSpreadMidText">SPREAD: -- TICKS | MICROPRICE: --</span>
-              <span style="color:var(--tw-bull-red);">買一最佳報價 (BEST BID) [BID]</span>
-            </div>
-            <!-- Bids (Descending: 買1 -> 買5) -->
-            <div id="l2BidsList" style="display:flex; flex-direction:column;">
-              <div style="padding:10px; text-align:center; color:var(--text-muted);">載入委買五檔中...</div>
-            </div>
+          <div id="l2Reference" class="l2-reference"></div>
+          <div id="l2Empty" hidden>
+            <h3 id="l2EmptyTitle"></h3>
+            <p id="l2EmptyDetail"></p>
+            <button type="button" id="l2Daily" class="btn-tab" onclick="switchTile1Mode('FOOTPRINT')"></button>
+            <button type="button" id="l2Distribution" class="btn-tab" onclick="switchTile1Mode('HEATMAP')"></button>
           </div>
-
-          <!-- Recent Live Trades -->
-          <div style="background:#111726; border:1px solid #1e293b; border-radius:2px; overflow:hidden;">
-            <div style="background:#162032; padding:4px 8px; font-weight:700; font-size:11px; color:var(--cyan-terminal); display:flex; justify-content:space-between;">
-              <span>逐筆撮合成交即時明細 (LIVE TRADE TAPE)</span>
-              <span id="l2TotalVolumeBadge" style="color:#fff; font-weight:normal;">總量: -- 張</span>
+          <div id="l2Metrics" class="l2-metrics">
+            <div><span id="l2SpreadTitle"></span><strong id="l2SpreadBadge">--</strong></div>
+            <div><span id="l2MicroTitle"></span><strong id="l2MicropriceBadge">--</strong></div>
+            <div><span>OFI</span><strong id="l2OfiBadge">--</strong></div>
+            <div><span>CVD</span><strong id="l2CvdBadge">--</strong></div>
+          </div>
+          <div id="domLadderContainer" hidden>
+            <div id="l2PressureBadge"></div>
+            <div class="l2-ratio"><div id="l2BidRatio"></div></div>
+            <div class="l2-book">
+              <div><strong id="l2BidsTitle"></strong><div id="l2BidsList"></div></div>
+              <div><strong id="l2AsksTitle"></strong><div id="l2AsksList"></div></div>
             </div>
-            <table class="quant-table" style="font-size:10px;">
-              <thead>
-                <tr>
-                  <th>時間</th>
-                  <th>成交價</th>
-                  <th>張數</th>
-                  <th>內外盤性質</th>
-                  <th>撮合方向</th>
-                </tr>
-              </thead>
-              <tbody id="l2TradesTableBody">
-                <tr><td colspan="5" style="text-align:center;color:var(--text-muted);">等待逐筆撮合數據...</td></tr>
-              </tbody>
+            <p id="domSpreadMidText"></p>
+          </div>
+          <div id="l2Sampled" hidden>
+            <div class="l2-source"><strong id="l2PrintsTitle"></strong><span id="l2TotalVolumeBadge"></span></div>
+            <table class="quant-table">
+              <thead><tr><th id="l2TimeTitle"></th><th id="l2PriceTitle"></th><th id="l2QtyTitle"></th><th id="l2ChangeTitle"></th></tr></thead>
+              <tbody id="l2TradesTableBody"></tbody>
             </table>
           </div>
+          <p id="l2Method"></p>
         </div>
 
         <!-- Market Breadth & Sector Heatmap Sub-Panel -->
@@ -8378,22 +8343,13 @@
     // ==============================================================================
     // Reactive Full-Duplex WebSocket & Enhanced L2 DOM Streaming Architecture
     // ==============================================================================
-    let prevL2Prices = { bids: {}, asks: {}, lastTradePrice: null };
-    let pendingL2Data = null;
-    let l2RafId = null;
+    let l2Expiry = null;
+    let lastL2Stamp = 0;
 
-    function queueL2Render(data) {
-      if (!data) return;
-      pendingL2Data = data;
-      if (!l2RafId) {
-        l2RafId = requestAnimationFrame(() => {
-          l2RafId = null;
-          if (pendingL2Data) {
-            renderL2Dom(pendingL2Data);
-            pendingL2Data = null;
-          }
-        });
-      }
+    function queueL2Render(data, symbol, revision) {
+      if (revision !== l2Revision || symbol !== currentSymbol || currentTile2Tab !== "L2") return;
+      if (!data || data.code !== symbol || data.is_simulated === true || data.status === "PENDING") return;
+      renderL2Dom(data);
     }
 
     class TerminalStreamClient {
@@ -8408,7 +8364,7 @@
       }
 
       connect(symbol) {
-        const sym = sanitizeSymbol(symbol || window.currentSymbol || "2330");
+        const sym = sanitizeSymbol(symbol || currentSymbol);
         if (this.currentSymbol === sym && (this.ws || this.sse)) {
           return;
         }
@@ -8425,16 +8381,19 @@
         const tokQs = tok ? `?token=${encodeURIComponent(tok)}` : "";
         const wsUrl = `${wsProto}//${window.location.host}/ws/terminal/stream/mbo/${sym}${tokQs}`;
 
+        const revision = l2Revision;
         this.updateStatus(deskText("[L2 STREAM: 連線中...]"), "tag-foreign");
         this.updateProtocol(deskText("[WS: 連線中]"));
 
         try {
-          this.ws = new WebSocket(wsUrl);
+          const channel = this.ws = new WebSocket(wsUrl);
+          const active = () => this.ws === channel && revision === l2Revision && sym === currentSymbol;
 
           this.ws.onopen = () => {
+            if (!active()) return;
             this.protocol = "WS";
             this.updateStatus(deskText("[L2 STREAM: WebSocket 已連線]"), "tag-whale");
-            this.updateProtocol("[WS: MBO L3]");
+            this.updateProtocol("WS · MIS");
             this.startHeartbeat();
             if (this.sse) {
               try { this.sse.close(); } catch (_) {}
@@ -8443,13 +8402,12 @@
           };
 
           this.ws.onmessage = (event) => {
+            if (!active()) return;
             try {
               const payload = JSON.parse(event.data);
-              if (payload.type === "pong") {
-                return;
-              }
-              if (payload.data) {
-                queueL2Render(payload.data);
+              if (payload.symbol !== sym || payload.trigger === "order_event") return;
+              if (payload.type === "l2_update" || payload.type === "snapshot") {
+                queueL2Render(payload.data, sym, revision);
               }
             } catch (err) {
               console.error("[TerminalStreamClient] WS parse error:", err);
@@ -8457,6 +8415,7 @@
           };
 
           this.ws.onerror = (err) => {
+            if (!active()) return;
             console.warn("[TerminalStreamClient] WS error, fallback to SSE:", err);
             if (this.protocol !== "WS") {
               this.fallbackToSSE(sym);
@@ -8464,13 +8423,15 @@
           };
 
           this.ws.onclose = () => {
+            if (!active()) return;
+            if (!this.sse) renderL2Dom({});
             this.stopHeartbeat();
             this.ws = null;
             if (!this.isManualClosed) {
               this.fallbackToSSE(sym);
               clearTimeout(this.reconnectTimer);
               this.reconnectTimer = setTimeout(() => {
-                if (!this.isManualClosed && this.protocol === "SSE") {
+                if (!this.isManualClosed && this.protocol === "SSE" && revision === l2Revision) {
                   this.connectWebSocket(this.currentSymbol);
                 }
               }, 5000);
@@ -8483,7 +8444,8 @@
       }
 
       fallbackToSSE(sym) {
-        if (this.sse) return;
+        if (this.sse || this.isManualClosed || sym !== currentSymbol) return;
+        const revision = l2Revision;
         this.protocol = "SSE";
         this.updateStatus(deskText("[L2 STREAM: SSE 單向推播模式]"), "tag-scalper");
         this.updateProtocol("[SSE: FALLBACK]");
@@ -8492,19 +8454,24 @@
           let tok = "";
           try { tok = localStorage.getItem("QUANTOS_API_TOKEN") || ""; } catch (_e) { tok = ""; }
           const tokQs = tok ? `?token=${encodeURIComponent(tok)}` : "";
-          this.sse = new EventSource(`/api/terminal/stream/l2/${sym}${tokQs}`);
+          const channel = this.sse = new EventSource(`/api/terminal/stream/l2/${sym}${tokQs}`);
+          const active = () => this.sse === channel && revision === l2Revision && sym === currentSymbol;
           this.sse.addEventListener("connected", () => {
+            if (!active()) return;
             this.updateStatus(deskText("[L2 STREAM: SSE 連線就緒]"), "tag-scalper");
           });
           this.sse.addEventListener("l2_update", (e) => {
+            if (!active()) return;
             try {
               const data = JSON.parse(e.data);
-              queueL2Render(data);
+              queueL2Render(data, sym, revision);
             } catch (err) {
               console.error("[TerminalStreamClient] SSE parse error:", err);
             }
           });
           this.sse.onerror = () => {
+            if (!active()) return;
+            renderL2Dom({});
             this.updateStatus(deskText("[L2 STREAM: 串流重連中...]"), "tag-foreign");
           };
         } catch (e) {
@@ -8577,8 +8544,8 @@
     function stopL2Stream() {
       ++l2Revision;
       terminalStreamClient.disconnect();
-      pendingL2Data = null;
-      prevL2Prices = { bids: {}, asks: {}, lastTradePrice: null };
+      clearTimeout(l2Expiry);
+      lastL2Stamp = 0;
     }
 
     async function connectL2Stream(symbol) {
@@ -8597,7 +8564,8 @@
           renderL2Dom({});
           return;
         }
-        renderL2Dom(data);
+        if (data.code === sym) renderL2Dom(data);
+        else renderL2Dom({});
         if (!data.frozen && !emsAccount?.frozen_demo) terminalStreamClient.connect(sym);
       } catch {
         if (current()) renderL2Dom({});
@@ -8605,257 +8573,31 @@
     }
 
     function renderL2Dom(data) {
-      if (!data) return;
-      const statusBadge = document.getElementById("l2StreamStatusBadge");
-      if (statusBadge) {
-        const depth = (data.asks?.length || data.bids?.length) && data.is_live;
-        statusBadge.textContent = depth ? deskText("[L2 STREAM: TWSE 即時撮合]")
-          : data.frozen ? deskText("歷史快照未收錄五檔與逐筆成交。") : deskText("暫無可用五檔資料。");
-        statusBadge.className = depth ? "tag-whale" : "tag-foreign";
-      }
-
-      // Microprice Indicator
-      const microElem = document.getElementById("l2MicropriceBadge");
-      if (microElem) {
-        const mp = data.microprice !== undefined ? data.microprice : data.mid_price;
-        if (mp !== undefined && mp > 0) {
-          microElem.textContent = mp.toFixed(2);
-        } else {
-          microElem.textContent = "--";
+      const symbol = currentSymbol;
+      const revision = l2Revision;
+      const isActive = () => symbol === currentSymbol && revision === l2Revision && currentTile2Tab === "L2";
+      if (window.QuantosDepth.usable(data, symbol)) {
+        if (lastL2Stamp && data.timestamp_ms < lastL2Stamp) return;
+        const validUntil = performance.now() + 8000;
+        clearTimeout(l2Expiry);
+        l2Expiry = setTimeout(() => { if (isActive()) renderL2Dom({}); }, 8000);
+        if (lastL2Stamp === data.timestamp_ms && document.getElementById("panelL2View").hasAttribute("data-live")) {
+          // Reuse the same levels without flickering while the server validates the quote.
+          l2FreshUntil = validUntil;
+          return;
         }
-      }
-
-      // Order Flow Imbalance (OFI) Indicator
-      const ofiElem = document.getElementById("l2OfiBadge");
-      if (ofiElem) {
-        if (Number.isFinite(data.ofi)) {
-          const ofiVal = Number(data.ofi);
-          ofiElem.textContent = deskText`${ofiVal >= 0 ? '+' : ''}${ofiVal.toFixed(1)} 張`;
-          ofiElem.style.color = ofiVal >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
-        } else {
-          ofiElem.textContent = "--";
-          ofiElem.style.color = "var(--text-muted)";
-        }
-      }
-
-      // Spread Indicator
-      const spreadElem = document.getElementById("l2SpreadBadge");
-      if (spreadElem) {
-        if (Number.isFinite(data.spread_ticks)) {
-          spreadElem.textContent = `${data.spread_ticks} ticks (${data.spread_bps ?? "--"} bps)`;
-        } else {
-          spreadElem.textContent = "-- ticks";
-        }
-      }
-
-      if (Number.isFinite(data.buy_pressure_pct) && Number.isFinite(data.sell_pressure_pct)) {
-        const buyPct = Number(data.buy_pressure_pct);
-        const sellPct = Number(data.sell_pressure_pct);
-        const diff = (buyPct - sellPct).toFixed(1);
-        const diffText = diff >= 0 ? deskText`(買盤佔優 +${diff}%)` : deskText`(賣盤佔優 ${diff}%)`;
-        const pressureElem = document.getElementById("l2PressureBadge");
-        if (pressureElem) {
-          pressureElem.textContent = deskText`委買 ${buyPct}% | 委賣 ${sellPct}% ${diffText}`;
-          pressureElem.style.color = buyPct >= 50 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
-        }
+        lastL2Stamp = data.timestamp_ms;
+        l2FreshUntil = validUntil;
       } else {
-        const pressureElem = document.getElementById("l2PressureBadge");
-        if (pressureElem) {
-          pressureElem.textContent = deskText(`委買 --% | 委賣 --%`);
-          pressureElem.style.color = "var(--text-muted)";
-        }
+        clearTimeout(l2Expiry);
+        l2FreshUntil = 0;
       }
-
-      const l2Num = (v) => (typeof v === "number" && Number.isFinite(v)) ? v : null;
-      const cvdElem = document.getElementById("l2CvdBadge");
-      if (cvdElem) {
-        const cvdVal = l2Num(data.cumulative_cvd_lots);
-        cvdElem.textContent = cvdVal === null ? "CVD: --" : deskText`${cvdVal >= 0 ? '+' : ''}${cvdVal.toLocaleString()} 張`;
-        cvdElem.style.color = cvdVal === null ? "var(--text-muted)" : (cvdVal >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
-      }
-
-      const totVolElem = document.getElementById("l2TotalVolumeBadge");
-      if (totVolElem) {
-        const tv = l2Num(data.total_volume_lots);
-        totVolElem.textContent = tv === null ? deskText("總量: -- 張") : deskText`總量: ${tv.toLocaleString()} 張`;
-      }
-
-      if (l2Num(data.current_price) > 0) {
-        const quotePriceElem = document.getElementById("chartQuotePrice");
-        const changeTwd = l2Num(data.change_twd);
-        const changePct = l2Num(data.change_pct);
-        const isUp = changeTwd === null ? null : changeTwd >= 0;
-        const quoteColor = isUp === null ? "var(--text-muted)" : (isUp ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
-        if (quotePriceElem) {
-          quotePriceElem.textContent = data.current_price.toFixed(2);
-          quotePriceElem.style.color = quoteColor;
-        }
-        const quoteChgElem = document.getElementById("chartQuoteChange");
-        if (quoteChgElem) {
-          quoteChgElem.textContent = (changeTwd === null || changePct === null)
-            ? "--"
-            : `${isUp ? '+' : ''}${changeTwd.toFixed(2)} (${isUp ? '+' : ''}${changePct.toFixed(2)}%)`;
-          quoteChgElem.style.color = quoteColor;
-        }
-        const quoteVolElem = document.getElementById("chartQuoteVol");
-        if (quoteVolElem) {
-          const tv = l2Num(data.total_volume_lots);
-          quoteVolElem.textContent = tv === null ? "--" : tv.toLocaleString();
-        }
-      }
-
-      // Update Central Inside Market Spread & Microprice Indicator
-      const spreadRowElem = document.getElementById("domSpreadMidText");
-      if (spreadRowElem) {
-        const spreadTicks = l2Num(data.spread_ticks);
-        const spreadTwd = l2Num(data.spread);
-        const microP = l2Num(data.microprice) ?? l2Num(data.mid_price) ?? l2Num(data.current_price);
-        const ofiVal = l2Num(data.ofi);
-        const fmt = (v, digits) => v === null ? "--" : v.toFixed(digits);
-        spreadRowElem.innerHTML = `SPREAD: <b style="color:#fff;">${spreadTicks === null ? '--' : spreadTicks.toFixed(1) + ' ticks'}</b> (NT$ ${fmt(spreadTwd, 2)}) ｜ MICROPRICE: <b style="color:var(--cyan-terminal);">${fmt(microP, 2)}</b> ｜ OFI: <b style="color:var(--amber-terminal);">${ofiVal === null ? '--' : (ofiVal >= 0 ? '+' : '') + ofiVal.toFixed(1)}</b>`;
-      }
-
-      // Render Asks (Vertical Depth Ladder: Top Ask 5 down to Ask 1 above spread)
-      const asksList = document.getElementById("l2AsksList");
-      if (asksList) {
-        asksList.innerHTML = "";
-        const asks = data.asks || [];
-        if (asks.length === 0) {
-          asksList.innerHTML = `<div style="color:var(--text-muted);padding:10px 8px;text-align:center;font-size:11px;">${deskText("暫無委賣資料")}</div>`;
-        } else {
-          const maxAskLots = Math.max(...asks.map(a => a.lots || a.volume || 1), 1);
-          const avgAskLots = asks.reduce((acc, a) => acc + (a.lots || a.volume || 0), 0) / asks.length;
-          // Reverse asks so Ask 5 is at the top, descending to Ask 1 closest to spread
-          const sortedAsks = [...asks].reverse();
-          sortedAsks.forEach((a, idx) => {
-            const lvl = (a.level !== undefined && a.level !== null) ? a.level : (sortedAsks.length - idx);
-            const price = a.price;
-            const lots = a.lots !== undefined ? a.lots : (a.volume || 0);
-            const orders = a.orders || 1;
-            const depthPct = a.depth_pct !== undefined ? a.depth_pct : Math.round((lots / maxAskLots) * 100);
-            const isWall = lots >= 100 || (avgAskLots > 0 && lots >= avgAskLots * 1.8);
-
-            let flashClass = "";
-            const prevP = prevL2Prices.asks[lvl];
-            if (prevP !== undefined && prevP !== null) {
-              if (price > prevP) flashClass = "price-flash-up";
-              else if (price < prevP) flashClass = "price-flash-down";
-            }
-            prevL2Prices.asks[lvl] = price;
-
-            const row = document.createElement("div");
-            row.className = `dom-row ${isWall ? 'dom-wall-level' : ''} ${flashClass}`;
-            row.title = deskText`點擊自動填入委賣價 ${price.toFixed(2)} [僅填入價格]`;
-            row.onclick = () => fillOrderPrice(price, 'SELL');
-
-            // Columns: [ 空 | 空 | 價格中軸 (綠) | 賣量 | 委賣深度進度條 (綠) ]
-            row.innerHTML = `
-              <div style="font-size:9px; color:var(--text-muted); text-align:center;">${isWall ? '<span class="tag-whale" style="font-size:8px;padding:0 2px;">WALL</span>' : ''}</div>
-              <div></div>
-              <div style="text-align:center; position:relative; z-index:2;">
-                <b style="color:var(--tw-bear-green); font-size:12px;">${price.toFixed(2)}</b>
-                <span style="font-size:9px; color:var(--text-muted); margin-left:2px;">${deskText`賣${lvl}`}</span>
-              </div>
-              <div style="text-align:right; font-weight:700; color:#fff; position:relative; z-index:2; padding-right:8px;">
-                ${lots.toLocaleString()}
-              </div>
-              <div style="position:relative; font-size:9px; color:var(--text-muted); text-align:left; z-index:2;">
-                ${deskText`(${orders}筆)`}
-                <div style="position:absolute; top:0; bottom:0; left:0; width:${depthPct}%; background:rgba(0,230,118,0.25); pointer-events:none; transition:width 0.15s ease-out;"></div>
-              </div>
-            `;
-            asksList.appendChild(row);
-          });
-        }
-      }
-
-      // Render Bids (Vertical Depth Ladder: Bid 1 directly below spread descending to Bid 5)
-      const bidsList = document.getElementById("l2BidsList");
-      if (bidsList) {
-        bidsList.innerHTML = "";
-        const bids = data.bids || [];
-        if (bids.length === 0) {
-          bidsList.innerHTML = `<div style="color:var(--text-muted);padding:10px 8px;text-align:center;font-size:11px;">${deskText("暫無委買資料")}</div>`;
-        } else {
-          const maxBidLots = Math.max(...bids.map(b => b.lots || b.volume || 1), 1);
-          const avgBidLots = bids.reduce((acc, b) => acc + (b.lots || b.volume || 0), 0) / bids.length;
-          bids.forEach((b, idx) => {
-            const lvl = (b.level !== undefined && b.level !== null) ? b.level : (idx + 1);
-            const price = b.price;
-            const lots = b.lots !== undefined ? b.lots : (b.volume || 0);
-            const orders = b.orders || 1;
-            const depthPct = b.depth_pct !== undefined ? b.depth_pct : Math.round((lots / maxBidLots) * 100);
-            const isWall = lots >= 100 || (avgBidLots > 0 && lots >= avgBidLots * 1.8);
-
-            let flashClass = "";
-            const prevP = prevL2Prices.bids[lvl];
-            if (prevP !== undefined && prevP !== null) {
-              if (price > prevP) flashClass = "price-flash-up";
-              else if (price < prevP) flashClass = "price-flash-down";
-            }
-            prevL2Prices.bids[lvl] = price;
-
-            const row = document.createElement("div");
-            row.className = `dom-row ${isWall ? 'dom-wall-level' : ''} ${flashClass}`;
-            row.title = deskText`點擊自動填入委買價 ${price.toFixed(2)} [僅填入價格]`;
-            row.onclick = () => fillOrderPrice(price, 'BUY');
-
-            // Columns: [ 委買深度進度條 (紅) | 買量 | 價格中軸 (紅) | 空 | 空 ]
-            row.innerHTML = `
-              <div style="position:relative; font-size:9px; color:var(--text-muted); text-align:right; z-index:2; padding-right:4px;">
-                ${deskText`(${orders}筆)`}
-                <div style="position:absolute; top:0; bottom:0; right:0; width:${depthPct}%; background:rgba(255,59,48,0.25); pointer-events:none; transition:width 0.15s ease-out;"></div>
-              </div>
-              <div style="text-align:left; font-weight:700; color:#fff; position:relative; z-index:2; padding-left:8px;">
-                ${lots.toLocaleString()}
-              </div>
-              <div style="text-align:center; position:relative; z-index:2;">
-                <b style="color:var(--tw-bull-red); font-size:12px;">${price.toFixed(2)}</b>
-                <span style="font-size:9px; color:var(--text-muted); margin-left:2px;">${deskText`買${lvl}`}</span>
-              </div>
-              <div></div>
-              <div style="font-size:9px; color:var(--text-muted); text-align:center;">${isWall ? '<span class="tag-whale" style="font-size:8px;padding:0 2px;">WALL</span>' : ''}</div>
-            `;
-            bidsList.appendChild(row);
-          });
-        }
-      }
-
-      // Render Time & Sales Trades with Dynamic Flash
-      const tradesBody = document.getElementById("l2TradesTableBody");
-      if (tradesBody) {
-        tradesBody.innerHTML = "";
-        const trades = data.recent_trades || [];
-        if (trades.length === 0) {
-          tradesBody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:10px;">${deskText("目前尚無逐筆撮合成交紀錄")}</td></tr>`;
-        } else {
-          trades.slice(0, 8).forEach((t, idx) => {
-            const tr = document.createElement("tr");
-            const isBuy = t.side === "BUY";
-            let flashClass = "";
-            if (idx === 0) {
-              if (prevL2Prices.lastTradePrice !== null) {
-                if (t.price > prevL2Prices.lastTradePrice) flashClass = "price-flash-up";
-                else if (t.price < prevL2Prices.lastTradePrice) flashClass = "price-flash-down";
-              }
-              prevL2Prices.lastTradePrice = t.price;
-            }
-            if (flashClass) tr.classList.add(flashClass);
-
-            tr.innerHTML = `
-              <td>${t.time}</td>
-              <td style="color:${isBuy ? 'var(--tw-bull-red)' : 'var(--tw-bear-green)'}; font-weight:700;">${t.price.toFixed(2)}</td>
-              <td style="color:#fff; font-weight:600;">${t.lots}</td>
-              <td><span class="${isBuy ? 'tag-whale' : 'tag-foreign'}">[${isBuy ? deskText('外盤') : deskText('內盤')}]</span></td>
-              <td style="color:${t.direction === 'UPTICK' ? 'var(--tw-bull-red)' : (t.direction === 'DOWNTICK' ? 'var(--tw-bear-green)' : 'var(--text-muted)')}; font-weight:600;">
-                ${t.direction}
-              </td>
-            `;
-            tradesBody.appendChild(tr);
-          });
-        }
-      }
+      window.QuantosDepth.render(data, symbol, ticketText, (price, side) => {
+        if (isActive() && lastL2Stamp === data.timestamp_ms && performance.now() < l2FreshUntil)
+          fillOrderPrice(price, side);
+      });
     }
+    let l2FreshUntil = 0;
 
     // 单击閃電填單 (Click-to-Trade: 點擊 DOM 階梯價格帶入 EMS 下單票據)
     function fillOrderPrice(price, side) {
