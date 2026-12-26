@@ -34,6 +34,7 @@ import numpy as np
 #   本引擎反向 import（trading_constants 不 import 本模組，僅在函式內延遲 import），
 #   因此不存在循環依賴，且稅表與常數不可能再各自漂移。
 from core.trading_constants import (
+    DEFAULT_BROKER_DISCOUNT,
     STATUTORY_COMMISSION_RATE as _SSOT_COMMISSION_RATE,
     SWING_TAX_RATE as _SSOT_SWING_TAX_RATE,
     DAY_TRADE_TAX_RATE as _SSOT_DAY_TRADE_TAX_RATE,
@@ -83,7 +84,7 @@ class TaiwanFrictionEngine:
 
     def __init__(
         self,
-        tier: CommissionTier = CommissionTier.DMA_VIP_15,
+        tier: CommissionTier = CommissionTier(DEFAULT_BROKER_DISCOUNT),
         sbl_annual_rate: float = 0.025,
         impact_eta: float = _SSOT_IMPACT_ETA,
         impact_gamma: float = _SSOT_IMPACT_GAMMA

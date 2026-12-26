@@ -2,7 +2,7 @@
 <html lang="zh-TW">
 <head>
   <meta charset="utf-8">
-  <title>TAIWAN BLOOMBERG TERMINAL | 台灣彭博終端</title>
+  <title>Nexus QuantOS | 台股研究與模擬交易</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="stylesheet" href="/static/shared.css">
   <script src="/static/terminal_fdc3.js"></script>
@@ -1020,16 +1020,105 @@
       background: rgba(255, 176, 0, 0.18) !important;
       color: #ffffff !important;
     }
+    .desk-nav { display: none; }
+    #terminalMode { color: #72d6fb; letter-spacing: .06em; padding-left: 10px; }
+    .paper-policy { padding: 10px 0; line-height: 1.65; color: #b8cee1; }
+    .ems-source { font-weight: 500; color: #acbfd5; margin-top: 6px; }
+    #panelEmsView .form-row { flex-wrap: wrap; row-gap: 5px; }
+    #panelEmsView .form-row label, #panelEmsView .form-label { color: #b2c3d7; }
+    #panelEmsView > div { min-width: 0; overflow-x: auto; }
+    #tile4.maximized #panelEmsView { max-width: 1190px; margin: auto; padding: 18px; }
+    #tile4.maximized #panelEmsView > div:first-child { gap: 24px !important; }
+    #tile4.maximized #panelEmsView > div:first-child > div { padding: 18px !important; border: 1px solid #26354c; border-radius: 6px !important; }
+    #tile4.maximized #panelEmsView > div:first-child > div > div { margin-bottom: 9px !important; }
+    #tile4.maximized #panelEmsView .form-row { margin-bottom: 9px; }
+    #tile4.maximized #panelEmsView .form-label { width: 100px; }
+    #tile4.maximized #panelEmsView .form-input, #tile4.maximized #panelEmsView .form-select { height: 30px; }
+    #tile4.maximized #panelEmsView .btn-action { padding: 9px 20px; }
+    #tile4.maximized #panelEmsView > div:first-child :is(div,span,select,input,button) { font-size: 12px !important; }
+    #tile4.maximized #panelEmsView > div:first-child #accCashBalance { font-size: 17px !important; }
+    #orderStatusBox { overflow-wrap: anywhere; line-height: 1.6; }
+    @media (max-width: 1023px) {
+      html, body { width: 100%; height: 100dvh; min-width: 0; min-height: 0; overflow: hidden; }
+      .header-top { height: 34px; }
+      .brand-title { white-space: nowrap; font-size: 11px; }
+      .header-status-box > :not(a[href="/"]), .desk-markets, .hotkey-banner, .macro-tape-wrapper,
+      .bloomberg-yellow-keys, .cmd-hints, .cmd-prompt, .grid-splitter-v, .grid-splitter-h { display: none !important; }
+      .bbg-keys-cmd-row, .cmd-bar-container, .cmd-bar-wrapper { min-width: 0 !important; width: 100%; height: 38px; }
+      input.cmd-input { width: 100%; min-width: 0; height: 34px; padding: 0 10px; font-size: 16px; }
+      .desk-nav { display: flex; gap: 1px; background: #172137; }
+      .desk-nav button { flex: 1; height: 40px; font: 600 13px system-ui, sans-serif; color: #b1c9df; border: 0; background: #09111d; }
+      .desk-nav button[aria-pressed="true"] { background: #282012; color: #ffbf48; box-shadow: inset 0 -2px #ffbf48; }
+      .terminal-grid { display: flex; min-width: 0; width: 100%; }
+      .terminal-grid .tile { display: none; min-width: 0; flex: 1; }
+      body[data-mobile-tile="tile1"] #tile1, body[data-mobile-tile="tile2"] #tile2,
+      body[data-mobile-tile="tile3"] #tile3, body[data-mobile-tile="tile4"] #tile4 { display: flex; }
+      .tile-header { height: 42px; gap: 5px; overflow-x: auto; }
+      .tile-header .tile-title, .tile-actions-pin { display: none; }
+      .tile-controls { display: flex; gap: 6px; flex-shrink: 0; min-width: max-content; overflow: visible; }
+      .tile-controls .btn-tab { height: 30px; padding: 3px 9px; font-size: 11px; }
+      .tile-content { padding: 10px; min-width: 0; }
+      #panelEmsView > div:first-child { grid-template-columns: minmax(0, 1fr) !important; }
+      #panelEmsView > div:first-child > div { min-width: 0; }
+      #panelEmsView .form-row { margin-bottom: 10px; gap: 5px; }
+      #panelEmsView .form-row :is(input,select) { height: 34px; font-size: 14px; }
+      #panelEmsView .form-row .btn-tab { min-width: 29px; min-height: 30px; font-size: 11px !important; }
+      #panelEmsView .form-row .form-label { width: 69px; font-size: 12px; }
+      #panelEmsView .btn-action { flex: 1; min-height: 42px; font-size: 13px; }
+      #panelEmsView #orderStatusBox { font-size: 12px !important; }
+      #panelEmsView .quant-table { min-width: 560px; }
+      .tile-content table { white-space: nowrap; }
+    }
+    .paper-header { display: none; }
+    .guided-paper { --text-muted: #9caec5; }
+    .guided-paper .paper-header {
+      display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 16px 4vw;
+      border-bottom: 1px solid #273349; color: #c7d3e4; font: 600 13px system-ui, sans-serif;
+    }
+    .paper-header a { color: #feb739; text-decoration: none; }
+    .paper-header strong { color: #9cdeff; font: 600 12px monospace; letter-spacing: .06em; }
+    .guided-paper .terminal-header, .guided-paper .desk-nav,
+    .guided-paper .tile-header, .guided-paper .terminal-grid > :not(#tile4),
+    .guided-paper #panelEmsView > .advanced-execution, .guided-paper .audit-pair > div:last-child,
+    .guided-paper .schedule-only { display: none !important; }
+    .guided-paper #tile4 { display: flex; grid-area: 1 / 1 / -1 / -1; border: 0; }
+    .guided-paper #panelEmsView { max-width: 1080px !important; margin: auto; }
+    .guided-paper #panelEmsView > .audit-pair { grid-template-columns: minmax(0, 1fr) !important; }
+    .guided-paper .audit-pair > div:first-child { padding: 14px !important; }
+    .guided-paper .audit-pair :is(button,span,div) { font-size: 12px !important; }
+    .guided-paper .audit-pair button { padding: 6px 12px !important; }
+    .guided-paper #emsAuditMeta { overflow-wrap: anywhere; line-height: 1.6; }
+    .guided-paper #panelEmsView .btn-action { flex: 1; font-weight: 700; }
+    .guided-paper .tile-content { padding: 1.5vw; }
+    .guided-paper #panelEmsView > div:first-child > div { padding: 16px !important; border: 1px solid #26354c; border-radius: 6px !important; }
+    .guided-paper #panelEmsView table :is(td,th) { font-size: 12px; padding: 8px 10px; }
+    .guided-paper .paper-policy { margin: 14px 0; color: #cee2f2; border-top: 1px solid #2b3c53; }
+    .guided-paper :is(.form-label, .ems-source, .paper-policy) { font-size: 12px !important; }
+    .guided-paper #orderStatusBox { white-space: pre-line; padding: 12px; }
+    @media (max-width: 640px) {
+      .guided-paper .paper-header { flex-wrap: wrap; gap: 10px; font-size: 12px; }
+      .guided-paper .paper-header strong { order: -1; flex-basis: 100%; }
+      .guided-paper #panelEmsView > div:first-child > div { padding: 12px !important; }
+      .guided-paper #panelEmsView .form-row { margin-bottom: 9px; }
+      .guided-paper .paper-policy { margin: 4px 0; }
+      .guided-paper .form-row :is(input,select) { max-width: 110px; }
+      .guided-paper #panelEmsView .form-label { width: 64px; }
+    }
   </style>
 </head>
 <body>
+  <nav class="paper-header" aria-label="模擬練習">
+    <a href="/">← 返回戰情總覽</a>
+    <strong>NEXUS QUANTOS · DEMO / PAPER</strong>
+    <a id="fullDesk" href="/terminal">開啟完整終端 →</a>
+  </nav>
 
   <!-- Top Header & Command Bar (1:1 Bloomberg Terminal Architecture) -->
   <header class="terminal-header">
     <!-- Row 1: Brand & Exchange Status Strip -->
     <div class="header-top">
       <div class="brand-title">
-        BLOOMBERG TERMINAL | TWSE / TPEx / TAIFEX | NEXUS QUANTOS v2.2
+        NEXUS QUANTOS <span class="desk-markets"> | TWSE / TPEx / TAIFEX</span> <span id="terminalMode" role="status"></span>
       </div>
       <div class="header-status-box">
         <span id="bbgLinkStatus" class="status-online-dot">--</span>
@@ -1084,7 +1173,7 @@
 
       <div class="cmd-bar-container">
         <div class="cmd-bar-wrapper">
-          <div class="cmd-prompt">BLOOMBERG &gt;</div>
+          <div class="cmd-prompt">QUANTOS &gt;</div>
           <!-- 2026-10-20: 佔位文字縮短，使 1280 寬的 214px 輸入框不再把提示句截一半 -->
           <input type="text" id="cmdInput" class="cmd-input" placeholder="CMD: 2330 GP / 2454 CHIP / PORT / HELP" autocomplete="off" spellcheck="false">
           <div class="cmd-hints">
@@ -1133,6 +1222,13 @@
       </div>
     </div>
   </header>
+
+  <nav class="desk-nav" aria-label="終端面板">
+    <button type="button" data-tile="tile1" onclick="selectDeskTile('tile1')">走勢</button>
+    <button type="button" data-tile="tile2" onclick="selectDeskTile('tile2')">籌碼</button>
+    <button type="button" data-tile="tile3" onclick="selectDeskTile('tile3')">財務</button>
+    <button type="button" data-tile="tile4" onclick="switchTile4Tab('EMS')">模擬委託</button>
+  </nav>
 
   <!-- 4-Tile Main Workspace -->
   <main class="terminal-grid" id="terminalGrid">
@@ -2905,14 +3001,15 @@
             <!-- Order Form -->
             <div>
               <div style="font-size:12px; font-weight:700; margin-bottom:8px; color:var(--amber-terminal);">
-                [EMS] 台股法人風控下單台 (1張 = 1,000股)
+                EMS  ·  台股委託  /  每張 1,000 股
+                <div id="orderSource" class="ems-source">等候標的報價</div>
               </div>
               <div class="form-row">
                 <span class="form-label">股票代碼:</span>
-                <input type="text" id="orderCode" class="form-input" value="2330" style="width:120px;">
+                <input type="text" id="orderCode" aria-label="股票代碼" onchange="loadAllTiles(this.value)" class="form-input" value="2330" style="width:120px;">
               </div>
-              <div class="form-row">
-                <span class="form-label">買賣方向:</span>
+              <div class="form-row schedule-only">
+                <span class="form-label">試算方向:</span>
                 <select id="orderAction" class="form-select" style="width:120px;">
                   <option value="BUY">買進 (BUY)</option>
                   <option value="SELL">賣出 (SELL)</option>
@@ -2927,10 +3024,10 @@
                   <option value="VWAP">VWAP 均量切單</option>
                   <option value="ICEBERG">ICEBERG 冰山單</option>
                 </select>
-                <select id="orderTifSelect" class="form-select" style="width:65px; margin-left:4px;">
+                <select id="orderTifSelect" aria-label="委託效期" class="form-select" style="width:90px; margin-left:4px;">
                   <option value="ROD">ROD 當日</option>
-                  <option value="IOC">IOC 立即</option>
-                  <option value="FOK">FOK 全部</option>
+                  <option value="IOC" disabled>IOC 暫不支援</option>
+                  <option value="FOK" disabled>FOK 暫不支援</option>
                 </select>
               </div>
               <div class="form-row" id="orderAlgoParamsRow" style="display:none; background:#071220; padding:3px 6px; border:1px solid #1a2f4a;">
@@ -2965,12 +3062,12 @@
               <!-- Pre-Trade Margin & Capital Sufficiency Check -->
               <div style="background:#090e18; border:1px solid #1a2333; padding:5px 8px; font-size:10px; margin-bottom:8px; border-radius:2px;">
                 <div style="display:flex; justify-content:space-between; margin-bottom:2px;">
-                  <span style="color:var(--text-muted);">手續費 (VIP 1.5折):</span>
+                  <span style="color:var(--text-muted);">預估手續費 <span id="orderRate"></span></span>
                   <span id="orderEstFee" style="color:#fff; font-weight:600;">NT$ --</span>
                 </div>
                 <div style="display:flex; justify-content:space-between; align-items:center;">
                   <span style="color:var(--text-muted);">買力風控檢核:</span>
-                  <span id="orderCapitalCheckTag" class="tag-foreign" style="font-weight:700;">額度充足</span>
+                  <span id="orderCapitalCheckTag" class="tag-foreign" style="font-weight:700;">等待帳戶</span>
                 </div>
               </div>
               <div style="margin-top:6px; display:flex; gap:8px;">
@@ -2982,15 +3079,19 @@
             <!-- Risk & Account Summary -->
             <div style="background:#162032; padding:10px; border-radius:3px; font-size:11px;">
               <div style="font-weight:700; color:var(--cyan-terminal); margin-bottom:6px;">
-                法人即時風控與帳戶狀態
+                模擬帳戶 · 成交與資金
               </div>
               <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
                 <span style="color:var(--text-muted);">可用現金餘額:</span>
                 <span id="accCashBalance" style="font-weight:700; color:#fff;">TWD --</span>
               </div>
               <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
-                <span style="color:var(--text-muted);">今日累計週轉:</span>
-                <span id="accTurnover" style="font-weight:700; color:#fff;">TWD --</span>
+                <span style="color:var(--text-muted);">帳戶權益:</span>
+                <span id="accEquity" style="font-weight:700; color:#fff;">TWD --</span>
+              </div>
+              <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                <span style="color:var(--text-muted);">目前標的庫存:</span>
+                <span id="accShares" style="font-weight:700; color:#fff;">--</span>
               </div>
               <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
                 <span style="color:var(--text-muted);">2% 淨值熔斷閥:</span>
@@ -2998,9 +3099,10 @@
               </div>
               <div style="display:flex; justify-content:space-between; margin-bottom:8px;">
                 <span style="color:var(--text-muted);">執行網關環境:</span>
-                <span id="accGatewayEnv" class="tag-scalper">機構模擬閘道</span>
+                <span id="accGatewayEnv" class="tag-scalper">確認中</span>
               </div>
-              <div id="orderStatusBox" class="alert-banner" style="display:none; font-size:10px; margin-top:8px;">
+              <div id="paperPolicy" class="paper-policy" hidden>獨立模擬帳戶。以快照收盤價撮合，不模擬盤中排隊。結束示範後交易會清除。</div>
+              <div id="orderStatusBox" role="status" class="alert-banner" style="display:none; font-size:10px; margin-top:8px;">
                 [委託回報] 等待下單中...
               </div>
             </div>
@@ -3035,7 +3137,7 @@
           </div>
 
           <!-- Position Trailing Stop & Risk Controller -->
-          <div style="margin-top:10px; border-top:1px solid #1e293b; padding-top:6px;">
+          <div class="advanced-execution" style="margin-top:10px; border-top:1px solid #1e293b; padding-top:6px;">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
               <span style="font-weight:700; color:var(--cyan-terminal); font-size:11px;">
                 &lt;TRAIL / STOP&gt; 三階動態移動停損風控試算 (Position Lifecycle Engine)
@@ -3052,7 +3154,7 @@
           </div>
 
           <!-- Almgren-Chriss Optimal Execution Trajectory Section -->
-          <div style="margin-top:12px; border-top:1px solid #1e293b; padding-top:8px;">
+          <div class="advanced-execution" style="margin-top:12px; border-top:1px solid #1e293b; padding-top:8px;">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
               <span style="font-weight:700; color:var(--amber-terminal); font-size:11px;">
                 [Almgren-Chriss 最優執行排程] 台股平方根衝擊、證交稅 (0.3%/0.15%) 與法定跳動齒輪咬合
@@ -3104,13 +3206,13 @@
           </div>
 
           <!-- v1.2.0 SHA-256 OMS Audit Journal & Global MarketSpec Friction Strip -->
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; border-top:1px solid #1e293b; padding-top:8px;">
+          <div class="audit-pair" style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; border-top:1px solid #1e293b; padding-top:8px;">
             <div style="background:#071220; border:1px solid #1a2f4a; padding:6px 8px; border-radius:2px;">
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
                 <span style="color:var(--amber-terminal); font-size:10px; font-weight:700;">[OMS SHA-256 AUDIT CHAIN]</span>
                 <button class="btn-tab" style="font-size:9px; padding:1px 5px;" onclick="loadTerminalAuditJournal()">VERIFY</button>
               </div>
-              <div id="emsAuditBadge" style="font-size:10.5px; color:#4ade80; font-weight:700;">CHAIN_VALID · Waiting...</div>
+              <div id="emsAuditBadge" style="font-size:10.5px; color:#4ade80; font-weight:700;">Waiting for journal</div>
               <div id="emsAuditMeta" style="font-size:9.5px; color:#94a3b8; margin-top:2px;">Head: -- | Events: 0</div>
             </div>
             <div style="background:#071220; border:1px solid #1a2f4a; padding:6px 8px; border-radius:2px;">
@@ -3786,6 +3888,9 @@
     let currentInstrumentKind = "";
     let currentChartData = null;
     let currentQuote = { price: 0.0, prev_close: 0.0 };
+    let emsAccount = null;
+    let submittingTicket = false;
+    const twd = value => value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
     function escapeHtml(value) {
       if (value === null || value === undefined) return "";
@@ -4144,6 +4249,19 @@
       });
     }
 
+    // Keep a single active tile on narrow screens. The full desk is
+    // available again when resizing, without losing draft order values.
+    const compactDesk = matchMedia("(max-width: 1023px)");
+    function selectDeskTile(id) {
+      document.body.dataset.mobileTile = id;
+      document.querySelectorAll(".desk-nav button").forEach(btn =>
+        btn.setAttribute("aria-pressed", String(btn.dataset.tile === id)));
+      if (compactDesk.matches) {
+        resetTiles();
+        window.dispatchEvent(new Event("resize"));
+      }
+    }
+
     // Initialization
     window.addEventListener("DOMContentLoaded", () => {
       const urlParams = new URLSearchParams(window.location.search);
@@ -4162,6 +4280,13 @@
       initDraggableSplitters();
       initCanvasCrosshair();
       loadAllTiles(initSymbol);
+      const ticket = urlParams.get("view") === "ems";
+      selectDeskTile(ticket ? "tile4" : "tile1");
+      if (ticket) {
+        switchTile4Tab("EMS");
+        if (!compactDesk.matches) maximizeTile("tile4");
+      }
+      compactDesk.addEventListener("change", () => selectDeskTile(document.body.dataset.mobileTile));
       loadMacroArbitrageData();
       refreshAccountSummary();
       loadAttributionData();
@@ -5444,6 +5569,8 @@
     // Keyboard Shortcuts (Bloomberg Yellow Keys & Tiles)
     function initKeyboardShortcuts() {
       window.addEventListener("keydown", (e) => {
+        // The dedicated ticket has no visible command bar or alternate tiles.
+        if (document.body.classList.contains("guided-paper")) return;
         if (e.altKey && (e.key === "g" || e.key === "G")) {
           e.preventDefault();
           exportTerminalSnapshot();
@@ -5887,6 +6014,7 @@
     let cachedStatArbPairs = [];
 
     function switchTile4Tab(tab) {
+      if (compactDesk.matches) selectDeskTile("tile4");
       currentTile4Tab = tab;
       document.getElementById("btnTabPort").classList.toggle("active", tab === "PORT");
       document.getElementById("btnTabEms").classList.toggle("active", tab === "EMS");
@@ -6563,6 +6691,11 @@
       document.getElementById("chipSymbolBadge").textContent = `${sym}.TW`;
       document.getElementById("pitSymbolBadge").textContent = `${sym}.TW`;
       document.getElementById("orderCode").value = sym;
+      currentQuote = { price: 0, prev_close: 0 };
+      document.getElementById("orderPrice").value = "";
+      document.getElementById("orderPrevClose").textContent = "--";
+      document.getElementById("orderSource").textContent = "等候標的報價";
+      updateOrderValue();
 
       if (window.fdc3Broker) {
         window.fdc3Broker.broadcastInstrument(sym);
@@ -8258,8 +8391,12 @@
         if (candles.length > 0) {
           const lastCandle = candles[candles.length - 1];
           const prevCandle = candles[Math.max(0, candles.length - 2)];
+          currentQuote.symbol = sym;
+          currentQuote.date = json.data_date;
           currentQuote.price = lastCandle.close;
-          currentQuote.prev_close = prevCandle.close;
+          document.getElementById("orderSource").textContent =
+            `${sym}  ·  ${json.data_date || "--"} 收盤  ${twd(lastCandle.close)}`;
+          currentQuote.prev_close = candles.length > 1 ? prevCandle.close : null;
           const diff = lastCandle.close - prevCandle.close;
           const diffPct = (diff / prevCandle.close) * 100;
 
@@ -10233,7 +10370,7 @@
         const res = await fetch("/api/terminal/oms/audit_journal?limit=10");
         const body = await res.json();
         const d = body && body.data ? body.data : null;
-        if (!d) return;
+        if (!res.ok || !d || typeof d.chain_valid !== "boolean") throw new Error("AUDIT_UNAVAILABLE");
         if (badgeEl) {
           badgeEl.style.color = d.chain_valid ? "#4ade80" : "#ef4444";
           badgeEl.textContent = `${d.chain_valid ? "CHAIN_VALID" : "TAMPER_DETECTED"} · ${d.verdict || ""}`;
@@ -10394,23 +10531,30 @@
 
     function updateOrderValue() {
       const rawPrice = parseFloat(document.getElementById("orderPrice").value) || 0;
-      const price = rawPrice;
-      const lots = parseInt(document.getElementById("orderLots").value) || 1;
+      const price = emsAccount?.frozen_demo && currentQuote.price > 0 ? currentQuote.price : rawPrice;
+      const lots = Number(document.getElementById("orderLots").value);
       const shares = lots * 1000;
       document.getElementById("orderSharesDisplay").textContent = shares.toLocaleString();
       const val = price * shares;
       document.getElementById("orderTotalValue").textContent = `NT$ ${val.toLocaleString()}`;
       updateOrderTickSizeUI();
 
-      // Pre-trade Margin & Fee Calculations (VIP 1.5折 = 0.021375%)
-      const fee = Math.round(val * 0.001425 * 0.15);
-      const estFeeEl = document.getElementById("orderEstFee");
-      if (estFeeEl) estFeeEl.textContent = `NT$ ${fee.toLocaleString()}`;
-
-      const cashText = (document.getElementById("accCashBalance").textContent || "").replace(/[^\d.]/g, "");
-      const availCash = parseFloat(cashText) || 0.0;
+      const rate = emsAccount?.commission_rate;
+      const minimum = emsAccount?.minimum_commission;
+      const availCash = emsAccount?.cash_balance_twd;
+      const holding = emsAccount?.positions?.[currentQuote.symbol];
+      document.getElementById("accShares").textContent = emsAccount?.positions && currentQuote.symbol
+        ? `${currentQuote.symbol} · ${(holding?.shares ?? 0).toLocaleString()} 股` : "--";
+      const ready = [rate, minimum, availCash].every(Number.isFinite) && val > 0 && Number.isInteger(lots);
+      const fee = ready ? Math.max(minimum, val * rate) : null;
+      document.getElementById("orderRate").textContent = ready ? `(${(rate * 100).toFixed(4)}% · 最低 ${minimum})` : "";
+      document.getElementById("orderEstFee").textContent = ready ? `NT$ ${twd(fee)}` : "NT$ --";
       const checkTag = document.getElementById("orderCapitalCheckTag");
       if (checkTag) {
+        if (!ready) {
+          checkTag.textContent = "等待有效報價與帳戶";
+          return;
+        }
         if (val + fee <= availCash && availCash > 0) {
           checkTag.className = "tag-foreign";
           checkTag.textContent = "額度充足 √";
@@ -10433,11 +10577,17 @@
       const rawPrice = parseFloat(document.getElementById("orderPrice").value);
       const price = snapToLegalTick(rawPrice);
       document.getElementById("orderPrice").value = price;
-      const lots = parseInt(document.getElementById("orderLots").value);
-      let prev_close = currentQuote.prev_close;
-      if ((!prev_close || prev_close <= 0) && currentQuote.price && currentQuote.change != null) {
-        prev_close = currentQuote.price - currentQuote.change;
+      const lots = Number(document.getElementById("orderLots").value);
+      if (submittingTicket) return;
+      if (!emsAccount || emsAccount.simulation !== true || !currentQuote.symbol ||
+          currentQuote.symbol !== sanitizeSymbol(code) || !Number.isFinite(price) || price <= 0 ||
+          !Number.isInteger(lots) || lots <= 0) {
+        const warning = document.getElementById("orderStatusBox");
+        warning.style.display = "block";
+        warning.textContent = "[EMS 拒絕] 請確認模擬帳戶、標的報價、價格與整數張數。";
+        return;
       }
+      const prev_close = currentQuote.prev_close;
       if (!prev_close || prev_close <= 0) {
         const statusBox = document.getElementById("orderStatusBox");
         statusBox.style.display = "block";
@@ -10452,6 +10602,7 @@
       statusBox.textContent = `[EMS 送單中] ${action} ${code} ${lots}張 @ ${price} (單型: ${orderType})...`;
 
       try {
+        submittingTicket = true;
         const res = await fetch("/api/terminal/order", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -10462,6 +10613,8 @@
             lots: lots,
             order_type: isAlgo ? "LMT" : orderType,
             algo_type: isAlgo ? orderType : "DIRECT",
+            time_in_force: document.getElementById("orderTifSelect").value,
+            quote_date: currentQuote.date,
             prev_close: prev_close
           })
         });
@@ -10492,7 +10645,16 @@
         if (data.status === "FILLED") {
           statusBox.className = "alert-banner alert-success";
           const algoNotice = isAlgo ? ` [${orderType} 演算法拆單已啟用]` : "";
-          statusBox.textContent = `[成交確認] ${data.order_id}: ${action} ${filledCode} ${data.lots ?? lots}張 @ ${data.price ?? price} TWD 成功成交${algoNotice} (手續費: ${data.commission_twd ?? 0})`;
+          const costs = [data.commission_twd, data.tax_twd, data.price, data.filled_quantity];
+          const lines = [`[模擬成交] ${action} ${filledCode} · ${data.filled_quantity ?? "--"} 股 × ${data.price ?? price} 元${algoNotice}`];
+          if (costs.every(Number.isFinite)) {
+            const change = (action === "BUY" ? -1 : 1) * data.price * data.filled_quantity
+              - data.commission_twd - data.tax_twd;
+            lines.push(`手續費 ${twd(data.commission_twd)} · 稅 ${twd(data.tax_twd)}`,
+              `現金變動 NT$ ${change > 0 ? "+" : ""}${twd(change)}`);
+          }
+          lines.push(data.order_id);
+          statusBox.textContent = lines.join("\n");
           playBloombergBeep();
         } else if (data.status === "SUBMITTED" || data.status === "PARTIALLY_FILLED") {
           statusBox.className = "alert-banner alert-success";
@@ -10502,10 +10664,13 @@
           statusBox.textContent = `[風控拒絕] ${data.error_reason}`;
           playBloombergRejectBeep();
         }
-        refreshAccountSummary();
+        await Promise.all([refreshAccountSummary(), loadTerminalAuditJournal()]);
+        if (compactDesk.matches) statusBox.scrollIntoView({ block: "nearest" });
       } catch (e) {
         statusBox.className = "alert-banner alert-danger";
-        statusBox.textContent = `[系統錯誤] 委託送單異常: ${e.message}`;
+        statusBox.textContent = `[系統錯誤] 請先確認委託紀錄，避免重複送出。${e.message}`;
+      } finally {
+        submittingTicket = false;
       }
     }
 
@@ -10612,11 +10777,22 @@
     async function refreshAccountSummary() {
       try {
         const data = await panelJson("/api/terminal/account");
+        emsAccount = data;
+        document.getElementById("terminalMode").textContent = data.simulation === true
+          ? (data.frozen_demo ? "DEMO · PAPER" : "PAPER") : "UNVERIFIED";
+        document.getElementById("paperPolicy").hidden = !data.frozen_demo;
+        for (const option of document.getElementById("orderTypeSelect").options) {
+          if (["TWAP", "VWAP", "ICEBERG"].includes(option.value)) option.disabled = !!data.frozen_demo;
+        }
+        updateOrderValue();
         const accNum = (v) => (typeof v === "number" && Number.isFinite(v)) ? v : null;
         const cash = accNum(data.cash_balance_twd);
-        const turnover = accNum(data.cumulative_turnover_twd !== undefined ? data.cumulative_turnover_twd : data.total_turnover_twd);
-        document.getElementById("accCashBalance").textContent = cash === null ? "TWD --" : `TWD ${Math.round(cash).toLocaleString()}`;
-        document.getElementById("accTurnover").textContent = turnover === null ? "TWD --" : `TWD ${Math.round(turnover).toLocaleString()}`;
+        const equity = accNum(data.total_equity_twd);
+        const focused = data.frozen_demo && new URLSearchParams(location.search).get("view") === "ems";
+        document.body.classList.toggle("guided-paper", Boolean(focused));
+        document.getElementById("fullDesk").href = "/terminal?symbol=" + encodeURIComponent(currentSymbol);
+        document.getElementById("accCashBalance").textContent = cash === null ? "TWD --" : `TWD ${twd(cash)}`;
+        document.getElementById("accEquity").textContent = equity === null ? "TWD --" : `TWD ${twd(equity)}`;
         const isTripped = Boolean(data.circuit_breaker_active || (data.circuit_breaker && data.circuit_breaker.is_tripped));
         document.getElementById("accCircuitBreaker").textContent = isTripped ? "已觸發熔斷" : "正常運行";
         document.getElementById("accCircuitBreaker").className = isTripped ? "tag-scalper" : "tag-foreign";
@@ -10624,7 +10800,7 @@
         // 「機構模擬閘道」，把「不知道」講成了對交易環境的事實陳述。
         const gatewayEnvEl = document.getElementById("accGatewayEnv");
         if (data.simulation === true) {
-          gatewayEnvEl.textContent = "機構模擬閘道";
+          gatewayEnvEl.textContent = data.frozen_demo ? "PAPER 歷史模擬" : "PAPER 模擬";
           gatewayEnvEl.className = "tag-scalper";
           gatewayEnvEl.style.color = "";
         } else if (data.simulation === false) {
@@ -10637,8 +10813,11 @@
           gatewayEnvEl.style.color = "var(--text-muted)";
         }
       } catch (e) {
+        emsAccount = null;
+        document.getElementById("terminalMode").textContent = "UNVERIFIED";
+        updateOrderValue();
         // EMS is a user draft: clear the account cells, never overlay the ticket.
-        [["accCashBalance", "TWD --"], ["accTurnover", "TWD --"],
+        [["accCashBalance", "TWD --"], ["accEquity", "TWD --"], ["accShares", "--"],
          ["accCircuitBreaker", "資料不可用"], ["accGatewayEnv", "環境狀態未回報"]].forEach(([id, text]) => {
           const el = document.getElementById(id);
           if (el) el.textContent = text;

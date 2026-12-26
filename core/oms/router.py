@@ -26,6 +26,7 @@ from core.oms.risk_gate import PreTradeRiskGate, RiskGateResult
 # 2026-10-11 (P3 SSOT): 稅率/費率統一從單一事實來源取數，杜絕魔術數字漂移
 from core.trading_constants import (
     DEFAULT_BROKER_DISCOUNT,
+    BROKER_MIN_COMMISSION_TWD,
     STATUTORY_COMMISSION_RATE,
     FUTURES_FORCED_LIQUIDATION_RATIO,
     FUTURES_MARGIN_CALL_RATIO,
@@ -289,7 +290,7 @@ class PaperBrokerClient(BaseBrokerClient):
                         )
                         reserved_cash += (notional + float(_q["commission"]) + float(_q["tax"]) + float(_q["levy"]))
                     else:
-                        comm = max(20.0, notional * self.commission_rate * self.broker_discount)
+                        comm = max(BROKER_MIN_COMMISSION_TWD, notional * self.commission_rate * self.broker_discount)
                         reserved_cash += (notional + comm)
                 reserved_position_value[sym] = reserved_position_value.get(sym, 0.0) + notional
             elif o.action == OrderAction.SHORT_SELL:
@@ -318,7 +319,7 @@ class PaperBrokerClient(BaseBrokerClient):
                         comm = float(_q["commission"])
                         tax = float(_q["tax"]) + float(_q["levy"])
                     else:
-                        comm = max(20.0, notional * self.commission_rate * self.broker_discount)
+                        comm = max(BROKER_MIN_COMMISSION_TWD, notional * self.commission_rate * self.broker_discount)
                         tax = round(notional * _ssot_sell_tax_rate(code=sym, is_day_trade=False), 2)
                     margin_req = notional * 0.90
                 reserved_cash += (margin_req + comm + tax)
@@ -789,7 +790,8 @@ class PaperBrokerClient(BaseBrokerClient):
         prev_close: Optional[float] = None,
         is_day_trade: Optional[bool] = None,
         order: Optional[Order] = None,
-        shares: Optional[int] = None
+        shares: Optional[int] = None,
+        snapshot_close: Optional[float] = None,
     ) -> Dict[str, Any]:
         with self._lock:
             return self._submit_order_unlocked(
@@ -805,6 +807,7 @@ class PaperBrokerClient(BaseBrokerClient):
                 is_day_trade=is_day_trade,
                 order=order,
                 shares=shares,
+                snapshot_close=snapshot_close,
             )
 
     def _submit_order_unlocked(
@@ -820,7 +823,8 @@ class PaperBrokerClient(BaseBrokerClient):
         prev_close: Optional[float] = None,
         is_day_trade: Optional[bool] = None,
         order: Optional[Order] = None,
-        shares: Optional[int] = None
+        shares: Optional[int] = None,
+        snapshot_close: Optional[float] = None,
     ) -> Dict[str, Any]:
         if order is not None:
             clean_sym = order.stock_id.replace(".TWO", "").replace(".TW", "").strip()
@@ -1052,7 +1056,7 @@ class PaperBrokerClient(BaseBrokerClient):
         _eff_min_comm = (
             self.market_spec.min_commission
             if self.market_spec.code != "TWSE"
-            else 20.0
+            else BROKER_MIN_COMMISSION_TWD
         )
         risk_res = self.risk_gate.evaluate_order(
             symbol=clean_sym,
@@ -1079,7 +1083,9 @@ class PaperBrokerClient(BaseBrokerClient):
             # 2026-10-17 (SSOT 一致性): 風控必須與撮合/維持率引擎對「是否期貨」有一致認定，
             #   否則 asset_class=TAIFEX_FUTURE 但代號不在 SSOT 的商品會被當現貨套 20% 敞口上限
             #   （拒絕理由誤導），也讓 UNKNOWN_FUTURES_MARGIN 的 fail-closed 永遠到不了。
-            is_futures_contract=_is_futures(clean_sym, target_order.details)
+            is_futures_contract=_is_futures(clean_sym, target_order.details),
+            reference_price=prev_close,
+            snapshot_close=snapshot_close,
         )
 
         target_order.price = risk_res.snapped_price
@@ -1266,7 +1272,7 @@ class PaperBrokerClient(BaseBrokerClient):
             comm = float(_ms_quote["commission"])
             _ms_tax_levy = float(_ms_quote["tax"]) + float(_ms_quote["levy"])
         else:
-            comm = max(20.0, notional * self.commission_rate * self.broker_discount)
+            comm = max(BROKER_MIN_COMMISSION_TWD, notional * self.commission_rate * self.broker_discount)
             _ms_tax_levy = None
 
         if order.action == OrderAction.BUY:
@@ -1616,6 +1622,11 @@ class PaperBrokerClient(BaseBrokerClient):
             return {
                 "status": "success",
                 "account_id": f"{self.market_spec.code}-PAPER-VIP01",
+                "simulation": True,
+                "commission_rate": (self.commission_rate * self.broker_discount
+                                    if self.market_spec.code == "TWSE" else self.market_spec.commission_rate),
+                "minimum_commission": (BROKER_MIN_COMMISSION_TWD if self.market_spec.code == "TWSE"
+                                       else self.market_spec.min_commission),
                 "market": self.market_spec.code,
                 "currency": self.market_spec.currency,
                 "cash_balance_twd": round(self.cash, 2),

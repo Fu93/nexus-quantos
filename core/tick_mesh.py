@@ -108,6 +108,26 @@ def round_to_tick(price: float) -> float:
     res = float(units * d_tick)
     return round(res, 2 if res < 500 else 1 if res < 1000 else 0)
 
+def ordinary_equity_band(reference: float) -> Tuple[float, float]:
+    """Inward tick rounding for a regular TWSE/TPEx cash stock session."""
+    from core.trading_constants import TW_EQUITY_DAILY_LIMIT
+
+    try:
+        ref = float(reference)
+    except (ValueError, TypeError, OverflowError):
+        raise ValueError("Invalid reference price") from None
+    if not math.isfinite(ref) or ref <= 0 or isinstance(reference, bool):
+        raise ValueError("Invalid reference price")
+    base, limit = _to_decimal(ref), Decimal(str(TW_EQUITY_DAILY_LIMIT))
+    low = ceil_to_tick(float(base * (1 - limit)))
+    high = floor_to_tick(float(base * (1 + limit)))
+    if low >= ref:
+        low = max(0.01, tick_step(ref, -1))
+    if high <= ref:
+        high = tick_step(ref, 1)
+    return low, high
+
+
 def snap_entry_range(entry_low: float, entry_high: float) -> Tuple[float, float]:
     """
     進場區間法定跳動網格咬合：

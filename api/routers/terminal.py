@@ -13,7 +13,7 @@ import logging
 import math
 import numpy as np
 from pathlib import Path
-from typing import Optional, List, Dict, Any, Tuple
+from typing import Optional, List, Dict, Any, Tuple, Literal
 from dataclasses import asdict
 from datetime import datetime
 
@@ -73,14 +73,17 @@ class TerminalOptimizeRequest(BaseModel):
 
 
 class TerminalOrderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     code: str
     action: str
-    price: float
-    lots: int = 1
-    shares: Optional[int] = None
-    order_type: str = "LMT"
-    algo_type: Optional[str] = "DIRECT"
-    prev_close: Optional[float] = None
+    price: float = Field(gt=0)
+    lots: int = Field(1, ge=0)
+    shares: Optional[int] = Field(None, gt=0)
+    order_type: Literal["LMT", "MKT"] = "LMT"
+    algo_type: Optional[Literal["DIRECT", "TWAP", "VWAP", "ICEBERG"]] = "DIRECT"
+    time_in_force: Literal["ROD"] = "ROD"
+    prev_close: Optional[float] = Field(None, gt=0)
+    quote_date: Optional[str] = None
 
 
 class TerminalCancelOrderRequest(BaseModel):
@@ -490,6 +493,19 @@ def optimize_portfolio_route(req: TerminalOptimizeRequest):
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
+def _historical_quote(code: str) -> tuple[str, float, float]:
+    """Use only completed bars from the same private cache as the chart."""
+    from core.data_provider import DataProvider
+
+    history = DataProvider.get_cached_close_series(code, days=2)
+    if not history or len(history[0]) != 2 or len(history[1]) != 2:
+        raise HTTPException(status_code=409, detail="DATA_UNAVAILABLE: 歷史快照沒有兩筆有效收盤價")
+    dates, closes = history
+    if dates[0] >= dates[1] or not all(math.isfinite(p) and p > 0 for p in closes):
+        raise HTTPException(status_code=409, detail="DATA_UNAVAILABLE: 歷史收盤價或日期無效")
+    return dates[-1], closes[-2], closes[-1]
+
+
 @router.post("/api/terminal/order")
 def terminal_order_route(req: TerminalOrderRequest):
     """[T-Terminal <EMS>] 機構級預先風控委託送單 (支援 LMT/MKT 與 TWAP/VWAP/ICEBERG 演算法)
@@ -503,16 +519,31 @@ def terminal_order_route(req: TerminalOrderRequest):
     try:
         client = get_terminal_broker()
         eff_type = req.algo_type if req.algo_type and req.algo_type != "DIRECT" else req.order_type
+        reference = req.prev_close
+        price = req.price
+        quote_date = None
+        snapshot = {}
+        if FROZEN_DEMO:
+            if eff_type not in ("LMT", "MKT"):
+                raise HTTPException(status_code=422, detail="歷史快照不支援盤中演算法切單")
+            quote_date, reference, close = _historical_quote(sec.code)
+            if req.quote_date and req.quote_date != quote_date:
+                raise HTTPException(status_code=409, detail="QUOTE_DATE_MISMATCH: 請重新載入標的報價")
+            snapshot["snapshot_close"] = close
+            if eff_type == "MKT":
+                price = close
         res = client.submit_order(
             code=sec.code,
             action=req.action.upper(),
-            price=req.price,
+            price=price,
             lots=req.lots,
             order_type=eff_type,
-            prev_close=req.prev_close,
-            shares=req.shares
+            prev_close=reference,
+            shares=req.shares,
+            **snapshot,
         )
-        return JSONResponse(content=res)
+        return JSONResponse(content={**res, "time_in_force": req.time_in_force,
+                                     "reference_price": reference, "quote_date": quote_date})
     except HTTPException:
         raise
     except ValueError as ve:
@@ -551,7 +582,7 @@ def terminal_account_route():
     """[T-Terminal <EMS>] 查詢交易帳戶餘額、庫存部位與風控熔斷狀態"""
     try:
         client = get_terminal_broker()
-        return JSONResponse(content=client.get_account_summary())
+        return JSONResponse(content={**client.get_account_summary(), "frozen_demo": FROZEN_DEMO})
     except Exception as e:
         logger.error(f"[api/terminal/account] 查詢帳戶失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
