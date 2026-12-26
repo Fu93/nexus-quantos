@@ -1612,6 +1612,8 @@ def cmd_hrp(args):
                 raise ValueError(f"Missing date or close column for {symbol}")
             dates, prices = [], []
             for row in rows:
+                if source == "demo" and row.get("volume") and float(row["volume"]) == 0:
+                    continue
                 dates.append(row["date"])
                 prices.append(row["close"])
         return dates, prices

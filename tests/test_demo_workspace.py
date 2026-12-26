@@ -1,4 +1,5 @@
 """The offline showcase must never claim or alter a regular account."""
+import csv
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,22 @@ def workspace(tmp_path, monkeypatch):
     monkeypatch.setenv("QUANTOS_STRATEGY_DB_PATH", str(tmp_path / "my-account.db"))
     monkeypatch.setenv("QUANTOS_OMS_JOURNAL_PATH", str(tmp_path / "journal.jsonl"))
     return root
+
+
+def test_all_private_caches_match_original_traded_sessions(workspace):
+    demo.stage_inputs(workspace, bars_only=True)
+    caches = sorted((workspace / "data/tw_cache").glob("*.json"))
+    assert len(caches) == 12
+    for cache in caches:
+        csv_path = Path("price_cache") / (cache.stem.split("_")[0] + ".csv")
+        series = json.loads(cache.read_text(encoding="utf-8"))
+        with (demo.SRC_SNAP_DIR / csv_path).open(encoding="utf-8-sig") as f:
+            expected = [row for row in csv.DictReader(f) if float(row["volume"]) > 0]
+        with (workspace / csv_path).open(encoding="utf-8-sig") as f:
+            assert list(csv.DictReader(f)) == expected
+        assert series["dates"] == [row["date"] for row in expected]
+        for field in ("open", "high", "low", "close", "volume"):
+            assert series[field[0]] == [float(row[field]) for row in expected]
 
 
 def test_dry_run_reuse_and_cleanup_only_owned_files(workspace):

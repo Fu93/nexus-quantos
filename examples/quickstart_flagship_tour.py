@@ -24,7 +24,6 @@ from __future__ import annotations
 import argparse
 from dataclasses import replace
 import os
-import shutil
 import subprocess
 import tempfile
 import sys
@@ -43,14 +42,11 @@ def run_tour(output_dir: Optional[Path] = None) -> int:
 
     destination = Path(output_dir).resolve() if output_dir else REPO_ROOT / "reports"
     if not (os.getenv("QUANTOS_FROZEN_DEMO") == "1" and os.getenv("QUANT_HOME") == str(REPO_ROOT)):
-        from scripts.seed_demo_snapshot import _plan
+        from scripts.seed_demo_snapshot import stage_inputs
         with tempfile.TemporaryDirectory(prefix="quantos-tour-") as directory:
             root = Path(directory).resolve()
             stage_runtime(root, web=False)
-            for rel, source in _plan(bars_only=False).items():
-                target = root / rel
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(source, target)
+            stage_inputs(root, bars_only=False)
             return subprocess.run(
                 [sys.executable, str(root / "examples" / Path(__file__).name),
                  "--output-dir", str(destination)],

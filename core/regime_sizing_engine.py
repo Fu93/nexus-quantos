@@ -89,7 +89,7 @@ class RegimeSizingEngine:
 
     def __init__(self, twii_path: Optional[str] = None, allow_network_heal: bool = True):
         self.twii_path = twii_path or DEFAULT_TWII_PATH
-        self.allow_network_heal = allow_network_heal
+        self.allow_network_heal = allow_network_heal and os.getenv("QUANTOS_FROZEN_DEMO") != "1"
         self._twii_data = None
 
     def load_twii(self):

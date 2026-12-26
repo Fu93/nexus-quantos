@@ -11,6 +11,9 @@ modify the validated snapshot.
 from __future__ import annotations
 
 import argparse
+import csv
+import logging
+import math
 import hashlib
 import os
 import subprocess
@@ -61,6 +64,54 @@ def _plan(bars_only: bool) -> dict[str, Path]:
         if not path.is_file() or path.is_symlink():
             raise DemoError(f"Required input unavailable: {path.name}")
     return plan
+
+
+def stage_inputs(root: Path, *, bars_only: bool) -> list[str]:
+    """Build the two cache formats from the same frozen OHLCV observations.
+
+    The source JSON has holiday placeholders missing in most of the CSVs.
+    Rehydrate only the private copy, preserving the supplied exchange suffix.
+    """
+    plan = _plan(bars_only)
+    for rel, source in plan.items():
+        dest = root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.parent.name != "tw_cache":
+            shutil.copyfile(source, dest)
+    for rel, source in plan.items():
+        if not rel.startswith("data/tw_cache/"):
+            continue
+        symbol = source.stem.split("_")[0]
+        file = root / "price_cache" / f"{symbol}.csv"
+        if not file.is_file():
+            raise DemoError(f"No reference prices for {symbol}")
+        with file.open(encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        values = {"dates": [], "o": [], "h": [], "l": [], "c": [], "v": []}
+        retained = []
+        for row in rows:
+            dt = row["date"]
+            o, h, low, c, v = [float(row[k]) for k in ("open", "high", "low", "close", "volume")]
+            if v == 0:
+                continue
+            if (not all(math.isfinite(x) and x > 0 for x in (o, h, low, c, v))
+                    or not low <= min(o, c) <= max(o, c) <= h
+                    or (retained and dt <= retained[-1]["date"])):
+                raise DemoError(f"Invalid daily bar in {symbol} on {dt}")
+            retained.append(row)
+            for key, value in zip(values, (dt, o, h, low, c, v), strict=True):
+                values[key].append(value)
+        if not retained:
+            raise DemoError(f"No traded sessions for {symbol}")
+        if len(rows) != len(retained):
+            with file.open("w", encoding="utf-8", newline="") as stream:
+                writer = csv.DictWriter(stream, fieldnames=retained[0], lineterminator="\n")
+                writer.writeheader()
+                writer.writerows(retained)
+        cache = json.loads(source.read_text(encoding="utf-8"))
+        cache.update(values)
+        (root / rel).write_text(json.dumps(cache, allow_nan=False), encoding="utf-8")
+    return list(plan)
 
 
 def _manifest(root: Path) -> dict[str, str]:
@@ -191,7 +242,9 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
     if all_dates[-1] not in eval_dates:
         eval_dates.append(all_dates[-1])
 
-    for d_str in eval_dates:
+    for step, d_str in enumerate(eval_dates, start=1):
+        if step == 1 or step % 20 == 0:
+            print(f"[1/3] Historical scan · {step}/{len(eval_dates)} dates · {len(price_data)} symbols", flush=True)
         regime, _ = get_market_regime_info(as_of_date=d_str, offline=True)
         regimes[d_str] = regime
 
@@ -250,6 +303,8 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
             row_last = sub.iloc[-1]
             detail = sig.get("signal_details") or {}
             close_px = float(sig.get("entry_price") or detail.get("close") or row_last["close"] or 0.0)
+            if not math.isclose(close_px, float(row_last["close"]), abs_tol=0.005):
+                raise DemoError(f"Signal price does not match the frozen bar for {code} on {d_str}")
             atr_val = float(sig.get("atr_at_entry") or detail.get("atr_at_entry") or row_last.get("atr") or 0.0)
             if close_px <= 0 or atr_val <= 0:
                 continue
@@ -329,6 +384,7 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
     )
     if signals_df.empty:
         raise DemoError("The bundled scanner produced no signals.")
+    print(f"[2/3] T+1 backtest · {len(signals_df)} signals", flush=True)
     bt_res = run_backtest(cfg, signals_df, price_data, regime_at_date=regimes)
     curve = bt_res.equity_curve
     if curve.empty or not curve["total_equity"].gt(0).all() or not curve["date"].is_unique:
@@ -338,6 +394,7 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
     if abs(difference) > (len(bt_res.trades) + 1) * 0.005 + 1e-6:
         raise DemoError("Closed net P&L does not reconcile to the final engine equity.")
 
+    print(f"[3/3] Saving {len(bt_res.trades)} exits and {len(curve)} daily observations", flush=True)
     # Persist real computed results into strategy.db
     with db_session(str(STRATEGY_DB_PATH), commit_on_exit=True) as conn:
         for ddl in TABLE_SCHEMAS.values():
@@ -479,11 +536,7 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
 
 def _prepare(root: Path, bars_only: bool) -> dict:
     root.mkdir()  # Fresh staging only. Never open an existing account.
-    plan = _plan(bars_only)
-    for rel, source in plan.items():
-        target = root / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
+    plan = stage_inputs(root, bars_only=bars_only)
 
     computed = {"signals": 0, "trades": 0}
     if not bars_only:
@@ -498,7 +551,13 @@ def _prepare(root: Path, bars_only: bool) -> dict:
             os.environ.update(env)
             os.chdir(root)
             symbols = [p.stem.split("_")[0] for p in sorted((root / "data/tw_cache").glob("*.json"))]
-            computed = _compute_real_demo_artifacts(root, symbols)
+            from core.logger import logger
+            previous_level = logger.level
+            try:
+                logger.setLevel(logging.WARNING)
+                computed = _compute_real_demo_artifacts(root, symbols)
+            finally:
+                logger.setLevel(previous_level)
         finally:
             os.chdir(previous_cwd)
             for key, value in old_env.items():
@@ -519,6 +578,7 @@ def _prepare(root: Path, bars_only: bool) -> dict:
         "run_id": computed.get("run_id"),
         "seeded_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": "examples/demo_snapshot/",
+        "price_basis": "observed_traded_bars_no_inferred_dividends",
         "files": list(plan),
         "computed_backtest_signals": computed["signals"],
         "computed_backtest_trades": computed["trades"],
