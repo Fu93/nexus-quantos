@@ -1,8 +1,11 @@
-import requests
-import json
+import logging
+import math
+import threading
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Optional, Dict, Any
+from typing import Any, Optional
+
+import requests
 
 _cache = {
     "timestamp": 0,
@@ -47,141 +50,101 @@ def _is_tw_session_open(now_tpe: Optional[datetime] = None) -> bool:
     current_time = now_tpe.time()
     return _MARKET_OPEN_TIME <= current_time <= _MARKET_CLOSE_TIME
 
-def get_realtime_index(include_ohlc: bool = True) -> Optional[Dict[str, Any]]:
-    """
-    Fetch real-time TAIEX index from TWSE MIS API with 60s caching.
-    Args:
-        include_ohlc: 是否額外抓取 OHLC 成交量補充資料（多一次 HTTP 請求，約慢 1-3 秒）。
-                      戰情室等需要快速回應的呼叫請傳 False。
-    Returns:
-        dict containing:
-        - index: current index (float)
-        - change_pct: percentage change from yesterday (float)
-        - volume_100m: estimated volume in 100 million NTD (float)
-        - is_open: boolean if market is currently open
-    """
-    now = time.time()
-    if _cache["data"] and (now - _cache["timestamp"]) < CACHE_TTL:
-        return _cache["data"]
 
-    try:
-        url = 'https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=tse_t00.tw'
-        headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-            'Accept-Language': 'zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7',
-        }
-        resp = requests.get(url, headers=headers, timeout=5)
-        resp.raise_for_status()
-        data = resp.json()
-        
-        if "msgArray" not in data or not data["msgArray"]:
-            return None
-            
-        info = data["msgArray"][0]
-        
-        # y: yesterday close, z: current price (if '-' use y or c?)
-        # For index, if z is '-', market might not have updated or hasn't opened yet.
-        y_str = info.get("y", "0")
-        z_str = info.get("z", "-")
-        tlong_str = info.get("v", info.get("tlong", "0"))  # fallback for volume
-        
-        yesterday_close = float(y_str) if y_str.replace('.', '', 1).isdigit() else 0.0
-        
-        if z_str == "-" or not z_str.replace('.', '', 1).isdigit():
-            current_index = yesterday_close
-        else:
-            current_index = float(z_str)
-            
-        change_pct = 0.0
-        if yesterday_close > 0:
-            change_pct = ((current_index - yesterday_close) / yesterday_close) * 100
-            
-        # Parse volume (tlong is usually in NTD). Convert to 億 (100 million).
-        volume_raw = float(tlong_str) if tlong_str.isdigit() else 0.0
-        volume_100m = round(volume_raw / 100_000_000, 2)
-        try:
-            if include_ohlc:
-                res_ohlc = requests.get("https://mis.twse.com.tw/stock/data/mis_ohlc_TSE.txt", timeout=3)
-                if res_ohlc.status_code == 200:
-                    tz = float(res_ohlc.json().get("staticObj", {}).get("tz", 0))
-                    if tz > 0:
-                        volume_100m = round(tz / 100_000_000, 2)
-        except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError):
-            # 2026-09-30: 裸 except 會把 KeyboardInterrupt / SystemExit 一起吞掉 ——
-            #   盤中輪詢被 Ctrl-C 時會繼續跑下去, 無法中斷。
-            #   這段只是「取大盤成交量的補充資訊」, 失敗就維持原值。
-            pass
-        
-        # 2026-10-17 修復(獨立探針 probe_failclosed): 盤中判定不得依賴機器時區或只看星期幾，
-        #   一律以台北時間 + 交易日曆判定（詳見 _is_tw_session_open 的說明）。
-        is_open = _is_tw_session_open()
-        
-        result = {
-            "index": round(current_index, 2),
-            "change_pct": round(change_pct, 2),
-            "volume_100m": volume_100m,
-            "is_open": is_open,
-            "timestamp": now,
-        }
-        
-        _cache["timestamp"] = now
-        _cache["data"] = result
-        return result
-        
-    except Exception as e:
-        print(f"Error fetching real-time TWSE index: {e}")
-        return None
-
-
-_tpex_cache = {
-    "timestamp": 0,
-    "data": None
+_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (compatible; NexusQuantOS/2.2)",
+    "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.7",
 }
+_quote_lock = threading.Lock()
+_tpex_lock = threading.Lock()
+_tpex_cache = {"timestamp": 0, "data": None}
+logger = logging.getLogger(__name__)
 
-def get_realtime_tpex() -> Optional[Dict[str, Any]]:
-    """
-    Fetch real-time TPEx index from TWSE/TPEx MIS API (otc_o00.tw) with 60s caching.
-    """
-    now = time.time()
-    if _tpex_cache["data"] and (now - _tpex_cache["timestamp"]) < CACHE_TTL:
-        return _tpex_cache["data"]
 
-    try:
-        url = 'https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=otc_o00.tw'
-        headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-            'Accept-Language': 'zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7',
-        }
-        resp = requests.get(url, headers=headers, timeout=5)
-        resp.raise_for_status()
-        data = resp.json()
-
-        if "msgArray" not in data or not data["msgArray"]:
-            return None
-
-        info = data["msgArray"][0]
-        y_str = info.get("y", "0")
-        z_str = info.get("z", "-")
-        yesterday_close = float(y_str) if y_str.replace('.', '', 1).isdigit() else 0.0
-
-        if z_str == "-" or not z_str.replace('.', '', 1).isdigit():
-            current_index = yesterday_close
-        else:
-            current_index = float(z_str)
-
-        change_pct = 0.0
-        if yesterday_close > 0:
-            change_pct = ((current_index - yesterday_close) / yesterday_close) * 100
-
-        result = {
-            "index": round(current_index, 2),
-            "change_pct": round(change_pct, 2),
-            "yesterday_close": yesterday_close,
-            "timestamp": now
-        }
-        _tpex_cache["timestamp"] = now
-        _tpex_cache["data"] = result
-        return result
-    except Exception as e:
-        print(f"Error fetching real-time TPEx index: {e}")
+def _positive(value: object) -> Optional[float]:
+    if isinstance(value, bool):
         return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return parsed if math.isfinite(parsed) and parsed > 0 else None
+
+
+def _index_quote(channel: str) -> Optional[dict[str, Any]]:
+    """Keep the price, date and denominator from one exchange observation."""
+    url = f"https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch={channel}.tw"
+    try:
+        response = requests.get(url, headers=_HEADERS, timeout=5)
+        response.raise_for_status()
+        info = response.json()["msgArray"][0]
+        if info.get("c") != channel.split("_")[1]:
+            return None
+        raw_day = str(info.get("d", ""))
+        if len(raw_day) != 8:
+            return None
+        day = datetime.strptime(raw_day, "%Y%m%d").date()
+        current = _positive(info.get("z"))
+        if current is None:
+            return None
+        previous = _positive(info.get("y"))
+        change = (current - previous) / previous * 100 if previous else None
+        return {
+            "index": round(current, 2),
+            "yesterday_close": previous,
+            "change_pct": round(change, 2) if change is not None and math.isfinite(change) else None,
+            "quote_date": day.isoformat(),
+            "timestamp": time.time(),
+        }
+    except (requests.RequestException, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+        logger.warning("MIS quote unavailable for %s: %s", channel, type(exc).__name__)
+        return None
+
+
+def _mis_turnover(quote_date: str) -> Optional[float]:
+    """MIS turnover in NT$100m. tlong is a timestamp and share counts are not TWD."""
+    try:
+        response = requests.get(
+            "https://mis.twse.com.tw/stock/data/mis_ohlc_TSE.txt", headers=_HEADERS, timeout=3
+        )
+        response.raise_for_status()
+        totals = response.json()["staticObj"]
+        if totals.get("key") != "tse_" + quote_date.replace("-", ""):
+            return None
+        amount = _positive(totals.get("tz"))
+        return round(amount / 100_000_000, 2) if amount is not None else None
+    except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError) as exc:
+        logger.warning("MIS turnover unavailable: %s", type(exc).__name__)
+        return None
+
+
+def _cached_quote(cache: dict, channel: str) -> Optional[dict[str, Any]]:
+    if cache["data"] is None or time.monotonic() - cache["timestamp"] >= CACHE_TTL:
+        quote = _index_quote(channel)
+        if quote is None:
+            return None
+        cache.update(timestamp=time.monotonic(), data=quote, turnover_checked=False)
+    return cache["data"]
+
+
+def get_realtime_index(include_ohlc: bool = True) -> Optional[dict[str, Any]]:
+    """Read TAIEX, with at most one optional turnover lookup per 60-second quote.
+
+    A quick price check can precede a detailed request. The latter still gets
+    the dated MIS turnover, without changing an earlier caller's result.
+    """
+    with _quote_lock:
+        quote = _cached_quote(_cache, "tse_t00")
+        if quote is None:
+            return None
+        if include_ohlc and not _cache["turnover_checked"]:
+            quote["volume_100m"] = _mis_turnover(quote["quote_date"])
+            _cache["turnover_checked"] = True
+        return {"volume_100m": None, **quote, "is_open": _is_tw_session_open()}
+
+
+def get_realtime_tpex() -> Optional[dict[str, Any]]:
+    """Return TPEx's observed level. Missing trades and prior closes stay unknown."""
+    with _tpex_lock:
+        quote = _cached_quote(_tpex_cache, "otc_o00")
+        return dict(quote) if quote is not None else None

@@ -34,7 +34,8 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-DATA_DIR = os.path.join(_ROOT, "data")
+from core.paths import DATA_DIR as _DATA_DIR, FROZEN_DEMO
+DATA_DIR = str(_DATA_DIR)
 TW_CACHE_DIR = os.path.join(DATA_DIR, "tw_cache")
 CHIP_CACHE_DIR = os.path.join(DATA_DIR, "chip_cache")
 
@@ -424,6 +425,9 @@ class UnifiedDataProvider:
 
         raw_data, used_board = cls._load_cached_kline(code, boards_to_try)
 
+        if FROZEN_DEMO and not raw_data:
+            return None
+
         # 跨板回退偵測: 板別已知卻由他板供資料，或未知板別而實際命中非主猜板 → 標記不一致
         board_mismatch = False
         if raw_data and used_board:
@@ -438,7 +442,7 @@ class UnifiedDataProvider:
         #   因「K線過舊」直接丟棄整張候選卡(6→5, 實測 2436 消失)。此處以與 DataRouter
         #   一致的語義判準補抓一次並重讀; 補不到仍回舊資料(不變 None), 但標記 is_stale。
         _exp_bar = cls._expected_latest_bar_date()
-        if raw_data and _exp_bar and (raw_data.get("dates") or [""])[-1] < _exp_bar:
+        if not FROZEN_DEMO and raw_data and _exp_bar and (raw_data.get("dates") or [""])[-1] < _exp_bar:
             fetch_board = board if board in (".TW", ".TWO") else used_board
             if cls._refresh_stale_kline(code, fetch_board):
                 raw_data, used_board = cls._load_cached_kline(code, boards_to_try)
@@ -694,13 +698,12 @@ class UnifiedDataProvider:
         market_db = os.path.join(DATA_DIR, "market_data.db")
         if os.path.exists(market_db):
             try:
-                from core.db_helper import get_db_connection
-                con = get_db_connection(market_db)
-                cur = con.cursor()
+                from core.db_helper import db_session
                 clean_c = str(code).replace(".TWO", "").replace(".TW", "").strip()
-                cur.execute("SELECT pe, yield, pb FROM market WHERE code = ? LIMIT 1", (clean_c,))
-                row = cur.fetchone()
-                con.close()
+                with db_session(market_db, readonly=True) as con:
+                    row = con.execute(
+                        "SELECT pe, yield, pb FROM market WHERE code = ? LIMIT 1", (clean_c,)
+                    ).fetchone()
                 if row:
                     pe_val, y_val, pb_val = row
                     if pe_val is not None and float(pe_val) > 0:

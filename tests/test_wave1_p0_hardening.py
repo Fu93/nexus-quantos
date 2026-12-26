@@ -2,8 +2,11 @@
 """Wave 1 P0 hardening regression tests (CI, Lightweight Charts v5, direction, XSS, deadlock, DuckDB SQL)."""
 
 import asyncio
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -40,17 +43,74 @@ def test_duckdb_lakehouse_broker_mtm_pnl_avoids_sqlite_date_syntax():
     assert "date('now'" not in src
 
 
-def test_overview_route_does_not_hold_sync_lock_across_await():
+def test_importing_market_routes_does_not_start_overview_polling():
+    from api.routers import market
+
+    assert market.router is not None
+    assert all(t.name != "overview-refresh" for t in threading.enumerate())
+
+
+def test_overview_route_does_not_hold_sync_lock_across_await(monkeypatch):
     src = (REPO_ROOT / "api" / "routers" / "market.py").read_text(encoding="utf-8")
     assert "async with _get_overview_async_lock()" in src
     # Verify two concurrent async calls complete cleanly without deadlocking
     from api.routers import market
 
+    calls = []
+    now = 100.0
+
+    def compute():
+        calls.append(now)
+        return {"observation": len(calls)}
+
+    monkeypatch.setattr(market, "_OVERVIEW_CACHE", {"ts": 0.0, "data": None})
+    monkeypatch.setattr(market, "_compute_overview", compute)
+    monkeypatch.setattr(market, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+
     async def _run():
-        res = await asyncio.gather(market.get_overview(), market.get_overview())
-        assert len(res) == 2
+        nonlocal now
+        for observation in (1, 2):
+            res = await asyncio.gather(market.get_overview(), market.get_overview())
+            assert res == [{"observation": observation}] * 2
+            now += 14.99
+            assert await market.get_overview() == res[0]
+            now += 0.02
+        assert len(calls) == 2
 
     asyncio.run(_run())
+
+
+def test_cancelled_overview_waiter_does_not_discard_inflight_quote(monkeypatch):
+    from api.routers import market
+
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def compute():
+        calls.append(1)
+        started.set()
+        assert release.wait(timeout=5)
+        return {"observation": len(calls)}
+
+    monkeypatch.setattr(market, "_OVERVIEW_CACHE", {"ts": 0.0, "data": None})
+    monkeypatch.setattr(market, "_compute_overview", compute)
+
+    async def run():
+        first = asyncio.create_task(market.get_overview())
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            second = asyncio.create_task(market.get_overview())
+            await asyncio.sleep(0)
+        finally:
+            release.set()
+        assert await asyncio.wait_for(second, timeout=5) == {"observation": 1}
+        assert len(calls) == 1
+
+    asyncio.run(run())
 
 
 def test_signals_csv_production_direction_semantics_not_inverted(tmp_path, monkeypatch):

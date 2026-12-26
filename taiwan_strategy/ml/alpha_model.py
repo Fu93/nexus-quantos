@@ -1,7 +1,7 @@
 import hashlib
 import json
 import os
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import numpy as np
 import pandas as pd
 try:
@@ -11,6 +11,7 @@ except Exception:
 from pathlib import Path
 from typing import Any, Dict, Optional
 from core.logger import logger
+from core.market_time import market_now
 
 MODEL_DIR = Path(__file__).parent.parent.parent / "models"
 MODEL_DIR.mkdir(parents=True, exist_ok=True)
@@ -21,6 +22,7 @@ DEFAULT_MODEL_STALE_DAYS = 180
 class XGBoostAlphaModel:
     def __init__(self):
         self.model = None
+        self.provenance = {}
         # 與 train_alpha_model.py 的 FEATURES 一致，對應實際訓練模型的特徵集。
         # 基本面/籌碼面特徵 (fin_score…trust_buy_ratio) 在 factor_snapshots 資料不足期間會是 NaN，
         # 由 XGBoost 以 missing 原生處理、權重為 0；待資料累積後重訓即可獲得真實權重。
@@ -31,11 +33,34 @@ class XGBoostAlphaModel:
             'lorentzian_pred',   # Lorentzian KNN 分類預測分數（正：偏多，負：偏空）
         ]
         
+    def available_for_session(self, day: str) -> bool:
+        """A historical replay may only use a fitted artifact available before that session."""
+        if self.model is None or self.provenance.get("integrity_ok") is not True:
+            return False
+        try:
+            cutoff = date.fromisoformat(day)
+            label_end = date.fromisoformat(self.provenance["label_end"])
+            fitted = datetime.fromisoformat(self.provenance["trained_at_utc"])
+            if fitted.tzinfo is None:
+                return False
+            fitted_day = fitted.astimezone(market_now().tzinfo).date()
+        except (KeyError, TypeError, ValueError):
+            return False
+        return label_end <= fitted_day < cutoff
+
     def load(self) -> bool:
-        if xgb is not None and MODEL_PATH.exists():
+        self.model = None
+        self.provenance = {}
+        if xgb is not None and MODEL_PATH.is_file():
             try:
-                self.model = xgb.XGBRegressor()
-                self.model.load_model(str(MODEL_PATH))
+                metadata = _read_model_provenance()
+                if metadata.get("integrity_ok") is False:
+                    logger.warning("[ML] Model does not match its provenance")
+                    return False
+                candidate = xgb.XGBRegressor()
+                candidate.load_model(str(MODEL_PATH))
+                self.model = candidate
+                self.provenance = metadata
                 logger.info(f"[ML] Loaded XGBoost model from {MODEL_PATH}")
                 return True
             except Exception as e:
@@ -112,7 +137,8 @@ class XGBoostAlphaModel:
                 logger.warning("[ML] predict() 無可用模型，回傳 None（不偽造中性 50）")
                 return None
                 
-        # 構建 DataFrame
+        if not features_dict:
+            return None
         df = pd.DataFrame([features_dict])
         
         # [B5 hygiene] 特徵退化修復：缺失特徵欄位「不存在」→ 補 0.0「佔位」
@@ -130,7 +156,12 @@ class XGBoostAlphaModel:
         # 確保順序並強制數值化（將 None / 非數值字串轉為 float NaN，避免 pandas object dtype 令 XGBoost 拋 ValueError）
         X = df[self.features].apply(pd.to_numeric, errors="coerce").astype(float)
         
+        X = X.replace([np.inf, -np.inf], np.nan)
+        if X.isna().all(axis=None):
+            return None
         pred = float(self.model.predict(X)[0])
+        if not np.isfinite(pred):
+            return None
         
         # XGBoost 的 pred 是預期連續報酬，例如 0.02 (2%)
         # 為了跟系統的 confidence (0-100) 結合，我們進行一個簡單的轉換
@@ -215,6 +246,7 @@ def _read_model_provenance(stale_threshold_days: int = DEFAULT_MODEL_STALE_DAYS)
         "cv_method": meta.get("cv_method"),
         "train_start": meta.get("train_start"),
         "train_end": meta.get("train_end"),
+        "label_end": meta.get("label_end"),
         "trained_at_utc": meta.get("trained_at_utc"),
         "n_samples": meta.get("n_samples"),
         "oos_rank_ic_mean": meta.get("oos_rank_ic_mean"),
@@ -255,10 +287,10 @@ def model_capability() -> dict:
             "model_file_present": False,
             "provenance": provenance,
         }
-    # 檔案存在也不代表載得進去（版本不相容／檔案損毀）。實際載入狀態快取鍵只綁定
+    # 已有檔案仍需驗證版本與內容。快取同時考慮完整性與
     # 模型檔案 mtime，provenance 每次動態計算（確保 age_days 不會在長駐進程內凍結過期）。
     try:
-        cache_key = (str(MODEL_PATH), MODEL_PATH.stat().st_mtime_ns)
+        cache_key = (str(MODEL_PATH), MODEL_PATH.stat().st_mtime_ns, provenance.get("integrity_ok"))
     except OSError:
         cache_key = None
     if cache_key is not None and _CAPABILITY_CACHE["key"] == cache_key and isinstance(_CAPABILITY_CACHE["result"], dict):

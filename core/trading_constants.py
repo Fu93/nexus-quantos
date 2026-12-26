@@ -33,6 +33,9 @@ INDEX_FUTURES_TAX_RATE = 0.00002       # 期貨交易稅 (0.002%)
 
 # 券商折讓（預設活躍戶 6 折，與 PaperBrokerClient 預設 broker_discount 對齊）
 DEFAULT_BROKER_DISCOUNT = 0.60
+# Regular TWSE / TPEx cash shares. Adjusted or exempt sessions must supply
+# their official reference or use an instrument-specific matching policy.
+TW_EQUITY_DAILY_LIMIT = 0.10
 # 單筆手續費低消 20 元（權威定義處；TaiwanFrictionEngine 反向引用本常數）
 MIN_COMMISSION_TWD = 20.0
 BROKER_MIN_COMMISSION_TWD = MIN_COMMISSION_TWD

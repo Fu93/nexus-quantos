@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import * as sch from '../api/schemas';
+import { api } from '../api/client';
 import {
   formatTickerDisplay,
   localizeExitReason,
@@ -25,7 +26,8 @@ import ChartStudio from '../pages/ChartStudio';
 
 vi.mock('../store/DataProvider', () => {
   const mockData = {
-    overview: { regime: { regime: 'bull' }, exposure: 100, twse_close: 23500, twse_change: 1.2 },
+    overview: { regime: { regime: 'bull' }, exposure: 100, twse_close: 23500, twse_change: null,
+      twse_source: 'TAIEX_CLOSE', twse_date: '2026-12-18' },
     signals: [],
     signalsMeta: null,
     health: {
@@ -250,8 +252,8 @@ describe('v1.2.0 Zod Schema Contracts', () => {
           weights: { '2330': 0.4, '2454': 0.6 },
           annual_volatility_pct: 28.9,
           diversification_ratio: 1.46,
-          herfindahl_index: 0.22,
-          effective_n: 4.55,
+          herfindahl_index: 0.52,
+          effective_n: 1.923,
         },
       }).success,
     ).toBe(true);
@@ -314,6 +316,7 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
   it('renders Overview, Signals MACD Radar, and ChartStudio cleanly in English (?lang=en)', async () => {
     const { container: ovContainer } = renderEn(<Overview />);
     expect(ovContainer.textContent || '').toMatch(/TAIEX BENCHMARK/i);
+    expect(ovContainer.textContent || '').toContain('Historical close · 2026-12-18');
     expect(ovContainer.textContent || '').not.toMatch(/[\u4e00-\u9fff]/);
 
     const { container: sigContainer } = renderEn(<Signals />);
@@ -352,11 +355,39 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
 
   it('renders BL/HRP Lab, Global MarketSpec Friction (LSE SDRT) & OMS SHA-256 Audit Journal in Execution under ?lang=en', async () => {
     const { container } = renderEn(<Execution />);
-    expect(screen.getByText(/Portfolio Optimizer Lab: BL \/ SLSQP vs HRP/i)).toBeTruthy();
+    expect(screen.getByText(/Allocation lab/i)).toBeTruthy();
+    expect((screen.getByLabelText('Max sector weight') as HTMLInputElement).value).toBe('0.45');
+    fireEvent.click(screen.getByRole('button', { name: 'LSE' }));
+    expect(api.frictionQuote).toHaveBeenLastCalledWith(expect.objectContaining({ market: 'LSE', price: 25 }));
     await waitFor(() => {
       expect(screen.getByText('CHAIN_VALID')).toBeTruthy();
       expect(screen.getByText(/55\.10 bps/)).toBeTruthy();
     });
     expect(container.textContent || '').not.toMatch(/[\u4e00-\u9fff]/);
+  });
+
+  it('shows sector and name limits separately and invalidates any stale solution', async () => {
+    vi.mocked(api.optimizePortfolio).mockResolvedValueOnce({
+      data: {
+        status: 'success', objective: 'HRP', weights: { '2330': 0.225, '2454': 0.225 },
+        cash_weight: 0.55, max_sector_weight_limit: 0.45, max_single_weight_limit: 0.3,
+        hrp_comparison: { weights: { '2330': 0.3, '2454': 0.3 }, cash_weight: 0.40, effective_n: 2.94 },
+      },
+    });
+    renderEn(<Execution />);
+    const symbols = screen.getByLabelText('Optimizer symbols');
+    fireEvent.change(symbols, { target: { value: '2330,2454' } });
+    fireEvent.change(screen.getByLabelText('Optimizer objective'), { target: { value: 'HRP' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Compare weights' }));
+    expect(await screen.findByText('55.00%')).toBeTruthy();
+    expect(screen.getByText('40.00%')).toBeTruthy();
+    expect(screen.getByText('2.94')).toBeTruthy();
+    expect(api.optimizePortfolio).toHaveBeenLastCalledWith({
+      objective: 'HRP', symbols: ['2330', '2454'], max_sector_weight: 0.45, max_single_weight: 0.3,
+    });
+    fireEvent.change(symbols, { target: { value: '2330,2330' } });
+    expect(screen.queryByText('55.00%')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Compare weights' }));
+    expect(screen.getByRole('alert').textContent).toContain('distinct');
   });
 });

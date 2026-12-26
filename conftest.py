@@ -145,3 +145,39 @@ def clean_cache_dir(tmp_path):
         "tw_cache": str(tw_cache),
         "chip_cache": str(chip_cache),
     }
+
+
+@pytest.fixture
+def frozen_omni_market(tmp_path, monkeypatch, request):
+    """Use the same observed bars for the feature bus and execution costs."""
+    if request.node.get_closest_marker("live_data"):
+        return
+    import socket
+
+    from core import data_router, omni_master_orchestrator, optimal_execution_trajectory
+    from scripts.seed_demo_snapshot import stage_inputs
+
+    def unexpected_network(*args, **kwargs):
+        pytest.fail("Historical market tests must not query a live feed")
+
+    root = tmp_path / "market"
+    stage_inputs(root, bars_only=True)
+    cache = root / "data" / "tw_cache"
+    monkeypatch.setattr(data_router, "FROZEN_DEMO", True)
+    monkeypatch.setattr(data_router, "TW_CACHE_DIR", str(cache))
+    monkeypatch.setattr(optimal_execution_trajectory, "TW_CACHE_DIR", cache)
+    monkeypatch.setattr(omni_master_orchestrator, "REPORTS_DIR", str(root / "reports"))
+    monkeypatch.setattr(socket, "getaddrinfo", unexpected_network)
+    monkeypatch.setattr(socket.socket, "connect", unexpected_network)
+
+
+@pytest.fixture
+def unavailable_realtime_feeds(monkeypatch):
+    """Exercise a current-price failure without starting unrelated provider jobs."""
+    def unavailable(*args, **kwargs):
+        raise OSError("Live feed unavailable in this test")
+
+    monkeypatch.setattr("core.broker_chip.BrokerChipEngine", unavailable)
+    monkeypatch.setattr("core.corporate_event_calendar.CorporateEventCalendar", unavailable)
+    monkeypatch.setattr("core.revenue_engine.RevenueEngine", unavailable)
+    monkeypatch.setattr("core.darkhorse_engine.DarkHorseEngine", unavailable)

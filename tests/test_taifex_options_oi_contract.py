@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
 """TAIFEX TXO options sync must store real OI, never zero-filled pages."""
-import sqlite3
-
 import pytest
 
 from core import taifex_options_sync as sync
+from core.db_helper import db_session
 
 
 _HEADERS = (
@@ -77,7 +76,7 @@ def test_sync_fails_closed_without_writing_zero_oi(monkeypatch, tmp_path):
     with pytest.raises(sync.TaifexOptionsSourceError, match="OI_NOT_POSITIVE"):
         sync.fetch_and_store_taifex_options(db_path=db_path, query_date="2026-10-16")
 
-    with sqlite3.connect(db_path) as conn:
+    with db_session(str(db_path), readonly=True) as conn:
         count = conn.execute("SELECT COUNT(*) FROM taifex_options_daily").fetchone()[0]
     assert count == 0
 
@@ -85,7 +84,7 @@ def test_sync_fails_closed_without_writing_zero_oi(monkeypatch, tmp_path):
 def test_sync_replaces_old_rows_for_date_instead_of_carrying_strikes(monkeypatch, tmp_path):
     db_path = tmp_path / "institutional.db"
     sync.init_options_table(db_path)
-    with sqlite3.connect(db_path) as conn:
+    with db_session(str(db_path)) as conn:
         conn.execute(
             "INSERT INTO taifex_options_daily VALUES (?,?,?,?,?,?,?,?,?,?)",
             ("2026-10-16", "202610F3", "20261016", 99999.0, "Call",
@@ -100,7 +99,7 @@ def test_sync_replaces_old_rows_for_date_instead_of_carrying_strikes(monkeypatch
         db_path=db_path, query_date="2026-10-16"
     )
     assert written == 2
-    with sqlite3.connect(db_path) as conn:
+    with db_session(str(db_path), readonly=True) as conn:
         rows = conn.execute(
             "SELECT strike, option_type, open_interest FROM taifex_options_daily "
             "WHERE trade_date='2026-10-16' ORDER BY option_type"

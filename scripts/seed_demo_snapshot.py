@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-Opt-in frozen historical demo snapshot seeder for Nexus QuantOS.
+"""Prepare, inspect or serve an isolated historical QuantOS workspace.
 
-1. Copies curated real historical TWSE OHLCV bars (2330, 2454, 2317, 2382, 2603,
-   0050, 0051, 0052, 1104 + TAIEX benchmark) from examples/demo_snapshot/ into
-   gitignored data/tw_cache/ and price_cache/.
-2. Executes the real Nexus QuantOS signal scanner & T+1 portfolio backtest engine
-   on those historical bars to populate strategy.db, daily scan cache, and
-   Walk-Forward Parquet inputs so every Bloomberg Terminal (/terminal) and
-   React 19 Command Center (/) view renders authentic computed results offline.
-3. Supports --clean to restore the checkout to an empty, strictly fail-closed state.
+No command copies demo data into the normal price cache or strategy database.
+Only an intact, owned workspace is eligible for cleanup. The server works on
+a disposable copy so generated reports, WAL files and paper trades never
+modify the validated snapshot.
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
+import logging
+import math
+import hashlib
+import os
+import signal
+import subprocess
+import tempfile
 import json
 import shutil
 import sys
@@ -28,57 +31,148 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from core.paths import STRATEGY_DB_PATH
-
-SRC_DIR = REPO_ROOT / "examples" / "demo_snapshot" / "tw_cache"
-SRC_PRICE_DIR = REPO_ROOT / "examples" / "demo_snapshot" / "price_cache"
 SRC_SNAP_DIR = REPO_ROOT / "examples" / "demo_snapshot"
-DST_DIR = REPO_ROOT / "data" / "tw_cache"
-DST_PRICE_DIR = REPO_ROOT / "price_cache"
-MARKER_FILE = REPO_ROOT / "data" / "DEMO_SNAPSHOT.json"
-STRAT_DB = Path(STRATEGY_DB_PATH)
-DAILY_SCAN_DIR = REPO_ROOT / "data" / "results" / "daily_scan"
-WF_DIR = REPO_ROOT / "data" / "results" / "walkforward"
-
-INST_DATA_FILES = [
-    ("institutional_demo.db", REPO_ROOT / "data" / "institutional.db"),
-    ("market_data_demo.db", REPO_ROOT / "data" / "market_data.db"),
-    ("roe_monthly.json", REPO_ROOT / "data" / "roe_monthly.json"),
-    ("piotroski_monthly.json", REPO_ROOT / "data" / "piotroski_monthly.json"),
-    ("daily_chain_report.json", REPO_ROOT / "data" / "daily_chain_report.json"),
-    ("fundamentals_status.json", REPO_ROOT / "data" / "fundamentals_status.json"),
-]
+DEMO_ROOT = REPO_ROOT / "data" / "quantos-demo"
+MARKER = "data/DEMO_SNAPSHOT.json"
+MODE = "FROZEN_HISTORICAL_DEMO_SNAPSHOT"
+FORMAT_VERSION = 3
+SUPPLEMENTS = {
+    "institutional_demo.db": "institutional.db",
+    "market_data_demo.db": "market_data.db",
+    "roe_monthly.json": "roe_monthly.json",
+    "piotroski_monthly.json": "piotroski_monthly.json",
+    "daily_chain_report.json": "daily_chain_report.json",
+    "fundamentals_status.json": "fundamentals_status.json",
+}
 
 
-def clean_demo() -> List[str]:
-    removed: List[str] = []
-    for jf in SRC_DIR.glob("*.json"):
-        p = DST_DIR / jf.name
-        if p.exists():
-            p.unlink()
-            removed.append(f"data/tw_cache/{jf.name}")
-    for cf in SRC_PRICE_DIR.glob("*.csv"):
-        p = DST_PRICE_DIR / cf.name
-        if p.exists():
-            p.unlink()
-            removed.append(f"price_cache/{cf.name}")
-    for _, dst_p in INST_DATA_FILES:
-        for cand in (dst_p, Path(f"{dst_p}-wal"), Path(f"{dst_p}-shm")):
-            if cand.exists():
-                cand.unlink()
-                removed.append(str(cand.relative_to(REPO_ROOT)).replace("\\", "/"))
-    for extra in (MARKER_FILE, STRAT_DB, Path(f"{STRAT_DB}-wal"), Path(f"{STRAT_DB}-shm")):
-        if extra.exists():
-            extra.unlink()
-            removed.append(extra.name)
-    for folder in (DAILY_SCAN_DIR, WF_DIR):
-        if folder.exists():
-            shutil.rmtree(folder, ignore_errors=True)
-            removed.append(str(folder.relative_to(REPO_ROOT)).replace("\\", "/"))
-    return removed
+class DemoError(ValueError):
+    """Refuse unsafe operations without mutating the target."""
 
 
-def _compute_real_demo_artifacts(demo_codes: List[str]) -> Dict[str, int]:
+def _plan(bars_only: bool) -> dict[str, Path]:
+    plan = {}
+    for folder, suffix in (("tw_cache", "*.json"), ("price_cache", "*.csv")):
+        prefix = "data/tw_cache" if folder == "tw_cache" else folder
+        for path in sorted((SRC_SNAP_DIR / folder).glob(suffix)):
+            plan[f"{prefix}/{path.name}"] = path
+    if not plan:
+        raise DemoError(f"Bundled prices missing from {SRC_SNAP_DIR}")
+    if not bars_only:
+        for src, dst in SUPPLEMENTS.items():
+            plan[f"data/{dst}"] = SRC_SNAP_DIR / src
+    for path in plan.values():
+        if not path.is_file() or path.is_symlink():
+            raise DemoError(f"Required input unavailable: {path.name}")
+    return plan
+
+
+def stage_inputs(root: Path, *, bars_only: bool) -> list[str]:
+    """Build the two cache formats from the same frozen OHLCV observations.
+
+    The source JSON has holiday placeholders missing in most of the CSVs.
+    Rehydrate only the private copy, preserving the supplied exchange suffix.
+    """
+    plan = _plan(bars_only)
+    for rel, source in plan.items():
+        dest = root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.parent.name != "tw_cache":
+            shutil.copyfile(source, dest)
+    for rel, source in plan.items():
+        if not rel.startswith("data/tw_cache/"):
+            continue
+        symbol = source.stem.split("_")[0]
+        file = root / "price_cache" / f"{symbol}.csv"
+        if not file.is_file():
+            raise DemoError(f"No reference prices for {symbol}")
+        with file.open(encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        values = {"dates": [], "o": [], "h": [], "l": [], "c": [], "v": []}
+        retained = []
+        for row in rows:
+            dt = row["date"]
+            o, h, low, c, v = [float(row[k]) for k in ("open", "high", "low", "close", "volume")]
+            if v == 0:
+                continue
+            if (not all(math.isfinite(x) and x > 0 for x in (o, h, low, c, v))
+                    or not low <= min(o, c) <= max(o, c) <= h
+                    or (retained and dt <= retained[-1]["date"])):
+                raise DemoError(f"Invalid daily bar in {symbol} on {dt}")
+            retained.append(row)
+            for key, value in zip(values, (dt, o, h, low, c, v), strict=True):
+                values[key].append(value)
+        if not retained:
+            raise DemoError(f"No traded sessions for {symbol}")
+        if len(rows) != len(retained):
+            with file.open("w", encoding="utf-8", newline="") as stream:
+                writer = csv.DictWriter(stream, fieldnames=retained[0], lineterminator="\n")
+                writer.writeheader()
+                writer.writerows(retained)
+        cache = json.loads(source.read_text(encoding="utf-8"))
+        cache.update(values)
+        (root / rel).write_text(json.dumps(cache, allow_nan=False), encoding="utf-8")
+    return list(plan)
+
+
+def _manifest(root: Path) -> dict[str, str]:
+    entries = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            raise DemoError(f"Refusing a symbolic link: {path}")
+        if path.is_dir():
+            continue
+        if not path.is_file():
+            raise DemoError(f"Unexpected file type: {path}")
+        rel = path.relative_to(root).as_posix()
+        if rel != MARKER:
+            entries[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return entries
+
+
+def _directories(root: Path) -> list[str]:
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_dir())
+
+
+def _check_location() -> None:
+    if DEMO_ROOT.parent.is_symlink() or DEMO_ROOT.is_symlink():
+        raise DemoError("Demo workspace must not be a symbolic link.")
+    if DEMO_ROOT.resolve() != REPO_ROOT / "data" / "quantos-demo":
+        raise DemoError("Invalid demo workspace.")
+
+
+def _verified_snapshot() -> dict:
+    _check_location()
+    marker = DEMO_ROOT / MARKER
+    if not marker.is_file() or marker.is_symlink() or marker.parent.is_symlink():
+        raise DemoError("Missing managed demo marker. Existing files were left untouched.")
+    meta = json.loads(marker.read_text(encoding="utf-8"))
+    if not isinstance(meta, dict) or meta.get("mode") != MODE or meta.get("format") != FORMAT_VERSION:
+        raise DemoError("Unrecognized demo format. No changes made.")
+    manifest = meta.get("manifest")
+    if (not isinstance(manifest, dict) or not manifest or manifest != _manifest(DEMO_ROOT)
+            or meta.get("directories") != _directories(DEMO_ROOT)):
+        raise DemoError("Demo contains missing, modified or unowned files. No changes made.")
+    return meta
+
+
+def clean_demo(dry_run: bool = False) -> List[str]:
+    _check_location()
+    if not DEMO_ROOT.exists():
+        return []
+    meta = _verified_snapshot()
+    owned = [*meta["manifest"], MARKER]
+    if not dry_run:
+        # Match only the preflighted files. Never recursively remove a user's directory.
+        for rel in owned:
+            (DEMO_ROOT / rel).unlink()
+        for rel in reversed(meta["directories"]):
+            (DEMO_ROOT / rel).rmdir()
+        DEMO_ROOT.rmdir()
+    return owned
+
+
+def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
     """Run the authoritative indicator, PIT signal scanner, and T+1 backtest engines on frozen historical bars.
 
     Strictly Zero-Fake / Zero-Heuristic:
@@ -95,12 +189,17 @@ def _compute_real_demo_artifacts(demo_codes: List[str]) -> Dict[str, int]:
     from taiwan_strategy.backtest.bridge import _backtest_stop_multiplier
     from taiwan_strategy.backtest.engine import BacktestConfig, run_backtest
     from taiwan_strategy.db.schema import TABLE_SCHEMAS
-    from taiwan_strategy.facade import get_market_regime_info, scan_market
+    from taiwan_strategy.facade import MIN_SCAN_SESSIONS, get_market_regime_info, scan_market
 
+    from core.paths import STRATEGY_DB_PATH
+    if STRATEGY_DB_PATH.resolve() != (root / "strategy.db").resolve():
+        raise DemoError("Strategy storage is not isolated. Run this script in a fresh process.")
+    daily_scan = root / "data" / "results" / "daily_scan"
+    walkforward = root / "data" / "results" / "walkforward"
     sm = SecuritiesMaster()
     price_data: Dict[str, pd.DataFrame] = {}
     for code in demo_codes:
-        csv_p = DST_PRICE_DIR / f"{code}.csv"
+        csv_p = root / "price_cache" / f"{code}.csv"
         if not csv_p.exists():
             continue
         df = pd.read_csv(csv_p)
@@ -109,17 +208,32 @@ def _compute_real_demo_artifacts(demo_codes: List[str]) -> Dict[str, int]:
         df["date"] = df["date"].astype(str).str[:10]
         price_data[code] = calc_indicators(df)
 
-    if not price_data:
-        return {"signals": 0, "trades": 0}
+    if set(price_data) != set(demo_codes) or not price_data:
+        raise DemoError("One or more bundled price series are missing or too short.")
+    from core.sector_engine import OFFICIAL_SECTOR_NAMES
+    with db_session(root / "data/market_data.db", readonly=True) as db:
+        codes = {str(code): str(industry).zfill(2) for code, industry in
+                 db.execute("SELECT code, industry FROM market")}
+    names, industries = {}, {}
+    for code in sorted(price_data):
+        security = sm.lookup(code)
+        if security is None:
+            raise DemoError(f"No bundled security identity for {code}")
+        name = "ETF" if security.kind == "ETF" else OFFICIAL_SECTOR_NAMES.get(codes.get(code))
+        if not name:
+            raise DemoError(f"Missing industry classification for {code}")
+        names[code], industries[code] = security.name, name
 
     # Clear any cached state on scan_market from previous calls in the same process
-    for attr in ("_indicator_cache", "_factor_db_cache"):
-        if hasattr(scan_market, attr):
-            delattr(scan_market, attr)
+    if hasattr(scan_market, "_indicator_cache"):
+        delattr(scan_market, "_indicator_cache")
 
     all_dates = sorted({d for df in price_data.values() for d in df["date"].tolist()})
     start_date, end_date = all_dates[65], all_dates[-1]
 
+    run_id = f"demo-{uuid.uuid4().hex[:12]}"
+    regimes = {}
+    coverage = {}
     signals_rows = []
     factor_rows = []
     latest_scan_rows = []
@@ -129,23 +243,26 @@ def _compute_real_demo_artifacts(demo_codes: List[str]) -> Dict[str, int]:
     if all_dates[-1] not in eval_dates:
         eval_dates.append(all_dates[-1])
 
-    for d_str in eval_dates:
-        regime_info = get_market_regime_info(as_of_date=d_str, offline=True)
-        regime = regime_info[0] if isinstance(regime_info, tuple) else "bull"
+    for step, d_str in enumerate(eval_dates, start=1):
+        if step == 1 or step % 20 == 0:
+            print(f"[1/3] Historical scan · {step}/{len(eval_dates)} dates · {len(price_data)} symbols", flush=True)
+        regime, _ = get_market_regime_info(as_of_date=d_str, offline=True)
+        regimes[d_str] = regime
+        eligible = []
 
         # Record real technical factor snapshots for every demo symbol traded on d_str
         for code, full_df in price_data.items():
             sub = full_df[full_df["date"] <= d_str]
-            if len(sub) < 65 or str(sub.iloc[-1]["date"]) != d_str:
+            if len(sub) < MIN_SCAN_SESSIONS or str(sub.iloc[-1]["date"]) != d_str:
                 continue
             row_last = sub.iloc[-1]
             close_px = float(row_last["close"])
             if close_px <= 0:
                 continue
-            c20 = float(sub.iloc[-20]["close"]) if len(sub) >= 20 else close_px
-            rs_20 = round((close_px / c20 - 1.0) * 100.0, 2) if c20 > 0 else 0.0
-            c60 = float(sub.iloc[-60]["close"]) if len(sub) >= 60 else close_px
-            rs_60 = round((close_px / c60 - 1.0) * 100.0, 2) if c60 > 0 else 0.0
+            eligible.append(code)
+            rs_20 = round((close_px / float(sub.iloc[-21]["close"]) - 1.0) * 100.0, 2)
+            rs_60 = (round((close_px / float(sub.iloc[-61]["close"]) - 1.0) * 100.0, 2)
+                     if len(sub) > 60 else None)
             pit_snap = PITFinancialService.resolve_pit_fundamentals(code, d_str, None)
             pit_fund_score = pit_snap.get("fundamental_score") if pit_snap else None
             factor_rows.append((
@@ -165,13 +282,18 @@ def _compute_real_demo_artifacts(demo_codes: List[str]) -> Dict[str, int]:
             ))
 
         # Run the authoritative production signal scanner offline with statutory PIT filtering
+        coverage[d_str] = len(eligible)
+        if not eligible:
+            continue
         daily_sigs = scan_market(
             as_of_date=d_str,
-            stock_ids=list(price_data.keys()),
+            stock_ids=eligible,
             apply_risk_controls=False,
             ignore_regime=False,
             offline=True,
             pit_filter=True,
+            db_file=str(STRATEGY_DB_PATH),
+            stock_reference=(names, industries),
         )
 
         for sig in daily_sigs:
@@ -181,11 +303,13 @@ def _compute_real_demo_artifacts(demo_codes: List[str]) -> Dict[str, int]:
                 continue
             sub = price_data[code]
             sub = sub[sub["date"] <= d_str]
-            if sub.empty:
-                continue
+            if sub.empty or sub.iloc[-1]["date"] != d_str:
+                raise DemoError(f"Signal without a traded session for {code} on {d_str}")
             row_last = sub.iloc[-1]
             detail = sig.get("signal_details") or {}
             close_px = float(sig.get("entry_price") or detail.get("close") or row_last["close"] or 0.0)
+            if not math.isclose(close_px, float(row_last["close"]), abs_tol=0.005):
+                raise DemoError(f"Signal price does not match the frozen bar for {code} on {d_str}")
             atr_val = float(sig.get("atr_at_entry") or detail.get("atr_at_entry") or row_last.get("atr") or 0.0)
             if close_px <= 0 or atr_val <= 0:
                 continue
@@ -201,9 +325,8 @@ def _compute_real_demo_artifacts(demo_codes: List[str]) -> Dict[str, int]:
             if direction == 0:
                 continue
 
-            sec = sm.lookup(code)
-            ind = sec.sector if sec and sec.sector else str(sig.get("industry") or "")
-            name = sec.name if sec and sec.name else code
+            ind = industries[code]
+            name = names[code]
             atr_pct = sig.get("atr_percentile") or detail.get("atr_percentile") or row_last.get("atr_percentile")
             stop_mult = _backtest_stop_multiplier(period, regime, atr_pct)
             stop_px = round(close_px - direction * stop_mult * atr_val, 2)
@@ -246,7 +369,9 @@ def _compute_real_demo_artifacts(demo_codes: List[str]) -> Dict[str, int]:
                     "confidence": rec["confidence"],
                     "confidence_effective": conf_eff,
                     "direction": "SHORT" if direction == -1 else "LONG",
-                    "short": direction,
+                    "short": direction if period == "short" else 0,
+                    "mid": direction if period == "mid" else 0,
+                    "long": direction if period == "long" else 0,
                     "entry_price": close_px,
                     "supertrend_dir": detail.get("supertrend_dir"),
                     "ml_enhanced": int(bool(detail.get("ml_enhanced", False))),
@@ -264,15 +389,33 @@ def _compute_real_demo_artifacts(demo_codes: List[str]) -> Dict[str, int]:
         intrabar_policy="sl_first",
         enable_circuit_breaker=True,
     )
-    bt_res = run_backtest(cfg, signals_df, price_data) if not signals_df.empty else None
+    if signals_df.empty:
+        raise DemoError("The bundled scanner produced no signals.")
+    print(f"[2/3] T+1 backtest · {len(signals_df)} signals", flush=True)
+    bt_res = run_backtest(cfg, signals_df, price_data, regime_at_date=regimes)
+    decisions = bt_res.decisions
+    if len(decisions) != len(signals_rows) or len(signal_lookup) != len(signals_rows):
+        raise DemoError("Expected one decision per symbol and signal date.")
+    entries = {(d["stock_id"], d["signal_date"], d["entry_date"]) for d in decisions
+               if d["reason"] == "entered"}
+    if entries != {(t.stock_id, t.signal_date, t.entry_date) for t in bt_res.trades}:
+        raise DemoError("The decision history and executed trades disagree.")
+    curve = bt_res.equity_curve
+    if curve.empty or not curve["total_equity"].gt(0).all() or not curve["date"].is_unique:
+        raise DemoError("The engine returned an invalid daily equity curve.")
+    difference = round((curve.iloc[-1]["total_equity"] - cfg.initial_capital) * 100)
+    if difference != sum(round(t.pnl_net * 100) for t in bt_res.trades):
+        raise DemoError("Closed net P&L does not reconcile to the final engine equity.")
+    for trade in bt_res.trades:
+        gross = (trade.exit_price - trade.entry_price) * trade.shares * trade.direction
+        if round(gross * 100) - round(trade.costs * 100) != round(trade.pnl_net * 100):
+            raise DemoError("Trade charges do not reconcile to net P&L.")
 
+    print(f"[3/3] Saving {len(bt_res.trades)} exits and {len(curve)} daily observations", flush=True)
     # Persist real computed results into strategy.db
-    with db_session(str(STRAT_DB), commit_on_exit=True) as conn:
+    with db_session(str(STRATEGY_DB_PATH), commit_on_exit=True) as conn:
         for ddl in TABLE_SCHEMAS.values():
             conn.execute(ddl)
-        conn.execute("DELETE FROM factor_snapshots")
-        conn.execute("DELETE FROM trade_records")
-        conn.execute("DELETE FROM pipeline_runs")
 
         conn.executemany(
             """
@@ -284,21 +427,53 @@ def _compute_real_demo_artifacts(demo_codes: List[str]) -> Dict[str, int]:
             factor_rows,
         )
 
+        # Keep the run identity and the exact engine observations together.
+        # These tables exist only in this disposable historical database.
+        conn.execute("""
+            CREATE TABLE demo_equity (
+                run_id TEXT NOT NULL, date TEXT NOT NULL, cash REAL NOT NULL,
+                market_value REAL NOT NULL, total_equity REAL NOT NULL,
+                open_positions INTEGER NOT NULL, daily_return REAL NOT NULL,
+                scanned_symbols INTEGER,
+                PRIMARY KEY(run_id, date)
+            )
+        """)
+        conn.executemany("INSERT INTO demo_equity VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
+            (run_id, r.date, r.cash, r.market_value, r.total_equity, int(r.open_positions),
+             r.daily_return, coverage.get(r.date))
+            for r in curve.itertuples()
+        ])
+        conn.execute("""
+            CREATE TABLE demo_decisions (
+                run_id TEXT NOT NULL, signal_date TEXT NOT NULL,
+                stock_id TEXT NOT NULL, name TEXT NOT NULL, direction INTEGER NOT NULL,
+                period TEXT NOT NULL, close REAL NOT NULL, regime TEXT NOT NULL,
+                breaker_active INTEGER NOT NULL, sample_size INTEGER, win_rate REAL, trade_sharpe REAL,
+                reason TEXT NOT NULL, entry_date TEXT,
+                PRIMARY KEY(run_id, signal_date, stock_id)
+            )
+        """)
+        conn.executemany("INSERT INTO demo_decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+            (run_id, d["signal_date"], d["stock_id"], names[d["stock_id"]], d["direction"],
+             d["period"], signal_lookup[d["stock_id"], d["signal_date"]]["entry_price"], d["regime"],
+             int(d["breaker_active"]), d["sample_size"], d["win_rate"], d["trade_sharpe"],
+             d["reason"], d["entry_date"])
+            for d in decisions
+        ])
+        conn.execute("""
+            CREATE TABLE demo_fills (
+                trade_id INTEGER PRIMARY KEY REFERENCES trade_records(id), run_id TEXT NOT NULL,
+                signal_date TEXT NOT NULL, pnl_net REAL NOT NULL, costs REAL NOT NULL
+            )
+        """)
         n_trades = 0
-        if bt_res and bt_res.trades:
+        if bt_res.trades:
             for t in bt_res.trades:
-                sec = sm.lookup(t.stock_id)
-                t_name = sec.name if sec and sec.name else t.stock_id
-                t_ind = sec.sector if sec and sec.sector else ""
-                sig_date = str(getattr(t, "signal_date", "") or str(t.entry_date))[:10]
-                matched_sig = signal_lookup.get((t.stock_id, sig_date))
-                if matched_sig is None:
-                    # T+1 entry: find the most recent signal strictly prior to entry_date
-                    cands = [
-                        v for (sc, sd), v in signal_lookup.items()
-                        if sc == t.stock_id and sd <= str(t.entry_date)[:10]
-                    ]
-                    matched_sig = max(cands, key=lambda x: x["signal_date"]) if cands else {}
+                t_name = names[t.stock_id]
+                t_ind = industries[t.stock_id]
+                matched_sig = signal_lookup[(t.stock_id, t.signal_date)]
+                if t.signal_date >= t.entry_date or matched_sig["regime"] != t.regime_at_entry:
+                    raise DemoError("Backtest trade is inconsistent with its point-in-time signal.")
 
                 t_period = getattr(t, "period", None) or matched_sig.get("period", "short")
                 t_dir = int(getattr(t, "direction", matched_sig.get("direction", 1)) or 1)
@@ -307,9 +482,9 @@ def _compute_real_demo_artifacts(demo_codes: List[str]) -> Dict[str, int]:
                 t_conf_eff = matched_sig.get("confidence_effective")
                 t_atr = getattr(t, "atr", None) or matched_sig.get("atr")
                 t_stop_mult = matched_sig.get("stop_mult", 2.0)
-                t_regime = matched_sig.get("regime", "bull")
+                t_regime = t.regime_at_entry
 
-                conn.execute(
+                saved = conn.execute(
                     """
                     INSERT INTO trade_records
                     (date, stock_id, name, industry, fund_score, confidence, confidence_effective,
@@ -341,18 +516,11 @@ def _compute_real_demo_artifacts(demo_codes: List[str]) -> Dict[str, int]:
                         round(float(t.entry_price) * int(getattr(t, "shares", 0) or 0), 2),
                     ),
                 )
+                conn.execute("INSERT INTO demo_fills VALUES (?, ?, ?, ?, ?)",
+                             (saved.lastrowid, run_id, t.signal_date, t.pnl_net, t.costs))
                 n_trades += 1
 
-        # Compute authentic end-date market regime from TAIEX instead of hardcoding "bull"
-        demo_regime = "sideway"
-        try:
-            from taiwan_strategy.facade import get_market_regime_info
-            _reg, _ = get_market_regime_info(as_of_date=end_date, offline=True)
-            if _reg:
-                demo_regime = str(_reg)
-        except Exception:
-            demo_regime = "sideway"
-
+        demo_regime = regimes[end_date]
         now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         conn.execute(
             """
@@ -361,7 +529,7 @@ def _compute_real_demo_artifacts(demo_codes: List[str]) -> Dict[str, int]:
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                f"demo-{uuid.uuid4().hex[:8]}",
+                run_id,
                 end_date,
                 now_iso,
                 now_iso,
@@ -370,119 +538,215 @@ def _compute_real_demo_artifacts(demo_codes: List[str]) -> Dict[str, int]:
                 len(price_data),
                 demo_regime,
                 len(latest_scan_rows),
-                0,
-                100.0,
+                sum(d["signal_date"] == end_date and d["reason"] in {"bear_long", "circuit_breaker_long"}
+                    for d in decisions),
+                round(coverage[end_date] / len(price_data) * 100, 2),
             ),
         )
 
+    # SQLite's read-only WAL reader may create -shm/-wal sidecars. Seal the
+    # staged database in rollback-journal mode before hashing it. Only the
+    # disposable web copy needs concurrent writers.
+    with db_session(str(STRATEGY_DB_PATH), wal_mode=False) as conn:
+        if conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0].lower() != "delete":
+            raise DemoError("Could not seal the demo database for read-only inspection.")
+
     # Write daily scan cache CSV so GET /api/signals responds instantaneously offline
-    DAILY_SCAN_DIR.mkdir(parents=True, exist_ok=True)
+    daily_scan.mkdir(parents=True, exist_ok=True)
     ymd = end_date.replace("-", "")
     scan_cols = [
-        "stock_id", "fund_score", "confidence", "confidence_effective", "short",
+        "stock_id", "fund_score", "confidence", "confidence_effective", "direction", "short", "mid", "long",
         "entry_price", "supertrend_dir", "ml_enhanced", "tech_score",
         "valuation_position", "tech_reason",
     ]
     pd.DataFrame(latest_scan_rows, columns=scan_cols).to_csv(
-        DAILY_SCAN_DIR / f"daily_short_signals_{ymd}.csv",
+        daily_scan / f"daily_short_signals_{ymd}.csv",
         index=False,
         encoding="utf-8-sig",
     )
 
     # Write Walk-Forward Parquet inputs so GET /api/walkforward computes real IS/OOS windows
     if not signals_df.empty:
-        prices_pq_dir = WF_DIR / "prices"
+        prices_pq_dir = walkforward / "prices"
         prices_pq_dir.mkdir(parents=True, exist_ok=True)
-        signals_df.to_parquet(WF_DIR / "signals.parquet", index=False)
+        signals_df.to_parquet(walkforward / "signals.parquet", index=False)
         for code, pdf in price_data.items():
             cols = [c for c in ("date", "open", "high", "low", "close", "volume", "atr") if c in pdf.columns]
             pdf[cols].to_parquet(prices_pq_dir / f"{code}.parquet", index=False)
 
-    return {"signals": len(signals_rows), "trades": n_trades}
+    return {"signals": len(signals_rows), "trades": n_trades, "scan_date": end_date,
+            "run_id": run_id, "initial_capital": cfg.initial_capital}
 
 
-def seed_demo(dry_run: bool = False, bars_only: bool = False) -> dict:
-    if not SRC_DIR.is_dir():
-        raise FileNotFoundError(f"Demo snapshot directory missing: {SRC_DIR}")
-
-    files = sorted(SRC_DIR.glob("*.json"))
-    copied: List[str] = []
-    demo_codes: List[str] = []
-    if not dry_run:
-        DST_DIR.mkdir(parents=True, exist_ok=True)
-    for fp in files:
-        target = DST_DIR / fp.name
-        if not dry_run:
-            shutil.copy2(fp, target)
-        copied.append(fp.name)
-        code = fp.stem.split("_")[0]
-        if code.isalnum():
-            demo_codes.append(code)
-
-    if SRC_PRICE_DIR.is_dir():
-        if not dry_run:
-            DST_PRICE_DIR.mkdir(parents=True, exist_ok=True)
-        for csv_fp in sorted(SRC_PRICE_DIR.glob("*.csv")):
-            if not dry_run:
-                shutil.copy2(csv_fp, DST_PRICE_DIR / csv_fp.name)
-            copied.append(f"price_cache/{csv_fp.name}")
-
-    for src_name, dst_p in INST_DATA_FILES:
-        src_p = SRC_SNAP_DIR / src_name
-        if src_p.exists():
-            if not dry_run:
-                dst_p.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src_p, dst_p)
-            copied.append(str(dst_p.relative_to(REPO_ROOT)).replace("\\", "/"))
+def _prepare(root: Path, bars_only: bool) -> dict:
+    root.mkdir()  # Fresh staging only. Never open an existing account.
+    plan = stage_inputs(root, bars_only=bars_only)
 
     computed = {"signals": 0, "trades": 0}
-    if not dry_run and not bars_only:
-        computed = _compute_real_demo_artifacts(demo_codes)
+    if not bars_only:
+        # The legacy scanner reads both QUANT_HOME and paths relative to cwd.
+        # Initialize the modules in this fresh CLI process only after isolation.
+        from scripts.demo_runtime import demo_environment
 
-    as_of_date = None
-    dc_src = SRC_SNAP_DIR / "daily_chain_report.json"
-    if dc_src.is_file():
+        previous_cwd = Path.cwd()
+        env = demo_environment(root)
+        old_env = {key: os.environ.get(key) for key in env}
         try:
-            as_of_date = str(json.loads(dc_src.read_text(encoding="utf-8")).get("target_date") or "")[:10] or None
-        except Exception:
-            as_of_date = None
+            os.environ.update(env)
+            os.chdir(root)
+            symbols = [p.stem.split("_")[0] for p in sorted((root / "data/tw_cache").glob("*.json"))]
+            from core.logger import logger
+            previous_level = logger.level
+            try:
+                logger.setLevel(logging.WARNING)
+                computed = _compute_real_demo_artifacts(root, symbols)
+            finally:
+                logger.setLevel(previous_level)
+        finally:
+            os.chdir(previous_cwd)
+            for key, value in old_env.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
+    report = root / "data/daily_chain_report.json"
+    as_of = json.loads(report.read_text(encoding="utf-8")).get("target_date") if report.exists() else None
     meta = {
-        "mode": "FROZEN_HISTORICAL_DEMO_SNAPSHOT",
-        "as_of_date": as_of_date,
+        "format": FORMAT_VERSION,
+        "mode": MODE,
+        "bars_only": bars_only,
+        "as_of_date": as_of,
+        "scan_date": computed.get("scan_date"),
+        "initial_capital": computed.get("initial_capital"),
+        "run_id": computed.get("run_id"),
         "seeded_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": "examples/demo_snapshot/",
-        "files": copied,
+        "price_basis": "observed_traded_bars_no_inferred_dividends",
+        "files": list(plan),
         "computed_backtest_signals": computed["signals"],
         "computed_backtest_trades": computed["trades"],
-        "note": "Real frozen historical TWSE OHLCV bars + authentic engine-computed backtest/WFO outputs. Default unseeded boot remains strictly fail-closed.",
+        "manifest": _manifest(root),
+        "directories": _directories(root),
     }
-    if not dry_run:
-        MARKER_FILE.parent.mkdir(parents=True, exist_ok=True)
-        MARKER_FILE.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    (root / MARKER).write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return meta
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Seed or clean frozen historical demo snapshot for Nexus QuantOS")
-    parser.add_argument("--dry-run", action="store_true", help="List snapshot files without copying")
-    parser.add_argument("--bars-only", action="store_true", help="Copy OHLCV bars only without running demo backtest")
-    parser.add_argument("--clean", action="store_true", help="Remove seeded demo files and restore fail-closed empty state")
-    args = parser.parse_args()
+def seed_demo(dry_run: bool = False, bars_only: bool = False) -> dict:
+    _check_location()
+    if dry_run:
+        return {"files": list(_plan(bars_only))}
+    if DEMO_ROOT.exists():
+        meta = _verified_snapshot()
+        if meta.get("bars_only") != bars_only:
+            raise DemoError("An intact demo of a different type exists. Inspect --clean --dry-run first.")
+        return meta
+    DEMO_ROOT.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".seed-", dir=DEMO_ROOT.parent) as temp:
+        staged = Path(temp) / "snapshot"
+        meta = _prepare(staged, bars_only)
+        staged.rename(DEMO_ROOT)
+    return meta
 
-    if args.clean:
-        removed = clean_demo()
-        print(f"[CLEAN] Removed {len(removed)} demo item(s); repository restored to fail-closed cold-start state.")
+
+def _serve_session(host: str, port: int, run_server) -> int:
+    if not (REPO_ROOT / "frontend/dist/index.html").is_file():
+        raise DemoError("Build the dashboard first: cd frontend/app && npm ci && npm run build")
+    _check_location()
+    with tempfile.TemporaryDirectory(prefix="quantos-demo-") as temp:
+        session = Path(temp) / "session"
+        if DEMO_ROOT.exists():
+            meta = _verified_snapshot()
+            if meta.get("bars_only"):
+                raise DemoError("Bars-only snapshot cannot serve a full demo. Inspect --clean --dry-run.")
+            shutil.copytree(DEMO_ROOT, session)
+        else:
+            meta = _prepare(session, False)
+        from scripts.demo_runtime import demo_environment, stage_runtime
+        stage_runtime(session, web=True)
+        print(f"[DEMO] Isolated paper session. Snapshot {meta['as_of_date']}.", flush=True)
+        args = [sys.executable, str(session / "main.py"), "serve", "--host", host, "--port", str(port)]
+        env = {**os.environ, **demo_environment(session), "QUANTOS_DEMO_BIND": host}
+        return run_server(args, session, env)
+
+
+def serve_demo(host: str, port: int) -> int:
+    """Keep ownership until the isolated server has released its files."""
+    child = None
+    starting = False
+    stopped = False
+
+    def stop(signum, frame):
+        nonlocal stopped
+        if stopped:
+            return
+        stopped = True
+        if child is not None:
+            # POSIX starts the server in its own session. A Windows console
+            # already delivers Ctrl+C to both processes.
+            if os.name == "posix" or signum != signal.SIGINT:
+                child.terminate()
+        elif not starting:
+            raise KeyboardInterrupt
+
+    def run_server(args, session, env):
+        nonlocal child, starting
+        starting = True
+        with subprocess.Popen(args, cwd=session, env=env, start_new_session=os.name == "posix") as proc:
+            child = proc
+            if stopped:
+                child.terminate()
+            code = child.wait()
+            return 0 if stopped and code in (-signal.SIGTERM, -signal.SIGINT) else code
+
+    previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        return _serve_session(host, port, run_server)
+    except KeyboardInterrupt:
         return 0
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
-    meta = seed_demo(dry_run=args.dry_run, bars_only=args.bars_only)
-    prefix = "[DRY-RUN]" if args.dry_run else "[OK]"
-    extra = (
-        ""
-        if args.dry_run or args.bars_only
-        else f" | Computed {meta['computed_backtest_signals']} historical signals & {meta['computed_backtest_trades']} T+1 trades"
-    )
-    print(f"{prefix} Demo snapshot ({len(meta['files'])} files){extra}")
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Manage a separate, frozen QuantOS demo workspace")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--bars-only", action="store_true", help="Only stage bundled OHLCV prices")
+    mode.add_argument("--clean", action="store_true", help="Only remove an intact managed demo")
+    mode.add_argument("--serve", action="store_true", help="Start a disposable paper session")
+    parser.add_argument("--dry-run", action="store_true", help="List planned files, without writing")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8501)
+    args = parser.parse_args(argv)
+    try:
+        if not (args.clean or args.bars_only or args.dry_run):
+            from scripts.demo_runtime import offline_only
+            offline_only()
+        if args.serve:
+            if args.dry_run:
+                parser.error("Use --dry-run without --serve")
+            return serve_demo(args.host, args.port)
+        if args.clean:
+            files = clean_demo(dry_run=args.dry_run)
+            if not args.dry_run:
+                print(f"[CLEAN] Removed {len(files)} managed files from {DEMO_ROOT}")
+        else:
+            meta = seed_demo(dry_run=args.dry_run, bars_only=args.bars_only)
+            files = meta["files"]
+            if not args.dry_run:
+                print(f"[OK] {DEMO_ROOT} | {len(files)} inputs | "
+                      f"{meta['computed_backtest_signals']} signals, {meta['computed_backtest_trades']} trades")
+        if args.dry_run:
+            print(f"[DRY RUN] {DEMO_ROOT}")
+            if not args.clean and not args.bars_only:
+                print("  Generated: strategy.db, data/results/{daily_scan,walkforward}/, manifest")
+            for name in files:
+                print(f"  {name}")
+    except (ValueError, OSError) as exc:
+        print(f"[DEMO] {exc}", file=sys.stderr)
+        return 2
     return 0
 
 

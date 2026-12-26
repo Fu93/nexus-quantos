@@ -60,6 +60,7 @@ class TestFeatureBusNoSyntheticPrice:
         assert feats["_data_unavailable"] is True
         assert "data_router_ohlcv" in feats["_failed_engines"]
 
+    @pytest.mark.usefixtures("frozen_omni_market", "unavailable_realtime_feeds")
     def test_explicit_price_is_used_verbatim(self, monkeypatch):
         import core.data_router as dr
 
@@ -380,6 +381,7 @@ def _varied_returns(k):
     return [0.001 * (((i * (k + 3)) % 11) - 5) for i in range(30)]
 
 
+@pytest.mark.usefixtures("frozen_omni_market")
 class TestPipelineFailClosedInputs:
     def _pipe(self):
         from core.alpha_to_execution_pipeline import AlphaToExecutionPipeline
@@ -444,6 +446,7 @@ def _closes_series(base, n=31):
     return out
 
 
+@pytest.mark.usefixtures("frozen_omni_market")
 class TestPaperEndToEnd:
     """非 dry-run: risk_gate -> router(Paper) -> fills -> TCA -> 帳本持久化 -> 下一輪讀回。"""
 
@@ -738,6 +741,7 @@ class TestPreTradeRiskGateToxicityInvariants:
 
 
 
+@pytest.mark.usefixtures("frozen_omni_market")
 class TestMacroHedgingPipelineInvariants:
     """宏觀避險期貨委託生成與路由撮合閉環不變量 (Slice 3)"""
 
@@ -820,6 +824,8 @@ class TestP0DetoxAndMathematicalIntegrity:
         ]
         ledger_file.write_text(json.dumps(recs), encoding="utf-8")
         monkeypatch.setattr("core.portfolio_attribution.LEDGER_FILE", str(ledger_file))
+        # The fixture contains returns with no dates to match to a benchmark.
+        monkeypatch.setattr(PortfolioAttributionEngine, "_get_benchmark_date_map", lambda self: {})
         res = PortfolioAttributionEngine().calculate_risk_metrics()
         assert res["status"] == "success"
         # 驗證回撤必須接近 5.0%，絕不能是排序後的 9.75%
@@ -855,6 +861,7 @@ class TestP0DetoxAndMathematicalIntegrity:
             raise RuntimeError("Engine Crash")
         # 模擬戰情室 facade 崩潰
         monkeypatch.setattr("taiwan_strategy.facade.get_market_regime_info", _raise_error)
+        monkeypatch.setattr(market_router, "get_live_taiex", lambda: {})
         res = market_router._compute_overview()
         # 驗證不得虛假宣告為多頭
         regime_val = res["data"]["regime"]["regime"]
@@ -976,6 +983,10 @@ class TestWarRoomUsesFeatureBus:
         import core.omni_feature_bus as bus_mod
         from api.services.terminal_chip_service import TerminalChipService
 
+        monkeypatch.setattr(
+            TerminalChipService, "get_adr_parity_context",
+            staticmethod(lambda *args: {"available": False}),
+        )
         monkeypatch.setattr(
             bus_mod.OmniFeatureBus,
             "harvest_symbol_features",

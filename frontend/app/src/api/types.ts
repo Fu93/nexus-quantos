@@ -3,6 +3,12 @@
 // 後端統一包裝為 { status, data, meta? }
 // ============================================================
 
+import type { z } from 'zod';
+import type { HistoricalReviewSchema, WfWindowSchema, WalkforwardSchema } from './schemas';
+
+export type HistoricalReview = z.infer<typeof HistoricalReviewSchema>;
+export type HistoricalDecision = HistoricalReview['decisions'][number];
+
 export interface ApiEnvelope<T> {
   status: string;
   data: T;
@@ -12,8 +18,11 @@ export interface ApiEnvelope<T> {
 // ── /api/overview ──
 export interface OverviewData {
   regime: { regime: string };
-  exposure: number;
-  twse_close: number;
+  regime_symbol?: string | null;
+  exposure: number | null;
+  twse_close: number | null;
+  twse_date?: string | null;
+  twse_source?: string | null;
   // 即時報價不可用時為 null（後端不再以 0.0 假造成平盤）
   twse_change: number | null;
   twse_status?: string;
@@ -34,6 +43,12 @@ export interface ScheduleItem {
 
 // ── /api/terminal/chart/{code}?format=meta ──
 export interface ChartMetaResponse {
+  data_date?: string | null;
+  bars?: number | null;
+  comparison?: {
+    start: string; end: string; observations: number;
+    stock_pct: number; taiex_pct: number; excess_pp: number;
+  } | null;
   status: string;
   available: boolean;
   code: string;
@@ -166,6 +181,8 @@ export interface DataHealthComponent {
 
 export interface SnapshotMode {
   is_demo?: boolean | null;
+  scan_date?: string | null;
+  run_id?: string | null;
   mode?: string | null;
   as_of_date?: string | null;
   live_expected_tw_date?: string | null;
@@ -225,6 +242,11 @@ export interface HealthData {
 
 // ── /api/performance ──
 export interface EquityPoint {
+  open_positions?: number | null;
+  cash?: number | null;
+  market_value?: number | null;
+  total_equity?: number | null;
+  benchmark_close?: number | null;
   date: string;
   benchmark: number;
   strategy: number | null;
@@ -237,12 +259,21 @@ export interface PerfMetrics {
 }
 
 export interface PerformanceData {
+  review?: HistoricalReview;
+  basis?: 'backtest_mtm' | 'portfolio_mtm' | 'benchmark_only';
+  benchmark_valid?: boolean;
+  run_id?: string | null;
   equity_curve: EquityPoint[];
   metrics: PerfMetrics;
 }
 
 // ── /api/execution ──
 export interface ExecutionRecord {
+  costs?: number | null;
+  signal_date?: string | null;
+  quantity?: number | null;
+  pnl_net?: number | null;
+  run_id?: string | null;
   stock_id: string;
   date: string;
   exit_date?: string | null;
@@ -275,25 +306,8 @@ export interface PipelineRun {
 }
 
 // ── /api/walkforward ──
-export interface WfWindow {
-  window_id: number;
-  is_period: string;
-  oos_period: string;
-  is_return: string;
-  oos_return: string;
-  overfit_ratio: string;
-  status: string;
-}
-
-export interface WalkforwardData {
-  oos_avg_return: string;
-  oos_positive_ratio: string;
-  avg_overfit_ratio: number | null;
-  is_overfitted: boolean;
-  consistency_score: string;
-  recommendation: string;
-  windows: WfWindow[];
-}
+export type WfWindow = z.infer<typeof WfWindowSchema>;
+export type WalkforwardData = z.infer<typeof WalkforwardSchema>;
 
 // ── /api/factors ──
 export interface FeatureImportance {
@@ -333,7 +347,7 @@ export interface RollingPoint {
   date: string;
   win_rate_20t: number;
   sharpe_20t: number;
-  equity: number;
+  equity: number | null;
 }
 
 export interface StratHealthData {
@@ -353,6 +367,7 @@ export interface StratHealthData {
   consecutive_losses?: number | null;
   reasons?: string[];
   rolling_history?: RollingPoint[];
+  daily_equity?: { date: string; total_equity: number }[];
 }
 
 // ── /api/factor_exposure ──
@@ -370,9 +385,11 @@ export interface FactorExposureRow {
 
 // ── /api/realtime_market ──
 export interface RealtimeMarketData {
-  index: number;
-  change_pct: number;
-  volume_100m: number;
+  index: number | null;
+  change_pct: number | null;
+  volume_100m: number | null;
+  quote_date?: string | null;
+  stale?: boolean;
 }
 
 // ── /api/task/status ──
@@ -464,6 +481,7 @@ export interface MarketSpecItem {
 }
 
 export interface FrictionQuoteData {
+  impact_assumptions?: { adv_shares: number; daily_vol: number } | null;
   market: string;
   currency: string;
   notional: number;
@@ -523,6 +541,11 @@ export interface HrpComparisonData {
 }
 
 export interface PortfolioOptimizeResponse {
+  herfindahl_index?: number | null;
+  effective_n?: number | null;
+  sample_start?: string | null;
+  sample_end?: string | null;
+  overlapping_bars?: number | null;
   status: string;
   objective: string;
   solver?: string | null;

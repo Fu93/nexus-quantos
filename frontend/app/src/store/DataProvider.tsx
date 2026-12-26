@@ -22,6 +22,7 @@ import type {
   FactorsData,
   HealthData,
   OverviewData,
+  RealtimeMarketData,
   PerformanceData,
   PipelineRun,
   ScheduleItem,
@@ -42,6 +43,7 @@ export interface DataState {
   execStats: ExecStatsData | null;
   pipelineRuns: PipelineRun[] | null;
   walkforward: WalkforwardData | null;
+  sliceErrors: Partial<Record<LazySliceKey, boolean>>;
   factors: FactorsData | null;
   stratHealth: StratHealthData | null;
   factorExposure: FactorExposureRow[] | null;
@@ -64,6 +66,7 @@ const EMPTY: DataState = {
   execStats: null,
   pipelineRuns: null,
   walkforward: null,
+  sliceErrors: {},
   factors: null,
   stratHealth: null,
   factorExposure: null,
@@ -82,7 +85,7 @@ export type LazySliceKey = 'walkforward' | 'factorExposure' | 'execStats' | 'sch
 interface DataContextValue {
   data: DataState;
   refresh: () => Promise<RefreshResult>;
-  ensureSlice: (key: LazySliceKey) => void;
+  ensureSlice: (key: LazySliceKey, force?: boolean) => void;
 }
 
 const DataContext = createContext<DataContextValue>({
@@ -107,13 +110,16 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
   // 分層懶載入：高成本研究/排程端點（150s WFO、PowerShell schedules、factor_exposure、exec_stats）
   // 僅在進入對應分頁時按需抓取，避免首頁冷啟動 14 併發風暴。
-  const ensureSlice = useCallback((key: LazySliceKey) => {
+  const ensureSlice = useCallback((key: LazySliceKey, force = false) => {
     const now = Date.now();
     if (sliceInFlightRef.current[key]) return;
     const lastTs = sliceFetchedAtRef.current[key] ?? 0;
-    if (now - lastTs < SLICE_TTL_MS) return;
+    if (!force && now - lastTs < SLICE_TTL_MS) return;
 
     sliceInFlightRef.current[key] = true;
+    setData((prev) => prev.sliceErrors[key]
+      ? { ...prev, sliceErrors: { ...prev.sliceErrors, [key]: false } }
+      : prev);
     const loader =
       key === 'walkforward'
         ? api.walkforward()
@@ -126,13 +132,14 @@ export function DataProvider({ children }: { children: ReactNode }) {
     Promise.resolve(loader)
       .then((res) => {
         if (!mounted.current) return;
+        if (res == null) throw new Error("Slice unavailable");
         sliceFetchedAtRef.current[key] = Date.now();
-        if (res != null) {
-          setData((prev) => ({ ...prev, [key]: res }));
-        }
+        setData((prev) => ({ ...prev, [key]: res, sliceErrors: { ...prev.sliceErrors, [key]: false } }));
       })
       .catch(() => {
-        // 保留既有狀態，不中斷介面
+        if (mounted.current) {
+          setData((prev) => ({ ...prev, sliceErrors: { ...prev.sliceErrors, [key]: true } }));
+        }
       })
       .finally(() => {
         sliceInFlightRef.current[key] = false;
@@ -351,27 +358,25 @@ export function useTrustState(): {
   }, [data.health, data.factors, data.failedEndpoints, isEn]);
 }
 
-/** 即時大盤輪詢（60 秒），回傳 { data, loading } */
-export function useRealtimeMarket(): { data: RealtimeMarketValue | null } {
-  const [value, setValue] = useState<RealtimeMarketValue | null>(null);
+/** Undefined while the first request is pending, null after a failed request. */
+export function useRealtimeMarket(enabled = true) {
+  const [value, setValue] = useState<RealtimeMarketData | null>();
   useEffect(() => {
+    setValue(undefined);
+    if (!enabled) return;
     let mounted = true;
+    let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
-      const d = await api.realtimeMarket();
-      if (mounted && d) setValue({ index: d.index, changePct: d.change_pct, volumeBillion: d.volume_100m });
+      const next = await api.realtimeMarket().catch(() => null);
+      if (!mounted) return;
+      setValue(next);
+      timer = setTimeout(poll, 60_000);
     };
-    poll();
-    const timer = setInterval(poll, 60_000);
+    void poll();
     return () => {
       mounted = false;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
-  }, []);
-  return { data: value };
-}
-
-export interface RealtimeMarketValue {
-  index: number;
-  changePct: number;
-  volumeBillion: number;
+  }, [enabled]);
+  return { data: enabled ? value : undefined };
 }

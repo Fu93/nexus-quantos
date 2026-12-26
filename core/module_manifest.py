@@ -5,7 +5,7 @@ core/module_manifest.py
 Nexus QuantOS — 全模組生命週期清冊與職責矩陣 (Module Manifest & Tier Taxonomy)
 ========================================================================================
 職責：
-  將全庫 144 個核心量化模組（含 core/oms/ 子模組）進行明確時態與作戰分層，打破孤島效應，
+  將核心量化模組（含 core/oms/ 子模組）依照執行時機與職責分層，
   杜絕「假死碼」與「靜默孤兒」，並作為 CI 自動化架構迴歸測試的單一事實來源 (SSOT)。
 
 四大時態層級 (Tiers)：
@@ -113,6 +113,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "module_manifest",
         "data_loader",
         "data_provider",
+        "portfolio_history",
         "db_helper",
         "logger",
         "config",
@@ -161,6 +162,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "empirical_tracker",
         "chart_data_service",
         "chart_engine",
+        "chart_observations",
         "hedge_engine",
         "cross_asset_orchestrator",
         "cross_market_arbitrage_engine",

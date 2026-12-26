@@ -42,7 +42,8 @@ _ml_conf_enabled = bool(FEATURE_FLAGS.get("use_ml_confidence", False))
 # 載入 Meta-Learner (元學習器) 融合權重
 import numpy as np
 import json
-from core.db_helper import get_db_connection
+from core.db_helper import db_session
+from core.market_time import market_today
 
 
 def _finite_float_or_none(value):
@@ -219,6 +220,23 @@ def _valuation_from_snapshot(snapshot: Optional[Dict]) -> Tuple[Optional[str], O
     return "mid", val_detail
 
 
+MIN_SCAN_SESSIONS = 60
+
+
+def _session_factors(db_file, as_of_date: str) -> dict[str, dict]:
+    import sqlite3
+
+    if not Path(db_file).is_file():
+        return {}
+    try:
+        with db_session(db_file, readonly=True, row_factory=True) as conn:
+            rows = conn.execute("SELECT * FROM factor_snapshots WHERE date=?", (as_of_date,))
+            return {row["stock_id"]: dict(row) for row in rows}
+    except (sqlite3.Error, IndexError) as exc:
+        logger.warning("[scan_market] No factor snapshot for %s (%s)", as_of_date, type(exc).__name__)
+        return {}
+
+
 def scan_market(
     as_of_date: Optional[str] = None,
     stock_ids: Optional[List[str]] = None,
@@ -227,6 +245,7 @@ def scan_market(
     offline: bool = False,
     db_file: Optional[str] = None,
     pit_filter: bool = True,
+    stock_reference: Optional[Tuple[Dict[str, str], Dict[str, str]]] = None,
 ) -> List[Dict[str, Any]]:
 
     """
@@ -246,8 +265,9 @@ def scan_market(
     Returns:
         選股結果字典列表
     """
+    today = market_today().isoformat()
     if as_of_date is None:
-        as_of_date = datetime.now().strftime("%Y-%m-%d")
+        as_of_date = today
 
     # 在非交易日（週末、假日）呼叫時，自動退回到最近交易日
     # 這樣在週末就能看當週五的最新尚未退市訊號
@@ -260,12 +280,26 @@ def scan_market(
 
     # 讀取因子衰退反饋動態權重乘數（嚴格傳入 as_of_date 避免歷史回測偷看未來實盤紀錄）
     from taiwan_strategy.risk.decay_monitor import calculate_model_decay_multipliers
-    decay_mults = calculate_model_decay_multipliers(db_file, as_of_date=as_of_date if offline else None)
+    historical = offline or as_of_date < today
+    decay_mults = calculate_model_decay_multipliers(db_file, as_of_date=as_of_date if historical else None)
+    # Undated learned weights cannot be placed on a historical timeline.
+    allow_xgb = _ml_conf_enabled and _xgb_loaded and (
+        not historical or xgb_alpha_model.available_for_session(as_of_date)
+    )
+    stacking = None if historical else meta_learner_weights
 
     from core.data_loader import get_twse_stock_list, get_price_cached
     from core.indicators import calc_indicators
     from .ml.dataset_builder import build_features_for_date
-    name_map, industry_map = get_twse_stock_list()
+    # Frozen runs carry their own classifications. Do not touch the live list
+    # (or its all-"other" fallback) when a point-in-time list was supplied.
+    if stock_reference is not None:
+        name_map, industry_map = stock_reference
+        missing = set(stock_ids or ()) - (name_map.keys() & industry_map.keys())
+        if missing:
+            raise ValueError(f"Missing security reference: {sorted(missing)}")
+    else:
+        name_map, industry_map = get_twse_stock_list()
 
     # 大盤環境判讀
     regime = "bull"
@@ -285,38 +319,9 @@ def scan_market(
             as_of_date=as_of_date,
         )
 
-    # 載入當日真實因子快照 (factor_snapshots DB, PIT-safe)
-    if not hasattr(scan_market, "_factor_db_cache"):
-        scan_market._factor_db_cache = {}
-        if offline:
-            try:
-                import sqlite3
-                _conn = get_db_connection(str(STRATEGY_DB_PATH))
-                _conn.row_factory = sqlite3.Row
-                for _r in _conn.execute("SELECT * FROM factor_snapshots"):
-                    d = _r["date"]
-                    if d not in scan_market._factor_db_cache:
-                        scan_market._factor_db_cache[d] = {}
-                    scan_market._factor_db_cache[d][_r["stock_id"]] = dict(_r)
-                _conn.close()
-            except Exception:
-                pass
-
-    _factor_snapshot_map = {}
-    if offline:
-        _factor_snapshot_map = scan_market._factor_db_cache.get(as_of_date, {})
-    else:
-        try:
-            import sqlite3
-            _conn = get_db_connection(str(STRATEGY_DB_PATH))
-            _conn.row_factory = sqlite3.Row
-            for _r in _conn.execute(
-                "SELECT * FROM factor_snapshots WHERE date=?", (as_of_date,)
-            ):
-                _factor_snapshot_map[_r["stock_id"]] = dict(_r)
-            _conn.close()
-        except Exception:
-            _factor_snapshot_map = {}
+    # Read only this run and session. A process-wide cache used to mix
+    # separate databases, and a missing table could leave a handle open.
+    _factor_snapshot_map = _session_factors(db_file or STRATEGY_DB_PATH, as_of_date)
 
     results = []
     candidates = []
@@ -338,10 +343,9 @@ def scan_market(
             if offline:
                 scan_market._indicator_cache[sid] = df_price
 
-        IPO_OBSERVATION_DAYS = 60
         idx = df_price["date"].searchsorted(as_of_date, side="right")
         df_price = df_price.iloc[:idx]
-        if len(df_price) < IPO_OBSERVATION_DAYS:
+        if len(df_price) < MIN_SCAN_SESSIONS:
             continue
             
         # 資料原子性閘門 (Data Atomicity Gate)
@@ -531,7 +535,7 @@ def scan_market(
         # 僅對有觸發任何短/中/長線買賣訊號的股票，才進行機器學習信心預測，大幅節省 95% 無訊號個股的推理開銷
         if short_sig != 0 or mid_sig != 0 or long_sig != 0:
             # 機器學習阿爾法引擎 (ML Alpha Engine) 介入
-            if _ml_loaded and _ml_conf_enabled:
+            if _ml_loaded and _ml_conf_enabled and not historical:
                 try:
                     real_snapshot = cand.get("pit_snapshot")
                     if not real_snapshot:
@@ -593,7 +597,9 @@ def scan_market(
 
             # XGBoost 回歸預測器介入 (Alpha Engine)
             xgb_conf = None
-            if _xgb_loaded and _ml_conf_enabled:
+            if historical and _ml_conf_enabled and _xgb_loaded and not allow_xgb:
+                sig["xgb_unavailable_reason"] = "MODEL_NOT_AVAILABLE_AT_SESSION"
+            if allow_xgb:
                 try:
                     real_snapshot = cand.get("pit_snapshot") or {}
                     feats = build_features_for_date(sid, as_of_date, df_price, real_snapshot)
@@ -611,11 +617,11 @@ def scan_market(
                     sig["lgbm_confidence"] = conf
                     sig["lz_prediction"] = lz_pred
 
-                    if meta_learner_weights and meta_learner_weights.get("model_type") == "logistic_regression" and lz_pred is not None:
-                        w_lgb = meta_learner_weights.get("lgbm_weight", 0.0) * decay_mults.get("lgbm", 1.0)
-                        w_xgb = meta_learner_weights.get("xgb_weight", 0.0) * decay_mults.get("xgb", 1.0)
-                        w_lz = meta_learner_weights.get("lz_weight", 0.0) * decay_mults.get("lz", 1.0)
-                        intercept = meta_learner_weights.get("intercept", 0.0)
+                    if stacking and stacking.get("model_type") == "logistic_regression" and lz_pred is not None:
+                        w_lgb = stacking.get("lgbm_weight", 0.0) * decay_mults.get("lgbm", 1.0)
+                        w_xgb = stacking.get("xgb_weight", 0.0) * decay_mults.get("xgb", 1.0)
+                        w_lz = stacking.get("lz_weight", 0.0) * decay_mults.get("lz", 1.0)
+                        intercept = stacking.get("intercept", 0.0)
                         
                         # Logistic regression logit
                         # [B5 hygiene] 尺度契約：conf(0-100) / xgb_conf(0-100) / lz_pred(-6..8) 與
@@ -635,7 +641,7 @@ def scan_market(
                         conf = round(conf * 0.5 + xgb_conf * 0.5, 1)
                         sig["conf_effective"] = conf
                         sig["conf"] = conf
-                        if meta_learner_weights and lz_pred is None:
+                        if stacking and lz_pred is None:
                             sig["meta_learner_unavailable_reason"] = "LORENTZIAN_UNAVAILABLE"
                 except Exception as xe:
                     logger.error(f"[XGB Predict] {sid} 預測失敗: {xe}")
@@ -708,7 +714,7 @@ def scan_market(
             "reasons": sig.get("fund_reasons", fund_reasons),
             "as_of_date": as_of_date,
             "signal_details": sig,
-            "xgb_confidence": float(sig.get("xgb_confidence", 0.0) or 0.0),
+            "xgb_confidence": _finite_float_or_none(sig.get("xgb_confidence")),
             # 缺值保留 None（AUDIT A-12 同類原則）：不以 0.0 冒充「中性預測」。
             "lorentzian_pred": sig.get("lorentzian_pred"),
             "lz_boost": sig.get("lz_boost", ""),
@@ -855,19 +861,25 @@ def get_market_regime_info(as_of_date: Optional[str] = None, offline: bool = Fal
     from core.data_loader import get_price_cached
     # 優先使用真正的加權指數 (TAIEX)；若無資料才退回 0050 ETF 作為股價代理，
     # 避免戰情室把 0050 的價格(約100元)誤當成加權指數(約4萬點)顯示。
-    taiex_df = get_price_cached("TAIEX", offline=offline)
-    if as_of_date:
-        try:
-            cutoff = pd.Timestamp(as_of_date)
-            taiex_df = taiex_df[pd.to_datetime(taiex_df["date"]) <= cutoff].copy()
-        except Exception:
-            pass
-    if taiex_df is None or taiex_df.empty:
-        taiex_df = get_price_cached("0050", offline=offline)
-    if taiex_df is None or taiex_df.empty:
-        return "caution", {"reason": "無法取得加權指數/0050 歷史數據"}
-
-    return detect_market_regime(taiex_df)
+    cutoff = pd.Timestamp(as_of_date) if as_of_date else None
+    for symbol in ("TAIEX", "0050"):
+        prices = get_price_cached(symbol, offline=offline)
+        if prices is None or prices.empty:
+            continue
+        if cutoff is not None:
+            if "date" not in prices:
+                continue
+            dates = pd.to_datetime(prices["date"], errors="coerce")
+            prices = prices.loc[dates <= cutoff].copy()
+        if not prices.empty:
+            regime, details = detect_market_regime(prices)
+            # A regime may use 0050. Its prices and averages are never TAIEX points.
+            last = pd.to_datetime(prices["date"], errors="coerce").max() if "date" in prices else None
+            return regime, {
+                **details, "source_symbol": symbol, "source_rows": len(prices),
+                "source_date": last.date().isoformat() if pd.notna(last) else None,
+            }
+    return "caution", {"reason": "無法取得加權指數/0050 歷史數據"}
 
 
 def run_omni_master_cycle(

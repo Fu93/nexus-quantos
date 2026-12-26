@@ -248,15 +248,16 @@ def _find_or_generate_interactive_html(
     return None
 
 
-def _inspect_chart_dimensions(png_path: Path) -> tuple:
+def _inspect_chart(png_path: Path) -> tuple:
     try:
         from PIL import Image
 
         with Image.open(png_path) as im:
-            return int(im.size[0]), int(im.size[1])
+            info = json.loads(im.info.get("QuantOS", "{}"))
+            return int(im.size[0]), int(im.size[1]), info
     except Exception as exc:
         logger.debug("[chart] 無法讀取 %s 尺寸: %s", png_path.name, exc)
-        return None, None
+        return None, None, {}
 
 
 @router.get("/api/terminal/chart/{code}")
@@ -313,7 +314,7 @@ async def get_terminal_chart_route(
         html_path = REPO_ROOT / "reports" / "charts" / f"{target}_{today_ymd}_{clamped_days}d{lang_tag}_interactive.html"
         if not html_path.exists():
             html_path = await asyncio.to_thread(_find_or_generate_interactive_html, target, clamped_days, dark, False, norm_lang) or html_path
-        w, h = await asyncio.to_thread(_inspect_chart_dimensions, chart_path)
+        w, h, observations = await asyncio.to_thread(_inspect_chart, chart_path)
         mtime_iso = datetime.fromtimestamp(chart_path.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
         dark_q = "true" if dark else "false"
         return JSONResponse(
@@ -331,6 +332,10 @@ async def get_terminal_chart_route(
                 "html_available": bool(html_path.exists()),
                 "html_size_bytes": int(html_path.stat().st_size) if html_path.exists() else 0,
                 "generated_at": mtime_iso,
+                "data_date": observations.get("data_date"),
+                "bars": observations.get("bars"),
+                "comparison": observations.get("comparison"),
+                "trade_plan": observations.get("trade_plan"),
                 "png_url": f"/api/terminal/chart/{target}?days={clamped_days}&dark={dark_q}&lang={norm_lang}&format=png",
                 "html_url": f"/api/terminal/chart/{target}?days={clamped_days}&dark={dark_q}&lang={norm_lang}&format=html",
             }
@@ -343,13 +348,13 @@ async def get_terminal_chart_route(
 
 
 @router.get("/api/terminal/chart_data/{code}")
-def get_terminal_chart_data_route(code: str, days: int = 260):
+def get_terminal_chart_data_route(code: str, days: int = 260, include_plan: bool = True):
     """提供標的高精度結構化量化圖表資料封包 (含日/週K、指標、SMC缺口、AVWAP軌道、執行計畫)"""
     try:
         from core.chart_data_service import ChartDataService
         alias = resolve_terminal_alias(code)
         target = alias.code if alias is not None else code
-        data = ChartDataService.get_symbol_chart_data(target, days=days)
+        data = ChartDataService.get_symbol_chart_data(target, days=days, include_plan=include_plan)
         if not data:
             raise HTTPException(status_code=404, detail=f"標的 {code} 查無量化圖表資料")
         return JSONResponse(content=data)
@@ -402,7 +407,7 @@ def get_terminal_footprint_route(code: str, bars: int = 15, imbalance_ratio: flo
         from core.footprint_engine import FootprintClusterEngine
 
         clean_code = code.replace('.TWO', '').replace('.TW', '').strip()
-        chart_data = ChartDataService.get_symbol_chart_data(clean_code, days=45)
+        chart_data = ChartDataService.get_symbol_chart_data(clean_code, days=45, include_plan=False)
         candles = []
         if chart_data and "daily" in chart_data and "candles" in chart_data["daily"]:
             candles = chart_data["daily"]["candles"]

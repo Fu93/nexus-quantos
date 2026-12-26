@@ -21,7 +21,10 @@ v5.0 核心：將回測從"單筆訊號加總"升級為"組合層級回測"。
 - 單股倉位控制、產業集中度控制
 """
 
-from dataclasses import dataclass
+from bisect import bisect_left, bisect_right
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from decimal import Decimal, ROUND_HALF_UP
 import numpy as np
 import pandas as pd
 from datetime import datetime, timedelta
@@ -249,6 +252,26 @@ class Position:
     locked_margin: float = 0.0        # 融券放空鎖定之保證金 (NTD)
     _open_fee: float = 0.0            # 建倉已扣之手續費與賣稅 (NTD，供 pnl_net 完整對帳)
     regime_at_entry: str = ""         # 進場時之大盤體制 (bull/sideway/bear)
+    signal_date: str = ""
+
+
+_CENT = Decimal("0.01")
+
+
+def _cash_amount(value: float, *rates: float) -> float:
+    """Post each charge once, in cents, using the decimal rates supplied.
+
+    Dynamic impact already changes the price. Only explicit costs (including
+    any fixed slippage charged in cash) belong in the net P&L deduction.
+    """
+    amount = Decimal(str(value))
+    if rates:
+        amount *= sum(Decimal(str(rate)) for rate in rates)
+    return float(amount.quantize(_CENT, rounding=ROUND_HALF_UP))
+
+
+def _pro_rata(amount: float, quantity: int, total: int) -> float:
+    return float((Decimal(str(amount)) * quantity / total).quantize(_CENT, rounding=ROUND_HALF_UP))
 
 
 class Portfolio:
@@ -307,19 +330,20 @@ class Portfolio:
             pos.current_value = abs(pos.current_value) if pos.direction == 1 else -abs(pos.current_value)
         self.positions.append(pos)
         if pos.direction == 1:
-            buy_fee = pos.entry_value * self.config.buy_fee
+            buy_fee = _cash_amount(pos.entry_value, self.config.buy_fee)
             pos._open_fee = buy_fee
             pos.locked_margin = 0.0
             self.cash -= pos.entry_value + buy_fee
         else:
             from core.trading_constants import sell_tax_rate
             short_rate = getattr(self.config, "short_margin_rate", 0.90)
-            short_margin = pos.entry_value * short_rate
+            short_margin = _cash_amount(pos.entry_value, short_rate)
             _stax = sell_tax_rate(code=pos.stock_id) if self.config.sell_tax == 0.003 else self.config.sell_tax
-            sell_cost = pos.entry_value * (self.config.sell_fee + _stax)
+            sell_cost = _cash_amount(pos.entry_value, self.config.sell_fee, _stax)
             pos.locked_margin = short_margin
             pos._open_fee = sell_cost
             self.cash -= short_margin + sell_cost
+        self.cash = _cash_amount(self.cash)
         self.industry_exposure[pos.industry] = (
             self.industry_exposure.get(pos.industry, 0) + pos.current_value
         )
@@ -333,7 +357,7 @@ class Portfolio:
         slippage_applied: bool = False,
     ):
         """移除倉位（出場）—— 避免雙重扣滑價，並將建倉手續費/稅納入 pnl_net 以確保 sum(pnl_net) == Δequity"""
-        exit_value = pos.shares * exit_price
+        exit_value = _cash_amount(pos.shares * exit_price)
         extra_slip = 0.0 if slippage_applied else self.config.slippage
         open_fee = getattr(pos, "_open_fee", 0.0)
         if pos.direction == 1:
@@ -341,21 +365,23 @@ class Portfolio:
             _stax = sell_tax_rate(code=pos.stock_id) if self.config.sell_tax == 0.003 else self.config.sell_tax
             # 做多：賣出收回 exit_value，淨損益 = (exit - entry) - 進場費 - 出場費稅
             pnl = exit_value - pos.entry_value
-            fee = exit_value * (self.config.sell_fee + _stax + extra_slip)
+            fee = _cash_amount(exit_value, self.config.sell_fee, _stax, extra_slip)
             pnl_net = pnl - open_fee - fee
             self.cash += exit_value - fee
         else:
             # 做空：歸還鎖定保證金 + 價差 (entry - exit) - 回補費，淨損益扣除進場賣費稅與回補費
             pnl = pos.entry_value - exit_value
-            fee = exit_value * (self.config.buy_fee + extra_slip)
+            fee = _cash_amount(exit_value, self.config.buy_fee, extra_slip)
             pnl_net = pnl - open_fee - fee
             self.cash += pos.locked_margin + pnl - fee
 
+        pnl_net = _cash_amount(pnl_net)
+        self.cash = _cash_amount(self.cash)
         self.positions.remove(pos)
         self.industry_exposure[pos.industry] = (
             self.industry_exposure.get(pos.industry, 0) - pos.current_value
         )
-        return pnl_net, pnl_net / pos.entry_value if pos.entry_value > 0 else 0, open_fee + fee
+        return pnl_net, pnl_net / pos.entry_value if pos.entry_value > 0 else 0, _cash_amount(open_fee + fee)
 
     def update_market_values(self, current_prices: Dict[str, float]):
         """更新持倉市價（只更新 current_value，不動 entry_value）"""
@@ -607,8 +633,9 @@ class Trade:
     exit_reason: str
     hold_days: int
     regime_at_entry: str = ""
-    costs: float = 0.0          # 本筆交易摩擦成本（手續費+證交稅+固定/動態滑價，NTD）
+    costs: float = 0.0          # 進出場實扣費稅及未含於價格的固定滑價 (NTD)
     slippage_pct: float = 0.0   # 本筆交易進出場動態滑價比例合計（小數）
+    signal_date: str = ""
 
 
 @dataclass
@@ -619,12 +646,87 @@ class BacktestResult:
     trades: List[Trade]
     metrics: Dict
     open_positions: int
+    decisions: List[Dict] = field(default_factory=list)
+
+
+def _ordered_signals(signals: pd.DataFrame) -> pd.DataFrame:
+    """Explicit priority when multiple orders compete for the same cash/slots.
+
+    Prefer higher effective confidence, falling back to raw confidence. Break
+    ties with symbol and then the remaining decision fields. No input row
+    order, pandas string storage or future market data can choose a winner.
+    """
+    rows = signals.reset_index(drop=True).copy()
+    rows["signal_date"] = rows["signal_date"].astype(str).str[:10]
+    rank = pd.DataFrame({"date": rows["signal_date"]})
+    raw = pd.to_numeric(rows.get("confidence", pd.Series(index=rows.index, dtype=float)), errors="coerce")
+    effective = pd.to_numeric(rows.get("confidence_effective", raw), errors="coerce")
+    rank["priority"] = -effective.fillna(raw)
+    for col in ("stock_id", "period", "direction", "industry", "confidence", "entry_price",
+                "stop_price", "atr", "stop_mult"):
+        if col in rows:
+            rank[col] = rows[col].astype("string")
+    order = rank.sort_values(list(rank.columns), kind="stable", na_position="last").index
+    return rows.loc[order].reset_index(drop=True)
+
+
+def _prior_liquidity(history: pd.DataFrame) -> tuple[float, bool]:
+    """ADV and shock from completed bars only. The most recent bar is known."""
+    bars = history.tail(20)
+    if bars.empty:
+        return 0.0, False
+    volumes = _extract_volume(bars)
+    avg_volume = volumes.mean()
+    shock = avg_volume > 0 and volumes.iloc[-1] < LIQUIDITY_SHOCK_VOLUME_RATIO * avg_volume
+    return float((bars["close"] * volumes).mean()), bool(shock)
+
+
+class _DailyBars:
+    """Index quotes once. Liquidity is computed only through the requested cutoff."""
+
+    def __init__(self, frame: pd.DataFrame):
+        dates = pd.to_datetime(frame["date"]).dt.strftime("%Y-%m-%d")
+        if dates.isna().any() or dates.duplicated().any():
+            raise ValueError("Missing or duplicate daily quote date")
+        self.frame = frame.assign(date=dates).sort_values("date", kind="stable")
+        self.dates = self.frame["date"].tolist()
+        cols = [c for c in ("date", "open", "high", "low", "max", "min", "close", "volume")
+                if c in self.frame]
+        self.rows = dict(zip(self.dates, self.frame[cols].to_dict("records")))
+        self._liquidity: dict[int, tuple[float, bool]] = {}
+
+    def liquidity(self, day: str, *, include_close: bool) -> tuple[float, bool]:
+        end = bisect_right(self.dates, day) if include_close else bisect_left(self.dates, day)
+        if end not in self._liquidity:
+            history = self.frame.iloc[max(0, end - 20):end]
+            self._liquidity[end] = _prior_liquidity(history)
+        return self._liquidity[end]
+
+    def holding_sessions(self, entry: str, exit_day: str) -> int:
+        return bisect_right(self.dates, exit_day) - bisect_right(self.dates, entry)
+
+
+class BacktestPrices(Mapping[str, pd.DataFrame]):
+    """A run-local snapshot shared by grid candidates. No portfolio state is shared."""
+
+    def __init__(self, frames: Mapping[str, pd.DataFrame]):
+        self.bars = {sid: _DailyBars(frame) for sid, frame in frames.items() if "date" in frame}
+        self.calendar = sorted({d for series in self.bars.values() for d in series.dates})
+
+    def __getitem__(self, sid):
+        return self.bars[sid].frame
+
+    def __iter__(self):
+        return iter(self.bars)
+
+    def __len__(self):
+        return len(self.bars)
 
 
 def run_backtest(
     config: BacktestConfig,
     signals_df: pd.DataFrame,
-    price_data: Dict[str, pd.DataFrame],
+    price_data: Mapping[str, pd.DataFrame],
     regime_at_date: Optional[Dict[str, str]] = None,
 ) -> BacktestResult:
     """
@@ -645,6 +747,7 @@ def run_backtest(
     portfolio = Portfolio(config)
     trades: List[Trade] = []
     pending_entries: List[Dict] = []
+    decisions: List[Dict] = []
     # [DEBUG] 進場拒絕原因計數（診斷用，診斷完畢後移除）
     import collections
     _DBG_REJECT.clear()
@@ -660,62 +763,33 @@ def run_backtest(
             open_positions=0,
         )
 
-    # 統一價格資料的 date 欄為 "YYYY-MM-DD" 字串，與 signal_date 一致，
-    # 避免「字串 vs Timestamp」型別混合造成比較錯誤（如 '>' not supported）。
-    # 僅取代 date 欄，其餘價格欄位不變；以 .assign() 產生副本，不污染呼叫端資料。
-    price_data = {
-        sid: df.assign(date=pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d"))
-        for sid, df in price_data.items()
-        if "date" in df.columns
-    }
+    book = price_data if isinstance(price_data, BacktestPrices) else BacktestPrices(price_data)
+    by_day = collections.defaultdict(list)
+    for signal in _ordered_signals(signals_df).to_dict("records"):
+        by_day[signal["signal_date"]].append(signal)
 
-    # 防禦性時態正規化：強制 price_data 與 signals_df 的日期統一為 "YYYY-MM-DD" 字串格式，
-    # 杜絕 Timestamp 與 str 跨型別比對失真導致訊號被全數靜默丟棄 (Empty Daily Signals)
-    if not signals_df.empty and "signal_date" in signals_df.columns:
-        signals_df["signal_date"] = signals_df["signal_date"].astype(str).str[:10]
-
-    for sid, pdf in price_data.items():
-        if not pdf.empty and "date" in pdf.columns:
-            if not isinstance(pdf["date"].iloc[0], str):
-                pdf["date"] = pd.to_datetime(pdf["date"]).dt.strftime("%Y-%m-%d")
-
-    signals_df = signals_df.sort_values("signal_date").reset_index(drop=True)
-    if config.start_date:
-        signals_df = signals_df[signals_df["signal_date"] >= config.start_date].copy()
-    if config.end_date:
-        signals_df = signals_df[signals_df["signal_date"] <= config.end_date].copy()
-
-    all_dates_set = set()
-    for pdf in price_data.values():
-        all_dates_set.update(pdf["date"].tolist())
-    all_dates = sorted(list(all_dates_set))
-    if config.start_date:
-        all_dates = [d for d in all_dates if d >= config.start_date]
-    if config.end_date:
-        all_dates = [d for d in all_dates if d <= config.end_date]
-
+    all_dates = [day for day in book.calendar
+                 if (not config.start_date or day >= config.start_date)
+                 and (not config.end_date or day <= config.end_date)]
     for current_date in all_dates:
-        daily_signals = signals_df[signals_df["signal_date"] == current_date]
+        daily_signals = by_day.get(current_date, ())
         # 1. 處理前一日掛單的 T+1 進場（僅使用截至 current_date 的報價，避免前視偏差）
         if config.entry_mode in ("T1_open", "T1_open_slippage", "T1_pullback_limit"):
             remaining_pending = []
             for pending in pending_entries:
                 stock_id = pending["stock_id"]
                 _DBG_DIR[pending["direction"]] += 1
-                if stock_id not in price_data:
+                if stock_id not in book:
                     _DBG_REJECT["no_price_data"] += 1
                     remaining_pending.append(pending)
                     continue
-                pdf = price_data[stock_id]
-                # 取「訊號日之後、且不晚於今日」的第一個交易日為進場日；
-                # 若尚未到可進場日（如停牌），保留掛單待下一個交易日，避免用未來報價進場
-                next_day_rows = pdf[
-                    (pdf["date"] > pending["signal_date"]) & (pdf["date"] <= current_date)
-                ]
-                if next_day_rows.empty:
+                # The union calendar visits every session. If this name is
+                # suspended the order remains pending until its first later bar.
+                series = book.bars[stock_id]
+                next_row = series.rows.get(current_date)
+                if next_row is None or current_date <= pending["signal_date"]:
                     remaining_pending.append(pending)
                     continue
-                next_row = next_day_rows.iloc[0]
 
                 # ── T1 限價拉回撮合 (微觀結構排隊佇列與穿價撮合引擎) ──────────
                 if config.entry_mode == "T1_pullback_limit":
@@ -734,7 +808,7 @@ def run_backtest(
                         if hit:
                             entry_price = limit_price
                         else:
-                            _DBG_REJECT["pullback_not_hit"] += 1
+                            _record_rejection(pending, "pullback_not_hit")
                             continue
                     elif mode == "conservative":
                         # 嚴格實質穿價 (Discrete Tick Penetration Only)
@@ -754,12 +828,13 @@ def run_backtest(
                             if res.fill_status == "STOPPED_OUT_INTRADAY":
                                 pending["_intraday_stop_out"] = True
                         else:
-                            _DBG_REJECT["pullback_not_penetrated"] += 1
+                            _record_rejection(pending, "pullback_not_penetrated")
                             continue
                     else:
                         # 預設：微觀結構排隊佇列消耗模型 (Queue Depletion Model)
                         from core.limit_fill_engine import LimitFillEngine
-                        hist_20d = pdf[pdf["date"] <= pending["signal_date"]].tail(20)
+                        end = bisect_right(series.dates, pending["signal_date"])
+                        hist_20d = series.frame.iloc[max(0, end - 20):end]
                         adv_20_sh = float(_extract_volume(hist_20d).mean()) if not hist_20d.empty else 0.0
                         res = LimitFillEngine.evaluate_queue_depletion_fill(
                             limit_price=limit_price,
@@ -780,21 +855,22 @@ def run_backtest(
                             if res.fill_status == "STOPPED_OUT_INTRADAY":
                                 pending["_intraday_stop_out"] = True
                         else:
-                            _DBG_REJECT["queue_not_depleted"] += 1
+                            _record_rejection(pending, "queue_not_depleted")
                             continue
                 else:
-                    entry_price = float(next_row["open"])
+                    try:
+                        entry_price = float(next_row.get("open"))
+                    except (TypeError, ValueError):
+                        _record_rejection(pending, "bad_entry_price")
+                        continue
                 # ─────────────────────────────────────────────────────────────
 
-                # 計算 20日均量與流動性枯竭狀態供動態滑價使用（與 T_close 進場路徑一致）
-                hist_20d = pdf[pdf["date"] <= pending["signal_date"]].tail(20)
-                if not hist_20d.empty:
-                    pending["avg_turnover_20d"] = (hist_20d["close"] * _extract_volume(hist_20d)).mean()
-                    next_day_row = pdf[pdf["date"] == next_row["date"]]
-                    if not next_day_row.empty:
-                        curr_vol = float(_extract_volume(next_day_row).iloc[0])
-                        avg_vol = float(_extract_volume(hist_20d).mean())
-                        pending["is_liquidity_shock"] = (avg_vol > 0 and curr_vol < 0.5 * avg_vol)
+                # At the open only the signal day's completed bars are known.
+                # A pullback may inspect intraday range/volume for its fill model,
+                # but never use the final daily volume to reprice the opening fill.
+                pending["avg_turnover_20d"], pending["is_liquidity_shock"] = series.liquidity(
+                    pending["signal_date"], include_close=True
+                )
 
                 if config.entry_mode == "T1_open_slippage":
                     _dir_slip = 1 if int(pending.get("direction", 1)) >= 0 else -1
@@ -822,8 +898,9 @@ def run_backtest(
                         pnl_net=round(_pnl_net, 2),
                         exit_reason="進場當根停損 (STOPPED_OUT_INTRADAY)",
                         hold_days=0,
+                        signal_date=_new_pos.signal_date,
                         regime_at_entry=_new_pos.regime_at_entry,
-                        costs=round(_new_pos.entry_friction + _exit_fee, 2),
+                        costs=_exit_fee,
                         slippage_pct=round(_new_pos.entry_slippage_pct, 4),
                     ))
             pending_entries = remaining_pending
@@ -834,40 +911,50 @@ def run_backtest(
         #   - "global"（生產原狀）：所有週期共用「全交易流」單一狀態，觸發則全域壓抑。
         #   - "per_period"（研究，Step I 評估）：各週期用自己的已平倉交易算各自狀態——
         #     short 維持嚴格保護，mid/long 不被 short 衰減誤傷，且各自保有自己的衰減防護。
-        _CB_PERIODS = ("short", "mid", "long")
-        try:
+        periods = ("short", "mid", "long")
+        # An unavailable monitor must not silently turn an enabled gate off.
+        if config.enable_circuit_breaker and daily_signals:
             from taiwan_strategy.risk.decay_monitor import DecayMonitor
+            monitor = DecayMonitor()
             if config.cb_mode == "per_period":
-                cb_active = {}
-                for _p in _CB_PERIODS:
-                    _pt = [t for t in trades if getattr(t, "period", "short") == _p]
-                    _st = DecayMonitor().evaluate_circuit_breaker(_pt)
-                    cb_active[_p] = config.enable_circuit_breaker and bool(_st.get("is_triggered", False))
+                states = {
+                    period: monitor.evaluate_circuit_breaker([t for t in trades if t.period == period])
+                    for period in periods
+                }
             else:
-                decay_status = DecayMonitor().evaluate_circuit_breaker(trades)
-                _trig = config.enable_circuit_breaker and bool(decay_status.get("is_triggered", False))
-                cb_active = {_p: _trig for _p in _CB_PERIODS}
-        except Exception:
-            cb_active = {_p: False for _p in _CB_PERIODS}
+                state = monitor.evaluate_circuit_breaker(trades)
+                states = dict.fromkeys(periods, state)
+        else:
+            states = dict.fromkeys(periods, {"is_triggered": False})
 
         # 2. 處理當日訊號 → 進場或掛單
         curr_regime = regime_at_date.get(current_date, "bull") if regime_at_date else "bull"
-        # [Step I] 多方壓抑依 cb_active[sig_period] 判定：每週期只看自己週期的 CB 狀態。
-        #   取代 Step H 的「單一全域狀態 + midlong_cb_exempt 豁免」（後者已定案 -72,828
-        #   有害，docs/StepH）。global 模式下所有週期同真同假，== 生產原狀。
-        for _, sig in daily_signals.iterrows():
+        # Record the first binding gate and the actual state of both gates.
+        # A pending order carries its own decision until a fill or rejection.
+        for sig in daily_signals:
             sig_dir = int(sig.get("direction", 1))
             sig_period = sig.get("period", "mid")
-            if sig_dir > 0 and cb_active.get(sig_period, cb_active.get("short", False)):
-                _DBG_SKIP["circuit_breaker_long"] += 1
-                continue
-            if curr_regime == "bear" and sig_dir > 0:
-                _DBG_SKIP["bear_long"] += 1
-                continue
-
             stock_id = sig["stock_id"]
-            if stock_id not in price_data:
-                _DBG_SKIP["no_price_data"] += 1
+            state = states.get(sig_period, states["short"])
+            if not isinstance(state["is_triggered"], (bool, np.bool_)):
+                raise ValueError("Invalid circuit breaker state")
+            decision = {
+                "signal_date": current_date, "stock_id": stock_id, "direction": sig_dir,
+                "period": sig_period, "regime": curr_regime,
+                "breaker_active": bool(state["is_triggered"]),
+                "sample_size": state.get("sample_size"),
+                "win_rate": state.get("win_rate"), "trade_sharpe": state.get("sharpe"),
+                "reason": "no_next_bar", "entry_date": None,
+            }
+            decisions.append(decision)
+            if sig_dir > 0 and decision["breaker_active"]:
+                decision["reason"] = "circuit_breaker_long"
+            elif curr_regime == "bear" and sig_dir > 0:
+                decision["reason"] = "bear_long"
+            elif stock_id not in book:
+                decision["reason"] = "no_price_data"
+            if decision["reason"] != "no_next_bar":
+                _DBG_SKIP[decision["reason"]] += 1
                 continue
 
             # 套用 override 參數優化（若存在）
@@ -883,6 +970,7 @@ def run_backtest(
             )
 
             entry_info = {
+                "_decision": decision,
                 "stock_id": stock_id,
                 "signal_date": current_date,
                 "period": sig.get("period", "mid"),
@@ -909,22 +997,15 @@ def run_backtest(
                     "entry_mode='T_close' 為診斷模式: 以訊號當根 K 棒收盤價成交, "
                     "屬 unfillable fill (訊號本身即用該根收盤價算出)。"
                     "此結果僅供對照, 不可作為策略績效。")
-                pdf = price_data[stock_id]
-                day_rows = pdf[pdf["date"] == current_date]
-                if day_rows.empty:
+                series = book.bars[stock_id]
+                row = series.rows.get(current_date)
+                if row is None:
+                    _record_rejection(entry_info, "no_price_data")
                     continue
-                
-                # 計算 20日均量與流動性枯竭狀態供滑價計算
-                hist_20d = pdf[pdf["date"] <= current_date].tail(20)
-                if not hist_20d.empty:
-                    entry_info["avg_turnover_20d"] = (hist_20d["close"] * _extract_volume(hist_20d)).mean()
-                    curr_vol = float(_extract_volume(day_rows.iloc[0]))
-                    avg_vol = _extract_volume(hist_20d).mean()
-                    entry_info["is_liquidity_shock"] = (curr_vol < 0.5 * avg_vol)
-
-                # 2026-10-10 (bugfix): 不在此 float() —— close=0/None/NaN 時
-                # 在此炸會中斷整輪；改傳原始值，由 _execute_entry 集中校驗拒單。
-                entry_price = day_rows.iloc[0]["close"]
+                entry_info["avg_turnover_20d"], entry_info["is_liquidity_shock"] = series.liquidity(
+                    current_date, include_close=True
+                )
+                entry_price = row["close"]
                 _execute_entry(portfolio, entry_info, entry_price, current_date, trades)
             else:
                 pending_entries.append(entry_info)
@@ -933,91 +1014,50 @@ def run_backtest(
         positions_copy = list(portfolio.positions)
         for pos in positions_copy:
             stock_id = pos.stock_id
-            if stock_id not in price_data:
+            if stock_id not in book:
                 continue
-            pdf = price_data[stock_id]
-            if config.entry_mode != "T_close":
-                # 開盤或盤中限價進場：進場當日必須接受日內最低/最高價即時穿倉止損檢驗 (No Intrabar Stop Loss Immunity)
-                future_prices = pdf[pdf["date"] >= pos.entry_date]
-            else:
-                # 收盤價進場：進場時該根 K 棒已結束，由次日開始檢驗出場
-                future_prices = pdf[pdf["date"] > pos.entry_date]
-            if future_prices.empty:
-                # 退市與暫停交易處理：無未來價格時強制平倉 (嚴格以 <= current_date 截斷防範未來價格洩漏)
-                if current_date > pos.entry_date and pdf["date"].max() <= current_date:
-                    valid_pdf = pdf[pdf["date"] <= current_date]
-                    last_valid_price = float(valid_pdf.iloc[-1]["close"]) if not valid_pdf.empty else pos.entry_price
-# 強制平倉 (保留最後收盤價，並給予 10% 流動性折價懲罰)
-                    # 2026-09-30: 此價也進入 remove_position 的現金結算,
-                    #   必須是合法檔位 (折價方向: 多頭向下 / 空頭向上)。
-                    _forced = (last_valid_price * 0.9 if pos.direction == 1
-                               else last_valid_price * 1.1)
-                    exit_price = (_tick_align_stop(_forced, pos.entry_price,
-                                                   pos.direction)
-                                  if _forced > 0 else round(_forced, 2))
-                    exit_date = current_date
-                    pnl_net, pnl_pct, exit_fee = portfolio.remove_position(pos, exit_price, exit_date, "強制平倉 (退市/無報價)")
-                    trades.append(Trade(
-                        stock_id=stock_id,
-                        entry_date=pos.entry_date,
-                        entry_price=pos.entry_price,
-                        exit_date=exit_date,
-                        exit_price=exit_price,
-                        shares=pos.shares,
-                        direction=pos.direction,
-                        period=pos.period,
-                        industry=pos.industry,
-                        pnl_pct=round(pnl_pct * 100, 2),
-                        pnl_net=round(pnl_net, 2),
-                        exit_reason="強制平倉 (退市/無報價)",
-                        hold_days=len(pdf[(pdf["date"] > pos.entry_date) & (pdf["date"] <= exit_date)]),
-                        regime_at_entry="",
-                        costs=round(pos.entry_friction + exit_fee, 2),
-                        slippage_pct=round(pos.entry_slippage_pct, 4),
-                    ))
+            series = book.bars[stock_id]
+            row = series.rows.get(current_date)
+            # An opening fill is exposed to the entry bar. A diagnostic
+            # closing fill is exposed from the next traded session. Absence
+            # of a quote cannot trigger an invented or future-informed exit.
+            if row is None or (config.entry_mode == "T_close" and current_date == pos.entry_date):
                 continue
-
             exit_price, exit_date, exit_reason = _check_exit(
-                pos, future_prices, config, portfolio, trades, current_date=current_date
+                pos, row, config, portfolio, trades, current_date=current_date
             )
             if exit_price is not None:
                 # [P0-003修復] 初始化 slippage=0.0，防止在 avg_turnover<=0 路徑下
                 # 第 662 行 pos.entry_slippage_pct + slippage 引發 UnboundLocalError。
                 slippage = 0.0
-                # 動態滑價 (賣出)
-                hist_20d = pdf[pdf["date"] <= exit_date].tail(20)
-                if not hist_20d.empty:
-                    avg_turnover = (hist_20d["close"] * _extract_volume(hist_20d)).mean()
-                    curr_vol = float(_extract_volume(hist_20d.iloc[-1]))
-                    avg_vol = _extract_volume(hist_20d).mean()
-                    is_shock = (curr_vol < 0.5 * avg_vol)
-                    
-                    if avg_turnover > 0:
-                        order_value = pos.shares * exit_price
-                        slippage = calc_market_impact_slippage(
-                            order_value, avg_turnover, config.slippage, is_liquidity_shock=is_shock
-                        )
-                        # 賣出時價格向下，空單回補價格向上
-                        _raw_exit = (exit_price * (1 - slippage)
-                                     if pos.direction == 1
-                                     else exit_price * (1 + slippage))
-                        # 2026-09-30: 出場成交價必須吸附法定檔位。
-                        #   滑價是乘法調整, 結果必然落在檔位之外; 而這個
-                        #   exit_price 直接決定 remove_position 的現金結算
-                        #   與 trade_records 記錄, 等於用一個交易所不接受的
-                        #   價格完成一筆真實的資金移動。
-                        #   方向: 賣出向下取 (floor, 不高估賣出所得),
-                        #   空單回補向上取 (ceil, 不低估回補成本)。
-                        exit_price = _tick_align_stop(_raw_exit,
-                                                      pos.entry_price,
-                                                      pos.direction) \
-                            if _raw_exit > 0 else round(_raw_exit, 2)
+                # Use the same ex-ante impact model for gap and intraday exits.
+                avg_turnover, is_shock = series.liquidity(exit_date, include_close=False)
+                if avg_turnover > 0:
+                    order_value = pos.shares * exit_price
+                    slippage = calc_market_impact_slippage(
+                        order_value, avg_turnover, config.slippage, is_liquidity_shock=is_shock
+                    )
+                    # 賣出時價格向下，空單回補價格向上
+                    _raw_exit = (exit_price * (1 - slippage)
+                                 if pos.direction == 1
+                                 else exit_price * (1 + slippage))
+                    # 2026-09-30: 出場成交價必須吸附法定檔位。
+                    #   滑價是乘法調整, 結果必然落在檔位之外; 而這個
+                    #   exit_price 直接決定 remove_position 的現金結算
+                    #   與 trade_records 記錄, 等於用一個交易所不接受的
+                    #   價格完成一筆真實的資金移動。
+                    #   方向: 賣出向下取 (floor, 不高估賣出所得),
+                    #   空單回補向上取 (ceil, 不低估回補成本)。
+                    exit_price = _tick_align_stop(_raw_exit,
+                                                  pos.entry_price,
+                                                  pos.direction) \
+                        if _raw_exit > 0 else round(_raw_exit, 2)
 
                 pnl_net, pnl_pct, exit_fee = portfolio.remove_position(
                     pos, exit_price, exit_date, exit_reason,
                     slippage_applied=(slippage > 0),
                 )
-                hold_days = len(pdf[(pdf["date"] > pos.entry_date) & (pdf["date"] <= exit_date)])
+                hold_days = series.holding_sessions(pos.entry_date, exit_date)
                 trades.append(Trade(
                     stock_id=stock_id,
                     entry_date=pos.entry_date,
@@ -1032,23 +1072,23 @@ def run_backtest(
                     pnl_net=round(pnl_net, 2),
                     exit_reason=exit_reason,
                     hold_days=hold_days,
-                    regime_at_entry="",
-                    costs=round(pos.entry_friction + exit_fee, 2),
+                    signal_date=pos.signal_date,
+                    regime_at_entry=pos.regime_at_entry,
+                    costs=exit_fee,
                     slippage_pct=round(pos.entry_slippage_pct + slippage, 4),
                 ))
 
         # 4. 更新當日權益曲線
         current_prices = {}
         for pos in portfolio.positions:
-            if pos.stock_id in price_data:
-                pdf = price_data[pos.stock_id]
-                day_rows = pdf[pdf["date"] == current_date]
-                if not day_rows.empty:
-                    current_prices[pos.stock_id] = float(day_rows.iloc[0]["close"])
+            if pos.stock_id in book:
+                row = book.bars[pos.stock_id].rows.get(current_date)
+                if row is not None:
+                    current_prices[pos.stock_id] = float(row["close"])
 
         portfolio.update_market_values(current_prices)
         prev_equity = portfolio.equity_curve[-1]["total_equity"] if portfolio.equity_curve else config.initial_capital
-        curr_equity = portfolio.total_equity
+        curr_equity = _cash_amount(portfolio.total_equity)
         daily_return = (curr_equity - prev_equity) / prev_equity if prev_equity > 0 else 0
 
         portfolio.equity_curve.append({
@@ -1060,41 +1100,21 @@ def run_backtest(
             "open_positions": len(portfolio.positions),
         })
 
-    # 5. 處理剩餘的 T+1 進場掛單（迴圈結束後，僅限於回測期間內有效日期執行，嚴禁穿越至未來）
-    last_date = all_dates[-1] if all_dates else (config.end_date or "9999-12-31")
-    if pending_entries:
-        for pending in pending_entries:
-            stock_id = pending["stock_id"]
-            if stock_id not in price_data:
-                continue
-            pdf = price_data[stock_id]
-            next_day_rows = pdf[(pdf["date"] > pending["signal_date"]) & (pdf["date"] <= last_date)]
-            if next_day_rows.empty:
-                continue
-            next_row = next_day_rows.iloc[0]
-            entry_price = float(next_row["open"])
-
-            # 計算 20日均量供動態滑價使用（與 T_close 進場路徑一致）
-            hist_20d = pdf[pdf["date"] <= pending["signal_date"]].tail(20)
-            if not hist_20d.empty:
-                pending["avg_turnover_20d"] = (hist_20d["close"] * _extract_volume(hist_20d)).mean()
-
-            if config.entry_mode == "T1_open_slippage":
-                _dir_slip = 1 if int(pending.get("direction", 1)) >= 0 else -1
-                entry_price *= (1 + _dir_slip * config.slippage)
-            _execute_entry(portfolio, pending, entry_price, next_row["date"], trades)
-        pending_entries.clear()
+    # The daily loop has already processed every eligible bar. Expire
+    # unfilled orders here instead of opening them again at a different price.
+    last_date = all_dates[-1] if all_dates else config.end_date
+    pending_entries.clear()
 
     # 6. 收尾：強制出場所有剩餘持倉（以回測窗口內最後一日報價結算，杜絕前視偏差）
     for pos in list(portfolio.positions):
         stock_id = pos.stock_id
-        if stock_id not in price_data:
+        if stock_id not in book:
             continue
-        pdf = price_data[stock_id]
-        valid_rows = pdf[pdf["date"] <= last_date]
-        if valid_rows.empty:
-            continue
-        last_row = valid_rows.iloc[-1]
+        series = book.bars[stock_id]
+        end = bisect_right(series.dates, last_date)
+        if not end:
+            raise ValueError(f"No settlement mark for {stock_id}")
+        last_row = series.rows[series.dates[end - 1]]
         # 2026-09-30: 收盤價理論上已是合法檔位 (資料源保證), 但仍統一吸附
         #   以確保「收盤價未對齊」的資料源不會污染帳務與 trade_records。
         _last_close = float(last_row["close"])
@@ -1117,9 +1137,10 @@ def run_backtest(
             pnl_pct=round(pnl_pct * 100, 2),
             pnl_net=round(pnl_net, 2),
             exit_reason="回測結束強制出場",
-            hold_days=len(pdf[(pdf["date"] > pos.entry_date) & (pdf["date"] <= last_date)]),
-            regime_at_entry="",
-            costs=round(pos.entry_friction + exit_fee, 2),
+            hold_days=series.holding_sessions(pos.entry_date, last_date),
+            signal_date=pos.signal_date,
+            regime_at_entry=pos.regime_at_entry,
+            costs=exit_fee,
             slippage_pct=round(pos.entry_slippage_pct, 4),
         ))
 
@@ -1152,7 +1173,8 @@ def run_backtest(
         equity_curve=equity_df,
         trades=trades,
         metrics=base_metrics,
-        open_positions=0,
+        open_positions=len(portfolio.positions),
+        decisions=decisions,
     )
 
 
@@ -1178,6 +1200,12 @@ def _lookup_max_hold_days(period: str, regime: str = "", direction: int = 1) -> 
         return 45
 
 
+def _record_rejection(info: Dict, reason: str) -> None:
+    _DBG_REJECT[reason] += 1
+    if "_decision" in info:
+        info["_decision"]["reason"] = reason
+
+
 def _execute_entry(
     portfolio: Portfolio,
     entry_info: Dict,
@@ -1194,12 +1222,12 @@ def _execute_entry(
         if not _math.isfinite(entry_price) or entry_price <= 0:
             raise ValueError(f"bad entry_price {entry_price!r}")
     except (TypeError, ValueError):
-        _DBG_REJECT["bad_entry_price"] += 1
+        _record_rejection(entry_info, "bad_entry_price")
         return
     # 避免重複開倉同檔股票，降低風險集中度
     for pos in portfolio.positions:
         if pos.stock_id == entry_info["stock_id"]:
-            _DBG_REJECT["dup_stock"] += 1
+            _record_rejection(entry_info, "dup_stock")
             return
 
     atr = entry_info.get("atr", 0)
@@ -1230,7 +1258,7 @@ def _execute_entry(
         stop_distance_pct = 0.05
 
     if stop_distance_pct <= 0:
-        _DBG_REJECT["bad_stop"] += 1
+        _record_rejection(entry_info, "bad_stop")
         return
 
     # 動態部位規模計算 (Dynamic Position Sizing)
@@ -1268,12 +1296,12 @@ def _execute_entry(
     if 0.0 < fill_ratio < 1.0:
         _scaled = int(shares * fill_ratio)
         if _scaled <= 0:
-            _DBG_REJECT["partial_fill_below_1_share"] += 1
+            _record_rejection(entry_info, "partial_fill_below_1_share")
             return
         shares = _scaled
 
     if shares <= 0:
-        _DBG_REJECT["shares_zero"] += 1
+        _record_rejection(entry_info, "shares_zero")
         return
 
     # 動態市場衝擊滑價 (Market Impact Slippage)
@@ -1301,14 +1329,14 @@ def _execute_entry(
     #   正確做法: 先吸附再檢查上限, 確保上限檢查與實際建倉用同一個價格。
     entry_price = _tick_align_tp(entry_price, entry_price, direction)
     if entry_price <= 0:
-        _DBG_REJECT["bad_entry_price"] += 1
+        _record_rejection(entry_info, "bad_entry_price")
         return
 
     max_pos_val = portfolio.total_equity * portfolio.config.max_position_pct
     if shares * entry_price > max_pos_val:
         shares = int(max_pos_val / entry_price)
     if shares <= 0 or not portfolio.can_add_position(industry, shares * entry_price):
-        _DBG_REJECT["position_cap"] += 1
+        _record_rejection(entry_info, "position_cap")
         return
 
     if direction == 1:
@@ -1316,6 +1344,7 @@ def _execute_entry(
         if buy_cost > portfolio.cash:
             shares = int(portfolio.cash / (entry_price * (1 + portfolio.config.buy_fee)))
             if shares <= 0:
+                _record_rejection(entry_info, "insufficient_cash")
                 return
     else:
         short_rate = getattr(portfolio.config, "short_margin_rate", 0.90)
@@ -1323,6 +1352,7 @@ def _execute_entry(
         if margin_required > portfolio.cash:
             shares = int(portfolio.cash / (entry_price * (short_rate + portfolio.config.sell_fee + portfolio.config.sell_tax)))
             if shares <= 0:
+                _record_rejection(entry_info, "insufficient_cash")
                 return
 
     # 停利目標解耦 (Decouple TP from stop_mult to keep profit targets realistic)
@@ -1398,6 +1428,7 @@ def _execute_entry(
             else (portfolio.config.sell_fee + portfolio.config.sell_tax + entry_slippage)
         ), 2),
         entry_slippage_pct=entry_slippage,
+        signal_date=str(entry_info.get("signal_date", "")),
         regime_at_entry=str(entry_info.get("regime", "") or ""),
     )
     # 記錄進場前一日收盤價（T 日收盤）供進場當日漲跌停判別（避免以 T+1 開盤價錯位判別跌停）
@@ -1409,11 +1440,13 @@ def _execute_entry(
     pos._prev_close = _ref_prev_close_f if _ref_prev_close_f > 0 else entry_price
     pos._entry_mode = str(getattr(portfolio.config, "entry_mode", "T1_open"))
     portfolio.add_position(pos)
+    if "_decision" in entry_info:
+        entry_info["_decision"].update(reason="entered", entry_date=entry_date)
 
 
 def _check_exit(
     pos: Position,
-    future_prices: pd.DataFrame,
+    future_prices: pd.DataFrame | dict,
     config: BacktestConfig,
     portfolio: Optional["Portfolio"] = None,
     trades: Optional[List[Trade]] = None,
@@ -1433,18 +1466,23 @@ def _check_exit(
     確保 peak_close / trailing_stop 只依賴「已發生」的價格，逐日累積而不讀取未來。
     未傳入 current_date（回測收尾的強制出場）時則使用全部未來資料。
     """
-    if future_prices.empty:
-        return None, None, None
-
+    # The event loop supplies exactly one observed row. Retain the
+    # DataFrame interface for callers evaluating a multi-session path.
+    if isinstance(future_prices, dict):
+        if current_date is None or future_prices["date"] != current_date:
+            raise ValueError("Expected the current session's quote")
+        rows = (future_prices,)
+    else:
+        if future_prices.empty:
+            return None, None, None
+        if current_date is not None:
+            future_prices = future_prices[future_prices["date"] <= current_date]
+        rows = future_prices.sort_values("date", kind="stable").to_dict("records")
     if current_date is not None:
         last_checked = getattr(pos, "_last_checked_date", None)
-        if last_checked is not None:
-            future_prices = future_prices[
-                (future_prices["date"] > last_checked) & (future_prices["date"] <= current_date)
-            ]
-        else:
-            future_prices = future_prices[future_prices["date"] <= current_date]
-        if future_prices.empty:
+        if last_checked is not None and rows and rows[0]["date"] <= last_checked:
+            rows = [row for row in rows if row["date"] > last_checked]
+        if not rows:
             return None, None, None
         prev_close = float(getattr(pos, "_prev_close", pos.entry_price))
         day_count = int(getattr(pos, "_day_count", 0))
@@ -1464,7 +1502,7 @@ def _check_exit(
     ):
         trailing_pct = float(config.override_midlong_trailing_pct)
 
-    for idx, row in future_prices.iterrows():
+    for row in rows:
         _tp1_done_this_bar = False
         day_high = float(row.get("high", row.get("max", 0)))
         day_low = float(row.get("low", row.get("min", 0)))
@@ -1490,20 +1528,23 @@ def _check_exit(
             limit_up = limit_down = False
 
         # === 3b. 開盤跳空穿透停損檢查 (Gap Down / Gap Up Stop Out) ===
+        # The open cannot depend on the close of this session.
+        open_limit_down = prev_close > 0 and day_open <= prev_close * 0.905
+        open_limit_up = prev_close > 0 and day_open >= prev_close * 1.095
         # 若開盤價已跳空跌破停損(做多)或跳空突破停損(做空)，於開盤即刻觸發停損，杜絕盤中回彈或虛假獲利
         if pos.direction == 1:
             if day_open <= pos.stop_price:
-                if not limit_down:
+                if not open_limit_down:
                     return round(day_open, 2), row["date"], "停損觸發 (開盤跳空)"
             elif pos.trailing_stop > 0 and day_open <= pos.trailing_stop:
-                if not limit_down:
+                if not open_limit_down:
                     return round(day_open, 2), row["date"], "Trailing stop 觸發 (開盤跳空)"
         else:
             if day_open >= pos.stop_price:
-                if not limit_up:
+                if not open_limit_up:
                     return round(day_open, 2), row["date"], "停損觸發 (開盤跳空)"
             elif pos.trailing_stop > 0 and day_open >= pos.trailing_stop:
-                if not limit_up:
+                if not open_limit_up:
                     return round(day_open, 2), row["date"], "Trailing stop 觸發 (開盤跳空)"
 
         # === 2. 更新 peak_close 和動態 trailing stop ===
@@ -1579,27 +1620,28 @@ def _check_exit(
                         partial_shares = pos.shares // 2
                         if partial_shares > 0:
                             frac = partial_shares / pos.shares
-                            cost_per_share = pos.entry_value / pos.shares if pos.shares > 0 else 0
-                            partial_cost = cost_per_share * partial_shares
-                            partial_exit_value = partial_shares * pos.tp1_price
-                            partial_open_fee = getattr(pos, "_open_fee", 0.0) * frac
-                            pos._open_fee = getattr(pos, "_open_fee", 0.0) - partial_open_fee
+                            partial_cost = _pro_rata(pos.entry_value, partial_shares, pos.shares)
+                            partial_exit_value = _cash_amount(partial_shares * pos.tp1_price)
+                            # Residual cents belong to the remaining shares.
+                            partial_open_fee = _pro_rata(pos._open_fee, partial_shares, pos.shares)
+                            pos._open_fee = _cash_amount(pos._open_fee - partial_open_fee)
                             partial_entry_friction = getattr(pos, "entry_friction", 0.0) * frac
                             pos.entry_friction = max(0.0, getattr(pos, "entry_friction", 0.0) - partial_entry_friction)
                             if pos.direction == 1:
                                 from core.trading_constants import sell_tax_rate as _ssot_sell_tax
                                 _tp1_tax = _ssot_sell_tax(code=pos.stock_id) if config.sell_tax == 0.003 else config.sell_tax
-                                fee = partial_exit_value * (config.sell_fee + _tp1_tax + config.slippage)
+                                fee = _cash_amount(partial_exit_value, config.sell_fee, _tp1_tax, config.slippage)
                                 pnl_net = partial_exit_value - partial_cost - partial_open_fee - fee
                                 portfolio.cash += partial_exit_value - fee
                             else:
-                                partial_margin = pos.locked_margin * frac
-                                pos.locked_margin -= partial_margin
-                                fee = partial_exit_value * (config.buy_fee + config.slippage)
+                                partial_margin = _pro_rata(pos.locked_margin, partial_shares, pos.shares)
+                                pos.locked_margin = _cash_amount(pos.locked_margin - partial_margin)
+                                fee = _cash_amount(partial_exit_value, config.buy_fee, config.slippage)
                                 pnl_net = partial_cost - partial_exit_value - partial_open_fee - fee
                                 portfolio.cash += partial_margin + (partial_cost - partial_exit_value) - fee
                             pos.shares -= partial_shares
-                            pos.entry_value = round(cost_per_share * pos.shares, 2)
+                            pos.entry_value = _cash_amount(pos.entry_value - partial_cost)
+                            portfolio.cash = _cash_amount(portfolio.cash)
                             remaining_value = pos.shares * day_close
                             old_current = pos.current_value
                             pos.current_value = remaining_value if pos.direction == 1 else -remaining_value
@@ -1620,6 +1662,8 @@ def _check_exit(
                                 pnl_net=round(pnl_net, 2),
                                 exit_reason="TP1 部分停利",
                                 hold_days=day_count,
+                                signal_date=pos.signal_date,
+                                regime_at_entry=pos.regime_at_entry,
                                 costs=round(partial_open_fee + fee, 2),
                                 slippage_pct=0.0,
                             ))
@@ -1718,7 +1762,7 @@ def _check_exit(
     if current_date is not None:
         return None, None, None
 
-    last = future_prices.iloc[-1]
+    last = rows[-1]
     return round(float(last["close"]), 2), last["date"], "到期出場"
 
 

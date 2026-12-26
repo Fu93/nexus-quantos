@@ -1,0 +1,118 @@
+.decision-view {
+  max-width: 1210px;
+  margin-inline: auto;
+  color: var(--text-bright);
+  container-type: inline-size;
+}
+.decision-intro { padding-block: clamp(8px, 1.4vw, 20px); }
+.decision-intro h1 { font-size: clamp(1.25rem, 2.1vw, 1.75rem); font-weight: 600; }
+.decision-view p, .flat-period p {
+  color: var(--text-mid);
+  line-height: 1.75;
+  font-size: .87rem;
+  margin: 6px 0 0;
+  text-wrap: pretty;
+}
+.decision-groups, .decision-controls, .decision-files {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.decision-groups button, .decision-controls button, .decision-controls select {
+  padding: 9px 14px;
+  border: 1px solid var(--line);
+  background: var(--bg-raised);
+  color: var(--text-mid);
+  font-size: .84rem;
+  font-weight: 500;
+  border-radius: var(--radius-sm, 5px);
+  min-height: 40px;
+  font-variant-numeric: tabular-nums;
+}
+.decision-groups button b { font: 600 .89rem var(--mono); margin-left: 5px; }
+.decision-groups button[aria-pressed=true] {
+  color: var(--brand);
+  background: var(--brand-bg);
+  border-color: color-mix(in oklab, var(--brand) 54%, transparent);
+}
+.decision-view button:not(:disabled):hover, .decision-view select:hover {
+  cursor: pointer;
+  color: var(--brand);
+  border-color: var(--brand);
+}
+.decision-view button:disabled { opacity: .5; cursor: default; }
+.decision-body { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(305px, 1fr); gap: 18px; margin: 18px 0 26px; }
+.decision-card, .decision-audit {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  padding: clamp(16px, 2vw, 30px);
+  background: var(--bg-raised);
+  min-width: 0;
+}
+.decision-audit { background: none; }
+.decision-head, .decision-audit dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.decision-date, .decision-view small, .trade-charges {
+  font-size: .78rem;
+  color: var(--text-mid);
+  line-height: 1.65;
+  display: block;
+  font-weight: 400;
+}
+.decision-view small { margin-top: 10px; }
+.decision-head h2 { font-size: clamp(1.3rem, 2.3vw, 1.8rem); margin: 6px 0 0; letter-spacing: -.025em; }
+.decision-head strong { color: var(--brand); font-size: .92rem; font-weight: 550; }
+.decision-head .decision-fill { color: var(--gain); }
+.decision-card dl {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 1fr 1fr;
+  gap: 20px 12px;
+  padding: 24px 0;
+  margin: 20px 0;
+  border-block: 1px solid var(--line);
+}
+.decision-view dt { font-size: .77rem; color: var(--text-mid); }
+.decision-view dd { color: var(--text-bright); font: 500 1.07rem var(--mono); margin: 6px 0 0; }
+.decision-card p { font-size: .96rem; color: var(--text-bright); }
+.decision-audit h2 { font-size: 1.05rem; font-weight: 550; }
+.decision-audit dl { margin: 14px 0; }
+.decision-audit dl > div { padding-block: 9px; border-bottom: 1px solid var(--line); }
+.decision-audit dd { margin: 0; font-size: .9rem; }
+.decision-audit p { font-size: .8rem; }
+.decision-files { gap: 6px 16px; margin: 14px 0 0; }
+.decision-files button, .decision-files a, .flat-period a {
+  background: none;
+  border: 0;
+  padding: 6px 0;
+  color: var(--brand);
+  font: 500 .8rem/1.4 var(--sans, sans-serif);
+  text-decoration: none;
+}
+.decision-files button:hover, .decision-files a:hover, .flat-period a:hover { text-decoration: underline; }
+.decision-controls { justify-content: space-between; margin-top: 12px; flex-wrap: nowrap; }
+.decision-controls select { text-align: center; min-width: 0; color: var(--text-bright); }
+.flat-period { color: var(--text-mid); font-size: .8rem; padding-top: 6px; }
+.flat-period summary { cursor: pointer; width: fit-content; }
+.flat-period summary:hover { color: var(--brand); }
+@container (max-width: 830px) {
+  .decision-body { grid-template-columns: minmax(0,1fr); }
+  .decision-card dl { grid-template-columns: repeat(2, 1fr); }
+}
+@container (max-width: 570px) {
+  .decision-groups { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 6px; }
+  .decision-groups button { padding: 8px; font-size: .8rem; display: flex; justify-content: space-between; align-items: center; }
+  .decision-controls { gap: 6px; flex-wrap: wrap; }
+  .decision-controls > button { flex: 1; }
+  .decision-controls select { flex-basis: 100%; order: -1; }
+  .decision-head strong { flex-basis: 100%; }
+  .decision-body { margin-top: 12px; }
+  .decision-card dl { padding: 14px 0; margin: 14px 0; gap: 14px 8px; }
+  .decision-card dd { font-size: .95rem; }
+  .decision-card p { font-size: .88rem; }
+  .decision-intro p { margin-bottom: 8px; font-size: .82rem; }
+}

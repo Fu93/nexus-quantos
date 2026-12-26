@@ -1,40 +1,41 @@
-# Nexus QuantOS — Reproducible Quantitative Benchmark Report
+# QuantOS research and execution benchmarks
 
-> **Generated**: `2026-12-25` via `python scripts/generate_benchmark_report.py`  
-> **Data Basis**: 100% real frozen historical TWSE daily bars bundled in `examples/demo_snapshot/price_cache/` (`2330`, `2454`, `2317`, `2382`, `2603`, `0050`). Zero synthetic market series.
+**Five-stock stress test**  ·  2026-01-23 to 2026-12-21  ·  **-1.46%** after costs.
 
----
+Run `python scripts/generate_benchmark_report.py` to reproduce this report. The command-line tour uses the same experiment. The [dashboard](../README.md) runs a separate 12-symbol scan with risk controls.
 
-## 1. T+1 Backtest Accounting Reconciliation & Statutory Friction Waterfall
+## 1. What changed the balance?
 
-Baseline MA(5/20) momentum stress sample (`entry_mode=T1_open`, `intrabar_policy=sl_first`, statutory TWSE commission + `0.30%` stock sell tax + tick-mesh alignment):
+The rule samples every fourth session. A stock qualifies above its 21-session EMA with a 20-session return over 2%. Entry is at the next quoted open with modeled impact. A stop takes priority over a profit target on the same bar.
+
+The sample uses unadjusted traded bars for `2330`, `2454`, `2317`, `2382` and `2603` plus `0050` for the calendar. The signal score is fixed at 78. The circuit breaker is disabled for this stress test. There is no held-out period or corporate-action adjustment.
 
 ![T+1 Backtest Equity & Drawdown](assets/benchmark_equity_drawdown.png)
 
 | Metric | Measured Value | Invariant / Audit Status |
 |---|---:|---|
 | Initial Capital | TWD 10,000,000.00 | Baseline |
-| Closed Trades | 84 | T+1 Open, SL-First |
-| Win Rate / Profit Factor | 60.7% / 1.08 | Authentic OOS sample |
-| Gross PnL (Before Statutory Costs) | TWD +414,747.54 | Pre-friction |
-| Statutory Costs (Tax + Commission + Slippage) | TWD -335,218.85 | TWSE SSOT friction |
-| **Realized Net PnL (`sum(pnl_net)`)** | **TWD +79,528.69** | Net of all costs |
-| **Final Equity Change (`Δequity`)** | **TWD +79,528.68** | `Final = TWD 10,079,528.68` |
-| **Accounting Conservation Error** | **TWD 0.0100** | `PASS (|sum(pnl_net) - Δequity| < 1.0)` |
+| Exit fills | 80 | T+1 Open, SL-First |
+| Win Rate / Profit Factor | 47.5% / 0.88 | In-sample stress test |
+| P&L at simulated fill prices | TWD +170,469.50 | Price impact already embedded |
+| Cash charges | TWD -316,682.61 | Tax, commission and any fixed slippage billed separately |
+| **Realized Net PnL (`sum(pnl_net)`)** | **TWD -146,213.11** | Net of all costs |
+| **Final Equity Change (`Δequity`)** | **TWD -146,213.11** | `Final = TWD 9,853,786.89` |
+| **Accounting Conservation Error** | **TWD 0.0000** | `PASS` to the cent |
 
 ---
 
-## 2. Almgren–Chriss HJB Optimal Execution Sweep (`2330` TSMC · SELL Leg)
+## 2. Estimated cost of selling 2330
 
-Calibrated to real `2330` reference price `TWD 2,195.0`, 20-day ADV `34,328,989` shares, and 60-day realized daily volatility `2.67%` (including statutory `0.30%` TWSE sell tax):
+TSMC closed at TWD 2,195.0. The last 20 sessions averaged 34,328,989 shares, and 60-session daily volatility was 2.67%. Market impact excludes the separately listed sell tax and commission.
 
 ![Almgren-Chriss HJB Execution Sweep](assets/benchmark_almgren_chriss.png)
 
-| Order Size (% ADV) | Shares | Optimal Slices | Est. Implementation Shortfall (bps) | Statutory Sell Tax (TWD) | Commission (TWD) | Hamilton Sum Conserved |
+| Order Size (% ADV) | Shares | Optimal Slices | Est. Market impact (bps) | Statutory Sell Tax (TWD) | Commission (TWD) | Hamilton Sum Conserved |
 |---:|---:|---:|---:|---:|---:|---|
 | 0.5% | 172,000 | 12 | 13.80 bps | 1,130,040 | 322,061 | PASS |
 | 1.0% | 343,000 | 12 | 22.70 bps | 2,250,685 | 641,445 | PASS |
-| 2.5% | 858,000 | 12 | 43.51 bps | 5,617,897 | 1,601,101 | PASS |
+| 2.5% | 858,000 | 12 | 43.51 bps | 5,620,905 | 1,601,958 | PASS |
 | 5.0% | 1,716,000 | 12 | 70.38 bps | 11,197,971 | 3,191,433 | PASS |
 | 10.0% | 3,433,000 | 12 | 112.64 bps | 22,316,059 | 6,360,108 | PASS |
 
@@ -42,69 +43,64 @@ Calibrated to real `2330` reference price `TWD 2,195.0`, 20-day ADV `34,328,989`
 
 ## 3. Bailey & López de Prado (2014) Deflated Sharpe Ratio Sensitivity
 
-Evaluating the T+1 equity return stream across multiple-testing trial counts `K` (non-normal skewness/kurtosis adjusted, `var_trials=0.35`, `periods_per_year=252`):
+The trial count and variance are assumptions. This sensitivity analysis uses the same daily net returns throughout, with `var_trials=0.35` and 252 sessions per year.
 
 | Trial Count (`K`) | Observed Ann. SR | Null `E[max SR]` | Skewness | Kurtosis | DSR Probability |
 |---:|---:|---:|---:|---:|---:|
-| 1 | +0.202 | 0.000 | -0.825 | 10.261 | 57.33% |
-| 5 | +0.202 | 0.706 | -0.825 | 10.261 | 32.21% |
-| 10 | +0.202 | 0.931 | -0.825 | 10.261 | 25.17% |
-| 25 | +0.202 | 1.181 | -0.825 | 10.261 | 18.45% |
-| 50 | +0.202 | 1.347 | -0.825 | 10.261 | 14.70% |
-| 100 | +0.202 | 1.497 | -0.825 | 10.261 | 11.75% |
+| 1 | -0.303 | 0.000 | +0.304 | 7.469 | 38.96% |
+| 5 | -0.303 | 0.706 | +0.304 | 7.469 | 17.54% |
+| 10 | -0.303 | 0.931 | +0.304 | 7.469 | 12.67% |
+| 25 | -0.303 | 1.181 | +0.304 | 7.469 | 8.48% |
+| 50 | -0.303 | 1.347 | +0.304 | 7.469 | 6.35% |
+| 100 | -0.303 | 1.497 | +0.304 | 7.469 | 4.79% |
 
 ---
 
-## 4. Portfolio Optimization: Black–Litterman vs Hierarchical Risk Parity (HRP) vs 1/N
+## 4. Black–Litterman, hierarchical risk parity and equal weights
 
-100% date-intersected common trading window: **`2026-03-03` to `2026-10-22`** (`160` aligned trading days, zero date skew; `max_single_weight <= 30.0%`).
+Intersect closing dates before calculating returns. The 161 shared closes from 2026-03-02 to 2026-10-22 yield 160 returns, with a 30% cap per stock. Market caps and Black–Litterman scores are illustrative inputs from [benchmark_fixture.py](../scripts/benchmark_fixture.py). All three portfolios use the same sample covariance for evaluation.
 
 ![Black-Litterman vs HRP vs 1/N](assets/benchmark_bl_vs_hrp.png)
 
 | Symbol | Market-Cap Prior | Black–Litterman (`MAX_SHARPE`) | HRP (López de Prado 2016) | Equal-Weight (`1/N`) | Bound (`<= 30%`) |
 |---|---:|---:|---:|---:|---|
 | `2330` | 88.7% | **30.00%** | **21.56%** | 20.00% | PASS |
-| `2454` | 3.8% | **8.66%** | **11.12%** | 20.00% | PASS |
-| `2317` | 4.9% | **28.21%** | **16.28%** | 20.00% | PASS |
-| `2382` | 1.9% | **14.28%** | **21.04%** | 20.00% | PASS |
-| `2603` | 0.8% | **18.86%** | **30.00%** | 20.00% | PASS |
+| `2454` | 3.8% | **4.71%** | **11.12%** | 20.00% | PASS |
+| `2317` | 4.9% | **11.25%** | **16.28%** | 20.00% | PASS |
+| `2382` | 1.9% | **26.93%** | **21.04%** | 20.00% | PASS |
+| `2603` | 0.8% | **27.11%** | **30.00%** | 20.00% | PASS |
 
-| Allocator | Solver | Annual Volatility | Diversification Ratio | HHI | Effective N (`1/HHI`) | Simplex Sum |
-|---|---|---:|---:|---:|---:|---:|
-| **Black–Litterman (`MAX_SHARPE`)** | `scipy_slsqp` | `29.58%` | `1.388` | `0.2330` | `4.29` | `1.000000` |
-| **Hierarchical Risk Parity (`HRP`)** | `hrp_scipy_single` | `28.93%` | `1.462` | `0.2196` | `4.55` | `1.000000` |
-| **Equal-Weight (`1/N`)** | `naive_1_over_n` | `32.38%` | `1.404` | `0.2000` | `5.00` | `1.000000` |
+| Portfolio | Sample volatility (annualized) | Diversification ratio | HHI | Effective N |
+|---|---:|---:|---:|---:|
+| Black–Litterman | 27.96% | 1.434 | 0.2509 | 3.99 |
+| HRP | 28.93% | 1.462 | 0.2196 | 4.55 |
+| Equal weight | 32.38% | 1.404 | 0.2000 | 5.00 |
 
-- **HRP Quasi-Diagonalized Cluster Order**: `2603 -> 2454 -> 2382 -> 2330 -> 2317`
-- **Black–Litterman Expected Annual Return / Sharpe**: `16.56%` / `0.51`
+HRP cluster order is `2603 -> 2454 -> 2382 -> 2330 -> 2317`. This comparison measures historical portfolio risk on the estimation window.
 
----
-
-## 5. OMS Pre-Trade Risk Gate Latency, SHA-256 Audit & Global MarketSpec Friction
+## 5. Local order risk and audit checks
 
 ![OMS Latency & Global MarketSpec Friction](assets/benchmark_oms_latency.png)
 
-Pure-Python `PreTradeRiskGate.evaluate_order()` covering tick-mesh snap, 2% trade risk cap, naked-sell & cash sufficiency checks (500 sequential evaluations):
+The timing sample used Python 3.12.14 on Linux (x86_64). It covers 500 sequential buy checks in process. Machine load affects these numbers. Broker and network latency are excluded.
 
 | Percentile | Latency (microseconds / order) |
 |---|---:|
-| **p50 (Median)** | `17.60 us` |
-| **p95** | `21.11 us` |
-| **p99** | `63.94 us` |
+| **p50 (Median)** | `7.79 us` |
+| **p95** | `8.86 us` |
+| **p99** | `26.47 us` |
 
-Deterministic SHA-256 Hash-Chained OMS Audit Journal (`core/oms/event_log.py`) live verification:
+The audit checks use an isolated paper journal.
 
 | Check | Result | Detail |
 |---|---|---|
-| Hash Chain Verification | `PASS` | `3` linked events (`head=add0b61d297cb43e...`) |
-| 0.01 TWD Tamper-Detection Probe | `PASS` | Immediate `HASH_MISMATCH` detected on historical cash mutation |
-| 2,000-Step Property Fuzzer | `PASS` (`pytest tests/test_oms_property_fuzzing.py`) | 8 seeds x 250 randomized equity/futures/odd-lot/margin transitions |
+| Journal verification | `PASS` | 3 linked events |
+| Cash record changed by TWD 0.01 | `PASS` | Detection reported by the journal verifier |
+| Property tests | Separate check | Run `python -m pytest tests/test_oms_property_fuzzing.py -q` |
 
----
+## 6. Market fee examples
 
-## 6. Pluggable Global MarketSpec Statutory Friction Matrix (`core/market_spec.py`)
-
-Unified exchange microstructure registry decoupling statutory taxes, regulatory levies, and tick ladders across four global venues:
+Fixed order sizes and prices illustrate the configured fee schedules for four venues. These examples are independent of the historical stress test.
 
 | Venue | Symbol | Side | Notional | Commission | Statutory Tax / Levy | Total Drag (bps) | Tick Size |
 |---|---|---|---:|---:|---:|---:|---:|
@@ -125,5 +121,4 @@ Unified exchange microstructure registry decoupling statutory taxes, regulatory 
 python scripts/generate_benchmark_report.py
 python examples/quickstart_flagship_tour.py
 python -m pytest tests/test_oms_property_fuzzing.py -v
-python tools/train_alpha_model.py --use-demo-snapshot --dry-run
 ```

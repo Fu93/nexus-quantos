@@ -24,8 +24,11 @@ const NumOrStr = z.union([z.number(), z.string()]).nullish();
 // ── /api/overview ──
 export const OverviewSchema = z.object({
   regime: z.object({ regime: z.string().nullish() }).nullish(),
+  regime_symbol: S,
   exposure: N,
   twse_close: N,
+  twse_source: S,
+  twse_date: S,
   twse_change: N,
   twse_status: S,
   twse_reason: S,
@@ -45,6 +48,12 @@ export const ScheduleSchema = z.object({
 
 // ── /api/terminal/chart/{code}?format=meta ──
 export const ChartMetaSchema = z.object({
+  data_date: S,
+  bars: N,
+  comparison: z.object({
+    start: z.string(), end: z.string(), observations: z.number(),
+    stock_pct: z.number(), taiex_pct: z.number(), excess_pp: z.number(),
+  }).nullish(),
   status: z.string(),
   available: z.boolean(),
   code: z.string(),
@@ -165,6 +174,8 @@ const DataHealthComponentSchema = z.object({
 
 const SnapshotModeSchema = z.object({
   is_demo: B,
+  scan_date: S,
+  run_id: S,
   mode: S,
   as_of_date: S,
   live_expected_tw_date: S,
@@ -224,13 +235,18 @@ export const HealthSchema = z.object({
 
 // ── /api/performance ──
 export const EquityPointSchema = z.object({
+  open_positions: N,
+  total_equity: N,
+  cash: N,
+  market_value: N,
+  benchmark_close: N,
   date: z.string(),
   benchmark: N,
   strategy: N,
   benchmark_return: N,
   strategy_return: N,
 }).transform((val) => ({
-  date: val.date,
+  ...val,
   benchmark: val.benchmark ?? val.benchmark_return ?? null,
   strategy: val.strategy ?? val.strategy_return ?? null,
   benchmark_return: val.benchmark_return ?? val.benchmark ?? null,
@@ -243,13 +259,39 @@ export const PerfMetricsSchema = z.object({
   note: S,
 }).nullish();
 
+export const HistoricalReviewSchema = z.object({
+  universe_size: z.number().int().positive(),
+  net_pnl: z.number(),
+  costs: z.number().nonnegative(),
+  decisions: z.array(z.object({
+    signal_date: z.string(), stock_id: z.string(), name: z.string(), direction: z.number(),
+    period: z.string(), close: z.number().positive(), regime: z.string(), reason: z.string(),
+    entry_date: z.string().nullable(), breaker_active: z.union([z.literal(0), z.literal(1)]),
+    sample_size: z.number().nullable(), win_rate: z.number().nullable(), trade_sharpe: z.number().nullable(),
+  })),
+  sessions: z.array(z.object({
+    date: z.string(), scanned_symbols: z.number().nullable(), candidates: z.number().nullable(),
+    risk_blocked: z.number().nullable(), entries: z.number(), exits: z.number(),
+    open_positions: z.number(), cash: z.number(), market_value: z.number(), total_equity: z.number(),
+  })).min(1),
+});
+
 export const PerformanceSchema = z.object({
+  review: HistoricalReviewSchema.optional(),
+  basis: z.enum(['backtest_mtm', 'portfolio_mtm', 'benchmark_only']).optional(),
+  run_id: S,
+  benchmark_valid: B,
   equity_curve: z.array(EquityPointSchema).nullish(),
   metrics: PerfMetricsSchema,
 }).nullish();
 
 // ── /api/execution ──
 export const ExecutionRecordSchema = z.object({
+  signal_date: S,
+  costs: N,
+  quantity: N,
+  pnl_net: N,
+  run_id: S,
   stock_id: z.string(),
   date: z.string(),
   exit_date: S,
@@ -266,6 +308,11 @@ export const ExecutionRecordSchema = z.object({
   status: S,
 }).transform((val) => ({
   stock_id: val.stock_id,
+  signal_date: val.signal_date,
+  costs: val.costs,
+  quantity: val.quantity,
+  pnl_net: val.pnl_net,
+  run_id: val.run_id,
   date: val.date,
   exit_date: val.exit_date ?? null,
   direction: val.direction ?? 1,
@@ -298,24 +345,35 @@ export const PipelineRunSchema = z.object({
 
 // ── /api/walkforward ──
 export const WfWindowSchema = z.object({
-  window_id: N,
-  is_period: S,
-  oos_period: S,
-  is_return: NumOrStr,
-  oos_return: NumOrStr,
-  overfit_ratio: NumOrStr,
-  status: S,
+  window_id: z.number().int().nonnegative(),
+  is_period: z.string(),
+  oos_period: z.string(),
+  is_return: z.number().nullable(),
+  oos_return: z.number(),
+  is_trades: z.number().int().nonnegative(),
+  oos_trades: z.number().int().nonnegative(),
+  best_stop_mult: z.number().positive().nullable(),
+  best_max_hold: z.number().int().positive().nullable(),
+  overfit_ratio: z.number().nullable(),
+  status: z.enum(['OK', 'OVERFIT', 'NO_FIT', 'FLAT', 'NONPOSITIVE_IS']),
 });
 
 export const WalkforwardSchema = z.object({
-  oos_avg_return: NumOrStr,
-  oos_positive_ratio: NumOrStr,
-  avg_overfit_ratio: N,
-  is_overfitted: B,
-  consistency_score: NumOrStr,
-  recommendation: S,
-  windows: z.array(WfWindowSchema).nullish(),
-}).nullish();
+  train_days: z.number().int().positive(),
+  test_days: z.number().int().positive(),
+  step_days: z.number().int().positive(),
+  cash_windows: z.number().int().nonnegative(),
+  comparable_windows: z.number().int().nonnegative(),
+  unused_sessions: z.number().int().nonnegative(),
+  oos_avg_return: z.number().nullable(),
+  oos_positive_ratio: z.number().min(0).max(1).nullable(),
+  avg_overfit_ratio: z.number().nullable(),
+  is_overfitted: z.boolean().nullable(),
+  consistency_score: z.number().min(0).max(100).nullable(),
+  recommendation: z.string(),
+  windows: z.array(WfWindowSchema),
+  reason: S,
+});
 
 // ── /api/factors ──
 export const FeatureImportanceSchema = z.object({
@@ -360,6 +418,7 @@ export const RollingPointSchema = z.object({
 });
 
 export const StratHealthSchema = z.object({
+  daily_equity: z.array(z.object({ date: z.string(), total_equity: z.number().positive() })).nullish(),
   has_closed_data: B,
   closed_trade_count: N,
   score: N,
@@ -404,7 +463,7 @@ export const StratHealthSchema = z.object({
     win_rate_short: val.win_rate_short ?? m.win_rate_short ?? null,
     win_rate_long: val.win_rate_long ?? m.win_rate_long ?? null,
     position_size_factor: factor ?? null,
-    can_open_new: val.can_open_new ?? (factor != null ? factor > 0 : null),
+    can_open_new: val.can_open_new ?? null,
     drawdown_pct: val.drawdown_pct ?? null,
     drawdown_state: val.drawdown_state ?? null,
     avg_pnl_short: val.avg_pnl_short ?? m.avg_pnl_short ?? null,
@@ -412,6 +471,7 @@ export const StratHealthSchema = z.object({
     consecutive_losses: val.consecutive_losses ?? m.consecutive_losses ?? null,
     reasons: val.reasons ?? val.warnings ?? [],
     rolling_history: val.rolling_history ?? [],
+    daily_equity: val.daily_equity ?? [],
   };
 }).nullish();
 
@@ -433,6 +493,8 @@ export const RealtimeMarketSchema = z.object({
   index: N,
   change_pct: N,
   volume_100m: N,
+  quote_date: S,
+  stale: B,
 }).nullish();
 
 // ── /api/task/status ──
@@ -528,6 +590,7 @@ export const MarketSpecsResponseSchema = z.object({
 
 // ── GET /api/market/friction_quote ──
 export const FrictionQuoteSchema = z.object({
+  impact_assumptions: z.object({ adv_shares: z.number(), daily_vol: z.number() }).nullish(),
   market: z.string(),
   currency: z.string(),
   notional: z.number(),
@@ -589,6 +652,11 @@ export const HrpComparisonSchema = z.object({
 }).passthrough().nullish();
 
 export const PortfolioOptimizeResponseSchema = z.object({
+  herfindahl_index: N,
+  effective_n: N,
+  sample_start: S,
+  sample_end: S,
+  overlapping_bars: N,
   status: z.string(),
   objective: z.string(),
   solver: S,

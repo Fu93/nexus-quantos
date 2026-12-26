@@ -233,5 +233,7 @@ class TestHealthSurfaces:
 
         marker = {"status": "degraded", "reasons": ["daily_chain:taifex:FUTURES_OI_EMPTY"]}
         monkeypatch.setattr(report_health_service, "build_report_health", lambda *a, **k: marker)
+        monkeypatch.setattr("taiwan_strategy.facade.get_market_regime_info", lambda: ("unknown", {}))
+        monkeypatch.setattr(market, "get_live_taiex", lambda: {"status": "DATA_UNAVAILABLE"})
         out = market._compute_overview()["data"]
         assert out["data_health"] is marker

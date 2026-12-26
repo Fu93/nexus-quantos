@@ -9,7 +9,7 @@
     "horizon_days": 10,
     "stride_days": 2
   },
-  "trained_at_utc": "2026-12-26T00:55:48Z",
+  "trained_at_utc": "2026-12-26T15:51:04Z",
   "source_price_dir": "examples/demo_snapshot/price_cache",
   "symbols_count": 12,
   "symbols_sample": [
@@ -24,9 +24,10 @@
     "2412",
     "2454"
   ],
-  "n_samples": 1242,
+  "n_samples": 1239,
   "train_start": "2025-11-26",
-  "train_end": "2026-12-07",
+  "train_end": "2026-12-04",
+  "label_end": "2026-12-18",
   "feature_schema": [
     "ret_5d",
     "ret_20d",
@@ -41,13 +42,28 @@
     "trust_buy_ratio",
     "lorentzian_pred"
   ],
+  "observations_per_feature": {
+    "ret_5d": 1239,
+    "ret_20d": 1239,
+    "vol_20d": 1239,
+    "vol_ratio_5d": 1239,
+    "fin_score": 0,
+    "tech_score": 0,
+    "chip_score": 0,
+    "pe_ratio": 0,
+    "pb_ratio": 0,
+    "foreign_buy_ratio": 0,
+    "trust_buy_ratio": 0,
+    "lorentzian_pred": 0
+  },
+  "xgboost_version": "3.5.0",
   "cpcv_folds_evaluated": 15,
-  "avg_purged_train_size": 680.8,
-  "avg_test_size": 414.0,
-  "oos_rank_ic_mean": -0.047,
-  "oos_rank_ic_std": 0.1152,
+  "avg_purged_train_size": 678.5,
+  "avg_test_size": 413.0,
+  "oos_rank_ic_mean": -0.0597,
+  "oos_rank_ic_std": 0.1141,
   "oos_rank_ic_method": "daily_cross_sectional_mean",
-  "oos_rmse_mean": 0.10105,
+  "oos_rmse_mean": 0.10133,
   "saved": true,
-  "model_sha256": "a5d85d09589805f6dc5def9a361fb4ea8a0dc607056b463b41f0b2a12899b380"
+  "model_sha256": "993e21096c6902cac84fc805005a1f0b992f9b34e56b098f946f1ab53aaf93bf"
 }

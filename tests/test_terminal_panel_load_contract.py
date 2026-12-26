@@ -178,6 +178,17 @@ def test_primitive_discards_stale_responses_and_resets_before_paint():
     assert "onFailure" in chart
 
 
+def test_account_journal_clears_stale_totals_and_ignores_superseded_responses():
+    # This is account-wide, so a newer refresh supersedes the previous one
+    # even if the selected stock hasn't changed.
+    body = _function_body(_html(), "loadTerminalAuditJournal")
+    assert '++auditRequest' in body
+    assert body.index('metaEl.textContent = ""') < body.index('await panelJson(')
+    assert body.count('request !== auditRequest') == 2  # success and failure
+    assert 'typeof d.chain_valid !== "boolean"' in body
+    assert 'AUDIT_UNAVAILABLE' in body
+
+
 def test_every_registered_panel_maps_to_a_real_view():
     src = _html()
     views = re.search(r"const PANEL_VIEWS = \{(.*?)\n    \};", src, re.S)

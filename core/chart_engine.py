@@ -57,6 +57,8 @@ import structure_filter as sf
 from core import valuation as val
 from core.unified_engine import UnifiedAssetEngine
 from core.db_helper import get_db_connection
+from core.paths import FROZEN_DEMO, PRICE_CACHE_DIR
+from core.chart_observations import benchmark_comparison, research_levels, weekly_bars
 
 
 def clean_txt(s: str) -> str:
@@ -317,11 +319,13 @@ class InstitutionalChartEngine:
             'Volume': v[head_abs:]
         }, index=pd.DatetimeIndex(dts))
 
-        # 掃描大師級型態
-        from core.master_patterns import scan_master_patterns
-        mp_list = scan_master_patterns(o, h, l, c, v, dates=dates)
-        active_mp = max(mp_list, key=lambda pattern: float(pattern.get('quality_score', 0.0))) if mp_list else None
-        is_bearish = bool(active_mp and active_mp.get('direction') == 'bearish')
+        latest_date = df.index[-1].date().isoformat()
+        levels = research_levels(card, latest_date, float(df["Close"].iloc[-1]))
+        if levels is None:
+            _logger.warning("[chart] %s decision card and last bar disagree", code)
+            return None
+        active_mp = card.raw_data.get("chart_pattern")
+        is_bearish = levels["direction"] == "bearish"
 
         # 均線計算
         df['MA20'] = pd.Series(c).rolling(20).mean().iloc[head_abs:].values
@@ -339,33 +343,22 @@ class InstitutionalChartEngine:
         rsi_all = ta.rsi(c, 14)
         df['RSI14'] = pd.Series(rsi_all).iloc[head_abs:].values
 
-        # 2.5. 基準對照：TAIEX 加權指數相對強弱 Alpha 分析
-        ret_stock = ((c[-1] - c[head_abs]) / c[head_abs] * 100.0) if c[head_abs] > 0 else 0.0
-        ret_taiex = 0.0
-        alpha_val = 0.0
-        p_bench_series = None
+        # Compare only exact, jointly observed sessions. TAIEX in the frozen
+        # snapshot has closes only and is never presented as an OHLCV series.
+        comparison = p_bench_series = None
         try:
-            d_tw, _, _, _, c_tw, _ = ta.fetch_ohlcv('^TWII')
-            if c_tw is not None and len(c_tw) > 0:
-                tw_map = {str(dt)[:10]: float(px) for dt, px in zip(d_tw, c_tw)}
-                base_t = None
-                aligned_tw = []
-                for dt_obj in df.index:
-                    d_str = dt_obj.strftime('%Y-%m-%d')
-                    t_px = tw_map.get(d_str)
-                    if t_px is not None:
-                        if base_t is None:
-                            base_t = t_px
-                        aligned_tw.append(t_px)
-                    else:
-                        aligned_tw.append(aligned_tw[-1] if aligned_tw else c_tw[-1])
-                if base_t and base_t > 0:
-                    ret_taiex = ((aligned_tw[-1] - base_t) / base_t) * 100.0
-                    alpha_val = ret_stock - ret_taiex
-                    p_bench_series = [df['Close'].iloc[0] * (tw_p / base_t) for tw_p in aligned_tw]
-        except Exception as e:
-            _logger.warning("[chart_engine] 大盤基準比較系列計算失敗 (%s): %s", code, e)
-            p_bench_series = None
+            if FROZEN_DEMO:
+                frame = pd.read_csv(PRICE_CACHE_DIR / "TAIEX.csv", usecols=["date", "close"])
+                d_tw, c_tw = frame["date"], frame["close"]
+            else:
+                d_tw, _, _, _, c_tw, _ = ta.fetch_ohlcv("^TWII")
+            if c_tw is not None and len(c_tw):
+                benchmark = pd.Series(list(c_tw), index=pd.to_datetime([str(d)[:10] for d in d_tw]), dtype=float)
+                paired = benchmark_comparison(df["Close"], benchmark)
+                if paired is not None:
+                    p_bench_series, comparison = paired
+        except Exception as exc:
+            _logger.warning("[chart] TAIEX comparison unavailable for %s (%s)", code, exc)
 
         # 2.6. 三大法人籌碼累計流向 (外資與投信庫存軌道；優先讀 institutional.db，若無則回退 market_data.db)
         cum_foreign = []
@@ -497,13 +490,8 @@ class InstitutionalChartEngine:
         if not df['MA120'].isna().all():
             ax_main.plot(x_idx, df['MA120'], color='#ab47bc', linewidth=1.2, alpha=0.8, label=_tr('MA120 半年線', 'MA120'))
 
-        # 4.2. 基準對照：TAIEX 加權指數基準線 (投影至個股標尺，評估相對強弱 Alpha)
-        if p_bench_series is not None and len(p_bench_series) == len(df):
-            taiex_label = (
-                f"TAIEX Benchmark ({ret_taiex:+.1f}%, Alpha: {alpha_val:+.1f}%)"
-                if is_en else
-                f"TAIEX 基準 ({ret_taiex:+.1f}%, Alpha: {alpha_val:+.1f}%)"
-            )
+        if comparison is not None:
+            taiex_label = f"TAIEX {comparison['taiex_pct']:+.1f}% ({comparison['start']} – {comparison['end']})"
             ax_main.plot(x_idx, p_bench_series, color='#90caf9', linestyle='-.', linewidth=1.1, alpha=0.75, label=taiex_label, zorder=2)
 
         # 4.5. 訂單流 CVD (Cumulative Volume Delta) 全序列計算
@@ -680,9 +668,9 @@ class InstitutionalChartEngine:
         right_tags: List[Dict[str, Any]] = []
 
         raw_data = card.raw_data if hasattr(card, 'raw_data') and isinstance(card.raw_data, dict) else {}
-        fair_price_val = raw_data.get('fair_price')
+        fair_price_val = levels['fair_price']
         bands = raw_data.get('pe_bands')
-        inst_cost = raw_data.get('inst_cost')
+        inst_cost = levels['institutional_cost']
 
         # 估值河流圖
         if show_valuation:
@@ -713,18 +701,18 @@ class InstitutionalChartEngine:
         # 實戰交易計畫
         if show_plan:
             if is_bearish:
-                down_target = (active_mp.get('target') or active_mp.get('target_price')) if active_mp else None
+                down_target = levels['down_target']
                 if down_target and down_target > 0:
                     ax_main.axhline(down_target, color='#ab47bc', linestyle='--', linewidth=1.3, alpha=0.9)
                     right_tags.append({'price': down_target, 'text': f"{_tr('下跌看', 'Down Target')}: {down_target:.1f}", 'color': '#ab47bc', 'bold': True})
-                if card.stop_loss and card.stop_loss > 0:
-                    sl = card.stop_loss
+                if levels["stop_loss"]:
+                    sl = levels["stop_loss"]
                     ax_main.axhline(sl, color='#f44336', linestyle='--', linewidth=1.4, alpha=0.9)
                     right_tags.append({'price': sl, 'text': f"{_tr('止損點', 'Stop Loss')}: {sl:.1f}", 'color': '#f44336', 'bold': True})
             else:
                 # 5重共振進場帶
-                if card.entry_range and len(card.entry_range) == 2:
-                    e_lo, e_hi = card.entry_range
+                if levels["entry_range"]:
+                    e_lo, e_hi = levels["entry_range"]
                     ax_main.fill_between(
                         [0, len(df) - 1], [e_lo, e_lo], [e_hi, e_hi],
                         color='#66bb6a', alpha=0.18, label=f"{_tr('強共識進場區', 'Entry Zone')} [{e_lo:.1f}~{e_hi:.1f}]"
@@ -732,14 +720,13 @@ class InstitutionalChartEngine:
                     right_tags.append({'price': (e_lo + e_hi) / 2.0, 'text': f"{_tr('進場帶', 'Entry')}: {e_lo:.1f}~{e_hi:.1f}", 'color': '#81c784', 'bold': True})
 
                 # 止損
-                if card.stop_loss and card.stop_loss > 0:
-                    sl = card.stop_loss
+                if levels["stop_loss"]:
+                    sl = levels["stop_loss"]
                     ax_main.axhline(sl, color='#f44336', linestyle='--', linewidth=1.4, alpha=0.9)
                     right_tags.append({'price': sl, 'text': f"{_tr('止損點', 'Stop Loss')}: {sl:.1f}", 'color': '#f44336', 'bold': True})
 
                 # TP1 & TP2
-                tp1 = raw_data.get('take_profit_1') if isinstance(raw_data, dict) else card.take_profit
-                tp2 = raw_data.get('take_profit_2') if isinstance(raw_data, dict) else None
+                tp1, tp2 = levels["tp1"], levels["tp2"]
                 if tp1 and tp1 > 0:
                     ax_main.axhline(tp1, color='#29b6f6', linestyle='--', linewidth=1.3, alpha=0.9)
                     right_tags.append({'price': tp1, 'text': f"{_tr('TP1 目標', 'TP1 Target')}: {tp1:.1f}", 'color': '#29b6f6', 'bold': True})
@@ -824,7 +811,7 @@ class InstitutionalChartEngine:
             if 'CVD' in df.columns:
                 l_cvd, = ax_sec.plot(x_idx, df['CVD'] / 1000.0, color='#00e676', linestyle=':', linewidth=1.1, alpha=0.75, label='CVD')
                 lines_sec.append(l_cvd)
-                labels_sec.append('CVD')
+                labels_sec.append(_tr('CVD 估計', 'CVD proxy'))
 
             # 外資累計庫存 (千張)
             if cum_foreign and len(cum_foreign) == len(df) and any(v != 0 for v in cum_foreign):
@@ -881,6 +868,8 @@ class InstitutionalChartEngine:
         stock_name = clean_txt(card.symbol)
         price_now = card.price
         action_str = _translate_en_tag(card.action) if is_en else clean_txt(card.action)
+        if FROZEN_DEMO:
+            action_str = _tr("歷史研究 · 訊號不代表可開倉", "Historical study · Entry rules apply")
         conf_str = f"{card.confidence:.1f} pts" if is_en else f"{card.confidence:.1f}分"
 
         val_desc_text = ""
@@ -891,10 +880,13 @@ class InstitutionalChartEngine:
                     val_desc_text = clean_txt(line)
                     break
 
+        relative = _tr("加權指數比較資料不足", "TAIEX comparison unavailable")
+        if comparison is not None:
+            relative = _tr("相對加權", "vs TAIEX") + f" {comparison['excess_pp']:+.1f} pp · " + comparison["end"]
         if is_en:
-            hud_line1 = f"[{stock_name}] Last: {price_now:.2f} | Action: [{action_str}] | Conf: {conf_str} | Alpha vs TAIEX: {alpha_val:+.1f}% (Stock {ret_stock:+.1f}% vs TAIEX {ret_taiex:+.1f}%)"
+            hud_line1 = f"{stock_name}  ·  {latest_date}  ·  NT$ {price_now:.2f}  |  {action_str}  ·  {conf_str}  |  {relative}"
         else:
-            hud_line1 = f"【{stock_name}】 現價: {price_now:.2f} ｜ 核心決策動作: 【{action_str}】 ｜ 綜合信心: {conf_str} ｜ 相對加權 Alpha: {alpha_val:+.1f}% (個股: {ret_stock:+.1f}% vs 加權: {ret_taiex:+.1f}%)"
+            hud_line1 = f"{stock_name}  ·  {latest_date}  ·  NT$ {price_now:.2f}  ｜  {action_str}  ·  {conf_str}  ｜  {relative}"
 
         _fp_txt = f"{fair_price_val:.2f}" if isinstance(fair_price_val, (int, float)) else "N/A"
         _ic_txt = f"{inst_cost:.2f}" if isinstance(inst_cost, (int, float)) else "N/A"
@@ -910,14 +902,14 @@ class InstitutionalChartEngine:
 
         # 實戰風控矩陣 (第三列 KPI)
         hud_line3 = ""
-        if card.entry_range and len(card.entry_range) == 2:
-            e_lo, e_hi = card.entry_range
-            sl_txt = f"{card.stop_loss:.1f}" if (card.stop_loss and card.stop_loss > 0) else "N/A"
-            tp_txt = f"{card.take_profit:.1f}" if (card.take_profit and card.take_profit > 0) else "N/A"
-            if is_en:
-                hud_line3 = f"Execution Risk Matrix | Consensus Entry: [{e_lo:.1f} - {e_hi:.1f}] | Stop Loss: {sl_txt} | TP1 Target: {tp_txt}"
-            else:
-                hud_line3 = f"實戰風控矩陣 ｜ 強共識進場帶: [{e_lo:.1f} ~ {e_hi:.1f}] ｜ 止損防守: {sl_txt} ｜ 目標止盈: {tp_txt}"
+        if show_plan and levels["entry_range"]:
+            e_lo, e_hi = levels["entry_range"]
+            sl_txt = f"{levels['stop_loss']:.2f}" if levels["stop_loss"] else "N/A"
+            tp_txt = f"{levels['tp1']:.2f}" if levels["tp1"] else "N/A"
+            hud_line3 = _tr(
+                f"研究情境 ｜ 進場區間 {e_lo:.2f} – {e_hi:.2f} ｜ 停損 {sl_txt} ｜ 第一目標 {tp_txt}",
+                f"Research levels  |  Entry {e_lo:.2f} – {e_hi:.2f}  |  Stop {sl_txt}  |  Target 1 {tp_txt}",
+            )
 
         fig.suptitle(hud_line1, fontsize=12.5, fontweight='bold', color=hud1_color, y=0.988)
         fig.text(0.5, 0.946, hud_line2, fontsize=9.5, color=hud2_color, ha='center')
@@ -925,12 +917,11 @@ class InstitutionalChartEngine:
             fig.text(0.5, 0.912, hud_line3, fontsize=9.0, color=text_secondary, ha='center')
 
         # 浮水印
-        as_of_str = datetime.date.today().strftime("%Y-%m-%d")
-        last_bar_str = df.index[-1].strftime("%Y-%m-%d") if len(df.index) > 0 else as_of_str
-        if is_en:
-            watermark = f"NEXUS QUANTOS TERMINAL | Last Bar: {last_bar_str} (Rendered: {as_of_str}) | Window: {n_win}D | TWSE / TAIFEX / TDCC Microstructure Verified"
-        else:
-            watermark = f"NEXUS QUANTOS TERMINAL ｜ 最後交易日: {last_bar_str} (產圖: {as_of_str}) ｜ 樣本窗: {n_win}日K ｜ 證交所產業分類/期交所/集保籌碼微觀核驗"
+        as_of_str = latest_date
+        watermark = _tr(
+            f"NEXUS QUANTOS  /  最後交易日 {as_of_str}  /  {n_win} 根日 K  /  研究用途，交易仍受策略及風險閘門限制",
+            f"NEXUS QUANTOS  /  Last close {as_of_str}  /  {n_win} daily bars  /  Research only. Entry rules and account limits still apply.",
+        )
         fig.text(0.5, 0.012, watermark, fontsize=8, color=watermark_color, ha='center')
 
         # 統整圖例
@@ -945,7 +936,10 @@ class InstitutionalChartEngine:
         out_path = os.path.join(self.output_dir, output_filename)
         tmp_png = f"{out_path}.{os.getpid()}.{threading.get_ident()}.tmp.png"
         try:
-            fig.savefig(tmp_png, dpi=140, bbox_inches='tight', facecolor=fig.get_facecolor())
+            metadata = {"data_date": latest_date, "bars": n_win, "comparison": comparison,
+                        "trade_plan": levels if show_plan else None}
+            fig.savefig(tmp_png, dpi=140, bbox_inches='tight', facecolor=fig.get_facecolor(),
+                        metadata={"QuantOS": json.dumps(metadata, allow_nan=False)})
             os.replace(tmp_png, out_path)
         finally:
             plt.close(fig)
@@ -1058,13 +1052,7 @@ class InstitutionalChartEngine:
         # 2. 週 K 線數據 (客戶端即時切換日/週格局)
         weekly_records = []
         try:
-            w_df = df[['Open', 'High', 'Low', 'Close', 'Volume']].resample('W-FRI').agg({
-                'Open': 'first',
-                'High': 'max',
-                'Low': 'min',
-                'Close': 'last',
-                'Volume': 'sum'
-            }).dropna()
+            w_df = weekly_bars(df)
             for w_dt, w_row in w_df.iterrows():
                 weekly_records.append({
                     "time": w_dt.strftime('%Y-%m-%d'),
@@ -1155,32 +1143,30 @@ class InstitutionalChartEngine:
 
         symbol_name = clean_txt(card.symbol)
         action_text = _translate_en_tag(card.action) if is_en else clean_txt(card.action)
+        if FROZEN_DEMO:
+            action_text = _t("歷史研究 · 訊號不代表可開倉", "Historical study · Entry rules apply")
         price_now = card.price
 
-        is_bearish = bool(active_mp and active_mp.get('direction') == 'bearish')
-        down_target = (active_mp.get('target') or active_mp.get('target_price') or 0) if is_bearish else 0
-        entry_lo = 0 if is_bearish else (card.entry_range[0] if card.entry_range else 0)
-        entry_hi = 0 if is_bearish else (card.entry_range[1] if card.entry_range else 0)
-        stop_loss = card.stop_loss or 0
-        tp1 = 0 if is_bearish else (card.take_profit or 0)
+        last_session = df.index[-1].date().isoformat()
+        levels = research_levels(card, last_session, float(df["Close"].iloc[-1])) or {}
+        is_bearish = levels.get("direction") == "bearish"
+        down_target = levels.get("down_target") or 0
+        entry_lo, entry_hi = levels.get("entry_range") or (0, 0)
+        stop_loss = levels.get("stop_loss") or 0
+        tp1 = levels.get("tp1") or 0
         poc_val = round(float(poc_price), 2) if (poc_price and not np.isnan(poc_price) and poc_price > 0) else 0
 
         fp_txt = f"{fair_price:.2f}" if isinstance(fair_price, (int, float)) and fair_price > 0 else "N/A"
         ic_txt = f"{inst_cost:.2f}" if isinstance(inst_cost, (int, float)) and inst_cost > 0 else "N/A"
-        if is_bearish:
-            sub_metrics_html = (
-                f"Fair Value: {fp_txt} | Inst. Cost: {ic_txt} | Stop Loss: {stop_loss:.2f} | Down Target: {down_target:.2f}"
-                if is_en else
-                f"基準合理價: {fp_txt} ｜ 法人成本: {ic_txt} ｜ 止損防線: {stop_loss:.2f} ｜ 下跌看: {down_target:.2f}"
-            )
-        else:
-            sub_metrics_html = (
-                f"Fair Value: {fp_txt} | Inst. Cost: {ic_txt} | Stop Loss: {stop_loss:.2f} | TP1: {tp1:.2f}"
-                if is_en else
-                f"基準合理價: {fp_txt} ｜ 法人成本: {ic_txt} ｜ 止損: {stop_loss:.2f} ｜ TP1: {tp1:.2f}"
-            )
-
-        _lbl_entry_hi = _t('建議進場', 'Entry Hi')
+        stop_txt = f"{stop_loss:.2f}" if stop_loss else "N/A"
+        target = down_target if is_bearish else tp1
+        target_txt = f"{target:.2f}" if target else "N/A"
+        target_label = _t("下方目標", "Down target") if is_bearish else _t("第一目標", "TP1")
+        sub_metrics_html = _t(
+            f"{last_session} · 研究情境 ｜ 停損 {stop_txt} ｜ {target_label} {target_txt} ｜ 合理價 {fp_txt} ｜ 法人成本 {ic_txt}",
+            f"{last_session} · Research levels | Stop {stop_txt} | {target_label} {target_txt} | Fair value {fp_txt} | Inst. cost {ic_txt}",
+        )
+        _lbl_entry_hi = _t('進場上限', 'Entry Hi')
         _lbl_entry_lo = _t('進場下限', 'Entry Lo')
         _lbl_stop = _t('止損防線', 'Stop Loss')
         _lbl_tp1 = _t('第一目標', 'TP1 Target')
@@ -1261,10 +1247,28 @@ class InstitutionalChartEngine:
         .btn:hover {{ background: #363c4e; }}
         .btn-export {{ background: #1b5e20; border-color: #2e7d32; color: #e8f5e9; font-weight: bold; }}
         .btn-export:hover {{ background: #2e7d32; }}
-        #chart-wrapper {{ flex: 1; position: relative; width: 100%; height: 100%; background: #131722; }}
+        #chart-wrapper {{ min-height: 0; flex: 1; position: relative; width: 100%; height: 100%; background: #131722; }}
         #chart-container {{ width: 100%; height: 100%; }}
         #overlay-canvas {{ position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }}
         .hud-bar {{ position: absolute; top: 8px; left: 14px; font-size: 11.5px; display: flex; gap: 10px; background: rgba(19, 23, 34, 0.92); padding: 4px 11px; border-radius: 4px; border: 1px solid #2a2e39; z-index: 5; pointer-events: none; }}
+        .btn:disabled {{ opacity: .42; cursor: not-allowed; }}
+        .btn:focus-visible, .tf-btn:focus-visible {{ outline: 2px solid #ffc857; outline-offset: 2px; }}
+        .tv-badge {{ color: #9cbaff; border-color: #476593; }}
+        .title-group {{ flex: 1 1 40%; min-width: 0; }}
+        .title-group h1 {{ flex-wrap: wrap; }}
+        .controls {{ flex: 1 1 60%; justify-content: flex-end; }}
+        .hud-bar {{ display: block; max-width: calc(100% - 28px); line-height: 1.6; }}
+        @media (max-width: 880px) {{
+            body {{ height: 100dvh; }}
+            .header {{ display: block; padding: 9px 10px 6px; }}
+            .title-group h1 {{ font-size: 14px; line-height: 1.4; }}
+            .sub-metrics {{ line-height: 1.5; color: #cfdaed; }}
+            .tv-badge {{ display: none; }}
+            .controls {{ margin-top: 6px; overflow: auto; flex-wrap: nowrap; justify-content: flex-start; padding: 3px; }}
+            .controls > *, .tf-btn {{ flex: none; white-space: nowrap; }}
+            .btn, .tf-btn {{ min-height: 33px; font-size: 12px; }}
+            .hud-bar {{ font-size: 11px; max-height: 7.3em; overflow: hidden; }}
+        }}
     </style>
     {lwc_engine_script}
 </head>
@@ -1281,15 +1285,15 @@ class InstitutionalChartEngine:
             </div>
             <button class="btn active" id="btnMa" onclick="toggleMAs()">{_t('均線 (20/60)', 'MA (20/60)')}</button>
             <button class="btn active" id="btnAvwap" onclick="toggleAvwap()">AVWAP ({_escaped_anchor})</button>
-            <button class="btn active" id="btnPlan" onclick="togglePlan()">{_t('實戰計畫線', 'Trade Plan')}</button>
+            <button class="btn active" id="btnPlan" onclick="togglePlan()">{_t('研究價位', 'Levels')}</button>
             <button class="btn active" id="btnFvg" onclick="toggleFvg()">{_t('SMC 缺口', 'SMC FVG')}</button>
             <button class="btn active" id="btnFair" onclick="toggleFair()">{_t('估值/成本', 'Valuation')}</button>
             <button class="btn active" id="btnVol" onclick="toggleVolume()">{_t('成交量', 'Volume')}</button>
-            <button class="btn" id="btnCvd" onclick="toggleCvd()">{_t('CVD 累計量', 'CVD')}</button>
+            <button class="btn" id="btnCvd" onclick="toggleCvd()">{_t('CVD 估計', 'CVD proxy')}</button>
             <button class="btn" id="btnMacd" onclick="toggleMacd()">MACD</button>
             <button class="btn" id="btnRsi" onclick="toggleRsi()">RSI(14)</button>
             <button class="btn" id="btnAnchorMode" onclick="toggleAnchorMode()">{_btn_anchor_idle}</button>
-            <button class="btn btn-export" onclick="export4KChart()">{_t('[導出 4K 圖]', '[Export 4K PNG]')}</button>
+            <button class="btn btn-export" onclick="export4KChart()">{_t('匯出 4K PNG', 'Export 4K PNG')}</button>
             <button class="btn" onclick="fitView()">{_t('全適應', 'Fit')}</button>
             <button class="btn" onclick="toggleFullscreen()">{_t('全螢幕', 'Fullscreen')}</button>
         </div>
@@ -1369,8 +1373,9 @@ class InstitutionalChartEngine:
             wickDownColor: '#26a69a'
         }});
         candleSeries.setData(dailyCandleData);
+        let patternMarkers;
         if (markersData.length > 0 && typeof LightweightCharts.createSeriesMarkers === 'function') {{
-            LightweightCharts.createSeriesMarkers(candleSeries, markersData);
+            patternMarkers = LightweightCharts.createSeriesMarkers(candleSeries, markersData);
         }}
 
         // 3. 成交量柱 (副圖置底疊加)
@@ -1557,9 +1562,10 @@ class InstitutionalChartEngine:
         }}
 
         // 7. SMC Fair Value Gap (FVG) 向量覆蓋層繪製
+        let captureSize = null;
         function drawSMC() {{
-            const w = wrapper.clientWidth;
-            const h = wrapper.clientHeight;
+            const w = captureSize?.width || wrapper.clientWidth;
+            const h = captureSize?.height || wrapper.clientHeight;
             const dpr = window.devicePixelRatio || 1;
             overlayCanvas.width = Math.round(w * dpr);
             overlayCanvas.height = Math.round(h * dpr);
@@ -1640,27 +1646,38 @@ class InstitutionalChartEngine:
         }});
 
         // 9. 功能控制與多週期切換
+        const dailySeries = [ma20Series, ma60Series, avwapSeries, avwapUpperSeries, avwapLowerSeries,
+                             cvdSeries, macdHistSeries, difSeries, deaSeries, rsiSeries];
+        let savedSeries = [];
         function switchTF(tf) {{
+            const weekly = tf === "weekly";
+            if (tf === currentTf || (weekly && !weeklyCandleData.length)) return;
             currentTf = tf;
-            document.getElementById('tfDaily').classList.toggle('active', tf === 'daily');
-            document.getElementById('tfWeekly').classList.toggle('active', tf === 'weekly');
-            if (tf === 'weekly' && weeklyCandleData.length > 0) {{
+            document.getElementById('tfDaily').classList.toggle('active', !weekly);
+            document.getElementById('tfWeekly').classList.toggle('active', weekly);
+            if (anchorMode) toggleAnchorMode();
+            for (const id of ["btnMa", "btnAvwap", "btnCvd", "btnMacd", "btnRsi", "btnFvg", "btnAnchorMode"]) {{
+                document.getElementById(id).disabled = weekly;
+            }}
+            // Hidden daily points still occupy time slots in Lightweight
+            // Charts. Remove them while displaying the weekly candles.
+            if (weekly) {{
+                savedSeries = dailySeries.map(series => series.data());
+                dailySeries.forEach(series => series.setData([]));
+                patternMarkers?.setMarkers([]);
                 candleSeries.setData(weeklyCandleData);
-                ma20Series.applyOptions({{ visible: false }});
-                ma60Series.applyOptions({{ visible: false }});
-                avwapSeries.applyOptions({{ visible: false }});
-                avwapUpperSeries.applyOptions({{ visible: false }});
-                avwapLowerSeries.applyOptions({{ visible: false }});
+                volumeSeries.setData(weeklyCandleData.map(row => ({{
+                    time: row.time, value: row.volume,
+                    color: row.close >= row.open ? 'rgba(239, 83, 80, .65)' : 'rgba(38, 166, 154, .65)'
+                }})));
             }} else {{
                 candleSeries.setData(dailyCandleData);
-                ma20Series.applyOptions({{ visible: true }});
-                ma60Series.applyOptions({{ visible: true }});
-                avwapSeries.applyOptions({{ visible: showAvwap }});
-                avwapUpperSeries.applyOptions({{ visible: showAvwap }});
-                avwapLowerSeries.applyOptions({{ visible: showAvwap }});
+                volumeSeries.setData(volumeData);
+                patternMarkers?.setMarkers(markersData);
+                dailySeries.forEach((series, i) => series.setData(savedSeries[i]));
             }}
-            chart.timeScale().fitContent();
-            setTimeout(drawSMC, 50);
+            hud.textContent = HUD_DEFAULT;
+            fitView();
         }}
 
         let showMa = true;
@@ -1722,6 +1739,7 @@ class InstitutionalChartEngine:
                     newLower.push({{ time: c.time, value: Number((vwap - sigma).toFixed(2)) }});
                 }}
             }}
+            showAvwap = true;
             avwapSeries.setData(newVwap);
             avwapUpperSeries.setData(newUpper);
             avwapLowerSeries.setData(newLower);
@@ -1806,24 +1824,37 @@ class InstitutionalChartEngine:
 
         // 10. 前端一鍵導出完整含軸標籤高解析 PNG (使用 TradingView v5 takeScreenshot API)
         function export4KChart() {{
-            const tvCanvas = (typeof chart.takeScreenshot === 'function')
-                ? chart.takeScreenshot()
-                : container.querySelector('canvas');
-            if (!tvCanvas) return;
-            const exportCanvas = document.createElement('canvas');
-            exportCanvas.width = tvCanvas.width;
-            exportCanvas.height = tvCanvas.height;
-            const eCtx = exportCanvas.getContext('2d');
-            eCtx.drawImage(tvCanvas, 0, 0);
-            if (overlayCanvas && overlayCanvas.width > 0 && overlayCanvas.height > 0) {{
-                eCtx.drawImage(overlayCanvas, 0, 0, exportCanvas.width, exportCanvas.height);
+            const originalRange = chart.timeScale().getVisibleLogicalRange();
+            const dpr = window.devicePixelRatio || 1;
+            const view = {{ width: container.clientWidth, height: container.clientHeight }};
+            const filename = {json.dumps(str(symbol_name))}.replace(/[^0-9A-Za-z_\u4e00-\u9fff-]/g, '_');
+            const date = {json.dumps(last_session)};
+            try {{
+                // Force a full render at the new backing resolution before
+                // taking the screenshot, retaining the visible bar range.
+                captureSize = {{ width: Math.ceil(3840 / dpr), height: Math.ceil(2160 / dpr) }};
+                chart.resize(captureSize.width, captureSize.height, true);
+                chart.applyOptions({{ layout: {{ fontSize: Math.max(12, Math.round(22 / dpr)) }} }});
+                if (originalRange) chart.timeScale().setVisibleLogicalRange(originalRange);
+                const photo = chart.takeScreenshot();
+                drawSMC();
+                const out = document.createElement('canvas');
+                out.width = 3840;
+                out.height = 2160;
+                const ctx = out.getContext('2d');
+                ctx.drawImage(photo, 0, 0, out.width, out.height);
+                ctx.drawImage(overlayCanvas, 0, 0, out.width, out.height);
+                const link = document.createElement('a');
+                link.download = filename + '_' + date + '_' + currentTf + '_3840x2160.png';
+                link.href = out.toDataURL('image/png');
+                link.click();
+            }} finally {{
+                captureSize = null;
+                chart.applyOptions({{ layout: {{ fontSize: 12 }} }});
+                chart.resize(view.width, view.height, true);
+                if (originalRange) chart.timeScale().setVisibleLogicalRange(originalRange);
+                drawSMC();
             }}
-
-            const a = document.createElement('a');
-            const safePrefix = {json.dumps(str(symbol_name))}.replace(/[^0-9A-Za-z_\\u4e00-\\u9fff-]/g, '_');
-            a.download = `${{safePrefix}}_TradingView_${{new Date().toISOString().slice(0,10)}}.png`;
-            a.href = exportCanvas.toDataURL('image/png');
-            a.click();
         }}
 
         window.addEventListener('resize', () => {{

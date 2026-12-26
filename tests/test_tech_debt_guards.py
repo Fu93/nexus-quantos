@@ -1,4 +1,3 @@
-import pytest
 # -*- coding: utf-8 -*-
 """
 技術債防護測試 (Tech Debt Guards)
@@ -18,7 +17,10 @@ import contextlib
 import importlib
 import io
 import os
+from pathlib import Path
+import py_compile
 import sys
+import tempfile
 import unittest
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -202,10 +204,16 @@ class TestNoDuplicateCodeCopies(unittest.TestCase):
                                                      "taiwan-stock-engine", "taiwan_strategy")),
                          "死碼副本路徑必須不存在")
 
-    @pytest.mark.skipif(not __import__("pathlib").Path("tools/pyc_backup").exists(), reason="source-only public edition excludes .pyc backups and _archive")
     def test_legacy_assets_were_migrated(self):
         """modules/ 原本獨有的文件必須已遷移, 不得隨刪除遺失"""
         docs = os.path.join(BASE_DIR, "docs")
+        if not (Path(BASE_DIR) / "tools/pyc_backup").exists():
+            # Public source distribution. Verify the live documentation and
+            # absence of a partial private archive.
+            self.assertFalse((Path(docs) / "_modules_legacy").exists())
+            for name in ("ARCHITECTURE.md", "INVARIANTS.md", "OPERATIONS.md"):
+                self.assertTrue((Path(docs) / name).read_text(encoding="utf-8").strip())
+            return
         migrated = [
             "B5_出場止血與因子回填_執行與風險評估.md",
             "StepB_ML置信度補全定案_最終檢討.md",
@@ -402,12 +410,17 @@ class TestNoStaleTempFiles(unittest.TestCase):
 class TestRecoveredCandidatesIsDocumented(unittest.TestCase):
     """重組殘檔必須有說明, 避免被誤當成可執行程式碼"""
 
-    @pytest.mark.skipif(not __import__("pathlib").Path("tools/pyc_backup").exists(), reason="source-only public edition excludes .pyc backups and _archive")
     def test_recovered_candidates_has_readme(self):
-        p = os.path.join(BASE_DIR, "tools", "recovered_candidates", "README.md")
+        folder = Path(BASE_DIR) / "tools/recovered_candidates"
+        if not folder.exists() and not (Path(BASE_DIR) / "tools/pyc_backup").exists():
+            # Recovery candidates must not leak into the public import tree.
+            self.assertFalse((Path(BASE_DIR) / "core/recovered_candidates").exists())
+            self.assertIsNone(importlib.util.find_spec("tools.recovered_candidates"))
+            return
+        p = folder / "README.md"
         self.assertTrue(os.path.exists(p),
                         "tools/recovered_candidates/ 必須有 README 說明其性質")
-        text = open(p, encoding="utf-8").read()
+        text = p.read_text(encoding="utf-8")
         for keyword in ("不是可執行程式碼", "MISSING", "recovered"):
             self.assertIn(keyword, text,
                           f"README 應說明 {keyword}")
@@ -518,18 +531,23 @@ class TestRuntimeVersionGuard(unittest.TestCase):
             with self.assertRaises(BytecodeMagicMismatch):
                 assert_bytecode_loadable(fake, "core.fake_engine")
 
-    @pytest.mark.skipif(not __import__("pathlib").Path("tools/pyc_backup").exists(), reason="source-only public edition excludes .pyc backups and _archive")
     def test_guard_accepts_a_real_bytecode_asset(self):
-        """反向驗證: 真實的位元組碼資產必須能通過守衛。
-
-        2026-10-03 引擎切換後，生產用的 core/unified_engine.pyc 已退役，樣本改用
-        tools/pyc_backup/ 保留的副本 —— 它同時是切換的回復依據，必須維持可用。
-        """
+        """由當前直譯器從正式原始碼生成的位元組碼必須通過守衛。"""
         from core.runtime_guard import assert_bytecode_loadable
 
-        pyc = os.path.join(BASE_DIR, "tools", "pyc_backup", "unified_engine.core.pyc")
-        self.assertTrue(os.path.exists(pyc), f"位元組碼備份遺失: {pyc}")
+        pyc = _compiled_engine(self)
+        self.assertTrue(os.path.exists(pyc), f"編譯結果遺失 {pyc}")
         assert_bytecode_loadable(pyc, "core.unified_engine")
+
+
+def _compiled_engine(case):
+    """Exercise the running interpreter without writing bytecode to source directories."""
+    folder = tempfile.TemporaryDirectory()
+    case.addCleanup(folder.cleanup)
+    return py_compile.compile(
+        os.path.join(BASE_DIR, "core", "unified_engine.py"),
+        cfile=os.path.join(folder.name, "unified_engine.pyc"), doraise=True,
+    )
 
 
 class TestPycClassificationIsHonest(unittest.TestCase):
@@ -541,13 +559,16 @@ class TestPycClassificationIsHonest(unittest.TestCase):
     最需要它的時候說謊。
     """
 
-    @pytest.mark.skipif(not __import__("pathlib").Path("tools/pyc_backup").exists(), reason="source-only public edition excludes .pyc backups and _archive")
     def test_classify_distinguishes_shell_from_real(self):
         from core.source_health import classify_pyc
 
-        # 2026-10-03: 生產 pyc 已退役，改用 tools/pyc_backup/ 的真實副本當樣本
-        pyc = os.path.join(BASE_DIR, "tools", "pyc_backup", "unified_engine.core.pyc")
-        self.assertTrue(os.path.exists(pyc), f"位元組碼備份遺失: {pyc}")
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        source = Path(folder.name) / "empty.py"
+        source.write_text("", encoding="utf-8")
+        self.assertEqual(classify_pyc(py_compile.compile(str(source), doraise=True)), "shell")
+        pyc = _compiled_engine(self)
+        self.assertTrue(os.path.exists(pyc), f"編譯結果遺失 {pyc}")
         self.assertEqual(classify_pyc(pyc), "real",
                          "真實的引擎位元組碼副本必須被判為真實位元組碼")
 
@@ -561,20 +582,19 @@ class TestPycClassificationIsHonest(unittest.TestCase):
                 f.write(b"this is definitely not a pyc file")
             self.assertEqual(classify_pyc(junk), "not_pyc")
 
-    @pytest.mark.skipif(not __import__("pathlib").Path("tools/pyc_backup").exists(), reason="source-only public edition excludes .pyc backups and _archive")
-    def test_engine_bytecode_backup_is_not_an_empty_shell(self):
-        """防護 tools/pyc_backup 的引擎副本不被 125-bytes 空殼覆寫。
-
-        這份副本是切換後唯一的位元組碼回復依據（見
-        docs/engine_bytecode_transition.md），被空殼覆寫等於回復路徑斷掉。
-        """
+    def test_engine_bytecode_is_not_an_empty_shell(self):
+        """檢查現行引擎的編譯內容，以及本機可能保存的舊備份。"""
         from core.source_health import classify_pyc
 
-        pyc = os.path.join(BASE_DIR, "tools", "pyc_backup", "unified_engine.core.pyc")
+        pyc = _compiled_engine(self)
         size = os.path.getsize(pyc)
         self.assertGreater(size, 50_000,
-                           f"引擎位元組碼備份僅 {size} bytes，可能已被空殼覆寫")
+                           f"引擎編譯結果僅 {size} bytes，可能已被空殼覆寫")
         self.assertEqual(classify_pyc(pyc), "real")
+        backup = Path(BASE_DIR) / "tools/pyc_backup/unified_engine.core.pyc"
+        if backup.exists():
+            self.assertGreater(backup.stat().st_size, 50_000)
+            self.assertIn(classify_pyc(str(backup)), ("real", "unverifiable"))
 
 # =============================================================================
 # 合併衝突標記守衛 (2026-10-10 補回)

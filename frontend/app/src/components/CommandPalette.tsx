@@ -167,7 +167,7 @@ export default function CommandPalette() {
         label: t('開啟四象限彭博工作台', 'Launch 4-Tile Institutional Terminal'),
         hint: '/terminal',
         keywords: 'bloomberg terminal 4-tile workspace 彭博 終端',
-        run: () => { window.open('/terminal', '_blank', 'noopener,noreferrer'); },
+        run: () => { window.open(`/terminal?lang=${isEn ? 'en' : 'zh-TW'}`, '_blank', 'noopener,noreferrer'); },
       },
     ];
     return [...navItems, ...tickerItems, ...actionItems];

@@ -43,7 +43,8 @@ except Exception:  # pragma: no cover - 匯入失敗時不影響主流程
     repair_forming_bar_volume = None
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA_DIR = os.path.join(_ROOT, "data")
+from core.paths import DATA_DIR as _DATA_DIR, FROZEN_DEMO
+DATA_DIR = str(_DATA_DIR)
 TW_CACHE_DIR = os.path.join(DATA_DIR, "tw_cache")
 _DEFAULT_PROD_CACHE_DIR = os.path.abspath(TW_CACHE_DIR)
 
@@ -363,6 +364,8 @@ class DataRouter:
         with self._lock:
             self._stats["total_requests"] += 1
 
+        if FROZEN_DEMO:
+            force_source = "TERTIARY"
         # 1. 嘗試 Primary (若允許且為台股標的)
         if is_tw and force_source in (None, "PRIMARY") and self.breaker_primary.can_execute():
             try:
@@ -731,7 +734,7 @@ class DataRouter:
                 with open(p, "r", encoding="utf-8") as f:
                     d = json.load(f)
                 _upd = d.get("updated_at")
-                if _upd:
+                if _upd and not FROZEN_DEMO:
                     _age = datetime.now() - datetime.strptime(_upd, "%Y-%m-%d %H:%M:%S")
                     if _age > _td(days=30):
                         return None   # 快取過舊, 視同無三級資料

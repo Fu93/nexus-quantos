@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import DemoPath from '../components/DemoPath';
+import DecisionReview from '../components/DecisionReview';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useData, useTrustState } from '../store/DataProvider';
 import { useLocale } from '../i18n/useLocale';
 import { formatTickerDisplay, localizeTechReason } from '../i18n/localizeData';
@@ -53,7 +55,7 @@ function SignalRow({
   // 優先使用後端正規化 direction ('LONG' | 'SHORT')；fallback 依生產掃描器語義 (+1=多, -1=空)
   const dirUpper = (sig.direction || '').toUpperCase();
   const direction =
-    dirUpper === 'LONG'
+    dirUpper === 'NEUTRAL' ? 'neutral' : dirUpper === 'LONG'
       ? 'long'
       : dirUpper === 'SHORT'
         ? 'short'
@@ -82,7 +84,7 @@ function SignalRow({
           : t('盤整', 'Range');
   const disp = formatTickerDisplay(sig.stock_id, isEn);
   const techReason = localizeTechReason(sig.tech_reason, isEn) || t('無特別型態', 'No special pattern');
-  const isML = details.ml_enhanced ? true : false;
+  const isML = details.ml_enhanced;
 
   return (
     <>
@@ -106,8 +108,10 @@ function SignalRow({
           <ValuationBadge val={sig.valuation_position} t={t} />
         </td>
         <td>
-          {direction === null ? (
-            <span className="badge" style={{ color: 'var(--text-dim)' }}>{t('未取得', 'N/A')}</span>
+          {direction === null || direction === 'neutral' ? (
+            <span className="badge" style={{ color: 'var(--text-dim)' }}>
+              {direction === 'neutral' ? t('中立', 'Neutral') : t('未取得', 'N/A')}
+            </span>
           ) : (
             <span className={`badge${direction === 'long' ? ' long' : ' short'}`}>
               {direction === 'long' ? t('多', 'L') : t('空', 'S')}
@@ -147,7 +151,7 @@ function SignalRow({
                 </div>
                 <div className="factor-row text-row">
                   <span className="factor-label">{t('模型引擎', 'Scoring Engine')}</span>
-                  <span className="factor-engine">{isML ? 'XGBoost ML Engine' : 'Static Rule Engine'}</span>
+                  <span className="factor-engine">{isML == null ? t('未取得', 'N/A') : isML ? 'XGBoost' : t('固定規則', 'Static rules')}</span>
                 </div>
               </div>
               <div className="waterfall">
@@ -182,7 +186,8 @@ export default function Signals() {
   const { isEn, t } = useLocale();
   const navigate = useNavigate();
   const [expanded, setExpanded] = useState<number | null>(null);
-  const [search, setSearch] = useState('');
+  const [params] = useSearchParams();
+  const [search, setSearch] = useState(() => params.get('symbol') ?? '');
   const [sortField, setSortField] = useState<'stock_id' | 'close' | 'confidence' | 'valuation' | 'direction'>('confidence');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [orderModal, setOrderModal] = useState<{
@@ -206,7 +211,7 @@ export default function Signals() {
 
   const signals = data.signals;
   const meta = data.signalsMeta;
-  const isStale = !demoMode.isDemo && !!(meta && meta.is_stale);
+  const isStale = !!meta?.is_stale;
   const signalsFailed = data.failedEndpoints.includes('signals');
   const scanTimedOut = !!meta?.timed_out;
   const scanFailed = !!meta?.scan_failed;
@@ -226,7 +231,7 @@ export default function Signals() {
         : signalsFailed
           ? t('資料更新失敗 · 顯示上次資料', 'Refresh failed · showing cached')
           : meta && meta.source === 'cache'
-            ? `${t('掃描日', 'Scan')} ${meta.scan_date || 'N/A'}${isStale ? t(' · 備援舊資料', ' · stale cache') : t(' · 最新', ' · latest')}`
+            ? `${t('掃描日', 'Scan')} ${meta.scan_date || 'N/A'}${demoMode.isDemo ? t(' · 歷史快照', ' · historical snapshot') : isStale ? t(' · 備援舊資料', ' · stale cache') : t(' · 最新', ' · latest')}`
             : t('即時掃描', 'Live Scan');
 
   // 排序 + 搜尋後的訊號列表
@@ -248,6 +253,7 @@ export default function Signals() {
           const du = (s.direction || '').toUpperCase();
           if (du === 'LONG') return 1;
           if (du === 'SHORT') return -1;
+          if (du === 'NEUTRAL') return 0;
           return s.short ?? null;
         }
       }
@@ -284,6 +290,7 @@ export default function Signals() {
 
   useEffect(() => {
     let mounted = true;
+    if (demoMode.isDemo) return;
     api.macdCandidatesEnvelope('SIGNAL_PENDING')
       .then((res) => {
         if (!mounted) return;
@@ -301,19 +308,27 @@ export default function Signals() {
       })
       .catch(() => {});
     return () => { mounted = false; };
-  }, []);
+  }, [demoMode.isDemo]);
+
+  const report = data.performance;
+  if (demoMode.isDemo && report?.review && report.run_id && signals?.length === 0 &&
+      !scanUnavailable && !signalsFailed && !data.failedEndpoints.includes('performance') &&
+      report.review.sessions.at(-1)?.date === meta?.scan_date) {
+    return <DecisionReview key={report.run_id} review={report.review} run={report.run_id} />;
+  }
 
   return (
     <div className="view">
+      <DemoPath step="signals" />
       <SectionHead
-        title={t('今日訊號', 'Active Signals')}
+        title={demoMode.isDemo ? t('歷史候選訊號', 'Historical candidates') : t('今日訊號', 'Active Signals')}
         sub={`${t('依信心值降序', 'Sorted by confidence')} · ${srcLabel}`}
         right={
           <span className="section-sub mono">
             {scanLabel ?? (signals ? t(`${signals.length} 檔選股`, `${signals.length} picks`) : signalsUnavailable ? t('資料不可用', 'Unavailable') : '...')}
           </span>
         }
-        stale={isStale}
+        stale={isStale && !demoMode.isDemo}
       />
 
       {scanUnavailable && hasSignals && (
@@ -603,7 +618,7 @@ export default function Signals() {
         </div>
       )}
 
-      {isStale && (
+      {isStale && !demoMode.isDemo && (
         <div className="stale-banner">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />

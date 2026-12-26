@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """Fail-closed regression tests for legacy strategy.db Paper entry sizing."""
 import math
-import sqlite3
 
 import pytest
 
@@ -38,7 +37,7 @@ def _signal(**overrides):
 
 
 def _trade_count(db_path):
-    with sqlite3.connect(db_path) as conn:
+    with store.get_connection(db_path) as conn:
         return conn.execute("SELECT COUNT(*) FROM trade_records").fetchone()[0]
 
 
@@ -94,7 +93,7 @@ def test_corrupt_open_position_exposure_blocks_new_entries(tmp_path, monkeypatch
 
 def test_missing_ledger_table_blocks_without_creating_fake_trade(tmp_path, monkeypatch):
     db_path = tmp_path / "missing-ledger.db"
-    with sqlite3.connect(db_path) as conn:
+    with store.get_connection(db_path) as conn:
         conn.execute(
             "CREATE TABLE trade_records (id INTEGER PRIMARY KEY, stock_id TEXT, "
             "date TEXT, exit_price REAL, position_value REAL)"
@@ -112,7 +111,7 @@ def test_valid_account_price_and_atr_still_create_sized_trade(tmp_path, monkeypa
         [_signal()], as_of_date="2026-10-20", regime="sideway"
     )
     assert inserted == 1
-    with sqlite3.connect(db_path) as conn:
+    with store.get_connection(db_path) as conn:
         quantity, position_value, risk_budget, atr = conn.execute(
             "SELECT quantity, position_value, risk_budget, atr_at_entry FROM trade_records"
         ).fetchone()

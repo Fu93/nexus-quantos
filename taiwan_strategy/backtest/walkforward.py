@@ -1,435 +1,360 @@
-"""
-Walk-Forward 驗證 (Walk-Forward Validation)
-============================================
-v5.0 Phase 3：滾動窗口驗證，偵測過擬合，確保策略穩健性。
+"""Rolling, flat-start evaluation of the daily engine.
 
-流程：
-    1. 將回測期間切割為 N 個重疊窗口
-    2. 每個窗口：in-sample（訓練）+ out-of-sample（測試）
-    3. 在 in-sample 找最佳參數，在 out-of-sample 驗證
-    4. 匯總所有 out-of-sample 結果
-    5. 計算穩健性指標（一致性、過擬合比）
-
-指標：
-    - OOS 平均報酬 / 標準差
-    - IS vs OOS 報酬比（< 0.5 = 嚴重過擬合）
-    - 正報酬窗口比例
-    - Sharpe 一致性（各窗口 Sharpe 的標準差）
-    - 最大回撤一致性
+Fit stops and holding limits on completed sessions only. Each test starts
+with fresh cash. Returns are in percentage points, positive ratios in [0, 1].
+A window with no usable fit holds cash and has no retention ratio.
 """
+from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import List, Dict, Optional, Tuple, Any
-from pathlib import Path
-import pandas as pd
+from itertools import product
+from math import isfinite, sqrt
+from typing import Any
+
 import numpy as np
-from datetime import datetime, timedelta
+import pandas as pd
 
-from .engine import (
-    BacktestConfig,
-    BacktestResult,
-    run_backtest,
-    compute_backtest_metrics,
-)
+from core.trading_constants import TRADING_DAYS_PER_YEAR
+from .engine import BacktestConfig, BacktestPrices, BacktestResult, run_backtest
 
 
-DEFAULT_TRAIN_DAYS = 120   # in-sample 天數
-DEFAULT_TEST_DAYS = 40     # out-of-sample 天數
-DEFAULT_STEP_DAYS = 40     # 滾動步進天數
+DEFAULT_TRAIN_DAYS = 120
+DEFAULT_TEST_DAYS = 40
+DEFAULT_STEP_DAYS = 40
 MIN_WINDOWS = 3
-OVERFIT_RATIO_THRESHOLD = 0.5  # OOS/IS < 0.5 → 過擬合
+OVERFIT_RATIO_THRESHOLD = 0.5
+STOP_MULTIPLIERS = (1.5, 2.0, 2.5, 3.0)
+HOLD_LIMITS = (10, 20, 30, 40)
 
 
 @dataclass
 class WindowResult:
-    """單一窗口結果"""
     window_id: int
     is_start: str
     is_end: str
     oos_start: str
     oos_end: str
-    is_metrics: Dict = field(default_factory=dict)
-    oos_metrics: Dict = field(default_factory=dict)
+    is_metrics: dict = field(default_factory=dict)
+    oos_metrics: dict = field(default_factory=dict)
     is_trades: int = 0
     oos_trades: int = 0
     oos_return: float = 0.0
     is_return: float = 0.0
-    overfit_ratio: float = 1.0
-    best_stop_mult: float = 2.0
-    best_max_hold: int = 30
+    overfit_ratio: float | None = None
+    best_stop_mult: float | None = None
+    best_max_hold: int | None = None
 
+    @property
+    def status(self) -> str:
+        if self.best_stop_mult is None:
+            return "NO_FIT"
+        if not self.oos_trades:
+            return "FLAT"
+        if self.overfit_ratio is None:
+            return "NONPOSITIVE_IS"
+        return "OK" if self.overfit_ratio >= OVERFIT_RATIO_THRESHOLD else "OVERFIT"
 
 
 @dataclass
 class WalkForwardResult:
-    """Walk-forward 匯總結果"""
     total_windows: int = 0
-    windows: List[WindowResult] = field(default_factory=list)
-    oos_avg_return: float = 0.0
-    oos_std_return: float = 0.0
-    oos_positive_ratio: float = 0.0
-    oos_avg_sharpe: float = 0.0
-    oos_sharpe_std: float = 0.0
-    avg_overfit_ratio: float = 1.0
-    is_overfitted: bool = False
-    consistency_score: float = 0.0
+    windows: list[WindowResult] = field(default_factory=list)
+    oos_avg_return: float | None = None
+    oos_std_return: float | None = None
+    oos_positive_ratio: float | None = None
+    oos_avg_sharpe: float | None = None
+    oos_sharpe_std: float | None = None
+    avg_overfit_ratio: float | None = None
+    is_overfitted: bool | None = None
+    consistency_score: float | None = None
     recommendation: str = ""
+    train_days: int = DEFAULT_TRAIN_DAYS
+    test_days: int = DEFAULT_TEST_DAYS
+    step_days: int = DEFAULT_STEP_DAYS
+    unused_sessions: int = 0
 
 
 def _generate_date_windows(
-    all_dates: List[str],
+    all_dates: list[str],
     train_days: int = DEFAULT_TRAIN_DAYS,
     test_days: int = DEFAULT_TEST_DAYS,
     step_days: int = DEFAULT_STEP_DAYS,
-) -> List[Tuple[str, str, str, str]]:
-    """
-    生成滾動窗口日期範圍。
-
-    Returns:
-        [(is_start, is_end, oos_start, oos_end), ...]
-    """
-    if len(all_dates) < train_days + test_days:
-        return []
-
-    windows: List[Tuple[str, str, str, str]] = []
-    total_len = len(all_dates)
-
-    start_idx = 0
-    window_id = 0
-    while start_idx + train_days + test_days <= total_len:
-        is_start = all_dates[start_idx]
-        is_end_idx = start_idx + train_days - 1
-        oos_start_idx = start_idx + train_days
-        oos_end_idx = min(oos_start_idx + test_days - 1, total_len - 1)
-
-        is_end = all_dates[is_end_idx]
-        oos_start = all_dates[oos_start_idx]
-        oos_end = all_dates[oos_end_idx]
-
-        windows.append((is_start, is_end, oos_start, oos_end))
-
-        start_idx += step_days
-        window_id += 1
-
-    return windows
+) -> list[tuple[str, str, str, str]]:
+    periods = train_days, test_days, step_days
+    if (any(type(n) is not int for n in periods)
+            or train_days < 2 or test_days < 2 or step_days <= 0):
+        raise ValueError("Use integer train/test lengths >= 2 and a positive step")
+    size = train_days + test_days
+    return [
+        (all_dates[i], all_dates[i + train_days - 1], all_dates[i + train_days], all_dates[i + size - 1])
+        for i in range(0, len(all_dates) - size + 1, step_days)
+    ]
 
 
-def _filter_signals_by_date(
-    signals_df: pd.DataFrame,
-    start_date: str,
-    end_date: str,
-) -> pd.DataFrame:
-    """依日期區間過濾訊號"""
-    mask = (signals_df["signal_date"] >= start_date) & (signals_df["signal_date"] <= end_date)
-    return signals_df[mask].copy()
+def _dates(column: pd.Series) -> pd.Series:
+    if column.isna().any():
+        raise ValueError("Missing session date")
+    return pd.to_datetime(column, errors="raise").dt.strftime("%Y-%m-%d")
 
 
-def _filter_price_data_by_date(
-    price_data: Dict[str, pd.DataFrame],
-    start_date: str,
-    end_date: str,
-) -> Dict[str, pd.DataFrame]:
-    """依日期區間過濾價格資料"""
-    result: Dict[str, pd.DataFrame] = {}
-    for sid, df in price_data.items():
-        if "date" not in df.columns:
-            continue
-        mask = (df["date"] >= start_date) & (df["date"] <= end_date)
-        filtered = df[mask].copy()
-        if not filtered.empty:
-            result[sid] = filtered
-    return result
+def _prepare_inputs(signals_df, price_data, base_config, regime_at_date):
+    if base_config.entry_mode == "T_close":
+        raise ValueError("T_close is diagnostic only and cannot be used for validation")
+    signals = signals_df.assign(signal_date=_dates(signals_df["signal_date"]))
+    frames = {}
+    calendar = set()
+    for sid, frame in price_data.items():
+        if not {"date", "open", "high", "low", "close"}.issubset(frame):
+            raise ValueError(f"Incomplete quote schema for {sid}")
+        bars = frame.assign(date=_dates(frame["date"])).sort_values("date")
+        if bars.date.duplicated().any():
+            raise ValueError(f"Duplicate session for {sid}")
+        frames[sid] = bars
+        calendar.update(bars.date)
+    # Signals can be sparse. The last signal is not an end-of-test boundary.
+    start = base_config.start_date or signals.signal_date.min()
+    end = base_config.end_date or max(calendar, default=start)
+    days = sorted(day for day in calendar if start <= day <= end)
+    signals = signals[signals.signal_date.between(start, end)]
+    for sid, group in signals.groupby("stock_id", dropna=False):
+        if sid not in frames or not group.signal_date.isin(frames[sid].date).all():
+            raise ValueError(f"Missing signal-day quote for {sid}")
+
+    regimes = regime_at_date
+    if regimes is None and "regime" in signals:
+        pairs = signals[["signal_date", "regime"]].drop_duplicates()
+        if pairs.signal_date.duplicated().any():
+            raise ValueError("Conflicting market regimes on one session")
+        regimes = dict(zip(pairs.signal_date, pairs.regime))
+    if regimes is not None:
+        regimes = {pd.Timestamp(d).date().isoformat(): value for d, value in regimes.items()}
+        if any(not isinstance(regimes.get(d), str) or not regimes[d].strip() for d in signals.signal_date):
+            raise ValueError("Missing signal-day market regime")
+    return signals, frames, days, regimes
 
 
-def _extract_return(metrics: Dict) -> float:
-    """從回測指標中提取報酬率"""
-    return float(metrics.get("cum_return", metrics.get("total_pnl_pct", 0)) or 0)
+def _slice(signals, frames, regimes, start, end):
+    rows = signals[signals.signal_date.between(start, end)]
+    # The opening impact calculation uses the preceding 20 completed bars.
+    # Keep that history even though the portfolio starts flat.
+    prices = {}
+    for sid, frame in frames.items():
+        left = max(0, frame.date.searchsorted(start) - 20)
+        right = frame.date.searchsorted(end, side="right")
+        if left < right:
+            prices[sid] = frame.iloc[left:right]
+    states = None if regimes is None else {d: regimes[d] for d in rows.signal_date}
+    return rows, prices, states
 
 
-def _extract_sharpe(metrics: Dict) -> float:
-    """從回測指標中提取 Sharpe"""
-    return float(metrics.get("sharpe", 0) or 0)
+def _daily_sharpe(result: BacktestResult) -> float | None:
+    # Select before display rounding. Flat portfolios have undefined Sharpe.
+    if result.equity_curve.empty or not result.trades:
+        return None
+    returns = result.equity_curve["daily_return"].to_numpy(dtype=float)
+    if not np.isfinite(returns).all():
+        raise ValueError("Non-finite daily return")
+    if len(returns) < 2 or np.ptp(returns) == 0:
+        return None
+    return float(returns.mean() / returns.std(ddof=1) * sqrt(TRADING_DAYS_PER_YEAR))
+
+
+def _return_pct(result: BacktestResult) -> float:
+    if result.equity_curve.empty or result.open_positions:
+        raise ValueError("No settled equity curve")
+    final = float(result.equity_curve.total_equity.iloc[-1])
+    if not isfinite(final):
+        raise ValueError("Invalid settled equity")
+    return (final - result.config.initial_capital) / result.config.initial_capital * 100
+
+
+def fit_parameters(
+    config: BacktestConfig, signals: pd.DataFrame, prices: dict[str, pd.DataFrame],
+    regimes: dict[str, str] | None = None,
+) -> BacktestResult | None:
+    """Fit the declared grid on a training slice. Keep the first exact tie."""
+    if signals.empty:
+        return None
+    if (not signals.signal_date.between(config.start_date, config.end_date).all()
+            or any((frame.date > config.end_date).any() for frame in prices.values())):
+        raise ValueError("Training slice crosses the fit boundary")
+    book = BacktestPrices(prices)
+    best = None
+    highest = -float("inf")
+    for stop, hold in product(STOP_MULTIPLIERS, HOLD_LIMITS):
+        cfg = replace(config, override_stop_mult=stop, override_max_hold=hold)
+        candidate = run_backtest(cfg, signals, book, regimes)
+        score = _daily_sharpe(candidate)
+        if score is not None and isfinite(score) and score > highest:
+            highest, best = score, candidate
+    return best
+
+
+def _summarize(result: WalkForwardResult) -> None:
+    windows = result.windows
+    result.total_windows = len(windows)
+    returns = [w.oos_return for w in windows]
+    sharpes = [w.oos_metrics["sharpe"] for w in windows if w.oos_metrics.get("sharpe") is not None]
+    ratios = [w.overfit_ratio for w in windows if w.overfit_ratio is not None]
+    result.oos_avg_return = float(np.mean(returns))
+    result.oos_std_return = float(np.std(returns))
+    result.oos_positive_ratio = sum(r > 0 for r in returns) / len(returns)
+    if sharpes:
+        result.oos_avg_sharpe = float(np.mean(sharpes))
+    if len(sharpes) > 1:
+        result.oos_sharpe_std = float(np.std(sharpes))
+    if ratios:
+        result.avg_overfit_ratio = float(np.mean(ratios))
+    if len(ratios) < MIN_WINDOWS or not sharpes:
+        result.recommendation = "INSUFFICIENT_COMPARABLE_WINDOWS"
+        return
+    result.is_overfitted = result.avg_overfit_ratio < OVERFIT_RATIO_THRESHOLD
+    # Retain the existing descriptive score. It has no inferential meaning.
+    consistency = (
+        result.oos_positive_ratio * 40
+        + max(0, min(20, result.oos_avg_return / 2))
+        + max(0, min(20, 20 - result.oos_std_return))
+        + max(0, min(10, result.oos_avg_sharpe * 5))
+        + (0 if result.is_overfitted else 10)
+    )
+    result.consistency_score = round(min(100, consistency), 1)
+    result.recommendation = "LOW_RETENTION" if result.is_overfitted else "DESCRIPTIVE_ONLY"
 
 
 def run_walk_forward(
     signals_df: pd.DataFrame,
-    price_data: Dict[str, pd.DataFrame],
+    price_data: dict[str, pd.DataFrame],
     base_config: BacktestConfig,
     train_days: int = DEFAULT_TRAIN_DAYS,
     test_days: int = DEFAULT_TEST_DAYS,
     step_days: int = DEFAULT_STEP_DAYS,
-    regime_at_date: Optional[Dict[str, str]] = None,
+    regime_at_date: dict[str, str] | None = None,
 ) -> WalkForwardResult:
-    """
-    執行 Walk-Forward 驗證。
-
-    Args:
-        signals_df: 完整訊號表
-        price_data: 完整價格資料
-        base_config: 基礎回測設定
-        train_days: in-sample 天數
-        test_days: out-of-sample 天數
-        step_days: 滾動步進天數
-        regime_at_date: 每日市場環境
-
-    Returns:
-        WalkForwardResult
-    """
-    result = WalkForwardResult()
-
+    """Use the configured trading calendar, with no cross-window positions."""
+    result = WalkForwardResult(train_days=train_days, test_days=test_days, step_days=step_days)
     if signals_df.empty or not price_data:
-        result.recommendation = "資料不足，無法執行 Walk-Forward"
+        result.recommendation = "DATA_UNAVAILABLE"
         return result
 
-    # [P0-006修復] 窗口日期池改用 price_data 的聯集交易日（與 run_backtest 迴圈一致），
-    # 而非 signals_df["signal_date"].unique()。
-    # 原因：若訊號稀疏（有效訊號僅出現於 30% 的交易日），則 120 個「訊號日」
-    # 可能橫跨 400 個交易日（1.5 年以上），使 IS/OOS 邊界按訊號計量而非實際日曆，
-    # 訓練窗口實質上過長，OOS 比例失真，過擬合比率失去可比性。
-    all_trading_dates: set = set()
-    for pdf in price_data.values():
-        if "date" in pdf.columns:
-            all_trading_dates.update(pdf["date"].astype(str).tolist())
-    all_dates = sorted(list(all_trading_dates))
-
-    # 以訊號的最早/最晚日期限縮交易日期池（防禦性正規化為 YYYY-MM-DD 字串，杜絕 Timestamp 與 str 跨型別比對崩潰）
-    raw_sig_min = signals_df["signal_date"].min()
-    raw_sig_max = signals_df["signal_date"].max()
-    sig_min = pd.to_datetime(raw_sig_min).strftime("%Y-%m-%d") if pd.notna(raw_sig_min) else str(raw_sig_min)
-    sig_max = pd.to_datetime(raw_sig_max).strftime("%Y-%m-%d") if pd.notna(raw_sig_max) else str(raw_sig_max)
-    all_dates = [d for d in all_dates if sig_min <= str(d)[:10] <= sig_max]
-
-    if len(all_dates) < train_days + test_days:
-        result.recommendation = f"交易日不足：{len(all_dates)} < {train_days + test_days}"
+    signals, prices, days, regimes = _prepare_inputs(signals_df, price_data, base_config, regime_at_date)
+    windows = _generate_date_windows(days, train_days, test_days, step_days)
+    if len(windows) < MIN_WINDOWS or signals.empty:
+        result.recommendation = "INSUFFICIENT_WINDOWS"
         return result
+    result.unused_sessions = len(days) - 1 - days.index(windows[-1][-1])
 
-    windows = _generate_date_windows(all_dates, train_days, test_days, step_days)
-    if len(windows) < MIN_WINDOWS:
-        result.recommendation = f"窗口數不足：{len(windows)} < {MIN_WINDOWS}"
-        return result
-
-    window_results: List[WindowResult] = []
-
-    for i, (is_start, is_end, oos_start, oos_end) in enumerate(windows):
-        wr = WindowResult(
-            window_id=i,
-            is_start=is_start,
-            is_end=is_end,
-            oos_start=oos_start,
-            oos_end=oos_end,
+    for i, dates in enumerate(windows):
+        window = WindowResult(window_id=i, is_start=dates[0], is_end=dates[1],
+                              oos_start=dates[2], oos_end=dates[3])
+        result.windows.append(window)
+        window.is_metrics = {"total_trades": 0}
+        window.oos_metrics = {"total_trades": 0}
+        trained = fit_parameters(
+            replace(base_config, start_date=window.is_start, end_date=window.is_end),
+            *_slice(signals, prices, regimes, window.is_start, window.is_end),
         )
+        if trained is None:
+            continue
+        window.is_metrics = trained.metrics
+        window.is_trades = len(trained.trades)
+        window.is_return = _return_pct(trained)
+        window.best_stop_mult = trained.config.override_stop_mult
+        window.best_max_hold = trained.config.override_max_hold
+        cfg = replace(trained.config, start_date=window.oos_start, end_date=window.oos_end)
+        oos_inputs = _slice(signals, prices, regimes, window.oos_start, window.oos_end)
+        if not oos_inputs[0].empty:
+            tested = run_backtest(cfg, *oos_inputs)
+            window.oos_metrics = tested.metrics
+            window.oos_trades = len(tested.trades)
+            window.oos_return = _return_pct(tested)
+        if window.is_return > 0:
+            window.overfit_ratio = (window.oos_return / test_days) / (window.is_return / train_days)
 
-        # --- In-Sample 參數優化 ---
-        is_signals = _filter_signals_by_date(signals_df, is_start, is_end)
-        is_prices = _filter_price_data_by_date(price_data, is_start, is_end)
-        
-        best_sharpe = -9999.0
-        best_stop_mult = 2.0  # 預設值
-        best_max_hold = 30    # 預設值
-        best_is_metrics = {"total_trades": 0}
-        best_is_return = 0.0
-
-        if not is_signals.empty and is_prices:
-            is_regime = None
-            if regime_at_date:
-                is_regime = {d: r for d, r in regime_at_date.items() if is_start <= d <= is_end}
-            
-            # 參數網格搜尋（以 dataclasses.replace 完整保留 base_config 所有微觀與風控設定）
-            for param_stop in [1.5, 2.0, 2.5, 3.0]:
-                for param_hold in [10, 20, 30, 40]:
-                    is_config = replace(
-                        base_config,
-                        start_date=is_start,
-                        end_date=is_end,
-                        override_stop_mult=param_stop,
-                        override_max_hold=param_hold,
-                    )
-                    is_result = run_backtest(is_config, is_signals, is_prices, is_regime)
-                    sharpe = _extract_sharpe(is_result.metrics)
-                    
-                    if sharpe > best_sharpe:
-                        best_sharpe = sharpe
-                        best_stop_mult = param_stop
-                        best_max_hold = param_hold
-                        best_is_metrics = is_result.metrics
-                        best_is_return = _extract_return(is_result.metrics)
-            
-            wr.is_metrics = best_is_metrics
-            wr.is_trades = int(best_is_metrics.get("total_trades", 0))
-            wr.is_return = best_is_return
-            wr.best_stop_mult = best_stop_mult
-            wr.best_max_hold = best_max_hold
-        else:
-            wr.is_metrics = {"total_trades": 0}
-            wr.is_return = 0.0
-
-        # --- Out-of-Sample 回測 (使用 IS 最優參數並完整保留 base_config 設定) ---
-        oos_signals = _filter_signals_by_date(signals_df, oos_start, oos_end)
-        oos_prices = _filter_price_data_by_date(price_data, oos_start, oos_end)
-        oos_config = replace(
-            base_config,
-            start_date=oos_start,
-            end_date=oos_end,
-            override_stop_mult=wr.best_stop_mult,
-            override_max_hold=wr.best_max_hold,
-        )
-
-        if not oos_signals.empty and oos_prices:
-            oos_regime = None
-            if regime_at_date:
-                oos_regime = {d: r for d, r in regime_at_date.items() if oos_start <= d <= oos_end}
-            oos_result = run_backtest(oos_config, oos_signals, oos_prices, oos_regime)
-            wr.oos_metrics = oos_result.metrics
-            wr.oos_trades = len(oos_result.trades)
-            wr.oos_return = _extract_return(oos_result.metrics)
-        else:
-            wr.oos_metrics = {"total_trades": 0}
-            wr.oos_return = 0.0
-
-        # 過擬合比：按 IS / OOS 窗口長度歸一化（避免 40 天 OOS 除以 120 天 IS 產生天然 0.33 假過擬合）
-        if wr.is_return != 0:
-            _is_norm = wr.is_return / max(1.0, float(train_days))
-            _oos_norm = wr.oos_return / max(1.0, float(test_days))
-            wr.overfit_ratio = (_oos_norm / _is_norm) if wr.is_return > 0 else 0.0
-        else:
-            wr.overfit_ratio = 1.0 if wr.oos_return > 0 else 0.0
-
-        window_results.append(wr)
-
-    # --- 匯總 ---
-    result.total_windows = len(window_results)
-    result.windows = window_results
-
-    oos_returns = [wr.oos_return for wr in window_results if wr.oos_trades > 0]
-    oos_sharpes = [_extract_sharpe(wr.oos_metrics) for wr in window_results if wr.oos_trades > 0]
-    overfit_ratios = [wr.overfit_ratio for wr in window_results if wr.is_return != 0]
-
-    if oos_returns:
-        result.oos_avg_return = float(np.mean(oos_returns))
-        result.oos_std_return = float(np.std(oos_returns))
-        result.oos_positive_ratio = sum(1 for r in oos_returns if r > 0) / len(oos_returns)
-    if oos_sharpes:
-        result.oos_avg_sharpe = float(np.mean(oos_sharpes))
-        result.oos_sharpe_std = float(np.std(oos_sharpes))
-    if overfit_ratios:
-        result.avg_overfit_ratio = float(np.mean(overfit_ratios))
-
-    result.is_overfitted = result.avg_overfit_ratio < OVERFIT_RATIO_THRESHOLD
-
-    # 一致性分數 (0-100)
-    consistency = 0.0
-    if oos_returns:
-        consistency += result.oos_positive_ratio * 40  # 正報酬比例佔 40 分
-        consistency += max(0, min(20, result.oos_avg_return / 2))  # 平均報酬佔 20 分
-        consistency += max(0, min(20, 20 - result.oos_std_return))  # 低波動佔 20 分
-        consistency += max(0, min(10, result.oos_avg_sharpe * 5))  # Sharpe 佔 10 分
-        if not result.is_overfitted:
-            consistency += 10  # 無過擬合加分
-    result.consistency_score = round(min(100, consistency), 1)
-
-    # 建議
-    if result.consistency_score >= 70:
-        result.recommendation = "策略穩健，可投入實盤"
-    elif result.consistency_score >= 50:
-        result.recommendation = "策略尚可，建議監控 OOS 表現"
-    elif result.is_overfitted:
-        result.recommendation = "嚴重過擬合，需簡化參數或增加樣本"
-    else:
-        result.recommendation = "策略不穩定，建議重新設計"
-
+    _summarize(result)
     return result
 
 
-def walkforward_summary_to_dict(result: WalkForwardResult) -> Dict:
-    """將 Walk-Forward 結果轉為摘要字典"""
+def walkforward_summary_to_dict(result: WalkForwardResult) -> dict:
+    """Stable JSON for the API and CLI. Undefined measurements remain null."""
+    def rounded(number):
+        return None if number is None else round(number, 6)
+
     return {
         "total_windows": result.total_windows,
-        "oos_avg_return": round(result.oos_avg_return, 2),
-        "oos_std_return": round(result.oos_std_return, 2),
-        "oos_positive_ratio": round(result.oos_positive_ratio * 100, 1),
-        "oos_avg_sharpe": round(result.oos_avg_sharpe, 2),
-        "oos_sharpe_std": round(result.oos_sharpe_std, 2),
-        "avg_overfit_ratio": round(result.avg_overfit_ratio, 2),
+        "train_days": result.train_days,
+        "test_days": result.test_days,
+        "step_days": result.step_days,
+        "unused_sessions": result.unused_sessions,
+        "cash_windows": sum(not w.oos_trades for w in result.windows),
+        "comparable_windows": sum(w.overfit_ratio is not None for w in result.windows),
+        "oos_avg_return": rounded(result.oos_avg_return),
+        "oos_std_return": rounded(result.oos_std_return),
+        "oos_positive_ratio": rounded(result.oos_positive_ratio),
+        "oos_avg_sharpe": rounded(result.oos_avg_sharpe),
+        "oos_sharpe_std": rounded(result.oos_sharpe_std),
+        "avg_overfit_ratio": rounded(result.avg_overfit_ratio),
         "is_overfitted": result.is_overfitted,
         "consistency_score": result.consistency_score,
         "recommendation": result.recommendation,
         "windows": [
             {
-                "window_id": wr.window_id,
-                "is_period": f"{wr.is_start} ~ {wr.is_end}",
-                "oos_period": f"{wr.oos_start} ~ {wr.oos_end}",
-                "is_return": round(wr.is_return, 2),
-                "oos_return": round(wr.oos_return, 2),
-                "overfit_ratio": round(wr.overfit_ratio, 2),
-                "is_trades": wr.is_trades,
-                "oos_trades": wr.oos_trades,
-                "status": (
-                    "優良" if wr.overfit_ratio >= 0.65
-                    else ("通過" if wr.overfit_ratio >= OVERFIT_RATIO_THRESHOLD else "過擬合警告")
-                ),
+                "window_id": w.window_id,
+                "is_start": w.is_start, "is_end": w.is_end,
+                "oos_start": w.oos_start, "oos_end": w.oos_end,
+                "is_period": f"{w.is_start} ~ {w.is_end}",
+                "oos_period": f"{w.oos_start} ~ {w.oos_end}",
+                "is_return": rounded(w.is_return) if w.is_trades else None,
+                "oos_return": rounded(w.oos_return),
+                "overfit_ratio": rounded(w.overfit_ratio),
+                "is_trades": w.is_trades, "oos_trades": w.oos_trades,
+                "best_stop_mult": w.best_stop_mult, "best_max_hold": w.best_max_hold,
+                "status": w.status,
             }
-            for wr in result.windows
+            for w in result.windows
         ],
     }
 
 
 def run_parameter_sensitivity_analysis(
     signals_df: pd.DataFrame,
-    price_data: Dict[str, pd.DataFrame],
+    price_data: dict[str, pd.DataFrame],
     base_config: BacktestConfig,
-    param_variations: Optional[List[float]] = None,
-) -> Dict[str, Any]:
-    """
-    參數敏感度分析 (Parameter Sensitivity Analysis)
-    測試參數在 ±20% 變動下，回測績效與夏普比率的穩定度。
-
-    Args:
-        signals_df: 訊號資料
-        price_data: 價格字典
-        base_config: 基礎設定
-        param_variations: 變動比例，預設 [-0.20, -0.10, 0.0, 0.10, 0.20]
-
-    Returns:
-        敏感度分析熱力圖數據與穩健度評分
-    """
+    param_variations: list[float] | None = None,
+) -> dict[str, Any]:
+    """Vary position and risk limits together. Undefined Sharpe cannot certify stability."""
     if param_variations is None:
         param_variations = [-0.20, -0.10, 0.0, 0.10, 0.20]
-
     results = []
-    base_risk = base_config.risk_per_trade
-    base_max_pos = base_config.max_position_pct
-
+    regimes = None
+    if not signals_df.empty and price_data:
+        signals_df, price_data, _, regimes = _prepare_inputs(signals_df, price_data, base_config, None)
     for var in param_variations:
-        mod_risk = max(0.002, base_risk * (1.0 + var))
-        mod_max_pos = max(0.02, base_max_pos * (1.0 + var))
-
+        if not isfinite(var) or var <= -1:
+            raise ValueError("Invalid risk variation")
         cfg = replace(
             base_config,
-            max_position_pct=mod_max_pos,
-            risk_per_trade=mod_risk,
+            max_position_pct=max(0.02, base_config.max_position_pct * (1.0 + var)),
+            risk_per_trade=max(0.002, base_config.risk_per_trade * (1.0 + var)),
         )
-
-        bt_res = run_backtest(cfg, signals_df, price_data)
-        metrics = bt_res.metrics
+        bt_res = run_backtest(cfg, signals_df, price_data, regimes)
         results.append({
             "variation_pct": round(var * 100, 1),
-            "risk_per_trade": round(mod_risk, 4),
-            "max_position_pct": round(mod_max_pos, 4),
-            "total_return_pct": metrics.get("cum_return", 0.0),
-            "sharpe": metrics.get("sharpe", 0.0),
-            "max_drawdown": metrics.get("max_drawdown", 0.0),
+            "risk_per_trade": round(cfg.risk_per_trade, 4),
+            "max_position_pct": round(cfg.max_position_pct, 4),
+            "total_return_pct": bt_res.metrics.get("cum_return"),
+            "sharpe": bt_res.metrics.get("sharpe"),
+            "max_drawdown": bt_res.metrics.get("max_drawdown"),
         })
 
-    sharpe_list = [r["sharpe"] for r in results]
-    sharpe_std = float(np.std(sharpe_list)) if sharpe_list else 0.0
-    sharpe_mean = float(np.mean(sharpe_list)) if sharpe_list else 0.0
-    cv = (sharpe_std / sharpe_mean) if sharpe_mean > 0 else 999.0
-
+    values = [r["sharpe"] for r in results if r["sharpe"] is not None and isfinite(r["sharpe"])]
+    mean = float(np.mean(values)) if values else None
+    std = float(np.std(values)) if len(values) > 1 else None
+    complete = len(values) == len(results) and std is not None
+    cv = std / mean if complete and mean > 0 else None
     return {
         "sensitivity_grid": results,
-        "sharpe_mean": round(sharpe_mean, 2),
-        "sharpe_std": round(sharpe_std, 2),
-        "coefficient_of_variation": round(cv, 3),
-        "is_stable": cv < 0.35,  # 變異係數 < 0.35 視為參數穩定 plateau
+        "sharpe_mean": round(mean, 2) if mean is not None else None,
+        "sharpe_std": round(std, 2) if std is not None else None,
+        "coefficient_of_variation": round(cv, 3) if cv is not None else None,
+        "is_stable": (cv is not None and cv < 0.35) if complete else None,
     }
-

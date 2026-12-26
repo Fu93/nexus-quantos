@@ -1,96 +1,113 @@
 # Nexus QuantOS
 
-[English](README.md) | **繁體中文**
+**從一筆台股訊號追到最後的交易決策，核對每日淨值，再用獨立模擬帳戶試下一張單。**
 
-**市場無關、Fail-Closed 機構級量化研究、多資產 OMS 與彭博風格四象限終端平台**  
-*（以台灣證交所 TWSE／櫃買 TPEx／期交所 TAIFEX 嚴苛微觀結構、倫敦證交所 LSE SDRT、美股 RegNMS 與加密永續合約作為參考實作）*
+[免安裝互動展示](https://fu93.github.io/nexus-quantos/?lang=zh) · [在本機執行](#在本機執行) · [量化測試報告](docs/BENCHMARK_REPORT.md) · [English](README.md)
 
-[![CI](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml/badge.svg)](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml)
-[![Interactive Showcase](https://img.shields.io/badge/Live%20Showcase-GitHub%20Pages-f59e0b?logo=githubpages&logoColor=white)](https://fu93.github.io/nexus-quantos/)
-![Python 3.12 | 3.13](https://img.shields.io/badge/Python-3.12%20%7C%203.13-3776AB?logo=python&logoColor=white)
-![FastAPI](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
-![DuckDB + Polars](https://img.shields.io/badge/Lakehouse-DuckDB%20%2B%20Polars-FFF000?logo=duckdb&logoColor=black)
-![React 19 + TS](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TS%205.8%20%2B%20Vitest-61DAFB?logo=react&logoColor=black)
-![Offline Tests](https://img.shields.io/badge/Tests-1%2C190%2B%20Offline%20Passing-brightgreen)
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Fu93/nexus-quantos/blob/main/examples/nexus_quantos_tour.ipynb)
-![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
+[![持續整合](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml/badge.svg)](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml)
+[![MIT 授權](https://img.shields.io/badge/license-MIT-366055)](LICENSE)
 
-> **10 秒免安裝即時體驗：** 開啟 **[GitHub Pages 互動展示站](https://fu93.github.io/nexus-quantos/)**，直接操作內嵌 100% 離線 TradingView v5.2 全息圖表（`2330` 台積電）與 4 張實證量化基準圖表，或一鍵進入 **[Google Colab 7 大支柱實測筆記本](https://colab.research.google.com/github/Fu93/nexus-quantos/blob/main/examples/nexus_quantos_tour.ipynb)**。
+## 長榮出現買進訊號，為什麼沒開倉？
 
----
+2026 年 12 月 14 日，長榮（`2603`）收在 251.50 元，符合中期做多條件。當時中期策略最近 20 筆平倉的勝率是 45%，交易夏普值為 −1.14。夏普值低於零，觸發暫停做多的規則。即使通過這一關，當天的空頭規則也會擋下新多單。
 
-## 核心工程亮點
+[![長榮歷史決策卡，包含當日風控依據、300 筆候選訊號與全期對帳](docs/assets/case_zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh#decision)
 
-1. **執行緒安全多資產 OMS、密碼學雜湊稽核日誌與 2,000 步屬性模糊測試（`core/oms/`）**：`RLock` 執行緒安全單向狀態機（FSM）、原子超額成交攔截（`OVERFILL_GUARD`）、裸賣與零股融券/回補禁令、90% 融券保證金凍結、TAIFEX 期貨 `<100%` 追繳與 `<25%` 強制斷頭、**支援重啟續鏈之 SHA-256 不可竄改稽核鏈（`/api/terminal/oms/audit_journal`）**，以及 Almgren–Chriss HJB 最佳執行切單與 Hamilton 整數守恆。
-2. **可插拔全球市場微觀結構註冊表與法定 PIT（`core/market_spec.py`、`core/pit_engine.py`）**：統一抽象 `TWSE`（現股 `0.30%` / ETF `0.10%` / 當沖 `0.15%` / 期貨雙邊 `0.002%`）、`LSE`（買方 `0.50%` SDRT 印花稅 + £1 PTM levy）、`US`（RegNMS 分段跳動 + SEC Sec. 31 + FINRA TAF）與 `BINANCE_PERP`，直接掛載至 `PaperBrokerClient` 與 `/api/market/friction_quote`；台股財報嚴格遵守證交法第 36 條零前視過濾。
-3. **反作弊 T+1 回測、HRP 階層風險平價與 Purged-CV ML 管線（`core/hrp_optimizer.py`、`tools/train_alpha_model.py`）**：`T+1` 開盤進場、`sl_first` 保守碰撞與 `sum(pnl_net) == Δequity` 精確對帳；整合 **Hierarchical Risk Parity (López de Prado 2016)** 與 Black–Litterman KKT 有界單純形並排對照（支援硬上限現金保留）、Bailey & López de Prado (2014) 非正態 DSR/PSR，以及可重現的 **Combinatorial Purged CV** 訓練腳本與即時 SHA-256 血統／過期告警。
-4. **雙介面零 CDN 架構（React 19 戰情室＋四象限彭博終端＋2K 雙軌生圖）**：
-   - **四象限彭博終端 (`/terminal`)**：FDC3 跨象限連動、固定釘選 `[POP]/[MAX]`、K 線／AVWAP、微結構籌碼穿透、PIT 營收雷達、BL vs HRP 並排優化與 SHA-256 稽核／全球費率帶。
-   - **React 19 戰情室 (`/`)**：採用自託管離線 `IBM Plex` 字體與 **Swiss Quant Ledger × Graphite Instrument** 雙模設計（淺色紙本／深色石墨，支援 `?theme=light|dark`），嚴格隔離市場紅綠漲跌、空頭防禦琥珀色、衰減防護朱紅色與系統／SHA-256 鋼藍色語義；採左側常駐側邊導覽、原生 `<dialog>` **`Ctrl K / ⌘K` 快速指令面板**、區間歸零淨值與防禦空倉保護帶、動態曝險乘算矩陣、即時 OMS SHA-256 稽核鏈與 6 大整合樞紐，100% 雙語 **`EN | 繁中`**（`?lang=en`）與 Vitest 契約測試。
-   - **雙軌 2K 量化生圖 (`/charts` 與終端 `<代碼> 2K`)**：同時產出 ~2K 高解析度三面板 PNG 與 100% 離線 TradingView Lightweight Charts v5.2.1 互動儀表板。
-5. **Fail-Closed 資安防護與現代化 CI 門檻**：純 ASGI 雙層認證（本機 loopback 零摩擦、對外綁定無 token 直接拒啟、WebSocket 同源 CSWSH 檢查）、`SecurityHeadersMiddleware`（含 CSP / HSTS）、串流分塊 2 MiB 上限 (`413`)、Token-Bucket 限流 (`429`)、錯誤脫敏、Ruff 語法與資安稽核、7 道 CI 靜態棘輪、Vitest 前端測試與 **1,190+ 項離線測試（總計收集 1,245+ 項，Python 3.12 & 3.13 雙矩陣）**。
+先[回到訊號日](https://fu93.github.io/nexus-quantos/?lang=zh#decision)，看完當時的資訊再揭開後續行情。接著用 **12 月 21 日**的快照[試下模擬單](https://fu93.github.io/nexus-quantos/?lang=zh#paper)。這一天的前收也恰好是 251.50 元，收盤價為 262 元。
 
----
+| 限價買進一張（1,000 股） | 模擬券商的處理結果 |
+|---|---|
+| 260 元 | 位於 226.50 至 276.50 元的漲跌停範圍內，但限價低於收盤價，無法成交。 |
+| 270 元 | 按 262 元成交。若以相同價格賣出，來回手續費與證交稅共 1,234.02 元。 |
+| 300 元 | 高於漲停價，券商拒單，現金和持股都不變。 |
 
-## 快速體驗
+下載原始碼後，可直接用瀏覽器開啟 [docs/site/index.html](docs/site/index.html)，離線回放模擬券商實際跑過的 15 組委託。若要自行輸入價格、張數，查看持股限制和委託紀錄，請啟動本機版。兩種示範都使用歷史行情，不會送出實盤委託。
 
-### 1. 15 秒離線七大支柱全鏈路實測（免開伺服器、免安裝資料庫）
+## 在本機執行
+
+請先安裝 Python 3.12 或 3.13，以及附帶 npm 的 Node.js 22.12 以上版本。首次安裝需要連網，之後可用[內附資料](examples/demo_snapshot/)離線示範。
+
+**macOS / Linux**
 
 ```bash
-python -m venv .venv
-# Windows PowerShell: .venv\Scripts\Activate.ps1  |  macOS/Linux: source .venv/bin/activate
-pip install -e ".[web,dev]"
+git clone https://github.com/Fu93/nexus-quantos.git
+cd nexus-quantos
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[web]"
+(cd frontend/app && npm ci && npm run build)
+quantos demo
+```
 
-# 依序實測：T+1 回測 -> DSR -> BL vs HRP -> 全球 MarketSpec -> Almgren-Chriss OMS -> SHA-256 竄改偵測 -> 2K 生圖與離線 HTML5
-python examples/quickstart_flagship_tour.py
+<details>
+<summary>Windows PowerShell</summary>
 
-# 統一 CLI（內建全球費率、HRP 配置與 OMS 雜湊稽核子命令）
-quantos friction --market LSE --side BUY --price 25 --shares 4000
+```powershell
+git clone https://github.com/Fu93/nexus-quantos.git
+Set-Location nexus-quantos
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[web]"
+npm --prefix frontend/app ci
+npm --prefix frontend/app run build
+.\.venv\Scripts\quantos.exe demo
+```
+
+</details>
+
+開啟[戰情總覽](http://127.0.0.1:8501/?lang=zh)，依序點選 **為何沒開倉？ → 核對價格 → 開啟模擬委託**。[完整四格終端](http://127.0.0.1:8501/terminal?lang=zh-TW)也能切換繁體中文和英文。公司名、券商分點名和公告保留原文。
+
+`quantos demo` 會建立獨立暫存目錄和本金 1,000 萬元的模擬帳戶。按 Ctrl+C 正常關閉後，這次的模擬委託會清除。若要使用自己的工作目錄，請改用 `quantos serve`。[操作指南](docs/OPERATIONS.md)另有 Docker 啟動方式、加速重跑和資料路徑說明。
+
+## 如何解讀績效
+
+[![相同 120 個交易日的策略淨值與加權指數，底色標記連續空倉期間](docs/assets/replay_overview_zh.png)](docs/assets/replay_overview_zh.png)
+
+| 實驗 | 起點與期間 | 扣除成本後的結果 |
+|---|---|---|
+| 戰情總覽的 12 檔選股回測 | 本金 100 萬元，2026 年 1 月 23 日至 12 月 21 日 | 219 個交易日淨賺 **12,914.55 元**，已扣費用 29,076.55 元 |
+| 同一策略最近 120 個共同收盤日 | 6 月 26 日同時歸零，計算至 12 月 18 日 | 策略 **−1.75%**，加權指數 **−13.76%**，策略最大回撤 **−3.38%** |
+| [五檔均線壓力測試](docs/BENCHMARK_REPORT.md) | 本金 1,000 萬元，同年 1 月 23 日至 12 月 21 日，停用熔斷 | 扣除 316,682.61 元成本後，淨虧 **146,213.11 元** |
+
+這 120 個共同收盤日有 **85 天空倉**，從 11 月 5 日起更是每天收盤都沒有持股。逐日計算持股市值占淨值的比例，再取平均，只有 **4.74%**。大盤下跌期間，低持股比重有助於減少損失。這段相對績效不能單獨證明選股能力。樣本經過挑選、數量有限，價格未還原股利或拆股。兩組回測均為樣本內研究，無法推論未來報酬。
+
+### 三個可以自己驗算的地方
+
+- **300 筆候選訊號去了哪裡？** [選股程式](scripts/seed_demo_snapshot.py)共掃描 74 次，風控擋下 150 筆，另有 79 筆已持有，[回測引擎](taiwan_strategy/backtest/engine.py)實際開倉 71 筆。部分部位分批賣出，所以有 119 筆平倉。[本機決策頁](http://127.0.0.1:8501/signals?symbol=2603)可匯出決策和每日帳戶紀錄，再點「核對平倉明細」下載交易紀錄。先確認各表的 `run_id` 相同，再用代碼和訊號日期核對平倉紀錄。
+- **為什麼有三個截止日？** 資料包日期為 12 月 22 日，最後一次掃描是 12 月 21 日。當天 12 檔裡有 7 檔具備有效行情，符合條件的訊號為零。加權指數只到 12 月 18 日，而且只有收盤價，無法計算指數的平均真實波幅（ATR）。[淨值服務](api/services/equity_service.py)以現金加持股市值計算每日淨值，與指數比較時只取雙方都有收盤資料的日期。
+- **委託何時會成交？** 歷史回測以次一交易日開盤價加上模擬市場衝擊進場。同一根 K 線同時觸發停損和停利，先計停損。獨立的[模擬委託頁](docs/assets/replay_ticket_zh.png)依快照收盤價撮合，不模擬盤中排隊。每筆委託都要重新通過[風控](core/oms/risk_gate.py)與[模擬券商](core/oms/router.py)檢查。
+
+## 從命令列重現結果
+
+在已啟用 Python 虛擬環境的專案根目錄執行以下指令。命令列導覽和投組範例不需要建置網頁前端。
+
+```bash
+python scripts/export_demo_case.py --check
+python examples/quickstart_flagship_tour.py --output-dir reports
 quantos hrp --symbols 2330,2454,2317,2382 --days 120 --max-weight 0.30
-quantos oms-audit
 ```
 
-### 2. 啟動完整戰情室與四象限彭博終端（官方凍結示範快照）
+第一行在暫存目錄重跑展示案例並核對結果。第二行執行五檔均線壓力測試，產生 PNG 圖檔與離線互動圖。第三行以階層風險平價（HRP）配置四檔股票，先對齊收盤日期，再取 120 筆報酬。若已有本機行情，想固定使用範例資料，請在最後加上 `--source demo`。
+
+<details>
+<summary>開發者可執行的重點驗收</summary>
 
 ```bash
-# 種入 12 檔真實 TWSE 歷史日線 + TAIEX + 引擎實算回測與因子快照
-python scripts/seed_demo_snapshot.py
-
-# 全新 Clone 必做（frontend/dist 未入版控）：測試並建置 React 19 戰情室前端
-cd frontend/app && npm ci && npm test && npm run build && cd ../..
-
-# 啟動 FastAPI + 四象限終端 + React 19 SPA
-quantos serve --host 127.0.0.1 --port 8501
+python -m pip install -e ".[web,dev]"
+python -m pytest tests/test_quant_oms_invariants.py tests/test_demo_workspace.py tests/test_paper_ticket.py tests/test_published_case.py -q -m "not live_data"
+npm --prefix frontend/app test
 ```
 
-瀏覽器開啟：
-- **React 19 戰情室**：`http://127.0.0.1:8501/`（英文介面：`http://127.0.0.1:8501/?lang=en`）
-- **四象限彭博終端**：`http://127.0.0.1:8501/terminal?symbol=2330`
-- **2K 量化生圖工作坊**：`http://127.0.0.1:8501/charts`（英文 2K 圖表支援 `?lang=en`）
-- **健康探針**：`/health`（免驗證存活探針與版本號）與 `/api/health`（完整資料健康、ML Purged-CV 血統與排程遙測）
+完整離線測試、前端建置、容器與靜態稽核可參考 [CI 設定](.github/workflows/ci.yml)。標記 `live_data` 的測試需要額外市場資料庫。
 
-*（隨時執行 `python scripts/seed_demo_snapshot.py --clean` 即可還原乾淨的 fail-closed 冷啟動狀態。）*
+</details>
 
-### 3. Docker Compose 一鍵示範與持久化部署
+## 原始碼導覽
 
-```bash
-# macOS / Linux:
-export QUANTOS_API_TOKEN="your-secret-token"
-# Windows PowerShell:
-# $env:QUANTOS_API_TOKEN = "your-secret-token"
+| 主題 | 入口 |
+|---|---|
+| 研究與配置 | [台股策略](taiwan_strategy/) · [報酬對齊](core/portfolio_history.py) · [HRP](core/hrp_optimizer.py) · [互動筆記本](examples/nexus_quantos_tour.ipynb) |
+| FastAPI 與 React | [API](api/) · [戰情總覽](frontend/app/) · [圖表匯出](core/chart_engine.py) · [展示資料產生器](scripts/export_demo_case.py) |
+| 交易與對帳 | [委託管理](core/oms/) · [交易費率](core/trading_constants.py) · [交易規則](docs/INVARIANTS.md) |
+| 參與專案 | [架構](docs/ARCHITECTURE.md) · [貢獻指南](CONTRIBUTING.md) · [安全通報](SECURITY.md) · [引用與文獻](CITATION.cff) |
 
-# 示範模式（內建種入 12 檔真實 TWSE 數據）
-docker compose --profile demo up --build quantos-demo
-
-# 生產模式（strategy.db 透過 QUANTOS_STRATEGY_DB_PATH 持久化於 quantos-data 磁碟區）
-docker compose up --build quantos-web
-```
-
----
-
-## 深入技術文件
-
-- [GitHub Pages 免安裝互動展示站](https://fu93.github.io/nexus-quantos/) · [英文完整主頁 (README.md)](README.md) · [視覺化量化基準報告 (BENCHMARK_REPORT.md)](docs/BENCHMARK_REPORT.md)
-- [系統架構圖與模組說明 (ARCHITECTURE.md)](docs/ARCHITECTURE.md) · [核心金融與資安不變量 (INVARIANTS.md)](docs/INVARIANTS.md)
-- [維運與容器部署手冊 (OPERATIONS.md)](docs/OPERATIONS.md) · [資料庫綱要 (db_schema.md)](docs/db_schema.md)
-- [安全回報政策 (SECURITY.md)](SECURITY.md) · [行為準則 (CODE_OF_CONDUCT.md)](CODE_OF_CONDUCT.md) · [貢獻指南 (CONTRIBUTING.md)](CONTRIBUTING.md) · [學術文獻引用 (CITATION.cff)](CITATION.cff) · [版本變更日誌 (CHANGELOG.md)](CHANGELOG.md)
+採用 [MIT 授權](LICENSE)。僅供研究與教學使用。投資有風險。

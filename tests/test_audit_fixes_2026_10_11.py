@@ -386,19 +386,23 @@ def test_p2_db_query_strict_and_no_leak(monkeypatch, tmp_path):
 
 def test_p2_signals_scan_date_not_hardcoded(monkeypatch, tmp_path):
     """P2-7: legacy cards 分支的掃描日與 is_stale 必須由檔案 mtime 推導，不得硬編碼。"""
-    import os as _os
-    from datetime import datetime as _dt
-    import pytest
+    from datetime import datetime, timedelta, timezone
     import api.routers.signals as sig
-    empty = tmp_path / "daily_scan"
-    empty.mkdir()
-    monkeypatch.setattr(sig, "DAILY_SCAN_DIR", empty)
-    cards = sig.Path(sig.__file__).resolve().parent.parent.parent / "reports" / "latest_cards.json"
-    if not cards.exists():
-        pytest.skip("reports/latest_cards.json 不存在")
-    expected = _dt.fromtimestamp(_os.path.getmtime(cards)).strftime("%Y-%m-%d")
+
+    monkeypatch.setattr(sig, "DAILY_SCAN_DIR", tmp_path / "missing")
+    monkeypatch.setattr(sig, "RUNTIME_ROOT", tmp_path)
+    now = datetime(2026, 10, 12, 8, 30, tzinfo=timezone(timedelta(hours=8)))
+    monkeypatch.setattr(sig, "market_now", lambda: now)
+    cards = tmp_path / "reports/latest_cards.json"
+    cards.parent.mkdir()
+    cards.write_text('[{"code":"2330","decision_card":{"action":"觀望防守"}}]', encoding="utf-8")
+    # 16:15 UTC is already the next calendar day in Taipei.
+    stamp = datetime(2026, 10, 4, 16, 15, tzinfo=timezone.utc).timestamp()
+    os.utime(cards, (stamp, stamp))
     signals, scan_date, is_stale = sig._load_latest_short_signals()
-    assert scan_date == expected
+    assert scan_date == "2026-10-05"
+    assert signals[0]["direction"] == "NEUTRAL"
+    assert is_stale is True
     assert isinstance(is_stale, bool)
 
 
@@ -510,20 +514,34 @@ def test_p3_black_litterman_excludes_synthetic_inputs(monkeypatch):
 
 def test_p3_ml_pipeline_rejects_random_labels(tmp_path):
     """P3-2: 未接入真實標籤前，ML pipeline 必須拒絕以 np.random 合成標籤。"""
-    pytest.importorskip("lightgbm")
-    pytest.importorskip("xgboost")
-    import sqlite3
     import importlib.util
-    import pathlib
+    from pathlib import Path
     import pandas as pd
-    db = tmp_path / "crypto.db"
-    conn = sqlite3.connect(db)
-    pd.DataFrame({"struct": [1.0, 2.0], "rsi": [30.0, 40.0]}).to_sql("crypto_sig", conn, index=False)
-    conn.commit()
-    conn.close()
-    mod_path = pathlib.Path(__file__).resolve().parent.parent / "research" / "ml" / "ml_pipeline.py"
+    from core.db_helper import db_session
+    from tools.train_alpha_model import build_training_panel
+
+    root = Path(__file__).resolve().parents[1]
+    # The public trainer must use an actual future quote and must not label
+    # the unfinished tail. Altering the future cannot change today's inputs.
+    prices = pd.read_csv(root / "examples/demo_snapshot/price_cache/2330.csv")
+    prices = prices[prices.volume > 0].iloc[:36].reset_index(drop=True)
+    assert build_training_panel({"2330": prices.iloc[:-1]}).empty
+    original = build_training_panel({"2330": prices})
+    assert len(original) == 1
+    row = original.iloc[0]
+    assert row.date == prices.date[25] and row.label_end_date == prices.date[35]
+    assert row.target == pytest.approx(prices.close[35] / prices.close[25] - 1)
+    prices.loc[35, "close"] = prices.close[34]
+    changed = build_training_panel({"2330": prices})
+    pd.testing.assert_frame_equal(original.drop(columns="target"), changed.drop(columns="target"))
+    assert changed.target[0] == pytest.approx(prices.close[34] / prices.close[25] - 1)
+
+    mod_path = root / "research/ml/ml_pipeline.py"
     if not mod_path.exists():
-        pytest.skip("ml_pipeline.py 不存在")
+        return
+    db = tmp_path / "crypto.db"
+    with db_session(db) as conn:
+        pd.DataFrame({"struct": [1.0, 2.0], "rsi": [30.0, 40.0]}).to_sql("crypto_sig", conn, index=False)
     spec = importlib.util.spec_from_file_location("ml_pipeline_under_test", mod_path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

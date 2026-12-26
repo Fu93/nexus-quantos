@@ -85,6 +85,8 @@ dev = [
     "pytest-cov",
     "pytest-xdist",
     "pytest-timeout",
+    # New Starlette TestClient uses httpx2. Older FastAPI versions still import httpx.
+    "httpx2>=2.0,<3",
     "httpx>=0.25.0",
     "pyflakes>=3.0.0",
     "ruff>=0.6.0",
@@ -109,6 +111,11 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+filterwarnings = [
+    # SQLite finalizers can run much later than the test that opened the handle.
+    "error:unclosed database:ResourceWarning",
+    "error:Exception ignored in.*sqlite3.Connection:pytest.PytestUnraisableExceptionWarning",
+]
 markers = [
     "live_data: requires local historical SQLite tables or cached market bars",
 ]

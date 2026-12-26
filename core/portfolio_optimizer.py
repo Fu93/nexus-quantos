@@ -224,7 +224,7 @@ class PortfolioOptimizationResult:
     """投資組合優化結果"""
     objective: str                           # 'MAX_SHARPE' | 'MIN_VARIANCE' | 'RISK_PARITY'
     symbols: List[str]
-    weights: List[float]                     # 優化最終權重（加總為 1.0）
+    weights: List[float]                     # 資產權重與現金合計為 1.0
     bl_expected_returns: List[float]         # Black-Litterman 混合預期回報（年化 %）
     expected_portfolio_return: float         # 組合年化預期回報 (%)
     expected_portfolio_volatility: float     # 組合年化波動率 (%)
@@ -498,7 +498,8 @@ class BlackLittermanOptimizer:
 
     def _portfolio_stats(self, w: List[float], mu: List[float]) -> Tuple[float, float, float]:
         """計算組合年化回報、波動率與夏普比率"""
-        port_ret = sum(w[i] * mu[i] for i in range(self.n)) * 252.0
+        cash = max(0.0, 1.0 - sum(w))
+        port_ret = (sum(w[i] * mu[i] for i in range(self.n)) + cash * self.risk_free_rate) * 252.0
         port_var = sum(
             w[i] * w[j] * self.Sigma[i][j]
             for i in range(self.n) for j in range(self.n)
@@ -714,46 +715,36 @@ class BlackLittermanOptimizer:
         sec_groups: Dict[str, List[int]],
         target_sum: float,
     ) -> List[float]:
-        """在任意求解器（含梯度投影備援）後強制執行產業權重上限；溢出權重依剩餘空間再分配，餘額進現金。"""
-        if not sec_groups:
-            return w
-        out = [float(x) for x in w]
+        """Project disjoint sector groups once per binding constraint.
+
+        A global shift to redistribute excess can only increase the other
+        groups' totals. Freeze each binding group at its cap, then solve for
+        the remaining names. This avoids counting a shared sector's headroom
+        once per constituent, even when many boxes are tight.
+        """
+        out = list(w)
         cap = float(self.max_sector_weight)
-        for _ in range(10):
-            excess = 0.0
-            for sec, idx_list in sec_groups.items():
-                sec_sum = sum(out[i] for i in idx_list)
-                if sec_sum > cap + 1e-9:
-                    scale = cap / sec_sum
-                    for i in idx_list:
-                        new_v = max(eff_bounds[i][0], out[i] * scale)
-                        excess += (out[i] - new_v)
-                        out[i] = new_v
-            if excess <= 1e-9:
+        free = set(range(len(out)))
+        remaining = target_sum
+
+        def project(indices, total):
+            values = _project_bounded_simplex(
+                [w[i] for i in indices], [eff_bounds[i] for i in indices], target_sum=total, tol=1e-12
+            )
+            for i, value in zip(indices, values):
+                out[i] = value
+
+        while free:
+            binding = [group for group in sec_groups.values()
+                       if group and group[0] in free and sum(out[i] for i in group) > cap + 1e-9]
+            if not binding:
                 break
-            # 將溢出部分補到尚有空間的標的（不違反單檔上限與所屬產業上限）
-            rem = min(excess, max(0.0, target_sum - sum(out)))
-            if rem <= 1e-9:
-                break
-            headroom: List[Tuple[int, float]] = []
-            for i in range(len(out)):
-                box_room = max(0.0, eff_bounds[i][1] - out[i])
-                if box_room <= 1e-9:
-                    continue
-                sec = self.sector_map.get(self.symbols[i]) if self.sector_map else None
-                if sec and sec in sec_groups:
-                    sec_room = max(0.0, cap - sum(out[j] for j in sec_groups[sec]))
-                    room = min(box_room, sec_room)
-                else:
-                    room = box_room
-                if room > 1e-9:
-                    headroom.append((i, room))
-            if not headroom:
-                break
-            tot_room = sum(r for _, r in headroom)
-            for i, room in headroom:
-                add = min(room, rem * (room / tot_room))
-                out[i] = min(eff_bounds[i][1], out[i] + add)
+            for group in binding:
+                project(group, cap)
+                remaining -= sum(out[i] for i in group)
+                free.difference_update(group)
+            if free:
+                project(sorted(free), remaining)
         return out
 
     def _solve_scipy_slsqp(
@@ -905,7 +896,7 @@ class BlackLittermanOptimizer:
                 if self.sector_map:
                     self.diagnostics.append(
                         "HRP_SECTOR_CAP_INFO: HRP allocates via correlation-tree recursive bisection "
-                        "(linear sector cap applies to SLSQP objectives only)"
+                        "followed by projection onto the single-name and sector limits"
                     )
             else:
                 w = [1.0]
@@ -936,12 +927,12 @@ class BlackLittermanOptimizer:
         _eff_bounds, _target_sum, _sec_groups = self._compute_feasible_bounds_and_target(
             max_single_weight, force_non_negative=(obj_norm == 'HRP')
         )
-        w_proj = _project_bounded_simplex(w, _eff_bounds, target_sum=_target_sum)
-        if obj_norm != 'HRP' and _sec_groups:
+        w_proj = _project_bounded_simplex(w, _eff_bounds, target_sum=_target_sum, tol=1e-12)
+        if _sec_groups:
             w_proj = self._enforce_sector_caps(w_proj, _eff_bounds, _sec_groups, _target_sum)
-        w = [round(float(wi), 6) for wi in w_proj]
+        w = [round(float(wi), 12) for wi in w_proj]
         allocated = sum(w)
-        cash_weight = max(0.0, round(1.0 - allocated, 6))
+        cash_weight = max(0.0, round(1.0 - allocated, 12))
 
         # 3.5 流動性容量約束與溢出再分配 (Liquidity Constraints & Spillover)
         prices = kwargs.get('prices')
@@ -958,7 +949,7 @@ class BlackLittermanOptimizer:
         if prices and adv_20 and len(prices) == self.n and len(adv_20) == self.n:
             try:
                 from core.execution_cost_engine import ExecutionCostEngine
-                w, liq_info = ExecutionCostEngine.apply_portfolio_liquidity_constraints(
+                liquid, liq_info = ExecutionCostEngine.apply_portfolio_liquidity_constraints(
                     symbols=self.symbols,
                     weights=w,
                     prices=prices,
@@ -967,8 +958,20 @@ class BlackLittermanOptimizer:
                     daily_volatilities=daily_vols,
                     max_single_weight=max_single_weight,
                 )
-                # 流動性約束生效後同步重算現金緩衝，確保 sum(w) + cash_weight == 1.0 守恆
-                cash_weight = max(0.0, round(1.0 - sum(w), 6))
+                # ADV spillover may refill a sector already at its cap. Never
+                # increase a post-ADV weight to fix this. Hold the excess in cash.
+                bounded = [min(value, upper) for value, (_, upper) in zip(liquid, _eff_bounds, strict=True)]
+                for group in _sec_groups.values():
+                    if sum(bounded[i] for i in group) > self.max_sector_weight:
+                        values = [bounded[i] for i in group]
+                        reduced = _project_bounded_simplex(
+                            values, [(min(0.0, v), v) for v in values],
+                            target_sum=self.max_sector_weight, tol=1e-12,
+                        )
+                        for i, value in zip(group, reduced):
+                            bounded[i] = value
+                w = bounded
+                cash_weight = max(0.0, round(1.0 - sum(w), 12))
                 if liq_info.get("any_capped"):
                     self.diagnostics.append(f"流動性容量約束生效: 截斷 {liq_info.get('capped_symbols')}")
             except Exception as e:
@@ -988,7 +991,7 @@ class BlackLittermanOptimizer:
         weighted_vols = sum(w[i] * asset_vols[i] for i in range(self.n))
         div_ratio = round(weighted_vols * 100 / max(1e-9, port_vol_pct), 3)
 
-        hhi = round(sum(wi ** 2 for wi in w), 4)
+        hhi = round(sum(wi ** 2 for wi in w) + cash_weight ** 2, 4)
         max_w = round(max(w), 4)
         min_w = round(min(w), 4)
 

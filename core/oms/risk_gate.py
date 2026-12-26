@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from core.oms.order import Order, OrderAction
-from core.tick_mesh import round_to_tick, floor_to_tick, ceil_to_tick
+from core.tick_mesh import round_to_tick, floor_to_tick, ceil_to_tick, ordinary_equity_band
 from core.trading_friction import TradingFrictionEngine
 # 2026-10-11 (摩擦 SSOT): 事前閘門的估費必須與撮合段同一口徑（法定費率×折讓 + 單筆低消）。
 from core.trading_constants import (
@@ -237,7 +237,9 @@ class PreTradeRiskGate:
         allow_risk_reducing: Optional[bool] = None,
         position_commission_rate: Optional[float] = None,
         minimum_commission_twd: float = BROKER_MIN_COMMISSION_TWD,
-        is_futures_contract: Optional[bool] = None
+        is_futures_contract: Optional[bool] = None,
+        reference_price: Optional[float] = None,
+        snapshot_close: Optional[float] = None,
     ) -> RiskGateResult:
         """
         全維度檢驗一筆委託是否符合進場條件。
@@ -408,6 +410,33 @@ class PreTradeRiskGate:
             is_future = futures_initial_margin(symbol) > 0.0
         else:
             is_future = bool(is_futures_contract)
+        # A reference belongs to a specific session. A stale or malformed
+        # supplied value must not silently turn the band check off.
+        code = symbol.split(".")[0]
+        ordinary_share = (not _is_non_twse and not is_future and len(code) == 4
+                          and code.isdigit() and not code.startswith("00"))
+        if ordinary_share and reference_price is not None:
+            try:
+                low, high = ordinary_equity_band(reference_price)
+            except ValueError:
+                return RiskGateResult(False, snapped_price, "INVALID_REFERENCE_PRICE: 無效的開盤參考價",
+                                      "REJECT_REFERENCE_PRICE")
+            if not low <= price <= high or not low <= snapped_price <= high:
+                return RiskGateResult(False, snapped_price, f"PRICE_BAND: 委託價格超出 {low:g} – {high:g} 元",
+                                      "REJECT_PRICE_BAND")
+        if snapshot_close is not None:
+            # A frozen bar supplies one executable price, not a live order book.
+            # Recalculate all downstream risk and cash checks at that price.
+            if (not math.isfinite(snapshot_close) or snapshot_close <= 0 or
+                    (ordinary_share and (reference_price is None or not low <= snapshot_close <= high))):
+                return RiskGateResult(False, snapped_price, "INVALID_SNAPSHOT_PRICE: 收盤價無法核對",
+                                      "REJECT_SNAPSHOT")
+            buying = action in (OrderAction.BUY, OrderAction.BUY_TO_COVER)
+            if (buying and price < snapshot_close) or (not buying and price > snapshot_close):
+                return RiskGateResult(False, snapped_price,
+                                      f"LIMIT_NOT_MARKETABLE: 限價無法按歷史收盤價 {snapshot_close:g} 元成交",
+                                      "REJECT_LIMIT")
+            snapped_price = snapshot_close
         if is_future:
             if quantity <= 0 or quantity % 1000 != 0:
                 return RiskGateResult(

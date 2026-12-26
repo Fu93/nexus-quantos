@@ -107,3 +107,57 @@ def test_labels_survive_large_index_offset_with_future_data_present():
     target = calculate_forward_target(df, as_of, horizon_days=10)
     assert not np.isnan(target), "標籤偏移導致訓練標籤全失"
     assert target == pytest.approx(closes[40] / closes[30] - 1)
+
+
+@pytest.mark.parametrize("value", [0, -1, None, float("inf"), "unavailable"])
+def test_invalid_future_quote_has_no_label(value):
+    frame = _frame([101.0, 102.0, 103.0])
+    frame["close"] = frame.close.astype(object)
+    frame.loc[2, "close"] = value
+    assert np.isnan(calculate_forward_target(frame, str(frame.date.iloc[0]), horizon_days=2))
+
+
+@pytest.mark.parametrize("horizon", [0, -1, False, 1.5])
+def test_invalid_horizon_cannot_reach_back_from_the_end(horizon):
+    with pytest.raises(ValueError, match="positive integer"):
+        calculate_forward_target(_frame([1.0, 2.0, 3.0]), "2026-01-01", horizon_days=horizon)
+
+
+def test_missing_volume_and_prediction_are_distinct_from_real_neutral_values():
+    from taiwan_strategy.ml.dataset_builder import build_features_for_date
+
+    frame = _frame([100.0 + i for i in range(24)])
+    as_of = str(frame.date.iloc[-1])
+    no_volume = frame[["date", "close"]]
+    missing = build_features_for_date("2330", as_of, no_volume, {})
+    assert np.isnan(missing["vol_ratio_5d"]) and np.isnan(missing["lorentzian_pred"])
+    measured = build_features_for_date(
+        "2330", as_of, frame.assign(volume=100, lorentzian_pred=0.0), {})
+    assert measured["vol_ratio_5d"] == 1.0 and measured["lorentzian_pred"] == 0.0
+    alternate = frame.assign(volume=np.nan, Trading_Volume=[10] * 19 + [20] * 5)
+    assert build_features_for_date("2330", as_of, alternate, {})["vol_ratio_5d"] == pytest.approx(1.6)
+
+
+def test_training_file_requires_traded_sessions_without_duplicate_dates(tmp_path):
+    from tools.train_alpha_model import load_price_panel, build_training_panel
+
+    path = tmp_path / "2330.csv"
+    bars = _frame([100 + i for i in range(42)]).assign(volume=100)
+    bars.loc[26, "volume"] = 0
+    bars.to_csv(path, index=False)
+    panel = load_price_panel(tmp_path)
+    assert len(panel["2330"]) == 41
+    result = build_training_panel(panel)
+    assert result.label_end_date.iloc[0] == bars.date.iloc[36].date().isoformat()
+    assert result.target.iloc[0] == pytest.approx(136/125 - 1)
+    with pytest.raises(ValueError, match="ordered unique"):
+        build_training_panel({"2330": bars.iloc[::-1]})
+    with pytest.raises(ValueError, match="positive"):
+        build_training_panel(panel, stride_days=0)
+    pd.concat([bars, bars.iloc[:1]]).to_csv(path, index=False)
+    with pytest.raises(ValueError, match="Duplicate"):
+        load_price_panel(tmp_path)
+    bars.loc[28, "close"] = -1
+    bars.to_csv(path, index=False)
+    with pytest.raises(ValueError, match="Invalid traded close"):
+        load_price_panel(tmp_path)

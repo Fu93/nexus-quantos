@@ -36,9 +36,6 @@ if sys.platform == "win32":
         pass
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from core.unified_engine import UnifiedAssetEngine
-from core.hedge_engine import PaperV2HedgeManager
-from core.signals import MarketType
 
 PWD = os.path.dirname(os.path.abspath(__file__))
 
@@ -169,6 +166,9 @@ def cmd_scan(args):
         print(run_sub(cmd, timeout=900))
 
 def cmd_analyze(args):
+    from core.signals import MarketType
+    from core.unified_engine import UnifiedAssetEngine
+
     code = getattr(args, "code", "") or getattr(args, "code_opt", "")
     if not code:
         print("[注意] 請指定股票代碼 (例: python main.py analyze 2330 或 --code 2330)")
@@ -492,6 +492,7 @@ def cmd_crypto(args):
     print("  [信號] [加密貨幣] 4h/1h 交易策略與 Paper V2 避險對沖掃描")
     print("=" * 65)
     if args.report:
+        from core.hedge_engine import PaperV2HedgeManager
         mgr = PaperV2HedgeManager()
         summary = mgr.get_summary_report()
         print(f"Paper V2 避險複驗狀態: {summary.get('status')}")
@@ -1554,7 +1555,8 @@ def cmd_serve(args):
         print(f"[SECURITY FAIL-CLOSED] {exc}", file=sys.stderr)
         sys.exit(2)
     print("=" * 72)
-    print(f"  [生產] [Web 服務] 啟動 FastAPI 戰情室服務於 http://{host}:{port}")
+    label = "DEMO · PAPER" if os.getenv("QUANTOS_FROZEN_DEMO") == "1" else "生產"
+    print(f"  [{label}] [Web 服務] 啟動 FastAPI 戰情室服務於 http://{host}:{port}")
     print("=" * 72)
     uvicorn.run("app:app", host=host, port=port, reload=reload)
 
@@ -1579,50 +1581,66 @@ def cmd_friction(args):
 
 def cmd_hrp(args):
     """階層風險平價 (HRP) 組合配置計算 (Lopez de Prado 2016)"""
-    import numpy as np
-    import pandas as pd
+    import csv
+    import re
+    from pathlib import Path
+
     from core.hrp_optimizer import HierarchicalRiskParityOptimizer
+    from core.paths import PRICE_CACHE_DIR
+    from core.portfolio_history import aligned_returns
 
-    symbols = [s.strip().upper() for s in str(args.symbols).split(",") if s.strip()]
-    if len(symbols) < 2:
-        print("[ERROR] HRP requires at least 2 comma-separated symbols (e.g. --symbols 2330,2454,2317)", file=sys.stderr)
+    symbols = [s.strip().upper() for s in str(args.symbols).split(",")]
+    if (len(symbols) < 2 or len(set(symbols)) != len(symbols) or
+            not all(re.fullmatch(r"[A-Z0-9^][A-Z0-9.^_-]{0,24}", s) for s in symbols)):
+        print("[ERROR] HRP requires at least 2 distinct comma-separated symbols", file=sys.stderr)
         sys.exit(2)
 
-    cache_dirs = [
-        os.path.join(PWD, "price_cache"),
-        os.path.join(PWD, "examples", "demo_snapshot", "price_cache"),
-    ]
-    series_map = {}
-    for sym in symbols:
-        for d in cache_dirs:
-            p = os.path.join(d, f"{sym}.csv")
-            if os.path.exists(p):
-                df = pd.read_csv(p)
-                if "date" in df.columns and "close" in df.columns:
-                    s = df.set_index(df["date"].astype(str).str[:10])["close"].astype(float).pct_change().dropna()
-                    if len(s) >= 20:
-                        series_map[sym] = s
-                        break
-    missing = [s for s in symbols if s not in series_map]
-    if missing:
-        print(f"[FAIL-CLOSED] Missing local OHLCV bars for symbols: {missing}", file=sys.stderr)
-        sys.exit(2)
+    source = args.source
+    if source == "auto":
+        # Refuse a partial local panel. Never splice sample history into a
+        # user's cached prices just because a symbol has no local file.
+        source = "local" if any((PRICE_CACHE_DIR / f"{s}.csv").exists() for s in symbols) else "demo"
+    folder = PRICE_CACHE_DIR if source == "local" else Path(PWD) / "examples" / "demo_snapshot" / "price_cache"
 
-    aligned = pd.concat([series_map[s].rename(s) for s in symbols], axis=1).dropna()
-    if len(aligned) < 10:
-        print(f"[FAIL-CLOSED] Insufficient overlapping return bars ({len(aligned)} < 10)", file=sys.stderr)
-        sys.exit(2)
+    def load_closes(symbol):
+        path = folder / f"{symbol}.csv"
+        if not path.is_file():
+            return None
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            rows = csv.DictReader(stream)
+            if not {"date", "close"} <= set(rows.fieldnames or ()):
+                raise ValueError(f"Missing date or close column for {symbol}")
+            dates, prices = [], []
+            for row in rows:
+                if source == "demo" and row.get("volume") and float(row["volume"]) == 0:
+                    continue
+                dates.append(row["date"])
+                prices.append(row["close"])
+        return dates, prices
 
-    hist = [aligned[s].tolist() for s in symbols]
-    hrp = HierarchicalRiskParityOptimizer.from_returns(symbols=symbols, historical_returns=hist, linkage_method=args.linkage)
-    res = hrp.optimize(max_single_weight=float(args.max_weight))
+    try:
+        dates, hist = aligned_returns(
+            {s: load_closes(s) for s in symbols}, min_returns=10, window=args.days,
+        )
+        hrp = HierarchicalRiskParityOptimizer.from_returns(
+            symbols=symbols, historical_returns=hist, linkage_method=args.linkage,
+        )
+        res = hrp.optimize(max_single_weight=args.max_weight)
+    except (ValueError, OSError, csv.Error) as exc:
+        print(f"[ERROR] HRP ({source}) {exc}", file=sys.stderr)
+        sys.exit(2)
     print(json.dumps({
+        "source": source,
+        "sample_start": dates[0],
+        "sample_end": dates[-1],
+        "overlapping_bars": len(dates) - 1,
         "symbols": res.symbols,
         "ordered_symbols": res.ordered_symbols,
-        "weights": dict(zip(res.symbols, [round(w, 4) for w in res.weights])),
-        "diversification_ratio": round(res.diversification_ratio, 4),
-        "effective_n": round(res.effective_n, 4),
-        "overlapping_bars": int(len(aligned)),
+        "weights": dict(zip(res.symbols, res.weights)),
+        "cash_weight": res.cash_weight,
+        "diversification_ratio": res.diversification_ratio,
+        "herfindahl_index": res.herfindahl_index,
+        "effective_n": res.effective_n,
     }, indent=2, ensure_ascii=False))
 
 
@@ -1815,12 +1833,19 @@ def main():
     # hrp (v2.1 Hierarchical Risk Parity CLI)
     p_hrp = subparsers.add_parser("hrp", help="階層風險平價 (HRP) 組合配置計算 (Lopez de Prado 2016)")
     p_hrp.add_argument("--symbols", type=str, default="2330,2454,2317,2382,0050", help="逗號分隔標的清單")
+    p_hrp.add_argument("--days", type=int, help="採用最後 N 個共同報酬區間，至少 10 個，預設採用全部")
+    p_hrp.add_argument("--source", choices=["auto", "local", "demo"], default="auto",
+                       help="整組使用單一資料來源。auto 在指定代號全無本機檔案時使用示範快照")
     p_hrp.add_argument("--max-weight", type=float, default=0.40, help="單一資產最大權重上限 (預設 0.40)")
     p_hrp.add_argument("--linkage", type=str, default="single", choices=["single", "complete", "average", "ward"], help="階層分群連結演算法")
 
     # oms-audit (v2.1 SHA-256 Hash-Chained OMS Audit Journal CLI)
     p_omsa = subparsers.add_parser("oms-audit", help="檢驗 SHA-256 雜湊鏈 OMS 審計日誌完整性")
     p_omsa.add_argument("--limit", type=int, default=25, help="顯示最近 N 筆審計事件")
+
+    p_demo = subparsers.add_parser("demo", help="啟動隔離的歷史行情與模擬交易示範")
+    p_demo.add_argument("--host", default="127.0.0.1")
+    p_demo.add_argument("--port", type=int, default=8501)
 
     # serve
     p_serve = subparsers.add_parser("serve", help="啟動生產環境 FastAPI 戰情室後端服務")
@@ -1839,6 +1864,14 @@ def main():
     # 寫好了卻從未被呼叫 —— 一個永遠 False 的欄位不是門禁，是裝飾品。
     # 現在分成 operational (能不能跑) 與 ready (能不能上線) 兩層，
     # 前者可以安全地接進每一個啟動路徑。
+    if args.command == "demo":
+        # Keep the temporary workspace owner as the CLI process. An extra
+        # subprocess.call kills that owner on Ctrl+C before it can clean up.
+        from scripts.seed_demo_snapshot import main as demo_main
+        raise SystemExit(demo_main(["--serve", "--host", args.host, "--port", str(args.port)]))
+    if args.command == "serve" and os.getenv("QUANTOS_FROZEN_DEMO") == "1":
+        from scripts.demo_runtime import offline_only
+        offline_only()
     if args.command == "readiness":
         cmd_readiness(args)
         return

@@ -60,14 +60,37 @@ def test_runtime_guard_supports_py312_and_py313(monkeypatch):
     assert any("Python" in b for b in res_311["blockers"])
 
 
-def test_chart_engine_english_mode_and_html_escape(tmp_path):
+def test_chart_engine_english_mode_and_html_escape(tmp_path, monkeypatch):
+    import pandas as pd
+
+    import core.chart_engine as charts
     from core.chart_engine import InstitutionalChartEngine, _translate_en_tag
+    from core.data_router import DataRouter
 
     assert _translate_en_tag("強勢共振買進 / 回踩積極做多") == "Strong Confluence Buy / Pullback Long"
     assert _translate_en_tag("放量突破起攻錨點") == "Volume Breakout Anchor"
 
     demo_cache = REPO_ROOT / "examples" / "demo_snapshot" / "price_cache"
-    assert (demo_cache / "2330.csv").exists()
+    bars = pd.read_csv(demo_cache / "2330.csv").query("volume > 0")
+
+    def frozen_bars(symbol, *args, **kwargs):
+        if not str(symbol).startswith("2330"):
+            raise RuntimeError(f"No frozen OHLCV for {symbol}")
+        return tuple(bars[key].tolist() for key in ("date", "open", "high", "low", "close", "volume"))
+
+    analyze = charts.UnifiedAssetEngine.analyze
+
+    def labeled_card(engine):
+        card = analyze(engine)
+        assert card is not None
+        card.symbol = "2330 Research & Development"
+        return card
+
+    monkeypatch.setattr(charts.ta, "fetch_ohlcv", frozen_bars)
+    monkeypatch.setattr(DataRouter, "get_ohlcv", staticmethod(frozen_bars))
+    monkeypatch.setattr(charts.UnifiedAssetEngine, "analyze", labeled_card)
+    monkeypatch.setattr(charts, "FROZEN_DEMO", True)
+    monkeypatch.setattr(charts, "PRICE_CACHE_DIR", demo_cache)
 
     eng = InstitutionalChartEngine(data_dir=str(demo_cache), output_dir=str(tmp_path))
     png_path = eng.generate_chart(
@@ -85,7 +108,9 @@ def test_chart_engine_english_mode_and_html_escape(tmp_path):
     assert html_file.exists()
     content = html_file.read_text(encoding="utf-8")
     assert '<html lang="en">' in content
-    assert "Trade Plan" in content
+    assert "<title>2330 Research &amp; Development |" in content
+    assert f"{bars.iloc[-1]['date']} · Research levels | Stop " in content
+    assert "Historical study · Entry rules apply" in content
     assert "Export 4K PNG" in content
     assert "VP POC" in content
 

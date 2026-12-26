@@ -23,6 +23,7 @@ import ast
 import shutil
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app import app
@@ -113,6 +114,8 @@ def test_chart_route_renders_2k_png_interactive_html_and_meta_from_cold_start(mo
 
     monkeypatch.setattr(chart_engine_mod.ta, "fetch_ohlcv", _offline_fetch_ohlcv)
     monkeypatch.setattr(DataRouter, "get_ohlcv", lambda self, symbol, range_="1y": _offline_fetch_ohlcv(symbol, range_))
+    monkeypatch.setattr(chart_engine_mod, "FROZEN_DEMO", True)
+    monkeypatch.setattr(chart_engine_mod, "PRICE_CACHE_DIR", REPO_ROOT / "examples/demo_snapshot/price_cache")
 
     client = TestClient(app)
 
@@ -129,6 +132,17 @@ def test_chart_route_renders_2k_png_interactive_html_and_meta_from_cold_start(mo
     assert meta["height"] >= 1200
     assert meta["html_available"] is True
     assert meta["png_size_bytes"] > 50_000
+    visible = csv_2330.loc[csv_2330.volume > 0].tail(90)
+    shared = visible.merge(csv_taiex, on="date", suffixes=("_stock", "_index"))
+    assert meta["bars"] == 90
+    assert meta["data_date"] == visible.date.iloc[-1]
+    pair = meta["comparison"]
+    assert pair["observations"] == len(shared)
+    assert (pair["start"], pair["end"]) == (shared.date.iloc[0], shared.date.iloc[-1])
+    assert pair["excess_pp"] == pytest.approx(100 * (
+        shared.close_stock.iloc[-1] / shared.close_stock.iloc[0]
+        - shared.close_index.iloc[-1] / shared.close_index.iloc[0]
+    ))
 
     # 2. PNG format streams valid PNG bytes
     r_png = client.get("/api/terminal/chart/2330?days=90&dark=true&format=png")
@@ -226,15 +240,15 @@ def test_stream_query_token_auth_allows_ws_and_sse_while_blocking_rest_query_tok
 
 def test_tdcc_intraweek_estimate_uses_lots_unit_and_never_double_counts_stale_rows(monkeypatch, tmp_path):
     """P1 #3: Small/mid-cap total_shares (already in lots) must not be multiplied by 1000x, nor double-count <= base_date."""
-    import sqlite3
     import core.tdcc_shareholder_engine as tdcc_mod
+    from core.db_helper import db_session
 
     inst_db = tmp_path / "institutional.db"
     mkt_dir = tmp_path / "data"
     mkt_dir.mkdir(parents=True, exist_ok=True)
     mkt_db = mkt_dir / "market_data.db"
 
-    with sqlite3.connect(str(inst_db)) as conn:
+    with db_session(str(inst_db)) as conn:
         tdcc_mod._init_tdcc_db(conn)
         conn.execute(
             "INSERT INTO tdcc_distribution (date, stock_id, total_shareholders, total_shares, large_1000_ratio) "
@@ -242,7 +256,7 @@ def test_tdcc_intraweek_estimate_uses_lots_unit_and_never_double_counts_stale_ro
         )
         conn.commit()
 
-    with sqlite3.connect(str(mkt_db)) as conn:
+    with db_session(str(mkt_db)) as conn:
         conn.execute(
             "CREATE TABLE broker_branch_daily (trade_date TEXT, code TEXT, direction TEXT, rank INTEGER, net_lots INTEGER)"
         )
@@ -256,7 +270,7 @@ def test_tdcc_intraweek_estimate_uses_lots_unit_and_never_double_counts_stale_ro
     assert prof_stale["intraweek_estimate"]["ratio_delta"] == 0.0
 
     # 2) Post-TDCC row (2026-12-21): 500 lots / 50,000 lots = +1.0% (NOT +0.001%!)
-    with sqlite3.connect(str(mkt_db)) as conn:
+    with db_session(str(mkt_db)) as conn:
         conn.execute("INSERT INTO broker_branch_daily VALUES ('2026-12-21', '2382', 'BUY', 1, 500)")
         conn.commit()
 

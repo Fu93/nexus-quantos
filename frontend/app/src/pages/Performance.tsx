@@ -20,14 +20,14 @@ function EquityChart({ curve }: { curve: EquityPoint[] }) {
     const hasStrat = curve.some((c) => c.strategy !== null && c.strategy !== undefined);
     const strategies = hasStrat ? curve.map((c) => (c.strategy != null ? c.strategy : null)) : [];
     const bmName = t('TAIEX 累積報酬 (%)', 'TAIEX Cum. Return (%)');
-    const stName = t('策略真實淨值', 'Strategy Realized NAV');
+    const stName = t('策略逐日淨值報酬 (%)', 'Marked-to-market return (%)');
 
     const seriesList: SeriesOption[] = [
       {
         name: bmName,
         type: 'line',
         data: benchmarks,
-        smooth: 0.14,
+        smooth: false,
         symbol: 'none',
         itemStyle: { color: colors.benchmarkLine },
         lineStyle: { color: colors.benchmarkLine, width: 1.6 },
@@ -59,7 +59,7 @@ function EquityChart({ curve }: { curve: EquityPoint[] }) {
         name: stName,
         type: 'line',
         data: strategies,
-        smooth: 0.12,
+        smooth: false,
         symbol: 'none',
         itemStyle: { color: colors.primaryLine },
         lineStyle: { color: colors.primaryLine, width: 2.2 },
@@ -133,7 +133,7 @@ export default function Performance() {
   const perf = data.performance;
   const health = data.health;
   const execStats = data.execStats;
-  const curve = perf?.equity_curve ?? [];
+  const curve = perf?.benchmark_valid === false ? [] : perf?.equity_curve ?? [];
 
   // TAIEX 120 日累積
   let taiexRet: string | null = null;
@@ -157,8 +157,9 @@ export default function Performance() {
   return (
     <div className="view">
       <SectionHead
-        title={t('大盤基準曲線 (TAIEX 真實數據)', 'Benchmark Equity Curve (Real TAIEX Series)')}
-        sub={t('近 120 交易日 · 資料來自 price_cache/TAIEX.csv', 'Last 120 trading days · sourced from price_cache/TAIEX.csv')}
+        title={t('策略與加權指數', 'Strategy and TAIEX')}
+        sub={perf?.basis === 'benchmark_only' ? t('缺少逐日淨值，僅顯示加權指數。', 'Only the benchmark has daily observations.')
+          : curve.length ? `${curve[0].date} – ${lastDate} · ${curve.length} ${t('個共同收盤日', 'common closes')}` : undefined}
       />
 
       <Card className="perf-chart-card" style={{ marginBottom: 18 }}>
@@ -169,7 +170,7 @@ export default function Performance() {
         <Card title={t('系統真實指標 (直接計算自本機數據)', 'Verified Local System Metrics')}>
           <div className="metric-grid">
             <MetricCell
-              label={t('TAIEX 120 日累積', 'TAIEX 120D Cum.')}
+              label={t('加權指數區間報酬', 'TAIEX period return')}
               value={taiexRet ?? '--'}
               trend={taiexRet ? t(`截至 ${lastDate}`, `As of ${lastDate}`) : t('載入中...', 'Loading...')}
               trendColor="var(--text-dim)"

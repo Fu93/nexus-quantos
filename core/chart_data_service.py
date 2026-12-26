@@ -5,19 +5,18 @@ core/chart_data_service.py
 量化圖表與微觀結構統一數據服務 (Unified Institutional Chart Data Service)
 ================================================================================
 本模組做為前後端協同之權威資料適配層：
-1. 聚合多時間週期 (日K / 週K) 行情，提供全預熱 0 缺失指標 (MA/VolMA/MACD/RSI/Chandelier)
-2. 聚合微觀訂單流 (CVD 逐日累計差額 / VPIN 毒性指數)
+1. 聚合多時間週期 (日K / 週K) 行情，提供可用指標 (MA/VolMA/MACD/RSI/Chandelier)
+2. 以收盤價在日內高低區間的位置和成交量估算 CVD
 3. 提取 SMC 智慧金錢向量 (FVG 缺口框體 / 價值區 POC/VAH/VAL)
 4. 對接 core/anchored_vwap_engine，生成多錨點 (法人建倉/法說會/放量突破) 動態時序曲線
-5. 封裝實戰交易計畫與風控執行矩陣 (Entry Zone, Stop Loss, TP1/TP2, RR)
+5. 列出與收盤價相符的研究價位 (Entry Zone, Stop Loss, TP1/TP2, RR)
 6. 支援前端任意指定日期之動態 AVWAP 秒級重算
 ================================================================================
 """
 
 import os
 import sys
-import math
-import numpy as np
+import logging
 import pandas as pd
 from typing import Dict, Any, List, Optional
 
@@ -32,8 +31,9 @@ from core.anchored_vwap_engine import (
     calc_anchored_vwap_series
 )
 import structure_filter as sf
-from core import valuation as val
-import chip_cost as cc
+from core.indicators import macd_series, rsi_series
+from core.chart_observations import research_levels, weekly_bars
+from core.unified_engine import UnifiedAssetEngine
 from trailing_stop import chandelier
 
 
@@ -41,7 +41,7 @@ class ChartDataService:
     """提供標準結構化量化圖表與微觀結構數據之單一服務類別"""
 
     @staticmethod
-    def get_symbol_chart_data(symbol_or_code: str, days: int = 260) -> Optional[Dict[str, Any]]:
+    def get_symbol_chart_data(symbol_or_code: str, days: int = 260, *, include_plan: bool = True) -> Optional[Dict[str, Any]]:
         """
         為指定標的產生全維度機構級結構化圖表資料封包。
         包含：日K、週K、指標、SMC向量、AVWAP軌道束、微觀流動性與風控執行計畫。
@@ -51,6 +51,7 @@ class ChartDataService:
             return None
 
         # 1. 取得歷史 K 線數據 (預熱 260 天以上)
+        days = max(1, min(500, days))
         kline = DataProvider.get_kline(code, days=max(days, 260))
         if not kline or len(kline.closes) == 0:
             return None
@@ -59,7 +60,7 @@ class ChartDataService:
         raw_n = len(kline.closes)
         valid_indices = [i for i in range(raw_n) if kline.volumes[i] is not None and kline.volumes[i] > 0]
         if not valid_indices:
-            valid_indices = list(range(raw_n))
+            return None
 
         dates = [str(kline.dates[i])[:10] for i in valid_indices]
         opens = [float(kline.opens[i]) for i in valid_indices]
@@ -108,37 +109,19 @@ class ChartDataService:
         except Exception:
             chandelier_series = [None] * n
 
-        # 訂單流 CVD (Cumulative Volume Delta) 與 Delta
+        # The CVD proxy resets at the first visible session, as on the PNG.
+        start_cut = max(0, n - days)
         cum_cvd = 0.0
         cvd_series = []
-        for i in range(n):
+        for i in range(start_cut, n):
             rng = highs[i] - lows[i]
             pos = (closes[i] - lows[i]) / rng if rng > 0 else 0.5
             delta = volumes[i] * (2.0 * pos - 1.0)
             cum_cvd += delta
             cvd_series.append(round(cum_cvd, 1))
 
-        # MACD (12, 26, 9)
-        c_series = pd.Series(closes)
-        ema12 = c_series.ewm(span=12, adjust=False).mean()
-        ema26 = c_series.ewm(span=26, adjust=False).mean()
-        dif = ema12 - ema26
-        dea = dif.ewm(span=9, adjust=False).mean()
-        macd_hist = (dif - dea) * 2.0
-
-        # RSI 14
-        delta_p = c_series.diff()
-        gain = delta_p.clip(lower=0)
-        loss = -delta_p.clip(upper=0)
-        avg_gain = gain.rolling(14, min_periods=14).mean()
-        avg_loss = loss.rolling(14, min_periods=14).mean()
-        rs = avg_gain / avg_loss.replace(0, np.nan)
-        rsi14 = 100.0 - (100.0 / (1.0 + rs))
-        rsi14 = rsi14.fillna(50.0)
-
-        # 組合日 K 記錄 (取最後 min(n, 120) 根供前台高精細呈現，避免過度臃腫)
-        display_bars = min(n, 120)
-        start_cut = n - display_bars
+        dif, dea, macd_hist = macd_series(closes)
+        rsi14 = rsi_series(closes)
 
         daily_candles = []
         daily_ma20 = []
@@ -172,18 +155,19 @@ class ChartDataService:
                 daily_vol_ma20.append({"time": d_str, "value": vol_ma20[i]})
             if chandelier_series[i] is not None:
                 daily_chandelier.append({"time": d_str, "value": chandelier_series[i]})
-            daily_cvd.append({"time": d_str, "value": cvd_series[i]})
+            daily_cvd.append({"time": d_str, "value": cvd_series[i - start_cut]})
 
             # MACD records
-            h_val = round(float(macd_hist.iloc[i]), 2)
+            h_val = round(float(macd_hist[i]), 2)
             macd_hist_records.append({
                 "time": d_str,
                 "value": h_val,
                 "color": "#ef5350" if h_val >= 0 else "#26a69a"
             })
-            dif_records.append({"time": d_str, "value": round(float(dif.iloc[i]), 2)})
-            dea_records.append({"time": d_str, "value": round(float(dea.iloc[i]), 2)})
-            rsi_records.append({"time": d_str, "value": round(float(rsi14.iloc[i]), 1)})
+            dif_records.append({"time": d_str, "value": round(float(dif[i]), 2)})
+            dea_records.append({"time": d_str, "value": round(float(dea[i]), 2)})
+            if rsi14[i] is not None:
+                rsi_records.append({"time": d_str, "value": round(float(rsi14[i]), 1)})
 
         # 3. 週 K 線重取樣
         weekly_candles = []
@@ -196,13 +180,7 @@ class ChartDataService:
                 'Close': closes,
                 'Volume': volumes
             }, index=pd.to_datetime(dates))
-            w_df = df_daily.resample('W-FRI').agg({
-                'Open': 'first',
-                'High': 'max',
-                'Low': 'min',
-                'Close': 'last',
-                'Volume': 'sum'
-            }).dropna()
+            w_df = weekly_bars(df_daily.iloc[start_cut:])
             w_closes = w_df['Close'].tolist()
             w_dates = [d.strftime('%Y-%m-%d') for d in w_df.index]
             for w_idx in range(len(w_closes)):
@@ -218,9 +196,6 @@ class ChartDataService:
                 if w_idx >= 19:
                     w_m20 = sum(w_closes[w_idx - 19:w_idx + 1]) / 20.0
                     weekly_ma20.append({"time": w_str, "value": round(w_m20, 2)})
-            # 限制最近 60 週
-            weekly_candles = weekly_candles[-60:]
-            weekly_ma20 = [x for x in weekly_ma20 if x["time"] >= (weekly_candles[0]["time"] if weekly_candles else "")]
         except Exception:
             weekly_candles = []
             weekly_ma20 = []
@@ -267,50 +242,21 @@ class ChartDataService:
         except Exception:
             avwap_anchors = []
 
-        # 6. 估值與法人成本
-        fair_price = 0.0
-        try:
-            fp_res = val.calculate_fair_price(code)
-            if fp_res and isinstance(fp_res, dict):
-                fair_price = round(float(fp_res.get('fair_price', 0.0)), 2)
-        except Exception:
-            fair_price = 0.0
+        # A data-only caller should not need to run the full decision engine.
+        # Missing, stale or failed analysis leaves candles available without
+        # prescribing an arbitrary long trade.
+        trade_plan = None
+        plan_status = "not_requested"
+        if include_plan:
+            try:
+                card = UnifiedAssetEngine(code).analyze()
+                trade_plan = research_levels(card, latest_date, current_price)
+                plan_status = "research_only" if trade_plan else "no_matching_card"
+            except Exception as exc:
+                logging.getLogger(__name__).warning("Chart analysis unavailable for %s (%s)", code, exc)
+                plan_status = "analysis_unavailable"
 
-        inst_cost = 0.0
-        try:
-            ic_res = cc.calculate_institutional_cost(code)
-            if ic_res and isinstance(ic_res, dict):
-                inst_cost = round(float(ic_res.get('cost', 0.0)), 2)
-        except Exception:
-            inst_cost = 0.0
-
-        # 7. 戰術執行計畫 (Trade Plan)
-        stop_loss = round(current_price * 0.94, 2)
-        if chandelier_series[-1] is not None:
-            stop_loss = round(chandelier_series[-1], 2)
-        entry_lo = round(min(current_price, current_price * 0.985), 2)
-        entry_hi = round(max(current_price, current_price * 1.01), 2)
-        tp1 = round(current_price * 1.08, 2)
-        tp2 = round(current_price * 1.15, 2)
-
-        risk_val = max(1.0, current_price - stop_loss)
-        reward_val = max(1.0, tp1 - current_price)
-        rr_ratio = round(reward_val / risk_val, 2)
-
-        trade_plan = {
-            "direction": "long",
-            "entry_range": [entry_lo, entry_hi],
-            "stop_loss": stop_loss,
-            "tp1": tp1,
-            "tp2": tp2,
-            "down_target": 0.0,
-            "fair_price": fair_price,
-            "institutional_cost": inst_cost,
-            "rr_ratio": rr_ratio,
-            "risk_per_share": round(risk_val, 2)
-        }
-
-        # 8. 整合輸出資料包
+        profile = (avwap_anchors[0].get("vp") or {}) if avwap_anchors else {}
         return {
             "status": "success",
             "symbol": full_symbol,
@@ -326,6 +272,7 @@ class ChartDataService:
                 "vol_ma20": daily_vol_ma20,
                 "chandelier": daily_chandelier,
                 "cvd": daily_cvd,
+                "cvd_basis": "close_location_volume_proxy",
                 "macd": {
                     "hist": macd_hist_records,
                     "dif": dif_records,
@@ -339,11 +286,12 @@ class ChartDataService:
             },
             "smc": {
                 "fvgs": fvg_zones,
-                "poc": avwap_anchors[0]["vp"]["poc"] if (avwap_anchors and "vp" in avwap_anchors[0]) else 0.0,
-                "vah": avwap_anchors[0]["vp"]["vah"] if (avwap_anchors and "vp" in avwap_anchors[0]) else 0.0,
-                "val": avwap_anchors[0]["vp"]["val"] if (avwap_anchors and "vp" in avwap_anchors[0]) else 0.0
+                "poc": profile.get("poc"),
+                "vah": profile.get("vah"),
+                "val": profile.get("val")
             },
             "anchors": avwap_anchors,
+            "trade_plan_status": plan_status,
             "trade_plan": trade_plan
         }
 

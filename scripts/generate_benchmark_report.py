@@ -1,16 +1,13 @@
 # -*- coding: utf-8 -*-
-"""
-scripts/generate_benchmark_report.py
-Generate a 100% reproducible, zero-fabrication Quantitative Benchmark &
-Execution Tearsheet (docs/BENCHMARK_REPORT.md) plus 4 publication-grade
-visual benchmark plots (docs/assets/benchmark_*.png) directly from the
-bundled frozen historical TWSE bars in examples/demo_snapshot/price_cache/.
-"""
+"""Rebuild the offline research and execution report from the supplied bars."""
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
 import time
-from datetime import datetime, timezone
+from contextlib import chdir
+from platform import machine, python_version, system
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -89,7 +86,7 @@ def _render_benchmark_charts(
     ax1.fill_between(dates, ret_pct, 0.0, where=(ret_pct < 0), color=COL_RED, alpha=0.12)
     _style_ax(
         ax1,
-        "1. T+1 Portfolio Backtest Cumulative Net Return (SL-First · Statutory TWSE Friction)",
+        "1. Five-stock stress test · T+1 net return after trading costs",
         ylabel="Net Return (%)",
     )
     ax1.legend(facecolor=BG_AX, edgecolor=GRID_COL, labelcolor=TXT_PRIMARY, fontsize=8.5, loc="upper left")
@@ -110,7 +107,7 @@ def _render_benchmark_charts(
     n_slices = [r[2] for r in ac_rows]
     x_pos = np.arange(len(pct_advs))
 
-    bars = ax1.bar(x_pos, is_bps, width=0.52, color=COL_CYAN, alpha=0.85, label="Est. Implementation Shortfall (bps)")
+    bars = ax1.bar(x_pos, is_bps, width=0.52, color=COL_CYAN, alpha=0.85, label="Est. Market impact (bps)")
     for b, val, sh in zip(bars, is_bps, [r[1] for r in ac_rows]):
         ax1.text(
             b.get_x() + b.get_width() / 2.0,
@@ -127,9 +124,9 @@ def _render_benchmark_charts(
     ax1.set_ylim(0, max(is_bps) * 1.24)
     _style_ax(
         ax1,
-        "2. Almgren-Chriss HJB Execution Sweep on 2330 TSMC (SELL Leg · Incl. 0.30% TWSE Tax)",
+        "2. Almgren-Chriss market impact · 2330 sell orders",
         xlabel="Parent Order Participation (% of 20-Day ADV)",
-        ylabel="Implementation Shortfall (bps)",
+        ylabel="Market impact (bps)",
     )
     ax2 = ax1.twinx()
     ax2.plot(x_pos, n_slices, color=COL_AMBER, marker="o", linewidth=2.0, markersize=6, label="Optimal HJB Slices")
@@ -249,21 +246,6 @@ def _render_benchmark_charts(
     plt.close(fig)
 
 
-def _load_demo_bars() -> Dict[str, pd.DataFrame]:
-    snap_dir = REPO_ROOT / "examples" / "demo_snapshot" / "price_cache"
-    symbols = ["2330", "2454", "2317", "2382", "2603", "0050"]
-    out: Dict[str, pd.DataFrame] = {}
-    for sym in symbols:
-        p = snap_dir / f"{sym}.csv"
-        if not p.is_file():
-            raise FileNotFoundError(f"Missing bundled fixture: {p}")
-        df = pd.read_csv(p)
-        df["date"] = df["date"].astype(str).str[:10]
-        df = df.sort_values("date").drop_duplicates(subset=["date"], keep="last").reset_index(drop=True)
-        out[sym] = df
-    return out
-
-
 def build_report_markdown(render_plots: bool = True) -> str:
     from core.deflated_sharpe import analyze_returns_dsr
     from core.hrp_optimizer import HierarchicalRiskParityOptimizer
@@ -274,53 +256,22 @@ def build_report_markdown(render_plots: bool = True) -> str:
     from core.optimal_execution_trajectory import OptimalExecutionTrajectoryEngine
     from core.portfolio_optimizer import BlackLittermanOptimizer
     from core.tick_mesh import round_to_tick
-    from taiwan_strategy.backtest.engine import BacktestConfig, run_backtest
-
-    price_data = _load_demo_bars()
-    symbols = ["2330", "2454", "2317", "2382", "2603"]
-
-    # 1. T+1 Backtest Reconciliation & Friction Waterfall
-    sig_rows = []
-    for sym in symbols:
-        df = price_data[sym].copy()
-        df["ma5"] = df["close"].rolling(5).mean()
-        df["ma20"] = df["close"].rolling(20).mean()
-        df["tr"] = (df["high"] - df["low"]).rolling(14).mean()
-        for i in range(25, len(df) - 5, 10):
-            row = df.iloc[i]
-            if pd.notna(row["ma5"]) and pd.notna(row["ma20"]) and row["ma5"] > row["ma20"]:
-                c = float(row["close"])
-                atr = float(row["tr"]) if pd.notna(row["tr"]) and row["tr"] > 0 else c * 0.025
-                sig_rows.append({
-                    "stock_id": sym,
-                    "signal_date": row["date"],
-                    "direction": 1,
-                    "period": "mid",
-                    "confidence": 78.0,
-                    "close": c,
-                    "stop_price": round_to_tick(c - 2.0 * atr),
-                    "atr": atr,
-                    "industry": "Semiconductor" if sym in ("2330", "2454") else "Hardware/Marine",
-                })
-
-    start_date = str(price_data["2330"]["date"].iloc[25])
-    end_date = str(price_data["2330"]["date"].iloc[-1])
-    cfg = BacktestConfig(
-        start_date=start_date,
-        end_date=end_date,
-        initial_capital=10_000_000.0,
-        entry_mode="T1_open",
-        intrabar_policy="sl_first",
-        enable_circuit_breaker=False,
+    from scripts.benchmark_fixture import (
+        MARKET_CAPS, SECTORS, VIEW_SCORES, allocation_sample, load_bars, run_stress_test,
     )
-    bt = run_backtest(cfg, pd.DataFrame(sig_rows), price_data)
+
+    price_data = load_bars(REPO_ROOT / "examples/demo_snapshot/price_cache")
+    symbols = list(SECTORS)
+    bt = run_stress_test(price_data)
+    cfg = bt.config
     trades = bt.trades
     total_net_pnl = sum(float(t.pnl_net) for t in trades)
     total_costs = sum(float(t.costs) for t in trades)
-    total_gross_pnl = total_net_pnl + total_costs
+    total_gross_pnl = sum((t.exit_price - t.entry_price) * t.shares * t.direction for t in trades)
     final_equity = float(bt.equity_curve["total_equity"].iloc[-1]) if not bt.equity_curve.empty else cfg.initial_capital
     delta_equity = final_equity - cfg.initial_capital
-    recon_err = abs(total_net_pnl - delta_equity)
+    recon_err = abs(round(total_net_pnl * 100) - round(delta_equity * 100)) / 100
+    reconciled = recon_err == 0 and round((total_gross_pnl - total_costs) * 100) == round(delta_equity * 100)
     win_rate = (sum(1 for t in trades if t.pnl_net > 0) / max(len(trades), 1)) * 100.0
     wins_sum = sum(t.pnl_net for t in trades if t.pnl_net > 0)
     loss_sum = abs(sum(t.pnl_net for t in trades if t.pnl_net < 0))
@@ -347,15 +298,8 @@ def build_report_markdown(render_plots: bool = True) -> str:
         ))
 
     # 3. Date-Aligned Black-Litterman + Exact KKT Bounded Simplex
-    ret_frames = []
-    for sym in symbols:
-        _sdf = price_data[sym][["date", "close"]].dropna().copy()
-        _sdf = _sdf.set_index("date").sort_index()
-        ret_frames.append(_sdf["close"].pct_change().dropna().rename(sym))
-    aligned = pd.concat(ret_frames, axis=1, join="inner").dropna().tail(160)
-    hist_rets: List[List[float]] = [aligned[s].tolist() for s in symbols]
-    mkt_caps = [52.0e12, 2.2e12, 2.9e12, 1.1e12, 0.45e12]
-    confs = [86.0, 79.0, 74.0, 77.0, 68.0]
+    dates, hist_rets = allocation_sample(price_data)
+    mkt_caps, confs = list(MARKET_CAPS), list(VIEW_SCORES)
     bl = BlackLittermanOptimizer(
         symbols=symbols,
         historical_returns=hist_rets,
@@ -371,13 +315,22 @@ def build_report_markdown(render_plots: bool = True) -> str:
         linkage_method="single",
     ).optimize(max_single_weight=0.30)
 
-    cov_np = np.array(bl.Sigma, dtype=float)
-    eq_w = np.ones(len(symbols), dtype=float) / len(symbols)
-    eq_vol_ann = float(np.sqrt(max(1e-18, float(eq_w @ cov_np @ eq_w)) * 252.0) * 100.0)
-    asset_vols_ann = np.sqrt(np.maximum(1e-18, np.diag(cov_np)) * 252.0) * 100.0
-    eq_div_ratio = float(np.dot(eq_w, asset_vols_ann) / max(1e-12, eq_vol_ann))
-    eq_hhi = float(np.sum(eq_w ** 2))
-    bl_eff_n = (1.0 / opt.herfindahl_index) if opt.herfindahl_index > 1e-12 else 0.0
+    cov_np = np.cov(np.asarray(hist_rets, dtype=float), ddof=1)
+    asset_vols = np.sqrt(np.diag(cov_np) * 252.0) * 100.0
+
+    def risk(weights):
+        w = np.asarray(weights, dtype=float)
+        if abs(w.sum() - 1.0) > 1e-5 or w.min() < -1e-6 or w.max() > 0.30001:
+            raise RuntimeError("Unexpected portfolio weight or cash allocation")
+        vol = np.sqrt(w @ cov_np @ w * 252.0) * 100.0
+        hhi = float(w @ w)
+        return vol, float(w @ asset_vols) / vol, hhi, 1.0 / hhi
+
+    risks = {
+        "Black–Litterman": risk(opt.weights),
+        "HRP": risk(hrp_res.weights),
+        "Equal weight": risk([1 / len(symbols)] * len(symbols)),
+    }
 
     # 3C. Pluggable Global MarketSpec Statutory Friction Matrix
     cross_market_cases = [
@@ -412,7 +365,6 @@ def build_report_markdown(render_plots: bool = True) -> str:
     journal_summary = audit_broker.get_audit_journal(limit=10)
     journal_valid = bool(journal_summary["chain_valid"])
     journal_entries = int(journal_summary["retained_events"])
-    journal_head = str(journal_summary["head_hash"])
     tamper_detected = False
     if audit_broker.audit_journal._entries:
         from dataclasses import replace as _dc_replace
@@ -468,7 +420,8 @@ def build_report_markdown(render_plots: bool = True) -> str:
             stop_loss=round_to_tick(ref_px * 0.95),
         )
         t1 = time.perf_counter_ns()
-        assert res.passed, res.reason
+        if not res.passed:
+            raise RuntimeError(res.reason)
         latencies_us.append((t1 - t0) / 1000.0)
 
     lat_arr = np.array(latencies_us, dtype=float)
@@ -486,51 +439,59 @@ def build_report_markdown(render_plots: bool = True) -> str:
             mkt_caps=mkt_caps,
             bl_weights=list(opt.weights),
             hrp_weights=list(hrp_res.weights),
-            bl_vol=float(opt.expected_portfolio_volatility),
-            hrp_vol=float(hrp_res.expected_annual_volatility_pct),
-            eq_vol=eq_vol_ann,
-            bl_eff_n=bl_eff_n,
-            hrp_eff_n=float(hrp_res.effective_n),
+            bl_vol=risks["Black–Litterman"][0],
+            hrp_vol=risks["HRP"][0],
+            eq_vol=risks["Equal weight"][0],
+            bl_eff_n=risks["Black–Litterman"][3],
+            hrp_eff_n=risks["HRP"][3],
             lat_arr=lat_arr,
             market_cost_rows=market_cost_rows,
         )
 
-    gen_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    if not (reconciled and journal_valid and tamper_detected and all(r[-1] for r in ac_rows)):
+        raise RuntimeError("A measured accounting, audit or allocation invariant failed")
 
     lines = [
-        "# Nexus QuantOS — Reproducible Quantitative Benchmark Report",
+        "# QuantOS research and execution benchmarks",
         "",
-        f"> **Generated**: `{gen_ts}` via `python scripts/generate_benchmark_report.py`  ",
-        "> **Data Basis**: 100% real frozen historical TWSE daily bars bundled in `examples/demo_snapshot/price_cache/` (`2330`, `2454`, `2317`, `2382`, `2603`, `0050`). Zero synthetic market series.",
+        f"**Five-stock stress test**  ·  {cfg.start_date} to {cfg.end_date}  ·  "
+        f"**{delta_equity / cfg.initial_capital * 100:+.2f}%** after costs.",
         "",
-        "---",
+        "Run `python scripts/generate_benchmark_report.py` to reproduce this report. The command-line tour uses the same experiment. "
+        "The [dashboard](../README.md) runs a separate 12-symbol scan with risk controls.",
         "",
-        "## 1. T+1 Backtest Accounting Reconciliation & Statutory Friction Waterfall",
+        "## 1. What changed the balance?",
         "",
-        "Baseline MA(5/20) momentum stress sample (`entry_mode=T1_open`, `intrabar_policy=sl_first`, statutory TWSE commission + `0.30%` stock sell tax + tick-mesh alignment):",
+        "The rule samples every fourth session. A stock qualifies above its 21-session EMA with a 20-session return over 2%. "
+        "Entry is at the next quoted open with modeled impact. A stop takes priority over a profit target on the same bar.",
+        "",
+        "The sample uses unadjusted traded bars for `2330`, `2454`, `2317`, `2382` and `2603` plus `0050` for the calendar. "
+        "The signal score is fixed at 78. The circuit breaker is disabled for this stress test. "
+        "There is no held-out period or corporate-action adjustment.",
         "",
         "![T+1 Backtest Equity & Drawdown](assets/benchmark_equity_drawdown.png)",
         "",
         "| Metric | Measured Value | Invariant / Audit Status |",
         "|---|---:|---|",
         f"| Initial Capital | TWD {cfg.initial_capital:,.2f} | Baseline |",
-        f"| Closed Trades | {len(trades)} | T+1 Open, SL-First |",
-        f"| Win Rate / Profit Factor | {win_rate:.1f}% / {profit_factor:.2f} | Authentic OOS sample |",
-        f"| Gross PnL (Before Statutory Costs) | TWD {total_gross_pnl:+,.2f} | Pre-friction |",
-        f"| Statutory Costs (Tax + Commission + Slippage) | TWD -{total_costs:,.2f} | TWSE SSOT friction |",
+        f"| Exit fills | {len(trades)} | T+1 Open, SL-First |",
+        f"| Win Rate / Profit Factor | {win_rate:.1f}% / {profit_factor:.2f} | In-sample stress test |",
+        f"| P&L at simulated fill prices | TWD {total_gross_pnl:+,.2f} | Price impact already embedded |",
+        f"| Cash charges | TWD -{total_costs:,.2f} | Tax, commission and any fixed slippage billed separately |",
         f"| **Realized Net PnL (`sum(pnl_net)`)** | **TWD {total_net_pnl:+,.2f}** | Net of all costs |",
         f"| **Final Equity Change (`Δequity`)** | **TWD {delta_equity:+,.2f}** | `Final = TWD {final_equity:,.2f}` |",
-        f"| **Accounting Conservation Error** | **TWD {recon_err:.4f}** | `PASS (|sum(pnl_net) - Δequity| < 1.0)` |",
+        f"| **Accounting Conservation Error** | **TWD {recon_err:.4f}** | `{'PASS' if reconciled else 'FAIL'}` to the cent |",
         "",
         "---",
         "",
-        "## 2. Almgren–Chriss HJB Optimal Execution Sweep (`2330` TSMC · SELL Leg)",
+        "## 2. Estimated cost of selling 2330",
         "",
-        f"Calibrated to real `2330` reference price `TWD {ref_px:,.1f}`, 20-day ADV `{adv_shares:,.0f}` shares, and 60-day realized daily volatility `{daily_vol*100:.2f}%` (including statutory `0.30%` TWSE sell tax):",
+        f"TSMC closed at TWD {ref_px:,.1f}. The last 20 sessions averaged {adv_shares:,.0f} shares, and "
+        f"60-session daily volatility was {daily_vol*100:.2f}%. Market impact excludes the separately listed sell tax and commission.",
         "",
         "![Almgren-Chriss HJB Execution Sweep](assets/benchmark_almgren_chriss.png)",
         "",
-        "| Order Size (% ADV) | Shares | Optimal Slices | Est. Implementation Shortfall (bps) | Statutory Sell Tax (TWD) | Commission (TWD) | Hamilton Sum Conserved |",
+        "| Order Size (% ADV) | Shares | Optimal Slices | Est. Market impact (bps) | Statutory Sell Tax (TWD) | Commission (TWD) | Hamilton Sum Conserved |",
         "|---:|---:|---:|---:|---:|---:|---|",
     ]
     for pct, sh, n_sl, is_bps, tax_twd, comm_twd, exact in ac_rows:
@@ -544,7 +505,8 @@ def build_report_markdown(render_plots: bool = True) -> str:
         "",
         "## 3. Bailey & López de Prado (2014) Deflated Sharpe Ratio Sensitivity",
         "",
-        "Evaluating the T+1 equity return stream across multiple-testing trial counts `K` (non-normal skewness/kurtosis adjusted, `var_trials=0.35`, `periods_per_year=252`):",
+        "The trial count and variance are assumptions. This sensitivity analysis uses the same daily net returns throughout, "
+        "with `var_trials=0.35` and 252 sessions per year.",
         "",
         "| Trial Count (`K`) | Observed Ann. SR | Null `E[max SR]` | Skewness | Kurtosis | DSR Probability |",
         "|---:|---:|---:|---:|---:|---:|",
@@ -556,9 +518,11 @@ def build_report_markdown(render_plots: bool = True) -> str:
         "",
         "---",
         "",
-        "## 4. Portfolio Optimization: Black–Litterman vs Hierarchical Risk Parity (HRP) vs 1/N",
+        "## 4. Black–Litterman, hierarchical risk parity and equal weights",
         "",
-        f"100% date-intersected common trading window: **`{aligned.index[0]}` to `{aligned.index[-1]}`** (`{len(aligned)}` aligned trading days, zero date skew; `max_single_weight <= 30.0%`).",
+        f"Intersect closing dates before calculating returns. The {len(dates)} shared closes from {dates[0]} to {dates[-1]} yield "
+        f"{len(dates)-1} returns, with a 30% cap per stock. Market caps and Black–Litterman scores are illustrative inputs from "
+        "[benchmark_fixture.py](../scripts/benchmark_fixture.py). All three portfolios use the same sample covariance for evaluation.",
         "",
         "![Black-Litterman vs HRP vs 1/N](assets/benchmark_bl_vs_hrp.png)",
         "",
@@ -573,22 +537,22 @@ def build_report_markdown(render_plots: bool = True) -> str:
         )
     lines += [
         "",
-        "| Allocator | Solver | Annual Volatility | Diversification Ratio | HHI | Effective N (`1/HHI`) | Simplex Sum |",
-        "|---|---|---:|---:|---:|---:|---:|",
-        f"| **Black–Litterman (`MAX_SHARPE`)** | `{bl.solver_name}` | `{opt.expected_portfolio_volatility:.2f}%` | `{opt.diversification_ratio:.3f}` | `{opt.herfindahl_index:.4f}` | `{bl_eff_n:.2f}` | `{sum(opt.weights):.6f}` |",
-        f"| **Hierarchical Risk Parity (`HRP`)** | `{hrp_res.solver_name}` | `{hrp_res.expected_annual_volatility_pct:.2f}%` | `{hrp_res.diversification_ratio:.3f}` | `{hrp_res.herfindahl_index:.4f}` | `{hrp_res.effective_n:.2f}` | `{sum(hrp_res.weights):.6f}` |",
-        f"| **Equal-Weight (`1/N`)** | `naive_1_over_n` | `{eq_vol_ann:.2f}%` | `{eq_div_ratio:.3f}` | `{eq_hhi:.4f}` | `{1.0/eq_hhi:.2f}` | `1.000000` |",
+        "| Portfolio | Sample volatility (annualized) | Diversification ratio | HHI | Effective N |",
+        "|---|---:|---:|---:|---:|",
+    ]
+    for label, (vol, ratio, hhi, count) in risks.items():
+        lines.append(f"| {label} | {vol:.2f}% | {ratio:.3f} | {hhi:.4f} | {count:.2f} |")
+    lines += [
         "",
-        f"- **HRP Quasi-Diagonalized Cluster Order**: `{' -> '.join(hrp_res.ordered_symbols)}`",
-        f"- **Black–Litterman Expected Annual Return / Sharpe**: `{opt.expected_portfolio_return:.2f}%` / `{opt.expected_sharpe_ratio:.2f}`",
+        f"HRP cluster order is `{' -> '.join(hrp_res.ordered_symbols)}`. "
+        "This comparison measures historical portfolio risk on the estimation window.",
         "",
-        "---",
-        "",
-        "## 5. OMS Pre-Trade Risk Gate Latency, SHA-256 Audit & Global MarketSpec Friction",
+        "## 5. Local order risk and audit checks",
         "",
         "![OMS Latency & Global MarketSpec Friction](assets/benchmark_oms_latency.png)",
         "",
-        "Pure-Python `PreTradeRiskGate.evaluate_order()` covering tick-mesh snap, 2% trade risk cap, naked-sell & cash sufficiency checks (500 sequential evaluations):",
+        f"The timing sample used Python {python_version()} on {system()} ({machine()}). "
+        "It covers 500 sequential buy checks in process. Machine load affects these numbers. Broker and network latency are excluded.",
         "",
         "| Percentile | Latency (microseconds / order) |",
         "|---|---:|",
@@ -596,19 +560,18 @@ def build_report_markdown(render_plots: bool = True) -> str:
         f"| **p95** | `{p95_us:.2f} us` |",
         f"| **p99** | `{p99_us:.2f} us` |",
         "",
-        "Deterministic SHA-256 Hash-Chained OMS Audit Journal (`core/oms/event_log.py`) live verification:",
+        "The audit checks use an isolated paper journal.",
         "",
         "| Check | Result | Detail |",
         "|---|---|---|",
-        f"| Hash Chain Verification | `{'PASS' if journal_valid else 'FAIL'}` | `{journal_entries}` linked events (`head={journal_head[:16]}...`) |",
-        f"| 0.01 TWD Tamper-Detection Probe | `{'PASS' if tamper_detected else 'FAIL'}` | Immediate `HASH_MISMATCH` detected on historical cash mutation |",
-        "| 2,000-Step Property Fuzzer | `PASS` (`pytest tests/test_oms_property_fuzzing.py`) | 8 seeds x 250 randomized equity/futures/odd-lot/margin transitions |",
+        f"| Journal verification | `{'PASS' if journal_valid else 'FAIL'}` | {journal_entries} linked events |",
+        f"| Cash record changed by TWD 0.01 | `{'PASS' if tamper_detected else 'FAIL'}` | Detection reported by the journal verifier |",
+        "| Property tests | Separate check | Run `python -m pytest tests/test_oms_property_fuzzing.py -q` |",
         "",
-        "---",
+        "## 6. Market fee examples",
         "",
-        "## 6. Pluggable Global MarketSpec Statutory Friction Matrix (`core/market_spec.py`)",
-        "",
-        "Unified exchange microstructure registry decoupling statutory taxes, regulatory levies, and tick ladders across four global venues:",
+        "Fixed order sizes and prices illustrate the configured fee schedules for four venues. "
+        "These examples are independent of the historical stress test.",
         "",
         "| Venue | Symbol | Side | Notional | Commission | Statutory Tax / Levy | Total Drag (bps) | Tick Size |",
         "|---|---|---|---:|---:|---:|---:|---:|",
@@ -629,7 +592,6 @@ def build_report_markdown(render_plots: bool = True) -> str:
         "python scripts/generate_benchmark_report.py",
         "python examples/quickstart_flagship_tour.py",
         "python -m pytest tests/test_oms_property_fuzzing.py -v",
-        "python tools/train_alpha_model.py --use-demo-snapshot --dry-run",
         "```",
         "",
     ]
@@ -637,7 +599,21 @@ def build_report_markdown(render_plots: bool = True) -> str:
 
 
 def main() -> int:
-    md = build_report_markdown(render_plots=True)
+    from scripts.demo_runtime import demo_environment, offline_only
+
+    offline_only()
+    with tempfile.TemporaryDirectory(prefix="quantos-report-") as temp, chdir(temp):
+        env = demo_environment(Path(temp))
+        previous = {key: os.environ.get(key) for key in env}
+        try:
+            os.environ.update(env)
+            md = build_report_markdown(render_plots=True)
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
     out_path = REPO_ROOT / "docs" / "BENCHMARK_REPORT.md"
     out_path.write_text(md, encoding="utf-8")
     print(f"[OK] Wrote reproducible benchmark report + 4 visual plots -> {out_path} ({len(md)} bytes)")

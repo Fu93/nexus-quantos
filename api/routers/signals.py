@@ -18,7 +18,8 @@ from typing import Optional, List, Dict, Any, Tuple
 
 from fastapi import APIRouter
 from api.database import db_query
-from core.paths import STRATEGY_DB_PATH, DAILY_SCAN_DIR, PRICE_CACHE_DIR
+from core.market_time import market_now, market_today
+from core.paths import STRATEGY_DB_PATH, DAILY_SCAN_DIR, PRICE_CACHE_DIR, FROZEN_DEMO, RUNTIME_ROOT
 
 logger = logging.getLogger("twquant.api")
 router = APIRouter(tags=["signals"])
@@ -30,8 +31,9 @@ _IC_HORIZON = 5
 _FACTORS_CACHE = {"ts": 0.0, "result": None}
 _FACTORS_TTL = 300
 
-_WALKWOFOR_CACHE = {"ts": 0.0, "result": None}
-_WALKWOFOR_TTL = 600
+_WALKFORWARD_CACHE = {"key": None, "ts": 0.0, "result": None}
+_WALKFORWARD_TTL = 600
+_WALKFORWARD_LOCK = threading.Lock()
 
 _performance_cache = None
 _performance_cache_mtime = None
@@ -65,6 +67,77 @@ def _ml_enhanced_available() -> bool:
         return False
 
 
+def _finite_float_or_none(value):
+    try:
+        parsed = float(value)
+        return parsed if math.isfinite(parsed) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _card_direction(action: str, status: str) -> str | None:
+    """A defensive decision or an unrecognized card cannot authorize a side."""
+    action = action.strip().upper()
+    plan = status.upper()
+    if (any(k in plan for k in ("ON-HOLD", "DEFENSIVE", "BLOCKED", "暫緩", "禁止掛單"))
+            or any(k in action for k in ("嚴禁", "禁止", "觀望", "暫緩", "等待", "等回撤"))
+            or action in {"NEUTRAL", "HOLD", "WAIT", "AVOID", "NO TRADE"}):
+        return "NEUTRAL"
+    short = action in {"SHORT", "SELL SHORT"} or any(k in action for k in ("放空", "做空", "追空", "開空"))
+    long = action in {"LONG", "BUY"} or any(k in action for k in ("買進", "做多", "開多"))
+    if short == long:
+        return None
+    return "SHORT" if short else "LONG"
+
+
+def _card_signal(card: dict) -> dict:
+    code = str(card.get("code") or card.get("stock_id") or "").strip()
+    if not code:
+        raise ValueError("A decision card needs a symbol")
+    dc = card.get("decision_card") or {}
+    raw = dc.get("raw_data") or {}
+    name = str(card.get("name") or "").strip()
+
+    def dimension(keyword):
+        for item in dc.get("dimensions") or []:
+            if keyword in str(item.get("name", "")):
+                return _finite_float_or_none(item.get("score"))
+        return None
+
+    plan = str(raw.get("plan_status") or dc.get("plan_status") or "")
+    direction = _card_direction(str(dc.get("action") or ""), plan)
+    confidence = _finite_float_or_none(dc.get("confidence"))
+    fund = dimension("基本面")
+    valuation = dimension("Valuation")
+    st = _finite_float_or_none(dc.get("supertrend_dir", raw.get("supertrend_dir")))
+    price = _finite_float_or_none(card.get("close"))
+    # Installed ML capability says nothing about how this historical row was scored.
+    ml = raw.get("ml_enhanced", dc.get("ml_enhanced"))
+    return {
+        "stock_id": f"{code} {name}".strip(),
+        "fund_score": fund,
+        "score": _finite_float_or_none(card.get("alpha_score")),
+        "confidence": confidence,
+        "confidence_effective": confidence,
+        "direction": direction,
+        "short": {"SHORT": -1, "NEUTRAL": 0, "LONG": 1}.get(direction),
+        "tech_reason": str(raw.get("tech_reason") or ""),
+        "valuation_position": None if valuation is None else str(valuation),
+        "signal_details": {
+            "close": price if price is not None and price > 0 else None,
+            "fund_score": fund,
+            "supertrend_dir": int(st) if st in (-1, 0, 1) else None,
+            "ml_enhanced": bool(ml) if ml in (0, 1) else None,
+            "tech_score": dimension("技術"),
+            "regime_label": raw.get("regime_label"),
+            "regime_multiplier": _finite_float_or_none(raw.get("regime_multiplier")),
+            "plan_status": plan or None,
+            "engine_health": raw.get("engine_health") or {},
+            "data_status": raw.get("data_status") or {},
+        },
+    }
+
+
 def _load_latest_short_signals():
     from core.trading_calendar import previous_trading_day
 
@@ -75,82 +148,27 @@ def _load_latest_short_signals():
     files = sorted(scan_dir.glob("daily_short_signals_*.csv"), reverse=True) if scan_dir.exists() else []
 
     if not files:
-        repo_root = Path(__file__).resolve().parent.parent.parent
-        cards_file = repo_root / "reports" / "latest_cards.json"
+        cards_file = RUNTIME_ROOT / "reports" / "latest_cards.json"
         if cards_file.exists():
             try:
-                with open(cards_file, "r", encoding="utf-8") as f:
-                    cards = json.load(f)
-                signals = []
-                ml_enhanced_available = _ml_enhanced_available()
-                for c in cards:
-                    code = str(c.get("code") or c.get("stock_id") or "")
-                    name = str(c.get("name") or "")
-                    score = float(c.get("alpha_score", 0.0) or 0.0)
-                    close_p = float(c.get("close", 0) or 0)
-                    dc = c.get("decision_card") or {}
-                    real_conf = float(dc.get("confidence") or score)
-                    dims = dc.get("dimensions") or []
-
-                    def _dim_score(keyword, default=0.0):
-                        for d in dims:
-                            if keyword in str(d.get("name", "")):
-                                try:
-                                    return float(d.get("score"))
-                                except Exception:
-                                    return default
-                        return default
-
-                    val_score = _dim_score("Valuation", 0.0)
-                    fund_score = _dim_score("基本面", score) or score
-                    tech_score = _dim_score("技術", score) or score
-                    action = str(dc.get("action", "") or "")
-                    is_short = ("放空" in action) or ("做空" in action) or ("short" in action.lower())
-                    # 2026-10-18 修復(AUDIT A-15): 舊碼固定 supertrend_dir=1，前端永遠顯示「多頭」。
-                    #   改讀卡片真實值；缺值回 None（前端顯示「未取得」），不偽造方向。
-                    raw_card = dc.get("raw_data") or {}
-                    st_dir = dc.get("supertrend_dir")
-                    if st_dir is None:
-                        st_dir = raw_card.get("supertrend_dir")
-                    if st_dir is not None:
-                        try:
-                            st_dir = int(float(st_dir))
-                        except (TypeError, ValueError):
-                            st_dir = None
-                    # 2026-10-21: 卡片是 UnifiedAssetEngine 的輸出；把它的可用性狀態一併帶進
-                    #   訊號面板，否則「引擎 fail-closed」在畫面上與「正常卡片」完全一樣。
-                    engine_health = raw_card.get("engine_health") or {}
-                    data_status = raw_card.get("data_status") or {}
-                    signals.append({
-                        "stock_id": f"{code} {name}".strip() if name else code,
-                        "fund_score": fund_score,
-                        "score": score,
-                        "confidence": real_conf,
-                        "confidence_effective": real_conf,
-                        "direction": "SHORT" if is_short else "LONG",
-                        "short": -1 if is_short else 1,
-                        "tech_reason": f"量化多因子精選 ({c.get('track_type', 'ALPHA')})",
-                        "valuation_position": str(val_score),
-                        "signal_details": {
-                            "close": close_p,
-                            "fund_score": fund_score,
-                            "supertrend_dir": st_dir,
-                            "ml_enhanced": ml_enhanced_available,
-                            "tech_score": tech_score,
-                            "regime_label": raw_card.get("regime_label"),
-                            "regime_multiplier": raw_card.get("regime_multiplier"),
-                            "plan_status": raw_card.get("plan_status"),
-                            "engine_health": engine_health,
-                            "data_status": data_status,
-                        },
-                    })
-                # 2026-10-11 修復(P2-7, 深度審計): 舊碼硬編碼 return signals, "2026-09-27", False，
-                #   使 latest_cards.json（實測為活路徑）永遠回報同一個掃描日且 is_stale 恆為 False
-                #   → 前端永遠看不到「快照已過期」。改由檔案 mtime 推導真實掃描日，並與下方 CSV
-                #   路徑採同一 previous_trading_day 新鮮度判準。
-                scan_date_iso = datetime.fromtimestamp(cards_file.stat().st_mtime).strftime("%Y-%m-%d")
+                with cards_file.open(encoding="utf-8") as stream:
+                    cards = json.load(stream)
+                if not isinstance(cards, list):
+                    raise ValueError("Invalid decision card list")
+                _ml_enhanced_available()
+                signals = [_card_signal(card) for card in cards]
+                now = market_now()
+                written = datetime.fromtimestamp(cards_file.stat().st_mtime, tz=now.tzinfo).date()
+                scan_date_iso = written.isoformat()
                 try:
-                    is_stale_cards = _date.fromisoformat(scan_date_iso) < previous_trading_day(_date.today())
+                    # A newly exported old observation is still old. Use the
+                    # oldest observation when a file contains several vintages.
+                    dates = [
+                        _date.fromisoformat(str(c["data_date"])[:10]) if c.get("data_date") else written
+                        for c in cards
+                    ] or [written]
+                    scan_date_iso = min(dates).isoformat()
+                    is_stale_cards = min(dates) < previous_trading_day(now.date()) or max(dates) > now.date()
                 except Exception as exc:
                     # 無法判定新鮮度時不得宣稱最新（fail closed：標成過期）。
                     is_stale_cards = True
@@ -189,15 +207,6 @@ def _load_latest_short_signals():
     if df is None or df.empty:
         return [], scan_date_iso, False
 
-    def _finite_float_or_none(val):
-        if val is None:
-            return None
-        try:
-            fv = float(val)
-            return fv if math.isfinite(fv) else None
-        except (TypeError, ValueError):
-            return None
-
     def _clean_str_or_empty(val):
         if val is None:
             return ""
@@ -225,24 +234,22 @@ def _load_latest_short_signals():
         else:
             direction_val = None
         fund_score = _finite_float_or_none(r.get("fund_score"))
-        if fund_score is None:
-            fund_score = _finite_float_or_none(r.get("score"))
         tech_score = _finite_float_or_none(r.get("tech_score"))
         conf_val = _finite_float_or_none(r.get("confidence"))
         conf_eff_val = _finite_float_or_none(r.get("confidence_effective"))
         if conf_eff_val is None:
             conf_eff_val = conf_val
         close_val = _finite_float_or_none(r.get("entry_price"))
-        tech_reason = _clean_str_or_empty(r.get("tech_reason")) or "多因子趨勢強勢"
+        tech_reason = _clean_str_or_empty(r.get("tech_reason"))
         val_pos = _clean_str_or_empty(r.get("valuation_position")) or None
         st_raw = _finite_float_or_none(r.get("supertrend_dir"))
         st_dir = int(st_raw) if st_raw is not None else None
         ml_raw = _finite_float_or_none(r.get("ml_enhanced"))
-        ml_enhanced = bool(ml_raw) if ml_raw is not None else False
+        ml_enhanced = bool(ml_raw) if ml_raw in (0, 1) else None
         signals.append({
             "stock_id": _clean_str_or_empty(r.get("stock_id")),
             "fund_score": fund_score,
-            "score": fund_score,
+            "score": _finite_float_or_none(r.get("score")),
             "confidence": conf_val,
             "confidence_effective": conf_eff_val,
             "direction": direction_val,
@@ -263,8 +270,8 @@ def _load_latest_short_signals():
     if scan_date_iso:
         try:
             scan_d = _date.fromisoformat(scan_date_iso)
-            latest_close = previous_trading_day(_date.today())
-            is_stale = scan_d < latest_close
+            today = market_today()
+            is_stale = not previous_trading_day(today) <= scan_d <= today
         except Exception as exc:
             _SIGNAL_CACHE_STATE["status"] = "STALE_CHECK_ERROR"
             _SIGNAL_CACHE_STATE["reason"] = f"{type(exc).__name__}: {exc}"
@@ -337,7 +344,7 @@ async def get_signals():
     signals, timed_out, scan_error = await asyncio.to_thread(_run_scan_with_timeout, 120)
     meta = {
         "source": "live",
-        "scan_date": datetime.now().strftime("%Y-%m-%d"),
+        "scan_date": market_today().isoformat(),
         "timed_out": timed_out,
         "scan_failed": bool(scan_error),
         "cache_state": dict(_SIGNAL_CACHE_STATE),
@@ -604,6 +611,8 @@ def get_performance():
         return {"status": "success", "data": _performance_cache}
 
     if not taiex_path.exists() or taiex_path.stat().st_size == 0:
+        if FROZEN_DEMO:
+            return _performance_unavailable("示範快照缺少加權指數", "請重新建立示範工作區。")
         try:
             from tools.fetch_taiex_cache import fetch_taiex_history
             rows = fetch_taiex_history()
@@ -640,108 +649,31 @@ def get_performance():
             f"基準行情檔讀取失敗: {e}", f"請檢查 {taiex_path.as_posix()} 格式與內容。"
         )
 
-    df = df.sort_values("date").drop_duplicates(subset=["date"], keep="last").tail(120).reset_index(drop=True)
-    if df.empty:
-        return _performance_unavailable(
-            f"基準行情檔無可用資料列: {taiex_path.as_posix()}",
-            "請先產出 TAIEX 基準價格快取 (price_cache/TAIEX.csv) 後重試。",
-        )
+    from api.services.equity_service import aligned_performance, historical_review
 
-    window_start = df.iloc[0]["date"].strftime("%Y-%m-%d")
-    window_end = df.iloc[-1]["date"].strftime("%Y-%m-%d")
-    trade_rows = db_query(
-        "SELECT exit_date, pnl_pct, position_value FROM trade_records "
-        "WHERE exit_date IS NOT NULL AND pnl_pct IS NOT NULL "
-        "ORDER BY exit_date ASC"
-    )
-    trade_rows = [
-        tr for tr in trade_rows
-        if window_start <= str(tr["exit_date"])[:10] <= window_end
-    ]
-
-    trade_pnl_by_date = {}
-    for tr in trade_rows:
-        d = str(tr["exit_date"])[:10]
-        val = float(tr["pnl_pct"] or 0.0)
-        pos_val = float(tr.get("position_value") or 0.0) if isinstance(tr, dict) else 0.0
-        trade_pnl_by_date.setdefault(d, []).append((val, pos_val))
-
-    first_close = df.iloc[0]["close"]
-    has_trades = len(trade_rows) > 0
-    initial_capital = 1_000_000.0
-    portfolio_equity = initial_capital
-    strategy_nav = 1.0
-    equity_curve = []
-    strat_daily_returns = []
-
-    # 2026-10-10 (bugfix): 基準首日收盤為 0/NaN 時整條 benchmark_return 會爆成 inf/nan。
     try:
-        first_close_f = float(first_close)
-    except (TypeError, ValueError):
-        first_close_f = 0.0
-    _bench_valid = first_close_f != 0 and not pd.isna(first_close_f)
-    for _, row in df.iterrows():
-        d_str = row["date"].strftime("%Y-%m-%d")
-        b_ret = (row["close"] - first_close_f) / first_close_f * 100.0 if _bench_valid else 0.0
-
-        if d_str in trade_pnl_by_date:
-            day_trades = trade_pnl_by_date[d_str]
-            day_pnl_twd = 0.0
-            for pnl_pct, pos_val in day_trades:
-                # 以真實倉位市值計入投組損益；若舊紀錄無 position_value，採保守單倉 10% 權重，
-                # 避免把單筆個股漲跌當成 100% 全倉槓桿疊乘。
-                notional = pos_val if pos_val > 0 else (portfolio_equity * 0.10)
-                day_pnl_twd += notional * (pnl_pct / 100.0)
-            prev_eq = max(portfolio_equity, 1.0)
-            portfolio_equity = max(portfolio_equity + day_pnl_twd, 1.0)
-            day_ret = (portfolio_equity / prev_eq) - 1.0
-            strategy_nav = portfolio_equity / initial_capital
-            strat_ret = (strategy_nav - 1.0) * 100.0
-            strat_daily_returns.append(day_ret)
+        if FROZEN_DEMO:
+            observations = db_query(
+                "SELECT e.*, p.universe_size FROM demo_equity e JOIN pipeline_runs p ON e.run_id=p.run_id "
+                "ORDER BY e.date", strict=True,
+            )
+            decisions = db_query("SELECT * FROM demo_decisions", strict=True)
+            exits = db_query(
+                "SELECT d.*, t.stock_id, t.date AS entry_date, t.exit_date "
+                "FROM demo_fills d JOIN trade_records t ON d.trade_id=t.id", strict=True,
+            )
         else:
-            strat_ret = (strategy_nav - 1.0) * 100.0 if has_trades else None
-            strat_daily_returns.append(0.0)
-
-        equity_curve.append({
-            "date": d_str,
-            "benchmark": round(b_ret, 2),
-            "strategy": round(strat_ret, 2) if strat_ret is not None else None,
-            "benchmark_return": round(b_ret, 2),
-            "strategy_return": round(strat_ret, 2) if strat_ret is not None else None,
-        })
-
-    strat_total_return = round((strategy_nav - 1.0) * 100.0, 2) if has_trades else None
-    bench_total_return = round(equity_curve[-1]["benchmark_return"], 2)
-    alpha = (
-        round(strat_total_return - bench_total_return, 2)
-        if strat_total_return is not None
-        else None
-    )
-
-    if has_trades and len(strat_daily_returns) > 1:
-        s_s = pd.Series(strat_daily_returns)
-        mean_r = s_s.mean()
-        std_r = s_s.std()
-        sharpe = round(float((mean_r / std_r) * (252 ** 0.5)), 2) if std_r > 0 else 0.0
-        nav_series = pd.Series([1.0 + r["strategy_return"] / 100.0 for r in equity_curve])
-        peak = nav_series.cummax()
-        dd = (nav_series - peak) / peak
-        max_dd = round(float(dd.min()) * 100.0, 2)
-    else:
-        sharpe = None
-        max_dd = None
-
-    _performance_cache = {
-        "equity_curve": equity_curve,
-        "metrics": {
-            "total_return": strat_total_return,
-            "benchmark_return": bench_total_return,
-            "alpha": alpha,
-            "sharpe_ratio": sharpe,
-            "max_drawdown": max_dd,
-            "trade_count": len(trade_rows),
-        },
-    }
+            observations = db_query(
+                "SELECT date, cash, market_value, total_equity FROM portfolio_equity ORDER BY date"
+            )
+            exits = db_query("SELECT exit_date FROM trade_records WHERE exit_date IS NOT NULL")
+        result = aligned_performance(df, observations, exits, frozen=FROZEN_DEMO)
+        if FROZEN_DEMO:
+            result["review"] = historical_review(observations, decisions, exits)
+    except Exception as exc:
+        logger.warning("Equity alignment failed (%s): %s", type(exc).__name__, exc)
+        return _performance_unavailable("無法核對逐日淨值與基準價格", "請檢查回測批次、交易日期及價格。")
+    _performance_cache = result
     _performance_cache_mtime = current_mtime
     return {"status": "success", "data": _performance_cache}
 
@@ -756,11 +688,13 @@ def get_execution(start: str = "", end: str = ""):
         where_sql += (" AND " if where_sql else " WHERE ") + " date <= ?"
         params.append(end)
 
+    demo_fields = ", d.signal_date, d.run_id, d.pnl_net, d.costs" if FROZEN_DEMO else ""
+    demo_join = " JOIN demo_fills d ON d.trade_id=trade_records.id" if FROZEN_DEMO else ""
     trades_db = db_query(
         f"""SELECT stock_id, date, entry_price, atr_at_entry, stop_multiplier,
                   exit_date, exit_price, exit_reason, pnl_pct, regime_at_entry, confidence, confidence_effective,
-                  short, mid, long
-           FROM trade_records{where_sql} ORDER BY date DESC, id DESC""",
+                  short, mid, long, quantity{demo_fields}
+           FROM trade_records{demo_join}{where_sql} ORDER BY date DESC, id DESC""",
         tuple(params),
     )
 
@@ -831,6 +765,11 @@ def get_execution(start: str = "", end: str = ""):
         trades.append({
             "stock_id": t.get("stock_id"),
             "date": t.get("date"),
+            "signal_date": t.get("signal_date"),
+            "run_id": t.get("run_id"),
+            "pnl_net": t.get("pnl_net"),
+            "costs": t.get("costs"),
+            "quantity": t.get("quantity"),
             "entry_price": entry,
             "exit_price": exit_p,
             "exit_date": t.get("exit_date"),
@@ -927,143 +866,78 @@ def get_exec_stats():
     }
 
 
+def _walkforward_unavailable(reason, message, *, error=False):
+    from taiwan_strategy.backtest.walkforward import WalkForwardResult, walkforward_summary_to_dict
+
+    data = walkforward_summary_to_dict(WalkForwardResult(recommendation="ERROR" if error else "DATA_UNAVAILABLE"))
+    data.update(source="error" if error else "empty", reason=reason)
+    return {"status": "error" if error else "unavailable", "message": message, "data": data}
+
+
+def _walkforward_files(folder: Path):
+    inputs = folder / "signals.parquet"
+    prices = folder / "prices"
+    if not inputs.is_file() or not prices.is_dir():
+        return ()
+    files = [inputs, *sorted(prices.glob("*.parquet"))]
+    signatures = []
+    for path in files:
+        stat = path.stat()
+        signatures.append((path, stat.st_mtime_ns, stat.st_size, stat.st_ino))
+    return tuple(signatures)
+
+
 @router.get("/api/walkforward")
 def get_walkforward():
+    """Share an expensive fit only while the exact underlying dataset still exists."""
     import pandas as pd
+    from taiwan_strategy.backtest.engine import BacktestConfig
+    from taiwan_strategy.backtest.walkforward import (
+        DEFAULT_TRAIN_DAYS, DEFAULT_TEST_DAYS, MIN_WINDOWS, run_walk_forward, walkforward_summary_to_dict,
+    )
 
-    wf_dir = Path("data") / "results" / "walkforward"
-    signals_path = wf_dir / "signals.parquet"
-    prices_dir = wf_dir / "prices"
-
-    _now = time.time()
-    if _WALKWOFOR_CACHE["result"] is not None and (_now - _WALKWOFOR_CACHE["ts"]) < _WALKWOFOR_TTL:
-        return _WALKWOFOR_CACHE["result"]
-
-    if not (signals_path.exists() and prices_dir.is_dir()):
-        return {
-            "status": "unavailable",
-            "message": "Walk-Forward cache not populated (expected data/results/walkforward/signals.parquet and prices/).",
-            "data": {
-                "total_windows": 0,
-                "oos_avg_return": None,
-                "oos_std_return": None,
-                "oos_positive_ratio": None,
-                "oos_avg_sharpe": None,
-                "avg_overfit_ratio": None,
-                "is_overfitted": None,
-                "consistency_score": None,
-                "recommendation": "DATA_UNAVAILABLE",
-                "windows": [],
-                "source": "empty",
-                "reason": "WALKFORWARD_CACHE_MISSING",
-            }
-        }
-
+    folder = Path("data/results/walkforward").resolve()
     try:
-        signals_df = pd.read_parquet(signals_path)
-        price_data = {}
-        for pq in sorted(prices_dir.glob("*.parquet")):
-            price_data[pq.stem] = pd.read_parquet(pq)
+        with _WALKFORWARD_LOCK:
+            key = _walkforward_files(folder)
+            if not key:
+                return _walkforward_unavailable(
+                    "WALKFORWARD_CACHE_MISSING", "Missing walk-forward signals.parquet or prices/.",
+                )
+            cache = _WALKFORWARD_CACHE
+            if key == cache["key"] and time.monotonic() - cache["ts"] < _WALKFORWARD_TTL:
+                return cache["result"]
 
-        if signals_df.empty or not price_data:
-            return {
-                "status": "unavailable",
-                "message": "Walk-Forward parquet inputs are empty.",
-                "data": {
-                    "total_windows": 0,
-                    "oos_avg_return": None,
-                    "oos_std_return": None,
-                    "oos_positive_ratio": None,
-                    "oos_avg_sharpe": None,
-                    "avg_overfit_ratio": None,
-                    "is_overfitted": None,
-                    "consistency_score": None,
-                    "recommendation": "DATA_UNAVAILABLE",
-                    "windows": [],
-                    "source": "empty",
-                    "reason": "WALKFORWARD_INPUT_EMPTY",
-                }
+            signals = pd.read_parquet(key[0][0])
+            prices = {p.stem: pd.read_parquet(p) for p, *_ in key[1:]}
+            if signals.empty or not prices or not any(len(frame) for frame in prices.values()):
+                return _walkforward_unavailable("WALKFORWARD_INPUT_EMPTY", "Walk-forward inputs are empty.")
+
+            # Exclude the indicator warm-up, but keep all sessions after the last signal.
+            start = pd.to_datetime(signals.signal_date).min().date().isoformat()
+            sessions = {
+                day for frame in prices.values()
+                for day in pd.to_datetime(frame.date).dt.strftime("%Y-%m-%d") if day >= start
             }
-
-        all_dates = sorted(
-            str(d) for pdf in price_data.values() if "date" in pdf.columns for d in pdf["date"].dropna().unique()
-        )
-        start_d = all_dates[0] if all_dates else "2024-01-01"
-        end_d = all_dates[-1] if all_dates else "2026-12-31"
-
-        from taiwan_strategy.backtest.engine import BacktestConfig
-        from taiwan_strategy.backtest.walkforward import run_walk_forward
-
-        base_cfg = BacktestConfig(start_date=start_d, end_date=end_d)
-        wf_kwargs = {}
-        if len(all_dates) < 440 and len(all_dates) >= 150:
-            wf_kwargs = {"train_days": 80, "test_days": 30, "step_days": 30}
-        wf = run_walk_forward(
-            signals_df=signals_df,
-            price_data=price_data,
-            base_config=base_cfg,
-            **wf_kwargs,
-        )
-
-        windows_data = [
-            {
-                "window_id": int(w.window_id),
-                "is_start": str(w.is_start),
-                "is_end": str(w.is_end),
-                "oos_start": str(w.oos_start),
-                "oos_end": str(w.oos_end),
-                "is_period": f"{w.is_start} ~ {w.is_end}",
-                "oos_period": f"{w.oos_start} ~ {w.oos_end}",
-                "is_return": round(float(w.is_return), 4),
-                "oos_return": round(float(w.oos_return), 4),
-                "overfit_ratio": round(float(w.overfit_ratio), 4),
-                "status": "OK" if float(w.overfit_ratio) >= 0.5 else "OVERFIT",
-                "oos_trades": int(w.oos_trades),
-                "best_stop_mult": float(w.best_stop_mult),
-                "best_max_hold": int(w.best_max_hold),
-            }
-            for w in wf.windows
-        ]
-
-        resp = {
-            "status": "success" if windows_data else "unavailable",
-            "data": {
-                "total_windows": int(wf.total_windows),
-                "oos_avg_return": round(float(wf.oos_avg_return), 4) if windows_data else None,
-                "oos_std_return": round(float(wf.oos_std_return), 4) if windows_data else None,
-                "oos_positive_ratio": round(float(wf.oos_positive_ratio), 4) if windows_data else None,
-                "oos_avg_sharpe": round(float(wf.oos_avg_sharpe), 4) if windows_data else None,
-                "avg_overfit_ratio": round(float(wf.avg_overfit_ratio), 4) if windows_data else None,
-                "is_overfitted": bool(wf.is_overfitted) if windows_data else None,
-                "consistency_score": round(float(wf.consistency_score), 4) if windows_data else None,
-                "recommendation": str(wf.recommendation or ""),
-                "windows": windows_data,
-                "source": "real_backfill" if windows_data else "insufficient",
-            }
-        }
-        _WALKWOFOR_CACHE["ts"] = time.time()
-        _WALKWOFOR_CACHE["result"] = resp
-        return resp
-    except Exception as e:
+            if not sessions:
+                return _walkforward_unavailable("WALKFORWARD_INPUT_EMPTY", "No sessions in the scan interval.")
+            cfg = BacktestConfig(start_date=start, end_date=max(sessions))
+            options = {}
+            if len(sessions) < DEFAULT_TRAIN_DAYS + MIN_WINDOWS * DEFAULT_TEST_DAYS:
+                options = {"train_days": 80, "test_days": 30, "step_days": 30}
+            wf = run_walk_forward(signals, prices, cfg, **options)
+            if key != _walkforward_files(folder):
+                return _walkforward_unavailable("WALKFORWARD_INPUT_CHANGED", "Inputs changed during validation.")
+            data = walkforward_summary_to_dict(wf)
+            data["source"] = "real_backfill" if wf.windows else "insufficient"
+            response = {"status": "success" if wf.windows else "unavailable", "data": data}
+            cache.update(key=key, ts=time.monotonic(), result=response)
+            return response
+    except Exception as exc:
         from api.middleware.security import sanitize_error_detail
-        return {
-            "status": "error",
-            "message": sanitize_error_detail(logger, "api/walkforward", e),
-            "data": {
-                "total_windows": 0,
-                "oos_avg_return": None,
-                "oos_std_return": None,
-                "oos_positive_ratio": None,
-                "oos_avg_sharpe": None,
-                "avg_overfit_ratio": None,
-                "is_overfitted": None,
-                "consistency_score": None,
-                "recommendation": "ERROR",
-                "windows": [],
-                "source": "error",
-                "reason": "WALKFORWARD_INTERNAL_ERROR",
-            }
-        }
+        return _walkforward_unavailable(
+            "WALKFORWARD_INTERNAL_ERROR", sanitize_error_detail(logger, "api/walkforward", exc), error=True,
+        )
 
 
 def _load_factor_snapshots_frame():
@@ -1269,7 +1143,8 @@ def get_factors():
     dm = DecayMonitor(min_win_rate=0.35, min_sharpe=0.0, rolling_window=20)
 
     db_trades = db_query(
-        "SELECT pnl_pct FROM trade_records WHERE pnl_pct IS NOT NULL ORDER BY id DESC LIMIT 20"
+        "SELECT pnl_pct FROM trade_records WHERE pnl_pct IS NOT NULL AND exit_date IS NOT NULL "
+        "ORDER BY exit_date DESC, id DESC LIMIT 20"
     )
     db_trades = db_trades[::-1]
     dm_eval = dm.evaluate_circuit_breaker(db_trades)

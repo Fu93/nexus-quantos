@@ -9,6 +9,7 @@ import asyncio
 import threading
 import weakref
 import logging
+import math
 from fastapi import APIRouter
 
 logger = logging.getLogger("twquant.api.market")
@@ -16,10 +17,9 @@ router = APIRouter(tags=["market"])
 
 _OVERVIEW_CACHE: dict = {"ts": 0.0, "data": None}
 _OVERVIEW_LOCK = threading.Lock()
-_OVERVIEW_ASYNC_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
-_OVERVIEW_BG_STARTED = threading.Event()
-_OVERVIEW_TTL = 60
-_OVERVIEW_BG_SEC = 15
+# A contended asyncio.Lock holds its loop. Weak values let both go after the last request.
+_OVERVIEW_ASYNC_LOCKS: weakref.WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakValueDictionary()
+_OVERVIEW_TTL = 15
 
 
 def _get_overview_async_lock() -> asyncio.Lock:
@@ -30,6 +30,16 @@ def _get_overview_async_lock() -> asyncio.Lock:
         lock = asyncio.Lock()
         _OVERVIEW_ASYNC_LOCKS[loop] = lock
     return lock
+
+
+def _number(value) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def get_live_taiex():
@@ -43,11 +53,13 @@ def get_live_taiex():
     try:
         from core.realtime_twse import get_realtime_index
         res = get_realtime_index(include_ohlc=False)
-        if res and res.get("index", 0) > 0:
+        price = _number(res.get("index")) if res else None
+        if price is not None and price > 0:
             return {
-                "price": float(res.get("index", 0.0)),
-                "change": float(res.get("change_pct", 0.0)),
-                "volume": float(res.get("volume_100m", 0.0)),
+                "price": price,
+                "change": _number(res.get("change_pct")),
+                "volume": _number(res.get("volume_100m")),
+                "date": res.get("quote_date"),
                 "status": "success",
             }
         logger.warning("[live_taiex] 即時指數回傳空值或非正數: %r", res)
@@ -81,14 +93,17 @@ def _frozen_taiex_snapshot_quote(as_of_date: str | None = None) -> dict:
         df = df.sort_values("date").drop_duplicates(subset=["date"], keep="last")
         if df.empty:
             return {"price": 0.0, "change": None, "volume": 0.0, "status": "FROZEN_SNAPSHOT"}
-        last_close = float(df.iloc[-1]["close"])
+        last_close = _number(df.iloc[-1]["close"])
+        if last_close is None or last_close <= 0:
+            raise ValueError("Missing TAIEX close")
         chg = None
         if len(df) >= 2:
-            prev_close = float(df.iloc[-2]["close"])
-            if prev_close > 0:
+            prev_close = _number(df.iloc[-2]["close"])
+            if prev_close is not None and prev_close > 0:
                 chg = round((last_close - prev_close) / prev_close * 100.0, 2)
         return {
             "price": round(last_close, 2),
+            "date": df.iloc[-1]["date"],
             "change": chg,
             "volume": 0.0,
             "status": "FROZEN_SNAPSHOT",
@@ -121,53 +136,42 @@ def _compute_overview():
         regime_name = "未知 (UNKNOWN)"
         info = {"current_close": None, "taiex_volume": None}
 
-    _vol = info.get("taiex_volume")
-    if _vol is not None and float(_vol) > 0:
-        volume_billion = f"{float(_vol) / 1e8:.1f}"
-    else:
-        volume_billion = "N/A"
-
     live_data = _frozen_taiex_snapshot_quote(demo_as_of) if is_demo else get_live_taiex()
-    has_live = bool(live_data.get("price") and live_data["price"] > 0)
-    twse_close = round(live_data["price"] if has_live else (info.get("current_close") or 0.0), 2)
-    # 沒有即時報價就沒有漲跌幅：舊碼填 0.0，前端顯示「+0%」。
-    twse_change = round(float(live_data["change"]), 2) if has_live and live_data.get("change") is not None else None
-    if live_data.get("volume") and live_data["volume"] > 0:
-        volume_billion = f"{live_data['volume']:.1f}"
+    is_index = info.get("source_symbol") == "TAIEX"
+    price = _number(live_data.get("price"))
+    observed = price is not None and price > 0
+    if observed:
+        source = "FROZEN_SNAPSHOT" if is_demo else "TWSE_MIS"
+        quote_date = live_data.get("date")
+    else:
+        price = _number(info.get("current_close")) if is_index and info.get("source_date") else None
+        source = "TAIEX_CLOSE" if price is not None and price > 0 else None
+        quote_date = info.get("source_date") if source else None
+    change = _number(live_data.get("change")) if observed else None
+    # The historical volume series counts shares. Only MIS supplies a monetary amount.
+    amount = _number(live_data.get("volume")) if source == "TWSE_MIS" else None
+    limit = _number(info.get("exposure_limit"))
+    sma = _number(info.get("sma200")) if is_index and info.get("source_rows", 0) >= 200 else None
 
     return {
         "status": "success",
         "data": {
             "regime": {"regime": regime_name},
-            "exposure": round(info.get("exposure_limit", 1.0) * 100, 1),
-            "twse_close": twse_close,
-            "twse_change": twse_change,
-            "twse_status": live_data.get("status", "success"),
+            "regime_symbol": info.get("source_symbol"),
+            "exposure": round(limit * 100, 1) if limit is not None and 0 <= limit <= 1 else None,
+            "twse_close": round(price, 2) if source else None,
+            "twse_change": round(change, 2) if change is not None else None,
+            "twse_date": quote_date,
+            "twse_source": source,
+            "twse_status": live_data.get("status", "success") if observed else "DATA_UNAVAILABLE",
             "twse_reason": live_data.get("reason"),
-            "sma200": round(info.get("sma200", 0), 2),
-            "volume_billion": volume_billion,
+            "sma200": round(sma, 2) if sma is not None and sma > 0 else None,
+            "volume_billion": f"{amount:.2f}" if amount is not None and amount > 0 else "N/A",
             # Persisted-report truth, shared with /api/health and the terminal
             # diagnostics. Missing/stale/partial must stay visible here.
             "data_health": data_health,
         }
     }
-
-
-def _overview_refresh():
-    while True:
-        try:
-            result = _compute_overview()
-            with _OVERVIEW_LOCK:
-                _OVERVIEW_CACHE["ts"] = time.time()
-                _OVERVIEW_CACHE["data"] = result
-        except Exception as exc:
-            # 背景更新器：不能讓例外殺掉執行緒，但也不要默默停在舊快取上。
-            # 舊碼是裸 pass，於是「總覽已經十分鐘沒更新」在日誌裡完全看不出來。
-            logger.warning(
-                "[overview_refresh] 總覽更新失敗，保留上次快取 (ts=%s): %s: %s",
-                _OVERVIEW_CACHE.get("ts"), type(exc).__name__, exc,
-            )
-        time.sleep(_OVERVIEW_BG_SEC)
 
 
 @router.get("/api/realtime_market")
@@ -220,27 +224,24 @@ async def get_realtime_market():
         }
 
 
+def _read_or_compute_overview() -> dict:
+    """Coalesce cold reads across event loops, including a cancelled first request."""
+    # Only worker threads acquire this lock. No event loop blocks on a slow feed.
+    with _OVERVIEW_LOCK:
+        cached = _OVERVIEW_CACHE["data"]
+        if cached is not None and time.monotonic() - _OVERVIEW_CACHE["ts"] < _OVERVIEW_TTL:
+            return cached
+        result = _compute_overview()
+        _OVERVIEW_CACHE.update(ts=time.monotonic(), data=result)
+        return result
+
+
 @router.get("/api/overview")
 async def get_overview():
-    _now = time.time()
-    with _OVERVIEW_LOCK:
-        if _OVERVIEW_CACHE["data"] is not None and (_now - _OVERVIEW_CACHE["ts"]) < _OVERVIEW_TTL:
-            return _OVERVIEW_CACHE["data"]
-    # 使用 asyncio.Lock 防護併發冷啟動，絕不跨越 await 持有同步 threading.Lock
+    # Idle servers and CLI imports must never start a quote poller. Queue waiters
+    # on their own event loop before handing work to the shared thread pool.
     async with _get_overview_async_lock():
-        with _OVERVIEW_LOCK:
-            if _OVERVIEW_CACHE["data"] is not None and (time.time() - _OVERVIEW_CACHE["ts"]) < _OVERVIEW_TTL:
-                return _OVERVIEW_CACHE["data"]
-        result = await asyncio.to_thread(_compute_overview)
-        with _OVERVIEW_LOCK:
-            _OVERVIEW_CACHE["ts"] = time.time()
-            _OVERVIEW_CACHE["data"] = result
-    return result
-
-
-if not _OVERVIEW_BG_STARTED.is_set():
-    _OVERVIEW_BG_STARTED.set()
-    threading.Thread(target=_overview_refresh, daemon=True, name="overview-refresh").start()
+        return await asyncio.to_thread(_read_or_compute_overview)
 
 
 @router.get("/api/portfolio/unified")
@@ -303,6 +304,7 @@ async def get_cross_market_friction_quote(
             is_futures=is_futures,
             is_maker=is_maker,
         )
+        quote["impact_assumptions"] = {"adv_shares": adv_shares, "daily_vol": daily_vol}
         return {"status": "success", "data": quote}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

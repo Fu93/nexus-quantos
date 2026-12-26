@@ -1,5 +1,4 @@
 import pandas as pd
-import numpy as np
 
 def adjust_price_for_dividends(price_df: pd.DataFrame, dividend_df: pd.DataFrame = None) -> pd.DataFrame:
     """
@@ -8,7 +7,7 @@ def adjust_price_for_dividends(price_df: pd.DataFrame, dividend_df: pd.DataFrame
     Args:
         price_df: 必須包含 date, close, open, max, min, volume
         dividend_df: 包含 date (除權息日), cash_dividend (現金股利), stock_dividend (股票股利, 每千股配發股數)
-                     如果為 None，則直接回傳原 DataFrame (代表目前尚無除權息資料)
+                     未提供時保留原始價格與成交量，並標註缺少事件資料。
                      
     Returns:
         pd.DataFrame: 還原後的股價
@@ -22,53 +21,14 @@ def adjust_price_for_dividends(price_df: pd.DataFrame, dividend_df: pd.DataFrame
     df['adj_factor'] = 1.0
 
     if dividend_df is None or dividend_df.empty:
-        df.attrs["dividend_adjustment_source"] = "heuristic_gap_protection"
+        # A gap, even with quiet volume, is not a corporate action record.
+        # Inferring one from the entire file rewrites yesterday's ATR, cash
+        # sizing and execution prices each time new bars are appended.
+        df.attrs["dividend_adjustment_source"] = "raw_no_event_table"
         df.attrs["dividend_adjustment_degraded"] = True
-        # [Phase 3 Fix] 缺乏真實除權息表時，啟動「啟發式除權息防護 (Heuristic Gap Protection)」
-        # 尋找前一日收盤與今日開盤間存在超過 5% 的向下跳空
-        prev_close = df['close'].shift(1)
-        gap_pct = (df['open'] - prev_close) / prev_close
-
-        # 2026-09-29 修復(debug-deep8): 舊啟發式把任何 -5%~-20% 跳空都當除息 — 跌停/財報
-        #   崩跌被「還原」乘數從歷史抹平, ATR/回撤統計被美化。加兩道崩跌辨別閘:
-        #   (a) 收盤未續跌(收 ≥ 開×0.985 — 崩跌日通常收在開盤之下持續走低);
-        #   (b) 未爆量(量 < 20日均量×2 — 恐慌拋售常伴 2~3 倍量)。
-        #   不符合 → 視為真實跳空, 保留原狀(誠實不還原; 漏判除息的代價遠小於抹平崩跌)。
-        _vol = df['volume'].astype(float) if 'volume' in df.columns else None
-        if _vol is not None:
-            _vol_ma20 = _vol.rolling(20, min_periods=5).mean().shift(1)
-            _calm_vol = (_vol_ma20.isna()) | (_vol_ma20 <= 0) | (_vol <= _vol_ma20 * 2.0)
-        else:
-            _calm_vol = pd.Series(True, index=df.index)
-        _no_continuation = df['close'] >= (df['open'] * 0.985)
-
-        # 疑似除權息日：跳空跌幅 > 5% 且 < 20%, 且無崩跌特徵
-        suspect_mask = (gap_pct <= -0.05) & (gap_pct >= -0.20) & _no_continuation & _calm_vol
-        suspect_dates = df['date'][suspect_mask]
-        
-        for ex_date in suspect_dates.sort_values(ascending=False):
-            idx = df[df['date'] == ex_date].index[0]
-            if idx > 0:
-                p_c = df.loc[idx - 1, 'close']
-                c_o = df.loc[idx, 'open']
-                # 2026-10-10 (bugfix): c_o 為 0 時 adj_factor 歸零，後續
-                # volume/adj_factor 靜默爆成 inf 污染 OBV/量比。零開盤=損毀，不還原。
-                if p_c > 0 and c_o > 0:
-                    adj_ratio = c_o / p_c
-                    df.loc[df['date'] < ex_date, 'adj_factor'] *= adj_ratio
-
-        # 套用啟發式還原乘數（必須同時涵蓋 high/low 與 max/min，杜絕 low > close 不可能 K 棒）
-        for col in ['open', 'high', 'low', 'max', 'min', 'close']:
-            if col in df.columns:
-                df[col] = df[col] * df['adj_factor']
-                
-        # 啟發式分支無法區分現金/股票股利 → 維持以價格因子調整 (與舊行為一致)
-        df['vol_factor'] = df['adj_factor']
-        if 'volume' in df.columns:
-            df['volume'] = df['volume'] / df['vol_factor']
-            
+        df["vol_factor"] = 1.0
         return df
-    
+
     # 預設調整乘數為 1.0 (當前最新價格不調，越往過去調越小)
     df.attrs["dividend_adjustment_source"] = "event_table"
     df.attrs["dividend_adjustment_degraded"] = False
@@ -78,7 +38,8 @@ def adjust_price_for_dividends(price_df: pd.DataFrame, dividend_df: pd.DataFrame
     df['vol_factor'] = 1.0
     
     # 由近到遠處理除權息
-    dividend_df = dividend_df.sort_values('date', ascending=False)
+    dividend_df = dividend_df.assign(date=pd.to_datetime(dividend_df["date"]))
+    dividend_df = dividend_df.loc[dividend_df["date"] <= df["date"].max()].sort_values("date", ascending=False)
     
     for _, row in dividend_df.iterrows():
         ex_date = row['date']

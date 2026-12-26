@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import type { ChartMetaResponse } from '../api/types';
-import { useData } from '../store/DataProvider';
+import { useData, useTrustState } from '../store/DataProvider';
 import { useTheme } from '../theme/useTheme';
 import { useLocale } from '../i18n/useLocale';
+import DemoPath from '../components/DemoPath';
 import EmptyState from '../components/EmptyState';
 
 const PRESET_TICKERS = [
@@ -25,6 +26,8 @@ const LOOKBACK_OPTIONS = [90, 120, 180, 260] as const;
  */
 export default function ChartStudio() {
   const { data } = useData();
+  const { demoMode } = useTrustState();
+  const renderRequest = useRef(0);
   const { theme } = useTheme();
   const { lang, t } = useLocale();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -94,11 +97,17 @@ export default function ChartStudio() {
       const clean = targetCode.trim().split(/\s+/)[0].toUpperCase();
       if (!clean) return;
 
+      const request = ++renderRequest.current;
       setLoading(true);
       setErrorMsg(null);
+      setMeta(null);
+      setPngUrl(null);
+      setHtmlUrl(null);
+      revokeBlobs();
 
       try {
         const m = await api.chartMeta(clean, targetDays, targetDark, forceRefresh, lang);
+        if (request !== renderRequest.current) return;
         if (!m) {
           revokeBlobs();
           setPngUrl(null);
@@ -136,20 +145,27 @@ export default function ChartStudio() {
             : Promise.resolve(null),
         ]);
 
+        if (request !== renderRequest.current) return;
+        if (!pngBlob) {
+          setErrorMsg(t('圖檔下載失敗，請重新繪製。', 'Chart download failed. Try rendering again.'));
+          return;
+        }
+        if (!htmlBlob) setTrack('PNG');
         const nextPng = pngBlob ? URL.createObjectURL(pngBlob) : null;
         const nextHtml = htmlBlob ? URL.createObjectURL(htmlBlob) : null;
         blobRefs.current = { png: nextPng, html: nextHtml };
         setPngUrl(nextPng);
         setHtmlUrl(nextHtml);
       } finally {
-        setLoading(false);
+        if (request === renderRequest.current) setLoading(false);
       }
     },
     [revokeBlobs, lang, t],
   );
 
   useEffect(() => {
-    renderChart(activeCode, days, dark, false);
+    void renderChart(activeCode, days, dark, false);
+    return () => { renderRequest.current++; };
   }, [activeCode, days, dark, renderChart]);
 
   const handleSelectSymbol = (sym: string) => {
@@ -191,6 +207,7 @@ export default function ChartStudio() {
 
   return (
     <div className="view-flush">
+      <DemoPath step="charts" symbol={activeCode} />
       <h1 className="visually-hidden">
         {t('2K 機構級量化生圖工作坊', '2K Quantitative Chart Studio')}
       </h1>
@@ -298,9 +315,12 @@ export default function ChartStudio() {
             type="button"
             className={`studio-chip${activeCode === item.code ? ' is-active' : ''}`}
             onClick={() => handleSelectSymbol(item.code)}
-            disabled={loading}
+            disabled={loading || (demoMode.isDemo && item.code === 'TWII')}
+            title={demoMode.isDemo && item.code === 'TWII'
+              ? t('快照僅含指數收盤價，請至總覽查看基準。', 'The snapshot contains index closes only. See Overview for TAIEX.')
+              : undefined}
           >
-            {item.label}
+            {item.label}{demoMode.isDemo && item.code === 'TWII' && t(' · 僅收盤', ' · Closes only')}
           </button>
         ))}
       </div>
@@ -376,14 +396,13 @@ export default function ChartStudio() {
           {meta?.available
             ? `${meta.code} · ${meta.width ?? '--'}×${meta.height ?? '--'} px · ${
                 meta.png_size_bytes ? `${Math.round(meta.png_size_bytes / 1024)} KB` : '--'
-              } · ${meta.generated_at ?? '--'}`
+              } · ${meta.bars ?? days}D · ${t('末筆', 'As of')} ${meta.data_date ?? '—'}`
             : `InstitutionalChartEngine · ${activeCode} · ${days}D`}
         </span>
         <span>
-          {t(
-            '點擊圖片放大 2K 原生解析度 (Esc 關閉) · 切換「互動 HTML5」可動態重錨定 AVWAP',
-            'Click chart for native 2K zoom (Esc to close) · Switch to Interactive for offline TradingView v5.2 AVWAP',
-          )}
+          {meta?.comparison
+            ? `${meta.comparison.start} – ${meta.comparison.end} · ${activeCode} ${meta.comparison.stock_pct.toFixed(2)}% · TAIEX ${meta.comparison.taiex_pct.toFixed(2)}% · ${meta.comparison.excess_pp.toFixed(2)} pp`
+            : t('點擊放大圖片，互動模式可選擇 AVWAP 起點。', 'Click to enlarge. Switch to Interactive to re-anchor AVWAP.')}
         </span>
       </div>
 

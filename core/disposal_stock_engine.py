@@ -91,27 +91,26 @@ class DisposalStockEngine:
         if not os.path.exists(self.db_path):
             return None
         try:
-            from core.db_helper import get_db_connection
-            conn = get_db_connection(self.db_path)
-            cursor = conn.cursor()
-            if pit:
-                cursor.execute("""
-                    SELECT date, stock_id, stock_name, status, disposition_type, period, reason, market
-                    FROM regulatory_status
-                    WHERE stock_id = ? AND date <= ?
-                    ORDER BY date DESC
-                    LIMIT 1
-                """, (clean_code, pit))
-            else:
-                cursor.execute("""
-                    SELECT date, stock_id, stock_name, status, disposition_type, period, reason, market
-                    FROM regulatory_status
-                    WHERE stock_id = ?
-                    ORDER BY date DESC
-                    LIMIT 1
-                """, (clean_code,))
-            row = cursor.fetchone()
-            conn.close()
+            from core.db_helper import db_session
+            with db_session(self.db_path, readonly=True) as conn:
+                cursor = conn.cursor()
+                if pit:
+                    cursor.execute("""
+                        SELECT date, stock_id, stock_name, status, disposition_type, period, reason, market
+                        FROM regulatory_status
+                        WHERE stock_id = ? AND date <= ?
+                        ORDER BY date DESC
+                        LIMIT 1
+                    """, (clean_code, pit))
+                else:
+                    cursor.execute("""
+                        SELECT date, stock_id, stock_name, status, disposition_type, period, reason, market
+                        FROM regulatory_status
+                        WHERE stock_id = ?
+                        ORDER BY date DESC
+                        LIMIT 1
+                    """, (clean_code,))
+                row = cursor.fetchone()
             if row:
                 return {
                     "date": row[0],
@@ -330,22 +329,21 @@ class DisposalStockEngine:
         # 1. 查詢 SQLite 中的真實處置股票
         if os.path.exists(self.db_path):
             try:
-                from core.db_helper import get_db_connection
-                conn = get_db_connection(self.db_path)
-                cursor = conn.cursor()
-                cursor.execute("""
-                    SELECT r.stock_id
-                    FROM regulatory_status r
-                    INNER JOIN (
-                        SELECT stock_id, MAX(date) as max_date
-                        FROM regulatory_status
-                        GROUP BY stock_id
-                    ) latest ON r.stock_id = latest.stock_id AND r.date = latest.max_date
-                    WHERE r.status = 'DISPOSITION'
-                    ORDER BY r.disposition_type DESC, r.stock_id ASC
-                """)
-                rows = cursor.fetchall()
-                conn.close()
+                from core.db_helper import db_session
+                with db_session(self.db_path, readonly=True) as conn:
+                    cursor = conn.cursor()
+                    cursor.execute("""
+                        SELECT r.stock_id
+                        FROM regulatory_status r
+                        INNER JOIN (
+                            SELECT stock_id, MAX(date) as max_date
+                            FROM regulatory_status
+                            GROUP BY stock_id
+                        ) latest ON r.stock_id = latest.stock_id AND r.date = latest.max_date
+                        WHERE r.status = 'DISPOSITION'
+                        ORDER BY r.disposition_type DESC, r.stock_id ASC
+                    """)
+                    rows = cursor.fetchall()
                 for row in rows:
                     sid = str(row[0]).strip()
                     if sid and sid not in seen_symbols:

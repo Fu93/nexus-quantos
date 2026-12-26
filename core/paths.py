@@ -11,6 +11,13 @@ if _quant_home and os.path.isdir(_quant_home):
 else:
     _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
+# Runtime data can be disposable while code and bundled static assets stay in place.
+FROZEN_DEMO = os.getenv("QUANTOS_FROZEN_DEMO") == "1"
+if FROZEN_DEMO and (not _quant_home or not Path(_quant_home).is_dir()):
+    raise RuntimeError("Start an isolated demo with quantos demo")
+RUNTIME_ROOT = _PROJECT_ROOT if FROZEN_DEMO else Path(__file__).resolve().parents[1]
+DATA_DIR = RUNTIME_ROOT / "data"
+
 # Trade records
 TRADE_RECORDS = _PROJECT_ROOT / "data" / "cache" / "trade_records.csv"
 
