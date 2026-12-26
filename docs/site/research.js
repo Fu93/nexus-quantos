@@ -86,6 +86,9 @@
       ));
     });
     const host = byId('study-summary');
+    const costDetails = byId('cost-breakdown');
+    costDetails.replaceChildren();
+    byId('friction').hidden = Boolean(stats.unscored);
     if (stats.unscored) {
       const missing = stats.unscored.join(', ');
       host.replaceChildren(node('p', t(`No fit in ${missing}. Mean withheld.`, `${missing} 年無法選參，未計算平均。`)));
@@ -97,6 +100,20 @@
         `共 ${stats.blocks} 期，${stats[wins]} 期勝過${label}。平均相差 ${signed(mean.mean)} 個百分點，95% 區間為 ${signed(mean.low)} 至 ${signed(mean.high)} 個百分點。`,
       );
       host.replaceChildren(headline, caption, node('p', sentence));
+      const legs = report.attribution[rule];
+      const capital = report.initial_twd * stats.blocks;
+      for (const [category, cents] of [
+        [t('At entry & exit triggers','按開盤與出場觸發價'), legs.reference_cents],
+        [t('Entry impact & ticks','進場衝擊與跳動檔位'), -legs.entry_drag_cents],
+        [t('Exit impact & ticks','出場衝擊與跳動檔位'), -legs.exit_drag_cents],
+        [t('Cash charges','費稅與現金滑價'), -stats.closed_cost_cents],
+        [t('Net return','淨報酬'), stats.net_cents],
+      ]) {
+        const pair = node('div');
+        // Cents / TWD already gives the return in percentage points.
+        pair.append(node('dt', category), node('dd', pct(cents / capital)));
+        costDetails.append(pair);
+      }
     }
     const cost = {
       primary: t('The stop is set at two ATR.', '停損設為兩倍 ATR。'),

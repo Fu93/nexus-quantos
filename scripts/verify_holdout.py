@@ -16,7 +16,7 @@ from pathlib import Path
 from statistics import fmean
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("holdout_inputs.csv", "holdout_exclusions.csv", "holdout_daily.csv")
+FILES = ("holdout_inputs.csv", "holdout_exclusions.csv", "holdout_daily.csv", "holdout_fills.csv")
 RULES = ("primary", "double_slip", "rolling")
 
 
@@ -75,6 +75,42 @@ def check_ledger(rows: list[dict], metrics: dict, initial: int) -> None:
         _check_close(value * 100, metrics[name], name)
 
 
+def check_fills(fills: list[dict], daily: list[dict], members: list[str], metrics: dict) -> None:
+    """Group partial sales by entry and reconstruct each end-of-day inventory."""
+    index = {r["date"]: i for i, r in enumerate(daily)}
+    last = {}
+    exits, charges, net = Counter(), Counter(), Counter()
+    for leg in fills:
+        symbol, signal, entry, end = (leg[k] for k in ("symbol", "signal_date", "entry_date", "exit_date"))
+        require(symbol in members and all(day in index for day in (signal, entry, end)),
+                "Exit outside roster or test calendar")
+        require(signal < entry <= end and index[signal] % 4 == 0, "Impossible signal or fill time")
+        key = symbol, signal, entry
+        last[key] = max(end, last.get(key, end))
+        before, buy, sell, costs, pnl = (int(leg[k]) for k in (
+            "reference_cents", "entry_drag_cents", "exit_drag_cents", "closed_cost_cents", "net_cents",
+        ))
+        require(min(buy, sell, costs) >= 0 and int(leg["shares"]) > 0 and leg["exit_reason"],
+                "Invalid shares, exit or costs")
+        require(before - buy - sell - costs == pnl, f"Unreconciled fill for {symbol} on {end}")
+        exits[end] += 1
+        charges[end] += costs
+        net[end] += pnl
+    require(sum(index[entry] > index[signal] + 1 for _, signal, entry in last) == metrics["delayed_entries"],
+            "Delayed entries disagree")
+    opens = Counter(entry for _, _, entry in last)
+    closes = Counter(last.values())
+    holdings = 0
+    for row in daily:
+        day = row["date"]
+        holdings += opens[day] - closes[day]
+        require(holdings == int(row["holdings"]), f"Incorrect inventory on {day}")
+        require(opens[day] == int(row["entries"]) and exits[day] == int(row["exits"]),
+                f"Fill counts disagree on {day}")
+        require(charges[day] == int(row["closed_cost_cents"]) and net[day] == int(row["closed_net_cents"]),
+                f"Closed P&L or charges disagree on {day}")
+
+
 def verify(folder: Path) -> dict:
     payload = (folder / "holdout.js").read_text(encoding="utf-8")
     report = json.loads(payload.removeprefix("window.QUANTOS_HOLDOUT = ").removesuffix(";\n"))
@@ -83,7 +119,7 @@ def verify(folder: Path) -> dict:
     for name in FILES:
         require(hashlib.sha256((folder / name).read_bytes()).hexdigest() == report["files"][name],
                 f"Content changed in {name}")
-    manifest, exclusions, ledger = (_read(folder / name) for name in FILES)
+    manifest, exclusions, ledger, legs = (_read(folder / name) for name in FILES)
     symbols = {r["symbol"] for r in manifest}
     require(len(manifest) == len(symbols) == report["symbols"] + 1 and "TAIEX" in symbols,
             "Invalid input manifest")
@@ -101,9 +137,11 @@ def verify(folder: Path) -> dict:
     require([b["year"] for b in blocks] == list(range(2015, 2026)), "Unexpected test horizon")
     require(report["size"] == 100 and report["initial_twd"] == 10_000_000, "Unexpected portfolio assumptions")
     require(report["test_sessions"] == sum(b["sessions"] for b in blocks), "Session count changed")
-    grouped = defaultdict(list)
+    grouped, fills = defaultdict(list), defaultdict(list)
     for row in ledger:
         grouped[int(row["year"]), row["rule"]].append(row)
+    for leg in legs:
+        fills[int(leg["year"]), leg["rule"]].append(leg)
     for b in blocks:
         year = b["year"]
         members = [r["symbol"] for r in manifest if str(year) in r["years"].split("|")]
@@ -126,8 +164,12 @@ def verify(folder: Path) -> dict:
             require(not calendar or calendar == clock, "Rule uses a different market clock")
             calendar = clock
             check_ledger(daily, b[rule], report["initial_twd"] * 100)
-    require(not grouped, "Unexpected portfolios in ledger")
+            check_fills(fills.pop((year, rule), []), daily, members, b[rule])
+    require(not grouped and not fills, "Unexpected portfolios in ledger")
     for rule in RULES:
+        for name in ("reference_cents", "entry_drag_cents", "exit_drag_cents"):
+            require(sum(int(r[name]) for r in legs if r["rule"] == rule) == report["attribution"][rule][name],
+                    f"Incorrect execution attribution for {name}")
         stats = report["summary"][rule]
         if "unscored" in stats:
             require(stats["unscored"] == [b["year"] for b in blocks if b[rule] is None], "Missing fit mismatch")

@@ -271,7 +271,35 @@ def ledger(result: BacktestResult, dates: list[str], index_returns: np.ndarray,
     }, observations
 
 
-def block(panel: Panel, year: int) -> tuple[dict, list[dict]]:
+def exit_legs(year: int, rule: str, result: BacktestResult, book: BacktestPrices) -> list[dict]:
+    """Post-run attribution on the exact filled path, including partial exits.
+
+    This is an accounting identity. Changing the prices in the simulation itself
+    could change size, stops, exit dates, remaining cash and subsequent orders.
+    """
+    legs = []
+    for t in result.trades:
+        if t.direction != 1 or t.entry_reference is None or t.exit_reference is None:
+            raise ValueError("Missing long trade references")
+        opening = book.bars[t.stock_id].rows[t.entry_date]["open"]
+        if t.entry_reference != opening:
+            raise ValueError("T+1 entry reference differs from the opening observation")
+        before = money((t.exit_reference - t.entry_reference) * t.shares)
+        buy = money((t.entry_price - t.entry_reference) * t.shares)
+        sell = money((t.exit_reference - t.exit_price) * t.shares)
+        costs, net = money(t.costs), money(t.pnl_net)
+        if min(buy, sell, costs) < 0 or before - buy - sell - costs != net:
+            raise ValueError("Execution attribution does not reconcile")
+        legs.append({
+            "year": year, "rule": rule, "symbol": t.stock_id, "signal_date": t.signal_date,
+            "entry_date": t.entry_date, "exit_date": t.exit_date, "exit_reason": t.exit_reason,
+            "shares": t.shares, "reference_cents": before, "entry_drag_cents": buy,
+            "exit_drag_cents": sell, "closed_cost_cents": costs, "net_cents": net,
+        })
+    return legs
+
+
+def block(panel: Panel, year: int, *, fills: list[dict] | None = None) -> tuple[dict, list[dict]]:
     train, fit_rows, fit_book, test, signals, prices = window(panel, year)
     coverage, gaps = check_availability(panel, year, test, prices)
     base = BacktestConfig(
@@ -306,6 +334,8 @@ def block(panel: Panel, year: int) -> tuple[dict, list[dict]]:
         if len(result.decisions) != len(signals):
             raise ValueError("Missing decision records")
         summary, rows = ledger(result, test, index_returns, gaps, set(panel.universes[year]))
+        if fills is not None:
+            fills.extend(exit_legs(year, arm, result, book))
         stats[arm] = summary
         trace.extend({"year": year, "rule": arm, **row} for row in rows)
     return stats, trace
@@ -357,16 +387,20 @@ def csv_text(rows, fields=None) -> str:
 
 
 def run(panel: Panel) -> dict[str, str]:
-    blocks, observations = [], []
+    blocks, observations, fills = [], [], []
     for year in YEARS:
         if len(panel.universes[year]) != SIZE:
             raise ValueError("Incomplete roster")
-        stats, trace = block(panel, year)
+        stats, trace = block(panel, year, fills=fills)
         blocks.append(stats)
         observations.extend(trace)
         print(year, "primary net %", stats["primary"]["return_pct"], flush=True)
     csvs = {
         "holdout_daily.csv": csv_text(observations),
+        "holdout_fills.csv": csv_text(fills, (
+            "year", "rule", "symbol", "signal_date", "entry_date", "exit_date", "exit_reason", "shares",
+            "reference_cents", "entry_drag_cents", "exit_drag_cents", "closed_cost_cents", "net_cents",
+        )),
         "holdout_inputs.csv": csv_text(panel.fingerprints),
         "holdout_exclusions.csv": csv_text(panel.exclusions, ("symbol", "date", "reason")),
     }
@@ -378,6 +412,12 @@ def run(panel: Panel) -> dict[str, str]:
         "input_rows": sum(r["observations"] for r in panel.fingerprints[1:]),
         "exclusions": dict(Counter(e["reason"] for e in panel.exclusions)),
         "seed": SEED, "draws": DRAWS, "initial_twd": INITIAL, "size": SIZE,
+        "attribution": {
+            arm: {
+                name: sum(r[name] for r in fills if r["rule"] == arm)
+                for name in ("reference_cents", "entry_drag_cents", "exit_drag_cents")
+            } for arm in ARMS
+        },
         "files": {name: hashlib.sha256(content.encode()).hexdigest() for name, content in csvs.items()},
         "summary": summarize(blocks), "blocks": blocks,
     }

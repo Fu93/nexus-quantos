@@ -253,6 +253,7 @@ class Position:
     _open_fee: float = 0.0            # 建倉已扣之手續費與賣稅 (NTD，供 pnl_net 完整對帳)
     regime_at_entry: str = ""         # 進場時之大盤體制 (bull/sideway/bear)
     signal_date: str = ""
+    entry_reference: Optional[float] = None  # Before impact and tick rounding
 
 
 _CENT = Decimal("0.01")
@@ -636,6 +637,10 @@ class Trade:
     costs: float = 0.0          # 進出場實扣費稅及未含於價格的固定滑價 (NTD)
     slippage_pct: float = 0.0   # 本筆交易進出場動態滑價比例合計（小數）
     signal_date: str = ""
+    # Record the actual triggers. Rounded slippage rates cannot reconstruct
+    # what each partial leg paid after adverse tick alignment.
+    entry_reference: Optional[float] = None
+    exit_reference: Optional[float] = None
 
 
 @dataclass
@@ -866,6 +871,7 @@ def run_backtest(
                     pending["signal_date"], include_close=True
                 )
 
+                pending["entry_reference"] = entry_price
                 if config.entry_mode == "T1_open_slippage":
                     _dir_slip = 1 if int(pending.get("direction", 1)) >= 0 else -1
                     entry_price *= (1 + _dir_slip * config.slippage)
@@ -896,6 +902,8 @@ def run_backtest(
                         regime_at_entry=_new_pos.regime_at_entry,
                         costs=_exit_fee,
                         slippage_pct=round(_new_pos.entry_slippage_pct, 4),
+                        entry_reference=_new_pos.entry_reference,
+                        exit_reference=_stop_px,
                     ))
             pending_entries = remaining_pending
 
@@ -1021,6 +1029,7 @@ def run_backtest(
                 pos, row, config, portfolio, trades, current_date=current_date
             )
             if exit_price is not None:
+                exit_reference = exit_price
                 # [P0-003修復] 初始化 slippage=0.0，防止在 avg_turnover<=0 路徑下
                 # 第 662 行 pos.entry_slippage_pct + slippage 引發 UnboundLocalError。
                 slippage = 0.0
@@ -1070,6 +1079,8 @@ def run_backtest(
                     regime_at_entry=pos.regime_at_entry,
                     costs=exit_fee,
                     slippage_pct=round(pos.entry_slippage_pct + slippage, 4),
+                    entry_reference=pos.entry_reference,
+                    exit_reference=exit_reference,
                 ))
 
         # 4. 更新當日權益曲線
@@ -1136,6 +1147,8 @@ def run_backtest(
             regime_at_entry=pos.regime_at_entry,
             costs=exit_fee,
             slippage_pct=round(pos.entry_slippage_pct, 4),
+            entry_reference=pos.entry_reference,
+            exit_reference=_last_close,
         ))
 
     # 同步末日淨值快照並重算末日 daily_return，確保結算出場後的 equity_curve[-1] 與 sum(pnl_net) 精確守恆
@@ -1299,6 +1312,7 @@ def _execute_entry(
         return
 
     # 動態市場衝擊滑價 (Market Impact Slippage)
+    entry_reference = entry_info.get("entry_reference", entry_price)
     avg_turnover = entry_info.get("avg_turnover_20d", 0.0)
     entry_slippage = 0.0
     if avg_turnover > 0:
@@ -1422,6 +1436,7 @@ def _execute_entry(
             else (portfolio.config.sell_fee + portfolio.config.sell_tax + entry_slippage)
         ), 2),
         entry_slippage_pct=entry_slippage,
+        entry_reference=entry_reference,
         signal_date=str(entry_info.get("signal_date", "")),
         regime_at_entry=str(entry_info.get("regime", "") or ""),
     )
@@ -1659,7 +1674,9 @@ def _check_exit(
                                 signal_date=pos.signal_date,
                                 regime_at_entry=pos.regime_at_entry,
                                 costs=round(partial_open_fee + fee, 2),
-                                slippage_pct=0.0,
+                                slippage_pct=round(pos.entry_slippage_pct, 4),
+                                entry_reference=pos.entry_reference,
+                                exit_reference=pos.tp1_price,
                             ))
                     _tp1_done_this_bar = True
 

@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from scripts.run_holdout import canonical, summarize
-from scripts.verify_holdout import FILES, RULES, verify
+from scripts.verify_holdout import FILES, RULES, check_fills, verify
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "docs/site"
@@ -57,6 +57,20 @@ def test_checks_balances_even_if_someone_recomputes_fingerprints(tmp_path):
     target.write_text(prefix + canonical(report) + ";\n", encoding="utf-8")
     with pytest.raises(ValueError, match="Bad balance"):
         verify(tmp_path)
+
+
+@pytest.mark.parametrize("change,reason", [
+    ({"symbol": "0000"}, "roster"),
+    ({"shares": "0"}, "Invalid shares"),
+    ({"entry_drag_cents": "-1"}, "Invalid shares"),
+    ({"reference_cents": "0"}, "Unreconciled fill"),
+])
+def test_bad_exit_cannot_hide_behind_correct_annual_totals(change, reason):
+    with (SITE / "holdout_fills.csv").open(encoding="utf-8", newline="") as stream:
+        fill = next(csv.DictReader(stream))
+    dates = sorted({fill[k] for k in ("signal_date", "entry_date", "exit_date")})
+    with pytest.raises(ValueError, match=reason):
+        check_fills([fill | change], [{"date": d} for d in dates], [fill["symbol"]], {})
 
 
 @pytest.fixture(scope="module")
@@ -103,10 +117,14 @@ def test_offline_research_controls_match_all_reported_years(chromium_browser, pa
         years = page.locator("#years button")
         assert years.count() == 11
         assert str(data["symbols"]) in page.locator("#study-method").inner_text()
+        page.locator("#friction summary").click()
         for rule in RULES:
             page.locator(f'#rules button[data-rule="{rule}"]').click()
             stats = data["summary"][rule]
             assert page.locator("#study-summary strong").inner_text() == f"{stats['return_pct']['mean']:+.2f}%"
+            breakdown = page.locator("#cost-breakdown dd").all_inner_texts()
+            assert len(breakdown) == 5 and breakdown[-1] == f"{stats['return_pct']['mean']:+.2f}%"
+            assert sum(float(v[:-1]) for v in breakdown[:-1]) == pytest.approx(float(breakdown[-1][:-1]), abs=.025)
             for option, metric in (("taiex", "vs_taiex_pp"), ("scaled", "vs_scaled_pp"), ("cash", "return_pct")):
                 page.select_option("#control", option)
                 assert page.locator("#years button b").all_inner_texts() == [

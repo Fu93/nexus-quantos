@@ -244,6 +244,13 @@ footer span { margin-right: auto; }
 #study-summary strong { display: inline-block; font: var(--mono); font-size: clamp(1.9rem,3.7vw,3.1rem); letter-spacing: -.055em; margin-right: 14px; }
 #study-summary span { color: var(--muted); font-size: .94rem; }
 #study-summary p { margin-top: 6px; text-wrap: pretty; }
+#friction { margin-top: 18px; }
+#friction summary { font-size: .98rem; }
+#friction dl { margin-block: 14px 8px; }
+#friction dl div { display: flex; justify-content: space-between; gap: 8px; padding-block: 3px; font-size: .91rem; }
+#friction dd { font: var(--mono); }
+#friction dl div:last-child { font-weight: 600; border-top: 1px solid var(--line); padding-top: 7px; }
+#friction p { color: var(--muted); font-size: .83rem; }
 .study-links { display:flex; flex-wrap: wrap; gap: 14px 24px; margin-top: 26px; }
 .study-links a { font-size: .88rem; font-weight: 600; border-bottom: 1px solid #a9adab; }
 .study-links a:hover { color: var(--accent); }

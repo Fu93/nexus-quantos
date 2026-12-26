@@ -11,9 +11,9 @@ from core.indicators import calc_indicators
 from scripts import holdout_sources as sources
 from scripts.benchmark_fixture import ema_signals
 from scripts.run_holdout import (
-    ARMS, CLOCK, INITIAL, Panel, block, features, ledger, prepare, summarize, window,
+    ARMS, CLOCK, INITIAL, Panel, block, exit_legs, features, ledger, prepare, summarize, window,
 )
-from taiwan_strategy.backtest.engine import BacktestConfig, run_backtest
+from taiwan_strategy.backtest.engine import BacktestConfig, BacktestPrices, run_backtest
 
 
 def test_ranks_only_tradeable_four_digit_equities_and_breaks_ties_by_code():
@@ -197,3 +197,25 @@ def test_ledger_detects_same_session_fills_and_one_cent_drift():
     filled["entry_date"] = filled["signal_date"]
     with pytest.raises(ValueError, match="precede"):
         ledger(result, *checks)
+
+
+def test_exit_attribution_uses_observed_open_and_never_charges_impact_twice():
+    panel = synthetic_panel()
+    _, _, _, days, signals, frames = window(panel, 2015)
+    prices = BacktestPrices(frames)
+    config = BacktestConfig(days[0], days[-1], initial_capital=INITIAL, enable_circuit_breaker=False)
+    result = run_backtest(config, signals, prices)
+    legs = exit_legs(2015, "primary", result, prices)
+    assert legs and sum(r["net_cents"] for r in legs) == round((result.equity_curve.total_equity.iloc[-1] - INITIAL) * 100)
+    assert all(r["entry_drag_cents"] > 0 for r in legs)
+    assert any(r["exit_drag_cents"] > 0 for r in legs)
+    assert all(r["reference_cents"] - r["entry_drag_cents"] - r["exit_drag_cents"] - r["closed_cost_cents"]
+               == r["net_cents"] for r in legs)
+    first = result.trades[0]
+    for ref in (None, first.entry_reference + 1):
+        result.trades[0] = replace(first, entry_reference=ref)
+        with pytest.raises(ValueError, match="reference"):
+            exit_legs(2015, "primary", result, prices)
+    result.trades[0] = replace(first, costs=first.costs + 0.01)
+    with pytest.raises(ValueError, match="attribution"):
+        exit_legs(2015, "primary", result, prices)

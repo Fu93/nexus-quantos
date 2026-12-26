@@ -2,7 +2,7 @@
 
 **The EMA rule lost money in every test period.** Over 2,660 sessions it averaged **−15.30%** net per block. TAIEX averaged **+11.78%**. Even after scaling the index by the prior close's stock exposure, the rule trailed by **17.94 percentage points** on average. The evidence argues against using this rule for trading.
 
-[Compare years interactively](https://fu93.github.io/nexus-quantos/?lang=en#study) · [Frozen protocol](VALIDATION_PROTOCOL.md) · [Daily ledger](site/holdout_daily.csv) · [Constituents](site/holdout_inputs.csv) · [Rejected observations](site/holdout_exclusions.csv)
+[Compare years interactively](https://fu93.github.io/nexus-quantos/?lang=en#study) · [Frozen protocol](VALIDATION_PROTOCOL.md) · [Daily ledger](site/holdout_daily.csv) · [Exit fills](site/holdout_fills.csv) · [Constituents](site/holdout_inputs.csv) · [Rejected observations](site/holdout_exclusions.csv)
 
 The [protocol was committed before the run](https://github.com/Fu93/nexus-quantos/commit/c213e8c05430e5d3d375b84f68c616b8354e4d48). This is a retrospective out-of-sample test of the tour's [fixed EMA rule](../scripts/benchmark_fixture.py). The 12-stock scanner, paper ticket and fitted ML model are separate experiments. None of their results enter these numbers.
 
@@ -45,6 +45,20 @@ The primary rule generated 24,203 candidates. Position limits rejected 22,301, c
 
 Across blocks the average price P&L at modeled fills was **−10.64%** of starting capital. Cash charges (commission, sale tax and fixed slippage where charged in cash) took another **4.66 percentage points**. The fill prices already incorporate modeled market impact and adverse tick rounding. Adding the same slippage twice would overstate costs. `closed_cost_cents` allocates charges to the corresponding exit leg. The daily cash balance recognizes purchase fees on entry.
 
+### Execution attribution
+
+I added this accounting check after the [initial replay](https://github.com/Fu93/nexus-quantos/commit/f60b0046cc7003efd21c5dd2677ae1555d7a1ab6). The daily ledger, selection, inputs, parameters and all performance figures remain unchanged. The [3,755 exit legs](site/holdout_fills.csv) link each partial sale to its symbol, signal session and opening session. The entry reference is the observed open. The exit reference is the engine's trigger before impact and adverse tick alignment. The table reports mean contributions as a percentage of starting capital. Rounding may affect the last decimal.
+
+| Rule | P&L at references | Entry impact & ticks | Exit impact & ticks | Cash charges | Net |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fixed | −0.205 | −5.552 | −4.886 | −4.656 | −15.299 |
+| Base slippage doubled | +0.022 | −6.345 | −5.543 | −4.694 | −16.560 |
+| Rolling fit | +2.320 | −3.246 | −2.365 | −2.933 | −6.224 |
+
+This calculation keeps fill times, quantities and exit triggers fixed. The first column cannot predict what a new run without trading costs would have earned. The fixed rule actually entered only 131 of the 379 eligible stocks. Equal-confidence ranking and the portfolio caps make results sensitive to which candidates get scarce slots. Five-session time limits accounted for 710 of its 1,386 exits. Actual trading costs would need independent calibration.
+
+### What the inputs cannot establish
+
 - **Membership.** Each prior year-end's 100 highest-turnover eligible TWSE codes produced 379 distinct stocks. All 1,100 selection closes matched FinMind to the cent. Every selected stock had at least one eligible observation in its test year. One-day turnover selection can concentrate unusual events.
 - **Missing observations.** Between 2014 and the cutoff, 1,031,114 stock rows yielded 1,021,878 usable observations. The excluded rows had inconsistent OHLC ranges (7,260), no positive volume (1,469) or nonpositive prices (507). During the actual test, 630 of 266,000 stock-session pairs lacked eligible bars. The [exclusion file](site/holdout_exclusions.csv) covers rejected rows. Provider omissions have no row to reject.
 - **Corporate actions.** Prices exclude dividends, rights, splits and conversions. There were 58 opening gaps larger than 11% in absolute terms. The fixed and doubled-slippage portfolios each held `1773` over the gap on June 29, 2022. The rolling portfolio held none of these gaps. Price discontinuities can distort indicators and exits even without a position on that date.
@@ -59,7 +73,7 @@ A source checkout and Python's standard library suffice for the first check.
 python -I -S scripts/verify_holdout.py
 ```
 
-The [verifier](../scripts/verify_holdout.py) checks the protocol and file digests, membership sizes, exclusions, dates, cash plus securities, lagged weights, drawdowns, costs, final settlement and paired means. The [tests](../tests/test_holdout_published.py) also recompute the bootstrap intervals and verify that changes as small as one cent fail reconciliation.
+The [verifier](../scripts/verify_holdout.py) checks the protocol and file digests, membership sizes, exclusions, dates, cash plus securities, lagged weights, drawdowns, per-fill costs, entry timing, daily inventory, final settlement and paired means. The [tests](../tests/test_holdout_published.py) also recompute the bootstrap intervals and verify that changes as small as one cent fail reconciliation.
 
 To regenerate orders, install the project per the [quick start](../README.md#quick-start). Choose an empty, private directory outside the checkout. Only the first command below downloads public data. Respect the provider's terms and quotas. The acquisition takes roughly two hours with default spacing and resumes from validated responses.
 
