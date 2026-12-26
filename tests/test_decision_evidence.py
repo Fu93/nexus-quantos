@@ -9,6 +9,7 @@ import pytest
 from core import decision_policy as policy
 from core import unified_engine as engine
 from core.novice_formatter import NoviceViewFormatter
+from core.signal_lifecycle import SignalLifecycleEngine
 from core.signals import DecisionCard, MarketType, MarketRegime, SignalDirection
 from core.staged_entry import apply_staged_entry
 
@@ -214,8 +215,8 @@ def test_publication_month_is_not_permission_on_day_one():
     assert policy.dated_quarter_series(series, "2026-11-14", fscore=True)[-1] == ((2026, 3), 6)
     assert policy.dated_quarter_series(series, "2027-03-31", fscore=True) == []
     assert policy.dated_quarter_series(series[:2] + series[3:4], "2026-12-11") == [((2026, 3), 6)]
-    assert policy.last_closed_session(datetime(2026, 12, 21, 12, 0)) == "2026-12-18"
-    assert policy.last_closed_session(datetime(2026, 12, 21, 14, 0)) == "2026-12-21"
+    assert SignalLifecycleEngine.last_closed_session(datetime(2026, 12, 21, 12, 0)) == "2026-12-18"
+    assert SignalLifecycleEngine.last_closed_session(datetime(2026, 12, 21, 14, 0)) == "2026-12-21"
 
 
 def test_complete_inputs_admit_a_cost_checked_long_then_disable_on_guard_failure(isolated, monkeypatch):

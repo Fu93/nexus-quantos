@@ -82,15 +82,6 @@ def dated_quarter_series(records, as_of, *, fscore=False):
     return list(reversed(result))
 
 
-def last_closed_session(now):
-    from core.trading_calendar import current_session_day, previous_trading_day
-
-    today = current_session_day(now)
-    if today == now.date() and (now.hour, now.minute) < (13, 30):
-        today = previous_trading_day(today)
-    return today.isoformat()
-
-
 def card_plan(*, score, penalties, evidence, as_of, last_closed, is_etf, regime_ok,
               regulatory, circuit_breaker, risk_multiplier, entry_measured, valid_prices,
               net_rr, net_risk_pct, risk_flags=()):

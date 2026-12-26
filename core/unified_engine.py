@@ -18,8 +18,9 @@ import sys
 from typing import Dict, Any, List, Optional
 from .signals import DecisionCard, MarketType, MarketRegime, SignalDirection
 from .engine_health import EngineHealthTracker
+from .signal_lifecycle import SignalLifecycleEngine
 from .decision_policy import (
-    card_plan, dated_quarter_series, last_closed_session, mask_execution, observed_score, valid_regime_weights,
+    card_plan, dated_quarter_series, mask_execution, observed_score, valid_regime_weights,
 )
 
 #: 已接受健康度追蹤的子引擎階段。
@@ -447,10 +448,12 @@ class UnifiedAssetEngine:
             self._record_stage("volume_profile", False, e_volume_profile)
 
         # ── 企業重大事件與法說會日曆 (Corporate Action & Conference Calendar) ──
+        now = _taipei_now()
+        closed = SignalLifecycleEngine.last_closed_session(now)
         event_summary = None
         try:
             from .corporate_event_calendar import CorporateEventCalendar
-            if os.getenv("QUANTOS_FROZEN_DEMO") != "1" and signal_date == last_closed_session(_taipei_now()):
+            if os.getenv("QUANTOS_FROZEN_DEMO") != "1" and signal_date == closed:
                 event_summary = CorporateEventCalendar().get_summary(self.code)
             if event_summary and (event_summary.upcoming_events or event_summary.recent_past_events):
                 ev_lines = [f"{event_summary.banner}"]
@@ -485,7 +488,6 @@ class UnifiedAssetEngine:
         # ── C. 券商分點主力籌碼 (Broker Chips & Concentration with Session Sensing) ──
         # 2026-10-17 修復(獨立探針 probe_failclosed): 時態標籤一律由台北時間 + 交易日曆
         #   判定，不得用機器本地時鐘或只看星期幾（詳見 tw_session_tag 的說明）。
-        closed = last_closed_session(_taipei_now())
         session_tag = f"日線收盤 {signal_date}"
         chips_time_tag = "（各來源日期另列）"
 
@@ -1276,13 +1278,7 @@ class UnifiedAssetEngine:
 
         lifecycle_info = {}
         try:
-            current = signal_date == closed
-            lifecycle_info = {
-                "state": "FRESH" if current else "DATE_MISMATCH",
-                "as_of_date": signal_date, "last_closed_session": closed,
-                "label": "最近收盤日" if current else "非最近收盤日",
-                "directive": "依下方風控狀態判斷" if current else "歷史觀察",
-            }
+            lifecycle_info = SignalLifecycleEngine.audit_publication(signal_date, now)
             self._record_stage("lifecycle", True)
         except Exception as e_lifecycle:
             self._record_stage("lifecycle", False, e_lifecycle)
