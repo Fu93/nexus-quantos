@@ -17,12 +17,14 @@ API 特性：
 - 輸出欄位與 price_cache/*.csv 相容：date, open, high, low, close, volume
 """
 
+import math
 import re
 from datetime import datetime
 from typing import Optional, Dict, Any, List
 
 import pandas as pd
 
+from core.institutional_flows import reporting_day
 from .base import BaseCrawler, CrawlConfig, logger
 
 
@@ -31,10 +33,10 @@ from .base import BaseCrawler, CrawlConfig, logger
 TWSE_STOCK_DAY_URL: str = "https://www.twse.com.tw/exchangeReport/STOCK_DAY"
 
 #: 三大法人每日買賣超（全市場個股）
-TWSE_T86_URL: str = "https://www.twse.com.tw/fund/T86"
+TWSE_T86_URL: str = "https://www.twse.com.tw/rwd/zh/fund/T86"
 
 #: 融資融券餘額（個股）
-TWSE_MARGIN_URL: str = "https://www.twse.com.tw/exchangeReport/MI_5MARGIN"
+TWSE_MARGIN_URL: str = "https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN"
 
 
 class TWSECrawler(BaseCrawler):
@@ -81,11 +83,15 @@ class TWSECrawler(BaseCrawler):
 
         try:
             start_dt = datetime.strptime(start_date, "%Y-%m-%d")
-            end_dt = datetime.strptime(end_date, "%Y-%m-%d") if end_date else datetime.now()
-        except ValueError as exc:
+            latest = datetime.fromisoformat(reporting_day())
+            end_dt = min(datetime.strptime(end_date, "%Y-%m-%d"), latest) if end_date else latest
+        except (TypeError, ValueError) as exc:
             logger.error("日期格式錯誤（需 YYYY-MM-DD）: %s", exc)
             return pd.DataFrame()
 
+        stock_id = str(stock_id).strip().upper().removesuffix(".TW")
+        if start_dt > end_dt or not re.fullmatch("[0-9]{2}[0-9A-Z]{2,6}", stock_id):
+            return pd.DataFrame()
         month_list = self._iter_months(start_dt, end_dt)
         frames: List[pd.DataFrame] = []
 
@@ -96,7 +102,7 @@ class TWSECrawler(BaseCrawler):
                 "stockNo": str(stock_id),
             }
             payload = self._fetch_json(TWSE_STOCK_DAY_URL, params)
-            if payload is None:
+            if payload is None or str(payload.get("date", ""))[:6] != params["date"][:6]:
                 continue
             df = self._parse_stock_day(payload, stock_id)
             if not df.empty:
@@ -153,7 +159,7 @@ class TWSECrawler(BaseCrawler):
         """
         取得個股融資融券餘額。
 
-        對應 TWSE MI_5MARGIN 報表。
+        對應 TWSE MI_MARGN 報表。
 
         Args:
             stock_id: 股票代號
@@ -174,7 +180,7 @@ class TWSECrawler(BaseCrawler):
         params = {
             "response": "json",
             "date": date_str,
-            "stockNo": str(stock_id),
+            "selectType": "ALL",
         }
         payload = self._fetch_json(TWSE_MARGIN_URL, params)
         if payload is None:
@@ -210,12 +216,14 @@ class TWSECrawler(BaseCrawler):
             return None
 
         # TWSE 用 stat 欄位表示狀態，"OK" 為成功
+        if not isinstance(data, dict):
+            return None
         stat = str(data.get("stat", ""))
-        if stat and stat != "OK":
+        if stat != "OK":
             # 2026-10-03 (debug): 帶上查詢參數定位失敗標的（STOCK_DAY 常見為無效代號/非交易日）
             qs = "&".join(f"{k}={v}" for k, v in params.items()) if params else ""
             logger.info("TWSE 回應非 OK（%s?%s）: %s", url, qs, stat)
-            # stat 不為 OK 時通常 data 為空，仍回傳讓呼叫端判斷
+            return None
         return data
 
     # ------------------------------------------------------------------
@@ -232,123 +240,63 @@ class TWSECrawler(BaseCrawler):
         原始欄位順序：
         日期, 成交股數, 成交金額, 開盤價, 最高價, 最低價, 收盤價, 漲跌價差, 成交筆數
         """
-        rows = payload.get("data")
-        if not rows:
+        rows, fields = payload.get("data"), payload.get("fields")
+        month = str(payload.get("date", ""))[:6]
+        required = ["日期", "成交股數", "開盤價", "最高價", "最低價", "收盤價"]
+        if (payload.get("stat") != "OK" or not isinstance(rows, list) or not rows
+                or payload.get("total") != len(rows) or not isinstance(fields, list)
+                or not all(fields.count(k) == 1 for k in required)
+                or not re.fullmatch(r"\d{6}", month)
+                or str(stock_id) not in str(payload.get("title", "")).split()):
             return pd.DataFrame()
-
-        records: List[Dict[str, Any]] = []
+        ix = [fields.index(key) for key in required]
+        records, seen = [], set()
         for row in rows:
-            try:
-                # row = [日期, 成交股數, 成交金額, 開盤, 最高, 最低, 收盤, 漲跌, 成交筆數]
-                date = TWSECrawler._roc_to_ad(row[0])
-                if date is None:
-                    continue
-                records.append(
-                    {
-                        "date": date,
-                        "stock_id": str(stock_id),
-                        "open": TWSECrawler._to_float(row[3]),
-                        "max": TWSECrawler._to_float(row[4]),
-                        "min": TWSECrawler._to_float(row[5]),
-                        "close": TWSECrawler._to_float(row[6]),
-                        "volume": TWSECrawler._to_float(row[1]),
-                    }
-                )
-            except (IndexError, ValueError) as exc:
-                logger.debug("STOCK_DAY 欄位解析失敗: %s (%s)", row, exc)
+            if not isinstance(row, list) or len(row) != len(fields):
+                return pd.DataFrame()
+            day = TWSECrawler._roc_to_ad(row[ix[0]])
+            if not day or day.replace("-", "")[:6] != month or day in seen:
+                return pd.DataFrame()
+            seen.add(day)
+            volume, opening, high, low, close = (TWSECrawler._to_float(row[i]) for i in ix[1:])
+            if (any(v is None or v <= 0 for v in (volume, opening, high, low, close))
+                    or not volume.is_integer() or not low <= min(opening, close) <= max(opening, close) <= high):
                 continue
-
-        df = pd.DataFrame(records)
-        if not df.empty:
-            df["date"] = pd.to_datetime(df["date"])
-        return df
-
-    @staticmethod
-    def _parse_t86(
-        payload: Dict[str, Any],
-        date: str,
-    ) -> pd.DataFrame:
-        """
-        解析三大法人買賣超（T86）回應。
-
-        原始欄位順序（selectType=ALL）：
-        證券代號, 議券名稱,
-        外陸資買進股數, 外陸資賣出股數, 外陸資買賣超股數,
-        投信買進股數, 投信賣出股數, 投信買賣超股數,
-        自營商買進(自行), 自營商賣出(自行), 自營商買賣超(自行),
-        自營商買進(避險), 自營商賣出(避險), 自營商買賣超(避險),
-        三大法人買賣超股數
-        """
-        rows = payload.get("data")
-        if not rows:
-            return pd.DataFrame()
-
-        date_ts = pd.to_datetime(date)
-        records: List[Dict[str, Any]] = []
-        for row in rows:
-            try:
-                records.append(
-                    {
-                        "date": date_ts,
-                        "stock_id": str(row[0]).strip(),
-                        "stock_name": str(row[1]).strip(),
-                        "foreign_net": TWSECrawler._to_float(row[4]),
-                        "trust_net": TWSECrawler._to_float(row[7]),
-                        "dealer_net": TWSECrawler._to_float(row[10]),
-                        "dealer_hedge_net": TWSECrawler._to_float(row[13]),
-                        "total_net": TWSECrawler._to_float(row[14]),
-                    }
-                )
-            except (IndexError, ValueError) as exc:
-                logger.debug("T86 欄位解析失敗: %s (%s)", row, exc)
-                continue
-
+            records.append({
+                "date": pd.Timestamp(day), "stock_id": str(stock_id), "open": opening,
+                "high": high, "low": low, "max": high, "min": low, "close": close, "volume": int(volume),
+            })
         return pd.DataFrame(records)
 
     @staticmethod
-    def _parse_margin(
-        payload: Dict[str, Any],
-        stock_id: str,
-        date: str,
-    ) -> pd.DataFrame:
-        """
-        解析融資融券（MI_5MARGIN）回應。
-
-        原始欄位順序：
-        股票代號, 股票名稱,
-        融資買進, 融資賣出, 融資現金償還, 融資前日餘額, 融資今日餘額, 融資限額,
-        融券買進, 融券賣出, 融券現券償還, 融券前日餘額, 融券今日餘額, 融券限額,
-        資券相抵額度, 註記
-        """
-        rows = payload.get("data")
-        if not rows:
+    def _parse_t86(payload: Dict[str, Any], date: str) -> pd.DataFrame:
+        """Read verified net shares. Dealer total already includes the hedge and proprietary desks."""
+        from core.institutional_flows import parse_twse
+        try:
+            frame = pd.DataFrame(parse_twse(payload, reporting_day(date)))
+        except ValueError as exc:
+            logger.warning("T86 %s: %s", date, exc)
             return pd.DataFrame()
+        frame["date"] = pd.to_datetime(frame["date"])
+        return frame
 
-        date_ts = pd.to_datetime(date)
-        records: List[Dict[str, Any]] = []
-        for row in rows:
-            try:
-                records.append(
-                    {
-                        "date": date_ts,
-                        "stock_id": str(stock_id),
-                        "stock_name": str(row[1]).strip(),
-                        "margin_buy": TWSECrawler._to_float(row[2]),
-                        "margin_sell": TWSECrawler._to_float(row[3]),
-                        "margin_balance": TWSECrawler._to_float(row[5]),
-                        "margin_limit": TWSECrawler._to_float(row[6]),
-                        "short_buy": TWSECrawler._to_float(row[7]),
-                        "short_sell": TWSECrawler._to_float(row[8]),
-                        "short_balance": TWSECrawler._to_float(row[11]),
-                        "short_limit": TWSECrawler._to_float(row[12]),
-                        "note": str(row[14]).strip() if len(row) > 14 else "",
-                    }
-                )
-            except (IndexError, ValueError) as exc:
-                logger.debug("MI_5MARGIN 欄位解析失敗: %s (%s)", row, exc)
-                continue
-
-        return pd.DataFrame(records)
+    @staticmethod
+    def _parse_margin(payload: Dict[str, Any], stock_id: str, date: str) -> pd.DataFrame:
+        """Extract only the requested security from the complete MI_MARGN credit report."""
+        from core.margin_history import parse_twse_credit
+        try:
+            rows = parse_twse_credit(payload, reporting_day(date))
+        except ValueError as exc:
+            logger.warning("MI_MARGN %s: %s", date, exc)
+            return pd.DataFrame()
+        record = rows.get(str(stock_id).strip().upper().removesuffix(".TW"))
+        if record is None:
+            return pd.DataFrame()
+        fields = [
+            "date", "stock_id", "stock_name", "margin_buy", "margin_sell", "margin_balance",
+            "margin_limit", "short_buy", "short_sell", "short_balance", "short_limit", "note",
+        ]
+        return pd.DataFrame([{**record, "date": pd.Timestamp(record["date"])}], columns=fields)
 
     # ------------------------------------------------------------------
     # 日期 / 數值工具
@@ -365,9 +313,8 @@ class TWSECrawler(BaseCrawler):
             YYYYMMDD 字串，格式錯誤時回傳 None
         """
         try:
-            dt = datetime.strptime(date_str, "%Y-%m-%d")
-            return dt.strftime("%Y%m%d")
-        except ValueError as exc:
+            return reporting_day(date_str).replace("-", "") if date_str else None
+        except (ValueError, TypeError) as exc:
             logger.error("日期格式錯誤（需 YYYY-MM-DD）: %s", exc)
             return None
 
@@ -388,33 +335,17 @@ class TWSECrawler(BaseCrawler):
                 return None
             roc_year = int(parts[0])
             ad_year = roc_year + 1911
-            return f"{ad_year}-{int(parts[1]):02d}-{int(parts[2]):02d}"
+            return datetime(ad_year, int(parts[1]), int(parts[2])).date().isoformat()
         except (ValueError, TypeError):
             return None
 
     @staticmethod
-    def _to_float(value: Any) -> float:
-        """
-        將字串數值轉為 float，清除千分位逗號與空白。
-
-        TWSE 數字常帶有逗號（如 "1,234,567"）與全形空白，
-        並以 "--" 或 "" 表示缺值。
-
-        Args:
-            value: 原始值
-
-        Returns:
-            轉換後的 float，缺值回傳 0.0
-        """
-        if value is None:
-            return 0.0
-        s = str(value).strip().replace(",", "").replace("\u3000", "").replace(" ", "")
-        if s in ("", "--", "---", "N/A"):
-            return 0.0
-        try:
-            return float(s)
-        except ValueError:
-            return 0.0
+    def _to_float(value: Any) -> Optional[float]:
+        raw = str(value).strip()
+        if not re.fullmatch(r"(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?", raw):
+            return None
+        value = float(raw.replace(",", ""))
+        return value if math.isfinite(value) else None
 
     @staticmethod
     def _iter_months(start: datetime, end: datetime) -> List[tuple]:

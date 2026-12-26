@@ -8,7 +8,7 @@ core/market_data_sync.py
     darkhorse/revenue/sector/risk/workflow) 全部靜默無效 — 每次跑都回 -1 卻被 except 吞掉,
     sync_log 卻被寫成「已同步」→ 假新鮮。本檔以官方 OpenAPI Bulk 端點全數還原:
       行情  : TWSE MI_INDEX「每日收盤行情」+ TPEx tpex_mainboard_daily_close_quotes
-      法人  : TWSE T86 + TPEx tpex_3insti_daily_trading
+      法人  : TWSE T86 + TPEx dailyTrade
       營收  : TWSE t187ap05_L + TPEx mopsfin_t187ap05_O
       EPS   : TWSE t187ap06_L_ci + TPEx mopsfin_t187ap14_O (套去虛胖常態年化)
       股利  : Yahoo chart events=div (免 token) + 本地日K均價概算殖利率
@@ -51,7 +51,7 @@ _TWSE_URLS = {
 }
 _TPEX_URLS = {
     "quotes": "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes",
-    "insti": "https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading",
+    "insti": "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily",
     "revenue": "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O",
     "eps": "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap14_O",
     "valuation": "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis",
@@ -60,7 +60,9 @@ _TPEX_URLS = {
 
 
 def _http_json(url: str, tpex: bool = False, timeout: int = 30, retries: int = 3) -> Any:
-    """抓取 JSON。TPEx 需略過憑證驗證；429 自動退避重試。失敗回 None (不拋)。"""
+    """Use trusted HTTPS and back off on rate limits. Offline mode never starts a request."""
+    if os.getenv("QUANTOS_OFFLINE") == "1" or os.getenv("QUANTOS_FROZEN_DEMO") == "1":
+        return None
     for attempt in range(retries + 1):
         try:
             req = urllib.request.Request(url, headers=_UA)
@@ -319,7 +321,7 @@ class MarketDataSync:
 
     方法:
         sync_daily_quotes        -- 同步每日報價 (TWSE + TPEx)
-        sync_institutional_chips -- 同步三大法人籌碼 (TWSE 分點資料)
+        sync_institutional_chips -- 同步三大法人買賣超 (TWSE、TPEx 日報)
         sync_monthly_revenue     -- 同步月營收
         sync_official_eps        -- 同步官方季報 EPS
         sync_dividends           -- 同步股利政策
@@ -389,8 +391,8 @@ class MarketDataSync:
                 foreign_net INTEGER DEFAULT 0,
                 trust_net INTEGER DEFAULT 0,
                 dealer_net INTEGER DEFAULT 0,
-                dealer_prop_net INTEGER DEFAULT 0,
-                dealer_hedge_net INTEGER DEFAULT 0,
+                dealer_prop_net INTEGER,
+                dealer_hedge_net INTEGER,
                 total_net INTEGER DEFAULT 0,
                 fetched_at TEXT,
                 PRIMARY KEY (trade_date, code)
@@ -1100,116 +1102,23 @@ class MarketDataSync:
     # 2. 三大法人籌碼
     # ------------------------------------------------------------------
     def sync_institutional_chips(self, target_date: Optional[str] = None) -> Dict[str, Any]:
-        """全市場三大法人買賣超同步 (TWSE T86 + TPEx 3-Inst) → institutional_daily。
+        """Publish both boards for the same verified close in signed shares."""
+        from core.institutional_flows import publish, reporting_day
+        day = reporting_day(target_date)
+        twse = self._fetch_twse_t86(day)
+        tpex = self._fetch_tpex_institutional(day)
+        count = publish(self.db_path, day, twse, tpex)
+        return {"trade_date": day, "twse_count": len(twse), "tpex_count": len(tpex), "total_updated": count}
 
-        2026-09-30 還原(debug-deep10)。回傳 dict: {twse_count, tpex_count, total_updated, trade_date}
-        註: 不寫 data/chip_cache — 該檔是 月度法人持股比率快取格式,
-            由 core/event_pipeline 消費; 官方日頻資料的正本就是 institutional_daily。
-        """
-        trade_date = self._resolve_trade_date(target_date)
-        if target_date:
-            trade_date = self._require_trading_day(trade_date)
-        twse_rows, twse_date = self._fetch_twse_t86(trade_date)
-        tpex_rows, tpex_date = self._fetch_tpex_institutional()
-        if target_date:
-            for label, cand in (("TWSE", twse_date), ("TPEX", tpex_date)):
-                if cand and cand != trade_date:
-                    raise ValueError(f"{label}_DATE_MISMATCH:{cand}!={trade_date}")
-        if not target_date:
-            for cand in (tpex_date, twse_date):
-                if cand and cand != trade_date:
-                    trade_date = cand
-                    break
-
-        now_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        payload = [(trade_date, c, f, t, d, t + f + d, now_ts) for (c, f, t, d) in twse_rows]
-        payload += [(trade_date, c, f, t, d, t + f + d, now_ts) for (c, f, t, d) in tpex_rows]
-        stats = {
-            "twse_count": len(twse_rows),
-            "tpex_count": len(tpex_rows),
-            "total_updated": 0,
-            "trade_date": trade_date,
-        }
-        if not payload:
-            return stats
-        conn = get_db_connection(self.db_path)
-        try:
-            conn.executemany(
-                "INSERT OR REPLACE INTO institutional_daily"
-                " (trade_date, code, foreign_net, trust_net, dealer_net, total_net, fetched_at)"
-                " VALUES (?,?,?,?,?,?,?)",
-                payload,
-            )
-            conn.commit()
-            stats["total_updated"] = len(payload)
-        finally:
-            conn.close()
-        return stats
-
-    def _fetch_twse_t86(self, trade_date: str) -> Tuple[List[Tuple[str, int, int, int]], str]:
-        """TWSE T86 → [(code, foreign, trust, dealer), ...] (單位: 股)"""
+    def _fetch_twse_t86(self, trade_date: str) -> List[dict]:
+        from core.institutional_flows import parse_twse
         url = f"{_TWSE_URLS['t86']}&date={trade_date.replace('-', '')}"
-        d = _http_json(url)
-        if not isinstance(d, dict) or d.get("stat") != "OK" or not d.get("data"):
-            return [], ""
-        flds = d.get("fields") or []
+        return parse_twse(_http_json(url), trade_date)
 
-        def _idx(*cands):
-            for c in cands:
-                if c in flds:
-                    return flds.index(c)
-            for i, f in enumerate(flds):
-                if any(c in f for c in cands):
-                    return i
-            return -1
-
-        i_code = _idx("證券代號")
-        i_f = _idx("外陸資買賣超股數(不含外資自營商)", "外陸資買賣超")
-        i_t = _idx("投信買賣超股數")
-        i_d = _idx("自營商買賣超股數")
-        if i_code < 0 or i_f < 0 or i_t < 0 or i_d < 0:
-            return [], ""
-        out = []
-        for row in d.get("data") or []:
-            if len(row) <= max(i_code, i_f, i_t, i_d):
-                continue
-            code = _clean_code(row[i_code])
-            if not code:
-                continue
-            out.append((
-                code,
-                int(_clean_num(row[i_f]) or 0),
-                int(_clean_num(row[i_t]) or 0),
-                int(_clean_num(row[i_d]) or 0),
-            ))
-        return out, _normalize_date(d.get("date"))
-
-    def _fetch_tpex_institutional(self) -> Tuple[List[Tuple[str, int, int, int]], str]:
-        """TPEx 三大法人 → [(code, foreign, trust, dealer), ...] (單位: 股)"""
-        rows = _http_json(_TPEX_URLS["insti"], tpex=True)
-        if not isinstance(rows, list):
-            return [], ""
-        trade_date = ""
-        out = []
-        for r in rows:
-            code = _clean_code(r.get("SecuritiesCompanyCode"))
-            if not code:
-                continue
-            if not trade_date:
-                trade_date = _normalize_date(r.get("Date"))
-            f = _clean_num(r.get("ForeignInvestorsIncludeMainlandAreaInvestors-TotalBuy"))
-            fs = _clean_num(r.get("ForeignInvestorsIncludeMainlandAreaInvestors-TotalSell"))
-            t = _clean_num(r.get("SecuritiesInvestmentTrustCompanies-TotalBuy"))
-            ts = _clean_num(r.get("SecuritiesInvestmentTrustCompanies-TotalSell"))
-            d = _clean_num(r.get("Dealers-TotalBuy"))
-            ds = _clean_num(r.get("Dealers-TotalSell"))
-            f_net = _clean_num(r.get("ForeignInvestorsIncludeMainlandAreaInvestors-Difference"))
-            if f_net is None:
-                f_net = (f or 0) - (fs or 0)
-            t_net = (t or 0) - (ts or 0)
-            d_net = (d or 0) - (ds or 0)
-            out.append((code, int(f_net), int(t_net), int(d_net)))
-        return out, trade_date
+    def _fetch_tpex_institutional(self, trade_date: str) -> List[dict]:
+        from core.institutional_flows import parse_tpex
+        url = f"{_TPEX_URLS['insti']}&date={trade_date.replace('-', '/')}&response=json"
+        return parse_tpex(_http_json(url, tpex=True), trade_date)
 
     def _update_chip_cache_month(self, year: int, month: int) -> int:
         """月度法人/投信持股比率快取 (data/chip_cache/<code>.json) 已由

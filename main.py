@@ -703,8 +703,11 @@ def cmd_sync(args):
         print(f"  [OK] 完成: TWSE {res_q['twse_count']} 檔, TPEx {res_q['tpex_count']} 檔 | 更新快取檔: {res_q['updated_cache_files']} 個 | 交易日: {res_q['trade_date']}")
     if args.type in ("all", "chip"):
         print("▶ 正在執行全市場每日三大法人買賣超同步 (TWSE T86 + TPEx 3-Inst)...")
-        res_c = syncer.sync_institutional_chips(args.date)
-        print(f"  [OK] 完成: TWSE {res_c['twse_count']} 檔, TPEx {res_c['tpex_count']} 檔 | 交易日: {res_c['trade_date']}")
+        try:
+            res_c = syncer.sync_institutional_chips(args.date)
+            print(f"  [OK] 完成: TWSE {res_c['twse_count']} 檔, TPEx {res_c['tpex_count']} 檔 | 交易日: {res_c['trade_date']}")
+        except Exception as exc:
+            _fail(f"  [失敗] 法人日報核對或寫入失敗，保留既有紀錄。{exc}")
     if args.type in ("all", "revenue"):
         print("▶ 正在執行全市場最新官方公開申報月營收同步 (TWSE t187ap05_L + TPEx mopsfin)...")
         res_r = syncer.sync_monthly_revenue()

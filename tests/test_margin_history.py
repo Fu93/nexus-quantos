@@ -232,3 +232,31 @@ def test_backfill_and_cli_use_real_counts_and_requested_paths(monkeypatch, tmp_p
     with pytest.raises(SystemExit):
         main.cmd_sync(SimpleNamespace(type="margin", date=DAY))
     assert "stale report" in capsys.readouterr().out
+
+
+def test_strategy_crawler_filters_mi_margn_by_security_and_date(monkeypatch, statements):
+    from core import institutional_flows as flows
+    from taiwan_strategy.crawler.twse_crawler import TWSECrawler
+
+    monkeypatch.setattr(flows, "market_now", lambda: datetime(2026, 12, 24, 17))
+    crawler = TWSECrawler()
+
+    def read(url, params):
+        assert url.endswith("/MI_MARGN") and params["date"] == "20261222"
+        assert params["selectType"] == "ALL"
+        return statements[0]["MI_MARGN"]
+
+    monkeypatch.setattr(crawler, "_fetch_json", read)
+    try:
+        frame = crawler.fetch_margin_trading("2330.TW", DAY)
+        assert frame.stock_id.tolist() == ["2330"]
+        row = frame.iloc[0]
+        assert (row.margin_buy, row.margin_sell, row.margin_balance, row.margin_limit) == (50, 10, 100, 500)
+        assert (row.short_buy, row.short_sell, row.short_balance, row.short_limit) == (2, 0, 24, 500)
+        assert "sbl_balance" not in frame
+        assert crawler.fetch_margin_trading("0050", DAY).empty
+        assert crawler.fetch_margin_trading("2330", "2026-12-25").empty
+        statements[0]["MI_MARGN"]["date"] = "20261221"
+        assert crawler.fetch_margin_trading("2330", DAY).empty
+    finally:
+        crawler.close()

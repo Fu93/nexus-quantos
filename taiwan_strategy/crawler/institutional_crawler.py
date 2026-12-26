@@ -29,7 +29,7 @@ from core.market_time import market_now
 from core.trading_calendar import has_calendar_coverage, is_trading_day
 
 from .base import BaseCrawler, CrawlConfig, logger
-from .twse_crawler import TWSECrawler, TWSE_T86_URL
+from .twse_crawler import TWSECrawler
 
 
 class InstitutionalCrawler(BaseCrawler):
@@ -92,7 +92,8 @@ class InstitutionalCrawler(BaseCrawler):
             daily = self._twse.fetch_institutional_daily(date_str)
             if daily.empty:
                 continue
-            row = daily[daily["stock_id"].astype(str) == str(stock_id)]
+            code = str(stock_id).strip().upper().removesuffix(".TW")
+            row = daily[daily["stock_id"].astype(str) == code]
             if not row.empty:
                 frames.append(row)
 
@@ -215,6 +216,9 @@ class InstitutionalCrawler(BaseCrawler):
         """
         df = self.fetch_foreign_investors(stock_id, start_date, end_date)
         if df.empty:
+            return None
+        expected = self._iter_trading_days(start_date, end_date)
+        if df["date"].dt.strftime("%Y-%m-%d").tolist() != expected or df["foreign_net"].isna().any():
             return None
         return bool(df["foreign_net"].sum() > 0)
 

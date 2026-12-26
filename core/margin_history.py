@@ -67,7 +67,11 @@ def _table(market, kind, day):
     else:
         feed = "balance" if kind == "credit" else "sbl"
         url = f"{TPEX}{feed}?date={day.replace('-', '/')}&response=json"
-    doc = _download(url)
+    return _validated_table(_download(url), market, kind, day)
+
+
+def _validated_table(doc, market, kind, day):
+    stamp = day.replace("-", "")
     if not (isinstance(doc, dict) and str(doc.get("stat")).lower() == "ok" and doc.get("date") == stamp):
         raise MarginDataError(f"Missing or stale {market} {kind} statement for {day}")
     fields = _COLUMNS[market, kind].split()
@@ -138,6 +142,16 @@ def _lending(market, day, stamp):
 
 def _credit(market, day, stamp, lending):
     doc, table = _table(market, "credit", day)
+    return _parse_credit(market, day, doc, table, stamp=stamp, lending=lending)
+
+
+def parse_twse_credit(doc, day):
+    """Read a published credit statement without inferring separate lending fields."""
+    doc, table = _validated_table(doc, "TWSE", "credit", day)
+    return _parse_credit("TWSE", day, doc, table)
+
+
+def _parse_credit(market, day, doc, table, *, stamp=None, lending=None):
     rows = table["data"]
     # Canonical order within each group: purchases, sales, repayments, previous balance, closing balance.
     tw = market == "TWSE"
@@ -166,8 +180,8 @@ def _credit(market, day, stamp, lending):
         s_limit = _integer(row[13 if tw else 17])
         if prev + buy - sell - repay != balance or old + short - cover - deliver != outstanding:
             raise MarginDataError(f"Inconsistent credit balance for {sid}")
-        sbl = lending.get(sid)
-        if not sbl or sbl["short_shares"] != outstanding * 1000:
+        sbl = lending.get(sid) if lending is not None else None
+        if lending is not None and (not sbl or sbl["short_shares"] != outstanding * 1000):
             raise MarginDataError(f"Cannot reconcile margin short lots to reported shares for {sid}")
         result[sid] = dict(
             date=day, stock_id=sid, stock_name=row[1].strip(), market=market, updated_at=stamp,
@@ -176,9 +190,13 @@ def _credit(market, day, stamp, lending):
             short_buy=cover, short_sell=short, short_stock_repay=deliver, short_balance=outstanding,
             short_diff=outstanding - old, short_limit=s_limit, short_utilization=_percent(outstanding, s_limit),
             short_margin_ratio=_percent(outstanding, balance), note=str(row[-1] or "").strip(),
-            sbl_balance=sbl["balance_shares"] / 1000, sbl_diff=(sbl["balance_shares"] - sbl["previous_shares"]) / 1000,
-            sbl_sell=sbl["sold_shares"] / 1000, sbl_limit=sbl["next_limit_shares"] / 1000,
         )
+        if sbl:
+            result[sid].update(
+                sbl_balance=sbl["balance_shares"] / 1000,
+                sbl_diff=(sbl["balance_shares"] - sbl["previous_shares"]) / 1000,
+                sbl_sell=sbl["sold_shares"] / 1000, sbl_limit=sbl["next_limit_shares"] / 1000,
+            )
     return result
 
 

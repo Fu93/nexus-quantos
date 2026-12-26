@@ -8,16 +8,17 @@ import os
 import sys
 import math
 import json
-import urllib.request
-import ssl
+import logging
+import sqlite3
 import time
 import threading
-from datetime import date, timedelta
 from typing import Dict, Any, List, Optional
 from dataclasses import dataclass, field
 
-from core.db_helper import get_db_connection, db_session
+from core.db_helper import db_session
 from core.paths import DATA_DIR, FROZEN_DEMO
+
+logger = logging.getLogger(__name__)
 
 # 台灣知名主力大戶與派系旗艦字典 (含精準主體 prefix、專屬後綴 suffix、主力類型與戰術風格)
 INSTITUTIONAL_WHALE_DIRECTORY = {
@@ -158,22 +159,17 @@ class InstitutionalDataManager:
     官方三大法人數據管理與快取引擎 (TWSE & TPEx)
     支援高速 SQLite 快取與多日連買連賣歷史追蹤
     """
-    # 類級同步節流狀態 (engine 逐股建構, 狀態須跨實例共享):
-    #   _no_new_data_date  : 交易所最新日報抓回後仍無法推進 max_date 的日期
-    #                        (例: 假日曆與天真平日曆分歧) → 當日不再重抓
-    #   _last_sync_ts      : 上次實際發出同步請求的 monotonic 時刻 → 30 分鐘內不重抓
-    _no_new_data_date: Optional[str] = None
-    _last_sync_ts: float = 0.0
-    _SYNC_MIN_INTERVAL = 30 * 60  # 秒
+    # Coalesce scans across symbols without sharing stale status across databases.
+    _attempts: Dict[str, tuple[str, float]] = {}
+    _SYNC_MIN_INTERVAL = 30 * 60
     _sync_lock = threading.Lock()
-    _is_syncing: bool = False
 
     def __init__(self, db_path: str):
         self.db_path = db_path
         self._init_db()
 
     def _init_db(self):
-        os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
+        os.makedirs(os.path.dirname(os.path.abspath(self.db_path)), exist_ok=True)
         try:
             with db_session(self.db_path) as conn:
                 conn.execute("""
@@ -185,8 +181,8 @@ class InstitutionalDataManager:
                     dealer_net INTEGER,
                     total_net INTEGER,
                     fetched_at TEXT,
-                    dealer_prop_net INTEGER DEFAULT 0,
-                    dealer_hedge_net INTEGER DEFAULT 0,
+                    dealer_prop_net INTEGER,
+                    dealer_hedge_net INTEGER,
                     PRIMARY KEY (trade_date, code)
                 )
                 """)
@@ -195,212 +191,64 @@ class InstitutionalDataManager:
                 cur.execute("PRAGMA table_info(institutional_daily)")
                 cols = [r[1] for r in cur.fetchall()]
                 if 'dealer_prop_net' not in cols:
-                    conn.execute("ALTER TABLE institutional_daily ADD COLUMN dealer_prop_net INTEGER DEFAULT 0")
+                    conn.execute("ALTER TABLE institutional_daily ADD COLUMN dealer_prop_net INTEGER")
                 if 'dealer_hedge_net' not in cols:
-                    conn.execute("ALTER TABLE institutional_daily ADD COLUMN dealer_hedge_net INTEGER DEFAULT 0")
+                    conn.execute("ALTER TABLE institutional_daily ADD COLUMN dealer_hedge_net INTEGER")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_inst_code_date ON institutional_daily (code, trade_date DESC)")
                 conn.commit()
-        except Exception:
-            pass
+        except sqlite3.Error as exc:
+            logger.warning("Institutional cache unavailable (%s)", type(exc).__name__)
 
     def _sync_market_if_needed(self, blocking: bool = False):
-        """若快取尚無近期交易日資料，向交易所同步最新日報 (預設非阻塞背景執行，不卡頓查詢)"""
-        if FROZEN_DEMO or os.getenv("QUANTOS_OFFLINE") == "1":
+        """Refresh at most once per DB and completed session per half hour."""
+        from core.institutional_flows import reporting_day
+        if FROZEN_DEMO or os.getenv("QUANTOS_OFFLINE") == "1" or os.getenv("QUANTOS_FROZEN_DEMO") == "1":
             return
-        now = time.monotonic()
-        if (now - InstitutionalDataManager._last_sync_ts) < InstitutionalDataManager._SYNC_MIN_INTERVAL:
-            return
+        key, day, now = os.path.realpath(self.db_path), reporting_day(), time.monotonic()
+        with self._sync_lock:
+            previous = self._attempts.get(key)
+            if previous and previous[0] == day and 0 <= now - previous[1] < self._SYNC_MIN_INTERVAL:
+                return
+            self._attempts[key] = (day, now)
         if blocking:
-            self._do_sync_market()
+            self._do_sync_market(day)
         else:
-            with InstitutionalDataManager._sync_lock:
-                if not InstitutionalDataManager._is_syncing:
-                    InstitutionalDataManager._is_syncing = True
-                    t = threading.Thread(target=self._do_sync_market, daemon=True)
-                    t.start()
+            threading.Thread(target=self._do_sync_market, args=(day,), daemon=True).start()
 
-    def _do_sync_market(self):
-        """內部執行實際市場同步作業"""
-        with InstitutionalDataManager._sync_lock:
-            InstitutionalDataManager._is_syncing = True
-            try:
-                with db_session(self.db_path) as conn:
-                    cur = conn.cursor()
-                    cur.execute("SELECT MAX(trade_date) FROM institutional_daily")
-                    row = cur.fetchone()
-                    max_d = row[0] if row else None
-                    cur.execute("SELECT COUNT(DISTINCT trade_date) FROM institutional_daily")
-                    row_cnt = cur.fetchone()
-                    d_cnt = row_cnt[0] if row_cnt else 0
+    def _do_sync_market(self, day=None):
+        """Do not hold the scheduling lock during HTTP or SQLite I/O."""
+        from core.institutional_flows import has_both_boards, reporting_day
+        from core.market_data_sync import MarketDataSync
 
-                import datetime as _dt
-                now = _dt.datetime.now()
-                # 計算當前預期最新交易日 (台灣平日 15:00 盤後發布三大法人日報)
-                wd = now.weekday()
-                if wd < 5:
-                    if now.hour >= 15:
-                        target_d = now.date()
-                    else:
-                        days_back = 3 if wd == 0 else 1
-                        target_d = now.date() - _dt.timedelta(days=days_back)
-                elif wd == 5:
-                    target_d = now.date() - _dt.timedelta(days=1)
-                else:
-                    target_d = now.date() - _dt.timedelta(days=2)
-
-                target_str = target_d.strftime("%Y-%m-%d")
-
-                need_sync = False
-                if not max_d or d_cnt < 3:
-                    need_sync = True
-                elif max_d < target_str:
-                    need_sync = True
-
-                if not need_sync:
-                    InstitutionalDataManager._last_sync_ts = time.monotonic()
+        if FROZEN_DEMO or os.getenv("QUANTOS_OFFLINE") == "1" or os.getenv("QUANTOS_FROZEN_DEMO") == "1":
+            return
+        try:
+            day = reporting_day(day)
+            with db_session(self.db_path, readonly=True) as db:
+                if has_both_boards(db, day):
                     return
+            MarketDataSync(self.db_path).sync_institutional_chips(day)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            logger.warning("Institutional refresh unavailable (%s)", type(exc).__name__)
 
-                now_str = now.date().isoformat()
-                if InstitutionalDataManager._no_new_data_date == now_str:
-                    InstitutionalDataManager._last_sync_ts = time.monotonic()
-                    return  # 今日已驗證過: 交易所沒有更新的日報
-                if (time.monotonic() - InstitutionalDataManager._last_sync_ts) < InstitutionalDataManager._SYNC_MIN_INTERVAL:
-                    return  # 30 分鐘節流 (發布窗口前的正常等待期)
+    def _store_board(self, board, date_str):
+        from core.institutional_flows import publish, reporting_day
+        from core.market_data_sync import MarketDataSync
 
-                InstitutionalDataManager._last_sync_ts = time.monotonic()
-                ok_twse = self.fetch_and_store_twse()
-                ok_tpex = self.fetch_and_store_tpex()
-
-                with db_session(self.db_path) as conn:
-                    cur2 = conn.cursor()
-                    cur2.execute("SELECT MAX(trade_date) FROM institutional_daily")
-                    max_after = cur2.fetchone()[0]
-                if ok_twse and ok_tpex and (max_after or '') <= (max_d or ''):
-                    if now.hour >= 16:
-                        InstitutionalDataManager._no_new_data_date = now_str
-            except Exception:
-                pass
-            finally:
-                InstitutionalDataManager._is_syncing = False
+        try:
+            day = reporting_day(date_str)
+            source = MarketDataSync(self.db_path)
+            rows = source._fetch_twse_t86(day) if board == "TWSE" else source._fetch_tpex_institutional(day)
+            return publish(self.db_path, day, rows) > 0
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            logger.warning("%s report unavailable (%s)", board, type(exc).__name__)
+            return False
 
     def fetch_and_store_twse(self, date_str: Optional[str] = None) -> bool:
-        url = "https://www.twse.com.tw/rwd/zh/fund/T86?response=json&selectType=ALLBUT0999"
-        if date_str:
-            url += f"&date={date_str}"
-        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-        try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                data = json.loads(resp.read().decode('utf-8'))
-                if data.get('stat') != 'OK' or not data.get('data'):
-                    return False
-                
-                title = data.get('title', '')
-                import re
-                m = re.search(r'(\d+)年(\d+)月(\d+)日', title)
-                if m:
-                    roc_y, mm, dd = int(m.group(1)), int(m.group(2)), int(m.group(3))
-                    iso_date = f"{roc_y + 1911}-{mm:02d}-{dd:02d}"
-                elif date_str:
-                    iso_date = f"{date_str[:4]}-{date_str[4:6]}-{date_str[6:8]}"
-                else:
-                    iso_date = date.today().strftime("%Y-%m-%d")
+        return self._store_board("TWSE", date_str)
 
-                fld = data.get('fields', [])
-                idx_code = fld.index('證券代號') if '證券代號' in fld else 0
-                idx_foreign = next((i for i, f in enumerate(fld) if f == '外陸資買賣超股數(不含外資自營商)'), -1)
-                if idx_foreign < 0:
-                    idx_foreign = next((i for i, f in enumerate(fld) if '外陸資買賣超' in f), -1)
-                idx_trust = next((i for i, f in enumerate(fld) if f == '投信買賣超股數'), -1)
-                idx_dealer = next((i for i, f in enumerate(fld) if f == '自營商買賣超股數'), -1)
-                idx_dealer_prop = next((i for i, f in enumerate(fld) if '自營商買賣超股數(自行買賣)' in f), -1)
-                idx_dealer_hedge = next((i for i, f in enumerate(fld) if '自營商買賣超股數(避險)' in f), -1)
-                idx_total = next((i for i, f in enumerate(fld) if f == '三大法人買賣超股數'), -1)
-
-                def parse_num(v):
-                    if not v: return 0
-                    s = str(v).replace(',', '').strip()
-                    # 2026-09-30: 裸 except 會連 KeyboardInterrupt / SystemExit
-                    #   一起吞掉 —— 排程被 Ctrl-C 時這裡會把訊號吃掉並續跑。
-                    #   只擋「轉型失敗」, 讓中斷能正常往上傳。
-                    try: return int(s)
-                    except (TypeError, ValueError): return 0
-
-                records = []
-                now_ts = time.strftime("%Y-%m-%d %H:%M:%S")
-                for row in data.get('data', []):
-                    c = row[idx_code].strip()
-                    if not c or len(c) > 6: continue
-                    fn = parse_num(row[idx_foreign]) if idx_foreign >= 0 else 0
-                    tn = parse_num(row[idx_trust]) if idx_trust >= 0 else 0
-                    dn = parse_num(row[idx_dealer]) if idx_dealer >= 0 else 0
-                    dp = parse_num(row[idx_dealer_prop]) if idx_dealer_prop >= 0 else 0
-                    dh = parse_num(row[idx_dealer_hedge]) if idx_dealer_hedge >= 0 else (dn - dp)
-                    tot = parse_num(row[idx_total]) if idx_total >= 0 else (fn + tn + dn)
-                    records.append((iso_date, c, fn, tn, dn, tot, now_ts, dp, dh))
-
-                with db_session(self.db_path) as conn:
-                    conn.executemany("""
-                    INSERT OR REPLACE INTO institutional_daily
-                    (trade_date, code, foreign_net, trust_net, dealer_net, total_net, fetched_at, dealer_prop_net, dealer_hedge_net)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, records)
-                return True
-        except Exception:
-            return False
-
-    def fetch_and_store_tpex(self) -> bool:
-        url = "https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading"
-        # 2026-10-12 修復(深度審計): 舊碼停用憑證驗證 (check_hostname=False +
-        #   verify_mode=CERT_NONE) —— 餵給評分的法人籌碼可被中間人替換而不報錯。
-        #   改回系統預設「已驗證」context: 憑證有問題時寧可請求失敗並誠實降級
-        #   (外層 except → return False, 呼叫端視為未同步), 不得靜默接受未驗證資料。
-        ctx = ssl.create_default_context()
-        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-        try:
-            with urllib.request.urlopen(req, timeout=5, context=ctx) as resp:
-                data = json.loads(resp.read().decode('utf-8'))
-                if not isinstance(data, list) or len(data) == 0:
-                    return False
-                
-                d_val = data[0].get('Date', '')
-                import re
-                m = re.match(r'(\d{3})(\d{2})(\d{2})', str(d_val))
-                if m:
-                    roc_y, mm, dd = int(m.group(1)), int(m.group(2)), int(m.group(3))
-                    iso_date = f"{roc_y + 1911}-{mm:02d}-{dd:02d}"
-                else:
-                    iso_date = date.today().strftime("%Y-%m-%d")
-
-                def parse_num(v):
-                    if not v: return 0
-                    s = str(v).replace(',', '').strip()
-                    # 2026-09-30: 同上, 裸 except 會吞掉 Ctrl-C
-                    try: return int(s)
-                    except (TypeError, ValueError): return 0
-
-                records = []
-                now_ts = time.strftime("%Y-%m-%d %H:%M:%S")
-                for row in data:
-                    c = row.get('SecuritiesCompanyCode', '').strip()
-                    if not c: continue
-                    fn = parse_num(row.get('Foreign Investors include Mainland Area Investors (Foreign Dealers excluded)-Difference') or
-                                   row.get('ForeignInvestorsInclude MainlandAreaInvestors-Difference'))
-                    tn = parse_num(row.get('SecuritiesInvestmentTrustCompanies-Difference'))
-                    dn = parse_num(row.get('Dealers-Difference'))
-                    dp = parse_num(row.get('Dealer(Proprietary)-Difference') or row.get('Dealers(Proprietary)-Difference') or 0)
-                    dh = parse_num(row.get('Dealer(Hedge)-Difference') or row.get('Dealers(Hedge)-Difference') or (dn - dp))
-                    tot = parse_num(row.get('TotalDifference'))
-                    records.append((iso_date, c, fn, tn, dn, tot, now_ts, dp, dh))
-
-                with db_session(self.db_path) as conn:
-                    conn.executemany("""
-                    INSERT OR REPLACE INTO institutional_daily
-                    (trade_date, code, foreign_net, trust_net, dealer_net, total_net, fetched_at, dealer_prop_net, dealer_hedge_net)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, records)
-                return True
-        except Exception:
-            return False
+    def fetch_and_store_tpex(self, date_str: Optional[str] = None) -> bool:
+        return self._store_board("TPEX", date_str)
 
     def get_stock_institutional(self, code: str, limit: int = 60) -> Dict[str, Any]:
         """查詢單檔股票官方法人多日歷史與多維動態分析 (支援20d波段與自營避險解碼)"""

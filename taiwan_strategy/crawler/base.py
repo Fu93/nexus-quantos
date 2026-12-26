@@ -16,6 +16,7 @@
 - 與 strategy_v4_5.py 的 MIN_REQUEST_INTERVAL / MAX_RETRIES 一致
 """
 
+import os
 import time
 import random
 import logging
@@ -304,6 +305,8 @@ class BaseCrawler:
         Returns:
             requests.Response 物件，所有重試皆失敗時回傳 None
         """
+        if os.getenv("QUANTOS_OFFLINE") == "1" or os.getenv("QUANTOS_FROZEN_DEMO") == "1":
+            return None
         merged_headers = self._build_headers(headers)
 
         for attempt in range(1, self.config.max_retries + 1):
