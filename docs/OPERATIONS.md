@@ -22,6 +22,10 @@ Open [Overview](http://127.0.0.1:8501/?lang=en). Press Ctrl+C to stop. Everyone 
 
 The market overview refreshes on request. Concurrent requests share one result per server process for 15 seconds. A first request after expiry waits for the data provider. Importing the router or leaving the server idle does not poll for quotes.
 
+In a regular workspace the TWSE Market Information System (MIS) quote has its own 60-second cache. The screen shows the exchange date, which can precede today's date. The price comes from `z` and the percentage requires a valid previous close in `y`. The MIS turnover label uses `staticObj.tz` from the matching session of [the TSE summary](https://mis.twse.com.tw/stock/data/mis_ohlc_TSE.txt). It can differ from [TWSE's after-trading total](https://www.twse.com.tw/rwd/zh/afterTrading/FMTQIK?date=20261224&response=json). Timestamps and share counts never supply monetary turnover.
+
+If the index feed fails, the overview can show a dated TAIEX close. A market regime inferred from the 0050 ETF is labelled separately. The ETF price cannot supply index points. Missing quotes, percentages and exposure limits are left blank. The demo keeps the bundled closing observations and does not call MIS.
+
 ## 2. Optional preparation for repeated demos
 
 On a fresh clone, `quantos demo` runs the scanner and backtest before opening the HTTP port. You can precompute them once. Stop the running demo before switching inputs.

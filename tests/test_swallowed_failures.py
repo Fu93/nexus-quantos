@@ -97,6 +97,11 @@ class TestOverlayUnavailableIsExplicit:
 
 
 class TestLiveTaiexFailureIsVisible:
+    @pytest.fixture(autouse=True)
+    def isolate_market_inputs(self, monkeypatch):
+        monkeypatch.setattr("taiwan_strategy.facade.get_market_regime_info", lambda: ("unknown", {}))
+        monkeypatch.setattr("api.services.report_health_service.build_report_health", lambda: {})
+
     def test_failed_quote_is_unavailable_not_zero_percent(self, monkeypatch, caplog):
         from api.routers import market
 

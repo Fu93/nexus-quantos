@@ -18,8 +18,11 @@ export interface ApiEnvelope<T> {
 // ── /api/overview ──
 export interface OverviewData {
   regime: { regime: string };
-  exposure: number;
-  twse_close: number;
+  regime_symbol?: string | null;
+  exposure: number | null;
+  twse_close: number | null;
+  twse_date?: string | null;
+  twse_source?: string | null;
   // 即時報價不可用時為 null（後端不再以 0.0 假造成平盤）
   twse_change: number | null;
   twse_status?: string;
@@ -399,9 +402,11 @@ export interface FactorExposureRow {
 
 // ── /api/realtime_market ──
 export interface RealtimeMarketData {
-  index: number;
-  change_pct: number;
-  volume_100m: number;
+  index: number | null;
+  change_pct: number | null;
+  volume_100m: number | null;
+  quote_date?: string | null;
+  stale?: boolean;
 }
 
 // ── /api/task/status ──

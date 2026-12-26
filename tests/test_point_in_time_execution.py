@@ -141,9 +141,10 @@ def test_regime_proxy_cannot_see_bars_after_cutoff(monkeypatch):
     dates = pd.DataFrame({"date": ["2026-04-01", "2026-04-02"], "close": [100, 101]})
     monkeypatch.setattr(data_loader, "get_price_cached",
                         lambda code, offline: dates if code == "0050" else pd.DataFrame())
-    monkeypatch.setattr(facade, "detect_market_regime", lambda df: ("bull", list(df.date)))
+    monkeypatch.setattr(facade, "detect_market_regime", lambda df: ("bull", {"observed": list(df.date)}))
     regime, observed = facade.get_market_regime_info("2026-04-01", offline=True)
-    assert regime == "bull" and observed == ["2026-04-01"]
+    assert regime == "bull" and observed["observed"] == ["2026-04-01"]
+    assert observed["source_symbol"] == "0050" and observed["source_date"] == "2026-04-01"
     assert facade.get_market_regime_info("2026-03-31", offline=True)[0] == "caution"
 
 def test_bear_signal_cannot_open_a_long():

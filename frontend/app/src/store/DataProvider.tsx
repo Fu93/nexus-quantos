@@ -22,6 +22,7 @@ import type {
   FactorsData,
   HealthData,
   OverviewData,
+  RealtimeMarketData,
   PerformanceData,
   PipelineRun,
   ScheduleItem,
@@ -351,27 +352,25 @@ export function useTrustState(): {
   }, [data.health, data.factors, data.failedEndpoints, isEn]);
 }
 
-/** 即時大盤輪詢（60 秒），回傳 { data, loading } */
-export function useRealtimeMarket(): { data: RealtimeMarketValue | null } {
-  const [value, setValue] = useState<RealtimeMarketValue | null>(null);
+/** Undefined while the first request is pending, null after a failed request. */
+export function useRealtimeMarket(enabled = true) {
+  const [value, setValue] = useState<RealtimeMarketData | null>();
   useEffect(() => {
+    setValue(undefined);
+    if (!enabled) return;
     let mounted = true;
+    let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
-      const d = await api.realtimeMarket();
-      if (mounted && d) setValue({ index: d.index, changePct: d.change_pct, volumeBillion: d.volume_100m });
+      const next = await api.realtimeMarket().catch(() => null);
+      if (!mounted) return;
+      setValue(next);
+      timer = setTimeout(poll, 60_000);
     };
-    poll();
-    const timer = setInterval(poll, 60_000);
+    void poll();
     return () => {
       mounted = false;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
-  }, []);
-  return { data: value };
-}
-
-export interface RealtimeMarketValue {
-  index: number;
-  changePct: number;
-  volumeBillion: number;
+  }, [enabled]);
+  return { data: enabled ? value : undefined };
 }

@@ -9,6 +9,7 @@ import asyncio
 import threading
 import weakref
 import logging
+import math
 from fastapi import APIRouter
 
 logger = logging.getLogger("twquant.api.market")
@@ -31,6 +32,16 @@ def _get_overview_async_lock() -> asyncio.Lock:
     return lock
 
 
+def _number(value) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def get_live_taiex():
     """即時加權指數。失敗時回傳明確的 unavailable 狀態，不假造 0.0% 漲跌。
 
@@ -42,11 +53,13 @@ def get_live_taiex():
     try:
         from core.realtime_twse import get_realtime_index
         res = get_realtime_index(include_ohlc=False)
-        if res and res.get("index", 0) > 0:
+        price = _number(res.get("index")) if res else None
+        if price is not None and price > 0:
             return {
-                "price": float(res.get("index", 0.0)),
-                "change": float(res.get("change_pct", 0.0)),
-                "volume": float(res.get("volume_100m", 0.0)),
+                "price": price,
+                "change": _number(res.get("change_pct")),
+                "volume": _number(res.get("volume_100m")),
+                "date": res.get("quote_date"),
                 "status": "success",
             }
         logger.warning("[live_taiex] 即時指數回傳空值或非正數: %r", res)
@@ -80,14 +93,17 @@ def _frozen_taiex_snapshot_quote(as_of_date: str | None = None) -> dict:
         df = df.sort_values("date").drop_duplicates(subset=["date"], keep="last")
         if df.empty:
             return {"price": 0.0, "change": None, "volume": 0.0, "status": "FROZEN_SNAPSHOT"}
-        last_close = float(df.iloc[-1]["close"])
+        last_close = _number(df.iloc[-1]["close"])
+        if last_close is None or last_close <= 0:
+            raise ValueError("Missing TAIEX close")
         chg = None
         if len(df) >= 2:
-            prev_close = float(df.iloc[-2]["close"])
-            if prev_close > 0:
+            prev_close = _number(df.iloc[-2]["close"])
+            if prev_close is not None and prev_close > 0:
                 chg = round((last_close - prev_close) / prev_close * 100.0, 2)
         return {
             "price": round(last_close, 2),
+            "date": df.iloc[-1]["date"],
             "change": chg,
             "volume": 0.0,
             "status": "FROZEN_SNAPSHOT",
@@ -120,31 +136,37 @@ def _compute_overview():
         regime_name = "未知 (UNKNOWN)"
         info = {"current_close": None, "taiex_volume": None}
 
-    _vol = info.get("taiex_volume")
-    if _vol is not None and float(_vol) > 0:
-        volume_billion = f"{float(_vol) / 1e8:.1f}"
-    else:
-        volume_billion = "N/A"
-
     live_data = _frozen_taiex_snapshot_quote(demo_as_of) if is_demo else get_live_taiex()
-    has_live = bool(live_data.get("price") and live_data["price"] > 0)
-    twse_close = round(live_data["price"] if has_live else (info.get("current_close") or 0.0), 2)
-    # 沒有即時報價就沒有漲跌幅：舊碼填 0.0，前端顯示「+0%」。
-    twse_change = round(float(live_data["change"]), 2) if has_live and live_data.get("change") is not None else None
-    if live_data.get("volume") and live_data["volume"] > 0:
-        volume_billion = f"{live_data['volume']:.1f}"
+    is_index = info.get("source_symbol") == "TAIEX"
+    price = _number(live_data.get("price"))
+    observed = price is not None and price > 0
+    if observed:
+        source = "FROZEN_SNAPSHOT" if is_demo else "TWSE_MIS"
+        quote_date = live_data.get("date")
+    else:
+        price = _number(info.get("current_close")) if is_index and info.get("source_date") else None
+        source = "TAIEX_CLOSE" if price is not None and price > 0 else None
+        quote_date = info.get("source_date") if source else None
+    change = _number(live_data.get("change")) if observed else None
+    # The historical volume series counts shares. Only MIS supplies a monetary amount.
+    amount = _number(live_data.get("volume")) if source == "TWSE_MIS" else None
+    limit = _number(info.get("exposure_limit"))
+    sma = _number(info.get("sma200")) if is_index and info.get("source_rows", 0) >= 200 else None
 
     return {
         "status": "success",
         "data": {
             "regime": {"regime": regime_name},
-            "exposure": round(info.get("exposure_limit", 1.0) * 100, 1),
-            "twse_close": twse_close,
-            "twse_change": twse_change,
-            "twse_status": live_data.get("status", "success"),
+            "regime_symbol": info.get("source_symbol"),
+            "exposure": round(limit * 100, 1) if limit is not None and 0 <= limit <= 1 else None,
+            "twse_close": round(price, 2) if source else None,
+            "twse_change": round(change, 2) if change is not None else None,
+            "twse_date": quote_date,
+            "twse_source": source,
+            "twse_status": live_data.get("status", "success") if observed else "DATA_UNAVAILABLE",
             "twse_reason": live_data.get("reason"),
-            "sma200": round(info.get("sma200", 0), 2),
-            "volume_billion": volume_billion,
+            "sma200": round(sma, 2) if sma is not None and sma > 0 else None,
+            "volume_billion": f"{amount:.2f}" if amount is not None and amount > 0 else "N/A",
             # Persisted-report truth, shared with /api/health and the terminal
             # diagnostics. Missing/stale/partial must stay visible here.
             "data_health": data_health,

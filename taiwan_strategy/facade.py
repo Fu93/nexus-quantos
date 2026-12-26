@@ -877,7 +877,13 @@ def get_market_regime_info(as_of_date: Optional[str] = None, offline: bool = Fal
             dates = pd.to_datetime(prices["date"], errors="coerce")
             prices = prices.loc[dates <= cutoff].copy()
         if not prices.empty:
-            return detect_market_regime(prices)
+            regime, details = detect_market_regime(prices)
+            # A regime may use 0050. Its prices and averages are never TAIEX points.
+            last = pd.to_datetime(prices["date"], errors="coerce").max() if "date" in prices else None
+            return regime, {
+                **details, "source_symbol": symbol, "source_rows": len(prices),
+                "source_date": last.date().isoformat() if pd.notna(last) else None,
+            }
     return "caution", {"reason": "無法取得加權指數/0050 歷史數據"}
 
 

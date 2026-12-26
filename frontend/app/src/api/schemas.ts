@@ -24,8 +24,11 @@ const NumOrStr = z.union([z.number(), z.string()]).nullish();
 // ── /api/overview ──
 export const OverviewSchema = z.object({
   regime: z.object({ regime: z.string().nullish() }).nullish(),
+  regime_symbol: S,
   exposure: N,
   twse_close: N,
+  twse_source: S,
+  twse_date: S,
   twse_change: N,
   twse_status: S,
   twse_reason: S,
@@ -479,6 +482,8 @@ export const RealtimeMarketSchema = z.object({
   index: N,
   change_pct: N,
   volume_100m: N,
+  quote_date: S,
+  stale: B,
 }).nullish();
 
 // ── /api/task/status ──

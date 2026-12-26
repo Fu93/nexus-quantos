@@ -26,7 +26,8 @@ import ChartStudio from '../pages/ChartStudio';
 
 vi.mock('../store/DataProvider', () => {
   const mockData = {
-    overview: { regime: { regime: 'bull' }, exposure: 100, twse_close: 23500, twse_change: 1.2 },
+    overview: { regime: { regime: 'bull' }, exposure: 100, twse_close: 23500, twse_change: null,
+      twse_source: 'TAIEX_CLOSE', twse_date: '2026-12-18' },
     signals: [],
     signalsMeta: null,
     health: {
@@ -315,6 +316,7 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
   it('renders Overview, Signals MACD Radar, and ChartStudio cleanly in English (?lang=en)', async () => {
     const { container: ovContainer } = renderEn(<Overview />);
     expect(ovContainer.textContent || '').toMatch(/TAIEX BENCHMARK/i);
+    expect(ovContainer.textContent || '').toContain('Historical close · 2026-12-18');
     expect(ovContainer.textContent || '').not.toMatch(/[\u4e00-\u9fff]/);
 
     const { container: sigContainer } = renderEn(<Signals />);

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import type { EChartsOption, SeriesOption } from 'echarts';
 import { useData, useRealtimeMarket, useTrustState } from '../store/DataProvider';
 import { api } from '../api/client';
+import { marketObservation } from '../api/market';
 import type { OmsAuditJournalData } from '../api/types';
 import DemoPath from '../components/DemoPath';
 import { BacktestSummary, FlatPeriod } from '../components/DecisionReview';
@@ -48,11 +49,11 @@ function formatSideHorizon(
 }
 
 function formatVolumeBillion(val: string | number | null | undefined, t: (zh: string, en: string) => string): string {
-  if (val == null || val === '') return t('凍結盤後基準', 'EOD Benchmark');
+  if (val == null || val === '') return t('成交額未知', 'Turnover unavailable');
   const num = typeof val === 'number' ? val : Number(String(val).replace(/,/g, '').trim());
-  if (!Number.isFinite(num) || num <= 0) return t('凍結盤後基準', 'EOD Benchmark');
+  if (!Number.isFinite(num) || num <= 0) return t('成交額未知', 'Turnover unavailable');
   const billionsTwd = num / 10;
-  return t(`成交 ${Math.round(num).toLocaleString()} 億`, `NT$${billionsTwd.toFixed(1)}B Vol`);
+  return t(`成交 ${num.toLocaleString('zh-TW', { maximumFractionDigits: 2 })} 億`, `NT$${billionsTwd.toFixed(1)}B Vol`);
 }
 
 /**
@@ -63,8 +64,8 @@ function formatVolumeBillion(val: string | number | null | undefined, t: (zh: st
  */
 export default function Overview() {
   const { data } = useData();
-  const rt = useRealtimeMarket();
   const { ok, unknown, problems, demoMode } = useTrustState();
+  const rt = useRealtimeMarket(!demoMode.isDemo && !unknown);
   const navigate = useNavigate();
   const { theme } = useTheme();
   const { isEn, t } = useLocale();
@@ -86,16 +87,13 @@ export default function Overview() {
     };
   }, []);
 
-  // Frozen snapshot stays strictly locked to deterministic EOD overview data
-  const twseClose =
-    !demoMode.isDemo && rt?.data?.index != null ? rt.data.index : data.overview?.twse_close;
-  const twseChange =
-    !demoMode.isDemo && rt?.data?.changePct != null ? rt.data.changePct : data.overview?.twse_change;
-  const rawVolume =
-    !demoMode.isDemo && rt?.data?.volumeBillion != null
-      ? rt.data.volumeBillion
-      : data.overview?.volume_billion;
-  const volumeLabel = formatVolumeBillion(rawVolume, t);
+  const quote = marketObservation(data.overview, rt.data, demoMode.isDemo);
+  const { price: twseClose, change: twseChange } = quote;
+  const marketCaption = quote.source === 'TWSE_MIS'
+    ? ['MIS', quote.date, formatVolumeBillion(quote.amount, t)].filter(Boolean).join(' · ')
+    : quote.source === 'TAIEX_CLOSE'
+      ? [t('歷史收盤', 'Historical close'), quote.date].filter(Boolean).join(' · ')
+      : quote.date ?? t('指數資料不足', 'Index unavailable');
 
   const exposure = data.overview?.exposure ?? null;
   const signals = data.signals;
@@ -108,7 +106,7 @@ export default function Overview() {
       : null;
 
   const dm = data.factors?.decay_monitor;
-  const loading = !data.overview;
+  const loading = !data.overview && rt.data === undefined && !data.failedEndpoints.includes('overview');
   const latestRun = data.pipelineRuns && data.pipelineRuns.length > 0 ? data.pipelineRuns[0] : null;
   const review = demoMode.isDemo ? data.performance?.review : undefined;
   const scan = review?.sessions.at(-1);
@@ -281,7 +279,7 @@ export default function Overview() {
   const netExposure =
     exposure != null && sizeFactor != null
       ? Math.round(exposure * sizeFactor)
-      : exposure;
+      : null;
 
   const execRows = (data.execution ?? []).slice(0, 5);
   const maxAbsRet = Math.max(
@@ -330,7 +328,7 @@ export default function Overview() {
                 )}
               </div>
               <div className="hero-caption">
-                <span className="mono">{demoMode.isDemo ? latestPoint?.date : volumeLabel}</span>
+                <span className="mono">{marketCaption}</span>
                 {excessReturn != null && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -562,7 +560,7 @@ export default function Overview() {
 
           <div className="risk-equation" aria-label={t('淨曝險乘算公式', 'Net Exposure Equation')}>
             <div className="risk-eq-cell">
-              <span className="risk-eq-k">{t('環境上限', 'Regime')}</span>
+              <span className="risk-eq-k">{data.overview?.regime_symbol === '0050' ? t('0050 代理', '0050 proxy') : t('環境上限', 'Regime')}</span>
               <span className="risk-eq-v" style={{ color: exposure === 0 ? 'var(--regime-defense)' : 'var(--text-bright)' }}>
                 {exposure != null ? `${exposure}%` : '—'}
               </span>
