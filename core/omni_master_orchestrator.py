@@ -383,6 +383,7 @@ class OmniMasterOrchestrator:
                 "veto_reasons": r.veto_reasons,
                 "regime_name": r.regime_name,
                 "dimension_scores": r.dimension_scores,
+                "score_coverage": r.score_coverage,
                 "unavailable_dims": r.unavailable_dims,
                 "imputed_dims": r.imputed_dims,
                 "pit_context": r.pit_context,

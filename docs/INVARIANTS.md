@@ -180,3 +180,9 @@ The sector view still covers 1,940 of 1,990 classified members in 34 industries.
 
 - Client order replay never publishes to the trade channel. Shared-memory listeners require a stamped `TICK` (message type 1). Reject simulated, stale, non-finite, crossed or non-execution input before changing a stop, a price extreme or an entry. An explicitly marked simulation stays in channels which preserve that flag.
 - Run capital allocation once per batch. Resolve symbol aliases first and use the latest eligible trade per instrument. An earlier crossing, an offer price, repeated messages or a repeated allocation decision cannot by themselves add another position. Require reported volume pace when a positive threshold is set and measured cash, equity and gross exposure before allocating. See [paper trigger tests](../tests/test_trade_trigger_boundaries.py).
+
+### Evidence in the six-dimension research report
+
+- An omitted field and an explicit null are both unavailable. A measured zero or a negative test result can still be evidence. Daily OHLCV cannot supply normalized OFI or tick imbalance. A missing dimension has no score and zero weight. The empty `imputed_dims` field remains for compatibility.
+- `score_coverage` identifies scored dimensions, their original weight before renormalization, the minimum count and whether a composite can be computed. Without usable weights the legacy numeric total is zero and `has_score` is false. Partial scores describe only those observations. They cannot override the minimum of four dimensions or any veto.
+- Exclude failed or future inputs before scoring, including interactions and multipliers. Withhold new allocations and instrument selection when price, mandatory inputs or risk gates fail. See [evidence and exposure tests](../tests/test_omni_observations.py).

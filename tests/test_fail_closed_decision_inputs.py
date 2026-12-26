@@ -227,16 +227,16 @@ class TestReverseCashAndCarryFriction:
 
 
 class TestAbsentDimContractIsExplicit:
-    def test_absent_keys_are_imputed_and_declared(self):
+    def test_absent_keys_exclude_all_six_dimensions(self):
         rep = OmniIntelligenceCIOBrain.evaluate_omni_intelligence(
             "2330", 600.0, {}, market_regime_override="RANGE_CHOP"
         )
-        assert rep.dimension_scores["dim2_regulatory_boundary"] == 50.0
-        assert rep.dimension_scores["dim4_credit_margin_squeeze"] == 50.0
-        assert set(rep.imputed_dims) == {
-            "dim2_regulatory_boundary", "dim4_credit_margin_squeeze",
-        }
-        assert rep.unavailable_dims == []
+        assert all(v is None for v in rep.dimension_scores.values())
+        assert all(w == 0 for w in rep.dynamic_weights.values())
+        assert rep.imputed_dims == []
+        assert set(rep.unavailable_dims) == set(OmniIntelligenceCIOBrain.DIMENSION_KEYS)
+        assert rep.score_coverage["available"] == 0 and not rep.score_coverage["has_score"]
+        assert rep.target_position_pct == 0 and rep.is_hard_veto_triggered
         assert any("DATA_PROVENANCE: Dim2" in v for v in rep.key_verdicts)
         assert any("DATA_PROVENANCE: Dim4" in v for v in rep.key_verdicts)
 

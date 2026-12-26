@@ -28,7 +28,6 @@ import logging
 from pathlib import Path
 from datetime import datetime, date
 from typing import Dict, Any, List, Optional, Tuple
-import numpy as np
 
 ROOT_DIR = str(Path(__file__).resolve().parent.parent)
 if ROOT_DIR not in sys.path:
@@ -175,39 +174,14 @@ class OmniFeatureBus:
             return features, 0.0
 
         # ----------------------------------------------------------------------
-        # Dim 1: 微觀秒級流動性 (OFI, VPIN)
-        # ----------------------------------------------------------------------
-        try:
-            from core.order_flow_toxicity_engine import OrderFlowToxicityEngine
-            # 2026-10-17 (P0 決策鏈): ADV 必須由真實 20 日成交量推導；資料不足即不可用，
-            #   不得以「百萬股」之類的常數充當市場基準（會系統性扭曲 VPIN）。
-            valid_vols = [float(v) for v in volumes[-20:] if v is not None and float(v) > 0]
-            if len(valid_vols) < 20:
-                raise ValueError(f"ADV_UNAVAILABLE: 僅 {len(valid_vols)}/20 根有效成交量")
-            adv_shares = sum(valid_vols) / 20.0
-            ofi_calc = float(np.clip((closes[-1] - opens[-1]) / max(0.01, highs[-1] - lows[-1]), -1.0, 1.0)) if len(closes) > 0 and highs[-1] > lows[-1] else 0.0
-            vpin_res = OrderFlowToxicityEngine.compute_vpin_from_bars(closes=closes, volumes=volumes, adv_20_volume=adv_shares)
-            vpin_calc = float(vpin_res.vpin)
-            features["ofi_normalized"] = round(ofi_calc, 3)
-            features["vpin_toxicity"] = round(vpin_calc, 3)
-            features["vpin_buy_ratio"] = round(vpin_res.buy_ratio, 3)
-            features["vpin_sell_ratio"] = round(vpin_res.sell_ratio, 3)
-            features["vpin_flow_direction"] = vpin_res.flow_direction
-            features["is_toxicity_hazard"] = bool(vpin_res.is_toxicity_hazard)
-            features["is_toxic_sell_hazard"] = bool(vpin_res.is_toxic_sell_hazard)
-            features["is_toxic_buy_momentum"] = bool(vpin_res.is_toxic_buy_momentum)
-            _rec("micro_liquidity_engine", True)
-        except Exception as e:
-            # 不可用即 None（unknown），不再寫看起來合理的中性值。
-            features["ofi_normalized"] = None
-            features["vpin_toxicity"] = None
-            features["vpin_buy_ratio"] = None
-            features["vpin_sell_ratio"] = None
-            features["vpin_flow_direction"] = None
-            features["is_toxicity_hazard"] = None
-            features["is_toxic_sell_hazard"] = None
-            features["is_toxic_buy_momentum"] = None
-            _rec("micro_liquidity_engine", False, e)
+        # A daily OHLCV candle cannot supply order flow, execution signs
+        # or a tick-based volume clock. No latest book lookup in a replay.
+        features.update(
+            ofi_normalized=None, vpin_toxicity=None, vpin_buy_ratio=None, vpin_sell_ratio=None,
+            vpin_flow_direction=None, is_toxicity_hazard=None, is_toxic_sell_hazard=None,
+            is_toxic_buy_momentum=None, microstructure_status="NO_INTRADAY_OBSERVATIONS",
+        )
+        _rec("micro_liquidity_engine", False, ValueError("NO_INTRADAY_OBSERVATIONS"))
 
         # ----------------------------------------------------------------------
         # Dim 2: 法規與制度邊界 (DisposalStockEngine, DisposalUnfreezeDynamics)

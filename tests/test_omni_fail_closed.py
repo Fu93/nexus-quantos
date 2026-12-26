@@ -85,8 +85,10 @@ class TestBrainExcludesFailedDimensions:
     def test_failed_engine_dim_is_excluded_and_weights_renormalized(self):
         r = OmniIntelligenceCIOBrain.evaluate_omni_intelligence(
             "2330", 600.0,
-            {"_failed_engines": ["margin_chip_engine"]},
-            market_regime_override=None,
+            {"_failed_engines": ["margin_chip_engine"], "ofi_normalized": .2, "vpin_toxicity": .15,
+             "disposition_tier": 0, "mmr_status": "HEALTHY", "tdcc_whale_change_pct": .2,
+             "foreign_tx_net_oi": -150, "macd_golden_cross": False},
+            market_regime_override="RANGE_CHOP",
         )
         assert r.unavailable_dims == ["dim4_credit_margin_squeeze"]
         assert r.dynamic_weights["dim4_credit_margin_squeeze"] == 0.0
@@ -117,10 +119,11 @@ class TestBrainExcludesFailedDimensions:
         assert r.is_hard_veto_triggered is True
         assert r.target_position_pct == 0.0
 
-    def test_no_failures_keeps_all_dims_available(self):
+    def test_absent_dimensions_cannot_be_declared_healthy(self):
         r = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("2330", 600.0, {})
-        assert r.unavailable_dims == []
-        assert math.isclose(sum(r.dynamic_weights.values()), 1.0, abs_tol=1e-9)
+        assert set(r.unavailable_dims) == set(ALL_DIMS)
+        assert all(w == 0.0 for w in r.dynamic_weights.values())
+        assert r.target_position_pct == 0
 
 
 # ----------------------------------------------------------- orchestrator
@@ -561,7 +564,7 @@ class TestDisposalStockInvariants:
         assert rep.is_hard_veto_triggered is True
         assert any("二次處置" in v for v in rep.veto_reasons)
 
-    def test_unfreezing_genuine_absorption_gets_boost(self):
+    def test_unfreezing_low_pressure_is_descriptive_only(self):
         raw = {
             "disposition_tier": 1,
             "is_disposed": True,
@@ -570,7 +573,8 @@ class TestDisposalStockInvariants:
         }
         rep = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("1234", 100.0, raw_dim_data=raw)
         assert rep.dimension_scores["dim2_regulatory_boundary"] == 85.0
-        assert any("出關" in v and "真突破" in v for v in rep.key_verdicts)
+        assert any("處置即將結束" in v and "0.12" in v for v in rep.key_verdicts)
+        assert rep.target_position_pct == 0 and rep.is_hard_veto_triggered
 
     def test_unfreezing_dump_index_triggers_veto(self):
         raw = {
@@ -582,7 +586,7 @@ class TestDisposalStockInvariants:
         rep = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("1234", 100.0, raw_dim_data=raw)
         assert rep.dimension_scores["dim2_regulatory_boundary"] == 25.0
         assert rep.is_hard_veto_triggered is True
-        assert any("倒貨指數高達" in v for v in rep.veto_reasons)
+        assert any("賣壓指標 0.78" in v for v in rep.veto_reasons)
 
 
 class TestSmartMoneyDim3Invariants:
@@ -597,7 +601,7 @@ class TestSmartMoneyDim3Invariants:
         rep = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("2330", 100.0, raw_dim_data=raw)
         dim3 = rep.dimension_scores["dim3_whale_forensics"]
         assert dim3 >= 65.0
-        assert any("常勝分點" in v for v in rep.key_verdicts)
+        assert any("歷史正報酬比率為 78.5%" in v for v in rep.key_verdicts)
 
     def test_contrarian_trap_broker_penalizes_dim3(self):
         raw = {
@@ -607,7 +611,7 @@ class TestSmartMoneyDim3Invariants:
         rep = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("2330", 100.0, raw_dim_data=raw)
         dim3 = rep.dimension_scores["dim3_whale_forensics"]
         assert dim3 == 40.0
-        assert any("反指標套牢分點" in v for v in rep.key_verdicts)
+        assert any("歷史正報酬比率 28.0%" in v for v in rep.key_verdicts)
 
     def test_syndicate_pumping_by_score_or_flag(self):
         raw1 = {"is_syndicate_pumping": True}
@@ -616,8 +620,8 @@ class TestSmartMoneyDim3Invariants:
         rep2 = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("2330", 100.0, raw_dim_data=raw2)
         assert rep1.dimension_scores["dim3_whale_forensics"] >= 65.0
         assert rep2.dimension_scores["dim3_whale_forensics"] >= 65.0
-        assert any("做手集團合謀" in v for v in rep1.key_verdicts)
-        assert any("做手集團合謀" in v for v in rep2.key_verdicts)
+        assert any("多分點的買入條件" in v and "合謀" not in v for v in rep1.key_verdicts)
+        assert any("多分點的買入條件" in v and "合謀" not in v for v in rep2.key_verdicts)
 
 
 class TestDerivativesAndRecallInvariants:
@@ -628,7 +632,7 @@ class TestDerivativesAndRecallInvariants:
         rep2 = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("2330", 100.0, raw_dim_data={"cb_near_130": True})
         assert rep1.dimension_scores["dim5_derivatives_etf_flow"] == 65.0
         assert rep2.dimension_scores["dim5_derivatives_etf_flow"] == 65.0
-        assert any("可轉債逼近 130" in v for v in rep1.key_verdicts)
+        assert any("可轉債接近設定的 130%" in v for v in rep1.key_verdicts)
 
     def test_imminent_recall_and_financing_alone_cannot_establish_short_demand(self):
         raw = {
@@ -637,7 +641,8 @@ class TestDerivativesAndRecallInvariants:
             "true_squeeze_index": 60.0,
         }
         rep = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("2330", 100.0, raw_dim_data=raw)
-        assert rep.dimension_scores["dim4_credit_margin_squeeze"] == 50.0
+        assert rep.dimension_scores["dim4_credit_margin_squeeze"] is None
+        assert rep.dynamic_weights["dim4_credit_margin_squeeze"] == 0
         assert any("無法由時程推論" in v for v in rep.key_verdicts)
         assert rep.target_position_pct == 0
         assert "GEO_SQUEEZE_RESONANCE_BOOST" not in rep.resonance_boosters

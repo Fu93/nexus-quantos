@@ -135,7 +135,7 @@ class TestOmniIntelligenceCIOBrain:
         assert report.is_hard_veto_triggered is True
         assert report.strategic_action == "AVOID_HOLD"
         assert report.target_position_pct == 0.0
-        assert any("VPIN 毒性" in r for r in report.veto_reasons)
+        assert any("VPIN 風險門檻" in r and "0.45" in r for r in report.veto_reasons)
 
     def test_hard_veto_disposal_tier_2_liquidity_freeze(self):
         # 二次處置 20 分盤撮合 -> 一票否決
@@ -187,7 +187,7 @@ class TestOmniIntelligenceCIOBrain:
         )
         assert "TECHNICAL_TRIFECTA_BOOST" in report.resonance_boosters
         assert report.resonance_boosters["TECHNICAL_TRIFECTA_BOOST"] == 1.20
-        assert any("形態X拍賣X動能三位一體爆發" in v for v in report.key_verdicts)
+        assert any("形態、Spring 與 MACD" in v for v in report.key_verdicts)
 
     def test_institutional_alpha_convexity_booster(self):
         # 測試法人全景共振 (AVWAP主力成本突破 + 預期差 BIG_BEAT + 營收新高)
@@ -250,6 +250,7 @@ class TestOmniIntelligenceCIOBrain:
             "pattern_quality": 85.0,
             "pattern_confirmed": True,
             "ofi_normalized": 0.45,
+            "vpin_toxicity": 0.23,
             "volume_anchor_hold": True
         }
         report = OmniIntelligenceCIOBrain.evaluate_omni_intelligence(
@@ -259,8 +260,8 @@ class TestOmniIntelligenceCIOBrain:
         )
         assert "DARKHORSE_VOLUME_BREAKOUT_BOOST" in report.resonance_boosters
         assert report.resonance_boosters["DARKHORSE_VOLUME_BREAKOUT_BOOST"] == 1.20
-        assert any("黑馬起漲動能爆發" in v for v in report.key_verdicts)
-        assert any("成交量密集換手籌碼牆" in v for v in report.key_verdicts)
+        assert any("動能篩選評級為 S" in v for v in report.key_verdicts)
+        assert any("成交量密集區參考價" in v for v in report.key_verdicts)
 
     def test_event_calendar_and_pe_band_valuation(self):
         # 測試法說會主力提前卡位 (PRE_EVENT_DRIFT) 與 PE 河流圖低估帶
@@ -276,9 +277,9 @@ class TestOmniIntelligenceCIOBrain:
             raw_dim_data=raw_data
         )
         assert report.dimension_scores["dim6_fundamental_auction"] >= 75.0
-        assert any("法說會重大事件日曆窗口" in v for v in report.key_verdicts)
-        assert any("歷史本益比河流圖低估帶" in v for v in report.key_verdicts)
-        assert any("高股息買盤強力護城河" in v for v in report.key_verdicts)
+        assert any("法說會前觀察期" in v for v in report.key_verdicts)
+        assert any("本益比落在歷史第 18 百分位" in v for v in report.key_verdicts)
+        assert any("現金殖利率為 6.8%" in v for v in report.key_verdicts)
 
     def test_taifex_macro_oi_suppression(self):
         # 測試外資期交所大額淨空單超過 35,000 口時的 Dim 5 壓制

@@ -644,7 +644,7 @@ class TerminalChipService:
           - 引擎失敗 → 特徵寫 None 並記入 _failed_engines，大腦據此把該維度排除加權，
             不再以 50 分中性值參與 PSS（舊碼在此端點另寫一套 except: pass 預設值，
             繞過了 OmniIntelligenceCIOBrain.resolve_unavailable_dims）。
-          - OFI/VPIN 由 OrderFlowToxicityEngine 以真實 K 棒計算，不用 OHLCV 公式捏造。
+          - 日線缺少逐筆成交與連續委託簿。OFI、VPIN 留空，微觀維度不計分。
           - 處置、融資、集保、分點勝率、可轉債、期交所等引擎的缺值一律 None，
             不以 0 / "NEUTRAL" / "IN_LINE" 冒充真實輸入。
         """
@@ -688,6 +688,7 @@ class TerminalChipService:
             "regime_name": report.regime_name,
             "risk_multiplier": report.risk_multiplier,
             "dimension_scores": report.dimension_scores,
+            "score_coverage": report.score_coverage,
             "orthogonal_alphas": report.orthogonal_alphas,
             "dynamic_weights": report.dynamic_weights,
             "perfect_storm_score": report.perfect_storm_score,
