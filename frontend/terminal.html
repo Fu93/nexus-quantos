@@ -10485,14 +10485,21 @@
       }, { global: true });
     }
 
+    let auditRequest = 0;
     async function loadTerminalAuditJournal() {
+      const request = ++auditRequest;
       const badgeEl = document.getElementById("emsAuditBadge");
       const metaEl = document.getElementById("emsAuditMeta");
+      if (badgeEl) {
+        badgeEl.style.color = "#94a3b8";
+        badgeEl.textContent = ticketText("正在核對委託紀錄", "Checking order journal");
+      }
+      if (metaEl) metaEl.textContent = "";
       try {
-        const res = await fetch("/api/terminal/oms/audit_journal?limit=10");
-        const body = await res.json();
+        const body = await panelJson("/api/terminal/oms/audit_journal?limit=10");
+        if (request !== auditRequest) return;
         const d = body && body.data ? body.data : null;
-        if (!res.ok || !d || typeof d.chain_valid !== "boolean") throw new Error("AUDIT_UNAVAILABLE");
+        if (!d || typeof d.chain_valid !== "boolean") throw new Error("AUDIT_UNAVAILABLE");
         if (badgeEl) {
           badgeEl.style.color = d.chain_valid ? "#4ade80" : "#ef4444";
           badgeEl.textContent = `${d.chain_valid ? "CHAIN_VALID" : "TAMPER_DETECTED"} · ${d.verdict || ""}`;
@@ -10502,6 +10509,7 @@
           metaEl.textContent = `Head: ${head}... | Fills: ${d.fills || 0} / Rej: ${d.rejections || 0} / Total: ${d.total_events || 0}`;
         }
       } catch (_) {
+        if (request !== auditRequest) return;
         if (badgeEl) {
           badgeEl.style.color = "#f59e0b";
           badgeEl.textContent = "AUDIT_UNAVAILABLE";
