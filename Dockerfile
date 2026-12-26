@@ -51,6 +51,7 @@ FROM python:3.12-slim-bookworm AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     TZ=Asia/Taipei \
+    QUANTOS_STRATEGY_DB_PATH=/app/data/strategy.db \
     PATH="/opt/venv/bin:$PATH"
 
 WORKDIR /app

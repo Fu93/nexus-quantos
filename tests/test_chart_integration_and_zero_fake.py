@@ -267,12 +267,13 @@ def test_tdcc_intraweek_estimate_uses_lots_unit_and_never_double_counts_stale_ro
 
 
 def test_frontend_lockfile_matches_nexus_quantos_brand_and_version():
-    """P1 #1: frontend/app/package-lock.json must match package.json name & version."""
+    """P1 #1: frontend/app/package-lock.json must match package.json name & APP_VERSION."""
     import json
+    from api.middleware.security import APP_VERSION
 
     pkg = json.loads((REPO_ROOT / "frontend" / "app" / "package.json").read_text(encoding="utf-8"))
     lock = json.loads((REPO_ROOT / "frontend" / "app" / "package-lock.json").read_text(encoding="utf-8"))
     assert lock["name"] == pkg["name"] == "nexus-quantos-command-center"
-    assert lock["version"] == pkg["version"] == "2.0.0"
+    assert lock["version"] == pkg["version"] == APP_VERSION
 
 

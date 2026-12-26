@@ -10,6 +10,7 @@ import re
 import json
 import time
 import asyncio
+import importlib.util
 import logging
 import subprocess
 import threading
@@ -275,9 +276,12 @@ async def get_health():
         ml_status = "Unavailable (probe failed)"
 
     try:
-        import FinMind
-        finmind_status = "Installed"
-    except ImportError:
+        finmind_status = (
+            "Installed"
+            if importlib.util.find_spec("FinMind") is not None
+            else "Not installed (Using CSV fallback)"
+        )
+    except Exception:
         finmind_status = "Not installed (Using CSV fallback)"
 
     db_ok = len(await asyncio.to_thread(db_query, "SELECT 1")) > 0

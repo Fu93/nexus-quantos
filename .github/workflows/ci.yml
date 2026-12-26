@@ -264,9 +264,13 @@ jobs:
               UNAUTH_CODE=$(docker exec quantos_smoke curl -s -o /dev/null -w "%{http_code}" http://localhost:8501/api/health)
               AUTH_CODE=$(docker exec quantos_smoke curl -s -o /dev/null -w "%{http_code}" -H "X-API-Token: ci-smoke-token" http://localhost:8501/api/health)
               echo "Container /api/health -> unauth=$UNAUTH_CODE auth=$AUTH_CODE"
+              if [ "$UNAUTH_CODE" != "401" ] || [ "$AUTH_CODE" != "200" ]; then
+                docker exec quantos_smoke curl -s -H "X-API-Token: ci-smoke-token" http://localhost:8501/api/health || true
+                docker logs quantos_smoke || true
+                docker stop quantos_smoke || true
+                exit 1
+              fi
               docker stop quantos_smoke
-              test "$UNAUTH_CODE" = "401"
-              test "$AUTH_CODE" = "200"
               exit 0
             fi
             sleep 2
