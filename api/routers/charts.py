@@ -9,9 +9,9 @@ import asyncio
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Annotated, Optional
 
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Query
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
@@ -22,7 +22,6 @@ from api.dependencies import (
     get_task_manager,
 )
 from api.middleware.security import sanitize_error_detail
-from core.db_helper import db_session
 from api.services.terminal_symbol_guard import (
     require_supplied_symbol,
     require_terminal_symbol_from_path,
@@ -305,72 +304,40 @@ def post_calc_avwap_route(req: AvwapRequest):
 
 
 @router.get("/api/terminal/footprint/{code}")
-def get_terminal_footprint_route(code: str, bars: int = 15, imbalance_ratio: float = 3.0):
-    """
-    [T-Terminal <FP>]
-    機構級訂單流足跡圖 (Order Flow Footprint)、POC 控制點與 Bid x Ask 價位撮合失衡
-    """
+def get_terminal_footprint_route(
+    code: str,
+    bars: Annotated[int, Query(ge=1, le=60)] = 15,
+    imbalance_ratio: Annotated[float, Query(gt=0, allow_inf_nan=False, deprecated=True)] = 3.0,
+):
+    """Daily ranges, close locations and estimated volume. No bid/ask attribution."""
+    from core.chart_observations import daily_chart_window
+    from core.footprint_engine import FootprintClusterEngine
+
+    target = code.strip().upper().removesuffix(".TWO").removesuffix(".TW")
     try:
-        from core.chart_data_service import ChartDataService
-        from core.footprint_engine import FootprintClusterEngine
-
-        clean_code = code.replace('.TWO', '').replace('.TW', '').strip()
-        chart_data = ChartDataService.get_symbol_chart_data(clean_code, days=45, include_plan=False)
-        candles = []
-        if chart_data and "daily" in chart_data and "candles" in chart_data["daily"]:
-            candles = chart_data["daily"]["candles"]
-
-        if not candles:
-            db_path = REPO_ROOT / "data" / "institutional.db"
-            if db_path.exists():
-                with db_session(db_path) as conn:
-                    rows = conn.execute(
-                        "SELECT date, open, high, low, close, volume FROM daily_quotes "
-                        "WHERE code = ? ORDER BY date ASC",
-                        (clean_code,)
-                    ).fetchall()
-                    if rows:
-                        candles = [
-                            {"time": str(r[0]), "open": float(r[1]), "high": float(r[2]),
-                             "low": float(r[3]), "close": float(r[4]), "volume": int(r[5])}
-                            for r in rows[-bars:]
-                        ]
-
-        if not candles:
-            return JSONResponse(status_code=404, content={
-                "status": "error",
-                "message": f"無標的 {clean_code} 之行情數據",
-                "code": clean_code,
-                "footprint_bars": []
-            })
-
-        engine = FootprintClusterEngine(imbalance_ratio=imbalance_ratio)
-        res = engine.generate_footprint_series(clean_code, candles, num_bars=bars)
-        return JSONResponse(content=res)
-    except Exception as e:
-        logger.error(f"[api/terminal/footprint] 足跡圖計算失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/charts", e))
+        candles = daily_chart_window(target, bars)
+    except (ValueError, TypeError, OverflowError, AttributeError):
+        return JSONResponse(content={
+            "status": "DATA_UNAVAILABLE", "reason": "INVALID_TRADED_BARS", "code": target,
+            "synthetic": True, "order_flow_available": False, "footprint_bars": [],
+        })
+    engine = FootprintClusterEngine(imbalance_ratio=imbalance_ratio)
+    return JSONResponse(content=engine.generate_footprint_series(target, candles, num_bars=bars))
 
 
 @router.get("/api/terminal/liquidity_heatmap/{code}")
-def get_terminal_liquidity_heatmap_route(code: str, time_steps: int = 50, price_range_pct: float = 0.03):
-    """
-    [T-Terminal <HEATMAP>]
-    查詢機構級限價委託簿流動性深度熱圖 (Bookmap 規格) 與大額主力掛單長城
-    """
-    try:
-        from core.liquidity_heatmap_engine import LiquidityHeatmapEngine
-        clean_code = code.replace(".TWO", "").replace(".TW", "").strip()
-        engine = LiquidityHeatmapEngine()
-        data = engine.generate_liquidity_heatmap(
-            symbol=clean_code,
-            time_steps=time_steps,
-            price_range_pct=price_range_pct
-        )
-        return JSONResponse(content={"status": "success", "data": data})
-    except Exception as e:
-        logger.error(f"[api/terminal/liquidity_heatmap] 熱圖生成失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/charts", e))
+def get_terminal_liquidity_heatmap_route(
+    code: str,
+    time_steps: Annotated[int, Query(ge=1, le=500)] = 50,
+    price_range_pct: Annotated[Optional[float], Query(gt=0, lt=1)] = None,
+):
+    """Estimated volume by day and price. The optional band is a fraction of the last close."""
+    from core.liquidity_heatmap_engine import LiquidityHeatmapEngine
+
+    data = LiquidityHeatmapEngine().generate_liquidity_heatmap(code, time_steps, price_range_pct)
+    if data["status"] != "success":
+        return JSONResponse(content=data)
+    return JSONResponse(content={"status": "success", "data": data})
 
 
 @router.get("/api/terminal/orderflow/{code}")

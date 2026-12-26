@@ -7,6 +7,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="stylesheet" href="/static/shared.css">
   <script src="/static/terminal_locale.js"></script>
+  <script src="/static/terminal_volume.js"></script>
   <script src="/static/terminal_fdc3.js"></script>
   <script>
     (function initQuantosApiAuth() {
@@ -782,6 +783,57 @@
     }
 
     /* Charts */
+    #tile1[data-volume] .tile-content { display:flex; flex-direction:column; min-height:0; }
+    #tile1[data-volume] .chart-sub-toolbar, #tile1 #quantChartCanvas[hidden] { display:none; }
+    #tile1[data-volume] :is(#chartContainer,#heatmapContainer) { height:auto; min-height:240px; flex:1; }
+    .volume-pane:not([hidden]) {
+      height:100%; position:relative; display:flex; flex-direction:column; gap:5px;
+      color:#dce7f5; font:12px/1.4 Consolas,monospace; min-width:0;
+    }
+    .vp-heading, .vp-key { display:flex; gap:10px; align-items:center; justify-content:space-between; }
+    .vp-heading strong { color:#f0f5ff; font-size:12px; }
+    .vp-heading button { flex:none; color:#9bdeff; font-size:11px; min-height:24px; }
+    .vp-readout {
+      display:flex; align-items:center; flex-wrap:wrap; gap:2px 12px;
+      background:#0f1b2c; border-left:2px solid #ffb000; padding:5px 8px;
+      font-size:11px; color:#c8d9ef;
+    }
+    .vp-readout strong { color:#ffc34d; }
+    .vp-cell-value { color:#a5f3fc; font-weight:bold; }
+    .vp-note { margin:0; font:11px/1.45 system-ui,sans-serif; color:#a0b4ce; }
+    .vp-list { flex:1 0 130px; overflow:auto; min-height:0; }
+    .vp-day {
+      display:grid; grid-template-columns:51px minmax(46px,1fr) minmax(63px,16%) minmax(90px,18%);
+      gap:9px; padding:0 8px; text-align:right; align-items:center;
+      border:0; background:transparent; color:#dae5f2; width:100%; font:inherit;
+      text-decoration:none; white-space:nowrap; box-sizing:border-box;
+    }
+    .vp-day > :first-child { text-align:left; }
+    .vp-day > :nth-child(2) { text-align:center; }
+    .vp-labels { color:#93abc9; font-size:10.5px; }
+    button.vp-day { min-height:25px; height:10%; cursor:pointer; border-top:1px solid #142139; }
+    button.vp-day:hover { background:#101e31; }
+    button.vp-day[aria-pressed="true"] { color:#ffca58; background:#162336; box-shadow:inset 2px 0 #ffb000; }
+    button.vp-day:focus-visible, #heatmapCanvas:focus-visible { outline:2px solid #ffbf4a; outline-offset:-2px; }
+    .vp-axis { width:100%; height:2px; position:relative; background:#19283d; }
+    .vp-extent, .vp-close { display:block; position:absolute; border-radius:4px; }
+    .vp-extent { height:5px; top:-2px; background:#2587ad; }
+    .vp-close { height:8px; width:8px; margin-left:-4px; top:-3px; background:#d4f2ff; box-shadow:0 0 0 1px #0e2232; }
+    .vp-day[aria-pressed="true"] .vp-close { background:#ffbd36; }
+    .vp-qty { background:linear-gradient(90deg,#185b6d7a var(--size),transparent var(--size)); padding:2px; }
+    .vp-plot { flex:1 0 134px; position:relative; min-height:0; }
+    #heatmapCanvas { position:absolute; inset:0; display:block; width:100%; height:100%; cursor:crosshair; }
+    .vp-key { font-size:10px; color:#a5c1de; gap:6px; }
+    .vp-key i { flex:1; height:6px; background:linear-gradient(90deg,#081221,#13537c,#1ba6b1,#a0dcb2,#ffc950); }
+    @media(max-width: 760px) {
+      .vp-heading button { min-height:30px; }
+      .vp-heading strong, .vp-note { font-size:11px; }
+      .vp-readout { font-size:12px; gap:3px 9px; }
+      .vp-day { grid-template-columns:39px minmax(43px,1fr) 56px 82px; font-size:11px; gap:6px; padding:0 4px; }
+      .vp-day.vp-labels { font-size:10px; white-space:normal; }
+      .vp-list { flex-basis:175px; }
+      button.vp-day { min-height:34px; }
+    }
     #chartContainer {
       width: 100%;
       height: calc(100% - 28px);
@@ -1616,8 +1668,8 @@
           <button class="btn-tab active" id="btnTabCandle" onclick="switchTile1Mode('CANDLE')">CANDLE</button>
           <button class="btn-tab" id="btnTabAvwapYtd" onclick="switchTile1Mode('AVWAP_YTD')">AVWAP YTD</button>
           <button class="btn-tab" id="btnTabAvwapEarn" onclick="switchTile1Mode('AVWAP_EARN')" title="法定申報期限起算，非公告日">AVWAP 申報期限</button>
-          <button class="btn-tab" id="btnTabFootprint" onclick="switchTile1Mode('FOOTPRINT')">FOOTPRINT</button>
-          <button class="btn-tab" id="btnTabHeatmap" onclick="switchTile1Mode('HEATMAP')">HEATMAP</button>
+          <button class="btn-tab" id="btnTabFootprint" onclick="switchTile1Mode('FOOTPRINT')">日線價量</button>
+          <button class="btn-tab" id="btnTabHeatmap" onclick="switchTile1Mode('HEATMAP')">分價熱圖</button>
           <button class="btn-tab" id="btnTabGrid" onclick="switchTile1Mode('GRID')">2x2 GRID</button>
           <button class="btn-tab" id="btnTabChart2k" onclick="switchTile1Mode('CHART2K')" style="border-color:var(--amber-terminal); color:var(--amber-terminal); font-weight:700;" title="InstitutionalChartEngine 2K PNG &amp; Interactive HTML5">2K 生圖</button>
         </div>
@@ -1652,21 +1704,10 @@
         </div>
         <div id="chartContainer">
           <canvas id="quantChartCanvas" style="width:100%; height:100%;"></canvas>
+          <div id="footprintView" class="volume-pane" hidden></div>
         </div>
-        <!-- Liquidity Heatmap Container -->
-        <div id="heatmapContainer" style="display:none; width:100%; height:calc(100% - 35px); position:relative;">
-          <div style="display:flex; justify-content:space-between; align-items:center; padding:4px 8px; font-size:10px; background:#111726; border-bottom:1px solid #1e293b;">
-            <div style="display:flex; gap:12px; align-items:center;">
-              <span class="tag-foreign" id="heatEngineBadge">DAILY VOLUME-AT-PRICE PROFILE (日線量價剖面 · 非 L2 掛單)</span>
-              <span style="color:var(--text-muted);">HVN RESISTANCE: <strong id="heatWhaleRes" style="color:var(--tw-bull-red);">--</strong></span>
-              <span style="color:var(--text-muted);">HVN SUPPORT: <strong id="heatWhaleSup" style="color:var(--tw-bear-green);">--</strong></span>
-            </div>
-            <div style="color:var(--amber-terminal); font-weight:700;">
-              CVD: <span id="heatCvdVal">--</span> LOTS
-            </div>
-          </div>
-          <canvas id="heatmapCanvas" style="width:100%; height:calc(100% - 28px); cursor:crosshair;"></canvas>
-          <div id="heatmapTooltip" style="display:none; position:absolute; pointer-events:none; background:rgba(8, 12, 20, 0.95); border:1px solid var(--amber-terminal); padding:4px 8px; font-size:10px; font-family:Consolas, monospace; color:#fff; z-index:30; border-radius:2px; box-shadow:0 4px 12px rgba(0,0,0,0.7); white-space:nowrap;"></div>
+        <div id="heatmapContainer" style="display:none;position:relative;">
+          <div id="heatmapView" class="volume-pane"></div>
         </div>
 
         <!-- 2x2 Multi-Chart Sync Grid Container -->
@@ -3782,8 +3823,8 @@
           </tr>
           <tr>
             <td style="color:var(--amber-terminal); font-weight:700;">&lt;代碼&gt; FP</td>
-            <td>載入微觀訂單流足跡集群 (Footprint POC、委買賣對角失衡 3x、Delta)</td>
-            <td>Tile 1: Footprint</td>
+            <td>逐日查看價格區間、收盤位置與成交股數</td>
+            <td>Tile 1: Daily volume</td>
           </tr>
           <tr>
             <td style="color:var(--amber-terminal); font-weight:700;">&lt;代碼&gt; CHIP</td>
@@ -3872,7 +3913,7 @@
           </tr>
           <tr>
             <td style="color:var(--amber-terminal); font-weight:700;">HEAT / HEATMAP / &lt;代碼&gt; HEAT</td>
-            <td>開啟 Bookmap 深度流動性熱圖、巨鯨掛單防線與 CVD 累積量差</td>
+            <td>依每日高低價範圍估算分價量，點選格子核對日期與數量</td>
             <td>Tile 1: Heatmap</td>
           </tr>
           <tr>
@@ -6804,7 +6845,7 @@
     const PANEL_VIEWS = {
       chart: "chartContainer",
       heatmap: "heatmapContainer",
-      footprint: "chartContainer",
+      footprint: "footprintView",
       grid: "gridContainer",
       whales: "panelWhalesView",
       chip: "panelChipView",
@@ -6874,7 +6915,6 @@
       chart: ["chartQuotePrice", "chartQuoteChange", "chartQuoteVol"],
       map: ["breadthAdrVal", "breadthRegimeTag", "breadthRiskMul", "totalAdvCount", "totalDecCount", "twseAdvRatio",
             "tpexAdvRatio", "limitUpCount", "limitDownCount", "tsmcChgVal", "tsmcCamoTag", "tsmcCamoStatusText", "breadthNarrativeBanner", "sectorScope"],
-      heatmap: ["heatEngineBadge", "heatWhaleRes", "heatWhaleSup", "heatCvdVal"],
       whales: ["whalesVerdictBanner", "whalesSignalPills", "whalesInstitutionalNet", "whalesCoverage",
         "whalesTdccRatio", "whalesTdccDate", "whalesRetailRatio", "whales1wDiff", "whalesMmrPct",
         "whalesMmrStatus", "whalesWinnerRatio", "whalesDecayedCost", "whalesNetLots", "whalesRange",
@@ -6916,6 +6956,9 @@
         ["breadthBarAdv", "breadthBarDec"].forEach(id => { document.getElementById(id).style.width = "0%"; });
       }
       if (panel === "cost") document.getElementById("costDistribution")?.replaceChildren();
+      if (panel === "heatmap" || panel === "footprint") {
+        window.QuantosVolume?.clear(document.getElementById(panel + "View"));
+      }
       if (panel === "disp") dispAverageLots = null;
       if (panel === "tdcc" && typeof resetTdcc === "function") resetTdcc();
       if (panel === "margin" && typeof resetMarginScenario === "function") resetMarginScenario();
@@ -6998,8 +7041,7 @@
       const stale = () => seq !== panelLoadSeq[panel] || (!opts.global && sym !== currentSymbol)
         || (view && view.getAttribute("data-panel-request") !== key);
       if (view) {
-        // The canvas and footprint share a view. A hidden request cannot
-        // finish after a later tab switch and repaint the shared surface.
+        // Keep the request tied to this panel across navigation and symbol changes.
         view.setAttribute("data-panel-request", key);
         if (view.getAttribute("data-panel-symbol") !== sym) {
           view.setAttribute("data-loading-symbol", sym);
@@ -9245,7 +9287,6 @@
 
     // Tile 1 Modes & Footprint Rendering
     let currentTile1Mode = "CANDLE";
-    let currentFootprintData = null;
     let chart2kState = {
       track: "PNG",
       dark: true,
@@ -9488,6 +9529,9 @@
       if (compactDesk.matches) selectDeskTile("tile1");
       currentTile1Mode = mode;
       document.getElementById("tile1").toggleAttribute("data-candles", isCandleView());
+      document.getElementById("tile1").toggleAttribute("data-volume", ["FOOTPRINT", "HEATMAP"].includes(mode));
+      document.getElementById("quantChartCanvas").hidden = mode === "FOOTPRINT";
+      document.getElementById("footprintView").hidden = mode !== "FOOTPRINT";
       resetAnchor();
       document.getElementById("avwapControls").hidden = !isCandleView();
       document.getElementById("btnCustomAnchor").classList.toggle("active", mode === "AVWAP_DATE");
@@ -9528,10 +9572,10 @@
 
       if (mode === "FOOTPRINT") {
         loadFootprintData(currentSymbol);
-        updateBreadcrumb(currentSymbol, "FP", deskText("CANDLE-DERIVED VOLUME CLUSTER (DAILY OHLCV · 非逐筆 L2)"));
+        updateBreadcrumb(currentSymbol, "FP", ticketText("每日成交與價格區間", "Daily trading range and volume"));
       } else if (mode === "HEATMAP") {
         loadLiquidityHeatmap(currentSymbol);
-        updateBreadcrumb(currentSymbol, "HEATMAP", "DAILY VOLUME-AT-PRICE PROFILE (HVN/LVN MATRIX)");
+        updateBreadcrumb(currentSymbol, "HEATMAP", ticketText("日線分價量估計", "Estimated daily volume at price"));
       } else if (mode === "GRID") {
         loadGridCharts();
         updateBreadcrumb(currentSymbol, "GRID", "2x2 MULTI-CHART COMPARISON MATRIX");
@@ -9556,289 +9600,9 @@
 
     async function loadLiquidityHeatmap(symbol) {
       const sym = sanitizeSymbol(symbol || currentSymbol);
-      await loadSymbolPanel("heatmap", sym, () => panelJson(`/api/terminal/liquidity_heatmap/${sym}`), (resJson) => {
-        const data = resJson.data || resJson;
-        renderLiquidityHeatmapChart(data);
+      await loadSymbolPanel("heatmap", sym, () => panelJson(`/api/terminal/liquidity_heatmap/${sym}`), (payload) => {
+        window.QuantosVolume.heatmap(document.getElementById("heatmapView"), payload.data, sym, ticketText);
       });
-    }
-
-    function renderLiquidityHeatmapChart(heatmapData) {
-      if (!heatmapData) return;
-      const data = heatmapData.data || heatmapData;
-      const canvas = document.getElementById("heatmapCanvas");
-      if (!canvas) return;
-      const ctx = canvas.getContext("2d");
-      const dpr = window.devicePixelRatio || 1;
-      const rect = canvas.getBoundingClientRect();
-      const parent = canvas.parentElement;
-      const width = Math.max(300, Math.floor(rect.width || (parent ? parent.clientWidth : 0) || 750));
-      const height = Math.max(200, Math.floor(rect.height || (parent ? parent.clientHeight : 0) || 380));
-      canvas.width = width * dpr;
-      canvas.height = height * dpr;
-      ctx.scale(dpr, dpr);
-      ctx.clearRect(0, 0, width, height);
-
-      const priceBins = data.price_grid || data.price_bins || [];
-      const timestamps = data.timestamps || [];
-      const matrix = data.intensity_matrix || data.depth_matrix || [];
-      const whaleOrders = data.liquidity_walls || data.whale_orders || [];
-      const cvdSeries = data.cvd_series || [];
-      const currP = data.base_price || data.current_price || (priceBins.length > 0 ? priceBins[Math.floor(priceBins.length / 2)] : 100);
-
-      let topAskWall = null;
-      let topBidWall = null;
-      whaleOrders.forEach(w => {
-        const oType = w.type || w.order_type || "";
-        const lots = w.estimated_lots !== undefined ? w.estimated_lots : (w.total_lots || 0);
-        if (oType.includes("RESISTANCE") || oType.includes("ASK")) {
-          if (!topAskWall || lots > (topAskWall.lots || 0)) topAskWall = { price: w.price, lots };
-        } else if (oType.includes("SUPPORT") || oType.includes("BID")) {
-          if (!topBidWall || lots > (topBidWall.lots || 0)) topBidWall = { price: w.price, lots };
-        }
-      });
-      const resElem = document.getElementById("heatWhaleRes");
-      if (resElem) {
-        resElem.textContent = topAskWall ? `${topAskWall.price} (${Math.round(topAskWall.lots).toLocaleString()} LOTS)` : "--";
-      }
-      const supElem = document.getElementById("heatWhaleSup");
-      if (supElem) {
-        supElem.textContent = topBidWall ? `${topBidWall.price} (${Math.round(topBidWall.lots).toLocaleString()} LOTS)` : "--";
-      }
-      const cvdElem = document.getElementById("heatCvdVal");
-      if (cvdElem && cvdSeries.length > 0) {
-        const lastCvdRaw = cvdSeries[cvdSeries.length - 1];
-        const lastCvd = (typeof lastCvdRaw === 'object' && lastCvdRaw !== null) ? (lastCvdRaw.cvd_lots || 0) : Number(lastCvdRaw || 0);
-        cvdElem.textContent = (lastCvd >= 0 ? "+" : "") + Math.round(lastCvd).toLocaleString();
-        cvdElem.style.color = lastCvd >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
-      }
-
-      if (priceBins.length === 0 || timestamps.length === 0 || matrix.length === 0) {
-        ctx.fillStyle = "#64748b";
-        ctx.font = "12px Consolas, monospace";
-        ctx.textAlign = "center";
-        ctx.fillText(deskText("無深度熱圖數據 (NO LIQUIDITY HEATMAP DATA)"), width / 2, height / 2);
-        return;
-      }
-
-      const priceAxisWidth = 65;
-      const cvdHeight = 45;
-      const plotW = width - priceAxisWidth;
-      const plotH = height - cvdHeight - 20;
-
-      const numRows = priceBins.length;
-      const numCols = timestamps.length;
-      const cellW = plotW / numCols;
-      const cellH = plotH / numRows;
-
-      let maxDepth = 1.0;
-      for (let r = 0; r < numRows; r++) {
-        for (let c = 0; c < numCols; c++) {
-          if (matrix[r] && matrix[r][c] > maxDepth) {
-            maxDepth = matrix[r][c];
-          }
-        }
-      }
-
-      for (let r = 0; r < numRows; r++) {
-        const y = plotH - (r + 1) * cellH;
-        for (let c = 0; c < numCols; c++) {
-          const x = c * cellW;
-          const val = (matrix[r] && matrix[r][c]) ? matrix[r][c] : 0;
-          const norm = Math.min(1.0, val / maxDepth);
-
-          let rC = 11, gC = 17, bC = 32;
-          if (norm > 0.05) {
-            if (norm < 0.25) {
-              const t = (norm - 0.05) / 0.20;
-              rC = Math.round(11 + t * (0 - 11));
-              gC = Math.round(17 + t * (150 - 17));
-              bC = Math.round(32 + t * (255 - 32));
-            } else if (norm < 0.55) {
-              const t = (norm - 0.25) / 0.30;
-              rC = Math.round(0 + t * (255 - 0));
-              gC = Math.round(150 + t * (200 - 150));
-              bC = Math.round(255 + t * (0 - 255));
-            } else if (norm < 0.80) {
-              const t = (norm - 0.55) / 0.25;
-              rC = 255;
-              gC = Math.round(200 + t * (100 - 200));
-              bC = 0;
-            } else {
-              const t = (norm - 0.80) / 0.20;
-              rC = 255;
-              gC = Math.round(100 - t * 60);
-              bC = Math.round(t * 50);
-            }
-          }
-          ctx.fillStyle = `rgb(${rC}, ${gC}, ${bC})`;
-          ctx.fillRect(x, y, cellW + 0.5, cellH + 0.5);
-        }
-      }
-
-      whaleOrders.forEach(w => {
-        const p = w.price;
-        const minP = priceBins[0];
-        const maxP = priceBins[priceBins.length - 1];
-        if (p >= minP && p <= maxP) {
-          const ratio = (p - minP) / (maxP - minP);
-          const y = plotH - ratio * plotH;
-          const oType = w.type || w.order_type || "";
-          const isAsk = oType.includes("RESISTANCE") || oType.includes("ASK");
-          ctx.strokeStyle = isAsk ? "#ff3b30" : "#00e676";
-          ctx.lineWidth = 1.5;
-          ctx.setLineDash([4, 3]);
-          ctx.beginPath();
-          ctx.moveTo(0, y);
-          ctx.lineTo(plotW, y);
-          ctx.stroke();
-          ctx.setLineDash([]);
-
-          ctx.fillStyle = isAsk ? "rgba(255, 59, 48, 0.85)" : "rgba(0, 230, 118, 0.85)";
-          ctx.fillRect(plotW - 130, y - 8, 125, 14);
-          ctx.fillStyle = isAsk ? "#fff" : "#000";
-          ctx.font = "bold 9px Consolas, monospace";
-          ctx.textAlign = "center";
-          const lots = w.estimated_lots !== undefined ? w.estimated_lots : (w.total_lots || 0);
-          ctx.fillText(`${isAsk ? 'RES WALL' : 'SUP WALL'} ${p} (${Math.round(lots).toLocaleString()}L)`, plotW - 67, y + 3);
-        }
-      });
-
-      const minP = priceBins[0];
-      const maxP = priceBins[priceBins.length - 1];
-      if (currP >= minP && currP <= maxP) {
-        const pRatio = (currP - minP) / (maxP - minP);
-        const currY = plotH - pRatio * plotH;
-        ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = 1.2;
-        ctx.setLineDash([2, 2]);
-        ctx.beginPath();
-        ctx.moveTo(0, currY);
-        ctx.lineTo(plotW, currY);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        ctx.fillStyle = "#ffb000";
-        ctx.fillRect(plotW + 2, currY - 8, priceAxisWidth - 4, 15);
-        ctx.fillStyle = "#000000";
-        ctx.font = "bold 10px Consolas, monospace";
-        ctx.textAlign = "left";
-        ctx.fillText(currP.toFixed(1), plotW + 6, currY + 4);
-      }
-
-      ctx.fillStyle = "#94a3b8";
-      ctx.font = "9px Consolas, monospace";
-      ctx.textAlign = "left";
-      const step = Math.max(1, Math.floor(numRows / 6));
-      for (let r = 0; r < numRows; r += step) {
-        const y = plotH - (r + 0.5) * cellH;
-        ctx.fillText(priceBins[r].toFixed(1), plotW + 6, y + 3);
-      }
-
-      ctx.fillStyle = "#64748b";
-      ctx.font = "9px Consolas, monospace";
-      ctx.textAlign = "center";
-      const tStep = Math.max(1, Math.floor(numCols / 5));
-      for (let c = 0; c < numCols; c += tStep) {
-        const x = (c + 0.5) * cellW;
-        ctx.fillText(timestamps[c] || "", x, plotH + 12);
-      }
-
-      const cvdTop = plotH + 18;
-      ctx.fillStyle = "#0b111e";
-      ctx.fillRect(0, cvdTop, plotW, cvdHeight);
-      ctx.strokeStyle = "#1e293b";
-      ctx.strokeRect(0, cvdTop, plotW, cvdHeight);
-
-      if (cvdSeries.length > 1) {
-        let minCvd = Infinity, maxCvd = -Infinity;
-        cvdSeries.forEach(s => {
-          if (s.cvd_lots < minCvd) minCvd = s.cvd_lots;
-          if (s.cvd_lots > maxCvd) maxCvd = s.cvd_lots;
-        });
-        const cvdRange = (maxCvd - minCvd) || 1.0;
-
-        ctx.strokeStyle = "#ffb000";
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        cvdSeries.forEach((s, idx) => {
-          const x = (idx / (cvdSeries.length - 1)) * plotW;
-          const y = cvdTop + cvdHeight - ((s.cvd_lots - minCvd) / cvdRange) * (cvdHeight - 6) - 3;
-          if (idx === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        });
-        ctx.stroke();
-
-        ctx.fillStyle = "#ffb000";
-        ctx.font = "9px Consolas, monospace";
-        ctx.textAlign = "left";
-        ctx.fillText(deskText("CVD (累積量差)"), 6, cvdTop + 12);
-      }
-
-      // Interactive Bookmap Depth Inspection Tooltip
-      canvas._heatmapMeta = {
-        plotW: plotW,
-        plotH: plotH,
-        priceBins: priceBins,
-        timestamps: timestamps,
-        matrix: matrix,
-        maxDepth: maxDepth,
-        currP: currP,
-        cellW: cellW,
-        cellH: cellH
-      };
-
-      if (!canvas._listenersAttached) {
-        canvas._listenersAttached = true;
-        const tooltip = document.getElementById("heatmapTooltip");
-
-        canvas.addEventListener("mousemove", (e) => {
-          const meta = canvas._heatmapMeta;
-          if (!meta || !tooltip) return;
-          const rect = canvas.getBoundingClientRect();
-          const mx = e.clientX - rect.left;
-          const my = e.clientY - rect.top;
-
-          if (mx > meta.plotW || my > meta.plotH) {
-            tooltip.style.display = "none";
-            return;
-          }
-
-          const r = Math.min(meta.priceBins.length - 1, Math.max(0, Math.floor((meta.plotH - my) / meta.cellH)));
-          const c = Math.min(meta.timestamps.length - 1, Math.max(0, Math.floor(mx / meta.cellW)));
-
-          if (r >= 0 && r < meta.priceBins.length && c >= 0 && c < meta.timestamps.length) {
-            const price = meta.priceBins[r];
-            const timeStr = meta.timestamps[c] || "--";
-            const depthVal = (meta.matrix[r] && meta.matrix[r][c]) ? meta.matrix[r][c] : 0;
-            const intensityPct = ((depthVal / (meta.maxDepth || 1)) * 100).toFixed(1);
-            const diffP = price - meta.currP;
-            const diffPct = ((diffP / (meta.currP || 1)) * 100).toFixed(2);
-            const sign = diffP >= 0 ? "+" : "";
-
-            tooltip.innerHTML = `
-              <div style="font-weight:bold; color:var(--amber-terminal); border-bottom:1px solid #334155; padding-bottom:2px; margin-bottom:3px;">
-                L2 BOOKMAP INSPECT
-              </div>
-              <div>PRICE: <span style="color:#fff; font-weight:bold;">${price.toFixed(1)}</span> (${sign}${diffP.toFixed(1)} / ${sign}${diffPct}%)</div>
-              <div>DEPTH: <span style="color:#38bdf8; font-weight:bold;">${Math.round(depthVal).toLocaleString()} LOTS</span> (${intensityPct}%)</div>
-              <div>TIME: <span style="color:#94a3b8;">${timeStr}</span></div>
-            `;
-            tooltip.style.display = "block";
-            let tx = mx + 15;
-            let ty = my + 15;
-            if (tx + 180 > rect.width) tx = mx - 190;
-            if (ty + 80 > rect.height) ty = my - 85;
-            tooltip.style.left = `${tx}px`;
-            tooltip.style.top = `${ty}px`;
-          } else {
-            tooltip.style.display = "none";
-          }
-        });
-
-        canvas.addEventListener("mouseleave", () => {
-          if (tooltip) tooltip.style.display = "none";
-        });
-      }
     }
 
     async function loadGridCharts() {
@@ -9931,195 +9695,7 @@
     async function loadFootprintData(symbol) {
       const sym = sanitizeSymbol(symbol || currentSymbol);
       await loadSymbolPanel("footprint", sym, () => panelJson(`/api/terminal/footprint/${sym}?bars=10`), (data) => {
-        currentFootprintData = data;
-        renderFootprintChart(data);
-      });
-    }
-
-    function renderFootprintChart(fpData) {
-      const canvas = document.getElementById("quantChartCanvas");
-      if (!canvas) return;
-      const ctx = canvas.getContext("2d");
-      const dpr = window.devicePixelRatio || 1;
-      const rect = canvas.getBoundingClientRect();
-      canvas.width = rect.width * dpr;
-      canvas.height = rect.height * dpr;
-      ctx.scale(dpr, dpr);
-
-      const width = rect.width;
-      const height = rect.height;
-      ctx.clearRect(0, 0, width, height);
-
-      const bars = fpData.footprint_bars || [];
-      if (bars.length === 0) {
-        ctx.fillStyle = "#64748b";
-        ctx.font = "12px Consolas, monospace";
-        ctx.textAlign = "center";
-        ctx.fillText(deskText("無微觀足跡資料 (NO FOOTPRINT DATA AVAILABLE)"), width / 2, height / 2);
-        return;
-      }
-
-      // Compute global price extents
-      let minP = Infinity, maxP = -Infinity, maxDelta = 1;
-      bars.forEach(b => {
-        if (b.low < minP) minP = b.low;
-        if (b.high > maxP) maxP = b.high;
-        const absD = Math.abs(b.total_delta || 0);
-        if (absD > maxDelta) maxDelta = absD;
-      });
-      minP *= 0.997;
-      maxP *= 1.003;
-      const pRange = maxP - minP || 1.0;
-
-      // Layout geometry
-      const topHeaderH = 26;
-      const plotH = height * 0.65;
-      const deltaH = height * 0.14;
-      const deltaTop = topHeaderH + plotH + 8;
-      const footerTop = deltaTop + deltaH + 4;
-
-      const getY = (p) => topHeaderH + plotH - ((p - minP) / pRange) * plotH;
-
-      // Header info & Legend
-      ctx.font = "11px 'Consolas', monospace";
-      ctx.fillStyle = "#ffb000";
-      ctx.textAlign = "left";
-      ctx.fillText(deskText`[FOOTPRINT CLUSTERS: ${fpData.code}] POC: ${fpData.summary.latest_poc} | Net CVD: ${fpData.summary.net_cumulative_delta >= 0 ? '+' : ''}${fpData.summary.net_cumulative_delta} 張`, 10, 16);
-
-      ctx.textAlign = "right";
-      ctx.fillStyle = "#94a3b8";
-      ctx.fillText(deskText("[黃框: POC | 紅字: 3x 買方失衡 | 綠字: 3x 賣方失衡]"), width - 10, 16);
-
-      const n = bars.length;
-      const leftMargin = 30;
-      const rightMargin = 30;
-      const availW = width - leftMargin - rightMargin;
-      const barW = availW / n;
-      const clusterBoxW = Math.min(barW * 0.92, 110);
-
-      // Draw zero axis for Delta chart
-      const deltaZeroY = deltaTop + deltaH / 2;
-      ctx.strokeStyle = "#334155";
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(leftMargin, deltaZeroY);
-      ctx.lineTo(width - rightMargin, deltaZeroY);
-      ctx.stroke();
-
-      bars.forEach((b, i) => {
-        const xCenter = leftMargin + i * barW + barW / 2;
-        const boxX = xCenter - clusterBoxW / 2;
-
-        // 1. Draw High-Low central wick
-        const yHigh = getY(b.high);
-        const yLow = getY(b.low);
-        ctx.strokeStyle = "#475569";
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(xCenter, yHigh);
-        ctx.lineTo(xCenter, yLow);
-        ctx.stroke();
-
-        // 2. Draw footprint price clusters
-        const levels = b.levels || [];
-        const lvlCount = Math.max(levels.length, 1);
-        const lvlH = Math.max(12, Math.min(22, (plotH / lvlCount) * 0.92));
-
-        levels.forEach(lvl => {
-          const lvlY = getY(lvl.price);
-          const boxY = lvlY - lvlH / 2;
-
-          // Box Background
-          if (lvl.is_poc) {
-            ctx.fillStyle = "rgba(255, 176, 0, 0.18)";
-            ctx.fillRect(boxX, boxY, clusterBoxW, lvlH);
-            ctx.strokeStyle = "#ffb000";
-            ctx.lineWidth = 1.5;
-            ctx.strokeRect(boxX, boxY, clusterBoxW, lvlH);
-          } else {
-            ctx.fillStyle = "rgba(17, 24, 39, 0.85)";
-            ctx.fillRect(boxX, boxY, clusterBoxW, lvlH);
-            ctx.strokeStyle = "#1e293b";
-            ctx.lineWidth = 0.5;
-            ctx.strokeRect(boxX, boxY, clusterBoxW, lvlH);
-          }
-
-          // Center divider
-          ctx.strokeStyle = "#334155";
-          ctx.beginPath();
-          ctx.moveTo(xCenter, boxY);
-          ctx.lineTo(xCenter, boxY + lvlH);
-          ctx.stroke();
-
-          // Left: Bid Volume (Hitting bid = aggressive sell)
-          ctx.font = lvl.is_bid_imbalance ? "bold 10px 'Consolas', monospace" : "9px 'Consolas', monospace";
-          ctx.fillStyle = lvl.is_bid_imbalance ? "#00e676" : "#94a3b8";
-          ctx.textAlign = "right";
-          ctx.fillText(lvl.bid_volume, xCenter - 3, boxY + lvlH * 0.72);
-
-          // Right: Ask Volume (Lifting ask = aggressive buy)
-          ctx.font = lvl.is_ask_imbalance ? "bold 10px 'Consolas', monospace" : "9px 'Consolas', monospace";
-          ctx.fillStyle = lvl.is_ask_imbalance ? "#ff3b30" : "#94a3b8";
-          ctx.textAlign = "left";
-          ctx.fillText(lvl.ask_volume, xCenter + 3, boxY + lvlH * 0.72);
-
-          // POC label
-          if (lvl.is_poc) {
-            ctx.font = "bold 8px 'Consolas', monospace";
-            ctx.fillStyle = "#ffb000";
-            ctx.textAlign = "left";
-            ctx.fillText("POC", boxX + 2, boxY + lvlH * 0.70);
-          }
-        });
-
-        // 3. Microstructure Annotations
-        if (b.exhaustion_at_high) {
-          ctx.font = "bold 9px 'Consolas', monospace";
-          ctx.fillStyle = "#ffb000";
-          ctx.textAlign = "center";
-          ctx.fillText("[EXHAUSTION]", xCenter, Math.max(topHeaderH + 10, yHigh - 6));
-        }
-        if (b.absorption_at_low) {
-          ctx.font = "bold 9px 'Consolas', monospace";
-          ctx.fillStyle = "#00e5ff";
-          ctx.textAlign = "center";
-          ctx.fillText("[ABSORPTION]", xCenter, Math.min(topHeaderH + plotH - 4, yLow + 12));
-        }
-        if (b.stacked_buy_imbalances && b.stacked_buy_imbalances.length > 0) {
-          ctx.font = "bold 9px 'Consolas', monospace";
-          ctx.fillStyle = "#ff3b30";
-          ctx.textAlign = "center";
-          ctx.fillText("[STACK BUY 3x]", xCenter, yLow + 22);
-        }
-        if (b.stacked_sell_imbalances && b.stacked_sell_imbalances.length > 0) {
-          ctx.font = "bold 9px 'Consolas', monospace";
-          ctx.fillStyle = "#00e676";
-          ctx.textAlign = "center";
-          ctx.fillText("[STACK SELL 3x]", xCenter, yHigh - 16);
-        }
-
-        // 4. Delta Sub-chart Bar
-        const isBullDelta = b.total_delta >= 0;
-        const deltaBarH = (Math.abs(b.total_delta) / maxDelta) * (deltaH / 2 - 2);
-        ctx.fillStyle = isBullDelta ? "rgba(255, 59, 48, 0.7)" : "rgba(0, 230, 118, 0.7)";
-        if (isBullDelta) {
-          ctx.fillRect(boxX + 4, deltaZeroY - deltaBarH, clusterBoxW - 8, deltaBarH);
-        } else {
-          ctx.fillRect(boxX + 4, deltaZeroY, clusterBoxW - 8, deltaBarH);
-        }
-
-        // 5. Delta Footer Metrics
-        ctx.font = "10px 'Consolas', monospace";
-        ctx.textAlign = "center";
-        ctx.fillStyle = isBullDelta ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
-        ctx.fillText(`Δ ${isBullDelta ? '+' : ''}${b.total_delta}`, xCenter, footerTop + 10);
-
-        ctx.font = "9px 'Consolas', monospace";
-        ctx.fillStyle = "#94a3b8";
-        ctx.fillText(`CVD ${b.cumulative_delta >= 0 ? '+' : ''}${b.cumulative_delta}`, xCenter, footerTop + 21);
-
-        ctx.fillStyle = "#64748b";
-        ctx.fillText(b.time.slice(5), xCenter, footerTop + 32);
+        window.QuantosVolume.daily(document.getElementById("footprintView"), data, sym, ticketText);
       });
     }
 

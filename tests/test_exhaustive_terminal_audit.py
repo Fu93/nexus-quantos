@@ -507,3 +507,74 @@ def test_single_session_anchor_is_visible_and_an_old_response_cannot_replace_it(
     expect(label).to_have_attribute("data-anchor", "2026-12-21")
     activate(desk, "Candle", "#chartContainer")
     expect(label).to_be_hidden()
+
+
+@pytest.mark.parametrize("lang,width", [("en", 1440), ("zh-TW", 390)])
+def test_volume_inspector_keyboard_download_and_failed_refresh(desk, tmp_path, lang, width):
+    import csv
+    from collections import defaultdict
+
+    from scripts.seed_demo_snapshot import SRC_SNAP_DIR
+
+    with (SRC_SNAP_DIR / "price_cache" / "2330.csv").open(encoding="utf-8-sig") as f:
+        source = {r["date"]: r for r in csv.DictReader(f) if float(r["volume"]) > 0}
+
+    desk.set_viewport_size({"width": width, "height": 860})
+    open_desk(desk, lang)
+    for key, panel, origin, name, lookback in [
+        ("Footprint", "#footprintView", "footprint", "daily", 10),
+        ("Heatmap", "#heatmapContainer", "liquidity_heatmap", "distribution", 50),
+    ]:
+        activate(desk, key, panel)
+        root = desk.locator(panel)
+        readout = root.locator(".vp-readout")
+        dates = list(source)[-lookback:]
+        expect(readout).to_have_attribute("data-date", dates[-1])
+        assert root.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+        with desk.expect_download() as download:
+            root.locator(".vp-download").click()
+        filename = download.value.suggested_filename
+        assert filename == f"2330_{name}_{dates[-1]}.csv"
+        download.value.save_as(tmp_path / filename)
+        with (tmp_path / filename).open(encoding="utf-8-sig") as f:
+            exported = list(csv.DictReader(f))
+        assert list(dict.fromkeys(row["date"] for row in exported)) == dates
+        if key == "Footprint":
+            assert len(exported) == 10
+            for row in exported:
+                actual = source[row["date"]]
+                assert float(row["volume_shares"]) == float(actual["volume"])
+                for field in ("open", "high", "low", "close"):
+                    assert float(row[field]) == float(actual[field])
+            selected = root.locator(".vp-day[aria-pressed=true]")
+            selected.press("End")
+            expect(readout).to_have_attribute("data-date", dates[0])
+            selected.press("ArrowUp")
+        else:
+            assert len(exported) == 2000
+            totals = defaultdict(float)
+            for row in exported:
+                actual = source[row["date"]]
+                assert row["method"] == "uniform_daily_range"
+                assert float(row["daily_close"]) == float(actual["close"])
+                assert float(row["daily_shares"]) == float(actual["volume"])
+                totals[row["date"]] += float(row["estimated_shares"])
+            for day, total in totals.items():
+                assert total == pytest.approx(float(source[day]["volume"]), abs=0.001)
+            canvas = root.locator("#heatmapCanvas")
+            canvas.press("Home")
+            expect(readout).to_have_attribute("data-date", dates[0])
+            canvas.press("ArrowRight")
+        expect(readout).to_have_attribute("data-date", dates[1])
+        activate(desk, "Candle", "#chartContainer")
+        desk.route(f"**/api/terminal/{origin}/2330*", lambda route: route.fulfill(
+            json={"status": "DATA_UNAVAILABLE", "reason": "NO_TRADED_BARS"}
+        ), times=1)
+        activate(desk, key, panel)
+        expect(root.locator(".panel-unavailable")).to_contain_text("NO_TRADED_BARS")
+        expect(root.locator(".vp-download")).to_have_count(0)
+        expect(readout).to_have_count(0)
+        activate(desk, "Candle", "#chartContainer")
+        activate(desk, key, panel)
+        expect(readout).to_have_attribute("data-date", dates[-1])
+        expect(root.locator(".panel-unavailable")).to_have_count(0)

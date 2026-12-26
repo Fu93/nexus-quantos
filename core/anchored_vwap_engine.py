@@ -161,11 +161,16 @@ def detect_breakout_anchor(dates, highs, closes, volumes):
     return None
 
 
-def _volume_grid(rows, num_bins):
+def _volume_grid(rows, num_bins, bounds=None):
     """Estimated shares per bin by interval overlap, including flat candles."""
     if type(num_bins) is not int or not 1 <= num_bins <= 512:
         raise ValueError("Invalid number of volume bins")
-    floor, ceiling = min(r.low for r in rows), max(r.high for r in rows)
+    if bounds is not None:
+        floor, ceiling = bounds
+        if not (0 < floor < ceiling and math.isfinite(ceiling)):
+            raise ValueError("Invalid price band")
+    else:
+        floor, ceiling = min(r.low for r in rows), max(r.high for r in rows)
     if floor == ceiling:
         return [floor, ceiling], [[r.shares] for r in rows]
     width = (ceiling - floor) / num_bins
@@ -176,7 +181,8 @@ def _volume_grid(rows, num_bins):
     for bar in rows:
         if bar.high == bar.low:
             weights = [0.0] * num_bins
-            weights[min(num_bins - 1, bisect_right(edges, bar.low) - 1)] = bar.shares
+            if floor <= bar.low <= ceiling:
+                weights[min(num_bins - 1, bisect_right(edges, bar.low) - 1)] = bar.shares
         else:
             weights = [
                 max(0.0, min(bar.high, b) - max(bar.low, a)) / (bar.high - bar.low) * bar.shares
@@ -186,9 +192,9 @@ def _volume_grid(rows, num_bins):
     return edges, distribution
 
 
-def daily_volume_grid(highs, lows, closes, volumes, num_bins=35):
+def daily_volume_grid(highs, lows, closes, volumes, num_bins=35, *, bounds=None):
     """Shared price edges and one vector of share estimates per trading day."""
-    return _volume_grid(_bars(highs, lows, closes, volumes), num_bins)
+    return _volume_grid(_bars(highs, lows, closes, volumes), num_bins, bounds)
 
 
 def _profile(rows, num_bins):

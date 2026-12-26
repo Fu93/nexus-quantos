@@ -201,3 +201,21 @@ def research_levels(card: Any, latest_date: str, close: float) -> dict | None:
         "rr_ratio": None if bearish else positive(getattr(card, "rr_ratio", None)),
         "risk_per_share": round(close - stop, 2) if not bearish and stop and close > stop else None,
     }
+
+
+def daily_chart_window(code: str, count: int) -> list[dict]:
+    """Daily, traded sessions in chronological order with volumes in shares."""
+    from core.data_provider import DataProvider
+
+    if type(count) is not int or not 1 <= count <= 500:
+        raise ValueError("Invalid daily chart length")
+    source = DataProvider.get_kline(code, days=max(260, count))
+    if source is None:
+        return []
+    columns = traded_bars(
+        source.dates, source.opens, source.highs, source.lows, source.closes, source.volumes
+    )
+    return [
+        {"time": day, "open": o, "high": h, "low": low, "close": c, "volume": v}
+        for day, o, h, low, c, v in zip(*(col[-count:] for col in columns), strict=True)
+    ]
