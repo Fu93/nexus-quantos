@@ -619,7 +619,7 @@ class OmniIntelligenceCIOBrain:
             verdicts.append("【TTM Squeeze 能量擠壓釋放·波動率爆發】")
         if avwap_breakout:
             dim6_score += 8.0
-            verdicts.append("【機構主力成本 AVWAP 突破·站上主力成本防守線】")
+            verdicts.append("【收盤達到或高於近 20 日成交量加權典型價 (AVWAP)】")
         if volume_anchor_hold:
             dim6_score += 5.0
             verdicts.append("【成交量密集換手籌碼牆·大戶密集區支撐守穩】")
@@ -728,7 +728,7 @@ class OmniIntelligenceCIOBrain:
         if avwap_breakout and analyst_surprise in ("BIG_BEAT", "BEAT") and revenue_mom_yoy_high:
             boost *= 1.25
             boosters["INSTITUTIONAL_ALPHA_CONVEXITY_BOOST"] = 1.25
-            verdicts.append("【法人全景共振·機構成本突破X預期差爆發X營收創高】")
+            verdicts.append("【收盤達到或高於 20 日 AVWAP、獲利優於預期、營收成長創高】")
 
         # 6. 黑馬出量起漲乘數 (黑馬起漲 + 形態確認 + OFI買盤)
         if (

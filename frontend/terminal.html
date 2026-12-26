@@ -787,6 +787,39 @@
       height: calc(100% - 28px);
       min-height: 250px;
     }
+    #tile1[data-candles] .tile-content { display: flex; flex-direction: column; }
+    #tile1[data-candles] #chartContainer {
+      flex: 1 0 190px;
+      height: auto;
+      min-height: 190px;
+      position: relative;
+    }
+    #tile1[data-candles] #quantChartCanvas { display: block; position: absolute; inset: 0; }
+    #tile1[data-candles] .chart-sub-toolbar { flex: none; }
+    #tile1 #chartHudInfo:not(:empty) {
+      position: absolute;
+      z-index: 3;
+      pointer-events: none;
+      bottom: 8px;
+      left: 4px;
+      max-width: calc(100% - 24px);
+      padding: 5px 8px;
+      line-height: 1.6;
+      background: #0a111fef;
+      border: 1px solid #263c58;
+      white-space: normal !important;
+    }
+    #avwapStatus {
+      width: 100%;
+      line-height: 1.4;
+      color: var(--amber-terminal);
+      font: 11px/1.45 Consolas, monospace;
+      overflow-wrap: anywhere;
+    }
+    #avwapStatus[data-state="ready"] { color: #a5f3fc; }
+    #avwapStatus[data-state="unavailable"] { color: #ff9b92; }
+    #avwapControls { display:flex; align-items:center; gap:6px; margin-left:auto; }
+    #avwapControls[hidden] { display:none; }
     .chart-sub-toolbar {
       display: flex;
       gap: 6px;
@@ -1352,6 +1385,14 @@
       .tile-controls { gap:6px; }
       .tile-controls .btn-tab { height: 30px; padding: 3px 9px; font-size: 11px; }
       .tile-content { padding: 10px; min-width: 0; }
+      #tile1 .chart-sub-toolbar .btn-tab, #avwapCustomDate {
+        min-height: 29px;
+        font-size: 11px !important;
+        padding-inline: 7px !important;
+      }
+      #avwapControls { margin-left: 0; max-width: 100%; }
+      #avwapControls label, #avwapStatus { font-size: 12px !important; }
+      #avwapCustomDate { color-scheme: dark; max-width: 145px; }
       #panelEmsView > div:first-child { grid-template-columns: minmax(0, 1fr) !important; }
       #panelEmsView > div:first-child > div { min-width: 0; }
       #panelEmsView .form-row { margin-bottom: 10px; gap: 5px; }
@@ -1565,7 +1606,7 @@
   <main class="terminal-grid" id="terminalGrid">
 
     <!-- Tile 1: <GP> Candlestick Chart Screen -->
-    <section class="tile" id="tile1">
+    <section class="tile" id="tile1" data-candles>
       <div class="tile-header">
         <div class="tile-title">
           <span>1 &lt;GP&gt; CANDLESTICK &amp; VWAP</span>
@@ -1574,7 +1615,7 @@
         <div class="tile-controls">
           <button class="btn-tab active" id="btnTabCandle" onclick="switchTile1Mode('CANDLE')">CANDLE</button>
           <button class="btn-tab" id="btnTabAvwapYtd" onclick="switchTile1Mode('AVWAP_YTD')">AVWAP YTD</button>
-          <button class="btn-tab" id="btnTabAvwapEarn" onclick="switchTile1Mode('AVWAP_EARN')">AVWAP EARN</button>
+          <button class="btn-tab" id="btnTabAvwapEarn" onclick="switchTile1Mode('AVWAP_EARN')" title="法定申報期限起算，非公告日">AVWAP 申報期限</button>
           <button class="btn-tab" id="btnTabFootprint" onclick="switchTile1Mode('FOOTPRINT')">FOOTPRINT</button>
           <button class="btn-tab" id="btnTabHeatmap" onclick="switchTile1Mode('HEATMAP')">HEATMAP</button>
           <button class="btn-tab" id="btnTabGrid" onclick="switchTile1Mode('GRID')">2x2 GRID</button>
@@ -1602,11 +1643,12 @@
           </div>
           <!-- Floating Crosshair HUD -->
           <div id="chartHudInfo" style="font-size:10px; color:#cbd5e1; margin-left:6px; font-family:Consolas, monospace; white-space:nowrap; overflow:hidden;"></div>
-          <div style="margin-left:auto; display:flex; gap:6px; align-items:center;">
-            <span style="color:var(--text-muted); font-size:10px;">ANCHOR:</span>
-            <input type="date" id="avwapCustomDate" class="form-input" style="padding:1px 4px; font-size:10px;">
-            <button class="btn-tab" onclick="applyCustomAnchor()">AVWAP</button>
+          <div id="avwapControls">
+            <label for="avwapCustomDate" style="color:var(--text-muted); font-size:10px;">起算日</label>
+            <input type="date" id="avwapCustomDate" class="form-input" style="padding:2px 4px; font-size:11px;">
+            <button type="button" id="btnCustomAnchor" class="btn-tab" onclick="switchTile1Mode('AVWAP_DATE')">AVWAP</button>
           </div>
+          <output id="avwapStatus" for="avwapCustomDate" aria-live="polite" hidden></output>
         </div>
         <div id="chartContainer">
           <canvas id="quantChartCanvas" style="width:100%; height:100%;"></canvas>
@@ -4615,8 +4657,14 @@
       const canvas = document.getElementById("quantChartCanvas");
       if (!canvas || canvas._crosshairInited) return;
       canvas._crosshairInited = true;
+      new ResizeObserver(() => {
+        if (isCandleView() && canvas.clientWidth && currentChartData?.daily?.candles?.length) {
+          renderCanvasChart(currentChartData.daily.candles, currentChartData.anchors);
+        }
+      }).observe(canvas.parentElement);
 
-      canvas.addEventListener("mousemove", (e) => {
+      const inspect = (e) => {
+        if (!isCandleView()) return;
         if (!currentChartData || !currentChartData.daily || !currentChartData.daily.candles) return;
         const candles = currentChartData.daily.candles;
         const rect = canvas.getBoundingClientRect();
@@ -4634,8 +4682,12 @@
           const chg = (c.close - c.open).toFixed(2);
           const chgPct = ((c.close / Math.max(0.01, c.open) - 1) * 100).toFixed(2);
           hud.innerHTML = `${deskText`[${c.time || ''}] 開:`}<b style="color:#fff;">${c.open.toFixed(1)}</b> ${deskText("高:")}<b style="color:var(--tw-bull-red);">${c.high.toFixed(1)}</b> ${deskText("低:")}<b style="color:var(--tw-bear-green);">${c.low.toFixed(1)}</b> ${deskText("收:")}<b style="color:${col};">${c.close.toFixed(1)}</b> ${deskText`(${isUp ? '+' : ''}${chg}) 量:`}<b style="color:var(--cyan-terminal);">${Number(c.volume || 0).toLocaleString()}</b>`;
+          const point = selectedAnchor?.series?.find(pt => pt.time === c.time);
+          if (point) hud.append(" · AVWAP " + point.vwap.toFixed(2));
         }
-      });
+      };
+      canvas.addEventListener("mousemove", inspect);
+      canvas.addEventListener("click", inspect);
 
       canvas.addEventListener("mouseleave", () => {
         const hud = document.getElementById("chartHudInfo");
@@ -7007,6 +7059,7 @@
       currentSymbol = sym;
       const seq = ++symbolLoadSeq;
       if (sym !== currentQuote.symbol) {
+        resetAnchor(true);
         currentChartData = null;
         resetPanelFields("chart");
       }
@@ -8821,6 +8874,7 @@
     // Tile 1: Chart Data & Rendering
     async function loadChartData(symbol) {
       const sym = sanitizeSymbol(symbol || currentSymbol);
+      resetAnchor();
       currentChartData = null;
       await loadSymbolPanel("chart", sym, () => panelJson(`/api/terminal/chart_data/${sym}?days=180&include_plan=false`), (json) => {
         currentChartData = json;
@@ -8828,6 +8882,7 @@
         const candles = (json.daily && json.daily.candles) ? json.daily.candles : [];
         if (candles.length > 0) {
           const lastCandle = candles[candles.length - 1];
+          document.getElementById("avwapCustomDate").max = lastCandle.time;
           const prevCandle = candles[Math.max(0, candles.length - 2)];
           currentQuote.symbol = sym;
           currentQuote.date = json.data_date;
@@ -8851,9 +8906,10 @@
           updateOrderValue();
           checkActiveAlerts(sym, lastCandle.close);
 
+          if (currentTile1Mode.startsWith("AVWAP_")) applyCustomAnchor();
           requestAnimationFrame(() => {
-            if (currentChartData === json && currentSymbol === sym && currentTile1Mode !== "FOOTPRINT") {
-              renderCanvasChart(candles, json.anchors || {});
+            if (currentChartData === json && currentSymbol === sym && isCandleView()) {
+              renderCanvasChart(candles, json.anchors || []);
             }
           });
         } else {
@@ -8890,6 +8946,8 @@
     }
 
     function renderCanvasChart(candles, anchors) {
+      if (!isCandleView()) return;
+      if (currentTile1Mode !== "CANDLE") anchors = selectedAnchor ? [selectedAnchor] : [];
       const canvas = document.getElementById("quantChartCanvas");
       if (!canvas) return;
       const ctx = canvas.getContext("2d");
@@ -8923,6 +8981,13 @@
         if (c.high > maxP) maxP = c.high;
         if (c.volume > maxV) maxV = c.volume;
       });
+      if (selectedAnchor) {
+        for (const point of selectedAnchor.series) {
+          if (point.time < candles[0].time) continue;
+          minP = Math.min(minP, point.vwap);
+          maxP = Math.max(maxP, point.vwap);
+        }
+      }
       minP *= 0.985;
       maxP *= 1.015;
 
@@ -9137,29 +9202,43 @@
       // Draw Anchored VWAP lines
       if (anchors) {
         const anchorList = Array.isArray(anchors) ? anchors : Object.values(anchors);
-        const palette = ["#ffb000", "#00e5ff", "#3b82f6", "#bc8cff"];
+        const palette = ["#a5f3fc", "#c4b5fd", "#fda4af"];
+        const barIndex = new Map(candles.map((c, i) => [c.time, i]));
         anchorList.forEach((anc, aIdx) => {
           const series = Array.isArray(anc) ? anc : (anc.series || []);
           if (!Array.isArray(series) || series.length === 0) return;
           ctx.strokeStyle = palette[aIdx % palette.length];
-          ctx.lineWidth = 1.5;
+          ctx.lineWidth = selectedAnchor ? 2 : 1.5;
           ctx.beginPath();
-          let started = false;
+          let endpoint = null;
           series.forEach((pt) => {
-            const idx = candles.findIndex(c => c.time === pt.time);
+            const idx = barIndex.get(pt.time);
             const val = pt.vwap !== undefined ? pt.vwap : pt.value;
             if (idx >= 0 && val !== undefined && val !== null) {
               const x = idx * step + step / 2;
               const y = mainHeight - ((val - minP) / (maxP - minP)) * mainHeight;
-              if (!started) {
-                ctx.moveTo(x, y);
-                started = true;
-              } else {
-                ctx.lineTo(x, y);
-              }
+              if (!endpoint) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
+              endpoint = {x, y};
             }
           });
+          if (endpoint && selectedAnchor) {
+            ctx.save();
+            ctx.strokeStyle = "#081527";
+            ctx.lineWidth = 4;
+            ctx.stroke();
+            ctx.restore();
+          }
           ctx.stroke();
+          if (endpoint) {
+            ctx.beginPath();
+            ctx.arc(endpoint.x, endpoint.y, 3.5, 0, 2 * Math.PI);
+            ctx.fillStyle = palette[aIdx % palette.length];
+            ctx.fill();
+            ctx.strokeStyle = "#0a0e17";
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
         });
       }
     }
@@ -9408,6 +9487,10 @@
     function switchTile1Mode(mode) {
       if (compactDesk.matches) selectDeskTile("tile1");
       currentTile1Mode = mode;
+      document.getElementById("tile1").toggleAttribute("data-candles", isCandleView());
+      resetAnchor();
+      document.getElementById("avwapControls").hidden = !isCandleView();
+      document.getElementById("btnCustomAnchor").classList.toggle("active", mode === "AVWAP_DATE");
       const bCandle = document.getElementById("btnTabCandle");
       const bYtd = document.getElementById("btnTabAvwapYtd");
       const bEarn = document.getElementById("btnTabAvwapEarn");
@@ -9452,24 +9535,15 @@
       } else if (mode === "GRID") {
         loadGridCharts();
         updateBreadcrumb(currentSymbol, "GRID", "2x2 MULTI-CHART COMPARISON MATRIX");
-      } else if (mode === "AVWAP_YTD") {
-        const candles = (currentChartData && currentChartData.daily && currentChartData.daily.candles) || [];
-        const refYear = candles.length > 0 ? String(candles[candles.length - 1].time).slice(0, 4) : String(new Date().getFullYear());
-        const ytdStr = `${refYear}-01-02`;
-        const dtInput = document.getElementById("avwapCustomDate");
-        if (dtInput) dtInput.value = ytdStr;
-        applyCustomAnchor();
-        updateBreadcrumb(currentSymbol, "AVWAP_YTD", "YEAR-TO-DATE ANCHORED VWAP");
-      } else if (mode === "AVWAP_EARN") {
-        const candles = (currentChartData && currentChartData.daily && currentChartData.daily.candles) || [];
-        const latestStr = candles.length > 0 ? String(candles[candles.length - 1].time).slice(0, 10) : new Date().toISOString().slice(0, 10);
-        const y = Number(latestStr.slice(0, 4));
-        const statutoryCutoffs = [`${y}-11-14`, `${y}-08-14`, `${y}-05-15`, `${y}-03-31`, `${y - 1}-11-14`];
-        const earnStr = statutoryCutoffs.find(d => d <= latestStr) || `${y}-03-31`;
-        const dtInput = document.getElementById("avwapCustomDate");
-        if (dtInput) dtInput.value = earnStr;
-        applyCustomAnchor();
-        updateBreadcrumb(currentSymbol, "AVWAP_EARN", `STATUTORY FILING ANCHORED VWAP (${earnStr})`);
+      } else if (mode.startsWith("AVWAP_")) {
+        const labels = {
+          AVWAP_YTD: ticketText("年初至今", "Year to date"),
+          AVWAP_EARN: ticketText("季報法定申報期限", "Quarterly filing deadline"),
+          AVWAP_DATE: ticketText("自訂起算日", "Selected date")
+        };
+        updateBreadcrumb(currentSymbol, "AVWAP", labels[mode]);
+        if (currentChartData?.daily?.candles?.length) applyCustomAnchor();
+        else loadChartData(currentSymbol);
       } else {
         updateBreadcrumb(currentSymbol, "GP", "CANDLESTICK & ANCHORED VWAP");
         if (currentChartData && currentChartData.daily && currentChartData.daily.candles) {
@@ -11276,36 +11350,97 @@
       }
     }
 
-    // Custom Anchor VWAP Application
+    let anchorRequest = 0;
+    let selectedAnchor = null;
+
+    function isCandleView() {
+      return currentTile1Mode === "CANDLE" || currentTile1Mode.startsWith("AVWAP_");
+    }
+
+    function resetAnchor(clearDate = false) {
+      ++anchorRequest;
+      selectedAnchor = null;
+      const field = document.getElementById("avwapCustomDate");
+      if (clearDate) {
+        field.value = "";
+        field.removeAttribute("max");
+      }
+      document.getElementById("chartHudInfo").textContent = "";
+      const output = document.getElementById("avwapStatus");
+      output.textContent = "";
+      output.hidden = true;
+      delete output.dataset.state;
+      delete output.dataset.anchor;
+      delete output.dataset.requested;
+      delete output.dataset.value;
+    }
+
     async function applyCustomAnchor() {
-      const dateInput = document.getElementById("avwapCustomDate");
-      const anchorDate = dateInput ? dateInput.value : "";
-      if (!anchorDate) {
-        showTerminalNotice(deskText("請先選擇基準錨點日期 (Select an anchor date)"), true);
+      resetAnchor();
+      const sequence = anchorRequest;
+      const sym = currentSymbol;
+      const view = currentTile1Mode;
+      const data = currentChartData;
+      const bars = data?.daily?.candles;
+      const type = { AVWAP_YTD: "YTD", AVWAP_EARN: "FILING", AVWAP_DATE: "DATE" }[view];
+      if (!type || !bars?.length) return;
+      const field = document.getElementById("avwapCustomDate");
+      const output = document.getElementById("avwapStatus");
+      const requested = field.value;
+      const stale = () => sequence !== anchorRequest || currentSymbol !== sym ||
+        currentTile1Mode !== view || currentChartData !== data;
+      function paint(state, label) {
+        output.dataset.state = state;
+        output.textContent = label;
+        output.hidden = false;
+        renderCanvasChart(bars, data.anchors);
+      }
+      if (type === "DATE" && !requested) {
+        paint("unavailable", ticketText("請選擇起算日。", "Choose a starting date."));
         return;
       }
+      if (type !== "DATE") field.value = "";
+      paint("loading", ticketText("正在計算 AVWAP…", "Calculating AVWAP…"));
       try {
-        const res = await fetch("/api/terminal/calc_avwap", {
+        const result = await panelJson("/api/terminal/calc_avwap", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code: currentSymbol, anchor_date: anchorDate })
-        });
-        const result = await res.json();
-        if (result.status === "success" && result.data && result.data.series) {
-          if (!currentChartData) currentChartData = {};
-          if (!currentChartData.anchors) currentChartData.anchors = {};
-          currentChartData.anchors.custom = result.data.series.map(pt => ({
-            time: pt.time,
-            value: pt.vwap
-          }));
-          if (currentChartData.daily && currentChartData.daily.candles) {
-            renderCanvasChart(currentChartData.daily.candles, currentChartData.anchors);
+          body: JSON.stringify(type === "DATE" ? { code: sym, anchor_date: requested } : { code: sym, anchor_type: type })
+        }, {keepUnavailable: true});
+        if (stale()) return;
+        const item = result?.data;
+        if (result?.status !== "success" || !item) {
+          if (result?.first_date && result?.data_date) {
+            paint("unavailable", ticketText("超出可用行情範圍 ", "Outside price history ") +
+              result.first_date + " – " + result.data_date);
+          } else {
+            paint("unavailable", ticketText("缺少可用的成交紀錄。", "Traded bars unavailable."));
           }
-        } else {
-          console.warn("AVWAP calculation result:", result);
+          return;
         }
+        const points = item.series;
+        const visible = bars.filter(b => b.time >= item.anchor_date);
+        const matching = points?.filter(pt => pt.time >= bars[0].time);
+        if (item.code !== sym || item.data_date !== bars.at(-1).time || item.anchor_type !== type ||
+            (type === "DATE" && requested !== item.requested_date) ||
+            !Array.isArray(points) || !points.length || points[0].time !== item.anchor_date ||
+            points.at(-1).vwap !== item.avwap || !visible.length || matching.length !== visible.length ||
+            !matching.every((pt, i) => pt.time === visible[i].time && Number.isFinite(pt.vwap) && pt.vwap > 0)) {
+          paint("unavailable", ticketText("行情日期不一致，請重新載入圖表。", "Chart and anchor disagree. Reload prices."));
+          return;
+        }
+        field.value = item.requested_date;
+        selectedAnchor = item;
+        output.dataset.anchor = item.anchor_date;
+        output.dataset.requested = item.requested_date;
+        output.dataset.value = item.avwap.toFixed(2);
+        const dates = (item.rolled_forward ? item.requested_date + " → " : "") + item.anchor_date;
+        const ref = type === "FILING" ? ticketText("法定期限", "Filing deadline") :
+          type === "YTD" ? ticketText("年初", "YTD") : ticketText("起算日", "From");
+        paint("ready", ref + " " + dates + " · AVWAP " + item.avwap.toFixed(2) + " · " +
+          points.length + ticketText(" 個交易日", points.length === 1 ? " session" : " sessions"));
       } catch (e) {
-        console.error("AVWAP calculation error:", e);
+        if (!stale()) paint("unavailable", ticketText("無法取得 AVWAP，請檢查日期與行情。", "AVWAP unavailable. Check the date and prices."));
       }
     }
 

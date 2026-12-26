@@ -8,6 +8,9 @@ globalThis.QuantosLocale = (() => {
   "use strict";
 
   const english = Object.freeze({
+    "AVWAP 申報期限": "AVWAP Filing",
+    "法定申報期限起算，非公告日": "Uses the statutory deadline, not the announcement date",
+    "起算日": "Start date",
     "股東常會開會日": "AGM date",
     "除權息停止過戶起日": "Book closure starts",
     "停券 {0} 至 {1}": "Suspended {0} to {1}",
@@ -1386,7 +1389,6 @@ globalThis.QuantosLocale = (() => {
     "PAPER 模擬": "PAPER · Simulation",
     "永豐 SHIOAJI 實盤": "SHIOAJI · LIVE",
     "環境狀態未回報": "Environment not reported",
-    "請先選擇基準錨點日期 (Select an anchor date)": "Select an anchor date",
     "{0} 檔套利機會": "{0} candidates",
     "{0} 張 ({1} 股)": "{0} lots ({1} shares)",
     "以放空現股進行避險需確認可借數量、費用及交易限制。": "A short hedge requires borrow availability and compliance with trading restrictions.",

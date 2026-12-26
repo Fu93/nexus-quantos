@@ -66,9 +66,24 @@ def test_daily_chart_anchors_and_indicators(desk):
         expect(button).not_to_have_class(before)
         button.click()
         expect(button).to_have_class(before)
-    for name, date in (("AvwapYtd", "2026-01-02"), ("AvwapEarn", "2026-11-14")):
+    status = desk.locator("#avwapStatus")
+    field = desk.locator("#avwapCustomDate")
+    before = canvas.evaluate("c => c.toDataURL()")
+    for name, requested, actual in (("AvwapYtd", "2026-01-01", "2026-01-02"),
+                                    ("AvwapEarn", "2026-11-14", "2026-11-16")):
         activate(desk, name, "#chartContainer")
-        expect(desk.locator("#avwapCustomDate")).to_have_value(date)
+        expect(status).to_have_attribute("data-anchor", actual)
+        expect(status).to_contain_text(actual)
+        expect(field).to_have_value(requested)
+        pixels = canvas.evaluate("c => c.toDataURL()")
+        assert before != pixels
+        before = pixels
+    field.fill("2027-01-01")
+    desk.locator("#btnCustomAnchor").click()
+    expect(status).to_have_attribute("data-state", "unavailable")
+    expect(status).to_contain_text("Outside price history")
+    assert status.get_attribute("data-value") is None
+    assert before != canvas.evaluate("c => c.toDataURL()")
     activate(desk, "Footprint", "#chartContainer")
     activate(desk, "Heatmap", "#heatmapContainer")
     expect(desk.locator("#heatmapCanvas")).to_be_visible()
@@ -464,3 +479,31 @@ def test_tdcc_single_report_never_supplies_prior_week_or_other_holders(desk, lan
     expect(desk.locator("#tdccLargeMeter")).to_be_hidden()
     expect(desk.locator("#panelTdccView")).not_to_contain_text("3,397,562")
     expect(desk.locator("#panelTdccView")).not_to_contain_text("84.08")
+
+
+@pytest.mark.parametrize("width,lang", [(390, "zh-TW"), (1440, "en")])
+def test_single_session_anchor_is_visible_and_an_old_response_cannot_replace_it(desk, width, lang):
+    desk.set_viewport_size({"width": width, "height": 930})
+    open_desk(desk, lang)
+    url = "**/api/terminal/calc_avwap"
+    delayed = []
+    desk.route(url, lambda route: delayed.append(route), times=1)
+    with desk.expect_request(url):
+        activate(desk, "AvwapYtd", "#chartContainer")
+    label = desk.locator("#avwapStatus")
+    expect(label).to_have_attribute("data-state", "loading")
+    desk.locator("#avwapCustomDate").fill("2026-12-21")
+    desk.locator("#btnCustomAnchor").click()
+    expect(label).to_have_attribute("data-anchor", "2026-12-21")
+    # The final observation must leave a cyan marker even when a polyline has no segments.
+    canvas = desk.locator("#quantChartCanvas")
+    assert canvas.evaluate("""c => {
+        const pixels = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        return pixels.some((v,i) => i%4===0 && v===165 && pixels[i+1]===243 && pixels[i+2]===252);
+    }""")
+    with desk.expect_response(url):
+        delayed[0].continue_()
+    desk.locator("#btnTaMa5").click()
+    expect(label).to_have_attribute("data-anchor", "2026-12-21")
+    activate(desk, "Candle", "#chartContainer")
+    expect(label).to_be_hidden()

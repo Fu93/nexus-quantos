@@ -468,11 +468,11 @@ class OmniFeatureBus:
         is_avwap = False
         try:
             from core.anchored_vwap_engine import calc_anchored_vwap_with_bands
-            start_i = max(0, len(closes) - 20)
-            avwap_val, _, _ = calc_anchored_vwap_with_bands(start_i, highs, lows, closes, volumes)
-            if px >= avwap_val and avwap_val > 0:
-                is_avwap = True
-            _rec("anchored_vwap_engine", True)
+            start_i = len(closes) - 20
+            if start_i >= 0:
+                avwap_val, _, _ = calc_anchored_vwap_with_bands(start_i, highs, lows, closes, volumes)
+                is_avwap = bool(px >= avwap_val)
+            _rec("anchored_vwap_engine", start_i >= 0)
         except Exception as e:
             _rec("anchored_vwap_engine", False, e)
         features["avwap_breakout"] = is_avwap

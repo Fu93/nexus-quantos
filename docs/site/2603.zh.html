@@ -108,9 +108,9 @@
     <dialog id="chartDetails" aria-labelledby="detail-title">
         <button type="button" class="btn" onclick="this.closest('dialog').close()">關閉</button>
         <h2 id="detail-title">2603 長榮 · 日線明細</h2>
-        <dl><div><dt>資料日期</dt><dd>2026-12-21</dd></div><div><dt>情境估值</dt><dd>情境價 786.40 · 2026Q3 年化 EPS 43.69 × 假設本益比 18.0 (14–18)</dd></div><div><dt>營收年增率</dt><dd>2026-11 · +83.57%</dd></div><div><dt>20 日加權典型價</dt><dd>253.51</dd></div><div><dt>估算量峰</dt><dd>254.46</dd></div></dl>
+        <dl><div><dt>資料日期</dt><dd>2026-12-21</dd></div><div><dt>情境估值</dt><dd>情境價 786.40 · 2026Q3 年化 EPS 43.69 × 假設本益比 18.0 (14–18)</dd></div><div><dt>營收年增率</dt><dd>2026-11 · +83.57%</dd></div><div><dt>20 日加權典型價</dt><dd>253.51</dd></div><div><dt>估算量峰</dt><dd>251.79</dd></div></dl>
         <p>典型價為每日最高、最低、收盤三價的平均，再依當日成交量加權。無法從日線推算法人持倉成本。情境價依年化 EPS 與假設本益比計算，採法定申報期限，未核對實際公告時點。</p>
-        <p>A/D 依收盤價在當日高低之間的位置加權成交量，自本次日線首日累計。最高與最低相同時，權重為零。估算量峰來自日線分布。</p>
+        <p>A/D 依收盤價在當日高低之間的位置加權成交量，自本次日線首日累計。最高與最低相同時，權重為零。量峰按交易日高低區間均勻分配成交量，同價日全數計入該價位。</p>
         <p>點選 K 棒查看資料。也可以聚焦圖表，用方向鍵、Home 或 End 移動，重設錨點時按 Enter 確認。</p>
     </dialog>
     <div class="hud-bar" id="hud">移到 K 棒查看價量與指標。A/D 依收盤位置加權成交量，本益比情境採法定申報期限。</div>
@@ -314,7 +314,7 @@
         const downTarget = 0;
         const fairVal = 786.4;
         const instVal = 253.51;
-        const pocVal = 254.46;
+        const pocVal = 251.79;
 
 
         if (stopLoss > 0) {

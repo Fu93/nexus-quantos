@@ -38,7 +38,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 class AvwapRequest(BaseModel):
     code: str
     anchor_date: Optional[str] = None
-    anchor_type: Optional[str] = "YTD"
+    anchor_type: Optional[str] = None
+    model_config = {"extra": "forbid"}
 
 
 @router.post("/api/terminal/rebuild")
@@ -246,6 +247,8 @@ async def get_terminal_chart_route(
                 "generation": pair.generation,
                 "investor_flows": observations.get("investor_flows"),
                 "volume_line": observations.get("volume_line"),
+                "volume_profile": observations.get("volume_profile"),
+                "anchor": observations.get("anchor"),
                 "data_date": observations.get("data_date"),
                 "bars": observations.get("bars"),
                 "comparison": observations.get("comparison"),
@@ -289,18 +292,9 @@ def post_calc_avwap_route(req: AvwapRequest):
     sec = require_supplied_symbol(req.code, context="chart/avwap", field="code")
     try:
         from core.chart_data_service import ChartDataService
-        from datetime import datetime
-        target_date = req.anchor_date
-        if not target_date:
-            now_y = datetime.now().year
-            if req.anchor_type == "YTD":
-                target_date = f"{now_y}-01-02"
-            elif req.anchor_type == "MTD":
-                target_date = f"{now_y}-{datetime.now().month:02d}-01"
-            else:
-                target_date = f"{now_y}-01-02"
-
-        res = ChartDataService.calculate_dynamic_avwap(sec.code, target_date)
+        res = ChartDataService.calculate_dynamic_avwap(sec.code, req.anchor_date, req.anchor_type)
+        if res.get("reason") in {"INVALID_ANCHOR_DATE", "INVALID_ANCHOR_TYPE", "CONFLICTING_ANCHOR"}:
+            return JSONResponse(content=res, status_code=422)
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/calc_avwap] 計算失敗 {req.code} @ {req.anchor_date}: {e}", exc_info=True)

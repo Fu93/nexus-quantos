@@ -524,11 +524,18 @@ class UnifiedAssetEngine:
             from .anchored_vwap_engine import calc_anchored_vwap_profile
             avwap_prof = calc_anchored_vwap_profile(self.code, dates, h, l, c, v)
             if avwap_prof and avwap_prof.get('status') == 'OK':
-                anchors_desc = " ｜ ".join([f"{a['name']}[{a['anchor_date']}]: ${a['avwap']:.2f} ({a['deviation_pct']:+.1f}%, Z: {a.get('z_score', 0):+.2f}σ, 1σ通道: [{a.get('bands',{}).get('lower_1s','--')}~{a.get('bands',{}).get('upper_1s','--')}])" for a in avwap_prof['anchors'][:2]])
-                avwap_line = f"\n    ↳  事件錨定成交量加權均價 (AVWAP): {anchors_desc} ｜ {avwap_prof['regime_label']}"
-                if avwap_prof.get('primary_vp'):
-                    vp = avwap_prof['primary_vp']
-                    avwap_line += f"\n    ↳  籌碼價值區量能剖面 (AVP): 成交量最大價位: ${vp['poc']:.2f} ｜ 70%價值區: [${vp['val']:.2f}~${vp['vah']:.2f}] ｜ {vp['node_desc']}"
+                anchors_desc = " ｜ ".join(
+                    f"{a['name']}[{a['anchor_date']}] {a['avwap']:.2f}（偏離 {a['deviation_pct']:+.1f}%，"
+                    f"1σ 區間 {a['bands']['lower_1s']:.2f}–{a['bands']['upper_1s']:.2f}）"
+                    for a in avwap_prof['anchors'][:2]
+                )
+                avwap_line = f"\n    ↳ 錨定加權典型價 (AVWAP) {anchors_desc} ｜ {avwap_prof['regime_label']}"
+                vp = avwap_prof['primary_vp']
+                if vp.get('poc') is not None:
+                    avwap_line += (f"\n    ↳ 日線估算量峰 {vp['poc']:.2f} ｜ 70% 價值區 "
+                                   f"[{vp['val']:.2f}–{vp['vah']:.2f}] ｜ {vp['node_desc']}")
+                else:
+                    avwap_line += f"\n    ↳ {vp['node_desc']}"
             self._record_stage("anchored_vwap", True)
         except Exception as e_anchored_vwap:
             self._record_stage("anchored_vwap", False, e_anchored_vwap)
@@ -1386,7 +1393,7 @@ class UnifiedAssetEngine:
 
         if avwap_prof and avwap_prof.get('primary_anchor'):
             p_anc = avwap_prof['primary_anchor']
-            invalidation_rules.append(f"主力事件成本跌破熔斷: 若盤中實質跌破{p_anc['name']} (${p_anc['avwap']:.2f}) 逾 1.5%，判定主力放棄事件防守，計畫即刻作廢！")
+            invalidation_rules.append(f"若價格低於{p_anc['name']}起算的 AVWAP（{p_anc['avwap']:.2f}）逾 1.5%，依研究規則取消計畫。")
 
         # 4. 動態追蹤止損 (Chandelier Exit + SuperTrend)
         trailing_stop_str = None
@@ -1436,7 +1443,7 @@ class UnifiedAssetEngine:
 
         if avwap_prof and avwap_prof.get('primary_vp', {}).get('node_type') == 'VA_BREAKDOWN_BEAR':
             regime_mult = min(regime_mult, 0.7)
-            regime_label += " [跌破籌碼價值區下界 0.7x]"
+            regime_label += " [低於估算價值區下緣，風險上限 0.7x]"
 
         reg_risk = None
         reg_guard = None

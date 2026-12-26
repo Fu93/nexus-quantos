@@ -8,7 +8,7 @@ core/chart_data_service.py
 1. 聚合多時間週期 (日K / 週K) 行情，提供可用指標 (MA/VolMA/MACD/RSI/Chandelier)
 2. 計算收盤位置加權成交量（A/D 線）
 3. 提取 SMC 智慧金錢向量 (FVG 缺口框體 / 價值區 POC/VAH/VAL)
-4. 對接 core/anchored_vwap_engine，生成多錨點 (法人建倉/法說會/放量突破) 動態時序曲線
+4. 依外資與投信合計轉買、公司事件或放量突破等日期計算錨定均價
 5. 列出與收盤價相符的研究價位 (Entry Zone, Stop Loss, TP1/TP2, RR)
 6. 支援前端任意指定日期之動態 AVWAP 秒級重算
 ================================================================================
@@ -28,7 +28,7 @@ from core.data_provider import DataProvider
 from core.anchored_vwap_engine import (
     calc_anchored_vwap_profile,
     calc_custom_anchor_vwap,
-    calc_anchored_vwap_series
+    calc_anchored_volume_profile,
 )
 import structure_filter as sf
 from core.indicators import macd_series, rsi_series
@@ -211,7 +211,9 @@ class ChartDataService:
         # 5. 事件錨定 VWAP (AVWAP) 軌道束
         avwap_anchors = []
         try:
-            av_prof = calc_anchored_vwap_profile(code, dates, highs, lows, closes, volumes)
+            av_prof = calc_anchored_vwap_profile(
+                code, dates[start_cut:], highs[start_cut:], lows[start_cut:], closes[start_cut:], volumes[start_cut:]
+            )
             if av_prof.get('status') == 'OK' and av_prof.get('anchors'):
                 for a in av_prof['anchors']:
                     # 僅保留顯示窗口內的 series 數據，避免過量
@@ -246,7 +248,7 @@ class ChartDataService:
                 logging.getLogger(__name__).warning("Chart analysis unavailable for %s (%s)", code, exc)
                 plan_status = "analysis_unavailable"
 
-        profile = (avwap_anchors[0].get("vp") or {}) if avwap_anchors else {}
+        profile = calc_anchored_volume_profile(start_cut, highs, lows, closes, volumes, num_bins=35)
         return {
             "status": "success",
             "symbol": full_symbol,
@@ -280,7 +282,8 @@ class ChartDataService:
                 "fvgs": fvg_zones,
                 "poc": profile.get("poc"),
                 "vah": profile.get("vah"),
-                "val": profile.get("val")
+                "val": profile.get("val"),
+                "profile": profile
             },
             "anchors": avwap_anchors,
             "trade_plan_status": plan_status,
@@ -288,20 +291,44 @@ class ChartDataService:
         }
 
     @staticmethod
-    def calculate_dynamic_avwap(symbol_or_code: str, anchor_date: str) -> Dict[str, Any]:
-        """
-        為前端提供任意指定日期的動態生根 AVWAP 軌道計算。
-        """
+    def calculate_dynamic_avwap(symbol_or_code: str, anchor_date: Optional[str] = None,
+                                anchor_type: Optional[str] = None) -> Dict[str, Any]:
+        """Calculate from the last available session, including in a frozen demo."""
+        from datetime import date
+
         code = str(symbol_or_code).upper().replace(".TWO", "").replace(".TW", "").strip()
-        kline = DataProvider.get_kline(code, days=365)
-        if not kline or len(kline.closes) == 0:
-            return {"status": "error", "message": f"標的 {code} 無 K 線資料"}
+        mode = anchor_type if anchor_type is not None else ("DATE" if anchor_date is not None else "YTD")
+        if mode not in {"DATE", "MTD", "YTD", "FILING"}:
+            return {"status": "DATA_UNAVAILABLE", "reason": "INVALID_ANCHOR_TYPE"}
+        if anchor_date is not None or mode == "DATE":
+            try:
+                if not anchor_date or date.fromisoformat(anchor_date).isoformat() != anchor_date:
+                    raise ValueError
+            except (TypeError, ValueError):
+                return {"status": "DATA_UNAVAILABLE", "reason": "INVALID_ANCHOR_DATE"}
+            if mode != "DATE":
+                return {"status": "DATA_UNAVAILABLE", "reason": "CONFLICTING_ANCHOR"}
 
-        dates = [str(d)[:10] for d in kline.dates]
-        highs = [float(h) for h in kline.highs]
-        lows = [float(l) for l in kline.lows]
-        closes = [float(c) for c in kline.closes]
-        volumes = [float(v) for v in kline.volumes]
-
-        res = calc_custom_anchor_vwap(dates, highs, lows, closes, volumes, anchor_date)
-        return {"status": "success", "data": res}
+        kline = DataProvider.get_kline(code, days=500)
+        if not kline:
+            return {"status": "DATA_UNAVAILABLE", "reason": "NO_TRADED_BARS"}
+        try:
+            days, _, highs, lows, closes, volumes = traded_bars(
+                kline.dates, kline.opens, kline.highs, kline.lows, kline.closes, kline.volumes
+            )
+            if not days:
+                return {"status": "DATA_UNAVAILABLE", "reason": "NO_TRADED_BARS"}
+            if mode == "YTD":
+                anchor_date = days[-1][:4] + "-01-01"
+            elif mode == "MTD":
+                anchor_date = days[-1][:7] + "-01"
+            elif mode == "FILING":
+                from core.pit_engine import PointInTimeCalendar as calendar
+                anchor_date = calendar.get_quarterly_deadline(*calendar.get_available_quarter(days[-1]))
+            result = calc_custom_anchor_vwap(days, highs, lows, closes, volumes, anchor_date)
+        except (TypeError, ValueError, OverflowError, AttributeError) as exc:
+            logging.getLogger(__name__).warning("Invalid chart data for %s (%s)", code, exc)
+            return {"status": "DATA_UNAVAILABLE", "reason": "INVALID_TRADED_BARS"}
+        if result["status"] != "OK":
+            return result
+        return {"status": "success", "data": {**result, "code": code, "anchor_type": mode}}

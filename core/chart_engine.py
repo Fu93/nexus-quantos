@@ -88,6 +88,8 @@ _EN_TERM_MAP = (
     ("波段低點錨點", "Swing Low Anchor"),
     ("波段高點錨點", "Swing High Anchor"),
     ("區間低點錨點", "Range Low Anchor"),
+    ("外資與投信合計轉買", "Foreign + trust net buying"),
+    ("公司行事曆事件", "Corporate calendar event"),
     ("區間高點錨點", "Range High Anchor"),
     ("矩形整理", "Rectangle Consolidation"),
     ("下降三角形", "Descending Triangle"),
@@ -126,6 +128,7 @@ _EN_TERM_MAP = (
 def _translate_en_tag(text: str) -> str:
     """Map well-known Chinese strategy/pattern labels to concise English when lang='en'."""
     out = clean_txt(text)
+    out = re.sub(r"近 (\d+) 日收盤低點", r"\1-day closing low", out)
     for zh_k, en_v in _EN_TERM_MAP:
         if zh_k in out:
             out = out.replace(zh_k, en_v)
@@ -479,7 +482,7 @@ class InstitutionalChartEngine:
         df["AD"] = close_location_volume(df["High"], df["Low"], df["Close"], df["Volume"])
 
         # 4.6. 事件錨定 AVWAP 軌道與加權標準差通道 (±1σ)
-        av_anchor_tag = None
+        av_anchor_tag = p_anchor = None
         try:
             from core.anchored_vwap_engine import calc_anchored_vwap_profile
             av_prof = calc_anchored_vwap_profile(
@@ -519,59 +522,34 @@ class InstitutionalChartEngine:
             _logger.warning("[chart_engine] AVWAP 繪製失敗 (%s): %s", code, e)
 
         # 5. 橫向籌碼分佈 (Volume Profile / VPVR) 在主圖右側繪製
-        poc_price = None
+        profile = poc_price = None
         fvgs = []
         if show_vpvr and len(df) >= 20:
             try:
-                p_min, p_max = df['Low'].min(), df['High'].max()
-                bins = 36
-                price_bins = np.linspace(p_min, p_max, bins)
-                vol_profile = np.zeros(bins - 1)
+                from core.anchored_vwap_engine import calc_anchored_volume_profile
 
-                for _, row in df.iterrows():
-                    bar_h, bar_l, bar_v = row['High'], row['Low'], row['Volume']
-                    if bar_h > bar_l and bar_v > 0:
-                        b_start = np.searchsorted(price_bins, bar_l) - 1
-                        b_end = np.searchsorted(price_bins, bar_h)
-                        b_start = max(0, min(bins - 2, b_start))
-                        b_end = max(b_start + 1, min(bins - 1, b_end))
-                        count = b_end - b_start
-                        vol_profile[b_start:b_end] += bar_v / count
-
-                poc_idx = np.argmax(vol_profile)
-                poc_price = (price_bins[poc_idx] + price_bins[poc_idx + 1]) / 2.0
-
-                # 70% Value Area
-                total_vp = np.sum(vol_profile)
-                sorted_indices = np.argsort(vol_profile)[::-1]
-                cum_vol = 0.0
-                va_indices = set()
-                for idx_v in sorted_indices:
-                    cum_vol += vol_profile[idx_v]
-                    va_indices.add(idx_v)
-                    if cum_vol >= total_vp * 0.70:
-                        break
-
-                max_w = len(df) * 0.18  # 佔主圖右側寬度 18%
-                max_v = np.max(vol_profile) if np.max(vol_profile) > 0 else 1.0
-
-                for b in range(bins - 1):
-                    p_lo = price_bins[b]
-                    p_hi = price_bins[b + 1]
-                    p_mid = (p_lo + p_hi) / 2.0
-                    bar_len = (vol_profile[b] / max_v) * max_w
-                    is_va = b in va_indices
-                    color_vp = color_vp_va if is_va else color_vp_nonva
-                    alpha_vp = 0.45 if is_va else 0.25
-                    ax_main.fill_betweenx([p_lo, p_hi], len(df) - 1 - bar_len, len(df) - 1, color=color_vp, alpha=alpha_vp, edgecolor=None)
-
-                # POC 核心控制線 (最大籌碼換手位)
-                ax_main.axhline(poc_price, color='#ff5252', linestyle=':', linewidth=1.2, alpha=0.85)
-                ax_main.text(
-                    len(df) - 1 - max_w, poc_price, f" {_tr('估算量峰', 'Est. volume peak')}: {poc_price:.1f} ",
-                    color='#ff5252', fontsize=8, va='bottom', ha='left', fontweight='bold',
-                    bbox=dict(boxstyle='round,pad=0.2', facecolor=bbox_bg, edgecolor='#ff5252', alpha=0.85, linewidth=0.7)
-                )
+                profile = calc_anchored_volume_profile(0, df.High.tolist(), df.Low.tolist(),
+                                                       df.Close.tolist(), df.Volume.tolist(), num_bins=35)
+                poc_price = profile['poc']
+                edges = profile['edges']
+                max_w = len(df) * 0.18
+                max_v = max(profile['estimated_shares'])
+                for b, amount in enumerate(profile['estimated_shares']):
+                    bar_len = amount / max_v * max_w
+                    is_va = b in profile['value_bins']
+                    ax_main.fill_betweenx(
+                        edges[b:b+2], len(df) - 1 - bar_len, len(df) - 1,
+                        color=color_vp_va if is_va else color_vp_nonva,
+                        alpha=0.45 if is_va else 0.25, edgecolor=None,
+                    )
+                if poc_price is not None:
+                    ax_main.axhline(poc_price, color='#ff5252', linestyle=':', linewidth=1.2, alpha=0.85)
+                    ax_main.text(
+                        len(df) - 1 - max_w, poc_price,
+                        f" {_tr('估算量峰', 'Est. volume peak')}: {poc_price:.2f} ",
+                        color='#ff5252', fontsize=8, va='bottom', ha='right', fontweight='bold',
+                        bbox=dict(boxstyle='round,pad=0.2', facecolor=bbox_bg, edgecolor='#ff5252', alpha=0.85, linewidth=0.7)
+                    )
             except Exception as e:
                 _logger.warning("[chart_engine] POC 籌碼峰標註失敗 (%s): %s", code, e)
 
@@ -879,6 +857,8 @@ class InstitutionalChartEngine:
         try:
             metadata = {"data_date": latest_date, "bars": n_win, "comparison": comparison,
                         "trade_plan": levels if show_plan else None,
+                        "volume_profile": profile,
+                        "anchor": {k: v for k, v in p_anchor.items() if k not in {"vp", "series"}} if p_anchor else None,
                         "investor_flows": flow_summary, "volume_line": "accumulation_distribution_shares"}
             fig.savefig(tmp_png, dpi=140, bbox_inches='tight', facecolor=fig.get_facecolor(),
                         metadata={"QuantOS": json.dumps(metadata, allow_nan=False)})
@@ -894,7 +874,7 @@ class InstitutionalChartEngine:
         # 同步生成互動式 HTML 交易儀表板 (注入 SMC FVG 與 POC 籌碼峰)
         self.generate_interactive_html(
             code, df, card, fair_price_val, inst_cost,
-            active_mp=active_mp, fvgs=fvgs, poc_price=poc_price,
+            active_mp=active_mp, fvgs=fvgs, poc_price=poc_price, anchor=p_anchor,
             html_filename=kwargs.get("html_filename"),
             total_bars=n_total,
             lang=lang,
@@ -916,6 +896,7 @@ class InstitutionalChartEngine:
         html_filename: Optional[str] = None,
         total_bars: Optional[int] = None,
         lang: str = "zh-TW",
+        anchor: Optional[dict] = None,
     ) -> str:
         """生成基於國際頂級標準 TradingView Lightweight Charts (v5.2) 的機構級全息互動交易終端 (100% 離線自包含)"""
         is_en = str(lang or "zh-TW").strip().lower().startswith("en")
@@ -1019,28 +1000,13 @@ class InstitutionalChartEngine:
         avwap_upper_records = []
         avwap_lower_records = []
         anchor_title = "AVWAP"
-        try:
-            from core.anchored_vwap_engine import calc_anchored_vwap_profile
-            av_prof = calc_anchored_vwap_profile(
-                str(code),
-                [d.strftime('%Y-%m-%d') for d in df.index],
-                df['High'].tolist(),
-                df['Low'].tolist(),
-                df['Close'].tolist(),
-                df['Volume'].tolist()
-            )
-            if av_prof.get('status') == 'OK' and av_prof.get('anchors'):
-                p_anchor = av_prof['anchors'][0]
-                anchor_raw = p_anchor.get('name', 'AVWAP')
-                anchor_title = _translate_en_tag(anchor_raw) if is_en else clean_txt(anchor_raw)
-                if not poc_price or poc_price <= 0:
-                    poc_price = p_anchor.get('vp', {}).get('poc', 0)
-                for s in p_anchor.get('series', []):
-                    avwap_records.append({"time": s['time'], "value": s['vwap']})
-                    avwap_upper_records.append({"time": s['time'], "value": s['upper_1s']})
-                    avwap_lower_records.append({"time": s['time'], "value": s['lower_1s']})
-        except Exception:
-            pass
+        if anchor:
+            name = anchor["name"]
+            anchor_title = _translate_en_tag(name) if is_en else clean_txt(name)
+            for item in anchor["series"]:
+                avwap_records.append({"time": item["time"], "value": item["vwap"]})
+                avwap_upper_records.append({"time": item["time"], "value": item["upper_1s"]})
+                avwap_lower_records.append({"time": item["time"], "value": item["lower_1s"]})
 
         candlestick_data_json = json.dumps(candle_records, ensure_ascii=False)
         weekly_data_json = json.dumps(weekly_records, ensure_ascii=False)
@@ -1276,7 +1242,7 @@ class InstitutionalChartEngine:
         <h2 id="detail-title">{_escaped_sym} · {_t("日線明細", "Daily chart details")}</h2>
         <dl>{detail_html}</dl>
         <p>{_t("典型價為每日最高、最低、收盤三價的平均，再依當日成交量加權。無法從日線推算法人持倉成本。情境價依年化 EPS 與假設本益比計算，採法定申報期限，未核對實際公告時點。", "Typical price averages the high, low and close of each day, weighted by daily volume. Investor cost bases are unknown. The P/E scenario uses annualized EPS, rounded multiples and statutory deadlines. Actual release dates have not been verified.")}</p>
-        <p>{_t("A/D 依收盤價在當日高低之間的位置加權成交量，自本次日線首日累計。最高與最低相同時，權重為零。估算量峰來自日線分布。", "A/D weights each day’s volume by where the close falls in its range. It starts on the first daily bar and assigns zero weight to flat bars. The volume peak is estimated from daily ranges.")}</p>
+        <p>{_t("A/D 依收盤價在當日高低之間的位置加權成交量，自本次日線首日累計。最高與最低相同時，權重為零。量峰按交易日高低區間均勻分配成交量，同價日全數計入該價位。", "A/D weights each day’s volume by where the close falls in its range. It starts on the first daily bar and assigns zero weight to flat bars. The profile allocates daily volume uniformly over each high–low range. Flat days count at their only price.")}</p>
         <p>{_t("點選 K 棒查看資料。也可以聚焦圖表，用方向鍵、Home 或 End 移動，重設錨點時按 Enter 確認。", "Tap a bar to inspect it. With chart focus, use the arrow keys, Home or End. Press Enter to apply an active AVWAP anchor.")}</p>
     </dialog>
     <div class="hud-bar" id="hud">{_hud_default}</div>
