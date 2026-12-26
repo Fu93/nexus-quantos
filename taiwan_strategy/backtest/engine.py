@@ -22,6 +22,7 @@ v5.0 核心：將回測從"單筆訊號加總"升級為"組合層級回測"。
 """
 
 from dataclasses import dataclass
+from decimal import Decimal, ROUND_HALF_UP
 import numpy as np
 import pandas as pd
 from datetime import datetime, timedelta
@@ -252,6 +253,25 @@ class Position:
     signal_date: str = ""
 
 
+_CENT = Decimal("0.01")
+
+
+def _cash_amount(value: float, *rates: float) -> float:
+    """Post each charge once, in cents, using the decimal rates supplied.
+
+    Dynamic impact already changes the price. Only explicit costs (including
+    any fixed slippage charged in cash) belong in the net P&L deduction.
+    """
+    amount = Decimal(str(value))
+    if rates:
+        amount *= sum(Decimal(str(rate)) for rate in rates)
+    return float(amount.quantize(_CENT, rounding=ROUND_HALF_UP))
+
+
+def _pro_rata(amount: float, quantity: int, total: int) -> float:
+    return float((Decimal(str(amount)) * quantity / total).quantize(_CENT, rounding=ROUND_HALF_UP))
+
+
 class Portfolio:
     """
     組合層級回測 — 管理 cash, positions, equity curve
@@ -308,19 +328,20 @@ class Portfolio:
             pos.current_value = abs(pos.current_value) if pos.direction == 1 else -abs(pos.current_value)
         self.positions.append(pos)
         if pos.direction == 1:
-            buy_fee = pos.entry_value * self.config.buy_fee
+            buy_fee = _cash_amount(pos.entry_value, self.config.buy_fee)
             pos._open_fee = buy_fee
             pos.locked_margin = 0.0
             self.cash -= pos.entry_value + buy_fee
         else:
             from core.trading_constants import sell_tax_rate
             short_rate = getattr(self.config, "short_margin_rate", 0.90)
-            short_margin = pos.entry_value * short_rate
+            short_margin = _cash_amount(pos.entry_value, short_rate)
             _stax = sell_tax_rate(code=pos.stock_id) if self.config.sell_tax == 0.003 else self.config.sell_tax
-            sell_cost = pos.entry_value * (self.config.sell_fee + _stax)
+            sell_cost = _cash_amount(pos.entry_value, self.config.sell_fee, _stax)
             pos.locked_margin = short_margin
             pos._open_fee = sell_cost
             self.cash -= short_margin + sell_cost
+        self.cash = _cash_amount(self.cash)
         self.industry_exposure[pos.industry] = (
             self.industry_exposure.get(pos.industry, 0) + pos.current_value
         )
@@ -334,7 +355,7 @@ class Portfolio:
         slippage_applied: bool = False,
     ):
         """移除倉位（出場）—— 避免雙重扣滑價，並將建倉手續費/稅納入 pnl_net 以確保 sum(pnl_net) == Δequity"""
-        exit_value = pos.shares * exit_price
+        exit_value = _cash_amount(pos.shares * exit_price)
         extra_slip = 0.0 if slippage_applied else self.config.slippage
         open_fee = getattr(pos, "_open_fee", 0.0)
         if pos.direction == 1:
@@ -342,21 +363,23 @@ class Portfolio:
             _stax = sell_tax_rate(code=pos.stock_id) if self.config.sell_tax == 0.003 else self.config.sell_tax
             # 做多：賣出收回 exit_value，淨損益 = (exit - entry) - 進場費 - 出場費稅
             pnl = exit_value - pos.entry_value
-            fee = exit_value * (self.config.sell_fee + _stax + extra_slip)
+            fee = _cash_amount(exit_value, self.config.sell_fee, _stax, extra_slip)
             pnl_net = pnl - open_fee - fee
             self.cash += exit_value - fee
         else:
             # 做空：歸還鎖定保證金 + 價差 (entry - exit) - 回補費，淨損益扣除進場賣費稅與回補費
             pnl = pos.entry_value - exit_value
-            fee = exit_value * (self.config.buy_fee + extra_slip)
+            fee = _cash_amount(exit_value, self.config.buy_fee, extra_slip)
             pnl_net = pnl - open_fee - fee
             self.cash += pos.locked_margin + pnl - fee
 
+        pnl_net = _cash_amount(pnl_net)
+        self.cash = _cash_amount(self.cash)
         self.positions.remove(pos)
         self.industry_exposure[pos.industry] = (
             self.industry_exposure.get(pos.industry, 0) - pos.current_value
         )
-        return pnl_net, pnl_net / pos.entry_value if pos.entry_value > 0 else 0, open_fee + fee
+        return pnl_net, pnl_net / pos.entry_value if pos.entry_value > 0 else 0, _cash_amount(open_fee + fee)
 
     def update_market_values(self, current_prices: Dict[str, float]):
         """更新持倉市價（只更新 current_value，不動 entry_value）"""
@@ -608,7 +631,7 @@ class Trade:
     exit_reason: str
     hold_days: int
     regime_at_entry: str = ""
-    costs: float = 0.0          # 本筆交易摩擦成本（手續費+證交稅+固定/動態滑價，NTD）
+    costs: float = 0.0          # 進出場實扣費稅及未含於價格的固定滑價 (NTD)
     slippage_pct: float = 0.0   # 本筆交易進出場動態滑價比例合計（小數）
     signal_date: str = ""
 
@@ -845,7 +868,7 @@ def run_backtest(
                         hold_days=0,
                         signal_date=_new_pos.signal_date,
                         regime_at_entry=_new_pos.regime_at_entry,
-                        costs=round(_new_pos.entry_friction + _exit_fee, 2),
+                        costs=_exit_fee,
                         slippage_pct=round(_new_pos.entry_slippage_pct, 4),
                     ))
             pending_entries = remaining_pending
@@ -995,7 +1018,7 @@ def run_backtest(
                         hold_days=len(pdf[(pdf["date"] > pos.entry_date) & (pdf["date"] <= exit_date)]),
                         signal_date=pos.signal_date,
                         regime_at_entry=pos.regime_at_entry,
-                        costs=round(pos.entry_friction + exit_fee, 2),
+                        costs=exit_fee,
                         slippage_pct=round(pos.entry_slippage_pct, 4),
                     ))
                 continue
@@ -1051,7 +1074,7 @@ def run_backtest(
                     hold_days=hold_days,
                     signal_date=pos.signal_date,
                     regime_at_entry=pos.regime_at_entry,
-                    costs=round(pos.entry_friction + exit_fee, 2),
+                    costs=exit_fee,
                     slippage_pct=round(pos.entry_slippage_pct + slippage, 4),
                 ))
 
@@ -1066,7 +1089,7 @@ def run_backtest(
 
         portfolio.update_market_values(current_prices)
         prev_equity = portfolio.equity_curve[-1]["total_equity"] if portfolio.equity_curve else config.initial_capital
-        curr_equity = portfolio.total_equity
+        curr_equity = _cash_amount(portfolio.total_equity)
         daily_return = (curr_equity - prev_equity) / prev_equity if prev_equity > 0 else 0
 
         portfolio.equity_curve.append({
@@ -1118,7 +1141,7 @@ def run_backtest(
             hold_days=len(pdf[(pdf["date"] > pos.entry_date) & (pdf["date"] <= last_date)]),
             signal_date=pos.signal_date,
             regime_at_entry=pos.regime_at_entry,
-            costs=round(pos.entry_friction + exit_fee, 2),
+            costs=exit_fee,
             slippage_pct=round(pos.entry_slippage_pct, 4),
         ))
 
@@ -1582,27 +1605,28 @@ def _check_exit(
                         partial_shares = pos.shares // 2
                         if partial_shares > 0:
                             frac = partial_shares / pos.shares
-                            cost_per_share = pos.entry_value / pos.shares if pos.shares > 0 else 0
-                            partial_cost = cost_per_share * partial_shares
-                            partial_exit_value = partial_shares * pos.tp1_price
-                            partial_open_fee = getattr(pos, "_open_fee", 0.0) * frac
-                            pos._open_fee = getattr(pos, "_open_fee", 0.0) - partial_open_fee
+                            partial_cost = _pro_rata(pos.entry_value, partial_shares, pos.shares)
+                            partial_exit_value = _cash_amount(partial_shares * pos.tp1_price)
+                            # Residual cents belong to the remaining shares.
+                            partial_open_fee = _pro_rata(pos._open_fee, partial_shares, pos.shares)
+                            pos._open_fee = _cash_amount(pos._open_fee - partial_open_fee)
                             partial_entry_friction = getattr(pos, "entry_friction", 0.0) * frac
                             pos.entry_friction = max(0.0, getattr(pos, "entry_friction", 0.0) - partial_entry_friction)
                             if pos.direction == 1:
                                 from core.trading_constants import sell_tax_rate as _ssot_sell_tax
                                 _tp1_tax = _ssot_sell_tax(code=pos.stock_id) if config.sell_tax == 0.003 else config.sell_tax
-                                fee = partial_exit_value * (config.sell_fee + _tp1_tax + config.slippage)
+                                fee = _cash_amount(partial_exit_value, config.sell_fee, _tp1_tax, config.slippage)
                                 pnl_net = partial_exit_value - partial_cost - partial_open_fee - fee
                                 portfolio.cash += partial_exit_value - fee
                             else:
-                                partial_margin = pos.locked_margin * frac
-                                pos.locked_margin -= partial_margin
-                                fee = partial_exit_value * (config.buy_fee + config.slippage)
+                                partial_margin = _pro_rata(pos.locked_margin, partial_shares, pos.shares)
+                                pos.locked_margin = _cash_amount(pos.locked_margin - partial_margin)
+                                fee = _cash_amount(partial_exit_value, config.buy_fee, config.slippage)
                                 pnl_net = partial_cost - partial_exit_value - partial_open_fee - fee
                                 portfolio.cash += partial_margin + (partial_cost - partial_exit_value) - fee
                             pos.shares -= partial_shares
-                            pos.entry_value = round(cost_per_share * pos.shares, 2)
+                            pos.entry_value = _cash_amount(pos.entry_value - partial_cost)
+                            portfolio.cash = _cash_amount(portfolio.cash)
                             remaining_value = pos.shares * day_close
                             old_current = pos.current_value
                             pos.current_value = remaining_value if pos.direction == 1 else -remaining_value

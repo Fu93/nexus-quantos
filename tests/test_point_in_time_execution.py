@@ -65,6 +65,36 @@ def test_no_fills_after_end_or_on_a_missing_next_session():
     assert not run_backtest(cfg, pd.DataFrame([_signal()]), {"2382": history}).trades
 
 
+@pytest.mark.parametrize("initial", [1_000_000, 1_005_000, 1_009_000])
+@pytest.mark.parametrize("direction", [1, -1])
+def test_every_exit_reconciles_in_cents_with_no_duplicate_open_fee(initial, direction):
+    prices = pd.read_csv(PRICES / "2382.csv")
+    cfg = _config()
+    cfg.initial_capital = initial
+    signal = _signal() | {"direction": direction, "stop_price": 287 - 18 * direction,
+                          "entry_price": prices.loc[prices.date == cfg.start_date, "close"].item(),
+                          "stop_mult": 2.0}
+    sim = run_backtest(cfg, pd.DataFrame([signal]), {"2382": prices})
+    assert len(sim.trades) == (2 if direction == 1 else 1)
+    for trade in sim.trades:
+        gross = direction * (trade.exit_price - trade.entry_price) * trade.shares
+        assert round(100 * gross) - round(100 * trade.costs) == round(100 * trade.pnl_net)
+    curve = sim.equity_curve
+    assert round(100 * (curve.total_equity.iloc[-1] - initial)) == sum(
+        round(100 * trade.pnl_net) for trade in sim.trades
+    )
+    assert (curve.loc[curve.total_equity.diff() == 0, "daily_return"] == 0).all()
+
+
+def test_odd_fraction_retains_remainder_and_half_cent_uses_decimal_rounding():
+    from taiwan_strategy.backtest.engine import _cash_amount, _pro_rata
+
+    assert _cash_amount(100, .00005) == .01
+    assert _cash_amount(100, .00005, .001) == .11
+    assert _pro_rata(.03, 1, 2) == .02
+    assert _cash_amount(.03 - _pro_rata(.03, 1, 2)) == .01
+
+
 def test_regime_proxy_cannot_see_bars_after_cutoff(monkeypatch):
     from taiwan_strategy import facade
     from core import data_loader

@@ -389,10 +389,13 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
     curve = bt_res.equity_curve
     if curve.empty or not curve["total_equity"].gt(0).all() or not curve["date"].is_unique:
         raise DemoError("The engine returned an invalid daily equity curve.")
-    difference = curve.iloc[-1]["total_equity"] - cfg.initial_capital - sum(t.pnl_net for t in bt_res.trades)
-    # Each closed leg and the closing equity are independently rounded to cents.
-    if abs(difference) > (len(bt_res.trades) + 1) * 0.005 + 1e-6:
+    difference = round((curve.iloc[-1]["total_equity"] - cfg.initial_capital) * 100)
+    if difference != sum(round(t.pnl_net * 100) for t in bt_res.trades):
         raise DemoError("Closed net P&L does not reconcile to the final engine equity.")
+    for trade in bt_res.trades:
+        gross = (trade.exit_price - trade.entry_price) * trade.shares * trade.direction
+        if round(gross * 100) - round(trade.costs * 100) != round(trade.pnl_net * 100):
+            raise DemoError("Trade charges do not reconcile to net P&L.")
 
     print(f"[3/3] Saving {len(bt_res.trades)} exits and {len(curve)} daily observations", flush=True)
     # Persist real computed results into strategy.db
