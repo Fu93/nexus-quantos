@@ -153,6 +153,7 @@
         const chart = LightweightCharts.createChart(container, {
             width: container.clientWidth,
             height: container.clientHeight,
+            localization: { locale: 'en-US' },
             layout: {
                 background: { type: 'solid', color: '#131722' },
                 textColor: '#d1d4dc',
@@ -494,7 +495,9 @@
         }
 
         chart.subscribeCrosshairMove(param => {
-            if (!param.time || anchorMode) return;
+            // Resizing or scrolling a narrow chart generates a crosshair event at
+            // the old pixel, even if the keyboard just selected a different date.
+            if (!param.sourceEvent || !param.time || anchorMode) return;
             inspectBar(barsForView().findIndex(bar => bar.time === param.time));
         });
         wrapper.addEventListener('keydown', event => {
@@ -520,7 +523,9 @@
                 const start = Math.max(0, Math.min(selectedBar - width/2, last - width));
                 chart.timeScale().setVisibleLogicalRange({from: start, to: start + width});
             }
-            chart.setCrosshairPosition(c.close, c.time, candleSeries);
+            requestAnimationFrame(() => {
+                if (barsForView()[selectedBar] === c) chart.setCrosshairPosition(c.close, c.time, candleSeries);
+            });
         });
 
         // 9. 功能控制與多週期切換
@@ -593,7 +598,7 @@
             btn.classList.toggle('active', anchorMode);
             if (anchorMode) {
                 btn.innerText = "[Click Any Bar]";
-                hud.innerHTML = '<span style="color:#f59e0b;font-weight:bold;">' + "[Anchor Mode Active] Click any candle to re-anchor AVWAP & +/-1\u03c3 bands from that bar" + '</span>';
+                hud.innerHTML = '<span style="color:#f59e0b;font-weight:bold;">' + "Choose the first bar. Tap a candle or use the arrow keys and press Enter." + '</span>';
             } else {
                 btn.innerText = "[Re-Anchor AVWAP]";
                 inspectBar(selectedBar);
@@ -624,6 +629,7 @@
                 }
             }
             showAvwap = true;
+            selectedBar = startIdx;
             activeAnchor = newVwap;
             if (anchorMode) toggleAnchorMode();
             document.getElementById('btnAvwap').textContent = 'AVWAP · ' + dailyCandleData[startIdx].time;
@@ -640,7 +646,7 @@
             const devPct = ((lastClose - lastVwap) / lastVwap * 100).toFixed(1);
             hud.innerHTML = IS_EN
                 ? `<span style="color:#f59e0b;font-weight:bold;">[AVWAP Anchored] From ${dailyCandleData[startIdx].time} | AVWAP ${lastVwap} (Dev ${devPct}%)</span>`
-                : `<span style="color:#f59e0b;font-weight:bold;">[動態生根成功] 已自 ${dailyCandleData[startIdx].time} 起算 AVWAP 主力成本 ${lastVwap} (現價偏離 ${devPct}%)</span>`;
+                : `<span style="color:#f59e0b;font-weight:bold;">起算日 ${dailyCandleData[startIdx].time} · AVWAP ${lastVwap} (現價偏離 ${devPct}%)</span>`;
         }
 
         chart.subscribeClick(param => {
@@ -792,13 +798,11 @@
         }).observe(container);
         updateLabels();
         inspectBar(selectedBar);
-        setTimeout(() => {
-            if (compact() && currentTf === 'daily' && dailyCandleData.length > 55) {
-                const last = dailyCandleData.length - 1;
-                chart.timeScale().setVisibleLogicalRange({from: last-50, to: last+3});
-            } else fitView();
-            drawSMC();
-        }, 60);
+        if (compact() && dailyCandleData.length > 55) {
+            const last = dailyCandleData.length - 1;
+            chart.timeScale().setVisibleLogicalRange({from: last-50, to: last+3});
+        } else fitView();
+        drawSMC();
     </script>
 </body>
 </html>

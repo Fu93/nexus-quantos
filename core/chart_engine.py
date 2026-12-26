@@ -109,6 +109,17 @@ _EN_TERM_MAP = (
     ("多頭延續", "Bullish Continuation"),
     ("空頭延續", "Bearish Continuation"),
     ("雙向觀望", "Bi-Directional"),
+    ("上漲旗形", "Bull Flag"),
+    ("下跌旗形", "Bear Flag"),
+    ("上漲中繼", "Upside continuation"),
+    ("下跌中繼", "Downside continuation"),
+    ("看跌(下跌可能)", "Possible decline"),
+    ("看漲(反彈可能)", "Possible rebound"),
+    ("方向未定(等突破確認)", "Awaiting breakout"),
+    ("沿原方向突破機率高", "Continuation bias"),
+    ("喇叭形(擴大三角)", "Broadening formation"),
+    ("反轉預警[WARN](機械突破易受挫)", "Reversal risk"),
+    ("(突破確認)", " (confirmed)"),
 )
 
 
@@ -1102,8 +1113,8 @@ class InstitutionalChartEngine:
             'Hover for OHLCV and indicators. A/D weights daily volume by close location. P/E scenarios use statutory reporting deadlines.',
         )
         _hud_anchor_prompt = _t(
-            '[動態生根模式已啟動] 請點擊圖上任意一根 K 棒，系統將自該點起算 AVWAP 軌道與標準差通道',
-            '[Anchor Mode Active] Click any candle to re-anchor AVWAP & +/-1σ bands from that bar',
+            '選取起算日。點選 K 棒，或用方向鍵移動後按 Enter。',
+            'Choose the first bar. Tap a candle or use the arrow keys and press Enter.',
         )
         _btn_anchor_idle = _t('[點擊K棒重錨定]', '[Re-Anchor AVWAP]')
         _btn_anchor_pick = _t('[點擊圖上任意K棒]', '[Click Any Bar]')
@@ -1308,6 +1319,7 @@ class InstitutionalChartEngine:
         const chart = LightweightCharts.createChart(container, {{
             width: container.clientWidth,
             height: container.clientHeight,
+            localization: {{ locale: '{_t("zh-TW", "en-US")}' }},
             layout: {{
                 background: {{ type: 'solid', color: '#131722' }},
                 textColor: '#d1d4dc',
@@ -1649,7 +1661,9 @@ class InstitutionalChartEngine:
         }}
 
         chart.subscribeCrosshairMove(param => {{
-            if (!param.time || anchorMode) return;
+            // Resizing or scrolling a narrow chart generates a crosshair event at
+            // the old pixel, even if the keyboard just selected a different date.
+            if (!param.sourceEvent || !param.time || anchorMode) return;
             inspectBar(barsForView().findIndex(bar => bar.time === param.time));
         }});
         wrapper.addEventListener('keydown', event => {{
@@ -1675,7 +1689,9 @@ class InstitutionalChartEngine:
                 const start = Math.max(0, Math.min(selectedBar - width/2, last - width));
                 chart.timeScale().setVisibleLogicalRange({{from: start, to: start + width}});
             }}
-            chart.setCrosshairPosition(c.close, c.time, candleSeries);
+            requestAnimationFrame(() => {{
+                if (barsForView()[selectedBar] === c) chart.setCrosshairPosition(c.close, c.time, candleSeries);
+            }});
         }});
 
         // 9. 功能控制與多週期切換
@@ -1779,6 +1795,7 @@ class InstitutionalChartEngine:
                 }}
             }}
             showAvwap = true;
+            selectedBar = startIdx;
             activeAnchor = newVwap;
             if (anchorMode) toggleAnchorMode();
             document.getElementById('btnAvwap').textContent = 'AVWAP · ' + dailyCandleData[startIdx].time;
@@ -1795,7 +1812,7 @@ class InstitutionalChartEngine:
             const devPct = ((lastClose - lastVwap) / lastVwap * 100).toFixed(1);
             hud.innerHTML = IS_EN
                 ? `<span style="color:#f59e0b;font-weight:bold;">[AVWAP Anchored] From ${{dailyCandleData[startIdx].time}} | AVWAP ${{lastVwap}} (Dev ${{devPct}}%)</span>`
-                : `<span style="color:#f59e0b;font-weight:bold;">[動態生根成功] 已自 ${{dailyCandleData[startIdx].time}} 起算 AVWAP 主力成本 ${{lastVwap}} (現價偏離 ${{devPct}}%)</span>`;
+                : `<span style="color:#f59e0b;font-weight:bold;">起算日 ${{dailyCandleData[startIdx].time}} · AVWAP ${{lastVwap}} (現價偏離 ${{devPct}}%)</span>`;
         }}
 
         chart.subscribeClick(param => {{
@@ -1947,13 +1964,11 @@ class InstitutionalChartEngine:
         }}).observe(container);
         updateLabels();
         inspectBar(selectedBar);
-        setTimeout(() => {{
-            if (compact() && currentTf === 'daily' && dailyCandleData.length > 55) {{
-                const last = dailyCandleData.length - 1;
-                chart.timeScale().setVisibleLogicalRange({{from: last-50, to: last+3}});
-            }} else fitView();
-            drawSMC();
-        }}, 60);
+        if (compact() && dailyCandleData.length > 55) {{
+            const last = dailyCandleData.length - 1;
+            chart.timeScale().setVisibleLogicalRange({{from: last-50, to: last+3}});
+        }} else fitView();
+        drawSMC();
     </script>
 </body>
 </html>"""

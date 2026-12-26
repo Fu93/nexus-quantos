@@ -26,6 +26,7 @@ def test_offline_weekly_keyboard_reanchor_and_export(chromium_browser, tmp_path,
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         assert hud.bounding_box()["y"] + hud.bounding_box()["height"] <= wrapper.bounding_box()["y"] + 1
         assert page.evaluate("candleSeries.data().length") == 120
+        assert page.evaluate("chart.options().localization.locale") == ("en-US" if lang == "en" else "zh-TW")
         if width == 320:
             assert page.evaluate("dailySeries.every(item => !item.options().lastValueVisible && !item.options().title)")
             assert page.evaluate("[...planPriceLines,...fairPriceLines].every(l => !l.options().axisLabelVisible)")
@@ -42,9 +43,18 @@ def test_offline_weekly_keyboard_reanchor_and_export(chromium_browser, tmp_path,
         expect(hud).to_have_attribute("data-date", page.evaluate("dailyCandleData[0].time"))
         page.keyboard.press("End")
         expect(hud).to_have_attribute("data-date", "2026-12-21")
+        # A resize or a programmatic crosshair movement has no pointer source.
+        # The previous screen coordinate must not replace the keyboard selection.
+        page.evaluate("""async () => {
+          const old = dailyCandleData[49];
+          chart.setCrosshairPosition(old.close, old.time, candleSeries);
+          await new Promise(requestAnimationFrame);
+        }""")
+        expect(hud).to_have_attribute("data-date", "2026-12-21")
         page.locator("#btnAnchorMode").click()
         wrapper.focus()
         page.keyboard.press("ArrowLeft")
+        expect(hud).to_have_attribute("data-date", page.evaluate("dailyCandleData.at(-2).time"))
         page.keyboard.press("Enter")
         expect(page.locator("#btnAnchorMode")).to_have_attribute("aria-pressed", "false")
         assert page.evaluate("avwapSeries.data().length") == 2
