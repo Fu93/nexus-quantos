@@ -50,7 +50,7 @@ def test_commands_hotkeys_history_and_modals(desk):
         desk.keyboard.press("Escape")
         expect(desk.locator(f"#tile{n}")).not_to_have_class(re.compile("maximized"))
     for method, modal in (("openSystemDiagnosticsModal", "#sysDiagModal"), ("openWhalesScreenerModal", "#whalesScreenerModal")):
-        desk.locator(f"header button[onclick^='{method}']").click()
+        desk.locator(f"header button[onclick^='{method}']:visible").click()
         expect(desk.locator(modal)).to_be_visible()
         if modal == "#sysDiagModal":
             diagnostics = desk.locator("#sysDiagContent")

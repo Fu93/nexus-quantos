@@ -1,0 +1,186 @@
+"""Isolate command and screening interactions from account and panel workflows."""
+import re
+
+from playwright.sync_api import expect
+import pytest
+
+
+def open_desk(desk, lang="en"):
+    desk.goto(f"/terminal?symbol=2330&lang={lang}")
+    expect(desk.locator("#terminalMode")).to_have_text("DEMO · PAPER")
+    expect(desk.locator("#chartQuotePrice")).to_contain_text(re.compile("2,?195"), timeout=15000)
+
+
+@pytest.mark.parametrize("lang,width", [("en", 320), ("zh-TW", 1024)])
+def test_report_dialog_counts_filter_keyboard_and_drill_down(desk, lang, width):
+    desk.set_viewport_size({"width": width, "height": 850})
+    open_desk(desk, lang)
+    cmd = desk.locator("#cmdInput")
+    modal = desk.locator("#whalesScreenerModal")
+    rows = modal.locator("#whalesTableBody tr")
+    stats = modal.locator("#whalesScreenerStats")
+    search = modal.locator("#whalesScreenerSearch")
+    cmd.fill("SCREEN")
+    cmd.press("Enter")
+    expect(modal).to_be_visible()
+    expect(rows).to_have_count(30)
+    expect(stats).to_contain_text("4 / 7")
+    modal.locator("#btnWhalesAcc").click()
+    expect(modal.locator("#screenEmpty")).to_contain_text("consecutive" if lang == "en" else "相鄰")
+    expect(stats).to_contain_text("2026-12-18")
+    modal.locator("#btnWhalesSqueeze").click()
+    expect(rows).to_have_count(22)
+    expect(stats).to_contain_text("2,086")
+    expect(stats).to_contain_text("22 / 22")
+    expect(rows.first).to_contain_text("104.76%")
+    modal.locator("#screenLimit").select_option("10")
+    expect(rows).to_have_count(10)
+    expect(stats).to_contain_text("10 / 10")
+    assert modal.evaluate("""e => [e, ...e.querySelectorAll("td, button, div")].every(
+        x => x.scrollWidth <= x.clientWidth + 1)""")
+    modal.locator("#btnWhalesScalper").click()
+    expect(modal.locator("#btnWhalesScalper")).to_have_attribute("aria-pressed", "true")
+    expect(rows.first.locator("td").nth(2)).to_have_text("—")
+    search.fill("unknown-symbol")
+    expect(rows).to_have_count(0)
+    expect(modal.locator("#screenEmpty")).to_contain_text("No matches" if lang == "en" else "找不到")
+    search.fill("臺積電")
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("2,125.00")
+    expect(rows).to_contain_text("+2,550")
+    search.press("Escape")
+    expect(modal).to_be_hidden()
+    cmd.fill("SCREEN")
+    cmd.press("Enter")
+    modal.locator("#btnWhalesScalper").click()
+    expect(search).to_have_value("")
+    rows.locator("button", has_text="2454").click()
+    expect(modal).to_be_hidden()
+    expect(desk.locator("#chipSymbolBadge")).to_be_visible()
+    expect(desk.locator("#chipSymbolBadge")).to_have_text("2454.TW")
+
+
+def test_report_refresh_clears_visible_results_on_error_and_recovers(desk):
+    open_desk(desk)
+    desk.keyboard.press("F9")
+    rows = desk.locator("#whalesTableBody tr")
+    empty = desk.locator("#screenEmpty")
+    expect(rows).to_have_count(30)
+    pattern = "**/api/terminal/whales_screener*"
+    desk.route(pattern, lambda route: route.fulfill(json={"status": "SUCCESS", "coverage": {}}))
+    desk.locator("#screenRefresh").click()
+    expect(empty).to_contain_text("Unable to load")
+    expect(rows).to_have_count(0)
+    desk.locator("#btnWhalesMargin").click()
+    expect(rows).to_have_count(0)
+    desk.unroute(pattern)
+    desk.locator("#screenRefresh").click()
+    expect(rows).to_have_count(30)
+    expect(rows.first).to_contain_text("-8,710 lots")
+    expect(empty).to_be_hidden()
+    expect(desk.locator("#whalesScreenerStats")).to_contain_text("73 matched")
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_delayed_chinese_symbol_cannot_override_newer_command(desk, width):
+    desk.set_viewport_size({"width": width, "height": 850})
+    requests = []
+    desk.on("request", lambda request: requests.append(request.url))
+    open_desk(desk, "zh-TW")
+    cmd = desk.locator("#cmdInput")
+    held = []
+    pattern = "**/api/terminal/securities/resolve/*"
+    desk.route(pattern, lambda route: held.append(route))
+    with desk.expect_request(pattern):
+        cmd.fill("台積電 GP")
+        cmd.press("Enter")
+    cmd.fill("2454 CHIP")
+    cmd.press("Enter")
+    expect(desk.locator("#chipSymbolBadge")).to_have_text("2454.TW")
+    expect(desk.locator("#panelChipView")).to_be_visible()
+    expect(desk.locator("#chipReports")).to_contain_text("2,306.011")
+    with desk.expect_response(pattern):
+        held.pop().fulfill(json={"code": "2330", "status": "success"})
+    # Let resolution and a potential switch run before asserting the active stock.
+    desk.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    expect(desk.locator("#chipSymbolBadge")).to_have_text("2454.TW")
+    expect(cmd).to_have_value("2454 CHIP")
+    assert sum("/chip_details/2454" in url for url in requests) == 1
+    assert sum("/optimize_portfolio" in url for url in requests) == 1
+    assert not any("/terminal/orders" in url for url in requests)
+    cmd.fill("台積電")
+    suggestions = desk.locator("#cmdSuggestionsDropdown")
+    expect(suggestions).to_be_visible()
+    cmd.dispatch_event("keydown", {"key": "Enter", "isComposing": True})
+    expect(suggestions).to_be_visible()
+    expect(desk.locator("#chipSymbolBadge")).to_have_text("2454.TW")
+    cmd.press("ArrowDown")
+    expect(cmd).to_have_attribute("aria-activedescendant", "cmdResult0")
+    cmd.press("Enter")
+    expect(cmd).to_have_attribute("aria-expanded", "false")
+    expect(desk.locator("#chartSymbolBadge")).to_have_text("2330.TW")
+    expect(desk.locator("#tile1")).to_be_visible()
+
+
+def test_search_context_and_clipboard_use_the_resolved_market(desk, expected_http_errors):
+    expected_http_errors.add((404, "/api/terminal/chart_data/8299"))
+    desk.add_init_script("""Object.defineProperty(navigator, "clipboard", {value: {
+      writeText: async value => { window.lastCopy = value; }
+    }});""")
+    open_desk(desk)
+    cmd = desk.locator("#cmdInput")
+    cmd.fill("8299")
+    results = desk.locator("#cmdSuggestionsDropdown")
+    expect(results).to_contain_text("TPEx")
+    results.get_by_role("button", name=re.compile("8299 CHIP")).click()
+    for badge in ("chipSymbolBadge", "chartSymbolBadge", "pitSymbolBadge", "crumbSecBadge"):
+        expect(desk.locator("#" + badge)).to_have_text("8299.TWO")
+    desk.locator("#chipSymbolBadge").click(button="right")
+    expect(desk.locator("#ctxMenuSymbolBadge")).to_have_text("8299.TWO")
+    desk.locator("#bbgContextMenu [onclick*='COPY_BDP']").click()
+    expect(desk.locator("#bbgToast")).to_contain_text("8299.TWO")
+    assert desk.evaluate("window.lastCopy") == '=BDP("8299.TWO", "PX_LAST")'
+    cmd.fill("2454 GP")
+    cmd.press("Enter")
+    expect(desk.locator("#chipSymbolBadge")).to_have_text("2454.TW")
+
+
+def test_search_cancel_drops_suggestions_and_mobile_button_is_available(desk):
+    desk.set_viewport_size({"width": 320, "height": 790})
+    open_desk(desk)
+    cmd = desk.locator("#cmdInput")
+    cmd.fill("2330")
+    expect(cmd).to_have_attribute("aria-expanded", "true")
+    assert desk.locator("#cmdSuggestionsDropdown").evaluate("e => e.scrollWidth <= e.clientWidth")
+    cmd.press("Escape")
+    expect(cmd).to_have_attribute("aria-expanded", "false")
+    expect(cmd).to_have_value("2330")
+    desk.locator("#compactScreen").click()
+    expect(desk.locator("#whalesScreenerModal")).to_be_visible()
+    desk.keyboard.press("Escape")
+    expect(desk.locator("#whalesScreenerModal")).to_be_hidden()
+
+
+def test_in_flight_panel_never_labels_previous_report_as_new_symbol(desk):
+    open_desk(desk)
+    cmd = desk.locator("#cmdInput")
+    cmd.fill("2330 CHIP")
+    cmd.press("Enter")
+    expect(desk.locator("#chipReports")).to_contain_text("8,944.482")
+    pattern = "**/api/terminal/chip_details/2454*"
+    held = []
+    desk.route(pattern, lambda route: held.append(route))
+    with desk.expect_request(pattern):
+        cmd.fill("2454 CHIP")
+        cmd.press("Enter")
+    panel = desk.locator("#panelChipView")
+    expect(desk.locator("#chipSymbolBadge")).to_have_text("2454.TW")
+    expect(panel).to_have_attribute("data-loading-symbol", "2454")
+    expect(panel).to_have_attribute("aria-busy", "true")
+    expect(desk.locator("#chipReports")).to_be_hidden()
+    held.pop().continue_()
+    expect(desk.locator("#chipReports")).to_be_visible()
+    expect(desk.locator("#chipReports")).to_contain_text("2,306.011")
+    expect(panel).to_have_attribute("data-panel-symbol", "2454")
+    assert panel.get_attribute("aria-busy") is None
+    expect(panel).not_to_contain_text("8,944.482")

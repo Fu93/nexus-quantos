@@ -8,6 +8,11 @@ globalThis.QuantosLocale = (() => {
   "use strict";
 
   const english = Object.freeze({
+    "找不到「{0}」，請輸入完整代號或名稱。": "No match for “{0}”. Enter a full symbol or name.",
+    "證券主檔查詢失敗，請再試一次。": "Unable to check the security. Try again.",
+    "證券搜尋結果": "Security search results",
+    "{0} 申報": "{0} filing",
+    "無法確認證券市場，未複製公式。": "Exchange unknown. Formula was not copied.",
     "終端指令": "Terminal command",
     "搜尋條件": "Filter",
     "市場日報與週報 (SCREEN)": "Daily and weekly market reports (SCREEN)",
@@ -1091,7 +1096,6 @@ globalThis.QuantosLocale = (() => {
     "頻寬吞吐:": "Bandwidth",
     "PARQUET 分區: {0} 檔 ({1} MB)": "Parquet partitions · {0} files ({1} MB)",
     "各模組於回應中標示資料來源與缺值狀態；未取得之數值一律以 DATA_UNAVAILABLE / -- 呈現，不以中性值或常數代填。": "Source and availability are reported by each module. Missing readings show DATA_UNAVAILABLE or —.",
-    "{0}.TW 申報": "{0}.TW filing",
     "這份歷史快照未收錄重大訊息。": "Corporate filings are not included in this snapshot.",
     "目前無法讀取公告來源。": "Filing sources are unavailable.",
     "公告來源不完整，無法讀取 {0}": "Partial filing coverage. Unable to read {0}",

@@ -423,6 +423,19 @@
     }
     .cmd-suggestion-code { font-weight: 700; color: var(--amber-terminal); margin-right: 6px; }
     .cmd-suggestion-name { font-weight: 600; color: #ffffff; }
+    .cmd-suggestion-item { gap:12px; padding:9px 12px; font-size:12px; }
+    .cmd-suggestion-main, .cmd-suggestion-actions { display:flex; gap:5px; align-items:center; flex-wrap:wrap; }
+    .cmd-suggestion-main { flex:1; min-width:0; overflow-wrap:anywhere; }
+    .cmd-suggestion-meta { color:#9ab8d9; font-size:11px; }
+    .cmd-quick-btn {
+      background:#0b192c; border:1px solid #365377; font:inherit; color:#d8ebff; padding:6px 8px; cursor:pointer;
+    }
+    .cmd-quick-btn:is(:hover,:focus-visible) { color:#000; background:var(--amber-terminal); }
+    @media(max-width:1023px) {
+      .cmd-suggestion-item { display:grid; grid-template-columns:minmax(0,1fr); gap:7px; }
+      .cmd-suggestion-actions { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); }
+      .cmd-quick-btn { min-height:34px; padding:3px; }
+    }
 
     /* Breadcrumbs / Hotkey strip */
     .hotkey-banner {
@@ -524,6 +537,8 @@
     #gridSplitterH:hover, #gridSplitterH.active { background: var(--amber-terminal); }
 
     /* Unknown-symbol overlay: covers the tile so no stale numbers remain visible */
+    body[data-checking-symbol] .tile-content { visibility:hidden; }
+    body[data-checking-symbol] .tile-title { cursor:progress; }
     .symbol-unknown-overlay {
       position: absolute;
       inset: 0;
@@ -982,6 +997,11 @@
 
     /* Panel load contract: a failed/refused load covers the pane so no value
        from the previous symbol stays readable (see loadSymbolPanel()). */
+    [data-loading-symbol] { visibility:hidden; position:relative; min-height:80px; }
+    [data-loading-symbol]::before {
+      visibility:visible; content:attr(data-loading-symbol) " ···"; display:block;
+      position:absolute; top:12px; left:14px; color:#b6cbe2; font-size:12px;
+    }
     [data-panel-state="unavailable"] { min-height: 150px; }
     .panel-unavailable {
       position: absolute;
@@ -1467,7 +1487,7 @@
       <div class="cmd-bar-container">
         <div class="cmd-bar-wrapper">
           <div class="cmd-prompt">QUANTOS &gt;</div>
-          <input type="text" id="cmdInput" class="cmd-input" placeholder="2330 GP / HELP" aria-label="終端指令" autocomplete="off" spellcheck="false">
+          <input type="text" id="cmdInput" class="cmd-input" placeholder="2330 GP / HELP" aria-label="終端指令" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-haspopup="grid" aria-controls="cmdSuggestionsDropdown" aria-expanded="false">
           <button id="compactScreen" aria-haspopup="dialog" aria-controls="whalesScreenerModal" onclick="openWhalesScreenerModal()">SCREEN</button>
           <div class="cmd-hints">
             <span class="cmd-chip" style="color:#f97316; font-weight:bold;" onclick="executeCmd('SCREEN')">SCREEN</span>
@@ -1489,7 +1509,7 @@
             <span class="cmd-chip" onclick="executeCmd('HELP')">HELP</span>
           </div>
         </div>
-        <div id="cmdSuggestionsDropdown" class="cmd-suggestions-dropdown"></div>
+        <div id="cmdSuggestionsDropdown" class="cmd-suggestions-dropdown" role="grid" aria-label="證券搜尋結果"></div>
       </div>
     </div>
 
@@ -4211,6 +4231,12 @@
 
     // Context Menu Handling
     let contextMenuTargetSymbol = "2330";
+    const boardByCode = new Map();
+    const activeLookups = new Map();
+
+    function displayCode(symbol) {
+      return symbol + (boardByCode.get(symbol) || "");
+    }
 
     function initContextMenu() {
       const menu = document.getElementById("bbgContextMenu");
@@ -4218,13 +4244,14 @@
 
       document.addEventListener("contextmenu", (e) => {
         const target = e.target;
+        if (target.closest("dialog[open]")) return;
         const tickerEl = target.closest(".bbg-ticker-link, [data-code], [data-symbol], tr[data-code]");
         let symbol = null;
         if (tickerEl) {
           symbol = tickerEl.getAttribute("data-code") || tickerEl.getAttribute("data-symbol") || tickerEl.textContent.trim();
         } else {
           const text = (target.textContent || "").trim();
-          const match = text.match(/^(\d{4,5})(\.TW|\.TWO)?$/);
+          const match = text.match(/^(\d{4,6}[A-Z]?)(\.TW|\.TWO)?$/);
           if (match) {
             symbol = match[1];
           }
@@ -4234,7 +4261,13 @@
           e.preventDefault();
           contextMenuTargetSymbol = sanitizeSymbol(symbol || currentSymbol);
           const badge = document.getElementById("ctxMenuSymbolBadge");
-          if (badge) badge.textContent = `${contextMenuTargetSymbol}.TW`;
+          const clicked = contextMenuTargetSymbol;
+          if (badge) {
+            badge.textContent = displayCode(clicked);
+            if (!boardByCode.has(clicked)) terminalSymbolKnown(clicked).then(() => {
+              if (clicked === contextMenuTargetSymbol) badge.textContent = displayCode(clicked);
+            });
+          }
 
           let x = e.clientX;
           let y = e.clientY;
@@ -4271,10 +4304,17 @@
       }
     }
 
-    function onCtxAction(action) {
+    async function onCtxAction(action) {
       const menu = document.getElementById("bbgContextMenu");
       if (menu) menu.style.display = "none";
       const sym = contextMenuTargetSymbol || currentSymbol;
+      if (action === "COPY_BDP" || action === "COPY_BDH") {
+        if (!boardByCode.has(sym)) await terminalSymbolKnown(sym);
+        if (!boardByCode.get(sym) || !/^[0-9]{2}[A-Z0-9]{2,6}$/.test(sym)) {
+          showBbgToast(deskText("無法確認證券市場，未複製公式。"));
+          return;
+        }
+      }
 
       switch (action) {
         case 'GP':
@@ -4319,12 +4359,12 @@
           copyTickerValue(sym, deskText`[COPY] 已複製證券代碼: ${sym}`);
           break;
         case 'COPY_BDP': {
-          const bdpFormula = `=BDP("${sym}.TW", "PX_LAST")`;
+          const bdpFormula = `=BDP("${displayCode(sym)}", "PX_LAST")`;
           copyTickerValue(bdpFormula, deskText`[EXCEL] 已複製公式: ${bdpFormula}`);
           break;
         }
         case 'COPY_BDH': {
-          const bdhFormula = `=BDH("${sym}.TW", "PX_LAST", "-30D", "0D")`;
+          const bdhFormula = `=BDH("${displayCode(sym)}", "PX_LAST", "-30D", "0D")`;
           copyTickerValue(bdhFormula, deskText`[EXCEL] 已複製歷史公式: ${bdhFormula}`);
           break;
         }
@@ -4457,7 +4497,6 @@
           selectDeskTile("tile4");
           switchTile4Tab("EMS");
           if (!compactDesk.matches) maximizeTile("tile4");
-          loadOrderBlotter();
           loadAllTiles(initSymbol);
           return;
         }
@@ -4483,7 +4522,6 @@
       loadMacroArbitrageData();
       if (!ticket) refreshAccountSummary();
       loadAttributionData();
-      loadOrderBlotter();
 
       window.addEventListener("resize", () => {
         if (currentChartData && currentChartData.daily && currentChartData.daily.candles) {
@@ -4524,7 +4562,7 @@
       const bCode = document.getElementById("crumbFuncCode");
       const bDesc = document.getElementById("crumbFuncDesc");
       const bMeta = document.getElementById("crumbSecMeta");
-      if (bSec) bSec.textContent = `${sym}.TW`;
+      if (bSec) bSec.textContent = displayCode(sym);
       if (bCode && funcCode) bCode.textContent = funcCode.toUpperCase();
       if (bDesc && funcDesc) bDesc.textContent = funcDesc.toUpperCase();
       if (bMeta && metaText) bMeta.textContent = metaText;
@@ -4622,6 +4660,8 @@
 
     // Command Bar Handling with Securities Master Autocomplete
     let searchDebounceTimer = null;
+    let suggestionRequest = null;
+    let commandEpoch = 0;
     let currentSuggestions = [];
     let selectedSuggestionIndex = -1;
     let cmdHistory = [];
@@ -4634,9 +4674,9 @@
 
       input.addEventListener("input", (e) => {
         const val = input.value.trim();
-        clearTimeout(searchDebounceTimer);
+        commandEpoch++;
         hideSuggestions();
-        if (!val || val.length < 1 || val.includes(" ")) {
+        if (!val || e.isComposing || /\s/.test(val)) {
           return;
         }
         searchDebounceTimer = setTimeout(() => {
@@ -4645,6 +4685,8 @@
       });
 
       input.addEventListener("keydown", (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === "Escape" || e.key === "ArrowUp" || e.key === "ArrowDown") commandEpoch++;
         if (dropdown.style.display === "block" && currentSuggestions.length > 0) {
           if (e.key === "ArrowDown") {
             e.preventDefault();
@@ -4674,6 +4716,8 @@
             }
             return;
           } else if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
             hideSuggestions();
             return;
           }
@@ -4728,65 +4772,91 @@
     }
 
     async function fetchSuggestions(query) {
-      if (!query || query.includes(" ")) {
-        hideSuggestions();
-        return;
-      }
-      const firstToken = query.split(/\s+/)[0];
+      const controller = new AbortController();
+      suggestionRequest = controller;
       try {
-        const res = await fetch(`/api/terminal/securities/search?q=${encodeURIComponent(firstToken)}&limit=8`);
-        const data = await res.json();
-        if (data.status === "success" && data.results && data.results.length > 0) {
-          currentSuggestions = data.results;
-          selectedSuggestionIndex = -1;
-          renderSuggestions();
-        } else {
+        const data = await panelJson(`/api/terminal/securities/search?q=${encodeURIComponent(query)}&limit=8`,
+          {signal: controller.signal});
+        if (suggestionRequest !== controller || document.getElementById("cmdInput").value.trim() !== query) return;
+        currentSuggestions = (Array.isArray(data.results) ? data.results : [])
+          .filter(item => item && /^(?:[0-9]{2}[A-Z0-9]{2,6}|TWII)$/.test(item.code || item.symbol))
+          .slice(0, 8);
+        selectedSuggestionIndex = -1;
+        renderSuggestions();
+      } catch {
+        if (suggestionRequest === controller) {
           hideSuggestions();
+          showBbgToast(deskText("證券主檔查詢失敗，請再試一次。"));
         }
-      } catch (err) {
-        console.warn("Securities search error:", err);
-        hideSuggestions();
+      } finally {
+        if (suggestionRequest === controller) suggestionRequest = null;
       }
     }
 
     function renderSuggestions() {
       const dropdown = document.getElementById("cmdSuggestionsDropdown");
-      if (!currentSuggestions || currentSuggestions.length === 0) {
-        hideSuggestions();
-        return;
-      }
-      let html = "";
+      const input = document.getElementById("cmdInput");
+      if (!currentSuggestions.length) return hideSuggestions();
+      dropdown.replaceChildren();
+      input.removeAttribute("aria-activedescendant");
+      const shortcuts = {
+        GP: deskText("GP 圖表"), CHIP: deskText("CHIP 籌碼"), FA: deskText("FA 財報"),
+        REV: deskText("REV 營收"), TDCC: deskText("TDCC 大戶"),
+      };
       currentSuggestions.forEach((item, idx) => {
-        const isActive = idx === selectedSuggestionIndex ? " active" : "";
-        const sym = item.code || item.symbol || "";
-        const mktBadge = item.market ? `[${item.market}]` : (item.board || "");
-        const sectorText = item.sector ? ` ${deskText(item.sector)}` : "";
-        html += `
-          <div class="cmd-suggestion-item${isActive}" onclick="selectSecurity('${sym}')">
-            <div class="cmd-suggestion-main">
-              <span class="cmd-suggestion-code">${escapeHtml(sym)}</span>
-              <span class="cmd-suggestion-name">${escapeHtml(item.name)}</span>
-              <span class="cmd-suggestion-meta">${escapeHtml(mktBadge)}${escapeHtml(sectorText)}</span>
-            </div>
-            <div class="cmd-suggestion-actions" onclick="event.stopPropagation()">
-              <button class="cmd-quick-btn" onclick="executeCmd('${escapeHtml(sym)} GP'); hideSuggestions();">${deskText("GP 圖表")}</button>
-              <button class="cmd-quick-btn" onclick="executeCmd('${escapeHtml(sym)} CHIP'); hideSuggestions();">${deskText("CHIP 籌碼")}</button>
-              <button class="cmd-quick-btn" onclick="executeCmd('${escapeHtml(sym)} FA'); hideSuggestions();">${deskText("FA 財報")}</button>
-              <button class="cmd-quick-btn" onclick="executeCmd('${escapeHtml(sym)} REV'); hideSuggestions();">${deskText("REV 營收")}</button>
-              <button class="cmd-quick-btn" onclick="executeCmd('${escapeHtml(sym)} TDCC'); hideSuggestions();">${deskText("TDCC 大戶")}</button>
-            </div>
-          </div>
-        `;
+        const active = idx === selectedSuggestionIndex;
+        const sym = item.code || item.symbol;
+        const row = document.createElement("div");
+        row.className = "cmd-suggestion-item";
+        row.classList.toggle("active", active);
+        row.setAttribute("role", "row");
+        row.setAttribute("aria-selected", String(active));
+        row.id = "cmdResult" + idx;
+        if (active) input.setAttribute("aria-activedescendant", row.id);
+        const identity = document.createElement("div");
+        identity.className = "cmd-suggestion-main";
+        identity.setAttribute("role", "gridcell");
+        identity.addEventListener("click", () => selectSecurity(sym));
+        for (const [name, label] of [
+          ["code", sym], ["name", item.name],
+          ["meta", [item.market || item.board, item.sector && deskText(item.sector)].filter(Boolean).join(" · ")],
+        ]) {
+          const part = document.createElement("span");
+          part.className = "cmd-suggestion-" + name;
+          part.textContent = label || "";
+          identity.append(part);
+        }
+        const controls = document.createElement("div");
+        controls.setAttribute("role", "gridcell");
+        controls.className = "cmd-suggestion-actions";
+        for (const [mnemonic, title] of Object.entries(shortcuts)) {
+          const button = document.createElement("button");
+          button.className = "cmd-quick-btn";
+          button.type = "button";
+          button.title = title;
+          button.setAttribute("aria-label", sym + " " + title);
+          button.textContent = compactDesk.matches ? mnemonic : title;
+          button.addEventListener("click", () => executeCmd(sym + " " + mnemonic));
+          controls.append(button);
+        }
+        row.append(identity, controls);
+        dropdown.append(row);
       });
-      dropdown.innerHTML = html;
       dropdown.style.display = "block";
+      input.setAttribute("aria-expanded", "true");
+      dropdown.querySelector(".active")?.scrollIntoView({block: "nearest"});
     }
 
     function hideSuggestions() {
+      clearTimeout(searchDebounceTimer);
+      suggestionRequest?.abort();
+      suggestionRequest = null;
       const dropdown = document.getElementById("cmdSuggestionsDropdown");
-      if (dropdown) {
-        dropdown.style.display = "none";
-      }
+      dropdown.style.display = "none";
+      dropdown.replaceChildren();
+      const input = document.getElementById("cmdInput");
+      input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-activedescendant");
       currentSuggestions = [];
       selectedSuggestionIndex = -1;
     }
@@ -4809,6 +4879,7 @@
     }
 
     function pressCancelKey() {
+      commandEpoch++;
       const input = document.getElementById("cmdInput");
       input.value = "";
       hideSuggestions();
@@ -4831,6 +4902,7 @@
     }
 
     function executeCmd(cmdText) {
+      const epoch = ++commandEpoch;
       if (!cmdText) return;
       hideSuggestions();
       flashBloombergGoKey();
@@ -5058,13 +5130,16 @@
         fetch(`/api/terminal/securities/resolve/${encodeURIComponent(cleanSymbol)}`)
           .then(r => r.ok ? r.json() : null)
           .then(res => {
+            if (epoch !== commandEpoch) return;
             if (res && res.code) {
               executeWithResolvedSymbol(res.code, funcCandidate);
             } else {
-              console.warn(`[T-Terminal] Cannot resolve token '${cleanSymbol}' to security.`);
+              showBbgToast(deskText`找不到「${cleanSymbol}」，請輸入完整代號或名稱。`);
             }
           })
-          .catch(err => console.warn("[T-Terminal] Security resolution error:", err));
+          .catch(() => {
+            if (epoch === commandEpoch) showBbgToast(deskText("證券主檔查詢失敗，請再試一次。"));
+          });
         return;
       }
 
@@ -5072,6 +5147,7 @@
     }
 
     function executeWithResolvedSymbol(symbol, second) {
+      commandEpoch++;
       const sym = sanitizeSymbol(symbol);
       currentSymbol = sym;
       resetTiles();
@@ -5437,7 +5513,6 @@
       closeWhalesScreenerModal();
       executeWithResolvedSymbol(row.code, target);
       if (target === "WHALES") switchWhalesSubDeck("syn");
-      if (compactDesk.matches) selectDeskTile(target === "CB" ? "tile3" : "tile2");
     }
 
     // System Diagnostics Modal
@@ -5865,6 +5940,7 @@
 
     // Tile Switching
     function switchTile2Tab(tab) {
+      if (compactDesk.matches) selectDeskTile("tile2");
       if (currentTile2Tab === "L2" && tab !== "L2") stopL2Stream();
       currentTile2Tab = tab;
       const bWhales = document.getElementById("btnTabWhales"); if (bWhales) bWhales.classList.toggle("active", tab === "WHALES");
@@ -5891,43 +5967,19 @@
       const pDisp = document.getElementById("panelDispView"); if (pDisp) pDisp.style.display = tab === "DISP" ? "block" : "none";
       const pOdd = document.getElementById("panelOddView"); if (pOdd) pOdd.style.display = tab === "ODD" ? "block" : "none";
 
-      if (tab === "WHALES") {
-        loadWhalesPenetrationData(currentSymbol);
-        updateBreadcrumb(currentSymbol, "WHALES", "SMART MONEY & WHALES PENETRATION RADAR");
-      } else if (tab === "CHIP") {
-        loadChipData(currentSymbol);
-        updateBreadcrumb(currentSymbol, "CHIP", "BROKER SEATS FLOW & CONCENTRATION");
-      } else if (tab === "TDCC") {
-        loadTdccData(currentSymbol);
-        updateBreadcrumb(currentSymbol, "TDCC", "SHAREHOLDER BRACKETS & GINI INDEX");
-      } else if (tab === "MARGIN") {
-        loadMarginData(currentSymbol);
-        updateBreadcrumb(currentSymbol, "MARGIN", "CREDIT & SHORT SALES");
-      } else if (tab === "COST") {
-        loadCostResonanceData(currentSymbol);
-        updateBreadcrumb(currentSymbol, "COST", "CHIP COST RESONANCE & WINNER/TRAPPED MATRIX");
-      } else if (tab === "L2") {
-        connectL2Stream(currentSymbol);
-        updateBreadcrumb(currentSymbol, "L2", "DEPTH OF MARKET VERTICAL LADDER");
-      } else if (tab === "MAP") {
-        loadMarketBreadthAndSectors();
-        updateBreadcrumb(currentSymbol, "MAP", "MARKET BREADTH & SECTOR ROTATION");
-      } else if (tab === "CHAIN") {
-        loadStockChainData(currentSymbol);
-        updateBreadcrumb(currentSymbol, "CHAIN", "3-TIER SUPPLY CHAIN & PEER MATRIX");
-      } else if (tab === "VPIN") {
-        loadMicrostructureFactors(currentSymbol);
-        updateBreadcrumb(currentSymbol, "VPIN", "INFORMED TRADING TOXICITY & OFI");
-      } else if (tab === "DISP") {
-        loadDisposalStockData(currentSymbol);
-        updateBreadcrumb(currentSymbol, "DISP", "EXCHANGE NOTICES & VOLUME");
-      } else if (tab === "ODD") {
-        loadOddLotArbitrageData(currentSymbol);
-        updateBreadcrumb(currentSymbol, "ODD", "ODD-LOT INTRADAY ARBITRAGE RADAR");
-      }
+      const descriptions = {
+        WHALES: "PUBLIC FLOWS & REPORT COVERAGE", CHIP: "BROKER BRANCH FLOWS & CONCENTRATION",
+        TDCC: "WEEKLY HOLDINGS BY SIZE", MARGIN: "CREDIT & SHORT SALES",
+        COST: "VOLUME BY PRICE", L2: "DEPTH OF MARKET", MAP: "MARKET BREADTH & SECTOR ROTATION",
+        CHAIN: "INDUSTRY PEERS", VPIN: "VOLUME IMBALANCE",
+        DISP: "EXCHANGE NOTICES & VOLUME", ODD: "ODD-LOT QUOTES",
+      };
+      updateBreadcrumb(currentSymbol, tab, descriptions[tab]);
+      if (!checkingIdentity) loadActiveTile2Data(currentSymbol);
     }
 
     function switchTile3Tab(tab) {
+      if (compactDesk.matches) selectDeskTile("tile3");
       currentTile3Tab = tab;
       document.getElementById("btnTabRev").classList.toggle("active", tab === "REV");
       const btnDes = document.getElementById("btnTabDes");
@@ -5951,31 +6003,14 @@
       const pnlMops = document.getElementById("panelMopsView");
       if (pnlMops) pnlMops.style.display = tab === "MOPS" ? "block" : "none";
 
-      if (tab === "REV") {
-        loadRevData(currentSymbol);
-        updateBreadcrumb(currentSymbol, "REV", "MONTHLY SALES & REVENUE RADAR");
-      } else if (tab === "DES") {
-        loadSecurityDescription(currentSymbol);
-        updateBreadcrumb(currentSymbol, "DES", "SECURITY DESCRIPTION & CAPITAL PROFILE");
-      } else if (tab === "FA") {
-        loadFaData(currentSymbol);
-        updateBreadcrumb(currentSymbol, "FA", "FINANCIAL STATEMENTS & P/E SCENARIOS");
-      } else if (tab === "ARB") {
-        loadMacroArbitrageData();
-        updateBreadcrumb(currentSymbol, "ARB", "TXF BASIS & ADR PARITY RADAR");
-      } else if (tab === "DERIV") {
-        loadDerivativesData();
-        updateBreadcrumb(currentSymbol, "DERIV", "OPTIONS MATRIX & GREEKS HEDGE");
-      } else if (tab === "CB") {
-        loadConvertibleBondData(currentSymbol);
-        updateBreadcrumb(currentSymbol, "CB", "CONVERTIBLE BOND ARBITRAGE DESK");
-      } else if (tab === "ANR") {
-        loadAnalystConsensusData(currentSymbol);
-        updateBreadcrumb(currentSymbol, "ANR", "REVENUE EXPECTATIONS & SCENARIOS");
-      } else if (tab === "MOPS") {
-        loadMopsData(currentSymbol);
-        updateBreadcrumb(currentSymbol, "MOPS", "TAIWAN MOPS REALTIME FILINGS & NEWS");
-      }
+      const descriptions = {
+        REV: "MONTHLY SALES", DES: "SECURITY DESCRIPTION & CAPITAL PROFILE",
+        FA: "FINANCIAL STATEMENTS & P/E SCENARIOS", ARB: "TXF BASIS & ADR PARITY",
+        DERIV: "OPTIONS & HEDGE SCENARIOS", CB: "CONVERTIBLE BONDS",
+        ANR: "REVENUE EXPECTATIONS & SCENARIOS", MOPS: "MOPS FILINGS",
+      };
+      updateBreadcrumb(currentSymbol, tab, descriptions[tab]);
+      if (!checkingIdentity) loadActiveTile3Data(currentSymbol);
     }
 
     // ==========================================
@@ -5989,7 +6024,7 @@
     async function loadMopsData(symbol) {
       const sym = sanitizeSymbol(symbol || currentSymbol);
       const badge = document.getElementById("mopsScopeBadge");
-      if (badge) badge.textContent = deskText`${sym}.TW 申報`;
+      if (badge) badge.textContent = deskText`${displayCode(sym)} 申報`;
       currentMopsItems = [];
       currentMopsStatus = "pending";
       currentMopsNote = "…";
@@ -6095,21 +6130,33 @@
     // 以既有 resolver (200) 先確認代號是否存在，避免每切一次未知標的就讓
     // 瀏覽器主控台留下一行 404 資源錯誤 (拒絕仍由後端強制，此處只是先問一次)。
     async function terminalSymbolKnown(sym) {
-      try {
-        // ^TWII is Yahoo's index spelling; strip the caret for identity matching.
-        const token = String(sym || "").replace(/\.(TW|TWO)$/i, "").trim().toUpperCase().replace(/^\^/, "");
-        if (!token) return { known: false, kind: "" };
-        const r = await fetch(`/api/terminal/securities/search?q=${encodeURIComponent(token)}&limit=5`);
-        if (!r.ok) return null;  // 無法確認 -> 交給後端裁決
-        const j = await r.json();
-        const hit = (j.results || []).find((x) =>
-          [x.code, x.symbol, x.name].some((v) => String(v || "").toUpperCase() === token));
-        return hit
-          ? { known: true, kind: String(hit.kind || "").toUpperCase(), board: hit.board }
-          : { known: false, kind: "" };
-      } catch (e) {
-        return null;
+      const token = String(sym || "").replace(/\.(TW|TWO)$/i, "").trim().toUpperCase().replace(/^\^/, "");
+      if (!token) return { known: false, kind: "" };
+      // Coalesce concurrent checks by the chart and panels. A failed request
+      // never becomes a cached identity decision.
+      if (!activeLookups.has(token)) {
+        const lookup = async () => {
+          try {
+            const r = await fetch(`/api/terminal/securities/search?q=${encodeURIComponent(token)}&limit=5`, {signal: AbortSignal.timeout(10000)});
+            if (!r.ok) return null;
+            const j = await r.json();
+            const hit = (j.results || []).find(x =>
+              [x.code, x.symbol, x.name].some(v => String(v || "").toUpperCase() === token));
+            if (!hit) {
+              boardByCode.delete(token);
+              return { known: false, kind: "" };
+            }
+            const kind = String(hit.kind || "").toUpperCase();
+            const board = kind !== "INDEX" && [".TW", ".TWO"].includes(hit.board) ? hit.board : "";
+            boardByCode.set(token, board);
+            return { known: true, kind, board };
+          } catch {
+            return null;
+          }
+        };
+        activeLookups.set(token, lookup().finally(() => activeLookups.delete(token)));
       }
+      return activeLookups.get(token);
     }
 
     async function loadSecurityDescription(symbol) {
@@ -6200,6 +6247,7 @@
         runPortfolioOptimization();
         updateBreadcrumb(currentSymbol, "PORT", "BL / HRP PORTFOLIO OPTIMIZATION");
       } else if (tab === "EMS") {
+        loadOrderBlotter();
         loadTerminalAuditJournal();
         if (!document.body.classList.contains("guided-paper")) {
           runAlmgrenChrissSchedule();
@@ -6628,6 +6676,7 @@
     // 未知標的的頁面級狀態：覆蓋整個 tile，不讓前一個標的的數字留在畫面上，
     // 也不對每個端點各發一次必定 404 的請求 (主控台保持乾淨)。
     let symbolLoadSeq = 0;
+    let checkingIdentity = false;
     function setTileUnknownOverlay(sym) {
       document.querySelectorAll(".tile").forEach((tile) => {
         let el = tile.querySelector(".symbol-unknown-overlay");
@@ -6690,8 +6739,8 @@
     };
 
     // Two deliberate exceptions, documented here so they cannot drift silently:
-    // - chart canvas keeps its last frame while a load is in flight (a chart the
-    //   user scrolled must not blink); once the load FAILS, the overlay covers it.
+    // - chart canvas retains its frame during a same-symbol refresh only.
+    //   During a symbol change the previous frame and data fields are hidden.
     // - the EMS order ticket is a draft the user is typing into; it is not a
     //   symbol-data panel, so refreshAccountSummary/trailing stop clear only their
     //   own sub-results and never paint over the ticket.
@@ -6849,12 +6898,32 @@
 
     async function loadSymbolPanel(panel, sym, fetchData, paint, opts = {}) {
       const seq = (panelLoadSeq[panel] = (panelLoadSeq[panel] || 0) + 1);
-      const stale = () => seq !== panelLoadSeq[panel] || (!opts.global && sym !== currentSymbol);
+      const view = !opts.global && panelView(panel);
+      const key = panel + "/" + seq;
+      const stale = () => seq !== panelLoadSeq[panel] || (!opts.global && sym !== currentSymbol)
+        || (view && view.getAttribute("data-panel-request") !== key);
+      if (view) {
+        // The canvas and footprint share a view. A hidden request cannot
+        // finish after a later tab switch and repaint the shared surface.
+        view.setAttribute("data-panel-request", key);
+        if (view.getAttribute("data-panel-symbol") !== sym) {
+          view.setAttribute("data-loading-symbol", sym);
+          view.setAttribute("aria-busy", "true");
+          resetPanelFields(panel);
+        }
+      }
+      const finish = () => {
+        if (!view || stale()) return;
+        view.setAttribute("data-panel-symbol", sym);
+        view.removeAttribute("data-loading-symbol");
+        view.removeAttribute("aria-busy");
+      };
       // Index is a valid subject for charts, not for company analytics. Refusing
       // locally keeps the console free of the 404s the backend must still return
       // to non-browser callers (and is the same reason the payload documents).
       if (!opts.global && opts.equity !== false && currentInstrumentKind === "INDEX") {
         resetPanelFields(panel);
+        finish();
         showPanelUnavailable(
           panel, sym, "SYMBOL_NOT_EQUITY",
           deskText`代號 '${sym}' 是市場指數，不是個股/ETF/特別股；指數沒有營收、融資餘額或公司簡介，不能作為公司分析的主體。請改用指數走勢端點。`
@@ -6882,20 +6951,27 @@
         }
         if (!(e && e.expected)) console.warn(`[panel:${panel}] ${sym} load failed: ${(e && e.message) || e}`);
         return null;
+      } finally {
+        finish();
       }
     }
 
     // Load All Tiles Data for a Symbol
     async function loadAllTiles(symbol) {
+      commandEpoch++;
       const guided = document.body.classList.contains("guided-paper");
       const sym = guided ? String(symbol).trim().toUpperCase().replace(/\.(TW|TWO)$/, "") : sanitizeSymbol(symbol);
       currentSymbol = sym;
       const seq = ++symbolLoadSeq;
+      if (sym !== currentQuote.symbol) {
+        currentChartData = null;
+        resetPanelFields("chart");
+      }
       if (chart2kState.symbol && sym !== chart2kState.symbol) clear2kChart();
       if (currentTile2Tab === "L2") stopL2Stream();
       const paintSymbol = board => {
         const suffix = [".TW", ".TWO"].includes(board) ? board : "";
-        for (const id of ["chartSymbolBadge", "chipSymbolBadge", "pitSymbolBadge"]) {
+        for (const id of ["chartSymbolBadge", "chipSymbolBadge", "pitSymbolBadge", "crumbSecBadge"]) {
           document.getElementById(id).textContent = sym + suffix;
         }
       };
@@ -6925,10 +7001,17 @@
       }
 
       // 身分閘門：未知標的不發任何資料請求 (見 setTileUnknownOverlay)
+      checkingIdentity = true;
+      document.body.setAttribute("data-checking-symbol", "");
       const identity = await terminalSymbolKnown(sym);
       if (seq !== symbolLoadSeq) return;  // 使用者已切到別的標的
+      checkingIdentity = false;
+      document.body.removeAttribute("data-checking-symbol");
       currentInstrumentKind = (identity && identity.kind) ? identity.kind : "";
       if (identity?.known && currentInstrumentKind !== "INDEX") paintSymbol(identity.board);
+      if (currentTile3Tab === "MOPS") {
+        document.getElementById("mopsScopeBadge").textContent = deskText`${displayCode(sym)} 申報`;
+      }
       if (identity && identity.known === false) {
         setTileUnknownOverlay(sym);
         return;
@@ -6961,7 +7044,9 @@
       loadActiveTile1Data(sym);
       loadActiveTile2Data(sym);
       loadActiveTile3Data(sym);
-      loadActiveTile4Data(sym);
+      // The fourth tile uses a portfolio or account scope. Its inputs have
+      // not changed just because a different security was selected above.
+      if (!portfolioInitialized || currentTile4Tab === "EMS") loadActiveTile4Data(sym);
     }
 
     function loadActiveTile1Data(sym) {
@@ -8723,9 +8808,11 @@
           updateOrderValue();
           checkActiveAlerts(sym, lastCandle.close);
 
-          setTimeout(() => {
-            renderCanvasChart(candles, json.anchors || {});
-          }, 30);
+          requestAnimationFrame(() => {
+            if (currentChartData === json && currentSymbol === sym && currentTile1Mode !== "FOOTPRINT") {
+              renderCanvasChart(candles, json.anchors || {});
+            }
+          });
         } else {
           document.getElementById("chartQuotePrice").textContent = "--.--";
           document.getElementById("chartQuoteChange").textContent = "--";
@@ -8733,9 +8820,8 @@
           clearCanvasChartWithMessage(`ZERO CANDLE DATA RECORDED FOR ${sym}`, "Historical candle lakehouse returned empty recordset.");
         }
       }, {
-        // Deliberate keep: a chart the user scrolled keeps its last frame while the
-        // load is in flight, then a failed load replaces the canvas with the reason
-        // instead of covering the pane (the chart is a document, not a table).
+        // Keep the scroll position only on refresh of this same security.
+        // A failed load replaces the canvas itself with the reason.
         equity: false,
         silentOverlay: true,
         onFailure: (reason, detail) => {
@@ -9272,6 +9358,7 @@
     }
 
     function switchTile1Mode(mode) {
+      if (compactDesk.matches) selectDeskTile("tile1");
       currentTile1Mode = mode;
       const bCandle = document.getElementById("btnTabCandle");
       const bYtd = document.getElementById("btnTabAvwapYtd");
@@ -9298,6 +9385,10 @@
       if (gridCont) gridCont.style.display = (mode === "GRID") ? "grid" : "none";
       if (c2kCont) c2kCont.style.display = (mode === "CHART2K") ? "flex" : "none";
 
+      if (checkingIdentity) {
+        updateBreadcrumb(currentSymbol, mode === "CANDLE" ? "GP" : mode, "CHART");
+        return;
+      }
       if (mode === "CHART2K") {
         load2kInstitutionalChart(currentSymbol, false);
         updateBreadcrumb(currentSymbol, "2K", "INSTITUTIONAL 2K QUANT CHART & INTERACTIVE HTML5 STUDIO");
@@ -9630,7 +9721,7 @@
 
     async function loadGridCharts() {
       const sym1 = currentSymbol || "2330";
-      const name1 = `${sym1}.TW ACTIVE`;
+      const name1 = `${displayCode(sym1)} ACTIVE`;
       const gridSymbols = [
         { id: "gridCanvas1", code: sym1, name: name1 },
         { id: "gridCanvas2", code: sym1 === "2454" ? "2330" : "2454", name: sym1 === "2454" ? "2330.TW TSMC" : "2454.TW MEDIATEK" },
@@ -10418,7 +10509,9 @@
     }
 
     // Tile 4: Portfolio Optimization (BL / SLSQP + HRP Side-by-Side)
+    let portfolioInitialized = false;
     async function runPortfolioOptimization() {
+      portfolioInitialized = true;
       const symbolsStr = document.getElementById("portSymbolsInput").value;
       const symbols = symbolsStr.split(",").map(s => s.trim()).filter(s => s);
       const cap = parseFloat(document.getElementById("portSectorCap").value);
@@ -10479,6 +10572,7 @@
         }
         Object.entries(weights).forEach(([sym, w]) => {
           const safeSym = sanitizeSymbol(sym);
+          if (!/^[0-9]{2}[A-Z0-9]{2,6}$/.test(safeSym)) return;
           const wVal = numOrNull(w);
           const wPct = wVal === null ? null : (wVal * 100).toFixed(1);
           const hVal = numOrNull(hrpWeights[sym]);
@@ -10486,7 +10580,7 @@
           const sector = escapeHtml(deskText(sectors[sym] || "資料不可用"));
           const tr = document.createElement("tr");
           tr.innerHTML = `
-            <td><span class="bbg-ticker-link" onclick="executeCmd('${safeSym} GP')">${safeSym}.TW</span></td>
+            <td><span class="bbg-ticker-link" onclick="executeCmd('${safeSym} GP')">${displayCode(safeSym)}</span></td>
             <td style="color:var(--tw-bull-red);font-weight:700;">${wPct === null ? '--' : wPct + '%'}</td>
             <td style="color:#4ade80;font-weight:700;">${hPct === null ? '--' : hPct + '%'}</td>
             <td>${sector}</td>
