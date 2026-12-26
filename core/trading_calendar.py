@@ -199,7 +199,7 @@ def _parse_date(val) -> date:
 def _validate_config(document):
     if not isinstance(document, dict):
         raise ValueError("Expected a trading calendar object")
-    for key in ("extra_holidays", "extra_trading_days"):
+    for key in ("extra_holidays", "extra_trading_days", "extraordinary_closures"):
         values = document.get(key, [])
         if not isinstance(values, list):
             raise ValueError(f"Expected a list for {key}")
@@ -207,6 +207,11 @@ def _validate_config(document):
             parsed = _parse_date(day)
             if parsed is None or parsed.isoformat() != day:
                 raise ValueError(f"Invalid date in {key}")
+    emergency = set(document.get("extraordinary_closures", []))
+    if (not emergency <= set(document.get("extra_holidays", []))
+            or emergency & set(document.get("extra_trading_days", []))
+            or any(date.fromisoformat(d).weekday() >= 5 for d in emergency)):
+        raise ValueError("Invalid emergency closure")
     if not isinstance(document.get("annual_schedules", {}), dict):
         raise ValueError("Invalid calendar schedules")
     years = document.get("historical_years", [])
@@ -273,6 +278,12 @@ def is_trading_day(day: date) -> bool:
     if day.weekday() >= 5:
         return False
     return key not in holidays
+
+
+def is_extraordinary_closure(day: date) -> bool:
+    """A verified, unscheduled full-market closure, e.g. a typhoon."""
+    _load_calendar()
+    return day.isoformat() in _cache.get("config", {}).get("extraordinary_closures", [])
 
 
 def is_trading_day_today() -> bool:
@@ -496,6 +507,8 @@ def update_calendar_from_twse(year=None) -> bool:
         opens = {summary[key] for key in ("first_session", "last_before_lunar_new_year",
                                           "first_after_lunar_new_year")}
         overrides = set(config.get("extra_trading_days", []))
+        # An extraordinary closure can coincide with a scheduled opening.
+        opens -= set(config.get("extraordinary_closures", []))
         if overrides & closed:
             raise ValueError("Published closure conflicts with a local open override")
         # Existing typhoon closures and other years are independent of this

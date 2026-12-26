@@ -251,26 +251,27 @@ class TestDisposalStockPinnacle:
 
 
 class TestTaiwanMandatoryRecallEngine:
-    """融券強制回補日曆與真實逼空引擎測試"""
+    """公開發行公司常會及除權息的信用融券情境。"""
 
     def test_agm_recall_schedule_derivation(self):
         # 股東常會 2026-06-15
         sched = TaiwanMandatoryRecallEngine.derive_agm_recall_schedule("2026-06-15")
-        # 往前 60 日曆天停止過戶：2026-04-16
-        assert sched["book_closure_start_date"] == "2026-04-16"
-        # 停止過戶前 6 個營業日：2026-04-08
-        assert sched["last_recall_date"] == "2026-04-08"
-        # 暫停融券賣出：2026-04-08 往前 5 個「營業日」。config/trading_calendar.json
-        #   已列 2026-04-03/04-06 為休市 (清明節與兒童節補假)，故依序為
-        #   04-07(1), 04-02(2), 04-01(3), 03-31(4), 03-30(5)，而非只跳週末的 04-01。
-        assert sched["halt_short_selling_date"] == "2026-03-30"
+        # 公司法第165條，自開會日起算（含當日）60 日。
+        assert sched["book_closure_start_date"] == "2026-04-17"
+        # 停止過戶前 6 個營業日：2026-04-09
+        assert sched["last_recall_date"] == "2026-04-09"
+        # 操作辦法第76條，自第六個營業日起停券四日。
+        assert sched["halt_short_selling_date"] == "2026-04-09"
+        assert sched["halt_short_selling_end_date"] == "2026-04-14"
 
     def test_ex_dividend_recall_schedule(self):
         sched = TaiwanMandatoryRecallEngine.derive_ex_dividend_recall_schedule("2026-07-20")
         assert sched["book_closure_start_date"] == "2026-07-20"
         # 2026-07-20 為週一，往前推 6 個營業日
-        # 1: 07-17(五), 2: 07-16(四), 3: 07-15(三), 4: 07-14(二), 5: 07-13(一), 07-10 颱風休市，6: 07-09(四)
-        assert sched["last_recall_date"] == "2026-07-09"
+        # 第六個原訂營業日 7/10 因颱風全市場休市。停券期間不變，回補順延。
+        assert sched["halt_short_selling_date"] == "2026-07-10"
+        assert sched["halt_short_selling_end_date"] == "2026-07-15"
+        assert sched["last_recall_date"] == "2026-07-13"
 
     def test_true_squeeze_index_calculation(self):
         # 距離回補僅剩 2 營業日，融券餘額高達 50,000 張 (日均量 10,000 張) -> 5 天成交量
@@ -285,8 +286,9 @@ class TestTaiwanMandatoryRecallEngine:
         )
         assert res["days_to_cover_trading_days"] == 2
         assert res["margin_short_coverage_days"] == 5.0
-        assert res["squeeze_regime"] == "IMMINENT_SHORT_COVER_CASCADE"
-        assert res["true_squeeze_index"] > 50.0
+        assert res["hypothetical_daily_adv_pct"] == 250.0
+        assert res["squeeze_regime"] is None
+        assert res["true_squeeze_index"] is None
 
 
 class TestOddLotArbitragePinnacle:
