@@ -201,6 +201,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "position_advice",
         "position_lifecycle_engine",
         "pre_market_engine",
+        "quote_observations",
         "realtime_orderbook_engine",
         "realtime_twse",
         "sanity_arbitration",

@@ -13,7 +13,11 @@ core/realtime_orderbook_engine.py
 4. 微觀 1-Tick 限價單實質排隊/穿價驗證 (Microscopic 1-Tick Depth Check)
 """
 
+import math
+import re
 import time
+from datetime import datetime, time as clock_time
+from zoneinfo import ZoneInfo
 from dataclasses import dataclass, field
 from typing import Dict, Any, List, Optional, Tuple
 
@@ -21,18 +25,21 @@ from typing import Dict, Any, List, Optional, Tuple
 class OrderBookSnapshot:
     symbol: str
     match_price: float
-    tick_volume: int           # 當筆撮合成交量 (張)
+    tick_volume: Optional[int]  # 當筆撮合成交量 (張)
     cum_volume: int            # 當日累計成交量 (張)
     bids: List[Tuple[float, int]]  # [(price, lots), ...] 買一到買五 (降序)
     asks: List[Tuple[float, int]]  # [(price, lots), ...] 賣一到賣五 (升序)
     match_time: str
     timestamp: float = field(default_factory=time.time)
     prev_close: float = 0.0
-    open_price: float = 0.0
-    high_price: float = 0.0
-    low_price: float = 0.0
-    limit_up: float = 0.0
-    limit_down: float = 0.0
+    open_price: Optional[float] = None
+    high_price: Optional[float] = None
+    low_price: Optional[float] = None
+    limit_up: Optional[float] = None
+    limit_down: Optional[float] = None
+    quote_time: str = ""
+    data_date: str = ""
+    update_ms: Optional[int] = None
 
 @dataclass
 class OrderBookAnalysis:
@@ -59,105 +66,103 @@ class RealtimeOrderBookEngine:
         self.prev_snapshots: Dict[str, OrderBookSnapshot] = {}
 
     def parse_mis_data(self, mis_item: Dict[str, Any]) -> Optional[OrderBookSnapshot]:
+        """Decode the reported trade and positional price/lot pairs from TWSE MIS."""
+        from core.tick_mesh import is_valid_tick_price, tw_tick_flags
+
         try:
-            code = mis_item.get("c", "").strip()
-            if not code:
+            code = mis_item["c"].strip().upper()
+            if not re.fullmatch(r"[A-Z0-9]{4,6}", code):
                 return None
+            flags = tw_tick_flags(code)
 
-            z_str = mis_item.get("z", "0")
-            y_str = mis_item.get("y", "0")
-            v_str = mis_item.get("v", "0")
-            tv_str = mis_item.get("tv", "0")
-            t_str = mis_item.get("t", "") or mis_item.get("%", "")
+            def optional(raw):
+                return raw in (None, "", "-")
 
-            # TWSE MIS 若為盤中委託簿變更而非最新撮合，z 會是 '-'，真實最新成交價與量置於 trade 字典
-            trade_obj = mis_item.get("trade")
-            if (not z_str or z_str == "-") and isinstance(trade_obj, dict):
-                trade_z = trade_obj.get("z")
-                if trade_z and trade_z != "-":
-                    z_str = str(trade_z)
-                if (not tv_str or tv_str == "-") and "v" in trade_obj:
-                    tv_str = str(trade_obj.get("v", "0"))
-                if (not t_str or t_str == "-") and "t" in trade_obj:
-                    t_str = str(trade_obj.get("t", ""))
+            def number(raw, *, lots=False):
+                if isinstance(raw, bool) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", str(raw)):
+                    raise ValueError("Missing or invalid observation")
+                v = float(raw)
+                if not (math.isfinite(v) and 0 < v < 1e12):
+                    raise ValueError("Invalid quote")
+                if lots:
+                    if not v.is_integer():
+                        raise ValueError("Fractional board lots")
+                    return int(v)
+                if not is_valid_tick_price(v, **flags):
+                    raise ValueError("Off-grid price")
+                return v
 
-            # 若仍為 '-'，檢視試撮參考價 pz
-            if not z_str or z_str == "-":
-                pz_str = mis_item.get("pz")
-                if pz_str and pz_str != "-":
-                    z_str = str(pz_str)
+            def series(raw):
+                if optional(raw):
+                    return []
+                return raw.removesuffix("_").split("_")
 
-            prev_close = float(y_str) if y_str and y_str != "-" else 0.0
+            def side(prices, sizes, sign):
+                out = []
+                px, qty = series(prices), series(sizes)
+                if len(px) > 5:
+                    raise ValueError("Unexpected MIS depth")
+                for i, (p, q) in enumerate(zip(px, qty, strict=True)):
+                    if optional(p) and optional(q):
+                        continue
+                    price, lots = number(p), number(q, lots=True)
+                    if len(out) != i or (out and (price - out[-1][0]) * sign <= 0):
+                        raise ValueError("Depth has gaps or invalid ordering")
+                    out.append((price, lots))
+                return out
 
-            match_price = 0.0
-            if z_str and z_str != "-":
-                try:
-                    match_price = float(z_str)
-                except (ValueError, TypeError):
-                    match_price = prev_close
+            bids = side(mis_item.get("b"), mis_item.get("g"), -1)
+            asks = side(mis_item.get("a"), mis_item.get("f"), 1)
+            if bids and asks and bids[0][0] >= asks[0][0]:
+                return None
+            # z='-' on a book-only update. Only a separately reported trade
+            # may provide the last price. pz and y are not executions.
+            quote_time = mis_item["t"]
+            if optional(mis_item.get("z")):
+                trade = mis_item["trade"]
+                price, qty, match_time = number(trade["z"]), trade.get("v"), trade["t"]
             else:
-                match_price = prev_close
-
-            cum_volume = int(float(v_str)) if v_str and v_str != "-" else 0
-            tick_vol = int(float(tv_str)) if tv_str and tv_str != "-" else 0
-
-            # 法定漲跌停與今日開高低 (防禦 MIS 缺鍵、空值、橫線或 "0" 字串導致價格歸零)
-            def _parse_pos_float(val, fallback):
-                if val and val != "-":
-                    try:
-                        v = float(val)
-                        return v if v > 0.0 else fallback
-                    except (ValueError, TypeError):
-                        pass
-                return fallback
-
-            from core.tick_mesh import floor_to_tick, ceil_to_tick
-            raw_up = floor_to_tick(prev_close * 1.10) if prev_close > 0 else 0.0
-            raw_down = ceil_to_tick(prev_close * 0.90) if prev_close > 0 else 0.0
-
-            limit_up = _parse_pos_float(mis_item.get("u"), raw_up)
-            limit_down = _parse_pos_float(mis_item.get("w"), raw_down)
-            open_price = _parse_pos_float(mis_item.get("o"), 0.0)
-            high_price = _parse_pos_float(mis_item.get("h"), match_price)
-            low_price = _parse_pos_float(mis_item.get("l"), match_price)
-
-            b_str = mis_item.get("b", "")
-            g_str = mis_item.get("g", "")
-            bids = []
-            if b_str and g_str:
-                b_prices = [float(x) for x in b_str.strip("_").split("_") if x and x != "-"]
-                b_vols = [int(float(x)) for x in g_str.strip("_").split("_") if x and x != "-"]
-                for p, v in zip(b_prices, b_vols):
-                    if p > 0 and v > 0:
-                        bids.append((p, v))
-
-            a_str = mis_item.get("a", "")
-            f_str = mis_item.get("f", "")
-            asks = []
-            if a_str and f_str:
-                a_prices = [float(x) for x in a_str.strip("_").split("_") if x and x != "-"]
-                a_vols = [int(float(x)) for x in f_str.strip("_").split("_") if x and x != "-"]
-                for p, v in zip(a_prices, a_vols):
-                    if p > 0 and v > 0:
-                        asks.append((p, v))
-
+                price, qty, match_time = number(mis_item["z"]), mis_item.get("tv"), quote_time
+            size = None if optional(qty) or qty in ("0", "0.0", 0) else number(qty, lots=True)
+            volume = number(mis_item["v"], lots=True)
+            if (size is not None and size > volume) or isinstance(qty, bool):
+                return None
+            ref = number(mis_item["y"])
+            day = str(mis_item["d"])
+            if (not re.fullmatch(r"\d{8}", day)
+                    or any(not re.fullmatch(r"\d\d:\d\d:\d\d", s) for s in (quote_time, match_time))):
+                return None
+            stamp = datetime.strptime(day + quote_time, "%Y%m%d%H:%M:%S").replace(tzinfo=ZoneInfo("Asia/Taipei"))
+            if not clock_time(9) <= clock_time.fromisoformat(match_time) <= stamp.time() <= clock_time(13, 30):
+                return None
+            # A 13:30 close can have a 14:30 tlong. Never re-date an old
+            # trade or turn an after-hours refresh into a fresh market quote.
+            ms = None
+            if not optional(mis_item.get("tlong")):
+                raw_ms = mis_item["tlong"]
+                if not re.fullmatch(r"[0-9]{13}", str(raw_ms)):
+                    return None
+                ms = int(raw_ms)
+                update = datetime.fromtimestamp(ms / 1000, stamp.tzinfo)
+                if update.date() != stamp.date() or update < stamp:
+                    return None
+                if ms // 1000 == int(stamp.timestamp()):
+                    stamp = update
+            op, hi, lo, up, down = [
+                None if optional(mis_item.get(k)) else number(mis_item[k]) for k in ("o", "h", "l", "u", "w")
+            ]
+            if ((hi is not None and max(price, op or price) > hi)
+                    or (lo is not None and min(price, op or price) < lo)
+                    or (up is not None and max(price, hi or price) > up)
+                    or (down is not None and min(price, lo or price) < down)):
+                return None
             return OrderBookSnapshot(
-                symbol=code,
-                match_price=match_price,
-                tick_volume=tick_vol,
-                cum_volume=cum_volume,
-                bids=bids,
-                asks=asks,
-                match_time=t_str,
-                timestamp=time.time(),
-                prev_close=prev_close,
-                open_price=open_price,
-                high_price=high_price,
-                low_price=low_price,
-                limit_up=limit_up,
-                limit_down=limit_down
+                symbol=code, match_price=price, tick_volume=size, cum_volume=volume,
+                bids=bids, asks=asks, match_time=match_time, timestamp=stamp.timestamp(),
+                prev_close=ref, update_ms=ms, open_price=op, high_price=hi, low_price=lo,
+                limit_up=up, limit_down=down, quote_time=quote_time, data_date=stamp.date().isoformat(),
             )
-        except Exception:
+        except (TypeError, ValueError, KeyError, AttributeError, OverflowError):
             return None
 
     def analyze_orderbook(self, snapshot: OrderBookSnapshot,
