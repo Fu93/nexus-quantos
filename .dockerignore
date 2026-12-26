@@ -12,6 +12,15 @@
 *.swp
 *.swo
 
+# Local environments and private runtime state
+.env
+.env.*
+.venv
+venv
+data
+logs
+reports
+
 # Python artifacts & bytecode
 __pycache__
 *.pyc
@@ -42,7 +51,7 @@ _archive
 _retired_bak
 tools/pyc_backup
 
-# Node & Frontend dependencies/build caches (keep frontend/app/src for Stage 1 Vite build; Stage 3 deletes /app/frontend/app)
+# Node & Frontend dependencies/build caches (keep frontend/app/src for Stage 1 Vite build; Stage 3 excludes /app/frontend/app)
 node_modules
 frontend/app/node_modules
 frontend/dist
