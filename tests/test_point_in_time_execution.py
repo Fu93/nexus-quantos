@@ -62,7 +62,46 @@ def test_no_fills_after_end_or_on_a_missing_next_session():
     history = pd.read_csv(PRICES / "2382.csv")
     cfg = _config()
     cfg.end_date = "2026-03-31"
-    assert not run_backtest(cfg, pd.DataFrame([_signal()]), {"2382": history}).trades
+    result = run_backtest(cfg, pd.DataFrame([_signal()]), {"2382": history})
+    assert not result.trades
+    assert [d["reason"] for d in result.decisions] == ["no_next_bar"]
+
+
+def test_ordered_decisions_record_the_actual_binding_gate_and_t1_rejections(monkeypatch):
+    from taiwan_strategy.risk.decay_monitor import DecayMonitor
+
+    prices = {"2382": pd.read_csv(PRICES / "2382.csv")}
+    signals = pd.DataFrame([_signal(), _signal(confidence=50)])
+    sim = run_backtest(_config(), signals, prices)
+    assert [d["reason"] for d in sim.decisions] == ["entered", "dup_stock"]
+    assert [d["entry_date"] for d in sim.decisions] == ["2026-04-01", None]
+    bear = {"2026-03-31": "bear"}
+    halted = run_backtest(_config(), signals, prices, bear)
+    assert all(d["reason"] == "bear_long" for d in halted.decisions)
+    monkeypatch.setattr(DecayMonitor, "evaluate_circuit_breaker", lambda *a: {
+        "is_triggered": True, "win_rate": .45, "sharpe": -1.14, "sample_size": 20,
+    })
+    blocked = run_backtest(_config(), signals, prices, bear)
+    assert all(d["reason"] == "circuit_breaker_long" and d["regime"] == "bear"
+               and d["sample_size"] == 20 for d in blocked.decisions)
+    assert not blocked.trades
+    assert sim.decisions[0]["reason"] == "entered"
+
+
+def test_enabled_breaker_never_silently_authorizes_an_entry_on_failure(monkeypatch):
+    from taiwan_strategy.risk.decay_monitor import DecayMonitor
+
+    prices = {"2382": pd.read_csv(PRICES / "2382.csv")}
+    signals = pd.DataFrame([_signal()])
+
+    def unavailable(*args):
+        raise RuntimeError("Cannot evaluate risk")
+
+    monkeypatch.setattr(DecayMonitor, "evaluate_circuit_breaker", unavailable)
+    with pytest.raises(RuntimeError, match="Cannot evaluate risk"):
+        run_backtest(_config(), signals, prices)
+    result = run_backtest(_config(enable_circuit_breaker=False), signals, prices)
+    assert result.decisions[0]["reason"] == "entered"
 
 
 @pytest.mark.parametrize("initial", [1_000_000, 1_005_000, 1_009_000])

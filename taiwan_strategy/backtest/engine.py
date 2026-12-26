@@ -21,7 +21,7 @@ v5.0 核心：將回測從"單筆訊號加總"升級為"組合層級回測"。
 - 單股倉位控制、產業集中度控制
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal, ROUND_HALF_UP
 import numpy as np
 import pandas as pd
@@ -644,6 +644,7 @@ class BacktestResult:
     trades: List[Trade]
     metrics: Dict
     open_positions: int
+    decisions: List[Dict] = field(default_factory=list)
 
 
 def _ordered_signals(signals: pd.DataFrame) -> pd.DataFrame:
@@ -702,6 +703,7 @@ def run_backtest(
     portfolio = Portfolio(config)
     trades: List[Trade] = []
     pending_entries: List[Dict] = []
+    decisions: List[Dict] = []
     # [DEBUG] 進場拒絕原因計數（診斷用，診斷完畢後移除）
     import collections
     _DBG_REJECT.clear()
@@ -781,7 +783,7 @@ def run_backtest(
                         if hit:
                             entry_price = limit_price
                         else:
-                            _DBG_REJECT["pullback_not_hit"] += 1
+                            _record_rejection(pending, "pullback_not_hit")
                             continue
                     elif mode == "conservative":
                         # 嚴格實質穿價 (Discrete Tick Penetration Only)
@@ -801,7 +803,7 @@ def run_backtest(
                             if res.fill_status == "STOPPED_OUT_INTRADAY":
                                 pending["_intraday_stop_out"] = True
                         else:
-                            _DBG_REJECT["pullback_not_penetrated"] += 1
+                            _record_rejection(pending, "pullback_not_penetrated")
                             continue
                     else:
                         # 預設：微觀結構排隊佇列消耗模型 (Queue Depletion Model)
@@ -827,7 +829,7 @@ def run_backtest(
                             if res.fill_status == "STOPPED_OUT_INTRADAY":
                                 pending["_intraday_stop_out"] = True
                         else:
-                            _DBG_REJECT["queue_not_depleted"] += 1
+                            _record_rejection(pending, "queue_not_depleted")
                             continue
                 else:
                     entry_price = float(next_row["open"])
@@ -879,40 +881,50 @@ def run_backtest(
         #   - "global"（生產原狀）：所有週期共用「全交易流」單一狀態，觸發則全域壓抑。
         #   - "per_period"（研究，Step I 評估）：各週期用自己的已平倉交易算各自狀態——
         #     short 維持嚴格保護，mid/long 不被 short 衰減誤傷，且各自保有自己的衰減防護。
-        _CB_PERIODS = ("short", "mid", "long")
-        try:
+        periods = ("short", "mid", "long")
+        # An unavailable monitor must not silently turn an enabled gate off.
+        if config.enable_circuit_breaker and not daily_signals.empty:
             from taiwan_strategy.risk.decay_monitor import DecayMonitor
+            monitor = DecayMonitor()
             if config.cb_mode == "per_period":
-                cb_active = {}
-                for _p in _CB_PERIODS:
-                    _pt = [t for t in trades if getattr(t, "period", "short") == _p]
-                    _st = DecayMonitor().evaluate_circuit_breaker(_pt)
-                    cb_active[_p] = config.enable_circuit_breaker and bool(_st.get("is_triggered", False))
+                states = {
+                    period: monitor.evaluate_circuit_breaker([t for t in trades if t.period == period])
+                    for period in periods
+                }
             else:
-                decay_status = DecayMonitor().evaluate_circuit_breaker(trades)
-                _trig = config.enable_circuit_breaker and bool(decay_status.get("is_triggered", False))
-                cb_active = {_p: _trig for _p in _CB_PERIODS}
-        except Exception:
-            cb_active = {_p: False for _p in _CB_PERIODS}
+                state = monitor.evaluate_circuit_breaker(trades)
+                states = dict.fromkeys(periods, state)
+        else:
+            states = dict.fromkeys(periods, {"is_triggered": False})
 
         # 2. 處理當日訊號 → 進場或掛單
         curr_regime = regime_at_date.get(current_date, "bull") if regime_at_date else "bull"
-        # [Step I] 多方壓抑依 cb_active[sig_period] 判定：每週期只看自己週期的 CB 狀態。
-        #   取代 Step H 的「單一全域狀態 + midlong_cb_exempt 豁免」（後者已定案 -72,828
-        #   有害，docs/StepH）。global 模式下所有週期同真同假，== 生產原狀。
+        # Record the first binding gate and the actual state of both gates.
+        # A pending order carries its own decision until a fill or rejection.
         for _, sig in daily_signals.iterrows():
             sig_dir = int(sig.get("direction", 1))
             sig_period = sig.get("period", "mid")
-            if sig_dir > 0 and cb_active.get(sig_period, cb_active.get("short", False)):
-                _DBG_SKIP["circuit_breaker_long"] += 1
-                continue
-            if curr_regime == "bear" and sig_dir > 0:
-                _DBG_SKIP["bear_long"] += 1
-                continue
-
             stock_id = sig["stock_id"]
-            if stock_id not in price_data:
-                _DBG_SKIP["no_price_data"] += 1
+            state = states.get(sig_period, states["short"])
+            if not isinstance(state["is_triggered"], (bool, np.bool_)):
+                raise ValueError("Invalid circuit breaker state")
+            decision = {
+                "signal_date": current_date, "stock_id": stock_id, "direction": sig_dir,
+                "period": sig_period, "regime": curr_regime,
+                "breaker_active": bool(state["is_triggered"]),
+                "sample_size": state.get("sample_size"),
+                "win_rate": state.get("win_rate"), "trade_sharpe": state.get("sharpe"),
+                "reason": "no_next_bar", "entry_date": None,
+            }
+            decisions.append(decision)
+            if sig_dir > 0 and decision["breaker_active"]:
+                decision["reason"] = "circuit_breaker_long"
+            elif curr_regime == "bear" and sig_dir > 0:
+                decision["reason"] = "bear_long"
+            elif stock_id not in price_data:
+                decision["reason"] = "no_price_data"
+            if decision["reason"] != "no_next_bar":
+                _DBG_SKIP[decision["reason"]] += 1
                 continue
 
             # 套用 override 參數優化（若存在）
@@ -928,6 +940,7 @@ def run_backtest(
             )
 
             entry_info = {
+                "_decision": decision,
                 "stock_id": stock_id,
                 "signal_date": current_date,
                 "period": sig.get("period", "mid"),
@@ -957,8 +970,9 @@ def run_backtest(
                 pdf = price_data[stock_id]
                 day_rows = pdf[pdf["date"] == current_date]
                 if day_rows.empty:
+                    _record_rejection(entry_info, "no_price_data")
                     continue
-                
+
                 # 計算 20日均量與流動性枯竭狀態供滑價計算
                 hist_20d = pdf[pdf["date"] <= current_date].tail(20)
                 if not hist_20d.empty:
@@ -1174,7 +1188,8 @@ def run_backtest(
         equity_curve=equity_df,
         trades=trades,
         metrics=base_metrics,
-        open_positions=0,
+        open_positions=len(portfolio.positions),
+        decisions=decisions,
     )
 
 
@@ -1200,6 +1215,12 @@ def _lookup_max_hold_days(period: str, regime: str = "", direction: int = 1) -> 
         return 45
 
 
+def _record_rejection(info: Dict, reason: str) -> None:
+    _DBG_REJECT[reason] += 1
+    if "_decision" in info:
+        info["_decision"]["reason"] = reason
+
+
 def _execute_entry(
     portfolio: Portfolio,
     entry_info: Dict,
@@ -1216,12 +1237,12 @@ def _execute_entry(
         if not _math.isfinite(entry_price) or entry_price <= 0:
             raise ValueError(f"bad entry_price {entry_price!r}")
     except (TypeError, ValueError):
-        _DBG_REJECT["bad_entry_price"] += 1
+        _record_rejection(entry_info, "bad_entry_price")
         return
     # 避免重複開倉同檔股票，降低風險集中度
     for pos in portfolio.positions:
         if pos.stock_id == entry_info["stock_id"]:
-            _DBG_REJECT["dup_stock"] += 1
+            _record_rejection(entry_info, "dup_stock")
             return
 
     atr = entry_info.get("atr", 0)
@@ -1252,7 +1273,7 @@ def _execute_entry(
         stop_distance_pct = 0.05
 
     if stop_distance_pct <= 0:
-        _DBG_REJECT["bad_stop"] += 1
+        _record_rejection(entry_info, "bad_stop")
         return
 
     # 動態部位規模計算 (Dynamic Position Sizing)
@@ -1290,12 +1311,12 @@ def _execute_entry(
     if 0.0 < fill_ratio < 1.0:
         _scaled = int(shares * fill_ratio)
         if _scaled <= 0:
-            _DBG_REJECT["partial_fill_below_1_share"] += 1
+            _record_rejection(entry_info, "partial_fill_below_1_share")
             return
         shares = _scaled
 
     if shares <= 0:
-        _DBG_REJECT["shares_zero"] += 1
+        _record_rejection(entry_info, "shares_zero")
         return
 
     # 動態市場衝擊滑價 (Market Impact Slippage)
@@ -1323,14 +1344,14 @@ def _execute_entry(
     #   正確做法: 先吸附再檢查上限, 確保上限檢查與實際建倉用同一個價格。
     entry_price = _tick_align_tp(entry_price, entry_price, direction)
     if entry_price <= 0:
-        _DBG_REJECT["bad_entry_price"] += 1
+        _record_rejection(entry_info, "bad_entry_price")
         return
 
     max_pos_val = portfolio.total_equity * portfolio.config.max_position_pct
     if shares * entry_price > max_pos_val:
         shares = int(max_pos_val / entry_price)
     if shares <= 0 or not portfolio.can_add_position(industry, shares * entry_price):
-        _DBG_REJECT["position_cap"] += 1
+        _record_rejection(entry_info, "position_cap")
         return
 
     if direction == 1:
@@ -1338,6 +1359,7 @@ def _execute_entry(
         if buy_cost > portfolio.cash:
             shares = int(portfolio.cash / (entry_price * (1 + portfolio.config.buy_fee)))
             if shares <= 0:
+                _record_rejection(entry_info, "insufficient_cash")
                 return
     else:
         short_rate = getattr(portfolio.config, "short_margin_rate", 0.90)
@@ -1345,6 +1367,7 @@ def _execute_entry(
         if margin_required > portfolio.cash:
             shares = int(portfolio.cash / (entry_price * (short_rate + portfolio.config.sell_fee + portfolio.config.sell_tax)))
             if shares <= 0:
+                _record_rejection(entry_info, "insufficient_cash")
                 return
 
     # 停利目標解耦 (Decouple TP from stop_mult to keep profit targets realistic)
@@ -1432,6 +1455,8 @@ def _execute_entry(
     pos._prev_close = _ref_prev_close_f if _ref_prev_close_f > 0 else entry_price
     pos._entry_mode = str(getattr(portfolio.config, "entry_mode", "T1_open"))
     portfolio.add_position(pos)
+    if "_decision" in entry_info:
+        entry_info["_decision"].update(reason="entered", entry_date=entry_date)
 
 
 def _check_exit(
