@@ -102,6 +102,9 @@ def fetch_ohlcv(symbol, range_="1y", _retries=0, _used_fallback=False):
     1) 優先透過 DataRouter 三級路由 (官方端點 -> Yahoo+退避 -> 本地持久化快取)
     2) 自動熔斷與斷線自愈，保證 100% 高可用性
     """
+    if os.getenv("QUANTOS_FROZEN_DEMO") == "1":
+        from core.data_router import DataRouter
+        return DataRouter().get_ohlcv(symbol, range_)
     if not _used_fallback and _retries == 0:
         try:
             from core.data_router import DataRouter

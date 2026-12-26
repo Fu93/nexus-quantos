@@ -227,6 +227,7 @@ def scan_market(
     offline: bool = False,
     db_file: Optional[str] = None,
     pit_filter: bool = True,
+    stock_reference: Optional[Tuple[Dict[str, str], Dict[str, str]]] = None,
 ) -> List[Dict[str, Any]]:
 
     """
@@ -265,7 +266,15 @@ def scan_market(
     from core.data_loader import get_twse_stock_list, get_price_cached
     from core.indicators import calc_indicators
     from .ml.dataset_builder import build_features_for_date
-    name_map, industry_map = get_twse_stock_list()
+    # Frozen runs carry their own classifications. Do not touch the live list
+    # (or its all-"other" fallback) when a point-in-time list was supplied.
+    if stock_reference is not None:
+        name_map, industry_map = stock_reference
+        missing = set(stock_ids or ()) - (name_map.keys() & industry_map.keys())
+        if missing:
+            raise ValueError(f"Missing security reference: {sorted(missing)}")
+    else:
+        name_map, industry_map = get_twse_stock_list()
 
     # 大盤環境判讀
     regime = "bull"

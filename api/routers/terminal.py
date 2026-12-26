@@ -45,6 +45,7 @@ from core.model_cache import ModelCacheRegistry, generate_cache_key
 from core.db_helper import db_session, get_db_connection
 # 2026-10-12 SSOT: 無風險利率一律取 core.macro_params (可由 MACRO_RF 覆寫), 不硬編 0.015。
 from core.macro_params import RISK_FREE_RATE
+from core.paths import FROZEN_DEMO
 
 logger = logging.getLogger("twquant.api")
 # 2026-10-20 (fail-closed class): 任一帶 {code}/{symbol} 的終端路由先過身分閘門。
@@ -668,6 +669,11 @@ def get_terminal_macro_arbitrage_route(
     usdtwd_rate: Optional[float] = None
 ):
     """[T-Terminal <ARB>] 台指期期現基差 (TXF Basis) 與台積電 ADR (TSM.N) 跨市場統計套利雷達"""
+    if FROZEN_DEMO:
+        return JSONResponse(content={
+            "status": "unavailable", "reason": "DATA_UNAVAILABLE",
+            "detail": "歷史示範沒有即時 ADR、匯率或夜盤報價。", "frozen": True,
+        })
     try:
         from core.macro_arbitrage import MacroArbitrageEngine
         engine = MacroArbitrageEngine()

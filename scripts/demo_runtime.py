@@ -1,0 +1,63 @@
+"""Small, disposable runtime for the offline tour and demo server.
+
+Several legacy engines resolve storage relative to __file__, not QUANT_HOME.
+Copy just the code and shipped static assets, never an existing runtime tree,
+configuration secrets, accounts, caches, or reports.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+from pathlib import Path
+
+SOURCE = Path(__file__).resolve().parents[1]
+
+
+def stage_runtime(root: Path, *, web: bool) -> None:
+    inputs = [
+        "config/security_master_instruments.json",
+        "config/trading_calendar.json",
+        "scripts/demo_runtime.py",
+        "frontend/vendor/lightweight-charts.standalone.production.js",
+    ]
+    for package in ("core", "taiwan_strategy", "pipelines", "api"):
+        inputs.extend(p.relative_to(SOURCE).as_posix() for p in (SOURCE / package).rglob("*.py"))
+    if web:
+        inputs.extend(("main.py", "app.py", "frontend/terminal.html", "frontend/terminal_fdc3.js",
+                       "frontend/index.html", "frontend/shared.css"))
+        inputs.extend(p.relative_to(SOURCE).as_posix() for p in (SOURCE / "frontend/dist").rglob("*")
+                      if p.is_file())
+    else:
+        inputs.append("examples/quickstart_flagship_tour.py")
+    for name in inputs:
+        source = SOURCE / name
+        target = root / name
+        if source.is_symlink() or not source.resolve().is_relative_to(SOURCE) or target.exists():
+            raise ValueError(f"Invalid runtime entry: {name}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+
+
+def demo_environment(root: Path) -> dict[str, str]:
+    return {
+        "QUANT_HOME": str(root),
+        "QUANTOS_STRATEGY_DB_PATH": str(root / "strategy.db"),
+        "QUANTOS_OMS_JOURNAL_PATH": "",
+        "QUANTOS_FROZEN_DEMO": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": str(root),
+    }
+
+
+def offline_only() -> None:
+    """Stop outbound Python DNS/connection fallbacks in this demo process only."""
+    def guard(event: str, args: tuple) -> None:
+        if event == "socket.connect" and isinstance(args[1], tuple):
+            raise OSError("Outbound connections are disabled in the historical demo")
+        if event == "socket.getaddrinfo" and args[0] not in (
+            None, "", "localhost", "127.0.0.1", "0.0.0.0", "::", "::1", os.getenv("QUANTOS_DEMO_BIND")
+        ):
+            raise OSError("External lookups are disabled in the historical demo")
+
+    sys.addaudithook(guard)

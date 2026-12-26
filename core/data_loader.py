@@ -459,23 +459,9 @@ def get_prices_concurrent(stock_ids, max_workers=4):
     return results
 
 
-# TWSE 產業別代碼 → 名稱對照。
-# 來源: https://openapi.twse.com.tw/v1/opendata/t187ap03_L 的「產業別」欄位。
-# 該欄位是兩位數字代碼 (01=食品、24=半導體、31=其他電子...),
-# 需這張表才能轉成名稱; 缺了對照就只能拿到代碼。
-TWSE_INDUSTRY_CODE_MAP = {
-    "01": "食品", "02": "塑膠", "03": "紡織纖維", "04": "電機", "05": "電器電纜",
-    "06": "化妝品", "07": "醫療保健用品業", "08": "玻璃陶瓷", "09": "造紙",
-    "10": "鋼鐵", "11": "橡膠", "12": "汽車業", "13": "其他",
-    "14": "電子業", "15": "建材營造", "16": "航運業", "17": "觀光餐旅",
-    "18": "金融保險業", "19": "貿易百貨業", "20": "綜合業",
-    "21": "化學工業", "22": "生技醫療業", "23": "油電燃氣業",
-    "24": "半導體業", "25": "電腦及週邊設備業", "26": "光電業",
-    "27": "通信網路業", "28": "電子零組件業", "29": "電子通路業",
-    "30": "資訊服務業", "31": "其他電子業", "32": "文化創意業",
-    "33": "農業科技業", "34": "電子商務", "35": "綠能環保",
-    "36": "數位雲端業", "80": "管理股票", "91": "存託憑證",
-}
+# One table for ingestion, industry exclusions and allocation constraints.
+# Keep the public alias for callers importing the historical name.
+from .sector_engine import OFFICIAL_SECTOR_NAMES as TWSE_INDUSTRY_CODE_MAP
 
 
 def _fetch_stock_list_twse():
@@ -524,7 +510,7 @@ def _fetch_stock_list_twse():
             if len(_c) != 4 or not _c.isdigit():
                 continue
             _code = str(_row.get("產業別", "")).strip()
-            industry_map[_c] = TWSE_INDUSTRY_CODE_MAP.get(_code, _code or "其他")
+            industry_map[_c] = TWSE_INDUSTRY_CODE_MAP.get(_code.zfill(2), _code or "其他")
     except Exception as _e:
         print(f"TWSE openapi 股票清單抓取失敗: {_e}")
 

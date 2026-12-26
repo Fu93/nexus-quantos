@@ -23,7 +23,10 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import replace
+import os
 import shutil
+import subprocess
+import tempfile
 import sys
 import time
 from pathlib import Path
@@ -35,6 +38,26 @@ if str(REPO_ROOT) not in sys.path:
 
 
 def run_tour(output_dir: Optional[Path] = None) -> int:
+    """Execute inside a private runtime. Only the requested charts leave it."""
+    from scripts.demo_runtime import demo_environment, offline_only, stage_runtime
+
+    destination = Path(output_dir).resolve() if output_dir else REPO_ROOT / "reports"
+    if not (os.getenv("QUANTOS_FROZEN_DEMO") == "1" and os.getenv("QUANT_HOME") == str(REPO_ROOT)):
+        from scripts.seed_demo_snapshot import _plan
+        with tempfile.TemporaryDirectory(prefix="quantos-tour-") as directory:
+            root = Path(directory).resolve()
+            stage_runtime(root, web=False)
+            for rel, source in _plan(bars_only=False).items():
+                target = root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+            return subprocess.run(
+                [sys.executable, str(root / "examples" / Path(__file__).name),
+                 "--output-dir", str(destination)],
+                env={**os.environ, **demo_environment(root)}, cwd=root,
+            ).returncode
+
+    offline_only()
     t0 = time.perf_counter()
     import pandas as pd
 
@@ -50,8 +73,7 @@ def run_tour(output_dir: Optional[Path] = None) -> int:
     from core.tick_mesh import round_to_tick
     from taiwan_strategy.backtest.engine import BacktestConfig, run_backtest
 
-    snap_pc = REPO_ROOT / "examples" / "demo_snapshot" / "price_cache"
-    snap_tw = REPO_ROOT / "examples" / "demo_snapshot" / "tw_cache"
+    snap_pc = REPO_ROOT / "price_cache"
     symbols = ["2330", "2454", "2317", "2382", "2603"]
 
     print("=" * 82)
@@ -70,6 +92,7 @@ def run_tour(output_dir: Optional[Path] = None) -> int:
 
     all_dates = sorted({d for df in price_data.values() for d in df["date"].tolist()})
     start_d, end_d = all_dates[65], all_dates[-1]
+    print("  Frozen prices · illustrative signal rules · paper account · no live orders")
     print(f"[DATA] Loaded {len(price_data)} real TWSE equity/ETF series ({len(all_dates)} trading days: {all_dates[0]} -> {end_d})")
 
     # -------------------------------------------------------------------------
@@ -110,7 +133,7 @@ def run_tour(output_dir: Optional[Path] = None) -> int:
     )
     bt = run_backtest(cfg, pd.DataFrame(sig_rows), price_data)
     closed_pnl_sum = sum(float(t.pnl_net) for t in bt.trades)
-    eq_col = "total_equity" if "total_equity" in bt.equity_curve.columns else bt.equity_curve.select_dtypes("number").columns[0]
+    eq_col = "total_equity"
     final_eq = float(bt.equity_curve.iloc[-1][eq_col]) if not bt.equity_curve.empty else cfg.initial_capital
     print(f"\n[1/7] T+1 Backtest Engine (entry=T1_open, collision=sl_first, statutory TWSE tax/fees)")
     print(f"      Window: {start_d} -> {end_d} | Closed Trades: {len(bt.trades)} | Final Equity: TWD {final_eq:,.0f}")
@@ -187,78 +210,68 @@ def run_tour(output_dir: Optional[Path] = None) -> int:
     # -------------------------------------------------------------------------
     tsmc_df = price_data["2330"]
     ref_px = round_to_tick(float(tsmc_df.iloc[-1]["close"]))
-    live_tw_2330 = REPO_ROOT / "data" / "tw_cache" / "2330_TW.json"
-    seeded_temp = False
-    if not live_tw_2330.exists() and (snap_tw / "2330_TW.json").exists():
-        live_tw_2330.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(snap_tw / "2330_TW.json", live_tw_2330)
-        seeded_temp = True
+    parent = Order(
+        order_id="TOUR-2330-P01",
+        stock_id="2330",
+        action=OrderAction.BUY,
+        quantity=8_000,
+        price=ref_px,
+        order_type=OrderPriceType.LMT,
+    )
+    children = AlgoExecutor.decompose_order_almgren_chriss(
+        parent_order=parent,
+        duration_minutes=180.0,
+        num_slices=6,
+    )
+    child_qty_sum = sum(c.quantity for c in children)
+    assert child_qty_sum == parent.quantity, f"Hamilton conservation broken: {child_qty_sum} != {parent.quantity}"
 
-    try:
-        parent = Order(
-            order_id="TOUR-2330-P01",
-            stock_id="2330",
-            action=OrderAction.BUY,
-            quantity=8_000,
-            price=ref_px,
-            order_type=OrderPriceType.LMT,
-        )
-        children = AlgoExecutor.decompose_order_almgren_chriss(
-            parent_order=parent,
-            duration_minutes=180.0,
-            num_slices=6,
-        )
-        child_qty_sum = sum(c.quantity for c in children)
-        assert child_qty_sum == parent.quantity, f"Hamilton conservation broken: {child_qty_sum} != {parent.quantity}"
+    init_cash = 100_000_000.0
+    paper_broker = PaperBrokerClient(initial_cash=init_cash)
+    for child in children:
+        paper_broker.submit_order(order=child)
+    # Also test fail-closed odd-lot short rejection so rejection event enters SHA-256 chain
+    rej = paper_broker.submit_order(symbol="2330", action="SHORT_SELL", price=ref_px, shares=500)
+    assert rej.get("status") != "FILLED"
 
-        init_cash = 100_000_000.0
-        paper_broker = PaperBrokerClient(initial_cash=init_cash)
-        for child in children:
-            paper_broker.submit_order(order=child)
-        # Also test fail-closed odd-lot short rejection so rejection event enters SHA-256 chain
-        rej = paper_broker.submit_order(symbol="2330", action="SHORT_SELL", price=ref_px, shares=500)
-        assert rej.get("status") != "FILLED"
+    pos = paper_broker.positions.get("2330", {})
+    held_qty = int(pos.get("shares", 0))
+    assert held_qty == parent.quantity, f"Expected full fill of {parent.quantity}, got {held_qty}"
+    spent_cash = init_cash - paper_broker.cash
+    print(f"\n[5/7] Almgren-Chriss HJB Optimal Execution & Multi-Asset OMS State Machine")
+    print(f"      Parent: BUY {parent.quantity:,} sh 2330 @ TWD {ref_px:,.1f} -> {len(children)} HJB slices (Hamilton sum={child_qty_sum:,} sh [PASS])")
+    print(f"      OMS Paper Fill: Held={held_qty:,} sh | Cash Spent=TWD {spent_cash:,.2f} | Remaining Cash=TWD {paper_broker.cash:,.2f}")
 
-        pos = paper_broker.positions.get("2330", {})
-        held_qty = int(pos.get("shares", 0))
-        assert held_qty == parent.quantity, f"Expected full fill of {parent.quantity}, got {held_qty}"
-        spent_cash = init_cash - paper_broker.cash
-        print(f"\n[5/7] Almgren-Chriss HJB Optimal Execution & Multi-Asset OMS State Machine")
-        print(f"      Parent: BUY {parent.quantity:,} sh 2330 @ TWD {ref_px:,.1f} -> {len(children)} HJB slices (Hamilton sum={child_qty_sum:,} sh [PASS])")
-        print(f"      OMS Paper Fill: Held={held_qty:,} sh | Cash Spent=TWD {spent_cash:,.2f} | Remaining Cash=TWD {paper_broker.cash:,.2f}")
+    # PILLAR 6: SHA-256 Hash-Chained OMS Audit Journal & 0.01 TWD Tamper Probe
+    journal = paper_broker.get_audit_journal(limit=10)
+    assert journal["chain_valid"] is True, f"Audit chain invalid: {journal}"
+    orig_entry = paper_broker.audit_journal._entries[0]
+    paper_broker.audit_journal._entries[0] = replace(orig_entry, cash_after=orig_entry.cash_after + 0.01)
+    t_valid, t_verdict = paper_broker.audit_journal.verify_chain()
+    assert (not t_valid) and ("HASH_MISMATCH" in str(t_verdict)), "Tamper detection failed!"
+    paper_broker.audit_journal._entries[0] = orig_entry
+    print(f"\n[6/7] Cryptographic SHA-256 OMS Audit Journal & Live Tamper-Detection Probe")
+    print(f"      Events Linked: {journal['total_events']} (fills={journal['fills']}, rejections={journal['rejections']}) | Head: {journal['head_hash'][:16]}...")
+    print(f"      0.01 TWD Historical Mutation Probe -> {t_verdict} [TAMPER CAUGHT / PASS]")
 
-        # PILLAR 6: SHA-256 Hash-Chained OMS Audit Journal & 0.01 TWD Tamper Probe
-        journal = paper_broker.get_audit_journal(limit=10)
-        assert journal["chain_valid"] is True, f"Audit chain invalid: {journal}"
-        orig_entry = paper_broker.audit_journal._entries[0]
-        paper_broker.audit_journal._entries[0] = replace(orig_entry, cash_after=orig_entry.cash_after + 0.01)
-        t_valid, t_verdict = paper_broker.audit_journal.verify_chain()
-        assert (not t_valid) and ("HASH_MISMATCH" in str(t_verdict)), "Tamper detection failed!"
-        paper_broker.audit_journal._entries[0] = orig_entry
-        print(f"\n[6/7] Cryptographic SHA-256 OMS Audit Journal & Live Tamper-Detection Probe")
-        print(f"      Events Linked: {journal['total_events']} (fills={journal['fills']}, rejections={journal['rejections']}) | Head: {journal['head_hash'][:16]}...")
-        print(f"      0.01 TWD Historical Mutation Probe -> {t_verdict} [TAMPER CAUGHT / PASS]")
-
-        # ---------------------------------------------------------------------
-        # PILLAR 7: Publication-Grade 2K Chart Engine + Offline TradingView HTML5
-        # ---------------------------------------------------------------------
-        out_dir = Path(output_dir).resolve() if output_dir else (REPO_ROOT / "reports")
-        out_dir.mkdir(parents=True, exist_ok=True)
-        chart_res = InstitutionalChartEngine(output_dir=str(out_dir)).generate_chart("2330", days=120)
-        chart_path = chart_res if isinstance(chart_res, str) else str(chart_res)
-        html_path = out_dir / "2330_interactive.html"
-        assert Path(chart_path).is_file(), f"Missing rendered 2K PNG: {chart_path}"
-        assert html_path.is_file(), f"Missing offline TradingView HTML5: {html_path}"
-        print(f"\n[7/7] Dual-Track 2K Quantitative Chart Engine + Offline TradingView v5.2 HTML5")
-        print(f"      2K PNG  : {chart_path}")
-        print(f"      HTML5   : {html_path} ({html_path.stat().st_size // 1024} KB offline)")
-    finally:
-        if seeded_temp and live_tw_2330.exists():
-            live_tw_2330.unlink()
+    # ---------------------------------------------------------------------
+    # PILLAR 7: Publication-Grade 2K Chart Engine + Offline TradingView HTML5
+    # ---------------------------------------------------------------------
+    out_dir = destination
+    out_dir.mkdir(parents=True, exist_ok=True)
+    chart_res = InstitutionalChartEngine(output_dir=str(out_dir)).generate_chart("2330", days=120)
+    chart_path = chart_res if isinstance(chart_res, str) else str(chart_res)
+    html_path = out_dir / "2330_interactive.html"
+    assert Path(chart_path).is_file(), f"Missing rendered 2K PNG: {chart_path}"
+    assert html_path.is_file(), f"Missing offline TradingView HTML5: {html_path}"
+    print(f"\n[7/7] Dual-Track 2K Quantitative Chart Engine + Offline TradingView v5.2 HTML5")
+    print(f"      2K PNG  : {chart_path}")
+    print(f"      HTML5   : {html_path} ({html_path.stat().st_size // 1024} KB offline)")
 
     elapsed = time.perf_counter() - t0
     print("=" * 82)
-    print(f"  ALL 7 INSTITUTIONAL PILLARS VERIFIED IN {elapsed:.2f}s [ZERO FABRICATION / 100% PASS]")
+    print(f"  7/7 functional checks completed in {elapsed:.2f}s · sample P&L TWD {closed_pnl_sum:+,.0f}")
+    print("  Illustrative in-sample backtest. These checks do not establish profitability.")
     print("=" * 82)
     return 0
 

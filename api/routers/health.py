@@ -24,7 +24,7 @@ from fastapi.responses import JSONResponse
 logger = logging.getLogger("twquant.api.health")
 
 from api.database import db_query
-from core.paths import PRICE_CACHE_DIR
+from core.paths import PRICE_CACHE_DIR, FROZEN_DEMO
 
 router = APIRouter(tags=["health"])
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -101,7 +101,7 @@ _TEST_CACHE = {"ts": 0.0, "result": None}
 _TEST_TTL = 1800  # 30 mins
 _TEST_RUNNING = {"flag": False}
 _TEST_LOCK = threading.Lock()
-_PYTEST_HISTORY_FILE = Path(__file__).resolve().parent.parent.parent / "data" / "pytest_history.json"
+_PYTEST_HISTORY_FILE = REPO_ROOT / "data" / "pytest_history.json"
 _PYTEST_HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
 
 
@@ -192,6 +192,9 @@ def _running_placeholder(detail: str) -> dict:
 
 
 def _run_pytest_cached() -> dict:
+    if FROZEN_DEMO:
+        return {"running": False, "ok": None, "passed": 0, "failed": 0,
+                "total": 0, "last_run": None, "detail": "Not run in demo mode"}
     now = time.time()
     cached = _TEST_CACHE.get("result")
     if cached is not None and now - _TEST_CACHE.get("ts", 0) < _TEST_TTL:

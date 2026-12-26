@@ -36,9 +36,6 @@ if sys.platform == "win32":
         pass
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from core.unified_engine import UnifiedAssetEngine
-from core.hedge_engine import PaperV2HedgeManager
-from core.signals import MarketType
 
 PWD = os.path.dirname(os.path.abspath(__file__))
 
@@ -169,6 +166,9 @@ def cmd_scan(args):
         print(run_sub(cmd, timeout=900))
 
 def cmd_analyze(args):
+    from core.signals import MarketType
+    from core.unified_engine import UnifiedAssetEngine
+
     code = getattr(args, "code", "") or getattr(args, "code_opt", "")
     if not code:
         print("[注意] 請指定股票代碼 (例: python main.py analyze 2330 或 --code 2330)")
@@ -492,6 +492,7 @@ def cmd_crypto(args):
     print("  [信號] [加密貨幣] 4h/1h 交易策略與 Paper V2 避險對沖掃描")
     print("=" * 65)
     if args.report:
+        from core.hedge_engine import PaperV2HedgeManager
         mgr = PaperV2HedgeManager()
         summary = mgr.get_summary_report()
         print(f"Paper V2 避險複驗狀態: {summary.get('status')}")
@@ -1554,7 +1555,8 @@ def cmd_serve(args):
         print(f"[SECURITY FAIL-CLOSED] {exc}", file=sys.stderr)
         sys.exit(2)
     print("=" * 72)
-    print(f"  [生產] [Web 服務] 啟動 FastAPI 戰情室服務於 http://{host}:{port}")
+    label = "DEMO · PAPER" if os.getenv("QUANTOS_FROZEN_DEMO") == "1" else "生產"
+    print(f"  [{label}] [Web 服務] 啟動 FastAPI 戰情室服務於 http://{host}:{port}")
     print("=" * 72)
     uvicorn.run("app:app", host=host, port=port, reload=reload)
 
@@ -1822,6 +1824,10 @@ def main():
     p_omsa = subparsers.add_parser("oms-audit", help="檢驗 SHA-256 雜湊鏈 OMS 審計日誌完整性")
     p_omsa.add_argument("--limit", type=int, default=25, help="顯示最近 N 筆審計事件")
 
+    p_demo = subparsers.add_parser("demo", help="啟動隔離的歷史行情與模擬交易示範")
+    p_demo.add_argument("--host", default="127.0.0.1")
+    p_demo.add_argument("--port", type=int, default=8501)
+
     # serve
     p_serve = subparsers.add_parser("serve", help="啟動生產環境 FastAPI 戰情室後端服務")
     p_serve.add_argument("--host", type=str, default="0.0.0.0", help="監聽主機 (預設 0.0.0.0)")
@@ -1839,6 +1845,14 @@ def main():
     # 寫好了卻從未被呼叫 —— 一個永遠 False 的欄位不是門禁，是裝飾品。
     # 現在分成 operational (能不能跑) 與 ready (能不能上線) 兩層，
     # 前者可以安全地接進每一個啟動路徑。
+    if args.command == "demo":
+        # The isolated process sets QUANT_HOME before importing any data services.
+        demo = os.path.join(PWD, "scripts", "seed_demo_snapshot.py")
+        raise SystemExit(subprocess.call([sys.executable, demo, "--serve", "--host", args.host,
+                                         "--port", str(args.port)]))
+    if args.command == "serve" and os.getenv("QUANTOS_FROZEN_DEMO") == "1":
+        from scripts.demo_runtime import offline_only
+        offline_only()
     if args.command == "readiness":
         cmd_readiness(args)
         return

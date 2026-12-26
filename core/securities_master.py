@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = REPO_ROOT / "data"
+from core.paths import DATA_DIR
 
 #: 台股證券代碼的合法外型：4~6 位數字，可帶 1 個英文字尾 (如 ETF 00631L、特別股 2881A)
 _CODE_RE = re.compile(r"^\d{4,6}[A-Z]?$")

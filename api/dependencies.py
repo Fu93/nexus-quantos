@@ -234,6 +234,9 @@ class ProcessTaskManager:
         threading.Thread(target=_monitor, name=f"hard-timeout-{task_name}", daemon=True).start()
 
     def start_task(self, task_name: str, cmd_args: List[str], log_path: Path, header_title: str) -> Tuple[bool, str, str]:
+        from core.paths import FROZEN_DEMO
+        if FROZEN_DEMO:
+            return False, "歷史示範模式不執行資料更新或排程任務", ""
         cooldown_err = self.check_cooldown(task_name)
         if cooldown_err:
             return False, cooldown_err, ""

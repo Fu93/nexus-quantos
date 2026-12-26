@@ -7142,6 +7142,11 @@
     async function loadMacroArbitrageData() {
       await loadSymbolPanel("arb", currentSymbol, () => panelJson("/api/terminal/macro_arbitrage"), async (data) => {
 
+        if (data.frozen) {
+          document.getElementById("arbBasisRegime").textContent = "歷史示範";
+          document.getElementById("arbPlaybookBanner").textContent = data.detail;
+          return;
+        }
         // 1. TXF Basis
         const basis = data.txf_basis || {};
         const hasBasis = typeof basis.raw_basis === "number" && Number.isFinite(basis.raw_basis);
