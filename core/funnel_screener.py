@@ -913,7 +913,7 @@ class InstitutionalFunnelScreener:
                 if not r_series or not s_tot or s_tot <= 0 or px <= 0:
                     excluded.append(item.code)
                     continue
-                real_shares = s_tot * 1000 if s_tot < 100_000_000 else s_tot
+                real_shares = s_tot * 1000  # get_total_shares_from_tdcc always returns lots
                 eligible.append(item)
                 rets_matrix.append(list(r_series))
                 caps.append(float(px * real_shares))

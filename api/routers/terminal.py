@@ -312,17 +312,16 @@ def get_terminal_margin_profile_route(code: str):
 
 
 @router.get("/api/terminal/cost_resonance/{code}")
-def get_terminal_cost_resonance_route(code: str):
-    """[T-Terminal <COST>] 提供全市場換手衰減 VWAP、獲利/套牢盤勝率矩陣、投信作帳雷達與鈦金共振帶"""
+def get_terminal_cost_resonance_route(code: str, window: Literal["20", "60", "120"] = "120"):
+    """[T-Terminal <COST>] 提供換手率衰減均價、估計成交量分布和相近參考價"""
     try:
         clean_code = str(code).replace('.TWO', '').replace('.TW', '').strip()
         from core.data_router import DataRouter
         from core.institutional_cost_engine import analyze_institutional_cost_profile
 
         dates, _, highs, lows, closes, volumes = DataRouter().get_ohlcv(clean_code)
-        curr_price = closes[-1] if closes else 0.0
-
-        res = analyze_institutional_cost_profile(clean_code, dates, highs, lows, closes, volumes)
+        res = analyze_institutional_cost_profile(clean_code, dates, highs, lows, closes, volumes,
+                                                 lookback_bars=int(window))
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/cost_resonance] 查詢失敗 {code}: {e}", exc_info=True)

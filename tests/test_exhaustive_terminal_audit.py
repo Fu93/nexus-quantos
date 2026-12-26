@@ -298,3 +298,28 @@ def test_ranked_flows_reconcile_with_details_without_making_ownership_claims(des
     expect(first).to_contain_text("6,150")
     expect(first).to_contain_text("1,931")
     assert desk.locator("#panelChipView").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+
+
+@pytest.mark.parametrize("lang,width", [("zh-TW", 320), ("en", 1440)])
+def test_price_distribution_windows_are_independent_and_dated(desk, lang, width):
+    desk.set_viewport_size({"width": width, "height": 850})
+    open_desk(desk, lang)
+    if width < 1024:
+        desk.locator('.desk-nav [data-tile="tile2"]').click()
+    activate(desk, "Cost")
+    for period, portion, average in [
+        ("120", "23.8%", "2,313.77"), ("20", "71.0%", "2,151.54"),
+        ("60", "41.4%", "2,255.96"), ("120", "23.8%", "2,313.77"),
+    ]:
+        if desk.locator("#costWindow").input_value() != period:
+            desk.locator("#costWindow").select_option(period)
+        expect(desk.locator("#costWinnerRatioTxt")).to_have_text(portion)
+        expect(desk.locator("#costAvgHolderCost")).to_have_text(average)
+        expect(desk.locator("#costDecayedVwap")).to_have_text("2,161.17")
+        expect(desk.locator("#costTdccBase")).to_contain_text("25,932,364")
+        expect(desk.locator("#costTdccBase")).to_contain_text("2026-12-18")
+        expect(desk.locator("#costMatchedReports")).to_contain_text("2026-12-18 → 2026-12-21")
+        expect(desk.locator("#costGroups")).to_contain_text("2,155.66")
+        expect(desk.locator("#costWindowDates")).to_contain_text("2026-12-21")
+        expect(desk.locator("#costDistribution span")).to_have_count(2)
+        assert desk.locator("#panelCostView").evaluate("el => el.scrollWidth <= el.clientWidth + 1")

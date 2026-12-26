@@ -870,6 +870,19 @@
       #rankedBranches th:nth-child(odd):not(:first-child) { width:20%; }
     }
 
+    #panelCostView { container-type:inline-size; font-size:11px; color:#cbd8e8; line-height:1.5; }
+    #costWindow { padding:4px; background:#0f192b; border:1px solid #3e5a7c; color:#d9eaff; }
+    .price-refs { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin:6px 0; }
+    .price-refs > div { min-width:0; padding:7px; background:#0e1726; border:1px solid #22334b; }
+    .price-refs > div > b { color:#e4efff; }
+    #panelCostView .flows-note { margin:4px 0; }
+    #costDistribution { display:flex; height:6px; background:#213048; }
+    #costDistribution span:first-child { background:#55cbec; }
+    #costDistribution span:last-child { background:#f2b44a; }
+    #costWinnerRatioTxt { color:#55cbec; }
+    #costTrappedRatioTxt { color:#f2b44a; }
+    @container (max-width:500px) { .price-refs { grid-template-columns:1fr; } }
+
     /* Bloomberg Badges */
     .tag-whale {
       background: rgba(255, 59, 48, 0.18);
@@ -1475,7 +1488,7 @@
           <button class="btn-tab" id="btnTabChip" onclick="switchTile2Tab('CHIP')">&lt;CHIP&gt; 分點明細</button>
           <button class="btn-tab" id="btnTabTdcc" onclick="switchTile2Tab('TDCC')">&lt;TDCC&gt; 集保大戶</button>
           <button class="btn-tab" id="btnTabMargin" onclick="switchTile2Tab('MARGIN')">&lt;MARGIN&gt; 融資斷頭</button>
-          <button class="btn-tab" id="btnTabCost" onclick="switchTile2Tab('COST')">&lt;COST&gt; 成本共振</button>
+          <button class="btn-tab" id="btnTabCost" onclick="switchTile2Tab('COST')">&lt;COST&gt; 量價分布</button>
           <button class="btn-tab" id="btnTabL2" onclick="switchTile2Tab('L2')">&lt;L2 DOM&gt; 最佳五檔</button>
           <button class="btn-tab" id="btnTabMap" onclick="switchTile2Tab('MAP')">&lt;MAP&gt; 類股熱圖</button>
           <button class="btn-tab" id="btnTabChain" onclick="switchTile2Tab('CHAIN')">&lt;CHAIN&gt; 供應鏈</button>
@@ -1658,61 +1671,45 @@
           </div>
         </div>
 
-        <!-- Cost Resonance & Winner/Trapped Sub-Panel -->
+        <!-- Dated price references and selected-volume window -->
         <div id="panelCostView" style="display:none;">
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
-            <!-- Winner vs Trapped Matrix -->
-            <div style="background:#0e1524; border:1px solid #1e293b; padding:8px 10px; border-radius:3px;">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-                <span style="color:var(--amber-terminal); font-weight:700; font-size:11px;">全市場獲利盤 vs 套牢浮額 (WINNER/TRAPPED MATRIX)</span>
-                <span id="costWinnerStatusBadge" class="tag-whale">--</span>
+          <div class="flows-head">
+            <b id="costPriceDate">—</b>
+            <label>成交量分布期間
+              <select id="costWindow" onchange="loadCostResonanceData(currentSymbol)">
+                <option value="20">20 D</option><option value="60">60 D</option>
+                <option value="120" selected>120 D</option>
+              </select>
+            </label>
+          </div>
+          <div class="price-refs">
+            <div>
+              <b>成交量分布估算</b>
+              <div class="flows-note" id="costWindowDates">—</div>
+              <div class="flows-head">
+                <span>≤ 收盤價 <strong id="costWinnerRatioTxt">—</strong></span>
+                <span>&gt; 收盤價 <strong id="costTrappedRatioTxt">—</strong></span>
               </div>
-              <div style="margin-bottom:6px;">
-                <div style="display:flex; justify-content:space-between; font-size:10px; margin-bottom:2px;">
-                  <span style="color:var(--tw-bull-red);">獲利盤: <strong id="costWinnerRatioTxt">--%</strong></span>
-                  <span style="color:var(--tw-bear-green);">套牢盤: <strong id="costTrappedRatioTxt">--%</strong></span>
-                </div>
-                <div style="display:flex; height:8px; background:#1e293b; border-radius:2px; overflow:hidden;">
-                  <div id="costWinnerBar" style="width:50%; background:var(--tw-bull-red); transition:width 0.3s;"></div>
-                  <div id="costTrappedBar" style="width:50%; background:var(--tw-bear-green); transition:width 0.3s;"></div>
-                </div>
-              </div>
-              <div style="font-size:11px; color:#cbd5e1; line-height:1.4; margin-bottom:6px;" id="costWinnerDesc">--</div>
-              <div style="display:flex; justify-content:space-between; font-size:10px; color:#94a3b8; border-top:1px solid #1e293b; padding-top:4px;">
-                <span>平均持股成本: <strong id="costAvgHolderCost" style="color:#fff;">$--</strong></span>
-                <span>平均浮動盈虧: <strong id="costAvgHolderPnl" style="color:#fff;">--%</strong></span>
-              </div>
+              <div id="costDistribution" aria-hidden="true"></div>
+              <div class="flows-row"><span>成交量加權典型價</span><b id="costAvgHolderCost">—</b></div>
+              <div class="flows-row"><span>收盤相對均價</span><b id="costAvgHolderPnl">—</b></div>
+              <div class="flows-note">每日高低價間均勻分配成交量，平盤單一價格視為一點。同一股票可反覆換手，無法推算持有人損益。</div>
             </div>
-            <!-- Decayed VWAP & Resonance Band -->
-            <div style="background:#0e1524; border:1px solid #1e293b; padding:8px 10px; border-radius:3px;">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-                <span style="color:var(--amber-terminal); font-weight:700; font-size:11px;">換手衰減持倉成本 &amp; 鈦金共振 (RESONANCE BAND)</span>
-                <span id="costResonanceBadge" class="tag-scalper">共振: --</span>
-              </div>
-              <div style="display:flex; flex-direction:column; gap:4px; font-size:11px;">
-                <div style="display:flex; justify-content:space-between; padding:3px 6px; background:#111a2c; border-radius:2px;">
-                  <span style="color:#94a3b8;">換手率衰減真成本</span>
-                  <span id="costDecayedVwap" style="color:var(--amber-terminal); font-weight:700;">$--</span>
-                </div>
-                <div style="display:flex; justify-content:space-between; padding:3px 6px; background:#111a2c; border-radius:2px;">
-                  <span style="color:#94a3b8;">現價相對於真成本偏離</span>
-                  <span id="costDevPct" style="color:#fff; font-weight:600;">--%</span>
-                </div>
-                <div style="display:flex; justify-content:space-between; padding:3px 6px; background:#111a2c; border-radius:2px;">
-                  <span style="color:#94a3b8;">鈦金多機構共振鐵底</span>
-                  <span id="costResonanceRange" style="color:#38bdf8; font-weight:700;">$-- ~ $--</span>
-                </div>
-                <div style="display:flex; justify-content:space-between; padding:3px 6px; background:#111a2c; border-radius:2px;">
-                  <span style="color:#94a3b8;">投信在庫成本 / 作帳雷達</span>
-                  <span id="costTrustRadar" style="color:var(--tw-bull-red); font-weight:600;">--</span>
-                </div>
-                <div style="display:flex; justify-content:space-between; padding:3px 6px; background:#111a2c; border-radius:2px;">
-                  <span style="color:#94a3b8;">現價磁吸修復動能</span>
-                  <span id="costMagnetPull" style="color:var(--amber-terminal); font-weight:700;">--%</span>
-                </div>
-              </div>
+            <div>
+              <b>換手衰減均價</b>
+              <div class="flows-note" id="costDecayDates">—</div>
+              <div class="flows-row"><span>成交量衰減加權價</span><b id="costDecayedVwap">—</b></div>
+              <div class="flows-row"><span>收盤相對均價</span><b id="costDevPct">—</b></div>
+              <div class="flows-row"><span>累計換手率</span><b id="costTurnover">—</b></div>
+              <div id="costTdccBase" class="flows-note">—</div>
+              <div id="costDecayModel" class="flows-note">—</div>
             </div>
           </div>
+          <div class="flows-row"><b>參考價的接近程度</b><span id="costResonanceRange">—</span></div>
+          <div id="costReferences" class="flows-note">—</div>
+          <div class="flows-row"><b>法人淨買超加權典型價</b><span id="costMatchedReports">—</span></div>
+          <div id="costGroups">—</div>
+          <div class="flows-note">典型價 ＝（最高＋最低＋收盤）÷ 3。法人參考僅採用與股價同日的淨買超，不推算持倉。</div>
         </div>
 
         <!-- TDCC Sub-Panel -->
@@ -6666,9 +6663,10 @@
         "marginPrice130", "marginPrice120", "marginVacuumZone", "marginSqueezeBadge",
         "marginBalanceLots", "marginShortLots", "marginShortRatio", "marginSblLots",
         "margin4Quadrant", "marginNoteBox"],
-      cost: ["costWinnerStatusBadge", "costWinnerRatioTxt", "costTrappedRatioTxt",
-        "costWinnerDesc", "costAvgHolderCost", "costAvgHolderPnl", "costResonanceBadge",
-        "costDecayedVwap", "costDevPct", "costResonanceRange", "costTrustRadar", "costMagnetPull"],
+      cost: ["costPriceDate", "costWindowDates", "costWinnerRatioTxt", "costTrappedRatioTxt",
+        "costAvgHolderCost", "costAvgHolderPnl", "costDecayDates", "costDecayedVwap", "costTurnover",
+        "costDevPct", "costTdccBase", "costDecayModel", "costResonanceRange", "costReferences",
+        "costMatchedReports", "costGroups"],
       fa: ["faQuarterBadge", "faPitEps", "faAnnualEps", "faTtmEps", "faFairValue", "faMarginSafety", "faPe", "faClose", "faNote", "faRange"],
       chain: ["chainStockTitle", "chainTierBadge", "chainMoatBadge", "chainNodeDetail", "chainPipelineText"],
       cb: ["cbArbCountBadge", "cbArbCountTag", "cbUnderlyingBadge", "cbCurrentPriceBadge",
@@ -6724,6 +6722,7 @@
     }
 
     function resetPanelFields(panel) {
+      if (panel === "cost") document.getElementById("costDistribution")?.replaceChildren();
       (PANEL_RESET_FIELDS[panel] || []).forEach((id) => {
         const el = document.getElementById(id);
         if (el) el.textContent = "--";
@@ -9963,57 +9962,57 @@
 
     async function loadCostResonanceData(symbol) {
       const sym = sanitizeSymbol(symbol || currentSymbol);
-      await loadSymbolPanel("cost", sym, () => panelJson(`/api/terminal/cost_resonance/${sym}`), (data) => {
-        const wt = data.winner_trapped || {};
-        const decay = data.decay_cost || {};
-        const resBand = data.resonance_band || {};
-        const seg = data.segmented_costs || {};
-
-        const winBadge = document.getElementById("costWinnerStatusBadge");
-        if (winBadge) {
-          winBadge.textContent = wt.status_label || wt.status || "UNAVAILABLE";
-          winBadge.className = !wt.status ? "tag-scalper" : (wt.status === "CLEAR_SKY_PROFIT" ? "tag-whale" : (wt.status === "TRAPPED_HEAVY" || wt.status === "DEEP_TRAPPED_EXHAUSTION" ? "tag-scalper" : "tag-foreign"));
+      const width = document.getElementById("costWindow").value;
+      await loadSymbolPanel("cost", sym, () => panelJson(`/api/terminal/cost_resonance/${sym}?window=${width}`), (data) => {
+        const wt = data.winner_trapped || {}, decay = data.decay_cost || {};
+        const band = data.resonance_band || {}, groups = data.segmented_costs || {};
+        const put = (key, value) => { document.getElementById("cost" + key).textContent = value; };
+        const gap = n => deskNumber(n, 1, "%", true);
+        const pct = n => deskNumber(n, 1, "%");
+        const price = n => deskNumber(n, 2);
+        const period = rec => rec.observations > 0
+          ? deskText`${rec.start_date} → ${rec.end_date} · ${rec.observations} 筆`
+          : deskText("缺少有效成交量");
+        put("PriceDate", deskText`收盤 ${price(data.current_price)} · ${data.as_of || "—"}`);
+        put("WindowDates", period(wt));
+        put("WinnerRatioTxt", pct(wt.winner_ratio_pct));
+        put("TrappedRatioTxt", pct(wt.trapped_ratio_pct));
+        const bar = document.getElementById("costDistribution");
+        bar.replaceChildren();
+        for (const n of [wt.winner_ratio_pct, wt.trapped_ratio_pct]) {
+          if (!Number.isFinite(n) || n < 0 || n > 100) break;
+          const segment = document.createElement("span");
+          segment.style.width = n + "%";
+          bar.append(segment);
         }
-
-        const wPct = (typeof wt.winner_ratio_pct === "number" && Number.isFinite(wt.winner_ratio_pct)) ? wt.winner_ratio_pct : null;
-        const tPct = (typeof wt.trapped_ratio_pct === "number" && Number.isFinite(wt.trapped_ratio_pct)) ? wt.trapped_ratio_pct : null;
-        const wTxt = document.getElementById("costWinnerRatioTxt"); if (wTxt) wTxt.textContent = wPct === null ? "--" : `${wPct}%`;
-        const tTxt = document.getElementById("costTrappedRatioTxt"); if (tTxt) tTxt.textContent = tPct === null ? "--" : `${tPct}%`;
-        const wBar = document.getElementById("costWinnerBar"); if (wBar) wBar.style.width = wPct === null ? "0%" : `${wPct}%`;
-        const tBar = document.getElementById("costTrappedBar"); if (tBar) tBar.style.width = tPct === null ? "0%" : `${tPct}%`;
-        const wDesc = document.getElementById("costWinnerDesc"); if (wDesc) wDesc.textContent = wt.desc || "--";
-        const avgCost = document.getElementById("costAvgHolderCost"); if (avgCost) avgCost.textContent = (wt.avg_holder_cost === null || wt.avg_holder_cost === undefined) ? "$--" : `$${Number(wt.avg_holder_cost).toFixed(2)}`;
-        const avgPnl = document.getElementById("costAvgHolderPnl");
-        if (avgPnl) {
-          const pnl = (typeof wt.avg_unrealized_pnl_pct === "number" && Number.isFinite(wt.avg_unrealized_pnl_pct)) ? wt.avg_unrealized_pnl_pct : null;
-          avgPnl.textContent = pnl === null ? "--" : `${pnl >= 0 ? '+' : ''}${pnl}%`;
-          avgPnl.style.color = pnl === null ? "var(--text-muted)" : (pnl >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
-        }
-
-        const resBadge = document.getElementById("costResonanceBadge");
-        if (resBadge) {
-          resBadge.textContent = resBand.label || resBand.resonance_level || "--";
-          resBadge.className = resBand.resonance_level === "TITANIUM" ? "tag-whale" : "tag-scalper";
-        }
-        const decVwap = document.getElementById("costDecayedVwap"); if (decVwap) decVwap.textContent = (decay.decayed_vwap == null || !Number.isFinite(Number(decay.decayed_vwap))) ? "$--" : `$${Number(decay.decayed_vwap).toFixed(2)}`;
-        const costNum = (v) => (typeof v === "number" && Number.isFinite(v)) ? v : null;
-        const devPct = document.getElementById("costDevPct");
-        if (devPct) {
-          const dev = costNum(decay.deviation_pct);
-          devPct.textContent = dev === null ? "--%" : `${dev >= 0 ? '+' : ''}${dev}%`;
-          devPct.style.color = dev === null ? "var(--text-muted)" : (dev >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
-        }
-        const rng = document.getElementById("costResonanceRange");
-        if (rng && resBand.cluster_range) {
-          rng.textContent = `$${Number(resBand.cluster_range[0]).toFixed(1)} ~ $${Number(resBand.cluster_range[1]).toFixed(1)}`;
-        }
-        const trRadar = document.getElementById("costTrustRadar"); if (trRadar) trRadar.textContent = seg.trust_radar || "--";
-        const mag = document.getElementById("costMagnetPull");
-        if (mag) {
-          const m = costNum(resBand.magnet_pull_pct);
-          mag.textContent = m === null ? "--%" : `${m >= 0 ? '+' : ''}${m}%`;
-          mag.style.color = m === null ? "var(--text-muted)" : (m < 0 ? "var(--amber-terminal)" : "#38bdf8");
-        }
+        put("AvgHolderCost", price(wt.avg_holder_cost));
+        put("AvgHolderPnl", gap(wt.avg_unrealized_pnl_pct));
+        put("DecayDates", decay.reason === "MISSING_TDCC_TOTAL"
+          ? deskText("缺少基準日以前的集保股本") : decay.reason === "INSUFFICIENT_VOLUME_HISTORY"
+          ? deskText("至少需要五天正成交量") : period(decay));
+        put("DecayedVwap", price(decay.decayed_vwap));
+        put("DevPct", gap(decay.deviation_pct));
+        put("Turnover", pct(decay.cumulative_turnover_pct));
+        put("TdccBase", decay.tdcc_date
+          ? deskText`集保股本 ${deskNumber(decay.total_shares_lots)} 張 · ${decay.tdcc_date}` : "—");
+        put("DecayModel", deskText`以同一份集保股本估算全期換手率。後續每換手 ${deskNumber(decay.half_life_turnover * 100, 0, "%")}，當日成交量權重減半。`);
+        const names = {
+          TURNOVER: deskText("換手衰減均價"), SMA20: deskText("20 日均價"), AVWAP: "AVWAP", POC: "POC",
+          MARGIN_MODEL: deskText("融資情境價"), TRUST_POSITIVE_NET: deskText("投信"),
+          FOREIGN_POSITIVE_NET: deskText("外資"), DEALER_PROP_POSITIVE_NET: deskText("自營自行")
+        };
+        put("ResonanceRange", band.cluster_range
+          ? deskText`${band.density_count} 項價差 ≤ ${pct(band.tolerance_pct)} · ${price(band.cluster_range[0])} – ${price(band.cluster_range[1])}`
+          : deskText("缺少兩項相近的參考價"));
+        const refs = Object.entries(data.cost_candidates || {}).map(([key, value]) => `${names[key] || key} ${price(value)}`);
+        put("References", refs.join(" · ") || "—");
+        put("MatchedReports", groups.matched_reports
+          ? deskText`${groups.first_report} → ${groups.last_report} · ${groups.matched_reports} 筆` : "—");
+        const rows = ["trust", "foreign", "dealer_prop"].filter(k => groups[k + "_buy_dates"] > 0).map(k => [
+          names[k.toUpperCase() + "_POSITIVE_NET"],
+          deskText`${groups[k + "_buy_dates"]} 日 · ${deskNumber(groups[k + "_net_buy_lots"], 1)} 張 · ${price(groups[k + "_cost"])}`
+        ]);
+        paintFlowRows("costGroups", rows, deskText("無法配對法人淨買超日與日線"));
       });
     }
 

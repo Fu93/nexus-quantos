@@ -705,33 +705,29 @@ class UnifiedAssetEngine:
                 avwap_cost=av_c, poc_cost=poc_c, margin_cost=mg_c
             )
             if cost_prof:
-                # 獲利盤與套牢盤勝率（無有效量能時為 None，不得格式化為 50%）
-                wt = cost_prof.get('winner_trapped') or {}
-                if wt.get('winner_ratio_pct') is None:
-                    cost_lines.append(f"\n    ↳ 全市場持倉勝率: -- ({wt.get('status_label') or 'DATA_UNAVAILABLE'})")
-                else:
-                    cost_lines.append(f"\n    ↳ 全市場持倉勝率: 獲利籌碼比 {wt['winner_ratio_pct']:.1f}% ｜ 套牢浮額比 {wt['trapped_ratio_pct']:.1f}% ｜ 持倉平均盈虧 {wt['avg_unrealized_pnl_pct']:+.1f}% ｜ {wt['status_label']}")
-                # 換手率衰減真持倉成本
-                dc = cost_prof['decay_cost']
-                cost_lines.append(f"\n    ↳ 換手衰減真成本: ${dc['decayed_vwap']:.2f} (累計換手 {dc['cumulative_turnover_pct']:.1f}%, 偏離 {dc['deviation_pct']:+.1f}%) ｜ 濾除歷史沉澱量能之活躍持有人均價")
-                # 法人分層動態持倉成本 (投信/外資/自營自行)
-                seg = cost_prof['segmented_costs']
-                seg_parts = []
-                if seg.get('has_trust_cost'):
-                    act_it = f" (在倉~{seg['trust_active_lots']:,.0f}張)" if seg.get('trust_active_lots', 0) > 0 else ""
-                    seg_parts.append(f"投信動態成本: ${seg['trust_cost']:.2f}{act_it} ({seg['trust_pnl_pct']:+.1f}%)")
-                if seg.get('has_foreign_cost'):
-                    act_fn = f" (在倉~{seg['foreign_active_lots']:,.0f}張)" if seg.get('foreign_active_lots', 0) > 0 else ""
-                    seg_parts.append(f"外資動態成本: ${seg['foreign_cost']:.2f}{act_fn} ({seg['foreign_pnl_pct']:+.1f}%)")
-                if seg.get('has_dealer_prop_cost'):
-                    seg_parts.append(f"自營操盤手成本: ${seg['dealer_prop_cost']:.2f} ({seg['dealer_prop_pnl_pct']:+.1f}%)")
-                if seg_parts:
-                    radar_tag = f" ｜ {seg['trust_radar']}" if seg.get('has_trust_cost') else ""
-                    cost_lines.append(f"\n    ↳  法人動態在倉成本流: {' ｜ '.join(seg_parts)}{radar_tag}")
-                # 鈦金級成本共振帶
-                rb = cost_prof['resonance_band']
-                if rb.get('resonance_level') in ('TITANIUM_RESONANCE', 'STRONG_RESONANCE'):
-                    cost_lines.append(f"\n    ↳  多機構成本共振帶: {rb['label']} [${rb['cluster_range'][0]:.2f} ~ ${rb['cluster_range'][1]:.2f}] ｜ 距共振中心: {rb['magnet_pull_pct']:+.1f}%")
+                wt = cost_prof.get("winner_trapped") or {}
+                if wt.get("winner_ratio_pct") is not None:
+                    cost_lines.append(
+                        f"\n    ↳ 近期 {wt['observations']} 筆日線，估計現價以下或相等的成交量占比 "
+                        f"{wt['winner_ratio_pct']:.1f}%（假設每日成交量均勻分布）"
+                    )
+                dc = cost_prof["decay_cost"]
+                if dc["decayed_vwap"] is not None:
+                    cost_lines.append(
+                        f"\n    ↳ 換手衰減均價 {dc['decayed_vwap']:.2f}，集保基準日 {dc['tdcc_date']}"
+                    )
+                seg = cost_prof["segmented_costs"]
+                refs = [
+                    f"{label} {seg[key + '_cost']:.2f}"
+                    for key, label in (("trust", "投信"), ("foreign", "外資"), ("dealer_prop", "自營"))
+                    if seg.get("has_" + key + "_cost")
+                ]
+                if refs:
+                    cost_lines.append(f"\n    ↳ 淨買超加權典型價 {'、'.join(refs)}")
+                rb = cost_prof["resonance_band"]
+                if rb.get("cluster_range"):
+                    low, high = rb["cluster_range"]
+                    cost_lines.append(f"\n    ↳ {rb['density_count']} 項參考價位於 {low:.2f} 至 {high:.2f}")
             self._record_stage("cost_resonance", True)
         except Exception as e_cost_resonance:
             self._record_stage("cost_resonance", False, e_cost_resonance)
@@ -812,17 +808,8 @@ class UnifiedAssetEngine:
                 elif illiq['liquidity_tier'] == 'ILLIQUID_DESERT':
                     m_score -= 15.0
 
-                # 假掛單與劇本修正權重 (含真實機構冰山與散戶接刀陷阱)
-                if spoof.get('spoofing_pattern') in ('ASK_SPOOFING_ACCUMULATION', 'GENUINE_INSTITUTIONAL_ICEBERG', 'ICEBERG_PASSIVE_ABSORPTION'):
-                    m_score += 10.0
-                elif spoof.get('spoofing_pattern') in ('BID_SPOOFING_DISTRIBUTION', 'RETAIL_ABSORPTION_TRAP'):
-                    m_score -= 15.0
-
-                if pb.get('playbook_id') in ('SHORT_SQUEEZE_IGNITION', 'WINDOW_DRESSING_RAMP', 'ACCUMULATION_ICEBERG'):
-                    m_score += 10.0
-                elif pb.get('playbook_id') in ('SCALPER_NEXT_DAY_DUMP', 'DIVERGENT_BAIT', 'RETAIL_FALLING_KNIFE'):
-                    m_score -= 15.0
-
+                # A daily bar cannot identify cancellations, investor identity,
+                # or future positioning. Exclude all such narratives from scoring.
                 m_score = round(max(20.0, min(98.0, m_score)), 0)
                 
                 micro_lines = [
@@ -832,12 +819,10 @@ class UnifiedAssetEngine:
                     f"演算法執行建議: 單筆安全容量 ≤ {exec_m['safe_single_order_lots']}張 ｜ 預期滑價: {exec_m['expected_slippage_ticks']} 檔 ｜ {exec_m['algo_guide']}"
                 ]
 
-                if spoof:
-                    micro_lines.append(f"假掛單穿透識別: {spoof['pattern_label']} (信賴度 {spoof['confidence_pct']}%)\n    ↳ 盤口穿透: {spoof['desc']}\n    ↳ {spoof['tactical_warning']}")
-                if pb:
-                    micro_lines.append(f"法人操盤手劇本解碼: {pb['playbook_title']} ｜ 操盤勢力: {pb['actor']}\n    ↳ 劇本解析: {pb['blueprint']}\n    ↳ 實戰反制: {pb['tactical_action']}")
-                    if pb.get('playbook_id'):
-                        playbook_warnings.append(f"{pb['playbook_title']} -> {pb['tactical_action']}")
+                if spoof and spoof.get("status") == "DATA_UNAVAILABLE":
+                    micro_lines.append(spoof["desc"])
+                if pb and pb.get("references"):
+                    micro_lines.append(f"{pb['playbook_title']} {pb['blueprint']}")
                 # [注意] 僅保留以當下資料計算之排隊撮合機率 (book_depth)；
                 liquidity_cap_str = f"單筆安全容量 ≤ {exec_m['safe_single_order_lots']}張 (預期滑價 {exec_m['expected_slippage_ticks']} 檔)"
 

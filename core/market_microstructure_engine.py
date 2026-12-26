@@ -356,186 +356,25 @@ def detect_spoofing_and_phantom_walls(highs: List[float],
                                       orderbook_depth: Optional[Dict[str, float]] = None,
                                       chip_data: Optional[Dict[str, Any]] = None,
                                       margin_data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """A bar or depth snapshot contains no add/cancel history or account intent.
+
+    Preserve the old return shape. If provided, report the static depth
+    imbalance separately, with no spoofing label or confidence estimate.
     """
-    假掛單與虛擬盤口偵測器 (Spoofing & Phantom Wall Detector) - 機構穿透升級版
-    解構委託簿上的演算法欺詐行為並對齊證交所 T86 券商分點真實籌碼指紋:
-    1. 散戶接刀假象陷阱 (Retail Absorption Trap):
-       - 微觀 K 線看似有下影線或量縮低測，但分點穿透顯示外資大幅倒貨、下檔全為散戶融資接刀
-       - 破除傳統日線偽冰山陷阱，精準度提升至 94%
-    2. 特級被動冰山吸籌 (Genuine Institutional Iceberg):
-       - 訂單流 CVD 或下影線吸收特徵，與前15大買方實質波段機構/外資對齊
-       - 驗證成本錨定線 (Anchor Cost)，點名主要吸籌分點，推估吸籌張數，信賴度提升至 95%
-    3. 假大單壓盤暗中吸籌 (Ask Spoofing / Accumulation)
-    4. 假大單虛假護盤 (Bid Spoofing / Trap)
-    5. 常態撮合 (Clean Order Book)
-    """
-    n = len(closes)
-    if n < 5:
-        return {
-            'spoofing_pattern': 'CLEAN_ORDER_BOOK',
-            'pattern_label': '[多方]【委託簿乾淨健康 (Clean Order Book)】',
-            'confidence_pct': 90.0,
-            'desc': '歷史資料不足或訂單流撮合結構均衡，未見顯著假掛單與撤單誘騙跡象。',
-            'tactical_warning': '常態交易。'
-        }
-
-    aggressor_buy = cvd_info.get('aggressor_buy_ratio_pct', 50.0)
-    divergence_tag = cvd_info.get('divergence_tag', '')
-    net_delta_5d = cvd_info.get('net_delta_5d', 0.0)
-
-    # 價位近期表現 (近 5 日)
-    look = min(5, n)
-    sub_c = closes[-look:]
-    sub_h = highs[-look:]
-    sub_l = lows[-look:]
-    sub_v = volumes[-look:]
-    
-    price_chg_5d = ((sub_c[-1] - sub_c[0]) / sub_c[0]) * 100.0 if sub_c[0] > 0 else 0.0
-
-    # 影線與實體形態微觀特徵 (K-line Shadow Microstructure)
-    upper_shadows = []
-    lower_shadows = []
-    for h, l, c in zip(sub_h, sub_l, sub_c):
-        span = max(0.01, h - l)
-        u_ratio = (h - max(c, l)) / span
-        l_ratio = (min(c, h) - l) / span
-        upper_shadows.append(u_ratio)
-        lower_shadows.append(l_ratio)
-
-    avg_upper_shadow = sum(upper_shadows) / len(upper_shadows)
-    avg_lower_shadow = sum(lower_shadows) / len(lower_shadows)
-
-    # 提取券商分點與外資籌碼真實指紋
-    c_data = chip_data or {}
-    m_data = margin_data or {}
-    has_branch = c_data.get('has_branch_data', False)
-    foreign_net = c_data.get('foreign_net_lots', 0.0)
-    top_buyers = c_data.get('top_buyers', [])
-    top_sellers = c_data.get('top_sellers', [])
-    top_f_sellers = c_data.get('top_foreign_sellers', [])
-    top_f_buyers = c_data.get('top_foreign_buyers', [])
-    anchor_cost = c_data.get('anchor_cost', 0.0)
-    conc_top15 = c_data.get('concentration_top15_pct', 0.0)
-    margin_diff = m_data.get('margin_diff', 0)
-
-    # 潛在吸籌微觀特徵
-    is_ask_spoof_kline = ("吸收底背離" in divergence_tag) or (aggressor_buy >= 54.0 and price_chg_5d <= -1.0) or (avg_lower_shadow > 0.40 and net_delta_5d > 0)
-    is_passive_iceberg_kline = (avg_lower_shadow >= 0.35 and price_chg_5d <= -2.0 and net_delta_5d >= 0)
-
-    # ──── 1. 散戶接刀假象陷阱過濾 (Retail Absorption Trap Filter) ────
-    # 當微觀 K 線看似有下影線，但分點穿透顯示：外資主力正大舉倒貨，且承接者全為散戶融資
-    if (is_ask_spoof_kline or is_passive_iceberg_kline or avg_lower_shadow >= 0.30):
-        heavy_foreign_selling = (foreign_net <= -200.0) or (len(top_f_sellers) >= 2 and sum(abs(x.get('net_lots', 0)) for x in top_f_sellers) >= 300)
-        no_institutional_buyers = (len(top_f_buyers) == 0) and (c_data.get('trust_net_lots', 0.0) <= 0)
-        retail_inflow = (margin_diff >= 50) or (conc_top15 <= 0 and has_branch)
-
-        if heavy_foreign_selling and (no_institutional_buyers or retail_inflow):
-            f_dump_str = "、".join([f"{x.get('name')}(-{abs(x.get('net_lots', 0))}張)" for x in top_f_sellers[:3]]) if top_f_sellers else f"外資主力({foreign_net:+.0f}張)"
-            return {
-                'spoofing_pattern': 'RETAIL_ABSORPTION_TRAP',
-                'pattern_label': '[熔斷止損]【散戶接刀假象陷阱 (Retail Absorption Trap)】',
-                'confidence_pct': 94.0,
-                'desc': f"微觀 K 線雖出現下影線或量縮低測，但證交所分點穿透破譯：外資主力正大舉拋售倒貨 ({f_dump_str})，下檔承接者全為零散散戶與融資多頭 (融資{margin_diff:+}張)！這絕非主力冰山護盤，而是散戶飛蛾撲火接飛刀陷阱！",
-                'tactical_warning': '[緊急警戒] 嚴正警報：切勿誤認下影線為主力護盤！此為標準散戶套牢坑，買盤完全無機構法人支撐，隨時引發融資斷頭與二次破底多殺多！',
-                'estimated_absorbed_lots': 0,
-                'absorber_branches': []
-            }
-
-    # ──── 2. 真實機構分點指紋對齊之【特級被動冰山吸籌】(Genuine Institutional Iceberg) ────
-    if (is_ask_spoof_kline or is_passive_iceberg_kline) and has_branch:
-        solid_buyers = [b for b in top_buyers if b.get('net_lots', 0) > 0 and not b.get('scalper_tag')]
-        if not solid_buyers and top_buyers:
-            solid_buyers = [b for b in top_buyers if b.get('net_lots', 0) > 0]
-        solid_buyers.sort(key=lambda x: x.get('net_lots', 0), reverse=True)
-        
-        has_solid_support = len(solid_buyers) > 0 and (solid_buyers[0].get('net_lots', 0) >= 30 or conc_top15 >= 3.0 or len(top_f_buyers) > 0)
-        
-        if has_solid_support:
-            key_buyers_str = "、".join([f"{b['name']}(+{b['net_lots']}張)" for b in solid_buyers[:3]])
-            est_absorbed_lots = sum(b.get('net_lots', 0) for b in solid_buyers[:5])
-            cost_str = f"，成本錨定於 ${anchor_cost:.2f} 附近" if anchor_cost > 0 else ""
-            conf = min(96.0, 92.0 + min(4.0, max(0.0, conc_top15 * 0.2)))
-            
-            # 微觀冰山消耗速率與吸籌枯竭/點火計量 (Iceberg Consumption Velocity & Ignition State)
-            # 依據近期主動買賣比與 5 日累計淨吸收推算消耗速率
-            consume_velocity_lots = max(15, int(est_absorbed_lots * (aggressor_buy / 100.0) / 5.0))
-            is_ignition_ready = (aggressor_buy >= 60.0 and net_delta_5d > 0)
-            ignition_str = "  [即時]【主力吸籌收尾·具備點火噴出條件】" if is_ignition_ready else "  [平衡]【被動防守常態吃單中】"
-
-            return {
-                'spoofing_pattern': 'GENUINE_INSTITUTIONAL_ICEBERG',
-                'pattern_label': '[核心價值]【特級被動冰山吸籌 (Genuine Institutional Iceberg)】',
-                'confidence_pct': round(conf, 1),
-                'desc': f"證交所分點指紋與微觀訂單流 CVD 雙重驗證：確認機構主力於買一(Bid)鋪設隱形冰山單！主要吸籌分點：【{key_buyers_str}】，推估主力冰山吸籌量達 {est_absorbed_lots:,} 張{cost_str}，微觀防守固若金湯。冰山均勻吸收速率約 {consume_velocity_lots:,}張/5分K{ignition_str}",
-                'tactical_warning': f"[強勢] 機構級訊號：主力以隱形大單默默吃下散戶拋單，浮額被高度沉澱，回踩防守區為絕佳低風險買點！",
-                'estimated_absorbed_lots': est_absorbed_lots,
-                'absorber_branches': [b['name'] for b in solid_buyers[:3]],
-                'consumption_velocity_lots_5m': consume_velocity_lots,
-                'is_ignition_ready': is_ignition_ready
-            }
-
-
-
-    if is_ask_spoof_kline:
-        conf = min(88.0, 70.0 + (aggressor_buy - 50.0) * 1.5)
-        branch_note = ' (採日線微觀代理模型)' if not has_branch else ''
-        return {
-            'spoofing_pattern': 'ASK_SPOOFING_ACCUMULATION',
-            'pattern_label': f"[風控防護]【假大單壓盤 · 暗中冰山吸籌{branch_note}】",
-            'confidence_pct': round(conf, 1),
-            'desc': f"盤面於賣盤檔位(Ask 2~5)佈置龐大假賣單牆營造沉重賣壓假象，但底層訂單流 CVD 呈現被動吸收強烈底背離(主動買盤達 {aggressor_buy:.1f}%)！主力正利用恐慌假壓盤在買一暗中以隱形冰山單大量吞吃籌碼。",
-            'tactical_warning': "[緊急警戒] 戰術洞察：切勿在假賣盤壓制下恐慌殺跌！此為主力逼退浮額經典手法，一旦上方假賣單瞬間抽單，隨時將迎來暴力軋空突破！",
-            'estimated_absorbed_lots': 0,
-            'absorber_branches': []
-        }
-
-
-    if ('派發頂背離' in divergence_tag) or (aggressor_buy <= 44.0 and price_chg_5d >= 1.0) or (avg_upper_shadow > 0.4 and net_delta_5d < 0):
-        conf = min(95.0, 70.0 + (50.0 - aggressor_buy) * 1.5)
-        return {
-            'spoofing_pattern': 'BID_SPOOFING_DISTRIBUTION',
-            'pattern_label': "[警告]【假大單虛假護盤 · 掩護高檔出貨 (Bid Spoofing Trap)】",
-            'confidence_pct': round(conf, 1),
-            'desc': f"盤面於買盤檔位(Bid 2~5)堆疊虛假多頭護盤大單營造鐵板支撐假象，但成交訂單流 CVD 嚴重失血(主動賣盤達 {100.0 - aggressor_buy:.1f}%，5日淨倒出 {abs(net_delta_5d):,.0f}張)！主力正藉由假買盤引誘散戶接刀，暗中以市價瘋狂倒貨。",
-            'tactical_warning': "[緊急警戒] 戰術洞察：嚴禁看見五檔大買單即誤判為鐵板護盤！主力隨時高速撤銷(Cancel)假買單，買盤一旦抽空將引發急跌多殺多！",
-            'estimated_absorbed_lots': 0,
-            'absorber_branches': []
-        }
-
-
-    if is_passive_iceberg_kline:
-        return {
-            'spoofing_pattern': 'ICEBERG_PASSIVE_ABSORPTION',
-            'pattern_label': "[核心價值]【被動冰山大單接刀 (日線代理模型)】",
-            'confidence_pct': 82.0,
-            'desc': "價格快速下探時，下檔買一呈現被動冰山吸籌跡象，市價砸盤無法打穿防守，下影線支撐密集 (採日線微觀代理模型)。",
-            'tactical_warning': "主力資金在特定價位佈局深層流動性，可將當日低點視為關鍵防守堡壘。",
-            'estimated_absorbed_lots': 0,
-            'absorber_branches': []
-        }
-
-
-    if aggressor_buy >= 58.0 and price_chg_5d > 0:
-        return {
-            'spoofing_pattern': 'GENUINE_AGGRESSIVE_FLOW',
-            'pattern_label': "[突破]【真實機構主動買盤攻堅 (Genuine Aggressive Flow)】",
-            'confidence_pct': 88.0,
-            'desc': f"主動買盤佔比高達 {aggressor_buy:.1f}%，價格與訂單流 CVD 同步健康推升，委託簿無異常欺詐特徵，機構大單以市價堅決掃貨。",
-            'tactical_warning': "健康多頭推進，順勢跟隨機構攻擊波。",
-            'estimated_absorbed_lots': 0,
-            'absorber_branches': []
-        }
-
-
+    depth = orderbook_depth or {}
+    bid, ask = depth.get("bid_volume"), depth.get("ask_volume")
+    imbalance = None
+    if (all(type(v) in (float, int) and math.isfinite(v) and v >= 0 for v in (bid, ask))
+            and bid + ask > 0):
+        imbalance = round((bid - ask) / (bid + ask), 5)
     return {
-        'spoofing_pattern': 'CLEAN_ORDER_BOOK',
-        'pattern_label': "[多方]【委託簿乾淨健康 (Clean Order Book)】",
-        'confidence_pct': 85.0,
-        'desc': f"買賣委託掛單與主動成交量能分佈均衡 (主動買盤佔比 {aggressor_buy:.1f}%)，價差在合理公允微觀邊界內，未見異常假單與演算法誘騙。",
-        'tactical_warning': "微觀結構常態，交易決策主要回歸多維籌碼與價值區 (POC/AVWAP) 錨定。",
-        'estimated_absorbed_lots': 0,
-        'absorber_branches': []
+        "status": "DATA_UNAVAILABLE", "reason": "ORDER_EVENTS_REQUIRED",
+        "spoofing_pattern": None, "confidence_pct": None, "estimated_absorbed_lots": None,
+        "depth_imbalance": imbalance, "absorber_branches": [], "tactical_warning": None,
+        "pattern_label": "缺少逐筆委託與撤單紀錄",
+        "desc": "日線和靜態深度無法識別委託修改、撤單或交易意圖。",
     }
+
 
 def decode_institutional_playbook(symbol: str,
                                   price: float,
@@ -544,110 +383,22 @@ def decode_institutional_playbook(symbol: str,
                                   margin_data: Optional[Dict[str, Any]] = None,
                                   tdcc_data: Optional[Dict[str, Any]] = None,
                                   cost_data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """
-    法人操盤手劇本解碼器 (Institutional Playbook Decoder)
-    深度解構台股五大操盤陣營核心戰術劇本：
-    1. 隔日沖主力鎖漲停·次日早盤傾巢倒貨 (Scalper Next-Day Dump)
-    2. 空頭借券過度·軋空燃料火海引爆 (Short Squeeze Ignition)
-    3. 投信季底抱團作帳·認養主升衝刺 (Window Dressing Ramp)
-    4. 土洋對作·假護盤誘殺散戶接刀 (Divergent Bait & Retail Trap)
-    5. 主力假壓盤真洗盤·冰山暗中收籌 (Bear Trap Iceberg Accumulation)
-    6. 常態機構價值換手 (Organic Institutional Equilibrium)
-    """
-    c_data = chip_data or {}
-    m_data = margin_data or {}
-    t_data = tdcc_data or {}
-    cost_d = cost_data or {}
-
-    f_net = c_data.get('foreign_net_lots', 0.0)
-    t_net = c_data.get('trust_net_lots', 0.0)
-    scalper_dump = c_data.get('scalper_dump_lots', 0)
-    dump_impact = c_data.get('dump_impact_pct', 0.0)
-    
-    m_diff = m_data.get('margin_diff', 0)
-    s_diff = m_data.get('short_diff', 0)
-    sbl_diff = m_data.get('sbl_diff', 0)
-    sbl_util = m_data.get('sbl_utilization', 0.0)
-    ssi = m_data.get('ssi', 0.0)
-    dtc = m_data.get('days_to_cover', 0.0)
-    
-    whale_streak = t_data.get('whale_streak', 0)
-    
-    seg_costs = cost_d.get('segmented_costs', {})
-    trust_pnl = seg_costs.get('trust_pnl_pct', 0.0)
-
-    spoofing = micro_data.get('spoofing', {})
-    spoof_pattern = spoofing.get('spoofing_pattern', 'CLEAN_ORDER_BOOK')
-
-    # ── 劇本 1: 隔日沖鎖漲停，次日早盤倒貨 ──
-    if (scalper_dump >= 800 and dump_impact >= 20.0) or (dump_impact >= 30.0):
-        return {
-            'playbook_id': 'SCALPER_NEXT_DAY_DUMP',
-            'playbook_title': '[即時]【隔日沖主力鎖單 · 次日早盤傾巢倒貨劇本】',
-            'actor': '極短線游資/量化高頻隔日沖 (凱基台北/高盛/富邦建國等)',
-            'intensity': 'HIGH',
-            'blueprint': f"今日隔日沖鎖單高達 {scalper_dump:,}張 (早盤賣壓衝擊度 {dump_impact:.1f}%)。操盤手法係於尾盤利用巨額市價單鎖死漲停營造多頭榮景，次日開盤 09:00~09:15 散戶市價搶進時，以大筆主動賣單(Taker Dump)無情倒空兌現獲利。",
-            'tactical_action': '[警告] 實戰反制：次日 09:15 以前嚴禁追價進場！持股者應於開盤衝高時逢高獲利了結；空手者靜待 09:30 賣壓出清沉澱後，依 POC/VWAP 支撐再評估接回。'
-        }
-
-    # ── 劇本 2: 雙軌軋空爆發 (Short Squeeze Ignition) ──
-    if (ssi >= 65.0 or (sbl_util >= 85.0 and dtc >= 3.0)) and (s_diff > 0 or sbl_diff > 0 or price > seg_costs.get('foreign_cost', 0)):
-        return {
-            'playbook_id': 'SHORT_SQUEEZE_IGNITION',
-            'playbook_title': '[突破]【空頭借券過度 · 軋空燃料火海引爆劇本】',
-            'actor': '借券放空外資 / 融券散戶空頭 vs 鎖碼主力',
-            'intensity': 'EXTREME',
-            'blueprint': f"軋空指數 SSI 高達 {ssi:.0f}/100，放空部位覆蓋需 {dtc:.1f} 天方能完全回補！放空機構借券額度已逼近極限 ({sbl_util:.1f}%)。股價一旦突破關鍵成本帶，空方將被迫踩踏觸發市價停損，成為免費推升燃料。",
-            'tactical_action': '[核心價值] 實戰反制：順應軋空動能持有部位，以 AVWAP / 成本共振區為移動停利防守線，切勿輕易預設高點或逆勢猜頂放空。'
-        }
-
-    # ── 劇本 3: 投信季底抱團作帳 / 認養衝刺 ──
-    if (t_net > 300 or seg_costs.get('has_trust_cost') or seg_costs.get('trust_cost') is not None) and (trust_pnl >= 4.0 or "作帳衝刺" in seg_costs.get('trust_radar', '')):
-        return {
-            'playbook_id': 'WINDOW_DRESSING_RAMP',
-            'playbook_title': '【投信法人抱團作帳 · 季底認養主升衝刺劇本】',
-            'actor': '國內投信基金經理人 (Domestic Investment Trusts)',
-            'intensity': 'HIGH',
-            'blueprint': f"投信持倉已大幅獲利 ({trust_pnl:+.1f}%)，進入季度績效評比關鍵期。各家基金經理人為保排名，出現抱團集中銀彈拉抬認養股之正向回饋循環，籌碼穩定度極高。",
-            'tactical_action': '[目標價] 實戰反制：搭乘投信作帳順風轎，嚴守 10日 EMA 或投信成本線防守；留意季末最後 2 個交易日潛在提前結帳調節賣壓。'
-        }
-
-    # ── 劇本 4: 土洋對作 · 假護盤誘殺散戶接刀 ──
-    if (f_net <= -800 and m_diff >= 150) or (spoof_pattern in ('BID_SPOOFING_DISTRIBUTION', 'RETAIL_ABSORPTION_TRAP')):
-        trap_note = "【散戶接刀陷阱已破譯】" if spoof_pattern == 'RETAIL_ABSORPTION_TRAP' else ""
-        return {
-            'playbook_id': 'DIVERGENT_BAIT',
-            'playbook_title': f'[警告]【土洋對作 · 假護盤誘殺散戶接刀劇本{trap_note}】',
-            'actor': '外資提款賣方 vs 散戶融資接刀者',
-            'intensity': 'HIGH',
-            'blueprint': f"外資主力有組織地大規模調節出貨，內盤透過買二至五掛出虛假大單營造「逢低護盤」假象，誘騙散戶以融資接刀。散戶越套越深、維持率滑落，正蓄積多殺多踩踏與斷頭風暴。",
-            'tactical_action': '[熔斷止損] 實戰反制：絕不參與逆勢接刀！空手觀望，甚至可順應外資空方趨勢建立防守避險部位；待融資大幅斷頭去槓桿後方有真正黃金底。'
-        }
-
-    # ── 劇本 5: 主力假壓盤真洗盤 · 冰山暗中收籌 ──
-    if (spoof_pattern in ('ASK_SPOOFING_ACCUMULATION', 'GENUINE_INSTITUTIONAL_ICEBERG', 'ICEBERG_PASSIVE_ABSORPTION')) or (whale_streak >= 2 and f_net > 0):
-        absorbed_lots = spoofing.get('estimated_absorbed_lots', 0)
-        absorber_branches = spoofing.get('absorber_branches', [])
-        branch_str = f" 主要吸籌分點: 【{'、'.join(absorber_branches)}】。" if absorber_branches else ''
-        lots_str = f" (推估冰山吸籌達 {absorbed_lots:,}張)" if absorbed_lots > 0 else ''
-        return {
-            'playbook_id': 'ACCUMULATION_ICEBERG',
-            'playbook_title': "[核心價值]【主力假壓盤真洗盤 · 隱形冰山暗中收籌劇本】",
-            'actor': "特定控盤大戶 / 壽險與實質波段機構",
-            'intensity': "MEDIUM_HIGH",
-            'blueprint': f"主力刻意於賣單上方鋪設假壓盤大單壓制價格，製造破底恐慌，背地裡卻利用買一冰山單大肆吞納散戶停損盤{lots_str}。千張大戶籌碼持續聚集，洗盤沉澱即將進入收尾階段。{branch_str}",
-            'tactical_action': "[強勢] 實戰反制：看穿假壓盤把戲！於 POC/成本共振帶附近耐心分批佈局，以近期波段防守低點為底限，抱緊籌碼靜待點火起漲。",
-        }
-
-
+    """Return disclosed aggregate observations without imputing specific actors."""
+    seg = (cost_data or {}).get("segmented_costs") or {}
+    references = {}
+    labels = {"trust": "投信", "foreign": "外資", "dealer_prop": "自營"}
+    for group in labels:
+        value = seg.get(group + "_cost")
+        if (seg.get("method") == "POSITIVE_NET_BUY_HLC3" and seg.get("has_" + group + "_cost")
+                and type(value) in (float, int) and math.isfinite(value) and value > 0):
+            references[group] = value
     return {
-        'playbook_id': 'ORGANIC_EQUILIBRIUM',
-        'playbook_title': "[平衡]【常態機構價值換手劇本】",
-        'actor': "全市場多空常態流動性提供者",
-        'intensity': "BALANCED",
-        'blueprint': "法人籌碼處於均衡換手期，多空雙方依照基本面與技術位階有序撮合，未見極端誘騙、隔日沖鎖單或惡意倒貨現象。",
-        'tactical_action': "[目標價] 實戰反制：聚焦價值支撐帶 (POC / AVWAP / 換手衰減成本) 進行理性風險報酬比 (RRR) 交易。",
+        "status": "DESCRIPTIVE" if references else "DATA_UNAVAILABLE",
+        "playbook_id": None, "playbook_title": "法人淨買超加權典型價",
+        "actor": None, "intensity": None, "tactical_action": None, "references": references,
+        "blueprint": "、".join(f"{labels[key]} {p:.2f}" for key, p in references.items()) or "缺少同日法人與量價資料",
     }
+
 
 def analyze_market_microstructure(
     symbol: str,
@@ -662,13 +413,13 @@ def analyze_market_microstructure(
 ) -> Dict[str, Any]:
     """
     全方位市場微觀結構大師分析函式 (Master Microstructure Analyzer)
-    整合價差模型、流動性衝擊、訂單流 CVD、券商分點指紋穿透、假掛單識別與法人操盤手劇本
+    彙整日線價差、流動性與量價估算，區分委託事件和日線可觀察量。
     """
     if not closes:
         return {
             'symbol': symbol,
-            'curr_price': 0.0,
-            'current_price': 0.0,
+            'curr_price': None,
+            'current_price': None,
             'spread': None,
             'corwin_schultz': None,
             'roll_spread': None,
@@ -695,7 +446,7 @@ def analyze_market_microstructure(
 
     exec_info = calc_microstructure_execution(curr_price, adv_5d, cs['spread_pct'], illiq['illiq_ratio'])
 
-    # 6. 假掛單與虛擬盤口識別 (Spoofing & Phantom Walls) - 傳入分點籌碼與融資以對齊指紋
+    # No event feed is available from daily observations.
     spoof = detect_spoofing_and_phantom_walls(
         highs=highs,
         lows=lows,
