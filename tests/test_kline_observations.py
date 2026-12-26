@@ -243,3 +243,21 @@ def test_bad_schema_or_unavailable_catalog_does_not_interrupt_json(tmp_path, mon
     monkeypatch.setattr(lh.duckdb, "connect", no_catalog)
     lake.refresh_views()
     assert P.get_kline("2330", 1).latest_close == 100
+
+
+def test_settlement_applies_to_provider_and_legacy_lake(lake, monkeypatch):
+    from datetime import datetime
+    from core import forming_bar_fix as forming
+
+    cache(bars())
+    assert lake.sync_bars_from_cache() == 12
+    monkeypatch.setattr(forming, "market_now", lambda: datetime(2026, 9, 15, 13, 59))
+    monkeypatch.setattr(dr, "_expected_latest_tw_bar_day", forming.settled_session)
+    assert lake.get_kline("2330", 1)["dates"] == [DAYS[-3]]
+    assert lake.get_cross_sectional_bars(DAYS[-2]) == []
+    assert lake.get_cross_sectional_bars()[0]["date"] == DAYS[-3]
+    assert P.get_cached_close_series("2330", 1)[0] == [DAYS[-3]]
+    assert P.get_kline("2330", 1).latest_date == DAYS[-3]
+    monkeypatch.setattr(forming, "market_now", lambda: datetime(2026, 9, 15, 14))
+    assert P.get_kline("2330", 1).latest_date == DAYS[-2]
+    assert lake.get_kline("2330", 1)["dates"] == [DAYS[-2]]

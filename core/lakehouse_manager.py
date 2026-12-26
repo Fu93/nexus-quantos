@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 from core.db_helper import get_db_connection
 from core.paths import DATA_DIR
+from core.forming_bar_fix import settled_session
 
 try:
     import duckdb
@@ -193,6 +194,7 @@ class LakehouseManager:
         match = re.fullmatch(r"([A-Z0-9]{4,8})(\.TWO?|\.INDEX)?", code.strip().upper())
         if not match:
             return None
+        cutoff = settled_session().isoformat()
         clean_code, chosen_board = match.groups()
         if chosen_board == ".INDEX":
             chosen_board = ".index"
@@ -200,9 +202,9 @@ class LakehouseManager:
             try:
                 if chosen_board is None:
                     row_meta = self._duckdb_conn.execute(
-                        "SELECT board FROM daily_bars WHERE code = ? "
+                        "SELECT board FROM daily_bars WHERE code = ? AND date <= ? "
                         "GROUP BY board ORDER BY MAX(date) DESC, COUNT(*) DESC, board LIMIT 1",
-                        (clean_code,),
+                        (clean_code, cutoff),
                     ).fetchone()
                     if not row_meta:
                         return None
@@ -211,11 +213,11 @@ class LakehouseManager:
                     """
                     SELECT date, open, high, low, close, volume, volume_basis
                     FROM daily_bars
-                    WHERE code = ? AND board = ?
+                    WHERE code = ? AND board = ? AND date <= ?
                     ORDER BY date DESC
                     LIMIT ?
                     """,
-                    (clean_code, chosen_board, days),
+                    (clean_code, chosen_board, cutoff, days),
                 ).fetchall()
                 if not rows:
                     return None
@@ -253,11 +255,15 @@ class LakehouseManager:
 
         with self._conn_lock:
             try:
+                cutoff = settled_session().isoformat()
                 if trade_date is not None:
-                    if not isinstance(trade_date, str) or date.fromisoformat(trade_date).isoformat() != trade_date:
+                    if (not isinstance(trade_date, str) or trade_date > cutoff
+                            or date.fromisoformat(trade_date).isoformat() != trade_date):
                         return []
                 else:
-                    date_row = self._duckdb_conn.execute("SELECT MAX(date) FROM daily_bars").fetchone()
+                    date_row = self._duckdb_conn.execute(
+                        "SELECT MAX(date) FROM daily_bars WHERE date <= ?", (cutoff,)
+                    ).fetchone()
                     trade_date = date_row[0] if date_row and date_row[0] else ""
 
                 if not trade_date:

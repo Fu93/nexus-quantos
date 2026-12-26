@@ -35,7 +35,9 @@ import urllib.error
 from datetime import date, datetime, timezone, timedelta
 from typing import List, Dict, Any, Optional, Tuple
 
-# 2026-09-30 (debug-deep12): 盤後未結算的最後一根 K 棒 volume 為 null 的降級補值。
+from core.forming_bar_fix import last_bar_is_forming as _last_bar_is_forming
+from core.forming_bar_fix import settled_session as _expected_latest_tw_bar_day
+
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 from core.paths import DATA_DIR as _DATA_DIR, FROZEN_DEMO
 DATA_DIR = str(_DATA_DIR)
@@ -68,35 +70,14 @@ def _running_under_test() -> bool:
     return False
 
 
-def _expected_latest_tw_bar_day():
-    """台股日線「應有的最新一根」所屬交易日。
-    2026-09-29 新增(debug-deep7): 以台北時間(固定UTC+8, 無DST)判定 — 14:00 前(收盤13:30
-    留半小時結算緩衝)應為前一交易日; 之後若當日為交易日則為當日。假日/週末自動回溯。
-    取代舊碼引用的不存在函式 prev_trading_day(永遠 ImportError)。"""
-    from core.trading_calendar import is_trading_day
-    tp = datetime.now(timezone(timedelta(hours=8)))
-    d = tp.date()
-    if tp.hour < 14 or not is_trading_day(d):
-        d -= timedelta(days=1)
-        while not is_trading_day(d):
-            d -= timedelta(days=1)
-    return d
+def _settled_series(columns, is_tw):
+    """Apply the provider cut-off equally to network, local, raw and adjusted tracks."""
+    if columns and is_tw and _last_bar_is_forming(columns[0]):
+        from bisect import bisect_right
 
-
-def _last_bar_is_forming(dates, settle_hour: int = 14) -> bool:
-    """Exclude the last incomplete TW daily bar through the settlement buffer."""
-    try:
-        if not dates:
-            return False
-        last = str(dates[-1])[:10]
-        tp = datetime.now(timezone(timedelta(hours=8)))
-        if tp.hour < 9:      # 09:00 前尚未開盤, 不存在 forming 棒
-            return False
-        if tp.hour < settle_hour:
-            return last == tp.strftime("%Y-%m-%d")
-        return False
-    except Exception:
-        return False
+        end = bisect_right(columns[0], _expected_latest_tw_bar_day().isoformat(), hi=len(columns[0]) - 1)
+        return tuple(col[:end] for col in columns)
+    return columns
 
 
 class CircuitState:
@@ -318,7 +299,7 @@ class DataRouter:
         if is_tw and force_source in (None, "PRIMARY") and self.breaker_primary.can_execute():
             try:
                 res = self._fetch_primary(clean_code, is_two)
-                cleaned = DataSanitizer.sanitize_ohlcv(*res) if res else None
+                cleaned = _settled_series(DataSanitizer.sanitize_ohlcv(*res), is_tw) if res else None
                 # 2026-10-17 修復(獨立探針 probe_failclosed): 舊碼只檢查 `len(res[0]) >= 1`
                 #   就算命中 —— 來源回傳「全 NaN/全無效」payload 時，清洗後一根有效 bar 都
                 #   沒有，primary_hits 卻上升（把「無可用資料」記成健康命中），再回傳空序列給
@@ -338,7 +319,7 @@ class DataRouter:
         if force_source in (None, "SECONDARY") and self.breaker_secondary.can_execute():
             try:
                 res = self._fetch_secondary_with_backoff(full_symbol, range_)
-                cleaned = DataSanitizer.sanitize_ohlcv(*res) if res else None
+                cleaned = _settled_series(DataSanitizer.sanitize_ohlcv(*res), is_tw) if res else None
                 # 2026-10-17 修復(獨立探針 probe_failclosed): 同上，且必須避免把全 NaN
                 #   payload 寫進本地三級快取（舊碼在判定有效前就 _update_local_cache_async，
                 #   等於用垃圾 payload 污染自愈快取）。
@@ -357,7 +338,7 @@ class DataRouter:
 
         # 3. 嘗試 Tertiary (本地持久化快取兜底)
         res_tertiary = self._fetch_tertiary(clean_code, board_ext)
-        cleaned_tertiary = DataSanitizer.sanitize_ohlcv(*res_tertiary) if res_tertiary else None
+        cleaned_tertiary = _settled_series(DataSanitizer.sanitize_ohlcv(*res_tertiary), is_tw) if res_tertiary else None
         if cleaned_tertiary and len(cleaned_tertiary[0]) >= 1:
             self.breaker_tertiary.record_success()
             with self._lock:
@@ -401,7 +382,7 @@ class DataRouter:
 
     def get_ohlcv_adj(self, symbol: str, range_: str = "5y") -> Tuple[List[str], List[float]]:
         """Never backfill a missing adjusted observation or infer the factor from a raw close."""
-        code, board, full_symbol, _ = _route(symbol)
+        code, board, full_symbol, is_tw = _route(symbol)
         if not _offline() and self.breaker_secondary.can_execute():
             try:
                 url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{full_symbol}"
@@ -410,7 +391,9 @@ class DataRouter:
                 with urllib.request.urlopen(req, timeout=15) as response:
                     result = json.load(response)["chart"]["result"][0]
                 dates = _chart_dates(result, full_symbol)
-                series = _adjusted_series(dates, result["indicators"]["adjclose"][0]["adjclose"])
+                series = _settled_series(_adjusted_series(dates, result["indicators"]["adjclose"][0]["adjclose"]), is_tw)
+                if not series[0]:
+                    raise ValueError("NO_SETTLED_ADJUSTMENTS")
                 self.breaker_secondary.record_success()
                 return series
             except (OSError, TypeError, ValueError, LookupError, ArithmeticError, AttributeError, RuntimeError):
@@ -422,7 +405,10 @@ class DataRouter:
                 raise ValueError("UNVERIFIED_ADJUSTMENT_BASIS")
             days, closes = _adjusted_series(entry["dates"], entry["c"])
             _, factors = _adjusted_series(days, entry["adj_factors"])
-            return _adjusted_series(days, [c * k for c, k in zip(closes, factors, strict=True)])
+            series = _settled_series(_adjusted_series(days, [c * k for c, k in zip(closes, factors, strict=True)]), is_tw)
+            if not series[0]:
+                raise ValueError("NO_SETTLED_ADJUSTMENTS")
+            return series
         except (OSError, TypeError, ValueError, LookupError, ArithmeticError, AttributeError) as exc:
             raise RuntimeError(f"DATA_UNAVAILABLE_ADJ_FACTORS ({full_symbol})") from exc
 
@@ -497,8 +483,6 @@ class DataRouter:
                     quote = res["indicators"]["quote"][0]
                     # Quote metadata and rough projections are not daily executions.
                     columns = (dates, *(quote[k] for k in ("open", "high", "low", "close", "volume")))
-                    if (symbol.endswith((".TW", ".TWO")) or symbol in ("^TWII", "^TWOII")) and _last_bar_is_forming(dates):
-                        return tuple(col[:-1] for col in columns)
                     return columns
                 except urllib.error.HTTPError as he:
                     if he.code == 429:  # 限流退避

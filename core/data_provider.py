@@ -282,6 +282,12 @@ class UnifiedDataProvider:
                 return None
             raw = {**raw, **{key: raw["raw_"+key] for key in "ohlc"}}
         columns = DataSanitizer.sanitize_ohlcv(*(raw[k] for k in keys))
+        from core.forming_bar_fix import settled_session
+        if columns[0]:
+            from bisect import bisect_right
+            stop = bisect_right(columns[0], settled_session().isoformat())
+            if stop < len(columns[0]):
+                columns = tuple(col[:stop] for col in columns)
         if board != ".index" and 0 in columns[-1]:
             keep = [i for i, size in enumerate(columns[-1]) if size]
             columns = tuple([col[i] for i in keep] for col in columns)
@@ -373,9 +379,9 @@ class UnifiedDataProvider:
                     with db_session(db_path, readonly=True) as con:
                         rows = con.execute(
                             "SELECT date, close FROM daily_quotes "
-                            "WHERE code = ? AND close IS NOT NULL AND close > 0 "
+                            "WHERE code = ? AND close IS NOT NULL AND close > 0 AND date <= ? "
                             "ORDER BY date ASC",
-                            (code,),
+                            (code, cls._expected_latest_bar_date()),
                         ).fetchall()
                     if rows:
                         raw = {"dates": [r[0] for r in rows], "c": [r[1] for r in rows]}
