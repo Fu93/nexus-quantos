@@ -204,6 +204,7 @@ def test_regime_history_self_heals_by_refetching_twii(tmp_path, monkeypatch):
         return True
 
     monkeypatch.setattr(MarketDataSync, "_heal_twii_index", _fake_heal)
+    monkeypatch.delenv("QUANTOS_OFFLINE", raising=False)  # The network hop is replaced above.
     monkeypatch.setitem(rse._TWII_HEAL_STATE, "ts", 0.0)   # bypass the throttle
 
     eng = rse.RegimeSizingEngine(twii_path=str(target), allow_network_heal=True)

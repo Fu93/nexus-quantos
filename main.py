@@ -679,8 +679,23 @@ def cmd_sync(args):
             _fail(f"  [失敗] 交易日曆檢查失敗 {exc}")
     if args.type in ("all", "quote"):
         print("▶ 正在執行全市場每日收盤行情同步 (TWSE MI_INDEX + TPEx Quotes)...")
-        res_q = syncer.sync_daily_quotes(args.date)
-        print(f"  [OK] 完成: TWSE {res_q['twse_count']} 檔, TPEx {res_q['tpex_count']} 檔 | 更新快取檔: {res_q['updated_cache_files']} 個 | 交易日: {res_q['trade_date']}")
+        try:
+            res_q = syncer.sync_daily_quotes(args.date)
+            print(f"  [OK] {res_q['trade_date']} · 上市 {res_q['twse_count']:,} 筆、上櫃 {res_q['tpex_count']:,} 筆"
+                  f" · 成交股數 · 已更新 {res_q['updated_cache_files']} 個快取")
+            if res_q.get("cache_issues"):
+                issues = list(res_q['cache_issues'].items())
+                _fail(f"  [部分失敗] {len(issues)} 個快取未寫入，請核對交易日與原始資料。{issues[:5]}")
+            if res_q.get("index_issue"):
+                _fail(f"  [部分失敗] 個股已寫入，指數未更新。{res_q['index_issue']}")
+        except Exception as exc:
+            _fail(f"  [失敗] 無法完成兩市場行情核對與寫入。{exc}")
+    if args.type == "index":
+        try:
+            index = syncer.sync_index_history(args.date)
+            print(f"  [OK] 加權指數 {index['start']} 至 {index['end']}，完成 {index['sessions']} 日四價與全市場成交股數核對。")
+        except Exception as exc:
+            _fail(f"  [失敗] 加權指數資料未更新。{exc}")
     if args.type in ("all", "chip"):
         print("▶ 正在執行全市場每日三大法人買賣超同步 (TWSE T86 + TPEx 3-Inst)...")
         try:
@@ -1674,7 +1689,7 @@ def main():
     p_dash.add_argument("--force", action="store_true", help="強制執行跳過盤後時間檢查")
     # sync
     p_sync = subparsers.add_parser("sync", help="全市場數據官方 Bulk 自動補檔 (MI_INDEX / T86 / 月營收 / 資券 / 處置 / 寬度 / TAIFEX / TDCC / EPS / 股利)")
-    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
+    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
     p_sync.add_argument("--date", type=str, help="指定補檔日期 (YYYY-MM-DD)")
     p_sync.add_argument("--codes", type=str, help="指定補檔股票代碼 (逗號分隔)")
     p_sync.add_argument("--limit", type=int, default=None, help="指定股利補檔數量上限")

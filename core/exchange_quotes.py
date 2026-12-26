@@ -1,0 +1,268 @@
+"""Validate paired TWSE and TPEx daily bars against their dated market reports.
+
+Only regular OHLC observations enter daily_quotes. Summary share and trade
+counts include all rows, including those with only odd-lot trades and no
+closing quote. TPEx's flagField describes bid/ask lots, not traded shares.
+"""
+from __future__ import annotations
+
+from datetime import date
+import math
+import re
+
+from core.db_helper import db_session
+from core.market_time import market_now
+from core.trading_calendar import has_calendar_coverage, is_trading_day, previous_trading_day
+
+TWSE_FIELDS = "證券代號 證券名稱 成交股數 成交筆數 成交金額 開盤價 最高價 最低價 收盤價".split()
+TPEX_FIELDS = "代號 名稱 收盤 漲跌 開盤 最高 最低 均價 成交股數 成交金額(元) 成交筆數".split()
+_NUMBER = r"(?:[0-9]+|[1-9][0-9]{0,2}(?:,[0-9]{3})+)"
+_CODE = re.compile(r"[0-9]{2}[A-Z0-9]{2,5}")
+
+
+def quote_day(value=None):
+    # The daily router allows a settlement buffer after the 13:30 close.
+    now = market_now()
+    today = now.date()
+    latest = (today if now.hour >= 14 and is_trading_day(today)
+              else previous_trading_day(today)).isoformat()
+    raw = latest if value is None else str(value).strip()
+    if re.fullmatch(r"[0-9]{7}", raw):
+        raw = f"{int(raw[:3]) + 1911}{raw[3:]}"
+    if not re.fullmatch(r"[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2}", raw):
+        raise ValueError("INVALID_TARGET_DATE")
+    day = date.fromisoformat(raw)
+    if not has_calendar_coverage(day):
+        raise ValueError(f"CALENDAR_UNAVAILABLE:{day}")
+    if not is_trading_day(day):
+        raise ValueError(f"NOT_A_TRADING_DAY:{day}")
+    if day.isoformat() > latest:
+        raise ValueError(f"SESSION_NOT_CLOSED:{day}")
+    return day.isoformat()
+
+
+def _integer(value):
+    raw = str(value).strip()
+    if not re.fullmatch(_NUMBER, raw):
+        raise ValueError("Missing or invalid exchange quantity")
+    n = int(raw.replace(",", ""))
+    if n > 10**16:
+        raise ValueError("Exchange quantity out of range")
+    return n
+
+
+def _price(value):
+    raw = str(value).strip()
+    if raw in ("--", "---"):
+        return None
+    if not re.fullmatch(_NUMBER + r"(?:\.[0-9]+)?", raw):
+        raise ValueError("Invalid exchange price")
+    n = float(raw.replace(",", ""))
+    if not math.isfinite(n) or not 0 < n <= 10**9:
+        raise ValueError("Exchange price out of range")
+    return n
+
+
+def _table(doc, title):
+    tables = doc["tables"]
+    selected = [t for t in tables if isinstance(t, dict) and title in str(t.get("title", ""))]
+    if len(selected) != 1:
+        raise ValueError(f"Expected one {title} table")
+    table = selected[0]
+    if (not isinstance(table.get("fields"), list) or not isinstance(table.get("data"), list)
+            or not table["data"] or any(not isinstance(row, list) or len(row) != len(table["fields"])
+                                       for row in table["data"])):
+        raise ValueError(f"Incomplete {title} table")
+    return table
+
+
+def _header(doc, day):
+    if (not isinstance(doc, dict) or str(doc.get("stat", "")).upper() != "OK"
+            or doc.get("date") != day.replace("-", "") or not isinstance(doc.get("tables"), list)):
+        raise ValueError(f"Missing or wrong market report for {day}")
+    return date.fromisoformat(day)
+
+
+def _bars(table, board, *, managed=False, seen=None):
+    tw = board == ".TW"
+    columns = TWSE_FIELDS if tw else TPEX_FIELDS
+    if [str(f).strip() for f in table["fields"][:len(columns)]] != columns:
+        raise ValueError(f"Unexpected {board} quote units or columns")
+    prices = (5, 6, 7, 8) if tw else (4, 5, 6, 2)
+    quantity, trades = (2, 3) if tw else (8, 10)
+    quotes = {}
+    seen = set() if seen is None else seen
+    totals = [0, 0]
+    for row in table["data"]:
+        symbol = str(row[0]).strip()
+        if not _CODE.fullmatch(symbol) or symbol in seen or not isinstance(row[1], str) or not row[1].strip():
+            raise ValueError(f"Unknown or duplicate security in {board} quotes")
+        seen.add(symbol)
+        qty, count = _integer(row[quantity]), _integer(row[trades])
+        if count > qty or bool(qty) != bool(count):
+            raise ValueError(f"Inconsistent turnover for {symbol}")
+        # On TPEx the summary covers regular and preferred stocks. Corporate
+        # bonds, warrants and exchange-traded funds are outside that subtotal.
+        if tw or re.fullmatch(r"[0-9]{4}[A-Z]?", symbol):
+            totals[0] += qty
+            totals[1] += count
+        values = tuple(_price(row[i]) for i in prices)
+        if values == (None, None, None, None):
+            continue
+        o, h, low, c = values
+        if None in values or not qty or not low <= min(o, c) <= max(o, c) <= h:
+            raise ValueError(f"Unusable OHLCV for {symbol}")
+        quotes[symbol] = {"o": o, "h": h, "l": low, "c": c, "v": qty, "board": board}
+    if not managed and not quotes:
+        raise ValueError(f"No valid bars in {board} report")
+    return quotes, totals
+
+
+def parse_twse(doc, day):
+    dt = _header(doc, day)
+    table = _table(doc, "每日收盤行情")
+    tag = f"{dt.year - 1911}年{dt.month:02}月{dt.day:02}日"
+    if (doc.get("type") != "ALLBUT0999" or not table["title"].startswith(tag)
+            or "不含權證" not in table["title"]):
+        raise ValueError("Wrong TWSE report date or scope")
+    quotes, turnover = _bars(table, ".TW")
+    summary = _table(doc, "大盤統計資訊")
+    if (not summary["title"].startswith(tag)
+            or summary["fields"] != ["成交統計", "成交金額(元)", "成交股數(股)", "成交筆數"]):
+        raise ValueError("Unexpected TWSE summary")
+    totals = [r for r in summary["data"] if str(r[0]).startswith("總計(")]
+    warrants = [r for r in summary["data"] if str(r[0]).endswith("認購(售)權證")]
+    if (len(totals) != 1 or len(warrants) != 1 or
+            turnover != [_integer(totals[0][i]) - _integer(warrants[0][i]) for i in (2, 3)]):
+        raise ValueError("TWSE shares and trades do not reconcile")
+    index = _table(doc, "價格指數(臺灣證券交易所)")
+    if not index["title"].startswith(tag) or index["fields"][:2] != ["指數", "收盤指數"]:
+        raise ValueError("Unexpected TAIEX report")
+    close = [_price(row[1]) for row in index["data"] if str(row[0]).strip() == "發行量加權股價指數"]
+    if len(close) != 1 or close[0] is None:
+        raise ValueError("Missing or duplicate TAIEX close")
+    return quotes, close[0]
+
+
+def parse_tpex(doc, day):
+    dt = _header(doc, day)
+    table = _table(doc, "上櫃股票行情")
+    if (table.get("date") != f"{dt.year - 1911}/{dt.month:02}/{dt.day:02}"
+            or table.get("totalCount") != len(table["data"])):
+        raise ValueError("Wrong TPEx report date or row count")
+    seen = set()
+    quotes, turnover = _bars(table, ".TWO", seen=seen)
+    # The stock summary also includes the separate managed-stock table.
+    # Account for those shares without admitting managed stocks to the
+    # ordinary candidate universe. Its totalCount is a string.
+    managed = [t for t in doc["tables"] if isinstance(t, dict) and t.get("title") == "管理股票"]
+    if managed:
+        tab = managed[0]
+        rows = tab.get("data")
+        if len(managed) != 1 or not isinstance(rows, list) or _integer(tab.get("totalCount")) != len(rows):
+            raise ValueError("Incomplete TPEx managed-stock table")
+        if rows:
+            _, extra = _bars(_table(doc, "管理股票"), ".TWO", managed=True, seen=seen)
+            turnover = [a + b for a, b in zip(turnover, extra)]
+    if turnover != [_integer(table.get(key)) for key in ("totalTradingShares", "totalTranscations")]:
+        raise ValueError("TPEx shares and trades do not reconcile")
+    return quotes
+
+
+def publish(path, day, listed, otc):
+    """Only update the two markets together, with unambiguous symbol ownership."""
+    if not listed or not otc or listed.keys() & otc.keys():
+        raise ValueError("Incomplete or ambiguous daily market quotes")
+    for data, board in ((listed, ".TW"), (otc, ".TWO")):
+        for code, bar in data.items():
+            if (not _CODE.fullmatch(code) or bar.get("board") != board or
+                    not _valid_bar(tuple(bar.get(k) for k in "ohlcv"))):
+                raise ValueError(f"Invalid {board} quote in publication")
+    merged = {**listed, **otc}
+    rows = [(code, day, q["o"], q["h"], q["l"], q["c"], q["v"]) for code, q in merged.items()]
+    with db_session(path) as db:
+        db.execute("BEGIN IMMEDIATE")
+        # An upsert alone would silently leave old rows in a corrected report.
+        # Do not delete unrecognised local records or certify a mixed set.
+        prior = {row[0] for row in db.execute(
+            "SELECT code FROM daily_quotes WHERE date=?", (day,)
+        ) if _CODE.fullmatch(row[0])}
+        omitted = prior - merged.keys()
+        if omitted:
+            raise ValueError(f"Conflicting existing quotes for {day}: {sorted(omitted)[:5]}")
+        db.executemany(
+            "INSERT INTO daily_quotes (code, date, open, high, low, close, volume) VALUES (?,?,?,?,?,?,?) "
+            "ON CONFLICT(code,date) DO UPDATE SET open=excluded.open, high=excluded.high, "
+            "low=excluded.low, close=excluded.close, volume=excluded.volume", rows,
+        )
+        db.execute("""CREATE TABLE IF NOT EXISTS daily_quote_sessions (
+            date TEXT PRIMARY KEY, listed_count INTEGER, otc_count INTEGER, volume_unit TEXT,
+            observed_at TEXT NOT NULL)""")
+        db.execute(
+            "INSERT OR REPLACE INTO daily_quote_sessions VALUES (?,?,?,?,?)",
+            (day, len(listed), len(otc), "shares", market_now().isoformat()),
+        )
+    return merged
+
+
+def _valid_bar(values):
+    if len(values) != 5 or any(type(v) not in (int, float) or not 0 < v <= 10**16 for v in values):
+        return False
+    o, high, low, c, amount = values
+    return low <= min(o, c) <= max(o, c) <= high <= 10**9 and int(amount) == amount
+
+
+def merge_cache(cache, day, quote):
+    """Apply one verified raw bar without populating any other date.
+
+    A backfill may replace a supplied day, or fill an interior hole. It may
+    extend the series by one session. Reject inconsistent arrays, ambiguous
+    adjustments and gaps at the end instead of truncating or inventing bars.
+    """
+    from bisect import bisect_left
+    from core.trading_calendar import next_trading_day
+
+    keys = ("o", "h", "l", "c", "v")
+    if (not isinstance(cache, dict) or not isinstance(cache.get("dates"), list)
+            or not cache["dates"]):
+        raise ValueError("INVALID_CACHE")
+    dates = cache["dates"]
+    for field, seq in cache.items():
+        if field not in keys + ("dates",) and isinstance(seq, list):
+            raise ValueError("UNSUPPORTED_SERIES")
+    if (cache.get("adj_factor") not in (None, 1.0) or cache.get("adjusted", False)
+            or cache.get("volume_unit", "shares") != "shares"):
+        raise ValueError("UNSUPPORTED_BASIS")
+    if (not all(isinstance(cache.get(k), list) and len(cache[k]) == len(dates) for k in keys)
+            or not all(isinstance(raw, str) for raw in dates)):
+        raise ValueError("MISALIGNED_BARS")
+    try:
+        parsed = [date.fromisoformat(raw) for raw in dates]
+    except ValueError as exc:
+        raise ValueError("INVALID_DATE") from exc
+    if ([d.isoformat() for d in parsed] != dates or any(a >= b for a, b in zip(dates, dates[1:]))):
+        raise ValueError("UNORDERED_DATES")
+    when = date.fromisoformat(day)
+    if when.isoformat() != day or not is_trading_day(when):
+        raise ValueError("INVALID_DATE")
+    index = bisect_left(dates, day)
+    insert = index == len(dates) or dates[index] != day
+    if insert and ((index == len(dates) and next_trading_day(parsed[-1]) != when)
+                   or (index == 0 and next_trading_day(when) != parsed[0])):
+        raise ValueError("NON_ADJACENT_DATE")
+    if not _valid_bar(tuple(quote.get(k) for k in keys)):
+        raise ValueError("INVALID_QUOTE")
+    updated = {**cache, "dates": dates.copy(), "volume_unit": "shares"}
+    if insert:
+        updated["dates"].insert(index, day)
+    for key in keys:
+        updated[key] = cache[key].copy()
+        if insert:
+            updated[key].insert(index, quote[key])
+        else:
+            updated[key][index] = quote[key]
+    if not all(_valid_bar(values) for values in zip(*(updated[k] for k in keys))):
+        raise ValueError("INVALID_HISTORICAL_BAR")
+    if "n" in updated:
+        updated["n"] = len(updated["dates"])
+    return updated

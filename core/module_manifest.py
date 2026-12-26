@@ -131,6 +131,8 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "margin_history",
         "recall_notices",
         "institutional_flows",
+        "exchange_quotes",
+        "taiex_history",
         "fundamentals_backfill",
         "lakehouse_manager",
         "partitioned_lakehouse",

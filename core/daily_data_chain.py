@@ -318,6 +318,10 @@ def _sync_daily_quotes(syncer: Any, target: str, expected: str) -> Dict[str, Any
                        error=f"SYNC_EXCEPTION:{type(exc).__name__}:{exc}")
 
     err = _source_error(stats)
+    if not err and stats.get("cache_issues"):
+        err = "QUOTE_CACHE_INCOMPLETE"
+    if not err and stats.get("index_issue"):
+        err = "INDEX_UPDATE_FAILED"
 
     # 官方回傳的成功日期若落後 expected，DB 的 latest 會讓狀態變成 stale；
     # 這裡不另外把它升級成 error，因為來源確實有回應，只是還沒更新。
@@ -332,7 +336,10 @@ def _sync_daily_quotes(syncer: Any, target: str, expected: str) -> Dict[str, Any
         details={"twse_count": stats.get("twse_count"), "tpex_count": stats.get("tpex_count"),
                  "total_updated": stats.get("total_updated"),
                  "trade_date": stats.get("trade_date"),
-                 "cache_files": stats.get("updated_cache_files")},
+                 "cache_files": stats.get("updated_cache_files"),
+                 "cache_issues": stats.get("cache_issues", {}),
+                 "volume_unit": stats.get("volume_unit"),
+                 "index_updated": stats.get("index_updated"), "index_issue": stats.get("index_issue")},
     )
 
 

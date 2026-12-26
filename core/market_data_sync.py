@@ -7,7 +7,7 @@ core/market_data_sync.py
     導致 main.py 兩處「全域數據自動保鮮 (Auto-Heal Sync)」呼叫點 (scan/dashboard/event/
     darkhorse/revenue/sector/risk/workflow) 全部靜默無效 — 每次跑都回 -1 卻被 except 吞掉,
     sync_log 卻被寫成「已同步」→ 假新鮮。本檔以官方 OpenAPI Bulk 端點全數還原:
-      行情  : TWSE MI_INDEX「每日收盤行情」+ TPEx tpex_mainboard_daily_close_quotes
+      行情  : TWSE MI_INDEX「每日收盤行情」+ TPEx dailyQuotes
       法人  : TWSE T86 + TPEx dailyTrade
       營收  : TWSE t187ap05_L + TPEx mopsfin_t187ap05_O
       EPS   : TWSE t187ap06_L_ci + TPEx mopsfin_t187ap14_O (套去虛胖常態年化)
@@ -24,7 +24,7 @@ import time
 import math
 import re
 import threading
-from datetime import date, timedelta, datetime, timezone
+from datetime import timedelta, datetime, timezone
 from typing import Optional, Dict, Any, List, Tuple
 from core.board_registry import guess_board
 from core.db_helper import get_db_connection
@@ -50,7 +50,7 @@ _TWSE_URLS = {
     "industry": "https://openapi.twse.com.tw/v1/opendata/t187ap03_L",
 }
 _TPEX_URLS = {
-    "quotes": "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes",
+    "quotes": "https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes",
     "insti": "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily",
     "revenue": "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O",
     "eps": "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap14_O",
@@ -167,17 +167,20 @@ def _atomic_write_json(path: str, payload: Any, indent: Optional[int] = 1) -> bo
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=indent)
+            json.dump(payload, f, ensure_ascii=False, indent=indent, allow_nan=False)
             f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
         return True
-    except BaseException:
+    except BaseException as exc:
         if tmp:
             try:
                 if os.path.exists(tmp):
                     os.remove(tmp)
             except OSError:
                 pass
+        if not isinstance(exc, (OSError, TypeError, ValueError)):
+            raise
         return False
 
 
@@ -455,74 +458,15 @@ class MarketDataSync:
             out[c] = b if b in (".TW", ".TWO") else ""
         return out
 
-    def _fetch_twse_daily_quotes(self, trade_date: str) -> Tuple[Dict[str, Dict[str, float]], Optional[float]]:
-        """TWSE MI_INDEX → ({code: {o,h,l,c,v}}, 加權指數收盤)。"""
+    def _fetch_twse_daily_quotes(self, trade_date: str):
+        from core.exchange_quotes import parse_twse
         url = f"{_TWSE_URLS['mi_index']}&date={trade_date.replace('-', '')}"
-        d = _http_json(url)
-        if not isinstance(d, dict) or d.get("stat") != "OK":
-            return {}, None
-        quotes: Dict[str, Dict[str, float]] = {}
-        twii_close = None
-        for tbl in (d.get("tables") or []):
-            title = str(tbl.get("title") or "")
-            flds = tbl.get("fields") or []
-            rows = tbl.get("data") or []
-            if "價格指數" in title and flds and "指數" in flds:
-                for row in rows:
-                    if row and str(row[0]).strip() == "發行量加權股價指數":
-                        twii_close = _clean_num(row[1])
-                        break
-            if "每日收盤行情" not in title or not flds or not rows:
-                continue
-            try:
-                i_c = flds.index("證券代號"); i_o = flds.index("開盤價")
-                i_h = flds.index("最高價"); i_l = flds.index("最低價")
-                i_p = flds.index("收盤價"); i_v = flds.index("成交股數")
-            except ValueError:
-                continue
-            for row in rows:
-                if len(row) <= i_v:
-                    continue
-                code = _clean_code(row[i_c])
-                close = _clean_num(row[i_p])
-                if not code or close is None or close <= 0:
-                    continue
-                quotes[code] = {
-                    "o": _clean_num(row[i_o]) or close,
-                    "h": _clean_num(row[i_h]) or close,
-                    "l": _clean_num(row[i_l]) or close,
-                    "c": close,
-                    "v": _clean_num(row[i_v]) or 0.0,
-                }
-        return quotes, twii_close
+        return parse_twse(_http_json(url), trade_date)
 
-    def _fetch_tpex_daily_quotes(self) -> Tuple[Dict[str, Dict[str, float]], str]:
-        """TPEx 每日收盤行情 (僅當日, 官方端點無日期參數) → ({code:...}, 交易日)。
-
-        2026-09-30: 實測此端點體積大 (11,772 列) 且 chunked transfer 會被伺服器截斷,
-        單次成功率約 60% (IncompleteRead / ConnectionReset) → 提高重試次數與 timeout,
-        否則每日同步會有 4 成機率整個上櫃半邊缺能。
-        """
-        rows = _http_json(_TPEX_URLS["quotes"], tpex=True, timeout=60, retries=6)
-        if not isinstance(rows, list):
-            return {}, ""
-        quotes: Dict[str, Dict[str, float]] = {}
-        trade_date = ""
-        for r in rows:
-            code = _clean_code(r.get("SecuritiesCompanyCode"))
-            close = _clean_num(r.get("Close"))
-            if not code or close is None or close <= 0:
-                continue
-            if not trade_date:
-                trade_date = _normalize_date(r.get("Date"))
-            quotes[code] = {
-                "o": _clean_num(r.get("Open")) or close,
-                "h": _clean_num(r.get("High")) or close,
-                "l": _clean_num(r.get("Low")) or close,
-                "c": close,
-                "v": (_clean_num(r.get("TradingShares")) or 0.0) / 1000.0,  # 股 → 張
-            }
-        return quotes, trade_date
+    def _fetch_tpex_daily_quotes(self, trade_date: str):
+        from core.exchange_quotes import parse_tpex
+        url = f"{_TPEX_URLS['quotes']}?response=json&date={trade_date.replace('-', '/')}"
+        return parse_tpex(_http_json(url, tpex=True, timeout=60), trade_date)
 
     # ------------------------------------------------------------------
     # 0. 全市場估值/產業快照 (官方 Bulk, 無逐檔請求)
@@ -746,357 +690,85 @@ class MarketDataSync:
     # 1. 每日收盤行情
     # ------------------------------------------------------------------
     def sync_daily_quotes(self, target_date: Optional[str] = None) -> Dict[str, Any]:
-        """全市場每日收盤行情同步 (TWSE MI_INDEX + TPEx 官方 Bulk)。
+        """Publish a pair of reconciled, same-session TWSE and TPEx tables."""
+        from core.exchange_quotes import publish, quote_day
 
-        2026-09-30 還原(debug-deep10)。回傳 dict:
-            {twse_count, tpex_count, updated_cache_files, total_updated, trade_date}
-
-        這是 K 線保鮮的正解: 2 次 HTTP 請求即可補齊全部 470+ 檔 tw_cache 最後一根,
-        不必逐檔打 Yahoo (舊的 get_kline 逐檔補抓會 470 次請求)。
-        """
-        trade_date = self._resolve_trade_date(target_date)
-        if target_date:
-            trade_date = self._require_trading_day(trade_date)
-        twse_q, twii_close = self._fetch_twse_daily_quotes(trade_date)
-        tpex_q, tpex_date = self._fetch_tpex_daily_quotes()
-        # TPEx 端點只給當日; 若呼叫端未指定日期且官方回傳了別的日期, 以官方為準。
-        # 若明確指定歷史/未來日期，TPEx 仍只回當日 → 混寫會產生假日期，必須中止。
-        if target_date and tpex_q and tpex_date and tpex_date != trade_date:
-            raise ValueError(f"TPEX_DATE_MISMATCH:{tpex_date}!={trade_date}")
-        if not target_date and tpex_date and tpex_date != trade_date:
-            trade_date = tpex_date
-
-        stats = {
-            "twse_count": len(twse_q),
-            "tpex_count": len(tpex_q),
-            "updated_cache_files": 0,
-            "repaired_cache_files": 0,
-            "total_updated": 0,
-            "trade_date": trade_date,
+        trade_date = quote_day(target_date)
+        listed, index_close = self._fetch_twse_daily_quotes(trade_date)
+        otc = self._fetch_tpex_daily_quotes(trade_date)
+        merged = publish(self.db_path, trade_date, listed, otc)
+        issues = {}
+        updated = self._apply_quotes_to_tw_cache(merged, trade_date, issues=issues)
+        index_updated, index_issue = False, None
+        try:
+            self.sync_index_history(trade_date, months=1, expected_close=index_close)
+            index_updated = True
+        except (ValueError, OSError) as exc:
+            index_issue = str(exc)
+        return {
+            "twse_count": len(listed), "tpex_count": len(otc), "volume_unit": "shares",
+            "updated_cache_files": updated, "cache_issues": issues,
+            "total_updated": len(merged), "trade_date": trade_date, "index_updated": index_updated,
+            "index_issue": index_issue,
         }
-        merged = {**twse_q, **tpex_q}
-        if not merged:
-            return stats
 
-        now_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        conn = get_db_connection(self.db_path)
-        try:
-            rows = [
-                (code, trade_date, q["o"], q["h"], q["l"], q["c"], q["v"])
-                for code, q in merged.items()
-            ]
-            conn.executemany(
-                "INSERT OR REPLACE INTO daily_quotes (code, date, open, high, low, close, volume)"
-                " VALUES (?,?,?,?,?,?,?)",
-                rows,
-            )
-            conn.commit()
-            stats["total_updated"] = len(rows)
-        finally:
-            conn.close()
+    def _apply_quotes_to_tw_cache(self, quotes, trade_date, *, issues=None) -> int:
+        """Update only existing same-board files. Never mix quote sources to hide a gap."""
+        from core.exchange_quotes import merge_cache
 
-        stats["updated_cache_files"] = self._apply_quotes_to_tw_cache(merged, trade_date)
-        stats["repaired_cache_files"] = self._repair_holed_tw_cache()
-        if twii_close is not None:
-            self._apply_twii_to_cache(trade_date, twii_close)
-        return stats
-
-    @staticmethod
-    def _is_next_trading_day(last_date: str, trade_date: str) -> bool:
-        """last_date 與 trade_date 之間有沒有交易日 (有的話就是「補根」而非「接續」)。
-
-        2026-09-30: 官方每日 Bulk 只能給當日一根。若快取停滯了兩個交易日以上, 直接 append
-        會在 K 線序列中留下永久空洞 (實測 2359: 09-24 直接跳 09-30, 中間三根不見),
-        MA/ATR/形態計算全被扭曲 —— 這種檔案必須整段重抓, 不能只補一根。
-        """
-        try:
-            from datetime import date as _date
-            from core.trading_calendar import is_trading_day
-            d = _date(*[int(x) for x in last_date.split("-")])
-            end = _date(*[int(x) for x in trade_date.split("-")])
-            cur = d + timedelta(days=1)
-            while cur < end:
-                if is_trading_day(cur):
-                    return False
-                cur += timedelta(days=1)
-            return True
-        except Exception:
-            # 日曆層不可用時採保守態度: 差一天就當接續, 差兩天以上重抓
-            try:
-                a = date(*[int(x) for x in last_date.split("-")])
-                b = date(*[int(x) for x in trade_date.split("-")])
-                return (b - a).days <= 4
-            except Exception:
-                return False
-
-    def _refresh_gapped_tw_cache(self, filenames: List[str]) -> int:
-        """對序列有空洞的快取檔做整段重抓 (直接走 Yahoo 次級源)。
-
-        2026-09-30: 必須 force_source="SECONDARY" — DataRouter 一級源就是本地快取本身
-        (且只檢查 dates[-1] 新不新鮮, 檢查不出序列中间的空洞), 讓它自補會拿到同一份
-        壞資料空轉。
-        """
-        if not filenames:
-            return 0
-        fixed = 0
-        try:
-            from core.data_router import DataRouter
-            router = DataRouter()
-        except Exception as e:
-            # 2026-10-04 修復(debug-deep13): 舊碼這裡是無聲的 `return 0`。
-            #   回傳 0 的語意是「沒有需要修的檔」= 成功且無事可做; 但「DataRouter
-            #   根本建不起來」是完全沒修。兩者回傳值完全相同 → 呼叫端
-            #   (_repair_holed_tw_cache / _apply_quotes_to_tw_cache) 會把它加進
-            #   `updated` 並向上回報成功, 空洞永久留在序列裡而無人知情
-            #   (缺 K 棒會讓 MA/ATR/形態計算全錯)。
-            #   只補日誌不動回傳語意: 上層用這個數字做統計, 改成哨兵值會波及其他呼叫端。
-            print(f"[WARN] DataRouter 建構失敗, {len(filenames)} 個空洞快取檔本輪未修復 "
-                  f"(回傳的 0 代表「未修復」而非「無需修復」): {type(e).__name__}: {e}")
-            return 0
-        exp = self._resolve_trade_date()
-        failed = 0
-        for fname in filenames:
-            code = _clean_code(os.path.splitext(fname)[0].split("_")[0])
-            board = ".TWO" if fname.upper().endswith("TWO.JSON") else ".TW"
-            if not code:
-                continue
-            try:
-                dates, o, h, l, c, v = router.get_ohlcv(f"{code}{board}", range_="1y",
-                                                         force_source="SECONDARY")
-                if dates and c and len(c) >= 10 and dates[-1] >= exp:
-                    if router.write_local_cache(code, board, dates, o, h, l, c, v):
-                        fixed += 1
-            except Exception:
-                failed += 1
-                continue
-        if failed:
-            # 全批失敗時明確說出「本輪空洞沒修掉」, 避免上層把 0 讀成「無需修」。
-            note = " (全批失敗, 空洞未被修補)" if fixed == 0 else ""
-            print(f"[WARN] 空洞修復 {fixed} 成功 / {failed} 失敗{note} (共 {len(filenames)} 檔)")
-        return fixed
-
-    def _market_day_reference(self, window: int = 20, lookback: int = 40) -> List[str]:
-        """推導「市場實際有交易的日期」序列 (作為空洞判定的基準)。
-
-        2029-09-30 實測教訓: 不可用 core/trading_calendar.is_trading_day 當唯一基準 —
-        2026-09-28 全市場停市 (颱風/休市), 但日曆判為交易日 → 481 檔被誤判成
-        「缺 09-28 這根 K」。改以「出現次數 ≥ 一半檔數」的日期為市場實際交易日,
-        自動吸收任何日曆沒記錄的臨時休市。
-        """
-        if not os.path.isdir(TW_CACHE_DIR):
-            return []
-        counter: Dict[str, int] = {}
-        files = 0
-        for fname in os.listdir(TW_CACHE_DIR):
-            if not fname.endswith(".json") or fname.startswith("TWII"):
-                continue
-            kd = _load_json(os.path.join(TW_CACHE_DIR, fname), None)
-            if not isinstance(kd, dict):
-                continue
-            dates = kd.get("dates") or []
-            if len(dates) < 10:
-                continue
-            files += 1
-            for ds in {str(x) for x in dates[-lookback:]}:
-                counter[ds] = counter.get(ds, 0) + 1
-        if not files:
-            return []
-        threshold = max(3, int(files * 0.5))
-        return sorted(ds for ds, n in counter.items() if n >= threshold)[-window:]
-
-    def _repair_holed_tw_cache(self, limit: int = 120) -> int:
-        """掃描 K 線序列內部是否有交易日空洞, 有則整段重抓 (自癒網)。
-
-        2026-09-30 新增: 官方每日 Bulk 只能給當日一根, 連續漏跑時 append 會在序列中
-        留下永久缺口 (缺 K 棒會讓 MA/ATR/形態計算全錯)。基準日曆見 _market_day_reference。
-        """
-        expected = self._market_day_reference()
-        if not expected or not os.path.isdir(TW_CACHE_DIR):
-            return 0
-        exp_set = set(expected)
-        holed: List[str] = []
-        for fname in os.listdir(TW_CACHE_DIR):
-            if not fname.endswith(".json") or fname.startswith("TWII"):
-                continue
-            kd = _load_json(os.path.join(TW_CACHE_DIR, fname), None)
-            if not isinstance(kd, dict):
-                holed.append(fname)
-                continue
-            dates = [str(x) for x in (kd.get("dates") or [])]
-            if len(dates) < 10:
-                continue
-            # 只檢查「序列內部」: 晚於該檔最後一根的日期不算空洞 (那是新鮮度問題)
-            interior = {d for d in exp_set if dates[0] < d < dates[-1]}
-            if interior - set(dates):
-                holed.append(fname)
-        return self._refresh_gapped_tw_cache(holed[:limit])
-
-    def _apply_quotes_to_tw_cache(self, quotes: Dict[str, Dict[str, float]], trade_date: str) -> int:
-        """把官方收盤價增量寫入「已存在的」tw_cache 檔 (原檔補根/覆寫該日, 不新建)。
-
-        長度防護: 先把所有陣列裁到同長, 再 append/覆寫 — 舊碼直接 kd['c'][idx] 寫入,
-        遇到長度不一致的壞檔會 IndexError 或錯位, 讓整檔靜默留舊值。
-        空洞檔 (停滯超過一個交易日) 不硬 append, 交由 _refresh_gapped_tw_cache 整段重抓。
-        """
         if not os.path.isdir(TW_CACHE_DIR):
             return 0
+        issues = {} if issues is None else issues
         updated = 0
-        gapped: List[str] = []
-        stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        for fname in os.listdir(TW_CACHE_DIR):
-            if not fname.endswith(".json") or fname.startswith("TWII"):
+        for fname in sorted(os.listdir(TW_CACHE_DIR)):
+            match = re.fullmatch(r"([0-9]{2}[0-9A-Z]{2,5})_(TWO?)\.json", fname)
+            if not match:
                 continue
-            code = _clean_code(os.path.splitext(fname)[0].split("_")[0])
+            code, board = match.groups()
             q = quotes.get(code)
-            if not code or not q:
+            if not q:
                 continue
-            fpath = os.path.join(TW_CACHE_DIR, fname)
-            kd = _load_json(fpath, None)
-            if not isinstance(kd, dict):
-                continue
-            dates = kd.get("dates") or []
-            if not dates:
-                continue
-            n = min([len(dates)] + [len(kd.get(k) or []) for k in ("o", "h", "l", "c", "v")] +
-                    [len(dates)])
-            for k in ("o", "h", "l", "c", "v"):
-                arr = kd.get(k)
-                if isinstance(arr, list) and len(arr) > n:
-                    del arr[n:]
-            dates = kd["dates"][:n]
-            if trade_date in dates:
-                idx = dates.index(trade_date)
-                for k in ("o", "h", "l", "c", "v"):
-                    kd.setdefault(k, [None] * len(dates))
-                kd["c"][idx] = q["c"]; kd["o"][idx] = q["o"]
-                kd["h"][idx] = q["h"]; kd["l"][idx] = q["l"]; kd["v"][idx] = q["v"]
-            elif not self._is_next_trading_day(dates[-1], trade_date):
-                gapped.append(fname)
-                continue
-            else:
-                dates.append(trade_date)
-                kd.setdefault("c", []).append(q["c"])
-                kd.setdefault("o", []).append(q["o"])
-                kd.setdefault("h", []).append(q["h"])
-                kd.setdefault("l", []).append(q["l"])
-                kd.setdefault("v", []).append(q["v"])
-            kd["dates"] = dates
-            # 一律收斂成等長、無 null 的序列: 下游 DataProvider 會直接 float() 這些值,
-            # 一格 null 就讓整檔報廢 (實測 3064 成交量 null → get_kline 直接 TypeError)
-            n2 = len(dates)
-            for key, fb in (("c", q["c"]), ("o", q["o"]), ("h", q["h"]), ("l", q["l"]), ("v", 0.0)):
-                raw_arr = [_clean_num(x) for x in (kd.get(key) or [])][:n2]
-                raw_arr = raw_arr + [None] * (n2 - len(raw_arr))
-                # 2026-10-11 修復(P2-5, 深度審計): 舊碼 `x if x is not None else fb` 會用
-                #   「今日報價 fb」填充所有歷史空洞 → 歷史列被今日價污染（失真且不當）。
-                #   改為正規 forward fill（沿用前一根）；僅在整段完全無有效值時才以 fb 保底，
-                #   維持「等長、無 null」的既有契約（下游 DataProvider 直接 float() 這些值）。
-                filled = []
-                last_val = None
-                for x in raw_arr:
-                    if x is not None:
-                        last_val = x
-                    filled.append(last_val)
-                if any(v is None for v in filled):
-                    seed = next((x for x in raw_arr if x is not None), fb)
-                    filled = [seed if v is None else v for v in filled]
-                kd[key] = filled
-            kd["updated_at"] = stamp
-            if _atomic_write_json(fpath, kd, indent=None):
+            path = os.path.join(TW_CACHE_DIR, fname)
+            try:
+                if q.get("board") != "." + board:
+                    raise ValueError("BOARD_MISMATCH")
+                if os.path.islink(path):
+                    raise ValueError("SYMLINK")
+                current = _load_json(path, None)
+                if isinstance(current, dict) and str(current.get("sym", code)).upper() not in (code, f"{code}.{board}"):
+                    raise ValueError("SYMBOL_MISMATCH")
+                merged = merge_cache(current, trade_date, q)
+                # Updating an old date cannot make a stale cache look fresh.
+                if trade_date == merged["dates"][-1]:
+                    from core.market_time import market_now
+                    merged["updated_at"] = market_now().strftime("%Y-%m-%d %H:%M:%S")
+                if not _atomic_write_json(path, merged, indent=None):
+                    raise ValueError("CACHE_WRITE_FAILED")
                 updated += 1
-        updated += self._refresh_gapped_tw_cache(gapped)
+            except ValueError as exc:
+                issues[fname] = str(exc)
         return updated
 
-    def _apply_twii_to_cache(self, trade_date: str, close: float, volume: float = 0.0) -> bool:
-        """把加權指數收盤寫入 TWII_index.json (該檔 O/H/L/C 慣例同值、volume=0)。
-
-        2026-09-30: 與個股檔同樣的空洞風險 —— 官方 Bulk 只給當日一根, 漏跑數日後直接
-        append 會在指數序列留下缺口 (實測 09-24 直接跳 09-30, 09-29 不見)。
-        遇到非「接續交易日」就整段重抓 ^TWII。
-        """
-        p = os.path.join(TW_CACHE_DIR, "TWII_index.json")
-        kd = _load_json(p, None)
-        if not isinstance(kd, dict):
-            kd = {"sym": "^TWII", "dates": [], "n": 0, "o": [], "h": [], "l": [], "c": [], "v": []}
-        dates = kd.get("dates") or []
-        if not dates:
-            return False
-        if trade_date not in dates and not self._is_next_trading_day(str(dates[-1]), trade_date):
-            return self._heal_twii_index()
-        if trade_date in dates:
-            idx = dates.index(trade_date)
-            for k in ("o", "h", "l", "c"):
-                if idx < len(kd.get(k) or []):
-                    kd[k][idx] = close
-        else:
-            dates.append(trade_date)
-            for k in ("o", "h", "l", "c"):
-                kd.setdefault(k, []).append(close)
-            kd.setdefault("v", []).append(volume)
-        kd["dates"] = dates
-        kd["n"] = len(dates)
-        return _atomic_write_json(p, kd, indent=None)
+    def sync_index_history(self, through=None, *, months=14, expected_close=None):
+        """Use the exchange's own range and activity reports, including the target month."""
+        from core.taiex_history import update
+        path = os.path.join(TW_CACHE_DIR, "TWII_index.json")
+        return update(path, through, months=months, expected_close=expected_close)
 
     def _heal_twii_index(self) -> bool:
-        """TWII_index.json 序列有空洞 → 整段重抓 ^TWII。
-
-        註: 不能走 DataRouter — 它會把 "^TWII" 洗成 "TWII.TW" (clean_code 只留英數),
-        拿回的是另一檔東西、且停在一個月前。指數直接對 Yahoo 取 ^TWII。
-        """
+        """Restore sufficient history for the moving averages only when requested."""
         try:
-            url = "https://query1.finance.yahoo.com/v8/finance/chart/%5ETWII?interval=1d&range=5y"
-            d = _http_json(url)
-            res = (d or {}).get("chart", {}).get("result", [None])[0]
-            if not res:
-                return False
-            ts = res.get("timestamp") or []
-            q = (res.get("indicators", {}).get("quote") or [{}])[0]
-            from datetime import timezone as _tz
-            dates = [datetime.fromtimestamp(int(t), tz=_tz.utc).strftime("%Y-%m-%d") for t in ts]
-            o = [_clean_num(x) for x in (q.get("open") or [])]
-            h = [_clean_num(x) for x in (q.get("high") or [])]
-            low = [_clean_num(x) for x in (q.get("low") or [])]
-            c = [_clean_num(x) for x in (q.get("close") or [])]
-            v = [_clean_num(x) or 0.0 for x in (q.get("volume") or [])]
-            n = min(len(dates), len(o), len(h), len(low), len(c), len(v))
-            if n < 100:
-                return False
-            first_valid = next((i for i, x in enumerate(c) if x is not None and float(x) > 0), None)
-            if first_valid is None:
-                return False
-            dates = dates[first_valid:n]
-            o, h, low, c, v = o[first_valid:n], h[first_valid:n], low[first_valid:n], c[first_valid:n], v[first_valid:n]
-            n = len(c)
-            if n < 30:
-                return False
-
-            # 收盤價前值填補（已裁切前導 null，故第一個元素保證 > 0，不注入 0.0 假數據）
-            filled_c, prev = [], c[0]
-            for x in c:
-                prev = x if x is not None else prev
-                filled_c.append(prev)
-            c = filled_c
-            o = [x if x is not None else cc for x, cc in zip(o, c)]
-            h = [x if x is not None else max(oo, cc) for x, oo, cc in zip(h, o, c)]
-            low = [x if x is not None else min(oo, cc) for x, oo, cc in zip(low, o, c)]
-            v = [x if x is not None else 0.0 for x in v]
-            payload = {
-                "sym": "^TWII", "dates": dates, "n": n,
-                "o": o, "h": h, "l": low, "c": c, "v": v,
-                "raw_c": c, "raw_o": o, "raw_h": h, "raw_l": low,
-                "adj_factors": [1.0] * n, "adj_factor": 1.0,
-            }
-            return _atomic_write_json(os.path.join(TW_CACHE_DIR, "TWII_index.json"), payload, indent=None)
-        except Exception:
+            return self.sync_index_history(months=5)["sessions"] >= 65
+        except (ValueError, OSError) as exc:
+            print(f"[WARN] 無法核對加權指數歷史資料。{exc}", file=sys.stderr)
             return False
 
     def _sync_twii_index(self, days: int = 90) -> int:
-        """同步加權指數 (TWII)。回傳寫入檔案數。"""
-        trade_date = self._resolve_trade_date()
-        _, twii_close = self._fetch_twse_daily_quotes(trade_date)
-        if twii_close is None:
-            return 0
-        return 1 if self._apply_twii_to_cache(trade_date, twii_close) else 0
+        """Compatibility wrapper for callers expecting a count of updated files."""
+        if type(days) is not int or not 1 <= days <= 1000:
+            raise ValueError("Invalid index window")
+        self.sync_index_history(months=1 + math.ceil(days / 18))
+        return 1
 
     # ------------------------------------------------------------------
     # 2. 三大法人籌碼
@@ -1508,6 +1180,9 @@ class MarketDataSync:
                         # 否則 sync_log 寫成成功後 24h 內不再重試, 上櫃/上市會長期缺一根。
                         if ok and isinstance(res, dict) and "twse_count" in res and "tpex_count" in res:
                             ok = int(res.get("twse_count", 0)) > 0 and int(res.get("tpex_count", 0)) > 0
+                        if task_name == "daily_quotes" and isinstance(res, dict):
+                            if res.get("index_issue") or res.get("cache_issues"):
+                                ok = False
                         # 股利任務: 源正常但「該檔無股利資料」是事實而非故障, 以 errors 判斷
                         if not ok and task_name == "dividends" and isinstance(res, dict) \
                                 and int(res.get("errors", 1)) == 0 and int(res.get("processed", 0)) > 0:

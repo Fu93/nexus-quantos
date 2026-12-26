@@ -353,7 +353,7 @@ def test_p2_sanitizer_drops_missing_close():
 
 
 def test_p2_cache_nulls_not_filled_with_today(monkeypatch, tmp_path):
-    """P2-5: 歷史空洞不得以「今日報價」填充（應沿用前一根）。"""
+    """P2-5: 歷史空洞不得用任何其他交易日的價格填充。"""
     import json as _json
     from core import market_data_sync as mds
     cache = tmp_path / "tw_cache"
@@ -365,13 +365,12 @@ def test_p2_cache_nulls_not_filled_with_today(monkeypatch, tmp_path):
     }
     (cache / "2330_TW.json").write_text(_json.dumps(payload), encoding="utf-8")
     monkeypatch.setattr(mds, "TW_CACHE_DIR", str(cache))
-    sync = mds.MarketDataSync()
-    today_q = {"o": 98.0, "h": 100.0, "l": 97.0, "c": 99.0, "v": 500.0}
-    sync._apply_quotes_to_tw_cache({"2330": today_q}, "2026-01-07")
-    fixed = _json.loads((cache / "2330_TW.json").read_text(encoding="utf-8"))
-    assert fixed["c"][0] == 10.0, f"歷史空洞被今日報價污染: {fixed['c']}"
-    assert all(x is not None for x in fixed["c"])
-    assert fixed["c"][2] == 99.0
+    sync = mds.MarketDataSync(db_path=str(tmp_path / "institutional.db"))
+    today_q = {"o": 98.0, "h": 100.0, "l": 97.0, "c": 99.0, "v": 500.0, "board": ".TW"}
+    issues = {}
+    assert sync._apply_quotes_to_tw_cache({"2330": today_q}, "2026-01-07", issues=issues) == 0
+    assert issues == {"2330_TW.json": "INVALID_HISTORICAL_BAR"}
+    assert _json.loads((cache / "2330_TW.json").read_text(encoding="utf-8")) == payload
 
 
 def test_p2_db_query_strict_and_no_leak(monkeypatch, tmp_path):

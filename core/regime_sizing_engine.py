@@ -103,7 +103,8 @@ class RegimeSizingEngine:
 
     def __init__(self, twii_path: Optional[str] = None, allow_network_heal: bool = True):
         self.twii_path = twii_path or DEFAULT_TWII_PATH
-        self.allow_network_heal = allow_network_heal and os.getenv("QUANTOS_FROZEN_DEMO") != "1"
+        self.allow_network_heal = (allow_network_heal and os.getenv("QUANTOS_FROZEN_DEMO") != "1"
+                                   and os.getenv("QUANTOS_OFFLINE") != "1")
         self._twii_data = None
 
     def load_twii(self):
@@ -124,7 +125,7 @@ class RegimeSizingEngine:
         return sum(1 for x in c if _positive(x)) if isinstance(c, list) else 0
 
     def ensure_twii_history(self) -> bool:
-        """自癒: 序列不足時線上重抓 ^TWII 歷史 (5y) 並落地, 成功則重新載入。
+        """序列不足時核對五個月證交所指數四價與全市場成交股數，成功則重新載入。
 
         重用 core.market_data_sync.MarketDataSync._heal_twii_index() —— 同一份權威抓取
         與原子寫入, 不另寫第二套抓取邏輯。回傳是否已具備可用序列。
