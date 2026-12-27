@@ -6,17 +6,18 @@ trading account. Do not ship provider responses with the application.
 from __future__ import annotations
 
 import argparse
-from datetime import date
 import json
-from pathlib import Path
 import re
-from tempfile import TemporaryDirectory
 import time
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import requests
 
-
 MI_INDEX = "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX"
+TWT49U = "https://www.twse.com.tw/rwd/zh/exRight/TWT49U"
 FINMIND = "https://api.finmindtrade.com/api/v4/data"
 START, END = "2014-01-01", "2025-11-28"
 YEARS = range(2015, 2026)
@@ -48,6 +49,54 @@ def roster(body: dict, day: str, size: int = SIZE) -> dict[str, float]:
         raise ValueError(f"Only {len(ranked)} eligible stocks on {day}")
     members = sorted(ranked, key=lambda k: (-ranked[k][0], k))[:size]
     return {k: ranked[k][1] for k in members}
+
+
+def distribution_dates(year: int) -> tuple[str, str]:
+    """Use calendar years with the final query capped at the last test close."""
+    if type(year) is not int or year not in YEARS:
+        raise ValueError("Outside the historical study")
+    return f"{year}0101", min(f"{year}1231", END.replace("-", ""))
+
+
+def distribution_rows(body: dict, year: int) -> list[dict]:
+    """Separate cash-only events from rights. Never infer a payment from a price gap."""
+    start, end = distribution_dates(year)
+    columns = ["資料日期", "股票代號", "股票名稱", "除權息前收盤價", "除權息參考價", "權值+息值", "權/息"]
+    if not isinstance(body, dict):
+        raise TypeError("TWSE distribution response must be a JSON object")
+    rows, fields = body.get("data"), body.get("fields")
+    if (body.get("stat") != "OK" or body.get("strDate") != start or body.get("endDate") != end
+            or not isinstance(fields, list) or fields[:7] != columns or not isinstance(rows, list) or not rows):
+        raise ValueError(f"Invalid TWSE distribution table for {year}")
+    kinds = {"息": "cash", "權": "rights", "權息": "mixed"}
+    result, seen = [], set()
+    for row in rows:
+        if not isinstance(row, list) or len(row) != len(fields) or not all(isinstance(x, str) for x in row[:7]):
+            raise ValueError("Malformed TWSE distribution row")
+        stamp, symbol, _, prior, reference, value, kind = row[:7]
+        match = re.fullmatch(r"([0-9]{3})年([0-9]{2})月([0-9]{2})日", stamp)
+        if not match or kind not in kinds or not re.fullmatch("[A-Za-z0-9]+", symbol):
+            raise ValueError("Unknown TWSE ex-date, symbol or distribution type")
+        roc, month, day = map(int, match.groups())
+        event = date(roc + 1911, month, day)
+        if event.year != year or event.isoformat() > END or (event, symbol) in seen:
+            raise ValueError(f"Duplicate or out-of-range distribution for {symbol} on {event}")
+        seen.add((event, symbol))
+        if not re.fullmatch("[1-9][0-9]{3}", symbol):
+            continue  # Same common-stock universe as the turnover ranking.
+        if not all(re.fullmatch(r"-?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]{1,6})?", x)
+                   for x in (prior, reference, value)):
+            raise ValueError(f"Missing distribution amount for {symbol} on {event}")
+        p, ref, delta = (Decimal(x.replace(",", "")) for x in (prior, reference, value))
+        # The reference is displayed to two decimals. A subscription can have a negative rights value.
+        if (min(p, ref) <= 0 or abs(p - ref - delta) > Decimal("0.01")
+                or (kind == "息" and not 0 < delta < p)):
+            raise ValueError(f"Inconsistent distribution for {symbol} on {event}")
+        result.append({"symbol": symbol, "ex_date": event.isoformat(), "kind": kinds[kind],
+                       "cash_per_share_twd": f"{delta:.6f}" if kind == "息" else ""})
+    if not result:
+        raise ValueError(f"No ordinary-share distributions for {year}")
+    return sorted(result, key=lambda r: (r["ex_date"], r["symbol"]))
 
 
 def price_rows(body: dict, symbol: str) -> list[dict]:
@@ -94,6 +143,8 @@ class PublicCache:
         if path.is_file():
             return parse(json.loads(path.read_bytes()))
         if not self.fetch:
+            if url == TWT49U:
+                raise FileNotFoundError(f"Missing {name}. Use scripts.audit_distributions --cache DIR --fetch.")
             raise FileNotFoundError(f"Missing {name}. Run python -m scripts.holdout_sources first.")
         self.folder.mkdir(parents=True, exist_ok=True)
         time.sleep(max(0, self._next - time.monotonic()))
@@ -119,6 +170,11 @@ class PublicCache:
         params = {"dataset": "TaiwanStockPrice", "data_id": symbol,
                   "start_date": START, "end_date": "2025-12-01"}
         return self._read(f"{symbol}.json", FINMIND, params, lambda data: price_rows(data, symbol))
+
+    def distributions(self, year: int) -> list[dict]:
+        start, end = distribution_dates(year)
+        params = {"startDate": start, "endDate": end, "response": "json"}
+        return self._read(f"TWT49U-{year}.json", TWT49U, params, lambda data: distribution_rows(data, year))
 
     def universes(self) -> dict[int, dict[str, float]]:
         result = {}

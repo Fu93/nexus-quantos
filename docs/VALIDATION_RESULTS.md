@@ -86,6 +86,36 @@ The rolling run had selected a three-ATR stop and a 20-session limit before 2025
 
 The protocol still uses unadjusted quotes. Two ATR gave a positive stop of NT$10.76, so the original fixed study still includes this delayed entry with mismatched units. This is a limitation of the original result. The day-order comparison expires the order on July 14. Neither calculation estimates split-adjusted performance.
 
+### Which positions crossed an ex-date?
+
+I checked the price-only result against [TWSE's ex-right and ex-dividend tables](https://www.twse.com.tw/zh/announcement/ex-right/twt49u.html). This check came after the original study. The rules, order dates, cash and returns above are unchanged. The [112 matches](holdout_distributions.csv) span 52 distinct stock and date pairs. The same event can affect several simulations.
+
+| Rule | Held at the previous close | Cash only | Rights or mixed | Entered on ex-date | Gross cash-only estimate, TWD |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fixed | 27 | 21 | 6 | 9 | 489,197.20 |
+| Double slippage | 27 | 20 | 7 | 10 | 458,457.75 |
+| Rolling fit | 34 | 29 | 5 | 5 | 769,613.51 |
+
+Each row combines eleven separately funded books. The last column multiplies each published cash-only rate by the shares that remained at the prior close, before any sale on the ex-date. For example, the fixed book bought 9,598 shares of `1303` and sold half before July 18, 2017. At NT$4.50 per share, only 4,799 shares count, giving NT$21,595.50. A purchase on the ex-date earns zero. Crediting the eight cash-only purchases on that date would have overstated this estimate by NT$255,186.60.
+
+The largest held gap warrants a closer look. The fixed book held 3,435 shares of `1773` on June 28, 2022. On June 29 the [official reference](https://www.twse.com.tw/rwd/zh/exRight/TWT49U?startDate=20220629&endDate=20220629&response=json) was NT$164, down from NT$208 after [a cash and stock distribution](https://news.cnyes.com/news/id/4891469). The NT$160.50 close was 22.84% below the old close and 2.13% below the new reference. The difference between the old close and the reference cannot be booked as cash. The exit on June 30 still uses the original unadjusted price history.
+
+These figures show the size of an omission. Adding the estimates to the reported returns would ignore payment dates, taxes, rounding, share issuance, changed stop levels and subsequent orders. Rights or mixed distributions have blank cash amounts. Splits such as `6919` are outside this check.
+
+The [annual coverage record](holdout_distributions.json) identifies 8,998 four-digit share records through November 28, 2025, including 1,126 on those years' rosters. Thirteen roster events have dates outside the index calendar. We kept those dates as published. None overlapped an order or holding. The hashes cover eligible codes, dates, event types and cash-only rates. The raw exchange files stay in the local cache.
+
+From the repository root, check the published events offline. The verifier recomputes quantities and estimated claims across all three rules. Completeness requires the source tables.
+
+```sh
+python -m scripts.audit_distributions
+```
+
+After installing the project, fetch the eleven public tables explicitly and compare all eligible records. Omit `--fetch` to use a populated directory offline. If a source has changed, add `--output ../new-comparison` to write a separate reconstruction to a new directory.
+
+```sh
+python -m scripts.audit_distributions --cache ../twse-ex-dates --fetch
+```
+
 ### What the inputs cannot establish
 
 - **Membership.** Each prior year-end's 100 highest-turnover eligible TWSE codes produced 379 distinct stocks. All 1,100 selection closes matched FinMind to the cent. Every selected stock had at least one eligible observation in its test year. One-day turnover selection can concentrate unusual events.
