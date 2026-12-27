@@ -62,7 +62,7 @@ quantos sync --type screen --codes 2317
 quantos scan --check --codes 2317
 ```
 
-Only the first command goes online. It requests the latest completed session, five calendar months of TAIEX and share prices, cumulative EPS, monthly revenue, five sessions of institutional trades and both exchanges’ attention and disposition notices. Run after 14:30 Taipei time and allow several minutes for OTC stocks. Exchanges can publish individual reports later. Each verified source is saved independently. If a step fails, use the printed retry command, then repeat `--check`. Neither command replaces the saved list.
+Only the first command goes online. It requests the latest completed session, five calendar months of TAIEX and share prices, cumulative EPS, three months of revenue, five sessions of institutional trades and both exchanges’ attention and disposition notices. Run after 14:30 Taipei time and allow several minutes for OTC stocks. Exchanges can publish individual reports later. Each verified source is saved independently. If a step fails, use the printed retry command, then repeat `--check`. Neither command replaces the saved list.
 
 **Read the checklist** on the Overview page under **Check data before screening** or in the shell. Both show the same nine checks.
 
@@ -80,6 +80,14 @@ quantos serve --offline
 ```
 
 If the server is already running, skip the last command. Open [scan results](http://127.0.0.1:8501/decision?summary=1&lang=en) for stage counts and exclusions. Open the [decision report](http://127.0.0.1:8501/decision?lang=en) for retained symbols with matching chart data. A high research score can coexist with a 0% allocation. The screen never submits an order.
+
+### Check monthly revenue
+
+`quantos sync --type revenue` imports the latest OpenAPI reports. Use `quantos sync --type revenue --months 3` to fetch dated [MOPS T21](https://mops.twse.com.tw/) CSVs for both markets. The screen uses this second form. Up to 24 months are available. Add `--date 2026-12-24` to evaluate the filing calendar at an earlier close. A report for November is eligible from December 10 under the cutoff model. The archive can include later revisions.
+
+Each row is checked against its reporting period and comparison amounts before the batch is written. MOPS publishes NT$ thousands. The revenue panel (`2317 REV`) shows NT$ millions. A zero comparison amount leaves the growth rate empty. Negative bases use the absolute value of the earlier amount.
+
+The screen can score the latest year-over-year change on its own. The decision card’s revenue score also requires the previous month’s annual growth and the latest monthly change. Check the dates in the panel if the two coverage figures differ. The score is descriptive and depends on the available history.
 
 ### Test a wheel from a clean source checkout
 

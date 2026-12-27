@@ -134,7 +134,8 @@ def service(ready, monkeypatch):
     service = SimpleNamespace(
         calls=calls, sync_daily_quotes=quotes, sync_institutional_chips=flows,
         sync_official_eps=lambda: dict(valid, latest_period="2026Q3"),
-        sync_monthly_revenue=lambda: dict(valid, latest_ym="2026-11"),
+        sync_revenue_history=lambda day, months, **kw: dict(valid, latest_ym="2026-11") if (
+            day == DAY and months == 3 and kw.get("progress")) else pytest.fail("incorrect history request"),
     )
     monkeypatch.setattr(sync, "MarketDataSync", lambda: service)
     monkeypatch.setattr(inputs.guard, "sync_regulatory_status", lambda: calls.append("regulatory") or 0)
@@ -164,7 +165,7 @@ def test_incomplete_preparation_never_claims_success_or_replaces_a_selection(
     if problem == "eps":
         service.sync_official_eps = lambda: dict(twse_count=1, tpex_count=1, total_updated=2, json_merged=False)
     if problem == "revenue":
-        service.sync_monthly_revenue = lambda: {}
+        service.sync_revenue_history = lambda *a, **kw: {}
     if problem == "flow":
         service.sync_institutional_chips = lambda d: dict(twse_count=1, tpex_count=1, total_updated=2, trade_date=DAY)
     if problem == "session":

@@ -576,8 +576,8 @@ def cmd_darkhorse(args):
 def cmd_sync(args):
     """全市場數據官方 Bulk 自動補檔 (MI_INDEX / T86 / 月營收)"""
     months = getattr(args, "months", None)
-    if months is not None and args.type not in ("history", "index"):
-        print("--months 只適用於個股 history 和加權指數 index。", file=sys.stderr)
+    if months is not None and args.type not in ("history", "index", "revenue"):
+        print("--months 只適用於個股 history、加權指數 index 和月營收 revenue。", file=sys.stderr)
         raise SystemExit(2)
     if args.type == "screen":
         if args.date or args.limit is not None or not args.codes:
@@ -683,7 +683,19 @@ def cmd_sync(args):
         print("僅使用達生效日的看板價格。轉換、贖回與停止交易期間仍須查閱發行公告。")
         return
     from core.market_data_sync import MarketDataSync, dividend_error, source_error
-    if args.type in ("revenue", "eps", "dividend") and args.date:
+    if args.type == "revenue" and months is not None:
+        from core.exchange_quotes import quote_day
+        from core.revenue_archive import MAX_MONTHS
+        if (getattr(args, "codes", None) is not None or getattr(args, "limit", None) is not None
+                or type(months) is not int or not 1 <= months <= MAX_MONTHS):
+            print(f"月營收按兩市場整批核對，請指定 --months 1 至 {MAX_MONTHS}。", file=sys.stderr)
+            raise SystemExit(2)
+        try:
+            through = quote_day(args.date)
+        except ValueError as exc:
+            print(f"請指定已收盤的交易日。{exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
+    elif args.type in ("revenue", "eps", "dividend") and args.date:
         print("申報與股利來源只提供目前可下載的資料，不能指定歷史基準日。", file=sys.stderr)
         raise SystemExit(2)
 
@@ -753,9 +765,14 @@ def cmd_sync(args):
         except Exception as exc:
             _fail(f"  [失敗] 法人日報核對或寫入失敗，保留既有紀錄。{exc}")
     if args.type in ("all", "revenue"):
-        print("▶ 正在執行全市場最新官方公開申報月營收同步 (TWSE t187ap05_L + TPEx mopsfin)...")
         try:
-            _filings(syncer.sync_monthly_revenue(), "latest_ym")
+            if months is not None:
+                print(f"核對 {through} 前已到申報期限的 {months} 個月。歷史檔可能含事後修訂。")
+                report = syncer.sync_revenue_history(through, months, progress=lambda line: print(line, flush=True))
+            else:
+                print("下載兩市場最新月營收申報（TWSE 與 TPEx OpenAPI）")
+                report = syncer.sync_monthly_revenue()
+            _filings(report, "latest_ym")
         except Exception as exc:
             _fail(f"  [失敗] 月營收同步失敗。{exc}")
     if args.type in ("all", "margin"):
@@ -1890,7 +1907,7 @@ def main():
     p_sync.add_argument("--type", choices=["all", "calendar", "quote", "history", "screen", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
     p_sync.add_argument("--date", type=str, help="指定補檔日期 (YYYY-MM-DD)")
     p_sync.add_argument("--codes", type=str, help="指定補檔股票代碼 (逗號分隔)。screen 會下載最近收盤日所需的公開選股資料。")
-    p_sync.add_argument("--months", type=int, help="個股 history 為 1 至 14 個月（預設 3），指數 index 為 1 至 60 個月（預設 14）。含指定日期當月。")
+    p_sync.add_argument("--months", type=int, help="個股 history 為 1 至 14 個月（預設 3），指數 index 為 1 至 60 個月（預設 14）。月營收 revenue 指定 1 至 24 個月時依申報期限核對兩市場歷史檔。")
     p_sync.add_argument("--limit", type=int, default=None, help="指定股利補檔數量上限")
 
     # watch

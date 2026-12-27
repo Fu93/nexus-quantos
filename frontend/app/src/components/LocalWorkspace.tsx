@@ -149,7 +149,7 @@ function ScreenCheck({ initial }: { initial: string }) {
         ))}
         <p>{t('這裡只核對資料是否齊全。即使全部通過，策略仍可能暫停新增模擬部位。', 'These checks cover data availability. The strategy may still pause new paper positions.')}</p>
         {!row.complete && <>
-          <p>{t('另開命令列執行。這會連網下載最近五個月的日線、收盤行情、申報、法人日報和法規清單，上櫃日線可能需數分鐘。完成後請再按一次檢查。', 'Run in another shell. This downloads five months of prices, closing quotes, filings, institutional reports and exchange notices. OTC stocks can take several minutes. Check again when finished.')}</p>
+          <p>{t('另開命令列執行。這會連網下載最近五個月的日線、收盤行情、EPS、三個月營收、法人日報和法規清單，上櫃日線可能需數分鐘。完成後請再按一次檢查。', 'Run in another shell. This downloads five months of prices, closing quotes, EPS, three months of revenue, institutional reports and exchange notices. OTC stocks can take several minutes. Check again when finished.')}</p>
           <Command command={`quantos sync --type screen --codes ${row.code}`} />
         </>}
         {row.ready && <>

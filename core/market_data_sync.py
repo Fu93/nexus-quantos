@@ -888,7 +888,13 @@ class MarketDataSync:
         落庫 monthly_revenue 表, 並合併進 data/revenue_monthly.json
         (core/data_provider.get_financials 的實際消費檔)。
         """
-        rows, twse_n, tpex_n = self._fetch_revenue_rows()
+        return self._write_revenue(*self._fetch_revenue_rows())
+
+    def sync_revenue_history(self, through: str, months: int, *, progress=None):
+        from core.revenue_archive import fetch_months
+        return self._write_revenue(*fetch_months(through, months, progress=progress))
+
+    def _write_revenue(self, rows, twse_n, tpex_n):
         stats = {"twse_count": twse_n, "tpex_count": tpex_n,
                  "total_updated": 0, "latest_ym": ""}
         if not rows or not twse_n or not tpex_n:

@@ -152,7 +152,8 @@ class RevenueEngine:
         """Monthly NT$ millions, including partial histories when that is all we have."""
         clean = str(code).strip().upper().removesuffix(".TWO").removesuffix(".TW")
         local = local_history(clean, self.data_dir)
-        if local or FROZEN_DEMO or not re.fullmatch(r"[0-9]{4,6}[A-Z]?", clean):
+        if (local or FROZEN_DEMO or os.environ.get("QUANTOS_OFFLINE") == "1"
+                or not re.fullmatch(r"[0-9]{4,6}[A-Z]?", clean)):
             return local
 
         records = []

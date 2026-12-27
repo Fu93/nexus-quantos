@@ -129,15 +129,15 @@ def prepare(codes, output=print):
         failed.append(label)
         output(f"  {label}核對失敗。可單獨接續 quantos sync --type {source}")
 
-    output("[3/6] 兩市場月營收")
+    output("[3/6] 兩市場三個月營收（依申報期限，可能含後續修訂）")
     try:
-        revenue = service.sync_monthly_revenue()
+        revenue = service.sync_revenue_history(day, 3, progress=output)
         if source_error(revenue):
-            incomplete("月營收", "revenue")
+            incomplete("月營收", "revenue --months 3")
         else:
             output(f"  最新申報月 {revenue['latest_ym']} · {revenue['total_updated']:,} 筆")
     except errors:
-        incomplete("月營收", "revenue")
+        incomplete("月營收", "revenue --months 3")
     output("[4/6] 最近五個交易日的三大法人買賣超")
     for session in days:
         output(f"  {session}")

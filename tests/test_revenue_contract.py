@@ -176,6 +176,7 @@ def test_flat_history_has_no_standardized_move_or_synthetic_cost_data(data):
 
 
 def test_provider_fallback_validates_month_code_and_units(data, monkeypatch):
+    monkeypatch.delenv("QUANTOS_OFFLINE", raising=False)
     monkeypatch.setattr(revenue_engine, "FROZEN_DEMO", False)
     monkeypatch.setattr(RevenueEngine, "_get_token", lambda self: "")
     payload = {"msg": "success", "data": [
