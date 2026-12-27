@@ -87,11 +87,15 @@ def test_selected_cache_cannot_replace_an_observed_traded_close(observed_market,
             return io.BytesIO(b'[{"SecuritiesCompanyCode":"6789","TradingShares":"1","Close":"NaN"}]')
         return io.BytesIO(b"header\n1,2330,TSMC,17854161,1,,,,2195,70\n2,2382,NA,0,0,,,,100,0\n")
 
+    # The test exercises online precedence with mocked HTTP only.
+    monkeypatch.setenv("QUANTOS_OFFLINE", "0")
     monkeypatch.setattr("urllib.request.urlopen", quote_response)
     selected = InstitutionalFunnelScreener(str(tmp_path)).tier1_full_market_universe()
     assert list(selected) == ["2330"]
     assert selected["2330"].close == 2195
     assert selected["2330"].tier_tag == "T1"
+    assert selected["2330"].change_pct == 3.29
+    assert selected["2330"].data_date == ""
     assert_released(opened)
 
 

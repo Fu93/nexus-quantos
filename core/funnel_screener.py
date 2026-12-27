@@ -1,62 +1,89 @@
-# -*- coding: utf-8 -*-
-"""
-core/funnel_screener.py
-機構級全市場漏斗式篩選引擎 (Institutional Funnel Screener)
+"""Screen ordinary TW shares with dated inputs and explicit exclusions.
 
-理念: 
-拒絕人為憑空預設 50 或 100 檔股票池。
-從全台股上市櫃 1,927 檔普通股出發，經由客觀的四階段量化漏斗層層過濾：
-  Tier 1: 全市場海選 (1,927 檔上市櫃公司，全景官方即時快照，<2s)
-  Tier 2: 流動性與償債能力硬性濾網 (收斂至 350~500 檔機構級安全投資池)
-  Tier 3: 核心 Alpha 動能與量價觸發 (精鍊至 30~50 檔爆發動能候選)
-  Tier 4: UnifiedAssetEngine 深度微觀鑽探 (收斂至 3~8 檔具備高 RR 與明確進場區之最終名單)
+A missing mandatory input cannot qualify a security. Optional factors only
+add points when observed. All price, filing and investor windows end on the
+same completed exchange session, including when replaying a frozen snapshot.
 """
 
-import os
-import sys
-import time
-import json
 import csv
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from datetime import date
 import io
+import json
 import logging
 import math
-import ssl
+import os
+from pathlib import Path
+import re
+import sqlite3
+import time
+from typing import Any, Dict, List, Optional, Tuple
 import urllib.request
-from typing import Dict, Any, List, Optional, Tuple
-from dataclasses import dataclass, field
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
-if sys.platform == "win32":
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-        sys.stderr.reconfigure(encoding="utf-8")
-    except Exception:
-        pass  # stdout reconfigure 非關鍵 (僅 Windows 終端編碼)
-
-from .signals import DecisionCard, MarketType, MarketRegime, SignalDirection
-from .unified_engine import UnifiedAssetEngine
-from .macro_params import RISK_FREE_RATE
+from core.data_router import DataRouter, DataSanitizer, _offline
 from core.db_helper import db_session
+from core.decision_policy import last_closed_session
+from core.institutional_flows import five_day_totals
+from core.macro_params import RISK_FREE_RATE
+from core.paths import DATA_DIR, FROZEN_DEMO
+from core.pit_engine import PointInTimeCalendar
+from core.revenue_history import finite, normalize_series, prior_month, report_date
+from core.signals import DecisionCard, MarketType
+from core.trading_calendar import is_trading_day, previous_trading_day
+from core.unified_engine import UnifiedAssetEngine
 
-# 2026-10-18 (静默失敗可観測化): 模組層 logger；既有函数内的 core.logger 匯入不受影響。
 logger = logging.getLogger(__name__)
 
 
-def _traded_close(close: float, shares: float) -> bool:
-    """A missing close or an empty session cannot establish a quote."""
-    return (math.isfinite(close) and close > 0 and math.isfinite(shares)
-            and shares > 0 and shares.is_integer() and math.isfinite(close * shares))
+def ordinary_share(code):
+    # ETFs, warrants, subscription rights and depositary receipts need different filters.
+    return isinstance(code, str) and bool(re.fullmatch(r"[1-8][0-9]{3}", code))
+
+
+def _traded_close(close, shares):
+    return (type(close) in (int, float) and 0 < close <= 1e9
+            and type(shares) in (int, float) and 0 < shares < 2**53 and int(shares) == shares)
+
+
+def _number(value):
+    if isinstance(value, str):
+        value = value.strip().replace("−", "-")
+        if "," in value and not re.fullmatch(r"[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?", value):
+            return None
+        value = value.replace(",", "")
+    return finite(value)
+
+
+def _load_map(path):
+    if path.is_file():
+        try:
+            value = json.loads(path.read_text(encoding="utf-8-sig"))
+            if isinstance(value, dict):
+                return value
+        except (ValueError, OSError) as exc:
+            logger.warning("無法讀取 %s • %s", path.name, exc)
+    return {}
+
+
+def _dates_ending(day, size):
+    tail = [date.fromisoformat(day)]
+    if not is_trading_day(tail[0]):
+        raise ValueError("非交易日")
+    while len(tail) < size:
+        tail.append(previous_trading_day(tail[-1]))
+    return [d.isoformat() for d in reversed(tail)]
 
 
 @dataclass
 class FunnelCandidate:
     code: str
     name: str
-    board: str                     # '.TW' or '.TWO'
+    board: str
     close: float
-    change_pct: float
-    shares: float                  # 成交股數
-    trade_value: float             # 成交金額 (TWD)
+    change_pct: Optional[float]
+    shares: float
+    trade_value: Optional[float]
     eps_latest: Optional[float] = None
     pe: Optional[float] = None
     ma20: Optional[float] = None
@@ -69,425 +96,410 @@ class FunnelCandidate:
     tier_tag: str = "T1"
     rejection_reason: str = ""
     decision_card: Optional[DecisionCard] = None
-    data_date: str = ""                # 該檔 K 線最新交易日 (資料新鮮度標註, 如 "2026-09-18")
-    track_type: str = "ACTIVE"         # "ACTIVE" (主攻核心)、"DEFENSIVE" (逢低防禦) 或 "LOWBASE" (低基期反轉觀察)
-    portfolio_weight_pct: Optional[float] = None # Black-Litterman 最優配置權重百分比
+    data_date: str = ""
+    track_type: str = "ACTIVE"
+    portfolio_weight_pct: Optional[float] = None
+    trade_value_basis: str = "exchange"
+    volume_verified: bool = True
+    eps_period: str = ""
+    eps_basis: str = ""
+    revenue_month: str = ""
+    measured_points: int = 0
+    returns: dict = field(default_factory=dict, repr=False)
+
+    def reject(self, reason):
+        self.rejection_reason = reason
+
 
 class InstitutionalFunnelScreener:
-    def __init__(
-        self,
-        data_dir: Optional[str] = None,
-        min_price: float = 15.0,
-        min_shares: float = 500_000,        # 500 張
-        min_trade_value: float = 30_000_000 # 3000 萬 TWD
-    ):
-        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        self.data_dir = data_dir or os.path.join(base_dir, "data")
-        self.min_price = min_price
-        self.min_shares = min_shares
-        self.min_trade_value = min_trade_value
+    def __init__(self, data_dir: Optional[str] = None, min_price: float = 15.0,
+                 min_shares: float = 500_000, min_trade_value: float = 30_000_000):
+        if any(type(v) not in (float, int) or not math.isfinite(v) or v <= 0
+               for v in (min_price, min_shares, min_trade_value)):
+            raise ValueError("價格、股數、成交額下限必須為正數")
+        self.root = Path(data_dir or DATA_DIR).resolve()
+        self.data_dir = str(self.root)
+        self.database = self.root / "institutional.db"
+        self.min_price, self.min_shares, self.min_trade_value = min_price, min_shares, min_trade_value
+        self.name_map = _load_map(self.root / "name_map.json")
+        self.eps_data = _load_map(self.root / "eps_monthly.json")
+        self.rev_data = _load_map(self.root / "revenue_monthly.json")
+        self.session = report_date(self.root, last_closed_session())
+        self.exclusions = {}
+        self.warnings = []
+        self.disputed = set()
 
-        self.name_map_path = os.path.join(self.data_dir, "name_map.json")
-        self.eps_path = os.path.join(self.data_dir, "eps_monthly.json")
-        self.revenue_path = os.path.join(self.data_dir, "revenue_monthly.json")
-        self.market_db_path = os.path.join(self.data_dir, "market_data.db")
-        
-        # 載入名稱對照表
-        self.name_map = {}
-        if os.path.exists(self.name_map_path):
+    def _warn(self, message):
+        self.warnings.append(message)
+        logger.warning("%s", message)
+
+    def _direct_quotes(self, board):
+        if board == ".TW":
+            url = "https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY_ALL?response=open_data"
+        else:
+            url = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes"
+        request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(request, timeout=12) as res:
+            body = res.read().decode("utf-8-sig")
+        if board == ".TW":
+            rows = csv.reader(io.StringIO(body))
+            next(rows, None)
+            for row in rows:
+                if len(row) >= 10:
+                    yield (*row[:5], row[8], row[9])
+        else:
+            for record in json.loads(body):
+                if isinstance(record, dict):
+                    yield tuple(record.get(key) for key in (
+                        "Date", "SecuritiesCompanyCode", "CompanyName", "TradingShares",
+                        "TransactionAmount", "Close", "Change",
+                    ))
+
+    def _online(self):
+        if _offline():
+            return {}
+        stocks, conflicts = {}, set()
+        for board in (".TW", ".TWO"):
             try:
-                with open(self.name_map_path, "r", encoding="utf-8") as f:
-                    self.name_map = json.load(f)
-            except (OSError, ValueError) as e:
-                print(f"[WARN] 名稱對照表載入失敗: {e}")
-
-        # 載入 EPS 歷史資料 (1,800+ 檔)
-        self.eps_data = {}
-        if os.path.exists(self.eps_path):
-            try:
-                with open(self.eps_path, "r", encoding="utf-8") as f:
-                    self.eps_data = json.load(f)
-            except (OSError, ValueError) as e:
-                print(f"[WARN] EPS 資料載入失敗: {e}")
-
-        # 載入營收資料
-        self.rev_data = {}
-        if os.path.exists(self.revenue_path):
-            try:
-                with open(self.revenue_path, "r", encoding="utf-8") as f:
-                    self.rev_data = json.load(f)
-            except (OSError, ValueError) as e:
-                print(f"[WARN] 營收資料載入失敗: {e}")
-
-    # ==========================================
-    # Tier 1: 全市場海選 (1,900+ 檔上市櫃)
-    # ==========================================
-    def tier1_full_market_universe(self) -> Dict[str, FunnelCandidate]:
-        """
-        雙官方 open data 接口並行高速快照，2 秒內獲取全台股即時量價
-        """
-        stocks: Dict[str, FunnelCandidate] = {}
-        t0 = time.time()
-        ctx = ssl.create_default_context()
-
-        # 1. 證交所 (TWSE) 上市全市場 open_data 快照
-        try:
-            url_twse = "https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY_ALL?response=open_data"
-            req = urllib.request.Request(url_twse, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
-            # 2026-09-29: with 包裹, 例外路徑不洩漏 socket
-            with urllib.request.urlopen(req, timeout=15) as _resp:
-                raw_twse = _resp.read().decode('utf-8-sig', errors='ignore')
-            reader = csv.reader(io.StringIO(raw_twse))
-            rows = list(reader)
-            for r in rows[1:]:
-                if len(r) >= 10:
-                    code = str(r[1]).strip().strip('=').strip('"')
-                    name = str(r[2]).strip().strip('"')
-                    # 嚴格只保留 4 位數純普通股代碼
-                    if len(code) == 4 and code.isdigit() and not code.startswith(('0', '9')):
-                        try: shares = float(r[3].replace(',', ''))
-                        except (ValueError, TypeError, AttributeError): shares = 0.0
-                        try: tv = float(r[4].replace(',', ''))
-                        except (ValueError, TypeError, AttributeError): tv = 0.0
-                        try: cp = float(r[8].replace(',', ''))
-                        except (ValueError, TypeError, AttributeError): cp = 0.0
-                        if not _traded_close(cp, shares):
-                            continue
-                        try: chg = float(r[9].replace(',', ''))
-                        except (ValueError, TypeError, AttributeError): chg = 0.0
-                        
-                        stocks[code] = FunnelCandidate(
-                            code=code,
-                            name=name or self.name_map.get(code, {}).get('name', code),
-                            board=".TW",
-                            close=cp,
-                            change_pct=round(chg / cp * 100.0, 2) if cp > 0 and chg != 0 else 0.0,
-                            shares=shares,
-                            trade_value=tv,
-                            tier_tag="T1"
-                        )
-        except Exception as e:
-            print(f"TWSE 全市場快照失敗: {e}")
-
-        # 2. 櫃買中心 (TPEx) 上櫃全市場 OpenAPI 快照
-        try:
-            url_tpex = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes"
-            req_tp = urllib.request.Request(url_tpex, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
-            # 2026-09-29: with 包裹, 例外路徑不洩漏 socket
-            with urllib.request.urlopen(req_tp, timeout=15, context=ctx) as res:
-                tp_data = json.load(res)
-            for r in tp_data:
-                code = str(r.get('SecuritiesCompanyCode', '')).strip()
-                name = str(r.get('CompanyName', '')).strip()
-                if len(code) == 4 and code.isdigit() and not code.startswith(('0', '9')):
-                    # 2026-09-30: 裸 except 會連 KeyboardInterrupt 一起吞掉 ——
-                    #   排程被 Ctrl-C 時會把半套資料寫進去並續跑。
-                    #   這裡只需要擋「字串轉數值失敗」。
-                    try: shares = float(str(r.get('TradingShares', '0')).replace(',', ''))
-                    except (TypeError, ValueError): shares = 0.0
-                    try: tv = float(str(r.get('TransactionAmount', '0')).replace(',', ''))
-                    except (TypeError, ValueError): tv = 0.0
-                    try: cp = float(str(r.get('Close', '0')).replace(',', ''))
-                    except (TypeError, ValueError): cp = 0.0
-                    if not _traded_close(cp, shares):
-                        continue
-                    try: chg = float(str(r.get('Change', '0')).replace(',', ''))
-                    except (TypeError, ValueError): chg = 0.0
-                    
-                    stocks[code] = FunnelCandidate(
-                        code=code,
-                        name=name or self.name_map.get(code, {}).get('name', code),
-                        board=".TWO",
-                        close=cp,
-                        change_pct=round(chg / cp * 100.0, 2) if cp > 0 and chg != 0 else 0.0,
-                        shares=shares,
-                        trade_value=tv,
-                        tier_tag="T1"
-                    )
-        except Exception as e:
-            print(f"TPEx 全市場快照失敗: {e}")
-
-        # 金融不變量 #5：若官方即時快照不可用，嘗試讀取本地 institutional.db 最新真實日線快照；
-        # 嚴禁偽造 100.0 元與 1 億元假成交數據！
-        if len(stocks) < 100:
-            from core.logger import logger
-            logger.warning("[FunnelScreener] 官方即時快照數據不足 (<100 檔)，嘗試回退讀取本地行情庫真實快照...")
-            try:
-                # A selected dataset must never fall back to another workspace.
-                inst_db = os.path.join(self.data_dir, "institutional.db")
-                if os.path.exists(inst_db):
-                    with db_session(inst_db, readonly=True) as conn:
-                        latest_row = conn.execute("SELECT MAX(date) FROM daily_quotes").fetchone()
-                        latest_date = latest_row[0] if latest_row else None
-                        if latest_date:
-                            cur = conn.execute(
-                                "SELECT code, close, volume FROM daily_quotes "
-                                "WHERE date = ? AND length(code) = 4 AND code NOT LIKE '0%'",
-                                (latest_date,)
-                            )
-                            for c, cp, vol in cur.fetchall():
-                                clean_code = str(c).strip()
-                                if clean_code in stocks or not clean_code.isdigit() or clean_code.startswith("9"):
-                                    continue
-                                try:
-                                    close, shares = float(cp), float(vol)
-                                except (TypeError, ValueError, OverflowError):
-                                    continue
-                                if not _traded_close(close, shares):
-                                    continue
-                                meta = self.name_map.get(clean_code, {})
-                                stocks[clean_code] = FunnelCandidate(
-                                    code=clean_code,
-                                    name=meta.get('name', clean_code),
-                                    board=meta.get('board', '.TW'),
-                                    close=close,
-                                    change_pct=0.0,
-                                    shares=int(shares),
-                                    trade_value=close * shares,
-                                    tier_tag="T1_DB_REAL"
-                                )
-            except Exception as e:
-                logger.error(f"[FunnelScreener] 本地快照讀取失敗: {e}")
-
-        # 若依然不足 100 檔，嚴格遵守 Fail-Closed：拒絕偽造 100 元假股票，維持真實數據集
-        if len(stocks) < 100:
-            from core.logger import logger
-            logger.error(f"[FunnelScreener] 全市場快照僅 {len(stocks)} 檔，未達 100 檔最低安全門檻，實施 Fail-Closed 拒絕偽造假數據！")
-
-        elapsed = time.time() - t0
-        print(f"[Tier 1 全市場海選] 載入 {len(stocks)} 檔普通股 (耗時 {elapsed:.2f}s)")
+                raw = list(self._direct_quotes(board))
+            except (OSError, ValueError, TypeError, csv.Error) as exc:
+                self._warn(f"{board} 行情不可用 • {exc}")
+                continue
+            for day, symbol, name, quantity, amount, price, change in raw:
+                code = str(symbol).strip().removeprefix("=").strip('"')
+                close, shares = _number(price), _number(quantity)
+                if not ordinary_share(code) or not _traded_close(close, shares):
+                    continue
+                key = str(day).strip().replace("/", "").replace("-", "")
+                if re.fullmatch(r"[0-9]{7}", key):
+                    key = f"{int(key[:3])+1911}{key[3:]}"
+                try:
+                    observed = date.fromisoformat(key)
+                except ValueError:
+                    observed = None
+                if observed and (not is_trading_day(observed) or observed.isoformat() != self.session):
+                    continue
+                if code in stocks or code in conflicts:
+                    stocks.pop(code, None)
+                    conflicts.add(code)
+                    continue
+                delta, value = _number(change), _number(amount)
+                pct = None if delta is None or close <= delta else round(100 * delta / (close - delta), 2)
+                stocks[code] = FunnelCandidate(
+                    code, str(name or code).strip(), board, close, pct, shares,
+                    value if value is not None and value > 0 else None,
+                    data_date=observed.isoformat() if observed else "",
+                )
+        self.disputed = conflicts
+        if conflicts:
+            self._warn(f"行情代號重複，已排除 {len(conflicts)} 檔")
         return stocks
 
-    # ==========================================
-    # Tier 2: 流動性與償債能力硬性濾網 (收斂至 350~500 檔)
-    # ==========================================
+    def _local_quotes(self):
+        if not self.database.is_file():
+            return {}
+        with db_session(str(self.database), readonly=True) as db:
+            db.execute("BEGIN")
+            day = db.execute("SELECT MAX(date) FROM daily_quotes WHERE date<=?", (self.session,)).fetchone()[0]
+            if not day or not is_trading_day(date.fromisoformat(day)):
+                return {}
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            verified = False
+            if "daily_quote_sessions" in tables:
+                receipt = db.execute(
+                    "SELECT volume_unit, listed_count, otc_count FROM daily_quote_sessions WHERE date=?", (day,)
+                ).fetchone()
+                if receipt and receipt[0] == "shares" and all(type(n) is int and n > 0 for n in receipt[1:]):
+                    count = db.execute("SELECT COUNT(*) FROM daily_quotes WHERE date=?", (day,)).fetchone()[0]
+                    verified = sum(receipt[1:]) == count
+            if FROZEN_DEMO:
+                marker = _load_map(self.root / "DEMO_SNAPSHOT.json")
+                verified = marker.get("daily_quote_volume_unit") == "shares" and marker.get("as_of_date") == day
+            venues = {}
+            if "margin_daily" in tables:
+                columns = {col[1] for col in db.execute("PRAGMA table_info(margin_daily)")}
+                if {"stock_id", "market", "date"} <= columns:
+                    for code, market in db.execute("SELECT stock_id,market FROM margin_daily WHERE date=?", (day,)):
+                        if market in ("TWSE", "TPEX", "TPEx"):
+                            venues[code] = ".TW" if market == "TWSE" else ".TWO"
+            rows = db.execute(
+                "SELECT code,close,volume FROM daily_quotes WHERE date=? AND length(code)=4", (day,)
+            ).fetchall()
+        stocks, seen = {}, set()
+        folder = self.root / "tw_cache"
+        filenames = {p.name for p in folder.glob("*.json")} if folder.is_dir() else set()
+        for symbol, cp, vol in rows:
+            code = str(symbol).strip()
+            if not ordinary_share(code):
+                continue
+            if code in seen:
+                stocks.pop(code, None)
+                continue
+            seen.add(code)
+            close, shares = finite(cp), finite(vol)
+            if not _traded_close(close, shares):
+                continue
+            meta = self.name_map.get(code)
+            meta = meta if isinstance(meta, dict) else {}
+            boards = {b for b in (meta.get("board"), venues.get(code)) if b in (".TW", ".TWO")}
+            if not boards:
+                boards = {"." + ext for ext in ("TW", "TWO") if f"{code}_{ext}.json" in filenames}
+            stocks[code] = FunnelCandidate(
+                code, str(meta.get("name") or code), boards.pop() if len(boards) == 1 else "",
+                close, None, shares, close * shares, tier_tag="T1_DB_REAL", data_date=day,
+                trade_value_basis="close_x_shares", volume_verified=verified,
+            )
+        return stocks
+
+    def tier1_full_market_universe(self) -> Dict[str, FunnelCandidate]:
+        self.disputed.clear()
+        online = self._online()
+        try:
+            local = self._local_quotes()
+        except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
+            self._warn(f"本地行情不可用 • {exc}")
+            local = {}
+        # Do not mix earlier sessions into a current report. Undated observations
+        # are visible for diagnosis but can never pass the next stage.
+        if online:
+            local = {k: v for k, v in local.items() if v.data_date == self.session}
+        for code in local.keys() & online.keys():
+            left, right = local[code], online[code]
+            if left.volume_verified and right.data_date == self.session and (
+                (left.board and left.board != right.board) or not math.isclose(left.close, right.close, rel_tol=1e-7)
+                or left.shares != right.shares
+            ):
+                self.disputed.add(code)
+        stocks = {k: v for k, v in {**local, **online}.items() if k not in self.disputed}
+        self.exclusions.update({code: "同日報價或掛牌市場衝突" for code in self.disputed})
+        print(f"[1 行情] {self.session} • 可讀取 {len(stocks)} 檔普通股，"
+              f"當日有日期的報價 {sum(c.data_date == self.session for c in stocks.values())} 檔")
+        return stocks
+
+
+    def _reports(self, query, params):
+        if not self.database.is_file():
+            return []
+        try:
+            with db_session(str(self.database), readonly=True) as db:
+                return db.execute(query, params).fetchall()
+        except (OSError, sqlite3.Error) as exc:
+            logger.debug("本地財報不可用 • %s", exc)
+            return []
+
+    def _eps(self):
+        year, quarter = PointInTimeCalendar.get_available_quarter(self.session)
+        period = f"{year}Q{quarter}"
+        records = {}
+        for code, reports in self.eps_data.items():
+            for pair in reports if isinstance(reports, list) else []:
+                if isinstance(pair, list) and len(pair) == 2 and pair[0] == period:
+                    records[code] = (finite(pair[1]), "annualized")
+        # A reported fiscal YTD observation outranks a normalized estimate.
+        seen = set()
+        for code, ytd, annual in self._reports(
+            "SELECT code, eps, eps_annualized FROM eps_quarterly WHERE year=? AND season=?", (year, quarter)
+        ):
+            if code in seen:
+                records[code] = (None, "")
+                continue
+            seen.add(code)
+            records[code] = ((finite(ytd), "ytd") if ytd is not None else (finite(annual), "annualized"))
+        return period, records
+
     def tier2_liquidity_and_solvency_filter(self, universe: Dict[str, FunnelCandidate]) -> List[FunnelCandidate]:
-        passed: List[FunnelCandidate] = []
-        excluded_price = 0
-        excluded_liquidity = 0
-        excluded_eps = 0
-
+        """Positive EPS measures profitability, not solvency or a probability of profit."""
+        period, earnings = self._eps()
+        passed, unavailable = [], 0
         for code, item in universe.items():
-            # 1. 價格門檻
-            if item.close is None or item.close < self.min_price:
-                excluded_price += 1
+            item.rejection_reason = ""
+            item.eps_period = period
+            item.eps_latest, item.eps_basis = earnings.get(code, (None, ""))
+            if (code != item.code or not ordinary_share(code) or item.data_date != self.session
+                    or not _traded_close(item.close, item.shares)):
+                item.reject("缺少同日有效報價")
+            elif item.close < self.min_price:
+                item.reject("低於最低股價")
                 continue
-
-            # 2. 流動性門檻 (成交量 >= 500 張 或 成交額 >= 3,000 萬)
-            if item.shares < self.min_shares and item.trade_value < self.min_trade_value:
-                excluded_liquidity += 1
+            elif not item.volume_verified:
+                item.reject("成交股數單位未核實")
+            elif item.shares < self.min_shares and (
+                item.trade_value_basis != "exchange" or finite(item.trade_value) is None or item.trade_value <= 0
+            ):
+                item.reject("股數不足且缺少實際成交額")
+            elif item.shares < self.min_shares and item.trade_value < self.min_trade_value:
+                item.reject("流動性未達門檻")
                 continue
-
-            # 3. 基本面償債獲利能力檢驗 (EPS 濾網)
-            eps_record = self.eps_data.get(code)
-            if eps_record and isinstance(eps_record, list) and len(eps_record) > 0:
-                latest_eps = eps_record[-1][1] if isinstance(eps_record[-1], (list, tuple)) else eps_record[-1]
-                item.eps_latest = latest_eps
-                # 2026-09-29 修復(debug-deep8): None 值紀錄直接 TypeError → 整個漏斗崩潰,
-                #   再被 cmd_scan 的備援層洗成「改跑45檔舊版pipeline」靜默降級。缺值=無法
-                #   判定償債能力 → 與負值同樣排除(誠實), 不毒殺整輪掃描。
-                if latest_eps is None or latest_eps <= 0:
-                    excluded_eps += 1
-                    continue
+            elif item.eps_latest is None:
+                item.reject(f"缺少 {period} EPS")
+            elif item.eps_latest <= 0:
+                item.reject(f"{period} EPS 不為正")
+                continue
+            elif item.board not in (".TW", ".TWO"):
+                item.reject("上市櫃別不明")
             else:
-                item.eps_latest = None
-
-            item.tier_tag = "T2"
-            passed.append(item)
-
-        print(f"[Tier 2 流動性與體質過濾] 通過 {len(passed)} 檔 | "
-              f"排除: 股價<{self.min_price}元({excluded_price}) | "
-              f"流動性不足({excluded_liquidity}) | "
-              f"虧損股EPS≤0({excluded_eps})")
+                item.tier_tag = "T2"
+                passed.append(item)
+                continue
+            unavailable += 1
+        self.exclusions.update({k: v.rejection_reason for k, v in universe.items() if v.rejection_reason})
+        print(f"[2 價格、流動性與獲利] {period} EPS > 0 • 通過 {len(passed)} 檔，"
+              f"未達門檻 {len(universe)-len(passed)-unavailable} 檔，資料不足 {unavailable} 檔")
+        if universe and unavailable == len(universe):
+            reasons = list(dict.fromkeys(item.rejection_reason for item in universe.values()))
+            raise RuntimeError(f"DATA_UNAVAILABLE • {self.session} • {'、'.join(reasons)}")
         return passed
 
-    # ==========================================
-    # Tier 3: 核心 Alpha 動能與量價觸發 (精鍊至 30~50 檔)
-    # ==========================================
-    def tier3_alpha_momentum_trigger(
-        self,
-        candidates: List[FunnelCandidate],
-        target_count: int = 40,
-        max_workers: int = 12
-    ) -> List[FunnelCandidate]:
-        import tw_technical as ta
-        t0 = time.time()
+    def _revenues(self, candidates):
+        month = PointInTimeCalendar.get_available_revenue_month(self.session)
+        history = {}
+        for item in candidates:
+            records = []
+            for key in (item.code + item.board, item.code):
+                rows = self.rev_data.get(key)
+                if isinstance(rows, list):
+                    records.extend(rows)
+            history[item.code] = records
+        for code, ym, sales, yoy in self._reports(
+            "SELECT code,year_month,revenue,yoy_pct FROM monthly_revenue WHERE year_month IN (?,?)",
+            (prior_month(month, 12), month),
+        ):
+            if code in history:
+                history[code].append({"ym": ym, "revenue": sales, "yoy": yoy})
+        for item in candidates:
+            entries = normalize_series(history[item.code], self.session)
+            item.revenue_month = month
+            item.rev_yoy = entries[-1]["yoy"] if entries and entries[-1]["ym"] == month else None
 
-        # Step 3A: 雙軌早融合機制 (Momentum Track 80 檔 + Fundamental/Chip Track 40 檔)
-        # 查詢三大法人 5 日買賣超
-        inst_5d_map = {}
-        if os.path.exists(self.market_db_path):
+    def _bars(self, symbol):
+        if self.root == Path(DATA_DIR).resolve():
+            from pipelines.tw_technical import fetch_ohlcv
+            return fetch_ohlcv(symbol)
+        # Never fall through from a selected dataset to a different workspace.
+        from core.data_router import _route
+        code, board, _, _ = _route(symbol)
+        entry = DataRouter._read_cache(code, board, primary=True, directory=self.root / "tw_cache")
+        return DataSanitizer.sanitize_ohlcv(*DataRouter._bars(entry))
+
+    def _index_change(self, dates):
+        try:
+            observed, _, _, _, closes, _ = self._bars("^TWII")
+            if (list(observed[-6:]) == dates and len(observed) == len(closes)
+                    and all(finite(c) is not None and c > 0 for c in closes[-6:])):
+                return 100 * (closes[-1] / closes[-6] - 1)
+        except (RuntimeError, OSError, LookupError, TypeError, ValueError, ArithmeticError) as exc:
+            logger.debug("大盤行情不足 • %s", exc)
+        self._warn("大盤缺少相同的六個收盤日，五日超額報酬不計分")
+        return None
+
+    def _score_history(self, item, expected, benchmark):
+        """Check sixty sessions, then retain dated prices for portfolio risk."""
+        dates, op, high, low, closes, volumes = self._bars(item.code + item.board)
+        if (list(dates[-60:]) != expected
+                or any(len(col) != len(dates) for col in (op, high, low, closes, volumes))):
+            raise ValueError("缺少連續 60 個交易日的行情")
+        for opening, h, low_price, price, volume in zip(
+            op[-60:], high[-60:], low[-60:], closes[-60:], volumes[-60:], strict=True,
+        ):
+            if (not all(type(x) in (int, float) and math.isfinite(x) for x in (opening, h, low_price, price, volume))
+                    or not 0 < low_price <= min(opening, price) <= max(opening, price) <= h
+                    or not _traded_close(price, volume)):
+                raise ValueError("日線量價無效")
+        if item.data_date != expected[-1] or not math.isclose(item.close, closes[-1], rel_tol=1e-7):
+            raise ValueError("日線收盤與行情快照不同")
+        # Some providers report regular-session volume only. Compare five
+        # same-provider sessions and never divide a snapshot by a provider mean.
+        item.ma20 = sum(closes[-20:]) / 20
+        item.ma60 = sum(closes[-60:]) / 60
+        item.vol_ratio_5d = volumes[-1] * 5 / sum(volumes[-6:-1])
+        ret = 100 * (closes[-1] / closes[-6] - 1)
+        item.rs_5d = ret - benchmark if benchmark is not None else None
+        item.returns = {dates[i]: closes[i] / closes[i-1] - 1 for i in range(-40, 0)}
+
+        # Scale the 110 possible points to 100. Unknown inputs cannot improve the score.
+        trend = (15 + 15 * (item.ma20 >= item.ma60)) if item.close >= item.ma20 else 0
+        volume = min(max((item.vol_ratio_5d - .8) * 15, 0), 25)
+        rs = min(max(item.rs_5d * 2, 0), 20) if item.rs_5d is not None else 0
+        sales, flow = item.rev_yoy, item.inst_5d_lots
+        growth = 0 if sales is None or sales <= 0 else 20 if sales >= 25 else 15 if sales >= 15 else 8
+        demand = 0 if flow is None or flow <= 0 else 15 if flow > 500 else 8
+        item.measured_points = 55 + 20 * (benchmark is not None) + 20 * (sales is not None) + 15 * (flow is not None)
+        item.alpha_score = round((trend + volume + rs + growth + demand) * 100 / 110, 1)
+        item.tier_tag = "T3"
+        return item
+
+    def tier3_alpha_momentum_trigger(self, candidates: List[FunnelCandidate],
+                                     target_count: int = 40, max_workers: int = 12) -> List[FunnelCandidate]:
+        try:
+            flows = five_day_totals(self.database, self.session)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            self._warn(f"法人資料不可用 • {exc}")
+            flows = {}
+        if not candidates:
+            return []
+        if type(target_count) is not int or target_count <= 0:
+            raise ValueError("候選數必須為正整數")
+        self._revenues(candidates)
+        for item in candidates:
+            item.inst_5d_lots = flows.get(item.code)
+            item.rejection_reason = ""
+            item.ma20 = item.ma60 = item.vol_ratio_5d = item.rs_5d = None
+            item.returns = {}
+            item.alpha_score = item.measured_points = 0
+        expected = _dates_ending(self.session, 60)
+        index_change = self._index_change(expected[-6:])
+
+        def evaluate(item):
             try:
-                with db_session(self.market_db_path, readonly=True) as con:
-                    cur = con.cursor()
-                    cur.execute("""
-                        SELECT code, SUM(foreign_net) / 1000.0, SUM(trust_net) / 1000.0, SUM(total_net) / 1000.0
-                        FROM institutional_daily
-                        -- 2026-09-18 修復: 原子查詢取「最新5000列」再 GROUP BY — 全局 LIMIT 會被高頻
-                        -- 股票灌滿窗口, 低頻股票近5日被截斷計不到, 且高頻者可累加遠超5日。
-                        -- 改為「最近5個交易日」精確窗口, 各檔一律取最近5天加總。
-                        WHERE trade_date IN (
-                            SELECT DISTINCT trade_date FROM institutional_daily ORDER BY trade_date DESC LIMIT 5
-                        )
-                        GROUP BY code
-                    """)
-                    for row in cur.fetchall():
-                        inst_5d_map[row[0]] = {
-                            "foreign": row[1] or 0.0,
-                            "trust": row[2] or 0.0,
-                            "total": row[3] or 0.0
-                        }
-            except Exception:
-                pass
+                if not ordinary_share(item.code) or item.board not in (".TW", ".TWO"):
+                    raise ValueError("代號或掛牌市場不明")
+                return self._score_history(item, expected, index_change)
+            except (OSError, RuntimeError, ValueError, LookupError, ArithmeticError, TypeError) as exc:
+                item.reject(f"量價證據不足 • {exc}")
+                return None
 
-        # 針對每隻股票前置填入營收 YoY 與法人買賣超
-        for c in candidates:
-            rev = self.rev_data.get(c.code)
-            if rev and isinstance(rev, list) and len(rev) > 0:
-                c.rev_yoy = rev[-1].get('yoy', 0.0) if isinstance(rev[-1], dict) else 0.0
-            else:
-                c.rev_yoy = 0.0
+        # The two shortlists bound provider calls. Retain complete coverage
+        # of a small requested universe, even if no change field was reported.
+        def turnover(c):
+            return c.trade_value / 1e8 if c.trade_value_basis == "exchange" and c.trade_value else 0
 
-            inst_info = inst_5d_map.get(c.code, {})
-            c.inst_5d_lots = inst_info.get("total", 0.0)
+        def momentum(c):
+            change = max(-5, min(10, c.change_pct)) * 4 if c.change_pct is not None else 0
+            return change + min(turnover(c), 25) + (15 if c.rev_yoy is not None and c.rev_yoy >= 15 else 0)
 
-        # 軌道 1: 短線突破動能軌道 (前 80 檔)
-        def momentum_score(c: FunnelCandidate) -> float:
-            score = 0.0
-            score += min(max(c.change_pct, -5.0), 10.0) * 4.0
-            score += min(c.trade_value / 1e8, 25.0)
-            if c.rev_yoy and c.rev_yoy >= 15.0: score += 15.0
-            elif c.rev_yoy and c.rev_yoy > 0.0: score += 5.0
-            return score
+        def fundamental(c):
+            return (min(max(c.rev_yoy or 0, 0), 100) / 2
+                    + min(max(c.inst_5d_lots or 0, 0) / 100, 30) + min(turnover(c), 20))
 
-        pool_momentum = sorted(candidates, key=momentum_score, reverse=True)[:80]
-
-        # 軌道 2: 業績與籌碼實證 Alpha 軌道 (前 40 檔，保障低基期好股不被排擠)
-        def fundamental_chip_score(c: FunnelCandidate) -> float:
-            score = 0.0
-            if c.rev_yoy:
-                score += min(max(c.rev_yoy, 0.0), 100.0) * 0.50
-            if c.inst_5d_lots:
-                score += min(max(c.inst_5d_lots, 0.0) / 100.0, 30.0)
-            score += min(c.trade_value / 1e8, 20.0)
-            return score
-
-        pool_fundamental = sorted(candidates, key=fundamental_chip_score, reverse=True)[:40]
-
-        # 雙軌合併去重，收斂出 100~120 檔評估池
-        eval_codes = set()
-        eval_pool = []
-        for c in pool_momentum + pool_fundamental:
-            if c.code not in eval_codes:
-                eval_codes.add(c.code)
-                eval_pool.append(c)
-
-        # Step 3B: 並行計算均線多頭、量增比與超額動能
-        def eval_single(item: FunnelCandidate) -> FunnelCandidate:
-            sym = item.code + item.board
-            try:
-                dates, o, h, l, c, v = ta.fetch_ohlcv(sym)
-                # 資料消毒: 剔除週末(六/日)與未來日期假K棒 — Yahoo 於週末常附一根未收盤 bar,
-                # 若不過濾會使 data_date 超前全市場(如 2026-09-20 週日)且污染 ma/close 計算
-                if dates:
-                    import datetime as _dt
-                    _keep = []
-                    for _i, _d in enumerate(dates):
-                        try:
-                            _p = _dt.date.fromisoformat(str(_d)[:10])
-                            _valid = _p.weekday() < 5 and _p <= _dt.date.today()
-                        except Exception:
-                            _valid = True
-                        if _valid:
-                            _keep.append(_i)
-                    if _keep and len(_keep) < len(dates):
-                        dates = [dates[_i] for _i in _keep]
-                        o = [o[_i] for _i in _keep]
-                        h = [h[_i] for _i in _keep]
-                        l = [l[_i] for _i in _keep]
-                        c = [c[_i] for _i in _keep]
-                        v = [v[_i] for _i in _keep]
-                if dates:
-                    item.data_date = str(dates[-1])[:10]   # 資料新鮮度標註 (消毒後之最新交易日)
-                c_clean = ta.clean(c)
-                v_clean = ta.clean(v)
-                if len(c_clean) >= 20:
-                    ma20 = ta.sma(c_clean, 20)[-1]
-                    ma60 = ta.sma(c_clean, 60)[-1] if len(c_clean) >= 60 else ma20
-                    item.ma20 = ma20
-                    item.ma60 = ma60
-                    
-                    v5_avg = sum(v_clean[-5:]) / 5.0 if len(v_clean) >= 5 and sum(v_clean[-5:]) > 0 else v_clean[-1]
-                    item.vol_ratio_5d = round(v_clean[-1] / v5_avg, 2) if v5_avg > 0 else 1.0
-
-                    ret_5d = (c_clean[-1] / c_clean[-6] - 1.0) * 100.0 if len(c_clean) > 5 and c_clean[-6] > 0 else 0.0
-                    item.rs_5d = round(ret_5d, 2)
-
-                    # Alpha 綜合評分模型 (納入營收與籌碼實證加權)
-                    ma_score = 0.0
-                    if c_clean[-1] >= ma20:
-                        ma_score += 15.0
-                        if ma20 >= ma60:
-                            ma_score += 15.0
-                    
-                    vr = item.vol_ratio_5d or 1.0
-                    vol_score = min(max((vr - 0.8) * 15.0, 0.0), 25.0)
-
-                    rs = item.rs_5d or 0.0
-                    rs_score = min(max(rs * 2.0, 0.0), 20.0)
-
-                    rev_score = 0.0
-                    if item.rev_yoy is not None:
-                        if item.rev_yoy >= 25.0: rev_score = 20.0
-                        elif item.rev_yoy >= 15.0: rev_score = 15.0
-                        elif item.rev_yoy > 0: rev_score = 8.0
-                    else:
-                        rev_score = 5.0
-
-                    inst_score = 0.0
-                    if (item.inst_5d_lots or 0.0) > 500: inst_score = 15.0
-                    elif (item.inst_5d_lots or 0.0) > 0: inst_score = 8.0
-
-                    item.alpha_score = round(ma_score + vol_score + rs_score + rev_score + inst_score, 1)
-                    item.tier_tag = "T3"
-            except Exception as e:
-                item.rejection_reason = f"技術計算異常: {e}"
-            return item
-
-        processed = []
-        evaluated = []   # 全部完成技術評估的候選 (含未過常規 gate 者，供低基期反轉側通道複用)
+        shortlist = sorted(candidates, key=lambda x: (-momentum(x), -x.shares, x.code))[:max(target_count, 80)]
+        shortlist += sorted(candidates, key=lambda x: (-fundamental(x), -x.shares, x.code))[:max(target_count, 40)]
+        pool = {x.code: x for x in shortlist}
+        if _offline():
+            # Disk lookups have no remote cost. Do not preselect away the
+            # only cached histories in a sparse or historical installation.
+            pool = {x.code: x for x in candidates}
+        else:
+            self.exclusions.update({x.code: "未進入量價評估名單" for x in candidates if x.code not in pool})
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = [executor.submit(eval_single, c) for c in eval_pool]
-            for fut in as_completed(futures):
-                res = fut.result()
-                evaluated.append(res)
-                if res.ma20 and res.close >= res.ma20 and res.alpha_score >= 40.0:
-                    processed.append(res)
-
-        processed.sort(key=lambda x: x.alpha_score, reverse=True)
-        finalists = processed[:target_count]
-
-        # 低基期反轉側通道 (bounded side-channel): 不拆現有 gate、不占常規名額，
-        # 僅讓「收盤在 MA20 下方但 Alpha 分與月營收 YoY 達標」的反轉候選
-        # 標記 LOWBASE 進入 Tier 4 深度鑽探 (上限 REVERSAL_CHANNEL_CAP 檔)。
+            evaluated = [x for x in executor.map(evaluate, pool.values()) if x is not None]
+        self.exclusions.update({c.code: c.rejection_reason for c in pool.values() if c.rejection_reason})
+        if not evaluated:
+            reason = next(iter(pool.values())).rejection_reason
+            raise RuntimeError(f"DATA_UNAVAILABLE • {self.session} 無法核對日線 • {reason}")
+        eligible = sorted((x for x in evaluated if x.close >= x.ma20 and x.alpha_score >= 40),
+                          key=lambda x: (-x.alpha_score, x.code))
         lowbase = self._select_lowbase_reversal(evaluated)
-        if lowbase:
-            finalists.extend(lowbase)
-
-        elapsed = time.time() - t0
-        extra_msg = f" ｜ 低基期反轉側通道: +{len(lowbase)} 檔 (LOWBASE)" if lowbase else ""
-        print(f"[Tier 3 核心 Alpha 觸發] 精鍊出 {len(finalists)} 檔動能候選 (耗時 {elapsed:.2f}s){extra_msg}")
+        finalists = eligible[:target_count] + lowbase
+        selected = {x.code for x in finalists}
+        for item in evaluated:
+            if item.code not in selected:
+                item.reject("量價分數、趨勢或排名未達門檻")
+                self.exclusions[item.code] = item.rejection_reason
+        print(f"[3 動能] 評估 {len(evaluated)}/{len(pool)} 檔 • 候選 {len(finalists)} 檔，"
+              f"含低基期觀察 {len(lowbase)} 檔")
         return finalists
 
-    # ==========================================
-    # 低基期反轉側通道 (Low-Base Reversal Side-Channel)
-    # ==========================================
-    # 實證依據: research/feature_predictive_power_audit_report.md —
-    # 「月營收 YoY ∩ 法人增持」為最強因子組合 (T+20 IC +0.089、月度前十分位 +3.1pp)，
-    # 而此類 edge 恰常出現在低基期反轉段。舊 Tier 3 硬性要求 close >= ma20，
-    # 會把這類候選在第二層全數丟掉。本通道以更高 Alpha 門檻補償趨勢劣勢，
-    # 並以環境變數提供總開關與數量上限，屬有界旁路而非閘門放寬。
-    LOWBASE_MIN_ALPHA = 50.0   # 反轉通道 Alpha 分門檻 (高於常規 gate 的 40 分)
+    LOWBASE_MIN_ALPHA = 50.0
 
     def _select_lowbase_reversal(self, evaluated: List[FunnelCandidate]) -> List[FunnelCandidate]:
         """從已評估候選中選出低基期反轉觀察名單 (就地標記 track_type/tier_tag)。
@@ -520,7 +532,7 @@ class InstitutionalFunnelScreener:
             item.track_type = "LOWBASE"
             item.tier_tag = "T3_LOWBASE"
             picked.append(item)
-        picked.sort(key=lambda x: x.alpha_score, reverse=True)
+        picked.sort(key=lambda x: (-x.alpha_score, x.code))
         return picked[:cap]
 
     # ==========================================
