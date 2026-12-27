@@ -1993,13 +1993,27 @@ def get_terminal_weekly_options_route(
 @router.get("/api/terminal/omni_war_room/{code}")
 def get_terminal_omni_war_room_route(
     code: str,
-    price: Optional[float] = None,
-    regime: Optional[str] = None
+    price: Annotated[Optional[float], Query(gt=0, le=1e9, allow_inf_nan=False)] = None,
+    regime: Optional[str] = None,
+    as_of_date: Optional[str] = None,
 ):
-    """[T-Terminal <OMNI-WAR-ROOM>] 全景情報神經網絡與動態體制感知總裁大腦作戰卡"""
+    """Inspect a dated daily close. Explicit price and regime scenarios are labelled."""
+    from core.market_time import market_today, parse_as_of_date
+    from core.omni_intelligence_brain import OmniIntelligenceCIOBrain
+
+    if as_of_date is not None:
+        try:
+            if parse_as_of_date(as_of_date) > market_today():
+                raise ValueError
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Expected a non-future date in YYYY-MM-DD format.") from None
+        if price is not None:
+            raise HTTPException(status_code=422, detail="A dated assessment uses the recorded close. Omit price.")
+    if regime is not None and regime not in OmniIntelligenceCIOBrain.REGIME_WEIGHT_MAP:
+        raise HTTPException(status_code=422, detail="Unknown market regime scenario.")
     try:
         res = TerminalChipService.get_omni_intelligence_profile(
-            code=code, current_price=price, market_regime=regime
+            code=code, current_price=price, market_regime=regime, as_of_date=as_of_date,
         )
         return JSONResponse(content=res)
     except Exception as e:

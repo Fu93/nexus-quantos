@@ -20,31 +20,15 @@ Nexus QuantOS — 中央全維情報特徵總線 (Omni-Feature Ingestion Bus)
 ========================================================================================
 """
 
-import os
-import sys
-import sqlite3
-import math
 import logging
-from pathlib import Path
-from datetime import datetime, date
+import math
+import re
 from typing import Dict, Any, List, Optional, Tuple
 
-ROOT_DIR = str(Path(__file__).resolve().parent.parent)
-if ROOT_DIR not in sys.path:
-    sys.path.insert(0, ROOT_DIR)
-
 from core.engine_health import EngineHealthTracker
-from core.market_time import market_today
-from core.db_helper import get_db_connection
-
-BASE_DIR = ROOT_DIR
-DATA_DIR = os.path.join(BASE_DIR, "data")
+from core.market_time import market_today, parse_as_of_date
 
 logger = logging.getLogger(__name__)
-
-
-class _PitSkip(Exception):
-    """內部控制流：歷史 as_of 下跳過 latest-only 引擎，不記為引擎失敗。"""
 
 
 class OmniFeatureBus:
@@ -55,7 +39,8 @@ class OmniFeatureBus:
     def __init__(self, health_tracker: Optional[EngineHealthTracker] = None):
         # 覆蓋 22 個真實底層量化引擎
         self.health = health_tracker or EngineHealthTracker(total_engines=22)
-        self.inst_db_path = os.path.join(DATA_DIR, "institutional.db")
+        from core.paths import DATA_DIR
+        self.inst_db_path = str(DATA_DIR / "institutional.db")
 
     def harvest_symbol_features(
         self,
@@ -66,17 +51,14 @@ class OmniFeatureBus:
         """
         為單一標的真實調用 22 個底層量化引擎，採集 6 大維度全景特徵。
         """
-        clean_code = str(symbol).replace(".TW", "").replace(".TWO", "").strip()
+        if not isinstance(symbol, str) or not re.fullmatch(r"[0-9]{4,6}[A-Z]?(?:\.TWO?)?", symbol.strip().upper()):
+            raise ValueError("INVALID_TW_SYMBOL")
+        ticker = symbol.strip().upper()
+        clean_code = ticker.partition(".")[0]
         features: Dict[str, Any] = {}
         failed_engines: List[str] = []
-
-        # 2026-10-17 (P0 / AUDIT B-02): as_of_date 必須是真正的 PIT 截點，不再只是標籤。
-        pit_date: Optional[date] = None
-        if as_of_date is not None and str(as_of_date).strip():
-            try:
-                pit_date = datetime.strptime(str(as_of_date).strip()[:10], "%Y-%m-%d").date()
-            except ValueError as exc:
-                raise ValueError(f"INVALID_AS_OF_DATE: {as_of_date!r}") from exc
+        local_health = EngineHealthTracker(total_engines=22)
+        pit_date = parse_as_of_date(as_of_date) if as_of_date is not None else None
         pit_excluded: Dict[str, str] = {}
         pit_historical = pit_date is not None and pit_date < market_today()
 
@@ -86,13 +68,13 @@ class OmniFeatureBus:
                 return False
             pit_excluded[engine_name] = (
                 f"PIT_HISTORICAL_AS_OF: {engine_name} 僅提供最新快照/DB，"
-                f"無法保證資料日期 <= {pit_date.isoformat()}"
+                f"無法保證資料日期 <= {session}"
             )
             return True
 
         def _health_snapshot() -> Dict[str, Any]:
             """PIT 排除的引擎不應計入健康度分母，否則歷史模式會被誤判為引擎不健康。"""
-            snap = self.health.to_dict()
+            snap = local_health.to_dict()
             if pit_excluded:
                 recorded = set(snap.get("succeeded_engines") or []) | set(snap.get("failed_engines") or [])
                 denom = max(len(recorded), 1)
@@ -103,6 +85,7 @@ class OmniFeatureBus:
 
         def _rec(name: str, ok: bool, err: Optional[Exception] = None) -> None:
             """記錄至共享 health，並保留「本標的」的失敗引擎清單供下游判定維度可用性。"""
+            local_health.record(name, ok, err)
             self.health.record(name, ok, err)
             if not ok:
                 failed_engines.append(name)
@@ -110,67 +93,59 @@ class OmniFeatureBus:
         # ----------------------------------------------------------------------
         # 0. 獲取真實歷史行情 (DataRouter)
         # ----------------------------------------------------------------------
+        from core.data_router import DataRouter, DataSanitizer, _expected_latest_tw_bar_day, _offline
+        from core.trading_calendar import current_session_day, has_calendar_coverage
+
         dates, opens, highs, lows, closes, volumes = [], [], [], [], [], []
+        reason = "PIT_NO_MARKET_DATA" if pit_date else "NO_VALID_PRICE"
         try:
-            from core.data_router import DataRouter
-            dates, opens, highs, lows, closes, volumes = DataRouter().get_ohlcv(clean_code)
-            # 空序列不是成功：舊碼無條件記 success，讓健康度把「沒資料」算成「引擎正常」。
-            if not closes or not volumes:
-                raise ValueError("DataRouter 回傳空 OHLCV")
-            _rec("data_router_ohlcv", True)
-        except Exception as e:
-            _rec("data_router_ohlcv", False, e)
-
-        # PIT: 只保留 as_of_date (含) 之前的 K 棒，未來資料一律截掉。
-        if pit_date is not None:
-            if not dates:
-                features["_data_unavailable"] = True
-                features["_data_unavailable_reason"] = "PIT_NO_MARKET_DATA"
-                features["_failed_engines"] = failed_engines
-                features["_pit"] = {
-                    "requested_as_of": pit_date.isoformat(), "applied": True,
-                    "historical_mode": True, "latest_bar": None, "bars_used": 0,
-                    "excluded_engines": {},
-                }
-                features["_engine_health"] = _health_snapshot()
-                return features, 0.0
-            keep = [i for i, d in enumerate(dates) if str(d)[:10] <= pit_date.isoformat()]
+            if pit_date and (not has_calendar_coverage(pit_date) or pit_date > market_today()):
+                reason = "PIT_INVALID_SESSION"
+                raise ValueError(reason)
+            # A historical replay is local even if external data is enabled.
+            kwargs = {"force_source": "TERTIARY"} if pit_historical else {}
+            raw = DataRouter().get_ohlcv(ticker, **kwargs)
+            bars = DataSanitizer.sanitize_ohlcv(*raw)
+            if not bars[0]:
+                raise ValueError("NO_OBSERVED_BARS")
+            cutoff = _expected_latest_tw_bar_day()
+            if pit_date:
+                cutoff = min(cutoff, current_session_day(pit_date))
+            keep = [i for i, day in enumerate(bars[0]) if day <= cutoff.isoformat() and bars[5][i] > 0]
             if not keep:
-                features["_data_unavailable"] = True
-                features["_data_unavailable_reason"] = "PIT_NO_BARS_BEFORE_AS_OF"
-                features["_failed_engines"] = failed_engines
-                features["_pit"] = {
-                    "requested_as_of": pit_date.isoformat(), "applied": True,
-                    "historical_mode": True, "latest_bar": None, "bars_used": 0,
-                    "excluded_engines": {},
-                }
-                features["_engine_health"] = _health_snapshot()
-                return features, 0.0
-            dates = [dates[i] for i in keep]
-            opens = [opens[i] for i in keep]
-            highs = [highs[i] for i in keep]
-            lows = [lows[i] for i in keep]
-            closes = [closes[i] for i in keep]
-            volumes = [volumes[i] for i in keep]
+                if pit_date:
+                    reason = "PIT_NO_BARS_BEFORE_AS_OF"
+                raise ValueError(reason)
+            dates, opens, highs, lows, closes, volumes = ([col[i] for i in keep] for col in bars)
+            if pit_date and dates[-1] != cutoff.isoformat():
+                reason = "PIT_MISSING_CLOSE"
+                raise ValueError(reason)
+            _rec("data_router_ohlcv", True)
+        except Exception as exc:
+            _rec("data_router_ohlcv", False, exc)
 
-        # 決定當前價格 — Fail-Closed: 無真實價格即資料不可用，嚴禁以 100.0 等假價格代替
-        if current_price is not None and current_price > 0:
-            px = float(current_price)
-        elif closes and closes[-1] and closes[-1] > 0:
-            px = float(closes[-1])
-        else:
-            features["_data_unavailable"] = True
-            features["_data_unavailable_reason"] = "NO_VALID_PRICE"
-            features["_failed_engines"] = failed_engines
+        if _offline() or (dates and dates[-1] < market_today().isoformat() and pit_date is not None):
+            pit_historical = True
+        session = dates[-1] if dates else None
+        px = closes[-1] if closes and not failed_engines else None
+        # The caller may supply a current quote only for an undated request.
+        # A dated card must stay reproducible from the price of the named day.
+        if pit_date is None and current_price is not None and not isinstance(current_price, bool):
+            try:
+                supplied = float(current_price)
+                if math.isfinite(supplied) and supplied > 0:
+                    px = supplied
+            except (TypeError, ValueError, OverflowError):
+                pass
+        if px is None:
+            features.update(_data_unavailable=True, _data_unavailable_reason=reason,
+                            _failed_engines=failed_engines, _engine_health=_health_snapshot(),
+                            _closes=[], _close_dates=[])
             features["_pit"] = {
                 "requested_as_of": pit_date.isoformat() if pit_date else None,
-                "applied": pit_date is not None,
-                "historical_mode": pit_historical,
-                "latest_bar": dates[-1] if dates else None,
-                "bars_used": len(dates),
-                "excluded_engines": dict(pit_excluded),
+                "applied": pit_date is not None, "historical_mode": pit_historical,
+                "latest_bar": session, "bars_used": 0, "excluded_engines": {},
             }
-            features["_engine_health"] = _health_snapshot()
             return features, 0.0
 
         # ----------------------------------------------------------------------
@@ -189,11 +164,11 @@ class OmniFeatureBus:
         try:
             from core.disposal_stock_engine import DisposalStockEngine
             disp_status = DisposalStockEngine().get_disposal_status(
-                clean_code, as_of_date=pit_date.isoformat() if pit_date else None
+                clean_code, as_of_date=session
             )
             features["regulatory_status"] = disp_status["status"]
             features["regulatory_date"] = disp_status["as_of_date"]
-            if disp_status["status"] == "DATA_UNAVAILABLE":
+            if not session or disp_status["as_of_date"] != session or disp_status["status"] == "DATA_UNAVAILABLE":
                 raise ValueError("REGULATORY_COVERAGE_UNAVAILABLE")
             disp_tier = disp_status["disposal_level"]
             is_disp = disp_status["is_disposed"]
@@ -225,7 +200,7 @@ class OmniFeatureBus:
         if not _pit_skip("broker_chip_engine"):
             try:
                 from core.broker_chip import BrokerChipEngine
-                chip_res = BrokerChipEngine().analyze_chips(clean_code, o=opens, h=highs, l=lows, c=closes, v=volumes, dates=dates)
+                BrokerChipEngine().analyze_chips(clean_code, o=opens, h=highs, l=lows, c=closes, v=volumes, dates=dates)
                 _rec("broker_chip_engine", True)
             except Exception as e:
                 _rec("broker_chip_engine", False, e)
@@ -305,8 +280,7 @@ class OmniFeatureBus:
         )
         try:
             from core.margin_chip_engine import calculate_margin_liquidation_ladder, get_stock_margin_profile
-            session = str(dates[-1]) if dates else None
-            margin_prof = get_stock_margin_profile(clean_code, as_of_date=session)
+            margin_prof = get_stock_margin_profile(clean_code, db_path=self.inst_db_path, as_of_date=session)
             if margin_prof and session and margin_prof.get("date") == session:
                 features["margin_date"] = session
                 features["margin_utilization_pct"] = margin_prof.get("margin_utilization")
@@ -364,11 +338,19 @@ class OmniFeatureBus:
         macro_bias_val = None
         try:
             from core.taifex_macro_engine import get_latest_taifex_macro
-            tm = get_latest_taifex_macro(target_date=pit_date.isoformat()) if pit_date else get_latest_taifex_macro()
-            if tm:
-                raw_oi = tm.get("foreign_tx_net_oi")
-                foreign_tx_oi = None if raw_oi is None else int(raw_oi)
-                macro_bias_val = tm.get("macro_bias")
+            tm = get_latest_taifex_macro(db_path=self.inst_db_path, target_date=session) if session else None
+            if not tm or tm.get("date") != session:
+                raise ValueError("TAIFEX_SESSION_UNAVAILABLE")
+            values = [tm.get(k) for k in ("foreign_tx_net_oi", "foreign_tx_long_oi", "foreign_tx_short_oi")]
+            if any(type(v) not in (float, int) or not math.isfinite(v)
+                   or abs(v) >= 2**53 or int(v) != v for v in values):
+                raise ValueError("INVALID_TAIFEX_OPEN_INTEREST")
+            net, long, short = map(int, values)
+            if min(long, short) < 0 or long + short == 0 or net != long - short:
+                raise ValueError("INCONSISTENT_TAIFEX_OPEN_INTEREST")
+            foreign_tx_oi = net
+            features["taifex_date"] = session
+            macro_bias_val = tm.get("macro_bias")
             _rec("taifex_macro_engine", True)
         except Exception as e:
             _rec("taifex_macro_engine", False, e)
@@ -393,22 +375,26 @@ class OmniFeatureBus:
         features["revenue_mom_yoy_high"] = rev_ath
 
         # 6.2 Wyckoff FSM
-        wyckoff_spring = False
+        wyckoff_spring = None
         try:
             from core.wyckoff_fsm import WyckoffFSM
+            if len(closes) < 25:
+                raise ValueError("INSUFFICIENT_WYCKOFF_BARS")
             wy_rep = WyckoffFSM.analyze(dates=dates, o=opens, h=highs, l=lows, c=closes, v=volumes)
-            wyckoff_spring = bool(wy_rep.spring_detected or wy_rep.sos_detected or "ACCUMULATION" in wy_rep.current_phase)
+            wyckoff_spring = bool(wy_rep.spring_detected)
             _rec("wyckoff_fsm", True)
         except Exception as e:
             _rec("wyckoff_fsm", False, e)
         features["wyckoff_spring"] = wyckoff_spring
 
         # 6.3 MACD Strategy Engine
-        macd_golden = False
+        macd_golden = None
         try:
-            from core.macd_strategy_engine import MACDStrategyEngine
-            macd_res = MACDStrategyEngine.scan_symbol(dates=dates, opens=opens, highs=highs, lows=lows, closes=closes, volumes=volumes)
-            macd_golden = bool(len(macd_res.get("active_strategies", [])) > 0 or macd_res.get("symbol_status") in ("SIGNAL_PENDING", "LONG"))
+            from core.macd_strategy_engine import compute_standard_macd
+            _, _, histogram = compute_standard_macd(closes)
+            if len(histogram) < 2 or any(v is None or not math.isfinite(v) for v in histogram[-2:]):
+                raise ValueError("INSUFFICIENT_MACD_BARS")
+            macd_golden = histogram[-2] <= 0 < histogram[-1]
             _rec("macd_strategy_engine", True)
         except Exception as e:
             _rec("macd_strategy_engine", False, e)
@@ -416,11 +402,11 @@ class OmniFeatureBus:
 
         # 6.4 Unified Pattern Engine (Master / Harmonics / Squeeze)
         pat_name = ""
-        pat_quality = 0.0
-        pat_confirmed = False
-        ttm_fired = False
+        pat_quality = pat_confirmed = ttm_fired = None
         try:
             from core.pattern_facade import UnifiedPatternEngine
+            if len(closes) < 10:
+                raise ValueError("INSUFFICIENT_PATTERN_BARS")
             pat_rep = UnifiedPatternEngine.analyze(
                 dates=dates, opens=opens, highs=highs, lows=lows, closes=closes, volumes=volumes, symbol=clean_code
             )
@@ -429,7 +415,8 @@ class OmniFeatureBus:
                 pat_name = best_pat.name
                 pat_quality = float(best_pat.quality_score)
                 pat_confirmed = bool(best_pat.is_confirmed)
-            ttm_fired = bool((pat_rep.ttm_squeeze or {}).get("fired", False))
+            if isinstance((pat_rep.ttm_squeeze or {}).get("fired"), bool):
+                ttm_fired = pat_rep.ttm_squeeze["fired"]
             _rec("pattern_facade", True)
         except Exception as e:
             _rec("pattern_facade", False, e)
@@ -439,7 +426,7 @@ class OmniFeatureBus:
         features["ttm_squeeze_fired"] = ttm_fired
 
         # 6.5 Anchored VWAP Engine
-        is_avwap = False
+        is_avwap = None
         try:
             from core.anchored_vwap_engine import calc_anchored_vwap_with_bands
             start_i = len(closes) - 20
@@ -452,12 +439,15 @@ class OmniFeatureBus:
         features["avwap_breakout"] = is_avwap
 
         # 6.6 Volume Cost Anchor Engine
-        is_vol_anchor = False
+        is_vol_anchor = None
         try:
             from core.volume_cost_anchor import VolumeCostAnchorEngine
             va = VolumeCostAnchorEngine.find_structural_cost_anchor(highs=highs, lows=lows, closes=closes, volumes=volumes, opens=opens)
-            if va and px >= float(va.get("cost_support", 0.0)):
-                is_vol_anchor = True
+            if va:
+                support = va.get("support_anchor")
+                if type(support) not in (float, int) or not math.isfinite(support) or support <= 0:
+                    raise ValueError("INVALID_VOLUME_SUPPORT")
+                is_vol_anchor = px >= support
             _rec("volume_cost_anchor", True)
         except Exception as e:
             _rec("volume_cost_anchor", False, e)
@@ -483,14 +473,15 @@ class OmniFeatureBus:
 
         # 6.8 Sector & Supply Chain Engine
         theme = ""
-        try:
-            from core.sector_engine import SectorEngine
-            sec_prof = SectorEngine().get_stock_profile(clean_code, include_peers=False)
-            themes = sec_prof.get("core_themes", [])
-            theme = themes[0] if themes else sec_prof.get("official_sector_name", "")
-            _rec("sector_engine", True)
-        except Exception as e:
-            _rec("sector_engine", False, e)
+        if not _pit_skip("sector_engine"):
+            try:
+                from core.sector_engine import SectorEngine
+                sec_prof = SectorEngine().get_stock_profile(clean_code, include_peers=False)
+                themes = sec_prof.get("core_themes", [])
+                theme = themes[0] if themes else sec_prof.get("official_sector_name", "")
+                _rec("sector_engine", True)
+            except Exception as e:
+                _rec("sector_engine", False, e)
         features["theme_name"] = theme
 
         # 6.9 Corporate Event Calendar
@@ -557,7 +548,8 @@ class OmniFeatureBus:
         # 引擎健康度快照：供大腦做真實閘門（不只用於記錄）。
         features["_engine_health"] = _health_snapshot()
         # 供 pipeline 計算真實歷史報酬 (最近 31 根收盤 → 30 筆報酬)，避免再讀快取或捏造
-        features["_closes"] = [float(c) for c in closes[-31:]] if closes else []
+        features["_closes"] = [float(c) for c in closes[-31:]]
+        features["_close_dates"] = dates[-31:]
         return features, px
 
     def harvest_batch(

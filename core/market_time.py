@@ -16,7 +16,7 @@ core/market_time.py — 時間戳時區釘住層 (讀寫兩側統一時區語義
       大盤/排程的營業日語義另外用 MARKET_ZONE (Asia/Taipei) 的 market_now()/market_today()，
       兩者刻意分開：歷史訊號不能改時區，決策日必須用台北日。
 """
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 PIN_ZONE = "Europe/London"   # 與既有資料寫入慣例一致 (機器原時區); 勿改, 改了歷史訊號會位移
 # 台股營運日/排程語義用明確台北時區。與上面的訊號時間戳是兩件事：
@@ -63,6 +63,20 @@ def market_now():
 def market_today():
     """台北營業日 (date)；勿再用 datetime.date.today() 取決策日。"""
     return market_now().date()
+
+
+def parse_as_of_date(value: str | date) -> date:
+    """Require a complete Taiwan calendar date, never truncate a timestamp or suffix."""
+    if type(value) is date:
+        return value
+    if isinstance(value, str):
+        try:
+            day = date.fromisoformat(value)
+            if value == day.isoformat():
+                return day
+        except ValueError:
+            pass
+    raise ValueError(f"INVALID_AS_OF_DATE: {value!r}")
 
 
 def market_now_str(fmt="%Y-%m-%d %H:%M"):

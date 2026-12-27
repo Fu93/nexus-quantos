@@ -632,45 +632,37 @@ class TerminalChipService:
             logger.warning("OMNI_ADR_PARITY_UNAVAILABLE symbol=%s error=%s", clean_code, exc)
             return {"available": False, "reason": f"ADR_PARITY_ERROR:{type(exc).__name__}"}
 
+    @staticmethod
     def get_omni_intelligence_profile(
         code: str,
         current_price: Optional[float] = None,
-        market_regime: Optional[str] = None
+        market_regime: Optional[str] = None,
+        as_of_date: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """[T-Terminal <OMNI>] 六維全景情報神經網絡與動態體制感知總裁大腦 (OmniIntelligenceCIOBrain)
-
-        2026-10-18 (AUDIT: 假中性 50 分): 特徵採集改由 OmniFeatureBus 單一入口負責，與
-        orchestrator / latest_cycle 共用同一條已修好的 fail-closed 路徑：
-          - 引擎失敗 → 特徵寫 None 並記入 _failed_engines，大腦據此把該維度排除加權，
-            不再以 50 分中性值參與 PSS（舊碼在此端點另寫一套 except: pass 預設值，
-            繞過了 OmniIntelligenceCIOBrain.resolve_unavailable_dims）。
-          - 日線缺少逐筆成交與連續委託簿。OFI、VPIN 留空，微觀維度不計分。
-          - 處置、融資、集保、分點勝率、可轉債、期交所等引擎的缺值一律 None，
-            不以 0 / "NEUTRAL" / "IN_LINE" 冒充真實輸入。
-        """
-        clean_code = str(code).replace('.TWO', '').replace('.TW', '').strip()
+        """Assess evidence for one daily close or an explicitly labelled price scenario."""
+        from core.data_router import _offline
         from core.omni_feature_bus import OmniFeatureBus
         from core.omni_intelligence_brain import OmniIntelligenceCIOBrain
 
+        ticker = str(code).strip().upper()
+        clean_code = ticker.partition(".")[0]
         features, px = OmniFeatureBus().harvest_symbol_features(
-            clean_code, current_price=current_price
+            ticker, current_price=current_price, as_of_date=as_of_date
         )
-        if px is None or px <= 0:
-            return {"status": "error", "reason": "DATA_UNAVAILABLE: 無法取得該標的之歷史或即時價格"}
-
-        # ADR 平價：只餵入可驗證的資料；不可用時大腦不得宣稱套利進行中。
-        features["adr_parity"] = TerminalChipService.get_adr_parity_context(clean_code, px)
-
-        # 配對交易同業：僅在 SectorEngine 有真實資料時填入，否則保持 None。
+        historical = as_of_date is not None or _offline() or (features.get("_pit") or {}).get("historical_mode")
+        if not px or px <= 0:
+            features["_data_unavailable"] = True
+        # No undated ADR or sector lookup may enrich a dated or frozen decision.
         features["peer_code"] = None
-        try:
-            from core.sector_engine import SectorEngine
-            sec_prof = SectorEngine().get_stock_profile(clean_code) or {}
-            peers = sec_prof.get("direct_peers") or []
-            if peers:
-                features["peer_code"] = peers[0]
-        except Exception as exc:
-            logger.warning("OMNI_PEER_UNAVAILABLE symbol=%s error=%s", clean_code, exc)
+        if not historical and not features.get("_data_unavailable"):
+            features["adr_parity"] = TerminalChipService.get_adr_parity_context(clean_code, px)
+            try:
+                from core.sector_engine import SectorEngine
+                peers = (SectorEngine().get_stock_profile(clean_code) or {}).get("direct_peers") or []
+                if peers:
+                    features["peer_code"] = peers[0]
+            except Exception as exc:
+                logger.warning("OMNI_PEER_UNAVAILABLE symbol=%s error=%s", clean_code, exc)
 
         report = OmniIntelligenceCIOBrain.evaluate_omni_intelligence(
             symbol=clean_code,
@@ -685,6 +677,11 @@ class TerminalChipService:
         return {
             "status": "DATA_UNAVAILABLE" if data_unavailable else "SUCCESS",
             "symbol": report.symbol,
+            "price": px if px and px > 0 else None,
+            "price_source": ("UNAVAILABLE" if not px or px <= 0 else
+                             "SCENARIO" if current_price is not None and as_of_date is None else "DAILY_CLOSE"),
+            "reason": features.get("_data_unavailable_reason"),
+            "regime_override": market_regime,
             "regime_name": report.regime_name,
             "risk_multiplier": report.risk_multiplier,
             "dimension_scores": report.dimension_scores,

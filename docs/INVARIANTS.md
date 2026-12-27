@@ -187,6 +187,9 @@ The sector view still covers 1,940 of 1,990 classified members in 34 industries.
 - `score_coverage` identifies scored dimensions, their original weight before renormalization, the minimum count and whether a composite can be computed. Without usable weights the legacy numeric total is zero and `has_score` is false. Partial scores describe only those observations. They cannot override the minimum of four dimensions or any veto.
 - Exclude failed or future inputs before scoring, including interactions and multipliers. Withhold new allocations and instrument selection when price, mandatory inputs or risk gates fail. See [evidence and exposure tests](../tests/test_omni_observations.py).
 
+- For a dated Omni assessment the latest eligible close, breadth, previous index session, regulatory check, margin and futures positions must belong to their stated dates. Verify net positions against both sides. Omit current classifications, peer and ADR queries during replay. Keep the per-symbol health report separate from any previous run. See [the historical assessment tests](../tests/test_omni_session_alignment.py).
+- Request a historical assessment with `/api/terminal/omni_war_room/2330?as_of_date=2026-09-15`. A dated request cannot include a price override. The response identifies the source of the price, any regime scenario and the observed sessions. Insufficient coverage keeps the allocation at zero.
+
 ### Daily bars and adjustments
 
 - Validate one dated row at a time. Omit a row with missing, negative, nonfinite or inconsistent prices, or with a missing or fractional share count. Do not expand a reported range to contain an inconsistent close. A reported zero volume is distinct from a missing field. Consumers requiring traded sessions must exclude zero volume. Length mismatches, duplicate dates and reversed series invalidate the batch.

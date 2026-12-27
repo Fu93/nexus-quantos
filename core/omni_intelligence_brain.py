@@ -19,10 +19,9 @@ core/omni_intelligence_brain.py
 
 import csv
 import math
-import os
+import sqlite3
 from dataclasses import dataclass, field
-from datetime import date, datetime
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional
 import numpy as np
 
 
@@ -135,10 +134,11 @@ class OmniIntelligenceCIOBrain:
         "dim4_credit_margin_squeeze": (["margin_chip_engine"], 0.0),
         "dim5_derivatives_etf_flow": ([
             "cb_arbitrage_engine", "tw_etf_rebalance_engine", "taifex_macro_engine"], 0.5),
+        # Sector is a descriptive label only. Excluding it cannot erase price signals.
         "dim6_fundamental_auction": ([
             "revenue_engine", "wyckoff_fsm", "macd_strategy_engine", "pattern_facade",
             "anchored_vwap_engine", "volume_cost_anchor", "analyst_consensus_engine",
-            "corporate_event_calendar", "darkhorse_engine", "valuation_engine", "sector_engine"], 0.5),
+            "corporate_event_calendar", "darkhorse_engine", "valuation_engine"], 0.5),
     }
     # 可用維度少於此數 → 整體 DATA_UNAVAILABLE，禁止產生交易決策
     MIN_AVAILABLE_DIMS = 4
@@ -255,60 +255,74 @@ class OmniIntelligenceCIOBrain:
     }
 
     @classmethod
-    def _load_observable_regime_inputs(cls) -> Dict[str, Any]:
-        """讀取可觀測的市場體制輸入（只讀本地真實落盤資料）。
+    def _load_observable_regime_inputs(cls, as_of_date: Optional[str] = None) -> Dict[str, Any]:
+        """Join breadth and the index on one completed session in this workspace."""
+        from core.data_router import _expected_latest_tw_bar_day
+        from core.market_breadth_engine import get_latest_market_breadth
+        from core.market_time import parse_as_of_date
+        from core.paths import DATA_DIR, PRICE_CACHE_DIR
+        from core.trading_calendar import current_session_day, has_calendar_coverage, previous_trading_day
 
-        來源：
-          - TAIEX 日線收盤：price_cache/TAIEX.csv（由 data_loader 同步的真實加權指數）
-          - 市場寬度：institutional.db 的 market_breadth_daily（TWSE/TPEx 官方漲跌家數）
-        缺任何一項都回 None，不以預設值代替。
-        """
-        out: Dict[str, Any] = {
-            "taiex_change_pct": None,
-            "adr_breadth_pct": None,
-            "tsmc_change_pct": None,
-            "market_margin_maintenance_ratio": None,
-            "as_of": None,
-            "taiex_as_of": None,
-            "sources": {},
+        out = {
+            "taiex_change_pct": None, "adr_breadth_pct": None,
+            "tsmc_change_pct": None, "market_margin_maintenance_ratio": None,
+            "as_of": None, "taiex_as_of": None, "sources": {},
         }
-
-        # 先讀市場寬度取得基準日，再以同一日對齊 TAIEX 漲跌，避免兩個不同日期的資料混用。
         try:
-            from core.market_breadth_engine import get_latest_market_breadth
-            mb = get_latest_market_breadth()
-            if mb:
-                out["adr_breadth_pct"] = _num(mb.get("adr_pct"))
-                out["tsmc_change_pct"] = _num(mb.get("tsmc_change_pct"))
-                out["as_of"] = mb.get("date")
-                if out["adr_breadth_pct"] is not None:
-                    out["sources"]["adr_breadth_pct"] = "market_breadth_daily"
-                if out["tsmc_change_pct"] is not None:
-                    out["sources"]["tsmc_change_pct"] = "market_breadth_daily"
-        except Exception:
-            pass
+            completed = _expected_latest_tw_bar_day()
+            requested = parse_as_of_date(as_of_date) if as_of_date is not None else completed
+            if not has_calendar_coverage(requested):
+                return out
+            day = current_session_day(requested)
+            if day > completed:
+                return out
+            previous = previous_trading_day(day)
+            if not (has_calendar_coverage(day) and has_calendar_coverage(previous)):
+                return out
+            session = day.isoformat()
+            mb = get_latest_market_breadth(db_path=str(DATA_DIR / "institutional.db"), target_date=session)
+            if not isinstance(mb, dict) or mb.get("date") != session:
+                return out
+            ratio = _num(mb.get("adr_pct"))
+            if ratio is None or not 0 <= ratio <= 100:
+                return out
+            if "total_advance" in mb or "total_decline" in mb:
+                up, down = _int_or_none(mb.get("total_advance")), _int_or_none(mb.get("total_decline"))
+                if up is None or down is None or min(up, down) < 0 or up + down == 0:
+                    return out
+                if abs(ratio - 100 * up / (up + down)) > 0.00501:
+                    return out
+            out.update(as_of=session, adr_breadth_pct=ratio)
+            out["sources"]["adr_breadth_pct"] = "market_breadth_daily"
+            change = _num(mb.get("tsmc_change_pct"))
+            if change is not None and change > -100:
+                out["tsmc_change_pct"] = change
+                out["sources"]["tsmc_change_pct"] = "market_breadth_daily"
+        except (OSError, ValueError, TypeError, ArithmeticError, sqlite3.Error):
+            return out
 
-        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        taiex_path = os.path.join(root, "price_cache", "TAIEX.csv")
+        # Both consecutive closing prices must be present. No carry-forward,
+        # no taking the last two usable rows across a missing session.
         try:
-            rows = []
-            with open(taiex_path, "r", encoding="utf-8-sig", newline="") as f:
-                for r in csv.DictReader(f):
-                    c = _num((r or {}).get("close"))
-                    if c is not None and c > 0:
-                        rows.append((str(r.get("date", "")), c))
-            as_of = out.get("as_of")
-            if as_of:
-                rows = [r for r in rows if r[0] <= str(as_of)]
-            if len(rows) >= 2:
-                (_, prev), (last_date, last) = rows[-2], rows[-1]
-                if prev > 0:
-                    out["taiex_change_pct"] = (last - prev) / prev * 100.0
-                    out["taiex_as_of"] = last_date
-                    out["sources"]["taiex_change_pct"] = taiex_path
-        except Exception:
-            pass
-
+            closes = {}
+            with (PRICE_CACHE_DIR / "TAIEX.csv").open(encoding="utf-8-sig", newline="") as f:
+                for row in csv.DictReader(f):
+                    key = row.get("date")
+                    if key not in (previous.isoformat(), session):
+                        continue
+                    close = _num(row.get("close"))
+                    if (close is None or close <= 0 or key in closes
+                            or (key == previous.isoformat() and session in closes)):
+                        return out
+                    closes[key] = close
+            if len(closes) == 2:
+                change = _num((closes[session] / closes[previous.isoformat()] - 1) * 100)
+                if change is not None:
+                    out["taiex_change_pct"] = change
+                    out["taiex_as_of"] = session
+                    out["sources"]["taiex_change_pct"] = "price_cache/TAIEX.csv"
+        except (OSError, ValueError, csv.Error, ArithmeticError):
+            return out
         return out
 
     @classmethod
@@ -318,7 +332,9 @@ class OmniIntelligenceCIOBrain:
         adr_breadth_pct: Optional[float] = None,
         tsmc_change_pct: Optional[float] = None,
         market_margin_maintenance_ratio: Optional[float] = None,
-        is_disposal_frenzy_active: Optional[bool] = None
+        is_disposal_frenzy_active: Optional[bool] = None,
+        *,
+        as_of_date: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         動態市場體制感知器 (Macro & Micro Regime Switcher)
@@ -327,20 +343,32 @@ class OmniIntelligenceCIOBrain:
         market_breadth_daily），不再以 0.5% / 55% / 0.6% / 165% 等常數代入。
         關鍵輸入不足時回 regime=DATA_UNAVAILABLE / risk_multiplier=0.0，由呼叫端 fail closed。
         """
-        observed = cls._load_observable_regime_inputs()
-
-        taiex_pct = _num(taiex_change_pct)
-        adr_pct = _num(adr_breadth_pct)
-        tsmc_pct = _num(tsmc_change_pct)
-        margin_ratio = _num(market_margin_maintenance_ratio)
-        if taiex_pct is None:
-            taiex_pct = observed["taiex_change_pct"]
-        if adr_pct is None:
-            adr_pct = observed["adr_breadth_pct"]
-        if tsmc_pct is None:
-            tsmc_pct = observed["tsmc_change_pct"]
-        if margin_ratio is None:
-            margin_ratio = observed["market_margin_maintenance_ratio"]
+        # Explicit scenario inputs remain separate from the local history.
+        # An invalid caller value cannot silently select a different session.
+        supplied = {
+            "taiex_change_pct": taiex_change_pct,
+            "adr_breadth_pct": adr_breadth_pct,
+            "tsmc_change_pct": tsmc_change_pct,
+            "market_margin_maintenance_ratio": market_margin_maintenance_ratio,
+        }
+        if any(value is not None for value in supplied.values()):
+            observed = {**supplied, "as_of": None, "sources": {
+                key: "provided" for key, value in supplied.items() if value is not None
+            }}
+        else:
+            observed = cls._load_observable_regime_inputs(as_of_date)
+        taiex_pct = _num(observed["taiex_change_pct"])
+        adr_pct = _num(observed["adr_breadth_pct"])
+        tsmc_pct = _num(observed["tsmc_change_pct"])
+        margin_ratio = _num(observed["market_margin_maintenance_ratio"])
+        if taiex_pct is not None and taiex_pct <= -100:
+            taiex_pct = None
+        if adr_pct is not None and not 0 <= adr_pct <= 100:
+            adr_pct = None
+        if tsmc_pct is not None and tsmc_pct <= -100:
+            tsmc_pct = None
+        if margin_ratio is not None and margin_ratio <= 0:
+            margin_ratio = None
 
         missing = [
             name for name, val in (
@@ -416,8 +444,35 @@ class OmniIntelligenceCIOBrain:
         clean_code = str(symbol).strip().upper().removesuffix(".TWO").removesuffix(".TW")
 
         # 1. 感知當前市場總體制（無真實輸入 → DATA_UNAVAILABLE，不假裝 RANGE_CHOP）
+        from core.forming_bar_fix import settled_session
+        from core.market_time import market_today, parse_as_of_date
+        from core.trading_calendar import current_session_day, has_calendar_coverage
+
+        pit = data.get("_pit") or {}
+        pit_error = None
+        if not isinstance(pit, dict):
+            pit_error = "INVALID_PIT_CONTEXT"
+            pit = {}
+        bar = pit.get("latest_bar")
+        requested = pit.get("requested_as_of")
+        if pit.get("applied") or requested is not None or bar is not None:
+            try:
+                closing_day = parse_as_of_date(bar)
+                cutoff = parse_as_of_date(requested) if requested is not None else closing_day
+                if (not has_calendar_coverage(cutoff) or cutoff > market_today()
+                        or min(current_session_day(cutoff), settled_session()) != closing_day):
+                    pit_error = "PIT_SESSION_MISMATCH"
+                if data.get("_closes") and _num(current_price) != _num(data["_closes"][-1]) and requested is not None:
+                    pit_error = "PIT_PRICE_MISMATCH"
+            except (TypeError, ValueError, IndexError, KeyError):
+                pit_error = "INVALID_PIT_CONTEXT"
         regime_ctx = {}
-        if market_regime_override:
+        if pit_error:
+            regime = "DATA_UNAVAILABLE"
+            weights = {k: 0.0 for k in cls.DIMENSION_KEYS}
+            risk_mul = 0.0
+            regime_ctx = {"missing_inputs": [pit_error], "data_quality": "UNAVAILABLE"}
+        elif market_regime_override:
             if market_regime_override not in cls.REGIME_WEIGHT_MAP:
                 raise ValueError(f"UNKNOWN_REGIME_OVERRIDE: {market_regime_override}")
             regime = market_regime_override
@@ -426,7 +481,7 @@ class OmniIntelligenceCIOBrain:
             weights = {k: cfg[k] for k in cls.DIMENSION_KEYS}
             risk_mul = cfg["risk_multiplier"]
         else:
-            regime_ctx = cls.detect_market_regime()
+            regime_ctx = cls.detect_market_regime(as_of_date=bar)
             regime = regime_ctx["regime"]
             weights = regime_ctx["weights"]
             risk_mul = float(regime_ctx["risk_multiplier"])
@@ -609,7 +664,6 @@ class OmniIntelligenceCIOBrain:
         cb_near_130 = data.get("cb_near_130_target", data.get("cb_near_130")) is True
         etf_passive_flow_days = _num(data.get("etf_passive_flow_days"))
         foreign_tx_net_oi = _int_or_none(data.get("foreign_tx_net_oi"))
-        macro_bias = _str_or_empty(data.get("macro_bias"))
 
         dim5_score = 50.0
         if cb_near_130:
@@ -985,7 +1039,11 @@ class OmniIntelligenceCIOBrain:
             unavailable_dims=unavailable_dims,
             imputed_dims=imputed_dims,
             pit_context={
-                **(data.get("_pit") or {}),
+                **pit,
+                "regime_as_of": regime_ctx.get("as_of"),
+                "regime_quality": regime_ctx.get("data_quality", "SCENARIO"),
+                "regime_sources": regime_ctx.get("sources", {}),
+                "regime_inputs": regime_ctx.get("inputs", {}),
                 "unavailable_dims": list(unavailable_dims),
                 "pit_excluded_engines": list(data.get("_pit_excluded_engines") or []),
             },

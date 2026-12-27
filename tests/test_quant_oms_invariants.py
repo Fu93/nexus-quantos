@@ -350,12 +350,14 @@ def test_api_bind_security_assert_bind_is_safe():
             os.environ[TOKEN_ENV] = old_tok
 
 
-def test_terminal_chip_service_get_omni_intelligence_profile_with_price(monkeypatch, tmp_path):
+def test_terminal_chip_service_get_omni_intelligence_profile_with_price(monkeypatch, tmp_path, frozen_omni_market):
     """
     Quant Invariant 5: get_omni_intelligence_profile with explicit current_price must not raise UnboundLocalError.
     """
     import core.data_router as dr
     import core.broker_chip as chips
+    # Exercise the explicit-price branch on a cold price cache with every
+    # external connection forbidden, including the former Yahoo fallback.
     monkeypatch.setattr(dr, "TW_CACHE_DIR", tmp_path)
     monkeypatch.setattr(chips, "DATA_DIR", tmp_path)
     monkeypatch.delenv("QUANTOS_OFFLINE", raising=False)

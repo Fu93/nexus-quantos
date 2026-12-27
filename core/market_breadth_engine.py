@@ -665,7 +665,7 @@ def get_market_breadth_unavailable(db_path: str = DB_PATH) -> Dict[str, Dict[str
 def get_latest_market_breadth(db_path: str = DB_PATH, target_date: Optional[str] = None) -> Optional[Dict[str, Any]]:
     if not os.path.exists(db_path):
         return None
-    conn = get_db_connection(db_path)
+    conn = get_db_connection(db_path, readonly=True)
     try:
         cursor = conn.cursor()
         tbl = cursor.execute(
@@ -695,7 +695,7 @@ def get_latest_market_breadth(db_path: str = DB_PATH, target_date: Optional[str]
         row = cursor.fetchone()
         if not row:
             return None
-        mega_symbols, mega_as_of, mega_reason = _resolve_mega_cap_symbols(conn, 5)
+        mega_symbols, mega_as_of, mega_reason = _resolve_mega_cap_symbols(conn, 5, trade_date=row[0])
     except sqlite3.OperationalError:
         return None
     finally:
