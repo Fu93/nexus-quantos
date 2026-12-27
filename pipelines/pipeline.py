@@ -21,6 +21,7 @@ for _p_d in (_p_os.path.dirname(_p_os.path.abspath(__file__)), _p_os.path.dirnam
     if _p_d not in _p_sys.path:
         _p_sys.path.insert(0, _p_d)
 import os, sys, json, subprocess, time
+import math
 
 if sys.platform == "win32":
     try:
@@ -181,48 +182,36 @@ def stage3(candidates):
     out.sort(key=lambda x:-x[3])
     return out
 
+def _valid_score(number):
+    return type(number) in (float, int) and 0 <= number <= 100 and math.isfinite(number)
+
+
 def _analyze_candidate(it):
     code = it[0]
     sym = it[1]
-    ss = it[3] if len(it) > 3 else 60
+    ss = it[3] if len(it) > 3 else None
     logs = []
     try:
         from core.unified_engine import UnifiedAssetEngine
         engine = UnifiedAssetEngine(code=code)
         card = engine.analyze()
         if card:
-            # 整合機構籌碼共振選用外掛加分機制
-            try:
-                from decision_card_builder import add_inst_plugin_signals
-                card_dict = {}
-                add_inst_plugin_signals(card_dict, code)
-                cm_info = card_dict.get("inst_plugin_signals", {})
-                if cm_info and cm_info.get("triggered"):
-                    card.inst_plugin_signals = cm_info
-                    boost = min(10.0, float(cm_info.get("score", 0.0)) * 1.5)
-                    card.confidence = min(100.0, card.confidence + boost)
-            except Exception:
-                pass
-
-            # 微觀訂單流毒性檢測 (OFI / VPIN 硬熔斷)
-            try:
-                from core.order_flow_toxicity_engine import OrderFlowToxicityEngine
-                tox = OrderFlowToxicityEngine.evaluate_microstructure_toxicity(code)
-                if tox and getattr(tox, "is_flow_veto_triggered", False):
-                    card.action = "觀望防守"
-                    card.verdict = f"[微觀熔斷: 知情毒性拋售] {tox.veto_reason} | {card.verdict}"
-                    card.confidence = min(card.confidence, 40.0)
-                    logs.append(f"  [微觀硬熔斷] {card.symbol} 觸發訂單流毒性否決: {tox.veto_reason}")
-            except Exception:
-                pass
+            # Snapshot the public fields only after the final veto and
+            # regulatory checks. A separate "zone" copy can otherwise leak
+            # levels even when the card itself has been cleared.
+            card = _arbitrate_card(card)
+            if card is None or not _valid_score(card.confidence):
+                return {"code": code, "sym": sym, "score": None, "conf": None, "struct": ss,
+                        "desc": "未取得有效研究卡", "engine_ok": False}, logs
 
             # Ⓜ MACD 規格策略掃描 (依據《MACD 技術分析與交易策略規格》)
             macd_strat = {}
             try:
                 from core.macd_strategy_engine import MACDStrategyEngine
                 from core.data_provider import UnifiedDataProvider
-                kl = UnifiedDataProvider.get_kline(code, days=90)
-                if kl and len(kl.closes) >= 45:
+                session = (card.raw_data or {}).get("data_date")
+                kl = UnifiedDataProvider.get_kline(code, days=90) if session else None
+                if kl and len(kl.closes) >= 45 and kl.dates[-1] == session and kl.closes[-1] == card.price:
                     macd_strat = MACDStrategyEngine.scan_symbol(
                         kl.dates, list(kl.opens), list(kl.highs), list(kl.lows), list(kl.closes), list(kl.volumes)
                     )
@@ -251,22 +240,14 @@ def _analyze_candidate(it):
                 "desc": card.verdict
             }
             logs.append(f"  {'[OK]' if card.confidence>=60 else '[WARN]'} {card.symbol} 結構分: {card.confidence:.1f}/100 | 【{card.action}】 | {card.verdict[:35]}")
-            # 2026-09-30 修復(debug-deep11): 交付前過一道全域仲裁閘 (物理遮蔽作廢/否決
-            #   信號的交易點位)。舊碼直接 append — 「觀望防守 / 嚴防補跌」這類卡仍帶著
-            #   完整進場區、止損、目標價、階梯限價單一路走到使用者的報告裡。
-            if _arbitrate_card(card) is None:
-                logs.append(f"  [阻擋] {card.symbol} 仲裁判定信號已失效 → 交易點位已遮蔽, 不列入排名")
             return item, logs
         else:
-            # 2026-09-30 修復(debug-deep11): 舊碼給「無足夠資料」的標的憑空 50.0 分,
-            #   讓引擎跑不出來的標的在合格標的不足時被排進 TOP-N 並輸出下單點位。
-            #   改為 engine_ok=False + 分數 0.0 (排序自然沉底), stage5 亦拒絕輸出交易點位。
-            return {"code": code, "sym": sym, "score": 0.0, "conf": 0.0, "struct": ss,
+            return {"code": code, "sym": sym, "score": None, "conf": None, "struct": ss,
                     "desc": "引擎無足夠資料", "engine_ok": False}, logs
     except Exception as e:
         logs.append(f"  [WARN] {code} 引擎評估失敗: {e}")
         # 2026-09-30 修復(debug-deep11): 同上 — 例外不再給 50 分假分數。
-        return {"code": code, "sym": sym, "score": 0.0, "conf": 0.0, "struct": ss,
+        return {"code": code, "sym": sym, "score": None, "conf": None, "struct": ss,
                 "desc": f"引擎評估失敗: {e}", "engine_ok": False}, logs
 
 def stage4(struct_list, max_workers=4):
@@ -282,7 +263,8 @@ def stage4(struct_list, max_workers=4):
             final.append(item)
 
     # 2026-09-30 (debug-deep11): engine_ok=False 的標的一律沉底, 不與真實評分競爭排名
-    final.sort(key=lambda x: (0 if x.get("engine_ok", True) else 1, -x['score']))
+    final.sort(key=lambda x: (0, -x["score"]) if x.get("engine_ok", True) and _valid_score(x.get("score"))
+               else (1, 0))
     return final
 
 def sym_label(it):
@@ -296,7 +278,6 @@ def sym_label(it):
 def stage5(final, report_path=None, top=3, regime=None, index_close=None):
     """最終報告 (對齊 UnifiedAssetEngine 多維決策卡)"""
     print("\n"+"═"*62); print(f"  [5/5] 最終決策報告 (TOP {top} 多維整合卡片)"); print("═"*62)
-    from core.unified_engine import UnifiedAssetEngine
     lines=[]
     lines.append("═"*62)
     lines.append("  台股五階段自動流 最終報告 (Unified 多維共振決策)")
@@ -313,18 +294,12 @@ def stage5(final, report_path=None, top=3, regime=None, index_close=None):
             lines.append(f"   [風控] 引擎未產出有效決策卡, 不予輸出進場/止損/目標 (不得以假分數混入排名)")
             continue
         card = it.get('card')
-        if not card:
-            try:
-                engine = UnifiedAssetEngine(code=code)
-                card = engine.analyze()
-            except Exception:
-                card = None
 
         # 2026-09-30 修復(debug-deep11): 交付前再過一次仲裁閘 (stage4 已過一次, 此處防
         #   stage4 之後狀態變動 + 覆蓋 stage4 未走到的標的)。
         card = _arbitrate_card(card)
 
-        if card:
+        if card and _valid_score(card.confidence):
             session_tag = f" | {card.session_tag}" if card.session_tag else ""
             lines.append(f"\n[優選]#{rank} 標的: {card.symbol} | 現價: {card.price}{session_tag} | 狀態: {card.regime.value}")
             lines.append(f"   綜合信心: {card.confidence:.1f}/100 | 建議動作: 【{card.action}】")
@@ -333,18 +308,25 @@ def stage5(final, report_path=None, top=3, regime=None, index_close=None):
             # 2026-09-30 (debug-deep11): 被遮蔽的卡必須明確告知「不可下單」, 不可只留一句話
             if (card.raw_data or {}).get("execution_masked"):
                 lines.append(f"    【禁止開倉】 {(card.raw_data or {}).get('masked_notice', '信號已失效, 交易點位已遮蔽')}")
-            if card.entry_range and not (card.raw_data or {}).get("execution_masked"):
+            if (card.entry_range and len(card.entry_range) == 2
+                    and all(type(p) in (int, float) and math.isfinite(p) and p > 0
+                            for p in (*card.entry_range, card.stop_loss, card.take_profit))
+                    and not (card.raw_data or {}).get("execution_masked")):
                 lines.append(f"    建議進場: {card.entry_range[0]:.2f} ~ {card.entry_range[1]:.2f} | 止損: {card.stop_loss:.2f} | 目標: {card.take_profit:.2f}")
                 if card.staged_entry and card.staged_entry.get('enabled'):
+                    if card.staged_entry.get("scenario_only"):
+                        lines.append(f"   [分段試算] {card.staged_entry['pyramiding']['rule']}")
                     t1 = card.staged_entry.get('tier1', {})
                     t2 = card.staged_entry.get('tier2', {})
                     t3 = card.staged_entry.get('tier3', {})
                     if t3 and t3.get('target_price'):
-                        lines.append(f"   [目標] 3階梯限價掛單: ① 探針({t1.get('weight_pct', 20)}%) ${t1.get('target_price', 0):.2f} | ② 核心({t2.get('weight_pct', 50)}%) ${t2.get('target_price', 0):.2f} | ③ 防守({t3.get('weight_pct', 30)}%) ${t3.get('target_price', 0):.2f}")
+                        lines.append(f"   [試算] 三段限價 ① 探針({t1.get('weight_pct', 20)}%) ${t1.get('target_price', 0):.2f} | ② 核心({t2.get('weight_pct', 50)}%) ${t2.get('target_price', 0):.2f} | ③ 防守({t3.get('weight_pct', 30)}%) ${t3.get('target_price', 0):.2f}")
                     elif t1 and t2:
                         lines.append(f"   [目標] 雙階梯進場: ① 底倉({t1.get('weight_pct')}%) ${t1.get('target_price', 0):.2f} (獨立止損: ${t1.get('stop_loss', 0):.2f} ｜ RR {t1.get('rr', 0)}:1) | ② 核心({t2.get('weight_pct')}%) ${t2.get('range', (0,0))[0]:.2f}~${t2.get('range', (0,0))[1]:.2f}")
-                elif card.staged_entry and not card.staged_entry.get('enabled'):
-                    rej = card.staged_entry.get('rejected_tier1', {})
+                elif card.staged_entry and card.staged_entry.get("scenario_only"):
+                    lines.append(f"   [分段試算未通過] {card.staged_entry.get('reason') or '條件不足'}")
+                elif card.staged_entry and card.staged_entry.get('rejected_tier1'):
+                    rej = card.staged_entry['rejected_tier1']
                     lines.append(f"   [禁止] 階梯風控否決高位追價: 試算價 ${rej.get('target_price')} 階梯RR僅 {rej.get('rr')}:1 (<1.8:1)，空間不足，強制僅限回踩買區！")
             if card.rr_limit or card.rr_market:
                 rr_lim_str = f"{card.rr_limit:.2f}:1" if card.rr_limit else "N/A"
@@ -381,15 +363,7 @@ def stage5(final, report_path=None, top=3, regime=None, index_close=None):
             except Exception:
                 pass
         else:
-            # 容錯備援
-            z=it.get('zone')
-            score=it.get('score') or it.get('conf', 60)
-            desc=it.get('desc') or it.get('conf_desc', '')
-            lines.append(f"\n[優選]#{rank} 代碼: {code} | 信心: {score:.0f}/100")
-            if z and z.get('entry_low'):
-                lines.append(f"   進場區: {z['entry_low']}~{z['entry_high']} | 現價: {z['price']} | 止損: {z.get('stop')} | RR: {z.get('rr')}")
-            lines.append(f"   多因子拆解: {desc}")
-            lines.append(f"   → 完整多維決策卡: python main.py analyze {code}")
+            lines.append(f"\n[跳過]#{rank} 代碼 {code}，未取得有效決策卡。")
 
     lines.append("\n"+"═"*62)
     lines.append("[WARN] 多因子評分僅供參考 | 實單前請自行確認基本面/法人/停損")

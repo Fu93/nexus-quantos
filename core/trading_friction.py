@@ -14,7 +14,8 @@ Solves Backtest & Planning Illusion:
 """
 
 import math
-from typing import Dict, Any, Optional
+from typing import Dict, Optional
+from numbers import Real
 from dataclasses import dataclass
 from core.tick_mesh import get_tick_size
 # 2026-10-11 (摩擦 SSOT, 深度審計 Phase 3): 本引擎曾是第二份稅費真相（自有 0.001425 /
@@ -141,6 +142,25 @@ class TradingFrictionEngine:
         }
 
     @classmethod
+    def leg_cost_per_share(
+        cls, price: float, shares: int, *, is_sell: bool, code: Optional[str],
+        slippage_ticks: float = 0.5, broker_discount: float = DEFAULT_DISCOUNT,
+        is_day_trade: bool = False,
+    ) -> float:
+        """Unrounded cost of one projected fill, including this leg's commission floor."""
+        if (type(is_sell) is not bool or type(is_day_trade) is not bool
+                or any(isinstance(v, bool) or not isinstance(v, Real) or not math.isfinite(v)
+                       for v in (price, shares, slippage_ticks, broker_discount))
+                or price <= 0 or shares <= 0 or int(shares) != shares
+                or slippage_ticks < 0 or not 0 <= broker_discount <= 1):
+            raise ValueError("INVALID_LEG_INPUT")
+        etf = classify_instrument(code) == InstrumentType.ETF
+        tick = get_tick_size(price, is_etf=etf)
+        fee = max(price * cls.DEFAULT_COMMISSION_RATE * broker_discount, cls.DEFAULT_MIN_COMMISSION / shares)
+        tax = price * sell_tax_rate(code=code, is_day_trade=is_day_trade) if is_sell else 0.0
+        return fee + slippage_ticks * tick + tax
+
+    @classmethod
     def calculate_net_rr(
         cls,
         entry_price: float,
@@ -198,36 +218,17 @@ class TradingFrictionEngine:
             )
             tp_ticks = max(tp_ticks, impact_tp["impact_ticks"])
 
-        if code:
-            tax_rate = sell_tax_rate(code=code, is_day_trade=is_day_trade)
-        else:
-            tax_rate = cls.DEFAULT_DAY_TRADE_TAX_RATE if is_day_trade else cls.DEFAULT_SWING_TAX_RATE
-        tick_entry = get_tick_size(entry_price, is_etf=is_etf)
-        tick_sl = get_tick_size(stop_loss, is_etf=is_etf)
-        tick_tp = get_tick_size(take_profit, is_etf=is_etf)
+        options = {"shares": shares, "code": code, "broker_discount": broker_discount, "is_day_trade": is_day_trade}
+        total_friction_entry = cls.leg_cost_per_share(
+            entry_price, is_sell=is_short, slippage_ticks=slippage_ticks_entry, **options
+        )
+        total_friction_sl = cls.leg_cost_per_share(
+            stop_loss, is_sell=not is_short, slippage_ticks=slippage_ticks_exit, **options
+        )
+        total_friction_tp = cls.leg_cost_per_share(
+            take_profit, is_sell=not is_short, slippage_ticks=tp_ticks, **options
+        )
 
-        # Entry friction is always represented as a positive per-share cost.
-        comm_entry_raw = entry_price * cls.DEFAULT_COMMISSION_RATE * broker_discount
-        comm_entry = max(comm_entry_raw, cls.DEFAULT_MIN_COMMISSION / max(1, shares))
-        slip_entry = slippage_ticks_entry * tick_entry
-        tax_entry = entry_price * tax_rate if is_short else 0.0
-        total_friction_entry = comm_entry + slip_entry + tax_entry
-
-        # 2. 止損賣出成本 (Per share)
-        comm_exit_sl_raw = stop_loss * cls.DEFAULT_COMMISSION_RATE * broker_discount
-        comm_exit_sl = max(comm_exit_sl_raw, cls.DEFAULT_MIN_COMMISSION / max(1, shares))
-        tax_exit_sl = 0.0 if is_short else stop_loss * tax_rate
-        slip_exit_sl = slippage_ticks_exit * tick_sl
-        total_friction_sl = comm_exit_sl + tax_exit_sl + slip_exit_sl
-
-        # 3. 停利賣出成本 (Per share)
-        comm_exit_tp_raw = take_profit * cls.DEFAULT_COMMISSION_RATE * broker_discount
-        comm_exit_tp = max(comm_exit_tp_raw, cls.DEFAULT_MIN_COMMISSION / max(1, shares))
-        tax_exit_tp = 0.0 if is_short else take_profit * tax_rate
-        slip_exit_tp = tp_ticks * tick_tp
-        total_friction_tp = comm_exit_tp + tax_exit_tp + slip_exit_tp
-
-        # 4. 毛盈虧比 vs 淨盈虧比
         gross_risk = max(0.01, stop_loss - entry_price) if is_short else max(0.01, entry_price - stop_loss)
         gross_reward = max(0.0, entry_price - take_profit) if is_short else max(0.0, take_profit - entry_price)
         gross_rr = round(gross_reward / gross_risk, 2) if gross_risk > 0 else 0.0
