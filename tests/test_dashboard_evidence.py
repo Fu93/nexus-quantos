@@ -206,7 +206,18 @@ def test_offline_export_typing_enter_switches_once_and_preserves_veto(desk, chro
         page.locator("#plot").focus()
         page.keyboard.press("End")
         page.keyboard.press("ArrowLeft")
-        assert desk.bars.dates[-2] in page.locator("#cursor").inner_text()
+        cursor = page.locator("#cursor")
+        assert desk.bars.dates[-2] in cursor.inner_text()
+        # Reprojection of the old pixel position on a different chart width
+        # must not change the selected day or the origin of the next arrow.
+        for w in (760, width):
+            page.set_viewport_size({"width": w, "height": 850})
+            page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))")
+            assert desk.bars.dates[-2] in cursor.inner_text()
+        page.keyboard.press("ArrowLeft")
+        assert desk.bars.dates[-3] in cursor.inner_text()
+        page.locator("#plot").hover(position={"x": 55, "y": 54})
+        page.wait_for_function("day => !document.getElementById('cursor').innerText.includes(day)", arg=desk.bars.dates[-3])
         page.locator("#layers").click()
         page.locator("#indicator").select_option("rsi")
         page.locator("#chartOptions .primary").click()

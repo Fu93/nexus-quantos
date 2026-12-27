@@ -10,12 +10,27 @@ function createReviewChart({get, el, t, num, announce}) {
   const options = {ma20: true, ma60: true, ma120: false, market: false,
     avwap: false, gaps: false, pattern: false, lower: "volume"};
   let frame = "daily", span = 60, data, bars, plot, candles, marker, anchor, point, lastHover;
-  let rendered = false;
+  let rendered = false, keyboardCursor = false, pendingCursor = 0;
+  // A redraw emits a crosshair event using old pixel coordinates. Keyboard
+  // selection is a bar index, so only actual pointer input can release it.
+  const pointer = () => { keyboardCursor = false; };
+  box.addEventListener("pointerdown", pointer, true);
+  box.addEventListener("pointermove", pointer, true);
+  const pin = () => {
+    if (!keyboardCursor || !plot || pendingCursor) return;
+    pendingCursor = requestAnimationFrame(() => {
+      pendingCursor = 0;
+      if (keyboardCursor && plot) plot.setCrosshairPosition(bars[point].close, bars[point].date, candles);
+    });
+  };
   const size = () => ({width: Math.floor(box.clientWidth), height: Math.floor(box.clientHeight)});
   const resize = () => {
     if (!plot) return;
     const {width, height} = size();
-    if (width && height) plot.resize(width, height, true);
+    if (width && height) {
+      plot.resize(width, height, true);
+      pin();
+    }
   };
   const observer = new ResizeObserver(resize);
   observer.observe(box);
@@ -208,6 +223,7 @@ function createReviewChart({get, el, t, num, announce}) {
   function render(keep = false) {
     const old = keep ? plot?.timeScale().getVisibleLogicalRange() : null;
     get("layers").disabled = get("reset").disabled = !lib;
+    keyboardCursor = false;
     if (marker) marker.detach();
     marker = null;
     if (plot) plot.remove();
@@ -252,7 +268,9 @@ function createReviewChart({get, el, t, num, announce}) {
     const count = span || bars.length;
     const viewport = old || {from: bars.length - count - .5, to: bars.length - .5};
     plot.timeScale().setVisibleLogicalRange(viewport);
+    plot.timeScale().subscribeVisibleLogicalRangeChange(pin);
     plot.subscribeCrosshairMove(event => {
+      if (keyboardCursor) return;
       const idx = event.time ? bars.findIndex(b => b.date === event.time) : -1;
       if (idx < 0 && event.logical != null && event.point) {
         read(Math.max(0, Math.min(bars.length - 1, Math.round(event.logical))));
@@ -265,6 +283,8 @@ function createReviewChart({get, el, t, num, announce}) {
 
   function reset() {
     if (!plot) return;
+    keyboardCursor = false;
+    plot.clearCrosshairPosition();
     plot.priceScale("right").applyOptions({autoScale: true});
     plot.timeScale().setVisibleLogicalRange({from: bars.length - (span || bars.length) - .5, to: bars.length - .5});
     read(bars.length - 1);
@@ -373,6 +393,7 @@ function createReviewChart({get, el, t, num, announce}) {
     if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(e.key) || !plot) return;
     e.preventDefault();
     e.stopPropagation();
+    keyboardCursor = true;
     const i = e.key === "Home" ? 0 : e.key === "End" ? bars.length - 1
       : Math.min(bars.length - 1, Math.max(0, point + (e.key === "ArrowRight" ? 1 : -1)));
     const range = plot.timeScale().getVisibleLogicalRange();
@@ -382,6 +403,7 @@ function createReviewChart({get, el, t, num, announce}) {
     }
     plot.setCrosshairPosition(bars[i].close, bars[i].date, candles);
     read(i, true);
+    pin();
   };
   get("reset").onclick = reset;
   get("layers").onclick = settings;
