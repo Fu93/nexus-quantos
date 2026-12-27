@@ -236,3 +236,41 @@ def test_opening_comparison_rejects_modified_cents_and_retries_without_replacing
         expect(page.locator("#study-summary")).to_contain_text("-6.16%")
     finally:
         context.close()
+
+
+def test_opening_snapshot_matches_published_bytes():
+    html = (SITE / "index.html").read_text(encoding="utf-8")
+    snapshot = html.split('<script id="opening-data" type="text/csv">', 1)[1].split("</script>", 1)[0]
+    assert snapshot.encode("ascii") == (SITE / "holdout_opening.csv").read_bytes()
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_first_expansion_after_disconnect_keeps_integrity(chromium_browser, pages_origin, changed):
+    from playwright.sync_api import expect
+
+    context = chromium_browser.new_context(viewport={"width": 360, "height": 800}, reduced_motion="reduce")
+    page = context.new_page()
+    try:
+        page.goto(f"{pages_origin}/?lang=en#study")
+        context.set_offline(True)
+        attempted = []
+        page.on("request", lambda req: attempted.append(req.url) if req.url.startswith("http") else None)
+        if changed:
+            page.locator("#opening-data").evaluate(
+                "node => node.textContent = node.textContent.replace('-3324442', '-3324441')"
+            )
+        page.locator("#order-assumptions summary").click()
+        impact = page.locator("#order-impact")
+        if changed:
+            expect(impact).to_contain_text("unavailable")
+            expect(impact.locator("dd")).to_have_count(0)
+        else:
+            expect(impact).to_contain_text("33,244.42")
+            page.locator("#order-year").select_option("2022")
+            expect(impact).to_contain_text("29,294.27")
+            with page.expect_download() as download:
+                page.locator('a[download="holdout_opening.csv"]').click()
+            assert download.value.path().read_bytes() == (SITE / "holdout_opening.csv").read_bytes()
+        assert not [url for url in attempted if "holdout_opening.csv" in url]
+    finally:
+        context.close()

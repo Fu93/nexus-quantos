@@ -87,7 +87,13 @@
     openingResults();
     try {
       const table = 'holdout_opening.csv';
-      const url = window.QUANTOS_CASE_FILES?.[table] ?? table;
+      // Local folders cannot fetch a sibling CSV on many browsers. If the
+      // visitor disconnected after loading the page, use the same snapshot.
+      // A damaged online response must still fail instead of falling back.
+      const local = location.protocol === 'file:' || !navigator.onLine;
+      const snapshot = () => 'data:text/csv;base64,' + btoa(byId('opening-data').textContent);
+      const url = window.QUANTOS_CASE_FILES?.[table] ?? (local ? snapshot() : table);
+      if (!panel.dataset.integrity) throw Error('Missing opening data integrity');
       const response = await fetch(url, {integrity: panel.dataset.integrity, credentials: 'omit'});
       if (!response.ok) throw Error('Unavailable opening study');
       const [header, ...lines] = (await response.text()).trim().split(/\r?\n/);
@@ -103,6 +109,11 @@
         r.year !== blocks[i].year || r.original_net_cents !== blocks[i].primary.net_cents
         || r.original_entries !== blocks[i].primary.entries)) throw Error('Incompatible opening study');
       scenarios = records;
+      if (local && !window.QUANTOS_CASE_FILES) {
+        const link = document.querySelector('a[href="holdout_opening.csv"]');
+        link.download = table;
+        link.href = url;
+      }
     } catch {
       unavailable = true;
     } finally {
