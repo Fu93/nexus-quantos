@@ -224,3 +224,18 @@ def test_changed_issuer_units_or_filing_never_overwrites_or_leaks_into_a_card(st
     path.write_text(json.dumps(original))
     rows = m.quarterly_inputs(staged, "2317", DAY)
     assert rows and "private_notes" not in json.dumps(rows)
+
+
+def test_local_statement_check_is_read_only_and_does_not_fall_back_to_provider(staged, monkeypatch):
+    from core import mops_fundamentals as source
+    assert source.local_quality(staged, ["2317"], DAY) == {}
+    source.sync_quality("2317", DAY)
+    monkeypatch.setattr(source, "_fetch_rows", lambda *a, **kw: pytest.fail("network"))
+    original = {p: p.read_bytes() for p in staged.rglob("*.json")}
+    result = source.local_quality(staged, ["2317", "2330"], DAY)
+    assert result == {"2317": {"roe": 14.4, "checks": 5}}
+    assert source.local_quality(staged, ["2317"], "2026-11-13") == {}
+    assert {p: p.read_bytes() for p in staged.rglob("*.json")} == original
+    for content in ('{"2317":[["2026-11",4]]}', "{", "[]"):
+        (staged / "piotroski_monthly.json").write_text(content)
+        assert source.local_quality(staged, ["2317"], DAY) == {}

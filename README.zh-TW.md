@@ -75,6 +75,8 @@ quantos scan --check --codes 2317
 
 通過必要檢查後，執行 `quantos scan --offline --codes 2317` 更新清單。在首頁開啟「選股前檢查資料」可查看必要資料、加分項目和風控資料。在[掃描結果](http://127.0.0.1:8501/decision?summary=1&lang=zh-TW)可查落選原因。即使九項都已核對，策略仍可能將新增模擬部位上限設為 0%。[多檔選股與補檔說明](docs/OPERATIONS.md#screen-ordinary-shares)
 
+想追查分數，可在掃描前執行 `quantos sync --type quality --codes 2317` 和 `quantos sync --type sectors`。前者核對三季財報，後者下載兩市場 21 個交易日的行情。入選後到「評分依據」的「分數怎麼來」展開財務檢查，確認哪些項目通過，以及產業有幾家公司站上 20 日均線。[計算方法與資料限制](docs/OPERATIONS.md#check-quarterly-results-and-industry-breadth)
+
 ## 如何解讀績效
 
 [![相同 120 個交易日的策略淨值與加權指數，底色標記連續空倉期間](docs/assets/replay_overview_zh.png)](docs/assets/replay_overview_zh.png)

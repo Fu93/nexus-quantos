@@ -718,6 +718,29 @@ def quarterly_inputs(folder, code, day):
         return None
 
 
+def local_quality(folder, codes, day):
+    """Check the existing statement extracts against the exact local score series. No download."""
+    from core.decision_policy import dated_quarter_series
+    from core.quarterly_quality import verified_details
+
+    try:
+        roes = _read_json(Path(folder) / "roe_monthly.json")
+        scores = _read_json(Path(folder) / "piotroski_monthly.json")
+    except (OSError, ValueError):
+        return {}
+    result = {}
+    for code in codes:
+        roe = dated_quarter_series(roes.get(code), day)
+        fscore = dated_quarter_series(scores.get(code), day, fscore=True)
+        if len(roe) < 2 or not fscore:
+            continue
+        records = quarterly_inputs(folder, code, day)
+        if verified_details(records, code=code, as_of=day, roe=roe[-1][1],
+                            previous=roe[-2][1], fscore=fscore[-1][1]):
+            result[code] = {"roe": roe[-1][1], "checks": fscore[-1][1]}
+    return result
+
+
 def sync_quality(codes, day, *, progress=print):
     """Import a reproducible pair of quarterly ROEs and the latest nine-item score.
 

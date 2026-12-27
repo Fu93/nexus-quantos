@@ -81,6 +81,27 @@ quantos serve --offline
 
 If the server is already running, skip the last command. Open [scan results](http://127.0.0.1:8501/decision?summary=1&lang=en) for stage counts and exclusions. Open the [decision report](http://127.0.0.1:8501/decision?lang=en) for retained symbols with matching chart data. A high research score can coexist with a 0% allocation. The screen never submits an order.
 
+### Check quarterly results and industry breadth
+
+To add the optional evidence shown under **Additional research**, run these commands before screening. Skip the first two if the values are already shown. Each download is independent. The last two commands read local files and leave the saved selection intact.
+
+```bash
+quantos sync --type quality --codes 2317
+quantos sync --type sectors
+quantos scan --check --codes 2317
+quantos sector 2317 --offline
+```
+
+**Quarterly results.** The import retrieves three or four sets of [MOPS](https://mops.twse.com.tw/) statements per issuer, including the prior cumulative amounts needed to isolate three quarters. Expect 9 to 12 requests per stock. All amounts in the extract under `data/quality_filings/<code>/` are NT$ thousands. The import keeps prior observations. If a value conflicts, compare the two filings and their units before replacing any local copy.
+
+Annualized ROE uses four times quarterly profit divided by average opening and closing equity. When parent equity is reported, use profit attributable to the same owners. The nine checks are a quarterly variant. They use period-end assets, long-term borrowings and ordinary share capital. The report shows each comparison only when the issuer, scope, periods, both ROEs and the total reconcile. The check count is a financial result. Zero can be a complete observation.
+
+**Industry breadth.** The import reads monthly revenue classifications and up to 21 consecutive sessions of daily exchange reports for both markets. Allow several minutes on the first run. Run it again to resume at any missing or inconsistent date. The denominator for breadth includes only firms with all 20 closes. The five- and twenty-session comparisons use their own matched stock and TAIEX samples. Returns use unadjusted closes and omit distributions. Reported turnover is independent of closing price times shares.
+
+Both imports accept `--date YYYY-MM-DD`. The calendar uses filing deadlines as a proxy for availability and the archives may contain later revisions. The optional data can change the research score and its coverage. A successful import does not imply the company will be shortlisted.
+
+**Read the results.** Run `quantos scan --offline --codes 2317 --view pro` to replace the saved screen. For a retained company, open **Inputs** and under **Score breakdown** expand the quarterly and industry rows. **Points earned** shows the separate momentum calculation, which always uses 110 possible points. In a 2026-12-24 check for 2317, 59.52 points rounded to 54.1 out of 100 even with all 110 points covered. A dash and a measured zero earn the same credit but have different coverage.
+
 ### Check monthly revenue
 
 `quantos sync --type revenue` imports the latest OpenAPI reports. Use `quantos sync --type revenue --months 3` to fetch dated [MOPS T21](https://mops.twse.com.tw/) CSVs for both markets. The screen uses this second form. Up to 24 months are available. Add `--date 2026-12-24` to evaluate the filing calendar at an earlier close. A report for November is eligible from December 10 under the cutoff model. The archive can include later revisions.

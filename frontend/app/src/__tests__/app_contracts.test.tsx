@@ -457,10 +457,14 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
         required: { history: ready, quote: true, match: true, eps: true },
         optional: { index: true, flow: ready, revenue: true },
         risk: { benchmark: ready, regulatory: ready },
+        research: { quarter: null, industry: null },
       }],
     });
     const load = vi.mocked(api.screenInputs);
-    load.mockReset().mockResolvedValueOnce(answer(false)).mockResolvedValueOnce(answer(true)).mockResolvedValueOnce(answer(true));
+    const complete = answer(true);
+    complete.items[0].research = { quarter: { roe: 14.4, checks: 0 }, industry: { above: 46, total: 90 } };
+    load.mockReset().mockResolvedValueOnce(answer(false)).mockResolvedValueOnce(answer(true))
+      .mockResolvedValueOnce(complete).mockResolvedValueOnce(answer(true));
     try {
       data.health = { ...data.health!, price_cache_count: 0, offline: true, local_history: empty };
       data.overview = { ...data.overview!, exposure: null, twse_close: null, regime_sessions: 0 };
@@ -484,6 +488,16 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
       await screen.findByText('quantos scan --offline --codes 2330');
       expect(view.container.textContent).toContain('replaces the saved list');
       expect(view.container.textContent).not.toContain('quantos sync --type screen');
+      fireEvent.click(screen.getByText('Additional research · 0 / 2'));
+      expect(screen.getByText('quantos sync --type quality --codes 2330').closest('details')?.open).toBe(true);
+      expect(screen.getByText('quantos sync --type sectors').closest('details')?.open).toBe(true);
+      fireEvent.click(check);
+      await screen.findByText('Additional research · 2 / 2');
+      expect(view.container.textContent).toContain('Quarterly checks 0 / 9');
+      expect(view.container.textContent).toContain('14.400%');
+      expect(view.container.textContent).toContain('46 / 90 · 51.1%');
+      expect(view.container.textContent).not.toContain('quantos sync --type quality');
+      expect(view.container.textContent).not.toContain('quantos sync --type sectors');
       fireEvent.change(input, { target: { value: '2454' } });
       fireEvent.click(check);
       await screen.findByText('Check the stock code and local data.');

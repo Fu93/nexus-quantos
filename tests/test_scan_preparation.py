@@ -282,3 +282,29 @@ def test_risk_coverage_is_independent_of_optional_points_and_verdict(ready, monk
     output = []
     assert inputs.describe(report, output.append)
     assert ("尚缺的風控資料" in "".join(output)) != all(expected)
+
+
+def test_supplemental_research_does_not_change_screen_requirements(ready, monkeypatch):
+    initial = inputs.examine("2330")
+    first = initial["items"][0]
+    assert first["complete"] and first["research"] == {"quarter": None, "industry": None}
+    console = []
+    assert inputs.describe(initial, console.append)
+    assert any("quantos sync --type quality --codes 2330" in s for s in console)
+    assert any("quantos sync --type sectors" in s for s in console)
+    monkeypatch.setattr(inputs, "local_quality", lambda root, codes, day: {"2330": {"roe": 14.4, "checks": 0}})
+    monkeypatch.setattr(inputs.SectorEngine, "get_stock_profile", lambda *a, **kw: {
+        "classification_date": "2026-12-10", "sector_code": "24",
+    })
+    monkeypatch.setattr(inputs.SectorEngine, "analyze_sector", lambda *a, **kw: {
+        "scope": "INDUSTRY", "date": DAY, "sector_code": "24",
+        "ma20_samples": 90, "ma20_above_count": 46, "ma20_breadth_pct": 51.1,
+    })
+    updated = inputs.examine("2330")
+    entry = updated["items"][0]
+    assert entry["research"] == {"quarter": {"roe": 14.4, "checks": 0}, "industry": {"above": 46, "total": 90}}
+    assert {**entry, "research": first["research"]} == first
+    console.clear()
+    assert inputs.describe(updated, console.append)
+    assert "14.400%" in str(console) and "0/9" in str(console) and "46/90" in str(console)
+    assert "quantos sync" not in str(console)

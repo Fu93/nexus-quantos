@@ -219,3 +219,13 @@ def test_offline_does_not_refresh_the_panel(service, monkeypatch, flag):
         cli()
     assert error.value.code == 1
     assert not Path(service.market_db_path).exists()
+
+
+def test_screen_cannot_count_a_thematic_group_or_a_mismatched_sample_as_industry(service):
+    cli()
+    engine = sector_engine.SectorEngine(as_of=DAY)
+    detail = engine.analyze_sector("2330")
+    profile = engine.get_stock_profile("2330")
+    for patch in ({"scope": "THEMES"}, {"sector_code": "01"}, {"classification_period": "2026-10"},
+                  {"ma20_samples": True}, {"ma20_above_count": 0}, {"ma20_breadth_pct": 51}):
+        assert _observed_industry_breadth(profile, {**detail, **patch}, DAY)[0] is None

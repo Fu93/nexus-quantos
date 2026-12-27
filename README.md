@@ -73,6 +73,8 @@ quantos scan --check --codes 2317
 
 After the required checks pass, run `quantos scan --offline --codes 2317` to replace the saved list. On Overview, choose **Check data before screening** to distinguish required inputs, optional points and risk checks. Read the [scan results](http://127.0.0.1:8501/decision?summary=1&lang=en) to see why a symbol dropped out. All nine checks can pass and the strategy can still set the paper allocation to 0%. [Multiple symbols and retries](docs/OPERATIONS.md#screen-ordinary-shares)
 
+For a closer look, run `quantos sync --type quality --codes 2317` and `quantos sync --type sectors` before the scan. For shortlisted stocks, open **Inputs** and expand the rows under **Score breakdown** to check the financial comparisons and count how many industry peers traded above their 20-day average. See [quarterly results and industry breadth](docs/OPERATIONS.md#check-quarterly-results-and-industry-breadth) for sources, timing and limits.
+
 ## Read the results
 
 [![Closing equity and TAIEX over the same 120 trading dates, with the flat period highlighted](docs/assets/replay_overview_en.png)](docs/assets/replay_overview_en.png)

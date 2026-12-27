@@ -197,16 +197,8 @@ def tw_session_tag(now_tpe=None):
 
 
 def _observed_industry_breadth(profile, detail, as_of):
-    """Do not infer sector performance from a classification, rank or one member."""
-    if not profile.get("classification_date"):
-        return None, "缺少可核對的產業分類日期，未納入評分。"
-    if profile["classification_date"] > as_of:
-        return None, "產業分類晚於分析日，未納入評分。"
-    if (not detail or detail.get("date") != as_of or detail.get("ma20_samples", 0) < 2
-            or detail.get("ma20_breadth_pct") is None):
-        return None, "缺少同日可比產業樣本，未納入評分。"
-    pct = detail["ma20_breadth_pct"]
-    return pct, f"產業內 {detail['ma20_samples']} 檔具足額日線，收盤高於 20 日均線占 {pct:.1f}%。"
+    from core.sector_engine import observed_industry_breadth
+    return observed_industry_breadth(profile, detail, as_of)
 
 
 def _screen_adjustment_gaps(zones, dates, closes, adjusted_days, adjusted, *, lookback):

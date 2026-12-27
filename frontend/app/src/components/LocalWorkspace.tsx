@@ -88,6 +88,8 @@ function ScreenCheck({ initial }: { initial: string }) {
   const [result, setResult] = useState<ScreenInputs | null>(null);
   const valid = /^[1-8][0-9]{3}$/.test(code);
   const row = result?.items[0];
+  const quarter = row?.research?.quarter;
+  const industry = row?.research?.industry;
   const check = async () => {
     if (!valid || busy) return;
     setBusy(true);
@@ -152,6 +154,25 @@ function ScreenCheck({ initial }: { initial: string }) {
           <p>{t('另開命令列執行。這會連網下載最近五個月的日線、收盤行情、EPS、三個月營收、法人日報和法規清單，上櫃日線可能需數分鐘。完成後請再按一次檢查。', 'Run in another shell. This downloads five months of prices, closing quotes, EPS, three months of revenue, institutional reports and exchange notices. OTC stocks can take several minutes. Check again when finished.')}</p>
           <Command command={`quantos sync --type screen --codes ${row.code}`} />
         </>}
+        {row.ready && row.research && <details className="screen-research" open={Boolean(quarter && industry)}>
+          <summary>{t('選配研究資料', 'Additional research')} · {Number(!!quarter) + Number(!!industry)} / 2</summary>
+          <p>{t('補齊後重新掃描，入選的股票可在決策卡核對各項分數。這兩項會影響研究分數，缺少時仍可掃描。',
+            'These inputs affect the research score and are optional. Scan again after importing to see the breakdown for shortlisted stocks.')}</p>
+          {quarter ? <p className="screen-measure">
+            <b>{result?.eps_period} · {t('季度財務檢查', 'Quarterly checks')} {quarter.checks} / 9</b>
+            <span>{t('單季年化 ROE', 'Annualized ROE')} {quarter.roe.toFixed(3)}%</span>
+          </p> : <>
+            <p>{t('由公開資訊觀測站核對最近三季的損益、資產負債和現金流量，需下載 9 至 12 份報表。', 'Check three quarters of income statements, balance sheets and cash flows from MOPS. This downloads 9 to 12 statements.')}</p>
+            <Command command={`quantos sync --type quality --codes ${row.code}`} />
+          </>}
+          {industry ? <p className="screen-measure">
+            <b>{t('產業內站上 20 日均線', 'Industry above the 20-day average')}</b>
+            <span>{industry.above} / {industry.total} · {(100 * industry.above / industry.total).toFixed(1)}%</span>
+          </p> : <>
+            <p>{t('按月營收申報分類，核對上市櫃最近 21 個交易日。首次下載可能需數分鐘，重新執行可接續。', 'Group stocks by monthly sales filings and check 21 market sessions across TWSE and TPEx. Allow several minutes. Run again to resume.')}</p>
+            <Command command="quantos sync --type sectors" />
+          </>}
+        </details>}
         {row.ready && <>
           <p>{t('下列離線掃描完成後會取代目前的研究清單。缺少的加分項目不計分。', 'This offline scan replaces the saved list on completion. Missing inputs add no points.')}</p>
           <Command command={`quantos scan --offline --codes ${row.code}`} />
@@ -177,7 +198,7 @@ export default function LocalWorkspace({ history, problems }: Props) {
   const loaded = history.items.length > 0;
   const short = history.items.some(item => item.sessions < 20);
   const indexSessions = data.overview?.regime_symbol === 'TAIEX' ? data.overview.regime_sessions ?? 0 : 0;
-  const readyIndex = indexSessions >= 60;
+  const readyIndex = indexSessions >= 65;
   const demoPort = window.location.port === '8502' ? 8503 : 8502;
   const onLocalHost = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
   const reload = async () => {
@@ -228,7 +249,7 @@ export default function LocalWorkspace({ history, problems }: Props) {
           <summary>{indexSessions
             ? t(`補足加權指數日線 · 目前 ${indexSessions} 日`, `Extend TAIEX history · ${indexSessions} sessions available`)
             : t('加入加權指數基準', 'Add a TAIEX benchmark')}</summary>
-          <p>{t('市場狀態至少需要 60 個交易日。此指令會連網核對最近 14 個月的指數與市場成交股數。', 'Market regimes require 60 sessions. This online import checks 14 months of index prices and market volume.')}</p>
+          <p>{t('總覽判斷市場狀態至少需要 60 個交易日，選股風控需要 65 日。此指令會連網核對最近 14 個月的指數與市場成交股數。', 'Overview needs at least 60 sessions. Screen risk checks need 65. This online import checks 14 months of index prices and market volume.')}</p>
           <Command command="quantos sync --type index" />
         </details>
       )}

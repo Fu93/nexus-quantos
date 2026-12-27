@@ -8,7 +8,9 @@ import sqlite3
 from core.data_loader import read_exchange_history
 from core.funnel_screener import InstitutionalFunnelScreener, _dates_ending, ordinary_share
 from core.institutional_flows import five_day_totals
+from core.mops_fundamentals import local_quality
 from core.regime_sizing_engine import MIN_TWII_BARS
+from core.sector_engine import SectorEngine, observed_industry_breadth
 from core import regulatory_guardrail as guard
 from core.stock_history import resolve_codes
 
@@ -46,6 +48,10 @@ def examine(codes):
         "benchmark": index[-MIN_TWII_BARS:] == _dates_ending(day, MIN_TWII_BARS),
         "regulatory": notices.get("as_of_date") == day and notices.get("coverage") == "COMPLETE",
     }
+    # These slower imports affect research depth only. Do not turn them into
+    # mandatory conditions for a screen or the bundled screen synchronization.
+    quality = local_quality(engine.root, selected, day)
+    sectors = SectorEngine(data_dir=engine.root, as_of=day)
     rows = []
     for code, security in selected.items():
         item = quotes.get(code)
@@ -65,7 +71,14 @@ def examine(codes):
             "index": index[-6:] == expected[-6:], "revenue": bool(item and item.rev_yoy is not None),
             "flow": code in flows,
         }
+        profile = sectors.get_stock_profile(code, include_peers=False)
+        detail = sectors.analyze_sector(code) if profile.get("classification_date") else None
+        breadth, _ = observed_industry_breadth(profile, detail, day)
+        sample = None if breadth is None else {
+            "above": detail["ma20_above_count"], "total": detail["ma20_samples"],
+        }
         rows.append({
+            "research": {"quarter": quality.get(code), "industry": sample},
             "code": code, "sessions": len(dates), "last": dates[-1] if dates else None,
             "required": required, "optional": optional, "risk": risk,
             "ready": all(required.values()),
@@ -91,6 +104,17 @@ def describe(report, output=print):
             problems = [labels[k] for k, ok in item[group].items() if not ok]
             if problems:
                 output(f"  {note} · " + "、".join(problems))
+        if item["ready"]:
+            research = item.get("research", {})
+            quarter, peers = research.get("quarter"), research.get("industry")
+            if quarter:
+                output(f"  單季年化 ROE {quarter['roe']:.3f}% · 季度財務檢查 {quarter['checks']}/9")
+            else:
+                output(f"  選配 · 核對季度明細可用 quantos sync --type quality --codes {item['code']}")
+            if peers:
+                output(f"  產業內站上 20 日均線 · {peers['above']}/{peers['total']} 家")
+            else:
+                output("  選配 · 核對產業樣本可用 quantos sync --type sectors")
         ready = ready and item["ready"]
     return ready
 

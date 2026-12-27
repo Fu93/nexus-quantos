@@ -68,6 +68,27 @@ def _members(values):
     return list(dict.fromkeys(_code(s) for s in values if isinstance(s, (str, int)) and _code(s)))
 
 
+def observed_industry_breadth(profile, detail, as_of):
+    """A company and its peer sample must use the same dated industry classification."""
+    stamp = profile.get("classification_date")
+    if not stamp or _day(stamp) != stamp:
+        return None, "缺少可核對的產業分類日期，未納入評分。"
+    if stamp > as_of:
+        return None, "產業分類晚於分析日，未納入評分。"
+    if (not detail or detail.get("date") != as_of or detail.get("scope") != "INDUSTRY"
+            or not profile.get("sector_code") or detail.get("sector_code") != profile["sector_code"]
+            or detail.get("classification_period") != profile.get("classification_period")):
+        return None, "缺少同日可比產業樣本，未納入評分。"
+    count = detail.get("ma20_samples")
+    above = detail.get("ma20_above_count")
+    if (type(count) is not int or count < 2 or type(above) is not int or not 0 <= above <= count
+            or type(detail.get("ma20_breadth_pct")) not in (int, float)
+            or detail["ma20_breadth_pct"] != round(100 * above / count, 1)):
+        return None, "缺少同日可比產業樣本，未納入評分。"
+    pct = detail["ma20_breadth_pct"]
+    return pct, f"產業內 {count} 檔具足額日線，收盤高於 20 日均線占 {pct:.1f}%。"
+
+
 class SectorEngine:
     """Read local membership and point-in-time price panels without refreshing on query."""
 

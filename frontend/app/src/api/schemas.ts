@@ -230,6 +230,16 @@ export const ScreenInputsSchema = z.object({
     required: z.object({ history: z.boolean(), quote: z.boolean(), match: z.boolean(), eps: z.boolean() }),
     optional: z.object({ index: z.boolean(), revenue: z.boolean(), flow: z.boolean() }),
     risk: z.object({ benchmark: z.boolean(), regulatory: z.boolean() }),
+    research: z.object({
+      quarter: z.object({
+        roe: z.number().finite(),
+        checks: z.number().int().min(0).max(9),
+      }).nullable(),
+      industry: z.object({
+        above: z.number().int().nonnegative(),
+        total: z.number().int().min(2),
+      }).refine(value => value.above <= value.total).nullable(),
+    }).optional(),
     ready: z.boolean(),
     complete: z.boolean(),
   })).length(1),
