@@ -10,7 +10,7 @@ from core.signal_lifecycle import SignalLifecycleEngine
 
 from core.trading_calendar import get_trading_days
 from core.paths import DAILY_SCAN_DIR
-from core.short_picks import persist_short_signals
+from core.short_picks import generate_top_picks, persist_short_signals
 from taiwan_strategy.facade import scan_market
 
 def auto_backfill(lookback_days: int = 30):
@@ -50,6 +50,9 @@ def auto_backfill(lookback_days: int = 30):
                     with saved_path.open(encoding="utf-8-sig", newline="") as source:
                         saved = sum(1 for _ in csv.DictReader(source))
                     print(f"[{market_now():%Y-%m-%d %H:%M:%S}] {date_str} 補跑完成，儲存 {saved} 筆短線訊號至 {saved_path.name}")
+                    covered = generate_top_picks(date_str_compact)
+                    if covered:
+                        print(f"{date_str} 有營收或單季 EPS 評分依據的候選另存於 {covered.name}")
                 else:
                     print(f"[{market_now():%Y-%m-%d %H:%M:%S}] {date_str} 掃描資料無效或日期不符，未儲存短線訊號。")
             else:

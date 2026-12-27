@@ -123,3 +123,39 @@ def test_backfill_stops_at_last_close_and_counts_short_horizon_rows_only(daily, 
     fill.auto_backfill(lookback_days=0)
     assert seen == [DAY]
     assert "儲存 1 筆短線訊號" in capsys.readouterr().out
+
+
+def test_only_reported_inputs_can_make_the_shortlist_and_replacement_revokes_it(daily):
+    scans = [row(), row("2454", score_basis="REVENUE", fund_score=83, confidence_effective=69),
+             row("2603", score_basis="EPS", fund_score=75, confidence_effective=68)]
+    source = picks.persist_short_signals(scans, DAY)
+    path = picks.generate_top_picks(DAY, top_n=1)
+    with path.open(encoding="utf-8-sig") as f:
+        assert [r["stock_id"] for r in csv.DictReader(f)] == ["2454"]
+    assert picks.resolve_dashboard_source(DAY) == (path, "基本面精選")
+    picks.persist_short_signals([row()], DAY)
+    assert picks.generate_top_picks(DAY) is None
+    assert picks.resolve_dashboard_source(DAY) == (source, "短線訊號")
+    with pytest.raises(ValueError):
+        picks.generate_top_picks(DAY, top_n=-1)
+
+
+def test_future_files_never_fill_missing_history_and_latest_beats_older_picks(daily, monkeypatch):
+    import core.market_time as market_time
+    monkeypatch.delenv("STRATEGY_AS_OF_DATE", raising=False)
+    monkeypatch.setattr(market_time, "market_today", lambda: datetime(2026, 5, 23).date())
+    picks.persist_short_signals([row("2454", score_basis="EPS", fund_score=72)], DAY)
+    picks.generate_top_picks(DAY)
+    latest = picks.persist_short_signals([row(as_of_date="2026-05-22")], "20260522")
+    picks.persist_short_signals([row(as_of_date="2026-05-25")], "20260525")
+    assert picks.resolve_dashboard_source("20260520") == (None, "")
+    assert picks.resolve_dashboard_source() == (latest, "短線訊號（2026-05-22）")
+    monkeypatch.setenv("STRATEGY_AS_OF_DATE", "2026-05-20")
+    assert picks.resolve_dashboard_source() == (None, "")
+
+
+def test_tampered_shortlist_cannot_override_daily_rows(daily):
+    source = picks.persist_short_signals([row("2454", score_basis="EPS", fund_score=72)], DAY)
+    saved = picks.generate_top_picks(DAY)
+    saved.write_bytes(saved.read_bytes().replace(b"2454", b"1104"))
+    assert picks.resolve_dashboard_source(DAY) == (source, "短線訊號")
