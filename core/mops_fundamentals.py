@@ -43,6 +43,8 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from core.quarterly_quality import finite as _finite
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 ROE_PATH = os.path.join(DATA_DIR, "roe_monthly.json")
@@ -302,10 +304,8 @@ def _fetch_rows(code: str, board: str, year: int, season: int, kind: str,
 
 
 def _available_month(year: int, season: int) -> str:
-    """Publication-safe availability month, matching the existing loaders."""
-    if season == 4:
-        return f"{year + 1:04d}-03"
-    return f"{year:04d}-{season * 3 + 2:02d}"
+    from core.quarterly_quality import filing_month
+    return filing_month(year, season)
 
 
 def is_stock_code(code: str) -> bool:
@@ -347,10 +347,6 @@ def fetch_quarter(code: str, year: int, season: int, *, pause: float = 0.0) -> O
             "cashflow": cf, "source": "MOPS", "scope": scope}
 
 
-def _finite(value):
-    return type(value) in (int, float) and math.isfinite(value)
-
-
 def _derive_single_quarters(quarters: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """MOPS income/cash flow are YTD; convert them to single quarters.
 
@@ -388,68 +384,8 @@ def _derive_single_quarters(quarters: Sequence[Dict[str, Any]]) -> List[Dict[str
 
 def build_records(quarters: Sequence[Dict[str, Any]]) -> Tuple[List[Tuple[str, float]], List[Tuple[str, int]]]:
     """Derive ROE and F-Score series from observed adjacent quarters only."""
-    qs = _derive_single_quarters(quarters)
-    roe: List[Tuple[str, float]] = []
-    fs: List[Tuple[str, int]] = []
-    for i in range(1, len(qs)):
-        cur, prev = qs[i], qs[i - 1]
-        # Do not bridge a missing quarter (e.g. FY2025 Q2 absent, Q3 present).
-        if (int(cur["year"]), int(cur["season"])) != (
-            int(prev["year"]), int(prev["season"]) + 1
-        ) and not (cur["season"] == 1 and prev["season"] == 4 and cur["year"] == prev["year"] + 1):
-            continue
-        if cur.get("scope") != prev.get("scope"):
-            continue
-        bi, bp = cur["balance"], prev["balance"]
-        ii, ip = cur["income"], prev["income"]
-        ci, cp = cur["cashflow"], prev["cashflow"]
-        month = _available_month(int(cur["year"]), int(cur["season"]))
-
-        ni, ni_p = ii.get("net_income"), ip.get("net_income")
-        eq, eq_p = bi.get("equity"), bp.get("equity")
-        # Consolidated income includes minority interests. The return on
-        # parent equity must use only the income attributable to the parent.
-        basis = bi.get("equity_basis", "total")
-        profit = ii.get("parent_profit") if basis == "parent" else ni
-        if (basis in ("parent", "total") and basis == bp.get("equity_basis", "total")
-                and all(_finite(v) for v in (profit, eq, eq_p)) and eq > 0 and eq_p > 0):
-            roe.append((month, round((profit / ((eq + eq_p) / 2)) * 100 * 4, 3)))
-
-        ta, ta_p = bi.get("assets"), bp.get("assets")
-        ca, cl = bi.get("current_assets"), bi.get("current_liabilities")
-        ca_p, cl_p = bp.get("current_assets"), bp.get("current_liabilities")
-        lb, lb_p = bi.get("long_term_borrowings"), bp.get("long_term_borrowings")
-        sh, sh_p = bi.get("shares"), bp.get("shares")
-        rev, rev_p = ii.get("revenue"), ip.get("revenue")
-        gp, gp_p = ii.get("gross_profit"), ip.get("gross_profit")
-        ocf = ci.get("operating_cash_flow")
-        required = (ni, ni_p, ta, ta_p, ca, cl, ca_p, cl_p, lb, lb_p,
-                    sh, sh_p, rev, rev_p, gp, gp_p, ocf)
-        if not all(_finite(v) for v in required):
-            continue
-        if min(ta, ta_p, cl, cl_p, rev, rev_p, sh, sh_p) <= 0 or min(ca, ca_p, lb, lb_p) < 0:
-            continue
-        score = 0
-        if ni > 0:
-            score += 1
-        if ocf > 0:
-            score += 1
-        if (ni / ta) > (ni_p / ta_p):
-            score += 1
-        if ocf > ni:
-            score += 1
-        if lb < lb_p:
-            score += 1
-        if (ca / cl) > (ca_p / cl_p):
-            score += 1
-        if sh <= sh_p:
-            score += 1
-        if (gp / rev) > (gp_p / rev_p):
-            score += 1
-        if (rev / ta) > (rev_p / ta_p):
-            score += 1
-        fs.append((month, score))
-    return roe, fs
+    from core.quarterly_quality import metrics, series
+    return series(metrics(_derive_single_quarters(quarters)))
 
 
 def _fetch_code(code: str, periods: Sequence[Tuple[int, int]], pause: float) -> Dict[str, Any]:
@@ -721,6 +657,20 @@ def _merge_quality(data, code, incoming):
             raise ValueError(f"{code} {month} 資料來源的數值不一致，保留原檔。")
     data[code], added = merge_series(old, incoming)
     return added
+
+
+def merge_quality_file(path, updates):
+    """Keep earlier per-issuer history on refresh, including other issuers."""
+    from core.atomic_storage import exclusive_lock
+    if not updates:
+        return 0
+    with exclusive_lock(Path(path).with_name(".quality.lock")):
+        data = _read_json(path)
+        added = sum(_merge_quality(data, code, observations)
+                    for code, observations in updates.items())
+        if added:
+            _atomic_write(path, data)
+        return added
 
 
 def sync_quality(codes, day, *, progress=print):

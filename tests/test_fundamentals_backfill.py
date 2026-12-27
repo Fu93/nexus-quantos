@@ -12,7 +12,8 @@ def _rows():
         {"date": "2026-03-31", "type": "IncomeAfterTaxes", "value": 100.0},
         {"date": "2026-03-31", "type": "Revenue", "value": 1000.0},
         {"date": "2026-03-31", "type": "GrossProfit", "value": 400.0},
-        {"date": "2026-06-30", "type": "IncomeAfterTaxes", "value": 120.0},
+        {"date": "2026-06-30", "type": "IncomeAfterTaxes", "value": 140.0},
+        {"date": "2026-06-30", "type": "EquityAttributableToOwnersOfParent", "value": 120.0},
         {"date": "2026-06-30", "type": "Revenue", "value": 1100.0},
         {"date": "2026-06-30", "type": "GrossProfit", "value": 450.0},
     ]
@@ -37,6 +38,12 @@ def _rows():
         {"date": "2026-06-30", "type": "CashFlowsFromOperatingActivities", "value": 260.0},
     ]
     return fin, bal, cf
+
+
+@pytest.fixture(autouse=True)
+def _as_of(monkeypatch):
+    from datetime import date
+    monkeypatch.setattr("core.market_time.market_today", lambda: date(2026, 12, 24))
 
 
 def test_build_series_uses_single_quarter_ocf_and_parent_equity():

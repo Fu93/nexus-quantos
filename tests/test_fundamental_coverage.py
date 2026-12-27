@@ -139,6 +139,9 @@ def test_yfinance_payload_is_field_to_date_not_date_to_field(monkeypatch):
         },
         "cf": {"Operating Cash Flow": {"2025-12-31": 120.0, "2026-03-31": 150.0}},
     }
+    # Exercise the mocked online importer. The suite itself runs offline.
+    monkeypatch.delenv("QUANTOS_OFFLINE", raising=False)
+    monkeypatch.delenv("QUANTOS_FROZEN_DEMO", raising=False)
     monkeypatch.setattr(drf, "_YF_MODULE", True)
     monkeypatch.setattr(drf.subprocess, "run", lambda *a, **k: SimpleNamespace(
         returncode=0, stdout=json.dumps(payload), stderr=""))
@@ -148,8 +151,15 @@ def test_yfinance_payload_is_field_to_date_not_date_to_field(monkeypatch):
     assert fin["inc"]["Net Income"]["2026-03-31"] == 120.0
     roe, fs = drf._compute(fin)
     assert roe and roe[-1][0] == "2026-05"
-    assert fs and fs[-1][0] == "2026-05"
-    assert 0 <= fs[-1][1] <= 9
+    assert roe == [("2026-05", 50.526)]
+    # The legacy seven-item sum lacked borrowing and liquidity data.
+    assert fs == []
+    dates = ("2025-12-31", "2026-03-31")
+    fin["inc"]["Net Income Including Noncontrolling Interests"] = dict(zip(dates, [110, 130]))
+    for field, values in (("Current Assets", [400, 500]), ("Current Liabilities", [100, 100]),
+                          ("Long Term Borrowings", [100, 90]), ("Common Stock", [50, 50])):
+        fin["bal"][field] = dict(zip(dates, values))
+    assert drf._compute(fin) == (roe, [("2026-05", 9)])
 
 
 def test_daily_refresh_without_sources_passes_full_scope(monkeypatch, capsys):

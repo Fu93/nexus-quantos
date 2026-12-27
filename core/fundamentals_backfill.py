@@ -95,6 +95,8 @@ def _token() -> str:
 
 def _finmind(dataset: str, code: str, start_date: str, *, timeout: int = 30,
              retries: int = 3) -> List[Dict[str, Any]]:
+    if os.getenv("QUANTOS_OFFLINE") == "1" or os.getenv("QUANTOS_FROZEN_DEMO") == "1":
+        return []
     params = {"dataset": dataset, "data_id": code, "start_date": start_date}
     token = _token()
     if token:
@@ -125,167 +127,28 @@ def _finmind(dataset: str, code: str, start_date: str, *, timeout: int = 30,
     return []
 
 
-def _available_month(report_date: str) -> str:
-    """Report period -> conservative availability month (same as existing files)."""
-    y = int(report_date[:4])
-    m = int(report_date[5:7])
-    q = (m - 1) // 3 + 1
-    if q == 4:
-        return f"{y + 1:04d}-03"
-    return f"{y:04d}-{q * 3 + 2:02d}"
-
-
-def _quarter_index(date: str) -> int:
-    year = int(date[:4])
-    month = int(date[5:7])
-    return year * 4 + (month - 1) // 3
-
-
 def _latest_published_quarter() -> int:
-    """Last publication-complete quarter, mirroring the MOPS helper."""
-    now = datetime.now()
-    y, m = now.year, now.month
-    if m >= 11:
-        return y * 4 + 1  # Q3
-    if m >= 8:
-        return y * 4 + 1  # Q2
-    if m >= 5:
-        return y * 4 + 0  # Q1
-    if m >= 3:
-        return (y - 1) * 4 + 3  # prior Q4
-    return (y - 1) * 4 + 0  # prior Q1
-
-
-def _keymap(rows: Iterable[Dict[str, Any]], fields: Dict[str, str]) -> Dict[str, Dict[str, Any]]:
-    out: Dict[str, Dict[str, Any]] = {}
-    for row in rows:
-        name = row.get("type")
-        date = row.get("date")
-        if name in fields and date:
-            out.setdefault(str(date), {})[fields[name]] = row.get("value")
-    return out
+    """Zero-based quarter index using Taiwan's end-of-day filing proxy."""
+    from core.market_time import market_today
+    from core.pit_engine import PointInTimeCalendar
+    y, q = PointInTimeCalendar.get_available_quarter(market_today().isoformat())
+    return y * 4 + q - 1
 
 
 def build_series(fin: Sequence[Dict[str, Any]], bal: Sequence[Dict[str, Any]],
-                 cf: Sequence[Dict[str, Any]]) -> Tuple[List[Tuple[str, float]], List[Tuple[str, int]]]:
-    """Compute ROE and F-Score exactly as the existing FinMind loaders do.
-
-    ``fin`` carries single-quarter income values.  ``cf`` carries the provider's
-    year-to-date operating cash flow, matching the existing F-Score definition;
-    no new convention is introduced here.
-    """
-    fin_k = _keymap(fin, {"IncomeAfterTaxes": "ni", "Revenue": "rev",
-                          "GrossProfit": "gp"})
-    bal_k = _keymap(bal, {"TotalAssets": "ta", "CurrentAssets": "ca",
-                          "CurrentLiabilities": "cl", "LongtermBorrowings": "lb",
-                          "OrdinaryShare": "sh"})
-    eq_k = _keymap(bal, {"EquityAttributableToOwnersOfParent": "eq", "Equity": "eq"})
-    # Prefer equity attributable to the parent; fall back only when the field
-    # is absent, exactly as fetch_roe_finmind.py does.
-    for date, row in eq_k.items():
-        explicit = _keymap([x for x in bal if x.get("date") == date and
-                            x.get("type") == "EquityAttributableToOwnersOfParent"],
-                           {"EquityAttributableToOwnersOfParent": "eq"})
-        if explicit:
-            row["eq"] = explicit[date]["eq"]
-    cf_ocf: Dict[str, Any] = {}
-    for row in cf:
-        if row.get("type") in ("CashFlowsFromOperatingActivities",
-                               "NetCashInflowFromOperatingActivities") and row.get("date"):
-            cf_ocf[str(row["date"])] = row.get("value")
-
-    def single_quarter_ocf(period: str) -> Optional[float]:
-        """FinMind cash flow is YTD; convert to the single quarter MOPS uses."""
-        current = cf_ocf.get(period)
-        if current is None:
-            return None
-        month = int(period[5:7])
-        quarter = (month - 1) // 3 + 1
-        if quarter == 1:
-            return current
-        year = int(period[:4])
-        # Quarter ends are 03-31, 06-30, 09-30, 12-31.
-        prev_period = {2: f"{year:04d}-03-31", 3: f"{year:04d}-06-30",
-                       4: f"{year:04d}-09-30"}.get(quarter)
-        prev_value = cf_ocf.get(prev_period) if prev_period else None
-        if prev_value is None:
-            return None
-        return current - prev_value
-
-    periods = sorted(set(fin_k) & set(bal_k))
-    if not periods:
+                 cf: Sequence[Dict[str, Any]], *, code: str | None = None
+                 ) -> Tuple[List[Tuple[str, float]], List[Tuple[str, int]]]:
+    """Keep the latest four eligible quarters of a recent issuer history."""
+    from core.quarterly_quality import from_finmind, metrics, series
+    cutoff = _latest_published_quarter()
+    results = [r for r in metrics(from_finmind(fin, bal, cf, code=code))
+               if r.year * 4 + r.season - 1 <= cutoff and (r.roe is not None or r.fscore is not None)]
+    if not results:
         return [], []
-    latest_idx = _quarter_index(periods[-1])
-    # Do not label a stale history as current coverage.  A code must have
-    # reported no more than one quarter behind the publication-complete
-    # quarter, and we retain the latest four quarters only.
-    if latest_idx < _latest_published_quarter() - 1:
+    last = results[-1].year * 4 + results[-1].season - 1
+    if last < cutoff - 1:
         return [], []
-    keep_from = latest_idx - 3
-
-    roe: List[Tuple[str, float]] = []
-    fs: List[Tuple[str, int]] = []
-    for i, period in enumerate(periods):
-        if _quarter_index(period) < keep_from:
-            continue
-        if i == 0:
-            continue
-        prev = periods[i - 1]
-        cur_bal = bal_k.get(period, {})
-        prev_bal = bal_k.get(prev, {})
-        cur_fin = fin_k.get(period, {})
-        prev_fin = fin_k.get(prev, {})
-        ni = cur_fin.get("ni")
-        eq_now = eq_k.get(period, {}).get("eq")
-        eq_prev = eq_k.get(prev, {}).get("eq")
-        if ni is not None and eq_now and eq_prev and eq_now > 0 and eq_prev > 0:
-            roe.append((_available_month(period),
-                        round((ni / ((eq_now + eq_prev) / 2)) * 100 * 4, 3)))
-
-        rev = cur_fin.get("rev")
-        gp = cur_fin.get("gp")
-        rev_p = prev_fin.get("rev")
-        gp_p = prev_fin.get("gp")
-        ta = cur_bal.get("ta")
-        ta_p = prev_bal.get("ta")
-        ca = cur_bal.get("ca")
-        cl = cur_bal.get("cl")
-        ca_p = prev_bal.get("ca")
-        cl_p = prev_bal.get("cl")
-        lb = cur_bal.get("lb")
-        lb_p = prev_bal.get("lb")
-        sh = cur_bal.get("sh")
-        sh_p = prev_bal.get("sh")
-        ocf = single_quarter_ocf(period)
-        ni_p = prev_fin.get("ni")
-        required = (ni, ni_p, rev, rev_p, ta, ta_p, ca, cl, ca_p, cl_p,
-                    lb, lb_p, sh, sh_p, gp, gp_p, ocf)
-        # A nine-point F-Score is only comparable when every input exists.
-        # Missing lines must leave the code partial, never produce a 7/9 that
-        # looks like a complete score.
-        if any(x is None for x in required) or ta <= 0 or ta_p <= 0 or cl <= 0 or cl_p <= 0:
-            continue
-        score = 0
-        if ni > 0:
-            score += 1
-        if ocf > 0:
-            score += 1
-        if (ni / ta) > (ni_p / ta_p):
-            score += 1
-        if ocf > ni:
-            score += 1
-        if lb < lb_p:
-            score += 1
-        if (ca / cl) > (ca_p / cl_p):
-            score += 1
-        if sh <= sh_p:
-            score += 1
-        if (gp / rev) > (gp_p / rev_p):
-            score += 1
-        if (rev / ta) > (rev_p / ta_p):
-            score += 1
-        fs.append((_available_month(period), score))
-    return roe, fs
+    return series([r for r in results if r.year * 4 + r.season - 1 >= last - 3])
 
 
 def fetch_code(code: str, start_date: str = "2024-01-01",
@@ -298,7 +161,7 @@ def fetch_code(code: str, start_date: str = "2024-01-01",
     if pause:
         time.sleep(max(0.0, pause))
     cf = _finmind("TaiwanStockCashFlowsStatement", code, start_date)
-    roe, fscore = build_series(fin, bal, cf)
+    roe, fscore = build_series(fin, bal, cf, code=code)
     return {"code": code, "roe": roe, "fscore": fscore,
             "rows": {"fin": len(fin), "bal": len(bal), "cf": len(cf)},
             "source": "FINMIND_PUBLIC"}

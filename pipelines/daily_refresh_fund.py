@@ -110,6 +110,9 @@ def _merge_quarters(old, new):
 
 
 def _yf_fetch(code):
+    from core.mops_fundamentals import is_stock_code
+    if not is_stock_code(code) or os.getenv("QUANTOS_OFFLINE") == "1" or os.getenv("QUANTOS_FROZEN_DEMO") == "1":
+        return None
     try:
         from core.board_registry import guess_board
         board = guess_board(code)
@@ -118,7 +121,8 @@ def _yf_fetch(code):
     ticker = f"{code}{board}"
     script = [
         "import yfinance as yf, json",
-        f"t = yf.Ticker('{ticker}')",
+        "import sys",
+        "t = yf.Ticker(sys.argv[1])",
         "d = {}",
         "for name, attr in [('inc','quarterly_income_stmt'),('bal','quarterly_balance_sheet'),('cf','quarterly_cashflow')]:",
         "    try:",
@@ -146,6 +150,7 @@ def _yf_fetch(code):
         cmd = [_UV, "run", "--with", "yfinance", "python", "-c", "\n".join(script)]
     else:
         return None
+    cmd.append(ticker)
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=90,
                            encoding="utf-8", errors="replace")
@@ -164,56 +169,47 @@ def _yf_fetch(code):
 
 
 def _avail(ym):
-    """財報期→可用月(發布期限, 防前視):
-    Q1→5月(5/15屆期) Q2→8月(8/14) Q3→11月(11/14) Q4年報→次年3月(3/31屆期)。"""
-    y = int(ym[:4]); m = int(ym[5:7]); q = (m - 1) // 3 + 1
-    if q == 4:
-        return f"{y + 1:04d}-03"
-    nm = q * 3 + 2  # Q1->05, Q2->08, Q3->11
-    return f"{y:04d}-{nm:02d}"
+    from core.quarterly_quality import filing_month, period
+    key = period(ym)
+    if key is None:
+        raise ValueError("財報日期必須是季末")
+    return filing_month(*key)
 
 
 def _compute(fin):
-    inc = fin["inc"]; bal = fin["bal"]; cf = fin["cf"]
-    ni = inc.get("Net Income", {}); rev = inc.get("Total Revenue", {}); gp = inc.get("Gross Profit", {})
-    eq = bal.get("Stockholders Equity", {}); ta = bal.get("Total Assets", {})
-    sh = bal.get("Ordinary Shares Number", {}); ocf = cf.get("Operating Cash Flow", {})
-    dates = sorted([k for k, v in ni.items() if v is not None and eq.get(k) is not None])
-    if len(dates) < 2:
-        return [], []
-    roe_list = []; fs_list = []
-    for i in range(1, len(dates)):
-        cur, prev = dates[i], dates[i - 1]
-        ni_c, eq_c, ta_c = ni.get(cur), eq.get(cur), ta.get(cur)
-        ni_p, eq_p, ta_p = ni.get(prev), eq.get(prev), ta.get(prev)
-        if not all([ni_c, eq_c, ta_c, ni_p, eq_p, ta_p]):
+    """Yahoo supplies quarterly flows. Never award a nine-item score on seven checks."""
+    from core.quarterly_quality import metrics, period, series
+
+    def lookup(table, field):
+        data = fin.get(table)
+        cols = data.get(field) if isinstance(data, dict) else None
+        return cols if isinstance(cols, dict) else {}
+
+    quarters = []
+    for day in lookup("inc", "Net Income"):
+        key = period(day)
+        if key is None:
             continue
-        if eq_c <= 0 or ta_c <= 0 or eq_p <= 0 or ta_p <= 0:
-            continue
-        roe_q = (ni_c / ((eq_c + eq_p) / 2)) * 100 * 4
-        roe_list.append((_avail(cur[:7]), round(roe_q, 2)))
-        score = 0
-        if ni_c > 0:
-            score += 1
-        ocf_c = ocf.get(cur)
-        if ocf_c is not None and ocf_c > 0:
-            score += 1
-        if (ni_c / ta_c) > (ni_p / ta_p):
-            score += 1
-        if ocf_c is not None and ocf_c > ni_c:
-            score += 1
-        sh_c, sh_p = sh.get(cur), sh.get(prev)
-        if sh_c is not None and sh_p is not None and sh_c <= sh_p:
-            score += 1
-        rev_c, rev_p = rev.get(cur), rev.get(prev)
-        if rev_c and rev_p and rev_c > 0 and rev_p > 0 and gp.get(cur) is not None and gp.get(prev) is not None:
-            if gp.get(cur) / rev_c > gp.get(prev) / rev_p:
-                score += 1
-        if ta_c > 0 and ta_p > 0 and rev_c is not None and rev_p is not None:
-            if rev_c / ta_c > rev_p / ta_p:
-                score += 1
-        fs_list.append((_avail(cur[:7]), score))
-    return roe_list, fs_list
+        quarters.append({
+            "year": key[0], "season": key[1],
+            "income": {
+                "parent_profit": lookup("inc", "Net Income").get(day),
+                "net_income": lookup("inc", "Net Income Including Noncontrolling Interests").get(day),
+                "revenue": lookup("inc", "Total Revenue").get(day),
+                "gross_profit": lookup("inc", "Gross Profit").get(day),
+            },
+            "balance": {
+                "equity_basis": "parent", "equity": lookup("bal", "Stockholders Equity").get(day),
+                "assets": lookup("bal", "Total Assets").get(day),
+                "current_assets": lookup("bal", "Current Assets").get(day),
+                "current_liabilities": lookup("bal", "Current Liabilities").get(day),
+                # Long Term Debt may include bonds. Share counts differ from book capital.
+                "long_term_borrowings": lookup("bal", "Long Term Borrowings").get(day),
+                "shares": lookup("bal", "Common Stock").get(day),
+            },
+            "cashflow": {"operating_cash_flow": lookup("cf", "Operating Cash Flow").get(day)},
+        })
+    return series(metrics(quarters))
 
 
 def _arg_value(args, name):

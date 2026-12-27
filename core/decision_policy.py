@@ -53,19 +53,11 @@ def dated_quarter_series(records, as_of, *, fscore=False):
     """The ROE and Piotroski caches use filing *months*, not quarter-end dates."""
     from core.pit_engine import PointInTimeCalendar
 
+    from core.quarterly_quality import cache_rows
+
     values = {}
-    for row in records:
-        if not isinstance(row, (tuple, list)) or len(row) != 2:
-            continue
-        month, value = row
-        if type(value) not in (int, float) or not math.isfinite(value):
-            continue
-        if fscore and (value != int(value) or not 0 <= value <= 9):
-            continue
-        try:
-            publication = date.fromisoformat(f"{month}-01")
-        except ValueError:
-            continue
+    for month, value in cache_rows(records, fscore=fscore):
+        publication = date.fromisoformat(f"{month}-01")
         season = {3: 4, 5: 1, 8: 2, 11: 3}.get(publication.month)
         if season is None:
             continue
