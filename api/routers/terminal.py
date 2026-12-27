@@ -17,9 +17,11 @@ from pathlib import Path
 from typing import Annotated, Optional, List, Dict, Any, Tuple, Literal
 from dataclasses import asdict
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from core.trading_constants import DEFAULT_BROKER_DISCOUNT
 
 from api.dependencies import get_terminal_broker
 from api.middleware.security import sanitize_error_detail
@@ -181,14 +183,14 @@ class AlmgrenChrissExecutionRequest(BaseModel):
     duration_minutes: float = 240.0
     num_slices: int = 12
     risk_aversion: float = 1e-7
-    broker_discount: float = 0.30
+    broker_discount: float = DEFAULT_BROKER_DISCOUNT
     price_override: Optional[float] = None
     adv_override: Optional[float] = None
     vol_override: Optional[float] = None
     time_horizon_mins: Optional[float] = None
     num_intervals: Optional[int] = None
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
 
 class MBOOrderEventRequest(BaseModel):
@@ -1446,6 +1448,10 @@ def post_terminal_almgren_chriss_route(req: AlmgrenChrissExecutionRequest):
     預設值變成對 2330 的完整排程，等於伺服器替呼叫端選了標的。
     """
     sec = require_supplied_symbol(req.symbol, context="execution/almgren_chriss", field="symbol")
+    for primary, alias in (("duration_minutes", "time_horizon_mins"), ("num_slices", "num_intervals")):
+        if (primary in req.model_fields_set and getattr(req, alias) is not None
+                and getattr(req, alias) != getattr(req, primary)):
+            raise HTTPException(status_code=422, detail="CONFLICTING_EXECUTION_PARAMETERS")
     try:
         duration = req.time_horizon_mins if req.time_horizon_mins is not None else req.duration_minutes
         slices = req.num_intervals if req.num_intervals is not None else req.num_slices
@@ -1463,6 +1469,13 @@ def post_terminal_almgren_chriss_route(req: AlmgrenChrissExecutionRequest):
             vol_override=req.vol_override
         )
         return JSONResponse(content=content)
+    except ValueError as exc:
+        if str(exc).startswith("DATA_UNAVAILABLE:"):
+            return JSONResponse(content={
+                "status": "DATA_UNAVAILABLE", "symbol": sec.code,
+                "reason": "EXECUTION_PROFILE_UNAVAILABLE",
+            })
+        raise HTTPException(status_code=422, detail="INVALID_EXECUTION_SCENARIO") from exc
     except Exception as e:
         logger.error(f"[api/terminal/execution/almgren_chriss] 最優執行軌跡排程失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
@@ -1470,7 +1483,7 @@ def post_terminal_almgren_chriss_route(req: AlmgrenChrissExecutionRequest):
 
 @router.get("/api/terminal/execution/almgren_chriss")
 def get_terminal_almgren_chriss_route(
-    # 不再預設 2330：未指定標的就拒絕，而不是對著台積電排程。
+    request: Request,
     symbol: Optional[str] = None,
     total_shares: float = 50000.0,
     side: str = "BUY",
@@ -1478,19 +1491,27 @@ def get_terminal_almgren_chriss_route(
     duration_minutes: float = 240.0,
     num_slices: int = 12,
     risk_aversion: float = 1e-7,
-    broker_discount: float = 0.30
+    broker_discount: float = DEFAULT_BROKER_DISCOUNT,
+    price_override: Optional[float] = None,
+    adv_override: Optional[float] = None,
+    vol_override: Optional[float] = None,
+    time_horizon_mins: Optional[float] = None,
+    num_intervals: Optional[int] = None,
 ):
-    """[T-Terminal <EMS>] GET 版本的 Almgren-Chriss 最優執行軌跡排程器 (方便直接查詢)"""
-    req = AlmgrenChrissExecutionRequest(
-        symbol=symbol,
-        total_shares=total_shares,
-        side=side,
-        execution_mode=execution_mode,
-        duration_minutes=duration_minutes,
-        num_slices=num_slices,
-        risk_aversion=risk_aversion,
-        broker_discount=broker_discount
-    )
+    """Read-only estimate. Reject typos or ambiguous directions, including duplicate query keys."""
+    params = request.query_params
+    values = {
+        "symbol": symbol, "total_shares": total_shares, "side": side, "execution_mode": execution_mode,
+        "duration_minutes": duration_minutes, "num_slices": num_slices, "risk_aversion": risk_aversion,
+        "broker_discount": broker_discount, "price_override": price_override, "adv_override": adv_override,
+        "vol_override": vol_override, "time_horizon_mins": time_horizon_mins, "num_intervals": num_intervals,
+    }
+    if any(k not in values or len(params.getlist(k)) != 1 for k in params):
+        raise HTTPException(status_code=422, detail="INVALID_EXECUTION_PARAMETERS")
+    try:
+        req = AlmgrenChrissExecutionRequest(**{key: values[key] for key in params})
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail="INVALID_EXECUTION_PARAMETERS") from exc
     return post_terminal_almgren_chriss_route(req)
 
 

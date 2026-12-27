@@ -14,6 +14,7 @@ from core.securities_master import SecuritiesMaster
 from core.paths import DATA_DIR
 from core.portfolio_history import aligned_returns
 from core.portfolio_optimizer import InstitutionalPortfolioOptimizer
+from core.trading_constants import DEFAULT_BROKER_DISCOUNT
 
 logger = logging.getLogger("twquant.api.terminal.portfolio")
 
@@ -265,36 +266,14 @@ class TerminalPortfolioService:
         duration_minutes: float = 240.0,
         num_slices: int = 12,
         risk_aversion: float = 1e-7,
-        broker_discount: float = 0.30,
+        broker_discount: float = DEFAULT_BROKER_DISCOUNT,
         price_override: Optional[float] = None,
         adv_override: Optional[float] = None,
         vol_override: Optional[float] = None
     ) -> Dict[str, Any]:
-        """求解 Almgren-Chriss 最優執行軌跡排程 (附 300s 模型快取)"""
-        import time
-        from core.model_cache import ModelCacheRegistry, generate_cache_key
+        """Read the current profile before each estimate, including after snapshot changes."""
         from core.optimal_execution_trajectory import OptimalExecutionTrajectoryEngine
 
-        cache = ModelCacheRegistry.get().get_or_create("almgren_chriss", ttl_seconds=300.0, maxsize=128)
-        cache_key = generate_cache_key(
-            "almgren",
-            symbol=symbol,
-            total_shares=total_shares,
-            side=side,
-            execution_mode=execution_mode,
-            duration_minutes=duration_minutes,
-            num_slices=num_slices,
-            risk_aversion=risk_aversion,
-            broker_discount=broker_discount,
-            price_override=price_override,
-            adv_override=adv_override,
-            vol_override=vol_override
-        )
-        hit, cached_val = cache.get(cache_key)
-        if hit:
-            return cached_val
-
-        t0 = time.perf_counter()
         res = OptimalExecutionTrajectoryEngine.solve_trajectory(
             symbol=symbol,
             total_shares=total_shares,
@@ -308,9 +287,6 @@ class TerminalPortfolioService:
             adv_override=adv_override,
             vol_override=vol_override
         )
-        content = {"status": "success", "data": res.to_dict()}
-        cost_ms = (time.perf_counter() - t0) * 1000.0
-        cache.set(cache_key, content, cost_ms=cost_ms)
-        return content
+        return {"status": "success", "data": res.to_dict()}
 
 
