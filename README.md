@@ -62,7 +62,7 @@ In the terminal, enter [`2603 CB`](docs/OPERATIONS.md#compare-convertible-exposu
 
 `quantos demo` builds a private workspace and starts a separate NT$10 million paper account. Press Ctrl+C to end the session. A normal shutdown discards its orders. Use `quantos serve` for your own workspace. See [Docker, optional caching and data paths](docs/OPERATIONS.md) for details.
 
-**First run with public quotes** · Run `quantos sync --type history --codes 2330,0050` before `quantos serve`. Compare the closing dates, prices and share counts with [the terminal](http://127.0.0.1:8501/terminal?symbol=2330&lang=en). See [Load chart history](docs/OPERATIONS.md#load-chart-history) for OTC stocks, TAIEX and historical cutoffs.
+**First run with public quotes** · Run `quantos sync --type history --codes 2330,0050` before `quantos serve --offline`. To allow online quote requests, use `quantos serve`. Both bind to the loopback interface by default. Compare the closing dates, prices and share counts with [the terminal](http://127.0.0.1:8501/terminal?symbol=2330&lang=en). See [Load chart history](docs/OPERATIONS.md#load-chart-history) for OTC stocks, TAIEX and historical cutoffs.
 
 ## Read the results
 

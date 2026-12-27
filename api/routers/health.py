@@ -139,18 +139,19 @@ def _is_running_inside_pytest() -> bool:
     return ("pytest" in argv) or ("py.test" in argv)
 
 
+FAST_TESTS = (
+    "tests/test_core_invariants.py",
+    "tests/test_oms_cash_conservation.py",
+    "tests/test_db_helper.py",
+)
+
+
 def _run_pytest(env: dict) -> None:
-    FAST_TESTS = [
-        "tests/test_core_invariants.py",
-        "tests/test_oms_cash_conservation.py",
-        "tests/test_db_helper.py",
-    ]
-    repo_root = Path(__file__).resolve().parent.parent.parent
     try:
         out = subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "-m", "not live_data", *FAST_TESTS],
             capture_output=True, text=True, timeout=300,
-            cwd=str(repo_root),
+            cwd=str(REPO_ROOT),
             env=env,
         )
         text = (out.stdout or "") + (out.stderr or "")
@@ -192,9 +193,16 @@ def _running_placeholder(detail: str) -> dict:
 
 
 def _run_pytest_cached() -> dict:
+    reason = None
     if FROZEN_DEMO:
+        reason = "DEMO_MODE"
+    elif not all((REPO_ROOT / name).is_file() for name in FAST_TESTS) or importlib.util.find_spec("pytest") is None:
+        reason = "TEST_SUITE_NOT_INSTALLED"
+    elif os.getenv("QUANTOS_OFFLINE") == "1":
+        reason = "OFFLINE_MODE"
+    if reason:
         return {"running": False, "ok": None, "passed": 0, "failed": 0,
-                "total": 0, "last_run": None, "detail": "Not run in demo mode"}
+                "total": 0, "last_run": None, "reason": reason, "detail": "Local tests not run"}
     now = time.time()
     cached = _TEST_CACHE.get("result")
     if cached is not None and now - _TEST_CACHE.get("ts", 0) < _TEST_TTL:
@@ -302,6 +310,7 @@ async def get_health():
         "status": "success",
         "data": {
             "version": APP_VERSION,
+            "offline": FROZEN_DEMO or os.getenv("QUANTOS_OFFLINE") == "1",
             "price_cache_time": cache_mtime,
             "price_cache_count": cache_count,
             "db_status": "connected" if db_ok else "error",

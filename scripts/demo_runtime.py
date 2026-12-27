@@ -60,13 +60,20 @@ def demo_environment(root: Path) -> dict[str, str]:
 
 
 def offline_only() -> None:
-    """Stop outbound Python DNS/connection fallbacks in this demo process only."""
+    """Stop outbound Python DNS/connection fallbacks in this server process only."""
     def guard(event: str, args: tuple) -> None:
         if event == "socket.connect" and isinstance(args[1], tuple):
-            raise OSError("Outbound connections are disabled in the historical demo")
+            raise OSError("Outbound connections are disabled in offline mode")
         if event == "socket.getaddrinfo" and args[0] not in (
             None, "", "localhost", "127.0.0.1", "0.0.0.0", "::", "::1", os.getenv("QUANTOS_DEMO_BIND")
         ):
-            raise OSError("External lookups are disabled in the historical demo")
+            raise OSError("External lookups are disabled in offline mode")
 
     sys.addaudithook(guard)
+
+
+def offline_app():
+    """Install the offline guard before importing the app in a reload worker."""
+    offline_only()
+    from app import app
+    return app

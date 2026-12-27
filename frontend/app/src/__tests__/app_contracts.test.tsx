@@ -15,6 +15,7 @@ import { LocaleProvider } from '../i18n/useLocale';
 import { ThemeProvider } from '../theme/useTheme';
 import { ToastProvider } from '../components/Toast';
 import StatusBar from '../components/StatusBar';
+import { useData } from '../store/DataProvider';
 import NavBar from '../components/NavBar';
 import CommandPalette, { OPEN_COMMAND_PALETTE_EVENT } from '../components/CommandPalette';
 import ApiTokenModal from '../components/ApiTokenModal';
@@ -364,6 +365,45 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
       expect(screen.getByRole('dialog')).toBeTruthy();
       expect(screen.getByText(/API Token Authentication \(401\)/i)).toBeTruthy();
     });
+  });
+
+  it('keeps unavailable tests distinct from a failed check and from CI', () => {
+    const h = useData().data.health!;
+    const previous = h.pytest;
+    try {
+      h.pytest = { running: false, ok: null, last_run: null, reason: 'TEST_SUITE_NOT_INSTALLED', passed: 0, failed: 0, total: 0 };
+      const parsed = sch.HealthSchema.parse({ offline: true, pytest: h.pytest });
+      expect(parsed?.pytest?.reason).toBe('TEST_SUITE_NOT_INSTALLED');
+      expect(parsed?.offline).toBe(true);
+      const view = renderEn(<Health />);
+      expect(screen.getByText('Not run')).toBeTruthy();
+      expect(screen.getByText(/require the source checkout/i)).toBeTruthy();
+      expect(view.container.textContent).not.toMatch(/CI\/CD|Fail 0|\(null\)/);
+      view.unmount();
+      h.pytest = { ...h.pytest, ok: false, reason: null, detail: 'Collection error' };
+      renderEn(<Health />);
+      expect(screen.getByText('Check error')).toBeTruthy();
+      expect(screen.getByText('Collection error')).toBeTruthy();
+    } finally {
+      h.pytest = previous;
+    }
+  });
+
+  it('requires a measured limit and identifies the proxy in the regime badge', () => {
+    const data = useData().data;
+    const previous = data.overview!;
+    try {
+      data.overview = { ...previous, regime: { regime: 'caution' }, exposure: null };
+      const view = renderEn(<StatusBar />);
+      expect(screen.getByText('Regime unavailable')).toBeTruthy();
+      expect(view.container.textContent).not.toContain('50%');
+      view.unmount();
+      data.overview = { ...previous, regime: { regime: 'caution' }, exposure: 35, regime_symbol: '0050' };
+      renderEn(<StatusBar />);
+      expect(screen.getByText('0050 proxy · Caution · 35%')).toBeTruthy();
+    } finally {
+      data.overview = previous;
+    }
   });
 
   it('renders ML Provenance card and Registered Schedules table in Health under ?lang=en', () => {

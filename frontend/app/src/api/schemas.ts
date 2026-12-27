@@ -129,6 +129,7 @@ export const SignalsMetaSchema = z.object({
 // ── /api/health ──
 export const PytestInfoSchema = z.object({
   ok: B,
+  reason: S,
   running: B,
   detail: S,
   passed: N,
@@ -217,6 +218,7 @@ export const MlProvenanceSchema = z.object({
 
 export const HealthSchema = z.object({
   status: S,
+  offline: B,
   data_health_status: S,
   data_health: DataHealthSchema,
   price_cache_time: S,

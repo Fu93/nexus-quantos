@@ -49,15 +49,32 @@ export default function Health() {
   };
 
   const pulseToken = (h?: HealthData | null): { cls: string; label: string } => {
-    if (!h?.pytest) return { cls: 'var(--text-mid)', label: t('載入中', 'Loading') };
+    if (!h?.pytest) return { cls: 'var(--text-mid)', label: h ? t('未回報', 'Unavailable') : t('載入中', 'Loading') };
     const p = h.pytest;
     if (p.running) return { cls: 'var(--warn)', label: t('執行中', 'Running') };
+    if (p.ok == null) return { cls: 'var(--text-mid)', label: t('未執行', 'Not run') };
     if (p.ok) return { cls: 'var(--ok)', label: t(`通過 ${p.passed}/${p.total}`, `Pass ${p.passed}/${p.total}`) };
+    if (!p.total) return { cls: 'var(--crit)', label: t('執行錯誤', 'Check error') };
     return { cls: 'var(--crit)', label: t(`失敗 ${p.failed}/${p.total}`, `Fail ${p.failed}/${p.total}`) };
   };
 
   const h = data.health;
   const pt = pulseToken(h);
+  const probe = h?.pytest;
+  const probeDetail = () => {
+    if (!probe) return h ? t('尚無回報', 'No result') : t('載入中…', 'Loading…');
+    if (probe.running) return t('正在檢查本機核心功能。', 'Running local checks.');
+    if (probe.ok == null) {
+      if (probe.reason === 'DEMO_MODE') return t('歷史示範不執行測試。', 'Historical demos skip local tests.');
+      if (probe.reason === 'OFFLINE_MODE') return t('離線模式不自動執行測試。', 'Offline mode skips automatic tests.');
+      if (probe.reason === 'TEST_SUITE_NOT_INSTALLED') {
+        return t('這份安裝未含完整測試環境。可在專案原始碼目錄執行 pytest。', 'Local tests require the source checkout and pytest.');
+      }
+      return t('尚無測試結果。', 'No test results yet.');
+    }
+    if (probe.ok) return probe.last_run ? t(`最近執行於 ${probe.last_run}`, `Last run ${probe.last_run}`) : '';
+    return [probe.last_run, probe.detail].filter(Boolean).join(' · ');
+  };
 
   const dh = h?.data_health;
   const chain = dh?.daily_chain;
@@ -90,7 +107,7 @@ export default function Health() {
       />
 
       <Card style={{ marginBottom: 18 }}>
-        <div className="card-title">{t('CI/CD Pipeline (pytest 真實執行)', 'CI/CD Pipeline (Live Pytest Probe)')}</div>
+        <div className="card-title">{t('本機核心測試 · pytest', 'Local checks · pytest')}</div>
         <div
           id="health-pytest-pulses"
           role="status"
@@ -123,13 +140,7 @@ export default function Health() {
             {pt.label}
           </span>
           <span className="kpi-note" style={{ marginTop: 0 }}>
-            {h?.pytest
-              ? h.pytest.running
-                ? (h.pytest.detail ?? t('pytest 執行中...', 'pytest running...'))
-                : h.pytest.ok
-                  ? t(`最近執行：${h.pytest.last_run}`, `Last run: ${h.pytest.last_run}`)
-                  : `${h.pytest.failed} ${t('失敗', 'failed')} / ${h.pytest.passed} ${t('通過', 'passed')} (${h.pytest.last_run}) — ${h.pytest.detail ?? ''}`
-              : t('載入中...', 'Loading...')}
+            {probeDetail()}
           </span>
         </div>
       </Card>

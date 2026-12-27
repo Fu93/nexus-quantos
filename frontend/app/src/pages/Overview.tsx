@@ -65,7 +65,7 @@ function formatVolumeBillion(val: string | number | null | undefined, t: (zh: st
 export default function Overview() {
   const { data } = useData();
   const { ok, unknown, problems, demoMode } = useTrustState();
-  const rt = useRealtimeMarket(!demoMode.isDemo && !unknown);
+  const rt = useRealtimeMarket(!demoMode.isDemo && !unknown && !data.health?.offline);
   const navigate = useNavigate();
   const { theme } = useTheme();
   const { isEn, t } = useLocale();
@@ -583,7 +583,7 @@ export default function Overview() {
 
           <div className="regime-rail-3" role="status" aria-label={t('大盤三段曝險刻度', 'Regime Exposure Scale')}>
             <span className={exposure === 0 ? 'is-active-defense' : ''}>{t('空頭 0%', 'BEAR 0%')}</span>
-            <span className={exposure === 50 ? 'is-active-mid' : ''}>{t('中性 50%', 'MID 50%')}</span>
+            <span className={exposure === 50 ? 'is-active-mid' : ''}>{t('警戒 50%', 'CAUTION 50%')}</span>
             <span className={exposure === 100 ? 'is-active-bull' : ''}>{t('多頭 100%', 'BULL 100%')}</span>
           </div>
 

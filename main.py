@@ -1596,10 +1596,10 @@ def cmd_oms(args):
 
 
 def cmd_serve(args):
-    """啟動生產環境 FastAPI 戰情室後端伺服器"""
+    """Serve the local research workspace and paper account."""
     import uvicorn
     from api.auth import ApiBindRefused, assert_bind_is_safe
-    host = getattr(args, "host", "0.0.0.0")
+    host = getattr(args, "host", "127.0.0.1")
     port = getattr(args, "port", 8501)
     reload = getattr(args, "reload", False)
     try:
@@ -1607,11 +1607,27 @@ def cmd_serve(args):
     except ApiBindRefused as exc:
         print(f"[SECURITY FAIL-CLOSED] {exc}", file=sys.stderr)
         sys.exit(2)
+    from pathlib import Path
+    from core.paths import FROZEN_DEMO, STRATEGY_DB_PATH
+
+    # A fresh local workspace needs tables, not seed positions or sample trades.
+    # Never migrate an existing file or recreate a missing mounted account here.
+    home = Path(os.environ.get("QUANT_HOME") or PWD).resolve()
+    default_path = home / "strategy.db"
+    if (not FROZEN_DEMO and STRATEGY_DB_PATH == default_path
+            and not default_path.is_symlink() and not default_path.exists()):
+        from taiwan_strategy.db import init_database
+        init_database(default_path)
+    offline = FROZEN_DEMO or os.getenv("QUANTOS_OFFLINE") == "1"
     print("=" * 72)
-    label = "DEMO · PAPER" if os.getenv("QUANTOS_FROZEN_DEMO") == "1" else "生產"
+    label = "DEMO · PAPER" if FROZEN_DEMO else ("OFFLINE · PAPER" if offline else "PAPER")
     print(f"  [{label}] [Web 服務] 啟動 FastAPI 戰情室服務於 http://{host}:{port}")
     print("=" * 72)
-    uvicorn.run("app:app", host=host, port=port, reload=reload)
+    if offline and reload:
+        # Spawned reload workers do not inherit Python audit hooks.
+        uvicorn.run("scripts.demo_runtime:offline_app", factory=True, host=host, port=port, reload=True)
+    else:
+        uvicorn.run("app:app", host=host, port=port, reload=reload)
 
 
 def cmd_friction(args):
@@ -1968,8 +1984,9 @@ def main():
     p_demo.add_argument("--port", type=int, default=8501)
 
     # serve
-    p_serve = subparsers.add_parser("serve", help="啟動生產環境 FastAPI 戰情室後端服務")
-    p_serve.add_argument("--host", type=str, default="0.0.0.0", help="監聽主機 (預設 0.0.0.0)")
+    p_serve = subparsers.add_parser("serve", help="啟動本機研究與模擬交易服務")
+    p_serve.add_argument("--host", type=str, default="127.0.0.1", help="監聽主機 (預設 127.0.0.1)")
+    p_serve.add_argument("--offline", action="store_true", help="只讀取本機行情，停用線上更新與排程任務")
     p_serve.add_argument("--port", type=int, default=8501, help="服務端口 (預設 8501)")
     p_serve.add_argument("--reload", action="store_true", help="啟用熱重載模式 (開發除錯用)")
 
@@ -1997,7 +2014,9 @@ def main():
         # subprocess.call kills that owner on Ctrl+C before it can clean up.
         from scripts.seed_demo_snapshot import main as demo_main
         raise SystemExit(demo_main(["--serve", "--host", args.host, "--port", str(args.port)]))
-    if args.command == "serve" and os.getenv("QUANTOS_FROZEN_DEMO") == "1":
+    if args.command == "serve" and (args.offline or os.getenv("QUANTOS_OFFLINE") == "1"
+                                    or os.getenv("QUANTOS_FROZEN_DEMO") == "1"):
+        os.environ["QUANTOS_OFFLINE"] = "1"
         from scripts.demo_runtime import offline_only
         offline_only()
     if args.command == "readiness":

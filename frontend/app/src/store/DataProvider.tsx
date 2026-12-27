@@ -324,7 +324,7 @@ export function useTrustState(): {
       return { problems, ok: false, unknown: true, circuitBreakerTriggered, demoMode };
     }
     if (h.db_status !== 'connected') problems.push(tr(`DB 連線異常 (${h.db_status})`, `DB error (${h.db_status})`));
-    if (h && h.ml_model_status !== 'Loaded') problems.push(tr('ML 模型未載入', 'ML model not loaded'));
+    if (h.ml_model_status !== 'Loaded') problems.push(tr('選用的 ML 模型未載入', 'Optional ML model unavailable'));
     const dh = h.data_health;
     if (!dh) {
       problems.push(tr('資料健康未回報（data_health 缺失）', 'Data health unreported (missing data_health)'));
@@ -338,10 +338,18 @@ export function useTrustState(): {
         const reasons = dh.reasons?.length
           ? dh.reasons
           : [tr('資料健康狀態非正常', 'Data health degraded')];
-        for (const reason of reasons) problems.push(`${tr('資料健康', 'Data health')}: ${reason}`);
+        for (const reason of reasons) {
+          if (reason === 'daily_chain:REPORT_MISSING') {
+            problems.push(tr('尚無每日資料檢查報告', 'Daily data report missing'));
+          } else if (reason === 'fundamentals:REPORT_MISSING') {
+            problems.push(tr('尚無基本面覆蓋報告', 'Fundamentals report missing'));
+          } else {
+            problems.push(`${tr('資料健康', 'Data health')} · ${reason}`);
+          }
+        }
       }
     }
-    if (h.pytest && !h.pytest.running && !h.pytest.ok) {
+    if (h.pytest && !h.pytest.running && h.pytest.ok === false) {
       const msg =
         (h.pytest.failed ?? 0) > 0
           ? tr(`pytest ${h.pytest.failed} 失敗`, `pytest ${h.pytest.failed} failed`)

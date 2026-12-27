@@ -7,7 +7,8 @@
 | Inspect the case without dependencies | [GitHub Pages](https://fu93.github.io/nexus-quantos/) or open `docs/site/index.html` in a checkout | Static observations and recorded paper outcomes in `docs/site/case.js` |
 | Try the dashboard and paper broker | `quantos demo` | A private temporary session with its own database and in-memory paper account |
 | Reproduce the five-stock stress test | `quantos tour --output-dir reports` | Temporary input workspace. PNG and HTML go to the chosen output directory. |
-| Run with your own input data | `quantos serve --host 127.0.0.1 --port 8501` | Your configured workspace. Missing data can make features unavailable. |
+| Run with your own input data | `quantos serve` | Your configured workspace. Defaults to `127.0.0.1:8501` and can request market data. |
+| Inspect only downloaded quotes | `quantos serve --offline` | Same local workspace. Blocks outgoing Python socket connections and disables web-triggered background jobs. |
 
 The [quick start](../README.md#quick-start) covers a fresh clone on macOS, Linux and Windows. Run the commands below from the repository root in the same Python environment. To change the dashboard, rebuild the React app and restart the demo so its temporary copy includes the new frontend.
 
@@ -21,6 +22,10 @@ quantos demo --host 127.0.0.1 --port 8501
 For the Python-only demo, skip npm. With the web extras installed, `quantos demo` opens the closing report at the site root when a dashboard build is absent. Choose **Open paper ticket** to practice with the selected stock. The link back retains the original symbol. An exported HTML file is read-only.
 
 After building the dashboard, open [Overview](http://127.0.0.1:8501/?lang=en). Press Ctrl+C to stop. Everyone using the same demo server shares one simulated account. Start separate local instances on different ports for independent trials. A hard kill or power loss can leave a directory named `quantos-demo-*` under the system temporary directory. A new launch creates its own directory and does not reuse the old paper account.
+
+On first launch, a regular server initializes the missing default `strategy.db` with empty tables. No positions or fills are imported. Keep a backup of an existing workspace. A custom database path must point to a provisioned database. Use `--host` only if you intend to change the bind address. A non-loopback address requires `QUANTOS_API_TOKEN`.
+
+The offline switch applies to this server process, including development reload workers. Other commands in a separate shell such as `quantos sync` still use the network. It does not provide an operating system sandbox. An installed wheel, an offline server and a historical demo skip the local pytest probe. CI results are in GitHub Actions.
 
 The market overview refreshes on request. Concurrent requests share one result per server process for 15 seconds. A first request after expiry waits for the data provider. Importing the router or leaving the server idle does not poll for quotes.
 

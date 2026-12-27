@@ -237,6 +237,8 @@ class ProcessTaskManager:
         from core.paths import FROZEN_DEMO
         if FROZEN_DEMO:
             return False, "歷史示範模式不執行資料更新或排程任務", ""
+        if os.environ.get("QUANTOS_OFFLINE") == "1":
+            return False, "離線模式不執行資料更新或排程任務", ""
         cooldown_err = self.check_cooldown(task_name)
         if cooldown_err:
             return False, cooldown_err, ""

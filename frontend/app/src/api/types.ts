@@ -139,13 +139,14 @@ export interface SignalsMeta {
 
 // ── /api/health ──
 export interface PytestInfo {
-  ok: boolean;
+  ok: boolean | null;
+  reason?: string | null;
   running: boolean;
   detail?: string;
   passed: number;
   failed: number;
   total: number;
-  last_run: string;
+  last_run: string | null;
 }
 
 export interface DataHealthDomain {
@@ -224,6 +225,7 @@ export interface MlModelProvenance {
 
 export interface HealthData {
   status?: string | null;
+  offline?: boolean | null;
   data_health_status?: string | null;
   data_health?: DataHealth | null;
   price_cache_time: string;
