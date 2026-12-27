@@ -288,7 +288,7 @@ jobs:
           test "$UID_VAL" = "10001"
           docker run --rm nexus-quantos:test quantos --help >/dev/null
           docker run --rm nexus-quantos:test quantos friction --market LSE --side BUY --price 25 --shares 4000 | grep -q '"tax": 500.0'
-          docker run -d --name quantos_smoke -e QUANTOS_API_TOKEN=ci-smoke-token -p 8501:8501 nexus-quantos:test
+          docker run -d --name quantos_smoke -e QUANTOS_API_TOKEN=ci-smoke-token -p 127.0.0.1:8501:8501 nexus-quantos:test
           for i in $(seq 1 30); do
             if docker exec quantos_smoke curl -fsS http://localhost:8501/health | grep -q "2.2.0"; then
               UNAUTH_CODE=$(docker exec quantos_smoke curl -s -o /dev/null -w "%{http_code}" http://localhost:8501/api/health)
@@ -300,6 +300,38 @@ jobs:
                 docker stop quantos_smoke || true
                 exit 1
               fi
+              python3 - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          from urllib.request import urlopen
+
+
+          class StaticFiles(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.paths = set()
+
+              def handle_starttag(self, tag, attrs):
+                  key = {"link": "href", "script": "src"}.get(tag)
+                  path = dict(attrs).get(key) or ""
+                  if path.startswith("/static/"):
+                      self.paths.add(path)
+
+
+          def read(path):
+              with urlopen("http://127.0.0.1:8501" + path, timeout=10) as response:
+                  return response.read()
+
+
+          parser = StaticFiles()
+          parser.feed(read("/terminal").decode("utf-8"))
+          assert parser.paths, "The terminal shell or its required assets are missing"
+          for path in sorted(parser.paths):
+              asset = (Path("frontend") / path.removeprefix("/static/")).resolve()
+              assert asset.is_relative_to(Path("frontend").resolve())
+              assert read(path) == asset.read_bytes(), f"Container file mismatch for {path}"
+              print("Verified", path)
+          PY
               docker stop quantos_smoke
               exit 0
             fi
