@@ -3,9 +3,8 @@
 core/regime_sizing_engine.py
 Taiwan Stock Market Regime Detection & Volatility-Adaptive Sizing Engine
 
-Solves Microstructure Gap 4:
-Prevents severe portfolio drawdowns during systemic market crashes (e.g. 2026-06)
-by dynamically scaling per-trade risk budget from 1.0% down to 0.33% or 0% (Circuit Breaker).
+Apply a market-dependent risk ceiling to new simulated positions.
+A zero ceiling is a strategy rule. It says nothing about exchange trading hours.
 """
 
 import json
@@ -66,6 +65,7 @@ class MarketRegimeState:
     risk_multiplier: float    # 1.0 (Full), 0.66 (Moderate), 0.33 (Defensive), 0.0 (Circuit Breaker)
     is_circuit_breaker: bool
     rationale: str
+    pause: Optional[dict] = None
 
 @dataclass
 class PositionSizeResult:
@@ -88,6 +88,51 @@ class PositionSizeResult:
 
 def _positive(value):
     return type(value) in (int, float) and math.isfinite(value) and value > 0
+
+
+def _pause(as_of, close, ma20, ma60, rank):
+    """Retain pre-rounding inputs. Either threshold can pause a below-MA20 session."""
+    if not (all(_positive(x) for x in (close, ma20, ma60))
+            and type(rank) in (int, float) and 0 <= rank <= 100 and close < ma20):
+        return None
+    deep, volatile = close < ma60 * .96, rank > 92.
+    if not (deep or volatile) or not math.isfinite((close / ma60 - 1) * 100.):
+        return None
+    return {
+        "as_of": as_of, "close": close, "ma20": ma20, "ma60": ma60, "atr_percentile": rank,
+        "distance_pct": (close / ma60 - 1) * 100., "deep": deep, "volatile": volatile,
+    }
+
+
+def verified_pause(raw):
+    """Expose only a dated, reproducible explanation of an actual paper veto."""
+    from core.decision_policy import MARKET_PAUSE
+
+    info = raw.get("market_pause")
+    day, plan = raw.get("data_date"), raw.get("plan")
+    if (not isinstance(info, dict) or not isinstance(plan, dict)
+            or plan.get("entry_allowed") is not False or not isinstance(plan.get("reasons"), list)
+            or MARKET_PAUSE not in plan["reasons"] or not isinstance(day, str)
+            or info.get("as_of") != day or plan.get("as_of") != day):
+        return None
+    try:
+        if date.fromisoformat(day).isoformat() != day:
+            return None
+        return _pause(day, info.get("close"), info.get("ma20"), info.get("ma60"), info.get("atr_percentile"))
+    except (ValueError, OverflowError):
+        return None
+
+
+def pause_explanation(pause):
+    if not pause:
+        return ""
+    triggers = []
+    if pause["deep"]:
+        triggers.append(f"較 60 日均線 {pause['ma60']:,.2f} 低 {abs(pause['distance_pct']):.2f}%（門檻 > 4%）")
+    if pause["volatile"]:
+        triggers.append(f"20 日 ATR 百分位 {pause['atr_percentile']:.2f}（門檻 > 92）")
+    return (f"加權指數 {pause['close']:,.2f} 低於 20 日均線 {pause['ma20']:,.2f}，"
+            + "，".join(triggers) + "。")
 
 
 def _unknown_state(as_of_date, reason):
@@ -236,6 +281,7 @@ class RegimeSizingEngine:
         else:
             atr_pctile = 50.0
 
+        pause = _pause(eval_d, curr_c, ma20, ma60, atr_pctile)
         # Regime Decision Logic
         if curr_c > ma20 and ma20 > ma60 and atr_pctile < 70.0:
             regime = "BULL_EXPANSION"
@@ -248,11 +294,11 @@ class RegimeSizingEngine:
             cb = False
             desc = f"大盤守於 20MA 之上，維持標準 1.0% 風險部位。"
         elif curr_c < ma20 and (curr_c < ma60 or atr_pctile > 80.0):
-            if curr_c < ma60 * 0.96 or atr_pctile > 92.0:
+            if pause:
                 regime = "PANIC_MELTDOWN"
                 mult = 0.0
                 cb = True
-                desc = f"大盤恐慌崩跌破季線 (C={curr_c:.0f} < 60MA={ma60:.0f}) 伴隨極端波動 (ATR {atr_pctile:.1f}%)，觸發全域熔斷，暫停開倉。"
+                desc = pause_explanation(pause) + "策略暫停新增模擬部位。"
             else:
                 regime = "DEFENSIVE_CORRECTION"
                 mult = 0.33
@@ -274,7 +320,7 @@ class RegimeSizingEngine:
             regime_name=regime,
             risk_multiplier=mult,
             is_circuit_breaker=cb,
-            rationale=desc
+            rationale=desc, pause=pause,
         )
 
     def calculate_position_size(

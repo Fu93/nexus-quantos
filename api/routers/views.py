@@ -111,12 +111,13 @@ def serve_decision_dashboard(lang: str = "zh-TW", summary: bool = False):
     try:
         snapshot = CardSnapshot.read(reports_dir)
         cards = snapshot.cards
-        page = snapshot.derived(DASHBOARD) if cards and not summary else None
-        if page:
+        page = snapshot.derived(DASHBOARD) if cards else None
+        if page and not summary:
             return HTMLResponse(page, headers=headers)
     except (ValueError, OSError):
         return HTMLResponse(scan_summary([], lang=lang, missing=True), headers=headers)
-    return HTMLResponse(scan_summary(cards, lang=lang, review=snapshot.review()), headers=headers)
+    return HTMLResponse(scan_summary(cards, lang=lang, review=snapshot.review(),
+                                     chart_available=bool(page)), headers=headers)
 
 
 @router.get("/terminal")

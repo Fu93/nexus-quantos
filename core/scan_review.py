@@ -137,7 +137,7 @@ def validate(review, rows):
     return review
 
 
-def render(review, lang, portable):
+def render(review, lang, portable, selection_html=""):
     """Render the same facts on the loopback server and in a standalone report."""
     from html import escape
 
@@ -162,6 +162,7 @@ def render(review, lang, portable):
     if review["warning_count"]:
         n = review["warning_count"]
         output.append(f'<p class="warning">{t(f"有 {n} 項資料警告，請查看掃描紀錄。", f"Check the run log for {n} data warnings.")}</p>')
+    output.append(selection_html)
     if not excluded:
         return "".join(output)
 
@@ -251,6 +252,17 @@ pre {white-space:pre-wrap;background:#102036;padding:14px;border-radius:7px;over
   h3 span {display:block;margin:6px 0 0}
   .facts dd {font-size:14px}
   .score {gap:4px 10px}
+}
+@media(max-width:530px) {
+  thead {position:absolute;clip-path:inset(100%);width:1px;height:1px;overflow:hidden}
+  table,tbody {display:block}
+  tbody tr {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;
+            align-items:baseline;padding:12px 0;border-bottom:1px solid #293d52}
+  tbody td {padding:0;border:0;white-space:normal;overflow-wrap:anywhere}
+  tbody td:first-child {font-size:18px}
+  tbody td:nth-child(4) {grid-area:1/2;text-align:right;color:#ffcb7c}
+  tbody td:nth-child(2),tbody td:nth-child(4) {font-size:14px}
+  tbody td:nth-child(3)::before {content:"NT$"}
 }
 @media print {
   :root {color-scheme:light}

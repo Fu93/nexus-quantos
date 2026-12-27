@@ -11,6 +11,9 @@ from core.signals import SignalDirection
 from core.trading_constants import MAX_SINGLE_POSITION_PCT
 
 
+MARKET_PAUSE = "策略依大盤風控規則暫停新增模擬部位"
+
+
 def observed_score(scores, weights):
     """Return the index, normalized weights and fraction of input weight measured."""
     if scores.keys() != weights.keys() or not all(
@@ -110,12 +113,12 @@ def card_plan(*, score, penalties, evidence, as_of, last_closed, is_etf, regime_
     elif regulatory not in ("UNRESTRICTED", "WARNING"):
         reasons.append("法規狀態不可用")
     if circuit_breaker:
-        reasons.append("大盤熔斷")
+        reasons.append(MARKET_PAUSE)
     if not entry_measured or not valid_prices:
         reasons.append("無法確認有效的進場、停損與目標價")
     if not _positive(net_rr) or net_rr < 1.5:
         reasons.append("扣除成本後報酬風險比未達 1.5")
-    if not _positive(risk_multiplier) or not _positive(net_risk_pct):
+    if not circuit_breaker and (not _positive(risk_multiplier) or not _positive(net_risk_pct)):
         reasons.append("無可用風險預算")
     if not _positive(score) or score < 60:
         reasons.append("研究分數未達 60")
@@ -155,6 +158,8 @@ def entry_blocked(card):
     """Keep explicit denials sticky across ranking, arbitration and ladder generation."""
     raw = getattr(card, "raw_data", None) or {}
     decision = raw.get("plan")
+    if raw.get("market_pause") is not None:
+        return True
     if decision is not None and (
         not isinstance(decision, dict) or decision.get("entry_allowed") is not True
         or decision.get("status") != "ACTIVE" or not _positive(decision.get("max_allocation_pct"))

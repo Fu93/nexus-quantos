@@ -27,7 +27,7 @@ from core.chart_observations import pe_scenario, traded_bars
 from core.data_provider import DataProvider
 from core.decision_policy import last_closed_session, scan_rejection
 from core.paths import RUNTIME_ROOT
-from core.regime_sizing_engine import RegimeSizingEngine, SizingInputUnavailable
+from core.regime_sizing_engine import RegimeSizingEngine, SizingInputUnavailable, verified_pause
 from core.signals import DecisionCard, MarketRegime, MarketType, SignalDirection
 from core.trading_calendar import next_trading_day
 
@@ -247,6 +247,13 @@ def _evidence(item):
     if (holders.get("stock_id") != item["code"] or not _valid_day(holders.get("date"))
             or holders["date"] > day):
         holders = {}
+    pause = verified_pause(raw)
+    if pause:
+        bars = item["chart_data"]["candlesticks"]
+        reference = _num(bars[-1].get("taiex"))
+        if (day != pause["as_of"] or reference is None or reference <= 0
+                or abs(pause["close"] - reference) > .005):
+            pause = None
     valuation = pe_scenario(raw, day)
     score = _num(card.get("confidence"))
     observed = _num(scores.get("observed_weight"))
@@ -259,7 +266,7 @@ def _evidence(item):
         "penalties": _num(raw.get("total_penalties")), "base": _num(scores.get("score")),
         "chip_coverage": _num(scores.get("chip_coverage_pct")),
         "fscore": _num(raw.get("fscore")) if raw.get("fscore_status") == "MEASURED" else None,
-        "valuation": valuation,
+        "valuation": valuation, "market_pause": pause,
         "screen": {
             **_fields(funnel, ("momentum_score", "observed_points", "possible_points",
                                "rs_vs_taiex_5d_pp", "volume_to_prior_5d", "inst_5d_lots",

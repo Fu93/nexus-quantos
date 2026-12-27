@@ -245,3 +245,57 @@ def test_offline_export_typing_enter_switches_once_and_preserves_veto(desk, chro
         assert not requests and not errors
     finally:
         context.close()
+
+
+def _paused(desk):
+    from core.decision_policy import MARKET_PAUSE
+    desk.row["track_type"] = "ON-HOLD"
+    raw = desk.row["decision_card"]["raw_data"]
+    raw["plan"].update(status="ON-HOLD", entry_allowed=False, reasons=[MARKET_PAUSE], as_of=DAY)
+    raw.update(plan_status="ON-HOLD", execution_masked=True, market_pause={
+        "as_of": DAY, "close": 101., "ma20": 103., "ma60": 110., "atr_percentile": 43.,
+        "volatile": True, "distance_pct": -90., "extra": "must not escape",
+    })
+    return raw
+
+
+@pytest.mark.parametrize("changes", [
+    {"as_of": "2026-12-18"}, {"close": 99.}, {"close": False}, {"ma20": 0.},
+    {"ma60": "110"}, {"ma60": 105.}, {"ma20": 100.}, {"atr_percentile": 101.},
+])
+def test_unverified_market_context_never_explains_or_cancels_an_actual_veto(desk, changes):
+    raw = _paused(desk)
+    raw["market_pause"].update(changes)
+    model, _, html = build(desk)
+    assert model["research"]["market_pause"] is None and not model["plan"]["allowed"]
+    assert "must not escape" not in html
+
+
+def test_only_recomputed_triggers_reach_both_languages(desk, chromium_browser):
+    from core.novice_formatter import NoviceViewFormatter
+    _paused(desk)
+    text = NoviceViewFormatter.format_cli_novice_card(desk.row["decision_card"])
+    assert "8.18%" in text and "ATR" not in text
+    model, _, html = build(desk)
+    pause = model["research"]["market_pause"]
+    assert pause["distance_pct"] == pytest.approx(-8.18181818)
+    assert pause["deep"] and not pause["volatile"] and "extra" not in pause
+    assert model["plan"]["allocation"] == 0
+    page = chromium_browser.new_page(viewport={"width": 320, "height": 900})
+    try:
+        page.set_content(html)
+        why = page.locator("#grounds")
+        assert "8.18%" in why.inner_text() and "4%" in why.inner_text()
+        assert "策略依大盤風控" in why.inner_text() and "ATR" not in why.inner_text()
+        page.locator("#lang").click()
+        assert "paper positions" in why.inner_text() and "4% threshold" in why.inner_text()
+        assert "true range" not in why.inner_text()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    finally:
+        page.close()
+
+
+def test_an_active_label_cannot_reinstate_a_plan_with_a_recorded_pause(desk):
+    desk.row["decision_card"]["raw_data"]["market_pause"] = {"as_of": DAY}
+    model, _, _ = build(desk)
+    assert not model["plan"]["allowed"] and model["research"]["market_pause"] is None

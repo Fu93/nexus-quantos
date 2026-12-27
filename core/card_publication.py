@@ -234,7 +234,7 @@ class CardSnapshot:
         return None
 
 
-def scan_summary(rows, *, lang, missing=False, portable=False, review=None):
+def scan_summary(rows, *, lang, missing=False, portable=False, review=None, chart_available=False):
     """A ready-to-read view while chart rendering is pending or unavailable."""
     from html import escape
     import math
@@ -243,12 +243,15 @@ def scan_summary(rows, *, lang, missing=False, portable=False, review=None):
 
     lang = "en" if lang == "en" else "zh-TW"
     en = lang == "en"
-    evidence = render(validate(review, rows), lang, portable) if review and not missing else ""
+    chart_available = chart_available and not portable and not missing
     title = "Scan results" if en else "掃描結果"
     if missing:
         status = "No verified scan is available." if en else "目前沒有可核對的掃描結果。"
     elif not rows:
         status = "No candidates passed the latest scan." if en else "本次掃描沒有符合條件的標的。"
+    elif chart_available:
+        status = ("Select a symbol in the shortlist to see its decision and chart." if en else
+                  "點選清單中的代號，查看當日決策依據與圖表。")
     else:
         status = ("Showing the latest scan. The matching chart report is unavailable." if en else
                   "以下為本輪掃描結果。對應的圖表報告尚未就緒。")
@@ -261,14 +264,18 @@ def scan_summary(rows, *, lang, missing=False, portable=False, review=None):
             name = escape(str(row.get("name") or ""))
             label = escape(code)
             if not portable and re.fullmatch(r"[0-9]{4,6}[A-Z]?", code):
-                label = f'<a href="/terminal?symbol={code}&amp;lang={lang}">{label}</a>'
+                route = "decision" if chart_available else "terminal"
+                label = f'<a href="/{route}?symbol={code}&amp;lang={lang}">{label}</a>'
             day = escape(str(row.get("data_date") or "—"))
             state = escape(str(row.get("track_type") or "—"))
             p = row.get("close")
             close = f"{p:,.2f}" if type(p) in (int, float) and 0 < p < 10**15 and math.isfinite(p) else "—"
             table += (f"<tr><td>{label} <small>{name}</small></td><td>{day}</td>"
                       f"<td>{close}</td><td>{state}</td></tr>")
-        table = f'<section tabindex="0" aria-label="{title}">' + table + "</tbody></table></section>"
+        heading = "Selected symbols" if en else "入選觀察清單"
+        table = (f'<section tabindex="0" aria-label="{heading}"><h2>{heading} · {len(rows):,}</h2>'
+                 + table + "</tbody></table></section>")
+    evidence = render(validate(review, rows), lang, portable, table) if review and not missing else table
     home = "Overview" if en else "戰情總覽"
     desk = "Research terminal" if en else "研究終端"
     nav = "" if portable else (f'<a href="/?lang={lang}">{home}</a>'
@@ -297,7 +304,7 @@ th,td {{text-align:left;vertical-align:top;padding:14px 10px;white-space:nowrap;
 th {{color:#f9c577;background:#102036;font-size:14px}} td:nth-child(3),th:nth-child(3) {{text-align:right}}
 {STYLE}
 </style></head><body><main><nav><strong>Nexus QuantOS</strong>{nav}</nav><h1>{title}</h1><p>{status}</p>
-{evidence}{table}</main></body></html>"""
+{evidence}</main></body></html>"""
 
 
 def terminal_cards(directory) -> list[dict]:

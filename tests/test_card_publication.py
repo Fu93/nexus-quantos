@@ -219,3 +219,16 @@ def test_direct_view_and_enriched_file_cannot_look_active_after_an_empty_scan(re
     assert (reports / pub.ENRICHED).read_bytes() == b"[]"
     html = (reports / pub.DASHBOARD).read_text(encoding="utf-8")
     assert "本次掃描沒有" in html and "Verified report" not in html
+
+
+def test_summary_links_only_to_a_matching_chart_and_respects_language(reports):
+    render(reports)
+    for lang in ("zh-TW", "en"):
+        body = views.serve_decision_dashboard(lang, summary=True).body.decode()
+        assert f'href="/decision?symbol=2330&amp;lang={lang}"' in body
+        assert "Verified report" not in body and "unavailable" not in body and "尚未就緒" not in body
+    (reports / pub.DASHBOARD).write_text("stale report")
+    body = views.serve_decision_dashboard("en", summary=True).body.decode()
+    assert "unavailable" in body and "decision?symbol" not in body and "/terminal?symbol=2330" in body
+    offline = pub.scan_summary([row()], lang="en", portable=True, chart_available=True)
+    assert "href=" not in offline

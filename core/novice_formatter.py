@@ -47,6 +47,8 @@ class NoviceViewFormatter:
             and all(_positive(x) for x in (*zone, price, stop, target))
             and (stop < zone[0] <= zone[1] < target or target < zone[0] <= zone[1] < stop)
         )
+        from core.regime_sizing_engine import pause_explanation, verified_pause
+        pause = pause_explanation(verified_pause(raw))
         reasons = plan.get("reasons") or []
         headline = "、".join(reasons) or (fields.get("verdict") if enabled else None)
         headline = headline or ("可查看模擬情境" if enabled else "目前資料不足或未通過風險檢查")
@@ -73,6 +75,7 @@ class NoviceViewFormatter:
         return {
             "symbol": symbol, "price": price if _positive(price) else None,
             "date": raw.get("data_date"), "observed_weight": evidence.get("observed_weight"),
+            "market_pause": pause,
             "headline": strip_emoji(headline), "badge": "模擬情境" if enabled else "觀望",
             "badge_color": "green" if enabled else "gray", "entry_allowed": enabled,
             "chips_truth": chips, "entry_range_str": entry,
@@ -96,6 +99,8 @@ class NoviceViewFormatter:
             f"  {data['symbol']}  •  {data['date'] or '日期未提供'}  •  參考價 {close}",
             f"【{data['badge']}】{data['headline']}",
         ]
+        if data["market_pause"]:
+            lines.append(data["market_pause"])
         if data["observed_weight"] is not None:
             lines.append(f"加權分數涵蓋原定指標權重的 {data['observed_weight']:.1%}，未估計勝率。")
         lines.extend([data["val_insight"], data["chips_truth"], data["entry_advice"]])

@@ -62,7 +62,7 @@
     "未取得可比較的營收或基本面": "No comparable sales or fundamentals",
     "缺少同日大盤資料": "Missing same-day benchmark",
     "處置期間": "Trading restrictions in effect",
-    "大盤熔斷": "Market circuit breaker",
+    "策略依大盤風控規則暫停新增模擬部位": "The strategy’s market risk rule paused new paper positions",
     "無法確認有效的進場、停損與目標價": "Price levels could not be verified",
     "扣除成本後報酬風險比未達 1.5": "Net reward/risk below 1.5",
     "指標方向不一致": "Conflicting indicators",
@@ -248,10 +248,25 @@
       const issues = el("ul");
       for (const reason of p.reasons) {
         if ((r.date !== p.as_of && reason.includes("最近收盤日")) || (r.demo && reason === "唯讀歷史示範")) continue;
-        const translation = Object.hasOwn(denial, reason) ? denial[reason] : reason;
-        issues.append(el("li", t(reason, translation)));
+        const label = reason === "大盤熔斷" ? "策略依大盤風控規則暫停新增模擬部位" : reason;
+        const translation = Object.hasOwn(denial, label) ? denial[label] : label;
+        issues.append(el("li", t(label, translation)));
       }
       reasons.append(issues);
+      const a = record.market_pause;
+      if (a) {
+        const lines = [
+          t(`加權指數收在 ${num(a.close)} 點，低於 20 日均線 ${num(a.ma20)} 點。`,
+            `TAIEX closed at ${num(a.close)}, below its 20-day average of ${num(a.ma20)}.`),
+        ];
+        if (a.deep) lines.push(t(
+          `收盤比 60 日均線 ${num(a.ma60)} 點低 ${pct(Math.abs(a.distance_pct))}，超過 4% 門檻。`,
+          `It closed ${pct(Math.abs(a.distance_pct))} below the 60-day average of ${num(a.ma60)}, beyond the 4% threshold.`));
+        if (a.volatile) lines.push(t(
+          `20 日 ATR 百分位為 ${num(a.atr_percentile)}，高於 92。`,
+          `The 20-day average true range ranked at percentile ${num(a.atr_percentile)}, above 92.`));
+        reasons.append(el("p", lines.join(t("", " ")), "market-pause"));
+      }
     }
     get("score").textContent = num(record.score, 1);
     get("coverage").textContent = ratio(record.coverage);

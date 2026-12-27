@@ -155,3 +155,47 @@ def test_demo_never_borrows_a_working_index_or_estimates_atr_from_closes(monkeyp
     monkeypatch.delenv("QUANT_HOME")
     with pytest.raises(sizing.SizingInputUnavailable, match="INVALID_DEMO_WORKSPACE"):
         sizing.RegimeSizingEngine()
+
+
+@pytest.mark.parametrize("close,ma20,ma60,rank,expected", [
+    (95., 100., 100., 60., (True, False)),
+    (101., 102., 100., 93., (False, True)),
+    (95., 100., 100., 93., (True, True)),
+    (96., 100., 100., 92., None), (95., 95., 100., 100., None),
+    (95., 90., 100., 100., None), (95.99999, 100., 100., 92., (True, False)),
+])
+def test_only_the_measured_trigger_is_described_and_strict_thresholds_use_full_precision(
+        close, ma20, ma60, rank, expected):
+    pause = sizing._pause("2026-12-24", close, ma20, ma60, rank)
+    description = sizing.pause_explanation(pause)
+    if expected is None:
+        assert pause is None and description == ""
+    else:
+        assert (pause["deep"], pause["volatile"]) == expected
+        assert ("60 日均線" in description, "ATR" in description) == expected
+        assert "20 日均線" in description
+        assert pause["distance_pct"] == pytest.approx((close / ma60 - 1) * 100)
+
+
+@pytest.mark.parametrize("close,early_range,expected", [(89., 16., (True, False)),
+                                                        (101., 1., (False, True)), (89., 1., (True, True))])
+def test_full_index_to_card_records_the_actual_reason_without_future_bars(
+        tmp_path, monkeypatch, close, early_range, expected):
+    data = index_data(120)
+    values = [98.] * 99 + [102.] * 19 + [close, 250.]
+    widths = [early_range] * 99 + [3.] * 21
+    data.update(c=values, h=[c + w for c, w in zip(values, widths)], l=[c - w for c, w in zip(values, widths)])
+    day = data["dates"][-2]
+    target = tmp_path / "index.json"
+    target.write_text(json.dumps(data))
+    monkeypatch.setattr(sizing, "DEFAULT_TWII_PATH", str(target))
+    monkeypatch.delenv("QUANTOS_FROZEN_DEMO", raising=False)
+    state = inspect_data(data, day)
+    result = evaluate_regime_sizing(99., as_of_date=day)
+    assert result["ok"] and result["risk_multiplier"] == 0. and result["is_circuit_breaker"]
+    pause = result["market_pause"]
+    assert state.pause == pause and pause["close"] == close and pause["as_of"] == day
+    assert (pause["deep"], pause["volatile"]) == expected
+    assert ("60 日均線" in state.rationale, "ATR" in state.rationale) == expected
+    assert "策略暫停新增模擬部位" in state.rationale
+    assert evaluate_regime_sizing(99., as_of_date=data["dates"][-1])["market_pause"] is None

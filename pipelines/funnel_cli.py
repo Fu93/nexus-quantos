@@ -56,6 +56,10 @@ def print_decision_report(rows, view="both"):
         else:
             reason = "、".join(plan.get("reasons") or []) or raw.get("masked_notice") or card.get("verdict")
             print(f"僅供觀察 • 新增部位預算 0% • {reason or '無有效進場計畫'}")
+            if view == "pro":
+                from core.regime_sizing_engine import pause_explanation, verified_pause
+                if explanation := pause_explanation(verified_pause(raw)):
+                    print(explanation)
 
 
 def _rows(results, session):

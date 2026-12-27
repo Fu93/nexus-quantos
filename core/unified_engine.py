@@ -119,6 +119,7 @@ def evaluate_regime_sizing(
             "risk_multiplier": mult, "label": label, "as_of_date": observed,
             "regime_name": state.regime_name, "is_circuit_breaker": bool(state.is_circuit_breaker),
             "kelly": kelly, "ok": True, "reason": None,
+            "market_pause": getattr(state, "pause", None) if state.is_circuit_breaker else None,
         }
     except Exception as exc:
         reason = f"{type(exc).__name__}: {exc}"
@@ -1728,6 +1729,7 @@ class UnifiedAssetEngine:
                 "fscore_reason": fscore_reason,
                 "market_regime": market_reg_str,
                 "market_regime_reason": market_reg_reason,
+                "market_pause": _regime.get("market_pause"),
                 "regime_multiplier": regime_mult,
                 "regime_label": regime_label,
                 "data_status": {
