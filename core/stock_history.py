@@ -20,6 +20,7 @@ import zlib
 
 from core.exchange_quotes import _integer, _valid_bar, parse_tpex, quote_day
 from core.market_time import market_now
+from core.trading_constants import is_foreign_currency_etf
 from core.securities_master import SecuritiesMaster
 from core.trading_calendar import get_trading_days, has_calendar_coverage, previous_trading_day
 
@@ -34,7 +35,7 @@ def supports_history(security):
         security and security.board in (".TW", ".TWO")
         and re.fullmatch(r"[0-9]{4,6}[A-Z]?", security.code)
         and security.kind in ("STOCK", "ETF", "PREFERRED", "TDR")
-        and not (security.kind == "ETF" and security.code.endswith(("K", "C")))
+        and not is_foreign_currency_etf(security.code)
     )
 
 

@@ -3977,6 +3977,11 @@
       line.hidden = true;
       quote.capacity = null;
       if (emsAccount?.simulation !== true || !quote.symbol) return;
+      if (foreignQuotes.has(quote.symbol)) {
+        document.getElementById("orderSource").textContent = currencyNote();
+        updateOrderValue();
+        return;
+      }
       if (!emsAccount.frozen_demo && (!emsAccount.settled_date || (quote.date && quote.date !== emsAccount.settled_date))) {
         document.getElementById("orderSource").textContent = ticketText(
           "未核對到最近已結算日，請先更新行情。",
@@ -4017,7 +4022,8 @@
         line.hidden = false;
       } catch (err) {
         if (seq !== paperQuoteSeq || quote !== currentQuote) return;
-        document.getElementById("orderSource").textContent = emsAccount?.frozen_demo
+        document.getElementById("orderSource").textContent = err?.detail === "UNSUPPORTED_QUOTE_CURRENCY"
+          ? currencyNote() : emsAccount?.frozen_demo
           ? ticketText("無法驗證快照報價，請換一檔或重新載入。", "Snapshot unavailable. Try another symbol or reload.")
           : ticketText("報價未通過驗證，請更新已結算日行情。", "Quote unavailable. Update the local settled bars.");
         if (!err.expected) console.warn("Paper quote unavailable", err.message);
@@ -4165,6 +4171,8 @@
     // Context Menu Handling
     let contextMenuTargetSymbol = "2330";
     const boardByCode = new Map();
+    const foreignQuotes = new Set();
+    const currencyNote = () => ticketText("外幣 ETF 無法用台幣模擬帳戶結算。", "Foreign-currency ETF · unavailable for this TWD account.");
     const activeLookups = new Map();
 
     function displayCode(symbol) {
@@ -6135,6 +6143,8 @@
             const kind = String(hit.kind || "").toUpperCase();
             const board = kind !== "INDEX" && [".TW", ".TWO"].includes(hit.board) ? hit.board : "";
             boardByCode.set(token, board);
+            if (hit.quote_restriction === "UNSUPPORTED_QUOTE_CURRENCY") foreignQuotes.add(token);
+            else foreignQuotes.delete(token);
             return { known: true, kind, board };
           } catch {
             return null;
@@ -6891,6 +6901,11 @@
     function ensureTicketQuote() {
       const code = ticketSymbol(document.getElementById("orderCode").value);
       const satellite = document.body.classList.contains("satellite-popout-active");
+      if (foreignQuotes.has(code)) {
+        document.getElementById("orderSource").textContent = currencyNote();
+        updateOrderValue();
+        return;
+      }
       if ((!isCandleView() || satellite) && !checkingIdentity && code && code === currentSymbol &&
           !currentQuote.symbol && !currentQuote.index && !document.body.classList.contains("guided-paper")) {
         currentQuote.symbol = code;
@@ -8102,7 +8117,12 @@
         return node;
       };
       const who = isIndex ? "TAIEX" : sym + venue;
-      if (!partial) {
+      const foreign = data.reason === "UNSUPPORTED_QUOTE_CURRENCY";
+      if (foreign) {
+        add("strong", ticketText(`${who} · 外幣計價 ETF`, `${who} · Foreign-currency ETF`), "report-head");
+        add("p", ticketText("已確認代號。此級別每張 100 個受益權單位，計價幣別和交易單位與本台幣工作區不同。暫不提供換算、估值或模擬委託。",
+          "Symbol recognized. This listing trades in foreign currency and lots of 100 units. This TWD workspace cannot value it or simulate a fill."));
+      } else if (!partial) {
         add("strong", ticketText(`${who} · 尚無足夠日線`, `${who} · History needed`), "report-head");
         const n = info.minimum_bars;
         add("p", ticketText(`已確認代號。繪圖需要至少 ${n} 個可核對的成交日，目前無法計算指標。`,
@@ -8120,6 +8140,11 @@
         });
         actions.append(btn);
       };
+      if (foreign) {
+        button(ticketText("查看台幣 ETF 0050", "Open TWD ETF 0050"), () => selectSecurity("0050"));
+        box.append(actions);
+        return box;
+      }
       if (info.frozen) {
         add("p", ticketText("此示範只讀取封存資料。可切換至有歷史日線的標的。", "This demo uses an offline archive. Try a symbol with a full history."));
         const example = sym === "2330" ? "2603" : "2330";
@@ -8227,19 +8252,24 @@
       const isIndex = currentInstrumentKind === "INDEX" || /^(?:\^?TWII|TAIEX)$/.test(sym);
       const orderInput = document.getElementById("orderCode");
       if (orderInput.value === sym) resetTicketQuote(isIndex);
-      document.getElementById("chartVolumeLabel").hidden = isIndex;
+      document.getElementById("chartVolumeLabel").hidden = isIndex || foreignQuotes.has(sym);
       document.getElementById("chartHudInfo").replaceChildren();
       await loadSymbolPanel("chart", sym, () => panelJson(
         `/api/terminal/chart_data/${sym}?days=180&include_plan=false&coverage=true`, {}, {keepUnavailable: true}
       ), (json) => {
         if (json?.status === "DATA_UNAVAILABLE" && json.available === false &&
-            json.reason === "PRICE_HISTORY_UNAVAILABLE" && json.code === (isIndex ? "TWII" : sym)) {
+            ["PRICE_HISTORY_UNAVAILABLE", "UNSUPPORTED_QUOTE_CURRENCY"].includes(json.reason) &&
+            json.code === (isIndex ? "TWII" : sym)) {
           const note = document.getElementById("chartReports");
           note.replaceChildren(historyHelp(json, sym, isIndex));
+          if (json.reason === "UNSUPPORTED_QUOTE_CURRENCY" && orderInput.value === sym) {
+            document.getElementById("orderSource").textContent = currencyNote();
+          }
           document.getElementById("tile1").setAttribute("data-reports", "");
           note.scrollTop = 0;
           return;
         }
+        if (foreignQuotes.has(sym)) throw new Error("UNSUPPORTED_QUOTE_CURRENCY");
         if (!isIndex && json?.basis === "SESSION_QUOTES") {
           showSessionReports(json, sym);
           return;

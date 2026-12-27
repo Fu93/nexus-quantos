@@ -351,6 +351,9 @@ class UnifiedDataProvider:
         if not match:
             return None
         code, explicit = match.groups()
+        from core.trading_constants import is_foreign_currency_etf
+        if is_foreign_currency_etf(code):
+            return None
         meta = cls.get_name_map().get(code, {})
         if not isinstance(meta, dict):
             return None

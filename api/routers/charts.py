@@ -28,6 +28,7 @@ from api.services.terminal_symbol_guard import (
     require_terminal_symbol,
     require_terminal_symbol_from_path,
     resolve_terminal_alias,
+    resolve_terminal_symbol,
 )
 
 logger = logging.getLogger("twquant.api")
@@ -164,6 +165,11 @@ async def get_terminal_chart_route(
     - `lang`: 支援 `zh-TW`（預設）與 `en`（International English）
     """
     code_str = str(code).strip()
+    unsupported = _unsupported_chart_currency(code_str)
+    if unsupported is not None:
+        if format.strip().lower() == "meta":
+            return unsupported
+        raise HTTPException(status_code=409, detail="UNSUPPORTED_QUOTE_CURRENCY")
     alias = resolve_terminal_alias(code_str)
     target = alias.code if alias is not None else code_str
     clamped_days = max(30, min(500, int(days or 120)))
@@ -241,6 +247,21 @@ async def get_terminal_chart_route(
     raise HTTPException(status_code=404, detail=f"Chart for {code} not found")
 
 
+def _unsupported_chart_currency(code, *, coverage=False):
+    from core.trading_constants import is_foreign_currency_etf
+
+    sec = resolve_terminal_symbol(code)
+    if not sec or not is_foreign_currency_etf(sec.code):
+        return None
+    result = data_unavailable_payload(
+        sec.code, context="chart", reason="UNSUPPORTED_QUOTE_CURRENCY",
+        missing=["currency_support"], detail="外幣 ETF 使用不同計價幣別及交易單位，無法套用台幣行情。",
+    )
+    if coverage:
+        result["coverage"] = _chart_coverage(code)
+    return JSONResponse(content=result)
+
+
 def _chart_coverage(code):
     """Offer only recovery actions that apply to this security and workspace."""
     from core.chart_data_service import MIN_CHART_BARS
@@ -271,6 +292,9 @@ def get_terminal_chart_data_route(
     """提供標的高精度結構化量化圖表資料封包 (含日/週K、指標、SMC缺口、AVWAP軌道、執行計畫)"""
     try:
         from core.chart_data_service import ChartDataService
+        unsupported = _unsupported_chart_currency(code, coverage=coverage and not include_plan)
+        if unsupported is not None:
+            return unsupported
         alias = resolve_terminal_alias(code)
         target = alias.code if alias is not None else code
         data = ChartDataService.get_symbol_chart_data(target, days=days, include_plan=include_plan)

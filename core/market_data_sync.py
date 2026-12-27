@@ -716,6 +716,7 @@ class MarketDataSync:
         """Update only existing same-board files. Never mix quote sources to hide a gap."""
         from core.data_router import validate_cache_identity
         from core.exchange_quotes import merge_cache
+        from core.trading_constants import is_foreign_currency_etf
 
         if not os.path.isdir(TW_CACHE_DIR):
             return 0
@@ -727,7 +728,7 @@ class MarketDataSync:
                 continue
             code, board = match.groups()
             q = quotes.get(code)
-            if not q:
+            if not q or is_foreign_currency_etf(code):
                 continue
             path = os.path.join(TW_CACHE_DIR, fname)
             try:

@@ -55,6 +55,9 @@ class Security:
         d = asdict(self)
         d["symbol"] = self.code
         d["market"] = self.market
+        from core.trading_constants import is_foreign_currency_etf
+        if is_foreign_currency_etf(self.code):
+            d["quote_restriction"] = "UNSUPPORTED_QUOTE_CURRENCY"
         return d
 
 

@@ -183,6 +183,9 @@ def _route(symbol: str):
     if not isinstance(symbol, str) or not re.fullmatch(r"\^?[A-Z0-9][A-Z0-9.=_-]{0,30}", symbol.strip().upper()):
         raise ValueError("Invalid market symbol")
     name = symbol.strip().upper()
+    from core.trading_constants import is_foreign_currency_etf
+    if is_foreign_currency_etf(name):
+        raise RuntimeError("UNSUPPORTED_QUOTE_CURRENCY")
     if name.startswith("^") or name in ("TWII", "TWOII"):
         index = name.lstrip("^")
         return name, "", "^"+index, index in ("TWII", "TWOII")

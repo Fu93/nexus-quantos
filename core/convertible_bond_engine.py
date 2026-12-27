@@ -10,6 +10,7 @@ import sqlite3
 
 from core.cb_arbitrage_advanced import BORROW_RATE, FACE
 from core.db_helper import db_session
+from core.trading_constants import is_foreign_currency_etf
 from core.institutional_flows import reporting_day
 from core.paths import DATA_DIR
 from core.revenue_history import report_date
@@ -53,6 +54,7 @@ def _term(row, cutoff):
         day and day.isoformat() <= cutoff and is_trading_day(day)
         and maturity and 1 <= (maturity - day).days <= 365 * 50
         and _number(row.get("conversion_price")) and _number(row.get("cb_market_price"))
+        and not is_foreign_currency_etf(row.get("underlying_code"))
         and all(isinstance(row.get(k), str) and CODE.fullmatch(row[k]) for k in ("cb_code", "underlying_code"))
     )
 
@@ -134,6 +136,8 @@ class ConvertibleBondEngine:
     def latest_spot(self, code):
         """Only the manual calculator can use the latest dated underlying close."""
         code = symbol(code)
+        if is_foreign_currency_etf(code):
+            return None
         if self.database.is_file():
             try:
                 with db_session(self.database, readonly=True) as db:

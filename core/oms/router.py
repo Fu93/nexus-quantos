@@ -37,6 +37,7 @@ from core.trading_constants import (
     INDEX_FUTURES_TAX_RATE,
     futures_initial_margin,
     futures_maintenance_margin,
+    is_foreign_currency_etf,
     sell_tax_rate as _ssot_sell_tax_rate,
 )
 
@@ -816,6 +817,8 @@ class PaperBrokerClient(BaseBrokerClient):
         monotone. Every other gate is independent of size. Keep a single locked
         view of the account throughout the search. Submit always rechecks it.
         """
+        if is_foreign_currency_etf(symbol):
+            raise ValueError("UNSUPPORTED_QUOTE_CURRENCY")
         if self.market_spec.code != "TWSE" or _is_futures(symbol, {}):
             raise ValueError("Snapshot sizing is only available for TWSE cash trades")
         with self._lock:
@@ -1176,6 +1179,11 @@ class PaperBrokerClient(BaseBrokerClient):
             snapshot_close=snapshot_close,
         )
 
+        if self.market_spec.code == "TWSE" and is_foreign_currency_etf(clean_sym):
+            risk_res = RiskGateResult(
+                False, price, "UNSUPPORTED_QUOTE_CURRENCY: 新台幣模擬帳戶無法結算外幣 ETF",
+                "REJECT_UNSUPPORTED_QUOTE_CURRENCY",
+            )
         target_order.price = risk_res.snapped_price
         self.orders[oid] = target_order
 

@@ -281,8 +281,11 @@ def session_quotes(code, *, database=None, limit=500):
 
     from core.paths import DATA_DIR
     from core.revenue_history import report_date
+    from core.trading_constants import is_foreign_currency_etf
 
-    if (not isinstance(code, str) or not re.fullmatch(r"[0-9]{4,6}[A-Z]?", code)
+    # Preserve the exchange totals in the database, but never let foreign
+    # quotations enter an unlabelled TWD price series.
+    if (is_foreign_currency_etf(code) or not isinstance(code, str) or not re.fullmatch(r"[0-9]{4,6}[A-Z]?", code)
             or type(limit) is not int or not 1 <= limit <= 500):
         return []
     path = Path(database) if database is not None else DATA_DIR / "institutional.db"
