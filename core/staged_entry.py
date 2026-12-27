@@ -126,9 +126,9 @@ def apply_staged_entry(card: Any, engine: Any = None) -> Any:
 
                 tox_res = OrderFlowToxicityEngine.evaluate_microstructure_toxicity(code, closes=c, volumes=v)
                 tox_d = tox_res.to_dict() if hasattr(tox_res, "to_dict") else (tox_res if isinstance(tox_res, dict) else {})
-                is_tox_veto = tox_d.get("is_flow_veto_triggered", False)
+                is_tox_veto = tox_d.get("is_flow_veto_triggered")
 
-                if (wy_phase in ('PHASE_D_SOS', 'PHASE_E_MARKUP') or sq_stat in ('FIRED_BULL', 'SQUEEZE_ON')) and not is_tox_veto:
+                if (wy_phase in ('PHASE_D_SOS', 'PHASE_E_MARKUP') or sq_stat in ('FIRED_BULL', 'SQUEEZE_ON')) and is_tox_veto is False:
                     t_unit = get_tick_size(price)
                     bo_entry = round_to_tick(price)
                     # 2026-09-29 修復(debug-deep8): ATR 下限 1.0(絕對值)對低價股是 20%+ 假波動,
