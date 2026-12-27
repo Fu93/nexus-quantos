@@ -211,3 +211,7 @@ The sector view still covers 1,940 of 1,990 classified members in 34 industries.
 
 - Preserve the unified engine's existing risk budget or veto. Never fetch new prices to retrofit a historical card. Require explicit, correctly ordered exits. A breakout additionally needs same-session technical evidence, observed ATR and an assessed book. A signal on hold cannot publish a ladder.
 - [Legacy ladder scenarios](../tests/test_staged_entry_evidence.py) model 1,000 shares with separate entries and exits for each tier, the statutory tax on the sell side, the default commission discount, minimum charges and half a tick of slippage per side. Shorts exclude stock borrow costs. Check the adjacent tick when estimating break-even. Compute net reward and risk as cash totals before division. Do not infer win probability, expected return or risk of ruin from a payoff ratio.
+
+### Decision snapshots
+
+- A completed empty scan supersedes all prior cards. Publish the raw list atomically. Bind enriched rows and HTML to those exact bytes, including any new risk decisions on the same bar. Reject partial, reordered or modified plans. If a chart is missing, stale or still being generated, the API serves only the current raw observations. See [snapshot publication tests](../tests/test_card_publication.py).

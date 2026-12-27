@@ -41,7 +41,9 @@ import structure_filter as sf
 import smc_cvd as scvd
 from trailing_stop import chandelier
 from core.order_flow_toxicity_engine import OrderFlowToxicityEngine
-from core.board_registry import TWSE_LISTED_EXCEPTIONS
+from copy import deepcopy
+from pathlib import Path
+from core.card_publication import CardSnapshot
 
 DATA_PATH = os.path.join(BASE_DIR, "reports", "latest_cards.json")
 OUTPUT_HTML = os.path.join(BASE_DIR, "reports", "decision_dashboard.html")
@@ -901,7 +903,7 @@ def parse_sector_and_events(c_item):
 
 
 def enrich_cards_with_kline(cards_data, embed_b64: bool = False):
-    """注水量化、2K圖與大師形態學結構 (260天預熱計算 + 90根精確切片，達成 0 None 缺失值)"""
+    """Build chart data from up to 260 observed bars, preserving the source report."""
     DISPLAY_BARS = 90
     WARMUP_DAYS = 260
     enriched = []
@@ -914,23 +916,23 @@ def enrich_cards_with_kline(cards_data, embed_b64: bool = False):
             print(f"[WARN] 標的 {code} {item.get('name')} 缺失 K 線行情，自動排除該候選以確保儀表板品質")
             continue
         market_latest_date = DataProvider.get_latest_market_date()
-        if kline.latest_date and market_latest_date and kline.latest_date < market_latest_date:
-            print(f"[WARN] 標的 {code} {item.get('name')} K線資料過舊 ({kline.latest_date} < {market_latest_date})，自動排除該候選")
+        card = item.get("decision_card") or {}
+        raw = card.get("raw_data") or {}
+        if (not kline.latest_date or not kline.latest_close or kline.board not in (".TW", ".TWO")
+                or (market_latest_date and kline.latest_date != market_latest_date)
+                or any(day and day != kline.latest_date for day in (item.get("data_date"), raw.get("data_date")))
+                or any(board and board != kline.board for board in (item.get("board"), raw.get("board")))
+                or any(price is not None and price != kline.latest_close
+                       for price in (item.get("close"), card.get("price")))):
+            print(f"[WARN] {code} 交易日、板別或收盤價不一致，保留原始資料。")
             continue
-        c_item = dict(item)
-        if not c_item.get("name") and kline and getattr(kline, "name", ""):
+        c_item = deepcopy(item)
+        if not c_item.get("name") and getattr(kline, "name", ""):
             c_item["name"] = kline.name
         if not c_item.get("symbol"):
             c_item["symbol"] = f"{code} {c_item.get('name', '')}".strip()
-        if kline and getattr(kline, "latest_close", 0):
-            c_item["close"] = kline.latest_close
-        if not c_item.get("board"):
-            # 代碼以 5/6/8 開頭預設上櫃 .TWO，唯掛牌 TWSE 之上市例外股 (6415/6669/6533/6770) 維持 .TW
-            # 與 core/data_router.py TWSE_LISTED_EXCEPTIONS 對齊，單一權威清單
-            c_item["board"] = kline.board if (kline and kline.board) else (".TWO" if str(code).startswith(("5", "6", "8")) and code not in TWSE_LISTED_EXCEPTIONS else ".TW")
-        if kline and getattr(kline, "latest_date", ""):
-            c_item["data_date"] = kline.latest_date
-        
+        c_item.update(close=kline.latest_close, board=kline.board, data_date=kline.latest_date)
+
         # 載入 2K 旗艦量化圖 (嚴格驗證圖檔交易日與最新 K 棒日期對齊，支援輕量解耦模式)
         target_date = kline.latest_date if kline else None
         info_light = get_quant_chart_info(code, target_date=target_date, dark=False, embed_b64=embed_b64)
@@ -1083,7 +1085,7 @@ def enrich_cards_with_kline(cards_data, embed_b64: bool = False):
                 if "scores" not in dc:
                     dc["scores"] = {}
                 sc = dc["scores"]
-                sc["pattern"] = round(pattern_report.composite_score, 1) if pattern_report else 16.0
+                sc["pattern"] = round(pattern_report.composite_score, 1) if pattern_report else None
                 for dim in dc.get("dimensions", []):
                     d_name = dim.get("name", "")
                     d_score = dim.get("score")
@@ -1332,19 +1334,6 @@ def enrich_cards_with_kline(cards_data, embed_b64: bool = False):
         # 遞迴清潔所有文字欄位
         c_item = clean_card_text_recursive(c_item)
         enriched.append(c_item)
-
-    try:
-        enriched_light = []
-        for c in enriched:
-            cloned = dict(c)
-            cloned["chart_png_b64"] = ""
-            cloned["chart_png_b64_dark"] = ""
-            enriched_light.append(cloned)
-        light_json_path = os.path.join(BASE_DIR, "reports", "latest_enriched_cards.json")
-        with open(light_json_path, "w", encoding="utf-8") as f:
-            json.dump(enriched_light, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        print(f"[WARN] 寫入 latest_enriched_cards.json 失敗: {e}")
 
     return enriched
 
@@ -6413,22 +6402,31 @@ def generate_html(cards_data):
 
 
 
-def main(embed_b64: Optional[bool] = None):
+def build_snapshot(snapshot: CardSnapshot, *, embed_b64=False) -> bool:
+    cards = snapshot.cards
+    if not cards:
+        return False
+    enriched = enrich_cards_with_kline(cards, embed_b64=embed_b64)
+    if len(enriched) != len(cards):
+        raise ValueError("INCOMPLETE_CARD_RENDER")
+    html_content = generate_html(enriched)
+    snapshot.write_views(enriched, html_content)
+    return True
+
+
+def main(embed_b64: Optional[bool] = None) -> bool:
     if embed_b64 is None:
         embed_b64 = "--embed-b64" in sys.argv
-    if not os.path.exists(DATA_PATH):
-        print(f"[ERROR] Cannot find card file: {DATA_PATH}")
-        return
-    with open(DATA_PATH, "r", encoding="utf-8") as f:
-        cards = json.load(f)
-    mode_str = "自包含 Base64 模式" if embed_b64 else "輕量高效率解耦模式"
-    print(f"[BUILD] Loaded {len(cards)} candidates, compiling streamlined institutional terminal ({mode_str})...")
-    enriched = enrich_cards_with_kline(cards, embed_b64=embed_b64)
-    html_content = generate_html(enriched)
-    with open(OUTPUT_HTML, "w", encoding="utf-8") as f:
-        f.write(html_content)
-    sz_kb = os.path.getsize(OUTPUT_HTML) / 1024
-    print(f"[SUCCESS] Streamlined Institutional Terminal compiled: {OUTPUT_HTML} ({sz_kb:.1f} KB)")
+    try:
+        snapshot = CardSnapshot.read(Path(DATA_PATH).parent)
+    except FileNotFoundError:
+        print(f"[ERROR] Cannot find card file {DATA_PATH}")
+        return False
+    if not build_snapshot(snapshot, embed_b64=embed_b64):
+        print("[INFO] No candidates in the completed scan.")
+        return False
+    print(f"[SUCCESS] Updated the decision dashboard at {OUTPUT_HTML}")
+    return True
 
 
 if __name__ == "__main__":

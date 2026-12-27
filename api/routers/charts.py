@@ -52,7 +52,8 @@ def rebuild_terminal_route(
         return {"status": "error", "message": cooldown_msg}
     try:
         from tools.build_decision_dashboard import main as build_main
-        build_main()
+        if not build_main():
+            return {"status": "DATA_UNAVAILABLE", "message": "沒有可用的掃描名單。"}
         reports_dir = REPO_ROOT / "reports"
         dashboard_file = reports_dir / "decision_dashboard.html"
         if dashboard_file.exists():
@@ -64,36 +65,9 @@ def rebuild_terminal_route(
 
 
 def _load_terminal_data():
-    """讀取決策卡 JSON。
+    from core.card_publication import terminal_cards
 
-    2026-10-20 (靜默失效 BUILD): 兩層 `except Exception: pass` 讓「檔案壞掉」與
-    「今天還沒產生卡片」在 API 上都表現為 `[]` —— 終端顯示空表格，沒有人知道
-    是解析失敗還是沒有資料。現在逐層記錄檔名與原因；回傳形狀不變（前端契約）。
-    """
-    reports_dir = REPO_ROOT / "reports"
-    enriched_file = reports_dir / "latest_enriched_cards.json"
-    if enriched_file.exists():
-        try:
-            with open(enriched_file, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception as exc:
-            logger.warning(
-                "[terminal_data] 讀取 %s 失敗 (%s: %s)，退回 raw cards",
-                enriched_file.name, type(exc).__name__, exc,
-            )
-    raw_file = reports_dir / "latest_cards.json"
-    if raw_file.exists():
-        try:
-            with open(raw_file, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception as exc:
-            logger.warning(
-                "[terminal_data] 讀取 %s 失敗 (%s: %s)，回傳空卡表",
-                raw_file.name, type(exc).__name__, exc,
-            )
-    else:
-        logger.info("[terminal_data] 尚無 %s", raw_file.name)
-    return []
+    return terminal_cards(REPO_ROOT / "reports")
 
 
 @router.get("/api/terminal/data")
