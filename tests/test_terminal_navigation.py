@@ -281,3 +281,85 @@ def test_bare_panel_commands_and_gaps_do_not_reuse_old_quotes_or_weights(desk, l
     expect(desk.locator("#chartQuotePrice")).to_contain_text(re.compile("2,?195"))
     expect(board).to_be_empty()
     expect(board).to_be_hidden()
+
+
+@pytest.mark.parametrize("lang,width", [("zh-TW", 390), ("en", 1440)])
+def test_adr_and_explicit_night_scenario_never_change_the_selected_stock(desk, lang, width):
+    desk.set_viewport_size({"width": width, "height": 940})
+    desk.goto(f"/terminal?lang={lang}&symbol=2603")
+    expect(desk.locator("#pitSymbolBadge")).to_have_text("2603.TW")
+    cmd = desk.locator("#cmdInput")
+
+    def run(text):
+        cmd.fill(text)
+        cmd.press("Enter")
+
+    def fill(name, value):
+        desk.locator("#mc-" + name).fill(str(value))
+
+    run("ADR")
+    board = desk.locator("#macroBoard")
+    expect(board).to_be_visible()
+    expect(desk.locator("#pitSymbolBadge")).to_have_text("2330.TW")
+    expect(desk.locator("#mc-tsmc_close_twd")).to_have_value("2195")
+    expect(desk.locator("#mc-fx")).to_have_value("")
+    expect(desk.locator("#mc-tsm_adr")).to_have_value("")
+    expect(desk.locator("#mcLatest")).to_be_hidden()
+    desk.locator("#mcTab-history").click()
+    expect(board).to_contain_text("quantos sync --type adr")
+    desk.locator("#mcTab-parity").click()
+    fill("tsmc_close_twd", 1000)
+    fill("tsm_adr", 165)
+    fill("fx", 32)
+    expect(board.locator(".mc-base")).to_have_text("+5.60%")
+    run("NIGHT")
+    for key, value in [("night_tx", 20010), ("reference_tx", 20000), ("nasdaq_pct", 0),
+                       ("structural_premium_pct", 5.6)]:
+        fill(key, value)
+    action = desk.locator("#mcPanel-night button")
+    result = desk.locator("#mcPanel-night .mc-stats")
+    action.click()
+    expect(result).to_contain_text("+10.00")
+    fill("reference_tx", 18000)
+    expect(result).to_be_empty()
+    fill("fx", 2)
+    action.click()
+    expect(result).to_contain_text("—")
+    assert board.evaluate("e=>e.clientWidth >= e.scrollWidth")
+    desk.locator("#mcClear").click()
+    expect(result).to_be_empty()
+    expect(desk.locator("#orderCode")).to_have_value("2603")
+    run("REV")
+    expect(desk.locator("#pitSymbolBadge")).to_have_text("2603.TW")
+
+
+def test_adr_plot_navigation_export_and_rejected_data(desk, tmp_path):
+    import csv
+    rows = [dict(date="2026-12-17", adr_usd=165, usdtwd_rate=32, tw_close=1000, premium_pct=5.6,
+                 sample_size=0, mean=None, std=None, z_score=None, lower_2std=None, upper_2std=None)]
+    rows.append(dict(rows[0], date="2026-12-18", adr_usd=168, premium_pct=7.52, sample_size=1))
+    data = dict(status="success", stock_reference={"date": "2026-12-18", "price": 1000}, history=rows)
+    desk.route("**/macro_arbitrage", lambda r: r.fulfill(json=data))
+    open_desk(desk)
+    desk.locator("#btnTabArb").click()
+    expect(desk.locator("#mcLatest")).to_be_visible()
+    desk.locator("#mcTab-history").click()
+    view = desk.locator("#mcPanel-history")
+    expect(view.locator("svg")).to_be_visible()
+    desk.locator("#mcDay").press("Home")
+    expect(view).to_contain_text("2026-12-17")
+    with desk.expect_download() as pending:
+        desk.locator("#mcExport").click()
+    pending.value.save_as(tmp_path / "adr.csv")
+    with (tmp_path / "adr.csv").open(encoding="utf-8", newline="") as f:
+        saved = list(csv.DictReader(f))
+    assert [r["premium_pct"] for r in saved] == ["5.6", "7.52"]
+    assert saved[0]["z_score"] == ""
+    desk.locator("#mcCopy").click()
+    expect(desk.locator("#mc-tsm_adr")).to_have_value("165")
+    rows[1]["premium_pct"] = 72.5
+    desk.locator("#btnTabArb").click()
+    expect(desk.locator("#mcLatest")).to_be_hidden()
+    desk.locator("#mcTab-history").click()
+    expect(view.locator("svg")).to_have_count(0)
+    expect(view).to_contain_text("quantos sync --type adr")

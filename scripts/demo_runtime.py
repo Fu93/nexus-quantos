@@ -30,6 +30,7 @@ def stage_runtime(root: Path, *, web: bool) -> None:
                        "frontend/terminal.html", "frontend/terminal_fdc3.js",
                        "frontend/terminal_locale.js", "frontend/terminal_volume.js", "frontend/terminal_depth.js",
                        "frontend/terminal_options.js", "frontend/terminal_options.css",
+                       "frontend/terminal_macro.js", "frontend/terminal_macro.css",
                        "frontend/terminal_cb.js", "frontend/terminal_cb.css",
                        "frontend/terminal_attribution.js", "frontend/terminal_attribution.css",
                        "frontend/terminal_execution.js", "frontend/terminal_receipts.js", "frontend/index.html", "frontend/shared.css"))

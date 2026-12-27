@@ -13,6 +13,8 @@
   <script src="/static/terminal_receipts.js"></script>
   <link rel="stylesheet" href="/static/terminal_options.css">
   <script src="/static/terminal_options.js"></script>
+  <link rel="stylesheet" href="/static/terminal_macro.css">
+  <script src="/static/terminal_macro.js"></script>
   <link rel="stylesheet" href="/static/terminal_cb.css">
   <script src="/static/terminal_cb.js"></script>
   <link rel="stylesheet" href="/static/terminal_attribution.css">
@@ -2624,7 +2626,7 @@
           <button class="btn-tab active" id="btnTabRev" onclick="switchTile3Tab('REV')">&lt;REV&gt; 營收雷達</button>
           <button class="btn-tab" id="btnTabDes" onclick="switchTile3Tab('DES')">&lt;DES&gt; 證券概況</button>
           <button class="btn-tab" id="btnTabFa" onclick="switchTile3Tab('FA')">&lt;FA&gt; 財報分析</button>
-          <button class="btn-tab" id="btnTabArb" onclick="switchTile3Tab('ARB')">&lt;ARB&gt; 宏觀套利</button>
+          <button class="btn-tab" id="btnTabArb" onclick="switchTile3Tab('ARB')">&lt;ARB&gt; 跨市場</button>
           <button class="btn-tab" id="btnTabDeriv" onclick="switchTile3Tab('DERIV')">&lt;DERIV&gt; 選擇權</button>
           <button class="btn-tab" id="btnTabCb" onclick="switchTile3Tab('CB')">&lt;CB&gt; 可轉債</button>
           <button class="btn-tab" id="btnTabAnr" onclick="switchTile3Tab('ANR')">&lt;ANR&gt; 營收模型</button>
@@ -2793,113 +2795,8 @@
           <p class="etf-hint">以申報期限近似資料可用日，未驗證實際公告時間與更正紀錄。年化估算由累計盈餘推算。安全邊際以情境估值為分母。</p>
         </div>
 
-        <!-- Macro Arbitrage Sub-Panel -->
         <div id="panelArbView" style="display:none;">
-          <!-- 3 Macro Gauges Cards -->
-          <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; margin-bottom:10px;">
-            <!-- Card 1: TXF Basis -->
-            <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--amber-terminal);">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">台指期 (TXF) 期現基差</span>
-                <span id="arbBasisRegime" class="tag-whale">CONTANGO</span>
-              </div>
-              <div style="font-size:14px; font-weight:700; color:var(--tw-bull-red);" id="arbBasisPoints">
-                -- 點 (--%)
-              </div>
-              <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                實質基差(含除息): <span id="arbAdjBasis" style="color:#fff; font-weight:600;">-- 點</span>
-              </div>
-              <div style="margin-top:2px; font-size:10px; color:var(--cyan-terminal);" id="arbBasisAction">
-                套利導引: --
-              </div>
-            </div>
-
-            <!-- Card 2: TSMC ADR Parity -->
-            <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--cyan-terminal);">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">台積電 ADR 換股溢價率</span>
-                <span id="arbAdrSignal" class="tag-scalper">ANALYZING</span>
-              </div>
-              <div style="font-size:14px; font-weight:700; color:var(--amber-terminal);" id="arbAdrPremium">
-                --% (Z: --)
-              </div>
-              <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                ADR折算價: <span id="arbAdrTwdPrice" style="color:#fff; font-weight:600;">TWD --</span> (現貨: <span id="arbTwPrice">--</span>)
-              </div>
-              <div style="margin-top:2px; font-size:10px; color:var(--cyan-terminal);" id="arbAdrAction">
-                均值回歸: --
-              </div>
-            </div>
-
-            <!-- Card 3: Institutional TAIFEX Flow -->
-            <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--tw-bull-red);">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">外資與三大法人期貨未平倉</span>
-                <span id="arbMacroBias" class="tag-foreign">ANALYZING</span>
-              </div>
-              <div style="font-size:14px; font-weight:700; color:var(--tw-bear-green);" id="arbForeignOi">
-                -- 口
-              </div>
-              <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                投信多單: <span id="arbItrustOi" style="color:#fff; font-weight:600;">-- 口</span> | P/C: <span id="arbPcRatio">--%</span>
-              </div>
-              <div style="margin-top:2px; font-size:10px; color:var(--amber-terminal);" id="arbCompositeScore">
-                宏觀情緒評分: -- / 100
-              </div>
-            </div>
-          </div>
-
-          <!-- TAIFEX Night Session TSMC ADR Arbitrage Cockpit -->
-          <div style="background:#162032; padding:8px; border-radius:3px; margin-bottom:8px; border-left:3px solid var(--amber-terminal);">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-              <span style="color:#fff; font-size:11px; font-weight:700;">&lt;NIGHT / ARB&gt; 夜盤台指期 vs 台積電 ADR 跨市場實時套利雷達</span>
-              <span id="nightArbSignalBadge" class="tag-whale">NEUTRAL</span>
-            </div>
-            <div style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr; gap:8px; font-size:10px;">
-              <div>
-                <span style="color:var(--text-muted);">ADR 折算台積現貨:</span>
-                <span id="nightImpliedTsmcVal" style="color:#fff; font-weight:700;">-- 元</span>
-                <span id="nightTsmcDeltaVal" style="font-size:9px; color:var(--text-muted);">(Δ --)</span>
-              </div>
-              <div>
-                <span style="color:var(--text-muted);">台積貢獻台指點數:</span>
-                <span id="nightTsmcImpactVal" style="color:var(--tw-bull-red); font-weight:700;">-- 點</span>
-              </div>
-              <div>
-                <span style="color:var(--text-muted);">美股科技 Beta 調整:</span>
-                <span id="nightTechBetaVal" style="color:var(--cyan-terminal); font-weight:700;">-- 點</span>
-              </div>
-              <div>
-                <span style="color:var(--text-muted);">夜盤公允估值 / 基差:</span>
-                <span id="nightTxFairVal" style="color:var(--amber-terminal); font-weight:700;">-- 點</span>
-                <span id="nightBasisSpreadVal" style="font-size:9px; font-weight:700;">(-- 點)</span>
-              </div>
-            </div>
-            <div id="nightArbActionNote" style="margin-top:6px; font-size:10px; color:var(--cyan-terminal);">
-              --
-            </div>
-          </div>
-
-          <!-- Strategy Playbook Banner -->
-          <div id="arbPlaybookBanner" class="alert-banner" style="margin-bottom:8px; font-size:11px;">
-            [套利指引] 載入跨市場套利與未平倉數據中...
-          </div>
-
-          <!-- 60-day ADR Premium River Channel Table -->
-          <table class="quant-table" style="font-size:10px;">
-            <thead>
-              <tr>
-                <th>交易日期</th>
-                <th>ADR 溢價率 (%)</th>
-                <th>滾動 Z-Score</th>
-                <th>歷史常態通道 (均值 ± 2σ)</th>
-                <th>統計套利信號狀態</th>
-              </tr>
-            </thead>
-            <tbody id="arbHistoryTableBody">
-              <tr><td colspan="5" style="text-align:center;color:var(--text-muted);">載入 60 日跨市場溢價通道...</td></tr>
-            </tbody>
-          </table>
+          <section id="macroBoard" translate="no" aria-label="TSM / 2330 · TXF"></section>
         </div>
 
         <!-- Derivatives & Options Desk Sub-Panel -->
@@ -3717,6 +3614,11 @@
             <td style="color:var(--amber-terminal); font-weight:700;">ATTR / BPORT / RISK</td>
             <td>檢視完整部位損益、分批出場與每日回撤</td>
             <td>Tile 4: Attribution</td>
+          </tr>
+          <tr>
+            <td style="color:var(--amber-terminal); font-weight:700;">ARB / ADR / NIGHT</td>
+            <td>換算 TSM 對台積電溢價、查閱歷史收盤和試算夜盤價差</td>
+            <td>Tile 3 · Cross-market</td>
           </tr>
           <tr>
             <td style="color:var(--amber-terminal); font-weight:700;">DERIV / MAXPAIN / HEDGE</td>
@@ -5104,9 +5006,10 @@
         switchTile2Tab("CHAIN");
         return;
       }
-      if (tokens[0] === "ARB" || tokens[0] === "MACRO" || tokens[0] === "SPREAD") {
+      if (["ARB", "MACRO", "SPREAD", "ADR", "NIGHT", "TSM"].includes(tokens[0])) {
         resetTiles();
         switchTile3Tab("ARB");
+        macroBoard?.select(tokens[0] === "NIGHT" ? "night" : "parity");
         return;
       }
       if (tokens[0] === "DERIV" || tokens[0] === "MAXPAIN" || tokens[0] === "OPTIONS" || tokens[0] === "OMON" || tokens[0] === "HEDGE") {
@@ -5258,9 +5161,10 @@
       } else if (second === "FA" || second === "PE") {
         loadAllTiles(sym);
         switchTile3Tab("FA");
-      } else if (second === "ARB") {
+      } else if (["ARB", "ADR", "NIGHT"].includes(second)) {
         loadAllTiles(sym);
         switchTile3Tab("ARB");
+        macroBoard?.select(second === "NIGHT" ? "night" : "parity");
       } else if (second === "DERIV" || second === "MAXPAIN" || second === "HEDGE") {
         loadAllTiles(sym);
         switchTile3Tab("DERIV");
@@ -6029,6 +5933,7 @@
     function switchTile3Tab(tab) {
       if (compactDesk.matches) selectDeskTile("tile3");
       currentTile3Tab = tab;
+      document.getElementById("pitSymbolBadge").textContent = tab === "ARB" ? "2330.TW" : displayCode(currentSymbol);
       document.getElementById("btnTabRev").classList.toggle("active", tab === "REV");
       const btnDes = document.getElementById("btnTabDes");
       if (btnDes) btnDes.classList.toggle("active", tab === "DES");
@@ -6057,7 +5962,7 @@
         DERIV: "OPTIONS & HEDGE SCENARIOS", CB: "CONVERTIBLE BONDS",
         ANR: "REVENUE EXPECTATIONS & SCENARIOS", MOPS: "MOPS FILINGS",
       };
-      updateBreadcrumb(currentSymbol, tab, descriptions[tab]);
+      updateBreadcrumb(tab === "ARB" ? "2330" : currentSymbol, tab, descriptions[tab]);
       if (!checkingIdentity) loadActiveTile3Data(currentSymbol);
     }
 
@@ -7009,7 +6914,8 @@
       const paintSymbol = board => {
         const suffix = [".TW", ".TWO"].includes(board) ? board : "";
         for (const id of ["chartSymbolBadge", "chipSymbolBadge", "pitSymbolBadge", "crumbSecBadge"]) {
-          document.getElementById(id).textContent = sym + suffix;
+          document.getElementById(id).textContent = id === "pitSymbolBadge" && currentTile3Tab === "ARB"
+            ? "2330.TW" : sym + suffix;
         }
       };
       paintSymbol();
@@ -7511,207 +7417,17 @@
         setDsrUnavailable(deskText`後端拒絕計算 (${reason})${detail ? ": " + detail : ""}`) });
     }
 
+    const macroBoard = window.QuantosMacro?.mount(document.getElementById("macroBoard"), ticketText);
     async function loadMacroArbitrageData() {
-      await loadSymbolPanel("arb", currentSymbol, () => panelJson("/api/terminal/macro_arbitrage"), async (data) => {
-
-        if (data.frozen) {
-          document.getElementById("arbBasisRegime").textContent = deskText("歷史示範");
-          document.getElementById("arbPlaybookBanner").textContent = data.detail;
-          return;
-        }
-        // 1. TXF Basis
-        const basis = data.txf_basis || {};
-        const hasBasis = typeof basis.raw_basis === "number" && Number.isFinite(basis.raw_basis);
-        const rawBasis = hasBasis ? basis.raw_basis : null;
-        const basisPct = typeof basis.basis_pct === "number" ? basis.basis_pct : null;
-        document.getElementById("arbBasisRegime").textContent = basis.regime || "DATA_UNAVAILABLE";
-        const basisPtsEl = document.getElementById("arbBasisPoints");
-        if (hasBasis) {
-          basisPtsEl.textContent = deskText`${rawBasis >= 0 ? '+' : ''}${rawBasis.toFixed(2)} 點 (${rawBasis >= 0 ? '+' : ''}${basisPct.toFixed(2)}%)`;
-          basisPtsEl.style.color = rawBasis >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
-        } else {
-          basisPtsEl.textContent = deskText("-- (期貨報價不可用)");
-          basisPtsEl.style.color = "var(--text-muted)";
-        }
-        const adjBasis = basis.adjusted_basis;
-        document.getElementById("arbAdjBasis").textContent = (typeof adjBasis === "number")
-          ? deskText`${adjBasis >= 0 ? '+' : ''}${adjBasis.toFixed(1)} 點 (年化: ${(typeof basis.annualized_yield_pct === 'number' && Number.isFinite(basis.annualized_yield_pct)) ? basis.annualized_yield_pct.toFixed(1) : '--'}%)`
-          : deskText("-- (除息點數無實證估值)");
-        document.getElementById("arbBasisAction").textContent = deskText`套利導引: ${basis.arbitrage_action || '--'}`;
-
-        // 2. TSMC ADR Parity
-        const adr = data.adr_parity || {};
-        const premPct = (typeof adr.premium_pct === "number" && Number.isFinite(adr.premium_pct)) ? adr.premium_pct : null;
-        const zScore = (typeof adr.z_score === "number" && Number.isFinite(adr.z_score)) ? adr.z_score : null;
-        document.getElementById("arbAdrSignal").textContent = adr.signal || "DATA_UNAVAILABLE";
-        document.getElementById("arbAdrPremium").textContent = (premPct === null ? "--" : `${premPct >= 0 ? '+' : ''}${premPct.toFixed(2)}%`) + ` (Z: ${zScore === null ? '--' : (zScore >= 0 ? '+' : '') + zScore.toFixed(2)})`;
-        document.getElementById("arbAdrTwdPrice").textContent = (typeof adr.adr_equivalent_tw_price === 'number') ? `TWD ${adr.adr_equivalent_tw_price.toFixed(2)}` : "TWD --";
-        document.getElementById("arbTwPrice").textContent = (typeof adr.tsmc_tw_price === 'number') ? adr.tsmc_tw_price.toFixed(1) : "--";
-        document.getElementById("arbAdrAction").textContent = deskText`均值回歸: ${adr.action_guidance || '--'}`;
-
-        // 3. Institutional TAIFEX Flow
-        const flow = data.institutional_flow || {};
-        const foreignOi = (typeof flow.foreign_tx_net_oi === "number" && Number.isFinite(flow.foreign_tx_net_oi)) ? flow.foreign_tx_net_oi : null;
-        const trustOi = (typeof flow.itrust_tx_net_oi === "number" && Number.isFinite(flow.itrust_tx_net_oi)) ? flow.itrust_tx_net_oi : null;
-        const pcRatio = (typeof flow.pc_ratio === "number" && Number.isFinite(flow.pc_ratio)) ? flow.pc_ratio : null;
-        document.getElementById("arbMacroBias").textContent = flow.macro_bias || "DATA_UNAVAILABLE";
-        const foreignEl = document.getElementById("arbForeignOi");
-        foreignEl.textContent = foreignOi === null ? deskText("-- 口 (籌碼資料不可用)") : deskText`${foreignOi.toLocaleString()} 口`;
-        foreignEl.style.color = foreignOi === null ? "var(--text-muted)" : (foreignOi >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
-        document.getElementById("arbItrustOi").textContent = trustOi === null ? deskText("-- 口") : deskText`${trustOi >= 0 ? '+' : ''}${trustOi.toLocaleString()} 口`;
-        document.getElementById("arbPcRatio").textContent = pcRatio === null ? "--" : `${pcRatio}%`;
-        const scoreText = (data.composite_sentiment_score !== undefined && data.composite_sentiment_score !== null)
-          ? `${data.composite_sentiment_score} / 100 [${data.composite_sentiment_label || 'DATA_UNAVAILABLE'}]`
-          : `-- / 100`;
-        document.getElementById("arbCompositeScore").textContent = deskText`宏觀情緒評分: ${scoreText}`;
-
-        // 4. Update Header Macro Telemetry Strip
-        const spotPrice = basis.spot_price || 0;
-        const futPrice = basis.futures_price || 0;
-        const taiexEl = document.getElementById("tapeTaiex");
-        if (spotPrice > 0 && taiexEl) {
-          taiexEl.textContent = `${spotPrice.toLocaleString('en-US', {minimumFractionDigits: 1, maximumFractionDigits: 1})}`;
-          taiexEl.className = "tape-val val-neutral";
-        }
-
-        // TPEx Index Update
-        const tpexObj = data.tpex;
-        const tpexEl = document.getElementById("tapeTpex");
-        if (tpexEl) {
-          if (tpexObj && tpexObj.index > 0) {
-            tpexEl.textContent = `${tpexObj.index.toFixed(1)} (${tpexObj.change_pct >= 0 ? '+' : ''}${tpexObj.change_pct.toFixed(1)}%)`;
-            tpexEl.className = tpexObj.change_pct >= 0 ? "tape-val val-up" : "tape-val val-down";
-          } else {
-            tpexEl.textContent = `-- (--%)`;
-            tpexEl.className = "tape-val val-neutral";
-          }
-        }
-
-        const txfEl = document.getElementById("tapeTxf");
-        if (futPrice > 0 && txfEl) {
-          txfEl.textContent = `${futPrice.toLocaleString('en-US', {minimumFractionDigits: 0, maximumFractionDigits: 0})}`;
-          txfEl.className = rawBasis >= 0 ? "tape-val val-up" : "tape-val val-down";
-        }
-        const adrEl = document.getElementById("tapeAdr");
-        if ((adr.tsm_adr_usd || 0) > 0 && adrEl) {
-          adrEl.textContent = `$${adr.tsm_adr_usd.toFixed(2)} (${premPct === null ? '--' : (premPct >= 0 ? '+' : '') + premPct.toFixed(1) + '%'})`;
-          adrEl.className = premPct !== null && premPct < 0 ? "tape-val val-down" : "tape-val val-up";
-        }
-        const fxEl = document.getElementById("tapeFx");
-        if ((adr.usdtwd_rate || 0) > 0 && fxEl) {
-          fxEl.textContent = `${adr.usdtwd_rate.toFixed(2)}`;
-          fxEl.className = "tape-val val-neutral";
-        }
-
-        // 5. Playbook Banner
-        document.getElementById("arbPlaybookBanner").textContent = deskText`[跨市場套利指引] 基差機制: ${basis.explanation} | ADR導引: ${adr.action_guidance}`;
-
-        // 5. Fetch 60-day ADR history table
-        const histRes = await fetch("/api/terminal/adr_parity_history?days=60");
-        if (histRes.ok) {
-          const histData = await histRes.json();
-          const tbody = document.getElementById("arbHistoryTableBody");
-          tbody.innerHTML = "";
-          (histData.history || []).slice(0, 10).forEach(row => {
-            const tr = document.createElement("tr");
-            const hasZ = typeof row.z_score === "number" && Number.isFinite(row.z_score);
-            const statusTag = !hasZ ? deskText("[歷史基準樣本不足]") : (row.z_score >= 1.8 ? deskText("[放空 ADR / 作多現貨]") : (row.z_score <= -1.8 ? deskText("[折價擴大 / 偏空現貨]") : deskText("[常態均衡區間]")));
-            const tagClass = !hasZ ? "tag-foreign" : (row.z_score >= 1.8 ? "tag-scalper" : (row.z_score <= -1.8 ? "tag-whale" : "tag-foreign"));
-            const band = (typeof row.lower_2std === "number" && typeof row.upper_2std === "number")
-              ? deskText`${row.lower_2std.toFixed(1)}% ~ ${row.upper_2std.toFixed(1)}% (均值: ${row.mean}%)`
-              : deskText("-- (樣本不足)");
-            tr.innerHTML = `
-              <td>${row.date}</td>
-              <td style="color:#fff; font-weight:700;">${row.premium_pct.toFixed(2)}%</td>
-              <td style="color:${!hasZ ? 'var(--text-muted)' : (row.z_score >= 0 ? 'var(--tw-bull-red)' : 'var(--tw-bear-green)')}; font-weight:600;">
-                ${hasZ ? (row.z_score >= 0 ? '+' : '') + row.z_score.toFixed(2) + 'σ' : '--'}
-              </td>
-              <td>${band}</td>
-              <td><span class="${tagClass}">${statusTag}</span></td>
-            `;
-            tbody.appendChild(tr);
-          });
-        }
-
-        // 6. Fetch TAIFEX Night Session TSMC ADR Arbitrage
-        try {
-          const nightRes = await fetch("/api/terminal/arbitrage/night_tx");
-          if (nightRes.ok) {
-            const nightJson = await nightRes.json();
-            const n = nightJson.arbitrage || {};
-            const impliedEl = document.getElementById("nightImpliedTsmcVal");
-            if (impliedEl) impliedEl.textContent = deskText`${n.implied_tsmc_twd || '--'} 元`;
-            const deltaEl = document.getElementById("nightTsmcDeltaVal");
-            if (deltaEl) deltaEl.textContent = n.tsmc_delta_twd == null ? "(Δ --)" : `(Δ ${n.tsmc_delta_twd >= 0 ? '+' : ''}${n.tsmc_delta_twd})`;
-            const impactEl = document.getElementById("nightTsmcImpactVal");
-            if (impactEl) {
-              impactEl.textContent = n.tsmc_index_impact_pts == null ? deskText("-- 點") : deskText`${n.tsmc_index_impact_pts >= 0 ? '+' : ''}${n.tsmc_index_impact_pts} 點`;
-              impactEl.style.color = n.tsmc_index_impact_pts == null ? "var(--text-muted)" : (n.tsmc_index_impact_pts >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
-            }
-            const betaEl = document.getElementById("nightTechBetaVal");
-            if (betaEl) betaEl.textContent = n.us_tech_beta_pts == null ? deskText("-- 點") : deskText`${n.us_tech_beta_pts >= 0 ? '+' : ''}${n.us_tech_beta_pts} 點`;
-            const fairEl = document.getElementById("nightTxFairVal");
-            if (fairEl) fairEl.textContent = n.synthetic_tx_fair == null ? deskText("-- 點") : deskText`${n.synthetic_tx_fair} 點`;
-            const spreadEl = document.getElementById("nightBasisSpreadVal");
-            if (spreadEl) {
-              const sp = (typeof n.basis_spread_pts === "number" && Number.isFinite(n.basis_spread_pts)) ? n.basis_spread_pts : null;
-              spreadEl.textContent = sp === null ? deskText("(價差: --)") : deskText`(價差: ${sp >= 0 ? '+' : ''}${sp} 點)`;
-              spreadEl.style.color = sp === null ? "var(--text-muted)" : (sp >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
-            }
-            const sigBadge = document.getElementById("nightArbSignalBadge");
-            if (sigBadge) {
-              sigBadge.textContent = n.signal || "UNAVAILABLE";
-              if (n.signal === "BUY_TX_SELL_ADR") sigBadge.className = "tag-foreign";
-              else if (n.signal === "SELL_TX_BUY_ADR") sigBadge.className = "tag-scalper";
-              else sigBadge.className = "tag-whale";
-              // 輸入不一致時信心中為 0，這不是中性觀點，是「這個數字不能用」。
-              // 顏色與文字都要說出來，避免被誤讀成 NEUTRAL（無套利機會）。
-              if (n.signal === "INPUT_INCONSISTENT") {
-                sigBadge.className = "tag-scalper";
-                sigBadge.style.color = "var(--amber-terminal)";
-              }
-            }
-            // 2026-10-04: 平價落差是判讀整個面板的前置條件，落差超標時把
-            // 價差欄位標成不可解讀，而不是讓一個由壞輸入推導出的數字看起來像訊號。
-            if (n.parity_consistent === false) {
-              const spEl = document.getElementById("nightBasisSpreadVal");
-              if (spEl) {
-                spEl.textContent = deskText("輸入不一致，不可解讀");
-                spEl.style.color = "var(--amber-terminal)";
-              }
-            }
-            const noteEl = document.getElementById("nightArbActionNote");
-            // 價格出處必須跟著基差一起顯示。基差的絕對值取決於用的是期貨還是現貨，
-            // 不標出來源，這個數字就沒有辦法被檢驗。2026-10-04 起後端一律用期交所
-            // 夜盤期貨，不再回退現貨指數，所以這裡只標示餵入來源與報價時間。
-            if (noteEl) {
-              const src = nightJson.tx_price_source;
-              const ns = nightJson.night_session || {};
-              const srcLabel = src === "TAIFEX_NIGHT"
-                ? deskText`期交所夜盤 ${nightJson.tx_price}點 @${ns.close_date || "?"} ${ns.close_time || "?"}`
-                : (src === "caller" ? deskText`呼叫端指定 ${nightJson.tx_price}點` : deskText("來源未知"));
-              noteEl.textContent = `${n.action_note || "--"}　[${srcLabel}]`;
-            }
-          } else {
-            // 誠實降級: 2026-10-04 起期交所夜盤行情取不到時後端會回 503
-            // （刻意不再用現貨指數冒充），這裡就顯示缺漏，不要留舊值或顯示 0。
-            const d = await nightRes.json().catch(() => ({}));
-            const why = d.detail || `HTTP ${nightRes.status}`;
-            ["nightImpliedTsmcVal", "nightTsmcDeltaVal", "nightTsmcImpactVal",
-             "nightTechBetaVal", "nightTxFairVal", "nightBasisSpreadVal"]
-              .forEach((id) => {
-                const el = document.getElementById(id);
-                if (el) { el.textContent = deskText("資料缺漏"); el.style.color = "var(--amber-terminal)"; }
-              });
-            const sigBadge = document.getElementById("nightArbSignalBadge");
-            if (sigBadge) { sigBadge.textContent = "N/A"; sigBadge.className = "tag-whale"; }
-            const noteEl = document.getElementById("nightArbActionNote");
-            if (noteEl) noteEl.textContent = deskText`夜盤台指期行情不可用：${why}`;
-          }
-        } catch (e) {
-          console.error("Night session arb fetch error:", e);
-        }
-      }, { global: true });
+      if (!macroBoard) {
+        document.getElementById("macroBoard").textContent = ticketText("無法載入跨市場工具。", "Cross-market panel unavailable.");
+        return;
+      }
+      await loadSymbolPanel("arb", currentSymbol, () =>
+        panelJson("/api/terminal/macro_arbitrage", {}, {keepUnavailable: true}),
+        data => macroBoard.update(data), {
+          global: true, silentOverlay: true, onFailure: () => macroBoard.update(null)
+        });
     }
 
     const scenarioForm = document.getElementById("hedgeForm");
