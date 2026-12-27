@@ -124,6 +124,7 @@ export const SignalsMetaSchema = z.object({
   timed_out: B,
   scan_failed: B,
   scan_skipped: B,
+  has_screen: B,
   reason: S,
   error: S,
   live_timeout: B,

@@ -92,7 +92,7 @@ def _demo_review(session):
 
 
 @router.get("/decision")
-def serve_decision_dashboard(lang: str = "zh-TW"):
+def serve_decision_dashboard(lang: str = "zh-TW", summary: bool = False):
     """Use an HTML report only when it corresponds to the current scan."""
     from core.card_publication import CardSnapshot, DASHBOARD, SOURCE, scan_summary
     from core.paths import FROZEN_DEMO
@@ -111,12 +111,12 @@ def serve_decision_dashboard(lang: str = "zh-TW"):
     try:
         snapshot = CardSnapshot.read(reports_dir)
         cards = snapshot.cards
-        page = snapshot.derived(DASHBOARD) if cards else None
+        page = snapshot.derived(DASHBOARD) if cards and not summary else None
         if page:
             return HTMLResponse(page, headers=headers)
     except (ValueError, OSError):
         return HTMLResponse(scan_summary([], lang=lang, missing=True), headers=headers)
-    return HTMLResponse(scan_summary(cards, lang=lang), headers=headers)
+    return HTMLResponse(scan_summary(cards, lang=lang, review=snapshot.review()), headers=headers)
 
 
 @router.get("/terminal")

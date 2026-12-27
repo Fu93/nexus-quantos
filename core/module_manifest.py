@@ -236,6 +236,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "unified_engine",
         "decision_policy",
         "card_publication",
+        "scan_review",
         "atomic_storage",
         "valuation_calibration",
         "valuation_tracker",

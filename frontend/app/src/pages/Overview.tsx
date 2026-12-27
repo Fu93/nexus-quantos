@@ -710,7 +710,13 @@ export default function Overview() {
           ) : (
             <div className="empty-inline">
               {review && scan && <div>{scan.date} · {t('具備行情', 'Eligible')} {scan.scanned_symbols} / {review.universe_size}</div>}
+              {!review && data.signalsMeta?.scan_date && <div>{data.signalsMeta.scan_date}</div>}
               {t('這次掃描沒有候選標的。', 'No candidates in this scan.')}
+              {!review && data.signalsMeta?.has_screen && (
+                <div><a className="text-link-btn" href={`/decision?summary=1&lang=${isEn ? 'en' : 'zh-TW'}`}>
+                  {t('查看未入選原因', 'Review exclusions')} →
+                </a></div>
+              )}
               {review && <button className="text-link-btn" type="button" onClick={() => navigate('/signals')}>
                 {t(`回看全期 ${review.decisions.length} 筆決策`, `Explore ${review.decisions.length} decisions`)} →
               </button>}

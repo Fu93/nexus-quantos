@@ -95,7 +95,12 @@ def test_valid_empty_result_replaces_the_previous_selection(scan, args, tmp_path
     scan.eps_data["2330"] = [["2026Q3", 0]]
     assert main.cmd_scan(args) == []
     assert json.loads(Path(args.export).read_bytes()) == []
-    assert pub.CardSnapshot.read(tmp_path / "reports").cards == []
+    published = pub.CardSnapshot.read(tmp_path / "reports")
+    assert published.cards == []
+    assert published.review()["counts"] == [1, 0, 0, 0]
+    assert published.review()["as_of"] == DAY
+    assert published.review()["excluded"]["2330"]["eps"] == 0
+    assert "EPS 不為正" in (published.directory / pub.DASHBOARD).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("bad", ["", "2330,", "2330,xyz", "0050", "2330/../../bad", "2382.TW"])

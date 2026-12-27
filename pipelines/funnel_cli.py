@@ -92,7 +92,8 @@ def execute(args, directory, *, standalone=False):
         raise RuntimeError("掃描跨越收盤時間，請重新執行")
     rows = _rows(results, session)
     if not standalone or args.watchdog:
-        snapshot = CardSnapshot.publish(directory, rows)
+        from core.scan_review import review_for
+        snapshot = CardSnapshot.publish(directory, rows, review=review_for(results))
         if args.export and not standalone:
             snapshot.export(args.export)
         full = snapshot.refresh_views()

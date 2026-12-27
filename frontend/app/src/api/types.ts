@@ -133,6 +133,7 @@ export interface SignalsMeta {
   /** 即時掃描 worker 失敗（與「真的沒有訊號」區分） */
   scan_failed?: boolean;
   scan_skipped?: boolean;
+  has_screen?: boolean;
   /** 後端回報的失敗原因（人可讀） */
   reason?: string | null;
   /** 原始例外字串（供診斷） */

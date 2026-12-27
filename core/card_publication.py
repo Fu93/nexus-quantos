@@ -20,6 +20,7 @@ SOURCE = "latest_cards.json"
 ENRICHED = "latest_enriched_cards.json"
 DASHBOARD = "decision_dashboard.html"
 MANIFEST = "decision_snapshot.json"
+REVIEW = "latest_screen.json"
 
 logger = logging.getLogger("twquant.api.cards")
 
@@ -39,7 +40,7 @@ def export_json(path, data):
 
 def check_export(directory, destination, *, allow_source=True):
     folder, target = Path(directory).resolve(), Path(destination).resolve()
-    protected = {ENRICHED, DASHBOARD, MANIFEST, ".cards.lock"}
+    protected = {ENRICHED, DASHBOARD, MANIFEST, REVIEW, ".cards.lock"}
     if not allow_source:
         protected.add(SOURCE)
     if target.parent == folder and target.name.casefold() in protected:
@@ -73,6 +74,7 @@ def _digest(blob: bytes) -> str:
 class CardSnapshot:
     directory: Path
     source: bytes
+    revision: tuple[int, int, int]
 
     @property
     def cards(self) -> list[dict]:
@@ -80,7 +82,7 @@ class CardSnapshot:
         return _cards(self.source)
 
     @classmethod
-    def publish(cls, directory, cards, *, merge=False) -> CardSnapshot:
+    def publish(cls, directory, cards, *, merge=False, review=None) -> CardSnapshot:
         rows = _cards(_encode(cards))
         directory = Path(directory)
         with _writer(directory):
@@ -94,16 +96,23 @@ class CardSnapshot:
                 if any(not isinstance(row.get("decision_card"), dict) for row in retained):
                     raise ValueError("原有決策清單無法核對，保留原檔")
                 rows.extend(retained)
-            snapshot = cls(directory, _encode(rows))
-            _atomic(directory / SOURCE, snapshot.source)
+            if review is not None:
+                from core.scan_review import validate
+                review = validate(json.loads(_encode(review)), rows)
+            _atomic(directory / SOURCE, _encode(rows))
+            snapshot = cls.read(directory)
+            if review is not None or (directory / REVIEW).exists():
+                _atomic(directory / REVIEW, _encode({
+                    "source": _digest(snapshot.source), "revision": snapshot.revision, "screen": review,
+                    "digest": _digest(_encode(review)),
+                }))
             # Direct file readers also need a current result while the richer
             # chart is rendering. The manifest still only certifies full views.
-            if previous != snapshot:
-                if (directory / DASHBOARD).is_file():
-                    html = scan_summary(rows, lang="zh-TW", portable=True)
-                    _atomic(directory / DASHBOARD, html.encode("utf-8"))
-                if (directory / ENRICHED).is_file():
-                    _atomic(directory / ENRICHED, snapshot.source)
+            if review is not None or (directory / DASHBOARD).is_file():
+                html = scan_summary(rows, lang="zh-TW", portable=True, review=review)
+                _atomic(directory / DASHBOARD, html.encode("utf-8"))
+            if (directory / ENRICHED).is_file():
+                _atomic(directory / ENRICHED, snapshot.source)
         return snapshot
 
     def export(self, destination):
@@ -128,11 +137,30 @@ class CardSnapshot:
     @classmethod
     def read(cls, directory) -> CardSnapshot:
         directory = Path(directory)
-        return cls(directory, (directory / SOURCE).read_bytes())
+        # Two consecutive empty screens have identical JSON bytes. Bind
+        # results to the exact file generation read from this descriptor.
+        with (directory / SOURCE).open("rb") as stream:
+            info = os.fstat(stream.fileno())
+            return cls(directory, stream.read(), (info.st_dev, info.st_ino, info.st_mtime_ns))
+
+    def review(self):
+        from core.scan_review import validate
+        try:
+            index = json.loads((self.directory / REVIEW).read_bytes(), parse_constant=_reject_constant)
+            if (not isinstance(index, dict) or index.get("source") != _digest(self.source)
+                    or index.get("revision") != list(self.revision) or index.get("screen") is None
+                    or index.get("digest") != _digest(_encode(index["screen"])) or not self._current()):
+                return None
+            return validate(index["screen"], self.cards)
+        except FileNotFoundError:
+            return None
+        except (KeyError, TypeError, ValueError, OSError, OverflowError) as exc:
+            logger.warning("忽略無法核對的篩選摘要 • %s", type(exc).__name__)
+            return None
 
     def _current(self) -> bool:
         try:
-            return self.source == (self.directory / SOURCE).read_bytes()
+            return self == type(self).read(self.directory)
         except FileNotFoundError:
             return False
 
@@ -143,13 +171,15 @@ class CardSnapshot:
     def acknowledge(self, path, *, regime: str, session: str):
         """Write a per-invocation receipt only after the pipeline has completed."""
         self.require_current()
-        _atomic(Path(path), _encode({"source": _digest(self.source), "regime": regime, "session": session}))
+        _atomic(Path(path), _encode({"source": _digest(self.source), "revision": self.revision,
+                                    "regime": regime, "session": session}))
 
     @classmethod
     def for_run(cls, directory, receipt, *, session):
         data = json.loads(Path(receipt).read_bytes())
         snapshot = cls.read(directory)
         if (not isinstance(data, dict) or data.get("source") != _digest(snapshot.source)
+                or data.get("revision") != list(snapshot.revision)
                 or data.get("session") != session or not isinstance(data.get("regime"), str)):
             raise ValueError("INVALID_SCAN_RECEIPT")
         snapshot.require_current()
@@ -204,13 +234,16 @@ class CardSnapshot:
         return None
 
 
-def scan_summary(rows, *, lang, missing=False, portable=False):
+def scan_summary(rows, *, lang, missing=False, portable=False, review=None):
     """A ready-to-read view while chart rendering is pending or unavailable."""
     from html import escape
     import math
 
+    from core.scan_review import STYLE, render, validate
+
     lang = "en" if lang == "en" else "zh-TW"
     en = lang == "en"
+    evidence = render(validate(review, rows), lang, portable) if review and not missing else ""
     title = "Scan results" if en else "掃描結果"
     if missing:
         status = "No verified scan is available." if en else "目前沒有可核對的掃描結果。"
@@ -235,11 +268,22 @@ def scan_summary(rows, *, lang, missing=False, portable=False):
             close = f"{p:,.2f}" if type(p) in (int, float) and 0 < p < 10**15 and math.isfinite(p) else "—"
             table += (f"<tr><td>{label} <small>{name}</small></td><td>{day}</td>"
                       f"<td>{close}</td><td>{state}</td></tr>")
-        table += "</tbody></table>"
+        table = f'<section tabindex="0" aria-label="{title}">' + table + "</tbody></table></section>"
     home = "Overview" if en else "戰情總覽"
     desk = "Research terminal" if en else "研究終端"
     nav = "" if portable else (f'<a href="/?lang={lang}">{home}</a>'
                                f'<a href="/terminal?lang={lang}">{desk}</a>')
+    if not portable:
+        toggle = "繁體中文" if en else "English"
+        other = "zh-TW" if en else "en"
+        nav += f'<a href="/decision?lang={other}&amp;summary=1">{toggle}</a>'
+    if missing and not portable:
+        history = "Review a historical scan" if en else "先查看歷史研究"
+        guidance = ("Run the demo in a separate terminal and open its report. Your research workspace stays separate." if en else
+                    "在另一個命令列視窗啟動歷史示範，再開啟示範報告。個人工作區會保留原樣。")
+        label = "Open the demo report" if en else "開啟示範報告"
+        evidence = (f'<h2>{history}</h2><p>{guidance}</p><pre><code>quantos demo --port 8502</code></pre>'
+                    f'<a href="http://127.0.0.1:8502/decision?lang={lang}">{label}</a>')
     return f"""<!doctype html>
 <html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} · Nexus QuantOS</title>
@@ -251,8 +295,9 @@ p,small {{color:#bbcede}} small {{display:block}} section {{overflow:auto}}
 table {{width:100%;font-variant-numeric:tabular-nums;border-collapse:collapse}}
 th,td {{text-align:left;vertical-align:top;padding:14px 10px;white-space:nowrap;border-bottom:1px solid #293d52}}
 th {{color:#f9c577;background:#102036;font-size:14px}} td:nth-child(3),th:nth-child(3) {{text-align:right}}
+{STYLE}
 </style></head><body><main><nav><strong>Nexus QuantOS</strong>{nav}</nav><h1>{title}</h1><p>{status}</p>
-<section tabindex="0" aria-label="{title}">{table}</section></main></body></html>"""
+{evidence}{table}</main></body></html>"""
 
 
 def terminal_cards(directory) -> list[dict]:

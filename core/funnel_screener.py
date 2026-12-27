@@ -30,6 +30,7 @@ from core.paths import DATA_DIR, FROZEN_DEMO
 from core.pit_engine import PointInTimeCalendar
 from core.revenue_history import finite, normalize_series, prior_month, report_date
 from core.signals import DecisionCard, MarketType
+from core.scan_review import MOMENTUM_MIN, excluded_evidence, factor_totals
 from core.trading_calendar import is_trading_day, previous_trading_day
 from core.unified_engine import UnifiedAssetEngine
 
@@ -105,6 +106,7 @@ class FunnelCandidate:
     eps_basis: str = ""
     revenue_month: str = ""
     measured_points: int = 0
+    factor_points: tuple = field(default_factory=tuple, repr=False)
     returns: dict = field(default_factory=dict, repr=False)
 
     def reject(self, reason):
@@ -423,8 +425,9 @@ class InstitutionalFunnelScreener:
         sales, flow = item.rev_yoy, item.inst_5d_lots
         growth = 0 if sales is None or sales <= 0 else 20 if sales >= 25 else 15 if sales >= 15 else 8
         demand = 0 if flow is None or flow <= 0 else 15 if flow > 500 else 8
-        item.measured_points = 55 + 20 * (benchmark is not None) + 20 * (sales is not None) + 15 * (flow is not None)
-        item.alpha_score = round((trend + volume + rs + growth + demand) * 100 / 110, 1)
+        item.factor_points = (trend, volume, rs if benchmark is not None else None,
+                              growth if sales is not None else None, demand if flow is not None else None)
+        item.alpha_score, item.measured_points = factor_totals(item.factor_points)
         item.tier_tag = "T3"
         return item
 
@@ -446,6 +449,7 @@ class InstitutionalFunnelScreener:
             item.ma20 = item.ma60 = item.vol_ratio_5d = item.rs_5d = None
             item.returns = {}
             item.alpha_score = item.measured_points = 0
+            item.factor_points = ()
         expected = _dates_ending(self.session, 60)
         index_change = self._index_change(expected[-6:])
 
@@ -486,14 +490,19 @@ class InstitutionalFunnelScreener:
         if not evaluated:
             reasons = "、".join(f"{item.code} {item.rejection_reason}" for item in list(pool.values())[:4])
             raise RuntimeError(f"DATA_UNAVAILABLE • {self.session} 無法核對日線 • {reasons}")
-        eligible = sorted((x for x in evaluated if x.close >= x.ma20 and x.alpha_score >= 40),
+        eligible = sorted((x for x in evaluated if x.close >= x.ma20 and x.alpha_score >= MOMENTUM_MIN),
                           key=lambda x: (-x.alpha_score, x.code))
         lowbase = self._select_lowbase_reversal(evaluated)
         finalists = eligible[:target_count] + lowbase
         selected = {x.code for x in finalists}
         for item in evaluated:
             if item.code not in selected:
-                item.reject("量價分數、趨勢或排名未達門檻")
+                if item.close < item.ma20:
+                    item.reject(f"收盤 {item.close:,.2f} 低於 MA20 {item.ma20:,.2f}，未入選低基期觀察")
+                elif item.alpha_score < MOMENTUM_MIN:
+                    item.reject(f"動能 {item.alpha_score:.1f}/100 低於 {MOMENTUM_MIN:g} 分門檻")
+                else:
+                    item.reject("未進入動能排名")
                 self.exclusions[item.code] = item.rejection_reason
         print(f"[3 動能] 評估 {len(evaluated)}/{len(pool)} 檔 • 候選 {len(finalists)} 檔，"
               f"含低基期觀察 {len(lowbase)} 檔")
@@ -507,7 +516,7 @@ class InstitutionalFunnelScreener:
         條件 (全部滿足):
           1. 收盤價嚴格低於 MA20 (在 MA20 上方者一律走常規 gate，不重複入選)
           2. alpha_score >= LOWBASE_MIN_ALPHA (預設 50)
-          3. 月營收 YoY > 0 (實證唯一穩定正 edge 的必要條件)
+          3. 月營收 YoY > 0
         開關: REVERSAL_CHANNEL (預設 1=開)；上限: REVERSAL_CHANNEL_CAP (預設 10)。
         """
         if str(os.environ.get("REVERSAL_CHANNEL", "1")).strip().lower() in ("0", "false", "off", "no"):
@@ -809,6 +818,8 @@ class InstitutionalFunnelScreener:
               f" → 動能 {len(momentum)} → 決策卡 {len(picks)}")
         return {
             "as_of": self.session, "requested": requested, "tier1_total": len(quotes),
+            "excluded_evidence": excluded_evidence(quotes, self.exclusions, requested),
+            "momentum_min": MOMENTUM_MIN,
             "tier2_total": len(screened), "tier3_total": len(momentum), "tier4_total": len(picks),
             "lowbase_total": sum(p.track_type == "LOWBASE" for p in picks),
             "active_total": sum(p.track_type == "ACTIVE" for p in picks),

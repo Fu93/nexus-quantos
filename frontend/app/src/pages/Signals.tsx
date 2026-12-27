@@ -330,8 +330,8 @@ export default function Signals() {
     <div className="view">
       <DemoPath step="signals" />
       <SectionHead
-        title={demoMode.isDemo ? t('歷史候選訊號', 'Historical candidates') : t('今日訊號', 'Active Signals')}
-        sub={`${t('依信心值降序', 'Sorted by confidence')} · ${srcLabel}`}
+        title={demoMode.isDemo ? t('歷史候選訊號', 'Historical candidates') : t('選股結果', 'Stock screen')}
+        sub={hasSignals ? `${t('依信心值降序', 'Sorted by confidence')} · ${srcLabel}` : srcLabel}
         right={
           <span className="section-sub mono">
             {scanLabel ?? (signals ? t(`${signals.length} 檔選股`, `${signals.length} picks`) : signalsUnavailable ? t('資料不可用', 'Unavailable') : '...')}
@@ -339,6 +339,12 @@ export default function Signals() {
         }
         stale={isStale && !demoMode.isDemo}
       />
+
+      {!demoMode.isDemo && meta?.has_screen && !scanUnavailable && !signalsFailed && (
+        <a className="text-link-btn" href={`/decision?summary=1&lang=${isEn ? 'en' : 'zh-TW'}`}>
+          {t('核對篩選過程與未入選原因', 'Review screening steps and exclusions')} →
+        </a>
+      )}
 
       {scanUnavailable && hasSignals && (
         <div className="stale-banner" role="alert" style={{ borderColor: 'var(--loss)' }}>
@@ -714,13 +720,15 @@ export default function Signals() {
                 <td colSpan={5}>
                   <EmptyState
                     icon="[NODATA]"
-                    title={search ? t('找不到符合的股票', 'No Matching Symbols') : scanUnavailable ? scanTitle : t('今日無觸發訊號', 'No Active Signals')}
+                    title={search ? t('找不到符合的股票', 'No Matching Symbols') : scanUnavailable ? scanTitle : t('本次掃描沒有候選標的', 'No candidates in this scan')}
                     description={
                       search
                         ? t(`查無符合「${search}」的代碼，請嘗試其他代碼或清除搜尋。`, `No symbols match "${search}".`)
                         : scanUnavailable
                           ? scanDescription
-                          : t('管線已執行但無符合條件的標的，請等待下次盤後更新。', 'Pipeline ran with zero symbols meeting entry threshold.')
+                          : meta?.has_screen
+                            ? t('可查看本次採用的資料、條件與各項得分。', 'Review the observations, thresholds and factor scores for this run.')
+                            : t('已完成掃描，沒有符合條件的標的。', 'The scan finished with no matching symbols.')
                     }
                     action={search ? (
                       <button className="btn-secondary" onClick={() => setSearch('')}>

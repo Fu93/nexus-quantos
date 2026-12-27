@@ -155,58 +155,49 @@ def _card_signal(card: dict) -> dict:
     }
 
 
+def _scan_is_stale(days, now):
+    from core.signal_lifecycle import SignalLifecycleEngine
+    try:
+        closed = SignalLifecycleEngine.last_closed_session(now)
+        return any(_date.fromisoformat(day).isoformat() != closed for day in days)
+    except (TypeError, ValueError, OverflowError, OSError) as exc:
+        _SIGNAL_CACHE_STATE.update(status="STALE_CHECK_ERROR", reason=f"{type(exc).__name__}: {exc}")
+        return True
+
+
 def _load_latest_short_signals():
-    from core.trading_calendar import previous_trading_day
+    from core.card_publication import CardSnapshot, REVIEW, SOURCE
 
-    _SIGNAL_CACHE_STATE["status"] = "OK"
-    _SIGNAL_CACHE_STATE["reason"] = None
-
-    scan_dir = DAILY_SCAN_DIR
-    files = sorted(scan_dir.glob("daily_short_signals_*.csv"), reverse=True) if scan_dir.exists() else []
-
-    if not files:
-        cards_file = RUNTIME_ROOT / "reports" / "latest_cards.json"
-        if cards_file.exists():
-            try:
-                with cards_file.open(encoding="utf-8") as stream:
-                    cards = json.load(stream)
-                if not isinstance(cards, list):
-                    raise ValueError("Invalid decision card list")
+    _SIGNAL_CACHE_STATE.update(status="OK", reason=None)
+    _SIGNAL_CACHE_STATE.pop("screen", None)
+    files = sorted(DAILY_SCAN_DIR.glob("daily_short_signals_*.csv"), reverse=True)
+    latest = files[0] if files else None
+    scan_date = latest.stem.split("_")[-1] if latest else ""
+    scan_date_iso = f"{scan_date[:4]}-{scan_date[4:6]}-{scan_date[6:8]}" if latest else None
+    folder = RUNTIME_ROOT / "reports"
+    now = market_now()
+    # An explicit, verified screen supersedes an older or same-session
+    # short-signal CSV. Legacy card exports keep the CSV-first convention.
+    if (folder / SOURCE).exists() and (not latest or (folder / REVIEW).exists()):
+        try:
+            snapshot = CardSnapshot.read(folder)
+            cards = snapshot.cards
+            screen = snapshot.review()
+            if not latest or (screen and screen["as_of"] >= scan_date_iso):
                 _ml_enhanced_available()
                 signals = [_card_signal(card) for card in cards]
-                now = market_now()
-                written = datetime.fromtimestamp(cards_file.stat().st_mtime, tz=now.tzinfo).date()
-                scan_date_iso = written.isoformat()
-                try:
-                    # A newly exported old observation is still old. Use the
-                    # oldest observation when a file contains several vintages.
-                    dates = [
-                        _date.fromisoformat(str(c["data_date"])[:10]) if c.get("data_date") else written
-                        for c in cards
-                    ] or [written]
-                    scan_date_iso = min(dates).isoformat()
-                    is_stale_cards = min(dates) < previous_trading_day(now.date()) or max(dates) > now.date()
-                except Exception as exc:
-                    # 無法判定新鮮度時不得宣稱最新（fail closed：標成過期）。
-                    is_stale_cards = True
-                    _SIGNAL_CACHE_STATE["status"] = "STALE_CHECK_ERROR"
-                    _SIGNAL_CACHE_STATE["reason"] = f"{type(exc).__name__}: {exc}"
-                return signals, scan_date_iso, is_stale_cards
-            except Exception as exc:
-                # 卡片解析失敗時改走 CSV 路徑（真實資料仍在），但必須記下這次失敗：
-                # 否則「卡片損毀」與「根本沒有卡片」在回應上完全一樣。
-                _SIGNAL_CACHE_STATE["status"] = "CARDS_PARSE_ERROR"
-                _SIGNAL_CACHE_STATE["reason"] = f"{type(exc).__name__}: {exc}"
-                logger.warning("[signals] latest_cards.json 解析失敗，改走 CSV: %s: %s",
-                               type(exc).__name__, exc)
+                written = datetime.fromtimestamp(snapshot.revision[2] / 1e9, tz=now.tzinfo).date().isoformat()
+                if screen:
+                    days = [screen["as_of"]]
+                    _SIGNAL_CACHE_STATE["screen"] = True
+                else:
+                    days = [str(c.get("data_date") or written)[:10] for c in cards] or [written]
+                return signals, min(days), _scan_is_stale(days, now)
+        except (OSError, ValueError, TypeError, KeyError, OverflowError, AttributeError) as exc:
+            _SIGNAL_CACHE_STATE.update(status="CARDS_PARSE_ERROR", reason=f"{type(exc).__name__}: {exc}")
+            logger.warning("[signals] latest_cards.json 解析失敗 • %s", type(exc).__name__)
+    if latest is None:
         return None, None, False
-
-    latest = files[0]
-    scan_date = latest.stem.split("_")[-1]
-    try:
-        scan_date_iso = f"{scan_date[:4]}-{scan_date[4:6]}-{scan_date[6:8]}"
-    except Exception:
-        scan_date_iso = None
 
     try:
         import pandas as pd
@@ -222,7 +213,7 @@ def _load_latest_short_signals():
             logger.warning("[signals] 掃描快取讀取失敗 %s: %s: %s", latest, type(exc).__name__, exc)
             return None, scan_date_iso, False
     if df is None or df.empty:
-        return [], scan_date_iso, False
+        return [], scan_date_iso, _scan_is_stale([scan_date_iso], now)
 
     def _clean_str_or_empty(val):
         if val is None:
@@ -282,18 +273,18 @@ def _load_latest_short_signals():
             },
         })
 
-    # 未知新鮮度 = 不可宣稱最新；只有成功比對且不早於前一交易日才算 fresh。
-    is_stale = True
-    if scan_date_iso:
-        try:
-            scan_d = _date.fromisoformat(scan_date_iso)
-            today = market_today()
-            is_stale = not previous_trading_day(today) <= scan_d <= today
-        except Exception as exc:
-            _SIGNAL_CACHE_STATE["status"] = "STALE_CHECK_ERROR"
-            _SIGNAL_CACHE_STATE["reason"] = f"{type(exc).__name__}: {exc}"
+    return signals, scan_date_iso, _scan_is_stale([scan_date_iso], now)
 
-    return signals, scan_date_iso, is_stale
+
+_SCAN_READ_LOCK = threading.Lock()
+
+
+def _saved_scan():
+    # Capture the diagnostics on the same worker as the read. A concurrent
+    # request must not attach another workspace revision's status to this one.
+    with _SCAN_READ_LOCK:
+        result = _load_latest_short_signals()
+        return result, dict(_SIGNAL_CACHE_STATE), dict(_ML_CAPABILITY_STATE)
 
 
 def _run_scan_with_timeout(timeout_sec: int = 120):
@@ -343,7 +334,7 @@ def _run_scan_with_timeout(timeout_sec: int = 120):
 
 @router.get("/api/signals")
 async def get_signals(cached_only: bool = False):
-    cached, scan_date, is_stale = await asyncio.to_thread(_load_latest_short_signals)
+    (cached, scan_date, is_stale), state, capability = await asyncio.to_thread(_saved_scan)
     if cached is not None:
         return {
             "status": "success",
@@ -353,14 +344,15 @@ async def get_signals(cached_only: bool = False):
                 "scan_date": scan_date,
                 "is_stale": is_stale,
                 # 快取路徑失敗（卡片損毀 / CSV 讀不到）會退回即時掃描；此處揭露曾發生的失敗。
-                "cache_state": dict(_SIGNAL_CACHE_STATE),
-                "ml_capability": dict(_ML_CAPABILITY_STATE),
+                "has_screen": state.pop("screen", False),
+                "cache_state": state,
+                "ml_capability": capability,
             },
         }
 
     from core.data_router import _offline
     if cached_only or _offline():
-        failed = _SIGNAL_CACHE_STATE.get("status") != "OK"
+        failed = state.get("status") != "OK"
         missing = "OFFLINE_NO_SCAN" if _offline() else "NO_SAVED_SCAN"
         return {
             "status": "error" if failed else "unavailable",
@@ -378,8 +370,8 @@ async def get_signals(cached_only: bool = False):
         "scan_date": market_today().isoformat(),
         "timed_out": timed_out,
         "scan_failed": bool(scan_error),
-        "cache_state": dict(_SIGNAL_CACHE_STATE),
-        "ml_capability": dict(_ML_CAPABILITY_STATE),
+        "cache_state": state,
+        "ml_capability": capability,
     }
 
     # 逾時或 worker 例外都不得回 success + 空陣列；空陣列只代表「真的沒有訊號」。

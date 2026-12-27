@@ -428,6 +428,24 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
     }
   });
 
+  it('links an empty screen to the dated review without claiming that it ran today', async () => {
+    const data = useData().data;
+    const before = { signals: data.signals, signalsMeta: data.signalsMeta };
+    try {
+      data.signals = [];
+      data.signalsMeta = { source: 'cache', scan_date: '2026-12-24', is_stale: false, has_screen: true };
+      for (const page of [<Overview />, <Signals />]) {
+        const view = renderEn(page);
+        await waitFor(() => expect(view.container.textContent).toContain('No candidates in this scan'));
+        expect(view.container.textContent).toContain('2026-12-24');
+        expect(view.container.querySelector('a[href="/decision?summary=1&lang=en"]')).toBeTruthy();
+        view.unmount();
+      }
+    } finally {
+      Object.assign(data, before);
+    }
+  });
+
   it('takes an empty workspace from the import commands to a priced chart with no fake NAV', async () => {
     const data = useData().data;
     const h = data.health!;
