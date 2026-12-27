@@ -29,13 +29,13 @@ def _ma(vals,p):
     if len(vals)<p: return None
     return sum(vals[-p:])/p
 
-def market_regime(as_of_date=None):
+def market_regime(as_of_date=None, *, bars=None):
     """Use only observed closes through the requested session, including its week to date."""
     import math
     from datetime import date
 
     try:
-        dates, _, _, _, closes, _ = ta.fetch_ohlcv("^TWII")
+        dates, _, _, _, closes, _ = bars if bars is not None else ta.fetch_ohlcv("^TWII")
         cutoff = date.fromisoformat(str(as_of_date)) if as_of_date is not None else None
         if len(dates) != len(closes):
             raise ValueError("TWII 日期與收盤序列長度不符")

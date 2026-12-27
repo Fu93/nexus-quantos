@@ -185,7 +185,7 @@ def scan_run(closed, tmp_path, monkeypatch):
     monkeypatch.setattr(store, "insert_pipeline_run", records.append)
     dates = ["2026-12-" + str(i) for i in (14, 15, 16, 17, 18, 21)]
     monkeypatch.setattr(tw_technical, "fetch_ohlcv", lambda sym: (dates, [], [], [], [100] * 6, []))
-    monkeypatch.setattr(market_regime, "market_regime", lambda as_of_date: {
+    monkeypatch.setattr(market_regime, "market_regime", lambda as_of_date, **kw: {
         "regime": "多頭", "index_close": 100, "as_of_date": DAY,
     })
     monkeypatch.setattr(pipeline, "stage1", lambda codes, *_: [(code, code + ".TW", {}) for code in codes])

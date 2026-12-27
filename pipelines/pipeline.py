@@ -5,7 +5,7 @@ twstock-technical / pipeline.py
 「台股五階段自動流」— 量化規範定稿藍圖
 
 [1] Scanner       快速掃描 + 硬性危險排除
-[2] Multi-timeframe 週/日/60分方向共振(方向閘門)
+[2] Multi-timeframe 週/日方向共振(方向閘門)
 [3] Structure     結構學確認(形態/進場閘門)
 [4] Deep Analyze  深度分析(基本面/法人/進場區/信心)
 [5] Final Report  彙整成最終報告
@@ -70,122 +70,148 @@ def run(cmd, tm=90):
     except Exception as e:
         return str(e), False
 
-def _check_stage1(code, big_index_c=None):
-    """單檔階段1檢查 (模組級, 供並行與「指定股票全被排除」降級診斷復用)"""
+def _benchmark(session):
+    """Use the exact same index series for the regime and five-session excess return."""
+    from datetime import date
+    import market_regime
     import tw_technical as ta
+    from core.trading_calendar import previous_trading_day
+
+    bars = ta.fetch_ohlcv("^TWII")
+    regime = market_regime.market_regime(as_of_date=session, bars=bars)
+    if regime.get("as_of_date") != session or regime.get("regime") not in ("多頭", "盤整", "空頭"):
+        raise RuntimeError(f"DATA_UNAVAILABLE • 缺少 {session} 的大盤狀態")
+    days = [date.fromisoformat(session)]
+    for _ in range(5):
+        days.append(previous_trading_day(days[-1]))
+    required = [d.isoformat() for d in reversed(days)]
+    observations = [(d, v) for d, v in zip(bars[0], bars[4], strict=True) if d <= session][-6:]
+    if ([d for d, _ in observations] != required
+            or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0 for _, v in observations)):
+        raise RuntimeError("DATA_UNAVAILABLE • 大盤缺少連續六個交易日的收盤價")
+    return regime, (required, 100 * (observations[-1][1] / observations[0][1] - 1))
+
+
+def _stock_history(sym, reference):
+    import tw_technical as ta
+    from datetime import date
+
+    # The weekly vote includes a 60-week moving average. Build both horizons
+    # from the same settled daily bars and keep this snapshot for structure.
+    data = ta.fetch_ohlcv(sym, range_="2y")
+    dates, o, h, l, c, v = data
+    if (len(dates) < 60 or any(len(x) != len(dates) for x in (o, h, l, c, v))
+            or dates[-6:] != reference or any(a >= b for a, b in zip(dates, dates[1:]))):
+        raise ValueError("個股樣本不足或與指數交易日不符")
+    weeks = {}
+    for day, op, high, low, close, shares in zip(*data, strict=True):
+        if (not all(type(x) in (int, float) and math.isfinite(x) for x in (op, high, low, close, shares))
+                or not 0 < low <= min(close, op) <= max(close, op) <= high or shares < 0):
+            raise ValueError("個股量價資料缺失或無效")
+        weeks[date.fromisoformat(day).isocalendar()[:2]] = close
+    return data, list(weeks.values())
+
+
+def _check_stage1(code, benchmark):
+    import tw_technical as ta
+    from core.decision_policy import dated_quarter_series
+
     try:
-        board = sc.board_of(code); sym = code + board
-        dates, o, h, l, c, v = ta.fetch_ohlcv(sym)
-        c = ta.clean(c); o = ta.clean(o); h = ta.clean(h); l = ta.clean(l)
+        reference, index_change = benchmark
+        sym = code + sc.board_of(code)
+        bars, weekly = _stock_history(sym, reference)
+        dates, o, h, l, c, v = bars
         bull, info = sc.quick_bull(c)
-        ma60 = ta.sma(c, 60)[-1] if len(c) >= 60 else None
-        exc, reason = sf.hard_exclude(o, h, l, c, v, ma60)
+        exc, reason = sf.hard_exclude(o, h, l, c, v, ta.sma(c, 60)[-1])
         if not bull or exc:
             return ("exc" if exc else "notbull", code, sym, None, reason if exc else "非多頭")
-        # 相對強度過濾(量化規範 5%): 近5日漲幅 vs 大盤近5日漲幅
-        strength = None
-        if len(c) > 5 and big_index_c and len(big_index_c) > 5:
-            stock5 = (c[-1] / c[-6] - 1) * 100
-            idx5 = (big_index_c[-1] / big_index_c[-6] - 1) * 100
-            strength = stock5 - idx5  # 超額報酬
-            if strength < 5.0:
-                return ("strength", code, sym, None, f"RS{strength:.1f}%<5%")
-        # 均線: 價>MA5>MA20
-        ma5 = ta.sma(c, 5)[-1]; ma20 = ta.sma(c, 20)[-1]
-        if ma5 is None or ma20 is None:
-            ma_ok = False
-        else:
-            ma_ok = c[-1] > ma5 > ma20
-        if not ma_ok:
-            return ("ma", code, sym, None, "非價>MA5>MA20")
+        strength = (c[-1] / c[-6] - 1) * 100 - index_change
+        if strength < 5.0:
+            return ("strength", code, sym, None, f"RS {strength:.1f}% < 5%")
+        if not c[-1] > ta.sma(c, 5)[-1] > ta.sma(c, 20)[-1]:
+            return ("ma", code, sym, None, "未達收盤 > MA5 > MA20")
         import fetch_piotroski as fp
-        import short_candidate as sk
-        fres = fp.get_fscore(code)
-        try:
-            if fres and isinstance(fres, list) and len(fres) > 0 and isinstance(fres[-1], (tuple, list)) and len(fres[-1]) > 1:
-                curr_fs = fres[-1][1]   # 最新一期 fscore
-            else:
-                curr_fs = 5             # 無資料 → 不做 F 過濾(給中性分)
-        except Exception:
-            curr_fs = 5
-        if curr_fs < 4:
-            return ("fscore", code, sym, None, f"會計品質差(F{curr_fs})")
-        sk_res = sk.eval_short_candidate(c[-1], o, h, l, c, v)
-        if sk_res.get('candidate') and sk_res.get('status') == 'CANDI':
-            info['is_bubble_risk'] = True
-            # 泡沫/做空候選不得進入做多漏斗 (設旗後仍流入是 bug)
-            return ("bubble", code, sym, None, f"做空候選({sk_res.get('signals',[''])[0] if sk_res.get('signals') else '泡沫風險'})")
-        info['rs5'] = strength
-        info['fscore'] = curr_fs
-        return ("pass", code, sym, info)
-    except Exception:
-        return ("fail", code, None, None, None)
+        scores = dated_quarter_series(fp.get_fscore(code), reference[-1], fscore=True)
+        if not scores:
+            return ("fail", code, sym, None, "無當期已公布的 F-Score")
+        score = scores[-1][1]
+        if score < 4:
+            return ("fscore", code, sym, None, f"F-Score {score} < 4")
+        info.update(rs5=strength, fscore=score, bars=bars, weekly=weekly)
+        return ("pass", code, sym, info, None)
+    except Exception as exc:
+        return ("fail", code, None, None, f"資料不可用 ({type(exc).__name__}) {exc}")
 
-def stage1(codes, big_index_c=None):
-    """Scanner 快篩 + 硬性排除 + 相對強度過濾(並行). 
-    big_index_c: 大盤近20日收盤(算個股相對強度). 回傳 [(code,sym,info), ...]"""
-    print("═"*58); print("  [1/5] Scanner 快篩 + 硬性排除 + 相對強度 (並行)"); print("═"*58)
-    import tw_technical as ta
+
+def stage1(codes, benchmark):
+    """日線快篩，分開列出無法判定與正常排除的標的。"""
+    from collections import Counter
     from concurrent.futures import ThreadPoolExecutor
-    check = lambda code: _check_stage1(code, big_index_c)
-    passed=[]; counts={"pass":0,"strength":0,"ma":0,"exc":0,"notbull":0,"fscore":0,"bubble":0,"fail":0}
+
+    print("  [1/5] 趨勢、五日相對強度與財報品質")
+    passed = []
+    counts = Counter()
     with ThreadPoolExecutor(max_workers=8) as ex:
-        for res in ex.map(check, codes):
-            tag=res[0]
-            if tag=='pass':
-                passed.append((res[1],res[2],res[3])); counts['pass']+=1
-                rs=f" RS{res[3].get('rs5',0):.1f}%" if res[3].get('rs5') is not None else ""
-                print(f"  [OK] {res[1]} 多頭+RS+結構 {res[3]['close']}{rs}")
+        for tag, code, sym, info, reason in ex.map(lambda code: _check_stage1(code, benchmark), codes):
+            counts[tag] += 1
+            if tag == "pass":
+                passed.append((code, sym, info))
+                print(f"  [通過] {code} 收盤 {info['close']} RS {info['rs5']:.1f}%")
             else:
-                counts[tag]+=1
-                print(f"  [FAIL] {res[1]} 被排除: {res[4]}")
-    print(f"  → 通過 {counts['pass']} | RS不足 {counts['strength']} | 非均線多頭 {counts['ma']} | 硬排除 {counts['exc']+counts['notbull']} | F-Score差 {counts['fscore']} | 泡沫風險 {counts['bubble']}")
+                print(f"  [{'缺資料' if tag == 'fail' else '排除'}] {code} {reason}")
+    if counts["fail"] == len(codes):
+        raise RuntimeError("DATA_UNAVAILABLE • 所有標的均無法完成快篩")
+    print(f"  通過 {len(passed)} ｜ 缺資料 {counts['fail']} ｜ 已排除 {len(codes) - len(passed) - counts['fail']}")
     return passed
 
+
 def stage2(candidates):
-    """多週期共振方向閘門(並行，記憶體直接調用). 回傳通過 [(code,sym,info), ...]"""
-    print("\n"+"═"*58); print("  [2/5] 多週期方向共振 (週/日/60分, 並行)"); print("═"*58)
-    from concurrent.futures import ThreadPoolExecutor
-    from multiframe import check_multiframe_confluence
-    keep=[]
-    def check(item):
-        code,sym,info=item
-        try:
-            if check_multiframe_confluence(sym):
-                return (code,sym,info,True)
-        except Exception:
-            pass
-        return (code,sym,info,False)
-    with ThreadPoolExecutor(max_workers=8) as ex:
-        for code,sym,info,good in ex.map(check, candidates):
-            if good:
-                keep.append((code,sym,info))
-                print(f"  [OK] {code} 方向共振偏多")
-            else:
-                print(f"    {code} 方向未共振(跳過)")
+    """Daily and week-to-date trend votes use identical, already validated closes."""
+    from multiframe import layer_trend
+
+    print("\n  [2/5] 日線與週線方向")
+    keep = []
+    failures = 0
+    for code, sym, info in candidates:
+        weekly, daily = info["weekly"], info["bars"][4]
+        if len(weekly) < 60:
+            print(f"  [缺資料] {code} 未滿 60 週，無法計算長期均線")
+            failures += 1
+            continue
+        if layer_trend(weekly, "週線")["方向分"] > 0 and layer_trend(daily, "日線")["方向分"] > 0:
+            keep.append((code, sym, info))
+            print(f"  [通過] {code} 週線與日線均偏多")
+        else:
+            print(f"  [排除] {code} 方向未共振")
+    if candidates and failures == len(candidates):
+        raise RuntimeError("DATA_UNAVAILABLE • 無法完成週線比較")
     return keep
 
+
 def stage3(candidates):
-    """結構學確認(並行). 回傳 [(code,sym,info,struct_score,struct_desc), ...]"""
-    print("\n"+"═"*58); print("  [3/5] 結構學確認 (並行)"); print("═"*58)
-    import tw_technical as ta
     from concurrent.futures import ThreadPoolExecutor
+
+    print("\n  [3/5] 結構確認")
+
     def analyze(item):
-        code,sym,info=item
+        code, sym, info = item
         try:
-            dates,o,h,l,c,v=ta.fetch_ohlcv(sym)
-            o=ta.clean(o);h=ta.clean(h);l=ta.clean(l);c=ta.clean(c)
-            sc2,desc=sf.structure_score(o,h,l,c,v)
-            return (code,sym,info,sc2,desc)
-        except Exception as e:
-            return (code,sym,info,50,f"分析失敗:{e}")
-    out=[]
+            score, description = sf.structure_score(*info["bars"][1:])
+            if not _valid_score(score):
+                raise ValueError("無效結構分")
+            return code, sym, info, score, description
+        except Exception as exc:
+            print(f"  [缺資料] {code} 結構分析失敗 ({type(exc).__name__})")
+            return None
+
     with ThreadPoolExecutor(max_workers=8) as ex:
-        for code,sym,info,sc2,desc in ex.map(analyze, candidates):
-            out.append((code,sym,info,sc2,desc))
-            print(f"  {'[OK]' if sc2>=60 else '[WARN]'} {code} 結構{sc2}/100 {desc[:40]}")
-    out.sort(key=lambda x:-x[3])
-    return out
+        observed = [row for row in ex.map(analyze, candidates) if row is not None]
+    if candidates and not observed:
+        raise RuntimeError("DATA_UNAVAILABLE • 所有結構分析均失敗")
+    for code, _, _, score, desc in observed:
+        print(f"  {code} 結構 {score}/100 {desc[:40]}")
+    return sorted(observed, key=lambda row: -row[3])
+
 
 def _valid_score(number):
     return type(number) in (float, int) and 0 <= number <= 100 and math.isfinite(number)
@@ -243,6 +269,18 @@ def _analyze_candidate(it):
         engine = UnifiedAssetEngine(code=code)
         card = engine.analyze()
         if card:
+            reference = it[2] if len(it) > 2 and isinstance(it[2], dict) else {}
+            bars = reference.get("bars")
+            if bars and (card.price != bars[4][-1] or (card.raw_data or {}).get("data_date") != bars[0][-1]
+                         or code + str((card.raw_data or {}).get("board")) != sym):
+                raise ValueError("快篩與決策卡的行情來源不一致")
+            # The short-candidate screen requires a valuation. Stage one
+            # has no earnings or price scenario and cannot run this test.
+            if bars and (card.raw_data or {}).get("fair_price") is not None:
+                import short_candidate as sk
+                downside = sk.eval_short_candidate(card.price, *bars[1:], fair_value=card.raw_data["fair_price"])
+                if downside.get("candidate"):
+                    withhold_scan_entry(card, "同時觸發空方候選條件")
             # Snapshot the public fields only after the final veto and
             # regulatory checks. A separate "zone" copy can otherwise leak
             # levels even when the card itself has been cleared.
@@ -464,21 +502,13 @@ def main():
             codes = sc.UNIVERSE
     print(f"{'═'*58}\n   台股五階段自動流  初始 {len(codes)} 檔\n{'═'*58}")
     ops.log(f"初始 {len(codes)} 檔")
-    # 抓大盤指數(算相對強度 + 大盤狀態)
-    import tw_technical as ta, market_regime
-    big_c=None
-    try:
-        _,_,_,_,bc,_=ta.fetch_ohlcv('^TWII')
-        big_c=ta.clean(bc)
-    except Exception:
-        # 2026-09-29 修復(debug-deep8): 大盤抓取失敗不再靜默 — RS>=5 閘門整段失效
-        #   (多頭全免檢/空頭全數誤殺), 至少要留下告警痕跡。
-        ops.alert("^TWII 指數抓取失敗 — 本輪 RS 相對強度閘門停用, 篩選強度與常態不同")
-    regime_info=market_regime.market_regime(as_of_date=session)
+    if not codes and "--funnel" not in args:
+        raise RuntimeError("DATA_UNAVAILABLE • 股票池為空")
+    regime_info, benchmark = _benchmark(session)
     reg=regime_info.get('regime','unknown')
     print(f"   大盤狀態: {reg} (日:{regime_info.get('day_trend')} 週:{regime_info.get('week_trend')} MA20:{regime_info.get('ma20')})")
     ops.log(f"大盤狀態: {reg}")
-    s1 = stage1(codes, big_c) if codes else []
+    s1 = stage1(codes, benchmark) if codes else []
     s2 = stage2(s1) if s1 else []
     if reg == "空頭":
         kept = [x for x in s2 if x[2].get("rs5") is not None and x[2]["rs5"] >= 8.0]
