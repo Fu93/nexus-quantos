@@ -289,6 +289,7 @@ def cmd_analyze(args):
                 take_profit=card.take_profit,
                 rr_ratio=card.rr_ratio,
                 observation_date=(card.raw_data or {}).get("data_date"),
+                board=(card.raw_data or {}).get("board") if card.market == MarketType.TW_STOCK else None,
                 evidence=(card.raw_data or {}).get("evidence"),
             )
         except Exception as e:
@@ -1653,7 +1654,11 @@ def main():
 
     # audit
     p_audit = subparsers.add_parser("audit", help="唯讀檢視歷史決策卡績效與樣本外校準")
-    p_audit.add_argument("--settle", action="store_true", help="先結算並寫入預測帳本，可能存取市場資料")
+    audit_mode = p_audit.add_mutually_exclusive_group()
+    audit_mode.add_argument("--preview", action="store_true", help="試算並顯示預計結算的項目，不寫入預測帳本")
+    audit_mode.add_argument("--settle", action="store_true", help="先結算並寫入預測帳本，可能存取市場資料")
+    p_audit.add_argument("--ledger", help="指定既有的預測帳本 JSON 檔")
+    p_audit.add_argument("--json", action="store_true", help="輸出機器可讀的 JSON")
 
     # risk
     p_risk = subparsers.add_parser("risk", help="以共同收盤日分析指定持倉的波動、回撤與市場曝險")
@@ -1950,14 +1955,46 @@ def cmd_audit_performance(args):
     from core.empirical_tracker import EmpiricalTracker
     from core.position_advice import describe_calibration, symbol_token
 
+    preview = getattr(args, "preview", False)
+    settle = getattr(args, "settle", False)
+    machine = getattr(args, "json", False)
+    path = getattr(args, "ledger", None)
     try:
-        tracker = EmpiricalTracker()
-        if getattr(args, "settle", False) and tracker.records:
-            tracker.auto_settle_ledger(persist=True)
+        if path is not None and not os.path.isfile(path):
+            raise ValueError("PREDICTION_LEDGER_NOT_FOUND")
+        tracker = EmpiricalTracker(path) if path is not None else EmpiricalTracker()
+        changes = tracker.auto_settle_ledger(persist=settle) if preview or settle else None
         report = tracker.audit_predictions()
     except (ValueError, OSError, RuntimeError) as exc:
-        print(f"無法完成預測審計 • {exc}", file=sys.stderr)
+        if machine:
+            print(json.dumps({"status": "DATA_UNAVAILABLE", "reason": str(exc)}, ensure_ascii=False))
+        else:
+            print(f"無法完成預測審計 • {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
+    if machine:
+        if changes is not None:
+            report["preview" if preview else "settlement"] = changes
+        print(json.dumps(report, ensure_ascii=False, allow_nan=False))
+        return
+    if changes is not None:
+        header = "結算試算 • 未寫入" if preview else "結算完成"
+        print(f"{header} • 新結案 {changes['newly_settled']} 筆")
+        for sample in changes["results"]:
+            net = sample.get("t5_net_return_pct")
+            result = "未觸及進場區間" if net is None else (
+                f"{sample['fill_date']} 模擬進場 {sample['entry_ref']:g} • "
+                f"{sample['exit_date']} 固定持有期淨報酬 {net:+.2f}%"
+            )
+            touch = {"SL_HIT": "先觸及停損", "TP_HIT": "先觸及停利"}.get(sample["outcome"])
+            if touch:
+                result += f" • {touch}，未提前出場"
+            print(f"  {sample['date']} {sample['symbol']} • {result}")
+        for reason, count in changes["pending_reasons"].items():
+            print(f"  保留待審 {count} 筆 • {reason}")
+        if changes.get("weights_persisted") is False:
+            print("預測帳本已儲存。因子權重更新失敗。", file=sys.stderr)
+        if preview:
+            print("以下統計採用目前已儲存的帳本，未納入試算。")
     if report["status"] == "empty":
         print("尚無歷史預測。通過風控的研究計畫才會納入追蹤。")
         return
@@ -1968,7 +2005,7 @@ def cmd_audit_performance(args):
         if not pool["total_samples"]:
             continue
         tw = market == "tw_stock"
-        label = "台股 • 成交後五個交易日" if tw else "加密資產 • 30 根四小時線"
+        label = "台股 • 成交後五個交易日" if tw else f"加密資產 • 30 根四小時線 • 截至 {pool['as_of']}"
         print(f"\n{label} • 納入 {pool['matured_count']} 筆，待結算 {pool['pending_count']} 筆，"
               f"未成交 {pool['not_touched_count']} 筆，排除 {pool['excluded_count']} 筆")
         if tw:

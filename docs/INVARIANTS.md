@@ -228,6 +228,12 @@ The sector view still covers 1,940 of 1,990 classified members in 34 industries.
 - Preserve the observation date separately from the Taipei write time. Record each approved symbol at most once per session and regime. Carry the same closing price and approved levels to forward tracking. A failed analysis must never supply a successful scan receipt.
 - Derive the index regime and five-session relative return from one reference series. Require identical trading days, sufficiently long daily and weekly samples, and a published accounting score. Preserve observed zeroes. [Change or withhold a bar](../tests/test_scan_inputs.py) to check that incomplete inputs cannot produce a candidate.
 
+### Forward forecast audit
+
+- [Prediction writes](../tests/test_prediction_ledger.py) lock and reread the latest file. A revised score keeps its original identity and the time of its latest edit. Duplicate keys are excluded from measurements. Conflicting settlements do not replace the newer file.
+- [Taiwan outcomes](../tests/test_prediction_settlement.py) need a plan recorded after the signal close and before the next session opens. Match the signal close, board and every required trading date. A zone requires actual overlap. Use the open inside the band or the first crossed boundary. Invalid or missing bars keep the row pending.
+- Compare against an index or BTC only when both entry and exit observations align. Keep the benchmark and excess return empty after an intrabar fill. Check net labels against the side, actual entry and exit notionals, and costs before using them. A score bin needs observed gains and losses to estimate a payoff ratio. Never substitute a gross return or a fixed prior.
+
 ### TXO settlements and volatility
 
 - A [chain](../core/option_chain.py) comes from one settled trading day and one recorded, unexpired contract. Every strike needs one call and one put. Open interest totals and minimum intrinsic payout include every strike, including those off screen. Missing open interest invalidates the affected totals. The multiplier is NT$50 per point.

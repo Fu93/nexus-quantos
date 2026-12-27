@@ -168,6 +168,22 @@ The first command is read-only. Use `open` once with your choice of simulated TW
 - Size using the smaller of 0.5% of account equity and the approved risk budget. Check available cash, allocation limits and net reward/risk at the actual quantity. Model a single fixed stop and the final target. The holding limit comes from the card or the configured long horizon. Staged alternatives on a research card are separate scenarios. Quoted prices are historical observations and do not establish execution priority, liquidity or a guaranteed stop.
 - `settle` reads local prices through the latest closed trading session. It records partial exits individually when the underlying strategy uses them. A missing mark prevents a new daily balance. Inspect `as_of`, the date on `balance`, `reserved_cash` and `unresolved_orders` together. The command returns a nonzero exit code if the ledger cannot close cleanly.
 
+### Check forward forecasts
+
+```bash
+quantos audit
+quantos audit --preview --json
+quantos audit --ledger ./my-predictions.json --settle
+```
+
+The first command reads the saved forecast history without making market requests. The second calculates proposed outcomes. It leaves both the forecast file and all trading accounts alone. Its main statistics still describe the saved history. Look under `preview.results` for the proposed changes and `preview.pending_reasons` for gaps. Both preview and settlement can request market data. Set `QUANTOS_OFFLINE=1` for local prices only.
+
+The last command updates a specified existing ledger. Use a spare copy to review a migration. Omitting `--ledger` selects `data/prediction_ledger.json`. An unreadable file blocks publication. If you see `PREDICTION_LEDGER_CONFLICT`, the file changed while prices were loading. Reopen it and preview the new version. Previously settled rows are preserved. The newer records include `settlement_version=2` with the instrument, cost basis and fixed horizon.
+
+- A Taiwan plan has five trading sessions to enter. An unfilled plan contributes no return. Positions are marked at the close five sessions **after** the fill day. Each leg uses its own notional and statutory rate, excluding discounts, minimum commissions, financing and slippage.
+- A crypto plan has six complete four-hour intervals to enter. Its holding period spans 30 intervals starting with the fill bar. Fees use the configured taker rate on each side. Funding, spread, slippage, leverage and liquidation are excluded. Crypto estimates only use timestamped public candles and a separate calendar.
+- Stops and targets describe observations during the horizon. They do not close a forecast. An intrabar entry cannot earn a favorable extreme that may have preceded the fill. Stops have priority on an ambiguous bar. A forecast never writes a synthetic profit or loss into account controls.
+
 ### Scheduled tasks (`cron_runner.py`)
 
 The scheduled commands below may send notifications when configured. Use the direct research commands above for a private trial.

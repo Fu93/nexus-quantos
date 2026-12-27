@@ -35,6 +35,8 @@ def symbol_token(record):
 def observation_key(record):
     """Deduplicate vendor suffixes and display names, never distinct days."""
     token = re.sub(r"\.TWO?\Z", "", symbol_token(record))
+    if token.startswith("CRYPTO:") and token.endswith(("USDT", "BUSD", "USDC")):
+        token = token.removeprefix("CRYPTO:")
     return token, record.get("date")
 
 
@@ -42,29 +44,35 @@ def iso_day(value):
     if not isinstance(value, str) or len(value) != 10:
         return None
     try:
-        return date.fromisoformat(value)
+        day = date.fromisoformat(value)
+        return day if day.isoformat() == value else None
     except ValueError:
         return None
 
 
-def _recorded_before_fill(record, signal, fill):
+def recorded_before_open(record, signal, next_session):
     # Review/replay can run days after the signal. Revised rows become
     # observable only at the time of their last edit.
     try:
-        stamped = datetime.fromisoformat(record.get("updated_at") or record["timestamp"])
+        text = record.get("updated_at") if "updated_at" in record else record["timestamp"]
+        if not isinstance(text, str) or len(text) < 16:
+            return False
+        stamped = datetime.fromisoformat(text)
     except (ValueError, TypeError, KeyError):
         return False
     if stamped.tzinfo is not None:
         from zoneinfo import ZoneInfo
 
         stamped = stamped.astimezone(ZoneInfo("Asia/Taipei"))
-    return signal <= stamped.date() < fill and (
-        signal < stamped.date() or (stamped.hour, stamped.minute) >= (13, 30)
-    )
+    # An overnight scan recorded before the next open is still a forward
+    # observation. A later revision cannot reuse that day's traded range.
+    instant = stamped.replace(tzinfo=None)
+    return (datetime(signal.year, signal.month, signal.day, 13, 30) <= instant <
+            datetime(next_session.year, next_session.month, next_session.day, 9))
 
 
 @lru_cache(maxsize=4096)
-def _sessions(signal):
+def prediction_sessions(signal):
     from core.trading_calendar import is_trading_day, next_trading_day
 
     if not is_trading_day(signal):
@@ -87,15 +95,21 @@ def settled_tw_sample(record, as_of):
             or not finite(record.get("t5_return_pct")) or not finite(record.get("cost_pct"))
             or record["cost_pct"] < 0
             or abs(record["t5_return_pct"] - record["cost_pct"] - net) > 0.005001
-            or not signal or not fill or not exit_day or not signal < fill < exit_day <= as_of
-            or not _recorded_before_fill(record, signal, fill)):
+            or not signal or not fill or not exit_day or not signal < fill < exit_day <= as_of):
         return None
-    bars = _sessions(signal)
+    bars = prediction_sessions(signal)
+    if not bars or not recorded_before_open(record, signal, bars[0]):
+        return None
     mode = record.get("entry_mode")
     if (mode not in ("zone_touch", "next_bar_open") or fill not in bars[:5]
             or (mode == "next_bar_open" and fill != bars[0])
             or exit_day != bars[bars.index(fill) + 5]):
         return None
+    if "settlement_version" in record:
+        from core.prediction_settlement import valid_measurement
+
+        if not valid_measurement(record, crypto=False):
+            return None
     return signal, exit_day, float(score), int(net > 0)
 
 

@@ -173,6 +173,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "macro_params",
         "backtest_score_validator",
         "empirical_tracker",
+        "prediction_settlement",
         "chart_data_service",
         "chart_engine",
         "chart_observations",

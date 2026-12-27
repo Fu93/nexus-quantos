@@ -428,6 +428,7 @@ def stage5(final, report_path=None, top=3, regime=None, index_close=None, *, ses
                     confidence=card.confidence,
                     action=card.action,
                     base_score=card.raw_data["base_score"], observation_date=session,
+                    board=card.raw_data.get("board"),
                     evidence=card.raw_data.get("evidence"),
                     penalties=card.raw_data.get('penalties', []) if card.raw_data else [],
                     plan_status=card.raw_data.get('plan_status', '') if card.raw_data else '',
