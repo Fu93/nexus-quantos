@@ -125,6 +125,12 @@ The first example holds 30% in each stock and 40% in cash. Bare codes share the 
 - `--html` accepts a new file or a previous QuantOS portfolio export. It refuses symlinks and unrelated files. Check the path and permissions if the status is `EXPORT_FAILED` (exit 1).
 - `--json` includes every return interval. A missing measurement has a reason or a null value. Exit code 2 signals invalid input. Exit code 1 means the requested review could not be produced.
 
+### Try a historical hedge scenario
+
+Enter `HEDGE` in the terminal command bar. Supply portfolio capital in TWD and a beta measured against the TAIEX, including any uninvested cash. No values are prefilled. The result uses the displayed TAIEX close as an index proxy and TAIFEX positioning from that same day. It estimates a short hedge and cannot submit an order. The display uses the paper engine's margin assumptions. Actual contract prices, basis, fees and margin requirements can differ.
+
+In the bundled sample, enter `500000` and `1`. At 38,437.38 index points on 2026-12-18, a single MTX represents NT$1,921,869. Zero contracts are closest to a target of NT$500,000. The full market exposure remains. Try `10000000` and `1.15` to see the opposite effect. One TXF and two MTX overshoot the target by NT$31,214 and turn net beta slightly negative.
+
 ### Restore a simulated rebalance account
 
 The Omni rebalance cycle uses `data/paper_omni_ledger.json` for settled balances and holdings. The interactive terminal and the strategy ledger below each have their own account. Do not exchange their files.

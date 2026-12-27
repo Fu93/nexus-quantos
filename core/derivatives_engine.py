@@ -682,79 +682,51 @@ class DerivativesEngine:
         portfolio_beta: Optional[float] = None,
         regime: Optional[str] = None
     ) -> Dict[str, Any]:
-        """
-        整合 MacroHedgingEngine 精算動態 Beta 中性避險方案：
-        求解大台 (TXF x 200) 與小台 (MTX x 50) 最佳對沖口數。
+        """Estimate integer contracts against the TAIEX close and same-day TAIFEX data."""
+        import sqlite3
 
-        2026-10-17 (A-09): 不再以 1,000 萬 / Beta 1.15 當預設帳戶；
-        缺少或非法即 raise，避免產生與真實組合無關的避險口數。
-        """
+        from core.macro_hedging_engine import HedgeInputUnavailable, MacroHedgingEngine
+        from core.market_beta import finite
+        from core.risk_inputs import dated_index_close
+        from core.taifex_macro_engine import get_latest_taifex_macro
+
         if portfolio_capital is None or portfolio_beta is None:
-            raise ValueError(
-                "MISSING_HEDGE_INPUTS: calculate_macro_hedge_plan 需要 portfolio_capital 與 portfolio_beta"
-            )
-        portfolio_capital = float(portfolio_capital)
-        portfolio_beta = float(portfolio_beta)
-        if not (math.isfinite(portfolio_capital) and portfolio_capital > 0 and
-                math.isfinite(portfolio_beta) and portfolio_beta > 0):
-            raise ValueError(
-                "INVALID_HEDGE_INPUTS: portfolio_capital 與 portfolio_beta 必須為有限正數"
-            )
-        from core.macro_hedging_engine import MacroHedgingEngine
-
-        macro_data = self.get_latest_taifex_macro()
-        spot = self.get_latest_index_price()
-
-        active_regime = regime or macro_data.get("macro_bias", "DEFENSIVE_HEDGE")
-        foreign_tx = int(macro_data.get("foreign_tx_net_oi", 0))
-        pc_ratio = float(macro_data.get("pc_ratio", 100.0))
-
-        # 1. 精算動態避險比率 h in [0.0, 1.0]
-        h_ratio, alerts = MacroHedgingEngine.compute_dynamic_hedge_ratio(
-            regime_str=active_regime,
-            foreign_tx_net_oi=foreign_tx,
-            pc_ratio=pc_ratio
+            raise HedgeInputUnavailable("MISSING_HEDGE_INPUTS")
+        if not finite(portfolio_capital) or portfolio_capital <= 0 or not finite(portfolio_beta):
+            raise HedgeInputUnavailable("INVALID_HEDGE_INPUTS")
+        try:
+            day, points = dated_index_close()
+        except (ValueError, OSError, TypeError, RuntimeError) as exc:
+            raise HedgeInputUnavailable("MISSING_INDEX_CLOSE") from exc
+        try:
+            macro = get_latest_taifex_macro(str(self.db_path), target_date=day)
+        except (ValueError, OSError, TypeError, sqlite3.Error) as exc:
+            raise HedgeInputUnavailable("INVALID_TAIFEX_MACRO") from exc
+        if not macro or macro.get("date") != day:
+            raise HedgeInputUnavailable("MISSING_SAME_DAY_TAIFEX", day)
+        foreign, pc = macro.get("foreign_tx_net_oi"), macro.get("pc_ratio")
+        if foreign is None or pc is None:
+            raise HedgeInputUnavailable("INCOMPLETE_TAIFEX_MACRO")
+        active = macro.get("macro_bias") if regime is None else regime
+        card = MacroHedgingEngine.scenario_from_beta(
+            "TW_STOCK", portfolio_capital, portfolio_beta, active,
+            txf_price=points, foreign_tx_net_oi=foreign, pc_ratio=pc,
         )
-
-        # 2. 需避險名義金額
-        target_hedge_notional = portfolio_capital * portfolio_beta * h_ratio
-
-        # 3. 台指期整數口數規劃
-        overlay_res = MacroHedgingEngine.size_taifex_overlay(
-            target_hedge_notional=target_hedge_notional,
-            txf_price=spot
-        )
-
-        # 4. 避險後剩餘淨 Beta
-        post_net_beta = round(portfolio_beta * (1.0 - (overlay_res.effective_hedge_notional / max(1.0, portfolio_capital * portfolio_beta))), 3)
-
-        action_plan = (
-            f"建議做空大台 (TXF) {overlay_res.txf_contracts} 口、"
-            f"做空小台 (MTX) {overlay_res.mtx_contracts} 口，"
-            f"總覆蓋金額 NT$ {overlay_res.effective_hedge_notional:,.0f} "
-            f"(覆蓋率 {overlay_res.hedge_coverage_pct:.1f}%)，"
-            f"預估需備妥原始保證金 NT$ {overlay_res.est_margin_required:,.0f}，"
-            f"將投資組合系統性 Beta 自 {portfolio_beta:.2f} 降至 {post_net_beta:.2f}。"
-        )
-
+        overlay = card.taifex_overlay
         return {
-            "status": "success",
-            "market": "TW_DERIVATIVES",
-            "portfolio_capital": portfolio_capital,
-            "portfolio_beta": portfolio_beta,
-            "recommended_hedge_ratio": h_ratio,
-            "target_hedge_notional": round(target_hedge_notional, 2),
-            "effective_hedge_notional": overlay_res.effective_hedge_notional,
-            "residual_unhedged_notional": overlay_res.residual_unhedged_notional,
-            "hedge_coverage_pct": overlay_res.hedge_coverage_pct,
-            "txf_contracts": overlay_res.txf_contracts,
-            "mtx_contracts": overlay_res.mtx_contracts,
-            "txf_price": overlay_res.txf_price,
-            "est_margin_required": overlay_res.est_margin_required,
-            "post_hedge_net_beta": post_net_beta,
-            "regime": active_regime,
-            "foreign_tx_net_oi": foreign_tx,
-            "pc_ratio": pc_ratio,
-            "macro_alerts": alerts,
-            "action_plan": action_plan
+            "status": "success", "scenario_only": True, "market": "TW_DERIVATIVES",
+            "as_of": day, "macro_date": macro["date"], "price_source": "TAIEX_CLOSE_PROXY",
+            "index_close": points, "portfolio_capital": card.portfolio_capital,
+            "portfolio_beta": portfolio_beta, "recommended_hedge_ratio": card.recommended_hedge_ratio,
+            "target_hedge_notional": card.target_hedge_notional,
+            "effective_hedge_notional": overlay.effective_hedge_notional,
+            "residual_unhedged_notional": overlay.residual_unhedged_notional,
+            "hedge_coverage_pct": overlay.hedge_coverage_pct,
+            "txf_contracts": overlay.txf_contracts, "mtx_contracts": overlay.mtx_contracts,
+            "txf_price": points,  # Compatibility alias for clients aware of the index proxy.
+            "est_margin_required": overlay.est_margin_required, "margin_source": "PAPER_ASSUMPTIONS",
+            "post_hedge_net_beta": card.post_hedge_net_beta, "is_hedging_active": card.is_hedging_active,
+            "regime": active, "regime_source": "SUPPLIED" if regime is not None else "TAIFEX_MACRO",
+            "foreign_tx_net_oi": foreign, "pc_ratio": pc, "macro_alerts": card.macro_alerts,
+            "action_plan": f"歷史試算使用 {day} 加權指數收盤點數替代期貨報價。" + card.verdict,
         }

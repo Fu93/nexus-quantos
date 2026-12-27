@@ -111,6 +111,37 @@ def _cached(code, cutoff):
     return out
 
 
+def dated_index_close() -> tuple[str, float]:
+    """Return an observed, settled TAIEX close for a dated hedge scenario."""
+    from core.paths import PRICE_CACHE_DIR, FROZEN_DEMO
+
+    cutoff = settled_session()
+    if FROZEN_DEMO:
+        bars = _csv(Path(PRICE_CACHE_DIR) / "TAIEX.csv", cutoff)
+        if not bars:
+            raise ValueError("MISSING_INDEX_CLOSE")
+        latest = max(bars)
+        day, price = parse_as_of_date(latest), bars[latest][0]
+    else:
+        from core.data_provider import UnifiedDataProvider
+        series = UnifiedDataProvider.get_kline("^TWII")
+        if (getattr(series, "board", None) != ".index" or getattr(series, "code", None) not in ("TWII", "^TWII")
+                or not series.dates or len(series.dates) != len(series.closes)):
+            raise ValueError("MISSING_INDEX_CLOSE")
+        days = list(map(parse_as_of_date, series.dates))
+        if any(a >= b for a, b in zip(days, days[1:])):
+            raise ValueError("INVALID_INDEX_DATE")
+        n = sum(d <= cutoff for d in days)
+        if not n:
+            raise ValueError("MISSING_INDEX_CLOSE")
+        day, price = days[n - 1], series.closes[n - 1]
+    if not has_calendar_coverage(day) or not is_trading_day(day):
+        raise ValueError("INVALID_INDEX_DATE")
+    if not finite(price) or price <= 1000:
+        raise ValueError("INVALID_INDEX_CLOSE")
+    return day.isoformat(), float(price)
+
+
 def _classifications(folder, demo):
     """Optional snapshot labels are descriptive only and never enter the historical fit."""
     from core.twse_industries import OFFICIAL_SECTOR_NAMES

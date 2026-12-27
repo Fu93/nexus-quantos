@@ -794,33 +794,20 @@ def get_terminal_macro_hedge_plan_route(
     portfolio_beta: float,
     regime: Optional[str] = None
 ):
-    """[T-Terminal <HEDGE>] 動態 Beta 中性避險方案精算 (TXF / MTX 整數規劃與保證金需求)
+    """Dated, short-only scenario using a user-supplied capital and signed beta."""
+    from core.macro_hedging_engine import HedgeInputUnavailable
 
-    2026-10-17 (A-09 同源): 組合資金與 Beta 為必要輸入；舊碼的 10,000,000 / 1.15
-    會讓不帶參數的請求得到一組與真實帳戶無關的避險口數。
-    """
     try:
-        if not (math.isfinite(portfolio_capital) and portfolio_capital > 0):
-            return JSONResponse(content={
-                "status": "DATA_UNAVAILABLE",
-                "available": False,
-                "missing": ["portfolio_capital"],
-                "message": "portfolio_capital 必須為有限正數；不以 1,000 萬常數代打",
-            })
-        if not (math.isfinite(portfolio_beta) and portfolio_beta > 0):
-            return JSONResponse(content={
-                "status": "DATA_UNAVAILABLE",
-                "available": False,
-                "missing": ["portfolio_beta"],
-                "message": "portfolio_beta 必須為有限正數；不以 1.15 常數代打",
-            })
-
         data = TerminalRiskService.get_macro_hedge_plan(
-            portfolio_capital=portfolio_capital,
-            portfolio_beta=portfolio_beta,
-            regime=regime
+            portfolio_capital=portfolio_capital, portfolio_beta=portfolio_beta, regime=regime
         )
-        return JSONResponse(content=data)
+        return JSONResponse(content=data, headers={"Cache-Control": "no-store"})
+    except HedgeInputUnavailable as exc:
+        return JSONResponse(content={
+            "status": "DATA_UNAVAILABLE", "available": False, "scenario_only": True,
+            "reason": exc.reason, "is_hedging_active": False,
+            "as_of": exc.detail if exc.reason == "MISSING_SAME_DAY_TAIFEX" else None,
+        }, headers={"Cache-Control": "no-store"})
     except Exception as e:
         logger.error(f"[api/terminal/macro_hedge_plan] 避險方案精算失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))

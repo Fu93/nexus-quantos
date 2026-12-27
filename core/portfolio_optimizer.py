@@ -1054,13 +1054,15 @@ class BlackLittermanOptimizer:
         #   現在：引擎拋 HedgeInputUnavailable（含 reason），這裡轉成 DATA_UNAVAILABLE 覆蓋卡，
         #   下游 alpha_to_execution_pipeline 看到 is_hedging_active=False 即不下期貨單。
         hedging_overlay = kwargs.get('hedging_overlay', None)
-        if hedging_overlay is None and (kwargs.get('portfolio_capital') or kwargs.get('benchmark_returns')):
+        if hedging_overlay is None and any(kwargs.get(k) is not None for k in ('portfolio_capital', 'benchmark_returns')):
             try:
                 from core.macro_hedging_engine import MacroHedgingEngine, HedgeInputUnavailable
-                capital = float(kwargs.get('portfolio_capital', 1_000_000.0))
+                capital = kwargs.get('portfolio_capital')
+                if capital is None:
+                    raise HedgeInputUnavailable("MISSING_PORTFOLIO_CAPITAL")
                 bm_rets = kwargs.get('benchmark_returns')
-                regime_str = kwargs.get('regime_str', 'VOLATILE_RANGE')
-                txf_price = float(kwargs['txf_price']) if kwargs.get('txf_price') is not None else None
+                regime_str = kwargs.get('regime_str')
+                txf_price = kwargs.get('txf_price')
                 card = MacroHedgingEngine.build_hedging_card(
                     market="TW_STOCK",
                     portfolio_capital=capital,

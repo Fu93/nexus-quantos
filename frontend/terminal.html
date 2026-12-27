@@ -1707,6 +1707,52 @@
       .guided-paper #panelEmsView .form-row .form-label { flex-shrink: 0; }
       .guided-paper #panelEmsView .form-label { width: 64px; }
     }
+    #hedgePanel {
+      container-type: inline-size;
+      padding: 12px;
+      background: #101d30;
+      margin-block: 10px;
+      border: 1px solid #29445e;
+      font-size: 12px;
+      line-height: 1.5;
+      color: #ccdaec;
+      font-variant-numeric: tabular-nums;
+    }
+    #hedgePanel .hedge-heading { display: flex; flex-wrap: wrap; gap: 4px; justify-content: space-between; }
+    #hedgeTitle, #hedgeAfter { color: #70dfff; }
+    #hedgeGuide { color: #b0c5db; margin: 6px 0 10px; text-wrap: pretty; }
+    #hedgeForm { display: grid; grid-template-columns: minmax(0,2fr) minmax(0,1fr) auto; gap: 10px; align-items: end; }
+    #hedgeForm input, #hedgeForm button {
+      display: block;
+      width: 100%; height: 34px;
+      margin-top: 3px; padding-inline: 8px;
+      font: inherit;
+      background: #050c18; color: #fff;
+      border: 1px solid #39516c;
+    }
+    #hedgeForm button { cursor: pointer; font-weight: 700; background: #82dcf2; color: #07121b; border-color: transparent; }
+    #hedgeForm button:disabled { background: #2a3d51; color: #bdd0de; cursor: default; }
+    #hedgeForm :focus-visible { outline: 2px solid #ffc56a; outline-offset: 2px; }
+    #hedgeNumbers:not([hidden]) {
+      display: grid;
+      grid-template-columns: repeat(4,minmax(0,1fr));
+      gap: 8px;
+      margin-top: 12px;
+      color: #b0c5db;
+      overflow-wrap: anywhere;
+    }
+    #hedgeNumbers b { display: block; font-size: 13px; color: white; }
+    #hedgePanel #hedgeAfter { color: #70dfff; }
+    #hedgeActionPlanText:not(:empty) { margin-top: 10px; border-top: 1px solid #31455a; padding-top: 8px; white-space: pre-line; }
+    #hedgePanel[data-state=warning] #hedgeActionPlanText { color: #ffca85; }
+    @container (max-width: 580px) {
+      #hedgeNumbers:not([hidden]) { grid-template-columns: repeat(2,minmax(0,1fr)); }
+    }
+    @container (max-width: 420px) {
+      #hedgeForm { grid-template-columns: minmax(0,1.4fr) minmax(0,1fr); }
+      #hedgeForm button { grid-column: 1 / -1; }
+      #hedgeForm button, #hedgeForm input { height: 40px; }
+    }
     #panelMapView, #panelChainView, #panelDesView { container-type:inline-size; }
     #panelMapView .breadth-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin-bottom:10px; }
     .breadth-grid > div > div:first-child, #panelChainView > div:first-child div,
@@ -2889,34 +2935,33 @@
             [衍生品盤勢分析] 載入台指選擇權籌碼與波動率曲面中...
           </div>
 
-          <!-- Macro Dynamic Hedging Overlay Card -->
-          <div style="background:#162032; padding:8px; border-radius:3px; margin-bottom:8px; border-left:3px solid var(--cyan-terminal);">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-              <span style="color:#fff; font-size:11px; font-weight:700;">&lt;HEDGE&gt; 動態 Beta 中性避險口數精算 (TXF 大台 / MTX 小台)</span>
-              <span id="hedgeRegimeBadge" class="tag-whale">DEFENSIVE_HEDGE</span>
+          <section id="hedgePanel" aria-labelledby="hedgeTitle">
+            <div class="hedge-heading">
+              <strong id="hedgeTitle">&lt;HEDGE&gt; 台指期避險試算</strong>
+              <span id="hedgeRegimeBadge"></span>
             </div>
-            <div style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr; gap:8px; font-size:10px; margin-top:6px;">
-              <div>
-                <span style="color:var(--text-muted);">避險比率 (h):</span>
-                <span id="hedgeRatioVal" style="color:var(--amber-terminal); font-weight:700;">--%</span>
-              </div>
-              <div>
-                <span style="color:var(--text-muted);">大台做空口數:</span>
-                <span id="hedgeTxfContracts" style="color:var(--tw-bear-green); font-weight:700;">-- 口</span>
-              </div>
-              <div>
-                <span style="color:var(--text-muted);">小台做空口數:</span>
-                <span id="hedgeMtxContracts" style="color:var(--tw-bear-green); font-weight:700;">-- 口</span>
-              </div>
-              <div>
-                <span style="color:var(--text-muted);">預估原始保證金:</span>
-                <span id="hedgeMarginVal" style="color:#fff; font-weight:700;">NT$ --</span>
-              </div>
+            <p id="hedgeGuide">輸入總資金和含現金的組合 Beta。試算用加權指數收盤價估計期貨名目金額，不會送單。</p>
+            <form id="hedgeForm" aria-describedby="hedgeGuide">
+              <label><span>組合總資金（元）</span>
+                <input type="number" min="0.01" step="0.01" id="hedgeCapital" required autocomplete="off">
+              </label>
+              <label><span>組合 Beta</span>
+                <input type="number" step="any" id="hedgeBeta" required autocomplete="off">
+              </label>
+              <button type="submit" id="hedgeRun" disabled>試算口數</button>
+            </form>
+            <div id="hedgeNumbers" hidden>
+              <div><span>目標避險率</span><b id="hedgeRatioVal"></b></div>
+              <div><span>大台空單</span><b id="hedgeTxfContracts"></b></div>
+              <div><span>小台空單</span><b id="hedgeMtxContracts"></b></div>
+              <div><span>避險後 Beta</span><b id="hedgeAfter"></b></div>
+              <div><span>目標金額</span><b id="hedgeTarget"></b></div>
+              <div><span>口數覆蓋金額</span><b id="hedgeCovered"></b></div>
+              <div><span>目標差額</span><b id="hedgeGap"></b></div>
+              <div><span>模擬保證金</span><b id="hedgeMarginVal"></b></div>
             </div>
-            <div id="hedgeActionPlanText" style="margin-top:6px; font-size:10px; color:var(--cyan-terminal);">
-              --
-            </div>
-          </div>
+            <div id="hedgeActionPlanText" role="status" aria-live="polite"></div>
+          </section>
 
           <!-- SVI Model & Higher-Order Greeks Toolbar -->
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; background:#0f172a; padding:6px 8px; border-radius:3px; border:1px solid var(--border-color);">
@@ -5352,6 +5397,7 @@
       if (tokens[0] === "DERIV" || tokens[0] === "MAXPAIN" || tokens[0] === "OPTIONS" || tokens[0] === "OMON" || tokens[0] === "HEDGE") {
         resetTiles();
         switchTile3Tab("DERIV");
+        if (tokens[0] === "HEDGE") focusHedge();
         return;
       }
       if (tokens[0] === "GREEKS") {
@@ -5502,6 +5548,7 @@
       } else if (second === "DERIV" || second === "MAXPAIN" || second === "HEDGE") {
         loadAllTiles(sym);
         switchTile3Tab("DERIV");
+        if (second === "HEDGE") focusHedge();
       } else if (second === "GREEKS") {
         loadAllTiles(sym);
         switchTile3Tab("DERIV");
@@ -8014,18 +8061,93 @@
       }, { global: true });
     }
 
+    const scenarioForm = document.getElementById("hedgeForm");
+    const scenarioPanel = document.getElementById("hedgePanel");
+    const scenarioCapital = document.getElementById("hedgeCapital");
+    const scenarioBeta = document.getElementById("hedgeBeta");
+    const scenarioRun = document.getElementById("hedgeRun");
+    const scenarioValues = document.getElementById("hedgeNumbers");
+    const scenarioSummary = document.getElementById("hedgeActionPlanText");
+    const scenarioRegime = document.getElementById("hedgeRegimeBadge");
+    let hedgeRevision = 0;
+
+    function focusHedge() {
+      requestAnimationFrame(() => {
+        scenarioPanel.scrollIntoView({ block: "center" });
+        scenarioCapital.focus({ preventScroll: true });
+      });
+    }
+
+    function clearHedge() {
+      hedgeRevision++;
+      scenarioValues.hidden = true;
+      scenarioValues.querySelectorAll("b").forEach(el => { el.textContent = ""; });
+      scenarioRegime.textContent = "";
+      scenarioSummary.textContent = "";
+      scenarioPanel.dataset.state = "draft";
+      scenarioRun.disabled = !scenarioCapital.validity.valid || !scenarioBeta.validity.valid;
+    }
+    scenarioForm.addEventListener("input", clearHedge);
+    scenarioForm.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (scenarioRun.disabled || !scenarioForm.reportValidity()) return;
+      clearHedge();
+      const revision = hedgeRevision;
+      const capital = scenarioCapital.valueAsNumber;
+      const beta = scenarioBeta.valueAsNumber;
+      const args = new URLSearchParams({portfolio_capital: String(capital), portfolio_beta: String(beta)});
+      scenarioRun.disabled = true;
+      scenarioSummary.textContent = ticketText("核對指數和期交所資料…", "Matching market dates…");
+      try {
+        const plan = await panelJson("/api/terminal/macro_hedge_plan?" + args);
+        if (revision !== hedgeRevision) return;
+        const tx = plan.txf_contracts, mt = plan.mtx_contracts;
+        const target = plan.target_hedge_notional, amount = plan.effective_hedge_notional;
+        const gap = plan.residual_unhedged_notional, net = plan.post_hedge_net_beta;
+        const ratio = plan.recommended_hedge_ratio, margin = plan.est_margin_required;
+        if (plan.status !== "success" || plan.scenario_only !== true || plan.price_source !== "TAIEX_CLOSE_PROXY" ||
+            plan.margin_source !== "PAPER_ASSUMPTIONS" || plan.portfolio_capital !== capital || plan.portfolio_beta !== beta ||
+            plan.as_of !== plan.macro_date || !/^\d{4}-\d{2}-\d{2}$/.test(plan.as_of) ||
+            ![target, amount, net, gap, plan.index_close, margin, ratio].every(Number.isFinite) ||
+            ![tx, mt].every(n => Number.isSafeInteger(n) && n >= 0) || mt > 3 || plan.index_close <= 0 ||
+            target < 0 || margin < 0 || ratio < 0 || ratio > 1 || (beta <= 0 && amount !== 0) ||
+            Math.abs(amount - plan.index_close * (200 * tx + 50 * mt)) >= .005 ||
+            Math.abs(target - amount - gap) >= .005 || Math.abs(beta - amount / capital - net) > 1e-8) {
+          throw new Error("INVALID_SCENARIO");
+        }
+        const put = (id, value) => { document.getElementById(id).textContent = value; };
+        scenarioRegime.textContent = plan.regime;
+        put("hedgeRatioVal", Math.round(ratio * 100) + "%");
+        put("hedgeTxfContracts", tx);
+        put("hedgeMtxContracts", mt);
+        put("hedgeAfter", net.toFixed(4));
+        put("hedgeTarget", twd(target));
+        put("hedgeCovered", twd(amount));
+        put("hedgeGap", twd(gap));
+        put("hedgeMarginVal", twd(margin));
+        const basis = plan.as_of + "  ·  TAIEX " + twd(plan.index_close) + ticketText(" 點  ·  單位為新台幣", "  ·  TWD");
+        let note = "";
+        if (beta <= 0) note = ticketText("Beta 為零或負值，增加空單會放大負曝險。", "No short position for zero or negative beta.");
+        else if (!amount && target) note = ticketText("最接近的口數為零，Beta 維持原值。", "The nearest contract count is zero. Beta is unchanged.");
+        else if (net < 0) note = ticketText("口數覆蓋超過原有多頭曝險，淨 Beta 轉負。", "The short exceeds the original long exposure. Net beta is negative.");
+        else if (gap < 0) note = ticketText("目標差額為負，表示避險金額超過目標。", "A negative shortfall means coverage exceeds the target.");
+        else if (gap > 0) note = ticketText("目標差額是整數口數尚未覆蓋的金額。", "The shortfall is the amount left uncovered after rounding.");
+        scenarioPanel.dataset.state = (net < 0 || gap < 0 || (target && !amount)) ? "warning" : "verified";
+        scenarioValues.hidden = false;
+        scenarioSummary.textContent = [basis, note].filter(Boolean).join("\n");
+      } catch (error) {
+        if (revision !== hedgeRevision) return;
+        scenarioPanel.dataset.state = "warning";
+        const reason = error.reason || "DATA_UNAVAILABLE";
+        scenarioSummary.textContent = ticketText("資料無法核對。請確認輸入及同一交易日的指數和期交所資料。",
+          "Check both inputs and confirm index and TAIFEX data are available for the same day.") + " [" + reason + "]";
+      } finally {
+        if (revision === hedgeRevision) scenarioRun.disabled = false;
+      }
+    });
+
     async function loadDerivativesData() {
-      await loadSymbolPanel("deriv", currentSymbol, async () => {
-        const [surf, hedge] = await Promise.allSettled([
-          panelJson("/api/terminal/derivatives_surface"),
-          panelJson("/api/terminal/macro_hedge_plan?portfolio_capital=10000000&portfolio_beta=1.15")
-        ]);
-        if (surf.status !== "fulfilled" && hedge.status !== "fulfilled") throw surf.reason;
-        return {
-          surf: surf.status === "fulfilled" ? surf.value : null,
-          hedge: hedge.status === "fulfilled" ? hedge.value : null
-        };
-      }, async ({ surf, hedge }) => {
+      await loadSymbolPanel("deriv", currentSymbol, () => panelJson("/api/terminal/derivatives_surface"), async surf => {
         if (surf) {
           const d = surf.data || {};
 
@@ -8112,16 +8234,6 @@
             `;
             tbody.appendChild(tr);
           });
-        }
-
-        if (hedge) {
-          document.getElementById("hedgeRegimeBadge").textContent = hedge.regime || "DATA_UNAVAILABLE";
-          const hedgeRatio = (typeof hedge.recommended_hedge_ratio === "number") ? `${Math.round(hedge.recommended_hedge_ratio * 100)}%` : "--";
-          document.getElementById("hedgeRatioVal").textContent = hedgeRatio;
-          document.getElementById("hedgeTxfContracts").textContent = hedge.txf_contracts == null ? deskText("-- 口 (大台)") : deskText`${hedge.txf_contracts} 口 (大台)`;
-          document.getElementById("hedgeMtxContracts").textContent = hedge.mtx_contracts == null ? deskText("-- 口 (小台)") : deskText`${hedge.mtx_contracts} 口 (小台)`;
-          document.getElementById("hedgeMarginVal").textContent = (typeof hedge.est_margin_required === "number") ? `NT$ ${hedge.est_margin_required.toLocaleString()}` : "NT$ --";
-          document.getElementById("hedgeActionPlanText").textContent = deskText`執行建議: ${hedge.action_plan || '--'}`;
         }
 
         // 7. Fetch Gatheral SVI Volatility Surface & Greeks Matrix
@@ -8222,9 +8334,19 @@
             }
           }
         } catch (e) {
-          console.error("SVI and Greeks matrix error:", e);
+          console.warn("SVI and Greeks matrix error:", e);
         }
-      }, { global: true });
+      }, {
+        global: true, silentOverlay: true,
+        onFailure: () => {
+          for (const el of document.querySelectorAll("#panelDerivView [id^=deriv]:is(span,div:not([id$=Container]))")) {
+            el.textContent = "—";
+          }
+          document.querySelectorAll("#panelDerivView tbody").forEach(body => body.replaceChildren());
+          document.getElementById("derivNarrativeBanner").textContent =
+            ticketText("選擇權資料無法核對。仍可使用下方的獨立試算。", "Options unavailable. You can still run the hedge scenario below.");
+        },
+      });
     }
 
     function switchDerivTable(mode) {

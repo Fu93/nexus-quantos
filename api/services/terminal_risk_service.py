@@ -158,13 +158,6 @@ class TerminalRiskService:
             raise ValueError(
                 "MISSING_HEDGE_INPUTS: get_macro_hedge_plan 需要 portfolio_capital 與 portfolio_beta"
             )
-        portfolio_capital = float(portfolio_capital)
-        portfolio_beta = float(portfolio_beta)
-        if not (math.isfinite(portfolio_capital) and portfolio_capital > 0 and
-                math.isfinite(portfolio_beta) and portfolio_beta > 0):
-            raise ValueError(
-                "INVALID_HEDGE_INPUTS: portfolio_capital 與 portfolio_beta 必須為有限正數"
-            )
         from core.derivatives_engine import DerivativesEngine
         engine = DerivativesEngine()
         return engine.calculate_macro_hedge_plan(
