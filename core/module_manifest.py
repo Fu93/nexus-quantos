@@ -92,6 +92,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "limit_fill_engine",
         "circuit_breaker",
         "barra_risk_model",
+        "return_risk",
         "portfolio_optimizer",
         "hrp_optimizer",
         "market_spec",

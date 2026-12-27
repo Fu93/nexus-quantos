@@ -2,23 +2,21 @@
 """
 api/services/terminal_risk_service.py
 ================================================================================
-T-Terminal 風險中樞、Barra 多因子模型與防過擬合檢定服務 (Terminal Risk Service)
+T-Terminal 風險中樞、歷史風險分解與防過擬合檢定服務 (Terminal Risk Service)
 ================================================================================
 職責：
-- Barra 風格多因子風險模型分解 (Ledoit-Wolf 協方差收縮、組合因子風險)
+- BARRA · 歷史市場與 ETF 報酬差的風險分解
 - 逐筆回測損益與預測帳本分析 (Portfolio Attribution)
-- 機構級投資組合風險指標中樞 (Parametric & Historical VaR, CVaR, 最大回撤)
+- 投資組合風險指標中樞 (Parametric & Historical VaR, CVaR, 最大回撤)
 - 動態 Beta 中性避險方案精算 (TXF / MTX 整數規劃與保證金需求)
 - Marcos Lopez de Prado 偏態調整之多重試錯防過擬合檢定 (Deflated Sharpe Ratio)
 - Bailey & Lopez de Prado 因子特化 DSR 檢定
 """
 import math
-import time
 import logging
 from typing import Optional, List, Dict, Any
 import numpy as np
 
-from core.model_cache import ModelCacheRegistry, generate_cache_key
 from core.data_provider import DataProvider
 
 logger = logging.getLogger("twquant.api.terminal.risk")
@@ -26,22 +24,12 @@ logger = logging.getLogger("twquant.api.terminal.risk")
 
 class TerminalRiskService:
     @staticmethod
-    def evaluate_barra_decomposition(symbols: Optional[str] = None) -> Dict[str, Any]:
-        """執行 Barra 風格多因子模型分解，計算 Ledoit-Wolf 協方差收縮與組合因子風險"""
-        cache = ModelCacheRegistry.get().get_or_create("barra_decomposition", ttl_seconds=300.0, maxsize=64)
-        cache_key = generate_cache_key("barra", symbols=symbols or "DEFAULT")
-        hit, cached_val = cache.get(cache_key)
-        if hit:
-            return cached_val
-
-        from core.barra_risk_model import BarraRiskModel
-        t0 = time.perf_counter()
-        sym_list = [s.strip() for s in symbols.split(",") if s.strip()] if symbols else None
-        model = BarraRiskModel()
-        res = model.evaluate_live_portfolio_risk(symbols=sym_list)
-        cost_ms = (time.perf_counter() - t0) * 1000.0
-        cache.set(cache_key, res, cost_ms=cost_ms)
-        return res
+    def evaluate_barra_decomposition(
+        symbols: Optional[str] = None, *, days: int = 60, model: str = "market",
+    ) -> Dict[str, Any]:
+        """Read current local inputs on every request, including replacements and removals."""
+        from core.return_risk import from_instructions
+        return from_instructions(symbols, days=days, model=model)
 
     @staticmethod
     def run_dsr_test(

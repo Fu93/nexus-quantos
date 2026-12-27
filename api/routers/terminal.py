@@ -1015,13 +1015,15 @@ def get_terminal_microstructure_factors_route(code: str):
 
 
 @router.get("/api/terminal/risk/barra_decomposition")
-def get_terminal_barra_decomposition_route(symbols: Optional[str] = None):
-    """[T-Terminal <BARRA>] 執行 Barra 風格多因子模型分解，計算 Ledoit-Wolf 協方差收縮與組合因子風險"""
+def get_terminal_barra_decomposition_route(
+    symbols: Optional[str] = None, days: int = 60, model: str = "market",
+):
+    """Explain historical variance from a common set of completed sessions."""
     try:
-        res = TerminalRiskService.evaluate_barra_decomposition(symbols=symbols)
-        return JSONResponse(content=res)
+        res = TerminalRiskService.evaluate_barra_decomposition(symbols=symbols, days=days, model=model)
+        return JSONResponse(content=res, headers={"Cache-Control": "no-store"})
     except Exception as e:
-        logger.error(f"[api/terminal/risk/barra_decomposition] 分解失敗: {e}", exc_info=True)
+        logger.error("[api/terminal/risk/barra_decomposition] error=%s", type(e).__name__)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 

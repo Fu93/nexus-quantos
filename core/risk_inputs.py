@@ -98,7 +98,12 @@ def _csv(path, cutoff, *, demo=False):
 def _cached(code, cutoff):
     from core.data_provider import UnifiedDataProvider
 
-    data = UnifiedDataProvider.get_cached_close_series("^TWII" if code == INDEX else code, days=100000)
+    from core.stock_history import resolve_codes
+
+    # Require the security's registered exchange. Bare codes can fall back to
+    # close-only rows without a venue or known share units.
+    symbol = "^TWII" if code == INDEX else code + resolve_codes(code)[code].board
+    data = UnifiedDataProvider.get_cached_close_series(symbol, days=100000)
     if not data:
         raise ValueError(f"MISSING_PRICE_HISTORY: {code}")
     out = {}

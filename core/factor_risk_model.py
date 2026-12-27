@@ -215,30 +215,34 @@ class FactorRiskEngine:
         assets: List[Dict[str, Any]],
         barra_model: Optional[Any] = None
     ) -> Dict[str, Any]:
-        """
-        [Barra 適配升級] 使用機構級 Barra 10 因子動態模型估計投資組合風險。
-        若 BarraRiskModel 可用，利用動態因子協方差；若缺少依賴則平滑退回標準 5 因子拆解。
-        """
-        try:
-            from core.barra_risk_model import BarraRiskModel
-            bm = barra_model or BarraRiskModel()
-            symbols = [str(a.get("symbol", "")).strip() for a in assets if a.get("symbol")]
-            if symbols:
-                res = bm.evaluate_live_portfolio_risk(symbols=symbols)
-                decomp = res.get("risk_decomposition", {})
-                if decomp:
-                    return {
-                        "source": "barra_gem_dynamic",
-                        "total_portfolio_vol_ann_pct": decomp.get("total_volatility_pct"),
-                        "factor_risk_pct": decomp.get("factor_risk_pct"),
-                        "specific_risk_pct": decomp.get("specific_risk_pct"),
-                        "portfolio_factor_exposures": decomp.get("portfolio_factor_exposures", {}),
-                        "data_ok": True,
-                        "barra_details": res
-                    }
-        except Exception:
-            pass
-        return cls.decompose_portfolio_risk(assets)
+        """Report measured historical risk at the supplied weights, retaining cash."""
+        from core.barra_risk_model import BarraRiskModel
+
+        missing = {
+            "source": None, "total_portfolio_vol_ann_pct": None,
+            "factor_risk_pct": None, "specific_risk_pct": None, "residual_risk_pct": None,
+            "portfolio_factor_exposures": {}, "data_ok": False,
+        }
+        if (not isinstance(assets, list) or not assets or not all(
+                isinstance(a, dict) and isinstance(a.get("symbol"), str) and "weight" in a
+                for a in assets)):
+            return {**missing, "reason": "INVALID_PORTFOLIO"}
+        bm = barra_model or BarraRiskModel()
+        res = bm.evaluate_live_portfolio_risk(
+            symbols=[a["symbol"] for a in assets], weights=[a["weight"] for a in assets],
+        )
+        decomp = res.get("risk_decomposition")
+        if not res.get("available") or not decomp:
+            return {**missing, "reason": res.get("reason", "DATA_UNAVAILABLE")}
+        return {
+            "source": "matched_return_regression",
+            "total_portfolio_vol_ann_pct": decomp["total_volatility_pct"],
+            "factor_risk_pct": decomp["factor_risk_pct"],
+            "specific_risk_pct": None, "residual_risk_pct": decomp["residual_risk_pct"],
+            "portfolio_factor_exposures": decomp["portfolio_factor_exposures"],
+            "data_ok": True,
+            "barra_details": res,
+        }
 
 
 def ledoit_wolf_shrinkage_cov(
