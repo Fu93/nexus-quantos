@@ -25,6 +25,8 @@ const NumOrStr = z.union([z.number(), z.string()]).nullish();
 export const OverviewSchema = z.object({
   regime: z.object({ regime: z.string().nullish() }).nullish(),
   regime_symbol: S,
+  regime_date: S,
+  regime_sessions: N,
   exposure: N,
   twse_close: N,
   twse_source: S,
@@ -121,6 +123,7 @@ export const SignalsMetaSchema = z.object({
   is_stale: B,
   timed_out: B,
   scan_failed: B,
+  scan_skipped: B,
   reason: S,
   error: S,
   live_timeout: B,

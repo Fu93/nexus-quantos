@@ -62,8 +62,12 @@ def get_live_taiex():
                 "date": res.get("quote_date"),
                 "status": "success",
             }
-        logger.warning("[live_taiex] 即時指數回傳空值或非正數: %r", res)
-        reason = "NO_LIVE_QUOTE"
+        from core.data_router import _offline
+        if _offline():
+            reason = "OFFLINE"
+        else:
+            logger.warning("[live_taiex] 即時指數回傳空值或非正數: %r", res)
+            reason = "NO_LIVE_QUOTE"
     except Exception as exc:
         logger.warning("[live_taiex] 即時指數取得失敗: %s: %s", type(exc).__name__, exc)
         reason = f"LIVE_QUOTE_ERROR:{type(exc).__name__}"
@@ -150,14 +154,23 @@ def _compute_overview():
     change = _number(live_data.get("change")) if observed else None
     # The historical volume series counts shares. Only MIS supplies a monetary amount.
     amount = _number(live_data.get("volume")) if source == "TWSE_MIS" else None
+    rows = info.get("source_rows")
+    rows = rows if type(rows) is int and rows > 0 else 0
+    # A conservative trading fallback is not an observed market regime.
     limit = _number(info.get("exposure_limit"))
-    sma = _number(info.get("sma200")) if is_index and info.get("source_rows", 0) >= 200 else None
+    if (rows < 60 or not info.get("source_date") or regime_name not in ("bull", "bear", "caution")
+            or limit is None or not 0 <= limit <= 1):
+        regime_name = "未知 (UNKNOWN)"
+        limit = None
+    sma = _number(info.get("sma200")) if is_index and rows >= 200 else None
 
     return {
         "status": "success",
         "data": {
             "regime": {"regime": regime_name},
             "regime_symbol": info.get("source_symbol"),
+            "regime_date": info.get("source_date"),
+            "regime_sessions": rows,
             "exposure": round(limit * 100, 1) if limit is not None and 0 <= limit <= 1 else None,
             "twse_close": round(price, 2) if source else None,
             "twse_change": round(change, 2) if change is not None else None,
@@ -227,12 +240,15 @@ async def get_realtime_market():
 def _read_or_compute_overview() -> dict:
     """Coalesce cold reads across event loops, including a cancelled first request."""
     # Only worker threads acquire this lock. No event loop blocks on a slow feed.
+    from core.data_loader import price_revision
     with _OVERVIEW_LOCK:
+        revision = (price_revision("TAIEX"), price_revision("0050"))
         cached = _OVERVIEW_CACHE["data"]
-        if cached is not None and time.monotonic() - _OVERVIEW_CACHE["ts"] < _OVERVIEW_TTL:
+        if (cached is not None and revision == _OVERVIEW_CACHE.get("revision")
+                and time.monotonic() - _OVERVIEW_CACHE["ts"] < _OVERVIEW_TTL):
             return cached
         result = _compute_overview()
-        _OVERVIEW_CACHE.update(ts=time.monotonic(), data=result)
+        _OVERVIEW_CACHE.update(ts=time.monotonic(), data=result, revision=revision)
         return result
 
 

@@ -168,7 +168,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       };
 
       const overview = val(0, null);
-      const sig = val(1, { data: null, meta: null });
+      const sig = val<Awaited<ReturnType<typeof api.signals>>>(1, { data: null, meta: null });
+      const scanSkipped = sig.meta?.scan_skipped === true;
       const health = val(2, null);
       const perf = val(3, null);
       const exec = val(4, null);
@@ -178,7 +179,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
       const failedEndpoints: string[] = [];
       if (!overview) failedEndpoints.push('overview');
-      if (!sig?.data) failedEndpoints.push('signals');
+      if (!sig.data && (!scanSkipped || sig.meta?.scan_failed)) failedEndpoints.push('signals');
       if (!health) failedEndpoints.push('health');
       if (!perf) failedEndpoints.push('performance');
       if (!exec) failedEndpoints.push('execution');
@@ -191,8 +192,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setData((prev) => ({
         ...prev,
         overview: overview ?? prev.overview,
-        signals: sig?.data ?? prev.signals,
-        signalsMeta: sig?.meta ?? prev.signalsMeta,
+        signals: scanSkipped ? null : sig.data ?? prev.signals,
+        signalsMeta: sig.meta,
         health: health ?? prev.health,
         performance: perf ?? prev.performance,
         execution: exec ?? prev.execution,

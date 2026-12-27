@@ -628,7 +628,7 @@ export default function Overview() {
         <div className="rail-section">
           <div className="rail-head">
             <strong>
-              {demoMode.isDemo ? t('歷史候選訊號', 'Historical candidates') : t('今日強勢訊號', 'Active Signals')}
+              {demoMode.isDemo ? t('歷史候選訊號', 'Historical candidates') : t('選股結果', 'Stock screen')}
               {signals && signals.length > 0 ? ` (${signals.length})` : ''}
             </strong>
             <button type="button" className="text-link-btn" onClick={() => navigate('/signals')}>
@@ -637,7 +637,13 @@ export default function Overview() {
           </div>
 
           {signals == null ? (
-            <div className="empty-inline">{t('載入訊號中...', 'Loading signals...')}</div>
+            <div className="empty-inline">
+              {data.signalsMeta?.scan_skipped
+                ? (data.signalsMeta.scan_failed ? t('無法讀取掃描紀錄。', 'Saved scan unreadable.') : t('尚無離線掃描紀錄。', 'No saved scan.'))
+                : data.failedEndpoints.includes('signals')
+                  ? t('無法取得掃描結果。', 'Scan unavailable.')
+                  : t('載入訊號中…', 'Loading signals…')}
+            </div>
           ) : signals.length > 0 ? (
             <div className="watchlist-stack">
               {signals.slice(0, 5).map((s, idx) => {

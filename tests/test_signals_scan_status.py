@@ -25,6 +25,7 @@ def client():
 
 def _force_live_scan(monkeypatch):
     """跳過快取，確保端點走到即時掃描路徑。"""
+    monkeypatch.delenv("QUANTOS_OFFLINE", raising=False)
     monkeypatch.setattr(
         signals_module, "_load_latest_short_signals", lambda: (None, None, False)
     )
@@ -179,3 +180,18 @@ def test_no_default_bullish_reason_or_implicit_fundamental_score_in_csv(tmp_path
     assert day == "2026-12-18" and row["direction"] == "NEUTRAL"
     assert row["fund_score"] is None and row["score"] == 88
     assert not row["tech_reason"] and row["signal_details"]["ml_enhanced"] is None
+
+
+@pytest.mark.parametrize("damaged", [True, False])
+def test_offline_does_not_turn_missing_or_damaged_cache_into_zero_picks(client, monkeypatch, tmp_path, damaged):
+    monkeypatch.setattr(signals_module, "DAILY_SCAN_DIR", tmp_path)
+    monkeypatch.setattr(signals_module, "RUNTIME_ROOT", tmp_path)
+    monkeypatch.setattr(signals_module, "_run_scan_with_timeout", lambda *args: pytest.fail("unexpected scan"))
+    if damaged:
+        (tmp_path / "daily_short_signals_20261224.csv").write_bytes(b"\xff\xff")
+    body = client.get("/api/signals").json()
+    assert body["status"] == ("error" if damaged else "unavailable")
+    assert body["data"] is None
+    assert body["meta"]["scan_skipped"] is True
+    assert body["meta"]["scan_failed"] is damaged
+    assert body["meta"]["reason"] == ("SCAN_CACHE_UNREADABLE" if damaged else "OFFLINE_NO_SCAN")

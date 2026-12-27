@@ -191,6 +191,9 @@ export const api = {
     const meta = parsedMeta?.success
       ? (parsedMeta.data as SignalsMeta)
       : ((env.meta as SignalsMeta | undefined) ?? null);
+    if (env.data === null && (meta?.scan_skipped || meta?.scan_failed || meta?.timed_out)) {
+      return { data: null, meta };
+    }
     const data = sch.SignalSchema.array().safeParse(env.data);
     if (!data.success) {
       console.warn('[api] /api/signals data 未通過 Zod schema 驗證', data.error.issues);

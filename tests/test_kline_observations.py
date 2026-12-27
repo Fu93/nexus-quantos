@@ -261,3 +261,13 @@ def test_settlement_applies_to_provider_and_legacy_lake(lake, monkeypatch):
     monkeypatch.setattr(forming, "market_now", lambda: datetime(2026, 9, 15, 14))
     assert P.get_kline("2330", 1).latest_date == DAYS[-2]
     assert lake.get_kline("2330", 1)["dates"] == [DAYS[-2]]
+
+
+def test_refresh_after_import_does_not_wait_for_provider_ttl():
+    path = cache(bars(115))
+    assert P.get_kline("2330").latest_close == 115
+    incoming = cache(bars(123), "next")
+    incoming.replace(path)
+    assert P.get_kline("2330").latest_close == 123
+    path.unlink()
+    assert P.get_kline("2330") is None

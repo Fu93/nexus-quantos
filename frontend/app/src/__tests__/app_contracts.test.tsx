@@ -406,6 +406,28 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
     }
   });
 
+  it('distinguishes missing offline scans from completed empty scans in both views', async () => {
+    const data = useData().data;
+    const before = { signals: data.signals, signalsMeta: data.signalsMeta };
+    try {
+      data.signals = null;
+      data.signalsMeta = { scan_skipped: true, scan_failed: false, reason: 'OFFLINE_NO_SCAN' };
+      const home = renderEn(<Overview />);
+      await waitFor(() => expect(home.container.textContent).toContain('No saved scan'));
+      expect(home.container.textContent).not.toContain('No candidates in this scan');
+      home.unmount();
+      const table = renderEn(<Signals />);
+      await waitFor(() => expect(table.container.textContent).toContain('Offline mode reads saved scans'));
+      expect(table.container.textContent).not.toMatch(/Scan Failed|No Active Signals|OFFLINE_NO_SCAN/);
+      table.unmount();
+      data.signalsMeta = { scan_skipped: true, scan_failed: true, reason: 'SCAN_CACHE_UNREADABLE' };
+      const broken = renderEn(<Signals />);
+      await waitFor(() => expect(broken.container.textContent).toContain('Unreadable scan'));
+    } finally {
+      Object.assign(data, before);
+    }
+  });
+
   it('renders ML Provenance card and Registered Schedules table in Health under ?lang=en', () => {
     const { container } = renderEn(<Health />);
     expect(screen.getByText(/ML Model Provenance/i)).toBeTruthy();

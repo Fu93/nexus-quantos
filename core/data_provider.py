@@ -38,7 +38,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from core.paths import DATA_DIR as _DATA_DIR, FROZEN_DEMO
+from core.paths import DATA_DIR as _DATA_DIR, FROZEN_DEMO, file_revision
 DATA_DIR = str(_DATA_DIR)
 TW_CACHE_DIR = os.path.join(DATA_DIR, "tw_cache")
 CHIP_CACHE_DIR = os.path.join(DATA_DIR, "chip_cache")
@@ -385,6 +385,9 @@ class UnifiedDataProvider:
             if os.path.exists(db_path):
                 try:
                     with db_session(db_path, readonly=True) as con:
+                        # An institutional-only import has no daily quote table yet.
+                        if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='daily_quotes'").fetchone():
+                            return None
                         rows = con.execute(
                             "SELECT date, close FROM daily_quotes "
                             "WHERE code = ? AND close IS NOT NULL AND close > 0 AND date <= ? "
@@ -486,7 +489,9 @@ class UnifiedDataProvider:
         offline = FROZEN_DEMO or _offline()
         now = time.time()
         expected = cls._expected_latest_bar_date()
-        cache_key = ("kline", TW_CACHE_DIR, code, tuple(boards), days, offline, FROZEN_DEMO, expected)
+        revisions = tuple(file_revision(os.path.join(TW_CACHE_DIR, f"{code}_{board[1:]}.json"))
+                          for board in boards)
+        cache_key = ("kline", TW_CACHE_DIR, code, tuple(boards), days, offline, FROZEN_DEMO, expected, revisions)
         with cls._cache_lock:
             if cache_key in cls._memory_cache:
                 result, expires = cls._memory_cache[cache_key]

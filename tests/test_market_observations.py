@@ -9,6 +9,7 @@ from core import realtime_twse as feed
 
 @pytest.fixture
 def mis(monkeypatch):
+    monkeypatch.delenv('QUANTOS_OFFLINE', raising=False)
     # Public fields from TWSE MIS on 2026-12-24. The quote has a timestamp and no v.
     info = {"c": "t00", "d": "20261224", "t": "13:33:00", "y": "37271.13",
             "z": "38040.02", "tlong": "1798090380000"}

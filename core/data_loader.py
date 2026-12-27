@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 
 # 價格快取目錄
-PRICE_CACHE_DIR = "price_cache"
+from core.paths import PRICE_CACHE_DIR, file_revision
 
 # API 連線與限流
 _api_conn = None
@@ -283,15 +283,92 @@ def _apply_dividend_adjust(df_x):
         return df_x
 
 
+def exchange_history_path(stock_id):
+    """Locate a regular, local exchange import without guessing its listing board."""
+    from core.data_provider import TW_CACHE_DIR
+    from core.paths import FROZEN_DEMO
+
+    if FROZEN_DEMO:
+        return None
+    if stock_id == "TAIEX":
+        return Path(TW_CACHE_DIR) / "TWII_index.json"
+    from core.securities_master import SecuritiesMaster
+    from core.stock_history import supports_history
+
+    sec = SecuritiesMaster.get().lookup(stock_id)
+    if not supports_history(sec) or sec.code != stock_id:
+        return None
+    return Path(TW_CACHE_DIR) / f"{sec.code}_{sec.board[1:]}.json"
+
+
+def price_revision(stock_id):
+    """A short server TTL must not mask a just-completed CLI import."""
+    paths = (Path(PRICE_CACHE_DIR).parent / "price_cache_parquet" / f"{stock_id}.parquet",
+             _price_cache_path(stock_id), exchange_history_path(stock_id))
+    return tuple(file_revision(path) for path in paths)
+
+
+def read_exchange_history(stock_id):
+    """Use a single validated raw track. Index volume counts market shares."""
+    from core.data_provider import UnifiedDataProvider
+    from core.exchange_quotes import _valid_bar
+    from core.trading_calendar import get_trading_days, has_calendar_coverage
+
+    path = exchange_history_path(stock_id)
+    if path is None or path.is_symlink() or not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        is_index = stock_id == "TAIEX"
+        code = "TWII" if is_index else stock_id
+        board = ".index" if is_index else "." + path.stem.split("_")[1]
+        dates = raw.get("dates")
+        if (not isinstance(dates, list) or not dates or raw.get("n", len(dates)) != len(dates)
+                or any(k in raw for k in ("split", "raw_o", "raw_h", "raw_l", "raw_c"))):
+            return None
+        if is_index:
+            verified = raw.get("twse_sessions")
+            if (raw.get("sym") not in ("TWII", "^TWII") or not isinstance(verified, list)
+                    or not verified or sorted(set(verified)) != verified
+                    or not set(verified).issubset(dates)
+                    or raw.get("twse_volume_basis") != "FMTQIK_MARKET_SHARES"):
+                return None
+        elif (raw.get("sym") != code + board or raw.get("volume_basis") != "exchange"
+              or raw.get("volume_unit") != "shares" or raw.get("price_basis") != "raw"):
+            return None
+        valid = UnifiedDataProvider._validated_history(raw, code, board)
+        if not valid or valid["dates"] != dates:
+            return None
+        rows = list(zip(*(raw[k] for k in ("o", "h", "l", "c", "v")), strict=True))
+        if any(not _valid_bar(bar) or (is_index and bar[1] == bar[2]) for bar in rows):
+            return None
+        if is_index:
+            # A legacy row in the same file is not exchange-certified.
+            by_day = dict(zip(dates, rows, strict=True))
+            dates = verified
+            rows = [by_day[d] for d in dates]
+        if (not all(has_calendar_coverage(datetime.fromisoformat(d).date()) for d in dates)
+                or dates != [d.isoformat() for d in get_trading_days(dates[0], dates[-1])]):
+            return None
+        frame = pd.DataFrame(rows, columns=["open", "max", "min", "close", "volume"])
+        frame.insert(0, "date", pd.to_datetime(dates))
+        frame["stock_id"] = stock_id
+        frame["Trading_Volume"] = frame["volume"]
+        frame.attrs.update(source="exchange", price_basis="raw", volume_unit="shares")
+        return frame
+    except (OSError, KeyError, TypeError, ValueError, OverflowError) as exc:
+        logger.warning("Invalid exchange history %s (%s)", stock_id, type(exc).__name__)
+        return None
+
+
 def get_price_cached(stock_id, lookback_days=400, offline=False):
     """
     取得股價資料（帶快取）
 
-    優先讀取順序：
-    1. price_cache_parquet/<id>.parquet（bulk_backfill 的產物，最快）
-    2. price_cache/<id>.csv（舊版快取，兼容）
-    3. 若 offline=True，以上均無資料則返回 None（不打 API）
-    4. 若 offline=False，走原有 FinMind 增量更新邏輯
+    比較交易所日線、Parquet 與 CSV 的末筆日期，整份採用最新來源。
+    同日優先採用已核對的交易所紀錄。離線時無資料則回傳 None。
 
     Args:
         stock_id: 股票代號
@@ -301,12 +378,17 @@ def get_price_cached(stock_id, lookback_days=400, offline=False):
     Returns:
         DataFrame or None
     """
+    from core.data_router import _offline
+    offline = offline or _offline()
+    stock_id = str(stock_id)
+    parquet_path = Path(PRICE_CACHE_DIR).parent / "price_cache_parquet" / f"{stock_id}.parquet"
+    csv_path = _price_cache_path(stock_id)
     if offline:
         lookback_days = 99999
-
-    cache_key = f"{stock_id}_{lookback_days}"
-    if offline and cache_key in _in_memory_cache:
-        return _in_memory_cache[cache_key].copy()
+        revisions = price_revision(stock_id)
+        cached = _in_memory_cache.get(stock_id)
+        if cached is not None and cached[0] == revisions:
+            return cached[1].copy()
 
     # ── 1. 收集本地快取候選（Parquet + CSV），取「資料尾端最新」者 ────────────
     #    Parquet 是 bulk_backfill 的離線產物（回測快）；CSV 由每日管線 Stage 1 增量更新。
@@ -330,7 +412,10 @@ def get_price_cached(stock_id, lookback_days=400, offline=False):
 
     candidates: list[tuple[pd.Timestamp, pd.DataFrame]] = []
 
-    parquet_path = Path(PRICE_CACHE_DIR).parent / "price_cache_parquet" / f"{stock_id}.parquet"
+    official = read_exchange_history(stock_id)
+    if official is not None:
+        candidates.append((official["date"].max(), official))
+
     if parquet_path.exists():
         try:
             df = pd.read_parquet(parquet_path)
@@ -346,7 +431,6 @@ def get_price_cached(stock_id, lookback_days=400, offline=False):
                 stock_id, parquet_path, type(e).__name__, e
             )
 
-    csv_path = _price_cache_path(stock_id)
     if os.path.exists(csv_path):
         try:
             df = pd.read_csv(csv_path, parse_dates=["date"])
@@ -372,7 +456,7 @@ def get_price_cached(stock_id, lookback_days=400, offline=False):
             result = best_df[best_df["date"] >= pd.to_datetime(full_start)].reset_index(drop=True)
             result = _apply_dividend_adjust(result)
             if offline:
-                _in_memory_cache[cache_key] = result
+                _in_memory_cache[stock_id] = (revisions, result)
             return result.copy()
 
     # ── 2. offline 模式：本地快取皆不可用，直接返回 None，不打 API ──────────
@@ -586,6 +670,21 @@ def get_twse_stock_list():
         except Exception:
             pass
         return {}, {}
+
+    from core.data_router import _offline
+    if _offline():
+        from core.data_provider import TW_CACHE_DIR
+        from core.securities_master import SecuritiesMaster
+        master = SecuritiesMaster.get()
+        names, industries = _get_fallback_stock_list()
+        for path in Path(TW_CACHE_DIR).glob("*_TW*.json"):
+            code = path.stem.split("_")[0]
+            sec = master.lookup(code)
+            if (sec and sec.kind == "STOCK" and path == exchange_history_path(code)
+                    and not path.is_symlink() and path.is_file()):
+                names[code] = sec.name
+                industries[code] = sec.sector
+        return names, industries
 
     # 優先來源 1：TWSE 官方公開資料（最穩定，不需 FinMind 套件）
     try:

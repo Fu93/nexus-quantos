@@ -51,3 +51,15 @@ os.makedirs(PRICE_CACHE_DIR, exist_ok=True)
 os.makedirs(CACHE_DIR, exist_ok=True)
 os.makedirs(DAILY_SCAN_DIR, exist_ok=True)
 os.makedirs(LOGS_DIR, exist_ok=True)
+
+
+def file_revision(path):
+    """Identify replacements and writes by independent CLI/server processes."""
+    if path is None:
+        return None
+    try:
+        path = Path(path)
+        stat = path.lstat()
+        return str(path.absolute()), stat.st_ino, stat.st_mtime_ns, stat.st_size
+    except OSError:
+        return None

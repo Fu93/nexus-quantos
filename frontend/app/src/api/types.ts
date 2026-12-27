@@ -19,6 +19,8 @@ export interface ApiEnvelope<T> {
 export interface OverviewData {
   regime: { regime: string };
   regime_symbol?: string | null;
+  regime_date?: string | null;
+  regime_sessions?: number | null;
   exposure: number | null;
   twse_close: number | null;
   twse_date?: string | null;
@@ -130,6 +132,7 @@ export interface SignalsMeta {
   timed_out?: boolean;
   /** 即時掃描 worker 失敗（與「真的沒有訊號」區分） */
   scan_failed?: boolean;
+  scan_skipped?: boolean;
   /** 後端回報的失敗原因（人可讀） */
   reason?: string | null;
   /** 原始例外字串（供診斷） */

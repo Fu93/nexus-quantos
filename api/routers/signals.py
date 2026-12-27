@@ -358,6 +358,19 @@ async def get_signals():
             },
         }
 
+    from core.data_router import _offline
+    if _offline():
+        failed = _SIGNAL_CACHE_STATE.get("status") != "OK"
+        return {
+            "status": "error" if failed else "unavailable",
+            "data": None,
+            "meta": {
+                "source": "none", "scan_date": scan_date, "scan_skipped": True,
+                "timed_out": False, "scan_failed": failed,
+                "reason": "SCAN_CACHE_UNREADABLE" if failed else "OFFLINE_NO_SCAN",
+            },
+        }
+
     signals, timed_out, scan_error = await asyncio.to_thread(_run_scan_with_timeout, 120)
     meta = {
         "source": "live",
@@ -610,61 +623,50 @@ def get_performance():
     from core.paths import STRATEGY_DB_PATH
     strat_db_p = Path(STRATEGY_DB_PATH)
     strat_wal_p = Path(f"{strat_db_p}-wal")
-    try:
-        current_mtime = (
-            str(taiex_path.resolve()),
-            taiex_path.stat().st_mtime,
-            strat_db_p.stat().st_mtime if strat_db_p.exists() else 0.0,
-            strat_wal_p.stat().st_mtime if strat_wal_p.exists() else 0.0,
-        )
-    except FileNotFoundError:
-        current_mtime = None
+    from core.data_loader import exchange_history_path, read_exchange_history
+    from core.paths import file_revision
+    from core.data_router import _offline
 
-    if (
-        _performance_cache is not None
-        and current_mtime is not None
-        and current_mtime == _performance_cache_mtime
-    ):
+    official_path = None if FROZEN_DEMO else exchange_history_path("TAIEX")
+    current_mtime = tuple(file_revision(path) for path in (
+        taiex_path, official_path, strat_db_p, strat_wal_p,
+    ))
+    if (_performance_cache is not None and any(current_mtime[:2])
+            and current_mtime == _performance_cache_mtime):
         return {"status": "success", "data": _performance_cache}
 
-    if not taiex_path.exists() or taiex_path.stat().st_size == 0:
+    # Never combine a share series with a monetary amount or stitch unverified
+    # CSV sessions into an exchange-certified import. Use one complete track.
+    official = read_exchange_history("TAIEX") if official_path is not None else None
+    df = None
+    if taiex_path.is_file() and taiex_path.stat().st_size > 0:
+        try:
+            df = pd.read_csv(taiex_path, usecols=["date", "close"])
+            df["date"] = pd.to_datetime(df["date"])
+        except (OSError, TypeError, ValueError) as exc:
+            logger.warning("[performance] Could not read TAIEX.csv (%s)", type(exc).__name__)
+            df = None
+            if official is None:
+                return _performance_unavailable("加權指數格式無法核對", "請確認 TAIEX.csv 的日期與收盤價。")
+    if official is not None and (df is None or df.empty or official["date"].max() >= df["date"].max()):
+        df = official
+    if df is None or df.empty:
         if FROZEN_DEMO:
             return _performance_unavailable("示範快照缺少加權指數", "請重新建立示範工作區。")
-        try:
-            from tools.fetch_taiex_cache import fetch_taiex_history
-            rows = fetch_taiex_history()
-            if rows:
-                taiex_path.parent.mkdir(parents=True, exist_ok=True)
-                tmp_taiex = taiex_path.with_suffix(".tmp")
-                with open(tmp_taiex, "w", encoding="utf-8") as f:
-                    f.write("date,close\n")
-                    for d, c in rows:
-                        f.write(f"{d},{c}\n")
-                os.replace(tmp_taiex, taiex_path)
-        except Exception as exc:
-            # 下載失敗本身不致命（檔案可能已存在），但若後續判定檔案缺失，
-            # 原因必須帶進回應，而不是只說「不存在」。
-            _taiex_fetch_error = f"{type(exc).__name__}: {exc}"
-            logger.warning("[performance] TAIEX 快取下載失敗: %s: %s", type(exc).__name__, exc)
-        else:
-            _taiex_fetch_error = None
-    else:
-        _taiex_fetch_error = None
-
-    if not taiex_path.exists():
-        _suffix = f"（下載失敗: {_taiex_fetch_error}）" if _taiex_fetch_error else ""
-        return _performance_unavailable(
-            f"基準行情檔缺失: {taiex_path.as_posix()} 不存在{_suffix}",
-            "請確認網路連線或產出 TAIEX 基準價格快取 (price_cache/TAIEX.csv) 後重試。",
-        )
-
-    try:
-        df = pd.read_csv(taiex_path)
-        df["date"] = pd.to_datetime(df["date"])
-    except Exception as e:
-        return _performance_unavailable(
-            f"基準行情檔讀取失敗: {e}", f"請檢查 {taiex_path.as_posix()} 格式與內容。"
-        )
+        if not _offline():
+            try:
+                from tools.fetch_taiex_cache import fetch_taiex_history
+                rows = fetch_taiex_history()
+                if rows:
+                    df = pd.DataFrame(rows, columns=["date", "close"])
+                    df["date"] = pd.to_datetime(df["date"])
+            except Exception as exc:
+                logger.warning("[performance] Benchmark fetch failed (%s)", type(exc).__name__)
+                df = None
+        if df is None or df.empty:
+            return _performance_unavailable(
+                "尚無可核對的加權指數收盤價", "請在可連網的終端機執行 quantos sync --type index。"
+            )
 
     from api.services.equity_service import aligned_performance, historical_review
 
