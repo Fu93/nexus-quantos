@@ -375,6 +375,10 @@ def run_twse(force=False):
         log("twse", f"全維情報大腦閉環: 標的 {omni_res.get('total_candidates')} 檔, "
                     f"通過 {omni_res.get('approved_signals')} 檔, "
                     f"執行狀態 {omni_res.get('execution_status')}")
+        if (omni_res.get("execution_status") in {None, "DATA_UNAVAILABLE", "LEDGER_SAVE_FAILED"}
+                or omni_res.get("report_saved") is False):
+            log("twse", "再平衡未完成，請檢查資料覆蓋、模擬帳本與報告")
+            failure = 1
     except Exception as e:
         log("twse", f"全維情報大腦閉環異常: {e}")
 

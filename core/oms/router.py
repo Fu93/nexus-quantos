@@ -8,7 +8,7 @@ core/oms/router.py - 統一券商路由器 (Unified Broker Routing Layer)
 3. 一鍵在模擬與實盤之間平滑切換，並自動掛載 PreTradeRiskGate。
 """
 
-from copy import deepcopy
+from copy import copy, deepcopy
 from numbers import Real
 import uuid
 import time
@@ -210,6 +210,22 @@ class PaperBrokerClient(BaseBrokerClient):
         self.audit_journal = OMSEventJournal(
             persist_path=Path(journal_path) if journal_path else None
         )
+
+    def preview_account(self) -> "PaperBrokerClient":
+        """Fork balances and reservations for a dry run with a private, memory-only journal."""
+        from core.oms.event_log import OMSEventJournal
+
+        with self._lock:
+            preview = copy(self)
+            preview._lock = threading.RLock()
+            preview.paper_session = uuid.uuid4().hex
+            preview.positions = deepcopy(self.positions)
+            preview.orders = deepcopy(self.orders)
+            preview.risk_gate = deepcopy(self.risk_gate)
+            preview._request_keys = {}
+            preview._ticket_receipts = {}
+            preview.audit_journal = OMSEventJournal()
+            return preview
 
     def _log_audit_event(
         self,
