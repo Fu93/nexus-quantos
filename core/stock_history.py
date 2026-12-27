@@ -14,6 +14,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import sqlite3
 import tempfile
 import time
 import zlib
@@ -163,13 +164,59 @@ class _PendingReports:
                 logging.getLogger(__name__).warning("Retained checkpoint %s (%s)", path.name, type(exc).__name__)
 
 
-def _download(securities, periods, progress, pending):
+def _local_otc_days(database, codes, periods):
+    """Reuse a day in a screen only when every requested TPEx bar reconciles.
+
+    A sector import and the daily close refresh have already validated the
+    exchange reports. Read one consistent snapshot. Missing receipts, older
+    schemas, changed prices, and partial batches require a fresh daily report.
+    """
+    from core.db_helper import db_session
+    from core.sector_sessions import receipts
+
+    if not codes or not database:
+        return {}
+    path = Path(database)
+    if not path.is_file() or path.is_symlink():
+        return {}
+    days = sorted((day for sessions in periods.values() for day in sessions), reverse=True)
+    result = {}
+    try:
+        with db_session(str(path), readonly=True) as db:
+            db.execute("BEGIN")
+            fields = {r[1] for r in db.execute("PRAGMA table_info(daily_quote_details)")}
+            if not {"open", "high", "low"} <= fields:
+                return {}
+            complete = receipts(db, days)
+            if not complete:
+                return {}
+            for code in codes:
+                for day, *bar in db.execute("""
+                    SELECT q.date, q.open, q.high, q.low, q.close, q.volume
+                      FROM daily_quotes q
+                      JOIN daily_quote_sessions s ON q.date=s.date
+                      JOIN daily_quote_details d ON d.date=q.date AND d.code=q.code
+                     WHERE q.code=? AND q.date BETWEEN ? AND ?
+                       AND d.board='.TWO' AND d.observed_at=s.observed_at
+                       AND q.open=d.open AND q.high=d.high AND q.low=d.low
+                       AND q.close=d.close AND q.volume=d.volume
+                """, (code, days[-1], days[0])):
+                    if day in complete and _valid_bar(bar) and bar[-1] < 2**53:
+                        result.setdefault(day, {})[code] = (*bar[:4], int(bar[-1]))
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        logging.getLogger(__name__).warning("Cannot verify local TPEx reports (%s)", type(exc).__name__)
+        return {}
+    return {d: bars for d, bars in result.items() if len(bars) == len(codes)}
+
+
+def _download(securities, periods, progress, pending, *, screen_database=None):
     from core.market_data_sync import _TPEX_URLS, _http_json
 
     reports = {sym: {} for sym in securities}
     otc = [key for key, sec in securities.items() if sec.board == ".TWO"]
     listed = [key for key, sec in securities.items() if sec.board == ".TW"]
     count = len(listed) * len(periods) + (sum(map(len, periods.values())) if otc else 0)
+    local = _local_otc_days(screen_database, otc, periods)
     done = 0
 
     requested = False
@@ -217,6 +264,13 @@ def _download(securities, periods, progress, pending):
                 reports[code][d] = (*map(float, ohlc), shares)
         if otc:
             for d in reversed(days):
+                if d in local:
+                    done += 1
+                    if progress:
+                        progress(done, count, f"TPEx {d} · 已核對本機兩市場日報")
+                    for code in otc:
+                        reports[code][d] = local[d][code]
+                    continue
                 url = f"{_TPEX_URLS['quotes']}?response=json&date={d.replace('-', '/')}"
                 quotes = get(f"TPEx {d}", url, lambda doc, day=d: parse_tpex(doc, day), tpex=True)
                 for code in otc:
@@ -269,7 +323,7 @@ def _payload(sec, previous, incoming):
     return payload
 
 
-def update(codes, through=None, *, months=3, progress=None):
+def update(codes, through=None, *, months=3, progress=None, screen_database=None):
     """Validate the entire request first. Replace each individual file atomically."""
     from core.data_router import DataRouter, _DEFAULT_PROD_CACHE_DIR, _offline, _running_under_test
     from core.market_data_sync import TW_CACHE_DIR, _atomic_write_json
@@ -287,7 +341,7 @@ def update(codes, through=None, *, months=3, progress=None):
     for key, sec in securities.items():
         _existing(paths[key], sec)
     pending = _PendingReports(root)
-    incoming = _download(securities, periods, progress, pending)
+    incoming = _download(securities, periods, progress, pending, screen_database=screen_database)
     results = []
     with DataRouter._cache_lock:
         payloads = {

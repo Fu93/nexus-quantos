@@ -179,7 +179,7 @@ def prepare(codes, output=print):
         incomplete("當日法規清單", "regulatory")
     output("[6/6] 指定普通股最近五個月的未調整行情")
     try:
-        stock_history.update(",".join(selected), day, months=5,
+        stock_history.update(",".join(selected), day, months=5, screen_database=service.db_path,
                              progress=lambda n, count, label: output(f"  [{n}/{count}] {label}"))
     except (ValueError, OSError, RuntimeError) as exc:
         output(f"單獨接續個股日線可用 quantos sync --type history --codes {','.join(selected)} --months 5")

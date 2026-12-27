@@ -227,11 +227,22 @@ def publish(path, day, listed, otc, *, index_close=None):
         db.execute("""CREATE TABLE IF NOT EXISTS daily_quote_details (
             date TEXT NOT NULL, code TEXT NOT NULL, board TEXT NOT NULL, name TEXT NOT NULL,
             amount INTEGER NOT NULL, close REAL NOT NULL, volume INTEGER NOT NULL,
-            observed_at TEXT NOT NULL, PRIMARY KEY(date,code))""")
+            observed_at TEXT NOT NULL, open REAL, high REAL, low REAL, PRIMARY KEY(date,code))""")
+        # Legacy receipts certify close and shares alone. Leave old range
+        # fields null until that session is imported from both exchanges.
+        columns = {row[1] for row in db.execute("PRAGMA table_info(daily_quote_details)")}
+        if "open" not in columns:
+            db.execute("ALTER TABLE daily_quote_details ADD COLUMN open REAL")
+        if "high" not in columns:
+            db.execute("ALTER TABLE daily_quote_details ADD COLUMN high REAL")
+        if "low" not in columns:
+            db.execute("ALTER TABLE daily_quote_details ADD COLUMN low REAL")
         db.execute("DELETE FROM daily_quote_details WHERE date=?", (day,))
         db.executemany(
-            "INSERT INTO daily_quote_details VALUES (?,?,?,?,?,?,?,?)",
-            ((day, code, q["board"], q["name"], q["amount"], q["c"], q["v"], observed)
+            """INSERT INTO daily_quote_details
+               (date, code, board, name, amount, close, volume, observed_at, open, high, low)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+            ((day, code, q["board"], q["name"], q["amount"], q["c"], q["v"], observed, q["o"], q["h"], q["l"])
              for code, q in merged.items() if "amount" in q),
         )
     return merged

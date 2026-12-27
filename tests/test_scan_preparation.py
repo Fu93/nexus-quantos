@@ -127,12 +127,13 @@ def service(ready, monkeypatch):
         calls.append(day)
         return dict(valid, trade_date=day)
 
-    def stocks(code, day, months, progress):
+    def stocks(code, day, months, progress, screen_database):
+        assert screen_database == ready.database
         progress(1, 1, "stock")
         calls.append((code, day, months))
 
     service = SimpleNamespace(
-        calls=calls, sync_daily_quotes=quotes, sync_institutional_chips=flows,
+        calls=calls, db_path=ready.database, sync_daily_quotes=quotes, sync_institutional_chips=flows,
         sync_official_eps=lambda: dict(valid, latest_period="2026Q3"),
         sync_revenue_history=lambda day, months, **kw: dict(valid, latest_ym="2026-11") if (
             day == DAY and months == 3 and kw.get("progress")) else pytest.fail("incorrect history request"),

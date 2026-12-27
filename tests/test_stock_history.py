@@ -295,3 +295,65 @@ def test_local_names_do_not_hide_verified_types_or_override_conflicting_boards(t
     for code in ("8299", "00687C"):
         with pytest.raises(ValueError):
             stocks.resolve_codes(code)
+
+
+def market_workspace(folder, *, legacy=False):
+    from core.db_helper import db_session
+
+    database = folder / "institutional.db"
+    with db_session(database) as db:
+        db.execute("""CREATE TABLE daily_quotes(
+            code TEXT, date TEXT, open REAL, high REAL, low REAL, close REAL, volume INTEGER, PRIMARY KEY(code,date)
+        )""")
+        if legacy:
+            db.execute("""CREATE TABLE daily_quote_details (
+                date TEXT, code TEXT, board TEXT, name TEXT, amount INTEGER, close REAL, volume INTEGER,
+                observed_at TEXT, PRIMARY KEY(date,code))""")
+    for day in ("2026-12-01", END):
+        exchange_quotes.publish(database, day, {
+            "2330": dict(board=".TW", name="台積電", amount=50000, o=500, h=500, l=500, c=500, v=100),
+        }, exchange_quotes.parse_tpex(otc(day), day, details=True))
+    return database
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_screen_can_reuse_certified_otc_bars_but_explicit_history_still_refreshes(transport, tmp_path, legacy):
+    db = market_workspace(tmp_path, legacy=legacy)
+    steps = []
+    rows = stocks.update("6488,8299", END, months=1, progress=lambda *a: steps.append(a), screen_database=db)
+    assert not transport and [(s[0], s[1]) for s in steps] == [(1, 2), (2, 2)]
+    assert all("已核對本機兩市場日報" in s[-1] for s in steps)
+    assert rows[0]["last_shares"] == 3079434 and rows[1]["last_shares"] == 1001
+    assert stocks.update("6488,8299", END, months=1) == rows
+    assert len(transport) == 2
+
+
+@pytest.mark.parametrize("change", [
+    "UPDATE daily_quotes SET open=530 WHERE code='6488' AND date=?",
+    "UPDATE daily_quote_details SET high=550 WHERE code='6488' AND date=?",
+    "UPDATE daily_quote_details SET low=NULL WHERE code='6488' AND date=?",
+    "UPDATE daily_quotes SET volume=3079 WHERE code='8299' AND date=?",
+    "UPDATE daily_quote_details SET observed_at='stale' WHERE code='2330' AND date=?",
+    "UPDATE daily_quote_details SET board='.TW' WHERE code='6488' AND date=?",
+    "UPDATE daily_quote_sessions SET volume_unit='lots' WHERE date=?",
+    "DELETE FROM daily_quotes WHERE code='2330' AND date=?",
+])
+def test_mismatched_otc_day_refreshes_the_entire_session(transport, tmp_path, change):
+    from core.db_helper import db_session
+
+    db = market_workspace(tmp_path)
+    with db_session(db) as connection:
+        connection.execute(change, (END,))
+    steps = []
+    rows = stocks.update("6488,8299", END, months=1, screen_database=db, progress=lambda *a: steps.append(a))
+    assert len(transport) == 1 and "2026/12/02" in transport[0]
+    assert "本機" not in steps[0][-1] and "本機" in steps[1][-1]
+    assert rows[0]["last_shares"] == 3079434
+    assert json.loads((tmp_path / "6488_TWO.json").read_text())["o"][-1] == 538
+
+
+def test_screen_never_uses_a_corrupt_or_unverified_market_database(transport, tmp_path):
+    path = tmp_path / "old.db"
+    path.write_text("bad")
+    recent = stocks.update("6488", END, months=1, screen_database=path)
+    assert recent[0]["last_shares"] == 3079434 and len(transport) == 2 and path.read_text() == "bad"

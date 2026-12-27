@@ -64,6 +64,8 @@ quantos scan --check --codes 2317
 
 Only the first command goes online. It requests the latest completed session, five calendar months of TAIEX and share prices, cumulative EPS, three months of revenue, five sessions of institutional trades and both exchanges’ attention and disposition notices. Run after 14:30 Taipei time and allow several minutes for OTC stocks. Exchanges can publish individual reports later. Each verified source is saved independently. If a step fails, use the printed retry command, then repeat `--check`. Neither command replaces the saved list.
 
+When `screen` needs TPEx prices it checks any paired exchange reports already imported for those dates. It reuses a session only if the venue, share units, row counts and all five price and volume fields match for every requested OTC stock. Older reports that certify only the close and volume require a new download. Run `quantos sync --type history --codes 6488 --months 5` separately to refresh the stock history directly from the exchange.
+
 **Read the checklist** on the Overview page under **Check data before screening** or in the shell. Both show the same nine checks.
 
 | Group | What is verified | Meaning of a gap |
