@@ -8,7 +8,7 @@ from typing import List, Dict, Any, Optional
 
 logger = logging.getLogger(__name__)
 
-from taiwan_strategy.db.store import get_connection, insert_trade_record, update_trade_exit
+from taiwan_strategy.db.store import append_trade, get_connection, update_trade_exit
 from taiwan_strategy.config import get_settings
 from taiwan_strategy.config.regime_params import REGIME_BASE
 from taiwan_strategy.config.feature_flags import FEATURE_FLAGS
@@ -18,7 +18,7 @@ from core.trading_constants import (
     STATUTORY_COMMISSION_RATE,
     SWING_TAX_RATE,
     DEFAULT_BROKER_DISCOUNT,
-    BROKER_MIN_COMMISSION_TWD,
+    MAX_SINGLE_POSITION_PCT,
     sell_tax_rate,
     commission_rate,
 )
@@ -73,40 +73,24 @@ def _finite_non_negative(value: Any) -> Optional[float]:
 #   非法價比對 K 棒高低點, 等於模擬了一個現實中不存在的成交。
 #   方向感知: 停損向下吸附 (多頭 floor / 空頭 ceil), 停利向上吸附
 #   (多頭 ceil / 空頭 floor) —— 都採「不早於理論值」的保守取向。
-def _snap_stop(entry_price, direction, mult, atr):
+def _snap_stop(entry_price, direction, mult, atr, stock_id=""):
+    from core.tick_mesh import ceil_to_tick, floor_to_tick, tw_tick_flags
     raw = entry_price - direction * mult * atr
-    if raw <= 0:
-        return round(raw, 2)
-    try:
-        from core.tick_mesh import floor_to_tick, ceil_to_tick
-        return floor_to_tick(raw) if direction >= 1 else ceil_to_tick(raw)
-    except Exception:
-        return round(raw, 2)
+    adjust = floor_to_tick if direction > 0 else ceil_to_tick
+    return adjust(raw, **tw_tick_flags(stock_id)) if raw > 0 else raw
 
 
-def _snap_tp(entry_price, direction, mult, atr):
+def _snap_tp(entry_price, direction, mult, atr, stock_id=""):
+    from core.tick_mesh import ceil_to_tick, floor_to_tick, tw_tick_flags
     raw = entry_price + direction * mult * atr
-    if raw <= 0:
-        return round(raw, 2)
-    try:
-        from core.tick_mesh import ceil_to_tick, floor_to_tick
-        return ceil_to_tick(raw) if direction >= 1 else floor_to_tick(raw)
-    except Exception:
-        return round(raw, 2)
+    adjust = ceil_to_tick if direction > 0 else floor_to_tick
+    return adjust(raw, **tw_tick_flags(stock_id)) if raw > 0 else raw
 
 
-def _snap_price(price, direction):
-    """把單一價格吸附到法定跳動檔位 (進場價/保本價用)。
-
-    方向: 買進向上取 (ceil, 不低估買入成本), 空頭向下取 (floor)。
-    """
-    if price <= 0:
-        return round(price, 2)
-    try:
-        from core.tick_mesh import ceil_to_tick, floor_to_tick
-        return ceil_to_tick(price) if direction >= 1 else floor_to_tick(price)
-    except Exception:
-        return round(price, 2)
+def _snap_price(price, direction, stock_id=""):
+    from core.tick_mesh import ceil_to_tick, floor_to_tick, tw_tick_flags
+    adjust = ceil_to_tick if direction > 0 else floor_to_tick
+    return adjust(price, **tw_tick_flags(stock_id)) if price > 0 else price
 
 
 def _resolve_stop_params(period: str, regime_at_entry: str, max_hold: int, direction: int = 1):
@@ -149,6 +133,10 @@ def _size_paper_position(
     stock_id: str,
     risk_pct: float = 0.005,
     is_short: bool = False,
+    max_position_pct: float = MAX_SINGLE_POSITION_PCT,
+    cash_limit: Optional[float] = None,
+    quantity_limit: Optional[int] = None,
+    slippage_per_share: float = 0.,
 ) -> tuple[int, float, str]:
     """0.5% 風險預算的部位規模，來回成本用帳本同一套模型內生化。
 
@@ -165,11 +153,23 @@ def _size_paper_position(
     from core.risk_budget import RiskBudgetEngine, PortfolioRiskBudgetGuard
     from taiwan_strategy.risk.portfolio_accounting import _calculate_trade_cost
 
+    if (not all(type(v) in (float, int) and math.isfinite(v) for v in (
+            account_equity, current_invested_capital, entry_price, stop_price, risk_pct, max_position_pct,
+            slippage_per_share))
+            or min(account_equity, entry_price, stop_price, risk_pct, max_position_pct) <= 0
+            or risk_pct > .01 or max_position_pct > MAX_SINGLE_POSITION_PCT
+            or current_invested_capital < 0 or slippage_per_share < 0
+            or (stop_price <= entry_price if is_short else stop_price >= entry_price)
+            or (quantity_limit is not None and (type(quantity_limit) is not int or quantity_limit < 1))
+            or (cash_limit is not None and _finite_positive(cash_limit) is None)):
+        return 0, 0., "INVALID_PAPER_BUDGET"
+
     pos = RiskBudgetEngine.calculate_position(
         capital=account_equity,
         entry_price=entry_price,
         stop_price=stop_price,
         risk_pct=risk_pct,
+        max_position_pct=max_position_pct,
         allow_odd_lot=(not is_short),
         include_friction=True,
         tax_rate=sell_tax_rate(code=stock_id),
@@ -189,7 +189,7 @@ def _size_paper_position(
         return 0, 0.0, exp.reason or "EXPOSURE_BLOCKED"
 
     def _risk_at_stop(shares: int) -> float:
-        stop_diff = abs(entry_price - stop_price)
+        stop_diff = abs(entry_price - stop_price) + slippage_per_share
         if is_short:
             return (
                 shares * stop_diff
@@ -202,24 +202,23 @@ def _size_paper_position(
             + _calculate_trade_cost(stock_id, stop_price, shares, is_sell=True)
         )
 
-    shares = (exp.adjusted_shares // 1000) * 1000 if is_short else exp.adjusted_shares
-    if shares <= 0:
-        return 0, 0.0, "ODD_LOT_SHORT_PROHIBITED"
+    # Search in legal trading units. Both the cash and stop cost functions
+    # are monotone, including when the minimum commission starts to bind.
+    unit = 1000 if is_short else 1
+    cap = exp.adjusted_shares if quantity_limit is None else min(exp.adjusted_shares, quantity_limit)
+    low, high = 0, int(cap) // unit
     budget = account_equity * risk_pct
-    if _risk_at_stop(shares) > budget:
-        per_share = (
-            abs(entry_price - stop_price)
-            + (entry_price * (commission_rate() + sell_tax_rate(code=stock_id)) + stop_price * commission_rate()
-               if is_short else
-               entry_price * commission_rate() + stop_price * (commission_rate() + sell_tax_rate(code=stock_id)))
-        )
-        shares = min(
-            exp.adjusted_shares,
-            int((budget - 2 * BROKER_MIN_COMMISSION_TWD) / per_share) if per_share > 0 else 0,
-        )
-    shares = int(shares)
-    if shares <= 0:
-        return 0, 0.0, "RISK_BUDGET_EXHAUSTED_BY_COSTS"
+    while low < high:
+        mid = (low + high + 1) // 2
+        shares = mid * unit
+        cost = shares * entry_price + _calculate_trade_cost(stock_id, entry_price, shares, is_sell=is_short)
+        if _risk_at_stop(shares) <= budget and (cash_limit is None or cost <= float(cash_limit)):
+            low = mid
+        else:
+            high = mid - 1
+    shares = low * unit
+    if not shares:
+        return 0, 0., "RISK_OR_CASH_BUDGET_EXHAUSTED_BY_COSTS"
     return shares, _risk_at_stop(shares), ""
 
 
@@ -251,6 +250,41 @@ def _resolve_signal_direction(sig) -> int:
             return 0.0
     return -1 if any(_v(period) < 0 for period in ("short", "mid", "long")) else 1
 
+def _paper_capacity(conn, session, *, exclude_id=None):
+    """Read one session's balance and all outstanding reservations together."""
+    from taiwan_strategy.risk.portfolio_accounting import _calculate_trade_cost
+
+    try:
+        balance = conn.execute("SELECT total_equity, cash FROM portfolio_equity WHERE date=?", (session,)).fetchone()
+        if not balance or _finite_positive(balance[0]) is None or _finite_non_negative(balance[1]) is None:
+            logger.warning("Paper sizing blocked: no valid balance for %s", session)
+            return None
+        equity, cash = map(float, balance)
+        positions = conn.execute(
+            """SELECT id, stock_id, position_value, entry_price, quantity, short, mid, long, date
+               FROM trade_records WHERE exit_price IS NULL""",
+        ).fetchall()
+    except sqlite3.OperationalError as exc:
+        if not any(text in str(exc).lower() for text in ("no such table", "no such column")):
+            raise
+        logger.error("Paper sizing blocked: incomplete account schema (%s)", exc)
+        return None
+    invested = 0.
+    for order, code, value, fill, quantity, short, mid, long, trade_day in positions:
+        if order == exclude_id:
+            continue
+        if type(value) not in (int, float) or _finite_positive(value) is None or not code:
+            logger.warning("Paper sizing blocked: invalid exposure at trade %s", order)
+            return None
+        invested += value
+        if fill is None or not trade_day or trade_day > session:
+            if not isinstance(quantity, int) or quantity < 1:
+                return None
+            selling = _resolve_signal_direction(dict(short=short, mid=mid, long=long)) < 0
+            cash -= value + _calculate_trade_cost(code, value / quantity, quantity, is_sell=selling)
+    return equity, invested, max(0., min(cash, equity - invested))
+
+
 def sync_signals_to_paper_trades(signals: List[Dict[str, Any]], as_of_date: str, regime: str = "sideway"):
     """
     將今日掃描產生的訊號轉換為虛擬訂單寫入 strategy.db
@@ -258,64 +292,29 @@ def sync_signals_to_paper_trades(signals: List[Dict[str, Any]], as_of_date: str,
     if not signals:
         return 0
 
-    # T+1 進場：訊號當日（T）不進場，改為下一個交易日（T+1）才以該日收盤價成交
-    try:
-        signal_date = datetime.strptime(as_of_date, "%Y-%m-%d").date()
-        entry_date = next_trading_day(signal_date).strftime("%Y-%m-%d")
-    except Exception:
-        entry_date = as_of_date
+    from core.trading_calendar import is_trading_day
+    from taiwan_strategy.risk.portfolio_accounting import _calculate_trade_cost
+
+    signal_date = datetime.strptime(as_of_date, "%Y-%m-%d").date()
+    if signal_date.isoformat() != as_of_date or not is_trading_day(signal_date):
+        raise ValueError("INVALID_SIGNAL_SESSION")
+    next_day = next_trading_day(signal_date)
+    if next_day <= signal_date or not is_trading_day(next_day):
+        raise ValueError("INVALID_ENTRY_SESSION")
+    entry_date = next_day.isoformat()
 
     inserted_count = 0
     with get_connection() as conn:
-        # 計算現有未平倉總持倉市值 (用於 50% 總曝險守衛)
-        try:
-            row_exp = conn.execute(
-                """SELECT SUM(position_value), COUNT(*),
-                          SUM(CASE WHEN position_value IS NULL
-                                        OR typeof(position_value) NOT IN ('integer', 'real')
-                                   THEN 1 ELSE 0 END)
-                   FROM trade_records WHERE exit_price IS NULL"""
-            ).fetchone()
-            row_equity = conn.execute(
-                "SELECT total_equity FROM portfolio_equity ORDER BY date DESC LIMIT 1"
-            ).fetchone()
-        except sqlite3.OperationalError as exc:
-            if "no such table" not in str(exc).lower():
-                raise
-            logger.error("Paper sizing blocked: required account/trade ledger table is missing: %s", exc)
+        conn.execute("BEGIN IMMEDIATE")
+        capacity = _paper_capacity(conn, as_of_date)
+        if capacity is None:
             return 0
-
-        # SQL SUM over zero open positions legitimately returns NULL (= 0 exposure).
-        open_count = int(row_exp[1]) if row_exp else 0
-        invalid_exposure_count = int(row_exp[2] or 0) if row_exp else 0
-        current_invested_capital = _finite_non_negative(
-            0.0 if open_count == 0 else row_exp[0]
-        )
-        if invalid_exposure_count > 0:
-            current_invested_capital = None
-        if current_invested_capital is None:
-            logger.error("Paper sizing blocked: open-position exposure ledger is invalid")
-            return 0
-
-        # 只允許由真實帳本取得帳戶權益；空表、非有限值或非正值均代表不可用，
-        # 不以固定初始資金冒充目前淨值，也不建立任何新部位。
-        account_equity = _finite_positive(row_equity[0] if row_equity else None)
-        if account_equity is None:
-            logger.warning(
-                "Paper sizing blocked: portfolio_equity has no finite positive account equity; "
-                "skipping %d candidate signals",
-                len(signals),
-            )
-            return 0
-
-        # 優先級排序：信心度最高、多頭/空頭分數最高的信號優先獲得風險預算配額
+        account_equity, current_invested_capital, available_cash = capacity
         sorted_signals = sorted(
-            signals,
-            key=lambda sw: (
-                float(sw.get("confidence_effective") or sw.get("confidence") or 0.0),
-                float(sw.get("fund_score") or 0.0)
-            ),
-            reverse=True
+            signals, key=lambda sw: (
+                _finite_non_negative(sw.get("confidence_effective", sw.get("confidence"))) or 0.,
+                _finite_non_negative(sw.get("fund_score")) or 0.,
+            ), reverse=True,
         )
 
         for sig_wrapper in sorted_signals:
@@ -323,10 +322,15 @@ def sync_signals_to_paper_trades(signals: List[Dict[str, Any]], as_of_date: str,
             # Only consider actionable signals
             # 2026-10-10 (bugfix): NULL 方向欄 `== 0` 為 False，會把無訊號列
             # 誤寫成交易。統一視 NULL 為 0。
-            if (sig.get("short", 0) or 0) == 0 and (sig.get("mid", 0) or 0) == 0 and (sig.get("long", 0) or 0) == 0:
+            if not isinstance(sig, dict):
+                continue
+            flags = [sig.get(key) for key in ("short", "mid", "long") if sig.get(key) is not None]
+            if any(type(v) not in (float, int) or not math.isfinite(v) for v in flags) or not any(flags):
                 continue
 
             stock_id = sig_wrapper.get("stock_id")
+            if not isinstance(stock_id, str) or not stock_id.strip() or stock_id != stock_id.strip():
+                continue
 
             # 規則一：若該股已有「未平倉」部位（含已進場持有中、或 T+1 待進場），
             # 不再重複進場，避免同一檔股票逐日累積多筆部位（2332 曾累積 7 筆）。
@@ -358,6 +362,9 @@ def sync_signals_to_paper_trades(signals: List[Dict[str, Any]], as_of_date: str,
             atr_percentile = sig.get("atr_percentile")
             vol_offset = 0.0
             if atr_percentile is not None:
+                if _finite_non_negative(atr_percentile) is None or float(atr_percentile) > 100:
+                    continue
+                atr_percentile = float(atr_percentile)
                 if atr_percentile > 80: vol_offset = -0.5
                 elif atr_percentile < 20: vol_offset = 0.5
             final_stop_mult = round(base_stop_mult + vol_offset, 2)
@@ -383,7 +390,7 @@ def sync_signals_to_paper_trades(signals: List[Dict[str, Any]], as_of_date: str,
             if not math.isfinite(stop_dist) or stop_dist <= 0.0:
                 logger.warning("Paper sizing skipped %s: invalid stop distance %r", stock_id, stop_dist)
                 continue
-            st_p = ref_p - stop_dist if dirn >= 1 else ref_p + stop_dist
+            st_p = _snap_stop(ref_p, dirn, final_stop_mult, atr_v, stock_id)
             if not math.isfinite(st_p) or st_p <= 0.0 or math.isclose(st_p, ref_p):
                 logger.warning("Paper sizing skipped %s: invalid stop price %r", stock_id, st_p)
                 continue
@@ -397,6 +404,7 @@ def sync_signals_to_paper_trades(signals: List[Dict[str, Any]], as_of_date: str,
                 stop_price=st_p,
                 stock_id=stock_id,
                 risk_pct=0.005,
+                cash_limit=available_cash,
                 is_short=(dirn < 0),
             )
             if calc_shares <= 0:
@@ -412,9 +420,9 @@ def sync_signals_to_paper_trades(signals: List[Dict[str, Any]], as_of_date: str,
                 "stock_id": stock_id,
                 "name": sig_wrapper.get("stock_name", ""),
                 "industry": sig_wrapper.get("industry", ""),
-                "fund_score": sig_wrapper.get("fund_score", 0.0),
-                "confidence": sig_wrapper.get("confidence", 0.0),
-                "confidence_effective": sig_wrapper.get("confidence_effective", 0.0),
+                "fund_score": sig_wrapper.get("fund_score"),
+                "confidence": sig_wrapper.get("confidence"),
+                "confidence_effective": sig_wrapper.get("confidence_effective"),
                 "short": sig.get("short", 0),
                 "mid": sig.get("mid", 0),
                 "long": sig.get("long", 0),
@@ -433,11 +441,12 @@ def sync_signals_to_paper_trades(signals: List[Dict[str, Any]], as_of_date: str,
                 "exit_price": None,
                 "pnl_pct": None,
                 "exit_reason": None,
-                "lgbm_conf": sig_wrapper.get("lgbm_confidence", 0.0),
-                "xgb_conf": sig_wrapper.get("xgb_confidence", 0.0),
-                "lz_pred": sig_wrapper.get("lz_prediction", 0.0),
+                "lgbm_conf": sig_wrapper.get("lgbm_confidence"),
+                "xgb_conf": sig_wrapper.get("xgb_confidence"),
+                "lz_pred": sig_wrapper.get("lz_prediction"),
             }
-            insert_trade_record(record_data)
+            append_trade(conn, record_data)
+            available_cash -= calc_pos_val + _calculate_trade_cost(stock_id, ref_p, calc_shares, is_sell=dirn < 0)
             current_invested_capital += calc_pos_val
             inserted_count += 1
 
@@ -668,34 +677,73 @@ def _simulate_atr_exit_v5(stock_id, entry_date, entry_price, direction, atr_at_e
     return round(float(last["close"]), 2), last["date_str"][:10], "時間出場(未達TP1)"
 
 
+def _observed_open(stock_id, date, prices):
+    """Exactly one observed opening print for the requested stock and session."""
+    from core.tick_mesh import is_valid_tick_price, tw_tick_flags
+
+    if prices is None or prices.empty or not {"date", "open"} <= set(prices.columns):
+        return None
+    days = pd.to_datetime(prices["date"], errors="coerce").dt.strftime("%Y-%m-%d")
+    found = prices.loc[days == date]
+    if len(found) != 1:
+        return None
+    row = found.iloc[0]
+    if "stock_id" in found.columns and str(row["stock_id"]) != str(stock_id):
+        return None
+    value = _finite_positive(row["open"])
+    if value is None or not is_valid_tick_price(value, **tw_tick_flags(stock_id)):
+        return None
+    for col in ("volume", "Trading_Volume"):
+        if col in row and pd.notna(row[col]):
+            if _finite_positive(row[col]) is None:
+                return None
+            break
+    return value
+
+
 def _fill_t1_entry_prices(conn, as_of_date: str):
-    """補上 T+1 進場價：掃描所有 entry_date == as_of_date 且尚未進場（entry_price 為空）的訂單，
-    以該股票在 as_of_date 的收盤價作為進場價。此為 T+1 進場的關鍵一步。"""
-    import sqlite3
+    """Retry missing history on later runs but never move the intended entry date."""
+    from core.trading_calendar import is_trading_day, previous_trading_day
+
     pending = conn.execute(
-        "SELECT * FROM trade_records WHERE date = ? AND entry_price IS NULL",
-        (as_of_date,)
+        """SELECT * FROM trade_records WHERE date <= ? AND entry_price IS NULL
+           AND exit_price IS NULL ORDER BY date, id""", (as_of_date,),
     ).fetchall()
     filled = 0
     for row in pending:
         stock_id = row["stock_id"]
-        df_price = get_price_cached(stock_id, offline=True)
-        if df_price is None or df_price.empty:
+        try:
+            entry_day = datetime.strptime(row["date"], "%Y-%m-%d").date()
+        except (ValueError, TypeError):
             continue
-        # 依 T+1 開盤價進場 (T1_open)，若無 open 則回退至 close，並吸附檔位
-        entry_row = df_price[df_price["date"].astype(str).str.startswith(as_of_date)]
-        if entry_row.empty:
+        if not is_trading_day(entry_day):
             continue
-        open_val = entry_row.iloc[-1].get("open")
-        raw_price = float(open_val if pd.notna(open_val) and float(open_val) > 0 else entry_row.iloc[-1]["close"])
-        entry_price = _snap_price(raw_price, _resolve_signal_direction(row))
-        conn.execute(
-            "UPDATE trade_records SET entry_price = ? WHERE id = ?",
-            (entry_price, row["id"])
+        opening = _observed_open(stock_id, row["date"], get_price_cached(stock_id, offline=True))
+        if opening is None:
+            logger.warning("T+1 open unavailable for %s on %s", stock_id, row["date"])
+            continue
+        required = {"quantity", "atr_at_entry", "stop_multiplier", "position_value", "risk_budget"}
+        if not required <= set(row.keys()) or not all(_finite_positive(row[k]) for k in required):
+            continue
+        capacity = _paper_capacity(conn, previous_trading_day(entry_day).isoformat(), exclude_id=row["id"])
+        if not capacity:
+            continue
+        equity, invested, cash = capacity
+        direction = _resolve_signal_direction(row)
+        stop = _snap_stop(opening, direction, row["stop_multiplier"], row["atr_at_entry"], stock_id)
+        shares, amount, _ = _size_paper_position(
+            account_equity=equity, current_invested_capital=invested, cash_limit=cash,
+            stock_id=stock_id, entry_price=opening, stop_price=stop, is_short=direction < 0,
+            quantity_limit=row["quantity"],
         )
-        filled += 1
-    if filled:
-        conn.commit()
+        if not shares:
+            continue
+        cursor = conn.execute(
+            """UPDATE trade_records SET entry_price=?, quantity=?, position_value=?, risk_budget=?
+               WHERE id=? AND entry_price IS NULL AND exit_price IS NULL""",
+            (opening, shares, round(opening * shares, 2), round(amount, 2), row["id"]),
+        )
+        filled += cursor.rowcount
     return filled
 
 
@@ -704,7 +752,7 @@ def update_paper_trade_exits(as_of_date: str = None):
     掃描所有未出場的虛擬訂單，檢查是否觸發停利/停損。
 
     流程：
-    1. 先補上 T+1 進場價（entry_date == as_of_date 的訂單，以當日收盤價成交）
+    1. 從指定交易日的實際開盤價補上 T+1 成交，缺開盤價保留待查
     2. 再掃描所有 exit_price 為空的訂單，模擬停利/停損出場
     """
     import sqlite3
@@ -723,6 +771,7 @@ def update_paper_trade_exits(as_of_date: str = None):
 
     with get_connection() as conn:
         conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
         # Step 1: 補上今日(T+1)該進場訂單的進場價
         _fill_t1_entry_prices(conn, as_of_date)
 

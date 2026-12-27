@@ -219,3 +219,8 @@ The sector view still covers 1,940 of 1,990 classified members in 34 industries.
 - The [TW scan handoff](../tests/test_scan_handoff.py) requires explicit permission for the latest closed session, a matching code and venue, legal ticks, a measured ATR, net reward/risk of at least 1.5 at the upper limit and compliance with both exposure and risk caps. Repeat arbitration and apply the two-per-sector cap before publication. An unavailable guard cannot authorize a new position.
 - Preserve the observation date separately from the Taipei write time. Record each approved symbol at most once per session and regime. Carry the same closing price and approved levels to forward tracking. A failed analysis must never supply a successful scan receipt.
 - Derive the index regime and five-session relative return from one reference series. Require identical trading days, sufficiently long daily and weekly samples, and a published accounting score. Preserve observed zeroes. [Change or withhold a bar](../tests/test_scan_inputs.py) to check that incomplete inputs cannot produce a candidate.
+
+### Scheduled paper account
+
+- [Reservation and fill tests](../tests/test_paper_open_evidence.py) use private SQLite files. Initialization must preserve conflicting fills for reconciliation. Reserve all signals in one transaction against the exact closing balance, including pending reservations. Risk includes fees on both sides and sell tax. Maintain cash, exposure, position and legal lot limits together.
+- Only one observed open on the intended next trading day can fill a pending order. Do not infer a missing open from a close or a later session. Recheck the reserved quantity at that price and never raise it. Missing account evidence blocks sizing.

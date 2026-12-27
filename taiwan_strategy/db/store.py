@@ -6,6 +6,7 @@
 """
 
 import os
+import sqlite3
 import pandas as pd
 from contextlib import contextmanager
 from pathlib import Path
@@ -56,6 +57,7 @@ def init_database(db_file=None):
         conn.execute("PRAGMA synchronous=NORMAL")
         _migrate_factor_snapshot_columns(conn)
         _migrate_trade_records_open_unique(conn)
+        _migrate_trade_records_columns(conn)
 
 
 def _ensure_table(conn, table_name):
@@ -129,29 +131,15 @@ _TRADE_OPEN_UNIQUE_INDEX = (
 
 
 def _migrate_trade_records_open_unique(conn):
-    """清理同股多筆未平倉（保留最早 id）並建立 partial unique index。
+    """Require unique open positions without rewriting historical evidence.
 
-    背景：trade_records 曾累積同股多筆未平倉（如 2332），已由紙上交易「無重入規則」
-    sync_signals_to_paper_trades 與手動整理解決；此處是本機 DB 層的「最後防線」，
-    確保任何同步路徑都無法再對同一檔股票建立第二筆未平倉部位。
+    Two rows can represent separate fills. Picking the earliest and deleting
+    the remainder loses exposure and fees. Stop for reconciliation instead.
     """
     try:
-        # 先清掉既有的重複未平倉（每檔僅保留 id 最小者），避免建立索引時失敗
-        conn.execute(
-            """
-            DELETE FROM trade_records
-            WHERE exit_price IS NULL
-              AND id NOT IN (
-                SELECT MIN(id) FROM trade_records
-                WHERE exit_price IS NULL
-                GROUP BY stock_id
-              )
-            """
-        )
         conn.execute(_TRADE_OPEN_UNIQUE_INDEX)
-    except Exception:
-        # trade_records 可能尚未建立或非 SQLite 場景，保持既有容忍策略
-        pass
+    except sqlite3.IntegrityError as exc:
+        raise sqlite3.IntegrityError("DUPLICATE_OPEN_POSITIONS • 請先核對重複未平倉紀錄，原始資料已保留") from exc
 
 
 def upsert_dataframe(df: pd.DataFrame, table_name: str, key_columns: List[str],
@@ -266,17 +254,24 @@ def insert_pipeline_run(run_data: Dict[str, Any], db_file=None):
             values
         )
 
+def append_trade(conn, record_data: Dict[str, Any]) -> int:
+    """Insert within the transaction that checked buying power."""
+    fields = {r[1] for r in conn.execute("PRAGMA table_info(trade_records)")}
+    if not record_data or not set(record_data) <= fields:
+        raise ValueError("Unknown or missing paper trade fields")
+    cols = ", ".join(record_data)
+    placeholders = ", ".join("?" for _ in record_data)
+    cursor = conn.execute(
+        f"INSERT INTO trade_records ({cols}) VALUES ({placeholders})", tuple(record_data.values()),
+    )
+    return cursor.lastrowid
+
+
 def insert_trade_record(record_data: Dict[str, Any], db_file=None):
-    """插入單筆虛擬訂單到 trade_records"""
     with get_connection(db_file) as conn:
         _ensure_table(conn, "trade_records")
-        cols = ", ".join(record_data.keys())
-        placeholders = ", ".join("?" for _ in record_data)
-        values = tuple(record_data.values())
-        conn.execute(
-            f"INSERT INTO trade_records ({cols}) VALUES ({placeholders})",
-            values
-        )
+        return append_trade(conn, record_data)
+
 
 def update_trade_exit(trade_id: int, exit_price: float, exit_date: str, pnl_pct: float, reason: str, db_file=None):
     """更新單筆訂單的出場紀錄"""
