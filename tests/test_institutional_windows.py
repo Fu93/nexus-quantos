@@ -214,3 +214,33 @@ def test_legacy_archive_read_error_is_exposed_unless_primary_rows_are_available(
     assert not manager.get_stock_institutional("2330")["data_ok"]
     insert(manager.db_path, DAYS)
     assert manager.get_stock_institutional("6488")["total_5d_lots"] == 0.010
+
+
+def test_market_window_uses_identical_reconciliation_and_dates(store):
+    manager, archive = store
+    main = manager.db_path
+    insert(archive, DAYS[:4])
+    insert(main, DAYS[3:6])
+    insert(main, DAYS[6:], foreign=9000000)
+    insert(archive, DAYS[1:6], "2330", foreign=0, trust=0, dealer=0)
+    insert(main, DAYS[:5], "9999")  # complete but stale
+    insert(main, DAYS[2:6], "8888")  # partial
+    insert(main, DAYS[1:6], "5555")
+    insert(archive, DAYS[1:2], "5555", trust=1)  # disagreeing sources
+    assert flows.five_day_totals(main, DAYS[5]) == {"6488": 0.010, "2330": 0.0}
+    assert flows.five_day_totals(main, DAYS[-1]) == {
+        "6488": flows.net_lots(flows.history(main, "6488"), "total", 5),
+    }
+    with pytest.raises(flows.InstitutionalDataError):
+        flows.five_day_totals(main, "2026-12-20")
+
+
+def test_market_window_never_restores_a_superseded_flow(store):
+    manager, archive = store
+    main = manager.db_path
+    insert(archive, DAYS[:5], "2330")
+    insert(main, DAYS[:5])
+    with db_session(main) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS institutional_coverage(trade_date TEXT, fetched_at TEXT)")
+        db.execute("INSERT INTO institutional_coverage(trade_date,fetched_at) VALUES(?,?)", (DAYS[2], "other"))
+    assert flows.five_day_totals(main, DAYS[4]) == {}

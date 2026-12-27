@@ -201,7 +201,7 @@ class FlowDay:
     source: str
 
 
-def _read_rows(path, code, cutoff, limit):
+def _read_rows(path, code, cutoff, limit, *, start=None):
     """Only the published receipt can authorize the current version of a replaced day."""
     if not path.is_file():
         return [], {}
@@ -212,11 +212,16 @@ def _read_rows(path, code, cutoff, limit):
             return [], {}
         optional = ", ".join(name if name in columns else "NULL"
                              for name in ("dealer_prop_net", "dealer_hedge_net", "fetched_at"))
-        rows = db.execute(f"""
-            SELECT trade_date, foreign_net, trust_net, dealer_net, total_net, {optional}
-              FROM institutional_daily WHERE code=? AND trade_date<=?
-             ORDER BY trade_date DESC LIMIT ?
-        """, (code, cutoff, limit)).fetchall()
+        fields = f"trade_date, foreign_net, trust_net, dealer_net, total_net, {optional}"
+        if start is None:
+            rows = db.execute(f"""
+                SELECT {fields} FROM institutional_daily WHERE code=? AND trade_date<=?
+                 ORDER BY trade_date DESC LIMIT ?
+            """, (code, cutoff, limit)).fetchall()
+        else:
+            rows = db.execute(f"""
+                SELECT code, {fields} FROM institutional_daily WHERE trade_date BETWEEN ? AND ?
+            """, (start, cutoff)).fetchall()
         receipts = {}
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='institutional_coverage'").fetchone():
             receipts = dict(db.execute("""
@@ -268,6 +273,10 @@ def history(db_path, symbol, *, as_of_date=None, limit=60):
         except (sqlite3.Error, OSError):
             if not rows:
                 raise
+    return _reconcile(rows, legacy, receipts, limit)
+
+
+def _reconcile(rows, legacy, receipts, limit):
     by_date = {}
     for row in rows:
         day = row[0]
@@ -276,10 +285,14 @@ def history(db_path, symbol, *, as_of_date=None, limit=60):
         if day in receipts and row[-1] != receipts[day]:
             continue  # A superseded security left behind by a later full publication.
         by_date[day] = (row, "PAIRED" if day in receipts else "INSTITUTIONAL")
+    seen = set()
     for row in legacy:
         day = row[0]
         if day in receipts:
             continue
+        if day in seen:
+            raise InstitutionalDataError("Duplicate legacy investor report")
+        seen.add(day)
         if day in by_date:
             if by_date[day][0][1:5] != row[1:5]:
                 raise InstitutionalDataError(f"Conflicting legacy flows on {day}")
@@ -315,3 +328,44 @@ def signed_streak(series, category):
             break
         streak += 1 if net > 0 else -1
     return streak
+
+
+def five_day_totals(db_path, as_of_date):
+    """Signed lots, exactly five trading sessions, using two bulk database reads.
+
+    Missing stocks stay absent. Use the same checks, receipts and source
+    precedence as individual history reads, even for a corrected publication.
+    """
+    from collections import defaultdict
+
+    path = Path(db_path)
+    cutoff = reporting_day(as_of_date)
+    if cutoff > report_date(path.parent, cutoff):
+        raise InstitutionalDataError("Report is outside the frozen snapshot")
+    first = date.fromisoformat(cutoff)
+    for _ in range(4):
+        first = previous_trading_day(first)
+
+    def bulk(source):
+        rows, receipts = _read_rows(source, None, cutoff, 5, start=first.isoformat())
+        by_code = defaultdict(list)
+        for code, *row in rows:
+            by_code[code].append(row)
+        return by_code, receipts
+
+    primary, receipts = bulk(path)
+    try:
+        legacy, _ = bulk(path.with_name("market_data.db"))
+    except (sqlite3.Error, OSError):
+        if not primary:
+            raise
+        legacy = defaultdict(list)
+    result = {}
+    for code in primary.keys() | legacy.keys():
+        try:
+            window = _reconcile(primary[code], legacy[code], receipts, 5)
+        except (ValueError, TypeError):
+            continue
+        if len(window) == 5 and window[0].day == cutoff:
+            result[code] = net_lots(window, "total", 5)
+    return result
