@@ -2,12 +2,12 @@
 """
 core/macd_strategy_engine.py
 ================================================================================
-量化級 MACD 技術分析與交易策略引擎 (依據《MACD 技術分析與交易策略規格》全規格實作)
+MACD 技術分析、候選訊號與台股現貨模擬
 
 核心設計原則與不變量 (Quant Invariants):
 1. 嚴禁未來函數 (No Lookahead Bias):
    - 擺動低點 (Swing Pivot Low) 延遲 k 根因果確認 (Causal Window)，回測在 t+k 根後方可標記。
-   - 訊號於 t 根收盤後成立，回測/實盤預設於 t+1 根開盤價加滑價成交 (Next-Bar Open Execution)。
+   - 進場訊號於 t 根收盤後確認，模擬委託只能在 t+1 根開盤時成交。
 2. 關鍵 K 線機制 (Key Bar Confirmation & Invalidation):
    - 候選訊號形成當根 K 線之 High/Low 設為 key_high / key_low。
    - 收盤確認突破 key_high 始得進場；收盤跌破 key_low 或超過 5 根 (max_signal_bars) 未突破即刻作廢。
@@ -19,13 +19,13 @@ core/macd_strategy_engine.py
    - 策略 C: MACD 因果底背離 (MACD Divergence v1)
    - 策略 D: MACD + KD 反彈 (MACD KD Reversal v1)
    - 策略 E: MACD + 布林通道順勢突破 (MACD Bollinger Pullback v1)
-5. 機構級風控與部位管理 (Risk Management):
-   - 單筆風險預算 0.25% ~ 1.0% (預設 0.5%)，依 ATR(14) 動態計算部位大小。
-   - 跳空開盤價真實結算 (跳空低於停損價時以實際開盤價加滑價結算，嚴禁無償停損)。
-   - 總曝險限制 (預設 <= 50%)，台股支援盤中零股 (精確至 1 股)。
-6. 事件驅動回測器與基準對照:
-   - 完整計算 23 項指標 (期望值、最大回撤、最長連敗等)。
-   - 必須對比 4 大基準: Buy & Hold、EMA50 均線策略、簡單 MACD 交叉、完整本策略。
+5. 台股現貨部位與成本
+   - 每筆預設風險預算為淨值的 0.5%，另套用單一標的上限。整數股數不足一股就放棄。
+   - 買賣採不利方向的跳動單位與滑價。預估停損含雙邊手續費與賣出稅，跳空可能超出預算。
+   - 依比例計費，各筆費稅獨立四捨五入至分。未計最低手續費與現股當沖優惠。
+6. 逐日回測與基準
+   - 以收盤價評估未賣出的股票，另列已平倉交易。週轉倍數為總成交金額除以起始資金。
+   - 三組基準採全額現金、次日開盤成交與相同費稅假設，不套用策略的部位上限。
 ================================================================================
 """
 
@@ -586,6 +586,11 @@ class TradeRecord:
     stop_price: float
     exit_reason: str
     bars_held: int
+    entry_commission: float
+    gross_pnl: float
+    costs: float
+    exit_fills: List[Dict[str, Any]]
+    confirmation_time: str
 
 
 class MACDTradingStateMachine:
@@ -620,6 +625,8 @@ class MACDTradingStateMachine:
         self.symbol = symbol
         self.flags = tw_tick_flags(symbol)
         self.tax_rate = sell_tax_rate(code=symbol)
+        if commission_rate + self.tax_rate >= 1:
+            raise ValueError("Sale costs exceed the available proceeds")
         self.strategy_id = strategy_id
         self.max_signal_bars = max_signal_bars
         self.stop_atr_multiple = stop_atr_multiple
@@ -636,6 +643,15 @@ class MACDTradingStateMachine:
         self.trade_history: List[TradeRecord] = []
         self.last_rejection: Optional[str] = None
         self._prior_close = None
+        self._last_close = None
+        self.cash_delta = 0.0
+        self.paid_costs = 0.0
+        self.traded_value = 0.0
+
+    def _post(self, gross_cash, costs):
+        self.cash_delta = round(self.cash_delta + gross_cash - costs, 2)
+        self.paid_costs = round(self.paid_costs + costs, 2)
+        self.traded_value = round(self.traded_value + abs(gross_cash), 2)
 
     def _cancel(self, reason):
         self.last_rejection = reason
@@ -645,6 +661,44 @@ class MACDTradingStateMachine:
         self.active_candidate = None
         self.current_position = {}
         self.state = StrategyState.FLAT
+
+    def _sell(self, index, day, reference, quantity, reason) -> Optional[TradeRecord]:
+        """Settle one exit leg. A partial sale never counts as a completed position."""
+        pos = self.current_position
+        price = floor_to_tick(reference * (1 - self.slippage_rate), **self.flags)
+        if price <= 0 or not 0 < quantity <= pos["position_size"]:
+            raise ValueError("Invalid MACD sale")
+        amount = round(price * quantity, 2)
+        fee = _charge(amount, self.commission_rate)
+        tax = _charge(amount, self.tax_rate)
+        pos["exit_fills"].append({
+            "time": day, "bar": index, "reference": reference, "price": price,
+            "shares": quantity, "commission": fee, "tax": tax,
+            "proceeds": round(amount - fee - tax, 2), "reason": reason,
+        })
+        self._post(amount, fee + tax)
+        pos["position_size"] -= quantity
+        if pos["position_size"]:
+            return None
+
+        legs = pos["exit_fills"]
+        opening = round(pos["entry_price"] * pos["initial_size"], 2)
+        debit = round(opening + pos["entry_commission"], 2)
+        gross = round(sum(x["price"] * x["shares"] for x in legs) - opening, 2)
+        pnl = round(sum(x["proceeds"] for x in legs) - debit, 2)
+        record = TradeRecord(
+            entry_bar=pos["entry_bar"], entry_time=pos["entry_time"], entry_price=pos["entry_price"],
+            exit_bar=index, exit_time=day, exit_price=price, position_size=pos["initial_size"],
+            pnl=pnl, return_pct=round(pnl / debit * 100, 2), stop_price=pos["actual_stop"],
+            exit_reason=reason, bars_held=max(1, index - pos["entry_bar"]),
+            entry_commission=pos["entry_commission"], gross_pnl=gross, costs=round(gross - pnl, 2),
+            exit_fills=legs, confirmation_time=pos["confirmation_time"],
+        )
+        self.trade_history.append(record)
+        self.state = StrategyState.FLAT
+        self.current_position = {}
+        self.active_candidate = None
+        return record
 
     def on_bar_close(
         self,
@@ -665,6 +719,16 @@ class MACDTradingStateMachine:
         """
         if not all(_positive(x) for x in (o, h, l, c)) or not l <= min(o, c) <= max(o, c) <= h:
             raise ValueError("Invalid daily bar")
+        from datetime import date
+
+        if (type(bar_idx) is not int or bar_idx < 0 or not isinstance(timestamp, str) or not timestamp
+                or date.fromisoformat(timestamp).isoformat() != timestamp
+                or (self._last_close is not None and (
+                    bar_idx != self._last_close[0] + 1 or timestamp <= self._last_close[1]
+                ))):
+            raise ValueError("Non-consecutive closing event")
+        self._last_close = (bar_idx, timestamp)
+        previous_close = self._prior_close
         self._prior_close = c
         atr = atr_val if _positive(atr_val) else None
 
@@ -711,11 +775,10 @@ class MACDTradingStateMachine:
                     self.active_candidate = None
                     return cand
 
-                # 檢驗確認: 收盤突破 key_high
+                # 量能檢定啟用時，缺少當日成交量或實測均量都不能確認突破。
                 if c > self.active_candidate.key_high:
-                    # 微觀放量檢定: 若有給定 vol_ma20 且量能不足 1.2x MA20，判定為無量假突破作廢
                     if self.volume_confirmation_ratio > 0 and (
-                        not _positive(vol_ma20_val) or not _positive(v)
+                        not _positive(vol_ma20_val) or not _positive(v) or int(v) != v
                         or v < vol_ma20_val * self.volume_confirmation_ratio
                     ):
                         self.active_candidate.status = "invalidated_volume_trap"
@@ -741,34 +804,40 @@ class MACDTradingStateMachine:
                     return self.active_candidate
 
         elif self.state == StrategyState.LONG:
-            # 更新已進場持倉之階梯停利與動態保本
-            entry_p = self.current_position.get("entry_price", c)
-            init_stop = self.current_position.get("actual_stop", self.current_position.get("stop_price", c * 0.95))
-            r_unit = max(0.01, entry_p - init_stop)
-            self.current_position["highest_seen"] = max(self.current_position.get("highest_seen", h), h)
+            pos = self.current_position
+            if pos["pending_fill"]:
+                self._cancel("missed_entry_open")
+                return None
 
-            if self.enable_multi_stage:
-                # 階梯 1: 達 1.5R 推進保本停損 (Break-even Stop)
-                if not self.current_position.get("stage1_taken") and h >= (entry_p + 1.5 * r_unit):
-                    self.current_position["stage1_taken"] = True
-                    break_even = round(entry_p * 1.002, 2) # 含手續費安全保本
-                    self.current_position["stop_price"] = max(self.current_position.get("stop_price", 0.0), break_even)
-
-                # 階梯 2: 達 2.5R 啟動 2.0 ATR 追蹤止損 (Trailing Stop)
-                if h >= (entry_p + 2.5 * r_unit):
-                    self.current_position["trailing_active"] = True
-
-                if self.current_position.get("trailing_active") and atr is not None:
-                    trail_stop = round(self.current_position["highest_seen"] - (2.0 * atr), 2)
-                    if trail_stop > self.current_position.get("stop_price", 0.0):
-                        self.current_position["stop_price"] = trail_stop
-
-            # 檢查平倉條件
-            stop_price = self.current_position.get("stop_price", 0.0)
-            if c <= stop_price or exit_trigger_condition:
+            # Only the stop already active at the open can act on today's low.
+            # It takes precedence over a target, including on the entry bar.
+            if l <= pos["stop_price"]:
+                reference = min(o, pos["stop_price"])
+                lower, _ = _opening_band(previous_close, timestamp, self.flags)
+                if reference <= lower:
+                    self.state = StrategyState.EXIT
+                    pos["exit_reason"] = "locked_stop"
+                else:
+                    self._sell(bar_idx, timestamp, reference, pos["position_size"], "stop_loss")
+            elif exit_trigger_condition:
                 self.state = StrategyState.EXIT
-                self.current_position["exit_bar"] = bar_idx + 1
-                self.current_position["exit_reason"] = "stop_loss" if c <= stop_price else "take_profit_exit"
+                pos["exit_reason"] = "strategy_exit"
+            elif self.enable_multi_stage:
+                price = pos["entry_price"]
+                risk = price - pos["actual_stop"]
+                pos["highest_seen"] = max(pos["highest_seen"], h)
+                if not pos["stage1_taken"] and h >= price + 1.5 * risk:
+                    # The confirmed high schedules a reduction at the next open.
+                    # Advance protection only for subsequent bars.
+                    pos["reduce_next"] = True
+                    net = (1 - self.slippage_rate) * (1 - self.commission_rate - self.tax_rate)
+                    protect = ceil_to_tick(price * (1 + self.commission_rate) / net, **self.flags)
+                    pos["stop_price"] = max(pos["stop_price"], protect)
+                if h >= price + 2.5 * risk:
+                    pos["trailing_active"] = True
+                if pos["trailing_active"] and atr is not None:
+                    trail = floor_to_tick(pos["highest_seen"] - 2 * atr, **self.flags)
+                    pos["stop_price"] = max(pos["stop_price"], trail)
 
         return self.active_candidate
 
@@ -784,10 +853,15 @@ class MACDTradingStateMachine:
         1. 若有 pending_fill -> 撮合進場，計算滑價與部位大小
         2. 若在 EXIT 狀態 -> 撮合出場，若跳空低開則以實際開盤價結算
         """
+        self.last_rejection = None
         if self.state == StrategyState.LONG and self.current_position.get("pending_fill"):
             # 進場成交
             pos = self.current_position
-            if bar_idx != pos["entry_bar"] or timestamp <= pos["confirmation_time"]:
+            from datetime import date
+            from core.trading_calendar import next_trading_day
+
+            expected = next_trading_day(date.fromisoformat(pos["confirmation_time"]))
+            if type(bar_idx) is not int or bar_idx != pos["entry_bar"] or timestamp != expected.isoformat():
                 self._cancel("missed_entry_open")
                 return None
             if not _positive(open_price) or not _positive(equity):
@@ -816,6 +890,7 @@ class MACDTradingStateMachine:
                 return None
             cost = round(actual_entry * shares, 2)
             commission = _charge(cost, self.commission_rate)
+            self._post(-cost, commission)
             sale = round(adverse_stop * shares, 2)
             pos.update({
                 "pending_fill": False,
@@ -833,61 +908,45 @@ class MACDTradingStateMachine:
             })
             return None
 
-        elif self.state == StrategyState.EXIT:
-            # 出場撮合 (若跳空低於停損價，以實際 open_price 結算，不可假設仍能以停損價成交)
-            actual_exit = open_price * (1.0 - self.slippage_rate)
-            entry_p = self.current_position.get("entry_price", open_price)
-            pos_size = self.current_position.get("position_size", 0)
-            entry_bar = self.current_position.get("entry_bar", bar_idx - 1)
-            entry_time = self.current_position.get("entry_time", timestamp)
-            stop_p = self.current_position.get("actual_stop", 0.0)
-            reason = self.current_position.get("exit_reason", "exit_signal")
-
-            # 計算 PnL (扣除進出雙邊手續費)
-            total_comm = (entry_p + actual_exit) * pos_size * self.commission_rate
-            gross_pnl = (actual_exit - entry_p) * pos_size
-            net_pnl = gross_pnl - total_comm
-            ret_pct = (actual_exit - entry_p) / entry_p if entry_p > 0 else 0.0
-
-            record = TradeRecord(
-                entry_bar=entry_bar,
-                entry_time=entry_time,
-                entry_price=round(entry_p, 2),
-                exit_bar=bar_idx,
-                exit_time=timestamp,
-                exit_price=round(actual_exit, 2),
-                position_size=pos_size,
-                pnl=round(net_pnl, 2),
-                return_pct=round(ret_pct * 100.0, 2),
-                stop_price=round(stop_p, 2),
-                exit_reason=reason,
-                bars_held=max(1, bar_idx - entry_bar)
-            )
-            self.trade_history.append(record)
-            self.state = StrategyState.FLAT
-            self.current_position = {}
-            self.active_candidate = None
-            return record
-
+        if self.state in (StrategyState.LONG, StrategyState.EXIT):
+            pos = self.current_position
+            if (not _positive(open_price) or not isinstance(timestamp, str)
+                    or bar_idx != self._last_close[0] + 1 or timestamp <= self._last_close[1]
+                    or bar_idx <= pos["entry_bar"] or timestamp <= pos["entry_time"]):
+                raise ValueError("Invalid opening event for held position")
+            lower, _ = _opening_band(self._prior_close, timestamp, self.flags)
+            if self.state == StrategyState.EXIT or open_price <= pos["stop_price"]:
+                if open_price <= lower:
+                    # A daily print at the floor cannot establish queue priority.
+                    self.state = StrategyState.EXIT
+                    pos["exit_reason"] = "locked_stop"
+                    return None
+                reason = pos.get("exit_reason", "stop_gap")
+                return self._sell(bar_idx, timestamp, open_price, pos["position_size"], reason)
+            if pos.pop("reduce_next", False):
+                pos["stage1_taken"] = True
+                half = pos["position_size"] // 2
+                if half:
+                    return self._sell(bar_idx, timestamp, open_price, half, "stage1_next_open")
         return None
 
 
 # ==============================================================================
-# 6. 事件驅動回測器與 23 項指標統計 (Event-Driven Backtester & Metrics)
+# 6. 事件驅動回測與逐日對帳 (Event-Driven Backtester & Metrics)
 # ==============================================================================
 
 @dataclass
 class BacktestMetricsReport:
-    """規格書 12 節規定的完整回測記錄"""
+    """Daily marked equity and closed-position statistics. Undefined ratios stay null."""
     strategy_id: str
     symbol: str
     timeframe: str
     trade_count: int
-    win_rate: float
-    average_win: float
-    average_loss: float
-    expectancy: float
-    profit_factor: float
+    win_rate: Optional[float]
+    average_win: Optional[float]
+    average_loss: Optional[float]
+    expectancy: Optional[float]
+    profit_factor: Optional[float]
     max_drawdown_pct: float
     max_consecutive_losses: int
     turnover: float
@@ -896,9 +955,71 @@ class BacktestMetricsReport:
     benchmark_ema50_return: float
     benchmark_macd_cross_return: float
     trades: List[Dict[str, Any]] = field(default_factory=list)
+    equity_curve: List[Dict[str, Any]] = field(default_factory=list)
+    open_position: Optional[Dict[str, Any]] = None
+    pending_order: Optional[str] = None
+    rejections: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+
+def _history_issue(dates, opens, highs, lows, closes, volumes):
+    from datetime import date
+
+    columns = (opens, highs, lows, closes, volumes)
+    if len(dates) != len(closes) or any(len(col) != len(dates) for col in columns):
+        return "INVALID_HISTORY"
+    previous = ""
+    for day in dates:
+        try:
+            if date.fromisoformat(day).isoformat() != day or day <= previous:
+                return "INVALID_HISTORY"
+        except (TypeError, ValueError):
+            return "INVALID_HISTORY"
+        previous = day
+    for o, h, low, c, v in zip(*columns):
+        if (not all(_positive(x) for x in (o, h, low, c, v)) or int(v) != v
+                or not low <= min(o, c) <= max(o, c) <= h):
+            return "INVALID_BAR"
+    return None
+
+
+def _validate_test_calendar(dates):
+    from datetime import date
+    from core.forming_bar_fix import settled_session
+    from core.trading_calendar import has_calendar_coverage, is_trading_day, next_trading_day
+
+    cutoff = settled_session()
+    previous = None
+    for text in dates:
+        day = date.fromisoformat(text)
+        if (not has_calendar_coverage(day) or day > cutoff or not is_trading_day(day)
+                or (previous is not None and next_trading_day(previous) != day)):
+            raise ValueError(f"Missing or unsettled MACD evaluation session near {text}")
+        previous = day
+
+
+def _benchmark_return(dates, opens, closes, capital, model, decision):
+    """Full-cash comparator. Submit at the close and value the unsold shares at the end."""
+    shares = 0
+    cash = capital
+    for i in range(51, len(closes)):
+        target = decision(i - 1)
+        if target is None or bool(target) == bool(shares):
+            continue
+        lower, upper = _opening_band(closes[i - 1], dates[i], model.flags)
+        if target and lower <= opens[i] < upper:
+            price = ceil_to_tick(opens[i] * (1 + model.slippage_rate), **model.flags)
+            shares = _affordable_quantity(cash, price, model.commission_rate)
+            value = round(price * shares, 2)
+            cash = round(cash - value - _charge(value, model.commission_rate), 2)
+        elif not target and lower < opens[i] <= upper:
+            price = floor_to_tick(opens[i] * (1 - model.slippage_rate), **model.flags)
+            value = round(price * shares, 2)
+            cash = round(cash + value - _charge(value, model.commission_rate) - _charge(value, model.tax_rate), 2)
+            shares = 0
+    return round((cash + shares * closes[-1] - capital) / capital * 100, 2)
 
 
 class MACDEventDrivenBacktester:
@@ -919,30 +1040,24 @@ class MACDEventDrivenBacktester:
         initial_capital: float = 1_000_000.0,
         risk_per_trade: float = 0.005,
         slippage_rate: float = 0.0005,
-        commission_rate: float = STATUTORY_COMMISSION_RATE
+        commission_rate: float = STATUTORY_COMMISSION_RATE,
+        symbol: str = "BACKTEST",
     ) -> BacktestMetricsReport:
         n = len(closes)
+        if not isinstance(strategy_name, str) or strategy_name not in (
+            "strategy_a", "strategy_b", "strategy_c", "strategy_d", "strategy_e",
+        ):
+            raise ValueError("Unknown MACD rule")
+        if not _positive(initial_capital) or round(initial_capital, 2) != initial_capital:
+            raise ValueError("Invalid initial capital")
+        initial_capital = float(initial_capital)
         if n < 60:
-            return BacktestMetricsReport(
-                strategy_id=strategy_name,
-                symbol="N/A",
-                timeframe="1d",
-                trade_count=0,
-                win_rate=0.0,
-                average_win=0.0,
-                average_loss=0.0,
-                expectancy=0.0,
-                profit_factor=0.0,
-                max_drawdown_pct=0.0,
-                max_consecutive_losses=0,
-                turnover=0.0,
-                total_return_pct=0.0,
-                benchmark_buy_hold_return=0.0,
-                benchmark_ema50_return=0.0,
-                benchmark_macd_cross_return=0.0
-            )
+            raise ValueError("Insufficient MACD history")
+        error = _history_issue(dates, opens, highs, lows, closes, volumes)
+        if error:
+            raise ValueError(error)
+        _validate_test_calendar(dates[49:])
 
-        # 預先計算基礎指標 (因果序列)
         macd, sig, hist = compute_standard_macd(closes)
         ema50 = ema_calc(closes, 50)
         atr = atr_rma_calc(highs, lows, closes, 14)
@@ -951,29 +1066,26 @@ class MACDEventDrivenBacktester:
         div_detector = CausalDivergenceDetector(k_window=3)
 
         fsm = MACDTradingStateMachine(
-            strategy_id=strategy_name,
+            symbol=symbol, strategy_id=strategy_name,
             risk_per_trade=risk_per_trade,
             slippage_rate=slippage_rate,
             commission_rate=commission_rate
         )
 
-        equity = initial_capital
-        equity_curve = [initial_capital]
-
+        equity_curve = []
+        rejections = []
         vol_ma20 = sma_calc(volumes, 20)
+        div_events = {}
+        for i in range(10, n):
+            event = div_detector.process_bar(i, lows, macd, hist)
+            if event is not None:
+                div_events[i] = event
+            if i < 50:
+                continue
+            fsm.on_bar_open(i, dates[i], opens[i], round(initial_capital + fsm.cash_delta, 2))
+            if fsm.last_rejection:
+                rejections.append({"date": dates[i], "reason": fsm.last_rejection})
 
-        # 逐日事件驅動演進
-        for i in range(50, n):
-            # 1. 晨盤開盤事件 (T 根開盤撮合)
-            trade_closed = fsm.on_bar_open(i, dates[i], opens[i], equity)
-            if trade_closed:
-                equity += trade_closed.pnl
-            equity_curve.append(equity)
-
-            # 2. 盤中判斷背離 (因果檢定)
-            div_event = div_detector.process_bar(i, lows, macd, hist)
-
-            # 3. 盤後評估策略條件
             is_candidate = False
             exit_cond = False
 
@@ -993,7 +1105,7 @@ class MACDEventDrivenBacktester:
                     exit_cond = (closes[i] < ema50[i]) or (macd[i] < 0)
 
             elif strategy_name == "strategy_c": # 底背離反轉
-                is_candidate = (div_event is not None)
+                is_candidate = MACDStrategyRules.evaluate_strategy_c_divergence(i, div_events)
                 if ema50[i] is not None:
                     exit_cond = (closes[i] < ema50[i])
 
@@ -1017,118 +1129,68 @@ class MACDEventDrivenBacktester:
             )
 
         # 結算與指標彙整
+            # Posting a stop at the close and an exit at the open both change
+            # the same cash account. A pending buy has no inventory or value.
+            pos = fsm.current_position
+            shares = pos.get("position_size", 0)
+            cash = round(initial_capital + fsm.cash_delta, 2)
+            mark = round(closes[i] * shares, 2)
+            equity_curve.append({
+                "date": dates[i], "cash": cash, "shares": shares, "market_value": mark,
+                "paid_costs": fsm.paid_costs, "total_equity": round(cash + mark, 2),
+            })
+
         trades = fsm.trade_history
         trade_count = len(trades)
-        wins = [t for t in trades if t.pnl > 0]
-        losses = [t for t in trades if t.pnl <= 0]
-        win_rate = (len(wins) / trade_count * 100.0) if trade_count > 0 else 0.0
-
-        avg_win = (sum(t.pnl for t in wins) / len(wins)) if wins else 0.0
-        avg_loss = (abs(sum(t.pnl for t in losses)) / len(losses)) if losses else 0.0
-        profit_factor = (sum(t.pnl for t in wins) / abs(sum(t.pnl for t in losses))) if (losses and sum(t.pnl for t in losses) != 0) else (99.0 if wins else 0.0)
-
-        # 期望值 Expectancy (規格書 12.1)
-        w_ratio = win_rate / 100.0
-        expectancy = (w_ratio * avg_win) - ((1.0 - w_ratio) * avg_loss)
-
-        # 最大回撤 (MDD)
+        wins = [t.pnl for t in trades if t.pnl > 0]
+        losses = [-t.pnl for t in trades if t.pnl < 0]
+        peak = initial_capital
         max_dd = 0.0
-        peak = equity_curve[0]
-        for val in equity_curve:
-            if val > peak:
-                peak = val
-            dd = (peak - val) / peak if peak > 0 else 0.0
-            if dd > max_dd:
-                max_dd = dd
+        for row in equity_curve:
+            peak = max(peak, row["total_equity"])
+            max_dd = max(max_dd, 1 - row["total_equity"] / peak)
+        worst_streak = streak = 0
+        for trade in trades:
+            streak = streak + 1 if trade.pnl < 0 else 0
+            worst_streak = max(worst_streak, streak)
 
-        # 最長連敗
-        max_consec_loss = 0
-        cur_consec_loss = 0
-        for t in trades:
-            if t.pnl <= 0:
-                cur_consec_loss += 1
-                if cur_consec_loss > max_consec_loss:
-                    max_consec_loss = cur_consec_loss
-            else:
-                cur_consec_loss = 0
+        def ema_target(i):
+            return None if closes[i] == ema50[i] else closes[i] > ema50[i]
 
-        # 總報酬
-        total_ret = ((equity - initial_capital) / initial_capital) * 100.0
+        def macd_target(i):
+            if macd[i - 1] <= sig[i - 1] and macd[i] > sig[i]:
+                return True
+            if macd[i - 1] >= sig[i - 1] and macd[i] < sig[i]:
+                return False
+            return None
 
-        # 基準 1: 買入並持有
-        bh_ret = ((closes[-1] - closes[50]) / closes[50]) * 100.0 if closes[50] > 0 else 0.0
+        def benchmark(target):
+            return _benchmark_return(dates, opens, closes, initial_capital, fsm, target)
 
-        # 基準 2: EMA50 均線策略 (收盤高於 EMA50 持有，跌破空倉)
-        ema50_ret = MACDEventDrivenBacktester._calc_ema50_benchmark(closes, ema50, 50)
-
-        # 基準 3: 簡單 MACD 交叉基準 (金叉買進，死叉賣出)
-        macd_cross_ret = MACDEventDrivenBacktester._calc_macd_cross_benchmark(closes, macd, sig, 50)
+        pending = None
+        if pos.get("pending_fill"):
+            pending = "BUY"
+        elif fsm.state == StrategyState.EXIT:
+            pending = "EXIT"
+        elif pos.get("reduce_next"):
+            pending = "REDUCE"
 
         return BacktestMetricsReport(
-            strategy_id=strategy_name,
-            symbol="BACKTEST",
-            timeframe="1d",
-            trade_count=trade_count,
-            win_rate=round(win_rate, 2),
-            average_win=round(avg_win, 2),
-            average_loss=round(avg_loss, 2),
-            expectancy=round(expectancy, 2),
-            profit_factor=round(profit_factor, 2),
-            max_drawdown_pct=round(max_dd * 100.0, 2),
-            max_consecutive_losses=max_consec_loss,
-            turnover=trade_count * 2.0,
-            total_return_pct=round(total_ret, 2),
-            benchmark_buy_hold_return=round(bh_ret, 2),
-            benchmark_ema50_return=round(ema50_ret, 2),
-            benchmark_macd_cross_return=round(macd_cross_ret, 2),
-            trades=[asdict(t) for t in trades]
+            strategy_id=strategy_name, symbol=symbol, timeframe="1d", trade_count=trade_count,
+            win_rate=round(len(wins) / trade_count * 100, 2) if trade_count else None,
+            average_win=round(sum(wins) / len(wins), 2) if wins else None,
+            average_loss=round(sum(losses) / len(losses), 2) if losses else None,
+            expectancy=round(sum(t.pnl for t in trades) / trade_count, 2) if trades else None,
+            profit_factor=round(sum(wins) / sum(losses), 2) if losses else None,
+            max_drawdown_pct=round(max_dd * 100, 2), max_consecutive_losses=worst_streak,
+            turnover=round(fsm.traded_value / initial_capital, 8),
+            total_return_pct=round((equity_curve[-1]["total_equity"] / initial_capital - 1) * 100, 2),
+            benchmark_buy_hold_return=benchmark(lambda i: True),
+            benchmark_ema50_return=benchmark(ema_target),
+            benchmark_macd_cross_return=benchmark(macd_target),
+            trades=[asdict(t) for t in trades], equity_curve=equity_curve,
+            open_position=pos if shares else None, pending_order=pending, rejections=rejections,
         )
-
-    @staticmethod
-    def _calc_ema50_benchmark(closes: List[float], ema50: List[Optional[float]], start_idx: int) -> float:
-        """計算單純 EMA50 均線輪動基準收益率"""
-        cap = 1.0
-        in_pos = False
-        buy_p = 0.0
-        for i in range(start_idx, len(closes)):
-            e = ema50[i]
-            if e is None: continue
-            if not in_pos and closes[i] > e:
-                in_pos = True
-                buy_p = closes[i]
-            elif in_pos and closes[i] < e:
-                in_pos = False
-                cap *= (closes[i] / buy_p)
-        if in_pos:
-            cap *= (closes[-1] / buy_p)
-        return (cap - 1.0) * 100.0
-
-    @staticmethod
-    def _calc_macd_cross_benchmark(
-        closes: List[float],
-        macd: List[Optional[float]],
-        sig: List[Optional[float]],
-        start_idx: int
-    ) -> float:
-        """計算最原始 MACD 金叉死叉基準收益率"""
-        cap = 1.0
-        in_pos = False
-        buy_p = 0.0
-        for i in range(start_idx, len(closes)):
-            m, s = macd[i], sig[i]
-            m_p, s_p = macd[i-1], sig[i-1]
-            if None in (m, s, m_p, s_p): continue
-            # 金叉
-            if not in_pos and m_p <= s_p and m > s:
-                in_pos = True
-                buy_p = closes[i]
-            # 死叉
-            elif in_pos and m_p >= s_p and m < s:
-                in_pos = False
-                cap *= (closes[i] / buy_p)
-        if in_pos:
-            cap *= (closes[-1] / buy_p)
-        return (cap - 1.0) * 100.0
 
 
 # ==============================================================================
@@ -1158,16 +1220,9 @@ class MACDStrategyEngine:
         if n < 50:
             return {"status": "INSUFFICIENT_DATA", "signals": []}
 
-        columns = (opens, highs, lows, closes, volumes)
-        if (len(dates) != n or any(len(col) != n for col in columns)
-                or any(not isinstance(d, str) or not d for d in dates)
-                or any(a >= b for a, b in zip(dates, dates[1:]))):
-            return {"status": "INVALID_HISTORY", "signals": []}
-        for o, h, low, c, v in zip(*columns):
-            if (any(isinstance(x, bool) or not isinstance(x, Real) or not 0 < x <= 10**16
-                    for x in (o, h, low, c, v))
-                    or not low <= min(o, c) <= max(o, c) <= h):
-                return {"status": "INVALID_BAR", "signals": []}
+        error = _history_issue(dates, opens, highs, lows, closes, volumes)
+        if error:
+            return {"status": error, "signals": []}
 
         macd, sig, hist = compute_standard_macd(closes)
         ema50 = ema_calc(closes, 50)

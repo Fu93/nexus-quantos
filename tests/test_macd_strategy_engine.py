@@ -31,7 +31,8 @@ class TestMACDStrategyEngine(unittest.TestCase):
     def setUp(self):
         # 構造 100 根合成測試數據 (具備平滑上升與拉回波段)
         self.n = 120
-        self.dates = [f"2026-01-{i+1:02d}" if i < 30 else f"2026-02-{i-29:02d}" for i in range(self.n)]
+        from core.trading_calendar import get_trading_days
+        self.dates = [d.isoformat() for d in get_trading_days("2025-01-03", "2025-08-31")][:self.n]
         
         # 價格序列：先平穩上升，再回檔，再創高
         self.closes = []

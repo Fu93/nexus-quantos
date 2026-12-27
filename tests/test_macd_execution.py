@@ -59,7 +59,9 @@ def test_no_minimum_share_or_entry_through_stop_or_at_ceiling(capital, opening):
     assert machine.last_rejection and not machine.trade_history
 
 
-@pytest.mark.parametrize("index,stamp", [(2, "2026-01-06"), (3, "2026-01-06"), (4, "2026-01-08")])
+@pytest.mark.parametrize("index,stamp", [
+    (2, "2026-01-06"), (3, "2026-01-06"), (4, "2026-01-08"), (3, "2026-01-08"),
+])
 def test_order_can_only_trade_the_open_after_confirmation(index, stamp):
     machine = confirmed()
     machine.on_bar_open(index, stamp, 106, 1_000_000)
@@ -90,3 +92,11 @@ def test_partial_indicators_do_not_create_zero_valued_divergence_pivots():
     for values in ([None, None, None], [0., float("nan"), 0.]):
         assert detector.process_bar(2, [100., 90., 95.], values, [0., 0., 0.]) is None
     assert not detector.confirmed_pivots
+
+
+def test_duplicate_close_cannot_age_or_confirm_a_pending_signal():
+    machine = pending()
+    for index, day in ((1, "2026-01-05"), (2, "2026-01-05"), (3, "2026-01-07")):
+        with pytest.raises(ValueError, match="closing event"):
+            machine.on_bar_close(index, day, 102, 107, 100, 106, 1_300_000, 2, 1_000_000)
+    assert machine.state == m.StrategyState.SIGNAL_PENDING and machine.active_candidate.age == 0
