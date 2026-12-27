@@ -267,6 +267,20 @@ The displayed quantity rounds down to six decimals after applying the notional c
 
 A stop gap can exceed the estimate. Venue quantity steps, liquidation tiers, queue position and future funding are unknown. The card cannot authorize a trade.
 
+### Audit a limit with closed candles
+
+The scheduled crypto paper log and the simulated loss card answer different questions. The log tests one historical signal against a simplified limit and ATR rule. It does not aggregate overlapping positions or model leverage, funding, tick size or the size shown on the card. Its account change is a fixed-risk estimate. Use a portfolio ledger for capital and drawdown studies.
+
+For offline checks, call [`replay_bars`](../pipelines/paper_logger.py) with a signal and two lists of bars. Each bar has an integer UTC opening time `ts_ms` and positive numeric `o`, `h`, `l` and `c` fields. `as_of_ms` limits what the replay can see. Only the eight most recent completed four-hour bars through the signal set the seven-range ATR. Gaps in the required window, inconsistent prices or an ambiguous London signal minute yield `None`. No fetch, write or account lookup occurs.
+
+The `v3_settled_hours` assumptions are as follows.
+
+- A signal has minute resolution. Wait for the first full hour that opens strictly after that minute. A quote in the zone does not establish a fill. With defaults, the buy limit at the upper edge or the sell limit at the lower edge has 16 completed hours to trade. A better open receives price improvement. Each filled trade gets a separate 16-hour holding window including the fill hour.
+- Use the raw fill to set the barriers. A stop can execute during the fill hour. Profit taking starts in the next hour. Later conflicts use stop first, with an adverse opening gap filled at the open. Time exits use the last eligible close. The outcome timestamp indicates the bar close when the outcome could be known.
+- The model charges 0.075% per leg. The historical field `actual_slippage` holds this assumption in percentage points. Entry and settled exit prices include their costs. While held, the latest close is only a mark. A stop at the threshold costs one risk budget after both charges. A gap can cost more.
+
+Waiting and held rows can advance on the next run. Closed trades and expired orders remain final, including older logs. A missing evidence window cannot close an order. Only an executed exit can update the breaker. The [offline regressions](../tests/test_paper_hourly_replay.py) cover both directions, legacy files, retries and concurrent writers.
+
 ### Trace a moving-average crossover
 
 ```bash
