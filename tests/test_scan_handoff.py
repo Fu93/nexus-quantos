@@ -227,3 +227,12 @@ def test_no_receipt_no_success_for_failure_of_all_deep_analyses(monkeypatch, sca
         pipeline.main()
     assert not receipt.exists() and not records
     assert len(publication.CardSnapshot.read(folder).cards) == 1
+
+
+def test_legacy_explicit_export_matches_its_own_snapshot_and_view(scan_run, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("tools.build_decision_dashboard.build_snapshot", lambda s: False)
+    out = tmp_path / "研究 結果" / "export.json"
+    monkeypatch.setattr(sys, "argv", [*sys.argv, "--export", str(out), "--view", "novice", "--top", "1"])
+    snapshot = pipeline.main()
+    assert snapshot.source == out.read_bytes() and len(snapshot.cards) == 1
+    assert "模擬停損" in capsys.readouterr().out

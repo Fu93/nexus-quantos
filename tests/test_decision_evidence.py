@@ -340,3 +340,24 @@ def test_price_gaps_straddling_changes_in_basis_are_excluded_in_both_directions(
     assert status == {"status": "CHECKED", "factor_changes": [days[7]], "excluded_gaps": 2}
     with pytest.raises(KeyError):
         engine._screen_adjustment_gaps(zones, days, prices, days[:-1], adjusted[:-1], lookback=7)
+
+
+def test_novice_report_saves_by_symbol_and_merges_only_on_request(isolated, monkeypatch):
+    import main
+    from core import card_publication as pub
+
+    monkeypatch.setattr("tools.build_decision_dashboard.build_snapshot", lambda s: False)
+    folder = isolated / "reports"
+    args = SimpleNamespace(code="2603.TW", view="novice")
+    main.cmd_analyze(args)
+    assert (folder / "inspected_2603.json").is_file()
+    assert not (folder / pub.SOURCE).exists()
+    args.add_to_dashboard = True
+    main.cmd_analyze(args)
+    args.code = "2330"
+    main.cmd_analyze(args)
+    assert [row["code"] for row in pub.CardSnapshot.read(folder).cards] == ["2330", "2603"]
+    (folder / pub.SOURCE).write_text("truncated")
+    with pytest.raises(SystemExit) as caught:
+        main.cmd_analyze(args)
+    assert caught.value.code == 1 and (folder / pub.SOURCE).read_text() == "truncated"

@@ -344,7 +344,7 @@ def sym_label(it):
     return str(it.get('sym') or it.get('code') or '')
 
 
-def stage5(final, report_path=None, top=3, regime=None, index_close=None, *, session=None):
+def stage5(final, report_path=None, top=3, regime=None, index_close=None, *, session=None, view="pro"):
     """最終報告 (對齊 UnifiedAssetEngine 多維決策卡)"""
     print("\n"+"═"*62); print(f"  [5/5] 最終決策報告 (TOP {top} 多維整合卡片)"); print("═"*62)
     lines=[]
@@ -366,7 +366,11 @@ def stage5(final, report_path=None, top=3, regime=None, index_close=None, *, ses
             lines.append(f"   [風控] 引擎未產出有效決策卡, 不予輸出進場/止損/目標 (不得以假分數混入排名)")
             continue
         card = it.get('card')
-
+        if card and view in ("novice", "both"):
+            from core.novice_formatter import NoviceViewFormatter
+            lines.append(NoviceViewFormatter.format_cli_novice_card(card))
+            if view == "novice":
+                continue
         if card and _valid_score(card.confidence):
             session_tag = f" | {card.session_tag}" if card.session_tag else ""
             label = "可模擬" if it["entry_allowed"] else "觀察"
@@ -456,6 +460,13 @@ def main():
     if '--top' in args: top=int(args[args.index('--top')+1])
     if top < 1:
         raise ValueError("--top 必須為正整數")
+    export = args[args.index("--export")+1] if "--export" in args else None
+    if export:
+        from core.card_publication import check_export
+        check_export(Path(pwd) / "reports", export)
+    view = args[args.index("--view")+1] if "--view" in args else "pro"
+    if view not in ("novice", "pro", "both"):
+        raise ValueError("--view 必須為 novice、pro 或 both")
     if '--report' in args: report_path=args[args.index('--report')+1]
     if '--force' in args: force=True
     ops.setup_log("pipeline")
@@ -467,12 +478,20 @@ def main():
     session = last_closed_session()
     if '--funnel' in args:
         from core.funnel_screener import InstitutionalFunnelScreener
-        print("  [警告] 使用機構級全市場漏斗式篩選 (1,900+ 檔上市櫃)")
+        print("先依已收盤的台股普通股資料篩選")
         fs = InstitutionalFunnelScreener()
         u = fs.tier1_full_market_universe()
+        if "--codes" in args:
+            from core.funnel_screener import ordinary_share
+            requested = set(x.strip() for x in args[args.index("--codes")+1].split(","))
+            if not all(ordinary_share(c) for c in requested):
+                raise ValueError("漏斗模式僅支援四位普通股代號")
+            u = {k: v for k, v in u.items() if k in requested}
+        if not u:
+            raise RuntimeError("DATA_UNAVAILABLE • 無可用普通股行情")
         c2 = fs.tier2_liquidity_and_solvency_filter(u)
         c3 = fs.tier3_alpha_momentum_trigger(c2, target_count=35)
-        codes = [item.code for item in c3]
+        codes = [item.code for item in c3 if item.track_type != "LOWBASE"]
         print(f"  [目標] 漏斗篩選精鍊出 {len(codes)} 檔動能候選進入主管線")
     elif '--codes' in args:
         import re
@@ -523,7 +542,8 @@ def main():
 
     if session != last_closed_session():
         raise RuntimeError("掃描跨越收盤時間，請使用同一交易日重新執行")
-    report_text = stage5(s4, report_path, top, regime=reg, index_close=regime_info.get("index_close"), session=session)
+    report_text = stage5(s4, report_path, top, regime=reg, index_close=regime_info.get("index_close"),
+                         session=session, view=view)
     observed = [item for item in s4 if item["engine_ok"]]
     eligible = [item for item in observed if item["entry_allowed"]]
     if s4 and not observed:
@@ -535,14 +555,10 @@ def main():
     rows = [scan_record(item["card"], session, degraded=degraded, engine_source=source)
             for item in observed[:top]]
     snapshot = CardSnapshot.publish(Path(pwd) / "reports", rows)
-    if rows:
-        try:
-            from tools.build_decision_dashboard import build_snapshot
-            if build_snapshot(snapshot):
-                print("[終端] 已更新決策報告")
-        except Exception as exc:
-            ops.log(f"[警告] 圖表編譯失敗，保留本輪研究卡 ({type(exc).__name__})")
-    snapshot.require_current()
+    if export:
+        snapshot.export(export)
+    if snapshot.refresh_views():
+        print("[終端] 已更新決策報告")
 
     from pipelines import signal_log
     recorded = signal_log.record_signals(eligible, reg, session=session)

@@ -272,8 +272,6 @@ class InstitutionalFunnelScreener:
                 self.disputed.add(code)
         stocks = {k: v for k, v in {**local, **online}.items() if k not in self.disputed}
         self.exclusions.update({code: "同日報價或掛牌市場衝突" for code in self.disputed})
-        print(f"[1 行情] {self.session} • 可讀取 {len(stocks)} 檔普通股，"
-              f"當日有日期的報價 {sum(c.data_date == self.session for c in stocks.values())} 檔")
         return stocks
 
 
@@ -395,6 +393,8 @@ class InstitutionalFunnelScreener:
     def _score_history(self, item, expected, benchmark):
         """Check sixty sessions, then retain dated prices for portfolio risk."""
         dates, op, high, low, closes, volumes = self._bars(item.code + item.board)
+        if len(dates) and dates[-1] != self.session:
+            raise ValueError(f"日線最後一日為 {dates[-1]}，需要 {self.session}")
         if (list(dates[-60:]) != expected
                 or any(len(col) != len(dates) for col in (op, high, low, closes, volumes))):
             raise ValueError("缺少連續 60 個交易日的行情")
@@ -484,8 +484,8 @@ class InstitutionalFunnelScreener:
             evaluated = [x for x in executor.map(evaluate, pool.values()) if x is not None]
         self.exclusions.update({c.code: c.rejection_reason for c in pool.values() if c.rejection_reason})
         if not evaluated:
-            reason = next(iter(pool.values())).rejection_reason
-            raise RuntimeError(f"DATA_UNAVAILABLE • {self.session} 無法核對日線 • {reason}")
+            reasons = "、".join(f"{item.code} {item.rejection_reason}" for item in list(pool.values())[:4])
+            raise RuntimeError(f"DATA_UNAVAILABLE • {self.session} 無法核對日線 • {reasons}")
         eligible = sorted((x for x in evaluated if x.close >= x.ma20 and x.alpha_score >= 40),
                           key=lambda x: (-x.alpha_score, x.code))
         lowbase = self._select_lowbase_reversal(evaluated)
@@ -796,6 +796,8 @@ class InstitutionalFunnelScreener:
             quotes = {code: quotes[code] for code in requested if code in quotes}
         if not quotes:
             raise RuntimeError(f"DATA_UNAVAILABLE • {self.session} 查無可用普通股報價")
+        print(f"[1 行情] {self.session} • 範圍內有 {len(quotes)} 檔普通股，"
+              f"符合日期 {sum(c.data_date == self.session for c in quotes.values())} 檔")
         screened = self.tier2_liquidity_and_solvency_filter(quotes)
         momentum = self.tier3_alpha_momentum_trigger(screened, target_count=max(target_tier3, top_k))
         picks = self.tier4_deep_unified_drilling(momentum, top_k=top_k, drill_limit=drill_limit)

@@ -52,159 +52,50 @@ def safe_print(*args, **kwargs):
     clean_args = [strip_emoji(str(a)) if isinstance(a, str) else a for a in args]
     print(*clean_args, **kwargs)
 
-def _filter_fresh_cards(enriched):
-    """過濾 K線資料滯後於最新市況日的卡片 (僅供儀表板渲染，不動 gatekeeper 嚴格防線)"""
-    from core.data_provider import DataProvider
-    market_d = DataProvider.get_latest_market_date()
-    fresh = []
-    for c in enriched:
-        cs = (c.get("chart_data") or {}).get("candlesticks") or []
-        last_d = cs[-1].get("date") if cs else ""
-        if last_d and market_d and last_d >= market_d:
-            fresh.append(c)
-        else:
-            safe_print(f"  • [WARN] 跳過資料滯後標的: {c.get('code')} {c.get('name')} (K線最後 {last_d or '無'} < 最新市況 {market_d})")
-    return fresh
+def _validate_scan(args):
+    import re
+    from core.card_publication import check_export
+    from core.funnel_screener import ordinary_share
+
+    top = getattr(args, "top", 5)
+    if type(top) is not int or top < 1:
+        raise ValueError("--top 必須為正整數")
+    args.top = top
+    args.export = getattr(args, "export", "")
+    if args.export:
+        check_export(os.path.join(PWD, "reports"), args.export)
+    args.view = getattr(args, "view", "both")
+    if getattr(args, "codes", None) is not None:
+        codes = list(dict.fromkeys(s.strip().upper() for s in args.codes.split(",")))
+        if not all(re.fullmatch(r"[0-9]{4,6}[A-Z]?", code) for code in codes):
+            raise ValueError("--codes 須提供以逗號分隔的台股代號")
+        if getattr(args, "mode", "funnel") == "funnel" and not all(ordinary_share(c) for c in codes):
+            raise ValueError("漏斗模式限四位普通股代號（1 至 8 開頭），ETF 請用 analyze")
+        args.codes = ",".join(codes)
+
 
 def cmd_scan(args):
-    mode = getattr(args, "mode", "funnel")
-    if mode == "legacy":
-        print("=" * 65)
-        print("  [執行] [台股] 舊版五階段全自動決策流水線 (Scanner -> 共振 -> 結構 -> 深度 -> 報告)")
-        print("=" * 65)
-        cmd = [sys.executable, os.path.join(PWD, "pipelines", "pipeline.py")]
-        if args.top:
-            cmd.extend(["--top", str(args.top)])
-        if args.codes:
-            cmd.extend(["--codes", args.codes])
-        if args.force:
-            cmd.append("--force")
-        print(run_sub(cmd, timeout=900))
-        return
-
-    # 預設: 機構級四階全市場漏斗篩選系統 (core/funnel_screener.py)
     try:
-        # 2026-09-30 修復(debug-deep11): 盤後時間閘。舊碼漏斗分支完全沒有這道閘 (legacy 分支
-        #   委派給 pipeline.py, 那邊有), 且 tw_technical 會把 Yahoo 盤中即時價覆寫進最後一根
-        #   K棒收盤 → 13:30 前跑會產出「盤中版」卡片: ma20/ma60/vol_ratio/突破判定/現價
-        #   全部建立在一根還會變動的 K 棒上。--force 已在 subparser 定義但一直沒被接上, 現在接上。
-        import ops
-        ops.check_time(14, 30, getattr(args, 'force', False))
-    except SystemExit:
-        raise
-    except Exception as e:
-        safe_print(f"  • [WARN] 盤後時間檢查無法執行 ({e}) — 繼續執行, 請自行確認資料時效")
-    try:
-        from core.funnel_screener import InstitutionalFunnelScreener
-        from pipelines.funnel_cli import print_decision_report
-        top_k = args.top if args.top else 5
-        screener = InstitutionalFunnelScreener()
-        res = screener.run_funnel(top_k=top_k)
-        top_picks = res.get("top_picks", [])
-        print_decision_report(top_picks)
+        _validate_scan(args)
+        if getattr(args, "mode", "funnel") == "legacy":
+            cmd = [sys.executable, os.path.join(PWD, "pipelines", "pipeline.py"),
+                   "--top", str(args.top), "--view", args.view]
+            if getattr(args, "codes", None):
+                cmd.extend(["--codes", args.codes])
+            if getattr(args, "force", False):
+                cmd.append("--force")
+            if args.export:
+                cmd.extend(["--export", os.path.abspath(args.export)])
+            return _run_scan_command(cmd, timeout=900)
+        from pipelines.funnel_cli import execute
+        return execute(args, os.path.join(PWD, "reports"))
+    except Exception as exc:
+        print(f"掃描未完成 • {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
 
-        # 無論是否指定 --export，一律自動同步更新 reports/latest_cards.json 與互動式看盤儀表板
-        export_data = []
-        for item in top_picks:
-            export_data.append({
-                "code": item.code,
-                "name": item.name,
-                "board": item.board,
-                "close": item.close,
-                "alpha_score": item.alpha_score,
-                "track_type": getattr(item, "track_type", "ACTIVE"),
-                "portfolio_weight_pct": getattr(item, "portfolio_weight_pct", None),
-                "data_date": getattr(item, "data_date", ""),
-                "decision_card": item.decision_card.to_dict() if item.decision_card else None
-            })
-        
-        default_exp = os.path.join(PWD, "reports", "latest_cards.json")
-        os.makedirs(os.path.dirname(default_exp), exist_ok=True)
-        try:
-            # 2026-09-29 修復(debug-deep8): 原子寫 — 中途被殺的截斷 JSON 會讓下游
-            #   (watchdog watchlist/儀表板)讀取全滅。
-            with open(default_exp + ".tmp", "w", encoding="utf-8") as f:
-                json.dump(export_data, f, ensure_ascii=False, indent=2)
-            os.replace(default_exp + ".tmp", default_exp)
-        except Exception as e_json:
-            print(f"[WARN] 儲存最新決策卡 JSON 異常: {e_json}")
 
-        if getattr(args, "export", ""):
-            exp_path = args.export
-            try:
-                with open(exp_path, "w", encoding="utf-8") as f:
-                    json.dump(export_data, f, ensure_ascii=False, indent=2)
-                print(f"\n[匯出] 決策結果已成功匯出至: {exp_path}")
-            except Exception as e_exp:
-                print(f"[WARN] 匯出至指定路徑異常: {e_exp}")
-
-        try:
-            from tools.build_decision_dashboard import generate_html, enrich_cards_with_kline
-            enriched = _filter_fresh_cards(enrich_cards_with_kline(export_data))
-            if not enriched:
-                print("[WARN] 無資料新鮮之標的，儀表板維持原樣 (K線資料均過舊)")
-            else:
-                dashboard_html = generate_html(enriched)
-                html_path = os.path.join(PWD, "reports", "decision_dashboard.html")
-                with open(html_path, "w", encoding="utf-8") as hf:
-                    hf.write(dashboard_html)
-                print(f"[統計] 傅氏台股指標終端已自動同步更新: {html_path}")
-        except Exception as e_dash:
-            print(f"[WARN] 決策終端 HTML 同步產出異常: {e_dash}")
-
-    except Exception as e:
-        print(f"[注意] 機構級全市場漏斗執行異常: {e}，自動切換至備援流水線...")
-        cmd = [sys.executable, os.path.join(PWD, "pipelines", "pipeline.py")]
-        if args.top:
-            cmd.extend(["--top", str(args.top)])
-        if args.codes:
-            cmd.extend(["--codes", args.codes])
-        # 2026-09-29 修復(debug-deep8): 備援呼叫補 --force — 舊碼丟掉它, gate 前被呼叫時
-        #   pipeline 會 ops.check_time 靜默 exit 0(什麼都沒跑卻 rc=0)。
-        if getattr(args, 'force', False):
-            cmd.append("--force")
-        print(run_sub(cmd, timeout=900))
-
-def cmd_analyze(args):
+def _print_analysis_details(card):
     from core.signals import MarketType
-    from core.unified_engine import UnifiedAssetEngine
-
-    code = getattr(args, "code", "") or getattr(args, "code_opt", "")
-    if not code:
-        print("[注意] 請指定股票代碼 (例: python main.py analyze 2330 或 --code 2330)")
-        return
-    print("=" * 65)
-    print(f"  [查詢] [全資產分析] {code} 多維整合決策卡片")
-    print("=" * 65)
-    
-    # 智能判斷資產類別 (加密期貨 vs 台股)
-    upper_c = code.upper().strip()
-    is_crypto = (
-        upper_c.endswith("USDT") or 
-        upper_c.endswith("BUSD") or 
-        upper_c.endswith("USDC") or 
-        "-USD" in upper_c or 
-        upper_c in ["BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "AVAX", "LINK", "SUI", "APT", "NEAR", "AAVE", "MATIC", "OP", "ARB"]
-    )
-    market = MarketType.CRYPTO_FUTURES if is_crypto else MarketType.TW_STOCK
-    
-    engine = UnifiedAssetEngine(code=code, market=market)
-    card = engine.analyze()
-    
-    if not card:
-        print(f"[注意] 無法取得 {code} 足夠之市場資料或計算失敗。")
-        return
-    
-    view_mode = getattr(args, "view", "both")
-    if view_mode in ("novice", "both"):
-        from core.novice_formatter import NoviceViewFormatter
-        print(NoviceViewFormatter.format_cli_novice_card(card))
-        if view_mode == "novice":
-            return
-        print("\n" + "=" * 65)
-        print("  【機構專業深度審計 (Professional Quantitative Audit)】")
-        print("=" * 65)
-
     session_header = f" | {card.session_tag}" if card.session_tag else ""
     safe_print(f"標的: {card.symbol} | 現價: {card.price:.2f}{session_header} | 市場狀態: {card.regime.value}")
     safe_print(f"研究分數 {card.confidence:.1f}/100  |  狀態【{card.action}】")
@@ -332,6 +223,52 @@ def cmd_analyze(args):
 
     safe_print("=" * 65)
 
+
+def cmd_analyze(args):
+    from core.signals import MarketType
+    from core.unified_engine import UnifiedAssetEngine
+
+    code = getattr(args, "code", "") or getattr(args, "code_opt", "")
+    if not code:
+        print("請指定股票代碼，例如 quantos analyze 2330", file=sys.stderr)
+        raise SystemExit(2)
+    print("=" * 65)
+    print(f"  [查詢] [全資產分析] {code} 多維整合決策卡片")
+    print("=" * 65)
+
+    # 智能判斷資產類別 (加密期貨 vs 台股)
+    upper_c = code.upper().strip()
+    is_crypto = (
+        upper_c.endswith("USDT") or
+        upper_c.endswith("BUSD") or
+        upper_c.endswith("USDC") or
+        "-USD" in upper_c or
+        upper_c in ["BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "AVAX", "LINK", "SUI", "APT", "NEAR", "AAVE", "MATIC", "OP", "ARB"]
+    )
+    market = MarketType.CRYPTO_FUTURES if is_crypto else MarketType.TW_STOCK
+
+    engine = UnifiedAssetEngine(code=code, market=market)
+    card = engine.analyze()
+
+    if not card:
+        print(f"DATA_UNAVAILABLE • 無法取得 {code} 的有效行情或分析結果", file=sys.stderr)
+        raise SystemExit(1)
+
+    if market == MarketType.TW_STOCK:
+        from core.decision_policy import last_closed_session, scan_rejection, withhold_scan_entry
+        from pipelines.pipeline import _arbitrate_card
+        card = _arbitrate_card(card)
+        code = engine.code
+        refusal = scan_rejection(card, last_closed_session(), code=code)
+        if refusal:
+            withhold_scan_entry(card, refusal)
+    view_mode = getattr(args, "view", "both")
+    if view_mode in ("novice", "both"):
+        from core.novice_formatter import NoviceViewFormatter
+        print(NoviceViewFormatter.format_cli_novice_card(card))
+    if view_mode in ("pro", "both"):
+        _print_analysis_details(card)
+
     # ── 自動登錄事後回饋帳本 (Empirical Ledger: 建立預測與結果之閉環) ──
     from core.decision_policy import entry_blocked
     blocked = entry_blocked(card)
@@ -350,13 +287,14 @@ def cmd_analyze(args):
                 entry_range=card.entry_range,
                 stop_loss=card.stop_loss,
                 take_profit=card.take_profit,
-                rr_ratio=card.rr_ratio
+                rr_ratio=card.rr_ratio,
+                observation_date=(card.raw_data or {}).get("data_date"),
             )
         except Exception as e:
             # 回饋帳本登錄失敗不中斷主流程，但必須留下線索 (預測閉環斷鏈將影響後續校準)
             print(f"[注意] 事後回饋帳本登錄失敗: {e}")
 
-        # ── 診斷結果匯出與儀表板隔離機制 ──
+    # 單股檔案預設獨立，只有明確指定才合併至決策清單。
     if market == MarketType.TW_STOCK:
         try:
             raw = card.raw_data or {}
@@ -372,50 +310,24 @@ def cmd_analyze(args):
                 "decision_card": card.to_dict(),
             }]
 
-            inspect_out_p = os.path.join(PWD, "reports", f"inspected_{code}.json")
-            os.makedirs(os.path.dirname(inspect_out_p), exist_ok=True)
-            with open(inspect_out_p, "w", encoding="utf-8") as f:
-                json.dump(single_export, f, ensure_ascii=False, indent=2)
-
-            # 只有明確帶入 --add-to-dashboard 時，才增量合併至全市場自選池 latest_cards.json
+            from core.card_publication import CardSnapshot, export_json
+            folder = os.path.join(PWD, "reports")
+            export_json(os.path.join(folder, f"inspected_{code}.json"), single_export)
+            safe_print(f"已保存 reports/inspected_{code}.json")
             if getattr(args, "add_to_dashboard", False):
-                latest_cards_p = os.path.join(PWD, "reports", "latest_cards.json")
-                existing_cards = []
-                _read_failed = False
-                if os.path.exists(latest_cards_p):
-                    try:
-                        with open(latest_cards_p, "r", encoding="utf-8") as f:
-                            loaded = json.load(f)
-                            if isinstance(loaded, list):
-                                existing_cards = [item for item in loaded if str(item.get("code", "")).strip() != str(code).strip()]
-                    except Exception:
-                        existing_cards = []
-                        _read_failed = True
-                combined_export = single_export + existing_cards
-                # 2026-09-29 修復(debug-deep8): 原子寫 + 讀取失敗不覆寫 — 舊碼在 latest_cards
-                #   損毀/讀取例外時 existing_cards=[] 照樣整檔覆寫, 全自選池被單檔靜默清空。
-                if _read_failed:
-                    print(f"  • [WARN] latest_cards.json 讀取失敗(可能損毀), 拒絕以單檔覆寫全市場自選池")
+                snapshot = CardSnapshot.publish(folder, single_export, merge=True)
+                if snapshot.refresh_views():
+                    safe_print("決策清單與圖表已更新。")
                 else:
-                    with open(latest_cards_p + ".tmp", "w", encoding="utf-8") as f:
-                        json.dump(combined_export, f, ensure_ascii=False, indent=2)
-                    os.replace(latest_cards_p + ".tmp", latest_cards_p)
-                
-                from tools.build_decision_dashboard import generate_html, enrich_cards_with_kline
-                enriched = _filter_fresh_cards(enrich_cards_with_kline(combined_export))
-                if not enriched:
-                    safe_print(f"  • [WARN] {code} K線資料過舊，儀表板維持原樣")
-                else:
-                    dashboard_html = generate_html(enriched)
-                    html_path = os.path.join(PWD, "reports", "decision_dashboard.html")
-                    with open(html_path, "w", encoding="utf-8") as hf:
-                        hf.write(dashboard_html)
-                    safe_print(f"  • [看盤終端] 決策儀表板已增量同步: {html_path}")
-            else:
-                safe_print(f"  • [診斷存檔] 單檔診斷報告已保存至: reports/inspected_{code}.json (未更動全市場掃描候選池)")
-        except Exception as e_dash:
-            safe_print(f"  • [WARN] 診斷結果存檔異常: {e_dash}")
+                    safe_print("決策清單已更新，可在 /decision 查看摘要。")
+        except Exception as exc:
+            safe_print(f"診斷報告未完成 • {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
 
+    from core.data_router import _offline
+    if getattr(args, "notify", False) and _offline():
+        print("離線模式無法傳送通知。", file=sys.stderr)
+        raise SystemExit(1)
     if getattr(args, "notify", False):
         try:
             import crypto_futures as cf
@@ -458,15 +370,22 @@ def cmd_analyze(args):
             print("=" * 65)
             print(f"  [統計] 正在為 {code} 渲染全維度機構級雙主題量化交易圖 (淺色白底 + 深色夜黑)...")
             engine = InstitutionalChartEngine()
-            out_img = engine.generate_chart(code, dark=False)
-            out_img_dark = engine.generate_chart(code, dark=True)
+            instrument = code + card.raw_data["board"] if market == MarketType.TW_STOCK else code
+            days = getattr(args, "days", 90)
+            out_img = engine.generate_chart(instrument, days=days, dark=False)
+            out_img_dark = engine.generate_chart(instrument, days=days, dark=True)
+            if not out_img or not out_img_dark:
+                raise RuntimeError("無法完成兩種主題的行情圖")
             if out_img:
                 print(f"  [通過] [完成] 淺色機構級交易圖: {out_img}")
             if out_img_dark:
                 print(f"  [通過] [完成] 深色機構級交易圖: {out_img_dark}")
         except Exception as e:
-            print(f"  [注意] 交易圖產出失敗: {e}")
+            print(f"交易圖產出失敗 • {e}", file=sys.stderr)
+            raise SystemExit(1) from e
 
+    if _offline():
+        return
     # 估值帳本結算 (ValuationTracker: 對已達 T+20/T+60/T+120 的舊記錄以實際股價結算)
     try:
         from core.valuation_tracker import get_tracker
@@ -923,8 +842,8 @@ def cmd_inspect(args):
     """一鍵全鏈路深度診斷 (月營收與估值 -> 分點主力籌碼 -> 形態測幅 -> 2K量化圖與互動HTML)"""
     code = getattr(args, "code", "") or getattr(args, "code_opt", "")
     if not code:
-        print("[注意] 請指定股票代碼 (例: python main.py inspect 2330)")
-        return
+        print("請指定股票代碼，例如 quantos inspect 2330", file=sys.stderr)
+        raise SystemExit(2)
 
     clean_code = code.upper().replace(".TWO", "").replace(".TW", "").strip()
     print("=" * 72)
@@ -1645,7 +1564,7 @@ def main():
     p_scan = subparsers.add_parser("scan", help="執行台股全自動選股流水線 (機構級漏斗 / 舊版管線)")
     p_scan.add_argument("--mode", choices=["funnel", "legacy"], default="funnel", help="選股模式: funnel(機構級四階漏斗, 預設) 或 legacy(舊版五階段流水線)")
     p_scan.add_argument("--top", type=int, default=5, help="取前 N 名標的 (預設 5)")
-    p_scan.add_argument("--codes", type=str, help="指定股票代碼 (逗號分隔)")
+    p_scan.add_argument("--codes", type=str, help="逗號分隔的股票代號。漏斗模式限四位普通股代號（1 至 8 開頭）")
     p_scan.add_argument("--force", action="store_true", help="強制執行跳過盤後時間檢查")
     p_scan.add_argument("--export", type=str, default="", help="匯出結果至 JSON 檔案路徑")
     p_scan.add_argument("--view", choices=["novice", "pro", "both"], default="both", help="視角模式: novice(大眾簡明速讀), pro(機構專業審計), both(兩者兼備, 預設)")
@@ -1655,6 +1574,7 @@ def main():
     p_ana.add_argument("code", nargs="?", default="", help="股票代碼 (例: 2330)")
     p_ana.add_argument("--code", type=str, dest="code_opt", help="股票代碼 (例: 2330)")
     p_ana.add_argument("--view", choices=["novice", "pro", "both"], default="both", help="視角模式: novice(大眾簡明速讀), pro(機構專業審計), both(兩者兼備, 預設)")
+    p_ana.add_argument("--add-to-dashboard", action="store_true", help="加入決策儀表板自選池")
     p_ana.add_argument("--notify", action="store_true", help="將決策卡推播至 LINE")
     p_ana.add_argument("--plot", action="store_true", help="分析完成後同步產出機構級量化交易圖")
 
@@ -1876,14 +1796,20 @@ def main():
         # product_readiness 本身出問題不得讓整個 CLI 癱瘓，但必須說話
         print(f"[WARN] 無法執行產品就緒預檢: {e}", file=sys.stderr)
 
+    if args.command == "scan":
+        try:
+            _validate_scan(args)
+        except ValueError as exc:
+            parser.error(str(exc))
+
     # 全域數據自動保鮮感應 (Auto-Heal Sync: 盤後自動極速補齊三大法人與當日行情)
     offline = any(os.environ.get(key) == "1" for key in ("QUANTOS_FROZEN_DEMO", "QUANTOS_OFFLINE"))
     if not offline and args.command in ("event", "scan", "dashboard", "darkhorse", "revenue", "sector", "risk", "workflow"):
         try:
             from core.market_data_sync import MarketDataSync
             MarketDataSync().auto_sync_if_needed()
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"行情同步未完成，將檢查現有資料 • {exc}", file=sys.stderr)
 
     if args.command == "sync":
         cmd_sync(args)
