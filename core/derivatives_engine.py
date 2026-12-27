@@ -210,15 +210,16 @@ class DerivativesEngine:
 
         return {
             "date": "N/A",
-            "foreign_tx_net_oi": 0,
-            "foreign_tx_daily_diff": 0,
-            "itrust_tx_net_oi": 0,
-            "dealer_tx_net_oi": 0,
-            "pc_ratio": 100.0,
-            "put_oi": 0,
-            "call_oi": 0,
+            "foreign_tx_net_oi": None,
+            "foreign_tx_daily_diff": None,
+            "foreign_tx_net_volume": None,
+            "itrust_tx_net_oi": None,
+            "dealer_tx_net_oi": None,
+            "pc_ratio": None,
+            "put_oi": None,
+            "call_oi": None,
             "macro_bias": "DATA_UNAVAILABLE",
-            "macro_risk_multiplier": 1.0
+            "macro_risk_multiplier": None
         }
 
     @staticmethod

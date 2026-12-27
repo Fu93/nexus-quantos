@@ -26,6 +26,7 @@ from core.taifex_macro_engine import (  # noqa: E402 - path set above
     compute_macro_bias,
     parse_futures_oi_csv,
     parse_pc_ratio_csv,
+    write_macro_reports,
     taifex_source_valid,
 )
 
@@ -50,7 +51,7 @@ def fetch_taifex_pc_month(start_d: str, end_d: str) -> Dict[str, Dict[str, Any]]
     for attempt in range(4):
         try:
             with urllib.request.urlopen(req, timeout=20) as resp:
-                return parse_pc_ratio_csv(resp.read().decode("cp950", errors="ignore"))
+                return parse_pc_ratio_csv(resp.read().decode("cp950"))
         except urllib.error.HTTPError as he:
             if he.code == 429:
                 time.sleep(2.0 * (attempt + 1))
@@ -75,7 +76,7 @@ def fetch_taifex_futures_month(start_d: str, end_d: str) -> Dict[str, Dict[str, 
     for attempt in range(4):
         try:
             with urllib.request.urlopen(req, timeout=20) as resp:
-                return parse_futures_oi_csv(resp.read().decode("cp950", errors="ignore"))
+                return parse_futures_oi_csv(resp.read().decode("cp950"))
         except urllib.error.HTTPError as he:
             if he.code == 429:
                 time.sleep(2.0 * (attempt + 1))
@@ -92,88 +93,28 @@ def fetch_taifex_futures_month(start_d: str, end_d: str) -> Dict[str, Dict[str, 
 def backfill_taifex_history(start_year: int = 2021, end_year: int = 2026):
     """Backfill TAIFEX macro table from start_year to current date."""
     print(f"[*] Starting TAIFEX macro backfill ({start_year} -> {end_year})...")
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-    now_dt = datetime.now()
+    from core.taifex_public import settled_date
+    last = date.fromisoformat(settled_date())
     total_inserted = 0
-    for y in range(start_year, max(end_year, now_dt.year) + 1):
+    for y in range(start_year, min(end_year, last.year) + 1):
         for m in range(1, 13):
-            if (y, m) > (now_dt.year, now_dt.month):
+            start = date(y, m, 1)
+            if start > last:
                 break
-            start_date = f"{y:04d}-{m:02d}-01"
-            # Calculate end of month
-            if m == 12:
-                next_start = date(y + 1, 1, 1)
-            else:
-                next_start = date(y, m + 1, 1)
-            end_date = (next_start - timedelta(days=1)).strftime("%Y-%m-%d")
-
-            pc_data = fetch_taifex_pc_month(start_date, end_date)
+            following = date(y + (m == 12), m % 12 + 1, 1)
+            end = min(following - timedelta(days=1), last)
+            pc_data = fetch_taifex_pc_month(start.isoformat(), end.isoformat())
             time.sleep(0.3)
-            fut_data = fetch_taifex_futures_month(start_date, end_date)
+            fut_data = fetch_taifex_futures_month(start.isoformat(), end.isoformat())
             time.sleep(0.3)
-
-            all_dates = sorted(list(set(list(pc_data.keys()) + list(fut_data.keys()))))
-            written = 0
-            skipped = 0
-            for d in all_dates:
-                pc = pc_data.get(d)
-                fut = fut_data.get(d)
-                # Fail closed: 缺任一邊就不寫，不用 0 補出一列看似成功的資料。
-                if not pc or not fut or not taifex_source_valid(pc, fut):
-                    skipped += 1
-                    continue
-
-                tx_net = fut.get("foreign_tx_net_oi", 0)
-                tx_long = fut.get("foreign_tx_long_oi", 0)
-                tx_short = fut.get("foreign_tx_short_oi", 0)
-                tx_diff = fut.get("foreign_tx_daily_diff", 0)
-                mtx_net = fut.get("foreign_mtx_net_oi", 0)
-                itrust_net = fut.get("itrust_tx_net_oi", 0)
-                dealer_net = fut.get("dealer_tx_net_oi", 0)
-
-                put_oi = pc.get("put_oi", 0)
-                call_oi = pc.get("call_oi", 0)
-                pc_ratio = pc.get("pc_ratio", 100.0)
-                bias, risk_m = compute_macro_bias(pc_ratio, tx_net)
-
-                cursor.execute(
-                    """
-                    INSERT OR REPLACE INTO taifex_macro_daily (
-                        date, foreign_tx_net_oi, foreign_tx_long_oi, foreign_tx_short_oi,
-                        foreign_tx_daily_diff, foreign_mtx_net_oi, itrust_tx_net_oi,
-                        dealer_tx_net_oi, pc_ratio, put_oi, call_oi,
-                        macro_bias, macro_risk_multiplier, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                    (
-                        d,
-                        tx_net,
-                        tx_long,
-                        tx_short,
-                        tx_diff,
-                        mtx_net,
-                        itrust_net,
-                        dealer_net,
-                        pc_ratio,
-                        put_oi,
-                        call_oi,
-                        bias,
-                        risk_m,
-                        now_str,
-                    ),
-                )
-                total_inserted += 1
-                written += 1
-
-            conn.commit()
-            print(f"  [+] Synced {y:04d}-{m:02d}: {written} complete days, "
-                  f"skipped {skipped} incomplete (total: {total_inserted})")
-
-    conn.close()
-    print(f"[SUCCESS] TAIFEX macro backfill completed: {total_inserted} records.")
+            observed = pc_data.keys() | fut_data.keys()
+            valid = sorted(d for d in pc_data.keys() & fut_data.keys()
+                           if start.isoformat() <= d <= end.isoformat() and taifex_source_valid(pc_data[d], fut_data[d]))
+            written = write_macro_reports(DB_PATH, pc_data, fut_data, valid)
+            total_inserted += written
+            print(f"  [+] {y:04d}-{m:02d} matched {written} days, skipped {len(observed) - written}")
+    print(f"TAIFEX macro backfill saved {total_inserted} records.")
+    return total_inserted
 
 
 def fetch_twse_margin_date(trade_date: str) -> List[Tuple]:

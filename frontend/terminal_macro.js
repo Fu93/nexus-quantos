@@ -340,9 +340,13 @@
             fmt(basis.futures_price)+" · "+basis.futures_date));
       }
       if (flow?.source === "DATABASE" && isDay(flow.date)) {
-        future.append(element("b","",t("法人部位 · ","Institutional positions · ") + flow.date),
-          group("mc-stats",metric(t("外資淨口數","Foreign net"),fmt(flow.foreign_tx_net_oi,0)),
-            metric(t("投信淨口數","Trust net"),fmt(flow.itrust_tx_net_oi,0)),metric("P/C · %",fmt(flow.pc_ratio))));
+        future.append(element("b","",t("台指期淨未平倉 · ","TX net open interest · ") + flow.date),
+          group("mc-stats",metric(t("外資 · 口","Foreign"),fmt(flow.foreign_tx_net_oi,0)),
+            metric(t("投信 · 口","Trusts"),fmt(flow.itrust_tx_net_oi,0)),
+            metric(t("自營商 · 口","Dealers"),fmt(flow.dealer_tx_net_oi,0))),
+          group("mc-stats",metric(t("外資淨成交 · 口","Foreign net traded"),fmt(flow.foreign_tx_net_volume,0)),
+            metric(t("P/C 未平倉 %","P/C OI %"),fmt(flow.pc_ratio)),
+            metric(t("P/C 成交量 %","P/C volume %"),fmt(flow.volume_ratio))));
       }
       renderHistory();
       select(page);

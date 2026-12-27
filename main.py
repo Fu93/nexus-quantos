@@ -705,9 +705,18 @@ def cmd_sync(args):
     if args.type in ("all", "macro"):
         print("▶ 正在執行期交所外資台指期未平倉與選擇權 Put/Call Ratio 宏觀同步...")
         try:
-            from core.taifex_macro_engine import sync_taifex_macro
-            taifex_cnt = sync_taifex_macro()
-            print(f"  [OK] 完成: 期交所宏觀紀錄入庫 {taifex_cnt} 筆")
+            from core.taifex_macro_engine import sync_taifex_macro_report, get_latest_taifex_macro
+            macro = sync_taifex_macro_report(target_date=args.date)
+            if macro["error"] or not macro["written"]:
+                raise RuntimeError(macro["error"] or "TAIFEX_NO_ROWS_WRITTEN")
+            day = macro["dates"][-1]
+            row = get_latest_taifex_macro(target_date=day)
+            if not row or row["date"] != day:
+                raise RuntimeError("TAIFEX_READBACK_MISMATCH")
+            print(f"  [OK] {day} 台指期外資成交淨額 {row['foreign_tx_net_volume']:+,} 口"
+                  f" · 淨未平倉 {row['foreign_tx_net_oi']:+,} 口 · 買賣權未平倉比 {row['pc_ratio']:.2f}%")
+            if row.get("volume_ratio") is not None:
+                print(f"  買賣權成交量比 {row['volume_ratio']:.2f}%")
         except Exception as e:
             _fail(f"  [失敗] 期交所宏觀數據同步失敗: {e}")
     if args.type in ("all", "tdcc"):

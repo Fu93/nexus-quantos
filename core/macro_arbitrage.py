@@ -18,7 +18,6 @@ from statistics import fmean, pstdev
 from core.macro_params import RISK_FREE_RATE
 from core.market_time import market_now
 from core.paths import DATA_DIR
-from core.db_helper import get_db_connection
 # 2026-10-20 (成本數學 SSOT): 現貨賣出證交稅取自單一事實來源。
 from core.trading_constants import SWING_TAX_RATE
 
@@ -362,70 +361,20 @@ class MacroArbitrageEngine:
         return {"score": score, "label": label, "missing": missing, "coverage": round(weight_sum, 2)}
 
     def get_institutional_futures_flow(self) -> Dict[str, Any]:
-        """
-        從 data/institutional.db 查詢台期所三大法人期貨未平倉最新佈局。
-        無實證數據時誠實揭露 DATA_UNAVAILABLE，杜絕虛構合成數字。
-
-        2026-10-19 (AUDIT): 缺資料時所有數值欄位一律 None。舊碼填入 0 / 0 / 0 / 100，
-        讓 oi_score=50、pc_score=60 (偏多) 進入 composite_sentiment_score，
-        使「沒有籌碼資料」看起來像「中性偏多」。None 才能讓下游剔除該分量。
-        """
-        if not self.db_path.exists():
-            return {
-                "date": "N/A",
-                "foreign_tx_net_oi": None,
-                "foreign_tx_daily_diff": None,
-                "itrust_tx_net_oi": None,
-                "dealer_tx_net_oi": None,
-                "pc_ratio": None,
-                "macro_bias": "DATA_UNAVAILABLE",
-                "source": "UNAVAILABLE"
-            }
-
+        """Read the same verified positions the risk service uses."""
+        import sqlite3
+        from core.taifex_macro_engine import get_latest_taifex_macro
         try:
-            from core.revenue_history import report_date
-            cutoff = report_date(self.db_path.parent)
-            conn = get_db_connection(str(self.db_path), readonly=True)
-            try:
-                row = conn.execute(
-                    """
-                    SELECT date, foreign_tx_net_oi, foreign_tx_daily_diff,
-                           itrust_tx_net_oi, dealer_tx_net_oi, pc_ratio, macro_bias
-                    FROM taifex_macro_daily WHERE date <= ?
-                    ORDER BY date DESC LIMIT 1
-                    """, (cutoff,)
-                ).fetchone()
-                if row:
-                    # 個別欄位為 NULL 時保留 None，不以 0 / 100 補位。
-                    def _oi(idx):
-                        return int(row[idx]) if _number(row[idx]) and int(row[idx]) == row[idx] else None
-                    if date.fromisoformat(row[0]).isoformat() != row[0]:
-                        raise ValueError("Invalid futures report date")
-
-                    return {
-                        "date": None if row[0] is None else str(row[0]),
-                        "foreign_tx_net_oi": _oi(1),
-                        "foreign_tx_daily_diff": _oi(2),
-                        "itrust_tx_net_oi": _oi(3),
-                        "dealer_tx_net_oi": _oi(4),
-                        "pc_ratio": float(row[5]) if _number(row[5]) and row[5] >= 0 else None,
-                        "macro_bias": str(row[6]) if row[6] is not None else "DATA_UNAVAILABLE",
-                        "source": "DATABASE"
-                    }
-            finally:
-                conn.close()
-        except Exception as e:
-            logger.warning("No dated TAIFEX position report (%s)", e)
-
+            report = get_latest_taifex_macro(self.db_path)
+            if report:
+                return {**report, "source": "DATABASE"}
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            logger.warning("No dated TAIFEX position report (%s)", exc)
         return {
-            "date": "N/A",
-            "foreign_tx_net_oi": None,
-            "foreign_tx_daily_diff": None,
-            "itrust_tx_net_oi": None,
-            "dealer_tx_net_oi": None,
-            "pc_ratio": None,
-            "macro_bias": "DATA_UNAVAILABLE",
-            "source": "UNAVAILABLE"
+            "date": "N/A", "foreign_tx_net_oi": None, "foreign_tx_daily_diff": None,
+            "foreign_tx_net_volume": None, "dealer_tx_net_oi": None, "itrust_tx_net_oi": None,
+            "pc_ratio": None, "volume_ratio": None, "macro_bias": "DATA_UNAVAILABLE",
+            "source": "UNAVAILABLE",
         }
 
     def get_adr_history(self, days: int = 60) -> List[Dict[str, Any]]:

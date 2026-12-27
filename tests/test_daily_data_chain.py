@@ -272,8 +272,8 @@ def test_taifex_writes_only_dates_with_both_sources(tmp_path, monkeypatch):
     from core import taifex_macro_engine as tx
 
     monkeypatch.setattr(tx, "fetch_taifex_pc_ratio", lambda *a, **k: {
-        "2026-10-16": {"pc_ratio": 67.6, "put_oi": 1, "call_oi": 2},
-        "2026-10-17": {"pc_ratio": 70.0, "put_oi": 3, "call_oi": 4},
+        "2026-10-16": {"pc_ratio": 67.6, "put_oi": 169, "call_oi": 250},
+        "2026-10-17": {"pc_ratio": 70.0, "put_oi": 7, "call_oi": 10},
     })
     monkeypatch.setattr(tx, "fetch_taifex_futures_oi", lambda *a, **k: {
         "2026-10-16": {
@@ -374,6 +374,9 @@ def test_taifex_query_window_clamps_to_trading_days(monkeypatch):
 def test_taifex_html_error_page_is_a_source_error(tmp_path, monkeypatch):
     """HTTP 200 + HTML 錯誤頁不是空資料，必須保留來源/請求/回應證據並 fail closed。"""
     from core import taifex_macro_engine as tx
+
+    # Exercise the mocked HTTP response rather than the offline guard.
+    monkeypatch.delenv("QUANTOS_OFFLINE", raising=False)
 
     class _HtmlResponse:
         def __enter__(self):

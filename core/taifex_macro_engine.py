@@ -5,38 +5,25 @@ Taiwan Futures Exchange (TAIFEX) Institutional Futures and Options Macro Engine.
 """
 
 import os
-import sys
 import csv
 import io
 import time
 import sqlite3
 import urllib.request
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional, Tuple, Any
-from core.db_helper import db_session, get_db_connection
+from typing import Dict, Optional, Tuple, Any
+from core.db_helper import db_session
+from core import taifex_public as public
+from core.taifex_public import TaifexSourceError
+from core.data_router import _offline
 from core.market_time import market_now
 
-DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "institutional.db")
+from core.paths import DATA_DIR
 
-# Universal bulletproof keyword definitions via codepoints
-TX_NAME = chr(33274) + chr(32929) + chr(26399) + chr(36008)  # 臺股期貨
-TX_NAME_2 = chr(21488) + chr(32929) + chr(26399) + chr(36008)  # 台股期貨
-# MTX 必須是完整契約名。舊碼用「小」做 substring，會同時命中
-# 小型臺指期貨、小型電子期貨、小型金融期貨；後三者依 CSV 列序覆寫同一個欄位，
-# 實際存到的是最後一列（小型金融期貨），不是小型臺指期貨。
-MTX_NAME = (chr(23567) + chr(22411) + chr(33274) + chr(25351)
-            + chr(26399) + chr(36008))  # 小型臺指期貨
-IGNORED_SMALL_CONTRACTS = (
-    chr(23567) + chr(22411) + chr(38651) + chr(23376) + chr(26399) + chr(36008),  # 小型電子期貨
-    chr(23567) + chr(22411) + chr(37329) + chr(34701) + chr(26399) + chr(36008),  # 小型金融期貨
-)
-FOREIGN_ID = chr(22806) + chr(36039)  # 外資
-ITRUST_ID = chr(25237) + chr(20449)  # 投信
-DEALER_ID = chr(33258) + chr(29151)  # 自營
+DB_PATH = str(DATA_DIR / "institutional.db")
 
-
-class TaifexSourceError(RuntimeError):
-    """官方端點回應不可用（非 CSV 錯誤頁、連線失敗等）。"""
+TX_NAME, TX_NAME_2, MTX_NAME = "臺股期貨", "台股期貨", "小型臺指期貨"
+FOREIGN_ID, ITRUST_ID, DEALER_ID = "外資", "投信", "自營"
 
 
 def clamp_trading_window(start_d: datetime, end_d: datetime) -> Tuple[datetime, datetime]:
@@ -77,6 +64,8 @@ def _fetch_taifex_csv(url: str, label: str) -> str:
 
     維持 15s timeout（不靠放寬 timeout 掩蓋問題）；僅對連線層錯誤做 2 次嘗試。
     """
+    if _offline():
+        raise TaifexSourceError("OFFLINE_MARKET_DATA")
     last_err: Optional[BaseException] = None
     for attempt in range(2):
         try:
@@ -84,7 +73,7 @@ def _fetch_taifex_csv(url: str, label: str) -> str:
                 url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
             )
             with urllib.request.urlopen(req, timeout=15) as resp:
-                text = resp.read().decode("cp950", errors="ignore")
+                text = resp.read().decode("cp950")
             head = text.lstrip()[:160]
             if not text.strip() or head.startswith("<"):
                 raise TaifexSourceError(
@@ -106,140 +95,94 @@ def _init_taifex_db(conn: sqlite3.Connection):
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS taifex_macro_daily (
             date TEXT PRIMARY KEY,
-            foreign_tx_net_oi INTEGER DEFAULT 0,
-            foreign_tx_long_oi INTEGER DEFAULT 0,
-            foreign_tx_short_oi INTEGER DEFAULT 0,
-            foreign_tx_daily_diff INTEGER DEFAULT 0,
-            foreign_mtx_net_oi INTEGER DEFAULT 0,
-            itrust_tx_net_oi INTEGER DEFAULT 0,
-            dealer_tx_net_oi INTEGER DEFAULT 0,
-            pc_ratio REAL DEFAULT 100.0,
-            put_oi INTEGER DEFAULT 0,
-            call_oi INTEGER DEFAULT 0,
-            macro_bias TEXT DEFAULT 'NEUTRAL',
-            macro_risk_multiplier REAL DEFAULT 1.0,
+            foreign_tx_net_oi INTEGER,
+            foreign_tx_long_oi INTEGER,
+            foreign_tx_short_oi INTEGER,
+            foreign_tx_daily_diff INTEGER,
+            foreign_mtx_net_oi INTEGER,
+            itrust_tx_net_oi INTEGER,
+            dealer_tx_net_oi INTEGER,
+            pc_ratio REAL,
+            put_oi INTEGER,
+            call_oi INTEGER,
+            macro_bias TEXT,
+            macro_risk_multiplier REAL,
             updated_at TEXT
         )
     """)
     conn.commit()
 
-def _clean_int(val: Any) -> int:
-    if val is None:
-        return 0
-    s = str(val).replace(",", "").strip()
-    if not s or s == "--" or s == "N/A":
-        return 0
+def _rows(text, name):
+    if not isinstance(text, str) or not text.strip() or text.lstrip().startswith("<"):
+        raise TaifexSourceError(f"{name}_NOT_CSV")
     try:
-        return int(float(s))
-    except ValueError:
-        return 0
+        for row in csv.reader(io.StringIO(text.lstrip("\ufeff")), strict=True):
+            if row and any(value.strip() for value in row):
+                yield [value.strip() for value in row]
+    except csv.Error as exc:
+        raise TaifexSourceError(f"{name}_MALFORMED_CSV") from exc
 
-def _clean_float(val: Any) -> float:
-    if val is None:
-        return 0.0
-    s = str(val).replace(",", "").replace("%", "").strip()
-    if not s or s == "--" or s == "N/A":
-        return 0.0
-    try:
-        return float(s)
-    except ValueError:
-        return 0.0
 
 def parse_pc_ratio_csv(text: str) -> Dict[str, Any]:
-    """解析 TAIFEX PC ratio CSV；日線同步與歷史回補共用此唯一 parser。"""
-    if not text.strip() or text.lstrip().startswith("<"):
-        raise TaifexSourceError("PC_RATIO_NOT_CSV")
-
-    results = {}
-    for r in csv.reader(io.StringIO(text)):
-        if len(r) >= 7 and "/" in r[0]:
-            raw_d = r[0].strip().replace("/", "-")
-            results[raw_d] = {
-                'date': raw_d,
-                'put_oi': _clean_int(r[4]),
-                'call_oi': _clean_int(r[5]),
-                'pc_ratio': _clean_float(r[6]),
-            }
-    return results
+    columns = ("Date", "PutVolume", "CallVolume", "PutCallVolumeRatio%", "PutOI", "CallOI", "PutCallOIRatio%")
+    rows = _rows(text, "PC_RATIO")
+    header = next(rows, [])
+    if (len(header) < 7 or "日期" not in header[0]
+            or "成交" not in header[1] or "未平倉" not in header[4]):
+        raise TaifexSourceError("PC_RATIO_HEADER_INVALID")
+    return public.put_call(dict(zip(columns, r[:7])) for r in rows)
 
 
 def parse_futures_oi_csv(text: str) -> Dict[str, Any]:
-    """解析 TAIFEX 三大法人期貨 CSV；契約→欄位映射的唯一擁有者。
+    rows = _rows(text, "FUTURES_OI")
+    header = next(rows, [])
+    names = {
+        0: "日期", 1: "商品名稱", 2: "身份別", 3: "多方交易口數", 5: "空方交易口數", 7: "多空交易口數淨額",
+        9: "多方未平倉口數", 11: "空方未平倉口數", 13: "多空未平倉口數淨額",
+    }
+    if any(i >= len(header) or header[i].replace("身分", "身份") != name for i, name in names.items()):
+        raise TaifexSourceError("FUTURES_OI_HEADER_INVALID")
+    columns = dict(zip(names, ("Date", "ContractCode", "Item", "TradingVolume(Long)", "TradingVolume(Short)",
+                              "TradingVolume(Net)", "OpenInterest(Long)", "OpenInterest(Short)", "OpenInterest(Net)"),
+                       strict=True))
+    return public.positions({name: row[i] for i, name in columns.items() if i < len(row)} for row in rows)
 
-    只認完整契約名：
-      - 臺股期貨 / 台股期貨 → foreign_tx_*, itrust_tx_*, dealer_tx_*
-      - 小型臺指期貨       → foreign_mtx_net_oi
-    刻意忽略小型電子期貨、小型金融期貨（以及其他所有契約）；
-    舊碼用「小」substring，會讓後兩者依列序覆寫 foreign_mtx_net_oi。
-    """
-    if not text.strip() or text.lstrip().startswith("<"):
-        raise TaifexSourceError("FUTURES_OI_NOT_CSV")
 
-    results = {}
-    for r in csv.reader(io.StringIO(text)):
-        if len(r) < 15:
-            continue
-        d_raw = r[0].strip().replace('/', '-')
-        contract = r[1].strip()
-        identity = r[2].strip()
-        if contract in IGNORED_SMALL_CONTRACTS:
-            continue
-        is_tx = contract in (TX_NAME, TX_NAME_2)
-        is_mtx = contract == MTX_NAME
-        if not is_tx and not is_mtx:
-            continue
-
-        if d_raw not in results:
-            results[d_raw] = {
-                "foreign_tx_net_oi": 0,
-                "foreign_tx_long_oi": 0,
-                "foreign_tx_short_oi": 0,
-                "foreign_tx_daily_diff": 0,
-                # None = 官方 CSV 沒有小型臺指期貨列；不得用 0 冒充淨持平。
-                "foreign_mtx_net_oi": None,
-                "itrust_tx_net_oi": 0,
-                "dealer_tx_net_oi": 0,
-            }
-
-        long_oi = _clean_int(r[9])
-        short_oi = _clean_int(r[11])
-        net_oi = _clean_int(r[13])
-        daily_diff = _clean_int(r[7])
-
-        if is_tx:
-            if FOREIGN_ID in identity:
-                results[d_raw]["foreign_tx_net_oi"] = net_oi
-                results[d_raw]["foreign_tx_long_oi"] = long_oi
-                results[d_raw]["foreign_tx_short_oi"] = short_oi
-                results[d_raw]["foreign_tx_daily_diff"] = daily_diff
-            elif ITRUST_ID in identity:
-                results[d_raw]["itrust_tx_net_oi"] = net_oi
-            elif DEALER_ID in identity:
-                results[d_raw]["dealer_tx_net_oi"] = net_oi
-        elif FOREIGN_ID in identity:
-            results[d_raw]["foreign_mtx_net_oi"] = net_oi
-
-    return results
+def _daily(name, target_date, label, page, parse, decode):
+    latest = public.settled_date(now=market_now())
+    day = public.settled_date(target_date, now=market_now()) if target_date else latest
+    reason = None
+    if day == latest:
+        try:
+            reports = decode(public.read_report(name))
+            if day in reports:
+                return {day: reports[day]}
+            reason = "NO_CURRENT_OPENAPI_REPORT"
+        except TaifexSourceError as exc:
+            reason = str(exc)
+            if reason == "OFFLINE_MARKET_DATA":
+                raise
+    # The open data endpoint for positions only publishes one date. A
+    # historical response must identify the requested session independently.
+    stamp = day.replace("-", "/")
+    url = f"https://www.taifex.com.tw/cht/3/{page}?queryStartDate={stamp}&queryEndDate={stamp}"
+    try:
+        reports = parse(_fetch_taifex_csv(url, label))
+        if set(reports) != {day}:
+            raise TaifexSourceError(f"{label}_SESSION_MISMATCH:{day}")
+        return reports
+    except TaifexSourceError as exc:
+        if reason:
+            raise TaifexSourceError(f"{reason} | {exc}") from exc
+        raise
 
 
 def fetch_taifex_pc_ratio(target_date: Optional[str] = None) -> Dict[str, Any]:
-    start_d, end_d = _query_window(target_date)
-    url = (
-        "https://www.taifex.com.tw/cht/3/pcRatioDown"
-        f"?queryStartDate={start_d.strftime('%Y/%m/%d')}"
-        f"&queryEndDate={end_d.strftime('%Y/%m/%d')}"
-    )
-    return parse_pc_ratio_csv(_fetch_taifex_csv(url, "PC_RATIO"))
+    return _daily("ratio", target_date, "PC_RATIO", "pcRatioDown", parse_pc_ratio_csv, public.put_call)
 
 
 def fetch_taifex_futures_oi(target_date: Optional[str] = None) -> Dict[str, Any]:
-    start_d, end_d = _query_window(target_date)
-    url = (
-        "https://www.taifex.com.tw/cht/3/futContractsDateDown"
-        f"?queryStartDate={start_d.strftime('%Y/%m/%d')}"
-        f"&queryEndDate={end_d.strftime('%Y/%m/%d')}"
-    )
-    return parse_futures_oi_csv(_fetch_taifex_csv(url, "FUTURES_OI"))
+    return _daily("positions", target_date, "FUTURES_OI", "futContractsDateDown", parse_futures_oi_csv, public.positions)
 
 
 def taifex_source_valid(pc: Dict[str, Any], fut: Dict[str, Any]) -> bool:
@@ -249,15 +192,31 @@ def taifex_source_valid(pc: Dict[str, Any], fut: Dict[str, Any]) -> bool:
     TAIFEX futures 端點 timeout 時，foreign_tx_net_oi/long/short 全被寫成 0，
     外觀上是成功的最新列，實際上把風控的期貨部位歸零。
     """
-    try:
-        pc_ratio = float(pc.get('pc_ratio') or 0)
-        long_oi = int(fut.get('foreign_tx_long_oi') or 0)
-        short_oi = int(fut.get('foreign_tx_short_oi') or 0)
-        mtx_oi = fut.get('foreign_mtx_net_oi')
-        # 小型臺指期貨列缺失時整列不可用；0 可能是真實淨持平，不能拿來代替缺失。
-        return pc_ratio > 0 and (long_oi > 0 or short_oi > 0) and mtx_oi is not None
-    except (TypeError, ValueError):
+    if not isinstance(pc, dict) or not isinstance(fut, dict):
         return False
+    ratio = pc.get("pc_ratio")
+    buys, sells = fut.get("foreign_tx_long_oi"), fut.get("foreign_tx_short_oi")
+    return (type(ratio) in (float, int) and 0 < ratio < 1e12
+            and all(type(qty) is int and 0 <= qty < 10**12 for qty in (buys, sells))
+            and buys + sells > 0 and type(fut.get("foreign_mtx_net_oi")) is int)
+
+
+def _complete(day, pc, fut):
+    if (not taifex_source_valid(pc, fut) or pc.get("date", day) != day
+            or not public.ratio_matches(pc.get("put_oi"), pc.get("call_oi"), pc["pc_ratio"])):
+        return False
+    try:
+        if public.session_date(day) != day:
+            return False
+    except TaifexSourceError:
+        return False
+    fields = ("foreign_tx_net_oi", "foreign_tx_daily_diff", "foreign_mtx_net_oi", "itrust_tx_net_oi", "dealer_tx_net_oi")
+    if any(type(fut.get(k)) is not int or abs(fut[k]) >= 10**12 for k in fields):
+        return False
+    if any(k in pc for k in ("put_volume", "call_volume", "volume_ratio")) and not public.ratio_matches(
+            pc.get("put_volume"), pc.get("call_volume"), pc.get("volume_ratio")):
+        return False
+    return fut["foreign_tx_long_oi"] - fut["foreign_tx_short_oi"] == fut["foreign_tx_net_oi"]
 
 
 def compute_macro_bias(pc_ratio: Optional[float], tx_net: Optional[int]) -> Tuple[str, float]:
@@ -281,7 +240,7 @@ def compute_macro_bias(pc_ratio: Optional[float], tx_net: Optional[int]) -> Tupl
     return "NEUTRAL", 1.00
 
 
-def sync_taifex_macro_report(db_path: str = DB_PATH) -> Dict[str, Any]:
+def sync_taifex_macro_report(db_path: str = DB_PATH, target_date: Optional[str] = None) -> Dict[str, Any]:
     """同步 TAIFEX 並回傳可審計的結果；只有「PC + 期貨 OI 都完整」的日期才寫入。
 
     回傳 {written, pc_dates, futures_dates, complete_dates, skipped_dates, error}。
@@ -292,13 +251,14 @@ def sync_taifex_macro_report(db_path: str = DB_PATH) -> Dict[str, Any]:
         "complete_dates": 0, "skipped_dates": [], "error": None,
     }
     errors = []
+    requested = None if target_date is None else public.settled_date(target_date, now=market_now())
     try:
-        pc_data = fetch_taifex_pc_ratio()
+        pc_data = fetch_taifex_pc_ratio(requested) if requested else fetch_taifex_pc_ratio()
     except Exception as exc:  # noqa: BLE001 - 來源錯誤需保留原始訊息給 chain
         pc_data = {}
         errors.append(f"PC_RATIO_SOURCE_ERROR:{exc}")
     try:
-        fut_data = fetch_taifex_futures_oi()
+        fut_data = fetch_taifex_futures_oi(requested) if requested else fetch_taifex_futures_oi()
     except Exception as exc:  # noqa: BLE001
         fut_data = {}
         errors.append(f"FUTURES_OI_SOURCE_ERROR:{exc}")
@@ -311,62 +271,59 @@ def sync_taifex_macro_report(db_path: str = DB_PATH) -> Dict[str, Any]:
         errors.append("FUTURES_OI_EMPTY")
 
     complete = sorted(set(pc_data) & set(fut_data))
-    valid = [d for d in complete if taifex_source_valid(pc_data[d], fut_data[d])]
+    valid = [d for d in complete if (requested is None or requested == d) and _complete(d, pc_data[d], fut_data[d])]
     stats["complete_dates"] = len(complete)
     stats["skipped_dates"] = [d for d in complete if d not in valid]
     if not valid:
-        stats["error"] = ";".join(errors) or (
-            "FUTURES_FIELDS_ZERO" if complete else "NO_COMPLETE_DATE"
-        )
+        invalid = "TAIFEX_INVALID_OBSERVATIONS"
+        if complete and all(not fut_data[d].get("foreign_tx_long_oi")
+                            and not fut_data[d].get("foreign_tx_short_oi") for d in complete):
+            invalid = "FUTURES_FIELDS_ZERO"
+        stats["error"] = ";".join(errors) or (invalid if complete else "NO_COMPLETE_DATE")
         return stats
+    stats["written"] = write_macro_reports(db_path, pc_data, fut_data, valid)
+    stats["dates"] = valid
+    if errors:
+        stats["error"] = ";".join(errors)
+    return stats
 
-    os.makedirs(os.path.dirname(db_path), exist_ok=True)
-    conn = get_db_connection(db_path)
-    _init_taifex_db(conn)
-    cursor = conn.cursor()
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    count = 0
 
-    for d in valid:
-        pc = pc_data[d]
-        fut = fut_data[d]
-
-        tx_net = fut.get('foreign_tx_net_oi', 0)
-        tx_long = fut.get('foreign_tx_long_oi', 0)
-        tx_short = fut.get('foreign_tx_short_oi', 0)
-        tx_diff = fut.get('foreign_tx_daily_diff', 0)
-        mtx_net = fut.get('foreign_mtx_net_oi', 0)
-        itrust_net = fut.get('itrust_tx_net_oi', 0)
-        dealer_net = fut.get('dealer_tx_net_oi', 0)
-        
-        pc_ratio = pc.get('pc_ratio', 100.0)
-        p_oi = pc.get('put_oi', 0)
-        c_oi = pc.get('call_oi', 0)
-
-        # 2026-10-10 修復(deep-audit N1): 缺資料不得被誤判為看多。
-        # 2026-10-19: 抽到 compute_macro_bias，日線同步與 backfill 共用同一套判斷。
-        bias, risk_mul = compute_macro_bias(pc_ratio, tx_net)
-            
-        cursor.execute("""
+def write_macro_reports(db_path, pc_data, fut_data, dates):
+    """One transaction for daily and backfilled reports. Discard stale volume on correction."""
+    if not dates:
+        return 0
+    if len(set(dates)) != len(dates):
+        raise TaifexSourceError("DUPLICATE_TAIFEX_DAY")
+    rows, volumes = [], []
+    now = market_now().isoformat(timespec="seconds")
+    for day in dates:
+        pc, fut = pc_data[day], fut_data[day]
+        if not _complete(day, pc, fut) or day > public.settled_date(now=market_now()):
+            raise TaifexSourceError(f"INVALID_TAIFEX_PUBLICATION:{day}")
+        bias, risk = compute_macro_bias(pc["pc_ratio"], fut["foreign_tx_net_oi"])
+        rows.append((
+            day, fut["foreign_tx_net_oi"], fut["foreign_tx_long_oi"], fut["foreign_tx_short_oi"],
+            fut["foreign_tx_daily_diff"], fut["foreign_mtx_net_oi"], fut["itrust_tx_net_oi"],
+            fut["dealer_tx_net_oi"], pc["pc_ratio"], pc["put_oi"], pc["call_oi"], bias, risk, now,
+        ))
+        if "volume_ratio" in pc:
+            volumes.append((day, pc["put_volume"], pc["call_volume"], pc["volume_ratio"]))
+    with db_session(db_path) as conn:
+        _init_taifex_db(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("""CREATE TABLE IF NOT EXISTS taifex_put_call_volume (
+            date TEXT PRIMARY KEY, put_volume INTEGER NOT NULL, call_volume INTEGER NOT NULL,
+            volume_ratio REAL NOT NULL)""")
+        conn.executemany("""
             INSERT OR REPLACE INTO taifex_macro_daily (
                 date, foreign_tx_net_oi, foreign_tx_long_oi, foreign_tx_short_oi, foreign_tx_daily_diff,
                 foreign_mtx_net_oi, itrust_tx_net_oi, dealer_tx_net_oi,
                 pc_ratio, put_oi, call_oi, macro_bias, macro_risk_multiplier, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            d, tx_net, tx_long, tx_short, tx_diff,
-            mtx_net, itrust_net, dealer_net,
-            pc_ratio, p_oi, c_oi, bias, risk_mul, now_str
-        ))
-        count += 1
-        
-    conn.commit()
-    conn.close()
-    stats["written"] = count
-    if errors:
-        # 有寫入但另一來源仍失敗：保留 error 讓呼叫端知道本輪不是完整成功。
-        stats["error"] = ";".join(errors)
-    return stats
+        """, rows)
+        conn.executemany("DELETE FROM taifex_put_call_volume WHERE date=?", [(d,) for d in dates])
+        conn.executemany("INSERT INTO taifex_put_call_volume VALUES (?,?,?,?)", volumes)
+    return len(rows)
 
 
 def sync_taifex_macro(db_path: str = DB_PATH) -> int:
@@ -377,54 +334,37 @@ def sync_taifex_macro(db_path: str = DB_PATH) -> int:
 def get_latest_taifex_macro(db_path: str = DB_PATH, target_date: Optional[str] = None) -> Optional[Dict[str, Any]]:
     if not os.path.exists(db_path):
         return None
-    with db_session(db_path, readonly=True) as conn:
-        cursor = conn.cursor()
-        if target_date is not None:
-            cursor.execute("""
-                SELECT date, foreign_tx_net_oi, foreign_tx_long_oi, foreign_tx_short_oi, foreign_tx_daily_diff,
-                       foreign_mtx_net_oi, itrust_tx_net_oi, dealer_tx_net_oi,
-                       pc_ratio, put_oi, call_oi, macro_bias, macro_risk_multiplier
-                FROM taifex_macro_daily
-                WHERE date <= ?
-                ORDER BY date DESC
-                LIMIT 1
-            """, (target_date,))
-        else:
-            cursor.execute("""
-                SELECT date, foreign_tx_net_oi, foreign_tx_long_oi, foreign_tx_short_oi, foreign_tx_daily_diff,
-                       foreign_mtx_net_oi, itrust_tx_net_oi, dealer_tx_net_oi,
-                       pc_ratio, put_oi, call_oi, macro_bias, macro_risk_multiplier
-                FROM taifex_macro_daily
-                ORDER BY date DESC
-                LIMIT 1
-            """)
-        row = cursor.fetchone()
-    if not row:
-        return None
-        
-    d, f_net, f_long, f_short, f_diff, mtx_net, it_net, d_net, pc, p_oi, c_oi, bias, r_mul = row
-    # 2026-10-18 修復: 舊碼在 futures 端點 timeout 時把 long/short OI 寫成 0，
-    # 讀取端卻照樣回傳「最新宏觀資料」。全 0 的期貨 OI 不是真實部位，
-    # 一律視為不可用，讓上游走 UNKNOWN/降級，而不是拿 0 去餵風控。
-    if int(f_long or 0) <= 0 and int(f_short or 0) <= 0:
-        return None
-    if float(pc or 0) <= 0:
-        return None
-    return {
-        'date': d,
-        'foreign_tx_net_oi': f_net,
-        'foreign_tx_long_oi': f_long,
-        'foreign_tx_short_oi': f_short,
-        'foreign_tx_daily_diff': f_diff,
-        'foreign_mtx_net_oi': mtx_net,
-        'itrust_tx_net_oi': it_net,
-        'dealer_tx_net_oi': d_net,
-        'pc_ratio': pc,
-        'put_oi': p_oi,
-        'call_oi': c_oi,
-        'macro_bias': bias,
-        'macro_risk_multiplier': r_mul
-    }
+    from core.revenue_history import report_date
+    from pathlib import Path
+    cutoff = report_date(Path(db_path).parent, target_date)
+    with db_session(db_path, readonly=True, row_factory=True) as conn:
+        conn.execute("BEGIN")
+        row = conn.execute("""
+            SELECT date, foreign_tx_net_oi, foreign_tx_long_oi, foreign_tx_short_oi, foreign_tx_daily_diff,
+                   foreign_mtx_net_oi, itrust_tx_net_oi, dealer_tx_net_oi,
+                   pc_ratio, put_oi, call_oi, macro_bias, macro_risk_multiplier
+            FROM taifex_macro_daily WHERE date <= ? ORDER BY date DESC LIMIT 1
+        """, (cutoff,)).fetchone()
+        if not row:
+            return None
+        report = dict(row)
+        if not _complete(report["date"], report, report):
+            return None
+        # Apply the configured classification to verified inputs. Do not let
+        # an arbitrary multiplier in a legacy row enter a risk calculation.
+        report["macro_bias"], report["macro_risk_multiplier"] = compute_macro_bias(
+            report["pc_ratio"], report["foreign_tx_net_oi"]
+        )
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='taifex_put_call_volume'").fetchone():
+            flow = conn.execute(
+                "SELECT put_volume, call_volume, volume_ratio FROM taifex_put_call_volume WHERE date=?",
+                (report["date"],),
+            ).fetchone()
+            if flow and public.ratio_matches(*flow):
+                report.update(dict(flow))
+    report["foreign_tx_net_volume"] = report["foreign_tx_daily_diff"]
+    return report
+
 
 if __name__ == "__main__":
     import sys
