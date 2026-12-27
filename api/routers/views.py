@@ -137,7 +137,7 @@ def serve_terminal_popout():
 
 
 @router.get("/")
-def serve_index(lang: str = "zh-TW", symbol: str = "2603"):
+def serve_index(lang: str = "zh-TW", symbol: str | None = None):
     from core.paths import FROZEN_DEMO
 
     candidate = dist_dir / "index.html"
@@ -145,8 +145,10 @@ def serve_index(lang: str = "zh-TW", symbol: str = "2603"):
         if FROZEN_DEMO:
             # The chart, historical review and paper ticket need no Node.js build.
             from urllib.parse import urlencode
-            params = urlencode({"lang": "en" if lang == "en" else "zh-TW", "symbol": symbol})
-            return RedirectResponse(f"/decision?{params}", headers={"Cache-Control": "no-store"})
+            params = {"lang": "en" if lang == "en" else "zh-TW"}
+            if symbol is not None:
+                params["symbol"] = symbol
+            return RedirectResponse(f"/decision?{urlencode(params)}", headers={"Cache-Control": "no-store"})
         candidate = frontend_dir / "index.html"
     if candidate.is_file():
         return HTMLResponse(content=candidate.read_text(encoding="utf-8"))

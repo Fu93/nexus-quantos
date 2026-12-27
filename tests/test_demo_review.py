@@ -91,6 +91,7 @@ def test_only_a_demo_without_a_build_opens_the_closing_report(tmp_path, monkeypa
         (tmp_path / "dist/index.html").write_text("command center")
     result = views.serve_index("en", "2603")
     if frozen and not built:
+        assert views.serve_index().headers["location"] == "/decision?lang=zh-TW"
         assert result.status_code == 307
         assert result.headers["location"] == "/decision?lang=en&symbol=2603"
         assert result.headers["cache-control"] == "no-store"
