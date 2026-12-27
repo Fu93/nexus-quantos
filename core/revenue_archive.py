@@ -71,7 +71,9 @@ def parse_report(payload: bytes, period: str):
             raise ValueError("MOPS_INVALID_THOUSANDS")
         current, previous, annual = map(int, fields[5:8])
         entries[code] = {
-            "code": code, "ym": period, "revenue": current / 1000.,
+            "code": code, "name": name.strip(), "industry": fields[4].strip(),
+            "exported": date(1911 + int(stamp[1]), int(stamp[2]), int(stamp[3])).isoformat(),
+            "ym": period, "revenue": current / 1000.,
             "mom": _growth(current, previous, fields[8]),
             "yoy": _growth(current, annual, fields[9]),
         }
@@ -121,6 +123,6 @@ def fetch_months(through, months, *, progress=None):
             if seen.intersection(report):
                 raise ValueError(f"重複的跨市場公司代號 · {period}")
             seen.update(report)
-            rows.extend(report.values())
+            rows.extend({**item, "board": ".TW" if board == "sii" else ".TWO"} for item in report.values())
             counts[board] += len(report)
     return rows, counts["sii"], counts["otc"]

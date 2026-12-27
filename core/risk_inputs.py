@@ -154,7 +154,9 @@ def _classifications(folder, demo):
     location = db.resolve().as_uri() + ("?mode=ro&immutable=1" if demo else "?mode=ro")
     try:
         with db_session(location, readonly=True) as con:
-            rows = con.execute("SELECT code, industry, snapshot_date FROM market GROUP BY code HAVING count(*)=1")
+            columns = {r[1] for r in con.execute("PRAGMA table_info(market)")}
+            stamp = "industry_date" if "industry_date" in columns else "snapshot_date"
+            rows = con.execute(f"SELECT code, industry, {stamp} FROM market GROUP BY code HAVING count(*)=1")
             return {str(code): (OFFICIAL_SECTOR_NAMES.get(str(key).zfill(2)), parse_as_of_date(day).isoformat())
                     for code, key, day in rows if day}
     except (OSError, sqlite3.Error, TypeError, ValueError):
@@ -237,6 +239,8 @@ def panel(codes, *, source="local", days=60, as_of=None, prices_dir=None):
         adv = math.fsum(volume) / 20 if all(v is not None for v in volume) else None
         price = bars[code][last][0]
         sector, snapshot = sectors.get(code, (None, None))
+        # A fixed replay cannot use later classification exports. An
+        # undated review shows current descriptive labels with their own dates.
         if as_of is not None and snapshot and snapshot > last:
             sector, snapshot = None, None
         roe, month = quality.get(code, (None, None))

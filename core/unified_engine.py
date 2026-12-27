@@ -198,7 +198,9 @@ def tw_session_tag(now_tpe=None):
 
 def _observed_industry_breadth(profile, detail, as_of):
     """Do not infer sector performance from a classification, rank or one member."""
-    if profile.get("classification_date") and profile["classification_date"] > as_of:
+    if not profile.get("classification_date"):
+        return None, "缺少可核對的產業分類日期，未納入評分。"
+    if profile["classification_date"] > as_of:
         return None, "產業分類晚於分析日，未納入評分。"
     if (not detail or detail.get("date") != as_of or detail.get("ma20_samples", 0) < 2
             or detail.get("ma20_breadth_pct") is None):
@@ -359,19 +361,21 @@ class UnifiedAssetEngine:
 
         # ── A. 產業族群與三級供應鏈圖譜 (3-Tier Supply Chain & Sector Matrix) ──
         from .sector_engine import SectorEngine
-        sec_engine = SectorEngine()
+        signal_date = str(dates[-1])[:10]
+        sec_engine = SectorEngine(as_of=signal_date)
         prof = sec_engine.get_stock_profile(self.code, include_peers=False)
         if not stock_name and prof.get("name") and prof["name"] != self.code:
             stock_name = prof["name"]
         self._record_stage("symbol_master", bool(stock_name))
-        signal_date = str(dates[-1])[:10]
         sec_detail = sec_engine.analyze_sector(self.code)
         if sec_detail and sec_detail.get("date") != signal_date:
             sec_detail = None
         sec_score, sec_sub_formula = _observed_industry_breadth(prof, sec_detail, signal_date)
         industry = prof.get("sector_name") or "分類未收錄"
         recorded = prof.get("classification_date")
-        sec_lines = [f"{industry}（分類日期 {recorded}）" if recorded else industry, sec_sub_formula]
+        stamp = (f"{prof['classification_period']} 月報，依 {recorded} 申報期限，可能含後續更正"
+                 if prof.get("classification_period") else f"分類日期 {recorded}")
+        sec_lines = [f"{industry}（{stamp}）" if recorded else industry, sec_sub_formula]
         if prof.get("node_detail"):
             sec_lines.append(prof["node_detail"])
         if prof.get("supply_chain_chain"):

@@ -7686,7 +7686,9 @@
         }
         const coverage = [heat.covered, heat.classified].filter(Number.isFinite).join("/");
         const basis = heat.basis === "CLOSE_TIMES_SHARES" ? deskText("收盤價 × 成交股數") : deskText("申報成交額");
+        const period = sectors[0]?.classification_period;
         scope.textContent = [heat.date, `${deskText("涵蓋檔數")} ${coverage}`, basis,
+          period ? `${deskText("月報分類")} ${period} · ${deskText("可能含後續更正")}` : "",
           sectors.some(s => s.return_samples > 0) ? "" : deskText("無前收，漲跌幅留空。")].filter(Boolean).join(" · ");
         const number = (n, digits, unit = "") => Number.isFinite(n)
           ? n.toLocaleString(englishTicket ? "en-US" : "zh-TW", { minimumFractionDigits: digits, maximumFractionDigits: digits }) + unit : "--";
@@ -7719,7 +7721,7 @@
 
         document.getElementById("chainStockTitle").textContent = `${p.name || sym} · ${p.symbol || sym}`;
         const tier = document.getElementById("chainTierBadge");
-        tier.textContent = p.tier || p.classification_date || "--";
+        tier.textContent = p.tier || p.classification_period || p.classification_date || "--";
         document.getElementById("chainMoatBadge").textContent = deskText(p.sector_name || "分類未收錄");
         document.getElementById("chainNodeDetail").textContent = p.node_detail || deskText("未提供產品或客戶關係資料。");
         document.getElementById("chainPipelineText").textContent = p.supply_chain_chain || deskText("未收錄供應鏈路徑");
@@ -7737,6 +7739,7 @@
         const relation = p.peer_basis === "DECLARED" ? deskText("直接同業") : deskText("同產業比較");
         document.getElementById("chainScope").textContent = [
           p.peer_date, `${relation} · ${peers.length}/${p.peer_candidates || 0}`,
+          p.classification_period ? `${deskText("月報分類")} ${p.classification_period} · ${deskText("可能含後續更正")}` : "",
           peers.length && !peers.some(peer => Number.isFinite(peer.pct)) ? deskText("無前收，漲跌幅留空。") : ""
         ].filter(Boolean).join(" · ");
         if (!peers.length) {

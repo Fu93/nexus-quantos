@@ -174,8 +174,10 @@ def parse_tpex(doc, day, *, details=False):
     return quotes
 
 
-def publish(path, day, listed, otc):
+def publish(path, day, listed, otc, *, index_close=None):
     """Only update the two markets together, with unambiguous symbol ownership."""
+    if index_close is not None and (type(index_close) not in (float, int) or not 0 < index_close <= 10**9):
+        raise ValueError("Invalid TAIEX close in publication")
     if not listed or not otc or listed.keys() & otc.keys():
         raise ValueError("Incomplete or ambiguous daily market quotes")
     for data, board in ((listed, ".TW"), (otc, ".TWO")):
@@ -191,6 +193,7 @@ def publish(path, day, listed, otc):
     rows = [(code, day, q["o"], q["h"], q["l"], q["c"], q["v"]) for code, q in merged.items()]
     with db_session(path) as db:
         db.execute("BEGIN IMMEDIATE")
+        db.execute("CREATE INDEX IF NOT EXISTS daily_quotes_by_day ON daily_quotes(date)")
         # An upsert alone would silently leave old rows in a corrected report.
         # Do not delete unrecognised local records or certify a mixed set.
         prior = {row[0] for row in db.execute(
@@ -212,6 +215,13 @@ def publish(path, day, listed, otc):
             "INSERT OR REPLACE INTO daily_quote_sessions VALUES (?,?,?,?,?)",
             (day, len(listed), len(otc), "shares", observed),
         )
+        # The benchmark must belong to this exact MI_INDEX receipt. A
+        # replacement with no benchmark invalidates the earlier comparison.
+        db.execute("""CREATE TABLE IF NOT EXISTS daily_quote_benchmarks (
+            date TEXT PRIMARY KEY, taiex REAL NOT NULL, observed_at TEXT NOT NULL)""")
+        db.execute("DELETE FROM daily_quote_benchmarks WHERE date=?", (day,))
+        if index_close is not None:
+            db.execute("INSERT INTO daily_quote_benchmarks VALUES (?,?,?)", (day, index_close, observed))
         # Keep the original seven-column OHLCV schema readable by legacy
         # clients. Bind supplementary fields to the same receipt and values.
         db.execute("""CREATE TABLE IF NOT EXISTS daily_quote_details (

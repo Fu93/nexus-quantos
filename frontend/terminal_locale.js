@@ -349,6 +349,8 @@ globalThis.QuantosLocale = (() => {
     "產業分析暫無可用報價": "No comparable sector quotes",
     "收盤價 × 成交股數": "Close × shares traded",
     "申報成交額": "Reported turnover",
+    "月報分類": "Monthly filing",
+    "可能含後續更正": "May include revisions",
     "排除平盤，漲跌停僅計上市。": "Excludes flat closes. Price limits cover TWSE only.",
     "無前收，漲跌幅留空。": "No prior close for changes.",
     "未提供產品或客戶關係資料。": "No product or customer relationships on file.",

@@ -431,6 +431,22 @@ def cmd_crypto(args):
 # 已刪除死碼; 逾時已在現行版對齊 1200s。黑馬/營收附掛如需恢復請另案接回現行定義。
 
 
+def _sector_comparisons(report):
+    if not report:
+        return
+    print(f"{report['date']} · {report['name']} · 收盤價未還原權息")
+    if report.get("classification_period"):
+        print(f"公開資訊觀測站 {report['classification_period']} 月報分類，依申報期限篩選，可能含後續修訂。")
+    print(f"高於 20 日均線的比率 {_observation(report['ma20_breadth_pct'], '.1f', '%')} "
+          f"（{report['ma20_samples']} 檔）")
+    for n in (5, 20):
+        key = f"rs_{n}d"
+        print(f"{n} 日等權平均相對加權指數 {_observation(report[key], '+.3f', ' 個百分點')} "
+              f"（{report[key + '_samples']} 檔）")
+    if not report["rs_20d_samples"]:
+        print("完整比較需要連續 21 個交易日。可執行 quantos sync --type sectors。")
+
+
 def cmd_sector(args):
     """Report only dated sector samples and supplied industry relationships."""
     from core.sector_engine import SectorEngine
@@ -439,8 +455,11 @@ def cmd_sector(args):
     if query and (query[:4].isdigit() and len(query) >= 4):
         profile = engine.get_stock_profile(query)
         print(f"{profile['symbol']} {profile['name']} · {profile['sector_name'] or '分類未收錄'}")
-        if profile.get("classification_date"):
+        if profile.get("classification_period"):
+            print(f"申報期限 {profile['classification_date']} · 匯出日期 {profile['classification_exported']}")
+        elif profile.get("classification_date"):
             print(f"產業分類日期 {profile['classification_date']}")
+        _sector_comparisons(engine.analyze_sector(query))
         if profile.get("tier") or profile.get("node_detail"):
             print(" · ".join(x for x in (profile.get("tier"), profile.get("node_detail")) if x))
         if profile.get("thematic_tags"):
@@ -470,6 +489,7 @@ def cmd_sector(args):
               f"{_observation(row['turnover_share_pct'], '.2f', '%')}  {row['return_samples']}  "
               f"{_observation(row['avg_pct'], '+.2f', '%')}  {_observation(row['breadth_pct'], '.1f', '%')}")
         if query:
+            _sector_comparisons(row)
             for stock in row["stocks"]:
                 print(f"  {stock['code']} {stock['name']}  {stock['close']:,.2f}  "
                       f"{_observation(stock['pct'], '+.2f', '%')}")
@@ -579,6 +599,27 @@ def cmd_sync(args):
     if months is not None and args.type not in ("history", "index", "revenue"):
         print("--months 只適用於個股 history、加權指數 index 和月營收 revenue。", file=sys.stderr)
         raise SystemExit(2)
+    if args.type == "sectors":
+        import sqlite3
+        from core.exchange_quotes import quote_day
+        from core.market_data_sync import MarketDataSync
+        from core.sector_sessions import sync
+        try:
+            if args.limit is not None or args.codes:
+                raise ValueError("產業比較使用整體市場，請省略 --codes 與 --limit。")
+            day = quote_day(args.date)
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            raise SystemExit(2) from exc
+        print(f"核對截至 {day} 的 21 個交易日。月報依申報期限篩選，可能含後續修訂。", flush=True)
+        try:
+            result = sync(MarketDataSync(), day, progress=lambda line: print(line, flush=True))
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            print(f"產業比較未完成。{exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        print(f"[OK] 產業名單 {result['period']} · {result['members']:,} 檔 · "
+              f"核對 {result['sessions']} 個交易日，本次下載 {result['downloaded']} 日。")
+        return
     if args.type == "quality":
         from core.mops_fundamentals import sync_quality
         from core.exchange_quotes import quote_day
@@ -1903,6 +1944,7 @@ def main():
     # sector
     p_sec = subparsers.add_parser("sector", help="產業族群動能排行與深度分析")
     p_sec.add_argument("name", nargs="?", type=str, help="族群名稱或股票代碼 (例: CPO, 散熱, 3035)")
+    p_sec.add_argument("--offline", action="store_true", help="只讀本機資料，停用行情更新")
     p_sec.add_argument("--top", "-n", type=int, default=15, help="顯示排行榜數量 (預設 15)")
 
     # crypto
@@ -1923,7 +1965,7 @@ def main():
     create.add_argument("--cash", type=float, required=True, help="新台幣模擬本金")
     # sync
     p_sync = subparsers.add_parser("sync", help="匯入台灣公開市場資料，或單獨取用 TX、TXO、可轉債、TSM 和匯率日線")
-    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "history", "screen", "quality", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
+    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "history", "screen", "quality", "sectors", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
     p_sync.add_argument("--date", type=str, help="指定補檔日期 (YYYY-MM-DD)")
     p_sync.add_argument("--codes", type=str, help="指定補檔股票代碼 (逗號分隔)。screen 會下載最近收盤日所需的公開選股資料，quality 另核對季度財報。")
     p_sync.add_argument("--months", type=int, help="個股 history 為 1 至 14 個月（預設 3），指數 index 為 1 至 60 個月（預設 14）。月營收 revenue 指定 1 至 24 個月時依申報期限核對兩市場歷史檔。")
@@ -2116,8 +2158,8 @@ def main():
         os.environ["QUANTOS_OFFLINE"] = "1"
         from scripts.demo_runtime import offline_only
         offline_only()
-    if args.command == "serve" and (args.offline or os.getenv("QUANTOS_OFFLINE") == "1"
-                                    or os.getenv("QUANTOS_FROZEN_DEMO") == "1"):
+    if args.command in ("serve", "sector") and (args.offline or os.getenv("QUANTOS_OFFLINE") == "1"
+                                               or os.getenv("QUANTOS_FROZEN_DEMO") == "1"):
         os.environ["QUANTOS_OFFLINE"] = "1"
         from scripts.demo_runtime import offline_only
         offline_only()

@@ -517,7 +517,7 @@ class MarketDataSync:
         return s
 
     def _fetch_market_snapshot_rows(
-        self,
+        self, snapshot_date: str,
     ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]], Dict[str, int]]:
         """官方估值 (BWIBBU_ALL / TPEx peratio) + 產業別 → (twse, tpex, counts).
 
@@ -530,10 +530,21 @@ class MarketDataSync:
             "twse_industry": 0, "tpex_industry": 0,
         }
 
+        def source_day(row, key="Date"):
+            raw = str(row.get(key, ""))
+            if not re.fullmatch(r"[0-9]{7,8}|[0-9]{4}-[0-9]{2}-[0-9]{2}", raw):
+                return None
+            try:
+                return datetime.strptime(_normalize_date(raw), "%Y-%m-%d").date().isoformat()
+            except ValueError:
+                return None
+
         twse_base: Dict[str, Dict[str, Any]] = {}
         twse_raw = _http_json(_TWSE_URLS["valuation"], timeout=45, retries=3)
         if isinstance(twse_raw, list):
             for r in twse_raw:
+                if not isinstance(r, dict) or source_day(r) != snapshot_date:
+                    raise ValueError("TWSE_VALUATION_DATE_MISMATCH")
                 code = _clean_code(r.get("Code"))
                 if not code:
                     continue
@@ -548,6 +559,8 @@ class MarketDataSync:
                     yld = None
                 if pe is None and yld is None and pb is None:
                     continue
+                if code in twse_base:
+                    raise ValueError("DUPLICATE_TWSE_VALUATION")
                 twse_base[code] = {"board": ".TW", "pe": pe, "yield": yld, "pb": pb,
                                    "industry": ""}
             counts["twse_valuation"] = len(twse_base)
@@ -556,6 +569,8 @@ class MarketDataSync:
         tpex_raw = _http_json(_TPEX_URLS["valuation"], tpex=True, timeout=60, retries=6)
         if isinstance(tpex_raw, list):
             for r in tpex_raw:
+                if not isinstance(r, dict) or source_day(r) != snapshot_date:
+                    raise ValueError("TPEX_VALUATION_DATE_MISMATCH")
                 code = _clean_code(r.get("SecuritiesCompanyCode"))
                 if not code:
                     continue
@@ -570,6 +585,8 @@ class MarketDataSync:
                     yld = None
                 if pe is None and yld is None and pb is None:
                     continue
+                if code in tpex_base:
+                    raise ValueError("DUPLICATE_TPEX_VALUATION")
                 tpex_base[code] = {"board": ".TWO", "pe": pe, "yield": yld, "pb": pb,
                                    "industry": ""}
             counts["tpex_valuation"] = len(tpex_base)
@@ -579,8 +596,11 @@ class MarketDataSync:
             for r in twse_ind:
                 code = _clean_code(r.get("公司代號"))
                 industry = self._clean_industry(r.get("產業別"))
-                if code and industry and code in twse_base:
-                    twse_base[code]["industry"] = industry
+                exported = source_day(r, "出表日期")
+                if exported and code and industry and code in twse_base:
+                    if twse_base[code]["industry"]:
+                        raise ValueError("DUPLICATE_TWSE_INDUSTRY")
+                    twse_base[code].update(industry=industry, industry_date=exported)
                     counts["twse_industry"] += 1
 
         tpex_ind = _http_json(_TPEX_URLS["industry"], tpex=True, timeout=45, retries=4)
@@ -588,8 +608,11 @@ class MarketDataSync:
             for r in tpex_ind:
                 code = _clean_code(r.get("SecuritiesCompanyCode"))
                 industry = self._clean_industry(r.get("SecuritiesIndustryCode"))
-                if code and industry and code in tpex_base:
-                    tpex_base[code]["industry"] = industry
+                exported = source_day(r)
+                if exported and code and industry and code in tpex_base:
+                    if tpex_base[code]["industry"]:
+                        raise ValueError("DUPLICATE_TPEX_INDUSTRY")
+                    tpex_base[code].update(industry=industry, industry_date=exported)
                     counts["tpex_industry"] += 1
 
         return twse_base, tpex_base, counts
@@ -619,16 +642,18 @@ class MarketDataSync:
             cols = {r[1] for r in cur.execute("PRAGMA table_info(market)").fetchall()}
             if "snapshot_date" not in cols:
                 cur.execute("ALTER TABLE market ADD COLUMN snapshot_date TEXT")
+            if "industry_date" not in cols:
+                cur.execute("ALTER TABLE market ADD COLUMN industry_date TEXT")
             yield_col = "yield" if "yield" in cols else "yield_value"
             now_ts = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
             payload = [
                 (code, r.get("board"), r.get("pe"), r.get("yield"), r.get("pb"),
-                 r.get("industry") or None, now_ts, snapshot_date)
+                 r.get("industry") or None, now_ts, snapshot_date, r.get("industry_date"))
                 for code, r in rows.items()
             ]
             cur.executemany(
-                f"INSERT INTO market (code, board, pe, {yield_col}, pb, industry, inst_total, fetched_at, snapshot_date)"
-                " VALUES (?,?,?,?,?,?,NULL,?,?)"
+                f"INSERT INTO market (code, board, pe, {yield_col}, pb, industry, inst_total, fetched_at, snapshot_date, industry_date)"
+                " VALUES (?,?,?,?,?,?,NULL,?,?,?)"
                 " ON CONFLICT(code) DO UPDATE SET"
                 " board=excluded.board,"
                 # 本輪有列 = 本輪快照的事實；缺值寫 NULL，不保留舊 PE/PB/產業
@@ -636,7 +661,7 @@ class MarketDataSync:
                 " pe=excluded.pe,"
                 f" {yield_col}=excluded.{yield_col},"
                 " pb=excluded.pb,"
-                " industry=excluded.industry,"
+                " industry=excluded.industry, industry_date=excluded.industry_date,"
                 " fetched_at=excluded.fetched_at,"
                 " snapshot_date=excluded.snapshot_date",
                 payload,
@@ -705,7 +730,9 @@ class MarketDataSync:
                 raise ValueError(
                     f"MARKET_SNAPSHOT_ONLY_LATEST:{snapshot_date}!={expected}"
                 )
-        twse_rows, tpex_rows, counts = self._fetch_market_snapshot_rows()
+        twse_rows, tpex_rows, counts = self._fetch_market_snapshot_rows(snapshot_date)
+        if twse_rows.keys() & tpex_rows.keys():
+            raise ValueError("DUPLICATE_MARKET_ISSUER")
         stats: Dict[str, Any] = {
             "twse_count": len(twse_rows),
             "tpex_count": len(tpex_rows),
@@ -735,7 +762,7 @@ class MarketDataSync:
         if progress:
             progress(f"  TPEx · {trade_date}")
         otc = self._fetch_tpex_daily_quotes(trade_date)
-        merged = publish(self.db_path, trade_date, listed, otc)
+        merged = publish(self.db_path, trade_date, listed, otc, index_close=index_close)
         issues = {}
         updated = self._apply_quotes_to_tw_cache(merged, trade_date, issues=issues) if refresh_cache else 0
         index_updated, index_issue = False, None
@@ -905,6 +932,10 @@ class MarketDataSync:
 
         conn = get_db_connection(self.db_path)
         try:
+            conn.execute("BEGIN IMMEDIATE")
+            if any("exported" in row for row in rows):
+                from core.sector_sessions import save_industries
+                save_industries(conn, rows)
             conn.executemany(
                 "INSERT OR REPLACE INTO monthly_revenue (code, year_month, revenue, mom_pct, yoy_pct)"
                 " VALUES (?,?,?,?,?)",

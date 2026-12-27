@@ -13,6 +13,7 @@ from typing import Dict, Any, List, Optional
 from core.db_helper import db_session
 from core.paths import DATA_DIR
 from core.securities_master import SecuritiesMaster
+from core import sector_sessions
 from core.twse_industries import OFFICIAL_SECTOR_NAMES
 
 logger = logging.getLogger(__name__)
@@ -70,8 +71,13 @@ def _members(values):
 class SectorEngine:
     """Read local membership and point-in-time price panels without refreshing on query."""
 
-    def __init__(self, tree_path=None, chain_path=None, official_path=None, *, data_dir=None):
+    def __init__(self, tree_path=None, chain_path=None, official_path=None, *, data_dir=None, as_of=None):
         self.root = Path(data_dir or DATA_DIR)
+        self.as_of = _day(as_of)
+        if as_of is not None and self.as_of != as_of:
+            raise ValueError("INVALID_SECTOR_DATE")
+        self._end = self.as_of
+        self._receipted = False
         self.tree_path = tree_path or self.root / "sector_tree.json"
         self.chain_path = chain_path or self.root / "stock_supply_chain.json"
         self.official_path = official_path or self.root / "stock_official_sectors.json"
@@ -98,15 +104,34 @@ class SectorEngine:
 
     def _load_official_sectors(self):
         records = {}
+        archive = self.root / "institutional.db"
+        if archive.is_file():
+            try:
+                with db_session(str(archive), readonly=True) as db:
+                    db.execute("BEGIN")
+                    if self._end is None and db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE name='daily_quotes'"
+                    ).fetchone():
+                        self._end = _day(db.execute("SELECT MAX(date) FROM daily_quotes").fetchone()[0])
+                    # Never patch missing issuers from a different vintage.
+                    if self._end:
+                        month = sector_sessions.industries(db, self._end)
+                        if month:
+                            return month
+            except (OSError, sqlite3.Error, ValueError) as exc:
+                logger.warning("SECTOR_ARCHIVE_UNAVAILABLE reason=%s", exc)
         db_path = self.root / "market_data.db"
         if db_path.is_file():
             try:
                 with db_session(str(db_path), readonly=True) as db:
                     columns = {r[1] for r in db.execute("PRAGMA table_info(market)")}
                     if {"code", "industry"} <= columns:
-                        day = "snapshot_date" if "snapshot_date" in columns else "NULL"
+                        day = ("industry_date" if "industry_date" in columns else
+                               "snapshot_date" if "snapshot_date" in columns else "NULL")
                         for code, sector, as_of in db.execute(f"SELECT code, industry, {day} FROM market"):
                             key = str(sector).zfill(2)
+                            if self._end and _day(as_of) and _day(as_of) > self._end:
+                                continue
                             if key in OFFICIAL_SECTOR_NAMES:
                                 records[_code(code)] = {
                                     "sector_code": key, "sector_name": OFFICIAL_SECTOR_NAMES[key],
@@ -117,10 +142,11 @@ class SectorEngine:
         for code, item in _mapping(self.official_path).items():
             key = str(item.get("sector_code") or "").zfill(2)
             name = item.get("sector_name") or OFFICIAL_SECTOR_NAMES.get(key)
-            if name and key != "00":
+            stamp = _day(item.get("snapshot_date") or item.get("date"))
+            if name and key != "00" and not (self._end and stamp and stamp > self._end):
                 records[_code(code)] = {
                     **item, "sector_code": key, "sector_name": name, "source": "OFFICIAL_FILE",
-                    "classification_date": _day(item.get("snapshot_date") or item.get("date")),
+                    "classification_date": stamp,
                 }
         return records
 
@@ -169,10 +195,12 @@ class SectorEngine:
                 peers = peers[:5]
         return {
             **chain, "code": code, "name": chain.get("name") or self._name(code),
-            "symbol": code + (security.board if security else ""),
+            "symbol": code + (official.get("board") or (security.board if security else "")),
             "sector_id": sec_id, "sector_name": sec_name, "sector_code": official.get("sector_code", ""),
             "official_sector_name": official.get("sector_name"),
             "classification_date": official.get("classification_date"),
+            "classification_period": official.get("classification_period"),
+            "classification_exported": official.get("classification_exported"),
             "classification_source": ("CHAIN_FILE" if chain else "SECTOR_TREE" if sec_id in self.sectors else
                                       official.get("source") or ("SECURITY_MASTER" if sec_name else None)),
             "category": chain.get("category") or sector.get("category") or "",
@@ -309,53 +337,70 @@ class SectorEngine:
             'sector_name': sector_name,
         }
 
+    def _legacy_quotes(self, db):
+        history = {}
+        expected = sector_sessions.window(self._end)
+        observed = set()
+        for code, day, px, vol in db.execute(
+            "SELECT code,date,close,volume FROM daily_quotes WHERE date BETWEEN ? AND ?",
+            (expected[-1], self._end)
+        ):
+            close, volume = _num(px), _num(vol)
+            if (day in expected and close and close > 0 and volume and volume > 0
+                    and math.isfinite(close * volume)):
+                observed.add(day)
+                history.setdefault(_code(code), {})[day] = close, volume
+        days = []
+        for day in expected:
+            if day not in observed:
+                break
+            days.append(day)
+        return days, history
+
     def _get_cached_stock_stats(self) -> Dict[str, Dict[str, Any]]:
         """Use one cross-section, with a common preceding session for returns.
 
-        Published closes times traded shares are estimates of turnover. A
-        single dated cross-section is enough for those estimates, never for
-        changes, return ranks, breadth or relative performance.
+        Full exchange reports supply amounts and a dated benchmark. Older
+        offline datasets may only support a labelled close × shares estimate.
         """
         if self._quotes is not None:
             return self._quotes
         quotes = {}
         path = self.root / "institutional.db"
-        history = {}
-        days = []
+        history, details, days = {}, {}, []
         if path.is_file():
             try:
                 with db_session(str(path), readonly=True) as db:
-                    if db.execute("SELECT 1 FROM sqlite_master WHERE name='daily_quotes'").fetchone():
-                        days = [d for d, in db.execute(
-                            "SELECT DISTINCT date FROM daily_quotes ORDER BY date DESC LIMIT 21"
-                        ) if _day(d) == d and d]
-                        if days:
-                            for code, day, px, vol in db.execute(
-                                "SELECT code, date, close, volume FROM daily_quotes WHERE date >= ?", (days[-1],)
-                            ):
-                                close, volume = _num(px), _num(vol)
-                                if close and close > 0 and volume and volume > 0 and math.isfinite(close * volume):
-                                    history.setdefault(_code(code), {})[day] = close, volume
-            except (OSError, sqlite3.Error) as exc:
+                    db.execute("BEGIN")
+                    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                    self._receipted = "daily_quote_sessions" in tables
+                    if self._receipted and self._end:
+                        days, history, details = sector_sessions.read_panel(db, self._end)
+                    elif "daily_quotes" in tables and self._end:
+                        days, history = self._legacy_quotes(db)
+            except (OSError, sqlite3.Error, ValueError) as exc:
                 logger.warning("SECTOR_QUOTES_UNAVAILABLE reason=%s", exc)
-                days = []
         if days:
             self.quote_date = days[0]
             self.previous_date = days[1] if len(days) >= 2 else None
-            self.turnover_basis = "CLOSE_TIMES_SHARES"
+            self.turnover_basis = "REPORTED_TURNOVER" if self._receipted else "CLOSE_TIMES_SHARES"
             self._history = history
             self._days = days
             for code, rows in history.items():
-                if days[0] not in rows:
+                if days[0] not in rows or code in ("TWII", "^TWII"):
                     continue
                 close, volume = rows[days[0]]
                 previous = rows.get(self.previous_date)
+                amount, name, board = details.get(code, (None, None, None))
+                expected_board = self.official_sectors.get(code, {}).get("board")
+                if expected_board and board and expected_board != board:
+                    continue
                 quotes[code] = {
-                    "code": code, "name": self._name(code), "date": self.quote_date,
-                    "close": close, "trade_val": close * volume,
+                    "code": code, "name": name or self._name(code), "date": self.quote_date,
+                    "close": close, "trade_val": amount if self._receipted else close * volume,
                     "pct": round(100 * (close / previous[0] - 1), 4) if previous else None,
                 }
-        if not quotes:
+        if not quotes and not self._receipted:
             data = _json(self.root / "universe.json", {})
             day = _day(data.get("date") or data.get("as_of") or data.get("snapshot_date")) if isinstance(data, dict) else None
             records = data if isinstance(data, list) else []
@@ -367,7 +412,7 @@ class SectorEngine:
                 code = _code(row.get("code"))
                 close, change, value = (_num(row.get(k)) for k in ("close", "change", "trade_value"))
                 stamp = _day(row.get("date") or row.get("snapshot_date") or day)
-                if not code or not close or close < 0 or not stamp:
+                if not code or not close or close < 0 or not stamp or (self.as_of and stamp != self.as_of):
                     continue
                 if not quotes or stamp > self.quote_date:
                     quotes.clear()
@@ -406,7 +451,10 @@ class SectorEngine:
             share = 100 * total / denominator if total and denominator else None
             avg = math.fsum(r["pct"] for r in comparable) / n if n else None
             breadth = 100 * sum(r["pct"] > 0 for r in comparable) / n if n else None
+            sample = self.official_sectors.get(rows[0]["code"], {}) if not self.sectors else {}
             rankings.append({
+                "classification_period": sample.get("classification_period"),
+                "classification_source": sample.get("source"),
                 "id": group_id, "name": info.get("name") or group_id,
                 "category": info.get("category", ""), "description": info.get("description", ""),
                 "sector_code": info.get("sector_code"), "date": self.quote_date,
@@ -450,10 +498,10 @@ class SectorEngine:
             key = f"rs_{period}d"
             match[key] = None
             match[key + "_samples"] = 0
-            if len(days) <= period or days[period] not in benchmark or days[0] not in benchmark:
+            if len(days) <= period or not all(d in benchmark for d in days[:period + 1]):
                 continue
             returns = [r["close"] / self._history[r["code"]][days[period]][0] - 1 for r in match["stocks"]
-                       if days[period] in self._history.get(r["code"], {})]
+                       if all(d in self._history.get(r["code"], {}) for d in days[:period + 1])]
             if returns:
                 index_return = benchmark[days[0]][0] / benchmark[days[period]][0] - 1
                 match[key] = round((math.fsum(returns) / len(returns) - index_return) * 100, 3)

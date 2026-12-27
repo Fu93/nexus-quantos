@@ -1,5 +1,5 @@
 """Membership, coverage, same-session comparisons and price/custody units."""
-from datetime import date, timedelta
+from core.trading_calendar import get_trading_days
 import json
 from types import SimpleNamespace
 
@@ -77,7 +77,8 @@ def test_one_session_can_show_prices_and_turnover_not_direction_or_rank_score(in
 
 
 def test_comparison_requires_same_prior_session_and_a_dated_benchmark(industry):
-    days = [(date(2026, 2, 1) + timedelta(days=i)).isoformat() for i in range(21)]
+    days = [d.isoformat() for d in get_trading_days("2026-02-02", "2026-03-31")][:21]
+    assert len(days) == 21
     observations = []
     for i, day in enumerate(days):
         observations += [("2330", day, 100 + i, 10), ("2454", day, 200 - i, 100), ("^TWII", day, 9000 + i, 1)]

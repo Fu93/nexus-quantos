@@ -136,6 +136,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "mops_fundamentals",
         "quarterly_quality",
         "revenue_archive",
+        "sector_sessions",
         "revenue_history",
         "margin_history",
         "recall_notices",

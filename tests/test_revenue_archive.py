@@ -39,7 +39,8 @@ def test_units_and_zero_or_negative_bases_survive_an_explicit_dated_read():
     sample = csv_file(issuer(), issuer("6488", revenue="-80", prior="-100", annual="0", mom="20", yoy=""),
                       issuer("2317", revenue="0", prior="0", annual="200", mom="", yoy="-100"))
     data = archive.parse_report(sample, "2026-11")
-    assert data["2330"] == {"code": "2330", "ym": "2026-11", "revenue": 1.25, "mom": 25., "yoy": 150.}
+    assert data["2330"] == {"code": "2330", "name": "樣本", "industry": "半導體業", "exported": "2026-12-27",
+                            "ym": "2026-11", "revenue": 1.25, "mom": 25., "yoy": 150.}
     assert data["6488"]["revenue"] == -.08 and data["6488"]["mom"] == 20 and data["6488"]["yoy"] is None
     assert data["2317"]["revenue"] == 0 and data["2317"]["mom"] is None and data["2317"]["yoy"] == -100
 
