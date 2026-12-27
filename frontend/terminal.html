@@ -8014,12 +8014,14 @@
     const txoBoard = window.QuantosOptions?.mount(document.getElementById("txoBoard"), ticketText, panelJson);
 
     async function loadDerivativesData() {
-      if (txoBoard) {
-        await txoBoard.load();
-        if (scenarioPanel.contains(document.activeElement)) scenarioPanel.scrollIntoView({ block: "nearest" });
+      if (!txoBoard) {
+        document.getElementById("txoBoard").textContent = ticketText("選擇權元件無法載入。", "Options module unavailable.");
         return;
       }
-      document.getElementById("txoBoard").textContent = ticketText("選擇權元件無法載入。", "Options module unavailable.");
+      // TXO is market-wide. The board additionally guards each expiry change.
+      await loadSymbolPanel("deriv", currentSymbol, () => txoBoard.load(), () => {
+        if (scenarioPanel.contains(document.activeElement)) scenarioPanel.scrollIntoView({ block: "nearest" });
+      }, { global: true });
     }
 
     function switchDerivTable(mode) {
