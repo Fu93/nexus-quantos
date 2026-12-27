@@ -171,13 +171,14 @@ def mask_execution(card):
     """Remove both public and nested execution instructions without losing observations."""
     card.direction = SignalDirection.NEUTRAL
     for key in ("entry_range", "stop_loss", "take_profit", "staged_entry", "staged_exit",
-                "staged_ladder", "rr_ratio", "rr_limit", "rr_market", "dynamic_trailing_stop"):
+                "staged_ladder", "rr_ratio", "rr_limit", "rr_market", "dynamic_trailing_stop", "cvar_scale"):
         if hasattr(card, key):
             setattr(card, key, None)
     raw = card.raw_data = getattr(card, "raw_data", None) or {}
     for key in ("staged_entry", "staged_ladder", "staged_exit", "staged_exit_str",
                 "take_profit_1", "take_profit_2", "dual_tp_str", "trailing_stop",
-                "entry_status_hint", "entry_zone_desc", "invalidation_rules", "sl_basis", "support_grade"):
+                "entry_status_hint", "entry_zone_desc", "invalidation_rules", "sl_basis", "support_grade",
+                "portfolio_weight_pct", "bl_weight_raw_pct", "cvar_scale"):
         raw.pop(key, None)
     plan = raw.get("plan")
     if isinstance(plan, dict):
