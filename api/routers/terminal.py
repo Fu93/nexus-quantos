@@ -19,7 +19,7 @@ from dataclasses import asdict
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from core.trading_constants import DEFAULT_BROKER_DISCOUNT
 
@@ -78,14 +78,27 @@ class TerminalOrderRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     code: str
     action: str
-    price: float = Field(gt=0)
-    lots: int = Field(1, ge=0)
-    shares: Optional[int] = Field(None, gt=0)
+    price: float = Field(gt=0, strict=True)
+    lots: int = Field(1, ge=0, strict=True)
+    shares: Optional[int] = Field(None, gt=0, strict=True)
     order_type: Literal["LMT", "MKT"] = "LMT"
     algo_type: Optional[Literal["DIRECT", "TWAP", "VWAP", "ICEBERG"]] = "DIRECT"
     time_in_force: Literal["ROD"] = "ROD"
-    prev_close: Optional[float] = Field(None, gt=0)
+    prev_close: Optional[float] = Field(None, gt=0, strict=True)
     quote_date: Optional[str] = None
+    observed_close: Optional[float] = Field(None, gt=0, strict=True)
+
+    @model_validator(mode="after")
+    def validate_ticket(self):
+        if self.shares is None and not self.lots:
+            raise ValueError("A positive number of shares or lots is required")
+        if self.shares is not None and "lots" in self.model_fields_set and self.lots:
+            raise ValueError("Specify shares or lots, not both")
+        if self.action.upper() not in ("BUY", "SELL", "SHORT_SELL", "BUY_TO_COVER"):
+            raise ValueError("Unsupported paper order side")
+        if self.algo_type not in (None, "DIRECT") and self.order_type != "LMT":
+            raise ValueError("Staged paper algorithms require a limit price")
+        return self
 
 
 class TerminalCancelOrderRequest(BaseModel):
@@ -517,29 +530,46 @@ def optimize_portfolio_route(req: TerminalOptimizeRequest):
 
 
 def _historical_quote(code: str) -> tuple[str, float, float]:
-    """Use only completed bars from the same private cache as the chart."""
+    """Resolve one board, two consecutive settled sessions and executable tick values."""
     from core.data_provider import DataProvider
+    from core.forming_bar_fix import settled_session
+    from core.tick_mesh import is_valid_tick_price, ordinary_equity_band, tw_tick_flags
+    from core.trading_calendar import is_trading_day, previous_trading_day
 
-    from core.tick_mesh import is_valid_tick_price, tw_tick_flags
-
-    history = DataProvider.get_cached_close_series(code, days=2)
+    sec = require_supplied_symbol(code, context="terminal/quote", field="code", tradable=True)
+    if sec.board not in (".TW", ".TWO") or code.strip().upper() not in (sec.code, sec.code + sec.board):
+        raise HTTPException(status_code=409, detail="SYMBOL_BOARD_MISMATCH")
+    # Never use the legacy boardless closes or let an order trigger a network refresh.
+    history = DataProvider.get_cached_close_series(sec.code + sec.board, days=2)
     if not history or len(history[0]) != 2 or len(history[1]) != 2:
-        raise HTTPException(status_code=409, detail="DATA_UNAVAILABLE: 歷史快照沒有兩筆有效收盤價")
+        raise HTTPException(status_code=409, detail="DATA_UNAVAILABLE: 需要兩筆已核對的收盤價")
     dates, closes = history
-    if dates[0] >= dates[1] or not all(is_valid_tick_price(p, **tw_tick_flags(code)) for p in closes):
-        raise HTTPException(status_code=409, detail="DATA_UNAVAILABLE: 歷史收盤價或日期無效")
+    flags = tw_tick_flags(sec.code)
+    try:
+        day = date.fromisoformat(dates[-1])
+        latest = settled_session()
+        valid = (dates[-1] == day.isoformat() and day <= latest and is_trading_day(day)
+                 and dates[0] == previous_trading_day(day).isoformat()
+                 and all(is_valid_tick_price(p, **flags) for p in closes))
+        if valid and len(sec.code) == 4 and sec.code.isdigit() and not flags["is_etf"]:
+            low, high = ordinary_equity_band(closes[0])
+            valid = low <= closes[1] <= high
+    except (TypeError, ValueError, ArithmeticError, RuntimeError) as exc:
+        raise HTTPException(status_code=409, detail="DATA_UNAVAILABLE: 收盤價或日期無效") from exc
+    if not valid:
+        raise HTTPException(status_code=409, detail="DATA_UNAVAILABLE: 收盤價、交易日或價格範圍無法核對")
+    if not FROZEN_DEMO and day != latest:
+        raise HTTPException(status_code=409, detail="STALE_PAPER_QUOTE: 請先更新最近已結算日行情")
     return dates[-1], closes[-2], closes[-1]
 
 
 @router.get("/api/terminal/paper-quote/{code}")
 def terminal_paper_quote(code: str):
-    """Account-specific buying capacity at the frozen close. Never creates an order."""
-    if not FROZEN_DEMO:
-        raise HTTPException(status_code=404, detail="Historical paper quote is only available in the demo")
+    """Return account-specific buying capacity at a confirmed close without creating an order."""
     from core.tick_mesh import get_tick_size, ordinary_equity_band, tw_tick_flags
 
     sec = require_supplied_symbol(code, context="terminal/paper-quote", field="code", tradable=True)
-    date, reference, close = _historical_quote(sec.code)
+    date, reference, close = _historical_quote(code)
     flags = tw_tick_flags(sec.code)
     ordinary = len(sec.code) == 4 and sec.code.isdigit() and not flags["is_etf"]
     try:
@@ -555,30 +585,25 @@ def terminal_paper_quote(code: str):
 
 @router.post("/api/terminal/order")
 def terminal_order_route(req: TerminalOrderRequest):
-    """[T-Terminal <EMS>] 機構級預先風控委託送單 (支援 LMT/MKT 與 TWAP/VWAP/ICEBERG 演算法)
-
-    Fail-closed: 主檔無法識別 (或只是指數別名) 的代號在下單前就被拒絕；
-    這裡顯式再驗一次，確保直接呼叫 router 函式 (非 HTTP) 也不會把未知標的送進 OMS。
-    """
-    sec = require_supplied_symbol(
-        req.code, context="terminal/order", field="code", tradable=True
-    )
+    """Simulate direct fills at a server-observed close. Stage algorithms separately."""
+    sec = require_supplied_symbol(req.code, context="terminal/order", field="code", tradable=True)
     try:
-        client = get_terminal_broker()
         eff_type = req.algo_type if req.algo_type and req.algo_type != "DIRECT" else req.order_type
-        reference = req.prev_close
-        price = req.price
-        quote_date = None
-        snapshot = {}
-        if FROZEN_DEMO:
-            if eff_type not in ("LMT", "MKT"):
-                raise HTTPException(status_code=422, detail="歷史快照不支援盤中演算法切單")
-            quote_date, reference, close = _historical_quote(sec.code)
-            if req.quote_date and req.quote_date != quote_date:
-                raise HTTPException(status_code=409, detail="QUOTE_DATE_MISMATCH: 請重新載入標的報價")
-            snapshot["snapshot_close"] = close
-            if eff_type == "MKT":
-                price = close
+        direct = eff_type in ("LMT", "MKT")
+        if FROZEN_DEMO and not direct:
+            raise HTTPException(status_code=422, detail="歷史快照不支援盤中演算法切單")
+        quote_date, reference, close = _historical_quote(req.code)
+        if req.quote_date is not None and req.quote_date != quote_date:
+            raise HTTPException(status_code=409, detail="QUOTE_DATE_MISMATCH: 請重新載入標的報價")
+        if req.observed_close is not None and (
+            req.observed_close != close or (req.prev_close is not None and req.prev_close != reference)
+        ):
+            raise HTTPException(status_code=409, detail="QUOTE_PRICE_MISMATCH: 請重新載入標的報價")
+        # A market order has no caller-selected fill price. The price of a limit
+        # order is only a constraint. The risk gate rechecks the fill and cash.
+        snapshot = {"snapshot_close": close} if direct else {}
+        price = close if eff_type == "MKT" else req.price
+        client = get_terminal_broker()
         res = client.submit_order(
             code=sec.code,
             action=req.action.upper(),
@@ -589,8 +614,10 @@ def terminal_order_route(req: TerminalOrderRequest):
             shares=req.shares,
             **snapshot,
         )
-        return JSONResponse(content={**res, "time_in_force": req.time_in_force,
-                                     "reference_price": reference, "quote_date": quote_date})
+        return JSONResponse(content={**res, "time_in_force": req.time_in_force, "quote_date": quote_date,
+                                     "reference_price": reference, "observed_close": close,
+                                     "execution_basis": "settled_close" if direct else "staged_limit"},
+                            headers={"Cache-Control": "no-store"})
     except HTTPException:
         raise
     except ValueError as ve:
@@ -629,7 +656,11 @@ def terminal_account_route():
     """[T-Terminal <EMS>] 查詢交易帳戶餘額、庫存部位與風控熔斷狀態"""
     try:
         client = get_terminal_broker()
-        return JSONResponse(content={**client.get_account_summary(), "frozen_demo": FROZEN_DEMO})
+        from core.forming_bar_fix import settled_session
+
+        return JSONResponse(content={**client.get_account_summary(), "frozen_demo": FROZEN_DEMO,
+                                     "settled_date": None if FROZEN_DEMO else settled_session().isoformat()},
+                            headers={"Cache-Control": "no-store"})
     except Exception as e:
         logger.error(f"[api/terminal/account] 查詢帳戶失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))

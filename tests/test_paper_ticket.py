@@ -62,7 +62,7 @@ def frozen(monkeypatch):
     monkeypatch.setattr(terminal, "FROZEN_DEMO", True)
     monkeypatch.setattr(terminal, "get_terminal_broker", lambda: client)
     monkeypatch.setattr(DataProvider, "get_cached_close_series", lambda code, days: (
-        (["2026-12-18", "2026-12-21"], [251.5, 262.0]) if code == "2603" else None
+        (["2026-12-18", "2026-12-21"], [251.5, 262.0]) if code == "2603.TW" else None
     ))
     return client
 
@@ -136,12 +136,16 @@ def test_paper_quote_respects_fees_lot_locks_and_drawdown(frozen):
     assert not frozen.get_orders()
 
 
-def test_paper_quote_is_demo_only_and_never_invents_bars(frozen, monkeypatch):
+def test_paper_quote_separates_archived_and_regular_sessions(frozen, monkeypatch):
+    from datetime import date
+
+    monkeypatch.setattr("core.forming_bar_fix.settled_session", lambda: date(2026, 12, 22))
     with pytest.raises(HTTPException, match="DATA_UNAVAILABLE"):
         terminal.terminal_paper_quote("2882")
     monkeypatch.setattr(terminal, "FROZEN_DEMO", False)
-    with pytest.raises(HTTPException, match="404"):
+    with pytest.raises(HTTPException, match="STALE_PAPER_QUOTE"):
         terminal.terminal_paper_quote("2603")
+    assert not frozen.get_orders()
 
 
 def test_order_history_is_newest_first_even_for_equal_timestamps(monkeypatch):
