@@ -1112,6 +1112,20 @@ def cmd_macro(args):
 
     refresh = getattr(args, "refresh", False)
     result = MacroCrossAssetEngine().analyze(force_refresh=refresh, local_only=getattr(args, "offline", False))
+    path = getattr(args, "html", None)
+    if path is not None:
+        from tools.build_gap_report import export
+        try:
+            if result.source in ("CACHE_AFTER_ERROR", "UNSAVED") or refresh and result.status != "OK":
+                raise ValueError("INCOMPLETE_REFRESH")
+            export(result.gap_audit, path)
+        except (OSError, ValueError) as exc:
+            if getattr(args, "json", False):
+                print(json.dumps({"status": "EXPORT_FAILED", "error": str(exc)}))
+            else:
+                print(f"無法匯出開盤缺口報告。{exc}", file=sys.stderr)
+                print("需要完整的 60 次驗證紀錄及可寫入的 .html 檔案。既有檔案必須是同類報告。", file=sys.stderr)
+            raise SystemExit(1) from exc
     if getattr(args, "json", False):
         print(json.dumps(result.to_dict(), allow_nan=False, ensure_ascii=False, indent=2))
     else:
@@ -1149,6 +1163,8 @@ def cmd_macro(args):
             print("目前沒有可用的跨市場日線。連線後可執行 quantos macro --refresh。")
         else:
             print("本次不提供開盤點數估計。")
+        if path is not None:
+            print(f"已匯出開盤缺口檢驗 · {path}")
     if (result.status == "DATA_UNAVAILABLE"
             or result.source in ("CACHE_AFTER_ERROR", "UNSAVED")
             or refresh and result.status != "OK"):
@@ -1827,6 +1843,7 @@ def main():
     read_mode = p_macro.add_mutually_exclusive_group()
     read_mode.add_argument("--offline", action="store_true", help="只讀本機已核對的日線")
     read_mode.add_argument("--refresh", action="store_true", help="重新匯入八個市場指標，缺少任一項時回報失敗")
+    p_macro.add_argument("--html", help="匯出中英雙語離線開盤缺口檢驗報告")
     p_macro.add_argument("--json", action="store_true", help="輸出各標的的日期、計算基礎和檢驗結果")
 
     # consensus (台版彭博分析師預期差)

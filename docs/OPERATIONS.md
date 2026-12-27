@@ -207,9 +207,12 @@ quantos sync --type index
 quantos sync --type quote
 quantos macro --refresh
 quantos macro --offline --json
+quantos macro --offline --html reports/opening-gaps.html
 ```
 
-The global report uses two years of unadjusted daily close fields from Yahoo Finance. Each quote carries its own trading date and previous observation date. The report checks symbol, instrument, currency and market time zone and waits until 18:00 in the source market for US closes, or 23:00 London time for USD/TWD. A partial pull cannot replace the previous complete file. The risk label is descriptive. Its inputs are SOXX, QQQ and VIX over one return window. The ADR conversion requires TSM and USD/TWD on the same date, and the premium also requires a matching 2330 close.
+Open `reports/opening-gaps.html` locally. The chart selects the largest error first. Switch between gaps and absolute errors, use the arrow keys on the date slider, or filter the table for observations where the baseline was closer. The CSV button includes all 60 dates. The bilingual HTML includes the completed checks only. It contains no current forecast or account information.
+
+The global report uses two years of daily close fields from Yahoo Finance. Each quote carries its own trading date and previous observation date. The report checks symbol, instrument, currency and market time zone and waits until 18:00 in the source market for US closes, or 23:00 London time for USD/TWD. A partial pull cannot replace the previous complete file. The risk label is descriptive. Its inputs are SOXX, QQQ and VIX over one return window. The ADR conversion requires TSM and USD/TWD on the same date, and the premium also requires a matching 2330 close.
 
 The [gap review](../core/taiex_gap.py) fits a linear model with an intercept to the daily percentage changes in TSM, SOXX and QQQ. The target is the next TAIEX open relative to the prior close, in basis points. One basis point is 0.01%. Each US series must cover the same dates as the two Taiwan sessions leading into that open. Additional US sessions during a Taiwan closure exclude that observation.
 

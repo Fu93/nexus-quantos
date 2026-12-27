@@ -1,0 +1,86 @@
+<!doctype html>
+<!-- QuantOS opening gap review 1 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>QuantOS · 台股開盤缺口檢驗</title>
+<style>@@css@@</style>
+</head>
+<body>
+<header><div class="wrap nav">
+  <strong class="brand"><svg viewBox="0 0 34 34" width="32" height="32" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="3"><circle cx="15.5" cy="15.5" r="12"/><path d="m7 19 6-7 5 4 7-8m-6 12 12 11"/></svg>QuantOS</strong>
+  <span class="mast" data-t="台灣市場研究|Taiwan market research"></span>
+  <button id="lang">EN</button>
+  <button id="csv"><span data-t="匯出 CSV|Export CSV"></span> <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 2v11m-5-5 5 5 5-5M3 13v4h14v-4"/></svg></button>
+</div></header>
+<main class="wrap">
+  <noscript>請啟用 JavaScript 查看離線圖表。Enable JavaScript for the offline charts.</noscript>
+  <div class="intro">
+    <div>
+      <div class="eyebrow" data-t="TAIEX　/　逐日樣本外檢驗|TAIEX　/　WALK-FORWARD REVIEW"></div>
+      <h1 data-t="台股開盤缺口檢驗|Taiwan opening gaps"></h1>
+      <p data-t="美股收盤資訊能讓台股的開盤估計更準嗎？以沿用台股昨收為比較基準。|Do US closes improve estimates of the next Taiwan open? The baseline uses the previous Taiwan close."></p>
+    </div>
+    <div class="dates"><span data-t="驗證區間|Test period"></span><strong id="period"></strong></div>
+  </div>
+  <section class="metrics">
+    <div><span data-t="模型平均絕對誤差|Model mean absolute error"></span><strong id="model"></strong></div>
+    <div><span data-t="沿用昨收的平均絕對誤差|Baseline mean absolute error"></span><strong id="baseline"></strong></div>
+    <div><span data-t="模型誤差較小的次數|Opens closer to the model"></span><strong id="wins"></strong></div>
+    <div><span data-t="模型最大誤差|Largest model error"></span><strong id="worst"></strong></div>
+  </section>
+  <section class="review">
+    <div class="figure">
+      <div class="row">
+        <h2 data-t="逐日比較|Compare each open"></h2>
+        <div class="toggle">
+          <button id="gaps" data-t="開盤變動|Gap"></button>
+          <button id="errors" data-t="絕對誤差|Absolute error"></button>
+        </div>
+      </div>
+      <div class="legend"><span id="first"></span><span id="second"></span></div>
+      <div id="plot" aria-hidden="true"></div>
+      <div class="reading"><b id="activeDay"></b><span id="reading1"></span><span id="reading2"></span></div>
+      <div class="scrub">
+        <button id="prev">←</button>
+        <input id="session" type="range" min="0" step="1">
+        <button id="next">→</button>
+      </div>
+    </div>
+    <aside>
+      <div class="row"><span data-t="開盤日|Opening date"></span><button id="jump" data-t="最大誤差|Largest miss"></button></div>
+      <h2 id="day" aria-live="polite"></h2>
+      <p id="verdict"></p>
+      <dl>
+        <div><dt data-t="模型估計|Estimate"></dt><dd id="estimate"></dd></div>
+        <div><dt data-t="實際變動|Actual gap"></dt><dd id="actual"></dd></div>
+        <div><dt data-t="模型絕對誤差|Model error"></dt><dd id="error"></dd></div>
+        <div><dt data-t="前次收盤|Prior close"></dt><dd id="close"></dd></div>
+        <div><dt data-t="實際開盤|Observed open"></dt><dd id="open"></dd></div>
+      </dl>
+      <p id="training"></p>
+    </aside>
+  </section>
+  <section class="method">
+    <h2 data-t="怎麼讀這份結果|How to read the result"></h2>
+    <p id="difference"></p>
+    <p id="method"></p>
+    <p data-t="只採用日期對齊的完整交易時段。指數開盤價除以前次收盤價再減一，得到實際變動。供應商可能修訂歷史數據，未來表現仍有不確定性。|The gap is the index open divided by the preceding close, minus one. Only aligned, completed sessions qualify. Data providers can revise history. Future accuracy is uncertain."></p>
+  </section>
+  <details id="details">
+    <summary data-t="查閱逐日紀錄|Inspect each observation"></summary>
+    <div class="filters">
+      <label><input id="misses" type="checkbox"> <span data-t="只看沿用昨收較準的日期|Show only dates when the baseline was closer"></span></label>
+      <span id="count"></span>
+    </div>
+    <div class="table" tabindex="0"><table><thead><tr id="head"></tr></thead><tbody id="rows"></tbody></table></div>
+  </details>
+  <footer><span data-t="證交所加權指數 · Yahoo Finance 美股日線|TWSE TAIEX · US daily closes from Yahoo Finance"></span><span data-t="離線研究報告 · 歷史資料|Offline study · Historical data"></span></footer>
+</main>
+<script type="application/json" id="review-data">@@data@@</script>
+<script>@@js@@</script>
+</body>
+</html>
