@@ -241,7 +241,7 @@ def _download(securities, periods, progress, pending, *, screen_database=None):
         requested = True
         if progress:
             progress(done, count, label)
-        doc = _http_json(url, tpex=tpex, timeout=45)
+        doc = _http_json(url, tpex=tpex, timeout=75 if tpex else 45)
         if not doc:
             raise ValueError(f"無法取得 {label}。當日重跑可接續核對，請稍後再試。")
         rows = parse(doc)

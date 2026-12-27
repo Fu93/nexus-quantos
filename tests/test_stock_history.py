@@ -357,3 +357,16 @@ def test_screen_never_uses_a_corrupt_or_unverified_market_database(transport, tm
     path.write_text("bad")
     recent = stocks.update("6488", END, months=1, screen_database=path)
     assert recent[0]["last_shares"] == 3079434 and len(transport) == 2 and path.read_text() == "bad"
+
+
+def test_cli_resume_after_screening_checks_both_the_database_and_files(transport, tmp_path, monkeypatch, capsys):
+    import main
+
+    db = market_workspace(tmp_path)
+    monkeypatch.setattr(sync, "DB_PATH", str(db))
+    main.cmd_sync(SimpleNamespace(type="history", codes="6488", date=END, months=1, limit=None, reuse_reports=True))
+    out = capsys.readouterr().out
+    assert out.count("已核對本機兩市場日報") == 2
+    assert "3,079,434 股" in out and not transport
+    with pytest.raises(SystemExit, match="2"):
+        main.cmd_sync(SimpleNamespace(type="quote", date=END, reuse_reports=True))

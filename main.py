@@ -596,6 +596,10 @@ def cmd_darkhorse(args):
 def cmd_sync(args):
     """全市場數據官方 Bulk 自動補檔 (MI_INDEX / T86 / 月營收)"""
     months = getattr(args, "months", None)
+    reuse_reports = getattr(args, "reuse_reports", False)
+    if reuse_reports and args.type != "history":
+        print("--reuse-reports 只適用於個股 history。", file=sys.stderr)
+        raise SystemExit(2)
     if months is not None and args.type not in ("history", "index", "revenue"):
         print("--months 只適用於個股 history、加權指數 index 和月營收 revenue。", file=sys.stderr)
         raise SystemExit(2)
@@ -672,7 +676,9 @@ def cmd_sync(args):
             print(f"  [{i}/{count}] {label}", flush=True)
 
         try:
-            results = update(args.codes, args.date, months=3 if months is None else months, progress=progress)
+            from core.market_data_sync import DB_PATH
+            results = update(args.codes, args.date, months=3 if months is None else months,
+                             progress=progress, screen_database=DB_PATH if reuse_reports else None)
         except (OSError, ValueError) as exc:
             print(f"個股日線未全部更新。{exc}", file=sys.stderr)
             raise SystemExit(1) from exc
@@ -1968,6 +1974,8 @@ def main():
     p_sync.add_argument("--type", choices=["all", "calendar", "quote", "history", "screen", "quality", "sectors", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
     p_sync.add_argument("--date", type=str, help="指定補檔日期 (YYYY-MM-DD)")
     p_sync.add_argument("--codes", type=str, help="指定補檔股票代碼 (逗號分隔)。screen 會下載最近收盤日所需的公開選股資料，quality 另核對季度財報。")
+    p_sync.add_argument("--reuse-reports", action="store_true",
+                        help="個股 history 可沿用核對無誤的本機兩市場日報，只補缺少的上櫃交易日。")
     p_sync.add_argument("--months", type=int, help="個股 history 為 1 至 14 個月（預設 3），指數 index 為 1 至 60 個月（預設 14）。月營收 revenue 指定 1 至 24 個月時依申報期限核對兩市場歷史檔。")
     p_sync.add_argument("--limit", type=int, default=None, help="指定股利補檔數量上限")
 

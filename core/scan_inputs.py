@@ -182,7 +182,8 @@ def prepare(codes, output=print):
         stock_history.update(",".join(selected), day, months=5, screen_database=service.db_path,
                              progress=lambda n, count, label: output(f"  [{n}/{count}] {label}"))
     except (ValueError, OSError, RuntimeError) as exc:
-        output(f"單獨接續個股日線可用 quantos sync --type history --codes {','.join(selected)} --months 5")
+        reuse = " --reuse-reports" if any(sec.board == ".TWO" for sec in selected.values()) else ""
+        output(f"單獨接續個股日線可用 quantos sync --type history --codes {','.join(selected)} --months 5{reuse}")
         raise ValueError(f"個股日線未完成 · {exc}") from exc
     if failed:
         raise ValueError("未完成的來源 · " + "、".join(failed))
