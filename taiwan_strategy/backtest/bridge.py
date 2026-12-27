@@ -440,6 +440,7 @@ def generate_backtest_signals(
             stock_ids=day_universe,
             ignore_regime=False,
             offline=offline,
+            portfolio_replay=True,
             pit_filter=pit_filter,
         )
         

@@ -116,6 +116,17 @@ for day in ['2026-05-07', '2026-05-12', '2026-06-05']:
         assert rows['2330']['score_basis'] == 'REVENUE' and rows['2330']['score'] > 83
         assert rows['2603']['fund_score'] is None and rows['2603']['score_basis'] == 'MODEL_ONLY'
         assert rows['1104']['score_basis'] == 'EPS' and rows['1104']['fund_score'] == 75
+from unittest.mock import patch
+from taiwan_strategy.backtest.bridge import generate_backtest_signals
+with patch('taiwan_strategy.facade._resolve_position_awareness', return_value=(False, 0)) as positions:
+    session = '2026-05-04'
+    proposals, prices = generate_backtest_signals(session, session, universe=codes, offline=True, pit_filter=True)
+    assert len(proposals) > 0 and 'TAIEX' in prices
+    positions.assert_not_called()
+    # A normal paper scan must still fail closed when its ledger is unreadable.
+    paper = scan_market(as_of_date=session, stock_ids=codes, offline=True)
+    positions.assert_called_once()
+    assert any('持倉資料不可讀' in row.get('concentration_warning', '') for row in paper)
 day = '2026-12-14'
 single = scan(day, ['2603', '2603'])
 assert keys(single) == ['2603'] and single[0]['entry_price'] == 251.5

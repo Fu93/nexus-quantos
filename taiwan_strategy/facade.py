@@ -74,6 +74,8 @@ def generate_signals(
     offline: bool = False,
     db_file: Optional[str] = None,
     pit_filter: bool = True,
+    *,
+    portfolio_replay: bool = False,
 ) -> List[Dict[str, Any]]:
     """
     實盤與回測 100% 同源的選股訊號產生 API。
@@ -86,6 +88,7 @@ def generate_signals(
         offline: 是否離線執行
         db_file: 資料庫檔案路徑 (選填)
         pit_filter: 是否強制套用法定財報/營收公告日 Point-in-Time 過濾 (預設 True)
+        portfolio_replay: 歷史組合的持倉限制由逐日回測引擎檢查
 
     Returns:
         通過評分與選股強型別契約之字典列表
@@ -95,6 +98,7 @@ def generate_signals(
         as_of_date=as_of_date,
         stock_ids=stock_ids,
         apply_risk_controls=True,
+        portfolio_replay=portfolio_replay,
         ignore_regime=ignore_regime,
         offline=offline,
         db_file=db_file,
@@ -381,6 +385,8 @@ def scan_market(
     db_file: Optional[str] = None,
     pit_filter: bool = True,
     stock_reference: Optional[Tuple[Dict[str, str], Dict[str, str]]] = None,
+    *,
+    portfolio_replay: bool = False,
 ) -> List[Dict[str, Any]]:
 
     """
@@ -394,12 +400,13 @@ def scan_market(
         ignore_regime: 是否忽略大盤空頭全現金避險（預設 False）
         offline: 是否離線執行
         db_file: 資料庫檔案路徑 (選填)
-        apply_risk_controls: 是否套用產業集中度風控
-        ignore_regime: 是否忽略大盤空頭全現金避險（預設 False）
+        portfolio_replay: 保留當日的產業配額，由回測引擎另行核對持倉
 
     Returns:
         選股結果字典列表
     """
+    if type(portfolio_replay) is not bool or (portfolio_replay and as_of_date is None):
+        raise ValueError("A portfolio replay requires an explicit decision date")
     today = market_today().isoformat()
     if as_of_date is None:
         as_of_date = today
@@ -415,7 +422,7 @@ def scan_market(
 
     # 讀取因子衰退反饋動態權重乘數（嚴格傳入 as_of_date 避免歷史回測偷看未來實盤紀錄）
     from taiwan_strategy.risk.decay_monitor import calculate_model_decay_multipliers
-    historical = offline or as_of_date < today
+    historical = portfolio_replay or offline or as_of_date < today
     decay_mults = calculate_model_decay_multipliers(db_file, as_of_date=as_of_date if historical else None)
     # Undated learned weights cannot be placed on a historical timeline.
     allow_xgb = _ml_conf_enabled and _xgb_loaded and (
@@ -798,26 +805,22 @@ def scan_market(
 
     # 產業集中度檢查 (按客觀實力降序評估，同產業保留最強前 3 檔，第 4 檔起降額/告警)
     if apply_risk_controls:
-        # ── 2026-10-10 修補(核心孤兒模組研究 O-6) ────────────────────────────
-        #   下面這道門檻只看「本輪掃描結果的檔數」，完全不看真實未平倉部位；
-        #   而 core/risk_control.py（讀 strategy.db 未平倉、以持倉佔比 40% 封鎖）
-        #   是完整可用卻零呼叫的孤兒 —— 倉庫裡更嚴格的那一份正是沒接上的那一份。
-        #   此處不贸然改用佔比制（單位不同，會改變全體訊號結果，需獨立授權），
-        #   但補上那份實作獨有的 fail-closed 不變量：讀不到持倉就不得假裝安全。
-        positions_readable, open_positions_total = _resolve_position_awareness()
-        if not positions_readable:
-            logger.error(
-                "無法讀取策略庫未平倉部位 (strategy.db) — 無法判斷既有產業曝險，"
-                "本輪所有買進訊號一律標記集中度告警並降額 (fail-closed)。已讀未平倉檔數=%s",
-                open_positions_total,
-            )
+        # Only today's paper workflow can consult its current open positions.
+        # A historical portfolio checks its own positions at each fill. The
+        # separate, within-scan sector limit applies in both workflows.
+        ledger_unavailable = False
+        if not portfolio_replay:
+            positions_readable, open_positions_total = _resolve_position_awareness()
+            ledger_unavailable = not positions_readable
+            if ledger_unavailable:
+                logger.error("策略持倉資料不可讀，買進訊號一律降額。已讀未平倉檔數=%s", open_positions_total)
 
         industry_count: Dict[str, int] = {}
         for r in results:
             _is_buy = (r.get("short") == 1) or (r.get("mid", 0) > 0) or (r.get("long", 0) > 0)
             if _is_buy:
                 ind = r.get("industry") or "其他"
-                if not positions_readable:
+                if ledger_unavailable:
                     _mark_concentration_limited(r, "持倉資料不可讀，集中度無法判定 (fail-closed)")
                 elif not check_industry_concentration(ind, industry_count, max_limit=3):
                     _mark_concentration_limited(r, f"產業 {ind} 持倉已達上限，建議暫緩買進")
