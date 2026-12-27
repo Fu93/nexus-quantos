@@ -26,7 +26,7 @@ import re
 import threading
 from datetime import timedelta, datetime, timezone
 from typing import Optional, Dict, Any, List, Tuple
-from core.board_registry import guess_board
+from core.market_time import market_today
 from core.db_helper import get_db_connection
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -74,6 +74,18 @@ def source_error(stats: Dict[str, Any], twse_key: str = "twse_count",
         return "NO_ROWS_WRITTEN"
     if stats.get("json_merged") is False:
         return "PROJECTION_WRITE_FAILED"
+    return None
+
+
+def dividend_error(stats: Dict[str, Any]) -> Optional[str]:
+    if not stats.get("attempted"):
+        return "NO_DIVIDEND_TARGETS"
+    if stats.get("json_merged") is False:
+        return "PROJECTION_WRITE_FAILED"
+    if stats.get("errors") != 0:
+        return "DIVIDEND_SOURCE_ERROR"
+    if stats.get("attempted") != stats.get("processed"):
+        return "DIVIDEND_SYNC_INCOMPLETE"
     return None
 
 
@@ -1025,111 +1037,151 @@ class MarketDataSync:
     # 5. 現金股利與殖利率
     # ------------------------------------------------------------------
     def _fetch_dividend_events(self, symbol: str) -> Optional[List[Tuple[str, float]]]:
-        """Yahoo chart events=div → [(除息日 YYYY-MM-DD, 每股現金股利), ...]。
+        """Validate the Yahoo event window before interpreting an empty list.
 
-        2026-09-30: 區分「抓取失敗」(回 None) 與 「源正常但無股利資料」(回 [])——
-        前者是故障, 後者是事實, 不可混為一談 (否則 auto_sync 會把正常結果當失敗,
-        sync_log 永不寫入 → 每跑一次就重試一次)。"""
+        Keep only complete calendar years. The first bucket in a rolling
+        eight-year window can begin in December, the last is year-to-date.
+        """
         url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
-               f"?interval=1d&range=8y&events=div")
-        d = _http_json(url)
+               "?interval=1d&range=8y&events=div%2Csplits")
+        doc = _http_json(url)
+        today = market_today()
+        zone = timezone(timedelta(hours=8))
+
+        def local_day(stamp):
+            if type(stamp) is not int or stamp <= 0:
+                raise ValueError("INVALID_EVENT_TIMESTAMP")
+            return datetime.fromtimestamp(stamp, zone).date()
+
         try:
-            divs = ((d["chart"]["result"][0].get("events") or {}).get("dividends") or {})
-        except Exception:
+            chart = doc["chart"]
+            result, = chart["result"]
+            meta = result["meta"]
+            if (chart.get("error") or meta["symbol"] != symbol or meta["currency"] != "TWD"
+                    or meta["exchangeName"] != ("TWO" if symbol.endswith(".TWO") else "TAI")
+                    or meta["exchangeTimezoneName"] != "Asia/Taipei" or meta["range"] != "8y"):
+                return None
+            days = [local_day(stamp) for stamp in result["timestamp"]]
+            if (not days or days != sorted(set(days)) or days[-1] > today
+                    or (today - days[-1]).days > 31):
+                return None
+            events = result.get("events", {})
+            dividends = events.get("dividends", {})
+            # Yahoo can restate old per-share amounts after a split. Never
+            # mix those amounts with the unadjusted exchange close series.
+            splits = events.get("splits", {})
+            if not isinstance(dividends, dict) or not isinstance(splits, dict):
+                return None
+            first_year = max(today.year - 7, days[0].year + 1)
+            for stamp, item in splits.items():
+                day = local_day(item["date"])
+                if str(item["date"]) != stamp or not days[0] <= day <= days[-1]:
+                    return None
+                first_year = max(first_year, day.year + 1)
+            out = {}
+            for stamp, item in dividends.items():
+                day = local_day(item["date"])
+                amount = item["amount"]
+                if (str(item["date"]) != stamp or day not in days or day in out
+                        or type(amount) not in (int, float) or not math.isfinite(amount) or amount <= 0):
+                    return None
+                out[day] = float(amount)
+            return sorted((day.isoformat(), amt) for day, amt in out.items()
+                          if first_year <= day.year < today.year)
+        except (AttributeError, IndexError, KeyError, OSError, OverflowError, TypeError, ValueError):
             return None
-        out = []
-        for ts, item in divs.items():
-            amt = _clean_num((item or {}).get("amount"))
-            if amt is None or amt <= 0:
-                continue
-            try:
-                day = datetime.fromtimestamp(int(ts), timezone.utc).strftime("%Y-%m-%d")
-            except Exception:
-                continue
-            out.append((day, amt))
-        out.sort()
-        return out
 
     def _annual_avg_close(self, code: str) -> Dict[str, float]:
-        """從 tw_cache 日K算每年平均收盤價 → {西元年: 均價}"""
-        out: Dict[str, float] = {}
-        boards = self._tracked_codes().get(code)
-        cands = [f"{code}_{boards.lstrip('.')}.json"] if boards else []
-        cands += [f"{code}_TW.json", f"{code}_TWO.json"]
-        for fname in cands:
-            kd = _load_json(os.path.join(TW_CACHE_DIR, fname), None)
-            if not isinstance(kd, dict):
+        """Require every exchange session in the same year, in unadjusted TWD."""
+        from core.data_loader import read_exchange_history
+        from core.trading_calendar import get_trading_days
+
+        series = read_exchange_history(code)
+        if series is None or series.empty:
+            return {}
+        out = {}
+        for year, part in series.groupby(series.date.dt.year):
+            if year >= market_today().year:
                 continue
-            dates = kd.get("dates") or []
-            closes = kd.get("c") or []
-            acc: Dict[str, List[float]] = {}
-            for ds, cp in zip(dates, closes):
-                px = _clean_num(cp)
-                if not ds or px is None or px <= 0:
-                    continue
-                acc.setdefault(str(ds)[:4], []).append(px)
-            for y, vals in acc.items():
-                out[y] = round(sum(vals) / len(vals), 2)
-            if out:
-                break
+            expected = get_trading_days(f"{year}-01-01", f"{year}-12-31")
+            if expected and part.date.dt.date.tolist() == expected:
+                out[str(year)] = float(part.close.mean())
         return out
+
+    def _dividend_targets(self):
+        """Use local tracked instruments and exchange imports for untargeted refreshes."""
+        from pathlib import Path
+        from core.securities_master import SecuritiesMaster
+        from core.stock_history import supports_history
+
+        master = SecuritiesMaster.get()
+        codes = set(self._tracked_codes())
+        for path in Path(TW_CACHE_DIR).glob("*_TW*.json"):
+            code = path.name.split("_")[0]
+            security = master.lookup(code)
+            if (supports_history(security) and not path.is_symlink() and path.is_file()
+                    and path.name == f"{security.code}_{security.board[1:]}.json"):
+                codes.add(code)
+        return sorted(code for code in codes if supports_history(master.lookup(code)))
 
     def sync_dividends(self, codes: Optional[List[str]] = None, limit: Optional[int] = None,
                        time_budget_s: Optional[float] = None) -> Dict[str, Any]:
-        """歷史現金股利與年均殖利率同步 (Yahoo events=div, 免 token)。
+        """Download public distributions before locking the per-issuer merge."""
+        from pathlib import Path
+        from core.atomic_storage import exclusive_lock
+        from core.stock_history import resolve_codes
 
-        2026-09-30 還原(debug-deep10)。回傳 dict: {total_updated, yield_updated, attempted}
-        落庫 dividends 表, 合併進 data/dividend_monthly.json 與 data/divyield_monthly.json。
-        time_budget_s: 給逐檔 Yahoo 請求設時間上限 (auto_sync 會傳, 避免拖慢主流程);
-        到期即停止, 已抓到的照常落地。
-        """
-        tracked = self._tracked_codes()
-        if codes:
-            targets = [c.strip() for c in codes if c.strip()]
-        else:
-            targets = sorted(tracked.keys())
-        if limit:
-            targets = targets[:limit]
-
-        stats = {"total_updated": 0, "yield_updated": 0, "attempted": len(targets), "errors": 0}
-        # 2026-09-30 修復(debug-deep11): 股利/殖利率同樣是不可逆的多年歷史,
-        #   讀取失敗時絕不寫回 (否則會把 1,700+ 檔的股利歷史洗掉)。
-        div_path = os.path.join(DATA_DIR, "dividend_monthly.json")
-        yld_path = os.path.join(DATA_DIR, "divyield_monthly.json")
-        div_ok, div_db = _load_json_for_merge(div_path)
-        yld_ok, yld_db = _load_json_for_merge(yld_path)
-        json_write_ok = div_ok and yld_ok
-
-        t_start = time.time()
-        db_rows = []
-        processed = 0
-        for idx, code in enumerate(targets):
-            if time_budget_s is not None and idx > 0 and (time.time() - t_start) > time_budget_s:
+        if limit is not None and (type(limit) is not int or limit <= 0):
+            raise ValueError("請使用正整數指定股利補檔上限。")
+        targets = self._dividend_targets() if codes is None else codes
+        securities = resolve_codes(",".join(targets)) if targets else {}
+        selected = list(securities.items())[:limit]
+        stats = {"total_updated": 0, "yield_updated": 0, "attempted": len(selected),
+                 "errors": 0, "failed_codes": [], "processed": 0}
+        started = time.monotonic()
+        updates = {}
+        for idx, (code, security) in enumerate(selected):
+            if time_budget_s is not None and idx and time.monotonic() - started > time_budget_s:
                 break
-            processed = idx + 1
-            board = tracked.get(code) or guess_board(code)
-            events = self._fetch_dividend_events(f"{code}{board}")
+            stats["processed"] += 1
+            events = self._fetch_dividend_events(f"{code}{security.board}")
             if events is None:
                 stats["errors"] += 1
-                continue
-            if events:
+                stats["failed_codes"].append(code)
+            elif events:
                 by_year: Dict[str, float] = {}
                 for day, amt in events:
-                    by_year[day[:4]] = round(by_year.get(day[:4], 0.0) + amt, 3)
-                div_db[code] = by_year
+                    by_year[day[:4]] = by_year.get(day[:4], 0.0) + amt
+                annual = {y: round(v, 6) for y, v in by_year.items()}
                 avg = self._annual_avg_close(code)
-                yld = {y: round(v / avg[y] * 100.0, 2) for y, v in by_year.items() if avg.get(y)}
-                if yld:
-                    yld_db[code] = yld
-                    stats["yield_updated"] += 1
-                for y, v in by_year.items():
-                    db_rows.append((code, int(y), v))
-                stats["total_updated"] += 1
+                yields = {y: round(v / avg[y] * 100.0, 2) for y, v in annual.items() if avg.get(y)}
+                updates[code] = (annual, yields)
             if (idx + 1) % 20 == 0:
                 time.sleep(0.2)
-        stats["processed"] = processed
+        if not updates:
+            return stats
 
-        if db_rows:
+        div_path = os.path.join(DATA_DIR, "dividend_monthly.json")
+        yld_path = os.path.join(DATA_DIR, "divyield_monthly.json")
+        with exclusive_lock(Path(DATA_DIR) / ".dividends.lock"):
+            div_ok, div_db = _load_json_for_merge(div_path)
+            yld_ok, yld_db = _load_json_for_merge(yld_path)
+            if not div_ok or not yld_ok or any(
+                    not isinstance(db.get(code, {}), dict) for code in updates for db in (div_db, yld_db)):
+                stats["json_merged"] = False
+                return stats
+            db_rows = []
+            for code, (annual, yields) in updates.items():
+                div_db.setdefault(code, {}).update(annual)
+                cached = yld_db.setdefault(code, {})
+                for year, amount in annual.items():
+                    db_rows.append((code, int(year), amount))
+                    cached.pop(year, None)
+                cached.update(yields)
+                if not cached:
+                    del yld_db[code]
+                if yields:
+                    stats["yield_updated"] += 1
             conn = get_db_connection(self.db_path)
             try:
                 conn.executemany(
@@ -1139,23 +1191,22 @@ class MarketDataSync:
                 conn.commit()
             finally:
                 conn.close()
-        if stats["total_updated"] and json_write_ok:
-            _atomic_write_json(div_path, div_db)
-            _atomic_write_json(yld_path, yld_db)
-        elif stats["total_updated"] and not json_write_ok:
-            stats["json_merged"] = False   # DB 已入庫, JSON 保留原檔待下次補寫
+            stats["total_updated"] = len(updates)
+            stats["json_merged"] = (_atomic_write_json(div_path, div_db)
+                                    and _atomic_write_json(yld_path, yld_db))
         return stats
 
     def _dividend_priority_codes(self, limit: int) -> List[str]:
         """挑出股利最需要補抓的標的: 先補「完全沒資料」與「最新年度落後 2 年以上」的,
         再依代碼排序。避免 auto_sync 每次都只刷同一批低代碼。"""
         div_db = _load_json(os.path.join(DATA_DIR, "dividend_monthly.json"), {})
-        this_year = datetime.now().year
+        this_year = market_today().year
         if not isinstance(div_db, dict):
             div_db = {}
         missing, aging = [], []
-        for code in sorted(self._tracked_codes().keys()):
-            years = (div_db.get(code) or {}).keys()
+        for code in self._dividend_targets():
+            series = div_db.get(code)
+            years = series.keys() if isinstance(series, dict) else ()
             if not years:
                 missing.append(code)
                 continue
@@ -1216,9 +1267,11 @@ class MarketDataSync:
                             if res.get("index_issue") or res.get("cache_issues"):
                                 ok = False
                         # 股利任務: 源正常但「該檔無股利資料」是事實而非故障, 以 errors 判斷
-                        if not ok and task_name == "dividends" and isinstance(res, dict) \
-                                and int(res.get("errors", 1)) == 0 and int(res.get("processed", 0)) > 0:
-                            ok = True
+                        if task_name == "dividends" and isinstance(res, dict):
+                            if res.get("attempted") == 0:
+                                results[task_name] = 0
+                                continue
+                            ok = dividend_error(res) is None
                         # 抓不到任何資料 (官方源故障/非交易日) 一律視為失敗: 不寫 sync_log,
                         # 否則 24 小時內全部跳過 = 假新鮮 (2026-09-29 的教訓)。
                         if not ok:

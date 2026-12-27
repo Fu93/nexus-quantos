@@ -653,7 +653,7 @@ def cmd_sync(args):
             print(f"略過 {count} 檔 · {reason}")
         print("僅使用達生效日的看板價格。轉換、贖回與停止交易期間仍須查閱發行公告。")
         return
-    from core.market_data_sync import MarketDataSync, source_error
+    from core.market_data_sync import MarketDataSync, dividend_error, source_error
     if args.type in ("revenue", "eps", "dividend") and args.date:
         print("申報與股利來源只提供目前可下載的資料，不能指定歷史基準日。", file=sys.stderr)
         raise SystemExit(2)
@@ -802,12 +802,24 @@ def cmd_sync(args):
         except Exception as e:
             _fail(f"  [失敗] 官方 EPS 同步失敗: {e}")
     if args.type in ("all", "dividend"):
-        print("▶ 正在執行全市場歷史現金股利與年均殖利率同步 (Yahoo Events)...")
+        print("▶ 查詢 Yahoo 股利事件，僅彙整完整年度。殖利率另需全年未調整收盤價。")
         try:
-            codes = [c.strip() for c in args.codes.split(',')] if getattr(args, 'codes', None) else None
-            limit = getattr(args, 'limit', None) or (5 if args.type == "all" else None)
+            codes = args.codes.split(",") if getattr(args, "codes", None) is not None else None
+            limit = getattr(args, "limit", None)
+            if args.type == "all" and limit is None:
+                limit = 5
             res_d = syncer.sync_dividends(codes=codes, limit=limit)
-            print(f"  [OK] 完成: 現金股利入庫 {res_d['total_updated']} 檔 | 殖利率計算: {res_d['yield_updated']} 檔")
+            issue = dividend_error(res_d)
+            if issue == "NO_DIVIDEND_TARGETS":
+                raise ValueError("沒有可用的追蹤清單。請指定 --codes，例如 2330,6488。")
+            if issue == "PROJECTION_WRITE_FAILED":
+                raise RuntimeError(f"{issue} · 股利或殖利率檔案未更新，請核對後重試。")
+            if issue:
+                failed = ", ".join(res_d.get("failed_codes", [])[:10])
+                raise RuntimeError(f"{issue} · {res_d['processed']}/{res_d['attempted']} 檔已查詢，"
+                                   f"{res_d['errors']} 檔未通過核對。{failed}")
+            print(f"  [OK] 核對 {res_d['processed']} 檔 · 完整年度現金股利入庫 {res_d['total_updated']} 檔"
+                  f" · 年均價殖利率 {res_d['yield_updated']} 檔")
         except Exception as e:
             _fail(f"  [失敗] 現金股利同步失敗: {e}")
     elapsed = time.time() - t0
