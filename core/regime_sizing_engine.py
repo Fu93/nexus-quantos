@@ -99,11 +99,24 @@ def _unknown_state(as_of_date, reason):
     )
 
 
+def _index_path(path=None):
+    """The seeder can run from a checkout while its private workspace lives elsewhere."""
+    if path is not None:
+        return os.fspath(path)
+    if os.getenv("QUANTOS_FROZEN_DEMO") == "1":
+        root = os.environ.get("QUANT_HOME", "")
+        if not root or not os.path.isdir(root):
+            raise SizingInputUnavailable("INVALID_DEMO_WORKSPACE")
+        return os.path.join(os.path.abspath(root), "data", "tw_cache", "TWII_index.json")
+    return DEFAULT_TWII_PATH
+
+
 class RegimeSizingEngine:
     """Market Regime & Volatility-Adaptive Capital Allocator"""
 
     def __init__(self, twii_path: Optional[str] = None, allow_network_heal: bool = True):
-        self.twii_path = twii_path or DEFAULT_TWII_PATH
+        self.twii_path = _index_path(twii_path)
+        self._demo_index = twii_path is None and os.getenv("QUANTOS_FROZEN_DEMO") == "1"
         self.allow_network_heal = (allow_network_heal and os.getenv("QUANTOS_FROZEN_DEMO") != "1"
                                    and os.getenv("QUANTOS_OFFLINE") != "1")
         self._twii_data = None
@@ -162,6 +175,8 @@ class RegimeSizingEngine:
 
         # 2026-10-12 修復(P0, 深度審計): 序列不足時先「自癒」(線上重抓 ^TWII 歷史),
         #   補到才照常判定; 真的補不到才降級 —— 且降級必須是縮手, 不是滿倉。
+        if self._demo_index and not self._twii_data and not os.path.exists(self.twii_path):
+            return _unknown_state(as_of_date, "歷史示範缺少加權指數每日高低價，無法計算 ATR 與市場體制")
         if self._twii_bar_count() < MIN_TWII_BARS:
             self.ensure_twii_history()
 
@@ -425,7 +440,7 @@ class RegimeSizingEngine:
         stock_closes: List[float],
         twii_closes: Optional[List[float]] = None,
         position_value_twd: float = 1_000_000.0,
-        twii_path: str = DEFAULT_TWII_PATH,   # 2026-10-12 修復(P0): 錨定 repo 根, 不再 cwd 相對
+        twii_path: Optional[str] = None,
         regime_name: str = "BULL_NORMAL",
         stock_dates: Optional[List[str]] = None,
         twii_dates: Optional[List[str]] = None,
@@ -445,6 +460,7 @@ class RegimeSizingEngine:
         if not finite(position_value_twd) or position_value_twd < 0:
             raise SizingInputUnavailable("INVALID_POSITION_VALUE")
         if twii_closes is None:
+            twii_path = _index_path(twii_path)
             if not os.path.isabs(twii_path):
                 twii_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), twii_path)
             try:
@@ -599,7 +615,7 @@ class RegimeSizingEngine:
         cls,
         positions: List[Dict[str, Any]],
         total_equity: float,
-        twii_path: str = DEFAULT_TWII_PATH,   # 2026-10-12 修復(P0): 錨定 repo 根, 不再 cwd 相對
+        twii_path: Optional[str] = None,
         as_of_date: Optional[str] = None
     ) -> Dict[str, Any]:
         """
@@ -613,8 +629,8 @@ class RegimeSizingEngine:
         """
         if not isinstance(positions, list) or not finite(total_equity) or total_equity <= 0:
             raise SizingInputUnavailable("INVALID_PORTFOLIO")
-        can_fetch = (as_of_date is None and twii_path == DEFAULT_TWII_PATH
-                     and os.getenv("QUANTOS_FROZEN_DEMO") != "1")
+        can_fetch = (as_of_date is None and twii_path in (None, DEFAULT_TWII_PATH)
+                     and os.getenv("QUANTOS_FROZEN_DEMO") != "1" and os.getenv("QUANTOS_OFFLINE") != "1")
         engine = cls(twii_path=twii_path, allow_network_heal=can_fetch)
         regime_state = engine.detect_regime(as_of_date)
         

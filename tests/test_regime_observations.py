@@ -125,3 +125,33 @@ def test_daily_weekly_trend_respects_cutoff_and_requires_both_samples(monkeypatc
     assert trend.market_regime()["regime"] == "unknown"
     data["dates"].pop()
     assert trend.market_regime()["regime"] == "unknown"
+
+
+def test_demo_never_borrows_a_working_index_or_estimates_atr_from_closes(monkeypatch, tmp_path):
+    host = tmp_path / "working_index.json"
+    host.write_text(json.dumps(index_data()))
+    isolated = tmp_path / "session"
+    folder = isolated / "data/tw_cache"
+    folder.mkdir(parents=True)
+    monkeypatch.setattr(sizing, "DEFAULT_TWII_PATH", str(host))
+    monkeypatch.setenv("QUANTOS_FROZEN_DEMO", "1")
+    monkeypatch.setenv("QUANT_HOME", str(isolated))
+    monkeypatch.delenv("QUANTOS_OFFLINE", raising=False)
+    engine = sizing.RegimeSizingEngine()
+    state = engine.detect_regime()
+    assert state.regime_name == "UNKNOWN_REGIME" and "每日高低價" in state.rationale
+    assert state.twii_atr20 is None and state.twii_close is None
+    assert not engine.allow_network_heal
+    assert engine.calculate_position_size("2603", 100000., 100., 95.).recommended_shares == 0
+    assert not evaluate_regime_sizing(100)["ok"]
+    with pytest.raises(sizing.SizingInputUnavailable, match="Missing index"):
+        engine.calculate_stock_beta_and_hedge(index_data()["c"])
+    hedge = engine.calculate_portfolio_macro_hedge(
+        [{"symbol": "2603", "capital": 600000., "beta": 1.6}], 1_000_000.,
+    )
+    assert not hedge["hedge_size_available"] and hedge["twii_level"] is None
+    (folder / "TWII_index.json").write_text(json.dumps(index_data(115)))
+    assert sizing.RegimeSizingEngine().detect_regime().twii_close == 214
+    monkeypatch.delenv("QUANT_HOME")
+    with pytest.raises(sizing.SizingInputUnavailable, match="INVALID_DEMO_WORKSPACE"):
+        sizing.RegimeSizingEngine()

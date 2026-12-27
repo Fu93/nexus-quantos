@@ -191,6 +191,7 @@ def run_tour(output_dir: Optional[Path] = None) -> int:
     assert Path(chart_path).is_file(), f"Missing rendered 2K PNG: {chart_path}"
     assert html_path.is_file(), f"Missing offline TradingView HTML5: {html_path}"
     print(f"\n[7/7] Dual-Track 2K Quantitative Chart Engine + Offline TradingView v5.2 HTML5")
+    print("      TAIEX comparison uses shared closing dates. The archive has no index highs or lows for ATR sizing.")
     print(f"      2K PNG  : {chart_path}")
     print(f"      HTML5   : {html_path} ({html_path.stat().st_size // 1024} KB offline)")
 
