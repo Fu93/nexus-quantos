@@ -6,12 +6,16 @@ T-Terminal 投資組合最佳化與風險計算服務 (Portfolio Optimization Se
 ================================================================================
 """
 from typing import Dict, Any, List, Optional
+from copy import deepcopy
+import json
 import logging
 import math
+import time
 
 from core.data_provider import DataProvider
 from core.securities_master import SecuritiesMaster
 from core.paths import DATA_DIR
+from core.model_cache import ModelCacheRegistry, generate_cache_key
 from core.portfolio_history import aligned_returns
 from core.portfolio_optimizer import InstitutionalPortfolioOptimizer
 from core.trading_constants import DEFAULT_BROKER_DISCOUNT
@@ -86,6 +90,17 @@ class TerminalPortfolioService:
         else:
             raise ValueError(f"Unsupported portfolio objective {objective}")
 
+        # Check coverage and classify sectors on every request. A refresh,
+        # correction or removal must invalidate the solve even within the TTL.
+        cache = ModelCacheRegistry.get().get_or_create("portfolio_optimization", ttl_seconds=300.0, maxsize=64)
+        inputs = [valid_symbols, dates, hist_returns, sector_map, max_sector_weight,
+                  eff_single_cap, obj_code, linkage_method, risk_free_rate]
+        cache_key = generate_cache_key("port_opt", json.dumps(inputs, allow_nan=False, separators=(",", ":")))
+        hit, cached = cache.get(cache_key)
+        if hit:
+            return deepcopy(cached)
+        started = time.perf_counter()
+
         opt = InstitutionalPortfolioOptimizer(
             symbols=valid_symbols,
             historical_returns=hist_returns,
@@ -135,7 +150,7 @@ class TerminalPortfolioService:
         if "未分類" in sector_map.values():
             result.diagnostics.append("Unknown industries share one conservative sector limit")
         hhi = sum(w * w for w in result.weights) + result.cash_weight ** 2
-        return {
+        response = {
             "status": "success",
             "objective": obj_code,
             "sample_start": dates[0],
@@ -157,6 +172,8 @@ class TerminalPortfolioService:
             "hrp_comparison": hrp_comparison,
             "diagnostics": result.diagnostics
         }
+        cache.set(cache_key, deepcopy(response), cost_ms=(time.perf_counter() - started) * 1000.0)
+        return response
 
     @classmethod
     def generate_rebalance_plan(

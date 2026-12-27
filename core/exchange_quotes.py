@@ -268,3 +268,59 @@ def merge_cache(cache, day, quote):
     if "n" in updated:
         updated["n"] = len(updated["dates"])
     return updated
+
+
+def session_quotes(code, *, database=None, limit=500):
+    """Read only rows certified by the joint TWSE and TPEx daily import.
+
+    The legacy table lacks a venue field. Use this for unqualified report
+    observations only. Never resolve an exchange suffix or paper ticket here.
+    """
+    from pathlib import Path
+    import sqlite3
+
+    from core.paths import DATA_DIR
+    from core.revenue_history import report_date
+
+    if (not isinstance(code, str) or not re.fullmatch(r"[0-9]{4,6}[A-Z]?", code)
+            or type(limit) is not int or not 1 <= limit <= 500):
+        return []
+    path = Path(database) if database is not None else DATA_DIR / "institutional.db"
+    if not path.is_file():
+        return []
+    try:
+        cutoff = report_date(path.parent, quote_day())
+        with db_session(path, readonly=True) as db:
+            rows = db.execute(
+                """SELECT q.date,q.open,q.high,q.low,q.close,q.volume
+                   FROM daily_quotes AS q JOIN daily_quote_sessions AS s ON s.date=q.date
+                   WHERE q.code=? AND q.date<=? AND s.volume_unit='shares'
+                     AND s.listed_count>0 AND s.otc_count>0
+                   ORDER BY q.date DESC LIMIT ?""", (code, cutoff, limit + 1)
+            ).fetchall()
+        seen = set()
+        observations = []
+        for day, *bar in rows:
+            stamp = date.fromisoformat(day)
+            if (day in seen or stamp.isoformat() != day or not is_trading_day(stamp)
+                    or not has_calendar_coverage(stamp) or not _valid_bar(bar)):
+                return []
+            seen.add(day)
+            if len(observations) < limit:
+                observations.append((day, *bar))
+        return observations[::-1]
+    except (OSError, KeyError, TypeError, ValueError, sqlite3.Error):
+        return []
+
+
+def continuous_tail(rows):
+    """Stop at any missing trading session, including suspensions."""
+    if not rows:
+        return []
+    start = len(rows) - 1
+    while start > 0:
+        current = date.fromisoformat(rows[start][0])
+        if previous_trading_day(current).isoformat() != rows[start - 1][0]:
+            break
+        start -= 1
+    return rows[start:]

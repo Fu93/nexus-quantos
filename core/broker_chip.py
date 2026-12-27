@@ -281,7 +281,8 @@ class BrokerChipEngine:
         全維度主力籌碼精確計算:
         包含官方三大法人真實進出、多週期 VWAP 主力加權成本、OBV 背離與隔日沖滲透率。
         """
-        if c is None or len(c) == 0:
+        # An explicit empty series means the caller already looked it up.
+        if c is None:
             try:
                 from .data_router import DataRouter
                 dates, o, h, l, c, v = DataRouter().get_ohlcv(code)

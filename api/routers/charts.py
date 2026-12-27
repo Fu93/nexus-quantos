@@ -247,6 +247,21 @@ def get_terminal_chart_data_route(code: str, days: int = 260, include_plan: bool
         alias = resolve_terminal_alias(code)
         target = alias.code if alias is not None else code
         data = ChartDataService.get_symbol_chart_data(target, days=days, include_plan=include_plan)
+        if not data and not include_plan and target == code:
+            # Imported market reports can be sparse and do not store the exchange.
+            # Serve them as independent records, never as signal or order inputs.
+            from core.exchange_quotes import continuous_tail, session_quotes
+            records = session_quotes(code, limit=max(1, min(500, days)))
+            if records:
+                return JSONResponse(content={
+                    "code": code, "status": "PARTIAL", "basis": "SESSION_QUOTES",
+                    "data_date": records[-1][0], "current_price": records[-1][4],
+                    "price_unit": "TWD", "volume_unit": "shares",
+                    "contiguous_count": len(continuous_tail(records)), "observations": [
+                        dict(zip(("time", "open", "high", "low", "close", "volume"), row, strict=True))
+                        for row in records
+                    ],
+                })
         if not data:
             raise HTTPException(status_code=404, detail=f"標的 {code} 查無量化圖表資料")
         return JSONResponse(content=data)

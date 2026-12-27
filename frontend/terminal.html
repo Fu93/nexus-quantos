@@ -898,6 +898,28 @@
       position: relative;
     }
     #tile1[data-candles] #quantChartCanvas { display: block; position: absolute; inset: 0; }
+    #chartReports { display:none; }
+    #tile1[data-candles][data-reports] :is(#quantChartCanvas,#chartOverlays,#avwapControls) { display:none !important; }
+    #tile1[data-candles][data-reports] #chartReports {
+      display:block; position:absolute; inset:0; overflow-y:auto; overscroll-behavior:contain;
+      container-type:inline-size; padding:10px 12px; font-size:12px; font-variant-numeric:tabular-nums;
+      color:#dbeafe; line-height:1.5;
+    }
+    #chartReports .report-head { color:#98e0fd; font-size:13px; }
+    #chartReports p { color:#a6bdd6; margin:4px 0 10px; white-space:normal; text-wrap:pretty; }
+    #chartReports .report-row { padding:9px 0; border-top:1px solid #233650; display:grid;
+      grid-template-columns:110px 1fr 100px; align-items:center; gap:5px 10px; }
+    #chartReports .report-line { position:relative; height:3px; background:#1e314b; margin:0 5px; }
+    #chartReports .report-line span { position:absolute; height:3px; background:#71c4fc; }
+    #chartReports .report-line b { position:absolute; width:8px; height:8px; background:#f6c463;
+      transform:translate(-50%,-30%); border-radius:50%; }
+    #chartReports .report-close { color:#ffcf73; text-align:right; font-size:14px; }
+    #chartReports .report-detail { grid-column:1/-1; color:#a6bdd6; display:flex; gap:5px 16px; flex-wrap:wrap; }
+    @container (max-width:415px) {
+      #chartReports .report-row { grid-template-columns:1fr 1fr; }
+      #chartReports .report-line { grid-column:1/-1; grid-row:2; margin:6px 5px; }
+      #chartReports .report-detail { gap:3px 10px; }
+    }
     #tile1[data-candles] .chart-sub-toolbar { flex: none; }
     #tile1 #chartHudInfo:not(:empty) {
       position: absolute;
@@ -1944,7 +1966,7 @@
             <span id="chartVolumeLabel" style="color:var(--text-muted);font-weight:normal;">VOL: <span id="chartQuoteVol" style="color:#fff;">--</span> <span data-ticket-en="lots">張</span></span>
           </div>
           <!-- Technical Indicators Overlay Buttons -->
-          <div style="display:flex; gap:3px; align-items:center;">
+          <div id="chartOverlays" style="display:flex; gap:3px; align-items:center;">
             <button class="btn-tab active" id="btnTaMa5" onclick="toggleTaOverlay('MA5')" style="font-size:9px; padding:1px 4px; border-color:#38bdf8; color:#38bdf8;">MA5</button>
             <button class="btn-tab active" id="btnTaMa20" onclick="toggleTaOverlay('MA20')" style="font-size:9px; padding:1px 4px; border-color:var(--amber-terminal); color:var(--amber-terminal);">MA20</button>
             <button class="btn-tab active" id="btnTaMa60" onclick="toggleTaOverlay('MA60')" style="font-size:9px; padding:1px 4px; border-color:#ec4899; color:#ec4899;">MA60</button>
@@ -1962,6 +1984,7 @@
         </div>
         <div id="chartContainer">
           <canvas id="quantChartCanvas" style="width:100%; height:100%;"></canvas>
+          <section id="chartReports" translate="no"></section>
           <div id="footprintView" class="volume-pane" hidden></div>
         </div>
         <div id="heatmapContainer" style="display:none;position:relative;">
@@ -4947,6 +4970,25 @@
       // 1. Standalone Asset Class / Yellow Key Navigation (Direct Bloomberg Terminal UX)
       if (tokens.length === 1) {
         const singleTok = tokens[0];
+        // Bare mnemonics keep the selected security, as the yellow keys do.
+        const chartMode = new Map([
+          ["GP", "CANDLE"], ["CANDLE", "CANDLE"], ["FP", "FOOTPRINT"], ["FOOTPRINT", "FOOTPRINT"],
+          ["GRID", "GRID"], ["2X2", "GRID"], ["PNG", "CHART2K"], ["HEATMAP", "HEATMAP"]
+        ]).get(singleTok);
+        const chipTab = new Map([
+          ["WHALES", "WHALES"], ["WHALE", "WHALES"], ["SMART", "WHALES"], ["CHIP", "CHIP"],
+          ["MARGIN", "MARGIN"], ["MMR", "MARGIN"], ["COST", "COST"], ["VWAP", "COST"], ["TDCC", "TDCC"]
+        ]).get(singleTok);
+        const issuerTab = new Map([
+          ["REV", "REV"], ["FA", "FA"], ["ANR", "ANR"], ["SURP", "ANR"]
+        ]).get(singleTok);
+        if (chartMode || chipTab || issuerTab) {
+          resetTiles();
+          if (chartMode) switchTile1Mode(chartMode);
+          else if (chipTab) switchTile2Tab(chipTab);
+          else switchTile3Tab(issuerTab);
+          return;
+        }
         if (singleTok === "INDEX") {
           resetTiles();
           switchTile2Tab("MAP");
@@ -6688,6 +6730,7 @@
     // Fields reset before every successful paint so an omitted key cannot keep a
     // previous symbol's number. Placeholder text is deliberately neutral.
     const PANEL_RESET_FIELDS = {
+      port: ["portExpRet", "portExpVol", "portSharpe", "portHrpDiv", "portSolverBadge"],
       margin: ["marginMmrBadge", "marginCurrentPrice", "marginAvgCost", "marginPrice140",
         "marginPrice130", "marginPrice120", "marginSource", "marginAlignment", "marginPriceDate",
         "marginBalanceLots", "marginShortLots", "marginShortRatio", "marginSblLots", "marginAsOf",
@@ -6731,6 +6774,7 @@
     // Table bodies reset before paint / on failure (placeholder row instead of
     // rows that belong to the previous symbol).
     const PANEL_RESET_TABLES = {
+      port: { id: "portWeightsTableBody", colspan: 5, message: ticketText("尚未完成配置試算", "No allocation calculated") },
       disp: { id: "dispTableBody", colspan: 4, message: "—" },
       etfarb: { id: "etfTableBody", colspan: 6, message: "—" },
       chip: { id: "chipTableBody", colspan: 5, message: deskText("-- 分點籌碼資料不可用 (不以 0 代替) --") },
@@ -6749,6 +6793,15 @@
     }
 
     function resetPanelFields(panel) {
+      if (panel === "port") {
+        const help = document.getElementById("portHrpClusterBar");
+        help.textContent = "";
+        help.style.display = "none";
+      }
+      if (panel === "chart") {
+        document.getElementById("tile1").removeAttribute("data-reports");
+        document.getElementById("chartReports").replaceChildren();
+      }
       if (panel === "map") {
         ["breadthBarAdv", "breadthBarDec"].forEach(id => { document.getElementById(id).style.width = "0%"; });
       }
@@ -8263,6 +8316,64 @@
 
     const chartRsi = new Map();
 
+    // Isolated exchange reports are not a time series. Never set
+    // currentChartData or currentQuote from these rows.
+    function showSessionReports(data, sym) {
+      const rows = data.observations;
+      const count = data.contiguous_count;
+      if (data.code !== sym || data.price_unit !== "TWD" || data.volume_unit !== "shares"
+          || !Array.isArray(rows) || !rows.length || !Number.isInteger(count) || count < 1 || count > rows.length
+          || rows.some((r, i) => !/^\d{4}-\d{2}-\d{2}$/.test(r.time) || (i && r.time <= rows[i-1].time)
+            || ![r.open, r.low, r.high, r.close].every(v => Number.isFinite(v) && v > 0)
+            || !Number.isSafeInteger(r.volume) || r.volume <= 0
+            || r.low > Math.min(r.open, r.close) || r.high < Math.max(r.open, r.close))
+          || rows.at(-1).time !== data.data_date || rows.at(-1).close !== data.current_price) {
+        throw new Error("CHART_QUOTE_MISMATCH");
+      }
+      const note = document.getElementById("chartReports");
+      const el = (tag, cls, text) => {
+        const item = document.createElement(tag);
+        item.className = cls;
+        if (text != null) item.textContent = text;
+        return item;
+      };
+      const num = n => n.toLocaleString("en-US", {maximumFractionDigits: 2, minimumFractionDigits: 2});
+      const extent = [Math.min(...rows.map(r => r.low)), Math.max(...rows.map(r => r.high))];
+      const pos = price => extent[1] === extent[0] ? 50 : 100 * (price - extent[0]) / (extent[1] - extent[0]);
+      const last = rows.at(-1);
+      const title = ticketText(`${sym} · 每日行情 ${rows.length} 筆 · 最近連續 ${count} 日`,
+        `${sym} · ${rows.length} daily reports · ${count} consecutive`);
+      note.replaceChildren(el("b", "report-head", title), el("p", "", ticketText(
+        "藍線為當日高低價，金點為收盤。日線圖需要至少 20 筆可核對市場別的成交日線。這些行情只供查閱。",
+        "Blue shows the daily range. Gold marks the close. The chart needs at least 20 venue-verified bars. These reports are for reference only.")));
+      for (const r of rows.slice().reverse()) {
+        const item = el("div", "report-row");
+        const track = el("div", "report-line");
+        track.setAttribute("aria-hidden", "true");
+        const range = el("span", "");
+        range.style.left = pos(r.low) + "%";
+        range.style.width = (pos(r.high) - pos(r.low)) + "%";
+        const dot = el("b", "");
+        dot.style.left = pos(r.close) + "%";
+        track.append(range, dot);
+        const detail = el("div", "report-detail");
+        detail.append(el("span", "", ticketText("開 ", "O ") + num(r.open)),
+          el("span", "", ticketText("高 ", "H ") + num(r.high)),
+          el("span", "", ticketText("低 ", "L ") + num(r.low)),
+          el("span", "", r.volume.toLocaleString("en-US") + ticketText(" 股", " shares")));
+        item.append(el("b", "", r.time), track, el("b", "report-close", ticketText("收 ", "C ") + num(r.close)), detail);
+        note.append(item);
+      }
+      document.getElementById("chartAsOf").textContent = last.time;
+      const quote = document.getElementById("chartQuotePrice");
+      quote.textContent = num(last.close);
+      quote.style.color = "var(--text-muted)";
+      document.getElementById("chartQuoteChange").textContent = "—";
+      document.getElementById("chartQuoteVol").textContent = (last.volume / 1000).toLocaleString("en-US", {maximumFractionDigits: 3});
+      document.getElementById("tile1").setAttribute("data-reports", "");
+      note.scrollTop = 0;
+    }
+
     // Tile 1: Chart Data & Rendering
     async function loadChartData(symbol) {
       const sym = sanitizeSymbol(symbol || currentSymbol);
@@ -8275,6 +8386,10 @@
       document.getElementById("chartVolumeLabel").hidden = isIndex;
       document.getElementById("chartHudInfo").replaceChildren();
       await loadSymbolPanel("chart", sym, () => panelJson(`/api/terminal/chart_data/${sym}?days=180&include_plan=false`), (json) => {
+        if (!isIndex && json?.basis === "SESSION_QUOTES") {
+          showSessionReports(json, sym);
+          return;
+        }
         const candles = json.daily?.candles;
         const expectedCode = isIndex ? "TWII" : sym;
         const expectedBoard = boardByCode.get(sym);
@@ -9111,7 +9226,8 @@
         put("MmrStatus", margin.ladder_available && margin.available
           ? deskText`${deskNumber(margin.cost_observations)} 筆收盤均價模型` : deskText("缺少資券或股價資料"));
         put("WinnerRatio", deskNumber(cost.winner_ratio_pct, 1, "%"));
-        put("DecayedCost", deskText`衰減均價 ${cash(cost.decayed_vwap)}`);
+        put("DecayedCost", (cost.observations ? cost.observations + ticketText(" 筆 · ", " bars · ") : "") +
+          deskText`衰減均價 ${cash(cost.decayed_vwap)}`);
         put("NetLots", lots(syn.observed_net_lots));
         put("Range", days.length > 1 ? `${days[0]} → ${syn.latest_date}` : syn.latest_date || "—");
 
@@ -9684,15 +9800,23 @@
 
     // Tile 4: Portfolio Optimization (BL / SLSQP + HRP Side-by-Side)
     let portfolioInitialized = false;
+    document.getElementById("panelPortView").addEventListener("input", () => {
+      panelLoadSeq.port = (panelLoadSeq.port || 0) + 1;
+      clearPanelUnavailable("port");
+      resetPanelFields("port");
+    });
     async function runPortfolioOptimization() {
       portfolioInitialized = true;
       const symbolsStr = document.getElementById("portSymbolsInput").value;
-      const symbols = symbolsStr.split(",").map(s => s.trim()).filter(s => s);
+      const symbols = symbolsStr.toUpperCase().split(/[,，\s]+/).filter(Boolean);
       const cap = parseFloat(document.getElementById("portSectorCap").value);
       const objSel = document.getElementById("portObjectiveSelect");
       const objective = objSel ? objSel.value : "max_sharpe";
 
-      await loadSymbolPanel("port", currentSymbol, () => panelJson("/api/terminal/optimize_portfolio", {
+      clearPanelUnavailable("port");
+      resetPanelFields("port");
+      document.getElementById("portSolverBadge").textContent = ticketText("計算中…", "Solving…");
+      await loadSymbolPanel("port", currentSymbol, () => panelJson("/api/terminal/optimize_portfolio?coverage=true", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -9701,7 +9825,18 @@
           max_single_weight: cap,
           objective: objective
         })
-      }), (data) => {
+      }, {keepUnavailable: true}), (data) => {
+        if (data.reason === "INSUFFICIENT_SHARED_CLOSES") {
+          const bar = document.getElementById("portHrpClusterBar");
+          const counts = Object.entries(data.per_symbol).map(([s, n]) => `${s} (${n})`).join(" · ");
+          document.getElementById("portSolverBadge").textContent =
+            ticketText(`共同收盤日 ${data.common_closes} / ${data.required_closes}`, `Shared closes ${data.common_closes} / ${data.required_closes}`);
+          bar.style.display = "block";
+          bar.textContent = ticketText(`每檔收盤筆數 · ${counts}。請補齊相同交易日的股價。`,
+            `Closes by symbol · ${counts}. Load the same trading dates for every symbol.`);
+          return;
+        }
+        if (data.status === "DATA_UNAVAILABLE") throw new Error("DATA_UNAVAILABLE");
         const numOrNull = (v) => (typeof v === "number" && Number.isFinite(v)) ? v : null;
         const ret = numOrNull(data.expected_annual_return_pct);
         const vol = numOrNull(data.annual_volatility_pct);

@@ -19,10 +19,23 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 class TerminalChipService:
     @staticmethod
+    def history(code):
+        """A missing bar cache must not hide other dated chip disclosures."""
+        from core.data_router import DataRouter
+        from core.exchange_quotes import continuous_tail, session_quotes
+
+        try:
+            return DataRouter().get_ohlcv(code)
+        except RuntimeError:
+            rows = continuous_tail(session_quotes(code))
+            if not rows:
+                return tuple([] for _ in range(6))
+            return tuple(list(column) for column in zip(*rows, strict=True))
+
+    @staticmethod
     def get_whales_penetration(code: str) -> Dict[str, Any]:
         """分開呈現分點、集保、資券及成交量模型的實測日期、樣本和可用性。"""
         clean_code = str(code).replace('.TWO', '').replace('.TW', '').strip()
-        from core.data_router import DataRouter
         from core.broker_chip import BrokerChipEngine
         from core.tdcc_shareholder_engine import get_stock_tdcc_profile_with_intraweek_estimate
         from core.margin_chip_engine import calculate_margin_liquidation_ladder, get_stock_margin_profile
@@ -32,7 +45,7 @@ class TerminalChipService:
         from core.whale_syndicate_engine import whale_syndicate_engine
         from core.broker_win_rate_engine import broker_win_rate_engine
 
-        dates, opens, highs, lows, closes, volumes = DataRouter().get_ohlcv(clean_code)
+        dates, opens, highs, lows, closes, volumes = TerminalChipService.history(clean_code)
         curr_price = closes[-1] if closes and isinstance(closes[-1], (int, float)) and np.isfinite(closes[-1]) and closes[-1] > 0 else None
 
         chip_res = BrokerChipEngine().analyze_chips(clean_code, o=opens, h=highs, l=lows, c=closes, v=volumes, dates=dates)
@@ -165,6 +178,7 @@ class TerminalChipService:
                 "squeeze_level": squeeze_level
             },
             "cost_summary": {
+                "observations": (cost_prof.get("winner_trapped") or {}).get("observations"),
                 "available": cost_available,
                 "decayed_vwap": (cost_prof.get('decay_cost') or {}).get('decayed_vwap'),
                 "winner_ratio_pct": (cost_prof.get('winner_trapped') or {}).get('winner_ratio_pct'),
@@ -353,14 +367,18 @@ class TerminalChipService:
     def get_margin_profile(code: str) -> Dict[str, Any]:
         """Dated credit statements and a separate close-based financing scenario."""
         clean_code = str(code).strip().upper().removesuffix(".TWO").removesuffix(".TW")
-        from core.data_router import DataRouter
         from core.margin_chip_engine import calculate_margin_liquidation_ladder, get_stock_margin_profile
 
-        dates, _, _, _, closes, _ = DataRouter().get_ohlcv(clean_code)
+        dates, _, _, _, closes, _ = TerminalChipService.history(clean_code)
+        profile = get_stock_margin_profile(clean_code)
         if (not closes or not dates or len(dates) != len(closes) or type(closes[-1]) not in (int, float)
                 or not np.isfinite(closes[-1]) or closes[-1] <= 0):
-            raise ValueError("No usable close")
-        profile = get_stock_margin_profile(clean_code)
+            if not profile:
+                raise ValueError("No usable close or credit statement")
+            return {
+                "code": clean_code, "status": "PARTIAL", "price_date": None, "current_price": None,
+                "ladder": None, "profile": profile, "same_session": False,
+            }
         ladder = None
         if profile and profile.get("margin_balance"):
             ladder = calculate_margin_liquidation_ladder(code, closes[-1], dates, closes)

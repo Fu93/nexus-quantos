@@ -395,10 +395,10 @@ export const api = {
     max_sector_weight?: number;
     max_single_weight?: number;
     linkage_method?: string;
-  }): Promise<{ data: PortfolioOptimizeResponse | null; error?: string }> => {
+  }): Promise<{ data: PortfolioOptimizeResponse | null; error?: string; coverage?: sch.PortfolioCoverage }> => {
     try {
       const r = await fetchWithTimeout(
-        '/api/terminal/optimize_portfolio',
+        '/api/terminal/optimize_portfolio?coverage=true',
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -414,6 +414,8 @@ export const api = {
           : detail ? JSON.stringify(detail) : `HTTP ${r.status}`;
         return { data: null, error: msg };
       }
+      const coverage = sch.PortfolioCoverageSchema.safeParse(body);
+      if (coverage.success) return { data: null, coverage: coverage.data };
       const parsed = sch.PortfolioOptimizeResponseSchema.safeParse(body);
       if (!parsed.success) {
         return { data: null, error: 'Schema validation failed' };

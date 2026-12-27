@@ -43,11 +43,11 @@ from api.services.terminal_symbol_guard import (
     require_terminal_symbol_from_path,
     require_tradable_symbol,
 )
-from core.model_cache import ModelCacheRegistry, generate_cache_key
 from core.db_helper import db_session, get_db_connection
 # 2026-10-12 SSOT: 無風險利率一律取 core.macro_params (可由 MACRO_RF 覆寫), 不硬編 0.015。
 from core.macro_params import RISK_FREE_RATE
 from core.paths import FROZEN_DEMO
+from core.portfolio_history import InsufficientCoverage
 
 logger = logging.getLogger("twquant.api")
 # 2026-10-20 (fail-closed class): 任一帶 {code}/{symbol} 的終端路由先過身分閘門。
@@ -333,10 +333,9 @@ def get_terminal_cost_resonance_route(code: str, window: Literal["20", "60", "12
     """[T-Terminal <COST>] 提供換手率衰減均價、估計成交量分布和相近參考價"""
     try:
         clean_code = str(code).replace('.TWO', '').replace('.TW', '').strip()
-        from core.data_router import DataRouter
         from core.institutional_cost_engine import analyze_institutional_cost_profile
 
-        dates, _, highs, lows, closes, volumes = DataRouter().get_ohlcv(clean_code)
+        dates, _, highs, lows, closes, volumes = TerminalChipService.history(clean_code)
         res = analyze_institutional_cost_profile(clean_code, dates, highs, lows, closes, volumes,
                                                  lookback_bars=int(window))
         return JSONResponse(content=res)
@@ -489,28 +488,13 @@ def get_terminal_financials_pit_route(code: str, as_of_date: Optional[str] = Non
 
 
 @router.post("/api/terminal/optimize_portfolio")
-def optimize_portfolio_route(req: TerminalOptimizeRequest):
+def optimize_portfolio_route(req: TerminalOptimizeRequest, coverage: bool = False):
     """[T-Terminal <PORT>] SciPy SLSQP 現代投資組合凸優化計算 (支援產業中性化上限約束)"""
     # 閘門置於 try 之外：未知/未提供/指數代號必須是 404 標準 payload，不是 500。
     secs = require_supplied_symbols(
         req.symbols, context="optimize_portfolio", field="symbols", tradable=True
     )
     symbols = [s.code for s in secs]
-    cache = ModelCacheRegistry.get().get_or_create("portfolio_optimization", ttl_seconds=300.0, maxsize=64)
-    cache_key = generate_cache_key(
-        "port_opt",
-        symbols=sorted(symbols),
-        max_sector_weight=req.max_sector_weight,
-        max_single_weight=req.max_single_weight,
-        objective=req.objective,
-        linkage_method=req.linkage_method,
-        risk_free_rate=req.risk_free_rate,
-    )
-    hit, cached_val = cache.get(cache_key)
-    if hit:
-        return JSONResponse(content=cached_val)
-    t0 = time.perf_counter()
-
     try:
         resp_data = TerminalPortfolioService.optimize_portfolio(
             symbols=symbols,
@@ -520,9 +504,14 @@ def optimize_portfolio_route(req: TerminalOptimizeRequest):
             max_single_weight=req.max_single_weight,
             linkage_method=req.linkage_method,
         )
-        cost_ms = (time.perf_counter() - t0) * 1000.0
-        cache.set(cache_key, resp_data, cost_ms=cost_ms)
         return JSONResponse(content=resp_data)
+    except InsufficientCoverage as exc:
+        if not coverage:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return JSONResponse(content={
+            "status": "DATA_UNAVAILABLE", "reason": "INSUFFICIENT_SHARED_CLOSES",
+            "per_symbol": exc.counts, "common_closes": exc.common, "required_closes": exc.needed,
+        })
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except HTTPException:

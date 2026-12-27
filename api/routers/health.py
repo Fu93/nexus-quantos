@@ -365,30 +365,6 @@ async def get_strategy_health():
         except Exception:
             closed_count = 0
 
-    from api.services.equity_service import health_history
-    nav_query = ("SELECT date, total_equity FROM demo_equity ORDER BY date" if FROZEN_DEMO
-                 else "SELECT date, total_equity FROM portfolio_equity ORDER BY date")
-    observations = await asyncio.to_thread(db_query, nav_query, strict=FROZEN_DEMO)
-    daily, rolling_history = health_history(observations, closed_trades)
-    cum_equity = daily[-1]["total_equity"] if daily else 0.0
-    peak_eq = max((row["total_equity"] for row in daily), default=0.0)
-    dd_guard = DrawdownGuard(peak_equity=peak_eq, current_equity=cum_equity)
-    monitor = HealthMonitor(drawdown_guard=dd_guard)
-    if not closed_trades.empty:
-        monitor.record_trades_from_df(closed_trades)
-
-    health_status = monitor.evaluate(equity=cum_equity)
-    status_dict = health_status.to_dict()
-    sizing_mult = status_dict["position_size_factor"]
-    dd_pct = dd_guard.drawdown_pct if daily else None
-    dd_state = dd_guard.state if daily else "UNAVAILABLE"
-    can_open = status_dict.get("can_open_new") if daily else None
-    if FROZEN_DEMO and daily:
-        regime = await asyncio.to_thread(
-            db_query, "SELECT regime FROM pipeline_runs ORDER BY run_date DESC LIMIT 1", strict=True,
-        )
-        if not regime or regime[0]["regime"] == "bear":
-            can_open = False
     has_closed = closed_count > 0
 
     if not has_closed:
@@ -427,6 +403,31 @@ async def get_strategy_health():
                 "rolling_history": [],
             },
         }
+
+    from api.services.equity_service import health_history
+    nav_query = ("SELECT date, total_equity FROM demo_equity ORDER BY date" if FROZEN_DEMO
+                 else "SELECT date, total_equity FROM portfolio_equity ORDER BY date")
+    observations = await asyncio.to_thread(db_query, nav_query, strict=FROZEN_DEMO)
+    daily, rolling_history = health_history(observations, closed_trades)
+    cum_equity = daily[-1]["total_equity"] if daily else 0.0
+    peak_eq = max((row["total_equity"] for row in daily), default=0.0)
+    dd_guard = DrawdownGuard(peak_equity=peak_eq, current_equity=cum_equity)
+    monitor = HealthMonitor(drawdown_guard=dd_guard)
+    if not closed_trades.empty:
+        monitor.record_trades_from_df(closed_trades)
+
+    health_status = monitor.evaluate(equity=cum_equity)
+    status_dict = health_status.to_dict()
+    sizing_mult = status_dict["position_size_factor"]
+    dd_pct = dd_guard.drawdown_pct if daily else None
+    dd_state = dd_guard.state if daily else "UNAVAILABLE"
+    can_open = status_dict.get("can_open_new") if daily else None
+    if FROZEN_DEMO and daily:
+        regime = await asyncio.to_thread(
+            db_query, "SELECT regime FROM pipeline_runs ORDER BY run_date DESC LIMIT 1", strict=True,
+        )
+        if not regime or regime[0]["regime"] == "bear":
+            can_open = False
 
     return {
         "status": "success",

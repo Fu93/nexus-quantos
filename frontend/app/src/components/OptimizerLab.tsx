@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { api } from '../api/client';
+import type { PortfolioCoverage } from '../api/schemas';
 import type { PortfolioOptimizeResponse } from '../api/types';
 import { localizeSector } from '../i18n/localizeData';
 import { useLocale } from '../i18n/useLocale';
@@ -12,10 +13,12 @@ export default function OptimizerLab() {
   const { t, isEn } = useLocale();
   const [result, setResult] = useState<PortfolioOptimizeResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [coverage, setCoverage] = useState<PortfolioCoverage | null>(null);
   const [loading, setLoading] = useState(false);
 
   const clear = () => {
     setResult(null);
+    setCoverage(null);
     setError(null);
   };
 
@@ -38,6 +41,7 @@ export default function OptimizerLab() {
         max_sector_weight: Number(form.get('sector')),
       });
       setResult(response.data);
+      setCoverage(response.coverage ?? null);
       setError(response.error ?? null);
     } finally {
       setLoading(false);
@@ -79,6 +83,18 @@ export default function OptimizerLab() {
             </button>
           </fieldset>
         </form>
+        {coverage && (
+          <div className="allocation-error" role="status">
+            <b>{t(
+              `共同收盤日只有 ${coverage.common_closes} 天，配置至少需要 ${coverage.required_closes} 天。`,
+              `Only ${coverage.common_closes} shared closes. At least ${coverage.required_closes} are needed.`,
+            )}</b>
+            <p>{t('每檔收盤筆數', 'Closes by symbol')} · {Object.entries(coverage.per_symbol)
+              .map(([s, n]) => `${s} (${n})`).join(' · ')}</p>
+            {t('請補齊相同交易日的股價。所有股票都會保留在清單中。',
+              'Load the same trading dates for each symbol. The full selection is preserved.')}
+          </div>
+        )}
         {error && <p role="alert" className="allocation-error">{error}</p>}
         {result && (
           <div className="allocation-results" aria-live="polite">

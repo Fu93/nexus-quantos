@@ -677,6 +677,15 @@ export const HrpComparisonSchema = z.object({
   effective_n: N,
 }).passthrough().nullish();
 
+export const PortfolioCoverageSchema = z.object({
+  status: z.literal('DATA_UNAVAILABLE'),
+  reason: z.literal('INSUFFICIENT_SHARED_CLOSES'),
+  per_symbol: z.record(z.string(), z.number().int().nonnegative()),
+  common_closes: z.number().int().nonnegative(),
+  required_closes: z.number().int().positive(),
+});
+export type PortfolioCoverage = z.infer<typeof PortfolioCoverageSchema>;
+
 export const PortfolioOptimizeResponseSchema = z.object({
   herfindahl_index: N,
   effective_n: N,

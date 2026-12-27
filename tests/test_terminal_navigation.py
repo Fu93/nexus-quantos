@@ -228,3 +228,56 @@ def test_recall_scenario_rejects_lookahead_and_resets_for_an_etf(desk, lang, wid
     expect(desk.locator("#recallKind option").first).to_be_disabled()
     expect(desk.locator("#recallEvent")).to_have_value("")
     expect(outcome).to_have_text("")
+
+
+@pytest.mark.parametrize("lang,width", [("zh-TW", 390), ("en", 1440)])
+def test_bare_panel_commands_and_gaps_do_not_reuse_old_quotes_or_weights(desk, lang, width):
+    desk.set_viewport_size({"width": width, "height": 920})
+    open_desk(desk, lang)
+    expect(desk.locator("#portWeightsTableBody .bbg-ticker-link").first).to_be_attached()
+    cmd = desk.locator("#cmdInput")
+
+    def run(text):
+        cmd.fill(text)
+        cmd.press("Enter")
+
+    for alias, tab in [("MMR", "Margin"), ("WHALES", "Whales"), ("FA", "Fa"), ("REV", "Rev")]:
+        run(alias)
+        expect(desk.locator("#btnTab" + tab)).to_have_class(re.compile(r"\bactive\b"))
+        expect(desk.locator("#orderCode")).to_have_value("2330")
+
+    reports = {
+        "code": "2603", "status": "PARTIAL", "basis": "SESSION_QUOTES", "contiguous_count": 1,
+        "price_unit": "TWD", "volume_unit": "shares", "data_date": "2026-12-18", "current_price": 102,
+        "observations": [
+            dict(time="2026-12-16", open=99, low=98, high=101, close=100, volume=172305),
+            dict(time="2026-12-18", open=100, low=99, high=103, close=102, volume=111101),
+        ],
+    }
+    desk.route("**/chart_data/2603*", lambda r: r.fulfill(json=reports))
+    run("2603 GP")
+    board = desk.locator("#chartReports")
+    expect(board).to_be_visible()
+    expect(board.locator(".report-row")).to_have_count(2)
+    expect(board.locator(".report-row").first).to_contain_text("111,101")
+    assert board.evaluate("e => e.scrollWidth <= e.clientWidth")
+    expect(desk.locator("#chartQuotePrice")).to_have_text("102.00")
+    expect(desk.locator("#chartQuoteChange")).to_have_text("—")
+    expect(desk.locator("#orderPrice")).to_have_value("")
+    expect(desk.locator("#orderMax")).to_be_disabled()
+
+    coverage = {"status": "DATA_UNAVAILABLE", "reason": "INSUFFICIENT_SHARED_CLOSES",
+                "common_closes": 2, "required_closes": 30, "per_symbol": {"2603": 2, "2330": 100}}
+    desk.route("**/optimize_portfolio?coverage=true", lambda r: r.fulfill(json=coverage))
+    run("PORT")
+    desk.locator("#portSymbolsInput").fill("2330 2603")
+    expect(desk.locator("#portWeightsTableBody .bbg-ticker-link")).to_have_count(0)
+    desk.locator("#panelPortView button.btn-action").click()
+    expect(desk.locator("#portSolverBadge")).to_contain_text("2 / 30")
+    expect(desk.locator("#portHrpClusterBar")).to_contain_text("2603 (2)")
+    desk.locator("#portSectorCap").select_option("0.40")
+    expect(desk.locator("#portHrpClusterBar")).to_be_hidden()
+    run("2330 GP")
+    expect(desk.locator("#chartQuotePrice")).to_contain_text(re.compile("2,?195"))
+    expect(board).to_be_empty()
+    expect(board).to_be_hidden()

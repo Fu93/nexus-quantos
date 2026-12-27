@@ -7,6 +7,19 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 
 
+class InsufficientCoverage(ValueError):
+    """A valid universe can lack enough shared observations to fit a portfolio."""
+
+    def __init__(self, counts, common, needed):
+        self.counts, self.common, self.needed = counts, common, needed
+        short = [s for s, count in counts.items() if count < needed]
+        if short:
+            text = f"Insufficient historical price data for {', '.join(short)} (need at least {needed} closes per symbol)"
+        else:
+            text = f"Insufficient overlapping prices for {', '.join(counts)} ({common} common closes, need {needed})"
+        super().__init__(text)
+
+
 def aligned_returns(
     series: Mapping[str, tuple[Sequence[str], Sequence[float]] | None],
     *,
@@ -25,10 +38,9 @@ def aligned_returns(
         raise ValueError(f"At least {min_returns} common returns are required")
     needed = (window or min_returns) + 1
     prices: dict[str, dict[str, float]] = {}
-    missing = []
     for symbol, data in series.items():
-        if data is None or min(len(data[0]), len(data[1])) < needed:
-            missing.append(symbol)
+        if data is None:
+            prices[symbol] = {}
             continue
         obs: dict[str, float] = {}
         try:
@@ -43,13 +55,9 @@ def aligned_returns(
         except (ValueError, TypeError, OverflowError) as exc:
             raise ValueError(f"Invalid price history for {symbol} ({exc})") from exc
         prices[symbol] = obs
-    if missing:
-        raise ValueError(f"Insufficient historical price data for {', '.join(missing)} "
-                         f"(need at least {needed} closes per symbol)")
     dates = sorted(set.intersection(*(set(d) for d in prices.values())))
     if len(dates) < needed:
-        raise ValueError(f"Insufficient overlapping prices for {', '.join(series)} "
-                         f"({len(dates)} common closes, need {needed})")
+        raise InsufficientCoverage({s: len(d) for s, d in prices.items()}, len(dates), needed)
     if window is not None:
         dates = dates[-needed:]
     returns = [[obs[end] / obs[start] - 1 for start, end in zip(dates, dates[1:])]

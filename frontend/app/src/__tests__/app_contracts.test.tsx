@@ -388,6 +388,24 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
     expect(container.textContent || '').not.toMatch(/[\u4e00-\u9fff]/);
   });
 
+  it('reports common and individual closing samples without rendering weights', async () => {
+    vi.mocked(api.optimizePortfolio).mockResolvedValueOnce({
+      data: null, coverage: {
+        status: 'DATA_UNAVAILABLE', reason: 'INSUFFICIENT_SHARED_CLOSES',
+        required_closes: 30, common_closes: 2, per_symbol: { '2330': 2, '2454': 38 },
+      },
+    });
+    const { container } = renderEn(<Execution />);
+    const symbols = screen.getByLabelText('Optimizer symbols');
+    fireEvent.change(symbols, { target: { value: '2330,2454' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Compare weights' }));
+    expect(await screen.findByText(/Only 2 shared closes/)).toBeTruthy();
+    expect(screen.getByText(/2330 \(2\) · 2454 \(38\)/)).toBeTruthy();
+    expect(container.querySelector('.allocation-results')).toBeNull();
+    fireEvent.change(symbols, { target: { value: '2603, 2454' } });
+    expect(screen.queryByText(/Only 2 shared closes/)).toBeNull();
+  });
+
   it('shows sector and name limits separately and invalidates any stale solution', async () => {
     vi.mocked(api.optimizePortfolio).mockResolvedValueOnce({
       data: {
