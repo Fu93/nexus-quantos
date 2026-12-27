@@ -60,3 +60,21 @@ def test_benchmark_extension_is_read_only_and_requires_exact_history(tmp_path, m
     assert path.read_bytes() == original
     path.write_bytes(original + b"2026-12-21,9999\n")
     assert not reference.benchmark_closes(day)
+
+
+@pytest.mark.parametrize("patch", [
+    {"year_month": "2026-10"}, {"year_month": "2026-12"}, {"filing_deadline": "2026-12-22"},
+    {"pit_compliant": False}, {"yoy_pct": None}, {"yoy_pct": float("nan")}, {"yoy_pct": False}, {},
+])
+def test_monthly_growth_is_independent_of_eps_and_requires_eligible_period(monkeypatch, patch):
+    from core.pit_engine import PITFinancialService
+    from tools.build_decision_dashboard import _reported_revenue
+
+    def records(code, *, as_of_date, months):
+        assert (code, as_of_date, months) == ("2881", "2026-12-21", 1)
+        return [{"year_month": "2026-11", "filing_deadline": "2026-12-10",
+                 "pit_compliant": True, "yoy_pct": 0, **patch}]
+
+    monkeypatch.setattr(PITFinancialService, "get_pit_revenue_history", records)
+    value = _reported_revenue("2881", "2026-12-21")
+    assert value == (None if patch else {"revenue_month": "2026-11", "revenue_yoy_pct": 0})

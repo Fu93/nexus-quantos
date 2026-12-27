@@ -256,6 +256,22 @@ def _monthly_observations(evidence, day):
     return {"period": month, **numbers}
 
 
+def _reported_revenue(code, day):
+    """A monthly disclosure stands on its own when a P/E scenario is unavailable."""
+    from core.pit_engine import PITFinancialService, PointInTimeCalendar
+
+    month = PointInTimeCalendar.get_available_revenue_month(day)
+    records = PITFinancialService.get_pit_revenue_history(code, as_of_date=day, months=1)
+    if not records:
+        return None
+    row = records[0]
+    deadline = PointInTimeCalendar.get_revenue_deadline(month)
+    if (row.get("year_month") != month or row.get("filing_deadline") != deadline or deadline > day
+            or row.get("pit_compliant") is not True or _num(row.get("yoy_pct")) is None):
+        return None
+    return {"revenue_month": month, "revenue_yoy_pct": row["yoy_pct"]}
+
+
 def _momentum_points(funnel):
     from core.scan_review import FACTORS, POSSIBLE, factor_totals
 
@@ -306,6 +322,9 @@ def _evidence(item):
                 or abs(pause["close"] - reference) > .005):
             pause = None
     valuation = pe_scenario(raw, day)
+    reported = None
+    if close_reference and not valuation and not funnel:
+        reported = _reported_revenue(item["code"], day)
     score = _num(card.get("confidence"))
     observed = _num(scores.get("observed_weight"))
     quarter = quarter_summary(item["code"], day, raw)
@@ -324,6 +343,7 @@ def _evidence(item):
         "quarter": quarter, "industry": _industry_observations(scores, day),
         "monthly": _monthly_observations(scores, day),
         "valuation": valuation, "market_pause": pause,
+        "reported_revenue": reported,
         "closing_multiples": _fields(close_reference, ("pe", "pb", "yield_pct")) if close_reference else None,
         "screen": {
             "points": _momentum_points(funnel),

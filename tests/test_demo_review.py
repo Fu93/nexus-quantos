@@ -68,6 +68,10 @@ def test_demo_explains_matching_closes_and_hands_selected_stock_to_terminal(desk
         assert r["research"]["market"]["total_advance"] == 1459
         assert r["research"]["market"]["total_decline"] == 380
         assert r["research"]["closing_multiples"]["pe"] > 0
+    insurance = next(r["research"] for r in rows if r["code"] == "2881")
+    assert insurance["valuation"] is None and insurance["fscore"] is None
+    assert insurance["reported_revenue"]["revenue_month"] == "2026-11"
+    assert insurance["reported_revenue"]["revenue_yoy_pct"] == pytest.approx((14701265 / 50790758 - 1) * 100)
     desk.locator("#market").click()
     expect(desk.locator("#marketPanel")).to_contain_text("39,520.69")
     expect(desk.locator("#marketPanel")).to_contain_text("1,459 / 380")

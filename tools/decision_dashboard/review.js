@@ -525,14 +525,19 @@
       `Beta uses daily returns from ${r.risk.observations} matched closes. R² is ${num(r.risk.r_squared)}. Derivatives positions refer to this date only.`)
       : t("缺少足夠連續且同日的收盤價或報酬變異，未列出 β。", "Beta requires consecutive matched closes and return variation."), unavailable);
     const basis = f?.eps_basis === "ytd" ? t("累計", "YTD") : f?.eps_basis === "annualized" ? t("年化", "Ann.") : "";
+    const revenue = f?.revenue_yoy_pct != null ? f : v || a.reported_revenue;
     const fundamentals = article(t("公司資料", "Company data"), [
       [`${f?.eps_period || v?.quarter || ""} ${f ? basis : t("年化", "Ann.")} EPS`, num(f ? f.eps : v?.annualized_eps)],
-      [`${f?.revenue_month || v?.revenue_month || ""} ${t("營收年增", "revenue YoY")}`, nice(f?.revenue_yoy_pct ?? v?.revenue_yoy_pct)],
+      [`${revenue?.revenue_month || ""} ${t("營收年增", "revenue YoY")}`, nice(revenue?.revenue_yoy_pct)],
       [t("季度財務檢查", "Quarterly checks"), num(a.fscore, 0), "/ 9"],
       [t("集保股東人數", "TDCC holders"), num(h.total_shareholders, 0)],
       [t("千張以上持股比", "Holders with ≥1,000 lots"), pct(h.large_1000_ratio)],
       [t("集保資料日期", "TDCC date"), h.date || "—"],
     ], null, unavailable);
+    if (a.reported_revenue) {
+      fundamentals.append(el("p", t("營收年增率取自當月申報資料。缺少可核對的季度 EPS，未計算本益比情境價。",
+        "Revenue growth comes from the monthly filing. Without verified quarterly EPS, the P/E scenario is unavailable."), "note"));
+    }
     if (a.fscore == null) {
       fundamentals.append(el("p", t("這期無法核對完整的九項財務檢查，未計分。缺項不算零分。",
         "A complete set of nine quarterly checks could not be verified. Missing checks are unscored."), "note"));
