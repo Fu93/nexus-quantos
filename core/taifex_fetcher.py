@@ -20,7 +20,7 @@ import ssl
 import time
 import urllib.parse
 import urllib.request
-from datetime import timedelta
+from datetime import date, time as clock, timedelta
 
 from core.market_time import market_now
 
@@ -205,6 +205,25 @@ def fetch_tx_night_report_fallback(timeout=8):
     raise RuntimeError("TAIFEX Report Fallback failed for all candidate dates")
 
 
+def matching_night_session(spot_day, night):
+    """Match an overnight TX observation to the underlying Taiwan day session."""
+    try:
+        spot = date.fromisoformat(spot_day)
+        stamp = date.fromisoformat(str(night["close_date"]))
+        if night.get("close_time"):
+            at = clock.fromisoformat(str(night["close_time"]))
+            if at >= clock(15):
+                return stamp == spot
+            if at <= clock(5):
+                return stamp == spot + timedelta(days=1)
+            return False
+        # The official after-hours daily report uses the next business date.
+        from core.trading_calendar import next_trading_day
+        return night.get("source") == "TAIFEX_REPORT_HTML" and stamp == next_trading_day(spot)
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return False
+
+
 def get_tx_night_session(timeout=6):
     """
     統一對外入口：優先調用 MIS API，失敗自動切換至期交所報表備援
@@ -214,6 +233,9 @@ def get_tx_night_session(timeout=6):
       - 兩者皆失敗: {"status": "ERROR", "error": "..."}
     呼叫端約定：status != "OK" 時不應把 close/diff/pct 當真實夜盤資料使用。
     """
+    from core.data_router import _offline
+    if _offline():
+        return {"status": "ERROR", "error": "OFFLINE_MARKET_DATA"}
     try:
         res = fetch_tx_night_mis(timeout=timeout)
         if res.get("status") == "OK":

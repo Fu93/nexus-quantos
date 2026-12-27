@@ -615,7 +615,8 @@ class TerminalChipService:
             return {"available": False, "reason": "NO_VERIFIED_ADR_MAPPING"}
         try:
             from core.macro_arbitrage import MacroArbitrageEngine
-            from core.macro_data_fetcher import MacroDataFetcher
+            from core.macro_data_fetcher import MacroDataFetcher, same_adr_session
+            from core.data_provider import DataProvider
 
             live = MacroDataFetcher.get_live_adr_and_fx()
             adr_usd = live.get("tsm_adr_usd")
@@ -624,13 +625,16 @@ class TerminalChipService:
                 return {"available": False, "reason": "ADR_QUOTE_UNAVAILABLE"}
             if not fx or float(fx) <= 0:
                 return {"available": False, "reason": "USD_TWD_UNAVAILABLE"}
+            stock = DataProvider.get_cached_close_series("2330", days=1)
+            if not stock or not stock[0] or not stock[1] or stock[1][-1] != tw_price or not same_adr_session(live, stock[0][-1]):
+                return {"available": False, "reason": "ADR_SESSION_MISMATCH"}
             engine = MacroArbitrageEngine()
             try:
-                hist = engine.get_adr_history(days=60)
+                hist = engine.get_adr_history(days=61)
                 premiums = [
                     float(r["premium_pct"]) for r in hist
-                    if r.get("premium_pct") is not None
-                ]
+                    if r.get("premium_pct") is not None and r["date"] < stock[0][-1]
+                ][-60:]
             except Exception as exc:
                 logger.warning("OMNI_ADR_HISTORY_UNAVAILABLE error=%s", exc)
                 premiums = []

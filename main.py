@@ -568,6 +568,25 @@ def cmd_darkhorse(args):
 
 def cmd_sync(args):
     """全市場數據官方 Bulk 自動補檔 (MI_INDEX / T86 / 月營收)"""
+    if args.type == "adr":
+        from core.macro_arbitrage import MacroArbitrageEngine
+        from core.macro_data_fetcher import MacroDataFetcher
+        if args.date or args.codes or args.limit is not None:
+            print("ADR 匯入固定讀取最近兩年的 TSM 和 USD/TWD，不接受日期、代號或數量。", file=sys.stderr)
+            raise SystemExit(2)
+        rows = MacroDataFetcher.get_adr_history(days=500, force_refresh=True)
+        if not rows:
+            print("TSM 及 USD/TWD 配對日線未更新。請確認網路、離線設定和快取寫入權限。", file=sys.stderr)
+            raise SystemExit(1)
+        matched = MacroArbitrageEngine().get_adr_history(days=250)
+        print(f"Yahoo Finance · TSM × USD/TWD 最近 {len(rows)} 筆 · {rows[0]['date']} 至 {rows[-1]['date']}")
+        if matched:
+            latest = matched[-1]
+            print(f"與 2330 收盤價同日的最近 {len(matched)} 筆 · {latest['date']} 溢價 {latest['premium_pct']:+.2f}%")
+        else:
+            print("本機還沒有同日的 2330 收盤價。可使用 quantos sync --type quote 匯入台股日報。")
+        print("各市場收盤時間不同。僅供收盤後回顧。")
+        return
     if args.type == "cb":
         from core.convertible_quotes import sync
         try:
@@ -1694,8 +1713,8 @@ def main():
     create = account_commands.add_parser("open", help="在空白帳本指定一次模擬本金")
     create.add_argument("--cash", type=float, required=True, help="新台幣模擬本金")
     # sync
-    p_sync = subparsers.add_parser("sync", help="全市場數據官方 Bulk 自動補檔 (MI_INDEX / T86 / 月營收 / 資券 / 處置 / 寬度 / TAIFEX / TDCC / EPS / 股利)")
-    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "cb", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
+    p_sync = subparsers.add_parser("sync", help="匯入台灣公開市場資料，或單獨取用 TSM 和匯率日線 (--type adr)")
+    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "adr", "cb", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
     p_sync.add_argument("--date", type=str, help="指定補檔日期 (YYYY-MM-DD)")
     p_sync.add_argument("--codes", type=str, help="指定補檔股票代碼 (逗號分隔)")
     p_sync.add_argument("--limit", type=int, default=None, help="指定股利補檔數量上限")

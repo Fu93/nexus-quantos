@@ -199,68 +199,68 @@ class TerminalArbitrageService:
         fx: Optional[float] = None,
         nasdaq_pct: Optional[float] = None,
         structural_premium_pct: Optional[float] = None,
-        reference_tx: Optional[float] = None
+        reference_tx: Optional[float] = None,
+        tsmc_close_twd: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Model a TX night scenario using a reference for that same contract."""
         from dataclasses import asdict
         from fastapi import HTTPException
         from core.night_session_arbitrage import NightSessionArbitrageEngine
-        from core.macro_data_fetcher import MacroDataFetcher
+        from core.macro_data_fetcher import MacroDataFetcher, same_adr_session
+        from core.taifex_fetcher import matching_night_session
 
-        if FROZEN_DEMO and any(v is None for v in (tsm_adr, night_tx, fx, reference_tx, nasdaq_pct)):
-            return {"status": "DATA_UNAVAILABLE", "available": False, "reason": "NO_SNAPSHOT_NIGHT_SESSION"}
-        for value in (tsm_adr, night_tx, fx, reference_tx):
-            if value is not None and (not math.isfinite(value) or value <= 0):
-                raise HTTPException(status_code=422, detail="INVALID_NIGHT_QUOTE")
-        if any(v is not None and not math.isfinite(v) for v in (nasdaq_pct, structural_premium_pct)):
+        def unavailable(*missing, reason="MISSING_NIGHT_INPUTS"):
+            return {"status": "DATA_UNAVAILABLE", "available": False, "missing": list(missing), "reason": reason}
+
+        def valid(value):
+            return type(value) in (int, float) and 0 < value < 1e12
+
+        if any(value is not None and not valid(value) for value in (tsm_adr, night_tx, fx, reference_tx, tsmc_close_twd)):
+            raise HTTPException(status_code=422, detail="INVALID_NIGHT_QUOTE")
+        if ((nasdaq_pct is not None and not -100 <= nasdaq_pct < 1e8) or
+                (structural_premium_pct is not None and not -100 < structural_premium_pct < 1e8)):
             raise HTTPException(status_code=422, detail="INVALID_NIGHT_ASSUMPTION")
-        live_macro = MacroDataFetcher.get_live_adr_and_fx() if tsm_adr is None or fx is None else {}
+        if tsmc_close_twd is not None and any(v is None for v in (tsm_adr, night_tx, fx, reference_tx, nasdaq_pct, structural_premium_pct)):
+            return unavailable(reason="INCOMPLETE_NIGHT_SCENARIO")
+        if FROZEN_DEMO and any(v is None for v in (tsm_adr, night_tx, fx, reference_tx, nasdaq_pct)):
+            return unavailable(reason="NO_SNAPSHOT_NIGHT_SESSION")
+        if (tsm_adr is None) != (fx is None):
+            return unavailable("tsm_adr" if tsm_adr is None else "fx")
+        live = MacroDataFetcher.get_live_adr_and_fx() if tsm_adr is None else {}
+        live_adr = tsm_adr if tsm_adr is not None else live.get("tsm_adr_usd")
+        live_fx = fx if fx is not None else live.get("usdtwd_rate")
+        if not (valid(live_adr) and valid(live_fx)):
+            return unavailable("tsm_adr", "fx")
+
         ref_source = "caller" if reference_tx is not None else None
-        live_adr = tsm_adr if (tsm_adr and tsm_adr > 0) else live_macro.get("tsm_adr_usd")
-        if not live_adr or live_adr <= 0:
-            raise HTTPException(status_code=503, detail="即時台積電 ADR 行情不可用")
-
-        live_fx = fx if (fx and fx > 0) else live_macro.get("usdtwd_rate")
-        if not live_fx or live_fx <= 0:
-            raise HTTPException(status_code=503, detail="即時 USD/TWD 匯率不可用")
-
-        tx_source = "caller"
-        night_meta: dict = {}
-        if night_tx is not None and float(night_tx) > 0:
-            tx_price = float(night_tx)
-        else:
+        tx_source, tx_price, night_meta = "caller", night_tx, {}
+        if night_tx is None:
             from core.taifex_fetcher import get_tx_night_session
-            _night = get_tx_night_session()
-            if _night.get("status") != "OK":
-                raise HTTPException(
-                    status_code=503,
-                    detail=f"期交所夜盤台指期行情不可用，不以現貨指數冒充: {_night.get('error', '未知原因')}"
-                )
-            tx_price = float(_night.get("close") or 0)
-            if not tx_price or tx_price <= 0:
-                raise HTTPException(
-                    status_code=503,
-                    detail="期交所夜盤台指期行情回傳無效價格 (close<=0)"
-                )
-            tx_source = "TAIFEX_NIGHT"
-            if reference_tx is None and _night.get("reference_price") is not None:
-                reference_tx = float(_night["reference_price"])
-                ref_source = "TAIFEX_NIGHT"
+            night = get_tx_night_session() or {}
+            if night.get("status") != "OK" or not valid(night.get("close")):
+                return unavailable("night_tx")
+            tx_source, tx_price = "TAIFEX_NIGHT", night["close"]
+            if reference_tx is None:
+                reference_tx, ref_source = night.get("reference_price"), "TAIFEX_NIGHT"
             night_meta = {
-                "close_time": _night.get("close_time"),
-                "close_date": _night.get("close_date"),
-                "feed": _night.get("source"),
-                "fallback_reason": _night.get("fallback_reason")
+                "close_time": night.get("close_time"), "close_date": night.get("close_date"),
+                "contract": night.get("symbol"), "feed": night.get("source"), "source": night.get("source"),
             }
-
-        if reference_tx is None or not math.isfinite(reference_tx) or reference_tx <= 0:
-            return {"status": "DATA_UNAVAILABLE", "available": False, "missing": ["reference_tx"]}
+        if not valid(reference_tx):
+            return unavailable("reference_tx")
         engine = NightSessionArbitrageEngine(threshold_pts=30.0, slippage_margin_pts=8.0)
-        kline = DataProvider.get_kline("2330", days=1)
-        if not kline or not kline.closes:
-            raise HTTPException(status_code=404, detail="查無台積電 (2330) 歷史收盤價，無法計算 ADR 夜盤套利")
-        tsmc_px = float(kline.closes[-1])
-
+        tsmc_px, tw_day = tsmc_close_twd, None
+        if tsmc_px is None:
+            kline = DataProvider.get_kline("2330", days=1)
+            if not kline or not kline.closes or not valid(kline.closes[-1]):
+                return unavailable("tsmc_close_twd")
+            tsmc_px = float(kline.closes[-1])
+            dates = getattr(kline, "dates", None)
+            tw_day = str(dates[-1])[:10] if dates else None
+        if night_meta and not matching_night_session(tw_day, night_meta):
+            return unavailable("night_tx", reason="UNMATCHED_NIGHT_SESSION")
+        if live and not same_adr_session(live, tw_day):
+            return unavailable("tsm_adr", reason="UNMATCHED_ADR_SESSION")
         struct_prem = (float(structural_premium_pct) / 100.0) if structural_premium_pct is not None else None
 
         signal = engine.compute_arbitrage(
@@ -277,10 +277,21 @@ class TerminalArbitrageService:
             "arbitrage": asdict(signal),
             "tx_price_source": tx_source,
             "reference_tx": reference_tx, "reference_tx_source": ref_source,
-            "assumptions": {"nasdaq_pct": {
-                "value": nasdaq_pct if nasdaq_pct is not None else 0.0,
-                "source": "caller" if nasdaq_pct is not None else "flat_scenario",
-            }},
+            "basis": "SCENARIO", "stock_date": tw_day,
+            "stock_source": "caller" if tsmc_close_twd is not None else "2330",
+            "adr_source": "caller" if tsm_adr is not None else "YAHOO_FINANCE",
+            "adr_timestamp": live.get("adr_timestamp"), "fx_timestamp": live.get("fx_timestamp"),
+            "assumptions": {
+                "nasdaq_pct": {"value": nasdaq_pct if nasdaq_pct is not None else 0.0,
+                               "source": "caller" if nasdaq_pct is not None else "flat_scenario"},
+                "structural_premium_pct": {
+                    "value": signal.structural_premium_pct,
+                    "source": "caller" if structural_premium_pct is not None else "scenario_default",
+                },
+                "points_per_twd": engine.TSMC_PTS_PER_TWD, "tech_exposure": engine.TECH_EXPOSURE,
+                "tech_beta": engine.TECH_BETA, "threshold_points": engine.threshold_pts,
+                "slippage_points": engine.slippage_margin_pts,
+            },
             "tx_price": round(float(tx_price), 1),
             "night_session": night_meta,
         }

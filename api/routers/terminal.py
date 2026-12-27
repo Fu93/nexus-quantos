@@ -702,12 +702,7 @@ def get_terminal_macro_arbitrage_route(
     tsm_adr_usd: Optional[float] = None,
     usdtwd_rate: Optional[float] = None
 ):
-    """[T-Terminal <ARB>] 台指期期現基差 (TXF Basis) 與台積電 ADR (TSM.N) 跨市場統計套利雷達"""
-    if FROZEN_DEMO:
-        return JSONResponse(content={
-            "status": "unavailable", "reason": "DATA_UNAVAILABLE",
-            "detail": "歷史示範沒有即時 ADR、匯率或夜盤報價。", "frozen": True,
-        })
+    """[ARB] Dated closes and separately labelled user scenarios."""
     try:
         from core.macro_arbitrage import MacroArbitrageEngine
         engine = MacroArbitrageEngine()
@@ -718,20 +713,25 @@ def get_terminal_macro_arbitrage_route(
             tsm_adr_usd=tsm_adr_usd,
             usdtwd_rate=usdtwd_rate
         )
-        return JSONResponse(content=data)
+        return JSONResponse(content={**data, "frozen": FROZEN_DEMO})
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="INVALID_OR_INCOMPLETE_MACRO_INPUTS") from exc
     except Exception as e:
         logger.error(f"[api/terminal/macro_arbitrage] 查詢失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/adr_parity_history")
-def get_terminal_adr_history_route(days: int = 60):
+def get_terminal_adr_history_route(days: int = Query(60, ge=1, le=250)):
     """[T-Terminal <ARB>] 台積電 ADR 歷史溢價率與均值回歸通道歷史數據"""
     try:
         from core.macro_arbitrage import MacroArbitrageEngine
         engine = MacroArbitrageEngine()
         history = engine.get_adr_history(days=days)
-        return JSONResponse(content={"status": "success", "history": history})
+        return JSONResponse(content={
+            "status": "success" if history else "DATA_UNAVAILABLE",
+            "history": history, "basis": "SAME_DATE_CLOSES", "window": 60, "min_observations": 10,
+        })
     except Exception as e:
         logger.error(f"[api/terminal/adr_parity_history] 查詢失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
@@ -1190,7 +1190,8 @@ def get_terminal_arbitrage_night_tx_route(
     fx: Optional[float] = None,
     nasdaq_pct: Optional[float] = None,
     structural_premium_pct: Optional[float] = None,
-    reference_tx: Optional[float] = None
+    reference_tx: Optional[float] = None,
+    tsmc_close_twd: Optional[float] = None,
 ):
     """[NIGHT] Model the TX night session with an explicit same-contract reference."""
     try:
@@ -1200,6 +1201,7 @@ def get_terminal_arbitrage_night_tx_route(
             fx=fx,
             nasdaq_pct=nasdaq_pct,
             reference_tx=reference_tx,
+            tsmc_close_twd=tsmc_close_twd,
             structural_premium_pct=structural_premium_pct
         )
         return JSONResponse(content=data)

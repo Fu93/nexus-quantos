@@ -1,154 +1,199 @@
-# -*- coding: utf-8 -*-
-"""
-core/macro_data_fetcher.py
-Empirical Macro & FX Data Provider with Disk Caching.
-Fetches real TSMC ADR (TSM.N), USD/TWD rate (TWD=X), and TAIEX index from Yahoo Finance.
-Guarantees 100% Zero-Emoji and Zero-Mock compliance.
-"""
+"""Read TSM and USD/TWD independently of brokers.
 
-import os
+Recent price pairs expire together. Daily data uses the provider's exchange
+date, not a UTC calendar date. Never backfill a missing FX close with spot FX.
+"""
+from datetime import date, datetime
 import json
+import logging
+import math
+import threading
 import time
 import urllib.request
-import urllib.error
-import logging
-from pathlib import Path
-from typing import Dict, Any, Optional, Tuple, List
+from zoneinfo import ZoneInfo
 
-logger = logging.getLogger("macro_data_fetcher")
+from core.atomic_storage import atomic_write
+from core.data_router import _offline
+from core.paths import DATA_DIR, FROZEN_DEMO
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-CACHE_FILE = REPO_ROOT / "data" / "macro_live_cache.json"
-CACHE_TTL_SECONDS = 300  # 5 minutes in-memory/disk TTL
+logger = logging.getLogger(__name__)
+CACHE_FILE = DATA_DIR / "macro_live_cache.json"
+CACHE_TTL_SECONDS = 300
+SESSION_FILE = DATA_DIR / "macro_adr_sessions.json"
+_SOURCE = {
+    "TSM": ("EQUITY", "USD", "America/New_York"),
+    "TWD=X": ("CURRENCY", "TWD", "Europe/London"),
+}
+_snapshot_lock = threading.Lock()
+_history_lock = threading.Lock()
+
+
+def _positive(number):
+    return type(number) in (int, float) and 0 < number < 1e12 and math.isfinite(number)
+
+
+def _valid_at(stamp, now, seconds):
+    return _positive(stamp) and 0 <= now - stamp < seconds
+
+
+def _read(path):
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(payload, dict):
+            return payload
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as exc:
+        logger.warning("Cannot read macro observations %s (%s)", path.name, exc)
+    return {}
+
+
+def _publish(path, obj):
+    try:
+        atomic_write(path, json.dumps(obj, allow_nan=False).encode("utf-8"))
+        return True
+    except OSError as exc:
+        logger.warning("Cannot save macro observations %s (%s)", path.name, exc)
+        return False
+
+
+def _meta(data, symbol):
+    meta = data.get("meta") if isinstance(data, dict) else None
+    if not isinstance(meta, dict) or meta.get("symbol") != symbol:
+        return {}
+    if tuple(meta.get(k) for k in ("instrumentType", "currency", "exchangeTimezoneName")) != _SOURCE[symbol]:
+        return {}
+    return meta
+
+
+def _daily(data, symbol, now):
+    """Exclude unfinished market dates, missing closes and ambiguous series."""
+    meta = _meta(data, symbol)
+    if not meta:
+        return {}
+    try:
+        zone = ZoneInfo(meta["exchangeTimezoneName"])
+        today = datetime.fromtimestamp(now, zone).date()
+        stamps = data["timestamp"]
+        closes = data["indicators"]["quote"][0]["close"]
+        if not isinstance(stamps, list) or not isinstance(closes, list) or len(stamps) != len(closes):
+            return {}
+        bars = {}
+        previous = None
+        for stamp, close in zip(stamps, closes, strict=True):
+            if not _positive(stamp) or stamp > now:
+                return {}
+            day = datetime.fromtimestamp(stamp, zone).date()
+            if previous is not None and day <= previous:
+                return {}
+            previous = day
+            if close is None or day >= today or day.weekday() >= 5:
+                continue
+            if not _positive(close):
+                return {}
+            bars[day.isoformat()] = round(close, 2 if symbol == "TSM" else 6)
+        return bars
+    except (KeyError, TypeError, IndexError, ValueError, OSError, OverflowError):
+        return {}
+
+
+def _saved_days(payload, now):
+    updated = payload.get("updated_at")
+    if not _valid_at(updated, now, math.inf) or payload.get("symbols") != list(_SOURCE):
+        return []
+    try:
+        cutoff = min(datetime.fromtimestamp(updated, ZoneInfo(v[2])).date() for v in _SOURCE.values())
+        rows = payload["history"]
+        previous = ""
+        for row in rows:
+            day = date.fromisoformat(row["date"])
+            if (day.isoformat() != row["date"] or row["date"] <= previous
+                    or day.weekday() >= 5 or day >= cutoff
+                    or not _positive(row["adr_usd"]) or not _positive(row["usdtwd_rate"])):
+                return []
+            previous = row["date"]
+        return rows if isinstance(rows, list) else []
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return []
+
+
+def _recent_pair(values, now):
+    if (not _valid_at(values.get("updated_at"), now, CACHE_TTL_SECONDS)
+            or not all(_positive(values.get(k)) for k in ("tsm_adr_usd", "usdtwd_rate"))
+            or not all(_valid_at(values.get(k), now, 24 * 3600) for k in ("adr_timestamp", "fx_timestamp"))
+            or abs(values["adr_timestamp"] - values["fx_timestamp"]) > 6 * 3600):
+        return {}
+    return values
+
+
+def same_adr_session(pair, tw_day):
+    """The US observation must refer to the same calendar date as the Taiwan close."""
+    try:
+        stamp = datetime.fromtimestamp(pair["adr_timestamp"], ZoneInfo(_SOURCE["TSM"][2]))
+        return stamp.date().isoformat() == tw_day
+    except (KeyError, ValueError, OSError, TypeError, OverflowError):
+        return False
 
 
 class MacroDataFetcher:
-    """
-    實證宏觀與外匯即時數據獲取器 (無任何模擬假數據)。
-    """
-
     @classmethod
-    def _fetch_yahoo_chart_data(cls, symbol: str, range_str: str = "1mo", interval: str = "1d") -> Optional[Dict[str, Any]]:
+    def _fetch_yahoo_chart_data(cls, symbol: str, range_str: str = "1mo", interval: str = "1d"):
+        if _offline() or symbol not in _SOURCE:
+            return None
         url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range={range_str}&interval={interval}"
-        req = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
-            }
-        )
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 NexusQuantOS/2.2 public market research"})
         try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            result = data.get("chart", {}).get("result", [])
-            if result:
+            with urllib.request.urlopen(req, timeout=5) as response:
+                data = json.load(response)
+            result = data["chart"]["result"]
+            if not data["chart"].get("error") and len(result) == 1 and _meta(result[0], symbol):
                 return result[0]
-        except Exception as e:
-            logger.warning(f"[MacroDataFetcher] Yahoo Finance 獲取 {symbol} 失敗: {e}")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logger.warning("No quote from Yahoo Finance for %s (%s)", symbol, exc)
         return None
 
     @classmethod
-    def _read_cache(cls) -> Dict[str, Any]:
-        if CACHE_FILE.exists():
-            try:
-                with open(CACHE_FILE, "r", encoding="utf-8") as f:
-                    return json.load(f)
-            except Exception:
-                pass
-        return {}
+    def get_live_adr_and_fx(cls, force_refresh: bool = False) -> dict:
+        """Only a complete pair may renew the cache. Never mix refresh attempts."""
+        if _offline():
+            return {}
+        with _snapshot_lock:
+            if not force_refresh:
+                cached = _recent_pair(_read(CACHE_FILE), time.time())
+                if cached:
+                    return cached
+            adr, fx = [_meta(cls._fetch_yahoo_chart_data(s, range_str="5d"), s) for s in _SOURCE]
+            now = time.time()
+            pair = _recent_pair({
+                "tsm_adr_usd": adr.get("regularMarketPrice"), "adr_timestamp": adr.get("regularMarketTime"),
+                "usdtwd_rate": fx.get("regularMarketPrice"), "fx_timestamp": fx.get("regularMarketTime"),
+                "updated_at": now,
+            }, now)
+            if pair:
+                _publish(CACHE_FILE, pair)
+            return pair
 
     @classmethod
-    def _write_cache(cls, data: Dict[str, Any]) -> None:
-        try:
-            CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-            with open(CACHE_FILE, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-        except Exception as e:
-            logger.error(f"[MacroDataFetcher] 寫入快取失敗: {e}")
-
-    @classmethod
-    def get_live_adr_and_fx(cls, force_refresh: bool = False) -> Dict[str, Any]:
-        """
-        獲取即時/最新收盤之 TSMC ADR (TSM) 與 USD/TWD (TWD=X) 實證行情。
-        """
-        cache = cls._read_cache()
-        now = time.time()
-
-        cached_ts = cache.get("updated_at", 0)
-        if not force_refresh and (now - cached_ts < CACHE_TTL_SECONDS):
-            if "tsm_adr_usd" in cache and "usdtwd_rate" in cache:
-                return cache
-
-        # Fetch TSM
-        tsm_res = cls._fetch_yahoo_chart_data("TSM", range_str="5d", interval="1d")
-        tsm_price = None
-        if tsm_res:
-            meta = tsm_res.get("meta", {})
-            tsm_price = meta.get("regularMarketPrice")
-            if not tsm_price:
-                indicators = tsm_res.get("indicators", {}).get("quote", [{}])[0]
-                closes = [c for c in indicators.get("close", []) if c is not None]
-                if closes:
-                    tsm_price = float(closes[-1])
-
-        # Fetch TWD=X
-        fx_res = cls._fetch_yahoo_chart_data("TWD=X", range_str="5d", interval="1d")
-        fx_rate = None
-        if fx_res:
-            meta = fx_res.get("meta", {})
-            fx_rate = meta.get("regularMarketPrice")
-            if not fx_rate:
-                indicators = fx_res.get("indicators", {}).get("quote", [{}])[0]
-                closes = [c for c in indicators.get("close", []) if c is not None]
-                if closes:
-                    fx_rate = float(closes[-1])
-
-        # Update cache if fetched successfully
-        if tsm_price is not None:
-            cache["tsm_adr_usd"] = float(round(tsm_price, 2))
-        if fx_rate is not None:
-            cache["usdtwd_rate"] = float(round(fx_rate, 4))
-
-        if tsm_price is not None or fx_rate is not None:
-            cache["updated_at"] = now
-            cls._write_cache(cache)
-
-        return cache
-
-    @classmethod
-    def get_adr_history(cls, days: int = 60) -> List[Dict[str, Any]]:
-        """
-        獲取真實 TSMC ADR 歷史日線走勢。
-        """
-        cache_key = f"adr_history_{days}"
-        cache = cls._read_cache()
-        cached_hist = cache.get(cache_key)
-        now = time.time()
-        if cached_hist and (now - cache.get(f"{cache_key}_ts", 0) < 3600):
-            return cached_hist
-
-        range_param = "3mo" if days <= 60 else "1y"
-        tsm_res = cls._fetch_yahoo_chart_data("TSM", range_str=range_param, interval="1d")
-        if not tsm_res:
-            return cached_hist or []
-
-        timestamps = tsm_res.get("timestamp", [])
-        quote = tsm_res.get("indicators", {}).get("quote", [{}])[0]
-        closes = quote.get("close", [])
-
-        from datetime import datetime, timezone
-        history: List[Dict[str, Any]] = []
-        for ts, c in zip(timestamps, closes):
-            if c is not None and c > 0:
-                dt_str = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
-                history.append({
-                    "date": dt_str,
-                    "adr_usd": round(float(c), 2)
-                })
-
-        if history:
-            cache[cache_key] = history[-days:]
-            cache[f"{cache_key}_ts"] = now
-            cls._write_cache(cache)
+    def get_adr_history(cls, days: int = 60, *, force_refresh: bool = False) -> list[dict]:
+        """Match final daily closes by exchange date. Missing dates stay missing."""
+        if FROZEN_DEMO or type(days) is not int or not 1 <= days <= 500:
+            return []
+        with _history_lock:
+            saved = _read(SESSION_FILE)
+            now = time.time()
+            previous = _saved_days(saved, now)
+            if _offline():
+                return [] if force_refresh else previous[-days:]
+            if previous and not force_refresh and _valid_at(saved["updated_at"], now, 3600):
+                return previous[-days:]
+            raw = {s: cls._fetch_yahoo_chart_data(s, range_str="2y") for s in _SOURCE}
+            now = time.time()
+            adr, fx = [_daily(raw[s], s, now) for s in _SOURCE]
+            history = [{"date": day, "adr_usd": value, "usdtwd_rate": fx[day]}
+                       for day, value in adr.items() if day in fx and value > 0 and fx[day] > 0]
+            if not history or (previous and history[-1]["date"] < previous[-1]["date"]):
+                return [] if force_refresh else previous[-days:]
+            saved = _publish(SESSION_FILE, {"symbols": list(_SOURCE), "updated_at": now, "history": history})
+            if force_refresh and not saved:
+                return []
             return history[-days:]
-
-        return cached_hist or []
