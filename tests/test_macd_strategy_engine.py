@@ -115,7 +115,7 @@ class TestMACDStrategyEngine(unittest.TestCase):
         fsm.on_bar_close(
             bar_idx=12, timestamp="2026-01-12",
             o=103.0, h=107.0, l=102.0, c=106.0,
-            atr_val=2.0, is_candidate_signal=False
+            v=1_200_000, vol_ma20_val=1_000_000, atr_val=2.0, is_candidate_signal=False
         )
         self.assertEqual(fsm.state, StrategyState.LONG)
         self.assertTrue(fsm.current_position.get("pending_fill"))

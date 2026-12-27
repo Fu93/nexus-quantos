@@ -36,7 +36,51 @@ from enum import Enum
 from typing import List, Dict, Any, Optional, Tuple
 
 # 2026-10-20 (成本數學 SSOT): 手續費率只有一份定義 (core.trading_constants)。
-from core.trading_constants import STATUTORY_COMMISSION_RATE
+from core.tick_mesh import ceil_to_tick, floor_to_tick, ordinary_equity_band, tw_tick_flags
+from core.trading_constants import (
+    MAX_SINGLE_POSITION_PCT, RISK_PER_TRADE_CAP_PCT, STATUTORY_COMMISSION_RATE,
+    TW_EQUITY_DAILY_LIMIT, sell_tax_rate,
+)
+
+
+def _measured(value) -> bool:
+    return isinstance(value, Real) and not isinstance(value, bool) and abs(value) <= 10**16
+
+
+def _positive(value) -> bool:
+    return _measured(value) and value > 0
+
+
+def _charge(notional: float, rate: float) -> float:
+    # Proportional research costs. No per-ticket minimum is assumed.
+    from core.oms.settlements import twse_charge
+    return twse_charge(notional, rate)
+
+
+def _opening_band(reference, session, flags):
+    if flags["is_etf"]:
+        return (ceil_to_tick(reference * (1 - TW_EQUITY_DAILY_LIMIT), **flags),
+                floor_to_tick(reference * (1 + TW_EQUITY_DAILY_LIMIT), **flags))
+    return ordinary_equity_band(reference, session=session)
+
+
+def _affordable_quantity(equity, entry, commission, *, cap=1., risk=None, exit_price=0., tax=0.):
+    """Integer sizing under both the post-fee exposure and planned stop-loss caps."""
+    low, high = 0, int(equity * cap / entry)
+    while low < high:
+        size = (low + high + 1) // 2
+        value = round(entry * size, 2)
+        fee = _charge(value, commission)
+        fits = value <= cap * (equity - fee)
+        if fits and risk is not None:
+            sale = round(exit_price * size, 2)
+            loss = round(value - sale + fee + _charge(sale, commission) + _charge(sale, tax), 2)
+            fits = loss <= equity * risk
+        if fits:
+            low = size
+        else:
+            high = size - 1
+    return low
 
 
 # ==============================================================================
@@ -305,8 +349,9 @@ class CausalDivergenceDetector:
         if not is_pivot:
             return None
 
-        m_val = macds[target_idx] or 0.0
-        h_val = hists[target_idx] or 0.0
+        m_val, h_val = macds[target_idx], hists[target_idx]
+        if not _measured(m_val) or not _measured(h_val):
+            return None
         new_pivot = PivotPoint(
             bar_index=target_idx,
             confirmed_at_bar=curr_idx,
@@ -562,7 +607,19 @@ class MACDTradingStateMachine:
         volume_confirmation_ratio: float = 1.20, # 突破當根成交量 >= 1.2x MA20 (微觀結構防假突破)
         enable_multi_stage: bool = True     # 啟用 1.5R 減半倉保本 + 2.5R 追蹤停損
     ):
+        if (type(max_signal_bars) is not int or max_signal_bars < 1 or not _positive(stop_atr_multiple)
+                or not _measured(risk_per_trade) or not 0 <= risk_per_trade <= RISK_PER_TRADE_CAP_PCT
+                or not _measured(max_total_exposure) or not 0 <= max_total_exposure <= 1
+                or not _measured(slippage_rate) or not 0 <= slippage_rate < 1
+                or not _measured(commission_rate) or not 0 <= commission_rate < 1
+                or not _measured(volume_confirmation_ratio) or volume_confirmation_ratio < 0
+                or type(enable_multi_stage) is not bool):
+            raise ValueError("Invalid MACD execution settings")
+        if not isinstance(symbol, str) or not symbol.strip() or tw_tick_flags(symbol)["is_futures"]:
+            raise ValueError("MACD cash simulation requires a stock or ETF")
         self.symbol = symbol
+        self.flags = tw_tick_flags(symbol)
+        self.tax_rate = sell_tax_rate(code=symbol)
         self.strategy_id = strategy_id
         self.max_signal_bars = max_signal_bars
         self.stop_atr_multiple = stop_atr_multiple
@@ -577,6 +634,17 @@ class MACDTradingStateMachine:
         self.active_candidate: Optional[MACDSignalCandidate] = None
         self.current_position: Dict[str, Any] = {}
         self.trade_history: List[TradeRecord] = []
+        self.last_rejection: Optional[str] = None
+        self._prior_close = None
+
+    def _cancel(self, reason):
+        self.last_rejection = reason
+        if self.active_candidate is not None:
+            self.active_candidate.status = "rejected"
+            self.active_candidate.reason = reason
+        self.active_candidate = None
+        self.current_position = {}
+        self.state = StrategyState.FLAT
 
     def on_bar_close(
         self,
@@ -586,7 +654,7 @@ class MACDTradingStateMachine:
         h: float,
         l: float,
         c: float,
-        v: float = 1000000.0,
+        v: Optional[float] = None,
         atr_val: Optional[float] = None,
         vol_ma20_val: Optional[float] = None,
         is_candidate_signal: bool = False,
@@ -595,12 +663,17 @@ class MACDTradingStateMachine:
         """
         收盤時推進狀態機 (整合微觀結構量能驗證與多階梯停利推進)：
         """
-        atr = atr_val or (c * 0.02) # 降級保障
-        vol_ma = vol_ma20_val or v
+        if not all(_positive(x) for x in (o, h, l, c)) or not l <= min(o, c) <= max(o, c) <= h:
+            raise ValueError("Invalid daily bar")
+        self._prior_close = c
+        atr = atr_val if _positive(atr_val) else None
 
         if self.state == StrategyState.FLAT:
-            if is_candidate_signal:
-                stop_price = l - (atr * self.stop_atr_multiple)
+            if is_candidate_signal and atr is not None:
+                stop_price = floor_to_tick(l - atr * self.stop_atr_multiple, **self.flags)
+                if not 0 < stop_price < l:
+                    return None
+                self.last_rejection = None
                 self.active_candidate = MACDSignalCandidate(
                     strategy_id=self.strategy_id,
                     symbol=self.symbol,
@@ -630,7 +703,8 @@ class MACDTradingStateMachine:
                     return cand
 
                 # 檢驗失效 2: 逾時過期
-                if self.active_candidate.age > self.max_signal_bars:
+                if (self.active_candidate.age > self.max_signal_bars or
+                        (self.active_candidate.age == self.max_signal_bars and c <= self.active_candidate.key_high)):
                     self.active_candidate.status = "expired"
                     self.state = StrategyState.FLAT
                     cand = self.active_candidate
@@ -640,7 +714,10 @@ class MACDTradingStateMachine:
                 # 檢驗確認: 收盤突破 key_high
                 if c > self.active_candidate.key_high:
                     # 微觀放量檢定: 若有給定 vol_ma20 且量能不足 1.2x MA20，判定為無量假突破作廢
-                    if vol_ma20_val is not None and self.volume_confirmation_ratio > 0 and v < (vol_ma20_val * self.volume_confirmation_ratio):
+                    if self.volume_confirmation_ratio > 0 and (
+                        not _positive(vol_ma20_val) or not _positive(v)
+                        or v < vol_ma20_val * self.volume_confirmation_ratio
+                    ):
                         self.active_candidate.status = "invalidated_volume_trap"
                         self.state = StrategyState.FLAT
                         cand = self.active_candidate
@@ -653,6 +730,7 @@ class MACDTradingStateMachine:
                     self.current_position = {
                         "entry_bar": bar_idx + 1, # 次根
                         "signal_bar": bar_idx,
+                        "confirmation_time": timestamp,
                         "key_high": self.active_candidate.key_high,
                         "stop_price": self.active_candidate.stop_price,
                         "pending_fill": True,
@@ -680,7 +758,7 @@ class MACDTradingStateMachine:
                 if h >= (entry_p + 2.5 * r_unit):
                     self.current_position["trailing_active"] = True
 
-                if self.current_position.get("trailing_active"):
+                if self.current_position.get("trailing_active") and atr is not None:
                     trail_stop = round(self.current_position["highest_seen"] - (2.0 * atr), 2)
                     if trail_stop > self.current_position.get("stop_price", 0.0):
                         self.current_position["stop_price"] = trail_stop
@@ -708,26 +786,50 @@ class MACDTradingStateMachine:
         """
         if self.state == StrategyState.LONG and self.current_position.get("pending_fill"):
             # 進場成交
-            actual_entry = open_price * (1.0 + self.slippage_rate)
-            stop_price = self.current_position.get("stop_price", actual_entry * 0.95)
-            risk_per_unit = max(0.01, actual_entry - stop_price)
-            
-            # 部位計算 (規格書 11.1 - 11.2)
-            risk_budget = equity * self.risk_per_trade
-            shares = int(risk_budget / risk_per_unit)
-            
-            # 總曝險限制 (規格書 11.3)
-            max_capital = equity * self.max_total_exposure
-            if shares * actual_entry > max_capital:
-                shares = int(max_capital / actual_entry)
-            shares = max(1, shares) # 至少 1 股
-
-            self.current_position.update({
+            pos = self.current_position
+            if bar_idx != pos["entry_bar"] or timestamp <= pos["confirmation_time"]:
+                self._cancel("missed_entry_open")
+                return None
+            if not _positive(open_price) or not _positive(equity):
+                self._cancel("invalid_open_or_capital")
+                return None
+            stop_price = pos["stop_price"]
+            if open_price <= stop_price:
+                self._cancel("gap_through_stop")
+                return None
+            lower, upper = _opening_band(self._prior_close, timestamp, self.flags)
+            if open_price >= upper or open_price < lower:
+                self._cancel("unverified_opening_price_or_priority")
+                return None
+            actual_entry = ceil_to_tick(open_price * (1.0 + self.slippage_rate), **self.flags)
+            adverse_stop = floor_to_tick(stop_price * (1 - self.slippage_rate), **self.flags)
+            if not 0 < adverse_stop < actual_entry:
+                self._cancel("invalid_stop")
+                return None
+            shares = _affordable_quantity(
+                equity, actual_entry, self.commission_rate,
+                cap=min(self.max_total_exposure, MAX_SINGLE_POSITION_PCT),
+                risk=self.risk_per_trade, exit_price=adverse_stop, tax=self.tax_rate,
+            )
+            if not shares:
+                self._cancel("insufficient_cash_or_risk_budget")
+                return None
+            cost = round(actual_entry * shares, 2)
+            commission = _charge(cost, self.commission_rate)
+            sale = round(adverse_stop * shares, 2)
+            pos.update({
                 "pending_fill": False,
                 "entry_time": timestamp,
                 "entry_price": actual_entry,
+                "entry_commission": commission,
+                "initial_size": shares,
                 "position_size": shares,
-                "actual_stop": stop_price
+                "highest_seen": open_price,
+                "actual_stop": stop_price,
+                "budget_exit": adverse_stop,
+                "budget_loss": round(cost + commission - sale + _charge(sale, self.commission_rate)
+                                     + _charge(sale, self.tax_rate), 2),
+                "exit_fills": [],
             })
             return None
 
