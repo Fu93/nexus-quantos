@@ -14,6 +14,8 @@ O-4 volume_cost_anchor 接線：初始防守線只能收緊或持平（不得比
 import pathlib
 import re
 import unittest
+
+import pytest
 from unittest.mock import patch
 
 from core.alpha_to_execution_pipeline import AlphaToExecutionPipeline, RebalanceStrategy
@@ -34,6 +36,7 @@ def _parent(order_id: str, qty: int, action=OrderAction.BUY) -> Order:
     )
 
 
+@pytest.mark.usefixtures("frozen_omni_market")
 class TestParentChildQuantityConservation(unittest.TestCase):
     """O-1: 母子單總量守恒不變量"""
 
@@ -221,6 +224,7 @@ class _WorkingOnlyRouter:
                 "filled_price": 0.0, "simulated": True}
 
 
+@pytest.mark.usefixtures("frozen_omni_market")
 class TestAlphaExecutionStatusHonesty(unittest.TestCase):
     """O-2: 狀態誠實度與成交回報寫回"""
 
@@ -360,6 +364,7 @@ class TestStructuralInitialStopWiring(unittest.TestCase):
         self.assertEqual(stop, 95.0)
         self.assertEqual(res["source"], "fallback")
 
+    @pytest.mark.usefixtures("observed_terminal_prices")
     def test_endpoint_returns_resolution_and_respects_explicit_stop(self):
         """使用者介面層：端點必須 200、揭露來源，且明確傳入時尊重呼叫端"""
         from fastapi import FastAPI
@@ -435,6 +440,7 @@ class TestBoundaryHardeningAfterAudit(unittest.TestCase):
                 self.assertIn("INVALID_SYMBOL", res["error_reason"])
         self.assertNotIn("NONE", broker.get_positions())
 
+    @pytest.mark.usefixtures("frozen_omni_market")
     def test_immediate_fill_is_written_back_and_tca_receives_input(self):
         """券商立即成交時，子單狀態必須真的變成 FILLED（狀態機不得越級失敗）"""
         class FillRouter:

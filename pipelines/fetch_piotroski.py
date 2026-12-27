@@ -23,22 +23,32 @@ import os, sys, json, time, urllib.request
 from collections import defaultdict
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-def _token():
-    env_path = os.path.expanduser('~/.config/finmind/env')
-    if os.path.exists(env_path):
-        try:
-            for line in open(env_path):
-                line = line.strip()
-                if line.startswith('FINMIND_TOKEN='):
-                    return line.split('=',1)[1].strip().strip('\'\"')
-        except Exception:
-            pass
-    return os.environ.get('FINMIND_TOKEN','')
+def _offline():
+    return os.getenv("QUANTOS_FROZEN_DEMO") == "1" or os.getenv("QUANTOS_OFFLINE") == "1"
 
-TOKEN = "" if os.getenv("QUANTOS_FROZEN_DEMO") == "1" else _token()
+
+def _token():
+    if _offline():
+        return ""
+    env_path = os.path.expanduser("~/.config/finmind/env")
+    try:
+        with open(env_path, encoding="utf-8") as stream:
+            for record in stream:
+                line = record.strip()
+                if line.startswith("FINMIND_TOKEN="):
+                    return line.split("=", 1)[1].strip().strip("'\"")
+    except OSError:
+        pass
+    return os.environ.get("FINMIND_TOKEN", "")
+
 
 def _finmind(ds, code, start="2018-01-01", retries=2):
-    url = ('https://api.finmindtrade.com/api/v4/data?dataset=%s&data_id=%s&start_date=%s&token=%s' % (ds, code, start, TOKEN))
+    if _offline():
+        return []
+    from urllib.parse import urlencode
+    url = "https://api.finmindtrade.com/api/v4/data?" + urlencode(
+        {"dataset": ds, "data_id": code, "start_date": start, "token": _token()}
+    )
     for a in range(retries+1):
         try:
             r = json.loads(urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0'}),timeout=25).read())
@@ -63,7 +73,9 @@ def _avail_month(report_date):
 def get_fscore(code, use_cache=True):
     """計算單檔 F-Score 季序列, 回傳 [(ym, fscore), ...]
     優先讀取本地 data/piotroski_monthly.json 快取, 降低網路延遲與避免 API 限流退化。"""
-    clean_code = str(code).replace('.TWO','').replace('.TW','').strip()
+    clean_code = str(code).strip().upper().removesuffix(".TWO").removesuffix(".TW")
+    if clean_code.lstrip("^") in ("TAIEX", "TWII", "TWOII"):
+        return []
     cache_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "piotroski_monthly.json")
     if use_cache and os.path.exists(cache_path):
         try:
@@ -74,7 +86,7 @@ def get_fscore(code, use_cache=True):
         except Exception:
             pass
 
-    if os.getenv("QUANTOS_FROZEN_DEMO") == "1":
+    if _offline():
         return []
     fin = _finmind("TaiwanStockFinancialStatements", clean_code)
     bal = _finmind("TaiwanStockBalanceSheet", clean_code)
@@ -157,7 +169,9 @@ def main(args=None):
     out_path = "data/piotroski_monthly.json"
     if "--out" in args: out_path = args[args.index("--out")+1]
     print(f"Piotroski F-Score 抓取 | {len(codes)} 檔")
-    if not TOKEN: print("無 TOKEN"); return
+    if not _token():
+        print("無 TOKEN 或離線模式")
+        return
     all_fs = {}
     ok=0
     for code in codes:

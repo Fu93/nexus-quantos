@@ -290,7 +290,7 @@ class TestBodySymbolCannotFallBackToDefault:
         assert r.json()["reason"] == "SYMBOL_NOT_SUPPLIED"
         assert "data" not in r.json()
 
-    def test_valid_almgren_symbol_still_measures(self, client):
+    def test_valid_almgren_symbol_still_measures(self, client, observed_terminal_prices):
         """拒絕未知不等於拒絕全部：真實標的仍要算出可檢驗的數字。"""
         r = client.post(
             "/api/terminal/execution/almgren_chriss",
@@ -517,11 +517,11 @@ class TestPanelPayloadsCarryNoFakeZeros:
         assert body["current_price"] != 0.0
         assert body["52w_position_pct"] is None or 0.0 <= body["52w_position_pct"] <= 100.0
 
-    def test_etf_chip_details_are_measured(self, client):
+    def test_etf_chip_details_are_measured(self, client, observed_terminal_prices):
         r = client.get("/api/terminal/chip_details/00878")
         assert r.status_code == 200
         body = r.json()
-        assert isinstance(body["price"], (int, float)) and body["price"] > 0
+        assert isinstance(body["price"], (int, float)) and body["price"] == 28.27
         anchor = body["anchor_cost"]
         assert anchor["available"] is True
         assert anchor["cost_20d"] is None or anchor["cost_20d"] > 0

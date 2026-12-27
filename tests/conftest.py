@@ -150,3 +150,25 @@ def desk(paper_origin, chromium_browser, expected_http_errors):
     finally:
         context.close()
     assert not errors, errors
+
+
+@pytest.fixture
+def observed_terminal_prices(frozen_omni_market, monkeypatch, tmp_path):
+    """Use dated bars in a private tree, even if the developer has no local market cache."""
+    from api.routers import charts
+    from core import broker_chip, data_provider, lakehouse_manager as lh
+
+    root = tmp_path / "market"
+    cache = root / "data/tw_cache"
+    for file in (Path(__file__).parent / "fixtures/settled_market").glob("*.json"):
+        shutil.copyfile(file, cache / file.name)
+    monkeypatch.setattr(data_provider, "FROZEN_DEMO", True)
+    monkeypatch.setattr(data_provider, "TW_CACHE_DIR", str(cache))
+    monkeypatch.setattr(data_provider, "DATA_DIR", str(root / "data"))
+    monkeypatch.setattr(data_provider.DataProvider, "_memory_cache", {})
+    monkeypatch.setattr(data_provider.DataProvider, "_name_map_cache", {})
+    monkeypatch.setattr(broker_chip, "DATA_DIR", root / "data")
+    monkeypatch.setattr(broker_chip, "FROZEN_DEMO", True)
+    monkeypatch.setattr(charts, "REPO_ROOT", root)
+    monkeypatch.setattr(lh.LakehouseManager, "is_healthy", lambda self: False)
+    return cache

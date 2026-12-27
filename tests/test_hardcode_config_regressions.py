@@ -23,7 +23,7 @@ def client():
 
 
 class TestHedgePriceFailClosed:
-    def test_overlay_without_txf_price_generates_no_futures_orders(self, monkeypatch):
+    def test_overlay_without_txf_price_generates_no_futures_orders(self, monkeypatch, frozen_omni_market):
         from core.alpha_to_execution_pipeline import AlphaToExecutionPipeline
         from core.portfolio_optimizer import (
             InstitutionalPortfolioOptimizer,

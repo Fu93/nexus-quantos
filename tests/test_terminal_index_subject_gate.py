@@ -124,7 +124,7 @@ def test_other_equity_panels_refuse_index_too(symbol):
 
 
 @pytest.mark.parametrize("symbol", ["TWII", "TAIEX", "^TWII"])
-def test_index_chart_routes_still_work(symbol):
+def test_index_chart_routes_still_work(symbol, observed_terminal_prices):
     """Index-bearing chart panels keep working, and aliases canonicalize to TWII."""
     r = client.get(f"/api/terminal/chart_data/{symbol}?days=30")
     assert r.status_code == 200, r.text
@@ -132,6 +132,7 @@ def test_index_chart_routes_still_work(symbol):
     assert body.get("code") == "TWII"
     candles = (body.get("daily") or {}).get("candles") or []
     assert len(candles) > 0, "index chart returned no candles"
+    assert candles[-1]["close"] == 39520.69
 
     assert client.get(f"/api/terminal/chart/{symbol}").status_code == 200
 
@@ -162,7 +163,7 @@ def test_resolve_and_search_agree_with_the_gate_alias_set():
     assert r.json()["reason"] == "SYMBOL_NOT_IDENTIFIED"
 
 
-def test_equities_still_pass_the_same_routes():
+def test_equities_still_pass_the_same_routes(observed_terminal_prices):
     """The index refusal must not become an all-symbol refusal."""
     for path in (
         "/api/terminal/analyst_consensus/2330",
@@ -181,3 +182,22 @@ def test_alias_map_has_one_canonical_code():
     assert NON_EQUITY_ALIASES["TWII"][2] == "TWII"
     assert NON_EQUITY_ALIASES["TAIEX"][2] == "TWII"
     assert NON_EQUITY_ALIASES["^TWII"][2] == "TWII"
+
+
+@pytest.mark.parametrize("symbol", ["^TWII", "TAIEX", "TWII", "TWOII"])
+def test_index_never_requests_company_financials(monkeypatch, symbol):
+    from pipelines import fetch_piotroski as fscore
+
+    monkeypatch.delenv("QUANTOS_OFFLINE", raising=False)
+    monkeypatch.setattr(fscore, "_finmind", lambda *a: pytest.fail("index has no company statements"))
+    assert fscore.get_fscore(symbol, use_cache=False) == []
+
+
+def test_offline_financials_skip_credentials_and_remote_requests(monkeypatch):
+    from pipelines import fetch_piotroski as fscore
+
+    monkeypatch.setenv("QUANTOS_OFFLINE", "1")
+    monkeypatch.setattr(fscore, "_token", lambda: pytest.fail("offline token lookup"))
+    monkeypatch.setattr(fscore.urllib.request, "urlopen", lambda *a, **k: pytest.fail("offline access"))
+    assert fscore._finmind("TaiwanStockFinancialStatements", "2330") == []
+    assert fscore.get_fscore("2330", use_cache=False) == []
