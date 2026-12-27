@@ -484,16 +484,39 @@ class PaperBrokerClient(BaseBrokerClient):
             amt -= repay
         self.cash += amt
 
-    def update_mark_to_market(self, prices: Optional[Dict[str, float]] = None) -> float:
-        """更新開倉部位市值 (MTM) 與歷史高點 (High-Water Mark)"""
-        with self._lock:
-            if prices:
-                for sym, px in prices.items():
-                    clean_sym = sym.replace(".TWO", "").replace(".TW", "").strip()
-                    if clean_sym in self.positions:
-                        self.positions[clean_sym]["last_price"] = float(px)
+    def _apply_marks_unlocked(self, prices: Optional[Dict[str, float]]) -> None:
+        if prices is None:
+            return
+        if not isinstance(prices, dict):
+            raise ValueError("INVALID_MARK_PRICE: expected a symbol to price mapping")
+        updates = {}
+        for raw, price in prices.items():
+            if not isinstance(raw, str) or not raw.strip():
+                raise ValueError("INVALID_MARK_SYMBOL")
+            symbol = raw.strip().removesuffix(".TWO").removesuffix(".TW")
+            if symbol not in self.positions:
+                continue
+            if not self._positive_number(price):
+                raise ValueError(f"INVALID_MARK_PRICE: {symbol}")
+            if symbol in updates and updates[symbol] != float(price):
+                raise ValueError(f"CONFLICTING_MARKS: {symbol}")
+            updates[symbol] = float(price)
+        if updates:
+            # Validate the entire marked portfolio before publishing even one price.
+            candidate = dict(self.positions)
+            for symbol, price in updates.items():
+                candidate[symbol] = {**candidate[symbol], "last_price": price}
+            self._check_valuation({"positions": candidate, "cash": self.cash,
+                                   "deficit_liability_twd": self.deficit_liability_twd})
+            self.positions = candidate
 
+    def update_mark_to_market(self, prices: Optional[Dict[str, float]] = None) -> float:
+        """Apply observations together, then update the account's high-water mark."""
+        with self._lock:
+            self._apply_marks_unlocked(prices)
             current_equity = self._calc_total_equity_unlocked()
+            if not math.isfinite(current_equity):
+                raise ValueError("INVALID_ACCOUNT_EQUITY")
             if current_equity > self.high_water_mark:
                 self.high_water_mark = current_equity
             return current_equity
@@ -501,7 +524,7 @@ class PaperBrokerClient(BaseBrokerClient):
     def get_circuit_breaker_status(self) -> Dict[str, Any]:
         with self._lock:
             total_equity = self._calc_total_equity_unlocked()
-            if total_equity > self.high_water_mark:
+            if math.isfinite(total_equity) and total_equity > self.high_water_mark:
                 self.high_water_mark = total_equity
 
             if not math.isfinite(total_equity) or not math.isfinite(self.high_water_mark):
@@ -544,16 +567,10 @@ class PaperBrokerClient(BaseBrokerClient):
         """部位口數（1 口 = 內部慣例 1,000 股）；現貨部位回 0。"""
         if not _is_futures(sym, p):
             return 0
-        try:
-            return max(0, int(p.get("shares", 0)) // 1000)
-        except (TypeError, ValueError) as e:
-            # 2026-10-18 (靜默失敗可觀測化): 口數解析失敗回 0 會低估維持率/所需保證金
-            #   (風控分母变小)。仍回 0 以避免整個維持率查詢崩潰，但必須留下痕跡。
-            logger.warning(
-                "_futures_contracts INVALID_SHARES symbol=%s shares=%r error=%s: %s",
-                sym, p.get("shares"), type(e).__name__, e
-            )
-            return 0
+        shares = p.get("shares")
+        if not PaperBrokerClient._whole_units(shares) or shares % 1000:
+            raise ValueError(f"INVALID_FUTURES_QUANTITY: {sym}")
+        return int(shares) // 1000
 
     def get_margin_status(self, prices: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
         """台指期帳戶層級維持率與追繳狀態（保證金商品專用，現貨不適用）。
@@ -571,24 +588,7 @@ class PaperBrokerClient(BaseBrokerClient):
         僅現貨帳戶（無任何期貨部位）回 applicable=False，不虛構維持率。
         """
         with self._lock:
-            if prices:
-                for sym, px in prices.items():
-                    clean = str(sym).replace(".TWO", "").replace(".TW", "").strip()
-                    if clean not in self.positions:
-                        continue
-                    try:
-                        mark = float(px)
-                    except (TypeError, ValueError) as e:
-                        # 2026-10-18 (靜默失敗可觀測化): 壞價格會被跳過，維持率改用舊 last_price，
-                        #   這會直接影響追繳/斷頭判定；留 warning 讓「報價壞掉」可被看見。
-                        logger.warning(
-                            "get_margin_status INVALID_MARK_PRICE symbol=%s price=%r error=%s: %s",
-                            clean, px, type(e).__name__, e
-                        )
-                        continue
-                    if math.isfinite(mark) and mark > 0:
-                        self.positions[clean]["last_price"] = mark
-
+            self._apply_marks_unlocked(prices)
             margin_deposit = 0.0
             unrealized = 0.0
             required = 0.0
@@ -598,7 +598,9 @@ class PaperBrokerClient(BaseBrokerClient):
                 contracts = self._futures_contracts(sym, p)
                 if contracts <= 0:
                     continue
-                if futures_initial_margin(sym) <= 0.0:
+                if (futures_initial_margin(sym) <= 0.0 or p.get("side") not in ("LONG", "SHORT")
+                        or not all(self._positive_number(p.get(key))
+                                   for key in ("last_price", "avg_cost", "margin_deposit"))):
                     # 保證金商品但 SSOT 查無基準（例如早期帳本遗留的非台指期商品）：
                     #   不得默默略過 —— 略過等於風控盲區；改以「無法計價」fail-closed，禁止新增期貨曝險。
                     unpriced.append(sym)
@@ -616,19 +618,23 @@ class PaperBrokerClient(BaseBrokerClient):
                     "equity_twd": round(pos_equity, 2),
                     "unrealized_pnl_twd": round(pos_unrealized, 2),
                     "maintenance_margin_twd": round(maint, 2),
-                    "ratio_pct": round(pos_equity / maint * 100.0, 2) if maint > 0 else None,
+                    "ratio_pct": pos_equity / maint * 100.0,
+                    "below_liquidation_threshold": pos_equity < maint * FUTURES_FORCED_LIQUIDATION_RATIO,
                 })
 
             applicable = required > 0.0 or bool(unpriced)
-            account_equity = self._calc_total_equity_unlocked()
+            account_equity = self._calc_total_equity_unlocked() if not unpriced else None
+            if applicable and not unpriced and not math.isfinite(account_equity):
+                raise ValueError("INVALID_ACCOUNT_EQUITY")
             ratio: Optional[float] = None
             if not applicable:
                 call_level = self.MARGIN_CALL_LEVEL_OK
-            elif unpriced and required <= 0.0:
+            elif unpriced:
                 call_level = self.MARGIN_CALL_LEVEL_CALL
             else:
                 ratio = account_equity / required
-                if ratio < FUTURES_FORCED_LIQUIDATION_RATIO:
+                if (account_equity < required * FUTURES_FORCED_LIQUIDATION_RATIO or
+                        any(pos["below_liquidation_threshold"] for pos in per_position)):
                     call_level = self.MARGIN_CALL_LEVEL_FORCED
                 elif ratio < FUTURES_MARGIN_CALL_RATIO:
                     call_level = self.MARGIN_CALL_LEVEL_CALL
@@ -636,14 +642,14 @@ class PaperBrokerClient(BaseBrokerClient):
                     call_level = self.MARGIN_CALL_LEVEL_OK
 
             return {
-                "status": "success",
+                "status": "DATA_UNAVAILABLE" if unpriced else "success",
                 "applicable": applicable,
                 "call_level": call_level,
-                "maintenance_ratio_pct": round(ratio * 100.0, 2) if ratio is not None else None,
-                "account_equity_twd": round(account_equity, 2) if applicable else None,
+                "maintenance_ratio_pct": ratio * 100.0 if ratio is not None else None,
+                "account_equity_twd": round(account_equity, 2) if applicable and not unpriced else None,
                 "futures_margin_deposit_twd": round(margin_deposit, 2),
                 "futures_unrealized_pnl_twd": round(unrealized, 2),
-                "maintenance_margin_required_twd": round(required, 2),
+                "maintenance_margin_required_twd": round(required, 2) if not unpriced else None,
                 "margin_call_ratio_pct": FUTURES_MARGIN_CALL_RATIO * 100.0,
                 "forced_liquidation_ratio_pct": FUTURES_FORCED_LIQUIDATION_RATIO * 100.0,
                 "unpriced_margin_symbols": unpriced,
@@ -730,6 +736,8 @@ class PaperBrokerClient(BaseBrokerClient):
 
     def _enforce_margin_unlocked(self, prices: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
         status_before = self.get_margin_status(prices)
+        if status_before["unpriced_margin_symbols"]:
+            raise ValueError("MARGIN_DATA_UNAVAILABLE: " + ", ".join(status_before["unpriced_margin_symbols"]))
         if not status_before["applicable"]:
             return {
                 "status": "success",
@@ -743,19 +751,9 @@ class PaperBrokerClient(BaseBrokerClient):
         liquidations: List[Dict[str, Any]] = []
         while True:
             state = self.get_margin_status()
-            if not state["applicable"] or not state["positions"]:
+            if state["call_level"] != self.MARGIN_CALL_LEVEL_FORCED:
                 break
-            account_ratio = (state["maintenance_ratio_pct"] or 0.0) / 100.0
-            worst = min(
-                state["positions"],
-                key=lambda item: (item["ratio_pct"] is None, item["ratio_pct"] or 0.0)
-            )
-            worst_ratio = (worst["ratio_pct"] or 0.0) / 100.0
-            if (
-                account_ratio >= FUTURES_FORCED_LIQUIDATION_RATIO
-                and worst_ratio >= FUTURES_FORCED_LIQUIDATION_RATIO
-            ):
-                break
+            worst = min(state["positions"], key=lambda item: item["ratio_pct"])
             liquidations.append(self._force_liquidate(worst["symbol"], worst))
             if liquidations[-1].get("skipped"):
                 # 部位被其他流程移除而無法平倉 → 不可無限迴圈；明確記錄後停止。
@@ -1061,6 +1059,8 @@ class PaperBrokerClient(BaseBrokerClient):
                 #   否則這道鎖自己會擲 TypeError，讓 fail-closed 變成 500。
                 if margin_state["maintenance_ratio_pct"] is None:
                     detail = f"無法計價之保證金部位 {margin_state.get('unpriced_margin_symbols')}"
+                elif any(row["below_liquidation_threshold"] for row in margin_state["positions"]):
+                    detail = "部位維持率低於強制平倉門檻"
                 else:
                     detail = (
                         f"維持率 {margin_state['maintenance_ratio_pct']:.2f}%"
@@ -1674,7 +1674,7 @@ class PaperBrokerClient(BaseBrokerClient):
         with self._lock:
             mkt_val = sum(self._calc_position_equity(sym, p) for sym, p in self.positions.items())
             tot_eq = self._calc_total_equity_unlocked()
-            if tot_eq > self.high_water_mark:
+            if math.isfinite(tot_eq) and tot_eq > self.high_water_mark:
                 self.high_water_mark = tot_eq
             cb = self.get_circuit_breaker_status()
             unrealized = sum(self._calc_position_unrealized(sym, p) for sym, p in self.positions.items())
