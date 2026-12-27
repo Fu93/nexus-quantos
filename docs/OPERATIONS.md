@@ -273,6 +273,25 @@ The sample for 2603 opened at 260 on October 14 and at 252.5 on December 1. Afte
 
 The JSON includes each leg's charges and daily marked equity. Final-day signals await an observable open. Open lots retain their last mark separately from realized P&L. Only fully closed positions enter the win rate. Missing required sessions, incorrect exchange suffixes or insufficient history invalidate the calculation. Without `--source demo` this command uses only the local cache.
 
+### Audit a MACD setup
+
+The existing [Taiwan cash simulator](../core/macd_strategy_engine.py) can replay the same symbol through successive closes. Run it from the command line or redirect its JSON output to a new file.
+
+```bash
+quantos macd 2603 --source demo --as-of 2026-05-05
+quantos macd 2603 --source demo --as-of 2026-05-06
+quantos macd 2603 --source demo --as-of 2026-05-07
+quantos macd 2603 --source demo --json
+```
+
+Look for the pending setup, its confirmation at the next close and a subsequent simulated purchase. The first two snapshots hold no shares. In JSON, follow `setup_events` by `key_date`. A confirmation can lead to a rejected opening order. Match `confirmation_time` to `trades`, `open_position` or `rejections`. A final `pending_order` has no fill yet. Each sale appears in `exit_fills`. Open shares stay in marked equity and only fully closed positions contribute to `closed_net_twd`, win rate and profit factor. A missing denominator yields `null`.
+
+Choose one existing rule with `--rule`. The letters a through e select pullback, zero cross, divergence, KD reversal and Bollinger respectively. This study follows one rule through the available history. The dashboard watches multiple rules over a recent window without opening a position. Their state can differ. Neither uses the paper account.
+
+Without `--source demo` the command reads only the local cache. Supply at least 60 consecutive settled Taiwan sessions, including 50 warmup bars. An unavailable `--as-of` date fails rather than moving to a different session. An older cache stays dated. The 0052 archive has a verified split in its warmup. Check local inputs for splits, dividends and exceptional price limits before interpreting returns.
+
+`--capital` sets starting TWD cash. The `assumptions` object reports the exposure limit, planned stop risk, fees, tax and adverse slippage. This research model uses proportional commissions, ordinary sale tax for the instrument, no minimum commission and no day-trade rebate. Costs and tick rounding can move an effective price outside a bar. Gaps or a locked market can produce a larger loss than the stop budget. The three comparators can use all cash, so their exposures differ from the strategy.
+
 ### Compare dated allocations
 
 In the full dashboard, open [Execution](http://127.0.0.1:8501/execution?lang=en) and scroll below **Allocation lab**. Choose **Mixed sectors**, a 60-session fit and a 40% cap. The fixed basket contains 2330, 2603, 2881 and 2412.

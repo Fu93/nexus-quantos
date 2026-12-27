@@ -127,6 +127,8 @@ quantos crossover 2603 --source demo
 
 最後一行會[重播長榮的兩筆均線交易](docs/OPERATIONS.md#trace-a-moving-average-crossover)，每次在訊號次日開盤買一張。加上 `--json` 可逐項核對費稅、滑價和每日帳戶淨值。
 
+想查訊號何時真的變成持股，執行 `quantos macd 2603 --source demo --as-of 2026-05-06`，再將日期改成 5 月 7 日。[比較兩天的開盤成交和現金](docs/OPERATIONS.md#audit-a-macd-setup)。
+
 [查看持倉風險報告](https://fu93.github.io/nexus-quantos/portfolio.html?lang=zh)或離線開啟 `reports/portfolio.html`。這是獨立的持倉試算，每天調整為台積電和長榮各 30%、現金 40%。2026 年 9 月 18 日至 12 月 18 日間，組合下跌 2.33%，年化波動率為 22.41%。同期加權指數下跌 18.53%。兩者均未計股利與費稅。
 
 <details>

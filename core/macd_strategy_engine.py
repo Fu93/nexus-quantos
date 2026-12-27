@@ -959,6 +959,7 @@ class BacktestMetricsReport:
     open_position: Optional[Dict[str, Any]] = None
     pending_order: Optional[str] = None
     rejections: List[Dict[str, Any]] = field(default_factory=list)
+    setup_events: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -1025,7 +1026,7 @@ def _benchmark_return(dates, opens, closes, capital, model, decision):
 class MACDEventDrivenBacktester:
     """
     嚴格事件驅動回測器 (規格書 12 ~ 13 節)。
-    無未來偏誤，次根開盤成交，精確計入滑價與手續費，並與三大基準進行對照。
+    收盤確認後按次日開盤模擬進場，列出費稅、滑價及三組對照。
     """
 
     @staticmethod
@@ -1074,6 +1075,7 @@ class MACDEventDrivenBacktester:
 
         equity_curve = []
         rejections = []
+        setup_events = []
         vol_ma20 = sma_calc(volumes, 20)
         div_events = {}
         for i in range(10, n):
@@ -1084,7 +1086,8 @@ class MACDEventDrivenBacktester:
                 continue
             fsm.on_bar_open(i, dates[i], opens[i], round(initial_capital + fsm.cash_delta, 2))
             if fsm.last_rejection:
-                rejections.append({"date": dates[i], "reason": fsm.last_rejection})
+                rejections.append({"date": dates[i], "open": opens[i], "confirmation_time": dates[i - 1],
+                                   "reason": fsm.last_rejection})
 
             is_candidate = False
             exit_cond = False
@@ -1122,13 +1125,24 @@ class MACDEventDrivenBacktester:
                 if mid_b[i] is not None:
                     exit_cond = (closes[i] < mid_b[i])
 
-            # 4. 收盤推進狀態機 (傳入 v 與 vol_ma20 進行微觀量能確認)
-            fsm.on_bar_close(
+            previous_state = fsm.state
+            candidate = fsm.on_bar_close(
                 i, dates[i], opens[i], highs[i], lows[i], closes[i],
                 volumes[i], atr[i], vol_ma20[i], is_candidate, exit_cond
             )
 
-        # 結算與指標彙整
+            # Record transitions at the time they became knowable. An active
+            # candidate is a confirmed setup, not evidence of an opening fill.
+            if candidate and (previous_state == StrategyState.FLAT or (
+                    previous_state == StrategyState.SIGNAL_PENDING and candidate.status != "pending")):
+                setup_events.append({
+                    "date": dates[i], "key_date": candidate.signal_time,
+                    "event": "confirmed" if candidate.status == "active" else candidate.status,
+                    "key_high": candidate.key_high, "key_low": candidate.key_low,
+                    "stop": candidate.stop_price, "close": closes[i],
+                    "volume": volumes[i], "volume_ma20": vol_ma20[i],
+                })
+
             # Posting a stop at the close and an exit at the open both change
             # the same cash account. A pending buy has no inventory or value.
             pos = fsm.current_position
@@ -1190,6 +1204,7 @@ class MACDEventDrivenBacktester:
             benchmark_macd_cross_return=benchmark(macd_target),
             trades=[asdict(t) for t in trades], equity_curve=equity_curve,
             open_position=pos if shares else None, pending_order=pending, rejections=rejections,
+            setup_events=setup_events,
         )
 
 

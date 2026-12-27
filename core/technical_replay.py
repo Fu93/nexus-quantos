@@ -1,4 +1,4 @@
-"""Small, auditable 5/20 crossover study for dated Taiwan cash bars."""
+"""Auditable crossover and MACD studies for dated Taiwan cash bars."""
 from __future__ import annotations
 
 import csv
@@ -189,8 +189,10 @@ def crossover(symbol, dates, opens, closes, volumes, *, lookback=60, hold=5,
     }
 
 
-def study(symbol, *, source, lookback=60, hold=5, signal="sma_cross", capital=DEFAULT_CAPITAL):
-    _code(symbol)
+def _bars(symbol, source):
+    from core.trading_constants import is_foreign_currency_etf
+
+    _check(not is_foreign_currency_etf(_code(symbol)), "UNSUPPORTED_QUOTE_CURRENCY")
     _check(source in ("demo", "local"), "INVALID_PRICE_SOURCE")
     if source == "demo":
         data = demo_bars(symbol)
@@ -198,7 +200,11 @@ def study(symbol, *, source, lookback=60, hold=5, signal="sma_cross", capital=DE
         from core.data_router import DataRouter
         data = DataRouter().get_ohlcv(symbol, force_source="TERTIARY")
     _check(data and len(data) == 6 and data[0], "NO_LOCAL_HISTORY")
-    dates, opens, _high, _low, closes, volumes = data
+    return data
+
+
+def study(symbol, *, source, lookback=60, hold=5, signal="sma_cross", capital=DEFAULT_CAPITAL):
+    dates, opens, _high, _low, closes, volumes = _bars(symbol, source)
     return {"source": source, **crossover(symbol, dates, opens, closes, volumes,
             lookback=lookback, hold=hold, signal=signal, capital=capital)}
 
@@ -233,4 +239,86 @@ def describe(result):
             f"報酬 {r['total_ret']:+.4f}%，按每日淨值計算最大回撤 {r['max_drawdown']:.4f}%。"
         )
     lines.append("研究結果受樣本期間與未投入現金影響，無法推算未來勝率或建議倉位。")
+    return "\n".join(lines)
+
+
+MACD_RULES = {
+    "a": "順勢回檔", "b": "零軸突破", "c": "底背離反轉", "d": "KD 反彈", "e": "布林通道",
+}
+
+
+def macd_study(symbol, *, source, rule="a", capital=1_000_000, as_of=None):
+    """Trace one rule over an explicit history. No scan, ranking or account writes."""
+    from core.macd_strategy_engine import MACDEventDrivenBacktester
+    from core.trading_constants import MAX_SINGLE_POSITION_PCT, STATUTORY_COMMISSION_RATE
+
+    _check(isinstance(rule, str) and rule in MACD_RULES, "INVALID_MACD_RULE")
+    _check(_positive(capital) and capital <= 1e12 and _cents(capital) / 100 == capital, "INVALID_CAPITAL")
+    code = _code(symbol)
+    data = _bars(symbol, source)
+    _check(all(isinstance(col, (list, tuple)) and len(col) == len(data[0]) for col in data),
+           "DATED_BARS_REQUIRED")
+    if as_of is not None:
+        _check(isinstance(as_of, str) and data[0].count(as_of) == 1, "MISSING_MACD_SESSION")
+        end = data[0].index(as_of) + 1
+        data = tuple(col[:end] for col in data)
+    dates, opens, highs, lows, closes, volumes = data
+    _check(len(dates) >= 60, "INSUFFICIENT_MACD_HISTORY")
+    # Only the verified 0052 demo has rebased pre-split indicator observations.
+    # Its first execution window is entirely after trading resumed.
+    split = source == "demo" and code == DEMO_SPLIT["symbol"]
+    start = dates.index(DEMO_SPLIT["resumed"]) if split else 0
+    _check(start <= 49, "SPLIT_IN_EXECUTION_WINDOW")
+    _validate(code, dates, opens, closes, volumes, start)
+    flags = tw_tick_flags(code)
+    _check(all(_positive(x) and is_valid_tick_price(x, **flags)
+               for col in (highs, lows) for x in col[start:]), "INVALID_EXECUTION_PRICE")
+    risk, slippage = 0.005, 0.0005
+    report = MACDEventDrivenBacktester.run_backtest(
+        *data, symbol=code, strategy_name="strategy_" + rule, initial_capital=capital,
+        commission_rate=STATUTORY_COMMISSION_RATE, slippage_rate=slippage, risk_per_trade=risk,
+    )
+    return {
+        "status": "OK", "source": source, "rule": rule, "history_start": dates[0],
+        "start_date": dates[50], "end_date": dates[-1], "sessions": len(dates) - 50,
+        "initial_capital_twd": capital, "warmup_bars": 50, "split_adjustment": DEMO_SPLIT if split else None,
+        "assumptions": {
+            "risk_per_trade": risk, "max_single_exposure": MAX_SINGLE_POSITION_PCT,
+            "commission_rate": STATUTORY_COMMISSION_RATE, "minimum_commission_twd": 0,
+            "sell_tax_rate": sell_tax_rate(code=code), "slippage_per_side": slippage,
+        },
+        "closed_net_twd": round(sum(t["pnl"] for t in report.trades), 2),
+        **report.to_dict(),
+    }
+
+
+def describe_macd(r):
+    last = r["equity_curve"][-1]
+    model = r["assumptions"]
+    source = "內附歷史快照" if r["source"] == "demo" else "本機歷史快取"
+    lines = [
+        f"{r['symbol']}  MACD {r['rule'].upper()} · {MACD_RULES[r['rule']]}  {source}  "
+        f"{r['start_date']} – {r['end_date']}  {r['sessions']} 個交易日",
+        f"起始 {r['initial_capital_twd']:,.2f} 元，計畫停損風險 {model['risk_per_trade']:.2%}，"
+        f"單檔上限 {model['max_single_exposure']:.0%}。跳空可能超過風險預算。",
+        f"每側滑價 {model['slippage_per_side']:.2%}、手續費 {model['commission_rate']:.4%}（無低消），"
+        f"賣出稅 {model['sell_tax_rate']:.2%}。未計股利或排隊成交。",
+    ]
+    for t in r["trades"]:
+        lines.append(f"確認 {t['confirmation_time']}　買 {t['entry_time']} @ {t['entry_price']:g}，"
+                     f"{t['position_size']} 股　結清 {t['exit_time']}（{len(t['exit_fills'])} 次賣出）"
+                     f"　淨損益 {t['pnl']:+,.2f} 元")
+    lines += [
+        f"已平倉 {r['trade_count']} 筆，合計 {r['closed_net_twd']:+,.2f} 元。"
+        f"次日未進場 {len(r['rejections'])} 次。",
+        f"期末現金 {last['cash']:,.2f} 元，持有 {last['shares']:,} 股，市值 {last['market_value']:,.2f} 元。"
+        f"累計已扣費稅 {last['paid_costs']:,.2f} 元。",
+        f"期末淨值 {last['total_equity']:,.2f} 元，含未平倉報酬 {r['total_return_pct']:+.2f}%，"
+        f"最大回撤 {r['max_drawdown_pct']:.2f}%。",
+    ]
+    if r["pending_order"]:
+        action = {"BUY": "進場", "REDUCE": "減碼", "EXIT": "出場"}[r["pending_order"]]
+        lines.append(f"尚待下一交易日開盤模擬{action}。")
+    elif r["setup_events"] and r["setup_events"][-1]["event"] == "pending":
+        lines.append(f"{r['setup_events'][-1]['key_date']} 關鍵 K 線仍待收盤突破與量能確認。")
     return "\n".join(lines)

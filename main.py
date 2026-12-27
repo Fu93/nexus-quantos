@@ -1835,6 +1835,24 @@ def cmd_crossover(args):
     print(json.dumps(result, ensure_ascii=False, allow_nan=False) if args.json else describe(result))
 
 
+def cmd_macd(args):
+    """Read one symbol and produce a historical ledger without using the paper account."""
+    import csv
+    from core.technical_replay import describe_macd, macd_study
+
+    try:
+        result = macd_study(args.symbol, source=args.source, rule=args.rule,
+                            capital=args.capital, as_of=args.as_of)
+    except (ValueError, TypeError, KeyError, OSError, csv.Error, ArithmeticError, RuntimeError) as exc:
+        reason = str(exc) if isinstance(exc, ValueError) and str(exc).isidentifier() else "UNVERIFIED_HISTORY"
+        if args.json:
+            print(json.dumps({"status": "DATA_UNAVAILABLE", "reason": reason}))
+        else:
+            print(f"無法核對 MACD 資料（{reason}）。可用 quantos macd 2603 --source demo 試跑。", file=sys.stderr)
+        raise SystemExit(1) from None
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False) if args.json else describe_macd(result))
+
+
 def cmd_hrp(args):
     """階層風險平價 (HRP) 組合配置計算 (Lopez de Prado 2016)"""
     import csv
@@ -2137,6 +2155,15 @@ def main():
     p_cross.add_argument("--average", choices=("sma", "ema"), default="sma", help="均線種類")
     p_cross.add_argument("--json", action="store_true", help="輸出完整交易及每日淨值")
 
+    p_macd = subparsers.add_parser("macd", help="台股 MACD 關鍵 K 線回放，核對確認、次日進場和分批結算")
+    p_macd.add_argument("symbol", help="台股普通股或新台幣 ETF 代號")
+    p_macd.add_argument("--source", choices=("local", "demo"), default="local", help="本機快取或內附快照")
+    p_macd.add_argument("--rule", choices=tuple("abcde"), default="a",
+                        help="a 順勢回檔（預設）、b 零軸突破、c 底背離、d KD 反彈、e 布林通道")
+    p_macd.add_argument("--capital", type=float, default=1_000_000, help="模擬本金（新台幣，預設 100 萬）")
+    p_macd.add_argument("--as-of", help="指定最後一個已收盤交易日 YYYY-MM-DD")
+    p_macd.add_argument("--json", action="store_true", help="輸出關鍵 K 線、進出場、費稅和逐日帳本")
+
     # hrp (v2.1 Hierarchical Risk Parity CLI)
     p_hrp = subparsers.add_parser("hrp", help="階層風險平價 (HRP) 組合配置計算 (Lopez de Prado 2016)")
     p_hrp.add_argument("--symbols", type=str, default="2330,2454,2317,2382,0050", help="逗號分隔標的清單")
@@ -2296,6 +2323,8 @@ def main():
         cmd_friction(args)
     elif args.command == "crossover":
         cmd_crossover(args)
+    elif args.command == "macd":
+        cmd_macd(args)
     elif args.command == "hrp":
         cmd_hrp(args)
     elif args.command == "oms-audit":

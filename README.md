@@ -125,6 +125,8 @@ The first command replays the published data in a temporary directory. The tour 
 
 The final command [traces two moving-average trades](docs/OPERATIONS.md#trace-a-moving-average-crossover). Each buys one lot at the next open. Add `--json` to inspect the fees and marked equity for every session.
 
+To see how a setup becomes a position, run `quantos macd 2603 --source demo --as-of 2026-05-06`. Advance to May 7 and [trace the opening fill](docs/OPERATIONS.md#audit-a-macd-setup).
+
 [Inspect the portfolio report](https://fu93.github.io/nexus-quantos/portfolio.html?lang=en) or open `reports/portfolio.html` offline. This separate example rebalances daily to 30% TSMC, 30% Evergreen and 40% cash. From September 18 to December 18, 2026 it lost 2.33% with 22.41% annualized volatility. The TAIEX price index lost 18.53%. Both exclude dividends, fees and taxes.
 
 <details>
