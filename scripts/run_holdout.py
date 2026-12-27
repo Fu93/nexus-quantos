@@ -318,16 +318,30 @@ def opening_sensitivity(panel: Panel, year: int) -> dict:
     changes = closes[1:] / closes[:-1] - 1
     base = _primary(test[0], test[-1])
     row = {"year": year, "signals": len(signals)}
-    for key, priority in (("original", True), ("no_priority", False)):
-        sim = run_backtest(replace(base, assume_opening_priority=priority), signals, book)
+    for key, priority, expires in (
+        ("original", True, False), ("no_priority", False, False),
+        ("expiry_only", True, True), ("day_order", False, True),
+    ):
+        # Recompute each account from cash. Removing late fills after the
+        # replay would miss the slots they occupied and the cash they used.
+        config = replace(base, assume_opening_priority=priority, skip_suspended=expires)
+        sim = run_backtest(config, signals, book)
         if len(sim.decisions) != len(signals):
             raise ValueError("Missing queue decisions")
         info, _ = ledger(sim, test, changes, gaps, set(panel.universes[year]))
         for field in ("entries", "exits", "net_cents", "return_pct", "closed_cost_cents"):
             row[f"{key}_{field}"] = info[field]
+        row[f"{key}_delayed_entries"] = info["delayed_entries"]
+        if expires and info["delayed_entries"]:
+            raise ValueError("Day order executed outside its target session")
+        if expires:
+            row[f"{key}_expired"] = info["entry_decisions"].get("missing_next_session_quote", 0)
         if not priority:
-            row["queue_rejections"] = info["entry_decisions"].get("opening_queue_unknown", 0)
+            field = "queue_rejections" if not expires else "day_order_queue_rejections"
+            row[field] = info["entry_decisions"].get("opening_queue_unknown", 0)
     row["delta_cents"] = row["no_priority_net_cents"] - row["original_net_cents"]
+    row["expiry_delta_cents"] = row["expiry_only_net_cents"] - row["original_net_cents"]
+    row["day_order_delta_cents"] = row["day_order_net_cents"] - row["no_priority_net_cents"]
     return row
 
 
@@ -458,7 +472,7 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT / "docs/site")
     parser.add_argument("--check", action="store_true", help="Compare without overwriting")
     parser.add_argument("--opening-sensitivity", action="store_true",
-                        help="Compare the primary rule with and without auction priority, separately")
+                        help="Vary opening priority and day-order expiry outside the frozen study")
     args = parser.parse_args()
     panel = Panel.read(PublicCache(args.folder))
     if args.opening_sensitivity:

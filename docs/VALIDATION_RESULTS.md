@@ -65,6 +65,19 @@ The stricter check rejected 27 candidates at the queue stage. Most would also ha
 
 One correction affects training only. On October 13, 2014, `2408` traded at a single price of NT$50.40, consistent with the then-current 7% lower band on NT$54.10. The simulator carries the position instead of assuming an immediate sale. The first training Sharpe changed from −1.70867946 to −1.78652616. The chosen 2.5 ATR stop and 30-session cap did not change. All out-of-sample fills, daily balances and block returns were identical on replay.
 
+### What if the next opening quote is missing?
+
+The frozen protocol waits for the next eligible stock bar. By default, the daily engine now expires a day order when its next market session lacks a quote. A missing price alone cannot tell us whether the stock was suspended or the source lost a row. I replayed all four combinations from cash with the same signals and capital. The [yearly comparison](site/holdout_opening.csv) records the results separately from the original study.
+
+| Assumed auction priority | Missing next open | CSV prefix | Entries | Delayed | Mean net per block |
+| --- | --- | --- | ---: | ---: | ---: |
+| Yes | Wait | `original` | 1,171 | 3 | −15.30% |
+| No | Wait | `no_priority` | 1,170 | 3 | −15.23% |
+| Yes | Expire | `expiry_only` | 1,168 | 0 | −15.36% |
+| No | Expire | `day_order` | 1,167 | 0 | −15.29% |
+
+Six proposals expired. Three would have become positions under the original rule. The February 21, 2022 signal in `3037` entered two sessions later. In 2025, `6919` waited six sessions after July 11 and `2317` waited two after July 29. Together those positions earned NT$78,670.88. Replaying the account with expiry reduced net profit by NT$29,294.27 in 2022 and NT$33,244.42 in 2025. Other orders could use the freed cash and position slots. Every block still lost money under all four assumptions.
+
 ### What the inputs cannot establish
 
 - **Membership.** Each prior year-end's 100 highest-turnover eligible TWSE codes produced 379 distinct stocks. All 1,100 selection closes matched FinMind to the cent. Every selected stock had at least one eligible observation in its test year. One-day turnover selection can concentrate unusual events.

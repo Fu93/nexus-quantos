@@ -164,8 +164,24 @@ def test_opening_assumption_is_separate_and_matches_all_original_primary_blocks(
             assert float(row["original_" + key]) == block["primary"][key]
         assert int(row["no_priority_net_cents"]) - int(row["original_net_cents"]) == int(row["delta_cents"])
         assert int(row["no_priority_net_cents"]) < 0
+        assert int(row["original_delayed_entries"]) == block["primary"]["delayed_entries"]
+        for arm, before, change in (
+            ("expiry_only", "original", "expiry_delta_cents"),
+            ("day_order", "no_priority", "day_order_delta_cents"),
+        ):
+            cents = int(row[arm + "_net_cents"])
+            assert cents < 0 and int(row[arm + "_delayed_entries"]) == 0
+            assert cents - int(row[before + "_net_cents"]) == int(row[change])
+            assert float(row[arm + "_return_pct"]) == pytest.approx(cents / published["initial_twd"])
         assert float(row["no_priority_return_pct"]) == pytest.approx(
             int(row["no_priority_net_cents"]) / published["initial_twd"]
         )
     assert [(r["year"], r["delta_cents"]) for r in comparisons if int(r["delta_cents"])] == [("2021", "7671686")]
     assert sum(int(r["queue_rejections"]) for r in comparisons) == 27
+    assert sum(int(r["day_order_queue_rejections"]) for r in comparisons) == 26
+    assert sum(int(r["day_order_expired"]) for r in comparisons) == 6
+    assert sum(int(r["day_order_entries"]) for r in comparisons) == 1167
+    assert sum(int(r["original_delayed_entries"]) for r in comparisons) == 3
+    assert [(r["year"], r["day_order_delta_cents"]) for r in comparisons if int(r["day_order_delta_cents"])] == [
+        ("2022", "-2929427"), ("2025", "-3324442"),
+    ]

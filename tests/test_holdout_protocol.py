@@ -228,3 +228,20 @@ def test_opening_sensitivity_is_a_refunded_primary_replay_without_refitting(monk
     report = run_holdout.opening_sensitivity(synthetic_panel(), 2015)
     assert report["year"] == 2015 and report["original_entries"] > 0
     assert report["delta_cents"] == report["queue_rejections"] == 0
+
+
+def test_expired_and_delayed_orders_use_separate_accounts_with_the_same_eligible_names():
+    from scripts.run_holdout import opening_sensitivity
+
+    panel = synthetic_panel()
+    stock = panel.bars["1101"]
+    removed = stock.index[stock.date.str.startswith("2015")][1]
+    panel.bars["1101"] = stock.drop(removed)
+    report = opening_sensitivity(panel, 2015)
+    assert report["original_delayed_entries"] == report["no_priority_delayed_entries"] == 1
+    assert report["expiry_only_delayed_entries"] == report["day_order_delayed_entries"] == 0
+    assert report["expiry_only_expired"] == report["day_order_expired"] == 1
+    assert report["expiry_delta_cents"] == report["day_order_delta_cents"] != 0
+    assert report["day_order_net_cents"] == report["expiry_only_net_cents"]
+    assert report["no_priority_net_cents"] == report["original_net_cents"]
+    assert report["day_order_net_cents"] - report["original_net_cents"] == report["day_order_delta_cents"]
