@@ -56,9 +56,9 @@ def test_commands_hotkeys_history_and_modals(desk):
             diagnostics = desk.locator("#sysDiagContent")
             expect(diagnostics).to_contain_text("DEMO · PAPER")
             expect(diagnostics).to_contain_text("Demo equities")
-            expect(diagnostics).to_contain_text("5/9 (55.56%)")
-            expect(desk.locator("#diagFilingCoverage")).to_contain_text("ROE 6/9")
-            expect(desk.locator("#diagFilingCoverage")).to_contain_text("Quarterly score 5/9 · Missing 1104")
+            expect(diagnostics).to_contain_text("8/9 (88.89%)")
+            expect(desk.locator("#diagFilingCoverage")).to_contain_text("ROE 9/9")
+            expect(desk.locator("#diagFilingCoverage")).to_contain_text("Quarterly score 8/8 · 2881")
             expect(diagnostics).not_to_contain_text(re.compile("ARMED & SAFE|32,768 slots|SHIOAJI"))
         desk.locator(modal + " .close-modal").click()
         expect(desk.locator(modal)).to_be_hidden()
@@ -160,10 +160,10 @@ def test_ticket_changes_price_steps_across_etf_threshold_and_stock(desk):
     with desk.expect_response("**/paper-quote/0050") as quote:
         desk.goto("/terminal?lang=en&view=ems&symbol=0050")
     assert quote.value.json()["tick_size"] == 0.05
-    expect(desk.locator("#paperTax")).to_have_text("NT$ 90.00")
-    expect(desk.locator("#orderBand")).to_contain_text("Buy up to 22 lots")
+    expect(desk.locator("#paperTax")).to_have_text("NT$ 93.15")
+    expect(desk.locator("#orderBand")).to_contain_text("Buy up to 21 lots")
     price = desk.locator("#orderPrice")
-    expect(price).to_have_value("90")
+    expect(price).to_have_value("93.15")
     for typed, expected, step in [
         ("49.99", "49.99", "0.01"), ("50.024", "50", "0.05"), ("50.025", "50.05", "0.05"),
         ("90.05", "90.05", "0.05"), ("", "", "any")
@@ -244,7 +244,7 @@ def test_industry_date_scope_and_peer_switch(desk, width, lang, industry):
 
 @pytest.mark.parametrize("width,lang,symbol,side,lots,day,price", [
     (1440, "zh-TW", "2330", "BUY", 5, "2026-12-21", 2195),
-    (360, "en", "0050", "SELL", 1, "2026-12-18", 90),
+    (360, "en", "0050", "SELL", 1, "2026-12-21", 93.15),
 ])
 def test_execution_estimate_is_read_only_and_csv_reconciles(desk, width, lang, symbol, side, lots, day, price):
     import csv
@@ -290,7 +290,7 @@ def test_execution_estimate_is_read_only_and_csv_reconciles(desk, width, lang, s
     gross = sum(int(r["trade_shares"]) * Decimal(r["discrete_tick_price"]) for r in rows)
     costs = sum(Decimal(r["broker_commission"]) + Decimal(r["transaction_tax"]) for r in rows)
     sign = 1 if side == "BUY" else -1
-    impact = sign * (gross - lots * 1000 * price)
+    impact = sign * (gross - lots * 1000 * Decimal(str(price)))
     assert sum(Decimal(r["estimated_cost_twd"]) for r in rows) == impact + costs
     assert sum(Decimal(r["cash_change_twd"]) for r in rows) == -sign * gross - costs
     expect(desk.locator("#acTotal")).to_have_text(f"NT${impact + costs:,.2f}")

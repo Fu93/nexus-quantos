@@ -5554,7 +5554,10 @@
         const filingLines = fund.local_coverage_status && fund.universe_size > 0 ? [
           ticketText('申報月份 ', 'Filing month ') + fund.required_filing_month,
           `ROE ${fund.roe_covered}/${fund.universe_size}` + missing(fund.missing_roe_codes, fund.missing_roe),
-          ticketText('季度財務分數 ', 'Quarterly score ') + `${fund.fscore_covered}/${fund.universe_size}` +
+          fund.universe === 'demo_equities' && fund.missing_fscore === 1 && fund.missing_fscore_codes?.[0] === '2881'
+            ? ticketText('季度財務分數 ', 'Quarterly score ') + `${fund.fscore_covered}/${fund.universe_size - 1}` +
+              ticketText(' · 2881 採金控報表，另列權益占資產比', ' · 2881 financial holding uses equity / assets')
+            : ticketText('季度財務分數 ', 'Quarterly score ') + `${fund.fscore_covered}/${fund.universe_size}` +
             missing(fund.missing_fscore_codes, fund.missing_fscore),
         ].map(line => `<div>${esc(line)}</div>`).join('') : '';
         const sysStatus = data.status || 'UNKNOWN';
@@ -6222,7 +6225,14 @@
             source.hidden = false;
           }
         }
+        const filing = d.filing;
         const dates = [
+          filing && ticketText(
+            `MOPS 合併財報 ${filing.period} · 單季基本 EPS ${dFmt(filing.eps_quarter,2,"")} · 累計 ${dFmt(filing.eps_ytd,2,"")}`,
+            `MOPS ${filing.period} · Quarterly basic EPS ${dFmt(filing.eps_quarter,2,"")} · YTD ${dFmt(filing.eps_ytd,2,"")}`),
+          Number.isFinite(filing?.equity_assets_pct) && ticketText(
+            `金控權益占資產比 ${dFmt(filing.equity_assets_pct,2,"%")} · 上季 ${dFmt(filing.previous_equity_assets_pct,2,"%")}。一般企業九項檢查不適用。`,
+            `Equity / assets ${dFmt(filing.equity_assets_pct,2,"%")} · Prior ${dFmt(filing.previous_equity_assets_pct,2,"%")}. Industrial checks do not apply.`),
           d.price_date && ticketText(`收盤 ${d["52w_start"]} — ${d.price_date}，共 ${d["52w_observations"]} 筆`,
                                       `Closes · ${d["52w_start"]} — ${d.price_date} · ${d["52w_observations"]} sessions`),
           [
@@ -6247,7 +6257,7 @@
         ].filter(Boolean);
         document.getElementById("desBusinessSummary").textContent = dates.join("\n") || deskText("資料不可用");
         const verified = window.QuantosQuality?.render(document.getElementById("desQuality"), d, ticketText);
-        document.getElementById("desRoeLabel").textContent = verified
+        document.getElementById("desRoeLabel").textContent = verified || (filing && d.roe_month === "2026-11")
           ? ticketText("單季年化 ROE", "Annualized ROE") : ticketText("股東權益報酬率 (ROE)", "Return on equity");
         const tags = document.getElementById("desRevenueSources");
         tags.textContent = (d.thematic_tags || []).map(t => deskText(t)).join(" · ");

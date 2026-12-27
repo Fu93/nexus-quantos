@@ -7,7 +7,7 @@ from pathlib import Path
 from core import paths
 
 _FILE = Path(__file__).resolve().parents[2] / "examples/terminal_close_reference.json"
-_DIGEST = "e7763921ea110874efb0883ced74480cac3d89411b4deef2f957046adbeb0885"
+_DIGEST = "935f91aa3028f4c55fa92ed633a75268c0166d62c0997871ed1e0b093865e5d1"
 
 
 def _reference():
@@ -33,7 +33,8 @@ def _reference():
 def closing_valuation(code, day, close):
     """Only match the same issue, exchange date and published unadjusted close."""
     doc = _reference()
-    row = doc.get("valuations", {}).get(code)
+    row = doc.get("closing_20261221", {}).get(code) if day == "2026-12-21" else None
+    row = row or doc.get("valuations", {}).get(code)
     if not row or row["date"] != day or row["close"] != close:
         return {}
     return {**row, "source": doc["sources"][day]}
@@ -52,7 +53,7 @@ def market_context(day):
 
 
 def benchmark_closes(day):
-    """The demo's close-only file ends on Dec 18. Add the verified next close for reports only."""
+    """Accept the published close-only series or the same series extended through Dec 21."""
     tape = tape_closes()
     if not tape or tape["date"] != day:
         return {}
@@ -64,7 +65,43 @@ def benchmark_closes(day):
     except OSError:
         return {}
     # Allow checkouts with CRLF, but no changes to observations or ordering.
-    if sha256(raw.replace(b"\r\n", b"\n")).hexdigest() != "23caa56b2e937c28ab2c84249e0a4c07a801dc4929ee5160817b7ae75d5ae6df":
+    if sha256(raw.replace(b"\r\n", b"\n")).hexdigest() not in {
+        "23caa56b2e937c28ab2c84249e0a4c07a801dc4929ee5160817b7ae75d5ae6df",
+        "caf7169ae46c47ef5f4c172ee9094cf87a9177fdeac3e959504beb5d85e30b61",
+    }:
         return {}
     series = csv.DictReader(raw.decode("utf-8-sig").splitlines())
     return {**{r["date"]: float(r["close"]) for r in series}, day: tape["taiex"]}
+
+
+def statement_reference(code, day, close):
+    """Only publish a matched consolidated filing for the completed historical session."""
+    if not closing_valuation(code, day, close) or day != "2026-12-21":
+        return None
+    from core.frozen_prices import completion
+
+    try:
+        marker = json.loads((paths.DATA_DIR / "DEMO_SNAPSHOT.json").read_bytes())
+        if marker.get("format") != 6:
+            return None
+        payload = completion()
+        reports = payload["filings"][code]
+        file = paths.DATA_DIR / "quality_filings" / code / "2026Q3.json"
+        if file.is_symlink() or json.loads(file.read_bytes()) != {
+            "quarters": reports, "unit": "TWD_THOUSANDS", "source": "MOPS"
+        }:
+            return None
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        return None
+    latest = reports[-1]
+    result = {
+        "issuer": code, "period": "2026Q3", "eps_quarter": latest["eps_quarter"],
+        "eps_ytd": latest["eps_ytd"], "source": "MOPS",
+    }
+    if code == "2881":
+        def equity_ratio(row):
+            balance = row["balance"]
+            return balance["total_equity"] / balance["assets"] * 100
+        result.update(equity_assets_pct=equity_ratio(latest),
+                      previous_equity_assets_pct=equity_ratio(reports[-2]))
+    return result

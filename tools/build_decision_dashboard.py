@@ -304,10 +304,12 @@ def _evidence(item):
     if breadth.get("date") != day:
         breadth = {}
     close_reference = {}
+    filing = None
     if item.get("engine_source") == "historical_demo" and item.get("board") == ".TW":
-        from api.services.terminal_reference import closing_valuation, market_context
+        from api.services.terminal_reference import closing_valuation, market_context, statement_reference
 
         close_reference = closing_valuation(item["code"], day, item["close"])
+        filing = statement_reference(item["code"], day, item["close"])
         if close_reference and not breadth:
             breadth = market_context(day)
     holders = _mapping(raw.get("tdcc_profile"))
@@ -343,7 +345,7 @@ def _evidence(item):
         "quarter": quarter, "industry": _industry_observations(scores, day),
         "monthly": _monthly_observations(scores, day),
         "valuation": valuation, "market_pause": pause,
-        "reported_revenue": reported,
+        "reported_revenue": reported, "filing": filing,
         "closing_multiples": _fields(close_reference, ("pe", "pb", "yield_pct")) if close_reference else None,
         "screen": {
             "points": _momentum_points(funnel),

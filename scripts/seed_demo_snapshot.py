@@ -37,7 +37,7 @@ SRC_SNAP_DIR = REPO_ROOT / "examples" / "demo_snapshot"
 DEMO_ROOT = REPO_ROOT / "data" / "quantos-demo"
 MARKER = "data/DEMO_SNAPSHOT.json"
 MODE = "FROZEN_HISTORICAL_DEMO_SNAPSHOT"
-FORMAT_VERSION = 5
+FORMAT_VERSION = 6
 SUPPLEMENTS = {
     "institutional_demo.db": "institutional.db",
     "market_data_demo.db": "market_data.db",
@@ -127,7 +127,7 @@ def _split_history(file: Path, rows: list[dict]) -> list[dict]:
         raise DemoError(str(exc)) from exc
 
 
-def stage_inputs(root: Path, *, bars_only: bool) -> list[str]:
+def stage_inputs(root: Path, *, bars_only: bool, complete: bool = False) -> list[str]:
     """Build the two cache formats from the same frozen OHLCV observations.
 
     The source JSON has holiday placeholders missing in most of the CSVs.
@@ -145,6 +145,14 @@ def stage_inputs(root: Path, *, bars_only: bool) -> list[str]:
             shutil.copyfile(source, dest)
     if not bars_only:
         _quotes_in_shares(root)
+    if complete:
+        from core.frozen_prices import completed_rows
+
+        index = root / "price_cache/TAIEX.csv"
+        with index.open(encoding="utf-8-sig", newline="") as stream:
+            last = completed_rows(index, list(csv.DictReader(stream)))[-1]
+        with index.open("a", encoding="utf-8", newline="") as stream:
+            csv.writer(stream, lineterminator="\n").writerow([last["date"], last["close"]])
     for rel, source in plan.items():
         if not rel.startswith("data/tw_cache/"):
             continue
@@ -155,7 +163,10 @@ def stage_inputs(root: Path, *, bars_only: bool) -> list[str]:
         with file.open(encoding="utf-8-sig", newline="") as stream:
             rows = list(csv.DictReader(stream))
         split = symbol == _SPLIT["symbol"]
-        if split:
+        original_end = rows[-1]["date"]
+        if complete:
+            rows = completed_rows(file, rows)
+        elif split:
             rows = _split_history(file, rows)
         values = {"dates": [], "o": [], "h": [], "l": [], "c": [], "v": []}
         retained = []
@@ -173,7 +184,7 @@ def stage_inputs(root: Path, *, bars_only: bool) -> list[str]:
                 values[key].append(value)
         if not retained:
             raise DemoError(f"No traded sessions for {symbol}")
-        if split or len(rows) != len(retained):
+        if split or len(rows) != len(retained) or original_end != retained[-1]["date"]:
             with file.open("w", encoding="utf-8", newline="") as stream:
                 writer = csv.DictWriter(stream, fieldnames=retained[0], lineterminator="\n")
                 writer.writeheader()
@@ -181,6 +192,9 @@ def stage_inputs(root: Path, *, bars_only: bool) -> list[str]:
         cache = json.loads(source.read_text(encoding="utf-8"))
         cache.update(values)
         cache["volume_basis"] = "archived_provider"
+        if complete and original_end < retained[-1]["date"]:
+            cache.update(volume_basis="mixed", archive_through=original_end,
+                         extension_source="TWSE STOCK_DAY", volume_unit="shares")
         if split:
             cache["price_basis"] = "post_split_units"
             cache["split"] = _SPLIT
@@ -220,7 +234,7 @@ def _verified_snapshot() -> dict:
     if not marker.is_file() or marker.is_symlink() or marker.parent.is_symlink():
         raise DemoError("Missing managed demo marker. Existing files were left untouched.")
     meta = json.loads(marker.read_text(encoding="utf-8"))
-    if not isinstance(meta, dict) or meta.get("mode") != MODE or meta.get("format") not in (3, 4, FORMAT_VERSION):
+    if not isinstance(meta, dict) or meta.get("mode") != MODE or meta.get("format") not in (3, 4, 5, FORMAT_VERSION):
         raise DemoError("Unrecognized demo format. No changes made.")
     manifest = meta.get("manifest")
     if (not isinstance(manifest, dict) or not manifest or manifest != _manifest(DEMO_ROOT)
@@ -681,9 +695,9 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str], *, target_ga
             "run_id": run_id, "initial_capital": cfg.initial_capital}
 
 
-def _prepare(root: Path, bars_only: bool) -> dict:
+def _prepare(root: Path, bars_only: bool, *, archive: bool = False) -> dict:
     root.mkdir()  # Fresh staging only. Never open an existing account.
-    plan = stage_inputs(root, bars_only=bars_only)
+    plan = stage_inputs(root, bars_only=bars_only, complete=not archive)
 
     computed = {"signals": 0, "trades": 0}
     if not bars_only:
@@ -697,6 +711,9 @@ def _prepare(root: Path, bars_only: bool) -> dict:
         try:
             os.environ.update(env)
             os.chdir(root)
+            if not archive:
+                from scripts.demo_filings import stage_filings
+                plan.extend(stage_filings(root))
             symbols = [p.stem.split("_")[0] for p in sorted((root / "data/tw_cache").glob("*.json"))]
             from core.logger import logger
             previous_level = logger.level
@@ -716,7 +733,7 @@ def _prepare(root: Path, bars_only: bool) -> dict:
     report = root / "data/daily_chain_report.json"
     as_of = json.loads(report.read_text(encoding="utf-8")).get("target_date") if report.exists() else None
     meta = {
-        "format": FORMAT_VERSION,
+        "format": 5 if archive else FORMAT_VERSION,
         "mode": MODE,
         "bars_only": bars_only,
         "as_of_date": as_of,
@@ -727,7 +744,7 @@ def _prepare(root: Path, bars_only: bool) -> dict:
         "source": "examples/demo_snapshot/",
         "price_basis": "observed_traded_bars_0052_post_split_no_dividends",
         "split": _SPLIT,
-        "bar_volume_basis": "archived_provider",
+        "bar_volume_basis": "archived_provider" if archive else "archived_provider_plus_twse_tail",
         "daily_quote_volume_unit": None if bars_only else "shares",
         "files": list(plan),
         "computed_backtest_signals": computed["signals"],

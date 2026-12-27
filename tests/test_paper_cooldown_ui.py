@@ -68,5 +68,5 @@ def test_entry_reduction_and_cooldown_survive_reload_and_allow_sales(desk):
     fill(sell)
     after = desk.request.get("/api/terminal/account").json()
     assert after["positions"] == {}
-    assert after["cash_balance_twd"] == pytest.approx(10_000_000 - 3 * 1234.02 - 2 * 76.95 - 90, abs=.01)
+    assert after["cash_balance_twd"] == pytest.approx(10_000_000 - 3 * 1234.02 - 2 * 79.64 - 93.15, abs=.01)
     expect(buy).to_be_disabled()

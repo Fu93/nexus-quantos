@@ -113,6 +113,8 @@ class TerminalSecurityService:
         reports = PITFinancialService.get_pit_quarterly_eps(clean, close_date, 1) if close_date and not fund else []
         earnings = reports[0] if reports else {}
         roe_month, roe = _dated_roe(clean, close_date) if not fund else (None, None)
+        from api.services.terminal_reference import statement_reference
+        filing = statement_reference(clean, close_date, close) if not fund and close_date else None
         quality = None
         if close_date and roe is not None:
             match = local_quality(DATA_DIR, [clean], close_date, include_details=True).get(clean)
@@ -134,7 +136,7 @@ class TerminalSecurityService:
             "earnings_period": earnings.get("quarter_str"), "multiples_date": market.get("date"),
             "multiples_source": market.get("source"),
             "pe_ratio": market.get("pe"), "pb_ratio": market.get("pb"), "dividend_yield_pct": market.get("yield_pct"),
-            "roe_month": roe_month, "roe_pct": roe, "quarterly_quality": quality,
+            "roe_month": roe_month, "roe_pct": roe, "quarterly_quality": quality, "filing": filing,
             "whale_holding_ratio": _num(tdcc.get("large_1000_ratio")),
             "retail_holding_ratio": _num(tdcc.get("retail_10_ratio")),
             "total_shareholders": _num(tdcc.get("total_shareholders"), positive=True),

@@ -40,7 +40,7 @@ def test_report_dialog_counts_filter_keyboard_and_drill_down(desk, lang, width):
         x => x.scrollWidth <= x.clientWidth + 1)""")
     modal.locator("#btnWhalesScalper").click()
     expect(modal.locator("#btnWhalesScalper")).to_have_attribute("aria-pressed", "true")
-    expect(rows.first.locator("td").nth(2)).to_have_text("—")
+    expect(rows.first.locator("td").nth(2)).to_have_text("93.15")
     search.fill("unknown-symbol")
     expect(rows).to_have_count(0)
     expect(modal.locator("#screenEmpty")).to_contain_text("No matches" if lang == "en" else "找不到")

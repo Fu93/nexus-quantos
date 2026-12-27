@@ -16,9 +16,11 @@ from core.risk_inputs import DEMO
 
 
 @pytest.fixture
-def example(monkeypatch):
+def example(monkeypatch, tmp_path):
+    from scripts.seed_demo_snapshot import stage_inputs
+    stage_inputs(tmp_path, bars_only=True, complete=True)
     monkeypatch.setattr(paths, "FROZEN_DEMO", True)
-    monkeypatch.setattr(paths, "PRICE_CACHE_DIR", DEMO / "price_cache")
+    monkeypatch.setattr(paths, "PRICE_CACHE_DIR", tmp_path / "price_cache")
     return paths.PRICE_CACHE_DIR
 
 
@@ -44,8 +46,8 @@ def test_blank_server_never_returns_default_volatility(tmp_path, monkeypatch):
 def test_equal_weight_fit_matches_independent_daily_window(example, width):
     data = json.loads(api(days=width).body)
     assert data["status"] == "success" and data["model"] == "market"
-    assert data["weights"] == [.2] * 5 and data["end"] == "2026-10-22"
-    assert data["last_observations"]["TAIEX"] == "2026-12-18"
+    assert data["weights"] == [.2] * 5 and data["end"] == "2026-12-21"
+    assert data["last_observations"]["TAIEX"] == "2026-12-21"
     assert data["last_observations"]["2330"] == "2026-12-21"
     closes = []
     for symbol in [*risk.DEFAULT, "TAIEX"]:
@@ -72,14 +74,14 @@ def test_equal_weight_fit_matches_independent_daily_window(example, width):
     assert [row["residual_pct"] for row in data["observations"]] == pytest.approx(residual * 100)
     assert sum(h["risk_contribution_pp"] for h in data["holdings"]) == pytest.approx(estimates["total_volatility_pct"])
     if width == 60:
-        assert round(estimates["total_volatility_pct"], 2) == 26.31
-        assert round(estimates["factor_risk_pct"], 2) == 78.32
+        assert round(estimates["total_volatility_pct"], 2) == 42.87
+        assert round(estimates["factor_risk_pct"], 2) == 91.11
 
 
 def test_cash_and_explicit_weights_match_cli_and_adapter(example):
     specification = "2330:30%,2603:.1"
     data = json.loads(api(specification).body)
-    assert data["end"] == "2026-12-18" and data["cash_weight"] == pytest.approx(.6)
+    assert data["end"] == "2026-12-21" and data["cash_weight"] == pytest.approx(.6)
     results = review(specification, source="demo")["metrics"]
     report = data["risk_decomposition"]
     assert report["market_beta"] == pytest.approx(results["beta"])
@@ -114,7 +116,7 @@ def test_market_plus_etf_spreads_separate_shared_variance_without_double_countin
     assert [f["variance_share_pct"] for f in result["factors"]] == pytest.approx([
         market, (mid - market + total - tech) / 2, (tech - market + total - mid) / 2,
     ])
-    assert round(total, 2) == 79.78 and round(market, 2) == 78.32
+    assert round(total, 2) == 91.13 and round(market, 2) == 91.11
     assert total + estimates["residual_risk_pct"] == pytest.approx(100.)
 
 

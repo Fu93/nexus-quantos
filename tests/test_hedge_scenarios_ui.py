@@ -30,8 +30,8 @@ def test_explicit_hedge_scenario_then_edit_and_refresh(desk, lang, width):
     expect(submit).to_be_enabled()
     assert not calls
     submit.click()
-    expect(summary).to_contain_text("2026-12-18")
-    expect(summary).to_contain_text("38,437.38")
+    expect(summary).to_contain_text("2026-12-21")
+    expect(summary).to_contain_text("39,520.69")
     expect(summary).to_contain_text("unchanged" if lang == "en" else "維持原值")
     expect(desk.locator("#hedgeTxfContracts")).to_have_text("0")
     expect(desk.locator("#hedgeMtxContracts")).to_have_text("0")
@@ -44,9 +44,9 @@ def test_explicit_hedge_scenario_then_edit_and_refresh(desk, lang, width):
     beta.press("Enter")
     expect(desk.locator("#hedgeTxfContracts")).to_have_text("1")
     expect(desk.locator("#hedgeMtxContracts")).to_have_text("2")
-    expect(desk.locator("#hedgeAfter")).to_have_text("-0.0031")
+    expect(desk.locator("#hedgeAfter")).to_have_text("-0.0356")
     expect(desk.locator("#hedgeMarginVal")).to_have_text("450,000.00")
-    expect(desk.locator("#hedgeGap")).to_have_text("-31,214.00")
+    expect(desk.locator("#hedgeGap")).to_have_text("-356,207.00")
     expect(summary).to_contain_text("negative" if lang == "en" else "轉負")
     assert desk.locator("#hedgePanel").evaluate("el => el.scrollWidth <= el.clientWidth")
 

@@ -26,6 +26,7 @@ def stage_runtime(root: Path, *, web: bool) -> None:
     if web:
         inputs.extend(("main.py", "app.py", "examples/txo_index_reference.json",
                        "examples/tx_session_reference.json", "examples/terminal_close_reference.json",
+                       "examples/demo_completion.json",
                        "tools/build_decision_dashboard.py",
                        "tools/decision_dashboard/document.html", "tools/decision_dashboard/review.css",
                        "tools/decision_dashboard/plot.js", "tools/decision_dashboard/review.js",

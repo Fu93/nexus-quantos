@@ -148,11 +148,12 @@ def test_bundled_hrp_applies_only_the_verified_0052_split():
     result = run_hrp("--symbols", "0052,0051,1104", "--source", "demo", "--max-weight", "1")
     assert result.returncode == 0, result.stderr
     data = json.loads(result.stdout)
-    assert data["sample_start"] == "2025-10-23" and data["overlapping_bars"] == 236
+    assert data["sample_start"] == "2025-10-23" and data["overlapping_bars"] == 276
+    assert data["sample_end"] == "2026-12-21"
     adjustment, = data["split_adjustments"]
     assert adjustment["symbol"] == "0052" and adjustment["new_per_old"] == 7
-    # A separate replay using the first 16 closing prices divided by seven.
-    assert data["weights"] == pytest.approx({"0052": .132606803, "0051": .162130870, "1104": .705262327})
+    # The 40 new sessions are already in post-split units.
+    assert data["weights"] == pytest.approx({"0052": .123275141, "0051": .144541137, "1104": .732183722})
     short = run_hrp("--source", "demo", "--symbols", "0052,0051,1104", "--days", "60")
     assert json.loads(short.stdout)["split_adjustments"] == []
 

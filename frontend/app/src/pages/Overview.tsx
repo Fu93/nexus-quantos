@@ -522,7 +522,11 @@ export default function Overview() {
             {filings?.universe === 'demo_equities' && !!filings.universe_size && filings.both_covered != null && (
               <button className="text-link-btn filing-link" type="button"
                 onClick={() => navigate(`/ops?lang=${isEn ? 'en' : 'zh-TW'}#filing-coverage`)}>
-                {t(`申報月份 ${filings.required_filing_month} · ROE 與財務分數齊備 ${filings.both_covered}/${filings.universe_size} 檔 · 查看明細`,
+                {filings.roe_covered === filings.universe_size && filings.missing_fscore_codes?.length === 1 &&
+                 filings.missing_fscore_codes[0] === '2881' ? t(
+                  `申報月份 ${filings.required_filing_month} · ROE ${filings.roe_covered}/${filings.universe_size} · 一般企業財務檢查 ${filings.fscore_covered}/${filings.universe_size - 1} · 金控另列`,
+                  `${filings.required_filing_month} filings · ROE ${filings.roe_covered}/${filings.universe_size} · Nonfinancial checks ${filings.fscore_covered}/${filings.universe_size - 1} · Holdings separate`
+                ) : t(`申報月份 ${filings.required_filing_month} · ROE 與財務分數齊備 ${filings.both_covered}/${filings.universe_size} 檔 · 查看明細`,
                    `${filings.required_filing_month} filings · ROE and quarterly score for ${filings.both_covered}/${filings.universe_size} equities · Inspect coverage`)}
                 <IconArrowUpRight size={13} />
               </button>

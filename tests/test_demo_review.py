@@ -51,7 +51,7 @@ def test_demo_explains_matching_closes_and_hands_selected_stock_to_terminal(desk
     expect(desk.locator("#statusCode")).to_have_text("ON HOLD")
     expect(desk.locator("#home")).to_have_attribute("href", "/?lang=en")
     rows = json.loads(desk.locator("#dataset").text_content())
-    assert [r["code"] for r in rows] == ["2308", "2330", "2382", "2412", "2454", "2603", "2881"]
+    assert [r["code"] for r in rows] == ["1104", "2308", "2317", "2330", "2382", "2412", "2454", "2603", "2881"]
     if width > 790:
         expect(desk.locator('#tape [aria-current="true"]')).to_be_in_viewport(ratio=0.98)
     for r in rows:
@@ -69,9 +69,16 @@ def test_demo_explains_matching_closes_and_hands_selected_stock_to_terminal(desk
         assert r["research"]["market"]["total_decline"] == 380
         assert r["research"]["closing_multiples"]["pe"] > 0
     insurance = next(r["research"] for r in rows if r["code"] == "2881")
-    assert insurance["valuation"] is None and insurance["fscore"] is None
-    assert insurance["reported_revenue"]["revenue_month"] == "2026-11"
-    assert insurance["reported_revenue"]["revenue_yoy_pct"] == pytest.approx((14701265 / 50790758 - 1) * 100)
+    assert insurance["fscore"] is None and insurance["quarter"]["components"]["weights"]["fscore"] == 0
+    assert insurance["filing"]["eps_quarter"] == 2.13
+    assert insurance["filing"]["eps_ytd"] == 8.8
+    assert insurance["filing"]["equity_assets_pct"] == pytest.approx(1357922307 / 14006133971 * 100)
+    assert insurance["valuation"]["annualized_eps"] == 11.73
+    assert insurance["valuation"]["revenue_month"] == "2026-11"
+    assert insurance["valuation"]["revenue_yoy_pct"] == pytest.approx((14701265 / 50790758 - 1) * 100)
+    for r in rows[:-1]:
+        checks = r["research"]["quarter"]["details"]["checks"]
+        assert len(checks) == 9 and sum(v[2] for v in checks.values()) == r["research"]["fscore"]
     desk.locator("#market").click()
     expect(desk.locator("#marketPanel")).to_contain_text("39,520.69")
     expect(desk.locator("#marketPanel")).to_contain_text("1,459 / 380")
@@ -80,7 +87,7 @@ def test_demo_explains_matching_closes_and_hands_selected_stock_to_terminal(desk
     expect(desk.locator("#marketPanel")).to_contain_text("Foreign net TX trading volume")
     assert desk.evaluate("document.documentElement.scrollWidth <= innerWidth")
     desk.goto("/decision?lang=en&symbol=9999")
-    expect(desk.locator("#missing")).to_contain_text("Showing 2308")
+    expect(desk.locator("#missing")).to_contain_text("Showing 1104")
     desk.locator("#picker").click()
     desk.locator("#searchBox").fill("2603")
     desk.locator("#searchBox").press("Enter")

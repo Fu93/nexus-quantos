@@ -179,6 +179,7 @@ examples = [
     "txo_index_reference.json",
     "tx_session_reference.json",
     "terminal_close_reference.json",
+    "demo_completion.json",
     "demo_snapshot/daily_chain_report.json",
     "demo_snapshot/fundamentals_status.json",
     "demo_snapshot/institutional_demo.db",

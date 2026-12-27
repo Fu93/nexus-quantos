@@ -716,7 +716,7 @@ def test_volatility_panel_is_dated_reproducible_and_clears_on_symbol_change(desk
     cmd.fill("0050 HV")
     cmd.press("Enter")
     expect(root).to_have_attribute("data-symbol", "0050")
-    expect(root.locator(".vp-readout")).to_have_attribute("data-date", "2026-12-18")
+    expect(root.locator(".vp-readout")).to_have_attribute("data-date", "2026-12-21")
     expect(root).not_to_contain_text("17,854,161")
     desk.route("**/api/terminal/factors/microstructure/2454*", lambda route: route.fulfill(
         json={"status": "DATA_UNAVAILABLE", "reason": "NO_DAILY_OR_BOOK"}))

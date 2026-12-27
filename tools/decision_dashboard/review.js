@@ -324,13 +324,13 @@
     return box;
   }
 
-  function quarterly(q) {
+  function quarterly(q, filing) {
     const c = q.components, d = q.details;
     const title = q.fscore == null ? "ROE" : t(`季度財務檢查 ${q.fscore} / 9`, `Quarterly checks ${q.fscore} / 9`);
     const box = disclosure(`${q.period} · ${title}`, "quarterly");
     box.append(table([t("基本面", "Quality"), t("得分", "Score"), t("採用權重", "Used")], [
       ["roe", "ROE"], ["fscore", t("九項檢查", "Nine checks")], ["valuation", t("估值", "Valuation")],
-    ].map(([key, label]) => [label, num(c.scores[key], 1), ratio(c.weights[key])])));
+    ].map(([key, label]) => [label, key === "fscore" && filing?.equity_assets_pct != null ? t("不適用", "N/A") : num(c.scores[key], 1), ratio(c.weights[key])])));
     if (c.discount != null) box.append(el("p", t(
       `年化 ROE 達 18% 且通過少於 4 項，基本面分數打 85 折。${num(c.score, 1)} × 0.85 ≈ ${num(c.adjusted, 1)}。`,
       `Annualized ROE ≥ 18% with fewer than four checks passed. Quality is reduced by 15%. ${num(c.score, 1)} × 0.85 ≈ ${num(c.adjusted, 1)}.`
@@ -390,7 +390,7 @@
   }
 
   function factorNotes(a, source, funnel) {
-    if (a.quarter) source.append(quarterly(a.quarter));
+    if (a.quarter) source.append(quarterly(a.quarter, a.filing));
     const m = a.monthly, i = a.industry, f = a.screen;
     if (m || i) {
       const box = disclosure(m && i ? t("營收與產業樣本", "Revenue and sector sample")
@@ -525,11 +525,14 @@
       `Beta uses daily returns from ${r.risk.observations} matched closes. R² is ${num(r.risk.r_squared)}. Derivatives positions refer to this date only.`)
       : t("缺少足夠連續且同日的收盤價或報酬變異，未列出 β。", "Beta requires consecutive matched closes and return variation."), unavailable);
     const basis = f?.eps_basis === "ytd" ? t("累計", "YTD") : f?.eps_basis === "annualized" ? t("年化", "Ann.") : "";
+    const filing = a.filing;
+    const financial = Number.isFinite(filing?.equity_assets_pct);
     const revenue = f?.revenue_yoy_pct != null ? f : v || a.reported_revenue;
     const fundamentals = article(t("公司資料", "Company data"), [
       [`${f?.eps_period || v?.quarter || ""} ${f ? basis : t("年化", "Ann.")} EPS`, num(f ? f.eps : v?.annualized_eps)],
       [`${revenue?.revenue_month || ""} ${t("營收年增", "revenue YoY")}`, nice(revenue?.revenue_yoy_pct)],
-      [t("季度財務檢查", "Quarterly checks"), num(a.fscore, 0), "/ 9"],
+      financial ? [t("金控權益占資產比", "Financial holding · equity / assets"), pct(filing.equity_assets_pct)]
+        : [t("季度財務檢查", "Quarterly checks"), num(a.fscore, 0), "/ 9"],
       [t("集保股東人數", "TDCC holders"), num(h.total_shareholders, 0)],
       [t("千張以上持股比", "Holders with ≥1,000 lots"), pct(h.large_1000_ratio)],
       [t("集保資料日期", "TDCC date"), h.date || "—"],
@@ -538,7 +541,18 @@
       fundamentals.append(el("p", t("營收年增率取自當月申報資料。缺少可核對的季度 EPS，未計算本益比情境價。",
         "Revenue growth comes from the monthly filing. Without verified quarterly EPS, the P/E scenario is unavailable."), "note"));
     }
-    if (a.fscore == null) {
+    if (filing) {
+      fundamentals.append(el("h3", t("公開資訊觀測站 · 合併財報", "MOPS · Consolidated filing") + " · " + filing.period));
+      fundamentals.append(stats(el("dl"), [
+        [t("單季基本 EPS", "Quarterly basic EPS"), num(filing.eps_quarter)],
+        [t("累計基本 EPS", "YTD basic EPS"), num(filing.eps_ytd)],
+      ]));
+    }
+    if (financial) {
+      fundamentals.append(el("p", t(
+        `上季權益占資產比 ${pct(filing.previous_equity_assets_pct)}。金控財報未列一般企業的毛利及流動比率，九項檢查不適用。此比率僅供比較，不計入評分。`,
+        `Prior quarter equity / assets was ${pct(filing.previous_equity_assets_pct)}. The financial holding does not report industrial gross margin or current ratio. The nine checks do not apply. Equity / assets is unscored.`), "note"));
+    } else if (a.fscore == null) {
       fundamentals.append(el("p", t("這期無法核對完整的九項財務檢查，未計分。缺項不算零分。",
         "A complete set of nine quarterly checks could not be verified. Missing checks are unscored."), "note"));
     }

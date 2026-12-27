@@ -39,7 +39,7 @@ def check_studies(cli, root, env):
         return result.stdout
 
     study = json.loads(run("risk", "2330:0.3,2603:0.3", "--source", "demo", "--json", "--html", "risk.html"))
-    require(len(study["series"]) == 61 and study["end"] == "2026-12-18", "Portfolio history unavailable")
+    require(len(study["series"]) == 61 and study["end"] == "2026-12-21", "Portfolio history unavailable")
     require('id="review-data"' in (root / "risk.html").read_text(encoding="utf-8"), "Missing portfolio renderer")
     allocation = json.loads(run("hrp", "--source", "demo", "--symbols", "2330,2454,2317,2382",
                                 "--days", "120", "--max-weight", "0.30"))
@@ -82,6 +82,10 @@ def check_demo(cli, root, env, version, full):
             else:
                 report = index
             require(b'id="dataset"' in report and b'id="ticket"' in report, "Closing report unavailable")
+            payload = re.search(rb'<script [^>]*id="dataset"[^>]*>(.*?)</script>', report, re.S)
+            cards = json.loads(payload[1])
+            require(len(cards) == 9 and all(c["date"] == "2026-12-21" for c in cards), "Incomplete closes")
+            require(sum(c["research"]["fscore"] is not None for c in cards) == 8, "Quarterly checks missing")
             require(b'id="orderCode"' in read("/terminal?symbol=2603&view=ems"), "Missing paper ticket")
             quote = json.loads(read("/api/terminal/paper-quote/2603"))
             require(quote["band"] == [226.5, 276.5] and quote["close"] == 262., "Paper prices unavailable")

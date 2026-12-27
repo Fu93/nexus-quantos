@@ -24,13 +24,14 @@ def demo(spec="2330:0.3,2603:30%", **kwargs):
 def test_bundle_risk_agrees_with_independent_covariance_regression_and_nav():
     result = demo()
     assert result["source"] == "demo_csv" and result["cash_weight"] == pytest.approx(.40)
-    assert result["start"] == "2026-09-18" and result["end"] == "2026-12-18"
+    assert result["start"] == "2026-09-21" and result["end"] == "2026-12-21"
     assert result["last_observations"]["2603"] == "2026-12-21"
     raw = []
     for symbol in ("2330", "2603", "TAIEX"):
         with (DEMO / "price_cache" / f"{symbol}.csv").open(encoding="utf-8-sig") as stream:
             raw.append({row["date"]: float(row["close"]) for row in csv.DictReader(stream)
                         if float(row.get("volume", "1")) > 0})
+    raw[2]["2026-12-21"] = 39520.69  # Independently checked against TWSE MI_INDEX.
     dates = sorted(set.intersection(*(set(x) for x in raw)))[-61:]
     assert [r["date"] for r in result["series"]] == dates
     levels = np.array([[m[d] for d in dates] for m in raw])
@@ -62,7 +63,7 @@ def test_bundle_risk_agrees_with_independent_covariance_regression_and_nav():
     assert result["style_scenario"]["covariance"] == "DEFAULT_FACTOR_COV"
     assert {row["roe_month"] for row in result["holdings"]} == {"2026-11"}
     assert "2026-12-22" in describe(result)
-    assert result["holdings"][0]["close_twd"] == 2125
+    assert result["holdings"][0]["close_twd"] == 2195
 
 
 def test_cash_scales_risk_and_contract_counts_are_separate_scenarios():
@@ -81,13 +82,15 @@ def test_cash_scales_risk_and_contract_counts_are_separate_scenarios():
 
 def test_dates_are_common_and_a_fixed_cutoff_never_uses_later_classifications_or_filings():
     result = demo("2317,2330,2454")
-    assert result["end"] == "2026-10-22"
-    assert all(row["roe_month"] == "2026-08" for row in result["holdings"])
+    assert result["end"] == "2026-12-21"
+    assert all(row["roe_month"] == "2026-11" for row in result["holdings"])
     dated = demo("2330,2454", as_of="2026-10-22")
     assert not dated["sectors"] and dated["unclassified_weight"] == 1
     assert all(day == "2026-10-22" for day in dated["last_observations"].values())
-    with pytest.raises(ValueError, match="MISSING_CLOSE_ON_2026-12-18: 2317"):
-        demo("2317,2330", as_of="2026-12-18")
+    assert all(row["roe_month"] == "2026-08" for row in dated["holdings"])
+    assert demo("2317,2330", as_of="2026-12-18")["end"] == "2026-12-18"
+    with pytest.raises(ValueError, match="MISSING_CLOSE_ON_2026-12-22"):
+        demo("2317,2330", as_of="2026-12-22")
     with pytest.raises(ValueError, match="INVALID_OR_UNSETTLED"):
         demo(as_of="2026-12-19")
     fund = demo("0050")
@@ -136,7 +139,8 @@ def test_local_panel_is_all_or_nothing_even_with_a_complete_demo_available(tmp_p
         review("2330,2603", prices_dir=tmp_path)
     result = review("2330", prices_dir=tmp_path)
     assert result["source"] == "local_csv"
-    assert result["metrics"] == demo("2330")["metrics"]
+    assert result["end"] == "2026-12-18"
+    assert result["metrics"] == demo("2330", as_of=result["end"])["metrics"]
     assert result["unclassified_weight"] == 1 and result["style_scenario"]["status"] == "DATA_UNAVAILABLE"
 
 

@@ -286,10 +286,10 @@ def test_staged_server_uses_its_own_bars_and_adjusts_the_etf_only_once(paper_ori
     from urllib.request import urlopen
 
     for query, end, change in [
-        ("", "2026-12-18", 4.36051),
-        ("?symbols=0050,0051,0052", "2026-10-22", -2.36465),
-        ("?symbols=2330,2454,2317,2382", "2026-10-22", -5.74210),
-        ("?symbols=2330,2454,2317,2382&cap_pct=30", "2026-10-22", -5.86195),
+        ("", "2026-12-21", 5.96262),
+        ("?symbols=0050,0051,0052", "2026-12-21", 8.64295),
+        ("?symbols=2330,2454,2317,2382", "2026-12-21", 9.47846),
+        ("?symbols=2330,2454,2317,2382&cap_pct=30", "2026-12-21", 9.21098),
     ]:
         with urlopen(paper_origin + "/api/portfolio/unified" + query, timeout=20) as response:
             report = json.load(response)

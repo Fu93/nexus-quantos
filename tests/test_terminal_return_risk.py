@@ -22,7 +22,7 @@ def open_desk(page, width=1366, language="en"):
     bar.press("Enter")
     board = page.locator("#riskBoard")
     expect(board).to_be_visible()
-    expect(board).to_contain_text("26.31%", timeout=12000)
+    expect(board).to_contain_text("42.87%", timeout=12000)
     return board
 
 
@@ -39,15 +39,15 @@ def test_dual_models_and_daily_exports_reconcile(desk, tmp_path, width, language
     desk.on("request", lambda req: requests.append(urlsplit(req.url).path))
     board = open_desk(desk, width, language)
     assert requests.count(REPORT) == 1 and CHECK not in requests
-    expect(board).to_contain_text("R² 78.32%")
-    expect(board).to_contain_text("2026-07-27 → 2026-10-22")
+    expect(board).to_contain_text("R² 91.11%")
+    expect(board).to_contain_text("2026-09-21 → 2026-12-21")
     board.locator("select").nth(1).select_option("spreads")
-    expect(board).to_contain_text("R² 79.78%")
-    expect(board).to_contain_text("1.46")
+    expect(board).to_contain_text("R² 91.13%")
+    expect(board).to_contain_text("0.02")
     board.locator(".rk-keys button").click()
-    expect(board.locator("output")).to_contain_text("2026-09-01")
+    expect(board.locator("output")).to_contain_text("2026-11-25")
     board.get_by_role("slider").press("Home")
-    expect(board.locator("output")).to_contain_text("2026-07-28")
+    expect(board.locator("output")).to_contain_text("2026-09-22")
     assert board.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
     if language == "en":
         assert not re.search(r"[\u3400-\u9fff]", board.inner_text())
@@ -79,8 +79,8 @@ def test_dual_models_and_daily_exports_reconcile(desk, tmp_path, width, language
     expect(board.locator(".rk-output :is(table,button,svg)")).to_have_count(0)
     assert CHECK not in requests
     board.locator(".rk-nav button").last.click()
-    expect(board).to_contain_text("56.59")
-    expect(board).to_contain_text("10.81")
+    expect(board).to_contain_text("220.00")
+    expect(board).to_contain_text("38.85")
     assert requests.count(CHECK) == 1
     assert board.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
     if language == "en":
@@ -89,7 +89,7 @@ def test_dual_models_and_daily_exports_reconcile(desk, tmp_path, width, language
     export(desk, board, "JSON", tmp_path / "sample.json")
     sample = json.loads((tmp_path / "sample.json").read_text(encoding="utf-8"))
     assert sample["requested_size"] == 20 and sample["universe_size"] == 9
-    assert sample["start"] == "2026-09-21" and len(sample["dates"]) == 21
+    assert sample["start"] == "2026-11-23" and len(sample["dates"]) == 21
     key = sample["tickers"][0]
     row = board.locator(".rk-values tbody tr").first
     expect(row).to_contain_text(key)
@@ -148,7 +148,7 @@ def test_a_mismatched_or_missing_statement_is_never_downloadable(desk):
         board.locator(".rk-primary:visible").click()
         expect(board.locator(".rk-issue")).to_be_visible()
         expect(board.locator(".rk-output :is(button,table,svg)")).to_have_count(0)
-        expect(board).not_to_contain_text("26.31%")
+        expect(board).not_to_contain_text("42.87%")
         if failed == "missing":
             expect(board).to_contain_text("quantos sync --type history --codes 2330 --months 5")
         desk.unroute(url)

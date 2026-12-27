@@ -218,7 +218,7 @@ def main() -> int:
     offline_only()
     with tempfile.TemporaryDirectory(prefix="quantos-case-") as temp:
         root = Path(temp).resolve() / "snapshot"
-        _prepare(root, bars_only=False)
+        _prepare(root, bars_only=False, archive=True)  # Reproduce the published case, including its earlier cutoffs.
         stage_runtime(root, web=False)
         script = root / "scripts" / Path(__file__).name
         shutil.copyfile(__file__, script)

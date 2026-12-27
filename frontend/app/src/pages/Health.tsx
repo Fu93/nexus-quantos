@@ -97,6 +97,8 @@ export default function Health() {
   const scopeName = fund?.universe === 'demo_equities' ? t('範例普通股', 'Demo equities')
     : fund?.universe === 'local_equities' ? t('本機普通股', 'Local equities')
     : fund?.universe === 'tracked_equities' ? t('追蹤普通股', 'Tracked equities') : t('基本面', 'Fundamentals');
+  const separateHolding = fund?.universe === 'demo_equities' && fund.missing_fscore_codes?.length === 1 &&
+    fund.missing_fscore_codes[0] === '2881' && fund.missing_fscore === 1;
   const missing = (codes?: string[] | null, total?: number | null) => {
     if (!codes?.length) return null;
     const more = (total ?? 0) - codes.length;
@@ -270,11 +272,12 @@ export default function Health() {
                 <div>{t('申報月份', 'Filing month')} {fund.required_filing_month}</div>
                 {[
                   { label: 'ROE', n: fund.roe_covered, missing: missing(fund.missing_roe_codes, fund.missing_roe) },
-                  { label: t('九項財務分數', 'Quarterly score'), n: fund.fscore_covered,
+                  { label: t('九項財務分數', 'Quarterly score'), n: fund.fscore_covered, separateHolding,
                     missing: missing(fund.missing_fscore_codes, fund.missing_fscore) },
                 ].map(row => <div key={row.label}>
-                  {row.label} {row.n}/{fund.universe_size}
-                  {row.missing && <span style={{ color: 'var(--warn)' }}> · {t('缺少', 'Missing')} {row.missing}</span>}
+                  {row.label} {row.n}/{row.separateHolding && fund.universe_size ? fund.universe_size - 1 : fund.universe_size}
+                  {row.separateHolding && t(' · 2881 富邦金採金控報表，不適用一般企業九項檢查。見收盤研究的權益占資產比。', ' · 2881 files as a financial holding. See equity / assets in the closing report instead of industrial checks.')}
+                  {!row.separateHolding && row.missing && <span style={{ color: 'var(--warn)' }}> · {t('缺少', 'Missing')} {row.missing}</span>}
                 </div>)}
                 {fund.universe === 'demo_equities' && <div>{t(
                   '範圍涵蓋回放中的普通股，排除 ETF。以申報期限估算可用日期。',

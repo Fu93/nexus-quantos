@@ -1859,7 +1859,7 @@ def cmd_hrp(args):
     import re
     from pathlib import Path
 
-    from core.frozen_prices import DEMO_SPLIT, split_history
+    from core.frozen_prices import DEMO_SPLIT, completed_rows
     from core.hrp_optimizer import HierarchicalRiskParityOptimizer
     from core.portfolio_history import aligned_returns
 
@@ -1886,8 +1886,8 @@ def cmd_hrp(args):
             rows = csv.DictReader(stream)
             if not {"date", "close"} <= set(rows.fieldnames or ()):
                 raise ValueError(f"Missing date or close column for {symbol}")
-            if source == "demo" and symbol == DEMO_SPLIT["symbol"]:
-                rows = split_history(path, list(rows))
+            if source == "demo":
+                rows = completed_rows(path, list(rows))
             dates, prices = [], []
             for row in rows:
                 if source == "demo" and row.get("volume") and float(row["volume"]) == 0:

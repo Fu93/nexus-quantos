@@ -12,7 +12,7 @@ from pathlib import Path
 
 from core.db_helper import db_session
 from core.forming_bar_fix import settled_session
-from core.frozen_prices import DEMO_SPLIT, split_history
+from core.frozen_prices import completed_rows
 from core.market_beta import finite
 from core.market_time import parse_as_of_date
 from core.portfolio_history import aligned_returns
@@ -71,7 +71,7 @@ def _csv(path, cutoff, *, demo=False):
             raise ValueError(f"INVALID_HEADER: {path.name}")
         quotes = {}
         prior = None
-        rows = split_history(path, list(reader)) if demo and path.stem == DEMO_SPLIT["symbol"] else reader
+        rows = completed_rows(path, list(reader)) if demo else reader
         for i, row in enumerate(rows, 2):
             try:
                 day = parse_as_of_date(row["date"])
@@ -168,7 +168,7 @@ def _classifications(folder, demo):
         return {}
 
 
-def _quality(folder, last):
+def _quality(folder, last, *, demo=False):
     # Month-only observations enter the scenario only after the entire publication month.
     path = folder / "roe_monthly.json"
     if not path.is_file():
@@ -178,6 +178,18 @@ def _quality(folder, last):
         if not isinstance(by_code, dict):
             return {}
         result = {}
+        if demo:
+            from core.frozen_prices import completion
+            from core.mops_fundamentals import _derive_single_quarters
+            from core.quarterly_quality import metrics
+
+            for code, filings in completion()["filings"].items():
+                existing = [r for r in by_code.get(code, []) if r[0] < "2026-08"]
+                # Use the two publication months of the pinned Q1–Q3 extract.
+                # Loading the live PIT service here initializes a local workspace.
+                measured = metrics(_derive_single_quarters(filings))
+                by_code[code] = existing + [(m, r.roe) for m, r in
+                                             zip(("2026-08", "2026-11"), measured, strict=True)]
         for code, rows in by_code.items():
             seen = {}
             for month, value in rows:
@@ -237,7 +249,7 @@ def panel(codes, *, source="local", days=60, as_of=None, prices_dir=None):
 
     ancillary = DEMO if source == "demo" else folder.parent / "data"
     sectors = _classifications(ancillary, source == "demo") if prices_dir is None else {}
-    quality = _quality(ancillary, last) if prices_dir is None else {}
+    quality = _quality(ancillary, last, demo=source == "demo") if prices_dir is None else {}
     instruments = {}
     for code in codes:
         volume = [bars[code][d][1] for d in dates[-20:]]
