@@ -20,8 +20,13 @@ import os as _p_os, sys as _p_sys
 for _p_d in (_p_os.path.dirname(_p_os.path.abspath(__file__)), _p_os.path.dirname(_p_os.path.dirname(_p_os.path.abspath(__file__)))):
     if _p_d not in _p_sys.path:
         _p_sys.path.insert(0, _p_d)
-import os, sys, json, subprocess, time
+import os, sys, subprocess, time
+from pathlib import Path
 import math
+
+from core.card_publication import CardSnapshot, scan_record
+from core.decision_policy import last_closed_session, scan_rejection, withhold_scan_entry
+from core.market_time import market_now
 
 if sys.platform == "win32":
     try:
@@ -186,6 +191,48 @@ def _valid_score(number):
     return type(number) in (float, int) and 0 <= number <= 100 and math.isfinite(number)
 
 
+def _refresh_candidate(item, session, refusal=None):
+    """Discard earlier copied levels and project only the final decision."""
+    item.update(zone={}, entry_allowed=False)
+    card = item.get("card")
+    if item.get("engine_ok") is False or card is None or not _valid_score(card.confidence):
+        item.update(engine_ok=False, score=None, conf=None, action=None, price=None)
+        return
+    card = item["card"] = _arbitrate_card(card)
+    if card is None:
+        item.update(engine_ok=False, score=None, conf=None, action=None, price=None)
+        return
+    reason = refusal or scan_rejection(card, session, code=item["code"])
+    if reason:
+        withhold_scan_entry(card, reason)
+    else:
+        item.update(entry_allowed=True, zone={
+            "price": card.price, "entry_low": card.entry_range[0], "entry_high": card.entry_range[1],
+            "staged_entry": card.staged_entry, "stop": card.stop_loss,
+            "target": card.take_profit, "rr": card.rr_ratio,
+        })
+    item.update(engine_ok=True, price=card.price, action=card.action, score=card.confidence,
+                conf=card.confidence, desc=card.verdict)
+
+
+def _final_decisions(candidates, session):
+    from core import unified_engine
+
+    degraded = bool(getattr(unified_engine, "__bytecode_fallback__", False))
+    for item in candidates:
+        _refresh_candidate(item, session, "分析引擎降級" if degraded else None)
+    eligible = [item for item in candidates if item["entry_allowed"]]
+    if not eligible:
+        return
+    try:
+        from core.concentration_guard import enforce_twse_sector_limit
+        _, blocked, _ = enforce_twse_sector_limit(eligible, max_per_sector=2)
+    except Exception as exc:
+        blocked = [{"item": item, "reason": f"族群集中度檢查失敗 ({type(exc).__name__})"} for item in eligible]
+    for rejection in blocked:
+        _refresh_candidate(rejection["item"], session, rejection["reason"])
+
+
 def _analyze_candidate(it):
     code = it[0]
     sym = it[1]
@@ -199,8 +246,7 @@ def _analyze_candidate(it):
             # Snapshot the public fields only after the final veto and
             # regulatory checks. A separate "zone" copy can otherwise leak
             # levels even when the card itself has been cleared.
-            card = _arbitrate_card(card)
-            if card is None or not _valid_score(card.confidence):
+            if not _valid_score(card.confidence):
                 return {"code": code, "sym": sym, "score": None, "conf": None, "struct": ss,
                         "desc": "未取得有效研究卡", "engine_ok": False}, logs
 
@@ -221,24 +267,9 @@ def _analyze_candidate(it):
             except Exception:
                 pass
 
-            item = {
-                "code": code,
-                "sym": sym,
-                "card": card,
-                "score": card.confidence,
-                "conf": card.confidence,
-                "price": card.price,
-                "struct": ss,
-                "macd_strat": macd_strat,
-                "action": card.action,
-                "zone": {"entry_low": card.entry_range[0] if card.entry_range else None,
-                         "entry_high": card.entry_range[1] if card.entry_range else None,
-                         "staged_entry": card.staged_entry,
-                         "stop": card.stop_loss,
-                         "target": card.take_profit,
-                         "rr": card.rr_ratio},
-                "desc": card.verdict
-            }
+            item = {"code": code, "sym": sym, "card": card, "struct": ss, "macd_strat": macd_strat}
+            _refresh_candidate(item, last_closed_session())
+            card = item["card"]
             logs.append(f"  {'[OK]' if card.confidence>=60 else '[WARN]'} {card.symbol} 結構分: {card.confidence:.1f}/100 | 【{card.action}】 | {card.verdict[:35]}")
             return item, logs
         else:
@@ -275,7 +306,7 @@ def sym_label(it):
     return str(it.get('sym') or it.get('code') or '')
 
 
-def stage5(final, report_path=None, top=3, regime=None, index_close=None):
+def stage5(final, report_path=None, top=3, regime=None, index_close=None, *, session=None):
     """最終報告 (對齊 UnifiedAssetEngine 多維決策卡)"""
     print("\n"+"═"*62); print(f"  [5/5] 最終決策報告 (TOP {top} 多維整合卡片)"); print("═"*62)
     lines=[]
@@ -285,6 +316,9 @@ def stage5(final, report_path=None, top=3, regime=None, index_close=None):
         lines.append(f"   大盤狀態: {regime} (收{index_close})")
     lines.append("═"*62)
 
+    session = session or last_closed_session()
+    _final_decisions(final, session)
+    lines.append(f"   最近收盤日 {session} ｜ 研究卡 {sum(x['engine_ok'] for x in final)} 檔 ｜ 可模擬 {sum(x['entry_allowed'] for x in final)} 檔")
     for rank, it in enumerate(final[:top], 1):
         code = it['code']
         # 2026-09-30 修復(debug-deep11): engine_ok=False (引擎無資料/評估失敗) 的標的一律
@@ -295,14 +329,11 @@ def stage5(final, report_path=None, top=3, regime=None, index_close=None):
             continue
         card = it.get('card')
 
-        # 2026-09-30 修復(debug-deep11): 交付前再過一次仲裁閘 (stage4 已過一次, 此處防
-        #   stage4 之後狀態變動 + 覆蓋 stage4 未走到的標的)。
-        card = _arbitrate_card(card)
-
         if card and _valid_score(card.confidence):
             session_tag = f" | {card.session_tag}" if card.session_tag else ""
-            lines.append(f"\n[優選]#{rank} 標的: {card.symbol} | 現價: {card.price}{session_tag} | 狀態: {card.regime.value}")
-            lines.append(f"   綜合信心: {card.confidence:.1f}/100 | 建議動作: 【{card.action}】")
+            label = "可模擬" if it["entry_allowed"] else "觀察"
+            lines.append(f"\n[{label}]#{rank} 標的: {card.symbol} | 收盤: {card.price}{session_tag} | 狀態: {card.regime.value}")
+            lines.append(f"   研究分數: {card.confidence:.1f}/100 | 狀態: 【{card.action}】")
             if card.verdict:
                 lines.append(f"   核心結論: {card.verdict}")
             # 2026-09-30 (debug-deep11): 被遮蔽的卡必須明確告知「不可下單」, 不可只留一句話
@@ -345,6 +376,8 @@ def stage5(final, report_path=None, top=3, regime=None, index_close=None):
                 cm_names = "、".join(d["name"] for d in cm_info.get("triggered_detail", []))
                 lines.append(f"   • [S級] 機構主力共振信號 [+{cm_info.get('score', 0):.1f}]: 觸發「{cm_names}」")
             lines.append(f"   → 完整多維決策卡: python main.py analyze {code}")
+            if not it["entry_allowed"] or not _valid_score(card.raw_data.get("base_score")):
+                continue
             try:
                 from core.empirical_tracker import EmpiricalTracker
                 EmpiricalTracker().record_prediction(
@@ -352,7 +385,7 @@ def stage5(final, report_path=None, top=3, regime=None, index_close=None):
                     price=card.price,
                     confidence=card.confidence,
                     action=card.action,
-                    base_score=card.raw_data.get('base_score', card.confidence) if card.raw_data else card.confidence,
+                    base_score=card.raw_data["base_score"], observation_date=session,
                     penalties=card.raw_data.get('penalties', []) if card.raw_data else [],
                     plan_status=card.raw_data.get('plan_status', '') if card.raw_data else '',
                     entry_range=card.entry_range,
@@ -360,8 +393,8 @@ def stage5(final, report_path=None, top=3, regime=None, index_close=None):
                     take_profit=card.take_profit,
                     rr_ratio=card.rr_ratio
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                lines.append(f"   [警告] 無法記錄前瞻驗證 ({type(exc).__name__})")
         else:
             lines.append(f"\n[跳過]#{rank} 代碼 {code}，未取得有效決策卡。")
 
@@ -383,6 +416,8 @@ def main():
     report_path=None
     force=False
     if '--top' in args: top=int(args[args.index('--top')+1])
+    if top < 1:
+        raise ValueError("--top 必須為正整數")
     if '--report' in args: report_path=args[args.index('--report')+1]
     if '--force' in args: force=True
     ops.setup_log("pipeline")
@@ -390,6 +425,8 @@ def main():
     # 盤後檢查(<14:30 警告退出, 除 --force)
     ops.check_time(14,30, force)
     t0=time.time()
+    started = market_now()
+    session = last_closed_session()
     if '--funnel' in args:
         from core.funnel_screener import InstitutionalFunnelScreener
         print("  [警告] 使用機構級全市場漏斗式篩選 (1,900+ 檔上市櫃)")
@@ -400,7 +437,10 @@ def main():
         codes = [item.code for item in c3]
         print(f"  [目標] 漏斗篩選精鍊出 {len(codes)} 檔動能候選進入主管線")
     elif '--codes' in args:
-        codes=[c.strip() for c in args[args.index('--codes')+1].split(',')]
+        import re
+        codes = list(dict.fromkeys(c.strip().upper() for c in args[args.index('--codes')+1].split(',')))
+        if any(not re.fullmatch(r"[0-9]{4,6}[A-Z]?", code) for code in codes):
+            raise ValueError("--codes 須提供以逗號分隔的台股代號")
     elif '--all' in args or '--pool' in args:
         # 動態股票池(需先跑 universe_builder)
         import universe_builder
@@ -434,141 +474,76 @@ def main():
         # 2026-09-29 修復(debug-deep8): 大盤抓取失敗不再靜默 — RS>=5 閘門整段失效
         #   (多頭全免檢/空頭全數誤殺), 至少要留下告警痕跡。
         ops.alert("^TWII 指數抓取失敗 — 本輪 RS 相對強度閘門停用, 篩選強度與常態不同")
-    regime_info=market_regime.market_regime()
+    regime_info=market_regime.market_regime(as_of_date=session)
     reg=regime_info.get('regime','unknown')
     print(f"   大盤狀態: {reg} (日:{regime_info.get('day_trend')} 週:{regime_info.get('week_trend')} MA20:{regime_info.get('ma20')})")
     ops.log(f"大盤狀態: {reg}")
-    s1=stage1(codes, big_c)
-    if not s1:
-        ops.alert("pipeline 階段1無候選", f"初始{len(codes)}檔全數未通過")
-        if '--codes' in args:
-            # [瞬態]2026-09-17 使用者指定股票卻全數被硬性排除 → 明確告知逐檔排除原因, 避免「無候選」誤導
-            print("\n  [WARN] 指定股票全數未通過階段1硬性篩選，逐檔排除原因:")
-            for _c in codes:
-                try:
-                    _r = _check_stage1(_c, big_c)
-                    if _r[0] == 'pass':
-                        print(f"     {_c}: 單獨通過 (但組合未達門檻)")
-                    else:
-                        print(f"     {_c}: 被排除 → {_r[4] or _r[0]}")
-                except Exception:
-                    print(f"     {_c}: 檢查失敗")
-        print("\n  階段1無通過候選"); return
-    ops.log(f"stage1 通過 {len(s1)}")
-    s2=stage2(s1)
-    if not s2:
-        ops.alert("pipeline 階段2無共振", f"stage1 {len(s1)}→stage2 0")
-        print("\n  階段2無方向共振候選"); return
-    # 大盤空頭閘門(量化規範): 空頭時只保留逆勢極強(RS高)或直接跳過
-    if reg=="空頭":
-        strong=[x for x in s2 if x[2].get('rs5') is not None and x[2]['rs5']>=8.0]
-        print(f"   大盤空頭閘門: {len(s2)}→{len(strong)} (僅保留RS≥8的逆勢強股)")
-        s2=strong
-        if not s2: print("\n  大盤空頭且無逆勢強股, 建議觀望"); return
-    s3=stage3(s2)
-    s4=stage4(s3)
-    ops.log(f"stage4 候選 {len(s4)}")
-    # ── 層2 進場前驗證閘門(整合報告#03 Phase3): 台股候選標示過期/假成交/RR不足 ──
-    try:
-        from research.validations import validate_signal_edge as vse
-        for _it in s4:
-            _z = _it.get('zone') or {}
-            if isinstance(_z, dict) and (_z.get('entry_low') or _z.get('entry_high') or _z.get('rr')):
-                _it['edge_gate'] = vse.validate_signal_edge(
-                    {"price": _it.get('price'), "entry_low": _z.get('entry_low'),
-                     "entry_high": _z.get('entry_high'), "rr": _z.get('rr'),
-                     "zone_invalid": False}, stage='signal', market='twse', min_rr=1.5)
-        _ng = sum(1 for x in s4 if x.get('edge_gate', {}).get('level')=='red')
-        if _ng:
-            ops.log(f"進場前閘門攔截/警示 {_ng} 檔(過窄/RR不足/假成交)")
-    except Exception as _e:
-        ops.log(f"(閘門跳過: {_e})")
-    record_before = len(s4)
-    # 記錄信號(供週五前向驗證, 量化規範) — 記錄所有通過候選
-    try:
-        import signal_log
-        signal_log.record_signals(s4, reg)
-        ops.log(f"信號已記錄 {len(s4)} 檔")
-    except Exception as e:
-        ops.log(f"[WARN] 信號記錄失敗: {e}")
-    report_text=stage5(s4, report_path, top, regime=reg, index_close=regime_info.get('index_close'))
-    # 歸檔 + 執行歷史
-    dur=time.time()-t0
+    s1 = stage1(codes, big_c) if codes else []
+    s2 = stage2(s1) if s1 else []
+    if reg == "空頭":
+        kept = [x for x in s2 if x[2].get("rs5") is not None and x[2]["rs5"] >= 8.0]
+        print(f"   大盤空頭閘門 {len(s2)} → {len(kept)}（僅保留 RS ≥ 8 的逆勢強股）")
+        s2 = kept
+    s3 = stage3(s2) if s2 else []
+    s4 = stage4(s3) if s3 else []
+    if s4 and not any(item.get("engine_ok", True) and item.get("card") for item in s4):
+        raise RuntimeError("DATA_UNAVAILABLE • 所有候選的深度分析均失敗")
+    if not s4:
+        print(f"\n  本次掃描完成，無候選。初始 {len(codes)} → 快篩 {len(s1)} → 方向 {len(s2)} → 結構 {len(s3)}")
+
+    if session != last_closed_session():
+        raise RuntimeError("掃描跨越收盤時間，請使用同一交易日重新執行")
+    report_text = stage5(s4, report_path, top, regime=reg, index_close=regime_info.get("index_close"), session=session)
+    observed = [item for item in s4 if item["engine_ok"]]
+    eligible = [item for item in observed if item["entry_allowed"]]
+    if s4 and not observed:
+        raise RuntimeError("DATA_UNAVAILABLE • 沒有可核對的分析結果")
+
+    from core import unified_engine
+    source = str(getattr(unified_engine, "__engine_source__", "core.unified_engine"))
+    degraded = bool(getattr(unified_engine, "__bytecode_fallback__", False))
+    rows = [scan_record(item["card"], session, degraded=degraded, engine_source=source)
+            for item in observed[:top]]
+    snapshot = CardSnapshot.publish(Path(pwd) / "reports", rows)
+    if rows:
+        try:
+            from tools.build_decision_dashboard import build_snapshot
+            if build_snapshot(snapshot):
+                print("[終端] 已更新決策報告")
+        except Exception as exc:
+            ops.log(f"[警告] 圖表編譯失敗，保留本輪研究卡 ({type(exc).__name__})")
+    snapshot.require_current()
+
+    from pipelines import signal_log
+    recorded = signal_log.record_signals(eligible, reg, session=session)
+    ops.log(f"研究卡 {len(observed)} 檔，可模擬 {len(eligible)} 檔，新記錄 {recorded} 檔")
+    dur = round(time.time() - t0, 1)
+    counts = {"regime": reg, "initial": len(codes), "stage1": len(s1), "stage2": len(s2), "final": len(observed)}
     ops.archive("pipeline", report_text, extras={
-        "regime":reg, "index_close":regime_info.get('index_close'),
-        "initial":len(codes), "stage1":len(s1), "stage2":len(s2),
-        "final":len(s4), "top":[ {"code":x.get('code'),"score":x.get('score') or x.get('conf')} for x in s4[:top] ]})
-    ops.record_run("pipeline", {"regime":reg,"initial":len(codes),"stage1":len(s1),
-                                "stage2":len(s2),"final":len(s4),
-                                "duration_s":round(dur,1),
-                                "top":",".join(str(x.get('code')) for x in s4[:top])})
+        **counts, "session": session, "index_close": regime_info.get("index_close"),
+        "signal_count": len(eligible), "recorded": recorded,
+        "top": [{"code": x["code"], "score": x["alpha_score"], "track_type": x["track_type"]} for x in rows],
+    })
+    ops.record_run("pipeline", {**counts, "duration_s": dur, "top": ",".join(row["code"] for row in rows)})
 
-    # 2026-09-30 新增: 同時寫入 strategy.db 的 pipeline_runs (閉環)
-    #   為何需要: ops.record_run 寫的是 data/run_history.db 的 run_history 表,
-    #   而 api/routers/tasks.py:78 (GET /api/pipeline_runs) 與
-    #   api/routers/health.py:230 讀的是 strategy.db 的 pipeline_runs 表 ——
-    #   兩邊資料幾乎一一對應, 但後者從未被寫入, 導致這兩個 endpoint 永遠回空。
-    #   這裡在 record_run 之後做欄位 mapping, 一次寫入兩個來源。
-    try:
-        from taiwan_strategy.db.store import insert_pipeline_run
-        from datetime import datetime as _dt
-        _finished = _dt.now().isoformat(timespec="seconds")
-        insert_pipeline_run({
-            "run_id": f"pipeline-{_finished.replace(':','').replace('-','')}",
-            "run_date": _finished[:10],
-            "started_at": _dt.fromtimestamp(t0).isoformat(timespec="seconds"),
-            "finished_at": _finished,
-            "status": "success",
-            "stage": "stage5",
-            "universe_size": len(codes),
-            "regime": reg,
-            "signal_count": len(s4),
-            "blocked_count": max(0, len(s2) - len(s4)),
-            "data_completeness": (len(s4) / len(s1)) if s1 else 0.0,
-            "error_message": None,
-        })
-        ops.log(f"pipeline_runs 已記錄 (run_id={_finished.replace(':','').replace('-','')})")
-    except Exception as _pe:
-        # 記錄失敗不應中斷 pipeline (ops.record_run 已寫 run_history 作為後備)
-        ops.log(f"[警告] pipeline_runs 記錄失敗 (不影響主流程): {_pe}")
+    from taiwan_strategy.db.store import insert_pipeline_run
+    finished = market_now()
+    insert_pipeline_run({
+        "run_id": f"pipeline-{finished:%Y%m%dT%H%M%S%f}",
+        "run_date": finished.date().isoformat(),
+        "started_at": started.isoformat(timespec="seconds"),
+        "finished_at": finished.isoformat(timespec="seconds"),
+        "status": "success", "stage": "stage5", "universe_size": len(codes),
+        "regime": reg, "signal_count": len(eligible),
+        "blocked_count": len(s2) - len(eligible),
+        "data_completeness": len(observed) / len(s2) if s2 else None,
+        "error_message": None,
+    })
+    if "--receipt" in args:
+        snapshot.acknowledge(args[args.index("--receipt") + 1], regime=reg, session=session)
+    ops.log(f"[OK] 掃描完成，共 {dur:.1f} 秒")
+    return snapshot
 
-    ops.log(f"[OK] 完成 耗時{dur:.0f}s. 回溯: python3 ops.py")
-
-    # ── 自動導出 reports/latest_cards.json 並編譯機構 2K 決策終端 ──
-    try:
-        exp_cards = []
-        for it in s4[:top]:
-            c = it.get('card')
-            if c:
-                code_str = str(c.symbol).split()[0].strip()
-                name_str = str(c.symbol).split()[1].strip() if len(str(c.symbol).split()) > 1 else code_str
-                exp_cards.append({
-                    "code": code_str,
-                    "name": name_str,
-                    "board": sc.board_of(code_str),
-                    "close": getattr(c, "price", 0.0),
-                    "alpha_score": getattr(c, "confidence", 0.0),
-                    "track_type": "ACTIVE",
-                    "portfolio_weight_pct": None,
-                    "data_date": "",
-                    "decision_card": c.to_dict() if hasattr(c, "to_dict") else None
-                })
-        if exp_cards:
-            latest_cards_p = os.path.join(pwd, "reports", "latest_cards.json")
-            os.makedirs(os.path.dirname(latest_cards_p), exist_ok=True)
-            with open(latest_cards_p, "w", encoding="utf-8") as f_cards:
-                json.dump(exp_cards, f_cards, ensure_ascii=False, indent=2)
-            
-            from tools.build_decision_dashboard import generate_html, enrich_cards_with_kline
-            enriched = enrich_cards_with_kline(exp_cards)
-            if enriched:
-                dash_html = generate_html(enriched)
-                dash_p = os.path.join(pwd, "reports", "decision_dashboard.html")
-                with open(dash_p, "w", encoding="utf-8") as hf:
-                    hf.write(dash_html)
-                print(f"[終端] 機構 2K 決策終端已自動同步更新: {dash_p}")
-    except Exception as e_dash:
-        print(f"[WARN] 決策終端自動編譯略過: {e_dash}")
 
 if __name__=="__main__":
     main()

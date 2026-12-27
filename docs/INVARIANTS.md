@@ -215,3 +215,6 @@ The sector view still covers 1,940 of 1,990 classified members in 34 industries.
 ### Decision snapshots
 
 - A completed empty scan supersedes all prior cards. Publish the raw list atomically. Bind enriched rows and HTML to those exact bytes, including any new risk decisions on the same bar. Reject partial, reordered or modified plans. If a chart is missing, stale or still being generated, the API serves only the current raw observations. See [snapshot publication tests](../tests/test_card_publication.py).
+
+- The [TW scan handoff](../tests/test_scan_handoff.py) requires explicit permission for the latest closed session, a matching code and venue, legal ticks, a measured ATR, net reward/risk of at least 1.5 at the upper limit and compliance with both exposure and risk caps. Repeat arbitration and apply the two-per-sector cap before publication. An unavailable guard cannot authorize a new position.
+- Preserve the observation date separately from the Taipei write time. Record each approved symbol at most once per session and regime. Carry the same closing price and approved levels to forward tracking. A failed analysis must never supply a successful scan receipt.

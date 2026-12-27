@@ -90,6 +90,25 @@ class CardSnapshot:
         except FileNotFoundError:
             return False
 
+    def require_current(self):
+        if not self._current():
+            raise ValueError("CARD_SNAPSHOT_SUPERSEDED")
+
+    def acknowledge(self, path, *, regime: str, session: str):
+        """Write a per-invocation receipt only after the pipeline has completed."""
+        self.require_current()
+        _atomic(Path(path), _encode({"source": _digest(self.source), "regime": regime, "session": session}))
+
+    @classmethod
+    def for_run(cls, directory, receipt, *, session):
+        data = json.loads(Path(receipt).read_bytes())
+        snapshot = cls.read(directory)
+        if (not isinstance(data, dict) or data.get("source") != _digest(snapshot.source)
+                or data.get("session") != session or not isinstance(data.get("regime"), str)):
+            raise ValueError("INVALID_SCAN_RECEIPT")
+        snapshot.require_current()
+        return snapshot, data["regime"]
+
     def write_views(self, enriched: list[dict], html: str):
         """Commit both derived outputs together. Reject partial and mixed card sets."""
         compact = [{**item, "chart_png_b64": "", "chart_png_b64_dark": ""} for item in enriched]
@@ -112,12 +131,10 @@ class CardSnapshot:
                 if (original.get("raw_data") or {}).get(key) != (after.get("raw_data") or {}).get(key):
                     raise ValueError(f"CARD_MISMATCH: {key}")
         page = html.encode("utf-8")
-        if not self._current():
-            raise ValueError("CARD_SNAPSHOT_SUPERSEDED")
+        self.require_current()
         _atomic(self.directory / ENRICHED, summary)
         _atomic(self.directory / DASHBOARD, page)
-        if not self._current():
-            raise ValueError("CARD_SNAPSHOT_SUPERSEDED")
+        self.require_current()
         _atomic(self.directory / MANIFEST, _encode({
             SOURCE: _digest(self.source), ENRICHED: _digest(summary), DASHBOARD: _digest(page),
         }))
@@ -163,3 +180,40 @@ def terminal_cards(directory) -> list[dict]:
     if raw and details and snapshot.derived(ENRICHED, payload) is not None:
         return details
     return raw
+
+
+def scan_record(card, session, *, degraded=False, engine_source="core.unified_engine"):
+    """Serialize an observation with its own market, date and final decision."""
+    from copy import deepcopy
+    from core.decision_policy import scan_rejection, withhold_scan_entry
+
+    card = deepcopy(card)
+    reason = "分析引擎降級" if degraded else scan_rejection(card, session)
+    if reason:
+        withhold_scan_entry(card, reason)
+    raw = card.raw_data
+    parts = card.symbol.split(maxsplit=1)
+    return {
+        "code": parts[0], "name": raw.get("stock_name") or (parts[1] if len(parts) > 1 else ""),
+        "board": raw.get("board"), "data_date": raw.get("data_date"),
+        "close": card.price, "alpha_score": round(card.confidence, 1),
+        "track_type": "DEGRADED_BYTECODE" if degraded else raw["plan_status"],
+        "portfolio_weight_pct": None,
+        "engine_source": engine_source, "degraded": degraded,
+        "decision_card": card.to_dict(),
+    }
+
+
+def restore_scan_card(row, session):
+    """Decode this invocation's JSON, checking the outer fields against the card."""
+    from copy import deepcopy
+    from core.signals import DecisionCard, MarketRegime, MarketType, SignalDirection
+
+    data = deepcopy(row["decision_card"])
+    for key, enum in (("regime", MarketRegime), ("market", MarketType), ("direction", SignalDirection)):
+        data[key] = enum(data[key])
+    card = DecisionCard(**data)
+    match = scan_record(card, session, degraded=row["degraded"], engine_source=row["engine_source"])
+    if _encode(match) != _encode(row):
+        raise ValueError("SCAN_CARD_MISMATCH")
+    return card

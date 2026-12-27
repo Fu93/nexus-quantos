@@ -140,10 +140,14 @@ class EmpiricalTracker:
                           entry_range: Optional[tuple] = None,
                           stop_loss: Optional[float] = None,
                           take_profit: Optional[float] = None,
-                          rr_ratio: Optional[float] = None) -> Dict[str, Any]:
-        now = datetime.datetime.now()
+                          rr_ratio: Optional[float] = None, *, observation_date: Optional[str] = None) -> Dict[str, Any]:
+        from core.market_time import market_now
+        now = market_now()
         timestamp_str = now.strftime("%Y-%m-%d %H:%M:%S")
-        date_str = now.strftime("%Y-%m-%d")
+        observed = datetime.date.fromisoformat(observation_date) if observation_date is not None else now.date()
+        if observed > now.date():
+            raise ValueError("Future prediction date")
+        date_str = observed.isoformat()
 
         clean_penalties = [p[0] if isinstance(p, (list, tuple)) else str(p) for p in penalties]
 

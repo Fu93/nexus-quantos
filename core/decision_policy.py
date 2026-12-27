@@ -192,3 +192,86 @@ def mask_execution(card):
     raw["regime_multiplier"] = 0.
     raw["position_sizing"] = card.position_advice = "只供觀察，新增部位預算 0%。"
     return card
+
+
+def last_closed_session():
+    from core.market_time import market_now
+    from core.signal_lifecycle import SignalLifecycleEngine
+
+    return SignalLifecycleEngine.last_closed_session(market_now())
+
+
+def scan_rejection(card, as_of, *, code=None):
+    """Validate a TW long before it can cross a scan, log or paper boundary.
+
+    A positive result from an older engine is insufficient. Reprice the upper
+    limit under the *same* slippage assumption and check both risk caps.
+    """
+    from core.signals import MarketRegime, MarketType
+    from core.tick_mesh import is_valid_tick_price, tw_tick_flags
+    from core.trading_friction import TradingFrictionEngine
+
+    if card is None or not isinstance(getattr(card, "raw_data", None), dict):
+        return "缺少決策資料"
+    raw = card.raw_data
+    plan = raw.get("plan")
+    if entry_blocked(card) or not isinstance(plan, dict) or raw.get("plan_status") != "ACTIVE":
+        return "未取得有效進場許可"
+    if raw.get("data_date") != as_of or plan.get("as_of") != as_of or plan.get("last_closed_session") != as_of or not as_of:
+        return "行情或風控日期與最近收盤日不符"
+    parts = str(card.symbol).split()
+    if not parts or (code is not None and parts[0] != code) or raw.get("board") not in (".TW", ".TWO"):
+        return "無法核對標的與掛牌市場"
+    ticker = parts[0]
+    flags = tw_tick_flags(ticker)
+    if (card.market != MarketType.TW_STOCK or card.direction != SignalDirection.LONG or flags["is_etf"]
+            or card.regime not in (MarketRegime.BULL, MarketRegime.BEAR, MarketRegime.RANGE, MarketRegime.HIGH_VOL)):
+        return "未取得明確的台股個股多方計畫"
+    if not _positive(card.confidence) or not 75 <= card.confidence <= 100 or not _positive(raw.get("atr")):
+        return "研究分數或波動資料未達要求"
+    if not isinstance(card.entry_range, (list, tuple)) or len(card.entry_range) != 2:
+        return "進場區間缺失"
+    low, high = card.entry_range
+    stop, target = card.stop_loss, card.take_profit
+    prices = (low, high, stop, target, card.price)
+    if (not all(_positive(v) and is_valid_tick_price(v, **flags) for v in prices)
+            or not (stop < low <= high < target and stop < card.price < target)):
+        return "價位順序或跳動單位不符"
+    slip = plan.get("exit_slippage_ticks")
+    if (type(slip) not in (int, float) or not math.isfinite(slip) or slip < 0
+            or not all(_positive(v) and v >= 1.5 for v in (card.rr_ratio, card.rr_limit, plan.get("net_rr_at_limit")))):
+        return "淨報酬風險比或滑價假設不足"
+    costs = TradingFrictionEngine.calculate_net_rr(
+        entry_price=high, stop_loss=stop, take_profit=target, code=ticker,
+        slippage_ticks_entry=.5, slippage_ticks_exit=slip,
+    )
+    if not _positive(costs.net_rr) or costs.net_rr < 1.5 or not math.isclose(costs.net_rr, plan["net_rr_at_limit"]):
+        return "區間上緣扣除稅費與滑價後的報酬風險比未通過複核"
+    weight, risk = plan["max_allocation_pct"], plan["account_risk_pct"]
+    if (not _positive(costs.net_risk) or risk > 1 or weight > 100 * MAX_SINGLE_POSITION_PCT
+            or weight * costs.net_risk / high > risk + 1e-9):
+        return "資金比重或風險預算超限"
+    return None
+
+
+def withhold_scan_entry(card, reason):
+    """Carry a downstream refusal through nested plans and the public verdict."""
+    if not isinstance(getattr(card, "raw_data", None), dict):
+        card.raw_data = {}
+    raw = card.raw_data
+    if not entry_blocked(card) or raw.get("plan_status") not in ("ON-HOLD", "DEFENSIVE", "VOID_CANCELLED", "BLOCKED"):
+        raw["plan_status"] = "BLOCKED"
+        raw["masked_notice"] = reason
+        card.action = "觀望"
+        card.verdict = reason
+    plan = raw.get("plan")
+    if isinstance(plan, dict):
+        plan["status"] = raw["plan_status"]
+        if not isinstance(plan.get("reasons"), list):
+            plan["reasons"] = []
+        if reason and reason not in plan["reasons"] and not raw.get("execution_masked"):
+            plan["reasons"].append(reason)
+        plan.pop("net_rr_at_limit", None)
+    else:
+        raw.pop("plan", None)
+    return mask_execution(card)

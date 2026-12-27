@@ -1186,7 +1186,10 @@ class UnifiedAssetEngine:
 
 
 
-        atr_val = adv.ATR(h, l, c, 14)[-1] if adv and len(c) >= 15 else price * 0.03
+        atr_val = adv.ATR(h, l, c, 14)[-1]
+        if type(atr_val) not in (int, float) or not math.isfinite(atr_val) or atr_val <= 0:
+            self._record_stage("atr", False, ValueError("無可用的 14 日 ATR"))
+            return None
         sl_basis = ""
         struct_candidates = []
         if top_fvg and top_fvg.get('bottom') and top_fvg['bottom'] < entry_low:
@@ -1535,6 +1538,10 @@ class UnifiedAssetEngine:
             valid_prices=bool(tp and 0 < sl < entry_low <= entry_high < tp and sl < price < tp),
             net_rr=limit_upper.net_rr, net_risk_pct=risk_dist_pct, risk_flags=risk_flags,
         )
+        if plan["entry_allowed"]:
+            # Preserve the inputs used by the gate for downstream revalidation.
+            plan["exit_slippage_ticks"] = slip_exit
+            plan["net_rr_at_limit"] = limit_upper.net_rr
         plan_status = plan["status"]
         if plan["entry_allowed"]:
             action = "模擬做多觀察"

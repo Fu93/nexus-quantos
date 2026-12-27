@@ -107,8 +107,18 @@ def _card_signal(card: dict) -> dict:
     plan = str(raw.get("plan_status") or dc.get("plan_status") or "")
     from core.decision_policy import entry_blocked
     from types import SimpleNamespace
-    explicit_hold = entry_blocked(SimpleNamespace(raw_data=raw, plan_status=plan))
-    direction = "NEUTRAL" if explicit_hold else _card_direction(str(dc.get("action") or ""), plan)
+    track = str(card.get("track_type") or "").strip().upper()
+    explicit_hold = bool(card.get("degraded") or (track and track != "ACTIVE")
+                         or entry_blocked(SimpleNamespace(raw_data=raw, plan_status=plan)))
+    direction = _card_direction(str(dc.get("action") or ""), plan)
+    if dc.get("direction") is not None and dc["direction"] != direction:
+        explicit_hold = True
+    if explicit_hold:
+        direction = "NEUTRAL"
+        if track != "ACTIVE" and track:
+            plan = track
+        elif plan == "ACTIVE":
+            plan = "BLOCKED"
     confidence = _finite_float_or_none(dc.get("confidence"))
     evidence = raw.get("evidence") or {}
     scores = evidence.get("scores") or {}

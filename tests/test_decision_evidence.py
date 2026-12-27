@@ -253,6 +253,8 @@ def test_complete_inputs_admit_a_cost_checked_long_then_disable_on_guard_failure
     assert plan["as_of"] == as_of
     assert 0 < plan["max_allocation_pct"] <= 20
     assert active.direction == SignalDirection.LONG
+    assert policy.scan_rejection(active, as_of, code="2603") is None
+    assert policy.scan_rejection(active, "2026-12-22")
     assert _card_signal({"code":"2603", "decision_card":active.to_dict()})["direction"] == "LONG"
     assert active.rr_limit >= 1.5 and active.staged_ladder is None
     if active.staged_entry["enabled"]:
