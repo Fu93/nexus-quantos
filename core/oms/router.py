@@ -22,6 +22,7 @@ from core.market_time import market_now_str
 
 logger = logging.getLogger(__name__)
 
+import core.oms.paper_ledger as paper_ledger
 from core.oms.order import Order, OrderStatus, OrderAction, OrderPriceType, ExecutionAlgoType
 from core.oms.state_machine import OrderStateMachine
 from core.oms.risk_gate import PreTradeRiskGate, RiskGateResult
@@ -198,6 +199,7 @@ class PaperBrokerClient(BaseBrokerClient):
         # 訂單儲存: {order_id: Order}
         self.orders: Dict[str, Order] = {}
         self.paper_session = uuid.uuid4().hex
+        self._ledger_source: Optional[tuple[Path, bytes]] = None
         self._ticket_receipts = {}
         self._request_keys = {}
         self.risk_gate = PreTradeRiskGate(
@@ -338,94 +340,80 @@ class PaperBrokerClient(BaseBrokerClient):
     # ------------------------------------------------------------------
     # 帳本持久化 (跨 cron 行程保留現金/持倉/高水位/已實現損益)
     # ------------------------------------------------------------------
-    LEDGER_VERSION = 1
+    LEDGER_VERSION = paper_ledger.VERSION
+
+    def _require_settled_unlocked(self) -> None:
+        if any(order.is_active for order in self.orders.values()):
+            raise ValueError("PAPER_ORDERS_OPEN: cancel or settle working orders before changing the ledger")
+
+    @classmethod
+    def _check_valuation(cls, state: Dict[str, Any]) -> None:
+        rows = state["positions"].items()
+        try:
+            values = [
+                sum(cls._calc_position_equity(s, p) for s, p in rows),
+                sum(cls._calc_position_notional(s, p) for s, p in rows),
+                sum(cls._calc_position_unrealized(s, p) for s, p in rows),
+            ]
+            values.append(state["cash"] + values[0] - state["deficit_liability_twd"])
+            if not all(math.isfinite(x) for x in values):
+                raise ValueError("paper position totals must be finite")
+        except OverflowError as exc:
+            raise ValueError("paper position totals overflow") from exc
 
     def save_state(self, path: str) -> None:
-        """原子寫入帳本 (tmp + os.replace)，避免行程中斷留下半個檔案。"""
-        import json
-        import os
-        from datetime import datetime as _dt
+        """Publish settled holdings only if the last observed ledger is still current."""
+        target = Path(path).resolve()
         with self._lock:
-            payload = {
-                "version": self.LEDGER_VERSION,
-                "saved_at": _dt.now().isoformat(timespec="seconds"),
+            self._require_settled_unlocked()
+            state, content = paper_ledger.prepare(self.market_spec.code, {
                 "cash": self.cash,
                 "initial_equity": self.initial_equity,
                 "high_water_mark": self.high_water_mark,
                 "realized_pnl_twd": self.realized_pnl_twd,
-                "deficit_liability_twd": getattr(self, "deficit_liability_twd", 0.0),
+                "deficit_liability_twd": self.deficit_liability_twd,
                 "positions": self.positions,
-            }
-            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-            tmp = f"{path}.tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(payload, f, ensure_ascii=False, indent=2)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, path)
+            })
+            self._check_valuation(state)
+            source = self._ledger_source
+            expected = source[1] if source and source[0] == target else None
+            paper_ledger.publish(target, expected, content)
+            self._ledger_source = (target, content)
 
     def load_state(self, path: str) -> bool:
-        """載入帳本。檔案不存在 → False (全新帳戶)。檔案毀損/不一致 → 拋 ValueError (Fail-Closed，
-        嚴禁靜默退回初始資金而憑空重置帳戶)。"""
-        import json
-        import os
+        """Restore one complete account or leave the running account unchanged."""
+        target = Path(path).resolve()
         with self._lock:
-            if not os.path.exists(path):
+            self._require_settled_unlocked()
+            content = paper_ledger.read_bytes(target)
+            if content is None:
+                if self._ledger_source and self._ledger_source[0] == target:
+                    raise ValueError("PAPER_LEDGER_MISSING: previously loaded ledger disappeared")
                 return False
             try:
-                with open(path, "r", encoding="utf-8") as f:
-                    d = json.load(f)
-                if int(d.get("version", -1)) != self.LEDGER_VERSION:
-                    raise ValueError(f"unsupported ledger version {d.get('version')}")
-                cash = float(d["cash"])
-                hwm = float(d["high_water_mark"])
-                init_eq = float(d["initial_equity"])
-                realized = float(d["realized_pnl_twd"])
-                deficit = float(d.get("deficit_liability_twd", 0.0))
-                positions = d["positions"]
-                if not isinstance(positions, dict):
-                    raise ValueError("positions must be a dict")
-                account_scalars = {
-                    "cash": cash,
-                    "high_water_mark": hwm,
-                    "initial_equity": init_eq,
-                    "realized_pnl_twd": realized,
-                    "deficit_liability_twd": deficit,
-                }
-                if any(not math.isfinite(value) for value in account_scalars.values()):
-                    raise ValueError("account scalars must be finite")
-                if deficit < 0:
-                    raise ValueError("deficit_liability_twd cannot be negative")
-                for sym, p in positions.items():
-                    shares = int(p["shares"])
-                    avg_cost = float(p["avg_cost"])
-                    last_price = float(p.get("last_price", avg_cost))
-                    margin_deposit = float(p.get("margin_deposit", 0.0))
-                    if shares < 0 or avg_cost < 0 or margin_deposit < 0:
-                        raise ValueError(f"invalid position for {sym}")
-                    if any(not math.isfinite(value) for value in (avg_cost, last_price, margin_deposit)):
-                        raise ValueError(f"non-finite position value for {sym}")
-                    if p.get("side", "LONG") not in ("LONG", "SHORT"):
-                        raise ValueError(f"invalid position side for {sym}")
-                if cash < 0 or init_eq <= 0 or hwm <= 0:
-                    raise ValueError("invalid account scalars")
-            except (KeyError, TypeError, json.JSONDecodeError) as e:
-                raise ValueError(f"paper ledger corrupt: {path}: {e}") from e
-            self.cash = cash
-            self.high_water_mark = hwm
-            self.initial_equity = init_eq
-            self.realized_pnl_twd = realized
-            self.deficit_liability_twd = deficit
-            self.positions = positions
-            self._log_audit_event(
-                event_type="STATE_RESET",
-                order_id="LEDGER-LOAD",
-                symbol="ACCOUNT",
-                action="LOAD_STATE",
-                quantity=len(positions),
-                price=0.0,
-                reason=f"Loaded persisted paper ledger from {os.path.basename(path)}",
+                state = paper_ledger.decode(content, self.market_spec.code)
+                self._check_valuation(state)
+            except (ValueError, TypeError, OverflowError, RecursionError) as exc:
+                raise ValueError(f"paper ledger corrupt: {target.name}: {exc}") from exc
+
+            session = uuid.uuid4().hex
+            self.audit_journal.append(
+                event_type="STATE_RESET", order_id="LEDGER-LOAD", symbol="ACCOUNT", action="LOAD_STATE",
+                quantity=len(state["positions"]), price=0.0, cash_after=state["cash"],
+                realized_pnl_after=state["realized_pnl_twd"], deficit_after=state["deficit_liability_twd"],
+                reason=f"Loaded persisted paper ledger from {target.name}",
             )
+            self.cash = state["cash"]
+            self.high_water_mark = state["high_water_mark"]
+            self.initial_equity = state["initial_equity"]
+            self.realized_pnl_twd = state["realized_pnl_twd"]
+            self.deficit_liability_twd = state["deficit_liability_twd"]
+            self.positions = state["positions"]
+            self._ledger_source = (target, content)
+            self.paper_session = session
+            self.orders.clear()
+            self._ticket_receipts.clear()
+            self._request_keys.clear()
             return True
 
     @staticmethod

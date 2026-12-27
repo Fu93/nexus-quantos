@@ -11,10 +11,10 @@ import json
 import logging
 import os
 import re
-import tempfile
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+
+from core.atomic_storage import atomic_write as _atomic, exclusive_lock
 
 SOURCE = "latest_cards.json"
 ENRICHED = "latest_enriched_cards.json"
@@ -24,36 +24,9 @@ MANIFEST = "decision_snapshot.json"
 logger = logging.getLogger("twquant.api.cards")
 
 
-@contextmanager
-def _writer(directory):
+def _writer(directory: os.PathLike):
     """Serialize only the short read-modify-write step, never chart generation."""
-    directory.mkdir(parents=True, exist_ok=True)
-    with (directory / ".cards.lock").open("a+b") as handle:
-        if os.name == "nt":
-            import msvcrt
-            if handle.tell() == 0:
-                handle.write(b"0")
-                handle.flush()
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        yield  # Closing the descriptor releases the lock, including on exceptions.
-
-
-def _atomic(path: Path, content: bytes):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    stream = tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False)
-    name = Path(stream.name)
-    try:
-        with stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(name, path)
-    finally:
-        name.unlink(missing_ok=True)
+    return exclusive_lock(Path(directory) / ".cards.lock")
 
 
 def _encode(data) -> bytes:

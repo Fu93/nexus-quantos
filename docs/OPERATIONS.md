@@ -89,6 +89,14 @@ Copy `.env.example` to `.env`. Key runtime controls:
 
 ## 5. Scheduled paper account and backups
 
+### Restore a simulated rebalance account
+
+The Omni rebalance cycle uses `data/paper_omni_ledger.json` for settled balances and holdings. The interactive terminal and the strategy ledger below each have their own account. Do not exchange their files.
+
+- Load before saving to an existing path. Saving a version 1 Taiwan account upgrades it to version 2 with a market identifier, a revision and a timestamp in Taipei. Keep your original backup. The loader checks actual marks, share and lot counts, contract units, collateral and finite totals. A missing mark needs reconciliation from the original account history.
+- Settle or cancel working orders before a checkpoint. A successful restore starts a new terminal session and clears in-memory orders and retry keys. An invalid file leaves the running account alone.
+- Two writers cannot commit over the same revision. On `PAPER_LEDGER_CONFLICT`, keep the existing file, check the latest cash and holdings, and recalculate the plan before the next run. The lock file next to the ledger can remain between runs. Use local storage with file locking and atomic rename support.
+
 ### Open and check a Taiwan equity ledger
 
 The scheduled account lives in `strategy.db`. Set `QUANTOS_STRATEGY_DB_PATH` to a new file for a separate experiment. Its capital and positions are independent of the web demo and the interactive paper ticket. These commands operate locally without any brokerage credentials.
