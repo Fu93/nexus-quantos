@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
 
 from .config import STRATEGY_VERSION, PARAMS_VERSION, get_settings, FEATURE_FLAGS
-from .universe.filters import get_liquid_universe, detect_market_regime, filter_by_turnover_value
+from .universe.filters import MIN_AVG_TURNOVER_20D, average_turnover, detect_market_regime, get_liquid_universe
 from .scoring.signal import generate_signal
 from .risk.portfolio_risk import check_industry_concentration
 from .risk.position_sizing import calc_portfolio_risk_budget_sizing
@@ -482,7 +482,8 @@ def scan_market(
             continue
 
         # 短線日均成交額過濾
-        if not filter_by_turnover_value(df_price, min_avg_turnover=5_000_000.0):
+        turnover, turnover_basis = average_turnover(df_price)
+        if turnover is None or turnover < MIN_AVG_TURNOVER_20D:
             continue
 
         # 產業黑名單過濾：排除波動無效且勝率極低的四大產業以提升多空選股 Edge
@@ -533,6 +534,8 @@ def scan_market(
             "stock_name": stock_name,
             "ind": ind,
             "df_price": df_price,
+            "avg_turnover": turnover,
+            "turnover_basis": turnover_basis,
             "base_fund_score": base_fund_score,
             "fund_score": financial,
             "score_basis": score_basis,
@@ -757,14 +760,18 @@ def scan_market(
         # 將 supertrend_dir / ml_enhanced / entry_price 提升至 top-level，
         # 確保 persist_short_signals 落盤時成為 CSV 欄位，供儀表板顯示真實技術細節
         effective = _finite_float_or_none(sig.get("conf_effective", conf))
-        if effective is None:
+        close = _finite_float_or_none(df_price.iloc[-1].get("close"))
+        if effective is None or close is None or close <= 0:
             continue
+        sig["close"] = close
         results.append({
             "stock_id": sid,
             "stock_name": stock_name,
             "industry": ind,
             "fund_score": sig["fund_score"],
             "score_basis": sig["score_basis"],
+            "avg_turnover": cand["avg_turnover"],
+            "turnover_basis": cand["turnover_basis"],
             "score": score,
             "confidence": conf,
             "confidence_effective": effective,
@@ -776,7 +783,7 @@ def scan_market(
             "supertrend_dir": sig.get("supertrend_dir"),
             "ml_enhanced": bool(sig.get("ml_enhanced", False)),
             "valuation_position": sig.get("valuation_position"),
-            "entry_price": float(df_price.iloc[-1].get("close", 0) or 0),
+            "entry_price": close,
             "reasons": sig.get("fund_reasons", fund_reasons),
             "as_of_date": as_of_date,
             "signal_details": sig,

@@ -13,7 +13,8 @@
 
 import importlib.util
 import os
-from datetime import datetime
+import math
+from numbers import Real
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -24,16 +25,14 @@ _PICKS_TMPL = "daily_top_picks_{date_str}.csv"
 
 
 def _date_str(date_str: Optional[str] = None) -> str:
-    """回傳日期字串（格式 YYYYMMDD）。
+    """Use a complete local trading date, never a path fragment or a timestamp."""
+    from core.market_time import market_today, parse_as_of_date
 
-    優先序：顯式參數 > 環境變數 STRATEGY_AS_OF_DATE（歷史補跑用）> 今天。
-    """
-    if date_str:
-        return date_str
-    env = os.environ.get("STRATEGY_AS_OF_DATE", "").strip()
-    if env:
-        return env.replace("-", "")
-    return datetime.now().strftime("%Y%m%d")
+    if date_str is None:
+        date_str = os.environ.get("STRATEGY_AS_OF_DATE", "").strip() or market_today().isoformat()
+    if isinstance(date_str, str) and len(date_str) == 8 and date_str.isascii() and date_str.isdigit():
+        date_str = f"{date_str[:4]}-{date_str[4:6]}-{date_str[6:]}"
+    return parse_as_of_date(date_str).strftime("%Y%m%d")
 
 
 def _signals_path(date_str: Optional[str] = None) -> Path:
@@ -44,58 +43,73 @@ def _picks_path(date_str: Optional[str] = None) -> Path:
     return DAILY_SCAN_DIR / _PICKS_TMPL.format(date_str=_date_str(date_str))
 
 
+_FIELDS = (
+    "stock_id", "stock_name", "industry", "as_of_date", "short", "mid", "long", "direction",
+    "entry_price", "avg_turnover", "turnover_basis", "confidence_effective", "confidence",
+    "fund_score", "score", "score_basis", "tech_score", "tech_reason", "supertrend_dir",
+    "ml_enhanced", "valuation_position", "xgb_confidence", "lorentzian_pred", "lz_boost",
+)
+
+
+def _number(value):
+    if isinstance(value, bool) or not isinstance(value, Real):
+        return None
+    try:
+        v = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return v if math.isfinite(v) else None
+
+
 def persist_short_signals(results, date_str: Optional[str] = None, min_turnover: float = 5_000_000.0) -> Optional[Path]:
-    """將掃描結果中的短線訊號（short != 0）過濾成交量流動性後落盤為 CSV。
+    """Publish a completed short-horizon screen using its original turnover measurement.
 
-    Args:
-        results: scan_market() 回傳的訊號 dict 清單。
-        date_str: 日期字串 YYYYMMDD，預設今天。
-        min_turnover: 最低日均成交金額（預設 500 萬台幣）
-
-    Returns:
-        成功寫入回傳檔案路徑；無短線訊號或輸入非法回傳 None。
+    No data or a broken/misdated scan cannot replace a good snapshot. A valid
+    screen with no short-horizon candidates publishes the header alone, so
+    yesterday's trades are never mistaken for today's.
     """
     import pandas as pd
+    from core.atomic_storage import atomic_write
+    from taiwan_strategy.contracts import entry_intent
 
-    if not isinstance(results, list):
+    ds = _date_str(date_str)
+    session = f"{ds[:4]}-{ds[4:6]}-{ds[6:]}"
+    threshold = _number(min_turnover)
+    if threshold is None or threshold < 0:
+        raise ValueError("Invalid turnover threshold")
+    if not isinstance(results, list) or not results:
         return None
 
-    short_sigs = []
-    for s in results:
-        if isinstance(s, dict) and s.get("short", 0) != 0:
-            # 檢查日均成交金額門檻
-            avg_turnover = s.get("avg_turnover")
-            if avg_turnover is None:
-                avg_volume = s.get("avg_volume_20d")
-                close = s.get("close")
-                avg_turnover = avg_volume * close if avg_volume is not None and close is not None else None
-            if avg_turnover is not None and avg_turnover >= min_turnover:
-                short_sigs.append(s)
+    seen = set()
+    rows = []
+    for signal in results:
+        if not isinstance(signal, dict) or signal.get("as_of_date", session) != session:
+            return None
+        code = signal.get("stock_id")
+        if not isinstance(code, str) or not code.isascii() or not code.isalnum() or code in seen:
+            return None
+        seen.add(code)
+        short = _number(signal.get("short"))
+        if short == 0:
+            continue
+        if short not in (-1, 1) or entry_intent(signal) is None:
+            return None
+        amount = _number(signal.get("avg_turnover"))
+        if amount is None or amount < 0:
+            return None
+        if amount < threshold:
+            continue
+        row = {field: signal.get(field) for field in _FIELDS}
+        row.update(as_of_date=session, direction="LONG" if short > 0 else "SHORT")
+        rows.append(row)
 
-    if not short_sigs:
-        return None
-
-    df = pd.DataFrame(short_sigs)
-    # 確保必要欄位存在（缺少時以空值補齊）
-    for col in ("stock_id", "confidence_effective", "confidence", "short", "mid", "long",
-                "tech_reason", "supertrend_dir", "ml_enhanced", "valuation_position", "entry_price",
-                "tech_score"):
-        if col not in df.columns:
-            df[col] = "" if col == "stock_id" else 0
-
-    # 移除非純量欄位（dict/list），避免寫入 CSV 後變成醜陋的字串表示
-    for col in ("signal_details", "reasons"):
-        if col in df.columns:
-            df = df.drop(columns=[col])
-
-    if "confidence_effective" in df.columns:
-        df = df.sort_values("confidence_effective", ascending=False)
-
-    DAILY_SCAN_DIR.mkdir(parents=True, exist_ok=True)
-    path = _signals_path(date_str)
-    df.to_csv(path, index=False, encoding="utf-8-sig")
+    df = pd.DataFrame(rows, columns=_FIELDS)
+    if not df.empty:
+        df["confidence_effective"] = df["confidence_effective"].map(_number)
+        df = df.sort_values("confidence_effective", ascending=False, kind="stable")
+    path = _signals_path(ds)
+    atomic_write(path, df.to_csv(index=False, lineterminator="\n").encode("utf-8-sig"))
     return path
-
 
 
 def _load_fundamental_filter_module():

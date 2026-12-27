@@ -201,11 +201,11 @@ def _load_latest_short_signals():
 
     try:
         import pandas as pd
-        df = pd.read_csv(latest, encoding="utf-8-sig")
+        df = pd.read_csv(latest, encoding="utf-8-sig", dtype={"stock_id": "string"})
     except Exception:
         try:
             import pandas as pd
-            df = pd.read_csv(latest, encoding="utf-8")
+            df = pd.read_csv(latest, encoding="utf-8", dtype={"stock_id": "string"})
         except Exception as exc:
             # 回傳 None 代表「快取不可用」→ 端點改跑即時掃描，但失敗原因必須跟著回應走。
             _SIGNAL_CACHE_STATE["status"] = "SCAN_CSV_READ_ERROR"
@@ -229,7 +229,7 @@ def _load_latest_short_signals():
     signals = []
     for _, r in df.iterrows():
         short_raw = _finite_float_or_none(r.get("short"))
-        short_val = int(short_raw) if short_raw is not None else None
+        short_val = int(short_raw) if short_raw in (-1, 0, 1) else None
         mid_raw = _finite_float_or_none(r.get("mid"))
         long_raw = _finite_float_or_none(r.get("long"))
         dir_raw = _clean_str_or_empty(r.get("direction")).upper()
@@ -256,6 +256,11 @@ def _load_latest_short_signals():
         ml_enhanced = bool(ml_raw) if ml_raw in (0, 1) else None
         signals.append({
             "stock_id": _clean_str_or_empty(r.get("stock_id")),
+            "stock_name": _clean_str_or_empty(r.get("stock_name")) or None,
+            "as_of_date": scan_date_iso,
+            "avg_turnover": _finite_float_or_none(r.get("avg_turnover")),
+            "turnover_basis": _clean_str_or_empty(r.get("turnover_basis")) or None,
+            "score_basis": _clean_str_or_empty(r.get("score_basis")) or None,
             "fund_score": fund_score,
             "score": _finite_float_or_none(r.get("score")),
             "confidence": conf_val,

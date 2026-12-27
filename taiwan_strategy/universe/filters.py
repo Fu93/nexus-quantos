@@ -171,31 +171,57 @@ def get_liquid_universe(
 MIN_AVG_TURNOVER_20D = 5_000_000.0  # 20日日均成交金額下限（500萬台幣）
 
 
+def average_turnover(
+    price_data: pd.DataFrame,
+    window: int = LIQUIDITY_WINDOW_DAYS,
+) -> Tuple[Optional[float], Optional[str]]:
+    """Mean of complete daily amounts, or a clearly labelled daily price proxy.
+
+    A provider may include an entirely empty Trading_money column. Never
+    combine a partial amount series with a different measurement basis.
+    """
+    if type(window) is not int or window < 1 or price_data is None or len(price_data) < window:
+        return None, None
+    df = price_data.tail(window)
+    if "date" in df:
+        days = pd.to_datetime(df["date"], errors="coerce").dt.normalize()
+        if days.isna().any() or not days.is_monotonic_increasing or days.duplicated().any():
+            return None, None
+
+    def series(field, *, positive=False):
+        if field not in df or any(isinstance(x, (bool, np.bool_)) for x in df[field]):
+            return None
+        values = pd.to_numeric(df[field], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+        if not np.isfinite(values).all() or (values < 0).any() or (positive and (values == 0).any()):
+            return None
+        return values
+
+    with np.errstate(over="ignore", invalid="ignore"):
+        if "Trading_money" in df and df["Trading_money"].notna().any():
+            amounts = series("Trading_money")
+            basis = "REPORTED_TURNOVER"
+        else:
+            close = series("close", positive=True)
+            volume = series("volume" if "volume" in df else "Trading_Volume")
+            if close is None or volume is None:
+                return None, None
+            amounts = close * volume
+            basis = "CLOSE_TIMES_SHARES"
+        if amounts is not None:
+            mean = float(amounts.mean())
+            if np.isfinite(mean):
+                return mean, basis
+    return None, None
+
+
 def filter_by_turnover_value(
     price_data: pd.DataFrame,
     min_avg_turnover: float = MIN_AVG_TURNOVER_20D,
-    window: int = 20,
+    window: int = LIQUIDITY_WINDOW_DAYS,
 ) -> bool:
-    """
-    檢查單檔股票是否通過日均成交金額過濾（價格 * 成交量），避免滑價過大與流動性死水。
-
-    Args:
-        price_data: 價格 DataFrame，需有 close, volume 或 Value 欄位
-        min_avg_turnover: 日均成交金額下限（新台幣）
-        window: 計算窗口（天）
-    """
-    if price_data is None or len(price_data) < window:
-        return False
-
-    df = price_data.tail(window)
-    if "Trading_money" in df.columns:
-        turnover = df["Trading_money"].mean()
-    elif "close" in df.columns and "volume" in df.columns:
-        turnover = (df["close"] * df["volume"]).mean()
-    else:
-        return False
-
-    return bool(turnover >= min_avg_turnover)
+    """Require a complete window at the requested TWD threshold."""
+    amount, _ = average_turnover(price_data, window)
+    return bool(amount is not None and amount >= min_avg_turnover)
 
 
 def detect_market_regime(
