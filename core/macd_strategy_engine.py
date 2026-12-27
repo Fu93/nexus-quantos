@@ -1117,15 +1117,15 @@ class MACDStrategyEngine:
         active_status = "FLAT"
         cand_strats: List[str] = []
         cand_age = 0
-        candidate_date = None
+        key_index: Optional[int] = None
         for b in range(49, n):
             if active_status == "LONG":
                 active_status = "FLAT"
-            if active_status == "SIGNAL_PENDING":
-                cand_age += 1
-                if closes[b] < cand_key_low:
+            if active_status == "SIGNAL_PENDING" and key_index is not None:
+                cand_age = b - key_index
+                if closes[b] < lows[key_index]:
                     active_status = "FLAT"
-                elif closes[b] > cand_key_high:
+                elif closes[b] > highs[key_index]:
                     mean = vol_ma20[b]
                     active_status = ("LONG" if mean is not None and mean > 0
                                      and volumes[b] >= 1.2 * mean else "FLAT")
@@ -1142,18 +1142,15 @@ class MACDStrategyEngine:
             cand_stop_price = round(lows[b] - b_atr, 2)
             if not 0 < cand_stop_price < lows[b]:
                 continue
-            cand_key_atr = b_atr
+            key_index = b
             cand_strats = matches
-            cand_key_high = highs[b]
-            cand_key_low = lows[b]
             active_status = "SIGNAL_PENDING"
-            candidate_date = dates[b]
             cand_age = 0
 
-        if active_status in ("SIGNAL_PENDING", "LONG"):
-            key_high = cand_key_high
-            key_low = cand_key_low
-            stop_price = cand_stop_price
+        if active_status in ("SIGNAL_PENDING", "LONG") and key_index is not None:
+            key_high = highs[key_index]
+            key_low = lows[key_index]
+            stop_price = round(key_low - atr[key_index], 2)
             matched_strategies = cand_strats
             age = cand_age
         else:
@@ -1179,7 +1176,7 @@ class MACDStrategyEngine:
         return {
             "symbol_status": active_status,
             "as_of_date": dates[curr_i],
-            "key_date": candidate_date if matched_strategies else None,
+            "key_date": dates[key_index] if matched_strategies else None,
             "volume_ratio": volumes[curr_i] / vol_ma20[curr_i] if vol_ma20[curr_i] else None,
             "active_strategies": matched_strategies,
             "key_high": round(key_high, 2),
@@ -1187,7 +1184,7 @@ class MACDStrategyEngine:
             "entry_trigger": entry_trigger,
             "stop_price": stop_price,
             "atr": round(curr_atr, 2),
-            "key_atr": round(cand_key_atr, 2) if matched_strategies else None,
+            "key_atr": round(atr[key_index], 2) if matched_strategies else None,
             "current_close": round(closes[curr_i], 2),
             "age": age,
             "max_age": 5,
