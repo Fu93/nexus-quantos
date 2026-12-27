@@ -28,6 +28,25 @@ In a regular workspace the TWSE Market Information System (MIS) quote has its ow
 
 If the index feed fails, the overview can show a dated TAIEX close. A market regime inferred from the 0050 ETF is labelled separately. The ETF price cannot supply index points. Missing quotes, percentages and exposure limits are left blank. The demo keeps the bundled closing observations and does not call MIS.
 
+### Load chart history
+
+For a first run with public data, use a regular workspace with network access. Run the import commands before starting the server. Open [the 2330 chart](http://127.0.0.1:8501/terminal?symbol=2330&lang=en) and compare the date and price with the command output.
+
+```bash
+quantos sync --type history --codes 2330,0050
+quantos sync --type index --months 3
+quantos serve
+```
+
+Use `--date 2026-12-24` for a specific completed trading day. The default is the latest eligible session after 14:00 Taipei time. The date limits the import, leaving any newer cached sessions in place. To inspect a historical cutoff in isolation, use a separate clean workspace.
+
+- `history` takes one or more NT dollar securities. Listed stocks use TWSE [STOCK_DAY](https://www.twse.com.tw/zh/trading/historical/stock-day.html) by month. For OTC stocks, batch codes in one call, for example `quantos sync --type history --codes 6488,8299 --months 2`. The [TPEx monthly report](https://www.tpex.org.tw/zh-tw/mainboard/trading/info/stock-pricing.html) rounds to lots. QuantOS reads one daily report per session and checks the share and trade totals. Allow several minutes. The counter shows public report requests, including the current request.
+- `--months` includes the target month through the selected date. Stocks default to 3 months and accept 1–14. The index defaults to 14 months and accepts 1–60. Charts require 20 traded bars. A halt, a recent listing or a change of venue can leave an incomplete window. Try a shorter period that starts after the change.
+- Prices are raw and volume is in shares. Review corporate actions before computing returns. A missing report, an unverified currency or a calendar gap stops publication. The importer preserves other verified sessions and refuses to mix adjusted or provider volumes with exchange records. Use a separate workspace if you already have a different series. Publication is atomic per file. A disk error identifies the symbols written so far.
+- `quantos sync --type quote` imports a single market session and extends compatible caches. A single report can supply a closing observation. It cannot initialize a verified price history, authorize a simulated fill or establish a scan result by itself.
+
+If the server is already running, choose **Reload chart** after the import. Cached histories may take up to a minute to refresh. The demo remains isolated. Neither offline nor demo mode downloads reports.
+
 ### Test a wheel from a clean source checkout
 
 Run the npm build first if the wheel should include the Command Center. Build in a fresh checkout to avoid stale files under `build/`. The commands below assume Bash, Python 3.12 or 3.13 and an empty `dist/`. The client is a new virtual environment.

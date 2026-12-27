@@ -568,6 +568,33 @@ def cmd_darkhorse(args):
 
 def cmd_sync(args):
     """全市場數據官方 Bulk 自動補檔 (MI_INDEX / T86 / 月營收)"""
+    months = getattr(args, "months", None)
+    if months is not None and args.type not in ("history", "index"):
+        print("--months 只適用於個股 history 和加權指數 index。", file=sys.stderr)
+        raise SystemExit(2)
+    if args.type == "history":
+        from core.stock_history import update
+
+        if not args.codes or args.limit is not None:
+            print("請指定 --codes，例如 quantos sync --type history --codes 2330,6488。無須 --limit。", file=sys.stderr)
+            raise SystemExit(2)
+
+        def progress(i, count, label):
+            print(f"  [{i}/{count}] {label}", flush=True)
+
+        try:
+            results = update(args.codes, args.date, months=3 if months is None else months, progress=progress)
+        except (OSError, ValueError) as exc:
+            print(f"個股日線未全部更新。{exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        for record in results:
+            print(f"{record['symbol']} · {record['start']} 至 {record['end']} · {record['sessions']} 日"
+                  f" · 末日收盤 NT${record['last_close']:,.2f} · {record['last_shares']:,} 股"
+                  f" · 本機共 {record['total']} 日，截至 {record['latest']}")
+        print("台幣原始成交價，未還原除權息與分割。跨公司行動日期時，請先核對價格基準。")
+        if any(record["total"] < 20 for record in results):
+            print("不足 20 個成交日的標的尚無法繪製日線，請增加 --months。")
+        return
     if args.type == "adr":
         from core.macro_arbitrage import MacroArbitrageEngine
         from core.macro_data_fetcher import MacroDataFetcher
@@ -671,7 +698,7 @@ def cmd_sync(args):
             _fail(f"  [失敗] 無法完成兩市場行情核對與寫入。{exc}")
     if args.type == "index":
         try:
-            index = syncer.sync_index_history(args.date)
+            index = syncer.sync_index_history(args.date, months=14 if months is None else months)
             print(f"  [OK] 加權指數 {index['start']} 至 {index['end']}，完成 {index['sessions']} 日四價與全市場成交股數核對。")
         except Exception as exc:
             _fail(f"  [失敗] 加權指數資料未更新。{exc}")
@@ -1786,9 +1813,10 @@ def main():
     create.add_argument("--cash", type=float, required=True, help="新台幣模擬本金")
     # sync
     p_sync = subparsers.add_parser("sync", help="匯入台灣公開市場資料，或單獨取用 TX、TXO、可轉債、TSM 和匯率日線")
-    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
+    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "history", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
     p_sync.add_argument("--date", type=str, help="指定補檔日期 (YYYY-MM-DD)")
     p_sync.add_argument("--codes", type=str, help="指定補檔股票代碼 (逗號分隔)")
+    p_sync.add_argument("--months", type=int, help="個股 history 為 1 至 14 個月（預設 3），指數 index 為 1 至 60 個月（預設 14）。含指定日期當月。")
     p_sync.add_argument("--limit", type=int, default=None, help="指定股利補檔數量上限")
 
     # watch

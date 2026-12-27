@@ -8,13 +8,11 @@ from __future__ import annotations
 
 import argparse
 import csv
-from datetime import date
 from decimal import Decimal
 import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -22,12 +20,11 @@ import tempfile
 import time
 from urllib.request import Request, urlopen
 
+from core.stock_history import STOCK_DAY as URL, parse_month
 from scripts import seed_demo_snapshot as demo
 from scripts.demo_runtime import demo_environment, offline_only, stage_runtime
 
-FIELDS = "日期 成交股數 成交金額 開盤價 最高價 最低價 收盤價 漲跌價差 成交筆數 註記".split()
 KEYS = ("open", "high", "low", "close")
-URL = "https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY"
 HALF_CENT = Decimal(".005")
 # A reference outcome for each version keeps both increases and decreases visible.
 EXPECTED = {
@@ -49,34 +46,6 @@ def archive():
     if len(series) != 12 or sum(map(len, series.values())) != 2894:
         raise ValueError("The archived symbol or observation count has changed.")
     return series
-
-
-def parse_month(doc, symbol, month):
-    """Require dated individual security reports with whole share volume."""
-    year, m = int(month[:4]) - 1911, int(month[4:])
-    if (not isinstance(doc, dict) or doc.get("stat") != "OK" or doc.get("date") != month + "01"
-            or not re.match(rf"^{year}年0?{m}月\s+{symbol}\s+", str(doc.get("title")))
-            or doc.get("fields") != FIELDS or not isinstance(doc.get("data"), list)
-            or not doc["data"] or doc.get("total") != len(doc["data"])):
-        raise ValueError(f"Invalid monthly report {symbol}/{month}")
-    values = {}
-    for fields in doc["data"]:
-        if not isinstance(fields, list) or len(fields) != len(FIELDS):
-            raise ValueError("Truncated stock history")
-        tag = fields[0]
-        if not re.fullmatch(rf"{year}/{m:02}/[0-9]{{2}}", str(tag)):
-            raise ValueError("Observation in a different month")
-        day = date(year + 1911, m, int(tag[-2:])).isoformat()
-        numbers = [str(fields[i]).strip() for i in (3, 4, 5, 6, 1)]
-        if any(not re.fullmatch(r"(?:[0-9]+|[1-9][0-9]{0,2}(?:,[0-9]{3})+)(?:\.[0-9]+)?", n)
-               for n in numbers):
-            raise ValueError(f"Invalid number for {symbol} on {day}")
-        o, h, low, c, v = [Decimal(n.replace(",", "")) for n in numbers]
-        if (not 0 < low <= min(o, c) <= max(o, c) <= h or v <= 0 or v != int(v)
-                or day in values):
-            raise ValueError(f"Invalid or duplicate bar for {symbol} on {day}")
-        values[day] = (o, h, low, c, int(v))
-    return values
 
 
 def reports(cache, series, fetch=False):

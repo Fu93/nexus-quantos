@@ -64,6 +64,8 @@ npm --prefix frontend/app run build
 
 `quantos demo` 會建立獨立暫存目錄和本金 1,000 萬元的模擬帳戶。按 Ctrl+C 正常關閉後，這次的模擬委託會清除。若要使用自己的工作目錄，請改用 `quantos serve`。[操作指南](docs/OPERATIONS.md)另有 Docker 啟動方式、加速重跑和資料路徑說明。
 
+**第一次使用自己的工作區**，可先執行 `quantos sync --type history --codes 2330,0050`，再執行 `quantos serve`。在[研究終端](http://127.0.0.1:8501/terminal?symbol=2330&lang=zh-TW)核對日期、收盤價和股數。[日線匯入說明](docs/OPERATIONS.md#load-chart-history)涵蓋上櫃股票、加權指數及歷史截止日。
+
 ## 如何解讀績效
 
 [![相同 120 個交易日的策略淨值與加權指數，底色標記連續空倉期間](docs/assets/replay_overview_zh.png)](docs/assets/replay_overview_zh.png)

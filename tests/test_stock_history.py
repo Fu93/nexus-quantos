@@ -1,0 +1,232 @@
+"""Completed, exchange-specific OHLCV without extrapolation or destructive splices."""
+from datetime import datetime, date
+import json
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+
+from core import exchange_quotes, market_data_sync as sync, stock_history as stocks
+from core.trading_calendar import get_trading_days
+
+END = "2026-12-02"
+
+
+def listed(code="2330", month="202612"):
+    last = "2026-12-04" if month == "202612" else "2026-11-30"
+    days = get_trading_days(last[:8] + "01", last)
+    year, m = int(month[:4]) - 1911, month[4:]
+    return {
+        "stat": "OK", "date": month + "01", "total": len(days),
+        "title": f"{year}年{m}月 {code} issuer 各日成交資訊",
+        "fields": stocks.FIELDS.copy(),
+        "data": [[f"{year}/{m}/{d.day:02}", "10,001", "1,003,050", "100", "102",
+                  "99", "101", "1", "21", ""] for d in days],
+    }
+
+
+def otc(day):
+    stamp = date.fromisoformat(day)
+    return {
+        "date": day.replace("-", ""), "stat": "ok",
+        "tables": [{
+            "title": "上櫃股票行情", "date": f"{stamp.year - 1911}/{stamp:%m/%d}",
+            "fields": exchange_quotes.TPEX_FIELDS.copy(), "totalCount": 2,
+            "totalTradingShares": "3,080,435", "totalTranscations": "5,832",
+            "data": [
+                ["6488", "環球晶", "524", "8", "538", "538", "516", "526", "3,079,434", "1,619,375,112", "5,831"],
+                ["8299", "群聯", "500", "5", "495", "501", "492", "498", "1,001", "498,498", "1"],
+            ],
+        }],
+    }
+
+
+@pytest.fixture
+def transport(tmp_path, monkeypatch):
+    from core import data_provider
+
+    calls = []
+    monkeypatch.delenv("QUANTOS_OFFLINE", raising=False)
+    monkeypatch.delenv("QUANTOS_FROZEN_DEMO", raising=False)
+    monkeypatch.setattr(exchange_quotes, "market_now", lambda: datetime(2026, 12, 24, 14))
+    monkeypatch.setattr(stocks.time, "sleep", lambda n: None)
+    for module in (sync, data_provider):
+        monkeypatch.setattr(module, "TW_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(data_provider.UnifiedDataProvider, "_expected_latest_bar_date", staticmethod(lambda: END))
+    monkeypatch.setattr("core.forming_bar_fix.settled_session", lambda: date.fromisoformat(END))
+
+    def fetch(url, *, tpex=False, timeout=None):
+        calls.append(url)
+        params = parse_qs(urlparse(url).query)
+        day = params["date"][0]
+        if tpex:
+            return otc(day.replace("/", "-"))
+        return listed(params["stockNo"][0], day[:6])
+
+    monkeypatch.setattr(sync, "_http_json", fetch)
+    return calls
+
+
+def test_single_download_per_otc_day_and_real_volume_precision(transport, tmp_path):
+    steps = []
+    rows = stocks.update("2330.tw, 6488.TWO,8299", END, months=1, progress=lambda *args: steps.append(args))
+    assert [r["symbol"] for r in rows] == ["2330.TW", "6488.TWO", "8299.TWO"]
+    assert [r["last_shares"] for r in rows] == [10001, 3079434, 1001]
+    assert [r["last_close"] for r in rows] == [101, 524, 500]
+    assert all(r["end"] == END and r["sessions"] == 2 for r in rows)
+    assert len(transport) == 3 and steps[-1][:2] == (3, 3)
+    assert sum("dailyQuotes" in url for url in transport) == 2
+    assert sum("STOCK_DAY" in url for url in transport) == 1
+    obj = json.loads((tmp_path / "6488_TWO.json").read_bytes())
+    assert obj["sym"] == "6488.TWO" and obj["v"] == [3079434, 3079434]
+    assert obj["volume_unit"] == "shares" and obj["volume_basis"] == "exchange"
+
+
+def test_historical_date_does_not_depend_on_a_later_price():
+    report = listed()
+    report["data"][-1][3] = "--"
+    bars = stocks.parse_month(report, "2330", "202612", through=END)
+    assert list(bars) == ["2026-12-01", END]
+
+
+def test_preserve_both_ends_when_backfilling_and_read_real_cache(transport, tmp_path, monkeypatch):
+    from core.data_provider import UnifiedDataProvider
+    from core.chart_data_service import ChartDataService
+
+    stocks.update("2330", END, months=1)
+    r = stocks.update("2330", "2026-11-30", months=1)[0]
+    assert r["latest"] == END and r["end"] == "2026-11-30" and r["total"] == 23
+    assert r["start"] == "2026-11-02"
+    assert stocks.update("2330", END, months=2)[0]["total"] == r["total"]
+    monkeypatch.setenv("QUANTOS_OFFLINE", "1")
+    monkeypatch.setattr("core.lakehouse_manager.LakehouseManager.get_instance",
+                        lambda: SimpleNamespace(is_healthy=lambda: False))
+    kline = UnifiedDataProvider.get_kline("2330.TW")
+    assert (kline.latest_close, kline.latest_date, kline.board) == (101, END, ".TW")
+    result = ChartDataService.from_kline("2330", kline, days=180)
+    assert len(result["daily"]["candles"]) == 23
+    assert result["daily"]["candles"][-1]["volume"] == 10001
+    assert result["trade_plan"] is None
+
+
+@pytest.mark.parametrize("bad", [
+    None, "2330,", "2330,2330.tw", "TWII", "2330.TWO", "6488.TW", "0000", "X:2330",
+    "../2330", "２３３０", "00687C", "00625K", "2330?stockNo=2603", "2330, 0050, 0050.tw",
+])
+def test_refuse_ambiguous_venues_currency_or_identity_before_download(bad, transport):
+    with pytest.raises(ValueError):
+        stocks.update(bad, END)
+    assert not transport
+
+
+@pytest.mark.parametrize("months", [True, 0, 1.5, 15])
+def test_no_unbounded_duration(transport, months):
+    with pytest.raises(ValueError):
+        stocks.update("2330", months=months)
+    assert not transport
+
+
+@pytest.mark.parametrize("date_key", ["2026-12-25", "2026-12-28", "2026-12-06", "2026-02-30"])
+def test_invalid_cutoff_never_opens_transport(transport, date_key):
+    with pytest.raises(ValueError):
+        stocks.update("2330", date_key)
+    assert not transport
+
+
+@pytest.mark.parametrize("mode", ["QUANTOS_OFFLINE", "QUANTOS_FROZEN_DEMO"])
+def test_honor_offline_even_when_request_is_explicit(mode, transport, monkeypatch):
+    monkeypatch.setenv(mode, "1")
+    with pytest.raises(ValueError, match="離線"):
+        stocks.update("2330", END)
+    assert not transport
+
+
+@pytest.mark.parametrize("defect", ["missing", "trade", "share", "unit", "identity", "order", "no_response"])
+def test_reject_one_bad_observation_before_writing_any_symbol(defect, transport, monkeypatch, tmp_path):
+    original = sync._http_json
+
+    def broken(url, **kw):
+        doc = original(url, **kw)
+        if "0050" in url:
+            if defect == "missing":
+                doc["data"].pop(1)
+                doc["total"] -= 1
+            elif defect == "trade":
+                doc["data"][0][8] = "10,002"
+            elif defect == "share":
+                doc["data"][0][1] = "1.5"
+            elif defect == "unit":
+                doc["fields"][1] = "成交張數"
+            elif defect == "identity":
+                doc["title"] = "115年12月 00500 wrong"
+            elif defect == "order":
+                doc["data"].reverse()
+            else:
+                return None
+        return doc
+
+    monkeypatch.setattr(sync, "_http_json", broken)
+    with pytest.raises(ValueError):
+        stocks.update("2330,0050", END, months=1)
+    assert not list(tmp_path.glob("*.json"))
+
+
+@pytest.mark.parametrize("issue", ["missing", "total", "lot", "day"])
+def test_refuse_unverifiable_otc_series(issue, transport, monkeypatch, tmp_path):
+    doc = otc(END)
+    table = doc["tables"][0]
+    if issue == "missing":
+        table["data"][0][0] = "8155"
+    elif issue == "total":
+        table["totalTradingShares"] = "3,080,000"
+    elif issue == "lot":
+        table["fields"][8] = "成交張數"
+    else:
+        doc["date"] = "20261201"
+    monkeypatch.setattr(sync, "_http_json", lambda *a, **kw: doc)
+    with pytest.raises(ValueError):
+        stocks.update("6488", END, months=1)
+    assert not list(tmp_path.glob("*.json"))
+
+
+@pytest.mark.parametrize("delta", [
+    dict(board=".TWO"), dict(sym="2603.TW"), dict(price_basis="adjusted"), dict(volume_basis="provider"),
+    dict(volume_unit="lots"), dict(adj_factor=2), dict(dates=["2026-12-01"] * 2),
+    dict(split={}), dict(o=[]), dict(extra=[1, 2]), dict(n=0),
+])
+def test_never_overwrite_unverified_files(delta, transport, tmp_path):
+    stocks.update("2330", END, months=1)
+    path = tmp_path / "2330_TW.json"
+    bad = json.dumps({**json.loads(path.read_bytes()), **delta})
+    path.write_text(bad)
+    with pytest.raises(ValueError):
+        stocks.update("2330", END, months=2)
+    assert path.read_text() == bad and len(transport) == 1
+
+
+def test_no_gap_link_or_hidden_partial_write(transport, monkeypatch, tmp_path):
+    path = tmp_path / "2330_TW.json"
+    stocks.update("2330", "2026-11-26", months=1)
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="連續"):
+        stocks.update("2330", END, months=1)
+    assert path.read_bytes() == before
+    (tmp_path / "0050_TW.json").symlink_to(path)
+    with pytest.raises(ValueError, match="符號連結"):
+        stocks.update("0050", END, months=1)
+    monkeypatch.setattr(sync, "_atomic_write_json", lambda *a, **kw: False)
+    with pytest.raises(OSError, match="2330"):
+        stocks.update("2330", END, months=2)
+    assert path.read_bytes() == before
+
+
+def test_cli_reports_source_dates_and_insufficient_history(transport, capsys):
+    from main import cmd_sync
+
+    cmd_sync(SimpleNamespace(type="history", codes="6488.TWO", date=END, limit=None, months=1))
+    text = capsys.readouterr().out
+    assert "6488.TWO" in text and "3,079,434 股" in text and "不足 20" in text
+    with pytest.raises(SystemExit, match="2"):
+        cmd_sync(SimpleNamespace(type="history", codes="", date=END, limit=None, months=1))
+    with pytest.raises(SystemExit, match="2"):
+        cmd_sync(SimpleNamespace(type="quote", months=1))
