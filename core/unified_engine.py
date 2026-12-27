@@ -42,6 +42,7 @@ _INSTRUMENTED_STAGES = (
     "anchored_vwap",
     "market_microstructure",
     "advanced_indicators",
+    "atr",
     # 台股五大支柱
     "revenue_engine",
     "fscore_engine",
@@ -1186,10 +1187,14 @@ class UnifiedAssetEngine:
 
 
 
-        atr_val = adv.ATR(h, l, c, 14)[-1]
-        if type(atr_val) not in (int, float) or not math.isfinite(atr_val) or atr_val <= 0:
-            self._record_stage("atr", False, ValueError("無可用的 14 日 ATR"))
+        try:
+            atr_val = adv.ATR(h, l, c, 14)[-1]
+            if type(atr_val) not in (int, float) or not math.isfinite(atr_val) or atr_val <= 0:
+                raise ValueError("無可用的 14 日 ATR")
+        except (ArithmeticError, IndexError, TypeError, ValueError) as exc:
+            self._record_stage("atr", False, exc)
             return None
+        self._record_stage("atr", True)
         sl_basis = ""
         struct_candidates = []
         if top_fvg and top_fvg.get('bottom') and top_fvg['bottom'] < entry_low:

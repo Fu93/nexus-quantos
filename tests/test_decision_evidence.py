@@ -103,6 +103,7 @@ def test_frozen_cli_keeps_incomplete_cards_out_of_entries(isolated, capsys, symb
     assert raw["pillar_weights"]["chips"] == raw["pillar_weights"]["revenue"] == raw["pillar_weights"]["sector"] == 0
     assert sum(raw["pillar_weights"].values()) == pytest.approx(1)
     assert raw["lifecycle"]["state"] == "DATE_MISMATCH"
+    assert "atr" in raw["engine_health"]["succeeded_engines"]
     assert raw["engine_health"]["market_scope"]["applicable"] < raw["engine_health"]["total_engines"]
     for field in ("taifex_macro", "market_breadth", "margin_chip", "tdcc_profile"):
         if raw.get(field):
@@ -282,3 +283,14 @@ def test_incomplete_position_never_invites_a_trade_or_guesses_fair_value():
     assert result["entry_range_str"] == result["stop_loss_str"] == "未提供"
     assert "1200" not in result["val_insight"]
     assert not result["target1_px"] and not result["target2_px"]
+
+
+@pytest.mark.parametrize("values", [[], [0], [float("nan")], [None]])
+def test_atr_failure_is_reported_and_cannot_create_an_entry(isolated, monkeypatch, values):
+    import advanced_indicators
+
+    monkeypatch.setattr(advanced_indicators, "ATR", lambda *args, **kwargs: values)
+    subject = engine.UnifiedAssetEngine("2603.TW")
+    assert subject.analyze() is None
+    health = subject._health_snapshot()
+    assert "atr" in health["failed_engines"] and "atr" not in health["succeeded_engines"]
