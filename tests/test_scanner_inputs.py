@@ -97,6 +97,25 @@ for day in ['2026-05-07', '2026-05-12', '2026-06-05']:
     original = scan(day, codes)
     assert len(original) == 10 and '0050' in keys(original) and '2881' not in keys(original)
     assert keys(original) == keys(scan(day, codes[::-1])) == keys(scan(day, codes * 2))
+    if day == '2026-05-07':
+        assert {r['score'] for r in original} == {75, 80, 85}
+        for r in original:
+            assert r['fund_score'] is r['signal_details']['fund_score'] is None
+            assert r['score_basis'] == r['signal_details']['score_basis'] == 'MODEL_ONLY'
+            assert '無基本面評分' in r['reasons'][0]
+        with db_session('strategy.db') as db:
+            db.execute('CREATE TABLE factor_snapshots(stock_id, date, rev_ym, rev_yoy, eps_quarter, eps_q)')
+            db.executemany('INSERT INTO factor_snapshots VALUES (?,?,?,?,?,?)', [
+                ('2330', day, '2026-03', 22., '2026Q1', 15.),
+                ('2603', day, '2026-04', 50., '2026Q1', 19.),
+                ('1104', day, None, None, '2025Q4', 0.),
+            ])
+            db.commit()
+        rows = {r['stock_id']: r for r in scan(day, ['2330', '2603', '1104'])}
+        assert rows['2330']['fund_score'] == rows['2330']['signal_details']['fund_score'] == 83
+        assert rows['2330']['score_basis'] == 'REVENUE' and rows['2330']['score'] > 83
+        assert rows['2603']['fund_score'] is None and rows['2603']['score_basis'] == 'MODEL_ONLY'
+        assert rows['1104']['score_basis'] == 'EPS' and rows['1104']['fund_score'] == 75
 day = '2026-12-14'
 single = scan(day, ['2603', '2603'])
 assert keys(single) == ['2603'] and single[0]['entry_price'] == 251.5
@@ -107,3 +126,48 @@ assert not scan(day, ['2603'])
     subprocess.run([sys.executable, "-c", exercise], cwd=tmp_path,
                    env={**os.environ, **demo_environment(tmp_path), "QUANTOS_OFFLINE": "1"},
                    check=True, timeout=100)
+
+
+@pytest.mark.parametrize(("snapshot", "score", "basis"), [
+    (None, None, "MODEL_ONLY"),
+    ({"eps_ytd": 3.1, "pit_compliant": True}, None, "MODEL_ONLY"),
+    ({"eps_q": True, "rev_yoy": float("nan")}, None, "MODEL_ONLY"),
+    ({"eps_q": "inf", "rev_yoy": " "}, None, "MODEL_ONLY"),
+    ({"eps_q": 0.0}, 75, "EPS"),
+    ({"rev_yoy": 0, "eps_q": None}, 75, "REVENUE"),
+    ({"eps_q": -1.5, "rev_yoy": -20.}, 48, "REVENUE_AND_EPS"),
+    ({"eps_q": "3.5", "rev_yoy": 40}, 99, "REVENUE_AND_EPS"),
+])
+def test_reported_zero_differs_from_a_missing_report(snapshot, score, basis):
+    actual, source, reasons = facade._financial_component(snapshot)
+    assert (actual, source) == (score, basis)
+    assert bool(reasons) and ("無基本面評分" in reasons[0]) == (score is None)
+
+
+def test_changing_language_cannot_change_the_decision():
+    from taiwan_strategy.scoring.signal import generate_signal
+
+    frame = pd.DataFrame([{"close": 25., "low": 23., "high": 26., "atr": 1.}])
+
+    def evaluate(copy, missing=False):
+        row = generate_signal("2603", 75., [copy], frame, confidence_override=80.,
+                              missing_required_data=missing, mode="backtest")
+        assert row["fund_score"] is None
+        return row["score"], row["conf_effective"]
+
+    assert evaluate("缺少資料") == evaluate("尚未公告") == evaluate("Unavailable") == (75, 80)
+    assert evaluate("Unavailable", True) == (55, 55)
+    with pytest.raises(ValueError, match="missing_required_data"):
+        evaluate("Missing", "False")
+
+
+def test_signal_contract_requires_model_and_confidence_without_assigning_defaults(monkeypatch):
+    def row(**fields):
+        return {"stock_id": "2603", **fields}
+
+    model = row(score=75, fund_score=None, confidence_effective=68.)
+    dated = row(fund_score=80, confidence=70.)
+    cases = [model, dated, row(score=None, fund_score=80, confidence=70.), row(confidence=70),
+             row(score=99.), row(score=True, confidence=80), row(score=90, confidence=float("nan"))]
+    monkeypatch.setattr(facade, "scan_market", lambda **kw: cases)
+    assert facade.generate_signals(as_of_date="2026-05-07", offline=True) == [model, dated]

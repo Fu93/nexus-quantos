@@ -104,10 +104,14 @@ def generate_signals(
     validated_signals = []
     for sig_dict in raw_signals:
         try:
+            score = _finite_float_or_none(sig_dict.get("score", sig_dict.get("fund_score")))
+            confidence = _finite_float_or_none(sig_dict.get("confidence_effective", sig_dict.get("confidence")))
+            if score is None or confidence is None:
+                continue
             contract = SignalOutput(
                 stock_id=sig_dict.get("stock_id", ""),
-                score=float(sig_dict.get("fund_score", sig_dict.get("score", 75.0))),
-                conf_effective=float(sig_dict.get("confidence_effective", sig_dict.get("confidence", 0))),
+                score=score,
+                conf_effective=confidence,
                 short=int(sig_dict.get("short", 0)),
                 mid=int(sig_dict.get("mid", 0)),
                 tech_reason=sig_dict.get("tech_reason", ""),
@@ -262,6 +266,70 @@ def _session_factors(db_file, as_of_date: str) -> dict[str, dict]:
     except (sqlite3.Error, IndexError) as exc:
         logger.warning("[scan_market] No factor snapshot for %s (%s)", as_of_date, type(exc).__name__)
         return {}
+
+
+_MODEL_START = 75.0
+
+
+def _financial_component(snapshot):
+    """Score only the reported inputs. A prior and a sector bonus are not filings."""
+    fields = snapshot or {}
+    rev_yoy = _finite_float_or_none(fields.get("rev_yoy"))
+    eps_q = _finite_float_or_none(fields.get("eps_q"))
+    if rev_yoy is None and eps_q is None:
+        return None, "MODEL_ONLY", [f"缺少營收年增率與單季 EPS，模型以 {_MODEL_START:g} 分起算，無基本面評分"]
+
+    if rev_yoy is None:
+        basis = "EPS"
+    elif eps_q is None:
+        basis = "REVENUE"
+    else:
+        basis = "REVENUE_AND_EPS"
+
+    base_fund_score = _MODEL_START
+    fund_reasons = []
+    # 營收 YoY 分段計分（有資料才計，無資料不加不減）
+    if rev_yoy is not None and abs(rev_yoy) > 1e-6:
+        if rev_yoy > 30:
+            base_fund_score += 12
+            fund_reasons.append(f"營收 YoY 高速成長 (+{rev_yoy:.1f}%)")
+        elif rev_yoy > 15:
+            base_fund_score += 8
+            fund_reasons.append(f"營收 YoY 高成長 (+{rev_yoy:.1f}%)")
+        elif rev_yoy > 0:
+            base_fund_score += 3
+            fund_reasons.append(f"營收 YoY 正成長 (+{rev_yoy:.1f}%)")
+        elif rev_yoy < -15:
+            base_fund_score -= 12
+            fund_reasons.append(f"營收 YoY 嚴重衰退 ({rev_yoy:.1f}%)")
+        elif rev_yoy < -5:
+            base_fund_score -= 8
+            fund_reasons.append(f"營收 YoY 衰退 ({rev_yoy:.1f}%)")
+        else:
+            base_fund_score -= 3
+            fund_reasons.append(f"營收 YoY 微幅衰退 ({rev_yoy:.1f}%)")
+
+    # 單季 EPS 分段計分
+    if eps_q is not None and abs(eps_q) > 1e-6:
+        if eps_q > 3:
+            base_fund_score += 12
+            fund_reasons.append(f"單季 EPS 強勁 ({eps_q:.2f} 元)")
+        elif eps_q > 1.5:
+            base_fund_score += 8
+            fund_reasons.append(f"單季 EPS 穩健 ({eps_q:.2f} 元)")
+        elif eps_q > 0:
+            base_fund_score += 3
+            fund_reasons.append(f"單季 EPS 微幅獲利 ({eps_q:.2f} 元)")
+        elif eps_q < -1:
+            base_fund_score -= 15
+            fund_reasons.append(f"單季 EPS 大幅虧損 ({eps_q:.2f} 元)")
+        else:
+            base_fund_score -= 8
+            fund_reasons.append(f"單季 EPS 虧損 ({eps_q:.2f} 元)")
+
+    if not fund_reasons:
+        fund_reasons.append("已取得的財務數值未達加減分門檻")
+    return max(0.0, min(100.0, base_fund_score)), basis, fund_reasons
 
 
 def _ordered_stock_ids(stock_ids):
@@ -425,58 +493,12 @@ def scan_market(
         stock_name = name_map.get(sid, sid)
 
 
-        # 基本面動態評分
-        # 基於真實因子快照 (rev_yoy / eps_q) 產生鑑別度，
-        # 預設 75，依成長性/獲利性分段加減，避免所有股票同分。
-        base_fund_score = 75.0
-        fund_reasons = []
         snapshot = _factor_snapshot_map.get(sid)
         if pit_filter:
             from core.pit_engine import PITFinancialService
             snapshot = PITFinancialService.resolve_pit_fundamentals(sid, as_of_date, snapshot)
-        if snapshot:
-            # 注意：無資料時欄位為 None/NaN，須先數值化，且不得把「無資料」誤當成「0%」
-            rev_yoy = _finite_float_or_none(snapshot.get("rev_yoy"))
-            eps_q = _finite_float_or_none(snapshot.get("eps_q"))
-
-            # 營收 YoY 分段計分（有資料才計，無資料不加不減）
-            if rev_yoy is not None and abs(rev_yoy) > 1e-6:
-                if rev_yoy > 30:
-                    base_fund_score += 12
-                    fund_reasons.append(f"營收 YoY 高速成長 (+{rev_yoy:.1f}%)")
-                elif rev_yoy > 15:
-                    base_fund_score += 8
-                    fund_reasons.append(f"營收 YoY 高成長 (+{rev_yoy:.1f}%)")
-                elif rev_yoy > 0:
-                    base_fund_score += 3
-                    fund_reasons.append(f"營收 YoY 正成長 (+{rev_yoy:.1f}%)")
-                elif rev_yoy < -15:
-                    base_fund_score -= 12
-                    fund_reasons.append(f"營收 YoY 嚴重衰退 ({rev_yoy:.1f}%)")
-                elif rev_yoy < -5:
-                    base_fund_score -= 8
-                    fund_reasons.append(f"營收 YoY 衰退 ({rev_yoy:.1f}%)")
-                else:
-                    base_fund_score -= 3
-                    fund_reasons.append(f"營收 YoY 微幅衰退 ({rev_yoy:.1f}%)")
-
-            # 單季 EPS 分段計分
-            if eps_q is not None and abs(eps_q) > 1e-6:
-                if eps_q > 3:
-                    base_fund_score += 12
-                    fund_reasons.append(f"單季 EPS 強勁 ({eps_q:.2f} 元)")
-                elif eps_q > 1.5:
-                    base_fund_score += 8
-                    fund_reasons.append(f"單季 EPS 穩健 ({eps_q:.2f} 元)")
-                elif eps_q > 0:
-                    base_fund_score += 3
-                    fund_reasons.append(f"單季 EPS 微幅獲利 ({eps_q:.2f} 元)")
-                elif eps_q < -1:
-                    base_fund_score -= 15
-                    fund_reasons.append(f"單季 EPS 大幅虧損 ({eps_q:.2f} 元)")
-                else:
-                    base_fund_score -= 8
-                    fund_reasons.append(f"單季 EPS 虧損 ({eps_q:.2f} 元)")
+        financial, score_basis, fund_reasons = _financial_component(snapshot)
+        base_fund_score = _MODEL_START if financial is None else financial
         # v5.0: 產業鏈加成 (Phase 3)
         try:
             from taiwan_strategy.factors.sector_chain import (
@@ -502,9 +524,6 @@ def scan_market(
         except Exception as ce:
             logger.debug(f"產業鏈計算失敗: {ce}")
 
-        if not fund_reasons:
-            fund_reasons.append("多因子基本面綜合選股")
-
         base_fund_score = max(0.0, min(100.0, base_fund_score))
 
         valuation = _valuation_from_snapshot(snapshot)
@@ -515,6 +534,8 @@ def scan_market(
             "ind": ind,
             "df_price": df_price,
             "base_fund_score": base_fund_score,
+            "fund_score": financial,
+            "score_basis": score_basis,
             "fund_reasons": fund_reasons,
             "valuation": valuation,
             "pit_snapshot": snapshot,
@@ -561,8 +582,12 @@ def scan_market(
         if sig is None:
             continue
 
-        score = sig.get("fund_score", base_fund_score)
-        conf = sig.get("conf", 50)
+        score = _finite_float_or_none(sig.get("score", sig.get("fund_score")))
+        conf = _finite_float_or_none(sig.get("conf"))
+        if score is None or conf is None:
+            continue
+        sig["fund_score"] = cand["fund_score"]
+        sig["score_basis"] = cand["score_basis"]
         short_sig = sig.get("short", 0)
         mid_sig = sig.get("mid", 0)
         long_sig = sig.get("long", 0)
@@ -600,7 +625,9 @@ def scan_market(
                             sig["ml_missing_features"] = _missing
                         else:
                             inp = ConfidenceInput(regime=regime, **_feature_values)
-                            raw_ml_score = float(ml_alpha_model.predict(inp))
+                            raw_ml_score = _finite_float_or_none(ml_alpha_model.predict(inp))
+                            if raw_ml_score is None:
+                                raise ValueError("No finite model confidence")
                             # alpha_model.predict() 已回傳 0-100 的信心分數，直接夾擠至 30~95 即可
                             conf = round(max(30.0, min(95.0, raw_ml_score)), 1)
                             sig["ml_enhanced"] = True
@@ -729,14 +756,18 @@ def scan_market(
 
         # 將 supertrend_dir / ml_enhanced / entry_price 提升至 top-level，
         # 確保 persist_short_signals 落盤時成為 CSV 欄位，供儀表板顯示真實技術細節
+        effective = _finite_float_or_none(sig.get("conf_effective", conf))
+        if effective is None:
+            continue
         results.append({
             "stock_id": sid,
             "stock_name": stock_name,
             "industry": ind,
-            "fund_score": score,
+            "fund_score": sig["fund_score"],
+            "score_basis": sig["score_basis"],
             "score": score,
             "confidence": conf,
-            "confidence_effective": sig.get("conf_effective", conf),
+            "confidence_effective": effective,
             "tech_score": float(sig.get("tech_score", 0.0) or 0.0),
             "short": short_sig,
             "mid": mid_sig,
@@ -756,7 +787,7 @@ def scan_market(
         })
 
     # 依客觀信心值降序排序 (消除 stock_ids 遍歷順序之路徑依賴與隨機性)
-    results.sort(key=lambda x: (x.get("confidence_effective", 0), x.get("fund_score", 0)), reverse=True)
+    results.sort(key=lambda x: (x.get("confidence_effective", 0), x["score"]), reverse=True)
 
     # 產業集中度檢查 (按客觀實力降序評估，同產業保留最強前 3 檔，第 4 檔起降額/告警)
     if apply_risk_controls:
@@ -786,7 +817,7 @@ def scan_market(
                 industry_count[ind] = industry_count.get(ind, 0) + 1
 
     # 重新依調整後的信心值降序排序
-    results.sort(key=lambda x: (x.get("confidence_effective", 0), x.get("fund_score", 0)), reverse=True)
+    results.sort(key=lambda x: (x.get("confidence_effective", 0), x["score"]), reverse=True)
 
     # 訊號配額 / Top-N 排名：多空各取前 N 檔，避免單日訊號過多
     # 依方向分組：short=1 多頭、short=-1 放空、short=0 無短線方向
@@ -804,10 +835,10 @@ def scan_market(
     neutral = [r for r in results if r.get("short") == 0 and r.get("mid", 0) == 0 and r.get("long", 0) == 0]
 
     # 次要排序 (tie-breaker)：同信心值時，
-    # 多頭以基本面分數高者優先，放空以基本面分數低者優先（弱者優先放空）。
+    # 多頭以模型分數高者優先，放空以模型分數低者優先。基本面評分可缺值。
     # 主鍵都已依 confidence_effective 降序，此處僅套用同分時的取捨規則。
-    longs.sort(key=lambda r: (r.get("confidence_effective", 0), r.get("fund_score", 0)), reverse=True)
-    shorts.sort(key=lambda r: (r.get("confidence_effective", 0), -r.get("fund_score", 0)), reverse=True)
+    longs.sort(key=lambda r: (r.get("confidence_effective", 0), r["score"]), reverse=True)
+    shorts.sort(key=lambda r: (r.get("confidence_effective", 0), -r["score"]), reverse=True)
 
     # 產業分散挑選：依信心值降序逐一揀選，同一產業最多 MAX_PER_INDUSTRY 檔。
     # 超過產業上限的標的被跳過，由其他產業的次高信心股遞補。

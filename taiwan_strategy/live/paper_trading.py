@@ -322,7 +322,7 @@ def sync_signals_to_paper_trades(signals: List[Dict[str, Any]], as_of_date: str,
         sorted_signals = sorted(
             signals, key=lambda sw: (
                 _finite_non_negative(sw.get("confidence_effective", sw.get("confidence"))) or 0.,
-                _finite_non_negative(sw.get("fund_score")) or 0.,
+                _finite_non_negative(sw.get("score", sw.get("fund_score"))) or 0.,
             ), reverse=True,
         )
 

@@ -156,13 +156,14 @@ def generate_signal(
     oos_acc_override: Optional[float] = None,
     pure_alpha_score: Optional[float] = None,
     orthogonalized_factors: Optional[Dict[str, float]] = None,
+    missing_required_data: bool = False,
 ) -> Dict:
     """
     產生交易訊號（生產與回測共用入口）
 
     Args:
         stock_id: 股票代碼
-        score: 基本面分數 (0-100)
+        score: 模型起始分數，可能已含產業鏈加成 (0-100)
         reasons: 基本面原因清單
         df: 每日價格 DataFrame (需含 ema9, ema21, ema50, rsi, adx, atr, vwap_z 等)
         regime: 市場環境 (bull/sideway/bear)
@@ -178,6 +179,7 @@ def generate_signal(
         sector_adj_override: (conf_adj, fund_adj) 若已外部計算，直接傳入跳過內部計算
         ml_predict_fn: ML 預測函數 (df, horizon) -> (direction, conf, oos_acc)，用於動態信心
         oos_acc_override: 外部提供的 OOS accuracy
+        missing_required_data: 只對策略明定為必要且缺失的資料扣分，選填的財報不在此列
 
     Returns:
         Dict with keys:
@@ -190,6 +192,9 @@ def generate_signal(
             weekly_trend, price_range_position, price_range_note
     """
 
+    if type(missing_required_data) is not bool:
+        raise ValueError("missing_required_data must be a boolean")
+    reasons = list(reasons)
     flags = feature_flags or FEATURE_FLAGS
 
     # 防堵未來函數 (Look-ahead Bias Prevention)
@@ -273,9 +278,8 @@ def generate_signal(
             if not any("財報空窗期" in str(r) for r in reasons):
                 reasons.append("處於財報空窗期，基本面權重動態調降")
 
-    # 缺失資料懲罰機制 (Missing Data Penalty)
-    has_missing_data_warning = any("缺少" in str(r) or "未公告" in str(r) for r in reasons)
-    if has_missing_data_warning:
+    # Display copy and translation must never change a decision.
+    if missing_required_data:
         conf_effective -= 25.0  # 信心值扣除 25 分
         score_effective -= 20.0  # 基本面分數扣除 20 分
 
@@ -311,7 +315,9 @@ def generate_signal(
         "conf": conf,
         "conf_effective": round(conf_effective, 1),
         "tech_score": 0.0,  # 技術強度加成（0~7.5），於短線方向確認時由 _technical_strength_bonus 填入
-        "fund_score": round(score_effective, 1),
+        # The facade supplies the separate financial component from dated reports.
+        "fund_score": None,
+        "missing_required_data": missing_required_data,
         "score": round(score_effective, 1),
         "oos_acc": oos_acc,
         "fund_reasons": reasons,
