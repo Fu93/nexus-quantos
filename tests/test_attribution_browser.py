@@ -40,10 +40,19 @@ def test_partial_exits_daily_tail_and_command_shortcuts(desk, tmp_path, lang, wi
     assert reports == [REPORT]
     fits = "e => e.scrollWidth <= e.clientWidth"
     assert board.evaluate(fits)
-    assert desk.locator("#btnTabAttr").evaluate("""el => {
+    visible_tab = """el => {
         const b = el.getBoundingClientRect(), p = el.parentElement.getBoundingClientRect();
         return p.left <= b.left + 1 && b.right <= p.right + 1;
-    }""")
+    }"""
+    tab = desk.locator("#btnTabAttr")
+    assert tab.evaluate(visible_tab)
+    if width == 1440:
+        # A late optimizer response must never squeeze another tab out of view.
+        desk.locator("#portSolverBadge").evaluate("el => el.textContent = 'MAX_SHARPE · scipy_slsqp'")
+        for size in (1032, 1100, 1280, width):
+            desk.set_viewport_size({"width": size, "height": 920})
+            desk.wait_for_function("() => (" + visible_tab + ")(document.getElementById('btnTabAttr'))")
+            assert tab.evaluate(visible_tab)
     board.locator('[data-symbol="0050"]').click()
     symbols = board.locator("select").first
     expect(symbols).to_have_value("0050")

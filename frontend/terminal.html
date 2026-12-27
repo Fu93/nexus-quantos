@@ -630,6 +630,10 @@
       scrollbar-color: auto;
       max-width: none;
     }
+    #tile4 .tile-header { container-type:inline-size; }
+    @container (max-width:570px) {
+      #tile4 .tile-title { display:none; }
+    }
     .tile-controls::-webkit-scrollbar { height: 5px; }
     .tile-controls::-webkit-scrollbar-track { background: #060d16; }
     .tile-controls::-webkit-scrollbar-thumb { background: #2a4a72; border-radius: 0; }
@@ -673,7 +677,7 @@
       font-family: inherit;
       white-space: nowrap;
       line-height: 1.3;
-      transition: all 0.08s;
+      transition: background-color 0.08s, color 0.08s, border-color 0.08s;
     }
     .btn-tab:hover {
       background: #112338;
@@ -3177,7 +3181,6 @@
       <div class="tile-header">
         <div class="tile-title">
           <span>4 &lt;PORT/EMS&gt; EXECUTION DESK</span>
-          <span class="tile-badge" id="portSolverBadge">BL / HRP v2.0</span>
         </div>
         <div class="tile-controls">
           <button class="btn-tab active" id="btnTabPort" onclick="switchTile4Tab('PORT')">&lt;PORT&gt; 優化器</button>
@@ -3211,6 +3214,7 @@
               <option value="0.50">單檔與產業 50%</option>
             </select>
             <button class="btn-action" onclick="runPortfolioOptimization()">執行 BL/HRP 優化</button>
+            <span class="tile-badge" id="portSolverBadge">BL / HRP</span>
           </div>
 
           <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin-bottom:8px;">
@@ -10856,7 +10860,8 @@
           const tab = strip.querySelector(".btn-tab.active");
           if (!tab || !strip.clientWidth) return;
           const bounds = strip.getBoundingClientRect(), box = tab.getBoundingClientRect();
-          if (box.left < bounds.left || box.right > bounds.right) {
+          // Leave room for the back arrow that appears on the first scroll.
+          if (box.left < bounds.left || box.right > bounds.right - (strip.scrollLeft > 1 ? 0 : 20)) {
             strip.scrollLeft += (box.left + box.right - bounds.left - bounds.right) / 2;
           }
           sync();
@@ -10867,13 +10872,8 @@
         }).observe(strip, {attributes:true, subtree:true, attributeFilter:["class"]});
         window.addEventListener("resize", refresh);
         if (window.ResizeObserver) {
-          let visible = false;
-          new ResizeObserver(() => {
-            sync();
-            const expanded = strip.clientWidth > 0;
-            if (!visible && expanded) revealActive();
-            visible = expanded;
-          }).observe(strip);
+          new ResizeObserver(refresh).observe(header);
+          new ResizeObserver(sync).observe(strip);
         }
         refresh();
       });
