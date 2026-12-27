@@ -34,6 +34,7 @@ from pathlib import Path
 # 2026-10-10 修復: T_close 診斷分支使用了未定義的 logger -> NameError。
 # 補上與其他 taiwan_strategy 模組一致的 logger 來源。
 from core.logger import logger
+from taiwan_strategy.contracts import finite_observation
 
 # 2026-10-12 SSOT: 無風險利率/每年交易日數/稅費常數一律取權威來源, 不硬編 0.015 / 252 / 0.001425 / 0.003。
 from core.macro_params import RISK_FREE_RATE
@@ -703,7 +704,7 @@ def _traded_bar(row):
         return False
     values = (row.get("open"), row.get("high", row.get("max")), row.get("low", row.get("min")),
               row.get("close"), row.get("volume", row.get("Trading_Volume", row.get("Volume"))))
-    if not all(isinstance(x, (float, int)) and not isinstance(x, bool) and np.isfinite(x) and x > 0 for x in values):
+    if not all(isinstance(x, (float, int)) and (finite_observation(x) or 0) > 0 for x in values):
         return False
     opening, high, low, close, volume = values
     return low <= opening <= high and low <= close <= high and int(volume) == volume
@@ -776,6 +777,27 @@ class BacktestPrices(Mapping[str, pd.DataFrame]):
         return len(self.bars)
 
 
+def _invalid_entry(info: dict) -> Optional[str]:
+    """Reject an unpriced or unmeasured proposal before it can reserve an order."""
+    for field, reason in (("entry_price", "bad_signal_price"), ("atr", "bad_atr"),
+                          ("stop_mult", "bad_stop_multiplier"), ("confidence", "bad_confidence")):
+        value = finite_observation(info.get(field))
+        if value is None or value <= 0:
+            return reason
+    confidence = finite_observation(info.get("confidence_effective", info["confidence"]))
+    if confidence is None or not 0 < confidence <= 100 or info["confidence"] > 100:
+        return "bad_confidence"
+    if not isinstance(info.get("industry"), str) or not info["industry"].strip():
+        return "unknown_industry"
+    if not isinstance(info.get("period"), str) or info["period"] not in ("short", "mid", "long"):
+        return "bad_period"
+    if "stop_price" in info:
+        stop = finite_observation(info["stop_price"])
+        if stop is None or stop <= 0 or info["direction"] * (float(info["entry_price"]) - stop) <= 0:
+            return "bad_stop"
+    return None
+
+
 def run_backtest(
     config: BacktestConfig,
     signals_df: pd.DataFrame,
@@ -789,7 +811,8 @@ def run_backtest(
         config: 回測設定
         signals_df: 訊號表，必須包含欄位:
             stock_id, signal_date, period, direction,
-            entry_price, stop_price, atr, confidence, industry
+            entry_price, atr, confidence, industry
+            stop_price 為選用且須符合方向。缺少 stop_mult 欄位時採 2 倍 ATR。
         price_data: {stock_id: DataFrame(date, open, high, low, close, volume)}
             每檔股票的完整日線資料
         regime_at_date: {date_str: regime_str} 每日市場環境（選用）
@@ -950,9 +973,9 @@ def run_backtest(
             if isinstance(sig_dir, (bool, np.bool_)) or pd.isna(sig_dir) or sig_dir not in (-1, 1):
                 raise ValueError("Signal direction must be 1 or -1")
             sig_dir = int(sig_dir)
-            sig_period = sig.get("period", "mid")
+            sig_period = sig.get("period")
             stock_id = sig["stock_id"]
-            state = states.get(sig_period, states["short"])
+            state = states.get(sig_period, states["short"]) if isinstance(sig_period, str) else states["short"]
             if not isinstance(state["is_triggered"], (bool, np.bool_)):
                 raise ValueError("Invalid circuit breaker state")
             decision = {
@@ -968,40 +991,45 @@ def run_backtest(
                 decision["reason"] = "circuit_breaker_long"
             elif curr_regime == "bear" and sig_dir > 0:
                 decision["reason"] = "bear_long"
-            elif stock_id not in book:
+            elif not isinstance(stock_id, str) or stock_id not in book:
                 decision["reason"] = "no_price_data"
+            elif not _traded_bar(book.bars[stock_id].rows.get(current_date)):
+                decision["reason"] = "invalid_decision_bar"
             if decision["reason"] != "no_next_bar":
                 _DBG_SKIP[decision["reason"]] += 1
                 continue
 
-            # 套用 override 參數優化（若存在）
-            raw_mult = sig.get("stop_mult", 2.0)
-            stop_mult = config.override_stop_mult if config.override_stop_mult is not None else float(raw_mult if raw_mult else 2.0)
-            if not pd.notna(stop_mult) or stop_mult <= 0:
-                stop_mult = 2.0
+            # The multiplier is a policy parameter. An absent column can use
+            # the documented 2 ATR rule. Invalid measurements cannot do so.
+            order = dict(sig, stop_mult=sig.get("stop_mult", 2.0))
+            if config.override_stop_mult is not None:
+                order["stop_mult"] = config.override_stop_mult
+            problem = _invalid_entry(order)
+            if problem:
+                _record_rejection({"_decision": decision}, problem)
+                continue
 
             max_hold = config.override_max_hold if config.override_max_hold is not None else _lookup_max_hold_days(
-                sig.get("period", "mid"),
-                curr_regime,
-                direction=sig_dir,
+                sig_period, curr_regime, direction=sig_dir,
             )
-
             entry_info = {
                 "_decision": decision,
                 "stock_id": stock_id,
                 "signal_date": current_date,
-                "period": sig.get("period", "mid"),
+                "period": sig_period,
                 "direction": sig_dir,
-                "decision_close": float(sig.get("entry_price", 0)),  # 記錄決策日收盤價
-                "stop_price": float(sig.get("stop_price", 0)),
-                "atr": float(sig.get("atr", 0)),
-                "stop_mult": stop_mult,
-                "confidence": float(sig.get("confidence", 0)),
-                "industry": sig.get("industry", ""),
+                "entry_price": float(sig["entry_price"]),
+                # The suggested price can differ from the last traded close.
+                "decision_close": book.bars[stock_id].rows[current_date]["close"],
+                "atr": float(sig["atr"]),
+                "stop_mult": float(order["stop_mult"]),
+                "confidence": float(sig["confidence"]),
+                "industry": sig["industry"].strip(),
                 "regime": curr_regime,
                 "max_hold_days": max_hold,
             }
-
+            if "stop_price" in sig:
+                entry_info["stop_price"] = float(sig["stop_price"])
 
             if config.entry_mode == "T_close":
                 # 2026-09-30: 明確警告 unfillable fill。
@@ -1261,15 +1289,9 @@ def _execute_entry(
     entry_date: str,
     trades: List[Trade],
 ):
-    # 2026-10-10 (bugfix): 損毀報價（close=0/None/NaN；實測快取確有 null 收盤）
-    # 曾讓下方 fallback 部位計算 `int(position_value / entry_price)` 除零，
-    # 或 float(None) 在呼叫端直接中斷整輪回測。無效進場價=不可執行，直接拒單。
-    try:
-        entry_price = float(entry_price)
-        import math as _math
-        if not _math.isfinite(entry_price) or entry_price <= 0:
-            raise ValueError(f"bad entry_price {entry_price!r}")
-    except (TypeError, ValueError):
+    import math as _math
+    entry_price = finite_observation(entry_price)
+    if entry_price is None or entry_price <= 0:
         _record_rejection(entry_info, "bad_entry_price")
         return
     # 避免重複開倉同檔股票，降低風險集中度
@@ -1278,14 +1300,22 @@ def _execute_entry(
             _record_rejection(entry_info, "dup_stock")
             return
 
-    atr = entry_info.get("atr", 0)
-    stop_mult = entry_info.get("stop_mult", 2.0)
-    stop_price = entry_info.get("stop_price", 0)
     symbol = entry_info["stock_id"]
-    direction = entry_info.get("direction")
-    if isinstance(direction, (bool, np.bool_)) or direction not in (-1, 1):
+    direction = finite_observation(entry_info.get("direction"))
+    if direction not in (-1, 1):
         _record_rejection(entry_info, "bad_direction")
         return
+    direction = int(direction)
+    problem = _invalid_entry(entry_info)
+    if problem:
+        _record_rejection(entry_info, problem)
+        return
+    decision_close = finite_observation(entry_info.get("decision_close"))
+    if decision_close is None or decision_close <= 0:
+        _record_rejection(entry_info, "invalid_decision_bar")
+        return
+    atr = float(entry_info["atr"])
+    stop_mult = float(entry_info["stop_mult"])
     if direction == -1:
         schedule = portfolio.config.short_inventory
         session = schedule.get(entry_date) if isinstance(schedule, Mapping) else None
@@ -1303,49 +1333,30 @@ def _execute_entry(
     if entry_info.get("_at_band"):
         _record_rejection(entry_info, "opening_queue_unknown")
         return
-    # 方向感知停損價：若提供 stop_mult + atr，以「實際進場價」重算，
-    # 與 paper_trading._simulate_atr_exit_v5 一致（多頭在下方、空頭在上方）。
-    # 避免 signals_df 以決策日收盤價計算的 stop_price 與 T+1 實際進場價錯位。
-    if stop_mult and stop_mult > 0 and atr and atr > 0 and entry_price > 0:
-        # 2026-09-30 修復(孤狼復活 + 下單合法性):
-        #   舊碼 `round(x, 2)` 產生的是**數學上合理但交易所非法**的價格。
-        #   台股法定跳動檔位分級: 100~500 跳 0.5、500~1000 跳 1、1000+ 跳 5。
-        #   實測 2330 進場 2575、stop_mult=3、atr=62.5:
-        #     raw = 2387.5 → round(x,2) = 2387.5, 但 2387.5 不是合法檔位
-        #     (應為 2385 或 2390), 送到交易所會被直接拒單。
-        #   台股千元以上個股佔大盤半數, 這個缺陷會讓一半的停損單無法成交。
-        #
-        #   復活 core/tick_mesh.py 的 floor_to_tick (多頭向下、空頭向上):
-        #   停損採 floor 是刻意的保守取向 —— 寧可讓停損位比理論值略低,
-        #   也不讓它因檔位吸附而變得比理論值更早觸發 (那會擴大虧損)。
-        _raw_stop = entry_price - direction * float(stop_mult) * float(atr)
-        stop_price = _tick_align_stop(_raw_stop, entry_price, direction, symbol) if _raw_stop > 0 else round(_raw_stop, 2)
+    # Size a market order from the observed opening. A pullback limit
+    # can carry its own precommitted stop. Reject a gap through zero or
+    # an invalid tick-aligned level instead of inventing a 5% distance.
     limit = None
+    raw_stop = entry_price - direction * stop_mult * atr
     if portfolio.config.entry_mode == "T1_pullback_limit":
         limit = entry_price
-        planned = entry_info.get("stop_price", 0.)
-        if not _math.isfinite(planned) or planned < 0 or "_limit_bar" not in entry_info:
+        if "_limit_bar" not in entry_info:
             _record_rejection(entry_info, "invalid_limit_order")
             return
-        if planned > 0:
-            stop_price = _tick_align_stop(planned, limit, direction, symbol)
-        if not _math.isfinite(stop_price) or stop_price <= 0 or direction * (limit - stop_price) <= 0:
-            _record_rejection(entry_info, "bad_stop")
-            return
-    if stop_price > 0 and entry_price > 0:
-        stop_distance = abs(entry_price - stop_price)
-        stop_distance_pct = stop_distance / entry_price
-    else:
-        stop_distance_pct = 0.05
-
-    if stop_distance_pct <= 0:
+        raw_stop = entry_info.get("stop_price", raw_stop)
+    if not _math.isfinite(raw_stop) or raw_stop <= 0:
+        _record_rejection(entry_info, "bad_stop")
+        return
+    stop_price = _tick_align_stop(raw_stop, entry_price, direction, symbol)
+    stop_distance = direction * (entry_price - stop_price)
+    if not _math.isfinite(stop_price) or stop_price <= 0 or stop_distance <= 0:
         _record_rejection(entry_info, "bad_stop")
         return
 
     # 動態部位規模計算 (Dynamic Position Sizing)
     try:
         from taiwan_strategy.risk.position_sizing import calc_portfolio_risk_budget_sizing
-        sizing_atr = atr if atr > 0 else (entry_price * 0.02)
+        sizing_atr = atr
         if limit is not None:
             sizing_atr = max(sizing_atr, stop_distance / stop_mult)
         shares, _ = calc_portfolio_risk_budget_sizing(
@@ -1353,7 +1364,7 @@ def _execute_entry(
             current_cash=portfolio.cash,
             entry_price=entry_price,
             atr=sizing_atr,
-            confidence_score=entry_info.get("confidence", 70.0),
+            confidence_score=entry_info["confidence"],
             stop_multiplier=stop_mult,
             risk_per_trade=config_risk_per_trade(portfolio),
             max_position_pct=portfolio.config.max_position_pct,
@@ -1430,7 +1441,7 @@ def _execute_entry(
         entry_price = entry_price * (1 + entry_slippage) if direction == 1 else entry_price * (1 - entry_slippage)
 
 
-    industry = entry_info.get("industry", "")
+    industry = entry_info["industry"]
     # 2026-10-01 修復 (硬風控上限可被檔位吸附繞過):
     #   檔位吸附若留到建 Position 時才做, 這裡的 20% 上限檢查用的是未吸附價,
     #   而實際建倉用的是 ceil 之後的價 -> shares * 入場價 會超出上限。
@@ -1558,12 +1569,7 @@ def _execute_entry(
         regime_at_entry=str(entry_info.get("regime", "") or ""),
     )
     # 記錄進場前一日收盤價（T 日收盤）供進場當日漲跌停判別（避免以 T+1 開盤價錯位判別跌停）
-    _ref_prev_close = entry_info.get("decision_close")
-    try:
-        _ref_prev_close_f = float(_ref_prev_close) if _ref_prev_close is not None else 0.0
-    except (TypeError, ValueError):
-        _ref_prev_close_f = 0.0
-    pos._prev_close = _ref_prev_close_f if _ref_prev_close_f > 0 else entry_price
+    pos._prev_close = decision_close
     pos._entry_mode = str(getattr(portfolio.config, "entry_mode", "T1_open"))
     portfolio.add_position(pos)
     if "_decision" in entry_info:

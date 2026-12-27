@@ -7,9 +7,21 @@
 
 import math
 from dataclasses import dataclass, field
+from decimal import Decimal
 from numbers import Real
 from typing import Dict, List, Optional, Any
 import pandas as pd
+
+
+def finite_observation(value) -> Optional[float]:
+    """Accept measured scalars only. Flags, nulls and overflow are not observations."""
+    if isinstance(value, bool) or not isinstance(value, (Real, Decimal)):
+        return None
+    try:
+        number = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def entry_intent(row) -> Optional[tuple[str, int]]:
