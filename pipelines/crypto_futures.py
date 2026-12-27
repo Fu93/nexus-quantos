@@ -635,7 +635,7 @@ def main():
     # ── 2026-09-27 風控通電: 斷路器狀態上卡(L1/L2/L3 的 PnL 來源=paper_logger 結算寫入) ──
     if _env_flag('ENABLE_CIRCUIT_BREAKER', '1'):
         try:
-            _bs = _account_breaker().status()
+            _bs = _account_breaker().status(trade_type='crypto')
             print(f"  [斷路器] 今日P&L {_bs['daily_pnl']:+.2f} USDT(熔斷線 -{_bs['daily_limit']*100:.0f}%) | "
                   f"本週 {_bs['weekly_pnl']:+.2f} USDT(熔斷線 -{_bs['weekly_limit']*100:.0f}%) | 單筆 -{_bs['single_trade_limit']*100:.0f}%")
         except Exception as exc:

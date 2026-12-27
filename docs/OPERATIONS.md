@@ -279,7 +279,9 @@ The `v3_settled_hours` assumptions are as follows.
 - Use the raw fill to set the barriers. A stop can execute during the fill hour. Profit taking starts in the next hour. Later conflicts use stop first, with an adverse opening gap filled at the open. Time exits use the last eligible close. The outcome timestamp indicates the bar close when the outcome could be known.
 - The model charges 0.075% per leg. The historical field `actual_slippage` holds this assumption in percentage points. Entry and settled exit prices include their costs. While held, the latest close is only a mark. A stop at the threshold costs one risk budget after both charges. A gap can cost more.
 
-Waiting and held rows can advance on the next run. Closed trades and expired orders remain final, including older logs. A missing evidence window cannot close an order. Only an executed exit can update the breaker. The [offline regressions](../tests/test_paper_hourly_replay.py) cover both directions, legacy files, retries and concurrent writers.
+Waiting and held rows can advance on the next run. Closed trades and expired orders remain final, including older logs. A missing evidence window cannot close an order. Only an executed exit can update the breaker. New rows append the close in epoch milliseconds and the risk fraction used at settlement. On backfill, a loss counts in the original Taiwan day and Monday-based week, up to the current instant. The risk display isolates the simulated crypto ledger from Taiwan shares. The reader preserves legacy 14- and 19-column rows. Their original risk fraction is unknown, so historical estimates for those rows use the configured rate. Existing breaker timestamps are left as recorded.
+
+The [offline regressions](../tests/test_paper_hourly_replay.py) cover both directions, legacy files, retries and concurrent writers.
 
 ### Trace a moving-average crossover
 

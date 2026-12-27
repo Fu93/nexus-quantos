@@ -106,6 +106,8 @@ CSV_FIELDS = [
     "zone_high",
     "fill_bar_time",
     "assumption_version",
+    "settled_at_ms",
+    "risk_fraction",
 ]
 
 
@@ -335,6 +337,7 @@ def replay_bars(
         exit_reason=reason,
         exit_price=effective,
         exit_time=mt.epoch_to_str(end) if closed else "",
+        settled_at_ms=end if closed else None,
         holding_hours=i + 1,
         actual_slippage=SLIP_PCT * 100,
         peak_drawdown_pct=round(100 * worst, 4),
@@ -355,11 +358,11 @@ def read_records(path):
     with path.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.reader(stream, strict=True)
         header = next(reader, None)
-        if header not in (CSV_FIELDS, CSV_FIELDS[:14]):
+        if header not in (CSV_FIELDS, CSV_FIELDS[:19], CSV_FIELDS[:14]):
             raise ValueError(f"Unrecognized paper log header in {path.name}")
         rows = []
         for row in reader:
-            if len(row) not in (14, len(CSV_FIELDS)) or not all(row[:3]):
+            if len(row) not in (14, 19, len(CSV_FIELDS)) or not all(row[:3]):
                 raise ValueError(f"Incomplete paper log in {path.name}")
             rows.append(dict(zip(CSV_FIELDS, row)))
     return rows
@@ -407,10 +410,19 @@ def publish_records(datestr, records):
                 or rec.get("exit_reason") not in (*FINAL_REASONS, *_OPEN_REASONS)
             ):
                 raise ValueError("Invalid paper record")
-            if _merge(current, rec):
+            if _merge(current, dict(rec)):
                 changed.add(_key(rec))
         if not changed:
             return str(path)
+        for key in changed:
+            rec = current[key]
+            if (
+                rec["exit_reason"] in _CLOSED_REASONS
+                and rec.get("assumption_version") == ASSUMPTION_VERSION
+            ):
+                rec["risk_fraction"] = os.environ.get("RISK_PCT", "0.0075")
+                if _paper_returns(rec) is None or _settled_ms(rec) is None:
+                    raise ValueError("Invalid price, risk or settlement time")
         stream = StringIO(newline="")
         writer = csv.DictWriter(stream, fieldnames=CSV_FIELDS)
         writer.writeheader()
@@ -462,7 +474,8 @@ def _paper_returns(rec):
         return None
     try:
         entry, exitp, stop = (float(rec[k]) for k in ("entry_price", "exit_price", "sl"))
-        risk = float(os.environ.get("RISK_PCT", 0.0075))
+        rate = rec.get("risk_fraction")
+        risk = float(os.environ.get("RISK_PCT", 0.0075) if rate in (None, "") else rate)
     except (KeyError, ValueError, TypeError, OverflowError):
         return None
     side = 1 if rec["direction"] == "long" else -1
@@ -480,6 +493,24 @@ def _paper_returns(rec):
     return None
 
 
+def _settled_ms(rec):
+    """Preserve the exact observed close, including the repeated London hour."""
+    if rec.get("assumption_version") != ASSUMPTION_VERSION:
+        return mt.epoch_ms(rec.get("exit_time") or rec.get("ts"))
+    stamp = rec.get("settled_at_ms")
+    if isinstance(stamp, str) and stamp.isascii() and stamp.isdigit() and len(stamp) <= 15:
+        stamp = int(stamp)
+    start = _signal_epoch(rec.get("ts"))
+    if (
+        type(stamp) is not int
+        or not start
+        or not start < stamp < 10**14
+        or mt.epoch_to_str(stamp) != rec.get("exit_time")
+    ):
+        return None
+    return stamp
+
+
 def record_breaker_pnl(rec):
     """Record a single fixed-risk estimate. Gaps can lose more than one budget."""
     if not breaker_enabled():
@@ -487,8 +518,10 @@ def record_breaker_pnl(rec):
     try:
         returns = _paper_returns(rec)
         equity = float(os.environ.get("ACCOUNT_EQUITY", 10000.0))
+        settled = _settled_ms(rec)
         if (
             not returns
+            or not settled
             or not _price(equity)
             or not isfinite(equity * returns[1])
             or not rec.get("symbol")
@@ -500,7 +533,12 @@ def record_breaker_pnl(rec):
             key = f"paper|{rec['symbol']}|{rec['ts']}|{rec['direction']}"
         return bool(
             _breaker().record_trade(
-                rec["symbol"], equity * returns[1], equity, trade_type="paper", dedup_key=key
+                rec["symbol"],
+                equity * returns[1],
+                equity,
+                trade_type="paper",
+                dedup_key=key,
+                settled_at_ms=settled,
             )
         )
     except Exception as exc:
@@ -523,18 +561,23 @@ def collect_closed_trades(log_dir=None):
         for row in read_records(fp):
             _merge(unique, row)
         for row in unique.values():
+            if row["exit_reason"] not in _CLOSED_REASONS:
+                continue
             returns = _paper_returns(row)
-            if returns is not None:
-                out.append(
-                    {
-                        "symbol": row["symbol"],
-                        "exit_time": row.get("exit_time") or row["ts"],
-                        "trade_ret": returns[0],
-                        "pnl_pct": returns[1],
-                        "exit_reason": row["exit_reason"],
-                    }
-                )
-    out.sort(key=lambda x: x.get("exit_time") or "")
+            stamp = _settled_ms(row)
+            if not returns or not stamp:
+                raise ValueError(f"Unreadable paper settlement in {fp.name}")
+            out.append(
+                {
+                    "symbol": row["symbol"],
+                    "exit_time": row.get("exit_time") or row["ts"],
+                    "settled_at_ms": stamp,
+                    "trade_ret": returns[0],
+                    "pnl_pct": returns[1],
+                    "exit_reason": row["exit_reason"],
+                }
+            )
+    out.sort(key=lambda x: x["settled_at_ms"])
     return out
 
 
@@ -558,7 +601,7 @@ def refresh_streak_state(state_path=None, log_dir=None):
         eq = 1.0
         peak = 1.0
         for t in trades:  # 固定R: pnl_pct 為「當下權益」的比例 → 累乘複利
-            eq *= 1.0 + t["pnl_pct"]
+            eq *= max(0.0, 1.0 + t["pnl_pct"])
             peak = max(peak, eq)
         dd = max(0.0, (peak - eq) / peak) if peak > 0 else 0.0
         note = f"已結算{len(trades)}筆 | 連敗{streak}筆 | 權益自高點回落{dd * 100:.2f}%"
@@ -570,16 +613,7 @@ def refresh_streak_state(state_path=None, log_dir=None):
         "sources": ["paper_logs"],
         "note": note,
     }
-    try:
-        os.makedirs(os.path.dirname(state_path) or ".", exist_ok=True)
-        # 2026-09-29 修復(debug-deep8): 原子寫 — 讀方是實盤 sizing(drawdown_de_risk)與
-        #   API, 裸 open('w') 被並行讀到半截 JSON 會讓回撤防護靜默歸零(fail-open)。
-        tmp = state_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(state, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, state_path)
-    except Exception as e:
-        print(f"(連敗狀態檔寫入失敗(不影響記錄主流程): {e})")
+    atomic_write(Path(state_path), json.dumps(state, ensure_ascii=False, indent=1).encode("utf-8"))
     return state
 
 

@@ -256,3 +256,40 @@ def test_changed_candles_cannot_silently_rewrite_the_open_position(offline):
         pl.log_trade(replay((), TOUCH, UP))
     assert snapshot == path.read_bytes()
     assert not offline.record_trade.called
+
+
+def test_replay_persists_the_time_and_budget_used_at_settlement(monkeypatch, offline):
+    loss = replay(TOUCH, DROP)
+    pl.log_trade(loss)
+    args = offline.record_trade.call_args
+    assert loss["settled_at_ms"] == FIRST + 2 * H == args.kwargs["settled_at_ms"]
+    monkeypatch.setenv("RISK_PCT", ".01")
+    (trade,) = pl.collect_closed_trades()
+    assert trade["pnl_pct"] == pytest.approx(args.args[1] / 5000)
+    state = pl.refresh_streak_state(Path(pl.LOG_DIR) / "paper.json")
+    assert state["loss_streak"] == 1
+
+
+def test_lost_csv_after_risk_insert_can_be_retried_once(monkeypatch, tmp_path):
+    from datetime import datetime
+    from core import circuit_breaker as cb
+
+    monkeypatch.setattr(cb, "__file__", str(tmp_path / "core" / "circuit_breaker.py"))
+    ledger = cb.CircuitBreaker()
+    monkeypatch.setattr(ledger, "_market_now", lambda: datetime(2026, 4, 2, 23, 0))
+    monkeypatch.setattr(ledger, "_alert_pnl_query_failopen", lambda *a: None)
+    monkeypatch.setattr(pl, "_BREAKER", ledger)
+    path = Path(pl.log_trade(replay(TOUCH)))
+    snapshot = path.read_bytes()
+    with monkeypatch.context() as patch:
+        patch.setattr(pl, "atomic_write", Mock(side_effect=OSError("disk full")))
+        with pytest.raises(OSError):
+            pl.log_trade(replay(TOUCH, DROP))
+    assert path.read_bytes() == snapshot
+    before = ledger.status("crypto")
+    assert before["daily_pnl"] < 0
+    with pytest.raises(RuntimeError, match="retry"):
+        pl.log_trade(replay(TOUCH, UP))
+    pl.log_trade(replay(TOUCH, DROP))
+    assert pl.read_records(path)[0]["exit_reason"] == "SL"
+    assert ledger.status("crypto") == before
