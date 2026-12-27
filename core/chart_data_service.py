@@ -46,26 +46,43 @@ class ChartDataService:
         為指定標的產生全維度機構級結構化圖表資料封包。
         包含：日K、週K、指標、SMC向量、AVWAP軌道束、微觀流動性與風控執行計畫。
         """
-        code = str(symbol_or_code).upper().replace(".TWO", "").replace(".TW", "").strip()
-        if not code:
-            return None
+        import re
 
-        # 1. 取得歷史 K 線數據 (預熱 260 天以上)
+        ticker = str(symbol_or_code).upper().strip()
+        match = re.fullmatch(r"([0-9]{4,6}[A-Z]?)(\.TWO?)?", ticker)
+        if ticker in ("TWII", "^TWII", "TAIEX"):
+            ticker = code = "TWII"
+            board = ".index"
+        elif match:
+            code, board = match.groups()
+        else:
+            return None
         days = max(1, min(500, days))
-        kline = DataProvider.get_kline(code, days=max(days, 260))
-        if not kline or len(kline.closes) == 0:
+        kline = DataProvider.get_kline(ticker, days=max(days, 260))
+        if not kline or (board and board != getattr(kline, "board", None)):
             return None
+        return ChartDataService.from_kline(code, kline, days=days, include_plan=include_plan)
 
+    @staticmethod
+    def from_kline(code: str, kline, *, days: int = 260, include_plan: bool = False):
+        """Chart one revision. A scan must not fetch a second card or stock history."""
+        if (type(days) is not int or days < 1 or days > 500 or not kline
+                or code != getattr(kline, "code", code) or not kline.closes):
+            return None
+        board = getattr(kline, "board", None)
+        index = board == ".index"
         try:
             dates, opens, highs, lows, closes, volumes = traded_bars(
-                kline.dates, kline.opens, kline.highs, kline.lows, kline.closes, kline.volumes
+                kline.dates, kline.opens, kline.highs, kline.lows, kline.closes, kline.volumes,
+                index=index,
             )
         except (TypeError, ValueError) as exc:
             logging.getLogger(__name__).warning("Unusable chart history for %s (%s)", code, exc)
             return None
         n = len(closes)
 
-        if n < 20:
+        if (n < 20 or getattr(kline, "latest_date", dates[-1]) != dates[-1]
+                or getattr(kline, "latest_close", closes[-1]) != closes[-1]):
             return None
 
         symbol_name = getattr(kline, "name", "") or ""
@@ -129,11 +146,11 @@ class ChartDataService:
             d_str = dates[i]
             daily_candles.append({
                 "time": d_str,
-                "open": round(opens[i], 2),
-                "high": round(highs[i], 2),
-                "low": round(lows[i], 2),
-                "close": round(closes[i], 2),
-                "volume": int(volumes[i])
+                "open": opens[i],
+                "high": highs[i],
+                "low": lows[i],
+                "close": closes[i],
+                "volume": None if index else int(volumes[i])
             })
             if ma20[i] is not None:
                 daily_ma20.append({"time": d_str, "value": ma20[i]})
@@ -141,11 +158,12 @@ class ChartDataService:
                 daily_ma60.append({"time": d_str, "value": ma60[i]})
             if ma120[i] is not None:
                 daily_ma120.append({"time": d_str, "value": ma120[i]})
-            if vol_ma20[i] is not None:
+            if not index and vol_ma20[i] is not None:
                 daily_vol_ma20.append({"time": d_str, "value": vol_ma20[i]})
             if chandelier_series[i] is not None:
                 daily_chandelier.append({"time": d_str, "value": chandelier_series[i]})
-            daily_cvd.append({"time": d_str, "value": cvd_series[i - start_cut]})
+            if not index:
+                daily_cvd.append({"time": d_str, "value": cvd_series[i - start_cut]})
 
             # MACD records
             h_val = round(float(macd_hist[i]), 2)
@@ -177,11 +195,11 @@ class ChartDataService:
                 w_str = w_dates[w_idx]
                 weekly_candles.append({
                     "time": w_str,
-                    "open": round(float(w_df['Open'].iloc[w_idx]), 2),
-                    "high": round(float(w_df['High'].iloc[w_idx]), 2),
-                    "low": round(float(w_df['Low'].iloc[w_idx]), 2),
-                    "close": round(float(w_closes[w_idx]), 2),
-                    "volume": int(w_df['Volume'].iloc[w_idx])
+                    "open": float(w_df['Open'].iloc[w_idx]),
+                    "high": float(w_df['High'].iloc[w_idx]),
+                    "low": float(w_df['Low'].iloc[w_idx]),
+                    "close": float(w_closes[w_idx]),
+                    "volume": None if index else int(w_df['Volume'].iloc[w_idx])
                 })
                 if w_idx >= 19:
                     w_m20 = sum(w_closes[w_idx - 19:w_idx + 1]) / 20.0
@@ -190,28 +208,22 @@ class ChartDataService:
             weekly_candles = []
             weekly_ma20 = []
 
-        # 4. SMC 缺口 (FVG)
-        fvg_zones = []
-        try:
-            fvgs = sf.find_fair_value_gaps(highs, lows, closes)
-            if fvgs:
-                for f in fvgs[-4:]:
-                    f_idx = max(0, min(n - 1, f.get('formed_idx', 0)))
-                    fvg_zones.append({
-                        "side": f.get('side', 'bull'),
-                        "top": round(float(f.get('top', 0)), 2),
-                        "bottom": round(float(f.get('bottom', 0)), 2),
-                        "startDate": dates[f_idx],
-                        "endDate": dates[-1],
-                        "mitigated": f.get('mitigated', False)
-                    })
-        except Exception:
-            fvg_zones = []
+        # The detector reports positions relative to its own input. Keep the
+        # window inside its 60-session mitigation sweep and use real dates.
+        gap_start = max(start_cut, n - 60)
+        fvg_zones = [{
+            "side": gap["side"], "top": gap["top"], "bottom": gap["bottom"],
+            "startDate": dates[gap_start + gap["formed_idx"]], "endDate": dates[-1],
+            "mitigated": gap["mitigated"], "fill_pct": gap["fill_pct"],
+        } for gap in sf.fvg_zone(
+            highs[gap_start:], lows[gap_start:], closes[gap_start:],
+            lookback=60, min_gap_pct=.1, need_active=True,
+        )[:4]]
 
         # 5. 事件錨定 VWAP (AVWAP) 軌道束
         avwap_anchors = []
         try:
-            av_prof = calc_anchored_vwap_profile(
+            av_prof = {} if index else calc_anchored_vwap_profile(
                 code, dates[start_cut:], highs[start_cut:], lows[start_cut:], closes[start_cut:], volumes[start_cut:]
             )
             if av_prof.get('status') == 'OK' and av_prof.get('anchors'):
@@ -238,23 +250,28 @@ class ChartDataService:
         # Missing, stale or failed analysis leaves candles available without
         # prescribing an arbitrary long trade.
         trade_plan = None
-        plan_status = "not_requested"
-        if include_plan:
+        plan_status = "not_applicable" if index else "not_requested"
+        if include_plan and not index:
             try:
-                card = UnifiedAssetEngine(code).analyze()
-                trade_plan = research_levels(card, latest_date, current_price)
+                card = UnifiedAssetEngine(code + (board or "")).analyze()
+                if (card and card.symbol.split()[0] == code and board in (".TW", ".TWO")
+                        and card.raw_data.get("board") == board):
+                    trade_plan = research_levels(card, latest_date, current_price)
                 plan_status = "research_only" if trade_plan else "no_matching_card"
             except Exception as exc:
                 logging.getLogger(__name__).warning("Chart analysis unavailable for %s (%s)", code, exc)
                 plan_status = "analysis_unavailable"
 
-        profile = calc_anchored_volume_profile(start_cut, highs, lows, closes, volumes, num_bins=35)
+        profile = {} if index else calc_anchored_volume_profile(start_cut, highs, lows, closes, volumes, num_bins=35)
         return {
             "status": "success",
             "symbol": full_symbol,
+            "board": board,
+            "price_unit": "points" if index else "TWD",
+            "volume_unit": None if index else "shares",
             "code": code,
             "name": symbol_name,
-            "current_price": round(current_price, 2),
+            "current_price": current_price,
             "data_date": latest_date,
             "daily": {
                 "candles": daily_candles,
@@ -264,9 +281,9 @@ class ChartDataService:
                 "vol_ma20": daily_vol_ma20,
                 "chandelier": daily_chandelier,
                 "cvd": daily_cvd,
-                "cvd_basis": "close_location_volume_proxy",
+                "cvd_basis": None if index else "close_location_volume_proxy",
                 "accumulation_distribution": daily_cvd,
-                "accumulation_distribution_unit": "shares",
+                "accumulation_distribution_unit": None if index else "shares",
                 "macd": {
                     "hist": macd_hist_records,
                     "dif": dif_records,

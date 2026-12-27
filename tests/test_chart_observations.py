@@ -153,3 +153,25 @@ def test_missing_or_inconsistent_inputs_cannot_publish_a_pe_line(bad):
     assert plan["fair_price"] is plan["valuation_scenario"] is None
     assert "unavailable" in scenario_label(plan, True)
     assert "資料不足" in scenario_label(plan, False)
+
+def test_daily_closes_preserve_precision_and_patterns_use_real_dates(monkeypatch):
+    from core.chart_data_service import ChartDataService, DataProvider
+
+    dates = pd.bdate_range("2026-07-01", periods=100).strftime("%Y-%m-%d").tolist()
+    values = [10.005] * 90 + [12.485] * 10
+    bars = SimpleNamespace(code="2603", board=".TWO", name="Example", dates=dates, opens=values,
+                           highs=values, lows=values, closes=values, volumes=[100] * len(values))
+    requested = []
+    monkeypatch.setattr(DataProvider, "get_kline", lambda symbol, days: requested.append(symbol) or bars)
+    read = ChartDataService.get_symbol_chart_data
+    assert read("2603.TW", include_plan=False) is None
+    payload = read("2603.TWO", include_plan=False)
+    assert requested == ["2603.TW", "2603.TWO"]
+    assert payload["daily"]["candles"][-1]["close"] == payload["weekly"]["candles"][-1]["close"] == 12.485
+    assert {x["startDate"] for x in payload["smc"]["fvgs"]} == {dates[90], dates[91]}
+    assert not read("2603", days=8, include_plan=False)["smc"]["fvgs"]
+    assert not read("2603.TW.other") and not read("2604")
+    bars.latest_date = dates[-2]
+    assert not read("2603")
+    bars.latest_date, bars.latest_close = dates[-1], 12.48
+    assert not read("2603")

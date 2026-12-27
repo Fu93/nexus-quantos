@@ -133,6 +133,9 @@ def test_index_chart_routes_still_work(symbol, observed_terminal_prices):
     candles = (body.get("daily") or {}).get("candles") or []
     assert len(candles) > 0, "index chart returned no candles"
     assert candles[-1]["close"] == 39520.69
+    assert body["price_unit"] == "points" and body["volume_unit"] is None
+    assert candles[-1]["volume"] is None and body["daily"]["cvd"] == []
+    assert body["trade_plan"] is None and not body["anchors"] and not body["smc"]["profile"]
 
     assert client.get(f"/api/terminal/chart/{symbol}").status_code == 200
 
