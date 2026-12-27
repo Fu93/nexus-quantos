@@ -171,3 +171,59 @@ def test_a_new_account_cannot_receive_a_ticket_from_the_last_session(ledger, mon
         enter(paper_session=first)
     assert exc.value.status_code == 409 and not replacement.get_orders()
     assert replacement.cash == 10_000_000
+
+
+@pytest.mark.parametrize(("code", "close", "fee", "tax"), [
+    ("2317", 245., 209.48, 735.),  # half-cent commission
+    ("2382", 285.5, 244.10, 856.50),
+    ("2412", 172.5, 147.49, 517.50),
+    ("2881", 129.5, 110.72, 388.50),
+    ("0051", 147.2, 125.86, 147.20),
+    ("0052", 61.8, 52.84, 61.80),
+    ("1104", 27., 23.09, 81.),
+])
+def test_every_cash_debit_and_credit_equals_the_receipt_to_the_cent(ledger, monkeypatch, code, close, fee, tax):
+    monkeypatch.setattr("core.data_provider.DataProvider.get_cached_close_series",
+                        lambda code, days: (["2026-12-18", "2026-12-21"], [close, close]))
+    cash = 10_000_000
+    for n, action in enumerate(["BUY", "SELL", "BUY", "SELL"]):
+        result = enter(code=code, price=close, prev_close=close, observed_close=close,
+                       action=action, request_id=f"cent-check-{n}")
+        assert result["status"] == "FILLED"
+        assert result["cash_before_twd"] == cash
+        assert result["commission_twd"] == fee
+        assert result["tax_twd"] == (tax if action == "SELL" else 0.)
+        gross = close * (1000 if action == "SELL" else -1000)
+        delta = round(gross - fee - result["tax_twd"], 2)
+        cash = round(cash + delta, 2)
+        assert result["cash_change_twd"] == delta
+        assert result["cash_after_twd"] == ledger.get_account_summary()["cash_balance_twd"] == cash
+    assert ledger.get_account_summary()["realized_pnl_twd"] == round(-4 * fee - 2 * tax, 2)
+
+
+def test_cash_gate_and_reservation_use_the_same_half_cent_as_matching(ledger, monkeypatch):
+    # Exactly one lot would fit with a truncated commission but not the actual fee.
+    equity = (245_000 + 209.475) * 5
+    limits = ledger.risk_gate.evaluate_order(
+        symbol="2317", price=245., quantity=1000, action=OrderAction.BUY, cash_balance=equity,
+        account_equity=equity, reference_price=245., snapshot_close=245.,
+    )
+    assert not limits.passed and limits.gate_code == "REJECT_POSITION_CAP"
+    monkeypatch.setattr("core.data_provider.DataProvider.get_cached_close_series",
+                        lambda code, days: (["2026-12-18", "2026-12-21"], [250., 245.]))
+    order = enter(code="2317", price=245., prev_close=250., observed_close=245., algo_type="TWAP")
+    assert order["status"] == "SUBMITTED"
+    assert ledger._get_reserved_resources()["cash"] == 245_209.48
+
+
+def test_restoring_cash_starts_an_empty_receipt_window(tmp_path, ledger):
+    trade = enter()
+    prior = json.loads(terminal.terminal_account_route().body)
+    assert prior["session_opening_cash_twd"] == trade["cash_before_twd"]
+    assert prior["session_order_count"] == 1
+    ledger.save_state(tmp_path / "saved.json")
+    assert ledger.load_state(tmp_path / "saved.json")
+    after = json.loads(terminal.terminal_account_route().body)
+    assert after["session_opening_cash_twd"] == after["cash_balance_twd"] == trade["cash_after_twd"]
+    assert after["session_order_count"] == 0
+    assert after["paper_session"] != prior["paper_session"]

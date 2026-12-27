@@ -667,7 +667,7 @@ def terminal_account_route():
         client = get_terminal_broker()
         from core.forming_bar_fix import settled_session
 
-        return JSONResponse(content={**client.get_account_summary(), "frozen_demo": FROZEN_DEMO,
+        return JSONResponse(content={**client.get_session_summary(), "frozen_demo": FROZEN_DEMO,
                                      "settled_date": None if FROZEN_DEMO else settled_session().isoformat()},
                             headers={"Cache-Control": "no-store"})
     except Exception as e:

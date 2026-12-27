@@ -1482,7 +1482,7 @@
       #panelEmsView .log-scroll table { display: block; min-width: 0; width: 100%; }
       .log-scroll thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
       .log-scroll tbody { display: block; }
-      .log-scroll tbody tr { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,.79fr) minmax(0,.85fr) minmax(0,1.34fr); gap: 3px 4px; padding: 8px; border-bottom: 1px solid #26354c; }
+      .log-scroll tbody tr { display: grid; grid-template-columns: minmax(65px,1fr) minmax(0,.79fr) minmax(0,.85fr) minmax(0,1.34fr); gap: 3px 4px; padding: 8px; border-bottom: 1px solid #26354c; }
       #panelEmsView .paper-log .log-scroll tbody td { font-size: 12px; padding: 2px; min-width: 0; overflow-wrap: anywhere; white-space: normal; border: 0; text-align: left; align-self: center; }
       .log-scroll td:nth-child(2) { grid-column: span 3; }
       .log-scroll tbody td[colspan] { grid-column: 1/-1; }
@@ -1655,6 +1655,26 @@
     .guided-paper #panelEmsView .btn-action { min-height: 40px; }
     .guided-paper #panelEmsView .tag-foreign { max-width: 100%; }
     .guided-paper #orderBand { line-height: 1.5; }
+    body:not(.guided-paper) #paperStatement { display: none; }
+    #paperStatement {
+      color: #c4d5e6;
+      margin-top: 12px;
+      padding: 12px;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      background: #0c1626;
+      border-radius: 4px;
+      line-height: 1.55;
+    }
+    #paperStatement[data-state=stale] { color: #ffc07d; }
+    #paperStatement > div { display: flex; flex-wrap: wrap; gap: 0 8px; justify-content: space-between; }
+    #paperStatement p { margin: 6px 0; text-wrap: pretty; }
+    #paperStatement .statement-main { color: #f5f8ff; font-weight: 700; margin-bottom: 6px; }
+    #paperStatement .statement-match { border-top: 1px solid #283d52; margin-top: 6px; padding-top: 7px; color: #6ce6bf; }
+    #paperStatement .cost-bar { height: 6px; background: #ffbd73; border-radius: 2px; overflow: hidden; margin: 8px 0 5px; }
+    #paperStatement .cost-bar i { background: #6cd4ff; }
+    #paperStatement .statement-fee { color: #87deff; }
+    #paperStatement .statement-tax { color: #ffcb8f; }
     #lossControl {
       border-inline-start: 2px solid #ffb966;
       background: #30261a;
@@ -1679,6 +1699,10 @@
       .guided-paper #panelEmsView .form-row .btn-tab { font-size: 11px !important; }
       .guided-paper #orderBand { text-wrap: balance; }
       .guided-paper #orderRate { display: block; }
+      body.guided-paper #tile4.maximized #panelEmsView > div:first-child #accCashBalance {
+        font-size: 13px !important;
+        text-align: right;
+      }
       .guided-paper #panelEmsView .form-row { align-items: center; }
       .guided-paper #panelEmsView .form-row .form-label { flex-shrink: 0; }
       .guided-paper #panelEmsView .form-label { width: 64px; }
@@ -3426,6 +3450,7 @@
               <div id="orderStatusBox" role="status" class="alert-banner" style="display:none; font-size:10px; margin-top:8px;">
                 [委託回報] 等待下單中...
               </div>
+              <section id="paperStatement" hidden></section>
             </div>
           </div>
 
@@ -10289,7 +10314,7 @@
         loadAllTiles(code);
         document.getElementById("orderCode").focus();
       } else executeWithResolvedSymbol(code, "GP");
-    }, loadOrderBlotter, paperRejection);
+    }, () => Promise.all([refreshAccountSummary(), loadOrderBlotter()]), paperRejection);
 
     function adjustOrderLots(delta) {
       const el = document.getElementById("orderLots");
@@ -10436,11 +10461,12 @@
       const holding = emsAccount?.positions?.[currentQuote.symbol];
       document.getElementById("accShares").textContent = emsAccount?.positions && currentQuote.symbol
         ? `${currentQuote.symbol} · ${(holding?.shares ?? 0).toLocaleString()} ${ticketText("股", "shares")}` : "--";
-      const fee = ready ? Math.max(minimum, val * rate) : null;
+      const fee = ready ? QuantosReceipts.charge(val, rate, minimum) : null;
       document.getElementById("orderRate").textContent = ready ? `(${(rate * 100).toFixed(4)}% · ${ticketText("最低", "min")} ${minimum})` : "";
       document.getElementById("orderEstFee").textContent = ready ? `NT$ ${twd(fee)}` : "NT$ --";
       const showCash = ready && direct;
-      const saleTax = showCash ? val * cap.sell_tax_rate : null;
+      const saleTax = showCash ? QuantosReceipts.charge(val, cap.sell_tax_rate) : null;
+      receipts?.setEstimate(showCash ? {fees: 2 * fee, tax: saleTax} : null);
       document.getElementById("paperCash").hidden = !showCash;
       document.getElementById("paperDebit").textContent = showCash ? "NT$ " + twd(val + fee) : "";
       document.getElementById("paperCredit").textContent = showCash ? "NT$ " + twd(val - fee - saleTax) : "";
@@ -10633,6 +10659,7 @@
         const wait = Date.parse(data.loss_control?.entry_locked_until) - Date.now();
         if (wait > 0 && wait < 2147482000) cooldownRefresh = setTimeout(refreshAccountSummary, wait + 1000);
         if (receipts && !receipts.belongs(data.paper_session)) receipts.unavailable();
+        receipts?.accountChanged(data);
         const pendingQuote = refreshPaperCapacity();
         document.getElementById("orderPrice").readOnly = document.getElementById("orderTypeSelect").value === "MKT";
         document.getElementById("terminalMode").textContent = data.simulation === true
@@ -10683,6 +10710,7 @@
       } catch (e) {
         if (revision !== accountRevision) return;
         emsAccount = null;
+        receipts?.accountChanged(null);
         refreshPaperCapacity();
         document.getElementById("terminalMode").textContent = "UNVERIFIED";
         updateOrderValue();

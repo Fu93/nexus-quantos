@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 
 from core.market_time import market_now
 from core.oms.order import Order, OrderAction
+from core.oms.settlements import twse_charge
 from core.tick_mesh import round_to_tick, is_valid_tick_price, ordinary_equity_band
 from core.trading_friction import TradingFrictionEngine
 # 2026-10-11 (摩擦 SSOT): 事前閘門的估費必須與撮合段同一口徑（法定費率×折讓 + 單筆低消）。
@@ -592,10 +593,10 @@ class PreTradeRiskGate:
                 _ec, _et = _estimate_non_twse_fees(action)
                 estimated_costs = _ec + _et
             elif action == OrderAction.BUY:
-                estimated_costs = max(minimum_commission_twd, notional * position_commission_rate)
+                estimated_costs = twse_charge(notional, position_commission_rate, minimum_commission_twd)
             elif not is_future:
-                estimated_costs = max(minimum_commission_twd, notional * position_commission_rate)
-                estimated_costs += notional * sell_tax_rate(code=symbol)
+                estimated_costs = twse_charge(notional, position_commission_rate, minimum_commission_twd)
+                estimated_costs += twse_charge(notional, sell_tax_rate(code=symbol))
 
             position_cap = self.max_single_position_pct * size_mult
             max_position_value = max(0.0, account_equity * position_cap)
@@ -685,8 +686,8 @@ class PreTradeRiskGate:
                 margin_required = notional * 0.90 + est_comm + est_tax
                 reject_msg = f"INSUFFICIENT_MARGIN: 放空需 90% 保證金與稅費共 {margin_required:,.2f}，帳戶可用現金僅 {cash_balance:,.2f}"
             else:
-                est_comm = max(minimum_commission_twd, notional * position_commission_rate)
-                est_tax = notional * sell_tax_rate(code=symbol) # 遵守 SSOT (股票 0.3%, ETF 0.1%)
+                est_comm = twse_charge(notional, position_commission_rate, minimum_commission_twd)
+                est_tax = twse_charge(notional, sell_tax_rate(code=symbol)) # 遵守 SSOT (股票 0.3%, ETF 0.1%)
                 margin_required = notional * 0.90 + est_comm + est_tax
                 reject_msg = f"INSUFFICIENT_MARGIN: 融券賣出需 90% 保證金與稅費共 {margin_required:,.0f} 元，帳戶可用現金僅 {cash_balance:,.0f} 元"
 
@@ -745,7 +746,7 @@ class PreTradeRiskGate:
                         gate_code="REJECT_INSUFFICIENT_FUNDS"
                     )
             else:
-                est_comm = max(minimum_commission_twd, notional * position_commission_rate)
+                est_comm = twse_charge(notional, position_commission_rate, minimum_commission_twd)
                 total_required = notional + est_comm
                 if total_required > cash_balance:
                     return RiskGateResult(
@@ -782,7 +783,7 @@ class PreTradeRiskGate:
             elif _is_non_twse:
                 est_comm, est_tax = _estimate_non_twse_fees(OrderAction.BUY_TO_COVER)
             else:
-                est_comm = max(minimum_commission_twd, notional * position_commission_rate)
+                est_comm = twse_charge(notional, position_commission_rate, minimum_commission_twd)
 
             if short_margin_deposit > 0 and held_short_shares and held_short_shares > 0:
                 cover_ratio = min(1.0, quantity / held_short_shares)

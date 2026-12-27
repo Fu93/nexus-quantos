@@ -200,6 +200,7 @@ class PaperBrokerClient(BaseBrokerClient):
         # 訂單儲存: {order_id: Order}
         self.orders: Dict[str, Order] = {}
         self.paper_session = uuid.uuid4().hex
+        self._session_opening_cash = self.cash
         self._open_trades = {}
         self._ledger_source: Optional[tuple[Path, bytes]] = None
         self._ticket_receipts = {}
@@ -316,7 +317,7 @@ class PaperBrokerClient(BaseBrokerClient):
                         )
                         reserved_cash += (notional + float(_q["commission"]) + float(_q["tax"]) + float(_q["levy"]))
                     else:
-                        comm = max(BROKER_MIN_COMMISSION_TWD, notional * self.commission_rate * self.broker_discount)
+                        comm = settlements.twse_charge(notional, self.commission_rate * self.broker_discount, BROKER_MIN_COMMISSION_TWD)
                         reserved_cash += (notional + comm)
                 reserved_position_value[sym] = reserved_position_value.get(sym, 0.0) + notional
             elif o.action == OrderAction.SHORT_SELL:
@@ -345,8 +346,8 @@ class PaperBrokerClient(BaseBrokerClient):
                         comm = float(_q["commission"])
                         tax = float(_q["tax"]) + float(_q["levy"])
                     else:
-                        comm = max(BROKER_MIN_COMMISSION_TWD, notional * self.commission_rate * self.broker_discount)
-                        tax = round(notional * _ssot_sell_tax_rate(code=sym, is_day_trade=False), 2)
+                        comm = settlements.twse_charge(notional, self.commission_rate * self.broker_discount, BROKER_MIN_COMMISSION_TWD)
+                        tax = settlements.twse_charge(notional, _ssot_sell_tax_rate(code=sym, is_day_trade=False))
                     margin_req = notional * 0.90
                 reserved_cash += (margin_req + comm + tax)
         return {
@@ -444,6 +445,7 @@ class PaperBrokerClient(BaseBrokerClient):
             self.risk_gate.streak_gate = streak_gate
             self._ledger_source = (target, content)
             self.paper_session = session
+            self._session_opening_cash = self.cash
             self.orders.clear()
             self._ticket_receipts.clear()
             self._request_keys.clear()
@@ -1386,7 +1388,7 @@ class PaperBrokerClient(BaseBrokerClient):
             comm = float(_ms_quote["commission"])
             _ms_tax_levy = float(_ms_quote["tax"]) + float(_ms_quote["levy"])
         else:
-            comm = max(BROKER_MIN_COMMISSION_TWD, notional * self.commission_rate * self.broker_discount)
+            comm = settlements.twse_charge(notional, self.commission_rate * self.broker_discount, BROKER_MIN_COMMISSION_TWD)
             _ms_tax_levy = None
 
         if order.action == OrderAction.BUY:
@@ -1507,7 +1509,7 @@ class PaperBrokerClient(BaseBrokerClient):
                     tax = float(_ms_tax_levy)
                 else:
                     tax_rate = _ssot_sell_tax_rate(code=order.stock_id, is_day_trade=False)
-                    tax = round(notional * tax_rate, 2)
+                    tax = settlements.twse_charge(notional, tax_rate)
                 margin_req = notional * 0.90
             total_cash_required = margin_req + comm + tax
             if existing_pos and existing_pos.get("side") == "SHORT":
@@ -1692,7 +1694,7 @@ class PaperBrokerClient(BaseBrokerClient):
                 else:
                     _is_day_trade = bool(order.details.get("is_day_trade", False))
                     tax_rate = _ssot_sell_tax_rate(code=order.stock_id, is_day_trade=_is_day_trade)
-                    tax = round(notional * tax_rate, 2)
+                    tax = settlements.twse_charge(notional, tax_rate)
                 net_proceeds = notional - comm - tax
                 self._credit_cash_unlocked(net_proceeds)
 
@@ -1731,6 +1733,15 @@ class PaperBrokerClient(BaseBrokerClient):
     def get_positions(self) -> Dict[str, Dict[str, Any]]:
         with self._lock:
             return deepcopy(self.positions)
+
+    def get_session_summary(self) -> Dict[str, Any]:
+        """Anchor the current ticket history separately from persisted account balances."""
+        with self._lock:
+            return {
+                **self.get_account_summary(),
+                "session_opening_cash_twd": round(self._session_opening_cash, 2),
+                "session_order_count": len(self.orders),
+            }
 
     def get_account_summary(self) -> Dict[str, Any]:
         with self._lock:

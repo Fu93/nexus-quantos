@@ -2,10 +2,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import '../../../terminal_receipts.js';
 
 type Ticket = Record<string, unknown>;
-const { identify, checkReceipt, toCsv } = (window as unknown as { QuantosReceipts: {
+const { identify, checkReceipt, toCsv, charge, reconcileCash } = (window as unknown as { QuantosReceipts: {
   identify: (draft: Ticket) => {body: Ticket, clear: () => void};
   checkReceipt: (response: unknown, request: Ticket) => boolean;
   toCsv: (orders: Ticket[]) => string;
+  charge: (gross: number, rate: number, minimum?: number) => number | null;
+  reconcileCash: (orders: Ticket[], account: Ticket) => Ticket | null;
 }}).QuantosReceipts;
 
 const draft = {
@@ -69,5 +71,45 @@ describe('Paper order delivery and export', () => {
     expect(lines[2]).toContain('"\'  =A1,""B"""');
     expect(csv).not.toContain(request.paper_session);
     expect(csv).not.toContain(request.request_id);
+  });
+});
+
+describe('Paper cash statement', () => {
+  const sell = {...filled, order_id: 'second', action: 'SELL', cash_before_twd: 9_737_775.99,
+    cash_change_twd: 260_989.99, cash_after_twd: 9_998_765.98, tax_twd: 786};
+  const account = {
+    simulation: true, paper_session: draft.paper_session, session_order_count: 2,
+    session_opening_cash_twd: 10_000_000, cash_balance_twd: 9_998_765.98,
+  };
+
+  it('charges per fill at the minimum or a half-up cent regardless of binary noise', () => {
+    const rate = 0.000855;
+    expect(charge(1000, rate, 20)).toBe(20);
+    expect(charge(245000, rate, 20)).toBe(209.48);
+    expect(charge(285500, rate, 20)).toBe(244.10);
+    expect(charge(172500, rate, 20)).toBe(147.49);
+    expect(charge(27000, rate, 20)).toBe(23.09);
+    expect(charge(147200, rate, 20)).toBe(125.86);
+    expect(charge(NaN, rate)).toBeNull();
+    expect(charge(-1, rate)).toBeNull();
+  });
+
+  it('matches all account entries against integer cents, including both commissions and sale tax', () => {
+    expect(reconcileCash([sell, filled], account)).toEqual({
+      fills: 2, opening: 10_000_000, closing: 9_998_765.98, change: -1234.02,
+      buys: 262000, sales: 262000, fees: 448.02, tax: 786,
+    });
+    expect(reconcileCash([sell, filled], {...account, session_order_count: 3})).toBeNull();
+    expect(reconcileCash([sell, filled], {...account, cash_balance_twd: 9_998_765.99})).toBeNull();
+    expect(reconcileCash([sell, filled], {...account, session_opening_cash_twd: null})).toBeNull();
+    expect(reconcileCash([filled, sell], account)).toBeNull();
+    expect(reconcileCash([sell, filled], {...account, simulation: false})).toBeNull();
+    for (const diff of [
+      {order_id: filled.order_id}, {paper_session: 'stale'}, {cash_change_twd: null},
+      {execution_basis: 'staged_limit'}, {action: 'SHORT_SELL'}, {commission_twd: 224.011},
+      {cash_before_twd: sell.cash_before_twd + 1, cash_after_twd: sell.cash_after_twd + 1},
+    ]) {
+      expect(reconcileCash([{...sell, ...diff}, filled], account)).toBeNull();
+    }
   });
 });

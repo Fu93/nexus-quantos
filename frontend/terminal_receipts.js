@@ -69,6 +69,51 @@
     return true;
   }
 
+  // The ticket and the paper matcher settle each fee to cents, half up.
+  // A Taiwan cash-equity lot has an integral gross amount in TWD.
+  function charge(gross, rate, minimum = 0) {
+    if (![gross, rate, minimum].every(n => Number.isFinite(n) && n >= 0)) return null;
+    const raw = Math.max(minimum, gross * rate) * 100;
+    const cents = Math.round(raw + 2 * Number.EPSILON * raw);
+    return Number.isSafeInteger(cents) ? cents / 100 : null;
+  }
+
+  function reconcileCash(orders, account) {
+    if (account?.simulation !== true || !account.paper_session || !Array.isArray(orders)
+        || orders.length !== account.session_order_count) return null;
+    const cents = value => {
+      const c = Math.round(value * 100);
+      return Number.isFinite(value) && Number.isSafeInteger(c) && c / 100 === value ? c : NaN;
+    };
+    let balance = cents(account.session_opening_cash_twd);
+    let buys = 0, sales = 0, fees = 0, tax = 0, fills = 0;
+    const seen = new Set();
+    // The server returns newest first. A timestamp may cover multiple orders.
+    for (let i = orders.length - 1; i >= 0; i--) {
+      const row = orders[i];
+      if (!row?.order_id || seen.has(row.order_id) || row.paper_session !== account.paper_session ||
+          balance !== cents(row.cash_before_twd) || !reconciles(row)) return null;
+      seen.add(row.order_id);
+      if (row.status === "FILLED") {
+        if (row.execution_basis !== "settled_close" || !Number.isSafeInteger(row.quantity) || row.quantity <= 0) return null;
+        const gross = Math.round(row.filled_quantity * row.price * 100);
+        if (row.action === "BUY") buys += gross;
+        else if (row.action === "SELL") sales += gross;
+        else return null;
+        fees += cents(row.commission_twd);
+        tax += cents(row.tax_twd);
+        fills++;
+      } else if (row.status !== "REJECTED") return null;
+      balance += cents(row.cash_change_twd);
+      if (balance !== cents(row.cash_after_twd)) return null;
+    }
+    const change = sales - buys - fees - tax;
+    if (![buys, sales, fees, tax, change, balance].every(Number.isSafeInteger) ||
+        balance !== cents(account.cash_balance_twd) || change + cents(account.session_opening_cash_twd) !== balance) return null;
+    return {buys: buys / 100, sales: sales / 100, fees: fees / 100, tax: tax / 100, fills,
+      opening: account.session_opening_cash_twd, closing: account.cash_balance_twd, change: change / 100};
+  }
+
   function checkReceipt(reply, submitted) {
     if (!reply || reply.simulated !== true || typeof reply.order_id !== "string" || !reply.order_id) return false;
     const direct = submitted.algo_type === "DIRECT";
@@ -83,6 +128,55 @@
         reply.status === (direct ? "FILLED" : "SUBMITTED") && reply.order_type === submitted.order_type
         && reply.algo_type === submitted.algo_type))
       && reconciles(reply);
+  }
+
+  function paintStatement(t, account, totals, estimate) {
+    const panel = get("paperStatement");
+    panel.replaceChildren();
+    panel.hidden = true;
+    if (!account?.frozen_demo || account.simulation !== true) return;
+    if (!totals) {
+      panel.dataset.state = "stale";
+      panel.textContent = t("帳戶與紀錄尚未核對。請更新下方委託紀錄。", "Cash is unverified. Refresh paper orders below.");
+      panel.hidden = false;
+      return;
+    }
+    const preview = !totals.fills;
+    if (preview && !estimate) return;
+    panel.hidden = false;
+    panel.dataset.state = preview ? "preview" : "matched";
+    const {fees, tax} = preview ? estimate : totals;
+    const cost = fees + tax;
+    const line = (label, val, cls) => {
+      const row = node("div", null, cls || "");
+      row.append(node("span", label), node("b", val));
+      panel.append(row);
+    };
+    if (preview) {
+      line(t("同價來回成本試算", "Round-trip estimate"), amount(cost), "statement-main");
+      panel.append(node("p", t(
+        "假設按同一收盤價買入再賣出，各收一次手續費，賣出另計交易稅。",
+        "Buying and selling at the same close incurs two commissions and a sale tax."
+      )));
+    } else {
+      line(t("本次現金增減", "Cash movement"), amount(totals.change), "statement-main");
+      line(t("期初現金", "Opening cash"), money(totals.opening));
+      line(t("買進總額", "Purchases"), money(-totals.buys || 0));
+      line(t("賣出總額", "Sales"), money(totals.sales));
+    }
+    if (cost > 0) {
+      const bar = node("div", null, "cost-bar");
+      bar.setAttribute("aria-hidden", "true");
+      const commissions = node("i");
+      commissions.style.width = (fees / cost * 100) + "%";
+      bar.append(commissions);
+      panel.append(bar);
+    }
+    line(t("手續費", "Commissions"), money(preview ? fees : -fees || 0), "statement-fee");
+    line(t("交易稅", "Sale tax"), money(preview ? tax : -tax || 0), "statement-tax");
+    if (!preview) {
+      line(t("已核對餘額", "Reconciled cash"), amount(totals.closing), "statement-match");
+    }
   }
 
   function mount(t, cancel, select, refresh, describe) {
@@ -103,6 +197,17 @@
     const dialog = get("receipt");
     const title = get("receiptTitle");
     let orders = [], page = 0;
+    let account, totals, estimate;
+    function accountChanged(data) {
+      account = data;
+      totals = summary.dataset.state === "ok" ? reconcileCash(orders, account) : null;
+      download.disabled = !orders.length || (account?.frozen_demo === true && !totals);
+      paintStatement(t, account, totals, estimate);
+    }
+    function setEstimate(cost) {
+      estimate = cost;
+      if (totals && !totals.fills) paintStatement(t, account, totals, estimate);
+    }
 
     heading.textContent = t("模擬委託紀錄", "Paper orders");
     table.setAttribute("aria-labelledby", "historyTitle");
@@ -171,7 +276,7 @@
       more.disabled = end >= total;
       less.disabled = page === 0;
       get("orderPager").hidden = total <= pageSize;
-      download.disabled = !total;
+      download.disabled = !total || (account?.frozen_demo === true && !totals);
       download.textContent = t("匯出全部 CSV", "Export all CSV");
       tbody.replaceChildren();
       if (!total) {
@@ -228,6 +333,7 @@
         t("伺服器重啟前請匯出紀錄。", "Export before restarting the server."),
       ].join("  ·  ") : t("模擬紀錄只保留到本次服務結束。", "Receipts last until the server stops.");
       summary.dataset.state = "ok";
+      accountChanged(account);
       paint();
     }
     function unavailable() {
@@ -239,11 +345,12 @@
       tbody.replaceChildren();
       summary.textContent = t("紀錄無法載入。重送前請先更新確認。", "History unavailable. Refresh and check before resubmitting.");
       summary.dataset.state = "error";
+      accountChanged(account);
     }
     download.onclick = exportAll;
     less.onclick = () => {if (page > 0) {page--; paint();}};
     more.onclick = () => {if ((page + 1) * pageSize < orders.length) {page++; paint();}};
-    return {accept, unavailable, belongs: session => !activeSession || session === activeSession};
+    return {accept, unavailable, accountChanged, setEstimate, belongs: session => !activeSession || session === activeSession};
   }
-  window.QuantosReceipts = Object.freeze({mount, identify, checkReceipt, toCsv});
+  window.QuantosReceipts = Object.freeze({mount, identify, checkReceipt, toCsv, charge, reconcileCash});
 })();

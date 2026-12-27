@@ -1,9 +1,21 @@
 """Account for each paper position from flat to flat, including all entry and exit fees."""
 from __future__ import annotations
 
+from decimal import Decimal, ROUND_HALF_UP
 import math
 
 from core.oms.order import OrderAction
+
+
+def twse_charge(notional: float, rate: float, minimum: float = 0.) -> float:
+    """Settle each Taiwan cash-equity fee once to cents, including half cents.
+
+    A tick price times a whole number of shares is exact to cents on this
+    board. Discard binary multiplication noise before applying the rate.
+    Use the same amount for a reservation, cash, trade basis and receipt.
+    """
+    charge = Decimal(str(round(notional, 2))) * Decimal(str(rate))
+    return float(max(Decimal(str(minimum)), charge).quantize(Decimal(".01"), rounding=ROUND_HALF_UP))
 
 
 def apply_fill(active, gate, *, symbol, action, remaining, notional, fees, reason="CLOSED", new=False):
