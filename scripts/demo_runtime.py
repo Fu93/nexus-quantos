@@ -29,7 +29,7 @@ def stage_runtime(root: Path, *, web: bool) -> None:
                        "tools/decision_dashboard/plot.js", "tools/decision_dashboard/review.js",
                        "frontend/terminal.html", "frontend/terminal_fdc3.js",
                        "frontend/terminal_locale.js", "frontend/terminal_volume.js", "frontend/terminal_depth.js",
-                       "frontend/terminal_execution.js", "frontend/index.html", "frontend/shared.css"))
+                       "frontend/terminal_execution.js", "frontend/terminal_receipts.js", "frontend/index.html", "frontend/shared.css"))
         inputs.extend(p.relative_to(SOURCE).as_posix() for p in (SOURCE / "frontend/dist").rglob("*")
                       if p.is_file())
     else:

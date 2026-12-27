@@ -10,6 +10,7 @@
   <script src="/static/terminal_volume.js"></script>
   <script src="/static/terminal_depth.js"></script>
   <script src="/static/terminal_execution.js"></script>
+  <script src="/static/terminal_receipts.js"></script>
   <script src="/static/terminal_fdc3.js"></script>
   <script>
     (function initQuantosApiAuth() {
@@ -1437,6 +1438,63 @@
     .paper-payoff[hidden] { display: none }
     .paper-payoff span { color: #b4c9da; min-width: 0 }
     .paper-payoff b { display: block; color: #fff; font-size: 1.08em; overflow-wrap: anywhere }
+    .paper-log { margin: 14px 0; border-top: 1px solid #26354c; padding-top: 10px; }
+    .log-head, #orderPager:not([hidden]) { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    #orderPager { justify-content: center; margin-top: 8px; }
+    .paper-log .btn-tab, #orderPager .btn-tab { min-height: 32px; font-size: 12px; padding: 4px 9px; color: #bfd8ee; border-color: #354d65; }
+    .paper-log .btn-tab:hover:enabled { color: #fff; border-color: #5a859f; }
+    .paper-log .btn-tab:disabled { opacity: .55; cursor: default; }
+    #historyTitle, .paper-log h2 { color: var(--cyan-terminal); margin: 0 auto 0 0; font-size: 12px; line-height: 1.5; }
+    .log-count, #orderSummary { color: #a5bcd5; font-size: 11px; line-height: 1.55; }
+    #orderSummary { margin: 4px 0 7px; text-wrap: pretty; }
+    #orderSummary[data-state=error] { color: #ffbb77; }
+    .log-scroll { overflow: auto; max-height: 270px; border: 1px solid #26354c; }
+    .paper-log table { margin: 0; }
+    .paper-log .receipt-num { text-align: right; }
+    .paper-log tbody td, .paper-log thead th { white-space: nowrap; }
+    .paper-log .receipt-open { font: inherit; color: var(--amber-terminal); background: transparent; border: 0; cursor: pointer; padding-inline: 0; }
+    .receipt-open:hover, .receipt-open:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
+    .receipt-state { font-weight: bold; color: #a4b8d0; }
+    .receipt-state[data-status=FILLED] { color: #52d9ec; }
+    .receipt-state[data-status=REJECTED] { color: #ffb583; }
+    .receipt-buy { color: #ff8a87; }
+    .receipt-sell { color: #4be093; }
+    #receipt { box-sizing: border-box; margin: auto; overscroll-behavior: contain; width: min(460px, calc(100% - 24px)); max-height: 90dvh; overflow: auto; padding: 18px;
+      border: 1px solid #425b78; border-radius: 10px; color: #eef6ff; background: #0b1524; font-size: 13px; }
+    #receipt::backdrop { background: #010409c9; }
+    #receipt .log-head { border-bottom: 1px solid #304761; padding-bottom: 12px; margin-bottom: 16px; }
+    #receipt .log-head > * { font-size: 13px; }
+    #receiptBody { line-height: 1.7; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    #receiptBody .receipt-heading { font-size: 17px; margin: 4px 0 12px; font-weight: bold; }
+    #receiptBody dl { display: grid; grid-template-columns: 38% minmax(0,1fr); gap: 6px 8px; }
+    #receiptBody dt { color: #b2c7df; }
+    #receiptBody dd { margin: 0; text-align: right; }
+    #receiptBody dt:nth-of-type(10), #receiptBody dt:nth-of-type(10) + dd { border-top: 1px solid #304761; padding-top: 10px; }
+    #receiptBody .receipt-money { color: #ffd480; font-weight: bold; }
+    .paper-log { container-type: inline-size; }
+    @media (max-width: 400px) {
+      #receipt { padding: 14px; font-size: 12px; }
+      #receiptBody .receipt-heading { font-size: 15px; }
+      #receiptBody dl { grid-template-columns: 36% minmax(0,1fr); }
+    }
+    @container (max-width: 800px) {
+      #panelEmsView .log-scroll { max-height: 400px; }
+      #panelEmsView .log-scroll table { display: block; min-width: 0; width: 100%; }
+      .log-scroll thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+      .log-scroll tbody { display: block; }
+      .log-scroll tbody tr { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,.79fr) minmax(0,.85fr) minmax(0,1.34fr); gap: 3px 4px; padding: 8px; border-bottom: 1px solid #26354c; }
+      #panelEmsView .paper-log .log-scroll tbody td { font-size: 12px; padding: 2px; min-width: 0; overflow-wrap: anywhere; white-space: normal; border: 0; text-align: left; align-self: center; }
+      .log-scroll td:nth-child(2) { grid-column: span 3; }
+      .log-scroll tbody td[colspan] { grid-column: 1/-1; }
+      .log-scroll td:is(:nth-child(6),:nth-child(7))::before { content: attr(data-label); display: block; color: #9db2cc; }
+      .log-scroll tbody td:nth-child(8) { grid-row: 2; grid-column: 4; }
+      .log-scroll td:nth-child(5) { grid-column: 3; grid-row: 2; }
+      .log-scroll td:nth-child(4) { grid-row: 2; grid-column: 2; }
+      .log-scroll td:nth-child(9) { grid-row: 3; grid-column: 4; }
+      .log-scroll td:nth-child(7) { grid-row: 3; grid-column: 1; }
+      .log-scroll td:nth-child(6) { grid-row: 3; grid-column: 2 / span 2; }
+      .log-scroll .receipt-open { min-height: 30px; white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+    }
     .paper-policy { padding: 10px 0; line-height: 1.65; color: #b8cee1; }
     .ems-source { font-weight: 500; color: #acbfd5; margin-top: 6px; }
     #panelEmsView .form-row { flex-wrap: wrap; row-gap: 5px; }
@@ -3360,33 +3418,33 @@
             </div>
           </div>
 
-          <!-- Realtime Order Blotter (即時委託回報帳本) -->
-          <div style="margin-top:10px; border-top:1px solid #1e293b; padding-top:6px;">
-            <div style="font-weight:700; color:var(--cyan-terminal); font-size:11px; margin-bottom:4px; display:flex; justify-content:space-between;">
-              <span data-ticket-en="Order history · Last 10">委託紀錄 · 最近 10 筆</span>
-              <span id="emsBlotterCount" style="color:var(--text-muted); font-size:10px;" data-ticket-en="Orders 0">總委託: 0 筆</span>
+          <section class="paper-log" aria-labelledby="historyTitle">
+            <div class="log-head">
+              <b id="historyTitle"></b>
+              <span id="emsBlotterCount" class="log-count"></span>
+              <button type="button" class="btn-tab" id="orderReload"></button>
+              <button type="button" class="btn-tab" id="orderCsv" disabled>CSV</button>
             </div>
-            <div style="max-height:120px; overflow-y:auto; border:1px solid #1e293b;">
-              <table class="quant-table" style="font-size:10px; margin-bottom:0;">
-                <thead>
-                  <tr>
-                    <th data-ticket-en="Time (Taipei)">委託時間（台北）</th>
-                    <th data-ticket-en="Order ID">單號</th>
-                    <th data-ticket-en="Symbol">代碼</th>
-                    <th data-ticket-en="Side">買賣</th>
-                    <th data-ticket-en="Type">單型</th>
-                    <th style="text-align:right;" data-ticket-en="Price">價格</th>
-                    <th style="text-align:right;" data-ticket-en="Lots">張數</th>
-                    <th style="text-align:center;" data-ticket-en="Status">狀態</th>
-                    <th style="text-align:center;" data-ticket-en="Action">操作</th>
-                  </tr>
-                </thead>
-                <tbody id="emsBlotterTableBody">
-                  <tr><td colspan="9" style="text-align:center;color:var(--text-muted);" data-ticket-en="No orders yet">尚無委託紀錄</td></tr>
-                </tbody>
+            <p id="orderSummary" role="status"></p>
+            <div class="log-scroll">
+              <table class="quant-table">
+                <thead><tr></tr></thead>
+                <tbody id="emsBlotterTableBody"></tbody>
               </table>
             </div>
-          </div>
+            <div id="orderPager" hidden>
+              <button type="button" class="btn-tab" id="newerOrders"></button>
+              <span id="orderPage"></span>
+              <button type="button" class="btn-tab" id="olderOrders"></button>
+            </div>
+            <dialog id="receipt" aria-labelledby="receiptTitle">
+              <div class="log-head">
+                <h2 id="receiptTitle"></h2>
+                <button type="button" class="btn-tab" id="receiptClose" autofocus></button>
+              </div>
+              <div id="receiptBody"></div>
+            </dialog>
+          </section>
 
           <!-- Position Trailing Stop & Risk Controller -->
           <div class="advanced-execution" style="margin-top:10px; border-top:1px solid #1e293b; padding-top:6px;">
@@ -4190,6 +4248,9 @@
         INSUFFICIENT_CASH: "Insufficient cash including fees.",
         QUOTE_DATE_MISMATCH: "Quote changed. Reload the symbol.",
         DATA_UNAVAILABLE: "Two valid consecutive closing prices are required.",
+        PAPER_RECEIPT_UNCONFIRMED: "Check the ledger before sending another order.",
+        PAPER_REQUEST_CONFLICT: "This request ID already identifies a different order.",
+        PAPER_SESSION_CHANGED: "The paper server restarted. Reload and check the account.",
         STALE_PAPER_QUOTE: "Update the latest settled session before placing a paper order.",
         QUOTE_PRICE_MISMATCH: "The closing price changed. Reload this security.",
         QUOTE_DATE_MISMATCH: "There is a newer session. Reload this security.",
@@ -5988,8 +6049,8 @@
     // Keyboard Shortcuts (Bloomberg Yellow Keys & Tiles)
     function initKeyboardShortcuts() {
       window.addEventListener("keydown", (e) => {
-        // The dedicated ticket has no visible command bar or alternate tiles.
-        if (document.body.classList.contains("guided-paper")) return;
+        // Leave dialog shortcuts and Escape to the browser.
+        if (document.body.classList.contains("guided-paper") || document.querySelector("dialog[open]")) return;
         if (e.altKey && (e.key === "g" || e.key === "G")) {
           e.preventDefault();
           exportTerminalSnapshot();
@@ -10206,7 +10267,12 @@
     }
 
     // Tile 4: Order Ticket & Execution Ergonomics
-    let emsBlotterOrders = [];
+    const receipts = window.QuantosReceipts?.mount(ticketText, cancelTerminalOrder, (code) => {
+      if (document.body.classList.contains("guided-paper")) {
+        loadAllTiles(code);
+        document.getElementById("orderCode").focus();
+      } else executeWithResolvedSymbol(code, "GP");
+    }, loadOrderBlotter, paperRejection);
 
     function adjustOrderLots(delta) {
       const el = document.getElementById("orderLots");
@@ -10306,7 +10372,7 @@
       const rate = emsAccount?.commission_rate;
       const minimum = emsAccount?.minimum_commission;
       const availCash = emsAccount?.cash_balance_twd;
-      const canQuote = emsAccount?.simulation === true && Boolean(cap) &&
+      const canQuote = Boolean(receipts && emsAccount?.paper_session) && emsAccount.simulation === true && Boolean(cap) &&
         currentQuote.symbol === ticketSymbol(document.getElementById("orderCode").value) &&
         [rate, minimum, availCash].every(Number.isFinite) && rate >= 0 && minimum >= 0 &&
         (direct || !emsAccount.frozen_demo);
@@ -10389,29 +10455,37 @@
       try {
         submittingTicket = true;
         updateOrderValue();
+        const request = QuantosReceipts.identify({
+          paper_session: emsAccount.paper_session,
+          code, action, price, lots,
+          order_type: isAlgo ? "LMT" : orderType,
+          algo_type: isAlgo ? orderType : "DIRECT",
+          time_in_force: document.getElementById("orderTifSelect").value,
+          quote_date: quote.date, observed_close: quote.price, prev_close
+        });
         const res = await fetch("/api/terminal/order", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            code: code,
-            action: action,
-            price: price,
-            lots: lots,
-            order_type: isAlgo ? "LMT" : orderType,
-            algo_type: isAlgo ? orderType : "DIRECT",
-            time_in_force: document.getElementById("orderTifSelect").value,
-            quote_date: quote.date,
-            observed_close: quote.price,
-            prev_close: prev_close
-          })
+          body: JSON.stringify(request.body),
+          signal: AbortSignal.timeout(20000)
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
+          if (res.status >= 500 || !data.detail) throw new Error("PAPER_RECEIPT_UNCONFIRMED");
+          const issue = String(data.detail || data.error_reason);
+          if (!issue.startsWith("PAPER_RECEIPT_UNCONFIRMED") && !issue.startsWith("PAPER_REQUEST_CONFLICT")) {
+            request.clear();
+          }
+          if (/^(?:PAPER_SESSION_CHANGED|QUOTE_\w+_MISMATCH|STALE_PAPER_QUOTE|DATA_UNAVAILABLE)/.test(issue)) {
+            quote.capacity = null;
+            if (currentQuote === quote) document.getElementById("orderBand").hidden = true;
+          }
           statusBox.className = "alert-banner alert-danger";
-          statusBox.textContent = `[${ticketText("拒單", "Rejected")} HTTP ${res.status}] ${paperRejection(
-            data.detail || data.error_reason || ticketText("委託未通過驗證", "Invalid order"), quote)}`;
+          statusBox.textContent = `[${ticketText("拒單", "Rejected")} HTTP ${res.status}] ${paperRejection(issue, quote)}`;
           return;
         }
+        if (!QuantosReceipts.checkReceipt(data, request.body)) throw new Error("PAPER_RECEIPT_UNCONFIRMED");
+        request.clear();
         // Use the server ledger for IDs, prices and Taipei execution times.
         const filledCode = data.symbol || data.code || code;
         if (data.status === "FILLED") {
@@ -10420,14 +10494,14 @@
           const costs = [data.commission_twd, data.tax_twd, data.price, data.filled_quantity];
           const lines = [`[${ticketText("模擬成交", "Paper fill")}] ${action} ${filledCode} · ${data.filled_quantity ?? "--"} ${ticketText("股", "shares")} × NT$ ${data.price ?? price}${algoNotice}`];
           if (costs.every(Number.isFinite)) {
-            const change = (action === "BUY" ? -1 : 1) * data.price * data.filled_quantity
-              - data.commission_twd - data.tax_twd;
+            const change = data.cash_change_twd;
             lines.push(`${ticketText("手續費", "Fee")} ${twd(data.commission_twd)} · ${ticketText("稅", "Tax")} ${twd(data.tax_twd)}`,
               `${ticketText("現金變動", "Cash change")} NT$ ${change > 0 ? "+" : ""}${twd(change)}`);
           }
           lines.push(data.order_id);
+          if (data.idempotent) lines.push(ticketText("已取回原回執，沒有再次成交。", "Original receipt recovered. No second fill."));
           statusBox.textContent = lines.join("\n");
-          playBloombergBeep();
+          if (!data.idempotent) playBloombergBeep();
         } else if (data.status === "SUBMITTED" || data.status === "PARTIALLY_FILLED") {
           statusBox.className = "alert-banner alert-success";
           statusBox.textContent = deskText`[委託已送出] ${data.order_id}: ${action} ${filledCode} ${data.lots ?? lots}張 @ ${data.price ?? price} TWD (${data.status})`;
@@ -10440,73 +10514,26 @@
         if (compactDesk.matches) statusBox.scrollIntoView({ block: "nearest" });
       } catch (e) {
         statusBox.className = "alert-banner alert-danger";
-        statusBox.textContent = `${ticketText("請先確認委託紀錄，避免重複送出。", "Check order history before resubmitting.")} ${e.message}`;
+        statusBox.textContent = ticketText(
+          "未收到有效回執。請先核對委託紀錄。本次服務中重送相同內容會沿用原識別碼。",
+          "Receipt unconfirmed. Check order history. This tab reuses the same ID for identical retries in this session."
+        );
+        await Promise.all([refreshAccountSummary(), loadOrderBlotter(), loadTerminalAuditJournal()]);
       } finally {
         submittingTicket = false;
         updateOrderValue();
       }
     }
 
-    function renderOrderBlotter() {
-      const tbody = document.getElementById("emsBlotterTableBody");
-      const cntEl = document.getElementById("emsBlotterCount");
-      if (!tbody) return;
-      if (cntEl) cntEl.textContent = `${ticketText("總委託", "Orders")} ${emsBlotterOrders.length}`;
-      if (emsBlotterOrders.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);">${ticketText("尚無委託紀錄", "No orders yet")}</td></tr>`;
-        return;
-      }
-      tbody.innerHTML = "";
-      emsBlotterOrders.slice(0, 10).forEach(o => {
-        const tr = document.createElement("tr");
-        tr.setAttribute("data-order-id", o.order_id);
-        const isBuy = o.action === "BUY";
-        const isFilled = o.status === "FILLED";
-        const isCancelled = o.status === "CANCELED" || o.status === "CANCELLED";
-        const isRejected = o.status === "REJECTED";
-        const safeOid = escapeHtml(o.order_id);
-        const safeCode = escapeHtml(o.code || o.symbol || "--");
-        const safeStatus = escapeHtml(o.status);
-        const statusBadge = isCancelled
-          ? `<span class="tag-scalper" style="color:#94a3b8; border-color:#475569;">CANCELED</span>`
-          : (isRejected
-              ? `<span class="tag-scalper" style="color:var(--tw-bull-red); border-color:var(--tw-bull-red);">REJECTED</span>`
-              : `<span class="${isFilled ? 'tag-whale' : 'tag-scalper'}">${safeStatus}</span>`);
-        const actionBtn = (isCancelled || isRejected)
-          ? `<span style="color:#64748b; font-size:8px;">[${isRejected ? ticketText("已拒", "Rejected") : ticketText("已撤", "Cancelled")}]</span>`
-          : (isFilled
-              ? `<span style="color:var(--tw-bull-red); font-size:8px; font-weight:700;">[${ticketText("已成", "Filled")}]</span>`
-              : `<button class="btn-tab" style="font-size:8px; padding:0 3px;" onclick="cancelTerminalOrder('${safeOid}')">${deskText("[撤單]")}</button>`);
-
-        tr.innerHTML = `
-          <td style="color:var(--text-muted); font-size:9px;">${escapeHtml(o.time)}</td>
-          <td style="font-family:monospace; color:var(--amber-terminal);">${safeOid}</td>
-          <td style="font-weight:700;"><span class="bbg-ticker-link" onclick="executeCmd('${safeCode} GP')">${safeCode}</span></td>
-          <td style="color:${isBuy ? 'var(--tw-bull-red)' : 'var(--tw-bear-green)'}; font-weight:700;">${escapeHtml(o.action)}</td>
-          <td><span class="tag-foreign" style="font-size:9px;">${escapeHtml(o.order_type)}</span></td>
-          <td style="text-align:right; font-weight:700;">${Number(o.price).toFixed(2)}</td>
-          <td style="text-align:right; font-weight:700;">${escapeHtml(o.lots)}</td>
-          <td style="text-align:center;">${statusBadge}</td>
-          <td style="text-align:center;">${actionBtn}</td>
-        `;
-        tbody.appendChild(tr);
-      });
-    }
-
     let blotterRevision = 0;
     async function loadOrderBlotter() {
       const revision = ++blotterRevision;
+      if (!receipts) return;
       try {
-        const res = await fetch("/api/terminal/orders");
-        if (res.ok) {
-          const data = await res.json();
-          if (revision === blotterRevision && Array.isArray(data.orders)) {
-            emsBlotterOrders = data.orders;
-            renderOrderBlotter();
-          }
-        }
-      } catch (e) {
-        console.warn("[EMS] Error loading order blotter:", e);
+        const result = await panelJson("/api/terminal/orders");
+        if (revision === blotterRevision) receipts.accept(result, emsAccount?.paper_session);
+      } catch {
+        if (revision === blotterRevision) receipts.unavailable();
       }
     }
 
@@ -10525,9 +10552,7 @@
         });
         const data = await res.json();
         if (data.status === "SUCCESS") {
-          const o = emsBlotterOrders.find(x => x.order_id === orderId);
-          if (o) o.status = "CANCELED";
-          renderOrderBlotter();
+          await Promise.all([refreshAccountSummary(), loadOrderBlotter(), loadTerminalAuditJournal()]);
           if (sb) {
             sb.className = "alert-banner alert-success";
             sb.textContent = deskText`[撤單確認] ${orderId} 成功撤單 (CANCELED)`;
@@ -10549,10 +10574,14 @@
       }
     }
 
+    let accountRevision = 0;
     async function refreshAccountSummary() {
+      const revision = ++accountRevision;
       try {
         const data = await panelJson("/api/terminal/account");
+        if (revision !== accountRevision) return;
         emsAccount = data;
+        if (receipts && !receipts.belongs(data.paper_session)) receipts.unavailable();
         const pendingQuote = refreshPaperCapacity();
         document.getElementById("orderPrice").readOnly = document.getElementById("orderTypeSelect").value === "MKT";
         document.getElementById("terminalMode").textContent = data.simulation === true
@@ -10570,6 +10599,7 @@
         }
         updateOrderValue();
         await pendingQuote;
+        if (revision !== accountRevision) return;
         const accNum = (v) => (typeof v === "number" && Number.isFinite(v)) ? v : null;
         const cash = accNum(data.cash_balance_twd);
         const equity = accNum(data.total_equity_twd);
@@ -10600,6 +10630,7 @@
           gatewayEnvEl.style.color = "var(--text-muted)";
         }
       } catch (e) {
+        if (revision !== accountRevision) return;
         emsAccount = null;
         refreshPaperCapacity();
         document.getElementById("terminalMode").textContent = "UNVERIFIED";

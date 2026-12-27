@@ -48,6 +48,7 @@ Use [the operations guide](OPERATIONS.md) to reproduce the case. The replay uses
 - Round midpoint prices half up. Choose the smaller grid when stepping down across a band. A frozen close with an invalid tick cannot be a fill or an executable quote. An input limit can round to a legal price, but the historical demo fills only at the recorded close.
 - The cost estimator accepts the contract point value separately from the tick. The equity trajectory optimizer requires share volume. A net payoff ratio alone provides no estimate of expected return.
 - A regular paper order uses two consecutive, board-specific settled closes. The request cannot replace either price. The frozen demo can replay an earlier pair. An index has points, no tradable shares, and no executable ticket.
+- A paper session identifies one in-memory account. Under one account lock, bind each supplied retry key to the order parameters and its outcome. For a completed cash purchase or sale, reconcile the signed gross fill less commission and tax against the change in cash. Rejected instructions cannot change cash. Export no fill price on an unfilled order. See [concurrent receipt tests](../tests/test_paper_receipts.py) and [lost response and export tests](../tests/test_receipt_browser.py).
 - Regressions live in `tests/test_instrument_ticks.py`, `tests/test_settled_ticket.py` and `tests/test_terminal_playwright.py`.
 
 ### Daily liquidity and order book observations
