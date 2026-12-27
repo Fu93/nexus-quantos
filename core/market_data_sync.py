@@ -59,6 +59,24 @@ _TPEX_URLS = {
 }
 
 
+def source_error(stats: Dict[str, Any], twse_key: str = "twse_count",
+                  tpex_key: str = "tpex_count") -> Optional[str]:
+    """雙邊官方源必須都有資料；單邊 0 列 = 半套資料，不可視為成功。"""
+    twse = int(stats.get(twse_key, 0) or 0)
+    tpex = int(stats.get(tpex_key, 0) or 0)
+    if twse <= 0 and tpex <= 0:
+        return "BOTH_SOURCES_EMPTY"
+    if twse <= 0:
+        return "TWSE_EMPTY"
+    if tpex <= 0:
+        return "TPEX_EMPTY"
+    if int(stats.get("total_updated", 0) or 0) <= 0:
+        return "NO_ROWS_WRITTEN"
+    if stats.get("json_merged") is False:
+        return "PROJECTION_WRITE_FAILED"
+    return None
+
+
 def _http_json(url: str, tpex: bool = False, timeout: int = 30, retries: int = 3) -> Any:
     """Use trusted HTTPS and back off on rate limits. Offline mode never starts a request."""
     if os.getenv("QUANTOS_OFFLINE") == "1" or os.getenv("QUANTOS_FROZEN_DEMO") == "1":
@@ -814,18 +832,23 @@ class MarketDataSync:
             if not isinstance(data, list):
                 continue
             for r in data:
-                code = _clean_code(r.get("公司代號") or r.get("SecuritiesCompanyCode"))
-                ym = _roc_to_ad(r.get("資料年月"))
-                revenue = _clean_num(r.get("營業收入-當月營收"))
-                if not code or not ym or revenue is None:
+                if not isinstance(r, dict):
                     continue
+                code = str(r.get("公司代號") or r.get("SecuritiesCompanyCode") or "").strip()
+                period = re.fullmatch(r"([0-9]{3}|(?:19|20)[0-9]{2})[/-]?(0[1-9]|1[0-2])",
+                                      str(r.get("資料年月")).strip())
+                revenue = _statement_number(r.get("營業收入-當月營收"))
+                if not re.fullmatch(r"[0-9]{4,6}", code) or not period or revenue is None:
+                    continue
+                year = period[1] if len(period[1]) == 4 else str(1911 + int(period[1]))
+                ym = f"{year}-{period[2]}"
                 # MOPS t187ap05 reports NT$ thousands for every issuer. SQLite
                 # and revenue_monthly.json use millions, including small issuers.
                 revenue = revenue / 1000.0
-                mom = _clean_num(r.get("營業收入-上月比較增減(%)"))
-                yoy = _clean_num(r.get("營業收入-去年同月增減(%)"))
+                mom = _statement_number(r.get("營業收入-上月比較增減(%)"))
+                yoy = _statement_number(r.get("營業收入-去年同月增減(%)"))
                 if yoy is None:
-                    last_y = _clean_num(r.get("營業收入-去年當月營收"))
+                    last_y = _statement_number(r.get("營業收入-去年當月營收"))
                     if last_y is not None and last_y > 0:
                         yoy = (revenue / (last_y / 1000.0) - 1.0) * 100.0
                 rows.append({"code": code, "ym": ym, "revenue": revenue,
@@ -847,8 +870,10 @@ class MarketDataSync:
         rows, twse_n, tpex_n = self._fetch_revenue_rows()
         stats = {"twse_count": twse_n, "tpex_count": tpex_n,
                  "total_updated": 0, "latest_ym": ""}
-        if not rows:
+        if not rows or not twse_n or not tpex_n:
             return stats
+        if len({(r["code"], r["ym"]) for r in rows}) != len(rows):
+            raise ValueError("DUPLICATE_MONTHLY_REVENUE")
         stats["latest_ym"] = max(r["ym"] for r in rows)
 
         conn = get_db_connection(self.db_path)
@@ -871,9 +896,10 @@ class MarketDataSync:
             stats["json_merged"] = False
             return stats
         for r in rows:
-            series = db.get(r["code"])
-            if not isinstance(series, list):
-                series = []
+            series = db.get(r["code"], [])
+            if not isinstance(series, list) or any(not isinstance(x, dict) or not x.get("ym") for x in series):
+                stats["json_merged"] = False
+                return stats
             item = {"ym": r["ym"], "revenue": round(r["revenue"], 3)}
             if r["mom"] is not None:
                 item["mom"] = round(r["mom"], 2)
@@ -883,7 +909,7 @@ class MarketDataSync:
             series.append(item)
             series.sort(key=lambda x: str(x.get("ym", "")))
             db[r["code"]] = series[-60:]   # 保留近 5 年, 避免檔案無限膨脹
-        _atomic_write_json(jpath, db)
+        stats["json_merged"] = _atomic_write_json(jpath, db)
         return stats
 
     # ------------------------------------------------------------------
@@ -954,8 +980,10 @@ class MarketDataSync:
         stats = {"twse_count": twse_n, "tpex_count": tpex_n, "debiased_count": debiased,
                  "total_updated": 0, "latest_period": ""}
         rows = [r for r in rows if r.get("year")]
-        if not rows:
+        if not rows or not twse_n or not tpex_n:
             return stats
+        if len({(r["code"], r["year"], r["season"]) for r in rows}) != len(rows):
+            raise ValueError("DUPLICATE_EPS_STATEMENT")
         latest = max((int(r["year"]), r["season"]) for r in rows)
         stats["latest_period"] = f"{latest[0]}Q{latest[1]}"
 
@@ -981,15 +1009,16 @@ class MarketDataSync:
             return stats
         for r in rows:
             code = r["code"]
-            seq = db.get(code)
-            if not isinstance(seq, list):
-                seq = []
+            seq = db.get(code, [])
+            if not isinstance(seq, list) or any(not isinstance(x, list) or len(x) < 2 for x in seq):
+                stats["json_merged"] = False
+                return stats
             label = f"{r['year']}Q{r['season']}"
             seq = [x for x in seq if not (isinstance(x, (list, tuple)) and len(x) >= 2 and x[0] == label)]
             seq.append([label, round(r["annualized"], 4)])
             seq.sort(key=lambda x: str(x[0]))
             db[code] = seq[-24:]
-        _atomic_write_json(jpath, db)
+        stats["json_merged"] = _atomic_write_json(jpath, db)
         return stats
 
     # ------------------------------------------------------------------
@@ -1182,7 +1211,7 @@ class MarketDataSync:
                         # 2026-09-30: 雙邊源 (TWSE + TPEx) 任一邊全滅 = 半套資料, 必須視為失敗,
                         # 否則 sync_log 寫成成功後 24h 內不再重試, 上櫃/上市會長期缺一根。
                         if ok and isinstance(res, dict) and "twse_count" in res and "tpex_count" in res:
-                            ok = int(res.get("twse_count", 0)) > 0 and int(res.get("tpex_count", 0)) > 0
+                            ok = source_error(res) is None
                         if task_name == "daily_quotes" and isinstance(res, dict):
                             if res.get("index_issue") or res.get("cache_issues"):
                                 ok = False

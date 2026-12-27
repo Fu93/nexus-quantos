@@ -33,6 +33,8 @@ import sys
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Optional
 
+from core.market_data_sync import source_error as _source_error
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 INSTITUTIONAL_DB = os.path.join(DATA_DIR, "institutional.db")
@@ -75,24 +77,16 @@ def expected_tw_date(today: Optional[date] = None) -> str:
 
 
 def expected_revenue_month(today: Optional[date] = None) -> str:
-    """依法應已公告的月營收（每月 10 日前公告上月；11 日起要求上月）。"""
-    d = today or _today_taipei()
-    first = d.replace(day=1)
-    prev_month_end = first - timedelta(days=1)
-    if d.day >= 11:
-        return prev_month_end.strftime("%Y-%m")
-    return (prev_month_end.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+    """Use the same conservative availability calendar as the research engine."""
+    from core.pit_engine import PointInTimeCalendar
+    return PointInTimeCalendar.get_available_revenue_month((today or _today_taipei()).isoformat())
 
 
 def expected_eps_period(today: Optional[date] = None) -> str:
-    """依法應已公告的季報（季末後 45 天內公告）。"""
-    d = today or _today_taipei()
-    for year in (d.year, d.year - 1):
-        for month, day in ((12, 31), (9, 30), (6, 30), (3, 31)):
-            end = date(year, month, day)
-            if (d - end).days >= 45:
-                return f"{year}Q{month // 3}"
-    return f"{d.year - 1}Q4"
+    """The previous annual report becomes eligible on March 31."""
+    from core.pit_engine import PointInTimeCalendar
+    year, quarter = PointInTimeCalendar.get_available_quarter((today or _today_taipei()).isoformat())
+    return f"{year}Q{quarter}"
 
 
 def _eps_label(row: Any) -> Optional[str]:
@@ -239,22 +233,6 @@ def _record_sync(db_path: str, task: str, when: Optional[str] = None) -> None:
             conn.close()
     except Exception:
         pass
-
-
-def _source_error(stats: Dict[str, Any], twse_key: str = "twse_count",
-                  tpex_key: str = "tpex_count") -> Optional[str]:
-    """雙邊官方源必須都有資料；單邊 0 列 = 半套資料，不可視為成功。"""
-    twse = int(stats.get(twse_key, 0) or 0)
-    tpex = int(stats.get(tpex_key, 0) or 0)
-    if twse <= 0 and tpex <= 0:
-        return "BOTH_SOURCES_EMPTY"
-    if twse <= 0:
-        return "TWSE_EMPTY"
-    if tpex <= 0:
-        return "TPEX_EMPTY"
-    if int(stats.get("total_updated", 0) or 0) <= 0:
-        return "NO_ROWS_WRITTEN"
-    return None
 
 
 # ---------------------------------------------------------------------------
@@ -425,7 +403,7 @@ def _sync_monthly_revenue(syncer: Any, expected: str) -> Dict[str, Any]:
     return _report(
         "monthly_revenue", "TWSE t187ap05_L + TPEx t187ap05_O", latest, expected,
         _tracked_coverage(syncer, syncer.db_path, "monthly_revenue", "year_month", latest),
-        _last_sync(syncer.db_path, "monthly_revenue") or now,
+        _last_sync(syncer.db_path, "monthly_revenue"),
         error=err,
         details={"twse_count": stats.get("twse_count"), "tpex_count": stats.get("tpex_count"),
                  "total_updated": stats.get("total_updated"), "latest_ym": stats.get("latest_ym")},
@@ -472,7 +450,7 @@ def _sync_eps(syncer: Any, expected: str) -> Dict[str, Any]:
         _record_sync(syncer.db_path, "official_eps", now)
     return _report(
         "eps", "TWSE t187ap06_L_ci + TPEx t187ap14_O", latest, expected,
-        coverage, _last_sync(syncer.db_path, "official_eps") or now,
+        coverage, _last_sync(syncer.db_path, "official_eps"),
         error=err,
         details={"twse_count": stats.get("twse_count"), "tpex_count": stats.get("tpex_count"),
                  "total_updated": stats.get("total_updated"),

@@ -653,7 +653,20 @@ def cmd_sync(args):
             print(f"略過 {count} 檔 · {reason}")
         print("僅使用達生效日的看板價格。轉換、贖回與停止交易期間仍須查閱發行公告。")
         return
-    from core.market_data_sync import MarketDataSync
+    from core.market_data_sync import MarketDataSync, source_error
+    if args.type in ("revenue", "eps", "dividend") and args.date:
+        print("申報與股利來源只提供目前可下載的資料，不能指定歷史基準日。", file=sys.stderr)
+        raise SystemExit(2)
+
+    def _filings(stats, period):
+        counts = f"上市 {stats['twse_count']:,} 筆、上櫃 {stats['tpex_count']:,} 筆"
+        error = source_error(stats)
+        if error == "PROJECTION_WRITE_FAILED":
+            raise RuntimeError(f"{error} · 資料庫已寫入，研究用 JSON 未更新，請核對檔案後重試。")
+        if error:
+            raise RuntimeError(f"{error} · {counts}。請核對網路與兩市場的回應。")
+        print(f"  [OK] 最新申報期 {stats[period]} · {counts} · 入庫 {stats['total_updated']:,} 筆")
+
     # 收集失敗步驟，避免結尾一律報「全流程完成」而掩蓋中斷/失敗的事實。
     _sync_failures = []
 
@@ -663,7 +676,7 @@ def cmd_sync(args):
 
     syncer = MarketDataSync()
     print("=" * 65)
-    print("  [執行] [官方 Bulk 打包數據保鮮引擎] 開始執行全市場數據補檔...")
+    print("  [執行] 下載與核對公開市場資料")
     print("=" * 65)
     t0 = time.time()
     if args.type in ("all", "calendar"):
@@ -711,8 +724,10 @@ def cmd_sync(args):
             _fail(f"  [失敗] 法人日報核對或寫入失敗，保留既有紀錄。{exc}")
     if args.type in ("all", "revenue"):
         print("▶ 正在執行全市場最新官方公開申報月營收同步 (TWSE t187ap05_L + TPEx mopsfin)...")
-        res_r = syncer.sync_monthly_revenue()
-        print(f"  [OK] 完成: TWSE {res_r['twse_count']} 檔, TPEx {res_r['tpex_count']} 檔 | 累計入庫: {res_r['total_updated']} 檔 | 最新申報月: {res_r['latest_ym']}")
+        try:
+            _filings(syncer.sync_monthly_revenue(), "latest_ym")
+        except Exception as exc:
+            _fail(f"  [失敗] 月營收同步失敗。{exc}")
     if args.type in ("all", "margin"):
         print("▶ 正在執行全市場信用交易與借券賣出同步 (TWSE MI_MARGN + TPEx Margin + SBL)...")
         try:
@@ -781,10 +796,9 @@ def cmd_sync(args):
         except Exception as e:
             _fail(f"  [失敗] 集保股權分散同步失敗: {e}")
     if args.type in ("all", "eps"):
-        print("▶ 正在執行官方去虛胖常態年化 EPS 同步 (TWSE + TPEx OpenAPI)...")
+        print("▶ 下載上市與上櫃公司累計 EPS，另存年化估算值。")
         try:
-            res_e = syncer.sync_official_eps()
-            print(f"  [OK] 完成: 上市 {res_e['twse_count']} 檔, 上櫃 {res_e['tpex_count']} 檔 | 去虛胖校正: {res_e['debiased_count']} 檔 | 累計入庫: {res_e['total_updated']} 檔")
+            _filings(syncer.sync_official_eps(), "latest_period")
         except Exception as e:
             _fail(f"  [失敗] 官方 EPS 同步失敗: {e}")
     if args.type in ("all", "dividend"):
@@ -804,7 +818,7 @@ def cmd_sync(args):
         for _m in _sync_failures:
             print(f"  - {_m.strip()}")
     else:
-        print(f"[完成] 全流程完成！總耗時: {elapsed:.2f} 秒 (官方公開資料)")
+        print(f"[完成] 全流程完成！總耗時: {elapsed:.2f} 秒 (公開資料)")
     print("=" * 65)
     if _sync_failures:
         raise SystemExit(1)

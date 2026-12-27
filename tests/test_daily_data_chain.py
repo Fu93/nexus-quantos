@@ -55,14 +55,22 @@ def test_expected_revenue_month_follows_publication_deadline():
     assert chain.expected_revenue_month(date(2026, 11, 5)) == "2026-09"
     assert chain.expected_revenue_month(date(2026, 11, 11)) == "2026-10"
     assert chain.expected_revenue_month(date(2026, 1, 5)) == "2025-11"
+    assert chain.expected_revenue_month(date(2026, 1, 9)) == "2025-11"
+    assert chain.expected_revenue_month(date(2026, 1, 10)) == "2025-12"
     assert chain.expected_revenue_month(date(2026, 1, 11)) == "2025-12"
 
 
-def test_expected_eps_period_waits_for_45_day_filing_window():
+def test_expected_eps_period_uses_annual_and_interim_filing_windows():
     assert chain.expected_eps_period(date(2026, 10, 18)) == "2026Q2"
     assert chain.expected_eps_period(date(2026, 11, 20)) == "2026Q3"
     assert chain.expected_eps_period(date(2026, 5, 20)) == "2026Q1"
-    assert chain.expected_eps_period(date(2026, 3, 1)) == "2025Q4"
+    assert chain.expected_eps_period(date(2026, 3, 1)) == "2025Q3"
+    assert chain.expected_eps_period(date(2026, 3, 30)) == "2025Q3"
+    assert chain.expected_eps_period(date(2026, 3, 31)) == "2025Q4"
+    for month, day, before, after in [(5, 15, "2025Q4", "2026Q1"), (8, 14, "2026Q1", "2026Q2"),
+                                      (11, 14, "2026Q2", "2026Q3")]:
+        assert chain.expected_eps_period(date(2026, month, day - 1)) == before
+        assert chain.expected_eps_period(date(2026, month, day)) == after
 
 
 def test_empty_sources_are_error_even_if_old_rows_exist(tmp_path):
