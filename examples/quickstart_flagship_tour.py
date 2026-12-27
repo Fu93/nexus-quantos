@@ -71,8 +71,13 @@ def run_tour(output_dir: Optional[Path] = None) -> int:
     eq_col = "total_equity"
     final_eq = float(bt.equity_curve.iloc[-1][eq_col])
     print(f"\n[1/7] T+1 Backtest Engine (entry=T1_open, collision=sl_first, statutory TWSE tax/fees)")
-    print(f"      Window: {bt.config.start_date} to {bt.config.end_date} | {len(bt.trades)} exit fills | Closing NAV TWD {final_eq:,.2f}")
-    print(f"      Win Rate: {bt.metrics.get('win_rate_pct', 0):.1f}% | Profit Factor: {bt.metrics.get('profit_factor', 0):.2f} | Realized Net PnL: TWD {closed_pnl_sum:+,.2f}")
+    print(f"      {bt.config.start_date} to {bt.config.end_date} | {bt.metrics['total_trades']} completed positions | "
+          f"{len(bt.trades)} exit fills | Closing NAV TWD {final_eq:,.2f}")
+    pf = bt.metrics["profit_factor"]
+    ratio = f"{pf:.2f}" if pf is not None else "undefined"
+    print(f"      Win rate {bt.metrics['win_rate_pct']:.1f}% | Profit factor {ratio} | Net P&L TWD {closed_pnl_sum:+,.2f}")
+    priority = run_stress_test(price_data, assume_opening_priority=True)
+    print(f"      Assuming priority at the opening limit gives TWD {priority.metrics['total_pnl']:+,.2f} net.")
 
     # -------------------------------------------------------------------------
     # PILLAR 2: Bailey & Lopez de Prado (2014) Non-Normal PSR / DSR (Fail-Closed)

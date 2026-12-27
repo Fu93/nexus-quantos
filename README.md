@@ -83,7 +83,7 @@ For a closer look, run `quantos sync --type quality --codes 2317` and `quantos s
 |---|---|---|
 | Dashboard scanner · 12 symbols | NT$1 million, Jan 23–Dec 21, 2026 | **+NT$1,999.63** across 219 sessions, including NT$32,858.76 in charges |
 | Same strategy · last 120 shared closes | Both series rebased on June 26, ending Dec 18 | **−1.50%** vs **−13.76%** for TAIEX. Maximum strategy drawdown **−4.21%** |
-| [Five-stock EMA stress test](docs/BENCHMARK_REPORT.md) · trading suspension disabled | NT$10 million, Jan 23–Dec 21, 2026 | **−NT$146,213.11** after NT$316,682.61 in charges |
+| [Five-stock EMA stress test](docs/BENCHMARK_REPORT.md) · circuit breaker disabled | NT$10 million, Jan 23–Dec 21, 2026 | **−NT$200,603.58** after NT$315,012.58 in charges. Assuming opening priority gave −NT$146,213.11 |
 
 **Why did a 67.09% win rate earn only 0.20%?** Enter `ATTR` in the terminal or run `quantos bport --source demo`. The 132 exits closed 79 positions. Of those, 53 made money. The average gain was half the average loss. Charges absorbed 94.26% of gross profit after modeled price impact. TSMC (`2330`) contributed NT$13,778.02. The other securities lost NT$11,778.39 combined. Enter `RISK` to [inspect the full 219 closes](docs/OPERATIONS.md#reconcile-a-replay). The deepest decline was 8.78% from June 3 to August 21.
 

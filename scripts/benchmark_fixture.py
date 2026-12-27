@@ -79,12 +79,13 @@ def ema_signals(
     ])
 
 
-def run_stress_test(data: dict[str, pd.DataFrame]) -> BacktestResult:
+def run_stress_test(data: dict[str, pd.DataFrame], *, assume_opening_priority=False) -> BacktestResult:
     calendar = sorted({day for frame in data.values() for day in frame["date"]})
     signals = ema_signals(data, SECTORS, calendar[65::4])
     config = BacktestConfig(
         start_date=calendar[65], end_date=calendar[-1], initial_capital=10_000_000.0,
         entry_mode="T1_open", intrabar_policy="sl_first", enable_circuit_breaker=False,
+        assume_opening_priority=assume_opening_priority,
     )
     result = run_backtest(config, signals, data)
     if result.equity_curve.empty or not result.trades or result.open_positions:

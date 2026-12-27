@@ -547,12 +547,28 @@ def compute_backtest_metrics(equity_curve: pd.DataFrame) -> Dict:
     if equity_curve.empty or "daily_return" not in equity_curve.columns:
         return {"total_trades": 0}
 
-    returns = equity_curve["daily_return"].dropna()
+    # The first pct_change can be missing if the input starts at a known
+    # opening balance. Never bridge a missing interior return or drop a loss.
+    if "total_equity" not in equity_curve:
+        raise ValueError("Daily balances are required")
+    returns = pd.to_numeric(equity_curve["daily_return"], errors="raise").astype(float)
+    cum = pd.to_numeric(equity_curve["total_equity"], errors="raise").astype(float)
+    if not np.isfinite(cum).all() or (cum <= 0).any():
+        raise ValueError("Invalid daily equity")
+    prior = cum.iloc[0]
+    if pd.isna(returns.iloc[0]):
+        returns = returns.iloc[1:]
+    elif returns.iloc[0] > -1:
+        prior /= 1 + returns.iloc[0]
+    if not np.isfinite(returns).all() or (returns <= -1).any() or not np.isfinite(prior) or prior <= 0:
+        raise ValueError("Invalid daily return")
+    expected = cum.pct_change(fill_method=None).iloc[1:].to_numpy()
+    if len(expected) and not np.allclose(returns.to_numpy()[-len(expected):], expected, atol=1e-9, rtol=1e-7):
+        raise ValueError("Daily returns differ from the equity curve")
     if len(returns) < 2:
         return {"total_trades": 0}
-
-    trading_days = 252
-    cum_ret = (1 + returns).prod()
+    trading_days = TRADING_DAYS_PER_YEAR
+    cum_ret = float(cum.iloc[-1] / prior)
     annualized_return = cum_ret ** (trading_days / len(returns)) - 1
     return_std = float(returns.std())
     sharpe = (
@@ -570,8 +586,7 @@ def compute_backtest_metrics(equity_curve: pd.DataFrame) -> Dict:
         else None
     )
 
-    cum = equity_curve["total_equity"]
-    running_max = cum.cummax()
+    running_max = cum.cummax().clip(lower=prior)
     drawdown = (cum - running_max) / running_max
     max_dd = drawdown.min()
     calmar = annualized_return / abs(max_dd) if max_dd != 0 else None
@@ -583,11 +598,11 @@ def compute_backtest_metrics(equity_curve: pd.DataFrame) -> Dict:
     rf_daily = RISK_FREE_RATE / TRADING_DAYS_PER_YEAR
     gains = (returns[returns > rf_daily] - rf_daily).sum()
     losses = (rf_daily - returns[returns < rf_daily]).sum()
-    omega = float(gains / losses) if losses > 0 else 999.0
-
-    # CVaR (95% 條件風險值)
-    var_95 = np.percentile(returns, 5)
-    cvar_95 = float(abs(returns[returns <= var_95].mean()))
+    omega = float(gains / losses) if losses > 0 else None
+    # Historical expected shortfall has an exact tail size, even with ties.
+    # A positive tail is not a loss. Fewer than 20 days do not cover 5%.
+    from core.replay_attribution import tail_risk
+    cvar_95 = tail_risk((returns * 100).tolist())["cvar_95_pct"]
 
     trades_metrics = {
         "annualized_return": round(annualized_return * 100, 2),
@@ -596,8 +611,8 @@ def compute_backtest_metrics(equity_curve: pd.DataFrame) -> Dict:
         "calmar": round(calmar, 2) if calmar is not None else None,
         "max_drawdown": round(max_dd * 100, 2),
         "pain_index": round(pain_index * 100, 2),
-        "omega_ratio": round(omega, 2),
-        "cvar_95_pct": round(cvar_95 * 100, 2),
+        "omega_ratio": round(omega, 2) if omega is not None else None,
+        "cvar_95_pct": round(cvar_95, 2) if cvar_95 is not None else None,
         "cum_return": round((cum_ret - 1) * 100, 2),
         "daily_return_mean": round(returns.mean() * 100, 4),
         "daily_return_std": round(returns.std() * 100, 2),
@@ -1170,7 +1185,7 @@ def run_backtest(
     # 6. 計算指標
     equity_df = pd.DataFrame(portfolio.equity_curve)
     base_metrics = compute_backtest_metrics(equity_df)
-    trade_metrics = _compute_trade_metrics(trades)
+    trade_metrics = _compute_trade_metrics(trades, portfolio.positions)
     base_metrics.update(trade_metrics)
     base_metrics["settled"] = not unsettled
     if unsettled:
@@ -1896,25 +1911,39 @@ def _check_exit(
     return round(float(last["close"]), 2), last["date"], "到期出場"
 
 
-def _compute_trade_metrics(trades: List[Trade]) -> Dict:
-    """從交易紀錄計算績效指標"""
-    if not trades:
-        return {"total_trades": 0, "win_rate_pct": 0, "profit_factor": 0}
+def _compute_trade_metrics(trades: List[Trade], open_positions=()) -> Dict:
+    """One result per completed position. Partial fills still move cash immediately."""
+    from core.replay_attribution import distribution
 
-    pnls = [t.pnl_net for t in trades]
-    wins = [p for p in pnls if p > 0]
-    losses = [p for p in pnls if p < 0]
-    total_win = sum(wins)
-    total_loss = abs(sum(losses))
+    opened = {(p.stock_id, p.entry_date, p.signal_date) for p in open_positions}
+    settled, days = collections.Counter(), {}
+    realized = 0
+    for trade in trades:
+        key = trade.stock_id, trade.entry_date, trade.signal_date
+        amount = round(trade.pnl_net * 100)
+        realized += amount
+        if key in opened:
+            continue
+        settled[key] += amount
+        days[key] = max(days.get(key, 0), trade.hold_days)
+
+    values = list(settled.values())
+    summary = distribution(values)
+    wins, losses = [x for x in values if x > 0], [-x for x in values if x < 0]
+
+    def display(value, places):
+        return None if value is None else round(float(value), places)
 
     return {
-        "total_trades": len(trades),
-        "win_rate_pct": round(len(wins) / len(trades) * 100, 1),
-        "profit_factor": round(total_win / total_loss, 2) if total_loss > 0 else float("inf"),
-        "avg_win": round(total_win / len(wins), 2) if wins else 0,
-        "avg_loss": round(total_loss / len(losses), 2) if losses else 0,
-        "avg_hold_days": round(sum(t.hold_days for t in trades) / len(trades), 1),
-        "total_pnl": round(sum(pnls), 2),
+        "total_trades": len(values), "exit_count": len(trades),
+        "win_count": summary["win_count"], "loss_count": summary["loss_count"], "flat_count": summary["flat_count"],
+        "win_rate_pct": display(summary["win_rate_pct"], 1),
+        "profit_factor": display(summary["profit_factor"], 2),
+        "profit_loss_ratio": display(summary["profit_loss_ratio"], 2),
+        "avg_win": round(sum(wins) / len(wins) / 100, 2) if wins else None,
+        "avg_loss": round(sum(losses) / len(losses) / 100, 2) if losses else None,
+        "avg_hold_days": round(sum(days.values()) / len(days), 1) if days else None,
+        "total_pnl": realized / 100, "settled_pnl": sum(values) / 100,
     }
 
 

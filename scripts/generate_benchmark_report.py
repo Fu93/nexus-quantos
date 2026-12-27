@@ -272,10 +272,16 @@ def build_report_markdown(render_plots: bool = True) -> str:
     delta_equity = final_equity - cfg.initial_capital
     recon_err = abs(round(total_net_pnl * 100) - round(delta_equity * 100)) / 100
     reconciled = recon_err == 0 and round((total_gross_pnl - total_costs) * 100) == round(delta_equity * 100)
-    win_rate = (sum(1 for t in trades if t.pnl_net > 0) / max(len(trades), 1)) * 100.0
-    wins_sum = sum(t.pnl_net for t in trades if t.pnl_net > 0)
-    loss_sum = abs(sum(t.pnl_net for t in trades if t.pnl_net < 0))
-    profit_factor = (wins_sum / loss_sum) if loss_sum > 0 else 0.0
+    priority = run_stress_test(price_data, assume_opening_priority=True)
+    priority_net = priority.metrics["total_pnl"]
+    blocked = [d for d in bt.decisions if d["reason"] == "opening_queue_unknown"]
+    excluded = ", ".join(f"`{d['stock_id']}` on {d['signal_date']}" for d in blocked)
+    queue_note = f"The blocked signals were {excluded}. " if len(blocked) > 1 else (
+        f"This excluded the signal for {excluded}. " if blocked else ""
+    )
+    win_rate = bt.metrics["win_rate_pct"]
+    profit_factor = bt.metrics["profit_factor"]
+    ratio = f"{profit_factor:.2f}" if profit_factor is not None else "undefined"
 
     # 2. Bailey & Lopez de Prado (2014) DSR Sensitivity Matrix
     eq_series = bt.equity_curve["total_equity"].pct_change().dropna().tolist()
@@ -469,13 +475,18 @@ def build_report_markdown(render_plots: bool = True) -> str:
         "The signal score is fixed at 78. The circuit breaker is disabled for this stress test. "
         "There is no held-out period or corporate-action adjustment.",
         "",
+        f"The default skips buys at the estimated upper limit because an opening print cannot establish queue priority. "
+        f"{queue_note}Allowing auction priority and replaying later orders gave TWD {priority_net:+,.2f}.",
+        "",
         "![T+1 Backtest Equity & Drawdown](assets/benchmark_equity_drawdown.png)",
         "",
         "| Metric | Measured Value | Invariant / Audit Status |",
         "|---|---:|---|",
         f"| Initial Capital | TWD {cfg.initial_capital:,.2f} | Baseline |",
         f"| Exit fills | {len(trades)} | T+1 Open, SL-First |",
-        f"| Win Rate / Profit Factor | {win_rate:.1f}% / {profit_factor:.2f} | In-sample stress test |",
+        f"| Completed positions | {bt.metrics['total_trades']} | {bt.metrics['win_count']} wins, "
+        f"{bt.metrics['loss_count']} losses, {bt.metrics['flat_count']} flat |",
+        f"| Win rate / profit factor | {win_rate:.1f}% / {ratio} | Partial exits grouped by entry |",
         f"| P&L at simulated fill prices | TWD {total_gross_pnl:+,.2f} | Price impact already embedded |",
         f"| Cash charges | TWD -{total_costs:,.2f} | Tax, commission and any fixed slippage billed separately |",
         f"| **Realized Net PnL (`sum(pnl_net)`)** | **TWD {total_net_pnl:+,.2f}** | Net of all costs |",

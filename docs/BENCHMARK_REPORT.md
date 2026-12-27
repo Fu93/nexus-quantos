@@ -1,6 +1,6 @@
 # QuantOS research and execution benchmarks
 
-**Five-stock stress test**  ·  2026-01-23 to 2026-12-21  ·  **-1.46%** after costs.
+**Five-stock stress test**  ·  2026-01-23 to 2026-12-21  ·  **-2.01%** after costs.
 
 Run `python scripts/generate_benchmark_report.py` to reproduce this report. The command-line tour uses the same experiment. The [dashboard](../README.md) runs a separate 12-symbol scan with risk controls.
 
@@ -10,17 +10,20 @@ The rule samples every fourth session. A stock qualifies above its 21-session EM
 
 The sample uses unadjusted traded bars for `2330`, `2454`, `2317`, `2382` and `2603` plus `0050` for the calendar. The signal score is fixed at 78. The circuit breaker is disabled for this stress test. There is no held-out period or corporate-action adjustment.
 
+The default skips buys at the estimated upper limit because an opening print cannot establish queue priority. This excluded the signal for `2454` on 2026-05-04. Allowing auction priority and replaying later orders gave TWD -146,213.11.
+
 ![T+1 Backtest Equity & Drawdown](assets/benchmark_equity_drawdown.png)
 
 | Metric | Measured Value | Invariant / Audit Status |
 |---|---:|---|
 | Initial Capital | TWD 10,000,000.00 | Baseline |
 | Exit fills | 80 | T+1 Open, SL-First |
-| Win Rate / Profit Factor | 47.5% / 0.88 | In-sample stress test |
-| P&L at simulated fill prices | TWD +170,469.50 | Price impact already embedded |
-| Cash charges | TWD -316,682.61 | Tax, commission and any fixed slippage billed separately |
-| **Realized Net PnL (`sum(pnl_net)`)** | **TWD -146,213.11** | Net of all costs |
-| **Final Equity Change (`Δequity`)** | **TWD -146,213.11** | `Final = TWD 9,853,786.89` |
+| Completed positions | 65 | 25 wins, 40 losses, 0 flat |
+| Win rate / profit factor | 38.5% / 0.83 | Partial exits grouped by entry |
+| P&L at simulated fill prices | TWD +114,409.00 | Price impact already embedded |
+| Cash charges | TWD -315,012.58 | Tax, commission and any fixed slippage billed separately |
+| **Realized Net PnL (`sum(pnl_net)`)** | **TWD -200,603.58** | Net of all costs |
+| **Final Equity Change (`Δequity`)** | **TWD -200,603.58** | `Final = TWD 9,799,396.42` |
 | **Accounting Conservation Error** | **TWD 0.0000** | `PASS` to the cent |
 
 ---
@@ -47,12 +50,12 @@ The trial count and variance are assumptions. This sensitivity analysis uses the
 
 | Trial Count (`K`) | Observed Ann. SR | Null `E[max SR]` | Skewness | Kurtosis | DSR Probability |
 |---:|---:|---:|---:|---:|---:|
-| 1 | -0.303 | 0.000 | +0.304 | 7.469 | 38.96% |
-| 5 | -0.303 | 0.706 | +0.304 | 7.469 | 17.54% |
-| 10 | -0.303 | 0.931 | +0.304 | 7.469 | 12.67% |
-| 25 | -0.303 | 1.181 | +0.304 | 7.469 | 8.48% |
-| 50 | -0.303 | 1.347 | +0.304 | 7.469 | 6.35% |
-| 100 | -0.303 | 1.497 | +0.304 | 7.469 | 4.79% |
+| 1 | -0.441 | 0.000 | -0.008 | 6.559 | 34.11% |
+| 5 | -0.441 | 0.706 | -0.008 | 6.559 | 14.37% |
+| 10 | -0.441 | 0.931 | -0.008 | 6.559 | 10.14% |
+| 25 | -0.441 | 1.181 | -0.008 | 6.559 | 6.61% |
+| 50 | -0.441 | 1.347 | -0.008 | 6.559 | 4.86% |
+| 100 | -0.441 | 1.497 | -0.008 | 6.559 | 3.61% |
 
 ---
 
@@ -86,9 +89,9 @@ The timing sample used Python 3.12.14 on Linux (x86_64). It covers 500 sequentia
 
 | Percentile | Latency (microseconds / order) |
 |---|---:|
-| **p50 (Median)** | `7.79 us` |
-| **p95** | `8.86 us` |
-| **p99** | `26.47 us` |
+| **p50 (Median)** | `21.34 us` |
+| **p95** | `97.35 us` |
+| **p99** | `270.19 us` |
 
 The audit checks use an isolated paper journal.
 
@@ -106,7 +109,7 @@ Fixed order sizes and prices illustrate the configured fee schedules for four ve
 |---|---|---|---:|---:|---:|---:|---:|
 | `TWSE` | `2330` | `BUY` | TWD 1,000,000.00 | 855.00 | 0.00 | **8.55 bps** | `5.0` |
 | `TWSE` | `2330` | `SELL` | TWD 1,000,000.00 | 855.00 | 3,000.00 | **38.55 bps** | `5.0` |
-| `TWSE` | `0050` | `SELL` | TWD 180,000.00 | 153.90 | 180.00 | **18.55 bps** | `0.5` |
+| `TWSE` | `0050` | `SELL` | TWD 180,000.00 | 153.90 | 180.00 | **18.55 bps** | `0.05` |
 | `LSE` | `SHEL.L` | `BUY` | GBP 100,000.00 | 50.00 | 501.00 | **55.10 bps** | `0.01` |
 | `LSE` | `SHEL.L` | `SELL` | GBP 100,000.00 | 50.00 | 1.00 | **5.10 bps** | `0.01` |
 | `US` | `AAPL` | `BUY` | USD 100,000.00 | 20.00 | 0.00 | **2.00 bps** | `0.01` |
