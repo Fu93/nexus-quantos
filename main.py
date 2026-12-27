@@ -1190,10 +1190,19 @@ def cmd_dashboard(args):
         cmd.extend(["--codes", args.codes])
     if getattr(args, "force", False):
         cmd.append("--force")
-    # 2026-09-29 修復(debug-deep8): 900→1200 — dashboard 內部 pipeline 預算 700s,
-    #   吃滿後深度分析與推播只剩 <200s, 外層 900s 會中途砍掉整條鏈(死碼版註解本就
-    #   寫明外層需 1200s 對應)。
-    print(run_sub(cmd, timeout=1200))
+    if getattr(args, "no_paper", False):
+        cmd.append("--no-paper")
+    _run_scan_command(cmd, 1200)
+
+
+def _run_scan_command(cmd, timeout):
+    try:
+        child = subprocess.run(cmd, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print("掃描逾時，未完成。", file=sys.stderr)
+        raise SystemExit(124)
+    if child.returncode:
+        raise SystemExit(child.returncode)
 
 
 def cmd_watch(args):
@@ -1687,6 +1696,13 @@ def main():
     p_dash.add_argument("--top", type=int, default=3, help="深度分析前 N 檔")
     p_dash.add_argument("--codes", type=str, help="指定股票代碼 (逗號分隔)")
     p_dash.add_argument("--force", action="store_true", help="強制執行跳過盤後時間檢查")
+    p_dash.add_argument("--no-paper", action="store_true", help="只產出研究報告，不預留紙上委託")
+    p_book = subparsers.add_parser("paper-ledger", help="台股排程模擬帳戶，獨立於網頁示範")
+    account_commands = p_book.add_subparsers(dest="ledger_action", required=True)
+    account_commands.add_parser("status", help="只讀帳戶與委託摘要")
+    account_commands.add_parser("settle", help="核對已收盤的委託並重建模擬帳戶餘額")
+    create = account_commands.add_parser("open", help="在空白帳本指定一次模擬本金")
+    create.add_argument("--cash", type=float, required=True, help="新台幣模擬本金")
     # sync
     p_sync = subparsers.add_parser("sync", help="全市場數據官方 Bulk 自動補檔 (MI_INDEX / T86 / 月營收 / 資券 / 處置 / 寬度 / TAIFEX / TDCC / EPS / 股利)")
     p_sync.add_argument("--type", choices=["all", "calendar", "quote", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
@@ -1827,6 +1843,9 @@ def main():
     # 寫好了卻從未被呼叫 —— 一個永遠 False 的欄位不是門禁，是裝飾品。
     # 現在分成 operational (能不能跑) 與 ready (能不能上線) 兩層，
     # 前者可以安全地接進每一個啟動路徑。
+    if args.command == "paper-ledger":
+        from taiwan_strategy.live.paper_ledger import command
+        raise SystemExit(command(args))
     if args.command == "demo":
         # Keep the temporary workspace owner as the CLI process. An extra
         # subprocess.call kills that owner on Ctrl+C before it can clean up.
@@ -1858,7 +1877,8 @@ def main():
         print(f"[WARN] 無法執行產品就緒預檢: {e}", file=sys.stderr)
 
     # 全域數據自動保鮮感應 (Auto-Heal Sync: 盤後自動極速補齊三大法人與當日行情)
-    if args.command in ("event", "scan", "dashboard", "darkhorse", "revenue", "sector", "risk", "workflow"):
+    offline = any(os.environ.get(key) == "1" for key in ("QUANTOS_FROZEN_DEMO", "QUANTOS_OFFLINE"))
+    if not offline and args.command in ("event", "scan", "dashboard", "darkhorse", "revenue", "sector", "risk", "workflow"):
         try:
             from core.market_data_sync import MarketDataSync
             MarketDataSync().auto_sync_if_needed()

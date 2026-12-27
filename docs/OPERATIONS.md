@@ -73,15 +73,38 @@ Copy `.env.example` to `.env`. Key runtime controls:
 
 ---
 
-## 5. Scheduled Jobs & WAL-Safe Backups (`cron_runner.py`)
+## 5. Scheduled paper account and backups
+
+### Open and check a Taiwan equity ledger
+
+The scheduled account lives in `strategy.db`. Set `QUANTOS_STRATEGY_DB_PATH` to a new file for a separate experiment. Its capital and positions are independent of the web demo and the interactive paper ticket. These commands operate locally without any brokerage credentials.
+
+```bash
+quantos paper-ledger status
+quantos paper-ledger open --cash 500000
+quantos dashboard --codes 2330,2603 --no-paper
+quantos paper-ledger settle
+quantos paper-ledger status
+```
+
+The first command is read-only. Use `open` once with your choice of simulated TWD. It refuses to overwrite existing balances or trades. `unfunded` means the account has no opening balance. `legacy` indicates pre-existing records without verified starting capital. Leave those intact and choose a fresh file for a new account. A historical ledger with documented initial cash can be replayed separately with [the accounting function](../taiwan_strategy/risk/portfolio_accounting.py).
+
+- Run the dashboard after 14:30 Taipei time with your own current market and filing data. The example above only produces research. Omit `--no-paper` to reserve simulated orders against an up-to-date funded account. `--force` bypasses the CLI clock check only.
+- Each completed dashboard run replaces the pending list for that close. This includes a targeted scan or an empty result. The paper model admits long entries at the next observed session open inside the approved interval. A gap outside it produces no fill. A missing open or a revised underlying close remains unresolved.
+- Size using the smaller of 0.5% of account equity and the approved risk budget. Check available cash, allocation limits and net reward/risk at the actual quantity. Model a single fixed stop and the final target. The holding limit comes from the card or the configured long horizon. Staged alternatives on a research card are separate scenarios. Quoted prices are historical observations and do not establish execution priority, liquidity or a guaranteed stop.
+- `settle` reads local prices through the latest closed trading session. It records partial exits individually when the underlying strategy uses them. A missing mark prevents a new daily balance. Inspect `as_of`, the date on `balance`, `reserved_cash` and `unresolved_orders` together. The command returns a nonzero exit code if the ledger cannot close cleanly.
+
+### Scheduled tasks (`cron_runner.py`)
+
+The scheduled commands below may send notifications when configured. Use the direct research commands above for a private trial.
 
 ```bash
 python cron_runner.py twse       # Post-market TW equity pipeline (trading days 14:35 TST)
 python cron_runner.py intraday   # Intraday entry-zone alerts (09:55 / 12:25 TST)
 python cron_runner.py crypto     # Crypto futures pipeline (08:30 / 14:30 / 22:30 TST)
-python cron_runner.py paper      # Daily paper-trading settlement (01:00 TST)
+python cron_runner.py paper      # Crypto paper log and backup (01:00 Taipei)
 python cron_runner.py weekly     # Forward-validation weekly report (Fri 18:00 TST)
 python cron_runner.py backup     # WAL-safe SQLite Online Backup API snapshot
 ```
 
-`cron_runner.py` writes atomic per-task heartbeats (`data/health/heartbeat.json`) and backs up irreplaceable SQLite databases using the SQLite Online Backup API (WAL-safe, 14-day rotation; weekly rotation for large `institutional.db`).
+`cron_runner.py` writes atomic per-task heartbeats (`data/health/heartbeat_<task>.json`) and backs up irreplaceable SQLite databases using the SQLite Online Backup API (WAL-safe, 14-day rotation; weekly rotation for large `institutional.db`).
