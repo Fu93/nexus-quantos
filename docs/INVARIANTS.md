@@ -144,6 +144,8 @@ The sector view still covers 1,940 of 1,990 classified members in 34 industries.
 ### Issuer and market summaries
 
 - `DataProvider.get_financials(code, as_of_date=...)` and the terminal use the filing day, including its calendar date, for quarterly quality. This is a proxy. Late filings and restatements need their own publication history. Never substitute zero ROE, a default quality score or a later valuation when data is unavailable. Treat a missing number as `None` in Python and `null` in JSON. Preserve real zero growth and zero cash yields.
+- [Market valuation](OPERATIONS.md#trace-a-valuation-to-the-market-close) requires two disjoint boards for one trading date, stored in a single transaction. A verified institutional receipt supplies signed shares on that date alone. Keep each company list's publication date separate from the close. See [the valuation tests](../tests/test_market_valuation_reports.py).
+- The terminal exposes quarterly comparisons only when the issuer, dated statements, ownership basis, both annualized ROEs and all nine checks reconcile. Monetary inputs are NT$ thousands. A missing or conflicting statement hides the breakdown.
 - The quoted dividend yield belongs to the dated market report. A full-year dividend divided by mean closing price is a separate measure. Both require their own matching period. Accumulated revenue growth requires January through the named month in both years.
 - The joint macro summary requires market breadth and derivatives on one closed session. A partial result must identify the available source. See `tests/test_data_provider_financials.py`.
 

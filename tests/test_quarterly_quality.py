@@ -234,8 +234,20 @@ def test_local_statement_check_is_read_only_and_does_not_fall_back_to_provider(s
     original = {p: p.read_bytes() for p in staged.rglob("*.json")}
     result = source.local_quality(staged, ["2317", "2330"], DAY)
     assert result == {"2317": {"roe": 14.4, "checks": 5}}
+    expanded = source.local_quality(staged, ["2317", "2330"], DAY, include_details=True)
+    details = expanded["2317"].pop("details")
+    assert expanded == {"2317": {**result["2317"], "issuer": "2317", "period": "2026Q3",
+                                 "as_of": DAY, "previous_roe": 14.4}}
+    checks = details.pop("checks")
+    assert details == {"source": "MOPS", "basis": "parent", "unit": "TWD_THOUSANDS",
+                       "profit": 18, "beginning": 500, "ending": 500}
+    assert len(checks) == 9 and sum(v[2] for v in checks.values()) == 5
+    assert checks["no_dilution"] == [50, 50, True]
+    assert checks["roa_improving"] == [0.025, 0.025, False]
+    assert checks["accruals_quality"] == [30, 25, True]
     assert source.local_quality(staged, ["2317"], "2026-11-13") == {}
     assert {p: p.read_bytes() for p in staged.rglob("*.json")} == original
     for content in ('{"2317":[["2026-11",4]]}', "{", "[]"):
         (staged / "piotroski_monthly.json").write_text(content)
         assert source.local_quality(staged, ["2317"], DAY) == {}
+        assert source.local_quality(staged, ["2317"], DAY, include_details=True) == {}

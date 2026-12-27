@@ -198,6 +198,10 @@ def test_industry_date_scope_and_peer_switch(desk, width, lang, industry):
     expect(desk.locator("#desAnnualEps")).to_have_text("105.00")
     expect(desk.locator("#desBusinessSummary")).to_contain_text("2026-12-21")
     expect(desk.locator("#desSectorBadge")).to_have_text(industry)
+    expect(desk.locator("#desLaterIndustry")).to_contain_text("2026-12-22")
+    expect(desk.locator("#desBusinessSummary")).to_contain_text("2026-12-22")
+    expect(desk.locator("#desPeVal")).to_contain_text("--")
+    expect(desk.locator("#desPbVal")).to_contain_text("--")
     expect(desk.locator("#desSharesOut")).to_have_text("25,932,364,000")
     assert overview.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
     market = select(2, "Map")
@@ -508,3 +512,42 @@ def test_market_map_rendering_respects_both_boards_and_the_card_limit(desk, widt
     expect(desk.locator("#breadthOverview")).to_be_hidden()
     expect(desk.locator("#breadthBoardRows td")).to_have_count(0)
     expect(desk.locator("#sectorHeatmapTableBody tr")).to_have_count(34)
+
+@pytest.mark.parametrize("width,lang,label", [(320, "en", "Annualized ROE"), (1440, "zh-TW", "單季年化 ROE")])
+def test_quarterly_checks_show_comparisons_and_never_move_to_another_issuer(desk, width, lang, label):
+    desk.set_viewport_size({"width": width, "height": 920})
+    data = desk.request.get("/api/terminal/description/2330").json()
+    data.update(roe_pct=14.4, roe_month="2026-11", quarterly_quality={
+        "issuer": "2330", "as_of": data["price_date"], "period": "2026Q3",
+        "roe": 14.4, "previous_roe": 14.4, "checks": 5,
+        "details": {"source": "MOPS", "basis": "parent", "unit": "TWD_THOUSANDS",
+                    "profit": 18, "beginning": 500, "ending": 500,
+                    "checks": {"positive_roa": [0.025, 0, True], "positive_ocf": [30, 0, True],
+                               "roa_improving": [0.025, 0.025, False], "accruals_quality": [30, 25, True],
+                               "lower_leverage": [37, 38, True], "higher_liquidity": [2, 2, False],
+                               "no_dilution": [50, 50, True], "higher_gross_margin": [0.6, 0.6, False],
+                               "higher_asset_turnover": [0.2, 0.2, False]}},
+    })
+    desk.route("**/api/terminal/description/2330", lambda route: route.fulfill(json=data))
+    other = {**data, "code": "2454", "symbol": "2454.TW", "name": "MediaTek"}
+    desk.route("**/api/terminal/description/2454", lambda route: route.fulfill(json=other))
+    desk.goto(f"/terminal?lang={lang}&symbol=2330")
+    expect(desk.locator("#terminalMode")).to_be_visible()
+    if width < 700:
+        desk.locator('.desk-nav button[data-tile="tile3"]').click()
+    desk.locator("#btnTabDes").click()
+    expect(desk.locator("#desRoeLabel")).to_have_text(label)
+    expect(desk.locator("#desBusinessSummary")).to_contain_text("2026-11")
+    summary = desk.locator("#desQuality summary")
+    expect(summary).to_contain_text("5/9")
+    summary.press("Enter")
+    expect(desk.locator("#desQuality li")).to_have_count(9)
+    expect(desk.locator("#desQuality .des-pass")).to_have_count(5)
+    expect(desk.locator("#desQuality .des-fail")).to_have_count(4)
+    expect(desk.locator("#desQuality .des-pair").nth(6)).to_have_text("50 = 50")
+    assert desk.locator("#panelDesView").evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    desk.locator("#cmdInput").fill("2454 DES")
+    desk.locator("#cmdInput").press("Enter")
+    expect(desk.locator("#desSymbolTitle")).to_contain_text("2454")
+    expect(desk.locator("#desQuality")).to_be_hidden()
+    expect(summary).to_have_count(0)

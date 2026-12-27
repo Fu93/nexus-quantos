@@ -104,6 +104,21 @@ Both imports accept `--date YYYY-MM-DD`. The calendar uses filing deadlines as a
 
 **Read the results.** Run `quantos scan --offline --codes 2317 --view pro` to replace the saved screen. For a retained company, open **Inputs** and under **Score breakdown** expand the quarterly and industry rows. **Points earned** shows the separate momentum calculation, which always uses 110 possible points. In a 2026-12-24 check for 2317, 59.52 points rounded to 54.1 out of 100 even with all 110 points covered. A dash and a measured zero earn the same credit but have different coverage.
 
+### Trace a valuation to the market close
+
+In a regular workspace with closing prices, run the following commands after both exchanges have published their latest reports. The first command is optional. It lets the importer match institutional trades to the same session.
+
+```bash
+quantos sync --type chip
+quantos sync --type valuation
+quantos sync --type quality --codes 2317
+quantos serve --offline
+```
+
+Open the [terminal](http://127.0.0.1:8501/terminal?symbol=2317&lang=en), enter `2317 DES` and check the closing window, multiples date, industry classification and filing month. A zero cash yield is a reported value. Dashes mark an unavailable measure, including an unquoted P/E. Expand **Financial checks** to inspect all nine comparisons and reproduce annualized ROE from the reported amounts in NT$ thousands. This panel requires three consecutive statements that reconcile to the stored ROEs and score.
+
+`valuation` accepts only the latest closed session. A missing board or a report for the wrong day stops the update. Company lists carry separate publication dates, which may be later than the trading session. A later classification cannot establish an issuer's earlier industry. Institutional net shares remain empty without a matching verified daily row. Run `valuation` again after importing `chip` if you need that column.
+
 ### Reconcile market breadth
 
 Run `quantos sync --type breadth` in a research workspace to download one closed session from TWSE and TPEx. Omit the date to use the latest eligible session after 14:00 in Taipei. Use `quantos sync --type breadth --date 2026-12-23` to check a specific date. Open **MAP** in the terminal to see the latest stored session, which can be later than a historical import. The terminal lists advances, declines, unchanged closes and exclusions for each board.

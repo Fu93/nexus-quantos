@@ -603,6 +603,10 @@ def cmd_sync(args):
     if months is not None and args.type not in ("history", "index", "revenue"):
         print("--months 只適用於個股 history、加權指數 index 和月營收 revenue。", file=sys.stderr)
         raise SystemExit(2)
+    if args.type in ("valuation", "breadth") and (getattr(args, "codes", None) is not None
+                                                  or getattr(args, "limit", None) is not None):
+        print("估值與市場寬度需核對上市、上櫃整份報表，請移除 --codes 與 --limit。", file=sys.stderr)
+        raise SystemExit(2)
     if args.type == "sectors":
         import sqlite3
         from core.exchange_quotes import quote_day
@@ -830,6 +834,22 @@ def cmd_sync(args):
             print(f"  [OK] 完成: TWSE {res_c['twse_count']} 檔, TPEx {res_c['tpex_count']} 檔 | 交易日: {res_c['trade_date']}")
         except Exception as exc:
             _fail(f"  [失敗] 法人日報核對或寫入失敗，保留既有紀錄。{exc}")
+    if args.type in ("all", "valuation"):
+        print("▶ 核對兩市場最新估值日報與產業分類")
+        try:
+            valuations = syncer.sync_market_snapshot(args.date)
+            issue = source_error(valuations)
+            if issue:
+                raise ValueError(issue)
+            print(f"  [OK] {valuations['snapshot_date']} 上市 {valuations['twse_count']:,} 檔"
+                  f"、上櫃 {valuations['tpex_count']:,} 檔，合計 {valuations['total_updated']:,} 檔。")
+            print(f"  有本益比 {valuations['pe_count']:,} 檔、股價淨值比 {valuations['pb_count']:,} 檔"
+                  f"、殖利率 {valuations['yield_count']:,} 檔。")
+            print(f"  產業分類出表日為上市 {valuations['twse_industry_date']}、上櫃 {valuations['tpex_industry_date']}。"
+                  "晚於研究日的分類不回填。")
+            print(f"  同日法人資料核對 {valuations['institutional_matches']:,} 檔，其餘留空。")
+        except Exception as exc:
+            _fail(f"  [失敗] 官方估值僅提供最新一期，未更新估值。{exc}")
     if args.type in ("all", "revenue"):
         try:
             if months is not None:
@@ -1981,8 +2001,8 @@ def main():
     create.add_argument("--cash", type=float, required=True, help="新台幣模擬本金")
     # sync
     p_sync = subparsers.add_parser("sync", help="匯入台灣公開市場資料，或單獨取用 TX、TXO、可轉債、TSM 和匯率日線")
-    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "history", "screen", "quality", "sectors", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
-    p_sync.add_argument("--date", type=str, help="指定補檔日期 (YYYY-MM-DD)")
+    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "history", "screen", "quality", "sectors", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend", "valuation"], default="all", help="補檔資料類型")
+    p_sync.add_argument("--date", type=str, help="指定補檔日期 (YYYY-MM-DD)。breadth 可指定已收盤日，valuation 只接受最近一期。")
     p_sync.add_argument("--codes", type=str, help="指定補檔股票代碼 (逗號分隔)。screen 會下載最近收盤日所需的公開選股資料，quality 另核對季度財報。")
     p_sync.add_argument("--reuse-reports", action="store_true",
                         help="個股 history 可沿用核對無誤的本機兩市場日報，只補缺少的上櫃交易日。")

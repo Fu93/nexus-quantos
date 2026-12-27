@@ -84,10 +84,9 @@ describe('standalone desk language contract', () => {
     doc.querySelectorAll('script:not([src])').forEach(script => {
       inspect(ts.createSourceFile('desk.js', script.textContent || '', ts.ScriptTarget.Latest, false, ts.ScriptKind.JS));
     });
-    // The risk desk is now a separate script with paired language literals.
+    // Standalone desk scripts use paired language literals.
     // Include each label once and reject untranslated text outside these calls.
-    const risk = readFileSync('../terminal_risk.js', 'utf8');
-    function inspectRisk(node: ts.Node) {
+    function inspectPaired(node: ts.Node) {
       if (ts.isStringLiteralLike(node) && chinese.test(node.text)) {
         const call = node.parent;
         if (!ts.isCallExpression(call) || !ts.isIdentifier(call.expression) ||
@@ -98,9 +97,11 @@ describe('standalone desk language contract', () => {
         }
         count++;
       }
-      ts.forEachChild(node, inspectRisk);
+      ts.forEachChild(node, inspectPaired);
     }
-    inspectRisk(ts.createSourceFile('terminal_risk.js', risk, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS));
+    for (const file of ['terminal_risk.js', 'terminal_quality.js']) {
+      inspectPaired(ts.createSourceFile(file, readFileSync('../' + file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS));
+    }
     expect(count).toBeGreaterThan(400);
     expect([...missing]).toEqual([]);
   });

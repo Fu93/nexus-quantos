@@ -26,8 +26,8 @@ import re
 import threading
 from datetime import timedelta, datetime, timezone
 from typing import Optional, Dict, Any, List, Tuple
-from core.market_time import market_today
-from core.db_helper import get_db_connection
+from core.market_time import market_now, market_today
+from core.db_helper import db_session, get_db_connection
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -177,20 +177,6 @@ def _normalize_date(value: Optional[str]) -> str:
     if len(digits) == 7:
         return _roc_to_ad(digits)
     return ""
-
-
-def _scalar_db(db_path: str, sql: str, params: tuple = ()) -> Any:
-    """內部唯讀 scalar 查詢；失敗回 None，不建立 DB。"""
-    try:
-        from core.db_helper import get_db_connection
-        conn = get_db_connection(db_path, readonly=True)
-        try:
-            row = conn.execute(sql, params).fetchone()
-            return row[0] if row else None
-        finally:
-            conn.close()
-    except Exception:
-        return None
 
 
 def _atomic_write_json(path: str, payload: Any, indent: Optional[int] = 1) -> bool:
@@ -452,34 +438,6 @@ class MarketDataSync:
     # ------------------------------------------------------------------
     # 內部工具
     # ------------------------------------------------------------------
-    @staticmethod
-    def _resolve_trade_date(target_date: Optional[str] = None) -> str:
-        """同步目標交易日。未指定時取台北時區語義下「應有的最新一根」(與
-        core/data_router._fetch_primary 同一判準), 避免週末/盤中把未收盤日寫成資料。"""
-        if target_date:
-            n = _normalize_date(target_date)
-            if n:
-                return n
-        try:
-            from core.data_router import _expected_latest_tw_bar_day
-            return _expected_latest_tw_bar_day().strftime("%Y-%m-%d")
-        except Exception:
-            return datetime.now().strftime("%Y-%m-%d")
-
-    @staticmethod
-    def _require_trading_day(target_date: str) -> str:
-        """顯式指定日期時必須是交易日；否則官方端點可能回空、或把上一個交易日
-        的資料寫到週末/假日 (2026-10-18 實測風險: TPEx 端點只給當日，若 target
-        是週六，會把週五報價寫成週六)。失敗一律 raise，不靜默回退。"""
-        n = _normalize_date(target_date)
-        if not n:
-            raise ValueError(f"INVALID_TARGET_DATE:{target_date!r}")
-        from datetime import date as _date
-        from core.trading_calendar import is_trading_day
-        if not is_trading_day(_date.fromisoformat(n)):
-            raise ValueError(f"NOT_A_TRADING_DAY:{n}")
-        return n
-
     def _tracked_codes(self) -> Dict[str, str]:
         """回傳 {code: board}，取自 name_map.json (決策卡 universe 的正本)。"""
         raw = _load_json(NAME_MAP_FILE, {})
@@ -507,30 +465,16 @@ class MarketDataSync:
     # ------------------------------------------------------------------
     @staticmethod
     def _clean_industry(value: Any) -> str:
-        """官方產業別欄位可能是 '31' / 31 / '31.0'; 統一存成既有格式的代碼字串。"""
-        s = re.sub(r"<[^>]+>", "", str(value or "")).strip()
-        if not s:
-            return ""
-        n = _clean_num(s)
-        if n is not None and float(n).is_integer():
-            return str(int(n))
-        return s
+        token = str(value).strip()
+        if re.fullmatch(r"[0-9]{1,3}(?:\.0+)?", token):
+            return str(int(token.partition(".")[0]))
+        return ""
 
-    def _fetch_market_snapshot_rows(
-        self, snapshot_date: str,
-    ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]], Dict[str, int]]:
-        """官方估值 (BWIBBU_ALL / TPEx peratio) + 產業別 → (twse, tpex, counts).
+    def _fetch_market_snapshot_rows(self, snapshot_date: str):
+        """Reconcile each issuer's valuation day. Keep separate industry export dates."""
+        counts = {}
 
-        2026-10-18 新增: 市場快照不得再依賴逐檔 Yahoo/fetch_daily_data 的 45 檔 universe。
-        這裡只打 4 個官方 Bulk 端點; 任一來源失敗回空 dict, 由呼叫端標記 partial/error,
-        絕不以舊值或合成值冒充本輪快照。
-        """
-        counts = {
-            "twse_valuation": 0, "tpex_valuation": 0,
-            "twse_industry": 0, "tpex_industry": 0,
-        }
-
-        def source_day(row, key="Date"):
+        def source_day(row, key):
             raw = str(row.get(key, ""))
             if not re.fullmatch(r"[0-9]{7,8}|[0-9]{4}-[0-9]{2}-[0-9]{2}", raw):
                 return None
@@ -539,98 +483,103 @@ class MarketDataSync:
             except ValueError:
                 return None
 
-        twse_base: Dict[str, Dict[str, Any]] = {}
-        twse_raw = _http_json(_TWSE_URLS["valuation"], timeout=45, retries=3)
-        if isinstance(twse_raw, list):
-            for r in twse_raw:
-                if not isinstance(r, dict) or source_day(r) != snapshot_date:
-                    raise ValueError("TWSE_VALUATION_DATE_MISMATCH")
-                code = _clean_code(r.get("Code"))
-                if not code:
-                    continue
-                pe = _clean_num(r.get("PEratio"))
-                yld = _clean_num(r.get("DividendYield"))
-                pb = _clean_num(r.get("PBratio"))
-                if pe is not None and pe <= 0:
-                    pe = None
-                if pb is not None and pb <= 0:
-                    pb = None
-                if yld is not None and yld < 0:
-                    yld = None
-                if pe is None and yld is None and pb is None:
-                    continue
-                if code in twse_base:
-                    raise ValueError("DUPLICATE_TWSE_VALUATION")
-                twse_base[code] = {"board": ".TW", "pe": pe, "yield": yld, "pb": pb,
-                                   "industry": ""}
-            counts["twse_valuation"] = len(twse_base)
+        def amount(item, field):
+            raw = item.get(field)
+            if raw is None or str(raw).strip() in ("", "N/A", "-", "--", "---"):
+                return None
+            value = _statement_number(raw)
+            if value is None:
+                raise ValueError(f"INVALID_VALUATION_FIELD:{field}")
+            return value
 
-        tpex_base: Dict[str, Dict[str, Any]] = {}
-        tpex_raw = _http_json(_TPEX_URLS["valuation"], tpex=True, timeout=60, retries=6)
-        if isinstance(tpex_raw, list):
-            for r in tpex_raw:
-                if not isinstance(r, dict) or source_day(r) != snapshot_date:
-                    raise ValueError("TPEX_VALUATION_DATE_MISMATCH")
-                code = _clean_code(r.get("SecuritiesCompanyCode"))
-                if not code:
+        def report(otc):
+            exchange, board = ("TPEX", ".TWO") if otc else ("TWSE", ".TW")
+            prefix = exchange.lower()
+            urls = _TPEX_URLS if otc else _TWSE_URLS
+            code_field = "SecuritiesCompanyCode" if otc else "Code"
+            columns = (("PriceEarningRatio", "YieldRatio", "PriceBookRatio") if otc
+                       else ("PEratio", "DividendYield", "PBratio"))
+            raw = _http_json(urls["valuation"], tpex=otc, timeout=60 if otc else 45)
+            if not isinstance(raw, list) or not raw:
+                raise ValueError(f"{exchange}_VALUATION_EMPTY")
+            rows = {}
+            for item in raw:
+                if not isinstance(item, dict) or source_day(item, "Date") != snapshot_date:
+                    raise ValueError(f"{exchange}_VALUATION_DATE_MISMATCH")
+                code = str(item.get(code_field, "")).strip()
+                if not re.fullmatch(r"[1-9][0-9]{3}", code):
+                    raise ValueError(f"INVALID_{exchange}_VALUATION_SYMBOL")
+                if code in rows:
+                    raise ValueError(f"DUPLICATE_{exchange}_VALUATION")
+                pe, yld, pb = (amount(item, name) for name in columns)
+                rows[code] = {
+                    "board": board,
+                    "pe": pe if pe and pe > 0 else None,
+                    "yield": yld if yld is not None and yld >= 0 else None,
+                    "pb": pb if pb and pb > 0 else None,
+                    "industry": None,
+                }
+            if not any(row[k] is not None for row in rows.values() for k in ("pe", "yield", "pb")):
+                raise ValueError(f"{exchange}_VALUATION_EMPTY")
+            counts[prefix + "_valuation"] = len(rows)
+            industry = _http_json(urls["industry"], tpex=otc, timeout=45)
+            if not isinstance(industry, list) or not industry:
+                raise ValueError(f"{exchange}_INDUSTRY_EMPTY")
+            for item in industry:
+                if not isinstance(item, dict):
+                    raise ValueError(f"{exchange}_INDUSTRY_INVALID")
+                code = str(item.get("SecuritiesCompanyCode" if otc else "公司代號", "")).strip()
+                if code not in rows:
                     continue
-                pe = _clean_num(r.get("PriceEarningRatio"))
-                yld = _clean_num(r.get("YieldRatio"))
-                pb = _clean_num(r.get("PriceBookRatio"))
-                if pe is not None and pe <= 0:
-                    pe = None
-                if pb is not None and pb <= 0:
-                    pb = None
-                if yld is not None and yld < 0:
-                    yld = None
-                if pe is None and yld is None and pb is None:
-                    continue
-                if code in tpex_base:
-                    raise ValueError("DUPLICATE_TPEX_VALUATION")
-                tpex_base[code] = {"board": ".TWO", "pe": pe, "yield": yld, "pb": pb,
-                                   "industry": ""}
-            counts["tpex_valuation"] = len(tpex_base)
+                value = self._clean_industry(item.get("SecuritiesIndustryCode" if otc else "產業別"))
+                exported = source_day(item, "Date" if otc else "出表日期")
+                if value and exported:
+                    if rows[code]["industry"] is not None:
+                        raise ValueError(f"DUPLICATE_{exchange}_INDUSTRY")
+                    rows[code].update(industry=value, industry_date=exported)
+            dates = {row["industry_date"] for row in rows.values() if row["industry"]}
+            if not dates:
+                raise ValueError(f"{exchange}_INDUSTRY_EMPTY")
+            if len(dates) != 1:
+                raise ValueError(f"{exchange}_INDUSTRY_MIXED_DATES")
+            counts[prefix + "_industry_date"] = dates.pop()
+            counts[prefix + "_industry"] = sum(bool(row["industry"]) for row in rows.values())
+            return rows
 
-        twse_ind = _http_json(_TWSE_URLS["industry"], timeout=45, retries=3)
-        if isinstance(twse_ind, list):
-            for r in twse_ind:
-                code = _clean_code(r.get("公司代號"))
-                industry = self._clean_industry(r.get("產業別"))
-                exported = source_day(r, "出表日期")
-                if exported and code and industry and code in twse_base:
-                    if twse_base[code]["industry"]:
-                        raise ValueError("DUPLICATE_TWSE_INDUSTRY")
-                    twse_base[code].update(industry=industry, industry_date=exported)
-                    counts["twse_industry"] += 1
+        twse, tpex = report(False), report(True)
+        if twse.keys() & tpex.keys():
+            raise ValueError("DUPLICATE_MARKET_ISSUER")
+        return twse, tpex, counts
 
-        tpex_ind = _http_json(_TPEX_URLS["industry"], tpex=True, timeout=45, retries=4)
-        if isinstance(tpex_ind, list):
-            for r in tpex_ind:
-                code = _clean_code(r.get("SecuritiesCompanyCode"))
-                industry = self._clean_industry(r.get("SecuritiesIndustryCode"))
-                exported = source_day(r)
-                if exported and code and industry and code in tpex_base:
-                    if tpex_base[code]["industry"]:
-                        raise ValueError("DUPLICATE_TPEX_INDUSTRY")
-                    tpex_base[code].update(industry=industry, industry_date=exported)
-                    counts["tpex_industry"] += 1
-
-        return twse_base, tpex_base, counts
+    def _market_inst_totals(self, day):
+        """Only a verified two-board publication can supply signed same-day shares."""
+        from core.institutional_flows import has_both_boards
+        with db_session(self.db_path, readonly=True) as src:
+            src.execute("BEGIN")
+            if not has_both_boards(src, day):
+                return {}
+            rows = src.execute("""
+                SELECT i.code, i.total_net, i.foreign_net, i.trust_net, i.dealer_net,
+                       i.dealer_prop_net, i.dealer_hedge_net
+                FROM institutional_daily AS i
+                JOIN institutional_coverage AS c
+                  ON c.trade_date=i.trade_date AND c.fetched_at=i.fetched_at
+                WHERE i.trade_date=?
+            """, (day,)).fetchall()
+            if any(any(type(n) is not int or abs(n) > 10**16 for n in row[1:])
+                   or sum(row[2:5]) != row[1] or sum(row[5:]) != row[4] for row in rows):
+                return {}
+            totals = {row[0]: row[1] for row in rows}
+            return totals if len(totals) == len(rows) else {}
 
     def _write_market_snapshot(self, rows: Dict[str, Dict[str, Any]],
                                snapshot_date: str) -> int:
-        """UPSERT 至 data/market_data.db 的 market 表。
-
-        本輪有列 = 本輪快照的事實；pe/yield/pb/industry 缺值一律寫 NULL，不保留
-        舊值再掛上新 snapshot_date（舊值冒充新鮮）。inst_total 由
-        `_refresh_market_inst_totals` 在 institutional_daily 同日可用的情況下刷新；
-        若不可用，sync_market_snapshot 會回報 INST_TOTAL_NOT_REFRESHED。
-        """
+        """Publish valuation, classification and same-day institutional facts in one transaction."""
         if not rows:
             return 0
         os.makedirs(os.path.dirname(os.path.abspath(self.market_db_path)), exist_ok=True)
-        conn = get_db_connection(self.market_db_path)
-        try:
+        with db_session(self.market_db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
             cur = conn.cursor()
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS market (
@@ -645,15 +594,15 @@ class MarketDataSync:
             if "industry_date" not in cols:
                 cur.execute("ALTER TABLE market ADD COLUMN industry_date TEXT")
             yield_col = "yield" if "yield" in cols else "yield_value"
-            now_ts = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+            now_ts = market_now().isoformat(timespec="microseconds")
             payload = [
                 (code, r.get("board"), r.get("pe"), r.get("yield"), r.get("pb"),
-                 r.get("industry") or None, now_ts, snapshot_date, r.get("industry_date"))
+                 r.get("industry") or None, r.get("inst_total"), now_ts, snapshot_date, r.get("industry_date"))
                 for code, r in rows.items()
             ]
             cur.executemany(
                 f"INSERT INTO market (code, board, pe, {yield_col}, pb, industry, inst_total, fetched_at, snapshot_date, industry_date)"
-                " VALUES (?,?,?,?,?,?,NULL,?,?,?)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)"
                 " ON CONFLICT(code) DO UPDATE SET"
                 " board=excluded.board,"
                 # 本輪有列 = 本輪快照的事實；缺值寫 NULL，不保留舊 PE/PB/產業
@@ -662,90 +611,42 @@ class MarketDataSync:
                 f" {yield_col}=excluded.{yield_col},"
                 " pb=excluded.pb,"
                 " industry=excluded.industry, industry_date=excluded.industry_date,"
+                " inst_total=excluded.inst_total,"
                 " fetched_at=excluded.fetched_at,"
                 " snapshot_date=excluded.snapshot_date",
                 payload,
             )
-            conn.commit()
-            return len(payload)
-        finally:
-            conn.close()
-
-    def _refresh_market_inst_totals(self, snapshot_date: str) -> bool:
-        """把 market.inst_total 對齊同一天的 institutional_daily.total_net。
-
-        market 表的 inst_total 是 T86 當日買賣超（股），不是持股餘額。若只更新
-        PE/PB/industry 卻保留舊 inst_total，會讓新 snapshot_date 看起來涵蓋一個
-        過期欄位。只有 institutional_daily 的 latest 正好等於 snapshot_date 才刷新；
-        否則不動，並由 caller 回報 false。
-        """
-        try:
-            inst_latest = _scalar_db(self.db_path, "SELECT MAX(trade_date) FROM institutional_daily")
-            if not inst_latest or str(inst_latest) != snapshot_date:
-                return False
-            from core.db_helper import get_db_connection as _get_conn
-            src = _get_conn(self.db_path, readonly=True)
-            try:
-                rows = src.execute(
-                    "SELECT code, total_net FROM institutional_daily WHERE trade_date=?",
-                    (snapshot_date,),
-                ).fetchall()
-            finally:
-                src.close()
-            if not rows:
-                return False
-            dst = _get_conn(self.market_db_path)
-            try:
-                # 先清空本輪 snapshot 的 inst_total，再用同日法人資料填回；
-                # 沒有當日法人的代號寧可 NULL，也不留舊值假裝新鮮。
-                dst.execute("UPDATE market SET inst_total=NULL WHERE snapshot_date=?", (snapshot_date,))
-                dst.executemany(
-                    "UPDATE market SET inst_total=? WHERE code=? AND snapshot_date=?",
-                    [(r[1], r[0], snapshot_date) for r in rows],
-                )
-                dst.commit()
-            finally:
-                dst.close()
-            return True
-        except Exception:
-            return False
+            written = cur.execute(
+                "SELECT COUNT(*) FROM market WHERE snapshot_date=? AND fetched_at=?", (snapshot_date, now_ts)
+            ).fetchone()[0]
+            if written != len(payload):
+                raise ValueError("VALUATION_WRITE_INCOMPLETE")
+            return written
 
     def sync_market_snapshot(self, target_date: Optional[str] = None) -> Dict[str, Any]:
-        """全市場估值/產業快照同步 (TWSE BWIBBU_ALL + TPEx peratio + 產業別)。
+        """Both boards publish only the latest valuation report. Never backdate it."""
+        from core.exchange_quotes import quote_day
 
-        回傳 {twse_count, tpex_count, total_updated, snapshot_date, ...counts}。
-        兩邊都空 → 不寫入, total_updated=0, 呼叫端必須視為失敗。
-        """
-        snapshot_date = self._resolve_trade_date(target_date)
-        if target_date:
-            snapshot_date = self._require_trading_day(snapshot_date)
-            # 估值端點是「當前快照」不是歷史表；指定非最新交易日會把今天/上一個
-            # 交易日的估值貼到錯的日期。只允許 expected_latest_tw_bar_day。
-            try:
-                from core.data_router import _expected_latest_tw_bar_day
-                expected = _expected_latest_tw_bar_day().strftime("%Y-%m-%d")
-            except Exception:
-                expected = ""
-            if expected and snapshot_date != expected:
-                raise ValueError(
-                    f"MARKET_SNAPSHOT_ONLY_LATEST:{snapshot_date}!={expected}"
-                )
-        twse_rows, tpex_rows, counts = self._fetch_market_snapshot_rows(snapshot_date)
-        if twse_rows.keys() & tpex_rows.keys():
-            raise ValueError("DUPLICATE_MARKET_ISSUER")
-        stats: Dict[str, Any] = {
-            "twse_count": len(twse_rows),
-            "tpex_count": len(tpex_rows),
-            "total_updated": 0,
-            "snapshot_date": snapshot_date,
+        day = quote_day(target_date)
+        latest = quote_day()
+        if day != latest:
+            raise ValueError(f"MARKET_SNAPSHOT_ONLY_LATEST:{day}!={latest}")
+        listed, otc, counts = self._fetch_market_snapshot_rows(day)
+        if not listed or not otc or listed.keys() & otc.keys():
+            raise ValueError("INCOMPLETE_MARKET_VALUATION")
+        rows = {**listed, **otc}
+        totals = self._market_inst_totals(day)
+        for code, record in rows.items():
+            record["inst_total"] = totals.get(code)
+        matched = len(rows.keys() & totals.keys())
+        written = self._write_market_snapshot(rows, day)
+        return {
+            **counts, "twse_count": len(listed), "tpex_count": len(otc), "total_updated": written,
+            "snapshot_date": day, "inst_total_refreshed": matched > 0, "institutional_matches": matched,
+            "pe_count": sum(row["pe"] is not None for row in rows.values()),
+            "pb_count": sum(row["pb"] is not None for row in rows.values()),
+            "yield_count": sum(row["yield"] is not None for row in rows.values()),
         }
-        stats.update(counts)
-        if not twse_rows and not tpex_rows:
-            return stats
-        merged = {**twse_rows, **tpex_rows}
-        stats["total_updated"] = self._write_market_snapshot(merged, snapshot_date)
-        stats["inst_total_refreshed"] = self._refresh_market_inst_totals(snapshot_date)
-        return stats
 
     # ------------------------------------------------------------------
     # 1. 每日收盤行情

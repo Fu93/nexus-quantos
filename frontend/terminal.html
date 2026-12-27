@@ -20,6 +20,7 @@
   <link rel="stylesheet" href="/static/terminal_attribution.css">
   <script src="/static/terminal_attribution.js"></script>
   <link rel="stylesheet" href="/static/terminal_risk.css">
+  <script src="/static/terminal_quality.js"></script>
   <script src="/static/terminal_risk.js"></script>
   <script src="/static/terminal_fdc3.js"></script>
   <script>
@@ -1810,7 +1811,21 @@
     #panelMapView .breadth-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin-bottom:10px; }
     .breadth-grid > div > div:first-child, #panelChainView > div:first-child div,
     #panelDesView > div:first-child > div:first-child { display:flex; flex-wrap:wrap; gap:5px; align-items:center; }
-    #breadthOverview { --text-muted:#a6b9d2; --tw-bull-red:#ff776f; --tw-bear-green:#3ee9a0; }
+    #breadthOverview, #panelDesView { --text-muted:#a6b9d2; --tw-bull-red:#ff776f; --tw-bear-green:#3ee9a0; }
+    #desQuality { margin:10px 0; font-size:12px; line-height:1.55; color:#cad8f1; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+    #desQuality details { border:1px solid #2d465b; background:#0c1623; border-radius:3px; }
+    #desQuality summary { cursor:pointer; padding:9px; color:#77dff6; }
+    #desQuality summary span { margin-inline-start:10px; font-size:11px; color:var(--text-muted); }
+    #desQuality summary:focus-visible { outline:2px solid #77dff6; }
+    #desQuality details > div { padding:10px; border-top:1px solid #2d465b; }
+    #desQuality p { color:var(--text-muted); margin:5px 0; }
+    #desQuality .des-formula, #desQuality .des-pair { color:#f1f5f9; }
+    #desQuality ul { padding:0; margin:6px 0 0; display:grid; column-gap:16px; }
+    #desQuality li { border-top:1px solid #23374b; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:2px 6px; padding:6px 0; }
+    #desQuality .des-pair { grid-column:1/-1; }
+    #desQuality .des-pass { color:#51e3ca; }
+    #desQuality .des-fail { color:#ffc06b; }
+    @container (min-width:600px) { #desQuality ul { grid-template-columns:repeat(2,minmax(0,1fr)); } }
     .breadth-grid > div {
       --accent:var(--cyan-terminal); min-width:0; padding:8px; border-top:2px solid var(--accent);
       background:#131f31; color:var(--text-muted); font-size:11px; line-height:1.35;
@@ -2686,6 +2701,7 @@
             <div>
               <span id="desSymbolTitle" style="font-size:14px; font-weight:700; color:#fff;">--</span>
               <span id="desSectorBadge" class="tag-foreign" style="margin-left:8px;">--</span>
+              <span id="desLaterIndustry" style="font-size:11px;color:#ffc06b;" hidden></span>
               <span id="desMarketBadge" class="tag-whale" style="margin-left:4px;">-- 上市櫃</span>
             </div>
             <div style="font-size:11px; color:var(--text-muted);">
@@ -2733,31 +2749,33 @@
                 市場估值與股權統計
               </div>
               <div style="display:flex; justify-content:space-between; margin-bottom:6px; font-size:11px;">
-                <span style="color:var(--text-muted);">本益比 P/E:</span>
+                <span style="color:var(--text-muted);">本益比 P/E</span>
                 <span id="desPeVal" style="font-weight:700; color:var(--amber-terminal);">-- x</span>
               </div>
               <div style="display:flex; justify-content:space-between; margin-bottom:6px; font-size:11px;">
-                <span style="color:var(--text-muted);">股價淨值比 P/B:</span>
+                <span style="color:var(--text-muted);">股價淨值比 P/B</span>
                 <span id="desPbVal" style="font-weight:700; color:#fff;">-- x</span>
               </div>
               <div style="display:flex; justify-content:space-between; margin-bottom:6px; font-size:11px;">
-                <span style="color:var(--text-muted);">現金殖利率:</span>
+                <span style="color:var(--text-muted);">現金殖利率</span>
                 <span id="desDivYield" style="font-weight:700; color:var(--tw-bull-red);">-- %</span>
               </div>
               <div style="display:flex; justify-content:space-between; margin-bottom:6px; font-size:11px;">
-                <span style="color:var(--text-muted);">股東權益報酬率 (ROE):</span>
+                <span id="desRoeLabel" style="color:var(--text-muted);">股東權益報酬率 (ROE)</span>
                 <span id="desRoeVal" style="font-weight:700; color:var(--tw-bull-red);">-- %</span>
               </div>
               <div style="display:flex; justify-content:space-between; margin-bottom:6px; font-size:11px;">
-                <span style="color:var(--text-muted);">千張大戶持股比:</span>
+                <span style="color:var(--text-muted);">千張大戶持股比</span>
                 <span id="desWhaleRatio" style="font-weight:700; color:var(--amber-terminal);">-- %</span>
               </div>
               <div style="display:flex; justify-content:space-between; font-size:11px;">
-                <span style="color:var(--text-muted);">總股東人數:</span>
+                <span style="color:var(--text-muted);">總股東人數</span>
                 <span id="desTotalShareholders" style="font-weight:700; color:#fff;">-- 人</span>
               </div>
             </div>
           </div>
+
+          <div id="desQuality" hidden></div>
 
           <!-- Business Profile Card -->
           <div style="background:#090e18; border:1px solid #1e293b; padding:8px 12px; border-radius:2px; font-size:11px; line-height:1.6;">
@@ -6130,11 +6148,15 @@
         const titleEl = document.getElementById("desSymbolTitle");
         if (titleEl) titleEl.textContent = `${d.symbol} ${d.name}`;
         const secEl = document.getElementById("desSectorBadge");
-        if (secEl) secEl.textContent = deskText(d.sector || "資料不可用");
+        const later = !d.sector && d.price_date && d.later_industry?.date > d.price_date ? d.later_industry : null;
+        if (secEl) secEl.textContent = deskText(d.sector || later?.name || "資料不可用");
+        const stamp = document.getElementById("desLaterIndustry");
+        stamp.textContent = later ? ticketText(`較晚分類 · ${later.date}`, `Later classification · ${later.date}`) : "";
+        stamp.hidden = !later;
         const mktEl = document.getElementById("desMarketBadge");
         if (mktEl) mktEl.textContent = d.exchange || "--";
 
-        const dNum = (v) => (v !== null && v !== undefined && Number.isFinite(Number(v))) ? Number(v) : null;
+        const dNum = (v) => Number.isFinite(v) ? v : null;
         const dFmt = (v, digits, suffix) => { const n = dNum(v); return n === null ? `--${suffix}` : `${n.toFixed(digits)}${suffix}`; };
         const shares = dNum(d.tdcc_shares);
         const custody = dNum(d.custody_value_estimate_twd);
@@ -6151,10 +6173,10 @@
         const bar52 = document.getElementById("des52wBar");
         if (bar52) bar52.style.width = pos52 === null ? "0%" : `${Math.min(100, Math.max(0, pos52))}%`;
 
-        document.getElementById("desPeVal").textContent = (typeof d.pe_ratio === "number" && Number.isFinite(d.pe_ratio)) ? `${d.pe_ratio} x` : deskText("-- (未回傳)");
+        document.getElementById("desPeVal").textContent = dFmt(d.pe_ratio, 2, " x");
         document.getElementById("desPbVal").textContent = dFmt(d.pb_ratio, 2, " x");
         document.getElementById("desDivYield").textContent = dFmt(d.dividend_yield_pct, 2, " %");
-        document.getElementById("desRoeVal").textContent = dFmt(d.roe_pct, 1, " %");
+        document.getElementById("desRoeVal").textContent = dFmt(d.roe_pct, 3, " %");
         document.getElementById("desWhaleRatio").textContent = dFmt(d.whale_holding_ratio, 1, " %");
         document.getElementById("desTotalShareholders").textContent = (() => { const n = dNum(d.total_shareholders); return n === null ? deskText("-- 人") : deskText`${n.toLocaleString()} 人`; })();
 
@@ -6164,11 +6186,19 @@
           [
             d.tdcc_date && ticketText(`集保 ${d.tdcc_date}`, `TDCC ${d.tdcc_date}`),
             d.multiples_date && ticketText(`市場估值 ${d.multiples_date}`, `Multiples ${d.multiples_date}`),
-            d.earnings_period && `EPS ${d.earnings_period}`, d.roe_month && `ROE ${d.roe_month}`,
+            d.classification_date && ticketText(`產業分類 ${d.classification_date}`, `Industry ${d.classification_date}`),
+            d.earnings_period && `EPS ${d.earnings_period}`,
+            d.roe_month && ticketText(`ROE 申報月份 ${d.roe_month}`, `ROE filing month ${d.roe_month}`),
           ].filter(Boolean).join(" · "),
+          d.excluded_multiples_date && ticketText(
+            `未採用 ${d.excluded_multiples_date} 的估值，該日已晚於最後收盤。`,
+            `Multiples from ${d.excluded_multiples_date} are excluded because they postdate the last close.`),
           custody !== null && ticketText("市值估算採集保登記股數乘收盤價。", "Value uses TDCC shares multiplied by the close."),
         ].filter(Boolean);
         document.getElementById("desBusinessSummary").textContent = dates.join("\n") || deskText("資料不可用");
+        const verified = window.QuantosQuality?.render(document.getElementById("desQuality"), d, ticketText);
+        document.getElementById("desRoeLabel").textContent = verified
+          ? ticketText("單季年化 ROE", "Annualized ROE") : ticketText("股東權益報酬率 (ROE)", "Return on equity");
         const tags = document.getElementById("desRevenueSources");
         tags.textContent = (d.thematic_tags || []).map(t => deskText(t)).join(" · ") || "--";
       });
@@ -6700,6 +6730,14 @@
     }
 
     function resetPanelFields(panel) {
+      if (panel === "des") {
+        document.getElementById("desLaterIndustry").hidden = true;
+        document.getElementById("desLaterIndustry").textContent = "";
+        document.getElementById("desQuality").textContent = "";
+        document.getElementById("desQuality").hidden = true;
+        document.getElementById("desRoeLabel").textContent = ticketText("股東權益報酬率 (ROE)", "Return on equity");
+        document.getElementById("des52wBar").style.width = "0%";
+      }
       if (panel === "port") {
         const help = document.getElementById("portHrpClusterBar");
         help.textContent = "";

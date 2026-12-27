@@ -718,7 +718,7 @@ def quarterly_inputs(folder, code, day):
         return None
 
 
-def local_quality(folder, codes, day):
+def local_quality(folder, codes, day, *, include_details=False):
     """Check the existing statement extracts against the exact local score series. No download."""
     from core.decision_policy import dated_quarter_series
     from core.quarterly_quality import verified_details
@@ -735,9 +735,14 @@ def local_quality(folder, codes, day):
         if len(roe) < 2 or not fscore:
             continue
         records = quarterly_inputs(folder, code, day)
-        if verified_details(records, code=code, as_of=day, roe=roe[-1][1],
-                            previous=roe[-2][1], fscore=fscore[-1][1]):
+        verified = verified_details(records, code=code, as_of=day, roe=roe[-1][1],
+                                    previous=roe[-2][1], fscore=fscore[-1][1])
+        if verified:
             result[code] = {"roe": roe[-1][1], "checks": fscore[-1][1]}
+            if include_details:
+                year, season = roe[-1][0]
+                result[code].update(issuer=code, as_of=day, period=f"{year}Q{season}",
+                                    previous_roe=roe[-2][1], details=verified)
     return result
 
 

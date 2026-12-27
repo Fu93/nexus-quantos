@@ -195,7 +195,7 @@ frontend = [
     "terminal_macro.js", "terminal_macro.css",
     "terminal_cb.js", "terminal_cb.css",
     "terminal_attribution.js", "terminal_attribution.css",
-    "terminal_risk.js", "terminal_risk.css",
+    "terminal_quality.js", "terminal_risk.js", "terminal_risk.css",
     "vendor/lightweight-charts.standalone.production.js",
     "dist/index.html", "dist/assets/*-*.js", "dist/assets/*-*.css",
     "dist/assets/*-*.woff2", "dist/assets/*-*.svg",

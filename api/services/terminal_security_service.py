@@ -61,6 +61,8 @@ class TerminalSecurityService:
         """Return independently dated price, custody and issuer observations."""
         from core.data_provider import DataProvider
         from core.pit_engine import PITFinancialService
+        from core.mops_fundamentals import local_quality
+        from core.revenue_history import report_date
         from core.securities_master import SecuritiesMaster
         from core.sector_engine import SectorEngine
         from core.tdcc_shareholder_engine import get_stock_tdcc_profile
@@ -68,11 +70,21 @@ class TerminalSecurityService:
         security = SecuritiesMaster.get().lookup(clean)
         name = security.name if security else clean
         fund = bool(security and security.kind == "ETF")
-        profile = SectorEngine().get_stock_profile(clean)
-        sector = profile.get("official_sector_name") or profile.get("sector_name") or (security.sector if security else None)
         window = _close_window(DataProvider.get_cached_close_series(clean, days=260))
         prices = [v for _, v in window]
         close_date, close = window[-1] if window else (None, None)
+        sectors = SectorEngine(as_of=close_date) if close_date else SectorEngine()
+        profile = sectors.get_stock_profile(clean, include_peers=False) if close_date else sectors.get_stock_profile(clean)
+        sector = profile.get("official_sector_name") or profile.get("sector_name") or (security.sector if security else None) or None
+        # The directory can be newer than this symbol's last close. Keep a
+        # labelled reference for the desk without changing the as-of profile.
+        later_industry = None
+        boundary = report_date(DATA_DIR)
+        if not sector and close_date and close_date < boundary:
+            current = SectorEngine(as_of=boundary).get_stock_profile(clean, include_peers=False)
+            name_now, stamp = current.get("official_sector_name"), current.get("classification_date")
+            if name_now and stamp and stamp > close_date:
+                later_industry = {"name": name_now, "date": stamp}
         high, low = max(prices, default=None), min(prices, default=None)
         percentile = round(100 * (close - low) / (high - low), 1) if prices and high > low else None
 
@@ -90,14 +102,25 @@ class TerminalSecurityService:
         custody_date = tdcc.get("date")
         equity_proxy = shares * close if (shares and close and custody_date and custody_date <= close_date) else None
         market = _dated_multiples(clean, close_date) if close_date and not fund else {}
+        excluded_date = None
+        if not market and close_date and not fund:
+            latest = _dated_multiples(clean).get("date")
+            if latest and latest > close_date:
+                excluded_date = latest
         reports = PITFinancialService.get_pit_quarterly_eps(clean, close_date, 1) if close_date and not fund else []
         earnings = reports[0] if reports else {}
         roe_month, roe = _dated_roe(clean, close_date) if not fund else (None, None)
+        quality = None
+        if close_date and roe is not None:
+            match = local_quality(DATA_DIR, [clean], close_date, include_details=True).get(clean)
+            if match and match["roe"] == roe:
+                quality = match
         return {
             "symbol": clean + (security.board if security else ""), "code": clean, "name": name,
             "exchange": security.market if security else None, "kind": security.kind if security else None,
             "sector": sector, "classification_date": profile.get("classification_date"), "currency": "TWD",
             "current_price": close, "price_date": close_date,
+            "later_industry": later_industry, "excluded_multiples_date": excluded_date,
             "52w_high": high, "52w_low": low, "52w_position_pct": percentile,
             "52w_start": window[0][0] if window else None, "52w_observations": len(window),
             "tdcc_date": custody_date, "tdcc_shares": shares, "shares_outstanding": None,
@@ -107,7 +130,7 @@ class TerminalSecurityService:
             "ttm_eps": earnings.get("eps_ttm"), "annualized_eps": earnings.get("eps_annualized"),
             "earnings_period": earnings.get("quarter_str"), "multiples_date": market.get("date"),
             "pe_ratio": market.get("pe"), "pb_ratio": market.get("pb"), "dividend_yield_pct": market.get("yield_pct"),
-            "roe_month": roe_month, "roe_pct": roe,
+            "roe_month": roe_month, "roe_pct": roe, "quarterly_quality": quality,
             "whale_holding_ratio": _num(tdcc.get("large_1000_ratio")),
             "retail_holding_ratio": _num(tdcc.get("retail_10_ratio")),
             "total_shareholders": _num(tdcc.get("total_shareholders"), positive=True),

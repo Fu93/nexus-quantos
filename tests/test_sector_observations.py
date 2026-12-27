@@ -187,6 +187,10 @@ def test_description_distinguishes_custody_annualized_and_fiscal_eps(industry, m
         db.execute("UPDATE market SET snapshot_date='2026-02-03'")
     future = call("2330")
     assert future["multiples_date"] is future["pe_ratio"] is future["dividend_yield_pct"] is None
+    assert future["excluded_multiples_date"] == "2026-02-03"
+    assert future["sector"] is future["classification_date"] is None
+    assert future["later_industry"] == {"name": "半導體業", "date": "2026-02-03"}
+    assert report["later_industry"] is report["excluded_multiples_date"] is None
     fund = call("0050")
     assert fund["sector"] == "ETF"
     assert fund["annualized_eps"] is fund["pe_ratio"] is fund["roe_pct"] is None

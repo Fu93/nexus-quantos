@@ -179,7 +179,7 @@ def test_market_snapshot_write_does_not_leak_old_values_into_new_snapshot(tmp_pa
     assert row[1] == 4.0
     assert row[2] is None         # NULL from this run must not reuse old PB under a new date
     assert row[3] == "31"
-    assert row[4] == 12345        # _write alone does not touch inst_total (sync refreshes it separately)
+    assert row[4] is None         # Old flow cannot inherit today’s valuation date.
     assert row[5] == "2026-10-16"
 
     # A later snapshot with all-None values must clear the fields, not carry old ones forward.
@@ -191,7 +191,7 @@ def test_market_snapshot_write_does_not_leak_old_values_into_new_snapshot(tmp_pa
         "SELECT pe, yield, pb, industry, inst_total, snapshot_date FROM market WHERE code='2330'"
     ).fetchone()
     assert row2[:4] == (None, None, None, None)
-    assert row2[4] == 12345
+    assert row2[4] is None
     assert row2[5] == "2026-10-17"
     con.close()
 
