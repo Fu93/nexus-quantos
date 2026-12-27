@@ -1433,6 +1433,10 @@
     }
     .desk-nav, #compactScreen { display: none; }
     #terminalMode { color: #72d6fb; letter-spacing: .06em; padding-left: 10px; }
+    .paper-payoff { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 6px; line-height: 1.5; margin: 6px 0; }
+    .paper-payoff[hidden] { display: none }
+    .paper-payoff span { color: #b4c9da; min-width: 0 }
+    .paper-payoff b { display: block; color: #fff; font-size: 1.08em; overflow-wrap: anywhere }
     .paper-policy { padding: 10px 0; line-height: 1.65; color: #b8cee1; }
     .ems-source { font-weight: 500; color: #acbfd5; margin-top: 6px; }
     #panelEmsView .form-row { flex-wrap: wrap; row-gap: 5px; }
@@ -3299,7 +3303,7 @@
                 <span style="color:var(--text-muted); font-size:11px;"><b id="orderSharesDisplay" style="color:#fff;">1,000</b> <span data-ticket-en="shares">股</span></span>
               </div>
               <div class="form-row">
-                <span class="form-label" data-ticket-en="At close">預估金額:</span>
+                <span class="form-label" id="orderBasis" data-ticket-en="At close">收盤金額</span>
                 <span id="orderTotalValue" style="color:#fff; font-weight:700; font-size:12px;">--</span>
               </div>
               <!-- Pre-Trade Margin & Capital Sufficiency Check -->
@@ -3312,6 +3316,11 @@
                   <span style="color:var(--text-muted);" data-ticket-en="Buy check">買力風控檢核:</span>
                   <span id="orderCapitalCheckTag" class="tag-foreign" style="font-weight:700;" data-ticket-en="Waiting for account">等待帳戶</span>
                 </div>
+              </div>
+              <div class="paper-payoff" id="paperCash" hidden>
+                <span><span data-ticket-en="Buy cost incl. fee">買進含費支出</span><b id="paperDebit"></b></span>
+                <span><span data-ticket-en="Sale net of costs">賣出扣費稅實收</span><b id="paperCredit"></b></span>
+                <span><span data-ticket-en="Sale tax">賣出交易稅</span><b id="paperTax"></b></span>
               </div>
               <div style="margin-top:6px; display:flex; gap:8px;">
                 <button class="btn-action btn-buy" disabled onclick="submitTerminalOrder('BUY')" data-ticket-en="Paper buy">送出買單 (BUY)</button>
@@ -4180,7 +4189,10 @@
         SIZE_LIMIT_EXCEEDED: "This exceeds the order size limit.",
         INSUFFICIENT_CASH: "Insufficient cash including fees.",
         QUOTE_DATE_MISMATCH: "Quote changed. Reload the symbol.",
-        DATA_UNAVAILABLE: "Two valid closing prices are required.",
+        DATA_UNAVAILABLE: "Two valid consecutive closing prices are required.",
+        STALE_PAPER_QUOTE: "Update the latest settled session before placing a paper order.",
+        QUOTE_PRICE_MISMATCH: "The closing price changed. Reload this security.",
+        QUOTE_DATE_MISMATCH: "There is a newer session. Reload this security.",
         CONSECUTIVE_LOSS_LOCKOUT: "Trading is paused after consecutive losses.",
         CIRCUIT_BREAKER: "The account drawdown limit is active.",
       };
@@ -4195,24 +4207,38 @@
       const line = document.getElementById("orderBand");
       line.hidden = true;
       quote.capacity = null;
-      if (!emsAccount?.frozen_demo || !quote.symbol) return;
+      if (emsAccount?.simulation !== true || !quote.symbol) return;
+      if (!emsAccount.frozen_demo && (!emsAccount.settled_date || (quote.date && quote.date !== emsAccount.settled_date))) {
+        document.getElementById("orderSource").textContent = ticketText(
+          "未核對到最近已結算日，請先更新行情。",
+          "Latest settled close missing. Update the local bars."
+        );
+        updateOrderValue();
+        return;
+      }
+      updateOrderValue();
       try {
         const cap = await panelJson(`/api/terminal/paper-quote/${encodeURIComponent(quote.symbol)}`);
         if (seq !== paperQuoteSeq || quote !== currentQuote) return;
         if (cap.code !== quote.symbol || !cap.date || !Number.isFinite(cap.close) || cap.close <= 0 ||
             !Number.isFinite(cap.reference) || cap.reference <= 0 ||
             cap.tick_size !== getTwseTickSize(cap.close, cap.code) ||
+            (!emsAccount.frozen_demo && cap.date !== emsAccount.settled_date) ||
+            !Number.isFinite(cap.sell_tax_rate) || cap.sell_tax_rate < 0 || cap.sell_tax_rate >= 1 ||
+            (cap.band !== null && (!Array.isArray(cap.band) || cap.band.length !== 2 || !cap.band.every(Number.isFinite)
+              || cap.close < cap.band[0] || cap.close > cap.band[1])) ||
             !Number.isInteger(cap.max_buy_lots) || cap.max_buy_lots < 0) throw new Error("INVALID_PAPER_QUOTE");
-        if (document.body.classList.contains("guided-paper") && !quote.date) {
+        if (!quote.date) {
           Object.assign(quote, { price: cap.close, prev_close: cap.reference, date: cap.date });
-          document.getElementById("orderPrice").value = cap.close;
+          const price = document.getElementById("orderPrice");
+          if (price.readOnly || !price.value) price.value = cap.close;
           document.getElementById("orderPrevClose").textContent = twd(cap.reference);
-          document.getElementById("orderSource").textContent =
-            `${cap.code}  ·  ${cap.date} ${ticketText("收盤", "close")}  ${twd(cap.close)}`;
         }
         if (cap.date !== quote.date || cap.reference !== quote.prev_close || cap.close !== quote.price) {
           throw new Error("PAPER_QUOTE_MISMATCH");
         }
+        document.getElementById("orderSource").textContent =
+          `${cap.code}  ·  ${cap.date} ${ticketText("收盤", "close")}  ${twd(cap.close)}`;
         quote.capacity = cap;
         const parts = [ticketText(`收盤價可加買 ${cap.max_buy_lots} 張`, `Buy up to ${cap.max_buy_lots} ${cap.max_buy_lots === 1 ? "lot" : "lots"}`)];
         if (cap.band) {
@@ -4222,8 +4248,9 @@
         line.hidden = false;
       } catch (err) {
         if (seq !== paperQuoteSeq || quote !== currentQuote) return;
-        document.getElementById("orderSource").textContent =
-          ticketText("無法驗證快照報價，請換一檔或重新載入。", "Snapshot unavailable. Try another symbol or reload.");
+        document.getElementById("orderSource").textContent = emsAccount?.frozen_demo
+          ? ticketText("無法驗證快照報價，請換一檔或重新載入。", "Snapshot unavailable. Try another symbol or reload.")
+          : ticketText("報價未通過驗證，請更新已結算日行情。", "Quote unavailable. Update the local settled bars.");
         if (!err.expected) console.warn("Paper quote unavailable", err.message);
       } finally {
         if (seq === paperQuoteSeq && quote === currentQuote) updateOrderValue();
@@ -6401,6 +6428,7 @@
         runPortfolioOptimization();
         updateBreadcrumb(currentSymbol, "PORT", "BL / HRP PORTFOLIO OPTIMIZATION");
       } else if (tab === "EMS") {
+        ensureTicketQuote();
         loadOrderBlotter();
         loadTerminalAuditJournal();
         if (!document.body.classList.contains("guided-paper")) {
@@ -7119,6 +7147,17 @@
       return /^\d{4,6}[A-Z]?$/.test(code) ? code : "";
     }
 
+    function ensureTicketQuote() {
+      const code = ticketSymbol(document.getElementById("orderCode").value);
+      const satellite = document.body.classList.contains("satellite-popout-active");
+      if ((!isCandleView() || satellite) && !checkingIdentity && code && code === currentSymbol &&
+          !currentQuote.symbol && !currentQuote.index && !document.body.classList.contains("guided-paper")) {
+        currentQuote.symbol = code;
+        refreshPaperCapacity();
+      }
+      updateOrderValue();
+    }
+
     function resetTicketQuote(index) {
       currentQuote = { price: null, prev_close: null, index };
       document.getElementById("orderPrice").value = "";
@@ -7271,7 +7310,7 @@
 
     function loadActiveTile4Data(sym) {
       if (currentTile4Tab === "PORT") runPortfolioOptimization();
-      else if (currentTile4Tab === "EMS") updateOrderValue();
+      else if (currentTile4Tab === "EMS") ensureTicketQuote();
       else if (currentTile4Tab === "ATTR") loadAttributionData();
       else if (currentTile4Tab === "BARRA") { runBarraRiskModel(); runFactorOrthogonalization(); }
       else if (currentTile4Tab === "DSR") runDsrTest();
@@ -8541,6 +8580,10 @@
     // 单击閃電填單 (Click-to-Trade: 點擊 DOM 階梯價格帶入 EMS 下單票據)
     function fillOrderPrice(price, side) {
       if (!price || isNaN(price)) return;
+      if (document.getElementById("orderTypeSelect").value === "MKT") {
+        document.getElementById("orderTypeSelect").value = "LMT";
+        onOrderTypeChange();
+      }
       const priceInput = document.getElementById("orderPrice");
       const snapped = (typeof snapToLegalTick === "function") ? snapToLegalTick(Number(price)) : Number(price);
       if (priceInput) priceInput.value = snapped.toFixed(2);
@@ -10181,43 +10224,13 @@
     }
 
     function calcMaxBuyingPowerLots() {
-      if (emsAccount?.frozen_demo) {
-        const max = currentQuote.capacity?.max_buy_lots;
-        if (max > 0) setOrderLots(max);
+      const max = currentQuote.capacity?.max_buy_lots;
+      if (emsAccount?.simulation !== true || !Number.isSafeInteger(max)) {
+        document.getElementById("orderCapitalCheckTag").textContent =
+          ticketText("無法計算 MAX: 缺少有效報價", "MAX requires a verified quote");
         return;
       }
-      // Fail-closed: 沒有有效報價或可用現金時，「可買張數」無法計算。
-      // 舊碼以 NT$100 作為價格假設，會把一組憑空捏造的張數寫進委託單。
-      const orderPriceEl = document.getElementById("orderPrice");
-      const typedPrice = parseFloat(orderPriceEl && orderPriceEl.value);
-      const quotePrice = (currentQuote && typeof currentQuote.price === "number" && Number.isFinite(currentQuote.price) && currentQuote.price > 0)
-        ? currentQuote.price
-        : null;
-      const p = (Number.isFinite(typedPrice) && typedPrice > 0) ? typedPrice : quotePrice;
-      const cashText = (document.getElementById("accCashBalance").textContent || "").replace(/[^\d.]/g, "");
-      const cash = parseFloat(cashText);
-      const hint = document.getElementById("orderCapitalCheckTag");
-
-      if (p === null || !(p > 0)) {
-        if (hint) {
-          hint.className = "tag-scalper";
-          hint.textContent = deskText("無法計算 MAX: 缺少有效報價");
-          hint.style.background = "";
-          hint.style.color = "var(--text-muted)";
-        }
-        return;
-      }
-      if (!(Number.isFinite(cash) && cash > 0)) {
-        if (hint) {
-          hint.className = "tag-scalper";
-          hint.textContent = deskText("無法計算 MAX: 帳戶可用現金未回報");
-          hint.style.background = "";
-          hint.style.color = "var(--text-muted)";
-        }
-        return;
-      }
-      const maxLots = Math.max(1, Math.floor(cash / (p * 1000.0 * 1.002)));
-      setOrderLots(Math.min(500, maxLots));
+      if (max > 0) setOrderLots(Math.min(1000, max));
     }
 
     function getTwseTickSize(price, symbol = document.getElementById("orderCode")?.value || currentSymbol) {
@@ -10263,103 +10276,77 @@
       const algoRow = document.getElementById("orderAlgoParamsRow");
       const algoDesc = document.getElementById("orderAlgoDesc");
 
-      if (emsAccount?.frozen_demo && pInput) {
-        pInput.readOnly = ot === "MKT";
-        if (pInput.readOnly) {
-          currentQuote.limit = pInput.value;
-          pInput.value = currentQuote.price || "";
-        } else if (currentQuote.limit != null) {
-          pInput.value = currentQuote.limit;
-          delete currentQuote.limit;
-        }
-      } else if (ot === "MKT" && pInput) {
-        const curP = parseFloat(pInput.value) || currentQuote.price;
-        // 無有效報價時不偽造 100 元基準；保留原輸入並由後端拒絕無效價格。
-        if (Number.isFinite(curP) && curP > 0) pInput.value = snapToLegalTick(curP * 1.10);
+      pInput.readOnly = ot === "MKT";
+      if (pInput.readOnly) {
+        currentQuote.limit ??= pInput.value;
+        pInput.value = currentQuote.price || "";
+      } else if (currentQuote.limit != null) {
+        pInput.value = currentQuote.limit;
+        delete currentQuote.limit;
       }
-
-      if (algoRow && algoDesc) {
-        if (ot === "TWAP") {
-          algoRow.style.display = "flex";
-          algoDesc.textContent = deskText("均時分批切單 (預設 30分鐘 / 5批執行，平滑衝擊)");
-        } else if (ot === "VWAP") {
-          algoRow.style.display = "flex";
-          algoDesc.textContent = deskText("成交量曲線動態追蹤 (按台股日中成交量 U-Curve 加權分派)");
-        } else if (ot === "ICEBERG") {
-          algoRow.style.display = "flex";
-          algoDesc.textContent = deskText("冰山單 (盤面固定顯露 1 張，隱藏總張數於後台委託池)");
-        } else {
-          algoRow.style.display = "none";
-        }
-      }
+      const staged = !["MKT", "LMT"].includes(ot);
+      algoRow.style.display = staged ? "flex" : "none";
+      algoDesc.textContent = staged ? ticketText(
+        "登記限價與預留額度，不模擬盤中分批成交。",
+        "Reserves at your limit. Intraday slices are not simulated."
+      ) : "";
       updateOrderValue();
     }
 
     function updateOrderValue() {
       executionEstimate?.sync();
-      const rawPrice = parseFloat(document.getElementById("orderPrice").value) || 0;
-      const price = emsAccount?.frozen_demo && currentQuote.price > 0 ? currentQuote.price : rawPrice;
+      const rawPrice = Number(document.getElementById("orderPrice").value);
+      const orderType = document.getElementById("orderTypeSelect").value;
+      const direct = ["LMT", "MKT"].includes(orderType);
+      const price = direct ? currentQuote.price : rawPrice;
       const lots = Number(document.getElementById("orderLots").value);
       const shares = lots * 1000;
       const validSize = Number.isSafeInteger(lots) && lots > 0 && lots <= 1000;
-      document.getElementById("orderSharesDisplay").textContent = validSize ? shares.toLocaleString() : "--";
       const cap = currentQuote.capacity;
-      const canQuote = emsAccount?.simulation === true && Boolean(currentQuote.symbol) &&
-        currentQuote.symbol === ticketSymbol(document.getElementById("orderCode").value) &&
-        currentQuote.prev_close > 0 && currentQuote.price > 0 && (!emsAccount.frozen_demo || Boolean(cap));
-      document.querySelectorAll("#panelEmsView .btn-action").forEach(btn => {
-        btn.disabled = !canQuote || submittingTicket || !validSize || rawPrice <= 0;
-      });
-      document.getElementById("orderMax").disabled = !canQuote || (emsAccount.frozen_demo && !cap?.max_buy_lots);
-      const val = price * shares;
-      document.getElementById("orderTotalValue").textContent = validSize && val > 0 ? `NT$ ${val.toLocaleString()}` : "--";
-      updateOrderTickSizeUI();
-
       const rate = emsAccount?.commission_rate;
       const minimum = emsAccount?.minimum_commission;
       const availCash = emsAccount?.cash_balance_twd;
+      const canQuote = emsAccount?.simulation === true && Boolean(cap) &&
+        currentQuote.symbol === ticketSymbol(document.getElementById("orderCode").value) &&
+        [rate, minimum, availCash].every(Number.isFinite) && rate >= 0 && minimum >= 0 &&
+        (direct || !emsAccount.frozen_demo);
+      const val = price * shares;
+      const ready = canQuote && validSize && Number.isFinite(val) && val > 0 &&
+        Number.isFinite(rawPrice) && rawPrice > 0 && (orderType !== "MKT" || rawPrice === cap.close);
+      document.querySelectorAll("#panelEmsView .btn-action").forEach(btn => {
+        btn.disabled = !ready || submittingTicket;
+      });
+      document.getElementById("orderBasis").textContent = direct ? ticketText("收盤金額", "At close") : ticketText("限價金額", "At limit");
+      document.getElementById("orderMax").disabled = !canQuote || !direct || !cap.max_buy_lots;
+      document.getElementById("orderSharesDisplay").textContent = validSize ? shares.toLocaleString() : "--";
+      document.getElementById("orderTotalValue").textContent = ready ? `NT$ ${twd(val)}` : "--";
+      updateOrderTickSizeUI();
       const holding = emsAccount?.positions?.[currentQuote.symbol];
       document.getElementById("accShares").textContent = emsAccount?.positions && currentQuote.symbol
         ? `${currentQuote.symbol} · ${(holding?.shares ?? 0).toLocaleString()} ${ticketText("股", "shares")}` : "--";
-      const ready = canQuote && [rate, minimum, availCash].every(Number.isFinite) && val > 0 && validSize && rawPrice > 0;
       const fee = ready ? Math.max(minimum, val * rate) : null;
       document.getElementById("orderRate").textContent = ready ? `(${(rate * 100).toFixed(4)}% · ${ticketText("最低", "min")} ${minimum})` : "";
       document.getElementById("orderEstFee").textContent = ready ? `NT$ ${twd(fee)}` : "NT$ --";
+      const showCash = ready && direct;
+      const saleTax = showCash ? val * cap.sell_tax_rate : null;
+      document.getElementById("paperCash").hidden = !showCash;
+      document.getElementById("paperDebit").textContent = showCash ? "NT$ " + twd(val + fee) : "";
+      document.getElementById("paperCredit").textContent = showCash ? "NT$ " + twd(val - fee - saleTax) : "";
+      document.getElementById("paperTax").textContent = showCash ? "NT$ " + twd(saleTax) : "";
       const checkTag = document.getElementById("orderCapitalCheckTag");
-      if (checkTag) {
-        if (!ready) {
-          checkTag.className = "tag-scalper";
-          checkTag.style.color = checkTag.style.background = "";
-          checkTag.textContent = ticketText("等待有效報價與帳戶", "Check price, size and account");
-          return;
-        }
-        if (emsAccount?.frozen_demo) {
-          const quotePrice = snapToLegalTick(rawPrice);
-          let issue = "";
-          if (!cap) issue = ticketText("可買張數未確認", "Capacity unavailable");
-          else if (cap.band && (quotePrice < cap.band[0] || quotePrice > cap.band[1])) {
-            issue = ticketText("超出漲跌停範圍", "Outside daily band");
-          } else if (quotePrice < cap.close) issue = ticketText("限價低於收盤價", "Below the close");
-          else if (lots > cap.max_buy_lots) issue = ticketText("超過可買張數", "Above buy limit");
-          checkTag.className = issue ? "tag-scalper" : "tag-foreign";
-          checkTag.textContent = issue || ticketText("符合買進條件", "Within limits");
-          checkTag.style.color = issue ? "#fbb45b" : "#55e6b3";
-          checkTag.style.background = "transparent";
-          return;
-        }
-        if (val + fee <= availCash && availCash > 0) {
-          checkTag.className = "tag-foreign";
-          checkTag.textContent = deskText("額度充足 √");
-          checkTag.style.background = "rgba(0, 230, 118, 0.2)";
-          checkTag.style.color = "var(--tw-bear-green)";
-        } else {
-          const diff = Math.round((val + fee) - availCash);
-          checkTag.className = "tag-scalper";
-          checkTag.textContent = deskText`現金不足 (差額 NT$ ${diff.toLocaleString()})`;
-          checkTag.style.background = "rgba(255, 59, 48, 0.2)";
-          checkTag.style.color = "var(--tw-bull-red)";
-        }
-      }
+      const quotePrice = snapToLegalTick(rawPrice);
+      let issue = "";
+      if (!ready) issue = ticketText("等待有效報價與帳戶", "Check price, size and account");
+      else if (cap.band && (quotePrice < cap.band[0] || quotePrice > cap.band[1])) {
+        issue = ticketText("超出漲跌停範圍", "Outside daily band");
+      } else if (direct && quotePrice < cap.close) issue = ticketText("限價低於收盤價", "Below the close");
+      else if (direct && lots > cap.max_buy_lots) issue = ticketText("超過可買張數", "Above buy limit");
+      else if (val + fee > availCash) issue = ticketText("現金不足", "Insufficient cash");
+      else if (!direct) issue = ticketText("待預留額度檢核", "Reservation pending");
+      checkTag.className = issue ? "tag-scalper" : "tag-foreign";
+      checkTag.textContent = issue || ticketText("符合買進條件", "Within limits");
+      checkTag.style.color = issue ? "#fbb45b" : "#55e6b3";
+      checkTag.style.background = "transparent";
     }
     document.getElementById("orderCode").addEventListener("input", () => {
       resetTicketQuote(false);
@@ -10369,13 +10356,14 @@
 
     async function submitTerminalOrder(action) {
       const code = ticketSymbol(document.getElementById("orderCode").value);
-      const rawPrice = parseFloat(document.getElementById("orderPrice").value);
+      const market = document.getElementById("orderTypeSelect").value === "MKT";
+      const rawPrice = market ? currentQuote.price : Number(document.getElementById("orderPrice").value);
       const price = snapToLegalTick(rawPrice);
       document.getElementById("orderPrice").value = price;
       const lots = Number(document.getElementById("orderLots").value);
       if (submittingTicket) return;
       if (!emsAccount || emsAccount.simulation !== true || !currentQuote.symbol ||
-          (emsAccount.frozen_demo && !currentQuote.capacity) ||
+          !currentQuote.capacity ||
           currentQuote.symbol !== code || !Number.isFinite(price) || price <= 0 ||
           !Number.isSafeInteger(lots) || lots <= 0 || lots > 1000) {
         const warning = document.getElementById("orderStatusBox");
@@ -10412,7 +10400,8 @@
             order_type: isAlgo ? "LMT" : orderType,
             algo_type: isAlgo ? orderType : "DIRECT",
             time_in_force: document.getElementById("orderTifSelect").value,
-            quote_date: currentQuote.date,
+            quote_date: quote.date,
+            observed_close: quote.price,
             prev_close: prev_close
           })
         });
@@ -10565,10 +10554,17 @@
         const data = await panelJson("/api/terminal/account");
         emsAccount = data;
         const pendingQuote = refreshPaperCapacity();
-        document.getElementById("orderPrice").readOnly = Boolean(data.frozen_demo && document.getElementById("orderTypeSelect").value === "MKT");
+        document.getElementById("orderPrice").readOnly = document.getElementById("orderTypeSelect").value === "MKT";
         document.getElementById("terminalMode").textContent = data.simulation === true
           ? (data.frozen_demo ? "DEMO · PAPER" : "PAPER") : "UNVERIFIED";
-        document.getElementById("paperPolicy").hidden = !data.frozen_demo;
+        const policy = document.getElementById("paperPolicy");
+        policy.hidden = data.simulation !== true;
+        if (!data.frozen_demo) {
+          policy.textContent = ticketText(
+            "市價和符合條件的限價單按最近結算日收盤價模擬。費稅採單邊試算。演算法單只登記與保留額度。",
+            "Market and eligible limit orders fill at the last settled close. Cash estimates are per side. Algorithm orders reserve resources only."
+          );
+        }
         for (const option of document.getElementById("orderTypeSelect").options) {
           if (["TWAP", "VWAP", "ICEBERG"].includes(option.value)) option.disabled = !!data.frozen_demo;
         }

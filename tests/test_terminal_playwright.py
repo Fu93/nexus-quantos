@@ -129,6 +129,9 @@ def test_paper_round_trip_rejection_and_reload_reconcile_to_cash(desk):
         with desk.expect_response("**/api/terminal/order") as submitted:
             desk.locator(f"#panelEmsView .btn-{side}").click()
         body = submitted.value.json()
+        payload = submitted.value.request.post_data_json
+        assert payload["quote_date"] == "2026-12-21" and payload["observed_close"] == 262
+        assert body["execution_basis"] == "settled_close"
         assert body["status"] == status
         receipts.insert(0, body["order_id"])
         expect(desk.locator("#emsBlotterTableBody tr[data-order-id]")).to_have_count(len(receipts))
@@ -153,6 +156,7 @@ def test_ticket_changes_price_steps_across_etf_threshold_and_stock(desk):
     with desk.expect_response("**/paper-quote/0050") as quote:
         desk.goto("/terminal?lang=en&view=ems&symbol=0050")
     assert quote.value.json()["tick_size"] == 0.05
+    expect(desk.locator("#paperTax")).to_have_text("NT$ 90.00")
     expect(desk.locator("#orderBand")).to_contain_text("Buy up to 22 lots")
     price = desk.locator("#orderPrice")
     expect(price).to_have_value("90")
@@ -376,3 +380,49 @@ def test_unknown_registry_state_never_loads_a_company_ticket(desk):
     expect(desk.locator("#tile1 .symbol-unknown-overlay")).to_contain_text("instrument register")
     expect(desk.locator(".btn-buy")).to_be_disabled()
     assert not any("/paper-quote/" in url or "/chart_data/" in url for url in requests)
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_regular_workspace_quotes_respect_settled_date_and_server_capacity(desk, stale):
+    account = desk.request.get("/api/terminal/account").json()
+    account.update(frozen_demo=False, settled_date="2026-12-22" if stale else "2026-12-21")
+    desk.route("**/api/terminal/account", lambda route: route.fulfill(json=account))
+    seen = []
+    desk.on("request", lambda r: seen.append(r.url))
+    desk.goto("/terminal?lang=en&symbol=2603&view=ems")
+    expect(desk.locator("#terminalMode")).to_have_text("PAPER")
+    price = desk.locator("#orderPrice")
+    expect(price).to_have_value("262")
+    if stale:
+        expect(desk.locator("#orderSource")).to_contain_text("Latest settled close missing")
+        expect(desk.locator(".btn-buy")).to_be_disabled()
+        expect(desk.locator("#orderMax")).to_be_disabled()
+        expect(desk.locator("#paperCash")).to_be_hidden()
+        assert not any("/paper-quote/" in url for url in seen)
+        return
+    expect(desk.locator("#orderBand")).to_contain_text("Buy up to 7 lots")
+    expect(desk.locator("#paperPolicy")).to_contain_text("settled close")
+    price.fill("275")
+    desk.locator("#orderMax").click()
+    expect(desk.locator("#orderLots")).to_have_value("7")
+    expect(desk.locator("#paperDebit")).to_have_text("NT$ 1,835,568.07")
+    expect(desk.locator("#paperCredit")).to_have_text("NT$ 1,826,929.93")
+    expect(desk.locator("#paperTax")).to_have_text("NT$ 5,502.00")
+    kind = desk.locator("#orderTypeSelect")
+    for _ in range(2):
+        kind.select_option("MKT")
+        expect(price).to_have_value("262")
+        assert price.evaluate("node => node.readOnly")
+        kind.select_option("LMT")
+        expect(price).to_have_value("275")
+    kind.select_option("TWAP")
+    expect(desk.locator("#orderMax")).to_be_disabled()
+    expect(desk.locator("#orderBasis")).to_have_text("At limit")
+    expect(desk.locator("#orderTotalValue")).to_have_text("NT$ 1,925,000.00")
+    expect(desk.locator("#paperCash")).to_be_hidden()
+    kind.select_option("LMT")
+    expect(desk.locator("#paperCash")).to_be_visible()
+    desk.locator("#orderLots").fill("0")
+    expect(desk.locator("#paperCash")).to_be_hidden()
+    expect(desk.locator("#paperCredit")).to_be_empty()
+    assert not any(url.endswith("/order") for url in seen)

@@ -26,6 +26,17 @@ In a regular workspace the TWSE Market Information System (MIS) quote has its ow
 
 If the index feed fails, the overview can show a dated TAIEX close. A market regime inferred from the 0050 ETF is labelled separately. The ETF price cannot supply index points. Missing quotes, percentages and exposure limits are left blank. The demo keeps the bundled closing observations and does not call MIS.
 
+### Closing report and interactive paper account
+
+Open the [closing report](http://127.0.0.1:8501/decision?lang=en#2603) after starting the server. In a regular workspace the report follows the latest completed scan. A scan with no candidates clears the previous list. In a disposable demo with no scan the server can build a read-only watchlist from the bundled archive. The report includes only ordinary shares matching the latest observed close. Download the interactive HTML to keep the entire watchlist, or download CSV for the selected stock. Review the contents before sharing a report built from your own inputs.
+
+The [order ticket](http://127.0.0.1:8501/terminal?view=ems&lang=en&symbol=2603) uses a simulated account. In a regular workspace, refresh the stock's raw daily bars through the latest settled session. A bar becomes eligible at 14:00 Taipei time. A stale chart can still be useful for research. It cannot price an order. The demo replays the last available pair of traded closes for each security.
+
+- `GET /api/terminal/paper-quote/{code}` reads the two consecutive closes on the resolved board, checks ticks and returns an account-specific purchase limit. This read creates no orders. MAX uses the limit, including fees and position restrictions.
+- `POST /api/terminal/order` reads the closes again. The browser sends `quote_date`, `prev_close` and `observed_close` so the server can detect revisions. The server chooses the reference and fill price. If a date or price has changed, reload the security and review your draft.
+- A market order or a limit that crosses the close simulates an immediate fill at that close, subject to risk checks. A lower buy limit or higher sell limit is rejected. The ordinary-share band uses the preceding close as a proxy for the opening reference. Special reference prices, opening auctions, odd-lot books and intraday queues are outside this model.
+- In a regular workspace, TWAP, VWAP and iceberg orders reserve resources at the limit. The terminal does not run an intraday matching engine. Use the separate cost estimator to study a possible schedule.
+
 ## 2. Optional preparation for repeated demos
 
 On a fresh clone, `quantos demo` runs the scanner and backtest before opening the HTTP port. You can precompute them once. Stop the running demo before switching inputs.

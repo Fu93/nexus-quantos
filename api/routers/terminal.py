@@ -21,7 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from core.trading_constants import DEFAULT_BROKER_DISCOUNT
+from core.trading_constants import DEFAULT_BROKER_DISCOUNT, sell_tax_rate
 
 from api.dependencies import get_terminal_broker
 from api.middleware.security import sanitize_error_detail
@@ -578,7 +578,7 @@ def terminal_paper_quote(code: str):
         raise HTTPException(status_code=409, detail="PAPER_QUOTE_UNAVAILABLE") from exc
     return JSONResponse(content={
         "code": sec.code, "date": date, "reference": reference, "close": close,
-        "tick_size": get_tick_size(close, **flags),
+        "tick_size": get_tick_size(close, **flags), "sell_tax_rate": sell_tax_rate(code=sec.code),
         "band": ordinary_equity_band(reference) if ordinary else None, **caps,
     }, headers={"Cache-Control": "no-store"})
 
