@@ -59,3 +59,29 @@ def test_explicit_hedge_scenario_then_edit_and_refresh(desk, lang, width):
     expect(desk.locator("#hedgeAfter")).to_be_empty()
     expect(desk.locator("#hedgeRegimeBadge")).to_be_empty()
     assert len(calls) == 3 and all(path in url for url in calls)
+
+
+@pytest.mark.parametrize("edit", [False, True])
+def test_hedge_keyboard_focus_waits_for_initial_security_and_respects_new_input(desk, edit):
+    # The account can be ready while the security lookup still hides the tiles.
+    held = []
+    desk.route("**/securities/search?q=2603&*", lambda route: held.append(route))
+    desk.goto("/terminal?lang=en&symbol=2603", wait_until="domcontentloaded")
+    expect(desk.locator("#terminalMode")).to_have_text("DEMO · PAPER")
+    expect(desk.locator("body")).to_have_attribute("data-checking-symbol", "")
+    cmd = desk.locator("#cmdInput")
+    cmd.fill("HEDGE")
+    cmd.press("Enter")
+    expect(desk.locator("#btnTabDeriv")).to_have_class("btn-tab active")
+    desk.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+    if edit:
+        cmd.fill("2330")
+    assert held
+    for route in held:
+        route.continue_()
+    expect(desk.locator("#hedgeCapital")).to_be_visible()
+    if edit:
+        expect(cmd).to_be_focused()
+        expect(cmd).to_have_value("2330")
+    else:
+        expect(desk.locator("#hedgeCapital")).to_be_focused()

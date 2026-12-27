@@ -6980,6 +6980,7 @@
         return;
       }
       clearTileUnknownOverlay();
+      applyHedgeFocus();
       try {
         window.fdc3Broker?.broadcastInstrument?.(sym);
       } catch (error) {
@@ -7002,7 +7003,7 @@
           loadActiveTile3Data(sym);
           return;
         } else if (popTileId === "tile4") {
-          loadActiveTile4Data(sym);
+          loadActiveTile4Data();
           return;
         }
       }
@@ -7012,9 +7013,7 @@
       loadActiveTile1Data(sym);
       loadActiveTile2Data(sym);
       loadActiveTile3Data(sym);
-      // The fourth tile uses a portfolio or account scope. Its inputs have
-      // not changed just because a different security was selected above.
-      if (!portfolioInitialized || currentTile4Tab === "EMS") loadActiveTile4Data(sym);
+      loadActiveTile4Data();
     }
 
     function loadActiveTile1Data(sym) {
@@ -7050,14 +7049,12 @@
       else if (currentTile3Tab === "ANR") loadAnalystConsensusData(sym);
     }
 
-    function loadActiveTile4Data(sym) {
-      if (currentTile4Tab === "PORT") runPortfolioOptimization();
+    function loadActiveTile4Data() {
+      // The default portfolio has no tab-click event. Every other global
+      // view already loaded on selection, even when search was still pending.
+      // Only the paper ticket needs to follow an individual security.
+      if (currentTile4Tab === "PORT" && !portfolioInitialized) runPortfolioOptimization();
       else if (currentTile4Tab === "EMS") ensureTicketQuote();
-      else if (currentTile4Tab === "ATTR") loadAttributionData();
-      else if (currentTile4Tab === "BARRA") { runBarraRiskModel(); runFactorOrthogonalization(); }
-      else if (currentTile4Tab === "DSR") runDsrTest();
-      else if (currentTile4Tab === "STATARB") loadStatArbData();
-      else if (currentTile4Tab === "ETFARB") loadEtfArbData();
     }
 
     let dispAverageLots = null;
@@ -7478,8 +7475,21 @@
     const scenarioRegime = document.getElementById("hedgeRegimeBadge");
     let hedgeRevision = 0;
 
+    // A new symbol hides the tiles until its identity is resolved. Focus
+    // only once the form is visible and the user has not moved on.
+    let pendingHedgeFocus = null;
     function focusHedge() {
+      pendingHedgeFocus = {epoch: commandEpoch, origin: document.activeElement};
+      applyHedgeFocus();
+    }
+
+    function applyHedgeFocus() {
+      if (checkingIdentity || !pendingHedgeFocus) return;
+      const intent = pendingHedgeFocus;
+      pendingHedgeFocus = null;
       requestAnimationFrame(() => {
+        if (intent.epoch !== commandEpoch || currentTile3Tab !== "DERIV"
+            || intent.origin !== document.activeElement || !scenarioCapital.getClientRects().length) return;
         scenarioPanel.scrollIntoView({ block: "center" });
         scenarioCapital.focus({ preventScroll: true });
       });

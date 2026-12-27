@@ -135,3 +135,25 @@ def test_forecasts_have_no_portfolio_curve_or_zero_risk(desk):
     expect(panel).to_contain_text("-1.25%")
     expect(panel.locator("button,svg,output")).to_have_count(0)
     expect(panel).not_to_contain_text("VaR")
+
+
+def test_early_attribution_command_is_not_replayed_by_symbol_resolution(desk):
+    held = []
+    requests = []
+    desk.route("**/securities/search?q=2603&*", lambda route: held.append(route))
+    desk.on("request", lambda req: requests.append(req.url) if REPORT in req.url else None)
+    desk.goto("/terminal?lang=en&symbol=2603", wait_until="domcontentloaded")
+    expect(desk.locator("#terminalMode")).to_have_text("DEMO · PAPER")
+    expect(desk.locator("body")).to_have_attribute("data-checking-symbol", "")
+    with desk.expect_response(lambda r: REPORT in r.url):
+        command(desk, "BPORT")
+    assert held and len(requests) == 1
+    for route in held:
+        route.continue_()
+    expect(desk.locator("#chartQuotePrice")).to_have_text("262.00")
+    board = desk.locator("#attrBoard")
+    expect(board).to_contain_text("+6,616.55")
+    command(desk, "2330 GP")
+    expect(desk.locator("#chartSymbolBadge")).to_have_text("2330.TW")
+    expect(desk.locator("#chartQuotePrice")).to_have_text("2195.00")
+    assert len(requests) == 1
