@@ -75,60 +75,10 @@ def serve_asset(file_path: str):
     return Response(content=content, media_type=media_type)
 
 
-def _scan_summary(rows, *, lang, missing=False):
-    """A ready-to-read view while chart rendering is pending or unavailable."""
-    from html import escape
-    import math
-    import re
-
-    en = lang == "en"
-    title = "Scan results" if en else "掃描結果"
-    if missing:
-        status = "No verified scan is available." if en else "目前沒有可核對的掃描結果。"
-    elif not rows:
-        status = "No candidates passed the latest scan." if en else "本次掃描沒有符合條件的標的。"
-    else:
-        status = ("Showing the latest scan. The matching chart report is unavailable." if en else
-                  "以下為本輪掃描結果。對應的圖表報告尚未就緒。")
-    columns = ["Symbol", "Session", "Close", "Status"] if en else ["標的", "資料日期", "收盤價", "狀態"]
-    table = ""
-    if rows:
-        table = "<table><thead><tr>" + "".join(f"<th>{x}</th>" for x in columns) + "</tr></thead><tbody>"
-        for row in rows:
-            code = str(row.get("code") or "")
-            name = escape(str(row.get("name") or ""))
-            label = escape(code)
-            if re.fullmatch(r"[0-9]{4,6}[A-Z]?", code):
-                label = f'<a href="/terminal?symbol={code}&amp;lang={lang}">{label}</a>'
-            day = escape(str(row.get("data_date") or "—"))
-            state = escape(str(row.get("track_type") or "—"))
-            p = row.get("close")
-            close = f"{p:,.2f}" if type(p) in (int, float) and 0 < p < 10**15 and math.isfinite(p) else "—"
-            table += (f"<tr><td>{label} <small>{name}</small></td><td>{day}</td>"
-                      f"<td>{close}</td><td>{state}</td></tr>")
-        table += "</tbody></table>"
-    home = "Overview" if en else "戰情總覽"
-    desk = "Research terminal" if en else "研究終端"
-    return f"""<!doctype html>
-<html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title} · Nexus QuantOS</title>
-<style>
-body {{margin:0;background:#080f19;color:#eef4fb;font:16px/1.6 system-ui,sans-serif}}
-main {{max-width:900px;margin:5vw auto;padding:24px}} nav {{display:flex;flex-wrap:wrap;gap:20px}}
-a {{color:#85e1ec;text-underline-offset:4px}} h1 {{font-size:clamp(28px,4vw,40px);margin:36px 0 6px}}
-p,small {{color:#bbcede}} small {{display:block}} section {{overflow:auto}}
-table {{width:100%;font-variant-numeric:tabular-nums;border-collapse:collapse}}
-th,td {{text-align:left;vertical-align:top;padding:14px 10px;white-space:nowrap;border-bottom:1px solid #293d52}}
-th {{color:#f9c577;background:#102036;font-size:14px}} td:nth-child(3),th:nth-child(3) {{text-align:right}}
-</style></head><body><main><nav><strong>Nexus QuantOS</strong><a href="/?lang={lang}">{home}</a>
-<a href="/terminal?lang={lang}">{desk}</a></nav><h1>{title}</h1><p>{status}</p>
-<section tabindex="0" aria-label="{title}">{table}</section></main></body></html>"""
-
-
 @router.get("/decision")
 def serve_decision_dashboard(lang: str = "zh-TW"):
     """Use an HTML report only when it corresponds to the current scan."""
-    from core.card_publication import CardSnapshot, DASHBOARD
+    from core.card_publication import CardSnapshot, DASHBOARD, scan_summary
 
     headers = {"Cache-Control": "no-store"}
     lang = "en" if lang == "en" else "zh-TW"
@@ -139,8 +89,8 @@ def serve_decision_dashboard(lang: str = "zh-TW"):
         if page:
             return HTMLResponse(page, headers=headers)
     except (ValueError, OSError):
-        return HTMLResponse(_scan_summary([], lang=lang, missing=True), headers=headers)
-    return HTMLResponse(_scan_summary(cards, lang=lang), headers=headers)
+        return HTMLResponse(scan_summary([], lang=lang, missing=True), headers=headers)
+    return HTMLResponse(scan_summary(cards, lang=lang), headers=headers)
 
 
 @router.get("/terminal")

@@ -176,3 +176,46 @@ def test_compile_waits_for_success_preserves_input_and_has_no_html_for_empty_sca
     assert builder.main()
     assert "Finished" in page() and charts._load_terminal_data()[0]["extra"] == 1
     assert snapshot.cards == [original]
+
+
+def test_incremental_publication_serializes_concurrent_reads_and_preserves_exports(reports):
+    from concurrent.futures import ThreadPoolExecutor
+
+    original = render(reports)
+    codes = [str(7000+i) for i in range(12)]
+    with ThreadPoolExecutor(max_workers=6) as workers:
+        list(workers.map(lambda c: CardSnapshot.publish(reports, [row(code=c)], merge=True), codes))
+    latest = CardSnapshot.read(reports)
+    assert sorted(r["code"] for r in latest.cards) == ["2330", *codes]
+    assert latest.derived(pub.DASHBOARD) is None
+    html = (reports / pub.DASHBOARD).read_text(encoding="utf-8")
+    assert "Verified report" not in html and all(c in html for c in codes) and "/terminal?" not in html
+    out = reports / "報告 匯出/資料.json"
+    latest.export(out)
+    assert out.read_bytes() == latest.source
+    with pytest.raises(ValueError, match="SUPERSEDED"):
+        original.export(out)
+    assert out.read_bytes() == latest.source
+    for reserved in (pub.ENRICHED, pub.DASHBOARD, pub.MANIFEST, ".cards.lock"):
+        with pytest.raises(ValueError, match="衝突"):
+            latest.export(reports / reserved)
+
+
+def test_merge_preserves_unreadable_existing_file_and_verified_html(reports):
+    render(reports)
+    source = reports / pub.SOURCE
+    html = (reports / pub.DASHBOARD).read_bytes()
+    for text in ("[", 'null', '[{"code":"2454"}]'):
+        source.write_text(text)
+        with pytest.raises(ValueError):
+            CardSnapshot.publish(reports, [row()], merge=True)
+        assert source.read_text() == text and (reports / pub.DASHBOARD).read_bytes() == html
+
+
+def test_direct_view_and_enriched_file_cannot_look_active_after_an_empty_scan(reports):
+    render(reports, [row("ACTIVE")])
+    snapshot = CardSnapshot.publish(reports, [])
+    assert not snapshot.refresh_views()
+    assert (reports / pub.ENRICHED).read_bytes() == b"[]"
+    html = (reports / pub.DASHBOARD).read_text(encoding="utf-8")
+    assert "本次掃描沒有" in html and "Verified report" not in html
