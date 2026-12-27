@@ -24,6 +24,15 @@ _SOURCE = {
     "TSM": ("EQUITY", "USD", "America/New_York"),
     "TWD=X": ("CURRENCY", "TWD", "Europe/London"),
 }
+_MARKETS = {
+    **_SOURCE,
+    "SOXX": ("ETF", "USD", "America/New_York"),
+    "QQQ": ("ETF", "USD", "America/New_York"),
+    "SPY": ("ETF", "USD", "America/New_York"),
+    "^VIX": ("INDEX", "USD", "America/Chicago"),
+    "^TNX": ("INDEX", "USD", "America/Chicago"),
+    "DX-Y.NYB": ("INDEX", "USD", "America/New_York"),
+}
 _snapshot_lock = threading.Lock()
 _history_lock = threading.Lock()
 
@@ -59,21 +68,22 @@ def _publish(path, obj):
 
 def _meta(data, symbol):
     meta = data.get("meta") if isinstance(data, dict) else None
-    if not isinstance(meta, dict) or meta.get("symbol") != symbol:
+    if not isinstance(meta, dict) or meta.get("symbol") != symbol or symbol not in _MARKETS:
         return {}
-    if tuple(meta.get(k) for k in ("instrumentType", "currency", "exchangeTimezoneName")) != _SOURCE[symbol]:
+    if tuple(meta.get(k) for k in ("instrumentType", "currency", "exchangeTimezoneName")) != _MARKETS[symbol]:
         return {}
     return meta
 
 
-def _daily(data, symbol, now):
+def _daily(data, symbol, now, *, close_hour=24):
     """Exclude unfinished market dates, missing closes and ambiguous series."""
     meta = _meta(data, symbol)
     if not meta:
         return {}
     try:
         zone = ZoneInfo(meta["exchangeTimezoneName"])
-        today = datetime.fromtimestamp(now, zone).date()
+        local = datetime.fromtimestamp(now, zone)
+        today = local.date()
         stamps = data["timestamp"]
         closes = data["indicators"]["quote"][0]["close"]
         if not isinstance(stamps, list) or not isinstance(closes, list) or len(stamps) != len(closes):
@@ -87,11 +97,14 @@ def _daily(data, symbol, now):
             if previous is not None and day <= previous:
                 return {}
             previous = day
-            if close is None or day >= today or day.weekday() >= 5:
+            if close is None or (day == today and local.hour < close_hour) or day.weekday() >= 5:
                 continue
             if not _positive(close):
                 return {}
-            bars[day.isoformat()] = round(close, 2 if symbol == "TSM" else 6)
+            rounded = round(close, 2 if _MARKETS[symbol][0] in ("EQUITY", "ETF") else 6)
+            if rounded <= 0:
+                return {}
+            bars[day.isoformat()] = rounded
         return bars
     except (KeyError, TypeError, IndexError, ValueError, OSError, OverflowError):
         return {}
@@ -137,16 +150,17 @@ def same_adr_session(pair, tw_day):
 
 class MacroDataFetcher:
     @classmethod
-    def _fetch_yahoo_chart_data(cls, symbol: str, range_str: str = "1mo", interval: str = "1d"):
-        if _offline() or symbol not in _SOURCE:
+    def _fetch_yahoo_chart_data(cls, symbol: str, range_str: str = "1mo", interval: str = "1d", *, timeout=5):
+        if _offline() or symbol not in _MARKETS:
             return None
         url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range={range_str}&interval={interval}"
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 NexusQuantOS/2.2 public market research"})
         try:
-            with urllib.request.urlopen(req, timeout=5) as response:
+            with urllib.request.urlopen(req, timeout=timeout) as response:
                 data = json.load(response)
             result = data["chart"]["result"]
-            if not data["chart"].get("error") and len(result) == 1 and _meta(result[0], symbol):
+            if (isinstance(result, list) and len(result) == 1 and not data["chart"].get("error")
+                    and _meta(result[0], symbol)):
                 return result[0]
         except (OSError, ValueError, KeyError, TypeError) as exc:
             logger.warning("No quote from Yahoo Finance for %s (%s)", symbol, exc)

@@ -1106,32 +1106,53 @@ def cmd_workflow(args):
 
 
 def cmd_macro(args):
-    """全球跨市場宏觀傳導與盤前跳空預測引擎 (Bloomberg-style Cross-Asset Spillover)"""
+    """Show a dated, auditable cross-market report. Missing quotes cannot create a signal."""
+    import json
     from core.macro_cross_asset import MacroCrossAssetEngine
-    print("=" * 72)
-    print("  [台版彭博] 全球跨市場宏觀雷達與盤前跳空預估 (Cross-Asset Spillover)")
-    print("=" * 72)
-    engine = MacroCrossAssetEngine()
-    res = engine.analyze()
-    print(f"【宏觀風險體制】: {res.risk_regime}  ｜  部位調節乘數: {res.risk_multiplier:.2f}x")
-    print(f"【台積電 ADR 溢價審計】:")
-    print(f"  • 台股 2330 基準價: {res.tw_2330_price:.1f} 元  ｜  美股 TSM ADR: ${res.tsm_adr_price:.2f}")
-    print(f"  • 美元兌台幣匯率  : {res.usdtwd_rate:.4f}  ｜  ADR 折合台幣: ${res.adr_equivalent_twd:.1f} 元")
-    print(f"  • ADR 隔夜折溢價率: {res.adr_premium_pct:+.2f}%")
-    print("-" * 72)
-    print(f"【加權指數開盤跳空點數預估】:")
-    print(f"  • 基準點位預估    : {res.twse_gap_point_est:>+6.1f} 點")
-    print(f"  • 機構博弈預估區間: [{res.twse_gap_range[0]:>+6.1f} ~ {res.twse_gap_range[1]:>+6.1f}] 點")
-    print("-" * 72)
-    print("【全球關鍵資產隔夜報價】:")
-    for sym, q in res.quotes.items():
-        chg_str = f"{q['change_pct']:>+6.2f}%"
-        print(f"  • {q['name']:<18} ({sym:<9}): 收 {q['close']:>10.2f}  漲跌 {chg_str}")
-    print("-" * 72)
-    print("【機構操盤手總體解碼】:")
-    for comm in res.commentary:
-        print(f"  {comm}")
-    print("=" * 72)
+
+    refresh = getattr(args, "refresh", False)
+    result = MacroCrossAssetEngine().analyze(force_refresh=refresh, local_only=getattr(args, "offline", False))
+    if getattr(args, "json", False):
+        print(json.dumps(result.to_dict(), allow_nan=False, ensure_ascii=False, indent=2))
+    else:
+        print(f"跨市場收盤回顧 · {result.source} · {result.timestamp or '無匯入時間'}")
+        if result.quotes:
+            print("標的           收盤日        前次收盤日       收盤值         變動")
+            for key, row in result.quotes.items():
+                print(f"{key:<12} {row['date']}    {row['prev_date']}    "
+                      f"{row['close']:>11,.4f}    {row['change_pct']:>+7.2f}%  {row['name']}")
+        if result.missing:
+            print("缺少可核對的報價 · " + "、".join(result.missing))
+        print(f"風險觀察 · {result.risk_date or '—'} · {result.risk_regime}")
+        print(f"台積電 2330 · {result.tw_date or '—'} · {_observation(result.tw_2330_price, ',.2f', ' 元')}")
+        if result.adr_equivalent_twd is not None:
+            print(f"TSM 換算 · {result.adr_date} · 每股 {result.adr_equivalent_twd:,.2f} 元"
+                  f" · 同日溢價 {_observation(result.adr_premium_pct, '+.2f', '%')}")
+        for note in result.commentary:
+            print(note)
+        audit = result.gap_audit
+        print(f"\n台股開盤缺口檢驗 · {audit['status']}")
+        if audit["holdouts"]:
+            print(f"{audit['first_open']} 至 {audit['last_open']} · 逐日驗證 {audit['holdouts']} 筆"
+                  f" · 每次用當時已知的 {audit['training']} 筆估計")
+            print(f"平均絕對誤差 · 模型 {audit['mae_bps']:.2f} 基點 · 沿用昨收 {audit['unchanged_mae_bps']:.2f} 基點")
+            print(f"模型誤差較小 {audit['better_count']} 次 · 最大誤差 {audit['worst_error_bps']:.2f} 基點"
+                  f" · 發生於 {audit['worst_open']}")
+        if result.twse_gap_point_est is not None:
+            low, high = result.twse_gap_range
+            print(f"研究情境 · {audit['feature_date']} 指數收盤 {audit['index_close']:,.2f} 點"
+                  f" · {audit['target_date']} 開盤變動估計 {result.twse_gap_point_est:+,.1f} 點")
+            print(f"按歷史絕對誤差第 80 百分位上下偏移 · {low:+,.1f} 到 {high:+,.1f} 點。未來涵蓋率未知。")
+        elif audit["status"] in ("MISSING_EXCHANGE_INDEX", "INSUFFICIENT_HISTORY"):
+            print("需要完整的加權指數開盤與收盤紀錄。請執行 quantos sync --type index。")
+        elif not result.quotes:
+            print("目前沒有可用的跨市場日線。連線後可執行 quantos macro --refresh。")
+        else:
+            print("本次不提供開盤點數估計。")
+    if (result.status == "DATA_UNAVAILABLE"
+            or result.source in ("CACHE_AFTER_ERROR", "UNSAVED")
+            or refresh and result.status != "OK"):
+        raise SystemExit(1)
 
 
 def cmd_consensus(args):
@@ -1802,8 +1823,11 @@ def main():
     p_refresh.add_argument("--skip-pe", action="store_true", dest="skip_pe",
                            help="不重算全市場 PE，只檢視 data/market_pe.json 既有值 (不寫任何檔)")
 
-    # macro (台版彭博全球宏觀傳導)
-    p_macro = subparsers.add_parser("macro", help="全球跨市場宏觀傳導與盤前跳空預估 (美股/ADR/匯率/VIX, 台版彭博)")
+    p_macro = subparsers.add_parser("macro", help="跨市場收盤價、同日 ADR 溢價與開盤缺口歷史檢驗")
+    read_mode = p_macro.add_mutually_exclusive_group()
+    read_mode.add_argument("--offline", action="store_true", help="只讀本機已核對的日線")
+    read_mode.add_argument("--refresh", action="store_true", help="重新匯入八個市場指標，缺少任一項時回報失敗")
+    p_macro.add_argument("--json", action="store_true", help="輸出各標的的日期、計算基礎和檢驗結果")
 
     # consensus (台版彭博分析師預期差)
     p_cons = subparsers.add_parser("consensus", help="分析師共識與預期差模型 (SURP / 盈餘意外, 台版彭博)")

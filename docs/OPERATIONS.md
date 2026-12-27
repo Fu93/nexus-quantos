@@ -198,6 +198,23 @@ Each `data/convertible_quotes/YYYY-MM-DD.json` records source URLs, SHA-256 dige
 
 An existing `data/taiwan_convertible_bonds.json` takes precedence over imports and may supply a list with one object per issue. Each needs `cb_code`, `underlying_code`, `quote_date`, `maturity_date`, `conversion_price` effective on that day and `cb_market_price` per 100 face. Codes are strings, dates use YYYY-MM-DD and prices are positive numbers. The stock close must exist on the same date. Choose the issue explicitly if more than one matches. A discount on a dated close establishes neither conversion rights nor borrow availability.
 
+### Audit the opening gap
+
+In a research workspace with network access, import TAIEX history and daily equity closes, then request the eight global series. The last command reads the same observations without contacting a provider.
+
+```bash
+quantos sync --type index
+quantos sync --type quote
+quantos macro --refresh
+quantos macro --offline --json
+```
+
+The global report uses two years of unadjusted daily close fields from Yahoo Finance. Each quote carries its own trading date and previous observation date. The report checks symbol, instrument, currency and market time zone and waits until 18:00 in the source market for US closes, or 23:00 London time for USD/TWD. A partial pull cannot replace the previous complete file. The risk label is descriptive. Its inputs are SOXX, QQQ and VIX over one return window. The ADR conversion requires TSM and USD/TWD on the same date, and the premium also requires a matching 2330 close.
+
+The [gap review](../core/taiex_gap.py) fits a linear model with an intercept to the daily percentage changes in TSM, SOXX and QQQ. The target is the next TAIEX open relative to the prior close, in basis points. One basis point is 0.01%. Each US series must cover the same dates as the two Taiwan sessions leading into that open. Additional US sessions during a Taiwan closure exclude that observation.
+
+For each of the last 60 eligible openings, fit only the preceding 120 matched observations. Compare the mean absolute error with forecasting zero change. `gap_audit.observations` lists training cutoffs, predictions, opening values and errors. A weak comparison, an invalid or extrapolated input, an incomplete session or an already open market withholds the estimate. The displayed range uses the 80th percentile of the absolute errors as a symmetric radius. It makes no guarantee about future coverage. Exchange revisions and provider corrections can change this retrospective check. This report cannot trigger a simulated or live order.
+
 ### Compare TX delivery months
 
 Enter `TXF`. Each row represents a [TAIFEX index futures contract](https://www.taifex.com.tw/cht/2/tX). Pick a delivery month to see the expiry, regular-session volume and prior night session on the same report. Switch between **Settle** and **Last trade**. The bars show the selected price minus the same-day TAIEX close, in index points. A missing outright trading range withholds the last price. CSV exports retain both spread columns.
