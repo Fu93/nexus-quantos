@@ -108,17 +108,21 @@ def test_changing_the_form_discards_old_inflight_results(desk):
         window.fetch = async (...args) => {
           const res = await base(...args);
           if (String(args[0]).includes(url)) {
-            await new Promise(resolve => { window.restoreRisk = resolve; });
+            await new Promise(resolve => {
+              window.restoreRisk = resolve;
+              document.documentElement.dataset.riskTest = "held";
+            });
             window.fetch = base;
+            document.documentElement.dataset.riskTest = "released";
           }
           return res;
         };
     }""", REPORT)
     board.locator("select").first.select_option("20")
-    desk.wait_for_function("typeof window.restoreRisk === 'function'")
+    expect(desk.locator("html")).to_have_attribute("data-risk-test", "held")
     field.fill("2603")
     desk.evaluate("window.restoreRisk()")
-    desk.wait_for_function("window.fetch.name === 'fetch' || !window.fetch.toString().includes('restoreRisk')")
+    expect(desk.locator("html")).to_have_attribute("data-risk-test", "released")
     expect(board.locator(".rk-output :is(button,table,svg)")).to_have_count(0)
     expect(board).to_contain_text("Basket changed")
     field.press("Enter")
