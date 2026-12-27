@@ -300,6 +300,7 @@
     }
     text('lang',zh?'EN':'繁中');
     el('lang').lang = zh?'en':'zh-Hant';
+    el('portfolio').href = 'portfolio.html?lang=' + (zh?'zh':'en');
     el('readme').href = 'https://github.com/Fu93/nexus-quantos/' + (zh?'blob/main/README.zh-TW.md':'#quick-start');
     text('run-range', `${run.start} — ${run.end}`);
     list(el('counts'),[

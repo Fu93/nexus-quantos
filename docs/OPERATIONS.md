@@ -92,7 +92,7 @@ Copy `.env.example` to `.env`. Key runtime controls:
 ### Review a portfolio without placing orders
 
 ```bash
-quantos risk 2330:0.3,2603:0.3 --source demo
+quantos risk 2330:0.3,2603:0.3 --source demo --html reports/portfolio.html
 quantos risk --portfolio 2330,2603 --source demo --days 60 --as-of 2026-12-18 --json
 quantos risk 2330,2603 --prices-dir ./price_cache --capital 500000
 ```
@@ -103,6 +103,8 @@ The first example holds 30% in each stock and 40% in cash. Bare codes share the 
 - The panel ends at the earliest final observation across all series. A specified `--as-of` must itself be a settled trading session with every close available. Sixty daily returns require 61 consecutive common closes. The analysis exposes each source's last date. Current industry labels include a snapshot date and do not affect the measurements. Dated requests suppress later classifications.
 - The historical path resets weights daily. Cash earns zero. Dividends, corporate-action adjustments, taxes and trading costs are excluded. Price discontinuities can distort the estimates. The five-factor illustration requires measured volatility, beta, 20-session momentum and average volume, and a prior publication month for ROE. Its fixed factor covariance and single-index residuals are assumptions.
 - Contract alternatives use the TAIEX spot close as a proxy and round down to avoid exceeding positive measured beta exposure. Consider one alternative at a time. The scenarios exclude basis, fees, tax, margin and financing.
+- Open `reports/portfolio.html` in a browser with JavaScript enabled. It runs offline. Select **Go to trough** and step through the drawdown with the arrow keys. The CSV includes a starting row with empty returns. Expand the methods to download the complete JSON. The report contains the entered holdings and capital. Share it only if those can be disclosed.
+- `--html` accepts a new file or a previous QuantOS portfolio export. It refuses symlinks and unrelated files. Check the path and permissions if the status is `EXPORT_FAILED` (exit 1).
 - `--json` includes every return interval. A missing measurement has a reason or a null value. Exit code 2 signals invalid input. Exit code 1 means the requested review could not be produced.
 
 ### Restore a simulated rebalance account

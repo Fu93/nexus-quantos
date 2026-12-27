@@ -1657,6 +1657,7 @@ def main():
     p_risk.add_argument("--days", type=int, default=60, help="連續共同交易日報酬筆數（20 到 1250）")
     p_risk.add_argument("--as-of", help="指定已結算交易日 YYYY-MM-DD，缺該日收盤就停止")
     p_risk.add_argument("--json", action="store_true", help="輸出評估與每日報酬 JSON")
+    p_risk.add_argument("--html", help="匯出單檔、可離線開啟的中英互動報告")
 
     # validate
     p_val = subparsers.add_parser("validate", help="執行驗證與回測複驗")
@@ -1896,7 +1897,6 @@ def cmd_risk(args):
             source=getattr(args, "source", "local"), days=getattr(args, "days", 60),
             as_of=getattr(args, "as_of", None), prices_dir=getattr(args, "prices_dir", None),
         )
-        print(json.dumps(data, ensure_ascii=False, allow_nan=False) if machine else describe(data))
     except (ValueError, OSError, ArithmeticError) as exc:
         reason = str(exc)
         usage = reason.startswith(("INVALID_WEIGHT", "WEIGHTS_", "MIXED_PORTFOLIO", "PORTFOLIO_REQUIRED",
@@ -1911,6 +1911,22 @@ def cmd_risk(args):
             if not usage:
                 print("請核對每檔持倉和 TAIEX 的共同交易日與收盤價。未輸出風險數字或避險口數。", file=sys.stderr)
         raise SystemExit(2 if usage else 1) from exc
+
+    destination = getattr(args, "html", None)
+    if destination is not None:
+        from tools.build_portfolio_report import export
+        try:
+            export(data, destination)
+        except (ValueError, OSError) as exc:
+            if machine:
+                print(json.dumps({"status": "EXPORT_FAILED", "error": str(exc)}, ensure_ascii=False))
+            else:
+                print(f"[EXPORT_FAILED] {exc}", file=sys.stderr)
+                print("請指定可寫入的 .html 檔案。程式只會覆寫先前匯出的持倉報告。", file=sys.stderr)
+            raise SystemExit(1) from exc
+    print(json.dumps(data, ensure_ascii=False, allow_nan=False) if machine else describe(data))
+    if destination is not None and not machine:
+        print(f"\n已匯出互動報告  {destination}")
 
 
 def cmd_audit_performance(args):
