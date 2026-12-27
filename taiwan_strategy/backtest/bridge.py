@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 from core.logger import logger
+from taiwan_strategy.contracts import entry_intent
 
 from .engine import (
     BacktestConfig,
@@ -60,25 +61,12 @@ def trade_records_to_signals(trades_df: pd.DataFrame) -> pd.DataFrame:
 
     df = trades_df.copy()
 
-    def _get_period(row):
-        # 與 paper_trading._get_period_of 一致：long → mid → short
-        # 2026-10-10 (bugfix): NULL/NaN `!= 0` 恆真，且 int() 截斷小數、
-        # int(nan) 直接炸。改符號判定，與本檔 generate_backtest_signals 同口徑。
-        for p in ["long", "mid", "short"]:
-            v = row.get(p, 0)
-            if pd.notna(v) and v != 0:
-                return p
-        return "short"
-
-    def _get_direction(row):
-        for p in ["long", "mid", "short"]:
-            v = row.get(p, 0)
-            if pd.notna(v) and v != 0:
-                return 1 if v > 0 else -1
-        return 0
-
-    df["period"] = df.apply(_get_period, axis=1)
-    df["direction"] = df.apply(_get_direction, axis=1)
+    # SQLite NULL becomes NaN when pandas reads a numeric column.
+    votes = df.reindex(columns=["long", "mid", "short"]).astype(object)
+    votes = votes.where(votes.notna(), None)
+    intents = [entry_intent(v) for v in votes.to_dict("records")]
+    df["period"] = [v[0] if v else None for v in intents]
+    df["direction"] = [v[1] if v else 0 for v in intents]
     df["signal_date"] = df["date"]
 
     # 2026-10-10 (bugfix): 尚未進場的單（entry_price NULL）在 astype(float)
@@ -275,7 +263,7 @@ def generate_backtest_signals(
             "  False = 關閉基本面 PIT 法定時效過濾 (僅供對照實驗)"
         )
 
-    from taiwan_strategy.facade import generate_signals, get_market_regime_info
+    from taiwan_strategy.facade import _ordered_stock_ids, generate_signals, get_market_regime_info
     from core.trading_calendar import get_trading_days
 
     # universe 若為字串（如 config.universe="twse_liquid_200"），
@@ -299,6 +287,8 @@ def generate_backtest_signals(
             "(消除『今日流動性凍結給全部歷史』的存續者偏差)")
     else:
         _universe_spec = None
+        if universe is not None:
+            universe = _ordered_stock_ids(universe)
 
     # 取得回測區間內的所有交易日
     trade_days = get_trading_days(start_date, end_date)
@@ -364,11 +354,26 @@ def generate_backtest_signals(
             pit_filter=bool(pit_filter),
         )
         
+        allowed = set(day_universe) if day_universe is not None else None
         for sig in daily_signals:
-            sid = sig["stock_id"]
-            traded_stocks.add(sid)
-            
+            if not isinstance(sig, dict):
+                continue
+            sid = sig.get("stock_id")
+            if not isinstance(sid, str) or not sid.isascii() or not sid.isalnum():
+                continue
+            if any(not isinstance(sig[field], str) or sig[field] != d_str
+                   for field in ("as_of_date", "signal_date") if field in sig):
+                continue
+            if allowed is not None and sid not in allowed:
+                continue
             detail = sig.get("signal_details", {})
+            intent = entry_intent(sig)
+            if intent is None or not isinstance(detail, dict):
+                continue
+            if any(k in detail for k in ("long", "mid", "short")) and entry_intent(detail) != intent:
+                continue
+            period, direction = intent
+
             raw_px = sig.get("entry_price") or detail.get("close") or sig.get("close")
             try:
                 last_price = float(raw_px) if raw_px is not None else 0.0
@@ -379,17 +384,6 @@ def generate_backtest_signals(
                 logger.warning(f"[bridge] {sid} 無有效真實收盤價，跳過該訊號 (fail-closed)")
                 continue
             
-            # 與 paper_trading.py 一致的方向/週期判定：
-            # 週期優先序 long → mid → short（與出場端一致），
-            # 任一週期為負值 → 放空 (direction=-1)，否則多頭 (direction=1)。
-            period = "short"
-            direction = 1
-            for p in ["long", "mid", "short"]:
-                if sig.get(p, 0) != 0:
-                    period = p
-                    direction = 1 if sig.get(p, 0) > 0 else -1
-                    break
-
             # 停損計算：與紙上單 _resolve_stop_params 一致，
             # 依 period + regime 取 ATR_STOP_MULTIPLIER，並套用 volatility cluster offset。
             # stop_price 方向感知：多頭在進場價下方、空頭在進場價上方。
@@ -421,6 +415,7 @@ def generate_backtest_signals(
                 continue
             # ────────────────────────────────────────────────────────────
 
+            traded_stocks.add(sid)
             all_signals.append({
                 "stock_id": sid,
                 "signal_date": d_str,
@@ -443,7 +438,7 @@ def generate_backtest_signals(
     price_data = {}
     if not signals_df.empty:
         logger.info(f"[backtest] 訊號生成完畢，開始抓取 {len(traded_stocks)} 檔標集的價格資料...")
-        price_data = fetch_price_data(list(traded_stocks), offline=offline)
+        price_data = fetch_price_data(sorted(traded_stocks), offline=offline)
         
         for sid, df in price_data.items():
             if not df.empty:

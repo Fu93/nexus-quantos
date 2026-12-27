@@ -94,6 +94,7 @@ def test_no_future_or_last_known_equity_for_a_past_signal(monkeypatch, balance):
 
 @pytest.mark.parametrize("bad", [
     {"long": float("nan")}, {"long": "0"}, {"long": True}, {"long": 0},
+    {"long": 1, "mid": -1}, {"short": -1, "mid": 1, "long": 0},
     {"atr_percentile": -1}, {"atr_percentile": 101}, {"atr_percentile": "bad"},
 ])
 def test_invalid_direction_or_volatility_is_ineligible(balance, bad):

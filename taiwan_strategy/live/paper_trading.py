@@ -326,6 +326,7 @@ def sync_signals_to_paper_trades(signals: List[Dict[str, Any]], as_of_date: str,
             ), reverse=True,
         )
 
+        from taiwan_strategy.contracts import entry_intent
         for sig_wrapper in sorted_signals:
             sig = sig_wrapper.get("signal_details", {})
             # Only consider actionable signals
@@ -333,8 +334,8 @@ def sync_signals_to_paper_trades(signals: List[Dict[str, Any]], as_of_date: str,
             # 誤寫成交易。統一視 NULL 為 0。
             if not isinstance(sig, dict):
                 continue
-            flags = [sig.get(key) for key in ("short", "mid", "long") if sig.get(key) is not None]
-            if any(type(v) not in (float, int) or not math.isfinite(v) for v in flags) or not any(flags):
+            intent = entry_intent(sig)
+            if intent is None:
                 continue
 
             stock_id = sig_wrapper.get("stock_id")
@@ -361,9 +362,7 @@ def sync_signals_to_paper_trades(signals: List[Dict[str, Any]], as_of_date: str,
             if existing:
                 continue
 
-            period = _get_period_of(sig)
-            # 判定方向：放空（任一週期為負值）→ -1，否則多頭 → 1
-            dirn = _resolve_signal_direction(sig)
+            period, dirn = intent
             # 傳入 None 以套用 regime_params 的規則值（MAX_HOLD_DAYS / ATR_STOP_MULTIPLIER），
             # 避免異常覆寫成固定 30 天，確保紙上單與回測規則一致。
             base_stop_mult, max_hold = _resolve_stop_params(period, regime, None, direction=dirn)

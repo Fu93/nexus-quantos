@@ -946,7 +946,7 @@ def run_backtest(
         # Record the first binding gate and the actual state of both gates.
         # A pending order carries its own decision until a fill or rejection.
         for sig in daily_signals:
-            sig_dir = sig.get("direction", 1)
+            sig_dir = sig.get("direction")
             if isinstance(sig_dir, (bool, np.bool_)) or pd.isna(sig_dir) or sig_dir not in (-1, 1):
                 raise ValueError("Signal direction must be 1 or -1")
             sig_dir = int(sig_dir)
@@ -1282,8 +1282,8 @@ def _execute_entry(
     stop_mult = entry_info.get("stop_mult", 2.0)
     stop_price = entry_info.get("stop_price", 0)
     symbol = entry_info["stock_id"]
-    direction = entry_info.get("direction", 1)
-    if isinstance(direction, bool) or direction not in (-1, 1):
+    direction = entry_info.get("direction")
+    if isinstance(direction, (bool, np.bool_)) or direction not in (-1, 1):
         _record_rejection(entry_info, "bad_direction")
         return
     if direction == -1:

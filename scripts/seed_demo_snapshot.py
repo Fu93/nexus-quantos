@@ -279,6 +279,7 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str], *, target_ga
     from core.pit_engine import PITFinancialService
     from core.securities_master import SecuritiesMaster
     from taiwan_strategy.backtest.bridge import _backtest_stop_multiplier
+    from taiwan_strategy.contracts import entry_intent
     from taiwan_strategy.backtest.engine import BacktestConfig, run_backtest
     from taiwan_strategy.db.schema import TABLE_SCHEMAS
     from taiwan_strategy.facade import MIN_SCAN_SESSIONS, get_market_regime_info, scan_market
@@ -406,16 +407,10 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str], *, target_ga
             if close_px <= 0 or atr_val <= 0:
                 continue
 
-            direction = 0
-            period = "short"
-            for p_key in ("long", "mid", "short"):
-                v = sig.get(p_key, 0)
-                if v is not None and v != 0:
-                    period = p_key
-                    direction = 1 if float(v) > 0 else -1
-                    break
-            if direction == 0:
+            intent = entry_intent(sig)
+            if intent is None:
                 continue
+            period, direction = intent
 
             ind = industries[code]
             name = names[code]
