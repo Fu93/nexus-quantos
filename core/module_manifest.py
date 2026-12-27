@@ -115,6 +115,8 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "data_loader",
         "data_provider",
         "portfolio_history",
+        "portfolio_review",
+        "risk_inputs",
         "market_beta",
         "db_helper",
         "logger",

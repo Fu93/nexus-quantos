@@ -1648,10 +1648,15 @@ def main():
     p_audit.add_argument("--settle", action="store_true", help="先結算並寫入預測帳本，可能存取市場資料")
 
     # risk
-    p_risk = subparsers.add_parser("risk", help="機構級投資組合風險拆解與宏觀對沖審計 (Barra 5-Factor + 產業集中度 + 台指期宏觀避險)")
-    p_risk.add_argument("portfolio_pos", nargs="?", default="", help="投資組合代碼 (例: 2330,2454 或 2330:0.5,2454:0.5)")
-    p_risk.add_argument("--portfolio", type=str, default="", help="投資組合代碼 (例: 2330:0.5,2454:0.5)")
-    p_risk.add_argument("--capital", type=float, default=1_000_000.0, help="投資組合總資產 (TWD, 預設 1,000,000)")
+    p_risk = subparsers.add_parser("risk", help="以共同收盤日分析指定持倉的波動、回撤與市場曝險")
+    p_risk.add_argument("portfolio_pos", nargs="?", default=None, help="等權清單或資金比例，如 2330:0.3,2603:0.3")
+    p_risk.add_argument("--portfolio", help="同上，未配置的比例保留為現金")
+    p_risk.add_argument("--capital", type=float, default=1_000_000.0, help="試算本金（新台幣，預設 1,000,000）")
+    p_risk.add_argument("--source", choices=["local", "demo"], default="local", help="本機價格或獨立的內附歷史資料")
+    p_risk.add_argument("--prices-dir", help="自訂本機 CSV 目錄，須含各標的及 TAIEX.csv")
+    p_risk.add_argument("--days", type=int, default=60, help="連續共同交易日報酬筆數（20 到 1250）")
+    p_risk.add_argument("--as-of", help="指定已結算交易日 YYYY-MM-DD，缺該日收盤就停止")
+    p_risk.add_argument("--json", action="store_true", help="輸出評估與每日報酬 JSON")
 
     # validate
     p_val = subparsers.add_parser("validate", help="執行驗證與回測複驗")
@@ -1790,7 +1795,7 @@ def main():
         # 軟警告：可執行但有降級。預設只顯示，不擋任何指令。
         _report = check_product_readiness()
         if not _report["ready"]:
-            print(format_readiness_banner(_report))
+            print(format_readiness_banner(_report), file=sys.stderr if getattr(args, "json", False) else sys.stdout)
             if getattr(args, "strict", False):
                 print("[FATAL] --strict 已啟用：產品就緒降級視為致命錯誤。")
                 sys.exit(2)
@@ -1877,146 +1882,36 @@ def main():
         cmd_serve(args)
 
 def cmd_risk(args):
-    """機構級多資產投資組合風險拆解與宏觀對沖審計 (Barra 5-Factor + 產業集中度 + 台指期宏觀避險)"""
-    from core.factor_risk_model import FactorRiskEngine
-    from core.concentration_guard import enforce_twse_sector_limit
-    from core.unified_engine import UnifiedAssetEngine
+    """Review an explicit research portfolio using one consistent set of local observations."""
+    from core.portfolio_review import describe, review
 
-    port_arg = getattr(args, "portfolio", "") or getattr(args, "portfolio_pos", "")
-    capital = getattr(args, "capital", 1_000_000.0)
-
-    # 解析標的與權重
-    holdings = []
-    if port_arg:
-        for item in port_arg.split(","):
-            if not item.strip(): continue
-            if ":" in item:
-                c, w = item.split(":", 1)
-                holdings.append((c.strip(), float(w.strip())))
-            else:
-                holdings.append((item.strip(), 1.0))
-    else:
-        latest_cards_p = os.path.join(PWD, "reports", "latest_cards.json")
-        if os.path.exists(latest_cards_p):
-            try:
-                with open(latest_cards_p, "r", encoding="utf-8") as f:
-                    cards = json.load(f)
-                for item in cards[:5]:
-                    holdings.append((item["code"], 1.0))
-            except Exception:
-                pass
-        if not holdings:
-            holdings = [("2330", 0.4), ("2454", 0.3), ("6415", 0.3)]
-
-    tot_w = sum(w for _, w in holdings)
-    # 2026-09-29 修復(debug-deep8): 全零權重(如 risk "2330:0,2454:0") → ZeroDivisionError
-    if tot_w <= 0:
-        print("[FAIL] 持倉權重總和為 0, 無法正規化 — 請給至少一檔正權重")
-        return
-    norm_holdings = [(c, w / tot_w) for c, w in holdings]
-
-    print("=" * 75)
-    print("  [機構級多資產投資組合風險拆解與宏觀對沖審計 (Barra 5-Factor)]")
-    print(f"  總資產規模: ${capital:,.0f} TWD ｜ 標的數量: {len(norm_holdings)} 檔")
-    print("=" * 75)
-
-    asset_models = []
-    portfolio_beta = 0.0
-    for code, weight in norm_holdings:
-        try:
-            eng = UnifiedAssetEngine(code)
-            card = eng.analyze()
-            from core.data_provider import UnifiedDataProvider
-            kline = UnifiedDataProvider.get_kline(code)
-            if kline and kline.closes:
-                closes = kline.closes
-                volumes = kline.volumes
-                n = len(closes)
-                mom = ((closes[-1] - closes[-20]) / closes[-20] * 100.0) if n >= 20 else 5.0
-                adv = sum(volumes[-20:]) / 20.0 if n >= 20 else 5_000_000.0
-                if n >= 20:
-                    import statistics, math
-                    rets = [(closes[i] - closes[i-1]) / (closes[i-1] + 1e-9) for i in range(n-20, n)]
-                    vol_ann = (statistics.stdev(rets) * math.sqrt(252) * 100.0) if len(rets) > 1 else 25.0
-                else:
-                    vol_ann = 25.0
-            else:
-                mom, adv, vol_ann = 5.0, 5_000_000.0, 25.0
-
-            # 動態抽取真實財務 ROE
-            from core.data_provider import UnifiedDataProvider
-            fin_info = UnifiedDataProvider.get_financials(code)
-            real_roe = fin_info.roe_pct if (fin_info and fin_info.roe_pct > 0) else 18.0
-
-            exposures = FactorRiskEngine.compute_asset_factor_exposures(
-                beta=1.0,
-                momentum_return_pct=mom,
-                volatility_ann_pct=vol_ann,
-                adv_shares=adv,
-                roe_pct=real_roe
-            )
-            name_val = getattr(card, "stock_name", "") or getattr(card, "symbol", code)
-            asset_models.append({
-                "code": code,
-                "name": name_val,
-                "weight": weight,
-                "price": card.price,
-                "exposures": exposures,
-                "card": card
-            })
-            portfolio_beta += weight * 1.0
-        except Exception as e:
-            print(f"  [WARN] 標的 {code} 載入異常: {e}")
-
-    # 1. 族群集中度檢驗
-    allowed, blocked, sector_stats = enforce_twse_sector_limit([a["code"] for a in asset_models], max_per_sector=2)
-    print("【1. 產業族群集中度審計 (Sector Concentration Guard)】:")
-    for sec, cnt in sector_stats.items():
-        warn = " ([注意] 超限已觸發熔斷)" if cnt > 2 else " (常態合格)"
-        print(f"  • {sec:<14}: {cnt} 檔{warn}")
-    if blocked:
-        print(f"  [警報] 集中度超限警示: 建議剔除或降權過度集中標的: {[b['code'] for b in blocked]}")
-    print("-" * 75)
-
-    # 2. Barra 5-Factor 風險方差拆解
-    decomp = FactorRiskEngine.decompose_portfolio_risk(asset_models)
-    print("【2. Barra 5-Factor 投資組合風險拆解 (Portfolio Variance Decomposition)】:")
-    # 2026-10-12 (U2 配套): 無效權重時 decompose_portfolio_risk 改為誠實拒答
-    #   （數值欄位為 None）—— 此處 f-string 需 None-safe，否則 :.2f 會 TypeError。
-    ann_vol = decomp.get('total_portfolio_vol_ann_pct', decomp.get('portfolio_volatility_annual', 0.0)) or 0.0
-    daily_vol = decomp.get('total_portfolio_vol_daily_pct', decomp.get('portfolio_volatility_daily', 0.0)) or 0.0
-    f_risk = decomp.get('factor_risk_pct', 0.0) or 0.0
-    s_risk = decomp.get('specific_risk_pct', 0.0) or 0.0
-    if decomp.get('data_ok') is False:
-        print(f"  [WARN] 風險拆解未成立: {decomp.get('error') or decomp.get('summary')}")
-    print(f"  • 年化總波動率 (Total Risk): {ann_vol:.2f}% (日化 {daily_vol:.2f}%)")
-    print(f"  • 結構性因子風險佔比: {f_risk:.1f}% ｜ 個股特異 Alpha 風險佔比: {s_risk:.1f}%")
-    print("  • 投資組合風格因子淨曝險 (Net Portfolio Exposures):")
-    for f_name, exp_val in decomp.get("portfolio_factor_exposures", {}).items():
-        bias = "高曝險" if exp_val > 0.5 else ("負曝險" if exp_val < -0.5 else "中性")
-        print(f"      ↳ {f_name:<12}: {exp_val:+.2f} ({bias})")
-    print("-" * 75)
-
-    # 3. 台指期宏觀避險口數精算
-    # 2026-09-29 修復(debug-deep8): ^TWII 抓取例外會讓指令在段落3中途 traceback —
-    #   包住改走 23000.0 保守預設(避險口數仍可輸出)。
+    named = getattr(args, "portfolio", None)
+    positional = getattr(args, "portfolio_pos", None)
+    machine = getattr(args, "json", False)
     try:
-        twii_kline = UnifiedDataProvider.get_kline('^TWII')
-        txf_price = twii_kline.closes[-1] if (twii_kline and twii_kline.closes) else 23000.0
-    except Exception as _twii_e:
-        print(f"  [WARN] ^TWII 抓取失敗({_twii_e}), 以預設 23000.0 估算避險口數")
-        txf_price = 23000.0
-    hedge_capital = capital * portfolio_beta
-    mtx_pt = txf_price * 50.0   # 小台單口名義價值 (50元/點)
-    micro_pt = txf_price * 10.0 # 微台單口名義價值 (10元/點)
-    mtx_cnt = max(1, round(hedge_capital / mtx_pt)) if hedge_capital > 0 else 0
-    micro_cnt = max(1, round(hedge_capital / micro_pt)) if hedge_capital > 0 else 0
-    print(f"【3. 台指期貨宏觀避險配置指引 (Taifex Macro Hedge ｜ 指數基準: {txf_price:,.1f}點)】:")
-    print(f"  • 組合加權系統性 Beta: {portfolio_beta:.2f} ｜ 系統性市場曝險總額: ${hedge_capital:,.0f} TWD")
-    print(f"  • 宏觀避險合約建議 (空方對沖):")
-    print(f"      ↳ 小台指 (MTX, 50元/點): 建議放空 {mtx_cnt} 口 (對沖價值 ${mtx_cnt * mtx_pt:,.0f} TWD)")
-    print(f"      ↳ 微台指 (Micro, 10元/點): 建議放空 {micro_cnt} 口 (精確覆蓋 ${micro_cnt * micro_pt:,.0f} TWD)")
-    print("=" * 75)
+        if named and positional:
+            raise ValueError("DUPLICATE_PORTFOLIO")
+        data = review(
+            named or positional, capital=getattr(args, "capital", 1_000_000.),
+            source=getattr(args, "source", "local"), days=getattr(args, "days", 60),
+            as_of=getattr(args, "as_of", None), prices_dir=getattr(args, "prices_dir", None),
+        )
+        print(json.dumps(data, ensure_ascii=False, allow_nan=False) if machine else describe(data))
+    except (ValueError, OSError, ArithmeticError) as exc:
+        reason = str(exc)
+        usage = reason.startswith(("INVALID_WEIGHT", "WEIGHTS_", "MIXED_PORTFOLIO", "PORTFOLIO_REQUIRED",
+                                   "INVALID_CAPITAL", "INVALID_WINDOW", "INVALID_OR_DUPLICATE_ASSET",
+                                   "DUPLICATE_PORTFOLIO", "INVALID_PRICE_SOURCE", "INVALID_AS_OF_DATE"))
+        status = "INVALID_INPUT" if usage else "DATA_UNAVAILABLE"
+        if machine:
+            print(json.dumps({"status": status, "error": reason}, ensure_ascii=False))
+        else:
+            print(f"[{status}] {reason}", file=sys.stderr)
+            print("離線範例  quantos risk 2330:0.3,2603:0.3 --source demo", file=sys.stderr)
+            if not usage:
+                print("請核對每檔持倉和 TAIEX 的共同交易日與收盤價。未輸出風險數字或避險口數。", file=sys.stderr)
+        raise SystemExit(2 if usage else 1) from exc
+
 
 def cmd_audit_performance(args):
     """Read the ledger without making market requests unless explicitly settling."""

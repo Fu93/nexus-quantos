@@ -89,6 +89,22 @@ Copy `.env.example` to `.env`. Key runtime controls:
 
 ## 5. Scheduled paper account and backups
 
+### Review a portfolio without placing orders
+
+```bash
+quantos risk 2330:0.3,2603:0.3 --source demo
+quantos risk --portfolio 2330,2603 --source demo --days 60 --as-of 2026-12-18 --json
+quantos risk 2330,2603 --prices-dir ./price_cache --capital 500000
+```
+
+The first example holds 30% in each stock and 40% in cash. Bare codes share the budget equally. Use positive decimal fractions or percentages, with a total up to 100%. Duplicate names, mixed formats, negative weights and an empty list are invalid. The default NT$1 million is a scenario amount. No account lookup or trading authorization is involved.
+
+- Local input is the default. Provide one CSV per code and `TAIEX.csv` or `^TWII.csv`. Columns are `date` in YYYY-MM-DD form and `close` in TWD or index points. Optional `volume` is in shares. Use strictly increasing dates. A zero-volume stock row is skipped. Without a directory argument the command checks the project price cache first, then the local price provider only when no requested CSV exists. A partial panel cannot borrow another source.
+- The panel ends at the earliest final observation across all series. A specified `--as-of` must itself be a settled trading session with every close available. Sixty daily returns require 61 consecutive common closes. The analysis exposes each source's last date. Current industry labels include a snapshot date and do not affect the measurements. Dated requests suppress later classifications.
+- The historical path resets weights daily. Cash earns zero. Dividends, corporate-action adjustments, taxes and trading costs are excluded. Price discontinuities can distort the estimates. The five-factor illustration requires measured volatility, beta, 20-session momentum and average volume, and a prior publication month for ROE. Its fixed factor covariance and single-index residuals are assumptions.
+- Contract alternatives use the TAIEX spot close as a proxy and round down to avoid exceeding positive measured beta exposure. Consider one alternative at a time. The scenarios exclude basis, fees, tax, margin and financing.
+- `--json` includes every return interval. A missing measurement has a reason or a null value. Exit code 2 signals invalid input. Exit code 1 means the requested review could not be produced.
+
 ### Restore a simulated rebalance account
 
 The Omni rebalance cycle uses `data/paper_omni_ledger.json` for settled balances and holdings. The interactive terminal and the strategy ledger below each have their own account. Do not exchange their files.
