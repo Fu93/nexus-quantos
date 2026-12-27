@@ -6,15 +6,14 @@ Tests all newly connected data pipelines and prints actual empirical outputs.
 import sys
 import os
 import json
-from typing import Any
 
 # Ensure project root is in sys.path
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-# Ensure proper encoding and unbuffered output
-sys.stdout.reconfigure(encoding='utf-8', line_buffering=True)
+if __name__ == "__main__" and hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 
 def print_section(title: str):
     print("\n" + "=" * 65)
@@ -65,38 +64,34 @@ def test_revenue():
         print("  DATA_UNAVAILABLE  月營收歷史不足以評分")
         return
     print(f"  * 最新單月營收: {analysis.revenue:,} 百萬元")
-    print(f"  * 年增率 (YoY): {analysis.yoy_pct:+.2f}% | 月增率 (MoM): {analysis.mom_pct:+.2f}%")
+    print(f"  年增率 {_observation(analysis.yoy_pct, '+.2f', '%')}  月增率 {_observation(analysis.mom_pct, '+.2f', '%')}")
     print(f"  * 評級結果: {analysis.rating} (量化總分: {analysis.score:.1f})")
-    print(f"  * PEAD 盈餘宣告後漂移狀態: {analysis.pead_status}")
-    print(f"  * 診斷評論: {analysis.comment}")
+    if analysis.pead_status:
+        print(f"  盈餘宣告後漂移 {analysis.pead_status}")
+    if analysis.comment:
+        print(f"  {analysis.comment}")
 
 def test_pit_financials():
     from core.pit_engine import PITFinancialService
-    print_section("3. PIT VALUATION & FINANCIAL RIVER (institutional.db daily_quotes)")
-    
-    profile = PITFinancialService.get_pit_valuation_profile("2330")
-    print(f"台積電 (2330) Point-in-Time 嚴格無前視偏差估值報告:")
-    print(f"  * 基準日期 (As-Of Date): {profile.get('as_of_date')}")
-    print(f"  * 當日/基準日股價: {profile.get('current_price')} 元")
-    
-    latest_q = profile.get('latest_pit_quarter') or {}
-    print(f"  * 最新 PIT 季度財報: {latest_q.get('quarter_str')} (法定申報死線: {latest_q.get('filing_deadline')})")
-    print(f"    - 單季 EPS: {latest_q.get('eps')} 元 | 年化 EPS: {latest_q.get('eps_annualized')} 元")
-    
-    latest_rev = profile.get('latest_pit_revenue') or {}
-    print(f"  * 最新 PIT 月營收: {latest_rev.get('year_month')} (法定申報死線: {latest_rev.get('filing_deadline')})")
     from main import _observation
-    print(f"    - 單月營收: {_observation(latest_rev.get('revenue_million'), ',.2f', ' 百萬元')} | YoY: {_observation(latest_rev.get('yoy_pct'), '+.2f', '%')}")
-    
-    val = profile.get('valuation') or {}
-    print(f"  * 內在合理價值估算 (Fair Value Appraisal):")
-    print(f"    - 基準合理價 (Base): {val.get('fair_base')} 元")
-    print(f"    - 悲觀防守價 (Bear): {val.get('fair_bear')} 元")
-    print(f"    - 樂觀目標價 (Bull): {val.get('fair_bull')} 元")
-    print(f"    - 安全邊際 (Margin of Safety): {val.get('margin_of_safety_pct')}%")
-    print(f"    - 估值模型可靠度: {val.get('reliability_label')} (分數: {val.get('reliability_score')})")
-    print(f"    - 估值模型類別: {val.get('valuation_type')}")
-    print(f"  * PIT 審計合規性: {profile.get('pit_compliance', {}).get('audit_note')}")
+
+    print_section("3. DATED EARNINGS AND VALUATION")
+    profile = PITFinancialService.get_pit_valuation_profile("2330")
+    quarter = profile.get("latest_pit_quarter") or {}
+    month = profile.get("latest_pit_revenue") or {}
+    valuation = profile.get("valuation") or {}
+    print(f"台積電 2330  基準日 {profile['as_of_date']}  {profile['status']}")
+    print(f"  收盤日 {profile.get('price_date') or '—'}  收盤 {_observation(profile.get('current_price'))} 元")
+    print(f"  財報 {quarter.get('quarter_str') or '—'}  申報期限 {quarter.get('filing_deadline') or '—'}")
+    print(f"  累計 EPS {_observation(quarter.get('eps_ytd'))} 元"
+          f"  單季 EPS {_observation(quarter.get('eps_quarter'))} 元"
+          f"  年化 EPS {_observation(quarter.get('eps_annualized'))} 元")
+    print(f"  月營收 {month.get('year_month') or '—'}  {_observation(month.get('revenue_million'), ',.2f', ' 百萬元')}"
+          f"  年增率 {_observation(month.get('yoy_pct'), '+.2f', '%')}")
+    print(f"  固定本益比估算區間 {_observation(valuation.get('fair_bear'))} 至"
+          f" {_observation(valuation.get('fair_bull'))} 元")
+    print("  " + profile["pit_compliance"]["audit_note"])
+
 
 def test_arbitrage_bands():
     from api.services.terminal_arbitrage_service import TerminalArbitrageService
@@ -131,56 +126,66 @@ def test_cross_market():
     print(f"  * 判斷邏輯: {sig.get('rationale')}")
 
 def test_market_breadth():
-    from core.market_breadth_engine import get_mega_cap_contribution, get_latest_market_breadth
-    print_section("6. MARKET BREADTH & MEGA-CAP CONTRIBUTION (DataProvider Series)")
-    
-    contrib = get_mega_cap_contribution(top_n=5)
-    print("前大權值股動能貢獻評估 (Top 5 Mega Caps):")
-    print(f"  * 台積電 (2330) 漲跌幅: {contrib.get('tsmc_chg'):+0.2f}%")
-    print(f"  * 權值股平均漲跌幅: {contrib.get('avg_mega_chg'):+0.2f}%")
-    print("  * 各權值股細部變動:")
-    for sym, chg in contrib.get("detail", {}).items():
-        print(f"    - {sym}: {chg:+0.2f}%")
+    from core.market_breadth_engine import get_latest_market_breadth
+    from main import _observation
 
-    latest_b = get_latest_market_breadth()
-    if latest_b:
-        print("\n最新市場寬度快照 (Market Breadth Snapshot):")
-        print(f"  * 日期: {latest_b.get('date')}")
-        print(f"  * 上漲家數: {latest_b.get('total_advance')} | 下跌家數: {latest_b.get('total_decline')}")
-        print(f"  * 漲跌比 ADR: {latest_b.get('adr_pct')}% | 漲停家數: {latest_b.get('limit_up_count')} | 跌停家數: {latest_b.get('limit_down_count')}")
-        print(f"  * 市場體制: {latest_b.get('breadth_regime')} (風險乘數: {latest_b.get('risk_multiplier')})")
-        print(f"  * 是否掩護出貨 (TSMC Camouflage): {latest_b.get('is_tsmc_camouflage')}")
+    print_section("6. MARKET BREADTH")
+    latest = get_latest_market_breadth()
+    if not latest:
+        print("DATA_UNAVAILABLE  缺少核對過的兩市場報表。")
+        return False
+    print(f"{latest['date']} 上漲 {latest['total_advance']:,} 檔，下跌 {latest['total_decline']:,} 檔，"
+          f"上漲占比 {latest['adr_pct']:.2f}%。")
+    print(f"上市漲停 {latest['limit_up_count']:,} 檔，上市跌停 {latest['limit_down_count']:,} 檔。")
+    print(f"台積電漲跌幅 {_observation(latest.get('tsmc_change_pct'), '+.2f', '%')}")
+    spread = latest.get("is_tsmc_camouflage")
+    print("大型股分歧 " + ("缺少同日比較資料" if spread is None else "達門檻" if spread else "未達門檻"))
+    return True
+
 
 def test_security_financials():
     from core.data_provider import DataProvider
     from api.services.terminal_security_service import TerminalSecurityService
-    print_section("7. SECURITY VALUATION & OFFICIAL FINANCIAL RATIOS (market_data.db BWIBBU_ALL)")
-    
-    for code in ["2330", "2317", "2454", "0050"]:
-        fin = DataProvider.get_financials(code)
+    from main import _observation
+
+    print_section("7. DATED ISSUER MULTIPLES")
+    complete = True
+    for code in ("2330", "2317", "2454", "0050"):
         sec = TerminalSecurityService.get_security_description(code)
-        mc = sec.get('market_cap_twd')
-        so = sec.get('shares_outstanding')
-        so_str = f"{so:,}" if so else "N/A"
-        mc_str = f"{mc/1e8:,.2f}" if mc else "N/A"
-        lo = sec.get('52w_low')
-        hi = sec.get('52w_high')
-        print(f"個股 {code} - {sec.get('name', '')} ({sec.get('sector', '')}):")
-        print(f"  * 本益比 (PE): {fin.pe_ratio} 倍 | 股價淨值比 (PB): {fin.pb_ratio} 倍")
-        print(f"  * 每股淨值 (BPS): {fin.book_value_per_share} 元 | 殖利率: {fin.dividend_yield_pct}%")
-        print(f"  * 最新市價: {sec.get('current_price')} 元 | 52週區間: {lo} ~ {hi} 元")
-        print(f"  * 總發行股數: {so_str} 股 | 估算總市值: {mc_str} 億新台幣")
+        day = sec.get("price_date")
+        print(f"{code} {sec.get('name', '')}  {day or '—'}  收盤 {_observation(sec.get('current_price'), ',.2f', ' 元')}")
+        if sec.get("kind") == "ETF" or code == "0050":
+            print("個股財務比率不適用於 ETF。")
+            continue
+        fin = DataProvider.get_financials(code, as_of_date=day)
+        if not fin.multiples_date:
+            print("DATA_UNAVAILABLE  缺少估值日報。")
+            complete = False
+        else:
+            print(f"估值日 {fin.multiples_date}  本益比 {_observation(fin.pe_ratio)} 倍"
+                  f"  股價淨值比 {_observation(fin.pb_ratio)} 倍"
+                  f"  殖利率 {_observation(fin.dividend_yield_pct, '.2f', '%')}")
+        print(f"年化 EPS {fin.eps_quarter or '—'}  {_observation(fin.annualized_eps)} 元"
+              f"  ROE {fin.roe_month or '—'}  {_observation(fin.roe_pct, '.2f', '%')}")
+    return complete
+
 
 def main():
-    print("STARTING LIVE DATA SOURCE VERIFICATION RUN...")
-    test_mops()
+    from core.data_router import _offline
+    print("開始核對公開資料")
+    online = not _offline()
+    if online:
+        test_mops()
+    else:
+        print("離線模式略過公告與跨市場連線。")
     test_revenue()
     test_pit_financials()
     test_arbitrage_bands()
-    test_cross_market()
+    if online:
+        test_cross_market()
     test_market_breadth()
     test_security_financials()
-    print("\nALL VERIFICATION TESTS COMPLETED SUCCESSFULLY!")
+    print("\n核對結束。請逐項檢查資料日期與 DATA_UNAVAILABLE 標記。")
 
 if __name__ == "__main__":
     main()

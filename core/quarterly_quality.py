@@ -67,6 +67,20 @@ def cache_rows(records, *, fscore=False):
     return [(k, values[k]) for k in sorted(values.keys() - disputed)]
 
 
+def filed_rows(records, as_of, *, fscore=False):
+    """Return filing month, fiscal quarter and observed value in publication order."""
+    from core.pit_engine import PointInTimeCalendar
+
+    rows = []
+    for month, value in cache_rows(records, fscore=fscore):
+        year, number = map(int, month.split("-"))
+        season = {3: 4, 5: 1, 8: 2, 11: 3}[number]
+        year -= int(season == 4)
+        if PointInTimeCalendar.get_quarterly_deadline(year, season) <= as_of:
+            rows.append((month, (year, season), value))
+    return rows
+
+
 def from_finmind(fin, bal, cf=(), *, code=None):
     """Map one issuer's quarterly earnings, point balances and cumulative OCF.
 

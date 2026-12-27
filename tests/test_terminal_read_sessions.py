@@ -128,13 +128,13 @@ def test_optional_valuation_releases_on_success_or_missing_table(observed_market
     path, opened = observed_market
     if available:
         with db_helper.db_session(path) as db:
-            db.execute("CREATE TABLE market(code TEXT, pe REAL, pb REAL, yield REAL, inst_total REAL)")
-            db.execute("INSERT INTO market VALUES ('TEST', 11, 2, 3, 7)")
+            db.execute("CREATE TABLE market(code TEXT, pe REAL, pb REAL, yield REAL, inst_total REAL, snapshot_date TEXT)")
+            db.execute("INSERT INTO market VALUES ('2330', 11, 2, 3, 7, '2026-02-02')")
         opened.clear()
     if reader == "consensus":
-        metrics = consensus.AnalystConsensusEngine()._fetch_market_metrics("TEST")
+        metrics = consensus.AnalystConsensusEngine()._fetch_market_metrics("2330")
         assert metrics["pe"] == (11 if available else None)
     else:
-        report = data_provider.UnifiedDataProvider.get_financials("TEST")
-        assert report.pe_ratio == (11 if available else 0)
+        report = data_provider.UnifiedDataProvider.get_financials("2330")
+        assert report.pe_ratio == (11 if available else None)
     assert_released(opened)

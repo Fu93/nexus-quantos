@@ -141,6 +141,12 @@ The original `institutional_demo.db` mixes shares for TWSE and lots for TPEx. Th
 
 The sector view still covers 1,940 of 1,990 classified members in 34 industries. With both boards in shares, semiconductors account for 37.46% of estimated turnover on this snapshot. For example, 3105 has 71,719,777 shares at a closing price of NT$575. Closing price times volume is an estimate. See `tests/test_demo_workspace.py` and `tests/test_terminal_playwright.py`.
 
+### Issuer and market summaries
+
+- `DataProvider.get_financials(code, as_of_date=...)` and the terminal use the filing day, including its calendar date, for quarterly quality. This is a proxy. Late filings and restatements need their own publication history. Never substitute zero ROE, a default quality score or a later valuation when data is unavailable. Treat a missing number as `None` in Python and `null` in JSON. Preserve real zero growth and zero cash yields.
+- The quoted dividend yield belongs to the dated market report. A full-year dividend divided by mean closing price is a separate measure. Both require their own matching period. Accumulated revenue growth requires January through the named month in both years.
+- The joint macro summary requires market breadth and derivatives on one closed session. A partial result must identify the available source. See `tests/test_data_provider_financials.py`.
+
 ### Closing prices, volumes and the index
 
 - [Market breadth](OPERATIONS.md#reconcile-market-breadth) requires matched reports for the specified closed session. Preserve one-sided sessions. Exclude flat and incomparable observations from both sides of the ratio. Verify each board independently and store the large-cap comparison with the original observation. A missing comparison stays unknown. A stored aggregate, regime or multiplier that disagrees with the counts is unusable. See `tests/test_market_breadth_contract.py`.

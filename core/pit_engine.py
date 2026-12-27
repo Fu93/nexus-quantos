@@ -162,7 +162,9 @@ class PITFinancialService:
         cls,
         code: str,
         as_of_date: Optional[str] = None,
-        quarters: int = 8
+        quarters: int = 8,
+        *,
+        data_dir: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Quarter-end reports, newest first, using the filing calendar proxy.
 
@@ -173,7 +175,8 @@ class PITFinancialService:
         if quarters <= 0:
             return []
         clean = str(code).strip().upper().removesuffix(".TWO").removesuffix(".TW")
-        folder = Path(BASE_DIR) / "data"
+        folder = Path(data_dir) if data_dir is not None else Path(BASE_DIR) / "data"
+        database = folder / "institutional.db" if data_dir is not None else DB_PATH
         as_of = report_date(folder, as_of_date)
         reports = {}
 
@@ -216,9 +219,9 @@ class PITFinancialService:
                 logger.warning("Cannot read annualized EPS cache: %s", exc)
 
         # Current statement rows supersede the overlapping legacy estimates.
-        if os.path.isfile(DB_PATH):
+        if os.path.isfile(database):
             try:
-                with db_session(DB_PATH, readonly=True) as con:
+                with db_session(database, readonly=True) as con:
                     rows = con.execute(
                         "SELECT year, season, eps, eps_annualized, op_income, pre_tax_income "
                         "FROM eps_quarterly WHERE code = ? AND year <= ? "

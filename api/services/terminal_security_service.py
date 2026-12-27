@@ -10,13 +10,10 @@ T-Terminal 個股描述、結構性因子與結構防守停損服務 (Terminal S
 - 大量換手 K 棒之結構支撐錨點防守停損線計算 (VolumeCostAnchorEngine)
 """
 import logging
-import json
 import math
 from datetime import date, timedelta
-from pathlib import Path
-import sqlite3
 
-from core.db_helper import db_session
+from core.data_provider import dated_multiples, dated_quality
 from core.paths import DATA_DIR
 from typing import Dict, Any, Tuple, Optional
 
@@ -33,46 +30,13 @@ def _num(value, *, positive=False):
     return value if math.isfinite(value) and (not positive or value > 0) else None
 
 
-def _dated_multiples(code):
-    path = Path(DATA_DIR) / "market_data.db"
-    if not path.is_file():
-        return {}
-    try:
-        with db_session(str(path), readonly=True) as db:
-            row = db.execute("SELECT snapshot_date, pe, pb, yield FROM market WHERE code=? "
-                             "ORDER BY snapshot_date DESC LIMIT 1", (code,)).fetchone()
-        if row and row[0]:
-            return {"date": date.fromisoformat(row[0]).isoformat(),
-                    "pe": _num(row[1], positive=True), "pb": _num(row[2], positive=True), "yield": _num(row[3])}
-    except (sqlite3.Error, ValueError, TypeError, OSError) as exc:
-        logger.warning("SECURITY_MULTIPLES_UNAVAILABLE code=%s reason=%s", code, exc)
-    return {}
+def _dated_multiples(code, cutoff=None):
+    from core.revenue_history import report_date
+    return dated_multiples(DATA_DIR, code, min(cutoff or "9999-12-31", report_date(DATA_DIR)))
 
 
 def _dated_roe(code, cutoff):
-    path = Path(DATA_DIR) / "roe_monthly.json"
-    if not path.is_file() or not cutoff:
-        return None, None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        values = data.get(code) if isinstance(data, dict) else None
-        reports = {}
-        for item in values if isinstance(values, list) else ():
-            if not isinstance(item, list) or len(item) != 2 or not isinstance(item[0], str):
-                continue
-            month, value = item[0], _num(item[1])
-            try:
-                date.fromisoformat(month + "-01")
-            except ValueError:
-                continue
-            if value is not None and month <= cutoff[:7]:
-                reports[month] = value
-        if reports:
-            month = max(reports)
-            return month, reports[month]
-    except (OSError, ValueError) as exc:
-        logger.warning("SECURITY_ROE_UNAVAILABLE code=%s reason=%s", code, exc)
-    return None, None
+    return dated_quality(DATA_DIR, code, cutoff)
 
 
 def _close_window(series):
@@ -112,13 +76,20 @@ class TerminalSecurityService:
         high, low = max(prices, default=None), min(prices, default=None)
         percentile = round(100 * (close - low) / (high - low), 1) if prices and high > low else None
 
-        tdcc = get_stock_tdcc_profile(clean) or {}
+        tdcc = (get_stock_tdcc_profile(clean, as_of_date=close_date) or {}) if close_date else {}
+        if tdcc:
+            try:
+                custody_day = date.fromisoformat(tdcc["date"]).isoformat()
+                if custody_day != tdcc["date"] or custody_day > close_date:
+                    tdcc = {}
+            except (TypeError, ValueError, KeyError):
+                tdcc = {}
         lots = _num(tdcc.get("total_shares"), positive=True)
         recorded = tdcc.get("custody_shares")
         shares = recorded if type(recorded) is int and recorded > 0 else (round(lots * 1000) if lots else None)
         custody_date = tdcc.get("date")
         equity_proxy = shares * close if (shares and close and custody_date and custody_date <= close_date) else None
-        market = _dated_multiples(clean) if not fund else {}
+        market = _dated_multiples(clean, close_date) if close_date and not fund else {}
         reports = PITFinancialService.get_pit_quarterly_eps(clean, close_date, 1) if close_date and not fund else []
         earnings = reports[0] if reports else {}
         roe_month, roe = _dated_roe(clean, close_date) if not fund else (None, None)
@@ -135,7 +106,7 @@ class TerminalSecurityService:
             "custody_value_estimate_twd": equity_proxy,
             "ttm_eps": earnings.get("eps_ttm"), "annualized_eps": earnings.get("eps_annualized"),
             "earnings_period": earnings.get("quarter_str"), "multiples_date": market.get("date"),
-            "pe_ratio": market.get("pe"), "pb_ratio": market.get("pb"), "dividend_yield_pct": market.get("yield"),
+            "pe_ratio": market.get("pe"), "pb_ratio": market.get("pb"), "dividend_yield_pct": market.get("yield_pct"),
             "roe_month": roe_month, "roe_pct": roe,
             "whale_holding_ratio": _num(tdcc.get("large_1000_ratio")),
             "retail_holding_ratio": _num(tdcc.get("retail_10_ratio")),

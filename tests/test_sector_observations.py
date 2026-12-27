@@ -159,11 +159,11 @@ def test_description_distinguishes_custody_annualized_and_fiscal_eps(industry, m
     import core.tdcc_shareholder_engine as custody
     from core.pit_engine import PITFinancialService
 
-    write(industry / "roe_monthly.json", {"2330": [None, ["not-month", 50], ["2026-02", 0], ["2026-03", 20]]})
+    write(industry / "roe_monthly.json", {"2330": [None, ["not-month", 50], ["2025-11", 0], ["2026-02", 75], ["2026-03", 20]]})
     monkeypatch.setattr(DataProvider, "get_cached_close_series", lambda code, days: (
         ["2024-02-01", "2026-01-30", "2026-02-02"], [500, 200, 150],
     ))
-    monkeypatch.setattr(custody, "get_stock_tdcc_profile", lambda code: {
+    monkeypatch.setattr(custody, "get_stock_tdcc_profile", lambda code, *, as_of_date: {
         "date": "2026-01-30", "total_shares": 100_000_001, "total_shareholders": 1234, "large_1000_ratio": 12,
     })
     monkeypatch.setattr(PITFinancialService, "get_pit_quarterly_eps", lambda code, day, n: [
@@ -178,10 +178,15 @@ def test_description_distinguishes_custody_annualized_and_fiscal_eps(industry, m
     assert report["shares_outstanding"] is report["capital_stock_twd"] is None
     assert report["market_cap_twd"] is report["market_cap_usd"] is None
     assert report["ttm_eps"] is None and report["annualized_eps"] == 13
-    assert report["roe_pct"] == report["dividend_yield_pct"] == 0 and report["roe_month"] == "2026-02"
+    assert report["roe_pct"] == report["dividend_yield_pct"] == 0 and report["roe_month"] == "2025-11"
     assert report["pe_ratio"] == 22.34 and report["multiples_date"] == "2026-02-01"
-    monkeypatch.setattr(custody, "get_stock_tdcc_profile", lambda code: {"date": "2026-02-03", "total_shares": 99})
-    assert call("2330")["custody_value_estimate_twd"] is None
+    monkeypatch.setattr(custody, "get_stock_tdcc_profile", lambda code, *, as_of_date: {"date": "2026-02-03", "total_shares": 99})
+    future = call("2330")
+    assert future["custody_value_estimate_twd"] is future["tdcc_date"] is future["tdcc_shares"] is None
+    with db_session(str(industry / "market_data.db")) as db:
+        db.execute("UPDATE market SET snapshot_date='2026-02-03'")
+    future = call("2330")
+    assert future["multiples_date"] is future["pe_ratio"] is future["dividend_yield_pct"] is None
     fund = call("0050")
     assert fund["sector"] == "ETF"
     assert fund["annualized_eps"] is fund["pe_ratio"] is fund["roe_pct"] is None

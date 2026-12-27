@@ -27,6 +27,7 @@ import sqlite3
 import time
 import threading
 from datetime import date
+from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 from dataclasses import dataclass, field
 
@@ -116,21 +117,109 @@ class StockChipSummary:
 
 @dataclass
 class StockFinancialSummary:
-    """台股全維度基本面財務摘要"""
+    """Dated issuer observations. A missing measure is distinct from a reported zero."""
     code: str
-    latest_rev_ym: str = ""              # 最新營收年月 (e.g. "2026-07")
-    rev_mom_pct: float = 0.0             # 月增率 %
-    rev_yoy_pct: float = 0.0             # 年增率 %
-    rev_acc_yoy_pct: float = 0.0         # 累計營收年增率 %
-    annualized_eps: float = 0.0          # 去虛胖常態年化 EPS (元)
-    eps_quarter: str = ""                # EPS 歸屬季別 (e.g. "2026Q2")
-    roe_pct: float = 0.0                 # 季度 ROE %
-    cash_dividend: float = 0.0           # 最新年度每股現金股利 (元)
-    dividend_yield_pct: float = 0.0      # 現金殖利率 %
-    pe_ratio: float = 0.0                # 官方本益比 (PE)
-    pb_ratio: float = 0.0                # 官方股價淨值比 (PB)
-    book_value_per_share: float = 0.0    # 每股淨值 (元)
-    f_score: int = 5                     # Piotroski F-Score (0~9)
+    latest_rev_ym: Optional[str] = None
+    rev_mom_pct: Optional[float] = None
+    rev_yoy_pct: Optional[float] = None
+    rev_acc_yoy_pct: Optional[float] = None
+    annualized_eps: Optional[float] = None
+    eps_quarter: Optional[str] = None
+    roe_pct: Optional[float] = None
+    cash_dividend: Optional[float] = None
+    dividend_yield_pct: Optional[float] = None
+    pe_ratio: Optional[float] = None
+    pb_ratio: Optional[float] = None
+    book_value_per_share: Optional[float] = None
+    f_score: Optional[int] = None
+    as_of: Optional[str] = None
+    roe_month: Optional[str] = None
+    f_score_month: Optional[str] = None
+    cash_dividend_year: Optional[int] = None
+    annual_mean_price_yield_pct: Optional[float] = None
+    multiples_date: Optional[str] = None
+
+
+def dated_multiples(folder, code, cutoff):
+    """Independently dated closing valuation snapshot. Never use a later revision."""
+    from core.market_time import parse_as_of_date
+    from core.revenue_history import finite
+    path = Path(folder) / "market_data.db"
+    if not path.is_file() or not cutoff:
+        return {}
+    try:
+        with db_session(path, readonly=True) as db:
+            columns = {row[1] for row in db.execute("PRAGMA table_info(market)")}
+            if not {"snapshot_date", "pe", "pb", "code"} <= columns:
+                return {}
+            field = "yield" if "yield" in columns else "yield_value" if "yield_value" in columns else "NULL"
+            rows = db.execute(
+                f"SELECT snapshot_date, pe, pb, {field} FROM market WHERE code=? AND snapshot_date<=? "
+                "ORDER BY snapshot_date DESC LIMIT 2", (code, cutoff),
+            ).fetchall()
+        if not rows or (len(rows) > 1 and rows[0][0] == rows[1][0]):
+            return {}
+        day = parse_as_of_date(rows[0][0]).isoformat()
+        pe, pb, dividend_yield = map(finite, rows[0][1:])
+        return dict(date=day, pe=pe if pe and pe > 0 else None, pb=pb if pb and pb > 0 else None,
+                    yield_pct=dividend_yield if dividend_yield is not None and dividend_yield >= 0 else None)
+    except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
+        _log.warning("MARKET_DB_ENRICH_FAILED code=%s reason=%s", code, exc)
+        return {}
+
+
+def _issuer_records(folder, filename, code):
+    path = Path(folder) / filename
+    try:
+        records = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        _log.warning("FINANCIAL_CACHE_UNAVAILABLE file=%s reason=%s", filename, exc)
+        return None
+    return records.get(code) if isinstance(records, dict) else None
+
+
+def dated_quality(folder, code, cutoff, *, fscore=False):
+    """Use the filing deadline, including its day. Caches are keyed by filing month."""
+    from core.quarterly_quality import filed_rows
+    if not cutoff:
+        return None, None
+    name = "piotroski_monthly.json" if fscore else "roe_monthly.json"
+    rows = filed_rows(_issuer_records(folder, name, code), cutoff, fscore=fscore)
+    return (rows[-1][0], rows[-1][2]) if rows else (None, None)
+
+
+def _annual_values(records, cutoff):
+    from core.revenue_history import finite
+    if isinstance(records, dict):
+        records = list(records.items())
+    values, disputed = {}, set()
+    for item in records if isinstance(records, list) else ():
+        if (not isinstance(item, (list, tuple)) or len(item) != 2 or
+                not re.fullmatch(r"[1-9][0-9]{3}", str(item[0]))):
+            continue
+        year, value = int(item[0]), finite(item[1])
+        if year >= int(cutoff[:4]) or value is None or value < 0:
+            continue
+        if year in values and value != values[year]:
+            disputed.add(year)
+        values[year] = value
+    return {y: values[y] for y in values.keys() - disputed}
+
+
+def _ytd_growth(rows):
+    """Require the same complete set of calendar months in both years."""
+    from core.revenue_history import finite
+    year, month = map(int, rows[-1]["ym"].split("-"))
+    amounts = {row["ym"]: row["revenue"] for row in rows}
+    try:
+        now, prior = (sum(amounts[f"{y}-{m:02d}"] for m in range(1, month + 1)) for y in (year, year - 1))
+    except KeyError:
+        return None
+    if prior <= 0 or not math.isfinite(prior):
+        return None
+    return finite(round((now / prior - 1) * 100, 2))
 
 
 class UnifiedDataProvider:
@@ -579,135 +668,45 @@ class UnifiedDataProvider:
         }
 
     @classmethod
-    def get_financials(cls, code: str) -> StockFinancialSummary:
-        """取得全維度基本面財務摘要 (月營收 + 去虛胖EPS + ROE + 殖利率 + F-Score)"""
-        cache_key = f"fin_{code}"
-        now = time.time()
-        if cache_key in cls._memory_cache:
-            res, exp = cls._memory_cache[cache_key]
-            if now < exp:
-                return res
+    def get_financials(cls, code: str, *, as_of_date=None) -> StockFinancialSummary:
+        """Summarise only published issuer data. Keep quoted and annual yields separate."""
+        from core.market_time import parse_as_of_date
+        from core.pit_engine import PITFinancialService
+        from core.revenue_history import local_history, report_date
 
-        fin = StockFinancialSummary(code=code)
+        clean = str(code).strip().upper().removesuffix(".TWO").removesuffix(".TW")
+        cutoff = report_date(DATA_DIR)
+        if as_of_date is not None:
+            cutoff = min(cutoff, parse_as_of_date(as_of_date).isoformat())
+        fin = StockFinancialSummary(code=clean, as_of=cutoff)
+        if not re.fullmatch(r"[1-9][0-9]{3}", clean):
+            return fin
 
-        # 1. 營收
-        rev_data = cls._read_json_safe(os.path.join(DATA_DIR, "revenue_monthly.json"), default={})
-        if code in rev_data and rev_data[code]:
-            item = rev_data[code]
-            if isinstance(item, list) and len(item) > 0:
-                item = item[-1]
-            if isinstance(item, dict):
-                fin.latest_rev_ym = str(item.get("ym", item.get("year_month", "")))
-                fin.rev_mom_pct = float(item.get("mom", item.get("mom_pct", 0.0)))
-                fin.rev_yoy_pct = float(item.get("yoy", item.get("yoy_pct", 0.0)))
-                fin.rev_acc_yoy_pct = float(item.get("acc_yoy", item.get("acc_yoy_pct", 0.0)))
+        rows = local_history(clean, DATA_DIR, as_of=cutoff)
+        if rows:
+            fin.latest_rev_ym = rows[-1]["ym"]
+            fin.rev_mom_pct = rows[-1]["mom"]
+            fin.rev_yoy_pct = rows[-1]["yoy"]
+            fin.rev_acc_yoy_pct = _ytd_growth(rows)
 
-        # 2. 去虛胖常態年化 EPS
-        eps_data = cls._read_json_safe(os.path.join(DATA_DIR, "eps_monthly.json"), default={})
-        if code in eps_data and eps_data[code]:
-            e_item = eps_data[code]
-            if isinstance(e_item, list) and len(e_item) > 0:
-                last_e = e_item[-1]
-                if isinstance(last_e, (list, tuple)) and len(last_e) >= 2:
-                    fin.eps_quarter = str(last_e[0])
-                    fin.annualized_eps = float(last_e[1])
-                elif isinstance(last_e, dict):
-                    fin.eps_quarter = str(last_e.get("quarter", last_e.get("latest_quarter", "")))
-                    fin.annualized_eps = float(last_e.get("annualized_eps", last_e.get("eps", 0.0)))
-            elif isinstance(e_item, dict):
-                fin.annualized_eps = float(e_item.get("annualized_eps", e_item.get("eps", 0.0)))
-                fin.eps_quarter = str(e_item.get("latest_quarter", e_item.get("quarter", "")))
-            elif isinstance(e_item, (int, float)):
-                fin.annualized_eps = float(e_item)
+        eps = PITFinancialService.get_pit_quarterly_eps(clean, cutoff, 1, data_dir=DATA_DIR)
+        if eps:
+            fin.eps_quarter = eps[0]["quarter_str"]
+            fin.annualized_eps = eps[0]["eps_annualized"]
+        fin.roe_month, fin.roe_pct = dated_quality(DATA_DIR, clean, cutoff)
+        fin.f_score_month, fin.f_score = dated_quality(DATA_DIR, clean, cutoff, fscore=True)
 
-        # 3. 季度 ROE
-        roe_data = cls._read_json_safe(os.path.join(DATA_DIR, "roe_monthly.json"), default={})
-        if code in roe_data and roe_data[code]:
-            r_item = roe_data[code]
-            if isinstance(r_item, list) and len(r_item) > 0:
-                last_r = r_item[-1]
-                if isinstance(last_r, (list, tuple)) and len(last_r) >= 2:
-                    fin.roe_pct = float(last_r[1])
-                elif isinstance(last_r, dict):
-                    fin.roe_pct = float(last_r.get("roe", last_r.get("latest_roe", 0.0)))
-                elif isinstance(last_r, (int, float)):
-                    fin.roe_pct = float(last_r)
-            elif isinstance(r_item, dict):
-                fin.roe_pct = float(r_item.get("roe", r_item.get("latest_roe", 0.0)))
-            elif isinstance(r_item, (int, float)):
-                fin.roe_pct = float(r_item)
+        cash = _annual_values(_issuer_records(DATA_DIR, "dividend_monthly.json", clean), cutoff)
+        if cash:
+            year = max(cash)
+            fin.cash_dividend_year, fin.cash_dividend = year, cash[year]
+            yields = _annual_values(_issuer_records(DATA_DIR, "divyield_monthly.json", clean), cutoff)
+            fin.annual_mean_price_yield_pct = yields.get(year)
 
-        # 4. 現金股利與殖利率
-        div_data = cls._read_json_safe(os.path.join(DATA_DIR, "dividend_monthly.json"), default={})
-        if code in div_data and div_data[code]:
-            d_val = div_data[code]
-            if isinstance(d_val, dict) and len(d_val) > 0:
-                latest_yr = max(d_val.keys())
-                fin.cash_dividend = float(d_val[latest_yr])
-            elif isinstance(d_val, list) and len(d_val) > 0:
-                last_d = d_val[-1]
-                if isinstance(last_d, (list, tuple)) and len(last_d) >= 2:
-                    fin.cash_dividend = float(last_d[1])
-                elif isinstance(last_d, (int, float)):
-                    fin.cash_dividend = float(last_d)
-
-        yield_data = cls._read_json_safe(os.path.join(DATA_DIR, "divyield_monthly.json"), default={})
-        if code in yield_data and yield_data[code]:
-            y_val = yield_data[code]
-            if isinstance(y_val, dict) and len(y_val) > 0:
-                latest_yr = max(y_val.keys())
-                fin.dividend_yield_pct = float(y_val[latest_yr])
-            elif isinstance(y_val, list) and len(y_val) > 0:
-                last_y = y_val[-1]
-                if isinstance(last_y, (list, tuple)) and len(last_y) >= 2:
-                    fin.dividend_yield_pct = float(last_y[1])
-                elif isinstance(last_y, (int, float)):
-                    fin.dividend_yield_pct = float(last_y)
-
-        # 5. Piotroski F-Score
-        pio_data = cls._read_json_safe(os.path.join(DATA_DIR, "piotroski_monthly.json"), default={})
-        if code in pio_data and pio_data[code]:
-            p_item = pio_data[code]
-            if isinstance(p_item, list) and len(p_item) > 0:
-                last_p = p_item[-1]
-                if isinstance(last_p, (list, tuple)) and len(last_p) >= 2:
-                    fin.f_score = int(last_p[1])
-                elif isinstance(last_p, dict):
-                    fin.f_score = int(last_p.get("f_score", 5))
-                elif isinstance(last_p, (int, float)):
-                    fin.f_score = int(last_p)
-            elif isinstance(p_item, dict):
-                fin.f_score = int(p_item.get("f_score", 5))
-            elif isinstance(p_item, (int, float)):
-                fin.f_score = int(p_item)
-
-        # 6. 本地 SQLite data/market_data.db table market (BWIBBU_ALL / TPEx PE) 補強
-        market_db = os.path.join(DATA_DIR, "market_data.db")
-        if os.path.exists(market_db):
-            try:
-                from core.db_helper import db_session
-                clean_c = str(code).replace(".TWO", "").replace(".TW", "").strip()
-                with db_session(market_db, readonly=True) as con:
-                    row = con.execute(
-                        "SELECT pe, yield, pb FROM market WHERE code = ? LIMIT 1", (clean_c,)
-                    ).fetchone()
-                if row:
-                    pe_val, y_val, pb_val = row
-                    if pe_val is not None and float(pe_val) > 0:
-                        fin.pe_ratio = round(float(pe_val), 2)
-                    if y_val is not None and float(y_val) > 0 and fin.dividend_yield_pct <= 0:
-                        fin.dividend_yield_pct = round(float(y_val), 2)
-                    if pb_val is not None and float(pb_val) > 0:
-                        fin.pb_ratio = round(float(pb_val), 2)
-            except Exception as e:
-                # 2026-10-18 (靜默失敗可觀測化): PE/PB 補強失敗仍回其他來源的基本面，
-                #   但必須留下原因，避免「估值欄位缺漏」被誤認為「該股本益比不適用」。
-                _log.warning(
-                    "get_financials MARKET_DB_ENRICH_FAILED code=%s db=%s error=%s: %s",
-                    code, market_db, type(e).__name__, e
-                )
-
-        cls._memory_cache[cache_key] = (fin, now + 120.0)
+        market = dated_multiples(DATA_DIR, clean, cutoff)
+        fin.pe_ratio, fin.pb_ratio = market.get("pe"), market.get("pb")
+        fin.multiples_date = market.get("date")
+        fin.dividend_yield_pct = market.get("yield_pct")
         return fin
 
     @classmethod
@@ -789,53 +788,37 @@ class UnifiedDataProvider:
         })
 
     @classmethod
-    def get_macro_summary(cls) -> Dict[str, Any]:
-        """取得全市場內部騰落、期交所未平倉與宏觀避險指標"""
-        cache_key = "macro_summary"
-        now = time.time()
-        if cache_key in cls._memory_cache:
-            res, exp = cls._memory_cache[cache_key]
-            if now < exp:
-                return res
+    def get_macro_summary(cls, *, as_of_date=None) -> Dict[str, Any]:
+        """A joint observation requires two verified reports from the very same session."""
+        from core.exchange_quotes import quote_day
+        from core.market_time import parse_as_of_date
+        from core.market_breadth_engine import get_latest_market_breadth
+        from core.taifex_macro_engine import get_latest_taifex_macro
+        from core.revenue_history import report_date
 
-        has_real_data = False
-        out = {
-            "adr_pct": 50.0,
-            "breadth_regime": "多空均衡",
-            "taifex_oi": 0,
-            "pc_ratio": 100.0,
-            "macro_risk_mult": 1.0,
-            "is_valid": False
-        }
-
+        cutoff = min(quote_day(), report_date(DATA_DIR))
+        day = parse_as_of_date(as_of_date).isoformat() if as_of_date is not None else cutoff
+        out = dict(date=day, adr_pct=None, breadth_regime=None, taifex_oi=None, pc_ratio=None,
+                   macro_risk_mult=None, card_macro_multiplier=None, breadth_available=False,
+                   taifex_available=False, is_valid=False)
+        db = Path(DATA_DIR) / "institutional.db"
+        if not db.is_file() or day > cutoff:
+            return out
         try:
-            # 2026-09-29 修復(debug-deep9): import 名寫錯(get_market_breadth 不存在, 實為
-            #   get_latest_market_breadth) → 整個寬度引擎對分數等於不存在, adr_pct 恆 50。
-            from core.market_breadth_engine import get_latest_market_breadth
-            b = get_latest_market_breadth()
-            if b:
-                out["adr_pct"] = float(b.get("adr_pct", 50.0))
-                out["breadth_regime"] = str(b.get("breadth_regime", "多空均衡"))
-                has_real_data = True
-        except Exception as e:
-            _log.warning("[data_provider] market_breadth 讀取失敗: %s", e)
-
+            b = get_latest_market_breadth(db_path=str(db), target_date=day)
+            if b and b["date"] == day:
+                out.update(adr_pct=b["adr_pct"], breadth_regime=b["breadth_regime"], breadth_available=True)
+        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as exc:
+            _log.warning("MARKET_BREADTH_UNAVAILABLE day=%s reason=%s", day, exc)
         try:
-            from core.taifex_macro_engine import get_latest_taifex_macro
-            m = get_latest_taifex_macro()
-            if m:
-                # 2026-09-29 修復(debug-deep9): 三個鍵名全錯(實際 foreign_tx_net_oi/
-                #   pc_ratio/macro_risk_multiplier) → DB 有真值也永遠落回預設,
-                #   期權宏觀風控乘數被釘死 1.0。
-                out["taifex_oi"] = int(m.get("foreign_tx_net_oi", 0) or 0)
-                out["pc_ratio"] = float(m.get("pc_ratio", 100.0) or 100.0)
-                out["macro_risk_mult"] = float(m.get("macro_risk_multiplier", 1.0) or 1.0)
-                has_real_data = True
-        except Exception as e:
-            _log.warning("[data_provider] taifex_macro 讀取失敗: %s", e)
-
-        out["is_valid"] = has_real_data
-        cls._memory_cache[cache_key] = (out, now + 180.0)
+            m = get_latest_taifex_macro(db_path=str(db), target_date=day)
+            if m and m["date"] == day:
+                factor = m["macro_risk_multiplier"]
+                out.update(taifex_oi=m["foreign_tx_net_oi"], pc_ratio=m["pc_ratio"], macro_risk_mult=factor,
+                           card_macro_multiplier=min(1., factor), taifex_available=True)
+        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as exc:
+            _log.warning("TAIFEX_UNAVAILABLE day=%s reason=%s", day, exc)
+        out["is_valid"] = out["breadth_available"] and out["taifex_available"]
         return out
 
     @classmethod
