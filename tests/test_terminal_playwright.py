@@ -215,3 +215,72 @@ def test_industry_date_scope_and_peer_switch(desk, width, lang, industry):
     desk.locator("#chainPeersTableBody tr").filter(has_text="2454").locator("button").click()
     expect(desk.locator("#chainStockTitle")).to_contain_text("2454.TW")
     expect(row).to_contain_text("2330")
+
+
+@pytest.mark.parametrize("width,lang,symbol,side,lots,day,price", [
+    (1440, "zh-TW", "2330", "BUY", 5, "2026-12-21", 2195),
+    (360, "en", "0050", "SELL", 1, "2026-12-18", 90),
+])
+def test_execution_estimate_is_read_only_and_csv_reconciles(desk, width, lang, symbol, side, lots, day, price):
+    import csv
+    from decimal import Decimal
+
+    desk.set_viewport_size({"width": width, "height": 880})
+    submitted = []
+    desk.on("request", lambda r: submitted.append(r.url) if r.url.endswith("/api/terminal/order") else None)
+    desk.goto(f"/terminal?view=ems&symbol={symbol}&lang={lang}")
+    expect(desk.locator("#orderPrice")).to_have_value(str(price))
+    desk.locator("#orderLots").fill(str(lots))
+    desk.locator("#acPlanner > summary").click()
+    desk.locator("#orderAction").select_option(side)
+    expect(desk.locator("#acResults")).to_be_hidden()
+    with desk.expect_response("**/execution/almgren_chriss") as projected:
+        desk.locator("#acRun").click()
+    data = projected.value.json()["data"]
+    expect(desk.locator("#acStatus")).to_contain_text(day)
+    expect(desk.locator("#acBasis")).to_contain_text("0.0855%")
+    expect(desk.locator("#acScheduleTableBody tr")).to_have_count(12)
+    assert data["total_shares"] == lots * 1000 and data["side"] == side
+    assert data["sell_tax_rate"] == (0.001 if side == "SELL" else 0)
+    if lang == "en":
+        assert not re.search("[一-鿿]", desk.locator("#acPlanner").inner_text())
+    assert desk.locator("#acPlanner").evaluate("el => el.scrollWidth <= el.clientWidth")
+    chart = desk.locator("#acBars button")
+    expect(chart).to_have_count(12)
+    chart.first.focus()
+    desk.keyboard.press("End")
+    expect(chart.last).to_be_focused()
+    expect(desk.locator("#acScheduleTableBody tr:last-child")).to_have_attribute("data-active", "")
+    chart.nth(2).click()
+    expect(desk.locator("#acCursor")).to_contain_text("60 ")
+    desk.locator(".ac-model > summary").click()
+    expect(desk.locator("#acSavingsVal")).to_contain_text("−NT$")
+    with desk.expect_download() as export:
+        desk.locator("#acExport").click()
+    assert export.value.suggested_filename == f"quantos-estimate-{symbol}-{day}-{side}.csv"
+    with export.value.path().open(encoding="utf-8") as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 12 and all(r["as_of"] == day and r["symbol"] == symbol and r["side"] == side for r in rows)
+    assert sum(int(r["trade_shares"]) for r in rows) == lots * 1000
+    gross = sum(int(r["trade_shares"]) * Decimal(r["discrete_tick_price"]) for r in rows)
+    costs = sum(Decimal(r["broker_commission"]) + Decimal(r["transaction_tax"]) for r in rows)
+    sign = 1 if side == "BUY" else -1
+    impact = sign * (gross - lots * 1000 * price)
+    assert sum(Decimal(r["estimated_cost_twd"]) for r in rows) == impact + costs
+    assert sum(Decimal(r["cash_change_twd"]) for r in rows) == -sign * gross - costs
+    expect(desk.locator("#acTotal")).to_have_text(f"NT${impact + costs:,.2f}")
+    desk.locator("#orderLots").fill("1.5")
+    expect(desk.locator("#acRun")).to_be_disabled()
+    expect(desk.locator("#acResults")).to_be_hidden()
+    expect(desk.locator("#acTotal")).to_be_empty()
+    expect(desk.locator("#acScheduleTableBody tr")).to_have_count(0)
+    desk.locator("#orderLots").fill("1")
+    desk.locator("#acRisk").select_option("0")
+    desk.locator("#acIntervals").select_option("6")
+    desk.locator("#acDuration").select_option("30")
+    desk.locator("#acRun").click()
+    expect(desk.locator("#acScheduleTableBody tr")).to_have_count(6)
+    expect(desk.locator("#acSavingsVal")).to_have_text("NT$0.00")
+    desk.locator("#orderCode").fill("2603")
+    expect(desk.locator("#acResults")).to_be_hidden()
+    assert not submitted

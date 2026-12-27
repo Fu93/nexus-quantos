@@ -412,10 +412,14 @@ class TestNoRouteHardcodesADefaultTicker:
 
     def test_terminal_panels_have_refusal_states_without_ticker_fallback(self):
         html = (WORKSPACE / "frontend" / "terminal.html").read_text(encoding="utf-8")
-        assert "function setAcUnavailable" in html
+        estimate = (WORKSPACE / "frontend" / "terminal_execution.js").read_text(encoding="utf-8")
+        assert 'src="/static/terminal_execution.js"' in html
+        assert 'body?.status === "DATA_UNAVAILABLE"' in estimate
+        assert "report.hidden = true" in estimate
         assert "function setPairsBacktestUnavailable" in html
         assert 'orderCode") && document.getElementById("orderCode").value) || "2330"' not in html
-        assert "不以預設 2330 排程" in html
+        assert "2330" not in estimate
+        assert 'symbol: get("orderCode").value.trim()' in estimate
         assert "配對回測判定: DATA_UNAVAILABLE" in html
 
 

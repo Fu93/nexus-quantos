@@ -9,6 +9,7 @@
   <script src="/static/terminal_locale.js"></script>
   <script src="/static/terminal_volume.js"></script>
   <script src="/static/terminal_depth.js"></script>
+  <script src="/static/terminal_execution.js"></script>
   <script src="/static/terminal_fdc3.js"></script>
   <script>
     (function initQuantosApiAuth() {
@@ -1496,6 +1497,68 @@
       .tile-content table { white-space: nowrap; }
     }
     .paper-header { display: none; }
+    .ac-planner {
+      margin: 14px 0; container: planner / inline-size; color: #ebf3ff; font-size: 12px;
+      border: 1px solid #2c435d; border-radius: 7px; background: #0e1929; min-width: 0;
+    }
+    .ac-planner summary { cursor: pointer; padding: 12px; color: #7ad7ec; font-weight: 600; }
+    .ac-planner summary::marker { color: #82afce; }
+    .ac-planner summary span { float: right; color: #bacade; font-variant-numeric: tabular-nums; }
+    .ac-planner[open] > summary { border-bottom: 1px solid #2c435d; }
+    .ac-frame { padding: 0 12px 12px; }
+    .ac-frame p, #acBasis { color: #bfcee1; line-height: 1.6; margin: 10px 0; overflow-wrap: anywhere; }
+    .ac-inputs, .ac-metrics { display: grid; gap: 8px; grid-template-columns: repeat(4,minmax(0,1fr)); }
+    .ac-inputs { align-items: end; grid-template-columns: repeat(3,minmax(0,1fr)) minmax(150px,1.25fr) auto; }
+    .ac-inputs label { display: grid; gap: 5px; color: #bdcde1; min-width: 0; }
+    .ac-frame :is(select,button) {
+      padding: 6px 9px; color: #eef8ff; background: #17293d; font: inherit; cursor: pointer;
+      min-height: 34px; border-radius: 4px; border: 1px solid #385675; min-width: 0;
+    }
+    .ac-frame button:hover { border-color: #9ce7f4; }
+    #acRun { background: #8ce1ec; color: #081d2a; border-color: transparent; font-weight: bold; padding-inline: 16px; }
+    #acRun:disabled { opacity: .65; cursor: wait; }
+    #acStatus { margin-bottom: 0; color: #9cdbe7; }
+    #acStatus[data-state="error"] { color: #ffca83; }
+    .ac-metrics { margin: 10px 0; gap: 2px; }
+    .ac-metrics div { min-width: 0; background: #17263b; padding: 10px; overflow-wrap: anywhere; }
+    .ac-metrics span, .ac-metrics strong { display: block; font-variant-numeric: tabular-nums; }
+    .ac-metrics span { color: #bacde0; }
+    .ac-metrics strong { margin-top: 6px; font-size: 14px; }
+    #acTotal { color: #8ce1ec; }
+    .ac-heading { display: flex; align-items: center; justify-content: space-between; margin: 10px 0 6px; gap: 8px; }
+    .ac-strip { padding: 8px 8px 5px; background: #101f31; border: 1px solid #2c435d; border-bottom: 0; }
+    #acBars { height: 68px; display: flex; position: relative; gap: 2px; align-items: stretch; }
+    #acBars::after { content: ""; position: absolute; left: 0; right: 0; bottom: var(--mean);
+      border-bottom: 1px dashed #ffcf86; pointer-events: none; }
+    #acBars > button {
+      position: relative; flex: 1 1 0; display: flex; align-items: end; justify-content: center;
+      border: 0; padding: 0; background: transparent; border-radius: 0;
+    }
+    #acBars > button > span { display: block; background: #32839c; width: 100%; max-width: 85px; border-radius: 2px 2px 0 0; }
+    #acBars > button[aria-pressed=true] > span { background: #91e3ec; }
+    #acBars > button:is(:hover,:focus-visible) { outline: 1px solid #91e3ec; outline-offset: -1px; }
+    .ac-legend { display: flex; flex-wrap: wrap; gap: 5px 10px; justify-content: space-between; margin-top: 5px; }
+    .ac-legend span:last-child { color: #ffcf86; }
+    #acScheduleTableBody [data-active] { background: #1d3a50; }
+    .ac-scroll { max-height: 250px; overflow: auto; border: 1px solid #2c435d; }
+    .ac-scroll table.quant-table { min-width: 675px; margin: 0; }
+    .ac-scroll table.quant-table :is(td,th) { font-size: 12px; text-align: right; white-space: nowrap; padding: 7px; }
+    .ac-scroll th { position: sticky; top: 0; background: #17263b; }
+    .ac-scroll td:nth-child(2) { color: #8ce1ec; font-weight: bold; }
+    .ac-model summary { padding: 10px 0 0; }
+    @container planner (max-width: 700px) {
+      .ac-inputs, .ac-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); }
+      .ac-inputs button { grid-column: 1/-1; }
+      .ac-inputs :is(select,button) { min-height: 38px; }
+    }
+    @container planner (max-width: 375px) {
+      .ac-planner summary span { display: block; float: none; margin-top: 5px; }
+      .ac-frame { padding-inline: 8px; }
+      .ac-metrics div { padding: 8px; }
+      .ac-metrics strong { font-size: 12px; }
+      .ac-inputs { grid-template-columns: minmax(0,.9fr) minmax(0,1.1fr); }
+    }
+
     .guided-paper { --text-muted: #9caec5; }
     .guided-paper .paper-header {
       display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 16px 4vw;
@@ -1505,8 +1568,7 @@
     .paper-header strong { color: #9cdeff; font: 600 12px monospace; letter-spacing: .06em; }
     .guided-paper .terminal-header, .guided-paper .desk-nav,
     .guided-paper .tile-header, .guided-paper .terminal-grid > :not(#tile4),
-    .guided-paper #panelEmsView > .advanced-execution, .guided-paper .audit-pair > div:last-child,
-    .guided-paper .schedule-only { display: none !important; }
+    .guided-paper #panelEmsView > .advanced-execution, .guided-paper .audit-pair > div:last-child { display: none !important; }
     .guided-paper #tile4 { display: flex; grid-area: 1 / 1 / -1 / -1; border: 0; }
     .guided-paper #panelEmsView { max-width: 1080px !important; margin: auto; }
     .guided-paper #panelEmsView > .audit-pair { grid-template-columns: minmax(0, 1fr) !important; }
@@ -3191,13 +3253,6 @@
                 <span class="form-label" data-ticket-en="Symbol">股票代碼:</span>
                 <input type="text" id="orderCode" aria-label="股票代碼" onchange="loadAllTiles(this.value)" class="form-input" value="2330" style="width:120px;">
               </div>
-              <div class="form-row schedule-only">
-                <span class="form-label">試算方向:</span>
-                <select id="orderAction" class="form-select" style="width:120px;">
-                  <option value="BUY">買進 (BUY)</option>
-                  <option value="SELL">賣出 (SELL)</option>
-                </select>
-              </div>
               <div class="form-row">
                 <span class="form-label" data-ticket-en="Type">委託種類:</span>
                 <select id="orderTypeSelect" aria-label="委託種類" class="form-select" style="width:105px;" onchange="onOrderTypeChange()">
@@ -3336,57 +3391,78 @@
             </div>
           </div>
 
-          <!-- Almgren-Chriss Optimal Execution Trajectory Section -->
-          <div class="advanced-execution" style="margin-top:12px; border-top:1px solid #1e293b; padding-top:8px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-              <span style="font-weight:700; color:var(--amber-terminal); font-size:11px;">
-                [Almgren-Chriss 最優執行排程] 台股平方根衝擊、證交稅 (0.3%/0.15%) 與法定跳動齒輪咬合
-              </span>
-              <button class="btn-action" style="padding:2px 8px; font-size:10px;" onclick="runAlmgrenChrissSchedule()">計算最優執行軌跡 (AC)</button>
+          <details id="acPlanner" class="ac-planner">
+            <summary>
+              <strong>拆單成本試算</strong>
+              <span id="acSummary"></span>
+            </summary>
+            <div class="ac-frame">
+              <p>沿用上方代號和張數，按最近可用收盤價試算。此處不會下單或改變模擬餘額。</p>
+              <div class="ac-inputs">
+                <label>試算方向
+                  <select id="orderAction"><option value="BUY">買進</option><option value="SELL">一般賣出</option></select>
+                </label>
+                <label>執行時間
+                  <select id="acDuration">
+                    <option value="30">30 分鐘</option><option value="60">60 分鐘</option>
+                    <option value="120">120 分鐘</option><option value="240" selected>240 分鐘</option>
+                  </select>
+                </label>
+                <label>時段數
+                  <select id="acIntervals"><option>1</option><option>3</option><option>6</option>
+                    <option selected>12</option><option>24</option>
+                  </select>
+                </label>
+                <label>執行偏好
+                  <select id="acRisk">
+                    <option value="0">平均拆單</option><option value="1e-7" selected>平衡</option>
+                    <option value="1e-6">優先減少持倉時間</option>
+                  </select>
+                </label>
+                <button type="button" id="acRun">試算成本</button>
+              </div>
+              <p id="acStatus" role="status" aria-live="polite"></p>
+              <div id="acResults" hidden>
+                <div class="ac-metrics">
+                  <div><span>估計總成本</span><strong id="acTotal"></strong></div>
+                  <div><span>按檔位計算的價差</span><strong id="acTickCost"></strong></div>
+                  <div><span>稅費合計</span><strong id="acFrictionVal"></strong></div>
+                  <div><span>預估現金變動</span><strong id="acCash"></strong></div>
+                </div>
+                <div id="acBasis"></div>
+                <div class="ac-heading">
+                  <strong>各時段預估明細</strong>
+                  <button type="button" id="acExport">下載 CSV</button>
+                </div>
+                <div class="ac-strip">
+                  <div id="acBars" role="group" aria-label="各時段股數"></div>
+                  <div class="ac-legend"><span id="acCursor"></span><span>虛線為平均股數</span></div>
+                </div>
+                <div class="ac-scroll" tabindex="0" role="region" aria-label="拆單明細">
+                  <table class="quant-table">
+                    <thead>
+                      <tr>
+                        <th>時間 (分)</th><th>拆單股數</th><th>剩餘股數</th><th>占比 (%)</th>
+                        <th>法定檔位價</th><th>成交金額試算</th><th>手續費</th><th>證交稅</th>
+                      </tr>
+                    </thead>
+                    <tbody id="acScheduleTableBody"></tbody>
+                  </table>
+                </div>
+                <details class="ac-model">
+                  <summary>模型假設與基準比較</summary>
+                  <p id="acModelInputs"></p>
+                  <p>Almgren–Chriss 以近 20 個交易日的量價估算衝擊。以下模型金額未計稅費和跳動檔位。負的節省額表示比平均拆單更貴。尾端風險採常態假設。</p>
+                  <div class="ac-metrics">
+                    <div><span>理論衝擊</span><strong id="acSlippageBpsVal"></strong></div>
+                    <div><span>模型成本</span><strong id="acCostTwdVal"></strong></div>
+                    <div><span>較平均拆單節省</span><strong id="acSavingsVal"></strong></div>
+                    <div><span>最差 5% 平均成本</span><strong id="acCvarVal"></strong></div>
+                  </div>
+                </details>
+              </div>
             </div>
-            <div style="display:grid; grid-template-columns:repeat(5, 1fr); gap:6px; margin-bottom:8px;">
-              <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
-                <div style="color:var(--text-muted); font-size:9px;">預期衝擊滑價</div>
-                <div id="acSlippageBpsVal" style="font-size:12px; font-weight:700; color:var(--cyan-terminal);">-- bps</div>
-              </div>
-              <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
-                <div style="color:var(--text-muted); font-size:9px;">最優執行成本</div>
-                <div id="acCostTwdVal" style="font-size:12px; font-weight:700; color:var(--tw-bull-red);">NT$ --</div>
-              </div>
-              <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
-                <div style="color:var(--text-muted); font-size:9px;">95% CVaR 預期虧損</div>
-                <div id="acCvarVal" style="font-size:12px; font-weight:700; color:var(--amber-terminal);">NT$ --</div>
-              </div>
-              <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
-                <div style="color:var(--text-muted); font-size:9px;">證交稅 + 淨手續費</div>
-                <div id="acFrictionVal" style="font-size:12px; font-weight:700; color:#fff;">NT$ --</div>
-              </div>
-              <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
-                <div style="color:var(--text-muted); font-size:9px;">較 TWAP 基準節省</div>
-                <div id="acSavingsVal" style="font-size:12px; font-weight:700; color:var(--tw-bear-green);">NT$ --</div>
-              </div>
-            </div>
-            <div style="max-height:180px; overflow-y:auto; border:1px solid var(--border-color);">
-              <table class="quant-table" style="font-size:10px; margin-bottom:0;">
-                <thead>
-                  <tr>
-                    <th>時間 (分)</th>
-                    <th style="text-align:right;">剩餘股數</th>
-                    <th style="text-align:right;">拆單股數</th>
-                    <th style="text-align:right;">占比 (%)</th>
-                    <th style="text-align:right;">基準價</th>
-                    <th style="text-align:right;">衝擊價</th>
-                    <th style="text-align:right;">法定檔位價</th>
-                    <th style="text-align:right;">手續費</th>
-                    <th style="text-align:right;">證交稅</th>
-                  </tr>
-                </thead>
-                <tbody id="acScheduleTableBody">
-                  <tr><td colspan="9" style="text-align:center;color:var(--text-muted);">點擊「計算最優執行軌跡 (AC)」排程拆單...</td></tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
+          </details>
 
           <!-- v1.2.0 SHA-256 OMS Audit Journal & Global MarketSpec Friction Strip -->
           <div class="audit-pair" style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; border-top:1px solid #1e293b; padding-top:8px;">
@@ -6316,7 +6392,6 @@
         loadOrderBlotter();
         loadTerminalAuditJournal();
         if (!document.body.classList.contains("guided-paper")) {
-          runAlmgrenChrissSchedule();
           runTerminalFrictionQuote();
         }
         updateBreadcrumb(currentSymbol, "EMS", "ORDER EXECUTION, SHA-256 AUDIT & FRICTION");
@@ -7459,108 +7534,7 @@
       }, { global: true });
     }
 
-    // AC 不可用狀態：五個指標全部回到 --，表格清空並明說原因；不以預設標的或常數代填。
-    function setAcUnavailable(message) {
-      const cells = {
-        acSlippageBpsVal: "-- bps",
-        acCostTwdVal: "NT$ --",
-        acCvarVal: "NT$ --",
-        acFrictionVal: "NT$ --",
-        acSavingsVal: "NT$ --"
-      };
-      Object.keys(cells).forEach(id => {
-        const el = document.getElementById(id);
-        if (el) el.textContent = cells[id];
-      });
-      const tbody = document.getElementById("acScheduleTableBody");
-      if (tbody) {
-        tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--amber-terminal);">[DATA_UNAVAILABLE] ${message}</td></tr>`;
-      }
-    }
-
-    async function runAlmgrenChrissSchedule() {
-      try {
-        // 不代入 2330：沒有標的就沒有排程，讓使用者明說要執行哪一檔。
-        const sym = ((document.getElementById("orderCode") && document.getElementById("orderCode").value) || "").trim();
-        if (!sym) {
-          setAcUnavailable(deskText("請先在委託列指定標的代碼；伺服器不以預設 2330 排程。"));
-          return;
-        }
-        // 身分預檢：未知代號不發必定 404 的請求，主控台保持乾淨。
-        const identity = await terminalSymbolKnown(sym);
-        if (identity && identity.known === false) {
-          setAcUnavailable(deskText`無法識別標的 ${sym}，未送出排程請求。`);
-          return;
-        }
-        if (identity && identity.kind === "INDEX") {
-          setAcUnavailable(deskText("市場指數沒有可交易現股，不能排程執行。"));
-          return;
-        }
-        const lots = parseInt((document.getElementById("orderLots") && document.getElementById("orderLots").value) || "50", 10);
-        const shares = lots * 1000;
-        const action = (document.getElementById("orderAction") && document.getElementById("orderAction").value) || "BUY";
-
-        const res = await fetch("/api/terminal/execution/almgren_chriss", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            symbol: sym,
-            total_shares: shares,
-            side: action,
-            execution_mode: "SWING",
-            duration_minutes: 240,
-            num_slices: 12,
-            risk_aversion: 1e-7,
-            broker_discount: 0.30
-          })
-        });
-        if (!res.ok) {
-          setAcUnavailable(deskText`後端拒絕計算 (${await readRefusalReason(res)})`);
-          return;
-        }
-        const json = await res.json();
-        const data = json.data || {};
-        if (json.status !== "success" || !Array.isArray(data.slices) || data.slices.length === 0) {
-          setAcUnavailable(deskText("後端未回傳排程切片，無法宣稱執行成本。"));
-          return;
-        }
-
-        const acNum = (v, digits) => (typeof v === "number" && Number.isFinite(v)) ? (digits === null ? v.toLocaleString() : v.toFixed(digits)) : null;
-        const slipEl = document.getElementById("acSlippageBpsVal");
-        if (slipEl) { const v = acNum(data.expected_slippage_bps, 2); slipEl.textContent = v === null ? "-- bps" : `${v} bps`; }
-        const costEl = document.getElementById("acCostTwdVal");
-        if (costEl) { const v = acNum(data.expected_cost_twd, null); costEl.textContent = v === null ? "NT$ --" : `NT$ ${v}`; }
-        const cvarEl = document.getElementById("acCvarVal");
-        if (cvarEl) { const v = acNum(data.cvar_95_twd, null); cvarEl.textContent = v === null ? "NT$ --" : `NT$ ${v}`; }
-        const fricEl = document.getElementById("acFrictionVal");
-        if (fricEl) { const v = acNum(data.total_friction_twd, null); fricEl.textContent = v === null ? "NT$ --" : `NT$ ${v}`; }
-        const savEl = document.getElementById("acSavingsVal");
-        if (savEl) { const v = acNum(data.cost_savings_vs_twap_twd, null); savEl.textContent = v === null ? "NT$ --" : `+NT$ ${v}`; }
-
-        const tbody = document.getElementById("acScheduleTableBody");
-        if (!tbody) return;
-        tbody.innerHTML = "";
-
-        const slices = data.slices || [];
-        slices.forEach(s => {
-          const tr = document.createElement("tr");
-          tr.innerHTML = `
-            <td style="font-weight:700; color:var(--text-muted);">${s.time_minutes}m</td>
-            <td style="text-align:right; color:#fff;">${Math.round(s.remaining_shares).toLocaleString()}</td>
-            <td style="text-align:right; font-weight:700; color:var(--amber-terminal);">${Math.round(s.trade_shares).toLocaleString()}</td>
-            <td style="text-align:right; color:var(--cyan-terminal);">${s.pct_of_total.toFixed(1)}%</td>
-            <td style="text-align:right; color:var(--text-muted);">${s.benchmark_price.toFixed(1)}</td>
-            <td style="text-align:right; color:${action === 'BUY' ? 'var(--tw-bull-red)' : 'var(--tw-bear-green)'};">${s.impact_price.toFixed(1)}</td>
-            <td style="text-align:right; font-weight:700; color:#fff;">${s.discrete_tick_price.toFixed(1)}</td>
-            <td style="text-align:right; color:var(--text-muted);">${s.broker_commission.toLocaleString()}</td>
-            <td style="text-align:right; color:var(--text-muted);">${s.transaction_tax.toLocaleString()}</td>
-          `;
-          tbody.appendChild(tr);
-        });
-      } catch (e) {
-        console.error("Almgren-Chriss error:", e);
-      }
-    }
+    const executionEstimate = window.QuantosExecution?.mount(ticketText, terminalSymbolKnown);
 
     // DSR 不可用狀態：所有數字回 null，並明說缺什麼；不以預設值代替。
     function setDsrUnavailable(message) {
@@ -10276,6 +10250,7 @@
     }
 
     function updateOrderValue() {
+      executionEstimate?.sync();
       const rawPrice = parseFloat(document.getElementById("orderPrice").value) || 0;
       const price = emsAccount?.frozen_demo && currentQuote.price > 0 ? currentQuote.price : rawPrice;
       const lots = Number(document.getElementById("orderLots").value);

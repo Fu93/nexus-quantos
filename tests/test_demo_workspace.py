@@ -142,6 +142,21 @@ def test_failed_build_is_never_published(workspace, monkeypatch):
 def test_disposable_runtime_has_no_host_reports_or_data(workspace):
     stage_runtime(workspace, web=True)
     assert (workspace / "core/paths.py").is_file()
+    from html.parser import HTMLParser
+    from api.routers.views import _STATIC_ALLOWLIST_FILES
+
+    class StaticFiles(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            path = dict(attrs).get({"script": "src", "link": "href"}.get(tag)) or ""
+            if path.startswith("/static/"):
+                references.add(path.removeprefix("/static/"))
+
+    references = set()
+    static = workspace / "frontend"
+    StaticFiles().feed((static / "terminal.html").read_text(encoding="utf-8"))
+    assert references and references == _STATIC_ALLOWLIST_FILES
+    for name in references:
+        assert (static / name).stat().st_size > 0
     for name in ("data", "strategy.db", "reports", ".env", "price_cache", "frontend/app"):
         assert not (workspace / name).exists()
 
