@@ -72,18 +72,22 @@ export interface ChartMetaResponse {
 // ── MACD 規格策略候選 ──
 export interface MACDCandidate {
   symbol: string;
-  code?: string;
+  code: string;
+  as_of_date: string;
+  key_date: string;
+  volume_ratio: number;
   name?: string;
   current_close: number;
   entry_trigger: number;
-  key_high?: number;
+  key_high: number;
   key_low: number;
   stop_price: number;
-  atr?: number;
+  atr: number;
+  key_atr: number;
   active_strategies: string[];
-  symbol_status: 'SIGNAL_PENDING' | 'LONG' | 'FLAT' | string;
+  symbol_status: 'SIGNAL_PENDING' | 'LONG';
   age: number;
-  max_age?: number;
+  max_age: number;
   tp1_1_5r?: number;
   tp2_2_5r?: number;
   invalidation_condition?: string;

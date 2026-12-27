@@ -100,18 +100,22 @@ export const SignalSchema = z.object({
 
 export const MACDCandidateSchema = z.object({
   symbol: z.string(),
-  code: S,
+  code: z.string().regex(/^[0-9][A-Z0-9]{3,7}$/),
+  as_of_date: z.iso.date(),
+  key_date: z.iso.date(),
+  volume_ratio: z.number().positive(),
   name: S,
-  current_close: z.number(),
-  entry_trigger: z.number(),
-  key_high: N,
-  key_low: z.number(),
-  stop_price: z.number(),
-  atr: N,
-  active_strategies: z.array(z.string()),
-  symbol_status: z.string(),
-  age: z.number().nullish(),
-  max_age: N,
+  current_close: z.number().positive(),
+  entry_trigger: z.number().positive(),
+  key_high: z.number().positive(),
+  key_low: z.number().positive(),
+  stop_price: z.number().positive(),
+  atr: z.number().positive(),
+  key_atr: z.number().positive(),
+  active_strategies: z.array(z.string().trim().min(1)).min(1),
+  symbol_status: z.enum(['SIGNAL_PENDING', 'LONG']),
+  age: z.number().int().nonnegative(),
+  max_age: z.literal(5),
   tp1_1_5r: N,
   tp2_2_5r: N,
   invalidation_condition: S,
@@ -120,7 +124,28 @@ export const MACDCandidateSchema = z.object({
   histogram: N,
   ema50: N,
   confirmation_hint: S,
-});
+}).refine((row) => (
+  row.key_date <= row.as_of_date && (row.age === 0) === (row.key_date === row.as_of_date) && row.age <= row.max_age &&
+  Math.abs(row.key_low - row.key_atr - row.stop_price) <= 0.010001 &&
+  row.key_low <= row.key_high && row.stop_price < row.key_low && row.key_high === row.entry_trigger &&
+  (row.symbol_status === 'LONG'
+    ? row.age > 0 && row.current_close > row.key_high && row.volume_ratio >= 1.2
+    : row.age < row.max_age && row.current_close <= row.key_high && row.current_close >= row.key_low)
+));
+
+export const MACDCoverageSchema = z.object({
+  as_of_date: z.iso.date(),
+  is_stale: z.literal(false),
+  scanned_universe: z.number().int().positive(),
+  completed_symbols: z.number().int().positive(),
+  available_universe: z.number().int().positive().optional(),
+  total_pending: z.number().int().nonnegative(),
+  total_confirmed: z.number().int().nonnegative(),
+}).refine(meta => (
+  meta.scanned_universe >= meta.completed_symbols &&
+  (meta.available_universe === undefined || meta.available_universe >= meta.scanned_universe) &&
+  meta.total_pending + meta.total_confirmed <= meta.completed_symbols
+));
 
 export const SignalsMetaSchema = z.object({
   source: S,

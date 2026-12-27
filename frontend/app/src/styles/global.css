@@ -1857,3 +1857,61 @@
   .signal-sheet .factor-desc { max-width: 61%; }
   .signal-sheet .badge { padding-inline: 3px; font-size: .6rem; }
 }
+
+/* The dated MACD watchlist is independent of the last saved short-horizon screen. */
+.macd-radar { container: radar / inline-size; margin-top: 18px; min-width: 0; }
+.macd-radar :is(header, footer, .macd-coverage, .macd-progress, .macd-problem) {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: space-between;
+}
+.macd-radar h3, .macd-radar h4, .macd-radar h5 { color: var(--text-bright); line-height: 1.4; margin: 0; }
+.macd-radar h3 { font-size: 1rem; }
+.macd-radar :is(time,p,.macd-coverage,.macd-progress,dt) { font-size: .78rem; color: var(--text-mid); line-height: 1.6; }
+.macd-radar p { margin: 7px 0 0; }
+.macd-radar .macd-coverage { margin-top: 9px; justify-content: flex-start; gap: 5px 16px; color: var(--text-bright); font-variant-numeric: tabular-nums; }
+.macd-coverage span:first-child { color: var(--brand); }
+.macd-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(356px,100%), 1fr)); align-items: start; margin-top: 15px; }
+.macd-setup { container: setup / inline-size; min-width: 0; font-size: .84rem; padding: 16px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg-panel); }
+.macd-setup h4 { font: 600 1rem/1.4 var(--mono); }
+.macd-setup h4 span { font: 500 .84rem/1.4 var(--body); }
+.macd-setup .badge:not(.nominal) { background: var(--brand-bg); border-color: var(--brand-border); color: var(--brand); }
+.macd-setup p.macd-origin { margin: 4px 0 14px; }
+.macd-levels, .macd-fields {
+  display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 10px;
+}
+.macd-levels { margin: 0 0 14px; }
+.macd-radar dd { margin: 0; font: 600 .88rem/1.6 var(--mono); color: var(--text-bright); overflow-wrap: anywhere; }
+.macd-levels dd { font-size: 1rem; }
+.macd-levels div:nth-child(2) dd { color: var(--brand); }
+.macd-days { display: flex; gap: 5px; flex: 1; }
+.macd-days i { flex: 1; height: 5px; background: var(--line); border-radius: 2px; }
+.macd-days i.elapsed { background: var(--brand); }
+.macd-setup details { margin: 12px 0 0; border-block: 1px solid var(--line); }
+.macd-setup summary { cursor: pointer; line-height: 1.6; padding: 10px 0; font-weight: 600; }
+.macd-setup summary::marker { color: var(--brand); }
+.macd-reference { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; margin: 2px 0 0; }
+.macd-study { padding: 10px 0 14px; }
+.macd-study h5 { font-size: .81rem; padding: 4px 0 10px; }
+.macd-fields label { display: flex; flex-direction: column; justify-content: end; gap: 5px; color: var(--text-mid); font-size: .76rem; }
+.macd-fields input { padding: 7px; font: .84rem/1.4 var(--mono); width: 100%; min-width: 0; min-height: 36px; border: 1px solid var(--line); background: var(--bg-raised); border-radius: 4px; color: var(--text-bright); }
+.macd-study output { display: block; margin: 10px 0 2px; line-height: 1.6; color: var(--brand); }
+.macd-setup footer { margin-top: 10px; }
+.macd-setup footer a { display: inline-flex; align-items: center; min-height: 32px; font-weight: 600; color: var(--brand); }
+.macd-radar :focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+@container radar (max-width: 530px) {
+  .macd-setup { padding: 12px; }
+  .macd-radar header { gap: 6px; }
+  .macd-radar .macd-coverage { gap: 3px 10px; }
+}
+@container setup (max-width: 345px) {
+  .macd-levels { gap: 5px; }
+  .macd-levels dd { font-size: .8rem; }
+  .macd-levels dt { font-size: .7rem; }
+  .macd-fields { grid-template-columns: 1fr; }
+  .macd-fields label { display: grid; grid-template-columns: 1fr 1.25fr; align-items: center; }
+  .macd-days { min-width: 70px; }
+  .macd-reference dd { font-size: .81rem; }
+}
+@media (max-width: 480px) {
+  .card.macd-radar { padding: 12px; }
+  .macd-fields input { font-size: 1rem; }
+}

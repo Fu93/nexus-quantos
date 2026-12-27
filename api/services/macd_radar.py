@@ -60,7 +60,7 @@ def inputs(limit: int) -> Inputs:
     selected = {code: names[code] for code in sorted(names)[:limit]}
     revisions = [(code, file_revision(directory / f"{code}_TW.json"),
                   file_revision(directory / f"{code}_TWO.json")) for code in selected]
-    revision = digest(["radar-v2", expected, local, selected, len(names), revisions])
+    revision = digest(["radar-v3", expected, local, selected, len(names), revisions])
     return Inputs(expected, selected, len(names), local, revision)
 
 

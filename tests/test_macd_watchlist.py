@@ -46,6 +46,8 @@ def test_high_is_a_strict_close_threshold_and_another_match_cannot_extend_the_wi
     assert at_high["symbol_status"] == "SIGNAL_PENDING"
     assert at_high["key_high"] == 102 and at_high["key_date"] == DATES[64]
     assert at_high["age"] == 1
+    assert at_high["key_atr"] == 3 and at_high["atr"] > 3
+    assert at_high["stop_price"] == 96 == at_high["key_low"] - at_high["key_atr"]
     assert run(data, 69)["age"] == 4
     assert run(data)["symbol_status"] == "FLAT"
     data["h"][-1], data["c"][-1], data["v"][-1] = 104., 103., 2_000_000

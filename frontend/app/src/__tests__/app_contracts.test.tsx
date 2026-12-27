@@ -110,16 +110,19 @@ vi.mock('../api/client', () => ({
     cryptoSignals: vi.fn().mockResolvedValue({ status: 'success', signals: [] }),
     macdCandidatesEnvelope: vi.fn().mockResolvedValue({
       status: 'success',
-      meta: {},
+      meta: { as_of_date: '2026-12-24', is_stale: false, scanned_universe: 4, completed_symbols: 3, total_pending: 1, total_confirmed: 0 },
       data: [
         {
           code: '2330',
           symbol: '2330 TSMC',
+          as_of_date: '2026-12-24', key_date: '2026-12-23',
+          symbol_status: 'SIGNAL_PENDING', age: 1, max_age: 5, volume_ratio: 1.19999,
+          key_atr: 20,
           current_close: 1050,
           key_low: 1020,
           key_high: 1060,
           entry_trigger: 1060,
-          stop_price: 1020,
+          stop_price: 1000,
           atr: 22.5,
           active_strategies: ['MACD_BREAKOUT_V1'],
         },
@@ -332,6 +335,69 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
       expect(screen.getByText(/No Historical OHLCV Data/i)).toBeTruthy();
     });
     expect(chartContainer.textContent || '').not.toMatch(/[\u4e00-\u9fff]/);
+  });
+
+  it('keeps unconfirmed MACD thresholds separate from orders and sizes only explicit scenarios', async () => {
+    const view = renderEn(<Signals />);
+    const article = await screen.findByRole('article', { name: '2330' });
+    expect(screen.getByText('3 / 4 evaluated')).toBeTruthy();
+    expect(screen.getByText('1 skipped')).toBeTruthy();
+    expect(article.textContent).toContain('<1.200×');
+    expect(article.textContent).toContain('Key-bar ATR (14)20.00');
+    expect(article.querySelector('a[href^="/terminal"]')).toBeNull();
+    expect(article.textContent).not.toContain('Stage Order');
+    fireEvent.click(screen.getByText('Risk levels and sizing'));
+    const cap = screen.getByLabelText('Capital cap');
+    const price = screen.getByLabelText('Entry price');
+    const budget = screen.getByLabelText('Loss budget');
+    const output = article.querySelector('output')!;
+    expect(output.textContent).toContain('all three');
+    fireEvent.change(cap, { target: { value: '10000' } });
+    fireEvent.change(budget, { target: { value: '500' } });
+    fireEvent.change(price, { target: { value: '1060' } });
+    expect(output.textContent).toContain('must exceed 1,060.00');
+    fireEvent.change(price, { target: { value: '1070' } });
+    expect(output.textContent).toContain('Up to 7 shares');
+    expect(output.textContent).toContain('NT$490.00');
+    fireEvent.change(cap, { target: { value: '1000' } });
+    expect(output.textContent).toContain('Up to 0 shares');
+    fireEvent.change(budget, { target: { value: '1e4' } });
+    expect(output.textContent).not.toContain('Up to');
+    view.unmount();
+  });
+
+  it('keeps a missing or stale radar distinct from a completed screen and supports retry', async () => {
+    vi.mocked(api.macdCandidatesEnvelope).mockResolvedValueOnce({
+      status: 'unavailable', data: null, meta: { reason: 'NO_SYMBOLS', scanned_universe: 0 },
+    }).mockResolvedValueOnce({
+      status: 'success', data: [], meta: { is_stale: true, scanned_universe: 4, completed_symbols: 4, as_of_date: '2026-05-21' },
+    }).mockResolvedValueOnce({
+      status: 'success', data: [], meta: { is_stale: false, scanned_universe: 4, completed_symbols: 4, as_of_date: '2026-12-24', total_pending: 0, total_confirmed: 0 },
+    });
+    const view = renderEn(<Signals />);
+    await screen.findByText(/No local symbols/);
+    fireEvent.click(screen.getByText('Retry'));
+    await screen.findByText(/could not be verified/);
+    fireEvent.click(screen.getByText('Retry'));
+    await screen.findByText(/No pending or newly confirmed setups/);
+    expect(screen.getByText('4 / 4 evaluated')).toBeTruthy();
+    expect(view.container.querySelector('.macd-radar article')).toBeNull();
+    view.unmount();
+  });
+
+  it('rejects impossible watchlist states before rendering a breakout', () => {
+    const setup = { symbol: '2330 TSMC', code: '2330', as_of_date: '2026-12-24', key_date: '2026-12-23',
+      symbol_status: 'SIGNAL_PENDING', age: 1, max_age: 5, active_strategies: ['MACD_KD_REVERSAL_V1'],
+      key_low: 2095, key_high: 2140, entry_trigger: 2140, current_close: 2120,
+      stop_price: 2018.22, atr: 76.78, key_atr: 76.78, volume_ratio: 0.428 };
+    expect(sch.MACDCandidateSchema.safeParse(setup).success).toBe(true);
+    for (const update of [{ entry_trigger: 0 }, { stop_price: 2200 }, { key_atr: 85 }, { age: 0 }, { age: 5 },
+      { key_date: '2026-12-25' }, { symbol_status: 'LONG' }, { symbol_status: 'LONG', current_close: 2145 }]) {
+      expect(sch.MACDCandidateSchema.safeParse({ ...setup, ...update }).success).toBe(false);
+    }
+    expect(sch.MACDCandidateSchema.safeParse({
+      ...setup, symbol_status: 'LONG', current_close: 2145, volume_ratio: 1.2,
+    }).success).toBe(true);
   });
 
   it('follows an in-page chart navigation and discards a late response for the old symbol', async () => {

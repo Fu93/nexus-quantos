@@ -1140,8 +1140,9 @@ class MACDStrategyEngine:
             if b_atr is None or not math.isfinite(b_atr) or b_atr <= 0:
                 continue
             cand_stop_price = round(lows[b] - b_atr, 2)
-            if not 0 < cand_stop_price < highs[b]:
+            if not 0 < cand_stop_price < lows[b]:
                 continue
+            cand_key_atr = b_atr
             cand_strats = matches
             cand_key_high = highs[b]
             cand_key_low = lows[b]
@@ -1186,6 +1187,7 @@ class MACDStrategyEngine:
             "entry_trigger": entry_trigger,
             "stop_price": stop_price,
             "atr": round(curr_atr, 2),
+            "key_atr": round(cand_key_atr, 2) if matched_strategies else None,
             "current_close": round(closes[curr_i], 2),
             "age": age,
             "max_age": 5,

@@ -223,10 +223,11 @@ export const api = {
     );
     if (!env) return { data: null, meta: null, status: 'TRANSPORT_ERROR' };
     const parsed = sch.MACDCandidateSchema.array().safeParse(env.data);
+    if (!parsed.success && env.status === 'success') return { status: 'INVALID_SCAN', data: null, meta: null };
     return {
       data: parsed.success ? (parsed.data as MACDCandidate[]) : null,
       meta: env.meta ?? null,
-      status: env.status ?? 'success',
+      status: env.status ?? 'INVALID_SCAN',
     };
   },
   health: () => getEnvelope<HealthData>('/api/health', sch.HealthSchema),
@@ -264,27 +265,6 @@ export const api = {
       fetchWithTimeout('/api/trigger/stop', { method: 'POST' }, 15000),
       sch.TriggerResponseSchema,
     ),
-  submitOrder: (order: {
-    code: string;
-    action: string;
-    price: number;
-    lots?: number;
-    shares?: number;
-    order_type?: string;
-    algo_type?: string;
-  }) =>
-    safeJson<{ status: string; order_id?: string; detail?: string }>(
-      fetchWithTimeout(
-        '/api/terminal/order',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(order),
-        },
-        15000,
-      ),
-    ),
-
   chartMeta: async (
     code: string,
     days = 120,
