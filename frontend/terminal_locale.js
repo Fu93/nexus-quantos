@@ -8,6 +8,10 @@ globalThis.QuantosLocale = (() => {
   "use strict";
 
   const english = Object.freeze({
+    "收盤金額": "At close",
+    "買進含費支出": "Buy cost incl. fee",
+    "賣出扣費稅實收": "Sale net of costs",
+    "賣出交易稅": "Sale tax",
     "各時段股數": "Shares by interval",
     "虛線為平均股數": "Dashed line shows mean size",
     "拆單成本試算": "Estimate execution costs",
