@@ -53,6 +53,34 @@ Use `--date 2026-12-24` for a specific completed trading day. The default is the
 
 If the server is already running, choose **Reload chart** after the import. Cached histories may take up to a minute to refresh. The demo remains isolated. Neither offline nor demo mode downloads reports.
 
+### Screen ordinary shares
+
+Use a normal research workspace. The fixed historical demo stays separate. Begin with one local-currency common stock, or pass comma-separated TWSE and TPEx codes such as `2330,2317,6488`. ETFs are supported in `history`.
+
+```bash
+quantos sync --type screen --codes 2317
+quantos scan --check --codes 2317
+```
+
+Only the first command goes online. It requests the latest completed session, five calendar months of TAIEX and share prices, cumulative EPS, monthly revenue, five sessions of institutional trades and both exchanges’ attention and disposition notices. Run after 14:30 Taipei time and allow several minutes for OTC stocks. Exchanges can publish individual reports later. Each verified source is saved independently. If a step fails, use the printed retry command, then repeat `--check`. Neither command replaces the saved list.
+
+**Read the checklist** on the Overview page under **Check data before screening** or in the shell. Both show the same nine checks.
+
+| Group | What is verified | Meaning of a gap |
+|---|---|---|
+| Required | 60 consecutive sessions, the closing quote and trading units, matching price and share count, and the expected EPS period | `--check` exits with a nonzero status. A reported loss or zero EPS counts as an observation and can fail the profitability screen later. |
+| Optional points | Six TAIEX closes for a five-session return, year-over-year revenue growth and five sessions of net institutional trades | A missing factor adds no points. The report distinguishes missing observations from zero values. |
+| Risk inputs | 65 consecutive TAIEX sessions for market risk and four exchange lists for the latest close | Review data gaps before interpreting any paper allocation. A complete set can still trigger a risk limit. |
+
+Once the inputs are ready, run the screen. A completed run replaces the saved list, even if no stock qualifies. `--offline` prevents automatic downloads.
+
+```bash
+quantos scan --offline --codes 2317 --view pro
+quantos serve --offline
+```
+
+If the server is already running, skip the last command. Open [scan results](http://127.0.0.1:8501/decision?summary=1&lang=en) for stage counts and exclusions. Open the [decision report](http://127.0.0.1:8501/decision?lang=en) for retained symbols with matching chart data. A high research score can coexist with a 0% allocation. The screen never submits an order.
+
 ### Test a wheel from a clean source checkout
 
 Run the npm build first if the wheel should include the Command Center. Build in a fresh checkout to avoid stale files under `build/`. The commands below assume Bash, Python 3.12 or 3.13 and an empty `dist/`. The client is a new virtual environment.

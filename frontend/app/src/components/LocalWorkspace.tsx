@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import type { LocalHistory } from '../api/types';
+import type { LocalHistory, ScreenInputs } from '../api/types';
+import { api } from '../api/client';
 import { useData } from '../store/DataProvider';
 import { useLocale } from '../i18n/useLocale';
 import { formatTickerDisplay } from '../i18n/localizeData';
@@ -79,6 +80,90 @@ function LocalPrice({ item }: { item: LocalHistory['items'][number] }) {
     : <div className="local-price">{content}</div>;
 }
 
+function ScreenCheck({ initial }: { initial: string }) {
+  const { t, lang } = useLocale();
+  const [code, setCode] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [result, setResult] = useState<ScreenInputs | null>(null);
+  const valid = /^[1-8][0-9]{3}$/.test(code);
+  const row = result?.items[0];
+  const check = async () => {
+    if (!valid || busy) return;
+    setBusy(true);
+    setFailed(false);
+    try {
+      const response = await api.screenInputs(code);
+      if (response?.items[0]?.code !== code) throw new Error('Unavailable');
+      setResult(response);
+    } catch {
+      setResult(null);
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const required = row && result && [
+    [row.required.history, t(`日線 · ${row.sessions} 日，至少 60 日`, `History · ${row.sessions} sessions, 60 required`)],
+    [row.required.quote, t('當日收盤與成交單位', 'Close and trading units')],
+    [row.required.match, t('日線與報價量價一致', 'Matching prices and shares')],
+    [row.required.eps, `${result.eps_period} EPS`],
+  ] as const;
+  const optional = row && [
+    [row.optional.index, t('加權指數六日收盤', 'Six TAIEX closes')],
+    [row.optional.revenue, t('月營收年增', 'Revenue growth')],
+    [row.optional.flow, t('五日法人買賣超', 'Five days of institutional flows')],
+  ] as const;
+  const risk = row && [
+    [row.risk.benchmark, t('加權指數 65 日行情', '65 TAIEX sessions')],
+    [row.risk.regulatory, t('兩市場注意及處置清單', 'TWSE and TPEx watch and disposition lists')],
+  ] as const;
+  return (
+    <details className="local-more screen-check">
+      <summary>{t('選股前檢查資料', 'Check data before screening')}</summary>
+      <p>{t('輸入四位普通股代號。檢查只讀取本機資料，不會更新研究清單。', 'Enter a four-digit common stock code. This local check leaves the saved screen unchanged.')}</p>
+      <form className="local-actions" onSubmit={event => { event.preventDefault(); void check(); }}>
+        <input value={code} disabled={busy} inputMode="numeric" maxLength={4} aria-label={t('普通股代號', 'Stock code')}
+          onChange={event => { setCode(event.target.value); setResult(null); setFailed(false); }} />
+        <button type="submit" disabled={!valid || busy}>{busy ? t('檢查中…', 'Checking…') : t('檢查本機資料', 'Check local data')}</button>
+      </form>
+      <div role="status">
+        {!valid ? t('請使用 1 至 8 開頭的四位普通股代號。', 'Use four digits beginning with 1–8.')
+          : failed ? t('無法核對。請確認普通股代號與本機資料。', 'Check the stock code and local data.')
+          : result && row && <strong>{row.code} · {result.as_of} · {row.ready ? t('可掃描', 'Ready to screen') : t('資料未齊', 'Missing inputs')}</strong>}
+      </div>
+      {row && required && optional && risk && <>
+        {([
+          [t('必要資料', 'Required'), required],
+          [t('加分項目', 'Optional points'), optional],
+          [t('風控資料', 'Risk inputs'), risk],
+        ] as const).map(([title, group]) => (
+          <div key={title} className="screen-inputs">
+            <b>{title}</b>
+            <ul>{group.map(([ok, label]) => (
+              <li key={label}><span>{label}</span><span className={ok ? 'observed' : 'missing'}>
+                {ok ? t('已核對', 'Verified') : t('待核對', 'Unverified')}
+              </span></li>
+            ))}</ul>
+          </div>
+        ))}
+        <p>{t('這裡只核對資料是否齊全。即使全部通過，策略仍可能暫停新增模擬部位。', 'These checks cover data availability. The strategy may still pause new paper positions.')}</p>
+        {!row.complete && <>
+          <p>{t('另開命令列執行。這會連網下載最近五個月的日線、收盤行情、申報、法人日報和法規清單，上櫃日線可能需數分鐘。完成後請再按一次檢查。', 'Run in another shell. This downloads five months of prices, closing quotes, filings, institutional reports and exchange notices. OTC stocks can take several minutes. Check again when finished.')}</p>
+          <Command command={`quantos sync --type screen --codes ${row.code}`} />
+        </>}
+        {row.ready && <>
+          <p>{t('下列離線掃描完成後會取代目前的研究清單。缺少的加分項目不計分。', 'This offline scan replaces the saved list on completion. Missing inputs add no points.')}</p>
+          <Command command={`quantos scan --offline --codes ${row.code}`} />
+          <a className="local-demo" href={`/decision?summary=1&lang=${lang}`}>
+            {t('查看最近一次掃描', 'Review the last scan')} <IconArrowUpRight size={13} />
+          </a>
+        </>}
+      </>}
+    </details>
+  );
+}
+
 type Props = {
   history: LocalHistory;
   problems: string[];
@@ -155,6 +240,7 @@ export default function LocalWorkspace({ history, problems }: Props) {
           {t(`開啟本機示範 · ${demoPort}`, `Open local demo · ${demoPort}`)} <IconArrowUpRight size={13} />
         </a>}
       </details>
+      <ScreenCheck initial={history.items.find(item => /^[1-8][0-9]{3}$/.test(item.code))?.code ?? '2330'} />
       {problems.length > 0 && (
         <div className="local-health">
           <Link to="/ops">{t('檢查系統狀態', 'System checks')} →</Link>

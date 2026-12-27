@@ -105,6 +105,7 @@ vi.mock('../api/client', () => ({
   getApiToken: vi.fn().mockReturnValue(null),
   setApiToken: vi.fn(),
   api: {
+    screenInputs: vi.fn(),
     unifiedPortfolio: vi.fn().mockResolvedValue({ status: 'DATA_UNAVAILABLE', message: 'Offline test' }),
     cryptoSignals: vi.fn().mockResolvedValue({ status: 'success', signals: [] }),
     macdCandidatesEnvelope: vi.fn().mockResolvedValue({
@@ -441,6 +442,53 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
         expect(view.container.querySelector('a[href="/decision?summary=1&lang=en"]')).toBeTruthy();
         view.unmount();
       }
+    } finally {
+      Object.assign(data, before);
+    }
+  });
+
+  it('shows a read-only screening checklist and never copies an unverified stock symbol', async () => {
+    const data = useData().data;
+    const before = { overview: data.overview, health: data.health };
+    const empty = { checked: 0, rejected: 0, partial: false, items: [] };
+    const answer = (ready: boolean) => sch.ScreenInputsSchema.parse({
+      as_of: '2026-12-24', eps_period: '2026Q3', items: [{
+        code: '2330', sessions: ready ? 99 : 58, last: '2026-12-24', ready, complete: ready,
+        required: { history: ready, quote: true, match: true, eps: true },
+        optional: { index: true, flow: ready, revenue: true },
+        risk: { benchmark: ready, regulatory: ready },
+      }],
+    });
+    const load = vi.mocked(api.screenInputs);
+    load.mockReset().mockResolvedValueOnce(answer(false)).mockResolvedValueOnce(answer(true)).mockResolvedValueOnce(answer(true));
+    try {
+      data.health = { ...data.health!, price_cache_count: 0, offline: true, local_history: empty };
+      data.overview = { ...data.overview!, exposure: null, twse_close: null, regime_sessions: 0 };
+      const view = renderEn(<Overview />);
+      expect(load).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText('Check data before screening'));
+      const input = screen.getByLabelText('Stock code');
+      const check = screen.getByRole('button', { name: 'Check local data' });
+      fireEvent.change(input, { target: { value: '0050' } });
+      fireEvent.click(check);
+      expect(load).not.toHaveBeenCalled();
+      fireEvent.change(input, { target: { value: '2330' } });
+      fireEvent.click(check);
+      await screen.findByText('quantos sync --type screen --codes 2330');
+      expect(view.container.textContent).toContain('History · 58 sessions');
+      expect(view.container.textContent).toContain('65 TAIEX sessions');
+      expect(view.container.textContent).toContain('pause new paper positions');
+      expect(view.container.querySelectorAll('.screen-inputs .missing')).toHaveLength(4);
+      expect(view.container.textContent).not.toContain('quantos scan --offline');
+      fireEvent.click(check);
+      await screen.findByText('quantos scan --offline --codes 2330');
+      expect(view.container.textContent).toContain('replaces the saved list');
+      expect(view.container.textContent).not.toContain('quantos sync --type screen');
+      fireEvent.change(input, { target: { value: '2454' } });
+      fireEvent.click(check);
+      await screen.findByText('Check the stock code and local data.');
+      expect(view.container.textContent).not.toContain('quantos scan --offline');
+      view.unmount();
     } finally {
       Object.assign(data, before);
     }

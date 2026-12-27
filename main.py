@@ -77,6 +77,13 @@ def _validate_scan(args):
 def cmd_scan(args):
     try:
         _validate_scan(args)
+        if getattr(args, "check", False):
+            from core.scan_inputs import describe, examine
+            report = examine(args.codes)
+            if not describe(report):
+                print(f"若要連網補檔，請執行 quantos sync --type screen --codes {args.codes}", file=sys.stderr)
+                raise SystemExit(1)
+            return report
         if getattr(args, "mode", "funnel") == "legacy":
             cmd = [sys.executable, os.path.join(PWD, "pipelines", "pipeline.py"),
                    "--top", str(args.top), "--view", args.view]
@@ -572,6 +579,28 @@ def cmd_sync(args):
     if months is not None and args.type not in ("history", "index"):
         print("--months 只適用於個股 history 和加權指數 index。", file=sys.stderr)
         raise SystemExit(2)
+    if args.type == "screen":
+        if args.date or args.limit is not None or not args.codes:
+            print("請指定 --codes，例如 quantos sync --type screen --codes 2330。僅支援最近收盤日。", file=sys.stderr)
+            raise SystemExit(2)
+        from core.scan_inputs import describe, prepare, symbols
+        try:
+            selected = symbols(args.codes)
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            raise SystemExit(2) from exc
+        try:
+            report = prepare(args.codes, output=lambda line: print(line, flush=True))
+            if not describe(report):
+                raise ValueError("仍有必要資料未通過核對。")
+            if not all(all(item["risk"].values()) for item in report["items"]):
+                raise ValueError("風控資料未通過核對，請先確認大盤與法規清單。")
+        except Exception as exc:
+            print(f"選股補檔未完成。個別來源已寫入的資料會保留。{exc}", file=sys.stderr)
+            print(f"檢查本機資料可用 quantos scan --check --codes {','.join(selected)}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        print(f"執行以下指令將更新本機研究清單。\nquantos scan --offline --codes {','.join(selected)}")
+        return
     if args.type == "history":
         from core.stock_history import update
 
@@ -711,7 +740,8 @@ def cmd_sync(args):
             _fail(f"  [失敗] 無法完成兩市場行情核對與寫入。{exc}")
     if args.type == "index":
         try:
-            index = syncer.sync_index_history(args.date, months=14 if months is None else months)
+            index = syncer.sync_index_history(args.date, months=14 if months is None else months,
+                                              progress=lambda line: print(line, flush=True))
             print(f"  [OK] 加權指數 {index['start']} 至 {index['end']}，完成 {index['sessions']} 日四價與全市場成交股數核對。")
         except Exception as exc:
             _fail(f"  [失敗] 加權指數資料未更新。{exc}")
@@ -1794,6 +1824,8 @@ def main():
     p_scan = subparsers.add_parser("scan", help="執行台股全自動選股流水線 (機構級漏斗 / 舊版管線)")
     p_scan.add_argument("--mode", choices=["funnel", "legacy"], default="funnel", help="選股模式: funnel(機構級四階漏斗, 預設) 或 legacy(舊版五階段流水線)")
     p_scan.add_argument("--top", type=int, default=5, help="取前 N 名標的 (預設 5)")
+    p_scan.add_argument("--offline", action="store_true", help="只使用本機資料，按最近收盤日篩選並更新研究清單")
+    p_scan.add_argument("--check", action="store_true", help="只核對指定普通股的本機資料，不連網、不更新研究清單")
     p_scan.add_argument("--codes", type=str, help="逗號分隔的股票代號。漏斗模式限四位普通股代號（1 至 8 開頭）")
     p_scan.add_argument("--force", action="store_true", help="強制執行跳過盤後時間檢查")
     p_scan.add_argument("--export", type=str, default="", help="匯出結果至 JSON 檔案路徑")
@@ -1855,9 +1887,9 @@ def main():
     create.add_argument("--cash", type=float, required=True, help="新台幣模擬本金")
     # sync
     p_sync = subparsers.add_parser("sync", help="匯入台灣公開市場資料，或單獨取用 TX、TXO、可轉債、TSM 和匯率日線")
-    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "history", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
+    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "history", "screen", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
     p_sync.add_argument("--date", type=str, help="指定補檔日期 (YYYY-MM-DD)")
-    p_sync.add_argument("--codes", type=str, help="指定補檔股票代碼 (逗號分隔)")
+    p_sync.add_argument("--codes", type=str, help="指定補檔股票代碼 (逗號分隔)。screen 會下載最近收盤日所需的公開選股資料。")
     p_sync.add_argument("--months", type=int, help="個股 history 為 1 至 14 個月（預設 3），指數 index 為 1 至 60 個月（預設 14）。含指定日期當月。")
     p_sync.add_argument("--limit", type=int, default=None, help="指定股利補檔數量上限")
 
@@ -2040,6 +2072,14 @@ def main():
         # subprocess.call kills that owner on Ctrl+C before it can clean up.
         from scripts.seed_demo_snapshot import main as demo_main
         raise SystemExit(demo_main(["--serve", "--host", args.host, "--port", str(args.port)]))
+    if args.command == "scan" and (args.offline or args.check):
+        if args.mode != "funnel":
+            parser.error("--offline 與 --check 僅適用於 funnel 模式。")
+        if args.check and (not args.codes or args.export or args.force):
+            parser.error("--check 需要 --codes，不接受 --export 或 --force。")
+        os.environ["QUANTOS_OFFLINE"] = "1"
+        from scripts.demo_runtime import offline_only
+        offline_only()
     if args.command == "serve" and (args.offline or os.getenv("QUANTOS_OFFLINE") == "1"
                                     or os.getenv("QUANTOS_FROZEN_DEMO") == "1"):
         os.environ["QUANTOS_OFFLINE"] = "1"

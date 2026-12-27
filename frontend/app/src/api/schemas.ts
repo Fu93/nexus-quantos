@@ -220,6 +220,21 @@ export const MlProvenanceSchema = z.object({
   warning: S,
 }).passthrough().nullish();
 
+export const ScreenInputsSchema = z.object({
+  as_of: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  eps_period: z.string().regex(/^\d{4}Q[1-4]$/),
+  items: z.array(z.object({
+    code: z.string().regex(/^[1-8][0-9]{3}$/),
+    sessions: z.number().int().nonnegative(),
+    last: z.string().nullable(),
+    required: z.object({ history: z.boolean(), quote: z.boolean(), match: z.boolean(), eps: z.boolean() }),
+    optional: z.object({ index: z.boolean(), revenue: z.boolean(), flow: z.boolean() }),
+    risk: z.object({ benchmark: z.boolean(), regulatory: z.boolean() }),
+    ready: z.boolean(),
+    complete: z.boolean(),
+  })).length(1),
+});
+
 export const LocalHistorySchema = z.object({
   checked: z.number().int().min(0),
   rejected: z.number().int().min(0),

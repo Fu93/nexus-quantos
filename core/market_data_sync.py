@@ -102,10 +102,14 @@ def _http_json(url: str, tpex: bool = False, timeout: int = 30, retries: int = 3
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return json.load(r)
         except urllib.error.HTTPError as he:
-            if he.code == 429 and attempt < retries:
-                time.sleep(1.0 * (attempt + 1))
-                continue
-            return None
+            if he.code not in (408, 429, 500, 502, 503, 504) or attempt >= retries:
+                return None
+            # Respect server backoff. A longer or date-based Retry-After
+            # requires a later invocation instead of an early retry.
+            hint = (he.headers or {}).get("Retry-After")
+            if hint is not None and (not re.fullmatch(r"[0-9]{1,2}", str(hint)) or int(hint) > 30):
+                return None
+            time.sleep(max(2 ** (attempt + 1), int(hint or 0)))
         except Exception:
             if attempt < retries:
                 time.sleep(0.8 * (attempt + 1))
@@ -719,19 +723,24 @@ class MarketDataSync:
     # ------------------------------------------------------------------
     # 1. 每日收盤行情
     # ------------------------------------------------------------------
-    def sync_daily_quotes(self, target_date: Optional[str] = None) -> Dict[str, Any]:
+    def sync_daily_quotes(self, target_date: Optional[str] = None, *, index_months: int = 1,
+                          refresh_cache: bool = True, progress=None) -> Dict[str, Any]:
         """Publish a pair of reconciled, same-session TWSE and TPEx tables."""
         from core.exchange_quotes import publish, quote_day
 
         trade_date = quote_day(target_date)
+        if progress:
+            progress(f"  TWSE · {trade_date}")
         listed, index_close = self._fetch_twse_daily_quotes(trade_date)
+        if progress:
+            progress(f"  TPEx · {trade_date}")
         otc = self._fetch_tpex_daily_quotes(trade_date)
         merged = publish(self.db_path, trade_date, listed, otc)
         issues = {}
-        updated = self._apply_quotes_to_tw_cache(merged, trade_date, issues=issues)
+        updated = self._apply_quotes_to_tw_cache(merged, trade_date, issues=issues) if refresh_cache else 0
         index_updated, index_issue = False, None
         try:
-            self.sync_index_history(trade_date, months=1, expected_close=index_close)
+            self.sync_index_history(trade_date, months=index_months, expected_close=index_close, progress=progress)
             index_updated = True
         except (ValueError, OSError) as exc:
             index_issue = str(exc)
@@ -782,11 +791,11 @@ class MarketDataSync:
                 issues[fname] = str(exc)
         return updated
 
-    def sync_index_history(self, through=None, *, months=14, expected_close=None):
+    def sync_index_history(self, through=None, *, months=14, expected_close=None, progress=None):
         """Use the exchange's own range and activity reports, including the target month."""
         from core.taiex_history import update
         path = os.path.join(TW_CACHE_DIR, "TWII_index.json")
-        return update(path, through, months=months, expected_close=expected_close)
+        return update(path, through, months=months, expected_close=expected_close, progress=progress)
 
     def _heal_twii_index(self) -> bool:
         """Restore sufficient history for the moving averages only when requested."""

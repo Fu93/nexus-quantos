@@ -23,6 +23,7 @@ import type {
   ScheduleItem,
   Signal,
   SignalsMeta,
+  ScreenInputs,
   StratHealthData,
   TaskStatusData,
   TriggerResponse,
@@ -176,6 +177,8 @@ async function getEnvelope<T>(
 }
 
 export const api = {
+  screenInputs: (code: string) =>
+    getEnvelope<ScreenInputs>(`/api/screen/inputs?code=${encodeURIComponent(code)}`, sch.ScreenInputsSchema),
   overview: () => getEnvelope<OverviewData>('/api/overview', sch.OverviewSchema),
   schedules: () => getEnvelope<ScheduleItem[]>('/api/schedules', sch.ScheduleSchema),
   signals: async (): Promise<{ data: Signal[] | null; meta: SignalsMeta | null }> => {

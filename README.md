@@ -64,6 +64,15 @@ In the terminal, enter [`2603 CB`](docs/OPERATIONS.md#compare-convertible-exposu
 
 **First run with public quotes** · Run `quantos sync --type history --codes 2330,0050` before `quantos serve --offline`. To allow online quote requests, use `quantos serve`. Both bind to the loopback interface by default. Compare the closing dates, prices and share counts with [the terminal](http://127.0.0.1:8501/terminal?symbol=2330&lang=en). See [Load chart history](docs/OPERATIONS.md#load-chart-history) for OTC stocks, TAIEX and historical cutoffs.
 
+**Screen a stock** in your own workspace. The first command downloads public data. The second checks nine inputs locally. Both preserve your saved list.
+
+```bash
+quantos sync --type screen --codes 2317
+quantos scan --check --codes 2317
+```
+
+After the required checks pass, run `quantos scan --offline --codes 2317` to replace the saved list. On Overview, choose **Check data before screening** to distinguish required inputs, optional points and risk checks. Read the [scan results](http://127.0.0.1:8501/decision?summary=1&lang=en) to see why a symbol dropped out. All nine checks can pass and the strategy can still set the paper allocation to 0%. [Multiple symbols and retries](docs/OPERATIONS.md#screen-ordinary-shares)
+
 ## Read the results
 
 [![Closing equity and TAIEX over the same 120 trading dates, with the flat period highlighted](docs/assets/replay_overview_en.png)](docs/assets/replay_overview_en.png)

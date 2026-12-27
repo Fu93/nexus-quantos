@@ -80,7 +80,8 @@ def execute(args, directory, *, standalone=False):
         raise ValueError("離線模式無法啟動盤中行情監控")
     if args.export:
         check_export(directory, args.export, allow_source=not standalone)
-    ops.check_time(14, 30, getattr(args, "force", False))
+    if not (getattr(args, "offline", False) and _offline()):
+        ops.check_time(14, 30, getattr(args, "force", False))
     session = last_closed_session()
     screener = InstitutionalFunnelScreener(
         min_price=getattr(args, "min_price", 15.), min_shares=getattr(args, "min_lots", 500.) * 1000.,

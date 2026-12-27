@@ -92,7 +92,7 @@ def _merge(original, incoming):
     return payload
 
 
-def update(path, through, *, months=1, expected_close=None):
+def update(path, through, *, months=1, expected_close=None, progress=None):
     """Read two public reports per month, publishing only after all months reconcile."""
     from core.market_data_sync import _atomic_write_json, _http_json
 
@@ -106,6 +106,8 @@ def update(path, through, *, months=1, expected_close=None):
     for i in range(months):
         if i:
             time.sleep(2)
+        if progress:
+            progress(f"  [{i + 1}/{months}] 加權指數 {cursor:%Y-%m}")
         params = f"?date={cursor:%Y%m01}&response=json"
         quotes = _http_json(PRICES + params)
         if not quotes:

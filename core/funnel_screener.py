@@ -202,10 +202,12 @@ class InstitutionalFunnelScreener:
             return {}
         with db_session(str(self.database), readonly=True) as db:
             db.execute("BEGIN")
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "daily_quotes" not in tables:
+                return {}
             day = db.execute("SELECT MAX(date) FROM daily_quotes WHERE date<=?", (self.session,)).fetchone()[0]
             if not day or not is_trading_day(date.fromisoformat(day)):
                 return {}
-            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             verified = False
             if "daily_quote_sessions" in tables:
                 receipt = db.execute(

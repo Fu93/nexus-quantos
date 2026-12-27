@@ -13,6 +13,7 @@ import asyncio
 import importlib.util
 import logging
 import subprocess
+import sqlite3
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -242,6 +243,29 @@ async def get_schedules():
         content={"status": "success", "data": await asyncio.to_thread(_query_registered_schedules)},
         headers={"Cache-Control": "private, max-age=300"},
     )
+
+
+@router.get("/api/screen/inputs")
+def screen_inputs(code: str):
+    """Read only. Never use this endpoint to populate a cache or initiate a scan."""
+    from core.scan_inputs import examine, symbols
+    headers = {"Cache-Control": "no-store"}
+    if FROZEN_DEMO:
+        return JSONResponse({"status": "unavailable", "data": None, "reason": "FROZEN_DEMO"},
+                            status_code=409, headers=headers)
+    try:
+        if not re.fullmatch(r"[1-8][0-9]{3}", code):
+            raise ValueError("BAD_SYMBOL")
+        symbols(code)
+    except ValueError:
+        return JSONResponse({"status": "invalid", "data": None, "reason": "INVALID_SCREEN_SYMBOL"},
+                            status_code=400, headers=headers)
+    try:
+        return JSONResponse({"status": "success", "data": examine(code)}, headers=headers)
+    except (LookupError, TypeError, ValueError, RuntimeError, OSError, sqlite3.Error) as exc:
+        logger.warning("SCREEN_READ_FAILED %s", type(exc).__name__)
+        return JSONResponse({"status": "unavailable", "data": None, "reason": "SCREEN_READ_FAILED"},
+                            status_code=503, headers=headers)
 
 
 @router.get("/api/health")

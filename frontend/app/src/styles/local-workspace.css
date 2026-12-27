@@ -148,3 +148,24 @@
   .local-trend { display:none; }
   .local-actions { gap:6px 12px; }
 }
+
+.screen-check input {
+  max-width:105px;
+  min-width:0;
+  font:600 1rem/1.4 var(--mono);
+  border:1px solid var(--line-strong);
+  border-radius:6px;
+  background:var(--bg-raised);
+  color:var(--text-bright);
+  padding:8px 10px;
+}
+.screen-check .local-actions { margin:10px 0 16px; gap:10px; }
+.screen-check [role=status] { font-size:.92rem; color:var(--text-bright); }
+.screen-inputs { margin-top:18px; font-size:.87rem; }
+.screen-inputs b { color:var(--text-mid); }
+.screen-inputs ul { margin:5px 0 12px; padding:0; list-style:none; }
+.screen-inputs li { display:flex; justify-content:space-between; gap:8px; padding:7px 0; border-bottom:1px solid var(--line); }
+.screen-inputs li span:last-child { flex-shrink:0; font-weight:600; }
+.screen-inputs .observed { color:var(--brand); }
+.screen-inputs .missing { color:var(--sys-alert); }
+.screen-check p:not(:first-of-type) { margin:15px 0 9px; }

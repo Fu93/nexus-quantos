@@ -66,6 +66,15 @@ npm --prefix frontend/app run build
 
 **第一次使用自己的工作區**，可先執行 `quantos sync --type history --codes 2330,0050`，再執行 `quantos serve --offline`，只使用已下載的資料。若需要請求網路行情，使用 `quantos serve`。兩者預設只在本機監聽。在[研究終端](http://127.0.0.1:8501/terminal?symbol=2330&lang=zh-TW)核對日期、收盤價和股數。[日線匯入說明](docs/OPERATIONS.md#load-chart-history)涵蓋上櫃股票、加權指數及歷史截止日。
 
+**第一次選股**，在一般工作區執行以下兩步。第一步連網下載交易所公開資料，第二步在本機核對九個項目。兩步都會保留現有研究清單。
+
+```bash
+quantos sync --type screen --codes 2317
+quantos scan --check --codes 2317
+```
+
+通過必要檢查後，執行 `quantos scan --offline --codes 2317` 更新清單。在首頁開啟「選股前檢查資料」可查看必要資料、加分項目和風控資料。在[掃描結果](http://127.0.0.1:8501/decision?summary=1&lang=zh-TW)可查落選原因。即使九項都已核對，策略仍可能將新增模擬部位上限設為 0%。[多檔選股與補檔說明](docs/OPERATIONS.md#screen-ordinary-shares)
+
 ## 如何解讀績效
 
 [![相同 120 個交易日的策略淨值與加權指數，底色標記連續空倉期間](docs/assets/replay_overview_zh.png)](docs/assets/replay_overview_zh.png)
