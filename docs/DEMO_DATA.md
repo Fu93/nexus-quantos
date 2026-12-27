@@ -8,6 +8,14 @@ The 12-symbol replay earned **NT$6,616.55** after costs on NT$1 million from Jan
 
 In a new, private [demo workspace](../scripts/seed_demo_snapshot.py), the first 16 prices are divided by seven and the corresponding share counts are multiplied by seven. The prior close is now 35.50 in the same units. The next two days retain their original rounded values. All five sessions without trading stay empty. The conversion is specific to the fingerprint of that archived file. This early history initializes indicators. All decisions and fills in the replay occur after the split. We never simulate an order at one of these converted prices. The source files remain unchanged.
 
+## What the split means for portfolio allocation
+
+```bash
+quantos hrp --symbols 0052,0051,1104 --source demo --max-weight 1
+```
+
+The portfolio commands use the [same verified conversion](../core/frozen_prices.py) in memory. With mixed units, the November 17 close implied a one-session loss of 85.69%. The adjusted change was a gain of 0.20%. Across 236 common return intervals, the weight assigned to 0052 changes from 2.25% to 13.26%. The interval across the suspension spans multiple trading days. HRP reports the correction under `split_adjustments` when the sample includes converted prices. Local inputs must already use consistent units.
+
 ## The same strategy with four inputs
 
 The strategy, calendar, starting cash and costs were held constant for all four runs. Each run uses a separate process and a fresh workspace. Net P&L already includes charges. There were 219 sessions and 74 scan dates.

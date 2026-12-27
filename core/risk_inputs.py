@@ -12,6 +12,7 @@ from pathlib import Path
 
 from core.db_helper import db_session
 from core.forming_bar_fix import settled_session
+from core.frozen_prices import DEMO_SPLIT, split_history
 from core.market_beta import finite
 from core.market_time import parse_as_of_date
 from core.portfolio_history import aligned_returns
@@ -60,7 +61,7 @@ class Panel:
     latest: dict[str, str]
 
 
-def _csv(path, cutoff):
+def _csv(path, cutoff, *, demo=False):
     if not path.is_file():
         raise ValueError(f"MISSING_PRICE_HISTORY: {path.name}")
     with path.open(encoding="utf-8-sig", newline="") as stream:
@@ -70,7 +71,8 @@ def _csv(path, cutoff):
             raise ValueError(f"INVALID_HEADER: {path.name}")
         quotes = {}
         prior = None
-        for i, row in enumerate(reader, 2):
+        rows = split_history(path, list(reader)) if demo and path.stem == DEMO_SPLIT["symbol"] else reader
+        for i, row in enumerate(rows, 2):
             try:
                 day = parse_as_of_date(row["date"])
                 if day > cutoff:
@@ -175,7 +177,8 @@ def panel(codes, *, source="local", days=60, as_of=None, prices_dir=None):
         files[INDEX] = folder / "^TWII.csv"
     csv_mode = source == "demo" or prices_dir is not None or any(path.exists() for path in files.values())
     info = "demo_csv" if source == "demo" else ("local_csv" if csv_mode else "local_cache")
-    bars = {key: _csv(files[key], cutoff) if csv_mode else _cached(key, cutoff) for key in keys}
+    bars = {key: _csv(files[key], cutoff, demo=source == "demo") if csv_mode else _cached(key, cutoff)
+            for key in keys}
     missing = [key for key in keys if not bars[key]]
     if missing:
         raise ValueError("MISSING_PRICE_HISTORY: " + ", ".join(missing))

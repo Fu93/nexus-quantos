@@ -142,3 +142,43 @@ def test_adv_spillover_cannot_buy_back_a_full_sector():
     assert result.weights[2:] == pytest.approx([0.001, 0.001])
     assert sum(result.weights[:2]) <= 0.45 + 1e-9
     assert result.cash_weight == pytest.approx(0.548)
+
+
+def test_bundled_hrp_applies_only_the_verified_0052_split():
+    result = run_hrp("--symbols", "0052,0051,1104", "--source", "demo", "--max-weight", "1")
+    assert result.returncode == 0, result.stderr
+    data = json.loads(result.stdout)
+    assert data["sample_start"] == "2025-10-23" and data["overlapping_bars"] == 236
+    adjustment, = data["split_adjustments"]
+    assert adjustment["symbol"] == "0052" and adjustment["new_per_old"] == 7
+    # A separate replay using the first 16 closing prices divided by seven.
+    assert data["weights"] == pytest.approx({"0052": .132606803, "0051": .162130870, "1104": .705262327})
+    short = run_hrp("--source", "demo", "--symbols", "0052,0051,1104", "--days", "60")
+    assert json.loads(short.stdout)["split_adjustments"] == []
+
+
+def test_split_is_specific_to_frozen_rows_and_never_chosen_by_symbol_alone(tmp_path):
+    import csv
+    from core.frozen_prices import split_history
+    from core.risk_inputs import DEMO, _csv
+
+    original = DEMO / "price_cache/0052.csv"
+    contents = original.read_bytes()
+    cutoff = date(2025, 11, 26)
+    regular = _csv(original, cutoff)
+    demo = _csv(original, cutoff, demo=True)
+    assert regular["2025-11-14"] == (248.5, 5021929)
+    assert demo["2025-11-14"] == (35.5, 5021929 * 7)
+    assert regular["2025-11-17"] == demo["2025-11-17"] == (35.57, 27624828)
+    assert not any("2025-11-18" < day < "2025-11-26" for day in demo)
+    with original.open(encoding="utf-8-sig") as handle:
+        history = list(csv.DictReader(handle))
+    history[0]["close"] = "240"
+    with pytest.raises(ValueError, match="differ"):
+        split_history(original, history)
+    other = tmp_path / "0052.csv"
+    other.write_bytes(contents.replace(b"248.5,", b"240.5,"))
+    with pytest.raises(ValueError, match="Unknown 0052"):
+        _csv(other, cutoff, demo=True)
+    assert _csv(other, cutoff)["2025-11-14"][0] == 240.5
+    assert original.read_bytes() == contents
