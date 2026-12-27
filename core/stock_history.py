@@ -8,10 +8,15 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
+import gzip
 import json
+import logging
+import os
 from pathlib import Path
 import re
+import tempfile
 import time
+import zlib
 
 from core.exchange_quotes import _integer, _valid_bar, parse_tpex, quote_day
 from core.market_time import market_now
@@ -98,7 +103,66 @@ def _sessions(through, months):
     return result
 
 
-def _download(securities, periods, progress):
+class _PendingReports:
+    """Resume an interrupted import on the same Taipei day.
+
+    Keep the full exchange document, including turnover totals, outside the
+    per-symbol JSON files. Every resumed report goes through the same parser.
+    A successful request discards its staging files so corrections can arrive.
+    """
+
+    def __init__(self, root):
+        self.folder = root / ".history-pending"
+        if self.folder.is_symlink():
+            raise ValueError("拒絕讀寫暫存報表的符號連結。")
+        self.today = market_now().date().isoformat()
+        self.completed = set()
+
+    def read(self, name):
+        path = self.folder / (name + ".json.gz")
+        if not path.is_file() or path.is_symlink():
+            return None
+        try:
+            with gzip.open(path, "rb") as stream:
+                # A full TPEx trading day is about 2 MB uncompressed.
+                data = stream.read(16_000_001)
+                if len(data) > 16_000_000:
+                    return None
+                record = json.loads(data)
+            if isinstance(record, dict) and record.get("saved") == self.today:
+                return record.get("report")
+        except (ValueError, OSError, EOFError, zlib.error) as exc:
+            logging.getLogger(__name__).warning("Unreadable import checkpoint %s (%s)", name, type(exc).__name__)
+        return None
+
+    def keep(self, name, doc, *, reused):
+        path = self.folder / (name + ".json.gz")
+        if not reused:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            if self.folder.is_symlink() or path.is_symlink():
+                raise ValueError("拒絕寫入報表符號連結。")
+            data = json.dumps({"saved": self.today, "report": doc}, ensure_ascii=False, allow_nan=False)
+            target = tempfile.NamedTemporaryFile(dir=self.folder, delete=False)
+            tmp = Path(target.name)
+            try:
+                with target:
+                    target.write(gzip.compress(data.encode("utf-8"), compresslevel=1))
+                os.replace(tmp, path)
+            finally:
+                tmp.unlink(missing_ok=True)
+        self.completed.add(path)
+
+    def finish(self):
+        if self.folder.is_symlink():
+            return
+        for path in self.completed:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                logging.getLogger(__name__).warning("Retained checkpoint %s (%s)", path.name, type(exc).__name__)
+
+
+def _download(securities, periods, progress, pending):
     from core.market_data_sync import _TPEX_URLS, _http_json
 
     reports = {sym: {} for sym in securities}
@@ -107,31 +171,53 @@ def _download(securities, periods, progress):
     count = len(listed) * len(periods) + (sum(map(len, periods.values())) if otc else 0)
     done = 0
 
-    def get(label, url, tpex=False):
-        nonlocal done
-        if done:
-            time.sleep(3.5)
+    requested = False
+
+    def get(label, url, parse, *, tpex=False):
+        nonlocal done, requested
         done += 1
+        name = label.replace(" ", "-")
+        saved = pending.read(name)
+        if saved:
+            try:
+                rows = parse(saved)
+            except (ValueError, TypeError, KeyError, IndexError):
+                logging.getLogger(__name__).warning("Rechecking invalid import checkpoint %s", label)
+            else:
+                if progress:
+                    progress(done, count, f"{label} · 重新核對暫存報表")
+                pending.keep(name, saved, reused=True)
+                return rows
+        if requested:
+            time.sleep(3.5)
+        requested = True
         if progress:
             progress(done, count, label)
         doc = _http_json(url, tpex=tpex, timeout=45)
         if not doc:
-            raise ValueError(f"無法取得 {label}。請核對日期或稍後再試。")
-        return doc
+            raise ValueError(f"無法取得 {label}。當日重跑可接續核對，請稍後再試。")
+        rows = parse(doc)
+        pending.keep(name, doc, reused=False)
+        return rows
 
     for month, days in periods.items():
         for code in listed:
             url = f"{STOCK_DAY}?date={month}01&stockNo={code}&response=json"
-            bars = parse_month(get(f"TWSE {code} {month}", url), code, month, through=days[-1])
-            if list(bars) != days:
-                raise ValueError(f"{code} {month} 成交日不完整。請檢查掛牌日、停牌或休市紀錄。")
+
+            def listed_prices(doc, symbol=code, period=month, sessions=days):
+                bars = parse_month(doc, symbol, period, through=sessions[-1])
+                if list(bars) != sessions:
+                    raise ValueError(f"{symbol} {period} 成交日不完整。請檢查掛牌日、停牌或休市紀錄。")
+                return bars
+
+            bars = get(f"TWSE {code} {month} {days[-1]}", url, listed_prices)
             for d in days:
                 *ohlc, shares = bars[d]
                 reports[code][d] = (*map(float, ohlc), shares)
         if otc:
             for d in reversed(days):
                 url = f"{_TPEX_URLS['quotes']}?response=json&date={d.replace('-', '/')}"
-                quotes = parse_tpex(get(f"TPEx {d}", url, tpex=True), d)
+                quotes = get(f"TPEx {d}", url, lambda doc, day=d: parse_tpex(doc, day), tpex=True)
                 for code in otc:
                     if code not in quotes:
                         raise ValueError(f"{code} {d} 沒有完整的上櫃成交紀錄。")
@@ -199,7 +285,8 @@ def update(codes, through=None, *, months=3, progress=None):
     # just before merging so that a daily refresh during download is preserved.
     for key, sec in securities.items():
         _existing(paths[key], sec)
-    incoming = _download(securities, periods, progress)
+    pending = _PendingReports(root)
+    incoming = _download(securities, periods, progress, pending)
     results = []
     with DataRouter._cache_lock:
         payloads = {
@@ -216,4 +303,5 @@ def update(codes, through=None, *, months=3, progress=None):
                 "last_close": bars[max(bars)][3], "last_shares": bars[max(bars)][4],
                 "total": payload["n"], "latest": payload["dates"][-1],
             })
+    pending.finish()
     return results

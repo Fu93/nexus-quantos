@@ -230,3 +230,49 @@ def test_cli_reports_source_dates_and_insufficient_history(transport, capsys):
         cmd_sync(SimpleNamespace(type="history", codes="", date=END, limit=None, months=1))
     with pytest.raises(SystemExit, match="2"):
         cmd_sync(SimpleNamespace(type="quote", months=1))
+
+
+@pytest.mark.parametrize("state", ["clean", "truncated", "wrong_day", "wrong_shares", "expired"])
+def test_interrupted_batch_revalidates_and_resumes_only_same_day(transport, tmp_path, monkeypatch, state):
+    import gzip
+
+    original = sync._http_json
+
+    def interrupted(url, **kw):
+        return None if "2026/12/01" in url else original(url, **kw)
+
+    monkeypatch.setattr(sync, "_http_json", interrupted)
+    with pytest.raises(ValueError, match="接續核對"):
+        stocks.update("2330,6488", END, months=1)
+    assert not list(tmp_path.glob("*.json"))
+    pending = tmp_path / ".history-pending"
+    assert len(list(pending.glob("*.json.gz"))) == 2
+    file = next(pending.glob("TPEx*.json.gz"))
+    data = json.loads(gzip.decompress(file.read_bytes()))
+    if state == "wrong_day":
+        data["report"]["date"] = "20261201"
+    elif state == "wrong_shares":
+        data["report"]["tables"][0]["totalTradingShares"] = "1"
+    elif state == "expired":
+        data["saved"] = "2024-01-02"
+    file.write_bytes(b"bad" if state == "truncated" else gzip.compress(json.dumps(data).encode()))
+    monkeypatch.setattr(sync, "_http_json", original)
+    transport.clear()
+    steps = []
+    bars = stocks.update("2330,6488", END, months=1, progress=lambda *args: steps.append(args))
+    assert bars[1]["last_shares"] == 3079434
+    assert len(transport) == (1 if state == "clean" else 2)
+    assert "暫存" in steps[0][-1]
+    assert not list(pending.iterdir())
+    transport.clear()
+    stocks.update("2330,6488", END, months=1)
+    assert len(transport) == 3
+
+
+def test_never_follow_checkpoint_links(transport, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    (tmp_path / ".history-pending").symlink_to(other, target_is_directory=True)
+    with pytest.raises(ValueError, match="符號連結"):
+        stocks.update("2330", END, months=1)
+    assert not list(other.iterdir()) and not transport
