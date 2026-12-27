@@ -233,7 +233,15 @@ quantos demo</code></pre>
       <p data-zh="本頁保守地以停利門檻計價。第三列保留相同資料，僅改成隔夜跳過停利點時採開盤價，重算後續部位與費用。原始成交量和證交所全日成交股數的統計範圍可能不同。">The published replay caps gains at the target when the market opens beyond it. Row three credits the better open and recomputes later positions and charges. The archived volumes and TWSE full-day shares can cover different trades.</p>
       <a class="minor" href="https://github.com/Fu93/nexus-quantos/blob/main/docs/DEMO_DATA.md"><span data-zh="重現五組結果">Reproduce all five runs</span> ↗</a>
     </details>
-    <details><summary data-zh="為何命令列導覽出現虧損？">Why does the CLI tour show a loss?</summary>
+    <details id="tour-audit"><summary data-zh="為何命令列導覽出現虧損？">Why does the CLI tour show a loss?</summary>
+      <table class="tour-table">
+        <thead><tr><th scope="col" data-zh="2026 年 1 月 23 日至 12 月 21 日">Jan 23 – Dec 21, 2026</th><th scope="col" data-zh="本金（元）">Capital (NT$)</th><th scope="col" data-zh="淨損益（元）">Net (NT$)</th></tr></thead>
+        <tbody>
+          <tr><th scope="row" data-zh="12 檔回放">12-symbol replay</th><td>1,000,000</td><td>+1,999.63</td></tr>
+          <tr><th scope="row" data-zh="5 檔均線導覽">5-stock EMA tour</th><td>10,000,000</td><td>−200,603.58</td></tr>
+        </tbody>
+      </table>
+      <p data-zh="五檔測試在計入衝擊成本後獲利 114,409 元，另扣交易費用 315,012.58 元，最後虧損 2.01%。">After price impact, the five-stock study earned NT$114,409. Cash charges totaled NT$315,012.58, leaving a 2.01% loss.</p>
       <p data-zh="導覽與基準報告使用另一組五檔股票的均線壓力測試，停用斷路器，方便拆解成本對損益的影響。兩個實驗均為樣本內研究，未證實未來報酬。">The CLI tour and the benchmark report use a separate five-stock momentum stress test with the breaker disabled to expose the effect of trading costs. Both experiments use in-sample data. Future profitability remains unproven.</p>
       <a class="minor" href="https://github.com/Fu93/nexus-quantos/blob/main/docs/BENCHMARK_REPORT.md"><span data-zh="閱讀基準報告">Benchmark report</span> ↗</a>
     </details>
@@ -243,7 +251,7 @@ quantos demo</code></pre>
   <span>Nexus QuantOS · MIT</span>
   <a href="https://github.com/Fu93/nexus-quantos/blob/main/scripts/export_demo_case.py" data-zh="展示資料產生器 ↗">Replay source ↗</a>
   <a href="https://github.com/Fu93/nexus-quantos/blob/main/docs/INVARIANTS.md" data-zh="交易規則 ↗">Trading invariants ↗</a>
-  <a href="2330_interactive.html" target="_blank" rel="noopener" data-zh="台積電互動圖 ↗">TSMC chart ↗</a>
+  <a id="tsmc-chart" href="2330_interactive.html" target="_blank" rel="noopener" data-zh="台積電互動圖 ↗">TSMC chart ↗</a>
 </footer>
 </body>
 </html>

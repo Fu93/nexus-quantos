@@ -3,7 +3,7 @@
   const byId = id => document.getElementById(id);
   const data = JSON.parse(byId("review-data").textContent);
   const {holdings, series, metrics: stats} = data;
-  let en = new URLSearchParams(location.search).get("lang") === "en";
+  let en = new URLSearchParams(location.search || location.hash.slice(1)).get("lang") === "en";
   const t = (zh, english) => en ? english : zh;
   const set = (id, val) => { byId(id).textContent = val; };
   const element = (tag, val, cls) => {

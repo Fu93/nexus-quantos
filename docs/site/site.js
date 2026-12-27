@@ -10,6 +10,8 @@
   const signed = x => (x > 0 ? '+' : '') + num(x);
   const pct = x => signed(x) + '%';
   const cash = x => 'NT$ ' + num(x);
+  const embedded = window.QUANTOS_CASE_FILES;
+  const asset = name => embedded?.[name] || name;
   const params = new URLSearchParams(location.search);
   let zh = (params.get('lang') || navigator.language).toLowerCase().startsWith('zh');
   const t = (en, tw) => zh ? tw : en;
@@ -206,7 +208,7 @@
       : t(`Amber marks the signal day. Later sessions are hidden. Red candles close higher than they open, green lower.`,
           '金色底標出訊號日，後續行情暫時隱藏。收盤高於開盤為紅 K，低於開盤為綠 K。'));
     pressed('period',+future,'future');
-    el('chart-link').href = zh ? '2603.zh.html' : '2603.en.html';
+    el('chart-link').href = asset(zh ? '2603.zh.html' : '2603.en.html');
   }
   for (const b of all('#period button')) b.onclick = () => { future = b.dataset.future === '1'; candles(); };
 
@@ -279,7 +281,8 @@
     };
     const localDocs = location.pathname.includes('/docs/site/') || location.pathname.startsWith('/site/');
     const folder = localDocs ? '../assets/' : 'assets/';
-    const file = `${folder}replay_${view}_${zh?'zh':'en'}.png`;
+    const name = `replay_${view}_${zh?'zh':'en'}.png`;
+    const file = embedded?.[name] || (folder + name);
     el('screen').src = file;
     el('screen-link').href = file;
     el('screen').alt = captions[view];
@@ -300,7 +303,7 @@
     }
     text('lang',zh?'EN':'繁中');
     el('lang').lang = zh?'en':'zh-Hant';
-    el('portfolio').href = 'portfolio.html?lang=' + (zh?'zh':'en');
+    el('portfolio').href = asset('portfolio.html') + (embedded ? '#lang=' : '?lang=') + (zh?'zh':'en');
     el('readme').href = 'https://github.com/Fu93/nexus-quantos/' + (zh?'blob/main/README.zh-TW.md':'#quick-start');
     text('run-range', `${run.start} — ${run.end}`);
     list(el('counts'),[
@@ -336,7 +339,7 @@
   el('lang').onclick = () => {
     zh = !zh;
     render();
-    if (location.protocol !== 'file:') {
+    if (['http:', 'https:'].includes(location.protocol)) {
       const url = new URL(location.href);
       url.searchParams.set('lang',zh?'zh':'en');
       history.replaceState(null,'',url);

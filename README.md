@@ -23,6 +23,8 @@ On December 14, 2026, Evergreen Marine (`2603`) closed at NT$251.50 and qualifie
 
 The [static case](docs/site/index.html) works offline from a checkout. It plays back 15 recorded outcomes from the paper broker. The local app accepts your own prices and sizes, checks your available balance and positions, and records the result. Both use historical data. Neither demo places a live order.
 
+**Take the case offline.** From the checkout, run `python -I -S scripts/build_offline_case.py`. Open `reports/QuantOS-demo.html` in a browser. This one file includes both languages, eight downloadable CSVs, the price charts and the portfolio risk report. No dependencies are needed. [Local viewing options](docs/OPERATIONS.md#share-the-interactive-case)
+
 ## Quick start
 
 Use Python 3.12 or 3.13. The full dashboard also uses Node.js 22.12+ with npm. Installation downloads dependencies. The historical demo can then run offline with the [bundled data](examples/demo_snapshot/).

@@ -23,6 +23,8 @@
 
 下載原始碼後，可直接用瀏覽器開啟 [docs/site/index.html](docs/site/index.html)，離線回放模擬券商實際跑過的 15 組委託。若要自行輸入價格、張數，查看持股限制和委託紀錄，請啟動本機版。兩種示範都使用歷史行情，不會送出實盤委託。
 
+**打包成單一離線檔**。在專案根目錄執行 `python -I -S scripts/build_offline_case.py`，再用瀏覽器開啟 `reports/QuantOS-demo.html`。檔案包含中英文展示、八份可下載的 CSV、個股互動圖與持倉風險報告。只需要 Python 標準函式庫。[本機開啟方式](docs/OPERATIONS.md#share-the-interactive-case)
+
 ## 在本機執行
 
 請先安裝 Python 3.12 或 3.13。完整工作台另需附帶 npm 的 Node.js 22.12 以上版本。首次安裝需要連網，之後可用[內附資料](examples/demo_snapshot/)離線示範。
