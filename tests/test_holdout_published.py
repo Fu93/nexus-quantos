@@ -199,3 +199,40 @@ def test_2025_correction_keeps_preselected_parameters_and_excludes_the_nonpositi
     # The three-ATR rolling alternative implied a negative stop on resumption.
     assert {leg["rule"] for leg in delayed} == {"primary", "double_slip"}
     assert all(leg["entry_date"] == "2025-07-21" for leg in delayed)
+
+
+def test_opening_comparison_rejects_modified_cents_and_retries_without_replacing_the_study(
+    chromium_browser, pages_origin,
+):
+    from playwright.sync_api import expect
+
+    context = chromium_browser.new_context(viewport={"width": 390, "height": 900}, reduced_motion="reduce")
+    page = context.new_page()
+    try:
+        url = f"{pages_origin}/holdout_opening.csv"
+        original = (SITE / "holdout_opening.csv").read_text(encoding="utf-8")
+        changed = original.replace("-3324442", "-3324441")
+        assert changed != original
+        page.route(url, lambda route: route.fulfill(status=200, body=changed, content_type="text/csv"))
+        page.goto(f"{pages_origin}/?lang=en#study")
+        toggle = page.locator("#order-assumptions summary")
+        toggle.click()
+        impact = page.locator("#order-impact")
+        expect(impact).to_contain_text("unavailable")
+        expect(impact.locator("dd")).to_have_count(0)
+        expect(page.locator("#study-summary")).to_contain_text("-15.30%")
+
+        page.unroute(url)
+        toggle.click()
+        toggle.click()
+        expect(impact).to_contain_text("33,244.42")
+        page.locator("#years button").nth(7).click()
+        expect(page.locator("#order-year")).to_have_value("2022")
+        expect(impact).to_contain_text("29,294.27")
+        page.locator("#rules button[data-rule=rolling]").click()
+        expect(impact).to_be_hidden()
+        page.locator("#years button").last.click()
+        expect(page.locator("#year-result")).to_contain_text("6919")
+        expect(page.locator("#study-summary")).to_contain_text("-6.16%")
+    finally:
+        context.close()

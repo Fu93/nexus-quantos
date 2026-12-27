@@ -262,7 +262,17 @@ footer span { margin-right: auto; }
 #study-summary span { color: var(--muted); font-size: .94rem; }
 #study-summary p { margin-top: 6px; text-wrap: pretty; }
 #friction { margin-top: 18px; }
-#friction summary { font-size: .98rem; }
+#friction summary, #order-assumptions summary { font-size: .98rem; }
+#order-assumptions { margin-top: 12px; }
+#order-assumptions p { margin: 8px 0; color: var(--muted); font-size: .88rem; }
+#order-assumptions label { display: flex; align-items: center; gap: 10px; min-height: 42px; font-size: .94rem; cursor: pointer; }
+#order-assumptions input { flex: none; margin: 0; width: 18px; height: 18px; accent-color: var(--accent); }
+#order-year { background: var(--paper); border: 1px solid var(--muted); color: var(--ink); border-radius: 5px; padding: 7px 10px; font: var(--mono); }
+#order-impact { margin: 10px 0; padding: 15px 16px; border-radius: 9px; background: #e9eae5; font-size: .9rem; }
+#order-impact dl { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 10px 14px; }
+#order-impact dt { color: var(--muted); font-size: .8rem; }
+#order-impact dd { font: var(--mono); font-size: 1.04rem; }
+#order-impact p { margin: 10px 0 0; border-top: 1px solid #c3c8c3; padding-top: 10px; }
 #friction dl { margin-block: 14px 8px; }
 #friction dl div { display: flex; justify-content: space-between; gap: 8px; padding-block: 3px; font-size: .91rem; }
 #friction dd { font: var(--mono); }

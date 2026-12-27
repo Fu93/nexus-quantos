@@ -35,7 +35,91 @@
     cash: ['return_pct', 'positive', null],
   })[benchmark.value];
 
+  // The opening study uses only integer counts, cents and decimal returns.
+  // Read the same checked CSV that the visitor can download, including offline.
+  const panel = byId('order-assumptions'), impact = byId('order-impact');
+  const priority = byId('opening-priority'), wait = byId('wait-for-open'), year = byId('order-year');
+  let scenarios, loading = false, unavailable = false;
+  blocks.forEach(b => year.add(new Option(b.year, b.year)));
+
+  function openingResults() {
+    if (!panel.open || panel.hidden) return;
+    if (!scenarios) {
+      impact.textContent = unavailable ? t(
+        'Comparison unavailable. Reopen this section to retry.',
+        '無法核對重算結果。請收合後再展開重試。',
+      ) : t('Checking all years…', '正在核對各年結果…');
+      return;
+    }
+    const arm = wait.checked ? (priority.checked ? 'original' : 'no_priority')
+      : (priority.checked ? 'expiry_only' : 'day_order');
+    const total = field => scenarios.reduce((sum, row) => sum + row[arm + '_' + field], 0);
+    const sample = scenarios[selected], current = sample[arm + '_net_cents'];
+    const dl = node('dl');
+    for (const [label, value] of [
+      [t('Mean per block', '各期平均淨報酬'), pct(total('net_cents') / report.initial_twd / blocks.length)],
+      [t('Total entries', '總進場筆數'), num(total('entries'), 0)],
+      [t(`${sample.year} net return`, `${sample.year} 年淨報酬`), pct(current / report.initial_twd)],
+      [t('Entry count that year', '該年進場筆數'), num(sample[arm + '_entries'], 0)],
+    ]) {
+      const item = node('div');
+      item.append(node('dt', label), node('dd', value));
+      dl.append(item);
+    }
+    const diff = (current - sample.original_net_cents) / 100;
+    const delay = total('delayed_entries'), expired = wait.checked ? 0 : total('expired');
+    const counts = t(
+      `Across all years, ${expired} orders expired and ${delay} entries were delayed.`,
+      `全部期間共 ${expired} 筆委託到期、${delay} 筆延後進場。`,
+    );
+    const amount = num(Math.abs(diff));
+    const change = diff ? t(
+      ` Net P&L in ${sample.year} was NT$${amount} ${diff > 0 ? 'higher' : 'lower'} than the original.`,
+      `${sample.year} 年淨損益較原研究${diff > 0 ? '增加' : '減少'} ${amount} 元。`,
+    ) : t(` Net P&L in ${sample.year} was unchanged.`, `${sample.year} 年淨損益與原研究相同。`);
+    impact.replaceChildren(dl, node('p', counts + change));
+  }
+
+  async function loadOpening() {
+    if (!panel.open || scenarios || loading) return;
+    loading = true;
+    unavailable = false;
+    openingResults();
+    try {
+      const table = 'holdout_opening.csv';
+      const url = window.QUANTOS_CASE_FILES?.[table] ?? table;
+      const response = await fetch(url, {integrity: panel.dataset.integrity, credentials: 'omit'});
+      if (!response.ok) throw Error('Unavailable opening study');
+      const [header, ...lines] = (await response.text()).trim().split(/\r?\n/);
+      const names = header.split(',');
+      const records = lines.map(line => {
+        const values = line.split(',');
+        if (values.length !== names.length || values.some(v => !v || !Number.isFinite(+v))) {
+          throw Error('Invalid opening study');
+        }
+        return Object.fromEntries(names.map((key, i) => [key, Number(values[i])]));
+      });
+      if (records.length !== blocks.length || records.some((r, i) =>
+        r.year !== blocks[i].year || r.original_net_cents !== blocks[i].primary.net_cents
+        || r.original_entries !== blocks[i].primary.entries)) throw Error('Incompatible opening study');
+      scenarios = records;
+    } catch {
+      unavailable = true;
+    } finally {
+      loading = false;
+      openingResults();
+    }
+  }
+
+  priority.onchange = wait.onchange = openingResults;
+  panel.ontoggle = loadOpening;
+  year.onchange = () => { selected = year.selectedIndex; detail(); };
+  if (location.hash === '#order-assumptions') panel.open = true;
+
   function detail() {
+    year.selectedIndex = selected;
+    panel.hidden = rule !== 'primary';
+    openingResults();
     rows.forEach(({button}, i) => button.setAttribute('aria-pressed', String(selected === i)));
     const b = blocks[selected], data = b[rule], host = byId('year-result');
     const [, , base] = control();
@@ -66,7 +150,20 @@
       ` Fit ended ${b.fit_end}. Stop ${b.fit.stop} ATR, limit ${b.fit.hold} sessions.`,
       ` 參數估計截至 ${b.fit_end}，停損 ${b.fit.stop} ATR，最長持有 ${b.fit.hold} 日。`,
     ) : '';
-    host.append(node('p', text + fit));
+    const delayed = data.delayed_entries ? t(
+      ` In this block, ${data.delayed_entries} entries waited beyond the next market session.`,
+      ` 本期有 ${data.delayed_entries} 筆進場晚於次一交易日。`,
+    ) : '';
+    host.append(node('p', text + fit + delayed));
+    if (b.year === 2025) {
+      host.append(node('p', rule === 'rolling' ? t(
+        'After the 10-for-1 split in 6919 the three-ATR stop was negative. Rejecting that order changed the 2025 result from −4.33% to −3.58%.',
+        '康霈 6919 一拆十後，原三倍 ATR 停損價為負。拒絕這筆委託後，2025 年報酬由 −4.33% 修正為 −3.58%。',
+      ) : t(
+        'This unadjusted study carried a buy order for 6919 across a 10-for-1 split. A day order would have expired.',
+        '本研究未還原股價。康霈 6919 的買單跨過一拆十才成交。若限次一交易日有效，這筆委託會到期。',
+      )));
+    }
   }
 
   function render() {
