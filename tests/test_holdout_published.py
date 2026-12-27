@@ -185,3 +185,17 @@ def test_opening_assumption_is_separate_and_matches_all_original_primary_blocks(
     assert [(r["year"], r["day_order_delta_cents"]) for r in comparisons if int(r["day_order_delta_cents"])] == [
         ("2022", "-2929427"), ("2025", "-3324442"),
     ]
+
+
+def test_2025_correction_keeps_preselected_parameters_and_excludes_the_nonpositive_stop():
+    data = verify(SITE)
+    last = data["blocks"][-1]
+    assert (last["year"], last["fit"]["stop"], last["fit"]["hold"]) == (2025, 3., 20)
+    assert last["rolling"]["entry_decisions"]["bad_stop"] == 1
+    assert last["rolling"]["net_cents"] == -35_833_590
+    with (SITE / "holdout_fills.csv").open(encoding="utf-8") as f:
+        delayed = [r for r in csv.DictReader(f) if r["symbol"] == "6919" and r["signal_date"] == "2025-07-11"]
+    # The unadjusted historical protocol retains the two-ATR sensitivity.
+    # The three-ATR rolling alternative implied a negative stop on resumption.
+    assert {leg["rule"] for leg in delayed} == {"primary", "double_slip"}
+    assert all(leg["entry_date"] == "2025-07-21" for leg in delayed)

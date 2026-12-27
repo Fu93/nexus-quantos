@@ -97,7 +97,7 @@ The benchmark window excludes dates without both closes. The strategy held only 
 
 ### Would the EMA rule have worked on a different universe?
 
-**It lost money in all 11 periods.** From 2015 through November 2025, the prior year's last trading day determined the next 100-stock roster. Across 379 distinct stocks and 2,660 sessions, the fixed rule averaged **−15.30%** net per block. TAIEX averaged **+11.78%**, or **+2.64%** with the same lagged exposure. Fitting each year's parameters on the preceding 120 sessions still lost **6.22%** on average.
+**It lost money in all 11 periods.** From 2015 through November 2025, the prior year's last trading day determined the next 100-stock roster. Across 379 distinct stocks and 2,660 sessions, the fixed rule averaged **−15.30%** net per block. TAIEX averaged **+11.78%**, or **+2.64%** with the same lagged exposure. Fitting each year's parameters on the preceding 120 sessions still lost **6.16%** on average.
 
 [Compare rules, years and benchmarks](https://fu93.github.io/nexus-quantos/?lang=en#study) · [Read the protocol and results](docs/VALIDATION_RESULTS.md) · [Inspect all daily balances](docs/site/holdout_daily.csv)
 
