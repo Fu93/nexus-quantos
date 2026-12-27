@@ -151,3 +151,21 @@ def test_offline_research_controls_match_all_reported_years(chromium_browser, pa
         assert not errors
     finally:
         context.close()
+
+
+def test_opening_assumption_is_separate_and_matches_all_original_primary_blocks():
+    with (SITE / "holdout_opening.csv").open(encoding="utf-8") as f:
+        comparisons = list(csv.DictReader(f))
+    published = verify(SITE)
+    assert len(comparisons) == len(published["blocks"]) == 11
+    for row, block in zip(comparisons, published["blocks"], strict=True):
+        assert int(row["year"]) == block["year"]
+        for key in ("entries", "exits", "closed_cost_cents", "net_cents", "return_pct"):
+            assert float(row["original_" + key]) == block["primary"][key]
+        assert int(row["no_priority_net_cents"]) - int(row["original_net_cents"]) == int(row["delta_cents"])
+        assert int(row["no_priority_net_cents"]) < 0
+        assert float(row["no_priority_return_pct"]) == pytest.approx(
+            int(row["no_priority_net_cents"]) / published["initial_twd"]
+        )
+    assert [(r["year"], r["delta_cents"]) for r in comparisons if int(r["delta_cents"])] == [("2021", "7671686")]
+    assert sum(int(r["queue_rejections"]) for r in comparisons) == 27

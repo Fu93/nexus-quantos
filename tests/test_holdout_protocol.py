@@ -219,3 +219,12 @@ def test_exit_attribution_uses_observed_open_and_never_charges_impact_twice():
     result.trades[0] = replace(first, costs=first.costs + 0.01)
     with pytest.raises(ValueError, match="attribution"):
         exit_legs(2015, "primary", result, prices)
+
+
+def test_opening_sensitivity_is_a_refunded_primary_replay_without_refitting(monkeypatch):
+    from scripts import run_holdout
+
+    monkeypatch.setattr(run_holdout, "fit_parameters", lambda *a: pytest.fail("unexpected selection"))
+    report = run_holdout.opening_sensitivity(synthetic_panel(), 2015)
+    assert report["year"] == 2015 and report["original_entries"] > 0
+    assert report["delta_cents"] == report["queue_rejections"] == 0

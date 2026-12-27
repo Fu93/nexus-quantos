@@ -195,6 +195,8 @@ class BacktestConfig:
     # Compare a favorable opening gap to a target-capped stress valuation.
     # Stop/target collision priority is deliberately unchanged in both runs.
     target_gap_policy: str = "cap"
+    # A daily open at the auction ceiling/floor does not prove priority.
+    assume_opening_priority: bool = False
 
 
 
@@ -645,6 +647,7 @@ class BacktestResult:
     metrics: Dict
     open_positions: int
     decisions: List[Dict] = field(default_factory=list)
+    unsettled: List[Dict] = field(default_factory=list)
 
 
 def _ordered_signals(signals: pd.DataFrame) -> pd.DataFrame:
@@ -679,6 +682,43 @@ def _prior_liquidity(history: pd.DataFrame) -> tuple[float, bool]:
     return float((bars["close"] * volumes).mean()), bool(shock)
 
 
+def _traded_bar(row):
+    """Only a coherent traded bar can create a new exposure or settle a position."""
+    if not row:
+        return False
+    values = (row.get("open"), row.get("high", row.get("max")), row.get("low", row.get("min")),
+              row.get("close"), row.get("volume", row.get("Trading_Volume", row.get("Volume"))))
+    if not all(isinstance(x, (float, int)) and not isinstance(x, bool) and np.isfinite(x) and x > 0 for x in values):
+        return False
+    opening, high, low, close, volume = values
+    return low <= opening <= high and low <= close <= high and int(volume) == volume
+
+
+def _at_band(series, row, side, symbol, price):
+    """Use a dated reference if available, otherwise estimate the ordinary cash-stock band.
+
+    The previous close is not an official ex-rights or resumption reference. Do
+    not infer a domestic price limit for funds with a foreign underlying.
+    """
+    from core.tick_mesh import ordinary_equity_band, tw_tick_flags
+    if any(tw_tick_flags(symbol).values()):
+        return False
+    previous = bisect_left(series.dates, row["date"]) - 1
+    reference = row.get("reference_price")
+    if reference is None and previous >= 0:
+        reference = series.rows[series.dates[previous]].get("close")
+    if (not isinstance(reference, (int, float)) or isinstance(reference, bool)
+            or not np.isfinite(reference) or reference <= 0):
+        return False
+    low, high = ordinary_equity_band(reference, session=row["date"])
+    return abs(price - (high if side > 0 else low)) < 1e-8
+
+
+def _locked_exit(series, row, pos):
+    return (row.get("high", row.get("max")) == row.get("low", row.get("min"))
+            and _at_band(series, row, -pos.direction, pos.stock_id, row["close"]))
+
+
 class _DailyBars:
     """Index quotes once. Liquidity is computed only through the requested cutoff."""
 
@@ -688,7 +728,7 @@ class _DailyBars:
             raise ValueError("Missing or duplicate daily quote date")
         self.frame = frame.assign(date=dates).sort_values("date", kind="stable")
         self.dates = self.frame["date"].tolist()
-        cols = [c for c in ("date", "open", "high", "low", "max", "min", "close", "volume", "Volume", "Trading_Volume")
+        cols = [c for c in ("date", "open", "high", "low", "max", "min", "close", "volume", "Volume", "Trading_Volume", "reference_price")
                 if c in self.frame]
         self.rows = dict(zip(self.dates, self.frame[cols].to_dict("records")))
         self._liquidity: dict[int, tuple[float, bool]] = {}
@@ -744,6 +784,8 @@ def run_backtest(
     """
     if config.entry_mode == "T1_pullback_limit" and config.limit_fill_mode not in ("queue_depletion", "conservative", "touch"):
         raise ValueError("Unknown pullback fill mode")
+    if type(config.assume_opening_priority) is not bool:
+        raise ValueError("Opening priority must be explicit")
     if config.target_gap_policy not in ("cap", "opening"):
         raise ValueError("Unknown target gap policy")
     portfolio = Portfolio(config)
@@ -788,6 +830,12 @@ def run_backtest(
                     continue
 
                 # ── T1 限價拉回撮合 (微觀結構排隊佇列與穿價撮合引擎) ──────────
+                if not _traded_bar(next_row):
+                    opening = next_row.get("open")
+                    bad = (not isinstance(opening, (int, float)) or isinstance(opening, bool)
+                           or not np.isfinite(opening) or opening <= 0)
+                    _record_rejection(pending, "bad_entry_price" if bad else "invalid_or_untraded_bar")
+                    continue
                 if config.entry_mode == "T1_pullback_limit":
                     direction = pending["direction"]
                     # Price and size the order before consulting its execution bar.
@@ -805,11 +853,10 @@ def run_backtest(
                     pending["_limit_bar"] = next_row
                     pending["_adv_shares"] = float(_extract_volume(history).mean())
                 else:
-                    try:
-                        entry_price = float(next_row.get("open"))
-                    except (TypeError, ValueError):
-                        _record_rejection(pending, "bad_entry_price")
-                        continue
+                    entry_price = float(next_row["open"])
+                    pending["_at_band"] = not config.assume_opening_priority and _at_band(
+                        series, next_row, pending["direction"], stock_id, entry_price
+                    )
                 # ─────────────────────────────────────────────────────────────
 
                 # At the open only the signal day's completed bars are known.
@@ -826,7 +873,8 @@ def run_backtest(
                 _before_n = len(portfolio.positions)
                 _execute_entry(portfolio, pending, entry_price, next_row["date"], trades)
                 # 嚴禁豁免進場當根止損：若限價回測判定 STOPPED_OUT_INTRADAY，立刻以停損價結算虧損
-                if pending.get("_stop_fill") is not None and len(portfolio.positions) > _before_n:
+                if (pending.get("_stop_fill") is not None and len(portfolio.positions) > _before_n
+                        and not _locked_exit(series, next_row, portfolio.positions[-1])):
                     _new_pos = portfolio.positions[-1]
                     _stop_px = pending["_stop_fill"]
                     _pnl_net, _pnl_pct, _exit_fee = portfolio.remove_position(
@@ -953,7 +1001,7 @@ def run_backtest(
                     "此結果僅供對照, 不可作為策略績效。")
                 series = book.bars[stock_id]
                 row = series.rows.get(current_date)
-                if row is None:
+                if not _traded_bar(row):
                     _record_rejection(entry_info, "no_price_data")
                     continue
                 entry_info["avg_turnover_20d"], entry_info["is_liquidity_shock"] = series.liquidity(
@@ -975,7 +1023,12 @@ def run_backtest(
             # An opening fill is exposed to the entry bar. A diagnostic
             # closing fill is exposed from the next traded session. Absence
             # of a quote cannot trigger an invented or future-informed exit.
-            if row is None or (config.entry_mode == "T_close" and current_date == pos.entry_date):
+            if not _traded_bar(row) or (config.entry_mode == "T_close" and current_date == pos.entry_date):
+                continue
+            if _locked_exit(series, row, pos):
+                # Keep the closing mark without assuming a stop could execute.
+                pos._prev_close = row["close"]
+                pos._day_count = getattr(pos, "_day_count", 0) + int(current_date > pos.entry_date)
                 continue
             exit_price, exit_date, exit_reason = _check_exit(
                 pos, row, config, portfolio, trades, current_date=current_date
@@ -1039,7 +1092,8 @@ def run_backtest(
         for pos in portfolio.positions:
             if pos.stock_id in book:
                 row = book.bars[pos.stock_id].rows.get(current_date)
-                if row is not None:
+                if _traded_bar(row):
+                    pos._last_mark = current_date
                     current_prices[pos.stock_id] = float(row["close"])
 
         portfolio.update_market_values(current_prices)
@@ -1049,6 +1103,7 @@ def run_backtest(
 
         portfolio.equity_curve.append({
             "date": current_date, **portfolio.closing_balances(), "daily_return": daily_return,
+            "stale_marks": len(portfolio.positions) - len(current_prices),
         })
 
     # The daily loop has already processed every eligible bar. Expire
@@ -1056,18 +1111,20 @@ def run_backtest(
     last_date = all_dates[-1] if all_dates else config.end_date
     pending_entries.clear()
 
-    # 6. 收尾：強制出場所有剩餘持倉（以回測窗口內最後一日報價結算，杜絕前視偏差）
+    # 6. Only a tradable quote on the actual final session can settle a position.
+    unsettled = []
     for pos in list(portfolio.positions):
         stock_id = pos.stock_id
-        if stock_id not in book:
-            continue
         series = book.bars[stock_id]
-        end = bisect_right(series.dates, last_date)
-        if not end:
-            raise ValueError(f"No settlement mark for {stock_id}")
-        last_row = series.rows[series.dates[end - 1]]
-        # 2026-09-30: 收盤價理論上已是合法檔位 (資料源保證), 但仍統一吸附
-        #   以確保「收盤價未對齊」的資料源不會污染帳務與 trade_records。
+        last_row = series.rows.get(last_date)
+        stale = not _traded_bar(last_row)
+        if stale or _locked_exit(series, last_row, pos):
+            unsettled.append({
+                "stock_id": stock_id, "entry_date": pos.entry_date, "direction": pos.direction,
+                "shares": pos.shares, "last_mark_date": getattr(pos, "_last_mark", None),
+                "reason": "NO_CURRENT_SETTLEMENT_BAR" if stale else "LOCKED_EXIT_QUEUE",
+            })
+            continue
         _last_close = float(last_row["close"])
         exit_price = (_tick_align_stop(_last_close, pos.entry_price, pos.direction, stock_id)
                       if _last_close > 0 else _last_close)
@@ -1099,7 +1156,7 @@ def run_backtest(
 
     # 同步末日淨值快照並重算末日 daily_return，確保結算出場後的 equity_curve[-1] 與 sum(pnl_net) 精確守恆
     if portfolio.equity_curve:
-        final_eq = round(portfolio.cash + portfolio.market_value, 2)
+        final_eq = _cash_amount(portfolio.total_equity)
         prev_eq = (
             portfolio.equity_curve[-2]["total_equity"]
             if len(portfolio.equity_curve) >= 2
@@ -1115,6 +1172,11 @@ def run_backtest(
     base_metrics = compute_backtest_metrics(equity_df)
     trade_metrics = _compute_trade_metrics(trades)
     base_metrics.update(trade_metrics)
+    base_metrics["settled"] = not unsettled
+    if unsettled:
+        base_metrics["statistical_gate"] = {
+            "gate_passed": False, "verdict": "GATE_UNSETTLED_POSITIONS", "wfe_evaluated": False,
+        }
 
     logger.debug("掛單方向: %s | 進場拒絕: %s | 訊號跳過: %s", dict(_DBG_DIR), dict(_DBG_REJECT), dict(_DBG_SKIP))
 
@@ -1125,6 +1187,7 @@ def run_backtest(
         metrics=base_metrics,
         open_positions=len(portfolio.positions),
         decisions=decisions,
+        unsettled=unsettled,
     )
 
 
@@ -1222,6 +1285,9 @@ def _execute_entry(
         if type(rate) not in (float, int) or not _math.isfinite(rate) or rate < .90:
             _record_rejection(entry_info, "invalid_short_margin")
             return
+    if entry_info.get("_at_band"):
+        _record_rejection(entry_info, "opening_queue_unknown")
+        return
     # 方向感知停損價：若提供 stop_mult + atr，以「實際進場價」重算，
     # 與 paper_trading._simulate_atr_exit_v5 一致（多頭在下方、空頭在上方）。
     # 避免 signals_df 以決策日收盤價計算的 stop_price 與 T+1 實際進場價錯位。

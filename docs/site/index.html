@@ -135,12 +135,14 @@
         <summary data-zh="成交價與費用如何影響損益？">How much did execution cost?</summary>
         <dl id="cost-breakdown"></dl>
         <p data-zh="各期平均，占本金的百分比。固定每筆交易的時間與股數，拆解成交價偏移和入帳成本。若改變成交假設，實際下單路徑也可能改變。">Mean share of initial capital per block. Each fill retains its original time and quantity. Changing execution assumptions could also change which orders fill.</p>
+        <p data-zh="原始規則假設排得到開盤成交。若排除推算漲停價開盤的買單，完整重算後少一筆開倉，11 期平均報酬由 −15.30% 變為 −15.23%，仍逐期虧損。">The original rule assumes opening priority. Excluding buy orders at the estimated upper limit removed one entry. The mean changed from −15.30% to −15.23%. All eleven blocks still lost money.</p>
       </details>
       <p class="note" id="study-limit"></p>
       <div class="study-links">
         <a href="https://github.com/Fu93/nexus-quantos/blob/main/docs/VALIDATION_RESULTS.md" data-zh="方法與結論 ↗">Study notes ↗</a>
         <a href="holdout_daily.csv" download data-zh="逐日帳本 ↓">Daily ledger ↓</a>
         <a href="holdout_fills.csv" download data-zh="逐筆損益 ↓">Exit fills ↓</a>
+        <a href="holdout_opening.csv" download data-zh="開盤排隊敏感度 ↓">Opening sensitivity ↓</a>
         <a href="holdout_inputs.csv" download data-zh="歷年成分 ↓">Rosters ↓</a>
         <a href="holdout_exclusions.csv" download data-zh="排除紀錄 ↓">Exclusions ↓</a>
       </div>

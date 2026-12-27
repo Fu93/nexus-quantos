@@ -299,14 +299,41 @@ def exit_legs(year: int, rule: str, result: BacktestResult, book: BacktestPrices
     return legs
 
 
+def _primary(start, end):
+    # Preserve the original assumption of an available opening fill.
+    return BacktestConfig(
+        start_date=start, end_date=end, initial_capital=INITIAL,
+        entry_mode="T1_open", intrabar_policy="sl_first", enable_circuit_breaker=False,
+        universe="prior_close_twse_turnover", assume_opening_priority=True,
+    )
+
+
+def opening_sensitivity(panel: Panel, year: int) -> dict:
+    """Post-study diagnostic. Never fit parameters or overwrite the frozen arms."""
+    train, _, _, test, signals, prices = window(panel, year)
+    _, gaps = check_availability(panel, year, test, prices)
+    book = BacktestPrices(prices)
+    closes = panel.clock.set_index("date").loc[[train[-1], *test], "close"].to_numpy(float)
+    changes = closes[1:] / closes[:-1] - 1
+    base = _primary(test[0], test[-1])
+    row = {"year": year, "signals": len(signals)}
+    for key, priority in (("original", True), ("no_priority", False)):
+        sim = run_backtest(replace(base, assume_opening_priority=priority), signals, book)
+        if len(sim.decisions) != len(signals):
+            raise ValueError("Missing queue decisions")
+        info, _ = ledger(sim, test, changes, gaps, set(panel.universes[year]))
+        for field in ("entries", "exits", "net_cents", "return_pct", "closed_cost_cents"):
+            row[f"{key}_{field}"] = info[field]
+        if not priority:
+            row["queue_rejections"] = info["entry_decisions"].get("opening_queue_unknown", 0)
+    row["delta_cents"] = row["no_priority_net_cents"] - row["original_net_cents"]
+    return row
+
+
 def block(panel: Panel, year: int, *, fills: list[dict] | None = None) -> tuple[dict, list[dict]]:
     train, fit_rows, fit_book, test, signals, prices = window(panel, year)
     coverage, gaps = check_availability(panel, year, test, prices)
-    base = BacktestConfig(
-        start_date=test[0], end_date=test[-1], initial_capital=INITIAL,
-        entry_mode="T1_open", intrabar_policy="sl_first", enable_circuit_breaker=False,
-        universe="prior_close_twse_turnover",
-    )
+    base = _primary(test[0], test[-1])
     if tuple(STOP_MULTIPLIERS) != (1.5, 2.0, 2.5, 3.0) or tuple(HOLD_LIMITS) != (10, 20, 30, 40):
         raise ValueError("Training grid differs from the frozen protocol")
     fitted = fit_parameters(replace(base, start_date=train[0], end_date=train[-1]), fit_rows, fit_book)
@@ -429,15 +456,22 @@ def main():
     parser.add_argument("folder", type=Path, help="Private offline cache from scripts.holdout_sources")
     parser.add_argument("--output", type=Path, default=ROOT / "docs/site")
     parser.add_argument("--check", action="store_true", help="Compare without overwriting")
+    parser.add_argument("--opening-sensitivity", action="store_true",
+                        help="Compare the primary rule with and without auction priority, separately")
     args = parser.parse_args()
     panel = Panel.read(PublicCache(args.folder))
-    files = run(panel)
+    if args.opening_sensitivity:
+        changes = [opening_sensitivity(panel, year) for year in YEARS]
+        files = {"holdout_opening.csv": csv_text(changes)}
+    else:
+        files = run(panel)
     if args.check:
         changed = [name for name, data in files.items() if not (args.output / name).is_file()
                    or (args.output / name).read_bytes() != data.encode("utf-8")]
         if changed:
             raise SystemExit(f"Different inputs or replay results for {', '.join(changed)}")
-        print("All input fingerprints, exclusions, daily balances and summaries agree.")
+        print("Opening-price sensitivity matches." if args.opening_sensitivity else
+              "All input fingerprints, exclusions, daily balances and summaries agree.")
         return
     args.output.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=args.output) as temp:

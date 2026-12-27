@@ -57,6 +57,14 @@ I added this accounting check after the [initial replay](https://github.com/Fu93
 
 This calculation keeps fill times, quantities and exit triggers fixed. The first column cannot predict what a new run without trading costs would have earned. The fixed rule actually entered only 131 of the 379 eligible stocks. Equal-confidence ranking and the portfolio caps make results sensitive to which candidates get scarce slots. Five-session time limits accounted for 710 of its 1,386 exits. Actual trading costs would need independent calibration.
 
+### Does an opening print guarantee a fill?
+
+The original study assumes that a marketable order can trade at the open before impact. Its [separate queue sensitivity](site/holdout_opening.csv) keeps the roster and primary rule fixed but rejects buys at the estimated upper daily limit. The test uses yesterday's close as a proxy for the auction reference. Corporate actions and trading resumptions can make that proxy inaccurate. A volume report cannot establish order priority.
+
+The stricter check rejected 27 candidates at the queue stage. Most would also have failed later checks. Only one original entry disappeared, `9103` on May 18, 2021. That opening print of NT$37.00 was the estimated ceiling after a NT$33.65 close. The original position lost NT$82,834.55. Recomputing subsequent orders, the year's loss shrank by NT$76,716.86, from 13.89% to 13.13%. The mean of all eleven blocks moved from −15.30% to −15.23%. Every block still lost money.
+
+One correction affects training only. On October 13, 2014, `2408` traded at a single price of NT$50.40, consistent with the then-current 7% lower band on NT$54.10. The simulator carries the position instead of assuming an immediate sale. The first training Sharpe changed from −1.70867946 to −1.78652616. The chosen 2.5 ATR stop and 30-session cap did not change. All out-of-sample fills, daily balances and block returns were identical on replay.
+
 ### What the inputs cannot establish
 
 - **Membership.** Each prior year-end's 100 highest-turnover eligible TWSE codes produced 379 distinct stocks. All 1,100 selection closes matched FinMind to the cent. Every selected stock had at least one eligible observation in its test year. One-day turnover selection can concentrate unusual events.
@@ -80,6 +88,7 @@ To regenerate orders, install the project per the [quick start](../README.md#qui
 ```sh
 python -m scripts.holdout_sources ../quantos-private-cache
 python -m scripts.run_holdout ../quantos-private-cache --check
+python -m scripts.run_holdout ../quantos-private-cache --opening-sensitivity --check
 ```
 
 [Acquisition](../scripts/holdout_sources.py) reads public TWSE and FinMind data. [Replay](../scripts/run_holdout.py) runs offline and compares normalized input fingerprints, exclusions, daily balances and the [report](site/holdout.js) byte for byte. Use `--output ../my-replay` instead of `--check` to inspect a different vintage separately. Raw provider responses remain outside the repository. The Python 3.12 and 3.13 replays of the same cache produced identical files.

@@ -149,7 +149,7 @@ def _slice(signals, frames, regimes, start, end):
 
 def _daily_sharpe(result: BacktestResult) -> float | None:
     # Select before display rounding. Flat portfolios have undefined Sharpe.
-    if result.equity_curve.empty or not result.trades:
+    if result.equity_curve.empty or result.open_positions or not result.trades:
         return None
     returns = result.equity_curve["daily_return"].to_numpy(dtype=float)
     if not np.isfinite(returns).all():

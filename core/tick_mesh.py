@@ -140,7 +140,7 @@ def round_to_tick(price: float, *, is_etf: bool = False, is_futures: bool = Fals
     res = float(units * d_tick)
     return round(res, 2 if is_etf or res < 500 else 1 if res < 1000 else 0)
 
-def ordinary_equity_band(reference: float) -> Tuple[float, float]:
+def ordinary_equity_band(reference: float, *, session: str | None = None) -> Tuple[float, float]:
     """Inward tick rounding for a regular TWSE/TPEx cash stock session."""
     from core.trading_constants import TW_EQUITY_DAILY_LIMIT
 
@@ -150,7 +150,13 @@ def ordinary_equity_band(reference: float) -> Tuple[float, float]:
         raise ValueError("Invalid reference price") from None
     if not math.isfinite(ref) or ref <= 0 or isinstance(reference, bool):
         raise ValueError("Invalid reference price")
-    base, limit = _to_decimal(ref), Decimal(str(TW_EQUITY_DAILY_LIMIT))
+    # The standard equity band widened from 7% on 1 June 2015.
+    limit = Decimal(str(TW_EQUITY_DAILY_LIMIT))
+    if session is not None:
+        from datetime import date
+        if date.fromisoformat(session) < date(2015, 6, 1):
+            limit = Decimal("0.07")
+    base = _to_decimal(ref)
     low = ceil_to_tick(float(base * (1 - limit)))
     high = floor_to_tick(float(base * (1 + limit)))
     if low >= ref:
