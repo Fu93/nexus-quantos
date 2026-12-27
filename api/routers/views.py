@@ -35,7 +35,7 @@ _STATIC_ALLOWLIST_FILES = frozenset({"shared.css", "terminal_fdc3.js", "terminal
 
 @router.get("/static/{file_path:path}")
 def serve_static_asset(file_path: str):
-    """白名單靜態資源服務：僅開放終端所需資產 (shared.css, terminal_fdc3.js, terminal_locale.js, terminal_volume.js, terminal_depth.js, terminal_execution.js, terminal_receipts.js, vendor/*)，嚴格防止路徑遍歷。"""
+    """僅開放白名單中的終端靜態資源，限制在前端目錄內。"""
     clean_rel = file_path.lstrip("/").replace("\\", "/")
     rel_parts = PurePosixPath(clean_rel).parts
     if not rel_parts or any(part in ("..", ".", "") or ":" in part for part in rel_parts):

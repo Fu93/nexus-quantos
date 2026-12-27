@@ -61,7 +61,7 @@ COPY config /app/config
 COPY docker /app/docker
 COPY examples /app/examples
 COPY models /app/models
-COPY frontend/terminal.html frontend/terminal_*.js frontend/index.html frontend/shared.css /app/frontend/
+COPY frontend/terminal.html frontend/terminal_*.js frontend/terminal_*.css frontend/index.html frontend/shared.css /app/frontend/
 COPY frontend/vendor /app/frontend/vendor
 
 # ------------------------------------------------------------------------------
