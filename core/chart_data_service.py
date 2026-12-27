@@ -36,6 +36,8 @@ from core.chart_observations import close_location_volume, research_levels, trad
 from core.unified_engine import UnifiedAssetEngine
 from trailing_stop import chandelier
 
+MIN_CHART_BARS = 20
+
 
 class ChartDataService:
     """提供標準結構化量化圖表與微觀結構數據之單一服務類別"""
@@ -81,7 +83,7 @@ class ChartDataService:
             return None
         n = len(closes)
 
-        if (n < 20 or getattr(kline, "latest_date", dates[-1]) != dates[-1]
+        if (n < MIN_CHART_BARS or getattr(kline, "latest_date", dates[-1]) != dates[-1]
                 or getattr(kline, "latest_close", closes[-1]) != closes[-1]):
             return None
 

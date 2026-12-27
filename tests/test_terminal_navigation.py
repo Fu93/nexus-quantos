@@ -122,8 +122,7 @@ def test_delayed_chinese_symbol_cannot_override_newer_command(desk, width):
     expect(desk.locator("#tile1")).to_be_visible()
 
 
-def test_search_context_and_clipboard_use_the_resolved_market(desk, expected_http_errors):
-    expected_http_errors.add((404, "/api/terminal/chart_data/8299"))
+def test_search_context_and_clipboard_use_the_resolved_market(desk):
     desk.add_init_script("""Object.defineProperty(navigator, "clipboard", {value: {
       writeText: async value => { window.lastCopy = value; }
     }});""")
@@ -135,6 +134,11 @@ def test_search_context_and_clipboard_use_the_resolved_market(desk, expected_htt
     results.get_by_role("button", name=re.compile("8299 CHIP")).click()
     for badge in ("chipSymbolBadge", "chartSymbolBadge", "pitSymbolBadge", "crumbSecBadge"):
         expect(desk.locator("#" + badge)).to_have_text("8299.TWO")
+    report = desk.locator("#chartReports")
+    expect(report).to_contain_text("8299.TWO · History needed")
+    expect(report.locator("code")).to_have_count(0)
+    expect(report.get_by_role("button", name="Open 2330 chart")).to_be_visible()
+    expect(desk.locator("#orderPrice")).to_have_value("")
     desk.locator("#chipSymbolBadge").click(button="right")
     expect(desk.locator("#ctxMenuSymbolBadge")).to_have_text("8299.TWO")
     desk.locator("#bbgContextMenu [onclick*='COPY_BDP']").click()
@@ -425,3 +429,38 @@ def test_wrong_tx_basis_clears_the_display_and_export(desk):
     expect(desk.locator("#mcPanel-contracts")).to_contain_text("quantos sync --type tx")
     expect(desk.locator("#mcTxQuote")).to_have_count(0)
     expect(desk.locator("#mcTxCsv")).to_have_count(0)
+
+
+@pytest.mark.parametrize("lang,width", [("en", 1300), ("zh-TW", 320)])
+def test_empty_symbol_copy_and_reload_after_import(desk, lang, width):
+    desk.set_viewport_size({"width": width, "height": 850})
+    desk.add_init_script("""Object.defineProperty(navigator, "clipboard", {value: {
+      writeText: async value => { window.lastCopy = value; }
+    }});""")
+    open_desk(desk, lang)
+    missing = dict(
+        status="DATA_UNAVAILABLE", available=False, reason="PRICE_HISTORY_UNAVAILABLE", code="2603",
+        coverage=dict(code="2603", kind="STOCK", board=".TW", frozen=False, offline=True,
+                      import_type="history", minimum_bars=20),
+    )
+    desk.route("**/chart_data/2603*", lambda route: route.fulfill(json=missing))
+    cmd = desk.locator("#cmdInput")
+    cmd.fill("2603 GP")
+    cmd.press("Enter")
+    help_box = desk.locator("#chartReports")
+    expect(help_box.locator("code")).to_have_text("quantos sync --type history --codes 2603")
+    expect(help_box).not_to_contain_text("SYMBOL_NOT_IDENTIFIED")
+    expect(help_box).to_contain_text("Symbol recognized" if lang == "en" else "已確認代號")
+    assert help_box.evaluate("e => e.scrollWidth <= e.clientWidth")
+    expect(desk.locator("#orderPrice")).to_have_value("")
+    expect(desk.locator("#orderMax")).to_be_disabled()
+    help_box.get_by_role("button").first.click()
+    assert desk.evaluate("window.lastCopy") == "quantos sync --type history --codes 2603"
+    desk.unroute("**/chart_data/2603*")
+    help_box.get_by_role("button").last.click()
+    expect(help_box).to_be_hidden()
+    # The chart and simulated ticket share the archived bars through Dec 21.
+    # A later Dec 22 closing report cannot become an executable price.
+    expect(desk.locator("#chartQuotePrice")).to_have_text("262.00")
+    expect(desk.locator("#chartAsOf")).to_have_text("2026-12-21")
+    expect(desk.locator("#orderPrice")).to_have_value("262")

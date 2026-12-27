@@ -909,6 +909,22 @@
     }
     #chartReports .report-head { color:#98e0fd; font-size:13px; }
     #chartReports p { color:#a6bdd6; margin:4px 0 10px; white-space:normal; text-wrap:pretty; }
+    #chartReports .history-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:10px 0 4px; }
+    #chartReports .history-action {
+      min-height:34px; padding:6px 11px; border:1px solid #3c607f; border-radius:4px;
+      background:#12263a; color:#c8e5ff; font:inherit; font-weight:600; cursor:pointer;
+    }
+    #chartReports .history-action:first-child { background:#98e0fd; border-color:#98e0fd; color:#0b192a; }
+    #chartReports .history-action:hover { border-color:#e4f6ff; filter:brightness(1.14); }
+    #chartReports .history-action:focus-visible { outline:2px solid #ffcf73; outline-offset:2px; }
+    #chartReports .history-action:disabled { opacity:.7; cursor:wait; }
+    #chartReports .history-cmd {
+      display:block; width:fit-content; max-width:100%; background:#0b1627; border-left:2px solid #81c8ee;
+      padding:7px 10px; user-select:all; white-space:pre-wrap; overflow-wrap:anywhere; color:#e3f4ff;
+    }
+    #chartReports .history-start { margin:clamp(4px,5cqi,42px) auto; width:min(96%,480px); }
+    #chartReports .history-start .report-head { display:block; font-size:15px; margin-bottom:6px; }
+    #chartReports .history-start p { font-size:13px; margin:5px 0 12px; }
     #chartReports .report-row { padding:9px 0; border-top:1px solid #233650; display:grid;
       grid-template-columns:110px 1fr 100px; align-items:center; gap:5px 10px; }
     #chartReports .report-line { position:relative; height:3px; background:#1e314b; margin:0 5px; }
@@ -1986,7 +2002,7 @@
         </div>
         <div id="chartContainer">
           <canvas id="quantChartCanvas" style="width:100%; height:100%;"></canvas>
-          <section id="chartReports" translate="no"></section>
+          <section id="chartReports" translate="no" aria-live="polite"></section>
           <div id="footprintView" class="volume-pane" hidden></div>
         </div>
         <div id="heatmapContainer" style="display:none;position:relative;">
@@ -8048,6 +8064,82 @@
 
     const chartRsi = new Map();
 
+    function historyHelp(data, sym, isIndex, partial = false) {
+      const info = data.coverage;
+      const code = isIndex ? "TWII" : sym;
+      const venue = isIndex ? ".index" : boardByCode.get(sym);
+      if (!info || info.code !== code || info.kind !== currentInstrumentKind ||
+          info.board !== venue || (!isIndex && ![".TW", ".TWO"].includes(venue)) ||
+          !Number.isInteger(info.minimum_bars) || info.minimum_bars < 1 ||
+          typeof info.offline !== "boolean" || typeof info.frozen !== "boolean" ||
+          (info.import_type !== null && info.import_type !== (isIndex ? "index" : "history")) ||
+          (!isIndex && !/^[0-9]{4,6}[A-Z]?$/.test(sym))) {
+        throw new Error("CHART_COVERAGE_MISMATCH");
+      }
+      const box = document.createElement("div");
+      if (!partial) box.className = "history-start";
+      const add = (tag, label, cls = "") => {
+        const node = document.createElement(tag);
+        node.textContent = label;
+        node.className = cls;
+        box.append(node);
+        return node;
+      };
+      const who = isIndex ? "TAIEX" : sym + venue;
+      if (!partial) {
+        add("strong", ticketText(`${who} · 尚無足夠日線`, `${who} · History needed`), "report-head");
+        const n = info.minimum_bars;
+        add("p", ticketText(`已確認代號。繪圖需要至少 ${n} 個可核對的成交日，目前無法計算指標。`,
+          `Symbol recognized. The chart needs ${n} verified trading days before it can show indicators.`));
+      }
+      const actions = document.createElement("div");
+      actions.className = "history-actions";
+      const button = (label, run) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "history-action";
+        btn.textContent = label;
+        btn.addEventListener("click", () => {
+          if (currentSymbol === sym && box.isConnected) run(btn);
+        });
+        actions.append(btn);
+      };
+      if (info.frozen) {
+        add("p", ticketText("此示範只讀取封存資料。可切換至有歷史日線的標的。", "This demo uses an offline archive. Try a symbol with a full history."));
+        const example = sym === "2330" ? "2603" : "2330";
+        button(ticketText(`查看 ${example} 走勢`, `Open ${example} chart`), () => selectSecurity(example));
+      } else if (info.import_type) {
+        add("p", info.offline
+          ? ticketText("目前離線。若要匯入，請在可連網的同一工作區執行下列指令。", "Offline. To import public data, run this command in the same workspace with network access.")
+          : ticketText("在同一工作區另開命令列，執行下列指令後重新載入。", "Run this command in a second shell in this workspace, then reload the chart."));
+        const cmd = add("code", "", "history-cmd");
+        const tokens = isIndex ? ["index", "--months", "3"] : ["history", "--codes", sym];
+        for (const token of ["quantos", "sync", "--type", ...tokens]) {
+          const word = document.createElement("span");
+          word.style.whiteSpace = "nowrap";
+          word.textContent = token;
+          if (cmd.childNodes.length) cmd.append(" ");
+          cmd.append(word);
+        }
+        button(ticketText("複製指令", "Copy command"), async btn => {
+          try {
+            await navigator.clipboard.writeText(cmd.textContent);
+            btn.textContent = ticketText("已複製", "Copied");
+          } catch {
+            window.getSelection()?.selectAllChildren(cmd);
+            btn.textContent = ticketText("請手動複製", "Copy selected text");
+          }
+        });
+      }
+      button(ticketText("重新載入圖表", "Reload chart"), btn => {
+        btn.disabled = true;
+        btn.textContent = ticketText("讀取中…", "Loading…");
+        loadChartData(sym);
+      });
+      box.append(actions);
+      return box;
+    }
+
     // Isolated exchange reports are not a time series. Never set
     // currentChartData or currentQuote from these rows.
     function showSessionReports(data, sym) {
@@ -8078,6 +8170,7 @@
       note.replaceChildren(el("b", "report-head", title), el("p", "", ticketText(
         "藍線為當日高低價，金點為收盤。日線圖需要至少 20 筆可核對市場別的成交日線。這些行情只供查閱。",
         "Blue shows the daily range. Gold marks the close. The chart needs at least 20 venue-verified bars. These reports are for reference only.")));
+      const help = data.coverage && historyHelp(data, sym, false, true);
       for (const r of rows.slice().reverse()) {
         const item = el("div", "report-row");
         const track = el("div", "report-line");
@@ -8096,6 +8189,7 @@
         item.append(el("b", "", r.time), track, el("b", "report-close", ticketText("收 ", "C ") + num(r.close)), detail);
         note.append(item);
       }
+      if (help) note.append(help);
       document.getElementById("chartAsOf").textContent = last.time;
       const quote = document.getElementById("chartQuotePrice");
       quote.textContent = num(last.close);
@@ -8117,7 +8211,17 @@
       if (orderInput.value === sym) resetTicketQuote(isIndex);
       document.getElementById("chartVolumeLabel").hidden = isIndex;
       document.getElementById("chartHudInfo").replaceChildren();
-      await loadSymbolPanel("chart", sym, () => panelJson(`/api/terminal/chart_data/${sym}?days=180&include_plan=false`), (json) => {
+      await loadSymbolPanel("chart", sym, () => panelJson(
+        `/api/terminal/chart_data/${sym}?days=180&include_plan=false&coverage=true`, {}, {keepUnavailable: true}
+      ), (json) => {
+        if (json?.status === "DATA_UNAVAILABLE" && json.available === false &&
+            json.reason === "PRICE_HISTORY_UNAVAILABLE" && json.code === (isIndex ? "TWII" : sym)) {
+          const note = document.getElementById("chartReports");
+          note.replaceChildren(historyHelp(json, sym, isIndex));
+          document.getElementById("tile1").setAttribute("data-reports", "");
+          note.scrollTop = 0;
+          return;
+        }
         if (!isIndex && json?.basis === "SESSION_QUOTES") {
           showSessionReports(json, sym);
           return;

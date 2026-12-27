@@ -23,7 +23,9 @@ from api.dependencies import (
 )
 from api.middleware.security import sanitize_error_detail
 from api.services.terminal_symbol_guard import (
+    data_unavailable_payload,
     require_supplied_symbol,
+    require_terminal_symbol,
     require_terminal_symbol_from_path,
     resolve_terminal_alias,
 )
@@ -239,8 +241,33 @@ async def get_terminal_chart_route(
     raise HTTPException(status_code=404, detail=f"Chart for {code} not found")
 
 
+def _chart_coverage(code):
+    """Offer only recovery actions that apply to this security and workspace."""
+    from core.chart_data_service import MIN_CHART_BARS
+    from core.data_router import _offline
+    from core.paths import FROZEN_DEMO
+    from core.stock_history import supports_history
+
+    sec = require_terminal_symbol(code, context="chart")
+    supplied = code.strip().upper()
+    if supplied.endswith((".TW", ".TWO")) and supplied != sec.code + sec.board:
+        raise HTTPException(status_code=409, detail="SYMBOL_BOARD_MISMATCH")
+    source = None
+    if sec.kind == "INDEX" and sec.code == "TWII":
+        source = "index"
+    elif supports_history(sec):
+        source = "history"
+    return {
+        "code": sec.code, "kind": sec.kind, "board": ".index" if sec.kind == "INDEX" else sec.board,
+        "minimum_bars": MIN_CHART_BARS,
+        "offline": _offline(), "frozen": FROZEN_DEMO, "import_type": None if FROZEN_DEMO else source,
+    }
+
+
 @router.get("/api/terminal/chart_data/{code}")
-def get_terminal_chart_data_route(code: str, days: int = 260, include_plan: bool = True):
+def get_terminal_chart_data_route(
+    code: str, days: int = 260, include_plan: bool = True, coverage: bool = False,
+):
     """提供標的高精度結構化量化圖表資料封包 (含日/週K、指標、SMC缺口、AVWAP軌道、執行計畫)"""
     try:
         from core.chart_data_service import ChartDataService
@@ -255,6 +282,7 @@ def get_terminal_chart_data_route(code: str, days: int = 260, include_plan: bool
             if records:
                 return JSONResponse(content={
                     "code": code, "status": "PARTIAL", "basis": "SESSION_QUOTES",
+                    **({"coverage": _chart_coverage(code)} if coverage else {}),
                     "data_date": records[-1][0], "current_price": records[-1][4],
                     "price_unit": "TWD", "volume_unit": "shares",
                     "contiguous_count": len(continuous_tail(records)), "observations": [
@@ -262,6 +290,15 @@ def get_terminal_chart_data_route(code: str, days: int = 260, include_plan: bool
                         for row in records
                     ],
                 })
+        if not data and coverage and not include_plan:
+            details = _chart_coverage(target)
+            return JSONResponse(content={
+                **data_unavailable_payload(
+                    details["code"], context="chart", reason="PRICE_HISTORY_UNAVAILABLE",
+                    missing=["verified_daily_bars"], detail="標的已識別，尚無足夠且可核對的成交日線。",
+                ),
+                "coverage": details,
+            })
         if not data:
             raise HTTPException(status_code=404, detail=f"標的 {code} 查無量化圖表資料")
         return JSONResponse(content=data)

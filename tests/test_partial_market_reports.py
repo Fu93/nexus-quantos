@@ -173,3 +173,46 @@ def test_a_cached_solve_cannot_hide_a_correction_or_disappearing_history(client,
     missing = client.post(url, json=body).json()
     assert missing["status"] == "DATA_UNAVAILABLE" and "weights" not in missing
     assert missing["per_symbol"] == {"2330": 0, "2317": 40}
+
+
+@pytest.mark.parametrize("requested,code,board,kind,source", [
+    ("2603", "2603", ".TW", "STOCK", "history"),
+    ("6488.TWO", "6488", ".TWO", "STOCK", "history"),
+    ("0050", "0050", ".TW", "ETF", "history"),
+    ("TWII", "TWII", ".index", "INDEX", "index"),
+    ("^TWII", "TWII", ".index", "INDEX", "index"),
+    ("TAIEX", "TWII", ".index", "INDEX", "index"),
+])
+def test_chart_can_distinguish_known_symbols_without_history(
+        client, reports_db, monkeypatch, requested, code, board, kind, source):
+    from core.chart_data_service import ChartDataService
+
+    monkeypatch.setattr(ChartDataService, "get_symbol_chart_data", staticmethod(lambda *a, **kw: None))
+    path = f"/api/terminal/chart_data/{requested}"
+    assert client.get(path + "?include_plan=false").status_code == 404
+    assert client.get(path + "?coverage=true").status_code == 404
+    reply = client.get(path + "?include_plan=false&coverage=true")
+    assert reply.status_code == 200
+    body = reply.json()
+    assert body["status"] == "DATA_UNAVAILABLE" and body["available"] is False
+    assert body["reason"] == "PRICE_HISTORY_UNAVAILABLE" and body["code"] == code
+    assert body["coverage"] == {
+        "code": code, "kind": kind, "board": board, "frozen": False, "offline": True,
+        "minimum_bars": 20, "import_type": source,
+    }
+    assert not {"current_price", "prev_close", "daily", "trade_plan", "observations"} & body.keys()
+
+
+def test_recovery_is_not_a_master_or_demo_bypass(client, reports_db, monkeypatch):
+    from core import paths
+    from core.chart_data_service import ChartDataService
+
+    monkeypatch.setattr(ChartDataService, "get_symbol_chart_data", staticmethod(lambda *a, **kw: None))
+    path = "/api/terminal/chart_data/{}?include_plan=false&coverage=true"
+    assert client.get(path.format("9999")).status_code == 404
+    assert client.get(path.format("2330.TWO")).status_code == 409
+    sparse = client.get(path.format("2330")).json()
+    assert sparse["basis"] == "SESSION_QUOTES" and sparse["coverage"]["import_type"] == "history"
+    monkeypatch.setattr(paths, "FROZEN_DEMO", True)
+    frozen = client.get(path.format("2603")).json()["coverage"]
+    assert frozen["frozen"] and frozen["import_type"] is None
