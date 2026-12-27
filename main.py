@@ -579,6 +579,25 @@ def cmd_sync(args):
     if months is not None and args.type not in ("history", "index", "revenue"):
         print("--months 只適用於個股 history、加權指數 index 和月營收 revenue。", file=sys.stderr)
         raise SystemExit(2)
+    if args.type == "quality":
+        from core.mops_fundamentals import sync_quality
+        from core.exchange_quotes import quote_day
+        from core.scan_inputs import symbols
+        try:
+            if args.limit is not None or not args.codes:
+                raise ValueError("請以 --codes 指定普通股，例如 quantos sync --type quality --codes 2317。")
+            symbols(args.codes)
+            day = quote_day(args.date)
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            raise SystemExit(2) from exc
+        print(f"依 {day} 的申報期限核對財報。每檔需 9 至 12 份報表，可能含後續修訂。", flush=True)
+        try:
+            sync_quality(args.codes, day, progress=lambda line: print(line, flush=True))
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"財報核對未完成。{exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        return
     if args.type == "screen":
         if args.date or args.limit is not None or not args.codes:
             print("請指定 --codes，例如 quantos sync --type screen --codes 2330。僅支援最近收盤日。", file=sys.stderr)
@@ -1904,9 +1923,9 @@ def main():
     create.add_argument("--cash", type=float, required=True, help="新台幣模擬本金")
     # sync
     p_sync = subparsers.add_parser("sync", help="匯入台灣公開市場資料，或單獨取用 TX、TXO、可轉債、TSM 和匯率日線")
-    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "history", "screen", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
+    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "history", "screen", "quality", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
     p_sync.add_argument("--date", type=str, help="指定補檔日期 (YYYY-MM-DD)")
-    p_sync.add_argument("--codes", type=str, help="指定補檔股票代碼 (逗號分隔)。screen 會下載最近收盤日所需的公開選股資料。")
+    p_sync.add_argument("--codes", type=str, help="指定補檔股票代碼 (逗號分隔)。screen 會下載最近收盤日所需的公開選股資料，quality 另核對季度財報。")
     p_sync.add_argument("--months", type=int, help="個股 history 為 1 至 14 個月（預設 3），指數 index 為 1 至 60 個月（預設 14）。月營收 revenue 指定 1 至 24 個月時依申報期限核對兩市場歷史檔。")
     p_sync.add_argument("--limit", type=int, default=None, help="指定股利補檔數量上限")
 

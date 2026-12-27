@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import math
 import os
 import re
 import ssl
@@ -38,7 +39,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import date, datetime
+from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -93,30 +95,30 @@ _LABELS = {
     "revenue": ("營業收入合計",),
     "gross_profit": ("營業毛利（毛損）", "營業毛利（毛損）淨額"),
     "net_income": ("本期淨利（淨損）",),
+    "parent_profit": ("母公司業主（淨利/損）", "歸屬於母公司業主之淨利（損）"),
     "operating_cash_flow": ("營業活動之淨現金流入（流出）",),
 }
 
 
 def _clean_label(value: Any) -> str:
-    s = html.unescape(str(value or ""))
+    s = html.unescape("" if value is None else str(value))
     s = re.sub(r"<[^>]+>", "", s)
     s = s.replace("\u3000", "").replace(" ", "").strip()
-    return s.replace("（", "(").replace("）", ")")
+    return s.replace("（", "(").replace("）", ")").replace("∕", "/").replace("／", "/")
 
 
 def _num(value: Any) -> Optional[float]:
-    s = _clean_label(value).replace(",", "")
+    s = _clean_label(value)
     if s in ("", "-", "--", "---", "N/A", "NA"):
         return None
     # MOPS occasionally renders negative values as parentheses.
     neg = s.startswith("(") and s.endswith(")")
     if neg:
         s = s[1:-1]
-    try:
-        v = float(s)
-    except ValueError:
+    if not re.fullmatch(r"-?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?", s) or neg and s.startswith("-"):
         return None
-    return -v if neg else v
+    v = float(s.replace(",", ""))
+    return (-v if neg else v) if math.isfinite(v) else None
 
 
 def _table_rows(body: str) -> List[List[str]]:
@@ -151,7 +153,7 @@ def _current_column(header: Sequence[str], roc_year: int, kind: str) -> Optional
     """
     candidates = [
         i for i, cell in enumerate(header)
-        if i > 0 and f"{roc_year}年" in _clean_label(cell)
+        if i > 0 and _clean_label(cell).startswith(f"{roc_year}年")
     ]
     if not candidates:
         return None
@@ -163,17 +165,20 @@ def _current_column(header: Sequence[str], roc_year: int, kind: str) -> Optional
         i for i in candidates
         if "01月01日" in _clean_label(header[i]) or "年度" in _clean_label(header[i])
     ]
-    return ytd[0] if ytd else candidates[-1]
+    return ytd[0] if len(ytd) == 1 else None
 
 
 def _find_value(rows: Sequence[Sequence[str]], names: Sequence[str],
                 column: int) -> Optional[float]:
-    wanted = {_clean_label(n) for n in names}
-    for row in rows:
-        if not row:
-            continue
-        if _clean_label(row[0]) in wanted:
-            return _num(row[column]) if column < len(row) else None
+    # Prefer the first published concept (e.g. gross profit), even when
+    # another recognized concept appears later in the same statement.
+    for name in names:
+        label = _clean_label(name)
+        found = [r for r in rows if r and _clean_label(r[0]) == label]
+        if found:
+            if len(found) != 1 or column >= len(found[0]):
+                return None
+            return _num(found[0][column])
     return None
 
 
@@ -191,30 +196,63 @@ def _parse_statement(rows: Sequence[Sequence[str]], year: int, kind: str) -> Dic
     subheader = body[0] if body else []
     if any("%" in str(cell) for cell in subheader):
         col = 2 * col - 1
+    if col >= len(subheader) or _clean_label(subheader[col]) != "金額":
+        return {}
     if kind == "balance":
-        equity = _find_value(body, _LABELS["equity_parent"], col)
-        if equity is None:
-            equity = _find_value(body, _LABELS["equity_total"], col)
+        parent = _find_value(body, _LABELS["equity_parent"], col)
+        equity = parent if parent is not None else _find_value(body, _LABELS["equity_total"], col)
         return {
             "assets": _find_value(body, _LABELS["assets"], col),
             "current_assets": _find_value(body, _LABELS["current_assets"], col),
             "current_liabilities": _find_value(body, _LABELS["current_liabilities"], col),
             "long_term_borrowings": _find_value(body, _LABELS["long_term_borrowings"], col),
             "shares": _find_value(body, _LABELS["shares"], col),
-            "equity": equity,
+            "equity": equity, "equity_basis": "parent" if parent is not None else "total",
         }
     if kind == "income":
-        return {
+        result = {
             "revenue": _find_value(body, _LABELS["revenue"], col),
             "gross_profit": _find_value(body, _LABELS["gross_profit"], col),
             "net_income": _find_value(body, _LABELS["net_income"], col),
         }
+        parent = _find_value(body, _LABELS["parent_profit"], col)
+        if parent is not None:
+            result["parent_profit"] = parent
+        return result
     return {"operating_cash_flow": _find_value(body, _LABELS["operating_cash_flow"], col)}
+
+
+def _verified_statement(body, code, year, season, kind):
+    """Require an issuer, fiscal quarter, TWD unit and matching period column."""
+    if kind not in ENDPOINTS or not 1 <= season <= 4 or not is_stock_code(code):
+        return None
+    refs = re.findall(r"CO_ID=([0-9]+)&SYEAR=([0-9]+)&SSEASON=([0-9]+)&REPORT_ID=([A-Z])\b",
+                      html.unescape(body))
+    if (len(set(refs)) != 1 or refs[0][:3] != (code, str(year), str(season))
+            or refs[0][3] not in ("C", "A", "B")):
+        return None
+    roc = year - 1911
+    if f"民國{roc}年第{season}季" not in body or not re.search(r"單位：新台幣[仟千]元", body):
+        return None
+    rows = _table_rows(body)
+    header, _ = _header_and_body(rows)
+    if not header:
+        return None
+    col = _current_column(header, roc, kind)
+    end = f"{roc}年{season * 3:02d}月{(31, 30, 30, 31)[season-1]}日"
+    allowed = {end} if kind == "balance" else {f"{roc}年01月01日至{end}"}
+    if season == 4 and kind != "balance":
+        allowed.add(f"{roc}年度")
+    if col is None or header[col] not in allowed:
+        return None
+    return rows, refs[0][3]
 
 
 def _fetch_rows(code: str, board: str, year: int, season: int, kind: str,
                 timeout: int = 30, retries: int = 2,
-                pause: float = 0.0) -> Optional[List[List[str]]]:
+                pause: float = 0.0) -> Optional[Tuple[List[List[str]], str]]:
+    if os.getenv("QUANTOS_OFFLINE") == "1" or os.getenv("QUANTOS_FROZEN_DEMO") == "1":
+        return None
     data = {
         "step": "1",
         "firstin": "ture",
@@ -236,14 +274,16 @@ def _fetch_rows(code: str, board: str, year: int, season: int, kind: str,
             with urllib.request.urlopen(req, timeout=timeout, context=_SSL) as resp:
                 if not (200 <= resp.status < 300):
                     return None
-                body = resp.read().decode("utf-8", "replace")
+                payload = resp.read(2_000_001)
+                if len(payload) > 2_000_000:
+                    return None
+                body = payload.decode("utf-8")
             if "FOR SECURITY REASONS" in body or "無法顯示" in body:
                 _mark_mops_blocked()
                 if attempt < retries:
                     continue
                 return None
-            rows = _table_rows(body)
-            return rows or None
+            return _verified_statement(body, code, year, season, kind)
         except urllib.error.HTTPError as exc:
             if exc.code == 307:
                 _mark_mops_blocked()
@@ -271,28 +311,32 @@ def _available_month(year: int, season: int) -> str:
 def is_stock_code(code: str) -> bool:
     """MOPS statements are for 4-digit common stocks, not ETFs/ETNs/warrants."""
     c = str(code).strip()
-    return len(c) == 4 and c.isdigit() and not c.startswith("0")
+    return re.fullmatch(r"[1-9][0-9]{3}", c) is not None
 
 
-def _board(code: str) -> str:
-    try:
-        from core.board_registry import guess_board
-        return "otc" if str(guess_board(code)).upper() == ".TWO" else "sii"
-    except Exception:
-        return "otc" if str(code).startswith("6") else "sii"
+def _board(code: str) -> Optional[str]:
+    from core.securities_master import SecuritiesMaster
+    item = SecuritiesMaster.get().lookup(code)
+    if not item or item.kind != "STOCK":
+        return None
+    return {".TW": "sii", ".TWO": "otc"}.get(item.board)
 
 
 def fetch_quarter(code: str, year: int, season: int, *, pause: float = 0.0) -> Optional[Dict[str, Any]]:
-    """Fetch and parse one official quarter; None if any required table is absent."""
-    board = _board(code)
-    bal_rows = _fetch_rows(code, board, year, season, "balance", pause=pause)
-    inc_rows = _fetch_rows(code, board, year, season, "income", pause=pause)
-    cf_rows = _fetch_rows(code, board, year, season, "cashflow", pause=pause)
-    if not (bal_rows and inc_rows and cf_rows):
+    """Fetch one calendar quarter. Never combine consolidated and standalone filings."""
+    if not is_stock_code(code) or season not in (1, 2, 3, 4):
         return None
-    bal = _parse_statement(bal_rows, year, "balance")
-    inc = _parse_statement(inc_rows, year, "income")
-    cf = _parse_statement(cf_rows, year, "cashflow")
+    board = _board(code)
+    if not board:
+        return None
+    parsed, scope = {}, None
+    for kind in ENDPOINTS:
+        part = _fetch_rows(code, board, year, season, kind, pause=pause)
+        if not part or (scope and scope != part[1]):
+            return None
+        rows, scope = part
+        parsed[kind] = _parse_statement(rows, year, kind)
+    bal, inc, cf = parsed["balance"], parsed["income"], parsed["cashflow"]
     if not bal or not inc or not cf:
         return None
     if bal.get("assets") is None or bal.get("equity") is None:
@@ -300,7 +344,11 @@ def fetch_quarter(code: str, year: int, season: int, *, pause: float = 0.0) -> O
     if inc.get("net_income") is None:
         return None
     return {"year": year, "season": season, "balance": bal, "income": inc,
-            "cashflow": cf, "source": "MOPS"}
+            "cashflow": cf, "source": "MOPS", "scope": scope}
+
+
+def _finite(value):
+    return type(value) in (int, float) and math.isfinite(value)
 
 
 def _derive_single_quarters(quarters: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -310,25 +358,29 @@ def _derive_single_quarters(quarters: Sequence[Dict[str, Any]]) -> List[Dict[str
     Q2/Q3/Q4 = current YTD - prior-quarter YTD; annual Q4 = annual - Q3 YTD.
     """
     by_key = {(int(q["year"]), int(q["season"])): q for q in quarters}
+    if len(by_key) != len(quarters) or any(not 1 <= s <= 4 for _, s in by_key):
+        raise ValueError("DUPLICATE_OR_INVALID_FISCAL_PERIOD")
     out: List[Dict[str, Any]] = []
     for (year, season), q in sorted(by_key.items()):
         inc = dict(q.get("income") or {})
         cf = dict(q.get("cashflow") or {})
         if season > 1:
             prev = by_key.get((year, season - 1))
-            if not prev:
+            if not prev or q.get("scope") != prev.get("scope"):
                 continue
-            for field in ("revenue", "gross_profit", "net_income"):
+            for field in ("revenue", "gross_profit", "net_income", "parent_profit"):
+                if field == "parent_profit" and field not in inc:
+                    continue
                 cur_v = inc.get(field)
                 prev_v = (prev.get("income") or {}).get(field)
-                if cur_v is None or prev_v is None:
+                if not _finite(cur_v) or not _finite(prev_v):
                     inc[field] = None
                 else:
                     inc[field] = cur_v - prev_v
             ocf = cf.get("operating_cash_flow")
             prev_ocf = (prev.get("cashflow") or {}).get("operating_cash_flow")
             cf["operating_cash_flow"] = (
-                None if ocf is None or prev_ocf is None else ocf - prev_ocf
+                ocf - prev_ocf if _finite(ocf) and _finite(prev_ocf) else None
             )
         out.append({**q, "income": inc, "cashflow": cf})
     return out
@@ -346,6 +398,8 @@ def build_records(quarters: Sequence[Dict[str, Any]]) -> Tuple[List[Tuple[str, f
             int(prev["year"]), int(prev["season"]) + 1
         ) and not (cur["season"] == 1 and prev["season"] == 4 and cur["year"] == prev["year"] + 1):
             continue
+        if cur.get("scope") != prev.get("scope"):
+            continue
         bi, bp = cur["balance"], prev["balance"]
         ii, ip = cur["income"], prev["income"]
         ci, cp = cur["cashflow"], prev["cashflow"]
@@ -353,8 +407,13 @@ def build_records(quarters: Sequence[Dict[str, Any]]) -> Tuple[List[Tuple[str, f
 
         ni, ni_p = ii.get("net_income"), ip.get("net_income")
         eq, eq_p = bi.get("equity"), bp.get("equity")
-        if ni is not None and eq and eq_p and eq > 0 and eq_p > 0:
-            roe.append((month, round((ni / ((eq + eq_p) / 2)) * 100 * 4, 3)))
+        # Consolidated income includes minority interests. The return on
+        # parent equity must use only the income attributable to the parent.
+        basis = bi.get("equity_basis", "total")
+        profit = ii.get("parent_profit") if basis == "parent" else ni
+        if (basis in ("parent", "total") and basis == bp.get("equity_basis", "total")
+                and all(_finite(v) for v in (profit, eq, eq_p)) and eq > 0 and eq_p > 0):
+            roe.append((month, round((profit / ((eq + eq_p) / 2)) * 100 * 4, 3)))
 
         ta, ta_p = bi.get("assets"), bp.get("assets")
         ca, cl = bi.get("current_assets"), bi.get("current_liabilities")
@@ -366,9 +425,9 @@ def build_records(quarters: Sequence[Dict[str, Any]]) -> Tuple[List[Tuple[str, f
         ocf = ci.get("operating_cash_flow")
         required = (ni, ni_p, ta, ta_p, ca, cl, ca_p, cl_p, lb, lb_p,
                     sh, sh_p, rev, rev_p, gp, gp_p, ocf)
-        if any(v is None for v in required):
+        if not all(_finite(v) for v in required):
             continue
-        if ta <= 0 or ta_p <= 0 or cl <= 0 or cl_p <= 0:
+        if min(ta, ta_p, cl, cl_p, rev, rev_p, sh, sh_p) <= 0 or min(ca, ca_p, lb, lb_p) < 0:
             continue
         score = 0
         if ni > 0:
@@ -385,7 +444,7 @@ def build_records(quarters: Sequence[Dict[str, Any]]) -> Tuple[List[Tuple[str, f
             score += 1
         if sh <= sh_p:
             score += 1
-        if rev > 0 and rev_p > 0 and (gp / rev) > (gp_p / rev_p):
+        if (gp / rev) > (gp_p / rev_p):
             score += 1
         if (rev / ta) > (rev_p / ta_p):
             score += 1
@@ -404,18 +463,22 @@ def _fetch_code(code: str, periods: Sequence[Tuple[int, int]], pause: float) -> 
 
 
 def recent_periods(today: Optional[Any] = None) -> List[Tuple[int, int]]:
-    """Last two publication-complete quarters, including the prior quarter when needed."""
-    d = today or datetime.now().date()
-    y, m = d.year, d.month
-    if m >= 11:
-        return [(y, 2), (y, 3)]
-    if m >= 8:
-        return [(y, 1), (y, 2)]
-    if m >= 5:
-        return [(y - 1, 4), (y, 1)]
-    if m >= 3:
-        return [(y - 1, 3), (y - 1, 4)]
-    return [(y - 1, 1), (y - 1, 2)]
+    """Inputs for two adjacent ROEs and the latest quarterly quality score."""
+    from core.market_time import market_today
+    from core.pit_engine import PointInTimeCalendar
+
+    day = today or market_today()
+    y, q = PointInTimeCalendar.get_available_quarter(day.isoformat()[:10])
+    periods = []
+    # Three consecutive single quarters require one more YTD observation
+    # when the earliest comparison quarter is not Q1.
+    for lag in (2, 1, 0):
+        delta, n = divmod(q - lag - 1, 4)
+        periods.append((y + delta, n + 1))
+    first_y, first_q = periods[0]
+    if first_q > 1:
+        periods.insert(0, (first_y, first_q - 1))
+    return periods
 
 
 def _load_state(path: str) -> Dict[str, Any]:
@@ -545,7 +608,7 @@ def parity(
         codes = [c for c in roe_db if c in fs_db and is_stock_code(c)]
     if limit:
         codes = codes[:int(limit)]
-    periods = list(periods or ([(datetime.now().year - 1, 4)] + recent_periods()))
+    periods = list(periods or recent_periods())
     if not codes:
         return {"source": "MOPS", "compared_codes": 0, "periods": [[y, s] for y, s in periods],
                 "roe_compared": 0, "fscore_compared": 0, "material_disagreement": False,
@@ -611,29 +674,22 @@ def parity(
 
 
 def _read_json(path: str) -> Dict[str, Any]:
+    """A damaged local series must never become an empty merge target."""
+    if os.path.islink(path):
+        raise ValueError("MOPS_UNSAFE_CACHE")
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
-            return data if isinstance(data, dict) else {}
-    except Exception:
+    except FileNotFoundError:
         return {}
+    if not isinstance(data, dict):
+        raise ValueError("MOPS_INVALID_CACHE")
+    return data
 
 
 def _atomic_write(path: str, data: Dict[str, Any]) -> None:
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    tmp = f"{path}.{os.getpid()}.tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
+    from core.atomic_storage import atomic_write
+    atomic_write(Path(path), json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8"))
 
 
 def merge_series(existing: Any, incoming: Iterable[Sequence[Any]]) -> Tuple[List[Any], int]:
@@ -650,6 +706,67 @@ def merge_series(existing: Any, incoming: Iterable[Sequence[Any]]) -> Tuple[List
         added += 1
     current.sort(key=lambda x: str(x[0]) if isinstance(x, (list, tuple)) else "")
     return current, added
+
+
+def _merge_quality(data, code, incoming):
+    """Replaying a source may fill gaps, never revise a different provider's value."""
+    old = data.get(code, [])
+    if (not isinstance(old, list) or any(
+            not isinstance(x, list) or len(x) != 2 or not isinstance(x[0], str) or not _finite(x[1])
+            for x in old) or len(dict(old)) != len(old)):
+        raise ValueError(f"{code} 原有財報格式或月份重複，保留原檔。")
+    current = dict(old)
+    for month, value in incoming:
+        if month in current and current[month] != value:
+            raise ValueError(f"{code} {month} 資料來源的數值不一致，保留原檔。")
+    data[code], added = merge_series(old, incoming)
+    return added
+
+
+def sync_quality(codes, day, *, progress=print):
+    """Import a reproducible pair of quarterly ROEs and the latest nine-item score.
+
+    Run separately from a fast screen. Each symbol needs three statements for
+    each of three or four adjacent periods. An incomplete issuer is not written.
+    """
+    from core.atomic_storage import exclusive_lock
+    from core.market_time import market_today
+    from core.scan_inputs import symbols
+    selected = symbols(codes)
+    if os.getenv("QUANTOS_OFFLINE") == "1" or os.getenv("QUANTOS_FROZEN_DEMO") == "1":
+        raise ValueError("MOPS_OFFLINE")
+    cutoff = date.fromisoformat(day)
+    if cutoff > market_today() or cutoff.isoformat() != day:
+        raise ValueError("MOPS_INVALID_CUTOFF")
+    periods = recent_periods(cutoff)
+    last_two = [_available_month(*q) for q in periods[-2:]]
+    output = []
+    for code in selected:
+        quarters = []
+        for year, season in periods:
+            progress(f"  公開資訊觀測站 · {code} {year}Q{season} · 資產負債、損益與現金流量")
+            data = fetch_quarter(code, year, season, pause=2.5)
+            if not data or (data["year"], data["season"]) != (year, season):
+                raise ValueError(f"{code} {year}Q{season} 報表不足或期別不符。")
+            quarters.append(data)
+        roe, score = build_records(quarters)
+        if ([k for k, _ in roe[-2:]] != last_two or not score or score[-1][0] != last_two[-1]):
+            raise ValueError(f"{code} 無法核對連續兩季 ROE 與當季九項財務指標。")
+        with exclusive_lock(Path(ROE_PATH).with_name(".quality.lock")):
+            r, f = _read_json(ROE_PATH), _read_json(FS_PATH)
+            added = _merge_quality(r, code, roe)
+            added_score = _merge_quality(f, code, score)
+            if added:
+                _atomic_write(ROE_PATH, r)
+            if added_score:
+                _atomic_write(FS_PATH, f)
+        year, season = periods[-1]
+        result = {"code": code, "period": f"{year}Q{season}", "roe": roe[-1][1],
+                  "previous_roe": roe[-2][1], "fscore": score[-1][1]}
+        progress(f"  {code} {result['period']} · 單季年化 ROE {roe[-2][1]:.3f}% → {roe[-1][1]:.3f}%"
+                 f" · 季度財務分數 {score[-1][1]}/9")
+        output.append(result)
+    return output
 
 
 def backfill(codes: Sequence[str], years: Sequence[int], *, sleep: float = 0.3,
