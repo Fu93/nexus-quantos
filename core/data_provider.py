@@ -259,9 +259,13 @@ class UnifiedDataProvider:
     @staticmethod
     def _validated_history(raw, code, board):
         """Keep columns in the same units, on the same board and observed dates."""
-        from core.data_router import DataSanitizer
+        from core.data_router import DataSanitizer, validate_cache_identity
 
-        if not isinstance(raw, dict) or raw.get("board", board) != board or raw.get("code", code) != code:
+        if not isinstance(raw, dict):
+            return None
+        try:
+            validate_cache_identity(raw, code, board)
+        except ValueError:
             return None
         split = raw.get("split") or {}
         split_replay = (
@@ -269,7 +273,8 @@ class UnifiedDataProvider:
             and split.get("symbol") == code and type(split.get("new_per_old")) is int
             and split["new_per_old"] > 1
         )
-        if raw.get("adjusted") or (raw.get("price_basis", "raw") != "raw" and not split_replay):
+        if (raw.get("adjusted") or raw.get("adj_factor") not in (None, 1.0)
+                or (raw.get("price_basis", "raw") != "raw" and not split_replay)):
             return None
         if raw.get("volume_unit", "shares") != "shares":
             return None

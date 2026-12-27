@@ -254,3 +254,16 @@ def test_partial_success_never_suppresses_the_next_refresh(service, monkeypatch,
     detail.update(index_issue=None, cache_issues={})
     assert service.auto_sync_if_needed()["daily_quotes"] == 4
     assert service.auto_sync_if_needed()["daily_quotes"] == 0
+
+
+@pytest.mark.parametrize("bad,reason", [
+    ({"symbol": "2454.TW"}, "SYMBOL_MISMATCH"), ({"board": ".TWO"}, "BOARD_MISMATCH"),
+])
+def test_renewing_one_bar_cannot_certify_a_different_instrument(service, tmp_path, bad, reason):
+    original = {**cache("2026-12-21"), **bad}
+    path = tmp_path / "2330_TW.json"
+    path.write_text(json.dumps(original))
+    issues = {}
+    assert service._apply_quotes_to_tw_cache({"2330": BAR}, DAY, issues=issues) == 0
+    assert issues == {path.name: reason}
+    assert json.loads(path.read_text()) == original

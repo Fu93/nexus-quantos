@@ -232,3 +232,83 @@ def test_price_and_adjustment_routing_agree_on_market_and_day(router, monkeypatc
     assert dr._chart_dates({"timestamp": [1704128400]}, "2330.TW") == ["2024-01-02"]
     with pytest.raises(ValueError):
         router.get_ohlcv("2330.TW/2454")
+
+
+@pytest.mark.parametrize("bad", [
+    {"symbol": "2454"}, {"sym": "2330.TWO"}, {"board": "TPEX"}, {"code": "TWII"},
+    {"code": None}, {"sym": "2330.TW", "symbol": "2454.TW"}, {"board": "bad"}, {"adj_factor": .5},
+])
+def test_ticker_on_file_must_match_even_for_adjustments_and_rewrites(router, tmp_path, bad):
+    from core.data_provider import UnifiedDataProvider
+
+    assert UnifiedDataProvider._validated_history({**DATA, **bad}, "2330", ".TW") is None
+    path = put(tmp_path, {**DATA, **bad})
+    before = path.read_bytes()
+    with pytest.raises(RuntimeError):
+        router.get_ohlcv("2330.TW")
+    assert not router.write_local_cache("2330", ".TW", *columns(DATA))
+    assert path.read_bytes() == before
+    put(tmp_path, {**DATA, **bad, "adj_factors": [1, 1, 1]})
+    with pytest.raises(RuntimeError):
+        router.get_ohlcv_adj("2330.TW")
+
+
+def test_unknown_venue_and_non_raw_history_cannot_be_overwritten(router, tmp_path):
+    with pytest.raises(ValueError):
+        router.write_local_cache("2330", ".NASDAQ", *columns(DATA))
+    assert not list(tmp_path.iterdir())
+    for bad in [{"adjusted": True}, {"price_basis": "split"}, {"volume_unit": "lots"}]:
+        path = put(tmp_path, {**DATA, **bad})
+        original = path.read_bytes()
+        assert not router.write_local_cache("2330", ".TW", *columns(DATA))
+        assert path.read_bytes() == original
+
+
+def test_identity_written_and_checked_for_equities_and_indices(router, tmp_path):
+    for ticker, venue, filename, symbol in (
+        ("2330", ".TW", "2330_TW.json", "2330.TW"),
+        ("6488", ".TWO", "6488_TWO.json", "6488.TWO"),
+        ("^TWII", "", "TWII_index.json", "^TWII"),
+        ("TWOII", "", "TWOII_index.json", "^TWOII"),
+    ):
+        assert router.write_local_cache(ticker, venue, *columns(DATA))
+        saved = json.loads((tmp_path / filename).read_text())
+        assert saved["sym"] == symbol and router.get_ohlcv(symbol) == columns(DATA)
+    put(tmp_path, {**DATA, "sym": "^TWII"}, "TWOII_index.json")
+    with pytest.raises(RuntimeError):
+        router.get_ohlcv("^TWOII")
+
+
+def test_provider_revision_between_raw_and_adjusted_reads_rejects_adjustment(router, monkeypatch):
+    monkeypatch.setenv("QUANTOS_OFFLINE", "0")
+    monkeypatch.setattr(router, "_update_local_cache_async", lambda *args: None)
+    replies = iter([response_for(DATA), response_for({**DATA, "c": [101, 100, 103]}, adjusted=[50, 50, 103])])
+    monkeypatch.setattr(dr.urllib.request, "urlopen", lambda *a, **k: next(replies))
+    result = router.get_ohlcv_dual("2330.TW")
+    assert result["raw_c"] == DATA["c"] and not result["adj_available"]
+    assert result["adj_factors"] == [None] * len(DAYS)
+
+
+def test_replaced_cache_cannot_change_the_raw_track_between_reads(router, monkeypatch, tmp_path):
+    put(tmp_path, {**DATA, "adj_factors": [1, 1, 1]})
+    original = router.get_ohlcv
+
+    def before_update(*args, **kwargs):
+        before = original(*args, **kwargs)
+        put(tmp_path, {**DATA, "c": [100, 101, 103], "adj_factors": [.5, .5, 1]})
+        return before
+
+    monkeypatch.setattr(router, "get_ohlcv", before_update)
+    result = router.get_ohlcv_dual("2330")
+    assert not result["adj_available"] and result["raw_c"] == DATA["c"]
+
+
+def test_ambiguous_underlying_history_cannot_be_used_as_observed_prices(router, tmp_path):
+    adjusted = {**DATA, "raw_c": DATA["c"], "c": [50.5, 50.5, 103], "adj_factors": [.5, .5, 1]}
+    put(tmp_path, adjusted)
+    with pytest.raises(RuntimeError):
+        router.get_ohlcv("2330")
+    put(tmp_path, {**adjusted, **{"raw_" + key: DATA[key] for key in "ohl"}})
+    dual = router.get_ohlcv_dual("2330")
+    assert dual["adj_available"] and dual["raw_c"] == DATA["c"]
+    assert dual["c"] == adjusted["c"]

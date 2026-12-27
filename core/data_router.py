@@ -204,6 +204,39 @@ def _cache_name(code, board_ext):
     return f"{code}_{'TWO' if board_ext == '.TWO' else 'TW'}.json"
 
 
+def validate_cache_identity(entry, code, board_ext):
+    """An explicit identity must agree with the requested symbol and filename.
+
+    Older files often have only a filename. Keep reading those but never
+    ignore conflicting metadata when it is present.
+    """
+    index = code.startswith("^") or code in ("TWII", "TWOII")
+    if index:
+        symbol = "^" + code.lstrip("^")
+        names = {symbol, symbol[1:]}
+    else:
+        symbol = code + board_ext
+        names = {code, symbol}
+    for field in ("code", "symbol", "sym"):
+        if field in entry and str(entry[field]).strip().upper() not in names:
+            raise ValueError("SYMBOL_MISMATCH")
+    if "board" in entry:
+        board = str(entry["board"]).strip().upper()
+        venue = {"TW": ".TW", "TWSE": ".TW", "TWO": ".TWO", "TPEX": ".TWO"}.get(board, board)
+        expected = (".TWO" if symbol == "^TWOII" else ".TW") if index else board_ext
+        if venue != expected and not (index and venue == ".INDEX"):
+            raise ValueError("BOARD_MISMATCH")
+    return symbol
+
+
+def _match_closes(expected, days, closes):
+    """Reject an adjustment for a different revision of the same session."""
+    reference = dict(zip(*_adjusted_series(days, closes), strict=True))
+    if any(d not in reference or not math.isclose(reference[d], v, rel_tol=1e-7, abs_tol=1e-8)
+           for d, v in zip(*expected, strict=True)):
+        raise ValueError("RAW_TRACK_REVISED")
+
+
 def _chart_dates(result, symbol):
     meta = result.get("meta") or {}
     if meta.get("symbol") and str(meta["symbol"]).upper() != symbol.upper():
@@ -362,7 +395,9 @@ class DataRouter:
                "v": v, "price": raw_c[-1] if raw_c else None}
         try:
             days, closing = _adjusted_series(dates, raw_c)
-            adj_dates, adjusted = _adjusted_series(*self.get_ohlcv_adj(symbol, range_=range_))
+            adj_dates, adjusted = _adjusted_series(*self.get_ohlcv_adj(
+                symbol, range_=range_, expected_raw=(days, closing),
+            ))
             adj_map = dict(zip(adj_dates, adjusted, strict=True))
             adj_close = [adj_map[d] for d in days]
             ratios = [a / c for a, c in zip(adj_close, closing, strict=True)]
@@ -380,7 +415,7 @@ class DataRouter:
                     "adj_available": False, "data_quality": "DATA_UNAVAILABLE_ADJ_FACTORS"}
         return {**raw, **tracks, "c": adj_close, "adj_factors": ratios, "adj_available": True, "data_quality": "OK"}
 
-    def get_ohlcv_adj(self, symbol: str, range_: str = "5y") -> Tuple[List[str], List[float]]:
+    def get_ohlcv_adj(self, symbol: str, range_: str = "5y", *, expected_raw=None) -> Tuple[List[str], List[float]]:
         """Never backfill a missing adjusted observation or infer the factor from a raw close."""
         code, board, full_symbol, is_tw = _route(symbol)
         if not _offline() and self.breaker_secondary.can_execute():
@@ -391,6 +426,8 @@ class DataRouter:
                 with urllib.request.urlopen(req, timeout=15) as response:
                     result = json.load(response)["chart"]["result"][0]
                 dates = _chart_dates(result, full_symbol)
+                if expected_raw is not None:
+                    _match_closes(expected_raw, dates, result["indicators"]["quote"][0]["close"])
                 series = _settled_series(_adjusted_series(dates, result["indicators"]["adjclose"][0]["adjclose"]), is_tw)
                 if not series[0]:
                     raise ValueError("NO_SETTLED_ADJUSTMENTS")
@@ -404,6 +441,8 @@ class DataRouter:
             if entry.get("price_basis", "raw") != "raw":
                 raise ValueError("UNVERIFIED_ADJUSTMENT_BASIS")
             days, closes = _adjusted_series(entry["dates"], entry["c"])
+            if expected_raw is not None:
+                _match_closes(expected_raw, days, closes)
             _, factors = _adjusted_series(days, entry["adj_factors"])
             series = _settled_series(_adjusted_series(days, [c * k for c, k in zip(closes, factors, strict=True)]), is_tw)
             if not series[0]:
@@ -413,25 +452,34 @@ class DataRouter:
             raise RuntimeError(f"DATA_UNAVAILABLE_ADJ_FACTORS ({full_symbol})") from exc
 
     @staticmethod
-    def _read_cache(code, board_ext, *, primary=False):
+    def _read_cache(code, board_ext, *, primary=False, directory=None):
         candidates = [_cache_name(code, board_ext)]
         if code in ("^TWII", "TWII"):
             candidates.extend((f"{code}_TW.json", f"{code}.json"))
         for filename in candidates:
-            path = os.path.join(TW_CACHE_DIR, filename)
+            path = os.path.join(TW_CACHE_DIR if directory is None else directory, filename)
             if not os.path.isfile(path):
                 continue
+            if os.path.islink(path):
+                raise ValueError("SYMLINK_CACHE")
             with open(path, "r", encoding="utf-8-sig") as f:
                 entry = json.load(f)
             if not isinstance(entry, dict) or not isinstance(entry.get("dates"), list) or not entry["dates"]:
                 raise ValueError("INVALID_LOCAL_HISTORY")
+            validate_cache_identity(entry, code, board_ext)
+            if any("raw_" + key in entry and entry["raw_" + key] != entry.get(key) for key in "ohlc"):
+                if not all(isinstance(entry.get("raw_" + k), list)
+                           and len(entry["raw_" + k]) == len(entry["dates"]) for k in "ohlc"):
+                    raise ValueError("AMBIGUOUS_RAW_HISTORY")
+                entry = {**entry, **{k: entry["raw_" + k] for k in "ohlc"}}
             split = entry.get("split") or {}
             split_replay = (
                 FROZEN_DEMO and entry.get("price_basis") == "post_split_units"
                 and isinstance(split, dict) and split.get("symbol") == code
                 and type(split.get("new_per_old")) is int and split["new_per_old"] > 1
             )
-            if (entry.get("adjusted") or (entry.get("price_basis", "raw") != "raw" and not split_replay)
+            if (entry.get("adjusted") or entry.get("adj_factor") not in (None, 1.0)
+                    or (entry.get("price_basis", "raw") != "raw" and not split_replay)
                     or entry.get("volume_unit", "shares") != "shares"):
                 raise ValueError("INCOMPATIBLE_LOCAL_HISTORY")
             if not primary and entry.get("updated_at") and not _offline():
@@ -555,6 +603,8 @@ class DataRouter:
                 f"[TEST POLLUTION GUARD] 測試行程禁止寫入正式快取: {code!r} -> {TW_CACHE_DIR}。"
                 f"請使用 tmp_path fixture 或 monkeypatch TW_CACHE_DIR。"
             )
+        if board_ext not in (".TW", ".TWO") and not (board_ext == "" and code in self._ALLOWED_INDEX_CODES):
+            raise ValueError("Invalid cache exchange")
         checked = DataSanitizer.sanitize_ohlcv(dates, o, h, l, c, v)
         if not checked[0] or len(checked[0]) != len(dates):
             return False
@@ -568,16 +618,16 @@ class DataRouter:
             p = os.path.join(TW_CACHE_DIR, _cache_name(code, board_ext))
             os.makedirs(TW_CACHE_DIR, exist_ok=True)
             if os.path.isfile(p):
-                with open(p, "r", encoding="utf-8-sig") as handle:
-                    old = json.load(handle)
+                old = self._read_cache(code, board_ext, primary=True)
                 # A short provider response must not erase earlier sessions,
                 # corporate action factors or an official exchange history.
-                if (not isinstance(old, dict) or old.get("volume_basis") == "exchange"
+                if (old.get("volume_basis", "provider") != "provider" or old.get("price_basis", "raw") != "raw"
                         or any(k in old for k in ("adj_factors", "adj_factor"))
                         or not set(old.get("dates", [])).issubset(checked[0])):
                     return False
             payload = dict(zip(("dates", "o", "h", "l", "c", "v"), checked, strict=True))
-            payload.update(updated_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            payload.update(sym=validate_cache_identity({}, code, board_ext),
+                           updated_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                            price_basis="raw", volume_basis="provider", volume_unit="shares")
             tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
             try:

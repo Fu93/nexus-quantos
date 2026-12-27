@@ -714,6 +714,7 @@ class MarketDataSync:
 
     def _apply_quotes_to_tw_cache(self, quotes, trade_date, *, issues=None) -> int:
         """Update only existing same-board files. Never mix quote sources to hide a gap."""
+        from core.data_router import validate_cache_identity
         from core.exchange_quotes import merge_cache
 
         if not os.path.isdir(TW_CACHE_DIR):
@@ -735,9 +736,10 @@ class MarketDataSync:
                 if os.path.islink(path):
                     raise ValueError("SYMLINK")
                 current = _load_json(path, None)
-                if isinstance(current, dict) and str(current.get("sym", code)).upper() not in (code, f"{code}.{board}"):
-                    raise ValueError("SYMBOL_MISMATCH")
+                if isinstance(current, dict):
+                    validate_cache_identity(current, code, "." + board)
                 merged = merge_cache(current, trade_date, q)
+                merged["sym"] = f"{code}.{board}"
                 # Updating an old date cannot make a stale cache look fresh.
                 if trade_date == merged["dates"][-1]:
                     from core.market_time import market_now
