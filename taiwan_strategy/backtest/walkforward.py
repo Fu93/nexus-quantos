@@ -99,6 +99,7 @@ def _dates(column: pd.Series) -> pd.Series:
 
 
 def _require_research_sample(signals, config):
+    config.validate()
     if config.entry_mode == "T_close":
         raise ValueError("T_close is diagnostic only and cannot be used for validation")
     if "recorded_entry_date" in signals:
@@ -360,6 +361,7 @@ def run_parameter_sensitivity_analysis(
     param_variations: list[float] | None = None,
 ) -> dict[str, Any]:
     """Vary position and risk limits together. Undefined Sharpe cannot certify stability."""
+    _require_research_sample(signals_df, base_config)
     if param_variations is None:
         param_variations = [-0.20, -0.10, 0.0, 0.10, 0.20]
     results = []
@@ -367,12 +369,12 @@ def run_parameter_sensitivity_analysis(
     if not signals_df.empty and price_data:
         signals_df, price_data, _, regimes = _prepare_inputs(signals_df, price_data, base_config, None)
     for var in param_variations:
-        if not isfinite(var) or var <= -1:
+        if isinstance(var, bool) or not isinstance(var, (int, float)) or not isfinite(var) or var <= -1:
             raise ValueError("Invalid risk variation")
         cfg = replace(
             base_config,
-            max_position_pct=max(0.02, base_config.max_position_pct * (1.0 + var)),
-            risk_per_trade=max(0.002, base_config.risk_per_trade * (1.0 + var)),
+            max_position_pct=base_config.max_position_pct * (1.0 + var),
+            risk_per_trade=base_config.risk_per_trade * (1.0 + var),
         )
         bt_res = run_backtest(cfg, signals_df, price_data, regimes)
         results.append({

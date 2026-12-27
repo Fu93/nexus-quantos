@@ -198,6 +198,66 @@ class BacktestConfig:
     # A daily open at the auction ceiling/floor does not prove priority.
     assume_opening_priority: bool = False
 
+    def validate(self) -> None:
+        """Check a mutable run configuration before any decisions or cash flows."""
+        for name in ("start_date", "end_date"):
+            value = getattr(self, name)
+            if isinstance(value, str) and value == "":
+                continue  # Let an unbounded run use its supplied calendar.
+            try:
+                if datetime.strptime(value, "%Y-%m-%d").date().isoformat() != value:
+                    raise ValueError
+            except (TypeError, ValueError):
+                raise ValueError(f"{name} must be an ISO calendar date") from None
+        if self.start_date and self.end_date and self.start_date > self.end_date:
+            raise ValueError("end_date precedes start_date")
+
+        for field_name, modes in (
+            ("entry_mode", ("T1_open", "T1_open_slippage", "T1_pullback_limit", "T_close")),
+            ("intrabar_policy", ("sl_first", "nearest_open")),
+            ("cb_mode", ("per_period", "global")),
+            ("limit_fill_mode", ("queue_depletion", "conservative", "touch")),
+            ("target_gap_policy", ("cap", "opening")),
+        ):
+            value = getattr(self, field_name)
+            if not isinstance(value, str) or value not in modes:
+                raise ValueError(f"Unknown {field_name.replace('_', ' ')} ({field_name})")
+
+        for name in ("enable_circuit_breaker", "assume_opening_priority", "skip_suspended", "stall_exit_enabled"):
+            if type(getattr(self, name)) is not bool:
+                raise ValueError(f"{name} must be a boolean")
+        for name in ("max_positions", "override_max_hold", "stall_exit_day"):
+            value = getattr(self, name)
+            if name == "override_max_hold" and value is None:
+                continue
+            minimum = 0 if name == "max_positions" else 1
+            if type(value) is not int or value < minimum:
+                raise ValueError(f"{name} must be an integer >= {minimum}")
+
+        def number(name):
+            value = getattr(self, name)
+            if (not isinstance(value, (int, float, np.integer, np.floating))
+                    or finite_observation(value) is None):
+                raise ValueError(f"{name} must be a finite number")
+            return float(value)
+
+        if number("initial_capital") <= 0:
+            raise ValueError("initial_capital must be positive")
+        for name in ("buy_fee", "sell_fee", "sell_tax", "slippage"):
+            if not 0 <= number(name) < 1:
+                raise ValueError(f"{name} must be a nonnegative rate below one")
+        for name in ("risk_per_trade", "max_position_pct", "industry_limit"):
+            if not 0 <= number(name) <= 1:
+                raise ValueError(f"{name} must be a fraction between zero and one")
+        for name in ("override_midlong_tp1_mult", "override_midlong_tp2_mult"):
+            if getattr(self, name) is not None and number(name) <= 0:
+                raise ValueError(f"{name} must be positive")
+        if (self.override_midlong_tp1_mult is not None and self.override_midlong_tp2_mult is not None
+                and self.override_midlong_tp2_mult <= self.override_midlong_tp1_mult):
+            raise ValueError("override_midlong_tp2_mult must exceed override_midlong_tp1_mult")
+        if self.override_midlong_trailing_pct is not None and not 0 < number("override_midlong_trailing_pct") < 1:
+            raise ValueError("override_midlong_trailing_pct must be a positive fraction below one")
+        number("stall_exit_pnl_pct")
 
 
 @dataclass
@@ -867,14 +927,7 @@ def run_backtest(
     Returns:
         BacktestResult
     """
-    if config.entry_mode == "T1_pullback_limit" and config.limit_fill_mode not in ("queue_depletion", "conservative", "touch"):
-        raise ValueError("Unknown pullback fill mode")
-    if type(config.skip_suspended) is not bool:
-        raise ValueError("Suspension policy must be explicit")
-    if type(config.assume_opening_priority) is not bool:
-        raise ValueError("Opening priority must be explicit")
-    if config.target_gap_policy not in ("cap", "opening"):
-        raise ValueError("Unknown target gap policy")
+    config.validate()
     recorded = "recorded_entry_date" in signals_df
     if recorded and config.entry_mode not in ("T1_open", "T1_open_slippage", "T1_pullback_limit"):
         raise ValueError("Recorded T+1 orders cannot execute on the signal close")
@@ -1300,6 +1353,11 @@ def run_backtest(
             "gate_passed": False, "verdict": "GATE_UNSETTLED_POSITIONS", "wfe_evaluated": False,
         }
 
+    if config.entry_mode == "T_close":
+        base_metrics["statistical_gate"] = {
+            "gate_passed": False, "institutional_grade": False, "wfe_evaluated": False,
+            "dsr_evaluated": False, "verdict": "GATE_DIAGNOSTIC_CLOSE",
+        }
     if recorded:
         # The ledger cannot supply candidates that were rejected or never filled.
         base_metrics["replay_basis"] = "recorded_entries_only"
