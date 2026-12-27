@@ -219,13 +219,15 @@ export default function Signals() {
   const scanUnavailable = scanTimedOut || scanFailed || skipped;
   const scanReason = meta?.reason || meta?.error || null;
   const scanLabel = skipped
-    ? (scanFailed ? t('掃描紀錄損壞', 'Unreadable scan') : t('尚無離線掃描紀錄', 'No saved scan'))
+    ? (scanFailed ? t('掃描紀錄損壞', 'Unreadable scan') : t('尚無掃描紀錄', 'No saved scan'))
     : scanTimedOut ? t('掃描逾時', 'Scan Timed Out') : scanFailed ? t('掃描失敗', 'Scan Failed') : null;
   const scanTitle = scanLabel ?? t('掃描失敗', 'Scan Failed');
   const scanDescription = skipped
     ? (scanFailed
-        ? t('請核對已存的掃描檔案。離線模式不會重新抓取。', 'Check the saved scan file. Offline mode skips automatic updates.')
-        : t('離線模式只讀取已存的掃描。回到總覽可查看日線或開啟歷史示範。', 'Offline mode reads saved scans. Go to Overview to inspect prices or start a historical demo.'))
+        ? t('請核對已存的掃描檔案。', 'Check the saved scan file.')
+        : meta?.reason === 'NO_SAVED_SCAN'
+          ? t('請到控制中心執行選股流程，完成後重新讀取。', 'Run the pipeline in System Ops, then refresh this page.')
+          : t('離線模式只讀取已存的掃描。回到總覽可查看日線或開啟歷史示範。', 'Offline mode reads saved scans. Go to Overview to inspect prices or start a historical demo.'))
     : `${scanReason || (scanTimedOut ? t('掃描超過時限未完成', 'Scan timed out') : t('掃描過程發生錯誤', 'Scan error'))}. ${t('這不是「今日無訊號」。', 'This does not mean zero signals.')}`;
   const hasSignals = !!signals && signals.length > 0;
   const signalsUnavailable = signals === null && (signalsFailed || scanUnavailable);

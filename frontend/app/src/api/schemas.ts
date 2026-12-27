@@ -219,7 +219,23 @@ export const MlProvenanceSchema = z.object({
   warning: S,
 }).passthrough().nullish();
 
+export const LocalHistorySchema = z.object({
+  checked: z.number().int().min(0),
+  rejected: z.number().int().min(0),
+  partial: z.boolean(),
+  items: z.array(z.object({
+    code: z.string().regex(/^\d{4,6}[A-Z]?$/),
+    name: z.string(),
+    market: z.enum(['TWSE', 'TPEx']),
+    sessions: z.number().int().positive(),
+    as_of: z.string(),
+    first: z.string(),
+    closes: z.array(z.number().finite().positive()).min(1).max(24),
+  })).max(4),
+});
+
 export const HealthSchema = z.object({
+  local_history: LocalHistorySchema.nullish().catch(null),
   status: S,
   offline: B,
   data_health_status: S,

@@ -6,6 +6,8 @@
 
 export const EN_SYMBOL_NAMES: Record<string, string> = {
   '2330': 'TSMC',
+  '6488': 'GlobalWafers',
+  '8299': 'Phison',
   '2454': 'MediaTek',
   '2317': 'Hon Hai',
   '2382': 'Quanta',
@@ -119,6 +121,7 @@ export function localizeDecayReason(reason: string | null | undefined, isEn: boo
   if (!isEn) return reason;
   let out = reason;
   const pairs: Array<[string, string]> = [
+    ['無交易紀錄，尚未可評估', 'No trades to evaluate yet'],
     ['滾動 Sharpe ', 'Rolling Sharpe '],
     ['滾動Sharpe ', 'Rolling Sharpe '],
     ['低於底線 ', 'below floor '],

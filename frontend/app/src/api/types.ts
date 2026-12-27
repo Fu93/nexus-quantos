@@ -4,7 +4,7 @@
 // ============================================================
 
 import type { z } from 'zod';
-import type { HistoricalReviewSchema, WfWindowSchema, WalkforwardSchema, UnifiedPortfolioSchema, CryptoSignalsSchema } from './schemas';
+import type { LocalHistorySchema, HistoricalReviewSchema, WfWindowSchema, WalkforwardSchema, UnifiedPortfolioSchema, CryptoSignalsSchema } from './schemas';
 
 export type HistoricalReview = z.infer<typeof HistoricalReviewSchema>;
 export type HistoricalDecision = HistoricalReview['decisions'][number];
@@ -226,7 +226,10 @@ export interface MlModelProvenance {
   warning?: string | null;
 }
 
+export type LocalHistory = z.infer<typeof LocalHistorySchema>;
+
 export interface HealthData {
+  local_history?: LocalHistory | null;
   status?: string | null;
   offline?: boolean | null;
   data_health_status?: string | null;

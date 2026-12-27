@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useData } from '../store/DataProvider';
 import { api, withStreamAuth } from '../api/client';
 import { useLocale } from '../i18n/useLocale';
 import { SectionHead } from '../components/primitives';
@@ -15,6 +16,8 @@ function fmtDuration(totalSec?: number): string {
 
 export default function CommandCenter() {
   const { t } = useLocale();
+  const { data } = useData();
+  const offline = data.health?.offline === true;
   const [logs, setLogs] = useState('Ready.\n');
   const [status, setStatus] = useState<TaskStatusData | null>(null);
   const [busy, setBusy] = useState(false);
@@ -128,26 +131,27 @@ export default function CommandCenter() {
       />
 
       <div className="card" style={{ marginBottom: 18 }}>
+        {offline && <p className="inline-alert-row">{t('離線模式已停用資料更新與排程。請在另一個終端機執行匯入指令。', 'This server is offline. Run imports in a separate shell. Scheduled jobs are disabled.')}</p>}
         <div style={{ marginBottom: 14, display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-          <button type="button" className="btn-primary" disabled={running || busy} onClick={() => trigger('pipeline')}>
+          <button type="button" className="btn-primary" disabled={offline || running || busy} onClick={() => trigger('pipeline')}>
             {t('執行 Daily Pipeline', 'Run Pipeline')}
           </button>
-          <button type="button" className="btn-secondary" disabled={running || busy} onClick={() => trigger('data_chain')}>
+          <button type="button" className="btn-secondary" disabled={offline || running || busy} onClick={() => trigger('data_chain')}>
             {t('同步資料鏈', 'Sync Data Chain')}
           </button>
-          <button type="button" className="btn-secondary" disabled={running || busy} onClick={() => trigger('fundamentals')}>
+          <button type="button" className="btn-secondary" disabled={offline || running || busy} onClick={() => trigger('fundamentals')}>
             {t('回填基本面', 'Fundamentals')}
           </button>
-          <button type="button" className="btn-secondary" disabled={running || busy} onClick={() => trigger('scan_macd')}>
+          <button type="button" className="btn-secondary" disabled={offline || running || busy} onClick={() => trigger('scan_macd')}>
             {t('MACD 雷達', 'MACD Radar')}
           </button>
-          <button type="button" className="btn-secondary" disabled={running || busy} onClick={() => trigger('premarket')}>
+          <button type="button" className="btn-secondary" disabled={offline || running || busy} onClick={() => trigger('premarket')}>
             {t('盤前早報', 'Premarket')}
           </button>
-          <button type="button" className="btn-secondary" disabled={running || busy} onClick={() => trigger('backfill')}>
+          <button type="button" className="btn-secondary" disabled={offline || running || busy} onClick={() => trigger('backfill')}>
             {t('補跑缺失', 'Auto Backfill')}
           </button>
-          <button type="button" className="btn-secondary" disabled={running || busy} onClick={() => trigger('weekend')}>
+          <button type="button" className="btn-secondary" disabled={offline || running || busy} onClick={() => trigger('weekend')}>
             {t('週末掃描', 'Weekend Scan')}
           </button>
           <button type="button" className="btn-danger" style={{ marginLeft: 'auto' }} disabled={!running || busy} onClick={stopTask}>

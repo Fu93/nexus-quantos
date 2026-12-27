@@ -428,6 +428,51 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
     }
   });
 
+  it('takes an empty workspace from the import commands to a priced chart with no fake NAV', async () => {
+    const data = useData().data;
+    const h = data.health!;
+    const before = { overview: data.overview, health: data.health, performance: data.performance };
+    const empty = { checked: 0, rejected: 0, partial: false, items: [] };
+    const copy = vi.fn().mockResolvedValue(undefined);
+    const prior = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: copy }, configurable: true });
+    try {
+      data.health = { ...h, price_cache_count: 0, offline: true, local_history: empty };
+      data.overview = { ...data.overview!, exposure: null, twse_close: null, regime_sessions: 0 };
+      const view = renderEn(<Overview />);
+      expect(screen.getByText('Open your first Taiwan stock chart')).toBeTruthy();
+      const cmd = 'quantos sync --type history --codes 2330,0050';
+      fireEvent.click(screen.getByRole('button', { name: 'Copy ' + cmd }));
+      expect(copy).toHaveBeenCalledWith(cmd);
+      expect(screen.getByText('quantos sync --type index')).toBeTruthy();
+      expect(screen.getByText('quantos demo --port 8502')).toBeTruthy();
+      expect(view.container.querySelector('.hero-ledger-block')).toBeNull();
+      await screen.findByText('Copied');
+      view.unmount();
+      const item = {
+        code: '2330', name: '台積電', market: 'TWSE', sessions: 58, first: '2026-11-23',
+        as_of: '2026-12-24', closes: [2065, 2120],
+      };
+      data.health = { ...data.health, local_history: sch.LocalHistorySchema.parse({ ...empty, checked: 1, items: [item] }) };
+      const current = renderEn(<Overview />);
+      const link = screen.getByRole('link', { name: 'Open 2330 chart' });
+      expect(link.getAttribute('href')).toBe('/terminal?symbol=2330&lang=en');
+      expect(link.textContent).toContain('2,120.00');
+      expect(link.textContent).toContain('+2.66%');
+      expect(current.container.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+      current.unmount();
+      const unavailable = sch.HealthSchema.parse({
+        db_status: 'connected', local_history: { ...empty, items: [{ ...item, closes: [0] }] },
+      });
+      expect(unavailable?.local_history).toBeNull();
+      expect(unavailable?.db_status).toBe('connected');
+    } finally {
+      Object.assign(data, before);
+      if (prior) Object.defineProperty(navigator, 'clipboard', prior);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
   it('renders ML Provenance card and Registered Schedules table in Health under ?lang=en', () => {
     const { container } = renderEn(<Health />);
     expect(screen.getByText(/ML Model Provenance/i)).toBeTruthy();

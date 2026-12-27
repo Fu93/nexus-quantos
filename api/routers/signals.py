@@ -342,7 +342,7 @@ def _run_scan_with_timeout(timeout_sec: int = 120):
 
 
 @router.get("/api/signals")
-async def get_signals():
+async def get_signals(cached_only: bool = False):
     cached, scan_date, is_stale = await asyncio.to_thread(_load_latest_short_signals)
     if cached is not None:
         return {
@@ -359,15 +359,16 @@ async def get_signals():
         }
 
     from core.data_router import _offline
-    if _offline():
+    if cached_only or _offline():
         failed = _SIGNAL_CACHE_STATE.get("status") != "OK"
+        missing = "OFFLINE_NO_SCAN" if _offline() else "NO_SAVED_SCAN"
         return {
             "status": "error" if failed else "unavailable",
             "data": None,
             "meta": {
                 "source": "none", "scan_date": scan_date, "scan_skipped": True,
                 "timed_out": False, "scan_failed": failed,
-                "reason": "SCAN_CACHE_UNREADABLE" if failed else "OFFLINE_NO_SCAN",
+                "reason": "SCAN_CACHE_UNREADABLE" if failed else missing,
             },
         }
 

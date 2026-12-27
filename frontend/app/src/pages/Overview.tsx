@@ -6,6 +6,7 @@ import { api } from '../api/client';
 import { marketObservation } from '../api/market';
 import type { OmsAuditJournalData } from '../api/types';
 import DemoPath from '../components/DemoPath';
+import LocalWorkspace from '../components/LocalWorkspace';
 import { BacktestSummary, FlatPeriod } from '../components/DecisionReview';
 import { downloadCsv } from '../api/ledger';
 import { equityCsv, equityWindow, flatSince, longOnlyAllocation } from '../api/equity';
@@ -282,6 +283,11 @@ export default function Overview() {
       : null;
 
   const execRows = (data.execution ?? []).slice(0, 5);
+  const local = !demoMode.isDemo && !unknown && data.health?.local_history;
+  const firstRun = local && !latestRun && !signals?.length && !execRows.length &&
+    !data.health?.price_cache_count && data.performance?.basis !== 'portfolio_mtm';
+  const benchmarkOnly = data.performance?.basis === 'benchmark_only';
+  const hasSample = !!local && local.items.length > 0;
   const maxAbsRet = Math.max(
     1,
     ...execRows.map((r) => Math.abs(parseReturnNumber(r.slip_pct) ?? 0)),
@@ -297,7 +303,13 @@ export default function Overview() {
 
         <DemoPath step="overview" />
 
-        {!ok && !demoMode.isDemo && (
+        {firstRun && local && <LocalWorkspace history={local} problems={problems} />}
+        {!firstRun && hasSample && local && <details className="local-more">
+          <summary>{t('查看本機日線', 'Inspect imported prices')}</summary>
+          <LocalWorkspace history={local} problems={[]} />
+        </details>}
+
+        {!ok && !demoMode.isDemo && !firstRun && (
           <div className="inline-alert-row">
             <IconAlertTriangle size={14} style={{ color: 'var(--sys-alert)', flexShrink: 0 }} />
             <span>
@@ -308,7 +320,7 @@ export default function Overview() {
         )}
 
         {/* 1. Unified Hero Ledger Metrics + Interactive Re-Based Chart */}
-        <section className="hero-ledger-block" aria-label={t('大盤基準與淨值表現', 'Benchmark and marked-to-market NAV')}>
+        {(!firstRun || curve.length > 0 || twseClose != null) && <section className="hero-ledger-block" aria-label={t('大盤基準與淨值表現', 'Benchmark and marked-to-market NAV')}>
           <div className="hero-ledger-head">
             <div className="hero-primary-metric">
               <div className="eyebrow">{t('TAIEX 加權指數基準', 'TAIEX BENCHMARK')}</div>
@@ -348,20 +360,20 @@ export default function Overview() {
             </div>
 
             <div className="hero-inline-stats">
-              <div className="inline-stat">
+              {!benchmarkOnly && <div className="inline-stat">
                 <span className="k">{t(`策略報酬 (${curve.length || rangeDays}D)`, `Strategy (${curve.length || rangeDays}D)`)}</span>
                 <span className="v mono">
                   {stratNavPct != null ? `${stratNavPct >= 0 ? '+' : ''}${stratNavPct.toFixed(2)}%` : '—'}
                 </span>
-              </div>
+              </div>}
               <div className="inline-stat">
                 <span className="k">{t('加權報酬', 'TAIEX return')}</span>
                 <span className="v mono">{bmPct != null ? `${bmPct >= 0 ? '+' : ''}${bmPct.toFixed(2)}%` : '—'}</span>
               </div>
-              <div className="inline-stat">
+              {!benchmarkOnly && <div className="inline-stat">
                 <span className="k">{t('最大回撤', 'Max drawdown')}</span>
                 <span className="v mono">{drawdown != null ? `${drawdown.toFixed(2)}%` : '—'}</span>
-              </div>
+              </div>}
             </div>
 
             <div className="segmented-ctrl" role="group" aria-label={t('淨值區間', 'Chart Timeframe')}>
@@ -394,7 +406,7 @@ export default function Overview() {
           {curve.length > 0 && (
             <div className="curve-foot">
               <span>
-                {curve[0].date} – {latestPoint?.date} · {curve.length} {t('個共同交易日', 'common sessions')}
+                {curve[0].date} – {latestPoint?.date} · {curve.length} {benchmarkOnly ? t('個交易日', 'sessions') : t('個共同交易日', 'common sessions')}
                 {data.performance?.basis === 'benchmark_only' && t(' · 缺少每日權益，僅顯示基準', ' · No daily equity, benchmark only')}
               </span>
               {allocation && (
@@ -409,10 +421,10 @@ export default function Overview() {
           {demoMode.isDemo && flatStart && latestPoint && data.performance?.review && (
             <FlatPeriod review={data.performance.review} start={flatStart} end={latestPoint.date} />
           )}
-        </section>
+        </section>}
 
         {/* 2. Clean Tabular T+1 Execution Ledger (Side·Horizon + Split Entry/Exit + Inline Return Bar) */}
-        <section className="hairline-section" aria-label={t('最近 T+1 執行紀錄', 'Recent T+1 Executions')}>
+        {!firstRun && <section className="hairline-section" aria-label={t('最近 T+1 執行紀錄', 'Recent T+1 Executions')}>
           <div className="hairline-section-head">
             <div>
               <h2>{demoMode.isDemo ? t('歷史回測交易', 'Historical backtest trades') : t('近期交易紀錄', 'Recent trades')}</h2>
@@ -500,12 +512,12 @@ export default function Overview() {
           ) : (
             <div className="empty-inline">{t('近期尚無 T+1 執行紀錄。', 'No recent T+1 executions.')}</div>
           )}
-        </section>
+        </section>}
 
         {demoMode.isDemo ? (
           review && <BacktestSummary review={review} />
         ) : (
-          <section className="infra-strip" aria-label={t('官方資料鏈與管線健康度', 'Infrastructure & Data Chain')}>
+          !firstRun && <section className="infra-strip" aria-label={t('官方資料鏈與管線健康度', 'Infrastructure & Data Chain')}>
             <div className="infra-cell">
               <span className="k">{t('官方資料鏈 (8 域)', 'Official Data Chain')}</span>
               <span
@@ -581,11 +593,17 @@ export default function Overview() {
             </div>
           </div>
 
-          <div className="regime-rail-3" role="status" aria-label={t('大盤三段曝險刻度', 'Regime Exposure Scale')}>
+          {exposure == null && data.overview && (
+            <div className="empty-inline">
+              {t(`已取得 ${data.overview.regime_sessions ?? 0} 個交易日，判斷市場狀態至少需 60 日。`,
+                 `${data.overview.regime_sessions ?? 0} sessions available. A regime requires at least 60.`)}
+            </div>
+          )}
+          {exposure != null && <div className="regime-rail-3" role="status" aria-label={t('大盤三段曝險刻度', 'Regime Exposure Scale')}>
             <span className={exposure === 0 ? 'is-active-defense' : ''}>{t('空頭 0%', 'BEAR 0%')}</span>
             <span className={exposure === 50 ? 'is-active-mid' : ''}>{t('警戒 50%', 'CAUTION 50%')}</span>
             <span className={exposure === 100 ? 'is-active-bull' : ''}>{t('多頭 100%', 'BULL 100%')}</span>
-          </div>
+          </div>}
 
           <div
             className={`risk-diag-box${
@@ -639,7 +657,7 @@ export default function Overview() {
           {signals == null ? (
             <div className="empty-inline">
               {data.signalsMeta?.scan_skipped
-                ? (data.signalsMeta.scan_failed ? t('無法讀取掃描紀錄。', 'Saved scan unreadable.') : t('尚無離線掃描紀錄。', 'No saved scan.'))
+                ? (data.signalsMeta.scan_failed ? t('無法讀取掃描紀錄。', 'Saved scan unreadable.') : t('尚無掃描紀錄。', 'No saved scan.'))
                 : data.failedEndpoints.includes('signals')
                   ? t('無法取得掃描結果。', 'Scan unavailable.')
                   : t('載入訊號中…', 'Loading signals…')}
@@ -709,9 +727,11 @@ export default function Overview() {
             </button>
           </div>
 
-          {demoMode.isDemo && auditJournal?.total_events === 0 ? (
+          {auditJournal?.chain_valid && auditJournal.total_events === 0 ? (
             <div className="empty-inline">
-              {t('尚未送出模擬委託。練習交易不影響回測淨值，結束示範後會清除。', 'No paper orders yet. These trades are separate from backtest NAV and reset when the demo stops.')}
+              {demoMode.isDemo
+                ? t('尚未送出模擬委託。練習交易不影響回測淨值，結束示範後會清除。', 'No paper orders yet. These trades are separate from backtest NAV and reset when the demo stops.')
+                : t('尚無模擬委託紀錄。', 'No paper orders recorded.')}
             </div>
           ) : auditJournal ? (
             <div className="audit-ledger-block">

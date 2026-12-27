@@ -195,3 +195,15 @@ def test_offline_does_not_turn_missing_or_damaged_cache_into_zero_picks(client, 
     assert body["meta"]["scan_skipped"] is True
     assert body["meta"]["scan_failed"] is damaged
     assert body["meta"]["reason"] == ("SCAN_CACHE_UNREADABLE" if damaged else "OFFLINE_NO_SCAN")
+
+
+def test_home_can_read_saved_scans_without_triggering_a_live_scan(client, monkeypatch, tmp_path):
+    monkeypatch.delenv("QUANTOS_OFFLINE", raising=False)
+    monkeypatch.setattr(signals_module, "DAILY_SCAN_DIR", tmp_path)
+    monkeypatch.setattr(signals_module, "RUNTIME_ROOT", tmp_path)
+    monkeypatch.setattr(signals_module, "_run_scan_with_timeout", lambda *args: pytest.fail("unexpected scan"))
+    result = client.get("/api/signals?cached_only=true").json()
+    assert result["data"] is None and result["meta"]["reason"] == "NO_SAVED_SCAN"
+    (tmp_path / "daily_short_signals_20261224.csv").write_text("stock_id,close\n")
+    result = client.get("/api/signals?cached_only=true").json()
+    assert result["data"] == [] and result["meta"]["source"] == "cache"

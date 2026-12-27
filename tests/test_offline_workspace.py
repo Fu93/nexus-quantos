@@ -216,3 +216,31 @@ def test_partial_market_database_has_no_quotes_or_futures(cache, monkeypatch, ca
         con.execute("CREATE TABLE daily_quotes(bad_schema int)")
     assert data_provider.DataProvider.get_cached_close_series("2330") is None
     assert "DB_QUERY_FAILED" in caplog.text
+
+
+def test_health_samples_real_sessions_and_skips_unrecognized_or_mislabelled_files(cache):
+    from api.services.local_history import imported_securities
+
+    assert imported_securities() == {"items": [], "partial": False, "checked": 0, "rejected": 0}
+    publish(cache, daily(59, "2330.TW"), "2330_TW.json")
+    publish(cache, daily(2, "6488.TWO"), "6488_TWO.json")
+    publish(cache, daily(20, "0050.TWO"), "0050_TW.json")
+    publish(cache, daily(60))
+    publish(cache, daily(2, "00687C.TW"), "00687C_TW.json")
+    listing = imported_securities()
+    assert listing["checked"] == 4 and listing["rejected"] == 2 and not listing["partial"]
+    a, b = listing["items"]
+    assert (a["code"], a["sessions"], a["market"]) == ("2330", 59, "TWSE")
+    assert a["closes"] == list(range(20035, 20059))
+    assert (b["code"], b["sessions"], b["market"]) == ("6488", 2, "TPEx")
+    assert str(cache) not in json.dumps(listing)
+
+
+def test_health_sample_is_bounded_and_keeps_quickstart_pair_first(cache):
+    from api.services.local_history import imported_securities
+
+    for symbol in ("2330", "0050", "2303", "2603", "2317", "2454"):
+        publish(cache, daily(30, symbol + ".TW"), symbol + "_TW.json")
+    sample = imported_securities()
+    assert sample["partial"] and sample["checked"] == 4
+    assert [r["code"] for r in sample["items"][:2]] == ["2330", "0050"]

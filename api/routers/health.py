@@ -305,12 +305,15 @@ async def get_health():
 
     from api.middleware.security import APP_VERSION
     pytest_hist = await asyncio.to_thread(_load_pytest_history)
+    from api.services.local_history import imported_securities
+    local_history = None if FROZEN_DEMO else await asyncio.to_thread(imported_securities)
 
     return {
         "status": "success",
         "data": {
             "version": APP_VERSION,
             "offline": FROZEN_DEMO or os.getenv("QUANTOS_OFFLINE") == "1",
+            "local_history": local_history,
             "price_cache_time": cache_mtime,
             "price_cache_count": cache_count,
             "db_status": "connected" if db_ok else "error",

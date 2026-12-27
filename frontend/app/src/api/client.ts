@@ -180,7 +180,7 @@ export const api = {
   schedules: () => getEnvelope<ScheduleItem[]>('/api/schedules', sch.ScheduleSchema),
   signals: async (): Promise<{ data: Signal[] | null; meta: SignalsMeta | null }> => {
     const env = await safeJson<ApiEnvelope<unknown>>(
-      fetchWithTimeout(`/api/signals?_=${Date.now()}`),
+      fetchWithTimeout(`/api/signals?cached_only=true&_=${Date.now()}`),
     );
     if (!env) {
       return { data: null, meta: null };
