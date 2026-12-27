@@ -25,7 +25,7 @@ from core.card_publication import CardSnapshot, DASHBOARD, SOURCE
 from core.chart_data_service import ChartDataService
 from core.chart_observations import pe_scenario, traded_bars
 from core.data_provider import DataProvider
-from core.decision_policy import last_closed_session, scan_rejection
+from core.decision_policy import last_closed_session, quarter_summary, scan_rejection
 from core.paths import RUNTIME_ROOT
 from core.regime_sizing_engine import RegimeSizingEngine, SizingInputUnavailable, verified_pause
 from core.signals import DecisionCard, MarketRegime, MarketType, SignalDirection
@@ -227,12 +227,56 @@ def _fields(data, fields):
     return {key: _num(data.get(key)) for key in fields}
 
 
+def _industry_observations(evidence, day):
+    from core.pit_engine import PointInTimeCalendar
+
+    panel = _mapping(evidence.get("industry"))
+    above, count = panel.get("above"), panel.get("sample")
+    period, stamp = panel.get("period"), panel.get("classified")
+    score = _num(_mapping(evidence.get("scores")).get("sector"))
+    if (not _valid_day(stamp) or stamp > day or panel.get("date") != day
+            or type(above) is not int or type(count) is not int or not 2 <= count <= 10000
+            or not 0 <= above <= count or score != round(100 * above / count, 1)):
+        return None
+    if period is not None and (period != PointInTimeCalendar.get_available_revenue_month(day)
+                               or PointInTimeCalendar.get_revenue_deadline(period) != stamp):
+        return None
+    return {"count": count, "above": above, "period": period, "classified": stamp}
+
+
+def _monthly_observations(evidence, day):
+    from core.pit_engine import PointInTimeCalendar
+
+    panel = _mapping(evidence.get("monthly"))
+    month = PointInTimeCalendar.get_available_revenue_month(day)
+    numbers = _fields(panel, ("yoy", "mom", "delta_yoy"))
+    if (panel.get("period") != month or None in numbers.values()
+            or _num(_mapping(evidence.get("scores")).get("revenue")) is None):
+        return None
+    return {"period": month, **numbers}
+
+
+def _momentum_points(funnel):
+    from core.scan_review import FACTORS, POSSIBLE, factor_totals
+
+    points = funnel.get("points")
+    if isinstance(points, list) and funnel.get("possible_points") == POSSIBLE:
+        try:
+            score, measured = factor_totals(points)
+        except ValueError:
+            return None
+        if score == _num(funnel.get("momentum_score")) and measured == _num(funnel.get("observed_points")):
+            return [{"zh": zh, "en": en, "limit": limit, "value": value}
+                    for (zh, en, limit), value in zip(FACTORS, points, strict=True)]
+    return None
+
+
 def _evidence(item):
     """Allow-list observations. Never copy free-form buy instructions or raw models into the UI."""
     card = item["decision_card"]
     raw, day = card["raw_data"], item["data_date"]
     scores = _mapping(raw.get("evidence"))
-    if scores.get("as_of") != day:
+    if scores.get("as_of") != day or scores.get("issuer", item["code"]) != item["code"]:
         scores = {}
     funnel = _mapping(raw.get("funnel"))
     if funnel.get("as_of") != day:
@@ -257,6 +301,10 @@ def _evidence(item):
     valuation = pe_scenario(raw, day)
     score = _num(card.get("confidence"))
     observed = _num(scores.get("observed_weight"))
+    quarter = quarter_summary(item["code"], day, raw)
+    fs = _num(raw.get("fscore")) if scores and raw.get("fscore_status") == "MEASURED" else None
+    if "quarter" in scores:
+        fs = quarter["fscore"] if quarter else None
     return {
         "score": score if score is not None and 0 <= score <= 100 else None,
         "coverage": observed if observed is not None and 0 <= observed <= 1 else None,
@@ -265,9 +313,12 @@ def _evidence(item):
         "original": _fields(_mapping(scores.get("original_weights")), PILLARS),
         "penalties": _num(raw.get("total_penalties")), "base": _num(scores.get("score")),
         "chip_coverage": _num(scores.get("chip_coverage_pct")),
-        "fscore": _num(raw.get("fscore")) if raw.get("fscore_status") == "MEASURED" else None,
+        "fscore": fs if fs is not None and 0 <= fs <= 9 and int(fs) == fs else None,
+        "quarter": quarter, "industry": _industry_observations(scores, day),
+        "monthly": _monthly_observations(scores, day),
         "valuation": valuation, "market_pause": pause,
         "screen": {
+            "points": _momentum_points(funnel),
             **_fields(funnel, ("momentum_score", "observed_points", "possible_points",
                                "rs_vs_taiex_5d_pp", "volume_to_prior_5d", "inst_5d_lots",
                                "eps", "revenue_yoy_pct", "traded_shares")),

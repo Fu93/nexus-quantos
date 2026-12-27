@@ -259,10 +259,13 @@
           t(`加權指數收在 ${num(a.close)} 點，低於 20 日均線 ${num(a.ma20)} 點。`,
             `TAIEX closed at ${num(a.close)}, below its 20-day average of ${num(a.ma20)}.`),
         ];
-        if (a.deep) lines.push(t(
+        if (a.deep) lines.push(num(Math.abs(a.distance_pct)) === "4.00" ? t(
+          `收盤比 60 日均線 ${num(a.ma60)} 點低超過 4%。`,
+          `It closed more than 4% below the 60-day average of ${num(a.ma60)}.`) : t(
           `收盤比 60 日均線 ${num(a.ma60)} 點低 ${pct(Math.abs(a.distance_pct))}，超過 4% 門檻。`,
           `It closed ${pct(Math.abs(a.distance_pct))} below the 60-day average of ${num(a.ma60)}, beyond the 4% threshold.`));
-        if (a.volatile) lines.push(t(
+        if (a.volatile) lines.push(num(a.atr_percentile) === "92.00" ? t(
+          "20 日 ATR 百分位高於 92。", "The 20-day average true range ranked above the 92nd percentile.") : t(
           `20 日 ATR 百分位為 ${num(a.atr_percentile)}，高於 92。`,
           `The 20-day average true range ranked at percentile ${num(a.atr_percentile)}, above 92.`));
         reasons.append(el("p", lines.join(t("", " ")), "market-pause"));
@@ -308,6 +311,111 @@
     else if (items.length) part.append(stats(el("dl"), items));
     if (description) part.append(el("p", description, "note"));
     return part;
+  }
+
+  function disclosure(label, kind) {
+    const box = el("details", null, "observations " + kind);
+    box.append(el("summary", label));
+    return box;
+  }
+
+  function quarterly(q) {
+    const c = q.components, d = q.details;
+    const title = q.fscore == null ? "ROE" : t(`季度財務檢查 ${q.fscore} / 9`, `Quarterly checks ${q.fscore} / 9`);
+    const box = disclosure(`${q.period} · ${title}`, "quarterly");
+    box.append(table([t("基本面", "Quality"), t("得分", "Score"), t("採用權重", "Used")], [
+      ["roe", "ROE"], ["fscore", t("九項檢查", "Nine checks")], ["valuation", t("估值", "Valuation")],
+    ].map(([key, label]) => [label, num(c.scores[key], 1), ratio(c.weights[key])])));
+    if (c.discount != null) box.append(el("p", t(
+      `年化 ROE 達 18% 且通過少於 4 項，基本面分數打 85 折。${num(c.score, 1)} × 0.85 ≈ ${num(c.adjusted, 1)}。`,
+      `Annualized ROE ≥ 18% with fewer than four checks passed. Quality is reduced by 15%. ${num(c.score, 1)} × 0.85 ≈ ${num(c.adjusted, 1)}.`
+    ), "note"));
+    if (q.roe != null) box.append(stats(el("dl"), [
+      [t("本季年化 ROE", "Annualized ROE"), pct(q.roe, 3)],
+      [t("上季年化 ROE", "Prior quarter"), pct(q.previous, 3)],
+    ]));
+    if (d) {
+      const money = v => {
+        if (!v) return "0";
+        if (Math.abs(v) < (en ? 1000 : 100000)) return t(`${num(v, 0)} 千元`, `NT$${num(v, 0)}k`);
+        return t(`${num(v / 100000)} 億元`, `NT$${num(v / 1000)}m`);
+      };
+      const parent = d.basis === "parent";
+      box.append(el("p", t(
+        `以${parent ? "歸屬母公司業主的" : "整體"}單季淨利 ${money(d.profit)} 乘以 4，再除以期初與期末權益的平均值（${money(d.beginning)}、${money(d.ending)}）。`,
+        `Annualized ROE uses four times quarterly ${parent ? "profit attributable to owners" : "net income"} of ${money(d.profit)} divided by average opening and closing equity (${money(d.beginning)} and ${money(d.ending)}).`
+      ), "note"));
+      const percent = v => pct(100 * v, 3);
+      const multiple = v => num(v, 4) + "×";
+      const list = el("ul", null, "checks");
+      const criteria = [
+        ["positive_roa", "資產報酬率為正", "Positive return on assets", percent],
+        ["positive_ocf", "營業現金流為正", "Positive operating cash flow", money],
+        ["roa_improving", "資產報酬率上升", "Higher return on assets", percent],
+        ["accruals_quality", "營業現金流高於淨利", "Operating cash flow exceeds net income", money],
+        ["lower_leverage", "長期借款減少", "Lower long-term borrowings", money],
+        ["higher_liquidity", "流動比率上升", "Higher current ratio", multiple],
+        ["no_dilution", "普通股股本未增加", "No increase in common share capital", money],
+        ["higher_gross_margin", "毛利率上升", "Higher gross margin", percent],
+        ["higher_asset_turnover", "資產周轉率上升", "Higher asset turnover", multiple],
+      ];
+      for (const [key, zh, english, format] of criteria) {
+        const [now, ref, pass] = d.checks[key];
+        const baseline = key.startsWith("positive_") ? t("門檻", "Threshold")
+          : key === "accruals_quality" ? t("淨利", "Net income") : t("上季", "Prior");
+        const row = el("li");
+        row.append(el("strong", t(zh, english)),
+          el("span", pass ? t("通過", "Pass") : t("未通過", "Fail"), pass ? "pass" : "fail"),
+          el("small", `${format(now)} · ${baseline} ${format(ref)}`));
+        list.append(row);
+      }
+      box.append(list, el("p", t(
+        "九項檢查使用公開資訊觀測站的單季數據與期末資產，依原始金額比較。畫面以新台幣顯示並四捨五入。",
+        "Checks use quarterly MOPS figures and period-end assets. Calculations use unrounded values. Monetary figures are in Taiwan dollars."
+      ), "note"));
+    } else if (q.fscore != null) {
+      box.append(el("p", t("已核對總分，缺少可重算各項結果的完整財報。",
+        "Only the total could be reconciled. The underlying statements are incomplete or inconsistent."), "note"));
+    }
+    box.append(el("p", t(
+      `用公告期限 ${q.deadline} 判斷可用期別。實際申報日可能不同，資料可能包含後續更正。`,
+      `The filing deadline (${q.deadline}) determines eligibility. Filing dates can differ and later revisions may be included.`
+    ), "note"));
+    return box;
+  }
+
+  function factorNotes(a, source, funnel) {
+    if (a.quarter) source.append(quarterly(a.quarter));
+    const m = a.monthly, i = a.industry, f = a.screen;
+    if (m || i) {
+      const box = disclosure(m && i ? t("營收與產業樣本", "Revenue and sector sample")
+        : m ? t("營收變化", "Revenue changes") : t("產業樣本", "Sector sample"), "peers");
+      if (m) box.append(el("p", t(
+        `${m.period} 營收年增率 ${nice(m.yoy)}，月增率 ${nice(m.mom)}。年增率相較上月變動 ${signed(m.delta_yoy)} 個百分點。`,
+        `${m.period} revenue changed ${nice(m.yoy)} YoY and ${nice(m.mom)} MoM. Yearly growth changed by ${signed(m.delta_yoy)} percentage points from the previous month.`
+      )));
+      if (i) {
+        box.append(el("p", t(
+          `產業內有 ${i.count} 家具備足夠的收盤價，其中 ${i.above} 家站上 20 日均線（${pct(100 * i.above / i.count, 1)}）。`,
+          `Of ${i.count} peers with enough closes, ${i.above} finished above their 20-day moving average (${pct(100 * i.above / i.count, 1)}).`
+        )));
+        box.append(el("p", i.period
+          ? t(`產業分類來自 ${i.period} 月營收申報，按 ${i.classified} 的公告期限取用。資料可能包含後續更正。`,
+            `Sector membership uses the ${i.period} sales filings with a ${i.classified} deadline. Later revisions may be included.`)
+          : t(`產業分類日期為 ${i.classified}。`, `Sector classification date is ${i.classified}.`), "note"));
+      }
+      source.append(box);
+    }
+    if (f?.points) {
+      const sum = f.points.reduce((n, x) => n + (x.value ?? 0), 0);
+      const box = disclosure(t(`得分明細 · ${num(sum)} / ${f.possible_points}`, `Points earned · ${num(sum)} / ${f.possible_points}`), "points");
+      box.append(table([t("篩選條件", "Screen input"), t("得分", "Earned"), t("滿分", "Maximum")],
+        f.points.map(x => [t(x.zh, x.en), num(x.value), num(x.limit, 0)])),
+        el("p", t(`按完整的 ${f.possible_points} 分換算，空白代表缺資料，0 代表有資料但沒得分。換算前保留原始精度。`,
+          `The denominator stays at ${f.possible_points}. A dash means unavailable. Zero means observed with no credit. Scoring uses unrounded values.`), "note"),
+        el("p", `${num(sum)} ÷ ${f.possible_points} × 100 ≈ ${num(f.momentum_score, 1)}`));
+      funnel.append(box);
+    }
   }
 
   function factors(r) {
@@ -361,6 +469,7 @@
         `Volume sources differ. The screen used ${num(f.traded_shares, 0)} shares and the last bar has ${num(daily.volume, 0)}. The volume ratio uses the bar series only.`
       )));
     }
+    factorNotes(a, source, funnel);
     get("factorPanel").replaceChildren(source, funnel);
   }
 
@@ -412,7 +521,7 @@
     const fundamentals = article(t("公司資料", "Company data"), [
       [`${f?.eps_period || v?.quarter || ""} ${f ? basis : t("年化", "Ann.")} EPS`, num(f ? f.eps : v?.annualized_eps)],
       [`${f?.revenue_month || v?.revenue_month || ""} ${t("營收年增", "revenue YoY")}`, nice(f?.revenue_yoy_pct ?? v?.revenue_yoy_pct)],
-      ["Piotroski F-Score", num(a.fscore, 0), "/ 9"],
+      [t("季度財務檢查", "Quarterly checks"), num(a.fscore, 0), "/ 9"],
       [t("集保股東人數", "TDCC holders"), num(h.total_shareholders, 0)],
       [t("千張以上持股比", "Holders with ≥1,000 lots"), pct(h.large_1000_ratio)],
       [t("集保資料日期", "TDCC date"), h.date || "—"],
@@ -625,6 +734,15 @@
   get("prev").onclick = () => step(-1);
   get("next").onclick = () => step(1);
   get("save").onclick = exportOptions;
+  let folded;
+  window.addEventListener("beforeprint", () => {
+    folded ??= [...document.querySelectorAll("#factorPanel details:not([open])")];
+    for (const item of folded) item.open = true;
+  });
+  window.addEventListener("afterprint", () => {
+    for (const item of folded || []) item.open = false;
+    folded = null;
+  });
   get("why").onclick = () => {
     activateTab(get("factors"), true);
     get("details").scrollIntoView({block: "start"});

@@ -299,3 +299,111 @@ def test_an_active_label_cannot_reinstate_a_plan_with_a_recorded_pause(desk):
     desk.row["decision_card"]["raw_data"]["market_pause"] = {"as_of": DAY}
     model, _, _ = build(desk)
     assert not model["plan"]["allowed"] and model["research"]["market_pause"] is None
+
+
+def with_statements(desk, monkeypatch):
+    from core import mops_fundamentals as m
+    from core.decision_policy import fundamental_score
+    from test_quarterly_quality import table
+
+    def fetch(code, board, y, q, kind, **kw):
+        return m._verified_statement(table(kind, q, code=code), code, y, q, kind)
+
+    monkeypatch.setattr(m, "_fetch_rows", fetch)
+    reports = [m.fetch_quarter("2330", 2026, q) for q in (1, 2, 3)]
+    records = m._derive_single_quarters(reports)
+    records[-1]["private_notes"] = "do not copy entire records"
+    raw = desk.row["decision_card"]["raw_data"]
+    raw.update(fscore=5, fscore_status="MEASURED", data_date=DAY)
+    measures = fundamental_score(14.4, 14.4, 5, None)
+    raw["evidence"].update(
+        issuer="2330", scores={"fundamental": measures["adjusted"], "revenue": 61., "sector": 66.7},
+        fundamental_inputs=measures,
+        quarter={"period": "2026Q3", "roe": 14.4, "previous_roe": 14.4, "statements": records},
+        industry={"sample": 3, "above": 2, "period": "2026-11", "classified": "2026-12-10", "date": DAY},
+        monthly={"period": "2026-11", "yoy": 15.1, "mom": -1.3, "delta_yoy": 4.5},
+    )
+    raw["funnel"].update(points=[15., 0., 9.52, None, 15.], possible_points=110, observed_points=90,
+                         momentum_score=35.9)
+    return raw
+
+
+def test_only_reconciled_scores_and_dated_samples_survive(desk, monkeypatch):
+    raw = with_statements(desk, monkeypatch)
+    evidence = raw["evidence"]
+    model, _, _ = build(desk)
+    research = model["research"]
+    q = research["quarter"]
+    assert q["fscore"] == 5 and q["deadline"] == "2026-11-14"
+    assert q["components"]["weights"]["valuation"] == 0 and q["details"]["profit"] == 18
+    assert "private_notes" not in json.dumps(model)
+    assert research["industry"]["above"] == 2 and research["monthly"]["mom"] == -1.3
+    assert research["screen"]["points"][-2]["value"] is None
+    raw["funnel"]["points"][2] = 19.52
+    evidence["monthly"]["period"] = "2026-12"
+    evidence["industry"]["above"] = 1
+    evidence["quarter"]["statements"][-1]["code"] = "2317"
+    model, _, _ = build(desk)
+    research = model["research"]
+    assert research["quarter"]["details"] is None and research["quarter"]["fscore"] == 5
+    assert research["monthly"] is research["industry"] is research["screen"]["points"] is None
+    evidence["fundamental_inputs"]["weights"]["valuation"] = 1
+    research = build(desk)[0]["research"]
+    assert research["quarter"] is research["fscore"] is None
+    evidence["issuer"] = "2317"
+    research = build(desk)[0]["research"]
+    assert research["quarter"] is research["fscore"] is research["coverage"] is None
+
+
+def test_subscores_rescale_then_discount_without_pretending_missing_means_zero():
+    from core.decision_policy import fundamental_score
+    detail = fundamental_score(18., 14., 3, None)
+    assert detail["score"] == 53.2 and detail["adjusted"] == 45.2
+    assert detail["observed_weight"] == .65 and detail["missing"] == ["valuation"]
+    assert fundamental_score(18., 14., 3, 0)["observed_weight"] == 1
+    assert fundamental_score(None, None, None, None)["adjusted"] is None
+    assert "discount" not in fundamental_score(18., 14., 4, None)
+
+
+def test_disclosures_both_languages_and_print_on_small_screen(desk, monkeypatch, chromium_browser):
+    with_statements(desk, monkeypatch)
+    page = chromium_browser.new_page(viewport={"width": 320, "height": 910}, offline=True)
+    errors = []
+    try:
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.set_content(build(desk)[2])
+        for label in ("營業現金流為正", "Positive operating cash flow"):
+            page.locator("#factors").click()
+            page.locator(".quarterly summary").focus()
+            page.keyboard.press("Enter")
+            assert label in page.locator(".quarterly").inner_text()
+            assert page.locator(".checks .pass").count() == 5 and page.locator(".checks .fail").count() == 4
+            assert "14.400%" in page.locator(".quarterly").inner_text()
+            page.evaluate("window.dispatchEvent(new Event('beforeprint'))")
+            assert page.locator(".observations[open]").count() == 3
+            assert "66.7%" in page.locator(".peers").inner_text()
+            assert "39.52 ÷ 110 × 100 ≈ 35.9" in page.locator(".points").inner_text()
+            assert page.locator(".points td").all_text_contents()[2::4] == ["0.00", "—"]
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.evaluate("window.dispatchEvent(new Event('afterprint'))")
+            assert page.locator(".observations[open]").count() == 1
+            page.locator("#lang").click()
+        assert not errors
+    finally:
+        page.close()
+
+
+def test_rounded_thresholds_cannot_misstate_an_actual_pause(desk, chromium_browser):
+    raw = _paused(desk)
+    raw["market_pause"].update(ma60=101 / 0.95999999, atr_percentile=92.00001)
+    page = chromium_browser.new_page(offline=True)
+    try:
+        page.set_content(build(desk)[2])
+        text = page.locator(".market-pause").inner_text()
+        assert "低超過 4%" in text and "高於 92" in text
+        page.locator("#lang").click()
+        text = page.locator(".market-pause").inner_text()
+        assert "more than 4%" in text and "above the 92nd percentile" in text
+        assert "4.00%" not in text and "92.00" not in text
+    finally:
+        page.close()

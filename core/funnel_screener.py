@@ -602,6 +602,7 @@ class InstitutionalFunnelScreener:
             raw["funnel"] = {
                 "as_of": item.data_date, "momentum_score": item.alpha_score,
                 "observed_points": item.measured_points, "possible_points": 110,
+                "points": list(item.factor_points) if item.factor_points else None,
                 "rs_vs_taiex_5d_pp": item.rs_5d, "volume_to_prior_5d": item.vol_ratio_5d,
                 "ma20": item.ma20, "ma60": item.ma60, "inst_5d_lots": item.inst_5d_lots,
                 "eps": item.eps_latest, "eps_period": item.eps_period, "eps_basis": item.eps_basis,

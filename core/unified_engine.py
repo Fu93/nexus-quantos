@@ -20,7 +20,7 @@ from .signals import DecisionCard, MarketType, MarketRegime, SignalDirection
 from .engine_health import EngineHealthTracker
 from .signal_lifecycle import SignalLifecycleEngine
 from .decision_policy import (
-    card_plan, dated_quarter_series, mask_execution, observed_score, valid_regime_weights,
+    card_plan, dated_quarter_series, fundamental_score, mask_execution, observed_score, roe_points, valid_regime_weights,
 )
 
 #: 已接受健康度追蹤的子引擎階段。
@@ -767,10 +767,8 @@ class UnifiedAssetEngine:
             adv_ind = {}
             self._record_stage("advanced_indicators", False, e_adv)
 
-        # 2026-10-21 修復(靜默失效 BUILD): 舊碼把「讀取失敗」與「F-Score 真的等於 5」
-        #   寫成同一個 curr_fs=5，卡片因此印出「Piotroski F-Score: 5/9 (門檻>=4)」——
-        #   一則由失敗讀取產生的品質判決。改為可量測才給值；缺值時僅在加權上以中性
-        #   5/9 計入（與營收支柱缺資料以中性 50 分計入同一政策），且維度說明必須標示。
+        # A missing observation earns no weight. A measured zero stays in the denominator.
+        fres = []
         curr_fs_measured = s_fscore = None
         fscore_reason = "ETF 不適用" if is_etf else "當期財報不足"
         try:
@@ -786,7 +784,7 @@ class UnifiedAssetEngine:
         dimensions.append({
             "name": "基本面品質 (F-Score)",
             "score": s_fscore if s_fscore is not None else "N/A",
-            "desc": f"Piotroski F-Score {curr_fs_measured}/9" if curr_fs_measured is not None else fscore_reason,
+            "desc": f"季度財務檢查 {curr_fs_measured}/9" if curr_fs_measured is not None else fscore_reason,
         })
 
         curr_roe = s_roe = None
@@ -801,7 +799,7 @@ class UnifiedAssetEngine:
                 curr_roe = r_series[-1][1]
                 change = curr_roe - r_series[-2][1]
                 roe_desc = f"最近一期 ROE {curr_roe:.2f}%，較上期 {change:+.2f} 個百分點"
-                s_roe = 85.0 if curr_roe > 15 and change > 0 else (70.0 if curr_roe > 10 else 50.0)
+                s_roe = roe_points(curr_roe, r_series[-2][1])
             self._record_stage("roe_series", s_roe is not None, roe_desc if s_roe is None else None)
         except Exception as exc:
             self._record_stage("roe_series", False, exc)
@@ -1045,15 +1043,9 @@ class UnifiedAssetEngine:
 
         # The effective denominator includes only measured subcomponents. In
         # particular, one observed subcomponent cannot claim the entire 20%.
-        fundamental = observed_score(
-            {"roe": s_roe, "fscore": s_fscore, "valuation": s_val},
-            {"roe": .25, "fscore": .40, "valuation": .35},
-        )
-        s_fund = fundamental["score"]
-        if (s_fund is not None and curr_roe is not None and curr_roe >= 18.
-                and curr_fs_measured is not None and curr_fs_measured < 4):
-            s_fund = round(s_fund * .85, 1)
-            fundamental["discount"] = .85
+        previous_roe = r_series[-2][1] if curr_roe is not None else None
+        fundamental = fundamental_score(curr_roe, previous_roe, curr_fs_measured, s_val)
+        s_fund = fundamental["adjusted"]
 
         def terms(result, labels):
             return " + ".join(
@@ -1090,6 +1082,27 @@ class UnifiedAssetEngine:
             fundamental_inputs=fundamental, chip_coverage_pct=chip_res.score_coverage_pct,
             as_of=signal_date, kind="DESCRIPTIVE_INDEX", win_probability=None,
         )
+        evidence["issuer"] = self.code
+        if curr_roe is not None or curr_fs_measured is not None:
+            from core.mops_fundamentals import quarterly_inputs
+            year, season = r_series[-1][0] if curr_roe is not None else fres[-1][0]
+            evidence["quarter"] = {
+                "period": f"{year}Q{season}", "roe": curr_roe,
+                "previous_roe": previous_roe,
+                "statements": (quarterly_inputs(os.path.dirname(roe_path), self.code, signal_date)
+                               if curr_roe is not None and curr_fs_measured is not None else None),
+            }
+        if sec_score is not None:
+            evidence["industry"] = {
+                "date": sec_detail["date"], "above": sec_detail.get("ma20_above_count"),
+                "sample": sec_detail["ma20_samples"], "period": prof.get("classification_period"),
+                "classified": prof.get("classification_date"), "sector_code": prof.get("sector_code"),
+            }
+        if rev_res is not None:
+            evidence["monthly"] = {
+                "period": rev_res.latest_month, "yoy": rev_res.yoy_pct, "mom": rev_res.mom_pct,
+                "delta_yoy": rev_res.alpha_rev,
+            }
         base_score = evidence["score"]
         base_breakdown_str = terms(evidence, dict(sector="產業", chips="籌碼", revenue="營收",
                                                     fundamental="基本", technicals="技術"))

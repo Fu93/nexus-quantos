@@ -33,6 +33,67 @@ def observed_score(scores, weights):
     }
 
 
+def roe_points(roe, previous):
+    if roe is None or previous is None:
+        return None
+    return 85.0 if roe > 15 and roe > previous else (70.0 if roe > 10 else 50.0)
+
+
+def fundamental_score(roe, previous, fscore, valuation):
+    """Normalize the observed components first, then apply the high-ROE discount."""
+    result = observed_score(
+        {"roe": roe_points(roe, previous),
+         "fscore": round(fscore / 9 * 100, 1) if fscore is not None else None,
+         "valuation": valuation},
+        {"roe": .25, "fscore": .40, "valuation": .35},
+    )
+    if result["score"] is not None and roe is not None and roe >= 18 and fscore is not None and fscore < 4:
+        result["discount"] = .85
+    result["adjusted"] = round(result["score"] * result.get("discount", 1), 1) if result["score"] is not None else None
+    return result
+
+
+def quarter_summary(code, day, raw):
+    """Reconcile a card's measurements before presenting a reporting period or check marks."""
+    from core.pit_engine import PointInTimeCalendar
+    from core.quarterly_quality import finite, verified_details
+
+    evidence = raw.get("evidence")
+    if (not isinstance(evidence, dict) or evidence.get("issuer") != code
+            or raw.get("data_date") != day or evidence.get("as_of") != day):
+        return None
+    data = evidence.get("quarter")
+    measured = evidence.get("fundamental_inputs")
+    scores = evidence.get("scores")
+    if (not isinstance(data, dict) or not isinstance(measured, dict)
+            or not isinstance(measured.get("scores"), dict) or not isinstance(scores, dict)):
+        return None
+    year, q = PointInTimeCalendar.get_available_quarter(day)
+    period = f"{year}Q{q}"
+    if data.get("period") != period:
+        return None
+    roe, prior = data.get("roe"), data.get("previous_roe")
+    if not (finite(roe) and finite(prior)):
+        roe = prior = None
+    fscore = raw.get("fscore")
+    if (raw.get("fscore_status") != "MEASURED" or not finite(fscore)
+            or not 0 <= fscore <= 9 or int(fscore) != fscore):
+        fscore = None
+    if roe is None and fscore is None:
+        return None
+    expected = fundamental_score(roe, prior, fscore, measured["scores"].get("valuation"))
+    if (expected["scores"] != measured["scores"] or expected["weights"] != measured.get("weights")
+            or expected.get("discount") != measured.get("discount") or expected["score"] != measured.get("score")
+            or expected["adjusted"] != scores.get("fundamental")):
+        return None
+    details = verified_details(data.get("statements"), code=code, as_of=day,
+                               roe=roe, previous=prior, fscore=fscore)
+    return {
+        "period": period, "deadline": PointInTimeCalendar.get_quarterly_deadline(year, q),
+        "roe": roe, "previous": prior, "fscore": fscore, "details": details, "components": expected,
+    }
+
+
 def valid_regime_weights(record, as_of):
     """An undated, future-dated or malformed fitted model cannot alter an earlier card."""
     if record.get("status") != "success":

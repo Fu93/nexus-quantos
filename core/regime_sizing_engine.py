@@ -128,9 +128,13 @@ def pause_explanation(pause):
         return ""
     triggers = []
     if pause["deep"]:
-        triggers.append(f"較 60 日均線 {pause['ma60']:,.2f} 低 {abs(pause['distance_pct']):.2f}%（門檻 > 4%）")
+        gap = abs(pause["distance_pct"])
+        text = f"{gap:.2f}%（門檻 > 4%）" if round(gap, 2) > 4 else "超過 4%"
+        triggers.append(f"較 60 日均線 {pause['ma60']:,.2f} 低 {text}")
     if pause["volatile"]:
-        triggers.append(f"20 日 ATR 百分位 {pause['atr_percentile']:.2f}（門檻 > 92）")
+        rank = pause["atr_percentile"]
+        text = f"{rank:.2f}（門檻 > 92）" if round(rank, 2) > 92 else "高於 92"
+        triggers.append(f"20 日 ATR 百分位 {text}")
     return (f"加權指數 {pause['close']:,.2f} 低於 20 日均線 {pause['ma20']:,.2f}，"
             + "，".join(triggers) + "。")
 

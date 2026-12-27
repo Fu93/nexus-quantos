@@ -199,3 +199,10 @@ def test_full_index_to_card_records_the_actual_reason_without_future_bars(
     assert ("60 日均線" in state.rationale, "ATR" in state.rationale) == expected
     assert "策略暫停新增模擬部位" in state.rationale
     assert evaluate_regime_sizing(99., as_of_date=data["dates"][-1])["market_pause"] is None
+
+
+def test_just_above_threshold_never_prints_as_equal():
+    pause = sizing._pause("2026-12-24", 95.99999, 100., 100., 92.00001)
+    text = sizing.pause_explanation(pause)
+    assert "超過 4%" in text and "高於 92" in text
+    assert "4.00%" not in text and "92.00" not in text

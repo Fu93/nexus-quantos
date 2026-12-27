@@ -121,7 +121,14 @@ class QuarterResult:
     season: int
     roe: float | None
     basis: str | None
-    checks: dict[str, bool] | None
+    comparison: dict[str, tuple[float, float]] | None
+
+    @property
+    def checks(self):
+        if self.comparison is None:
+            return None
+        return {k: (a < b if k == "lower_leverage" else a <= b if k == "no_dilution" else a > b)
+                for k, (a, b) in self.comparison.items()}
 
     @property
     def month(self):
@@ -129,7 +136,8 @@ class QuarterResult:
 
     @property
     def fscore(self):
-        return sum(self.checks.values()) if self.checks is not None else None
+        decisions = self.checks
+        return sum(decisions.values()) if decisions is not None else None
 
 
 def _return_on_equity(cur, prev):
@@ -148,7 +156,7 @@ def _return_on_equity(cur, prev):
     return (round(result, 3), basis) if finite(result) else (None, None)
 
 
-def _checks(cur, prev):
+def _comparison(cur, prev):
     bi, bp = cur["balance"], prev["balance"]
     ii, ip = cur["income"], prev["income"]
     ni, ni_p = ii.get("net_income"), ip.get("net_income")
@@ -165,17 +173,18 @@ def _checks(cur, prev):
         return None
     if min(ta, ta_p, cl, cl_p, rev, rev_p, sh, sh_p) <= 0 or min(ca, ca_p, lb, lb_p) < 0:
         return None
-    return {
-        "positive_roa": ni > 0,
-        "positive_ocf": ocf > 0,
-        "roa_improving": ni / ta > ni_p / ta_p,
-        "accruals_quality": ocf > ni,
-        "lower_leverage": lb < lb_p,
-        "higher_liquidity": ca / cl > ca_p / cl_p,
-        "no_dilution": sh <= sh_p,
-        "higher_gross_margin": gp / rev > gp_p / rev_p,
-        "higher_asset_turnover": rev / ta > rev_p / ta_p,
+    tests = {
+        "positive_roa": (ni / ta, 0),
+        "positive_ocf": (ocf, 0),
+        "roa_improving": (ni / ta, ni_p / ta_p),
+        "accruals_quality": (ocf, ni),
+        "lower_leverage": (lb, lb_p),
+        "higher_liquidity": (ca / cl, ca_p / cl_p),
+        "no_dilution": (sh, sh_p),
+        "higher_gross_margin": (gp / rev, gp_p / rev_p),
+        "higher_asset_turnover": (rev / ta, rev_p / ta_p),
     }
+    return tests if all(finite(x) for pair in tests.values() for x in pair) else None
 
 
 def metrics(quarters) -> list[QuarterResult]:
@@ -188,10 +197,45 @@ def metrics(quarters) -> list[QuarterResult]:
         if ((prev["year"], prev["season"]) != prior or cur.get("scope") != prev.get("scope")):
             continue
         roe, basis = _return_on_equity(cur, prev)
-        result.append(QuarterResult(year, season, roe, basis, _checks(cur, prev)))
+        result.append(QuarterResult(year, season, roe, basis, _comparison(cur, prev)))
     return result
 
 
 def series(results):
     return ([(r.month, r.roe) for r in results if r.roe is not None],
             [(r.month, r.fscore) for r in results if r.fscore is not None])
+
+def verified_details(records, *, code, as_of, roe, previous, fscore):
+    """Replay the exact three single quarters used by a saved research card.
+
+    A legacy score or a later revision cannot substantiate the nine individual
+    decisions. Only a complete match can reveal the extra statement detail.
+    """
+    from core.pit_engine import PointInTimeCalendar
+
+    if (not isinstance(records, list) or len(records) != 3 or not all(finite(v) for v in (roe, previous, fscore))
+            or not isinstance(code, str) or not re.fullmatch(r"[1-9][0-9]{3}", code)):
+        return None
+    year, season = PointInTimeCalendar.get_available_quarter(as_of)
+    for i, row in enumerate(records):
+        if (not isinstance(row, dict) or row.get("source") != "MOPS" or row.get("code") != code
+                or row.get("scope") not in ("C", "A", "B")
+                or type(row.get("year")) is not int or type(row.get("season")) is not int
+                or not 1 <= row["season"] <= 4
+                or row["year"] * 4 + row["season"] != year * 4 + season - 2 + i
+                or not all(isinstance(row.get(k), dict) for k in ("income", "balance", "cashflow"))
+                or row["balance"].get("equity_basis") not in ("total", "parent")):
+            return None
+    results = metrics(records)
+    if (len(results) != 2 or results[0].roe != previous or results[1].roe != roe
+            or results[1].fscore != fscore or results[0].basis != results[1].basis):
+        return None
+    current = results[1]
+    checks = current.checks
+    profit_field = "parent_profit" if current.basis == "parent" else "net_income"
+    return {
+        "source": "MOPS", "basis": current.basis, "unit": "TWD_THOUSANDS",
+        "profit": records[-1]["income"][profit_field],
+        "beginning": records[-2]["balance"]["equity"], "ending": records[-1]["balance"]["equity"],
+        "checks": {key: [*pair, checks[key]] for key, pair in current.comparison.items()},
+    }

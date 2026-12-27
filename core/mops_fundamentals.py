@@ -343,7 +343,7 @@ def fetch_quarter(code: str, year: int, season: int, *, pause: float = 0.0) -> O
         return None
     if inc.get("net_income") is None:
         return None
-    return {"year": year, "season": season, "balance": bal, "income": inc,
+    return {"code": code, "year": year, "season": season, "balance": bal, "income": inc,
             "cashflow": cf, "source": "MOPS", "scope": scope}
 
 
@@ -673,6 +673,51 @@ def merge_quality_file(path, updates):
         return added
 
 
+def _report_path(folder, code, quarter):
+    year, season = quarter
+    if not is_stock_code(code):
+        raise ValueError("INVALID_QUARTERLY_ISSUER")
+    return Path(folder) / "quality_filings" / code / f"{year}Q{season}.json"
+
+
+def quarterly_inputs(folder, code, day):
+    """Read the period-specific extract saved by the explicit quality import."""
+    try:
+        periods = recent_periods(date.fromisoformat(day))
+        path = _report_path(folder, code, periods[-1])
+        if not path.is_file() or path.is_symlink() or path.stat().st_size > 65536:
+            return None
+        bundle = _read_json(path)
+        if bundle.get("source") != "MOPS" or bundle.get("unit") != "TWD_THOUSANDS":
+            return None
+        rows = bundle["quarters"]
+        if (not isinstance(rows, list) or len(rows) != len(periods)
+                or not all(isinstance(r, dict) and r.get("code") == code and r.get("source") == "MOPS"
+                           and r.get("scope") in ("A", "B", "C") and (r["year"], r["season"]) == q
+                           for r, q in zip(rows, periods, strict=True))):
+            return None
+        # Preserve only the public amounts needed to recompute the checks.
+        keys = {
+            "income": ("net_income", "parent_profit", "gross_profit", "revenue"),
+            "balance": ("assets", "current_assets", "current_liabilities", "long_term_borrowings",
+                        "shares", "equity"),
+            "cashflow": ("operating_cash_flow",),
+        }
+        clean = []
+        for row in _derive_single_quarters(rows):
+            fields = {k: row[k] for k in ("code", "scope", "source", "year", "season")}
+            for table, names in keys.items():
+                fields[table] = {key: row[table].get(key) for key in names if _finite(row[table].get(key))}
+            basis = row["balance"].get("equity_basis")
+            if basis not in ("parent", "total"):
+                return None
+            fields["balance"]["equity_basis"] = basis
+            clean.append(fields)
+        return clean if len(clean) == 3 else None
+    except (ValueError, KeyError, TypeError, OSError, AttributeError, OverflowError):
+        return None
+
+
 def sync_quality(codes, day, *, progress=print):
     """Import a reproducible pair of quarterly ROEs and the latest nine-item score.
 
@@ -696,7 +741,7 @@ def sync_quality(codes, day, *, progress=print):
         for year, season in periods:
             progress(f"  公開資訊觀測站 · {code} {year}Q{season} · 資產負債、損益與現金流量")
             data = fetch_quarter(code, year, season, pause=2.5)
-            if not data or (data["year"], data["season"]) != (year, season):
+            if not data or data.get("code") != code or (data["year"], data["season"]) != (year, season):
                 raise ValueError(f"{code} {year}Q{season} 報表不足或期別不符。")
             quarters.append(data)
         roe, score = build_records(quarters)
@@ -706,6 +751,13 @@ def sync_quality(codes, day, *, progress=print):
             r, f = _read_json(ROE_PATH), _read_json(FS_PATH)
             added = _merge_quality(r, code, roe)
             added_score = _merge_quality(f, code, score)
+            path = _report_path(Path(ROE_PATH).parent, code, periods[-1])
+            bundle = {"source": "MOPS", "unit": "TWD_THOUSANDS", "quarters": quarters}
+            if path.exists():
+                if _read_json(path) != bundle:
+                    raise ValueError(f"{code} 同期財報內容不一致，保留原檔。")
+            else:
+                _atomic_write(path, bundle)
             if added:
                 _atomic_write(ROE_PATH, r)
             if added_score:

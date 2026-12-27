@@ -170,3 +170,57 @@ def test_offline_and_missing_quarter_are_never_advertised_as_success(staged, mon
     with pytest.raises(ValueError, match="Q1"):
         m.sync_quality("2317", DAY)
     assert not any(staged.glob("*.json"))
+
+
+def test_import_retains_only_a_reproducible_three_quarter_comparison(staged):
+    from core.quarterly_quality import verified_details
+
+    m.sync_quality("2317", DAY)
+    path = staged / "quality_filings" / "2317" / "2026Q3.json"
+    stamp = path.stat().st_mtime_ns
+    m.sync_quality("2317", DAY)
+    assert path.stat().st_mtime_ns == stamp
+    assert m.quarterly_inputs(staged, "2317", "2026-11-13") is None
+    assert m.quarterly_inputs(staged, "2330", DAY) is None
+    rows = m.quarterly_inputs(staged, "2317", DAY)
+    assert [x["cashflow"]["operating_cash_flow"] for x in rows] == [30, 30, 30]
+
+    def check(values, **kw):
+        args = dict(code="2317", as_of=DAY, roe=14.4, previous=14.4, fscore=5)
+        return verified_details(values, **{**args, **kw})
+
+    original = check(rows)
+    assert original["unit"] == "TWD_THOUSANDS" and original["basis"] == "parent"
+    assert original["profit"] == 18 and original["beginning"] == original["ending"] == 500
+    tests = original["checks"]
+    assert sum(item[2] for item in tests.values()) == 5 and len(tests) == 9
+    assert tests["positive_ocf"] == [30, 0, True] and tests["accruals_quality"] == [30, 25, True]
+    assert tests["no_dilution"] == [50, 50, True] and tests["higher_liquidity"] == [2, 2, False]
+    assert tests["lower_leverage"] == [37, 38, True]
+    for change in ({"code": "2330"}, {"as_of": "2026-11-13"}, {"fscore": 4},
+                   {"previous": 14.41}, {"roe": None}, {"fscore": True}):
+        assert check(rows, **change) is None
+    for change in ({"code": "2330"}, {"scope": "B"}, {"source": "unknown"}, {"year": 2027},
+                   {"season": True}, {"balance": {}}, {"income": None}, {"cashflow": {}}):
+        assert check(rows[:-1] + [{**rows[-1], **change}]) is None
+    assert check(rows[:2]) is None
+    rows[0]["balance"]["equity"] = 700
+    assert check(rows) is None
+
+
+def test_changed_issuer_units_or_filing_never_overwrites_or_leaks_into_a_card(staged):
+    m.sync_quality("2317", DAY)
+    path = staged / "quality_filings" / "2317" / "2026Q3.json"
+    original = json.loads(path.read_text())
+    changed = deepcopy(original)
+    changed["quarters"][1]["code"] = "2330"
+    for value in ({**original, "unit": "TWD"}, changed, {"quarters": "bad"}):
+        path.write_text(json.dumps(value))
+        assert m.quarterly_inputs(staged, "2317", DAY) is None
+        with pytest.raises(ValueError, match="不一致"):
+            m.sync_quality("2317", DAY)
+        assert json.loads(path.read_text()) == value
+    original["quarters"][0]["private_notes"] = "must never reach the browser"
+    path.write_text(json.dumps(original))
+    rows = m.quarterly_inputs(staged, "2317", DAY)
+    assert rows and "private_notes" not in json.dumps(rows)

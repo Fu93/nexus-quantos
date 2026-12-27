@@ -14,7 +14,7 @@ if __package__ in (None, ""):
 
 from core.card_publication import CardSnapshot, check_export, export_json, scan_record
 from core.data_router import _offline
-from core.decision_policy import last_closed_session
+from core.decision_policy import last_closed_session, quarter_summary
 from core.funnel_screener import InstitutionalFunnelScreener
 from core.novice_formatter import NoviceViewFormatter
 from core.paths import RUNTIME_ROOT
@@ -38,8 +38,11 @@ def print_decision_report(rows, view="both"):
             continue
         print(f"\n{index}. {row['code']}{row['board']} {row['name']}  •  {row['data_date']}"
               f"  •  收盤 {_value(row['close'])} 元  •  {row['track_type']}")
-        print(f"研究分數 {card['confidence']:.1f}/100  •  動能 {info['momentum_score']:.1f}/100"
-              f"  •  有資料的項目占 {info['observed_points']}/{info['possible_points']} 分，未估計勝率")
+        coverage = (raw.get("evidence") or {}).get("observed_weight")
+        share = f"{coverage:.1%}" if type(coverage) in (int, float) and 0 <= coverage <= 1 else "無資料"
+        print(f"研究分數 {card['confidence']:.1f}/100  •  原始權重覆蓋 {share}，未估計勝率")
+        print(f"動能 {info['momentum_score']:.1f}/100  •  動能資料覆蓋 "
+              f"{info['observed_points']}/{info['possible_points']} 點")
         print(f"MA20 {_value(info['ma20'])}  •  MA60 {_value(info['ma60'])}"
               f"  •  成交量相對前五日均量 {_value(info['volume_to_prior_5d'], ' 倍')}"
               f"  •  五日相對加權指數 {_value(info['rs_vs_taiex_5d_pp'], ' 個百分點')}")
@@ -47,6 +50,14 @@ def print_decision_report(rows, view="both"):
         print(f"{info['eps_period']} {basis} EPS {_value(info['eps'], ' 元')}"
               f"  •  {info['revenue_month']} 營收年增 {_value(info['revenue_yoy_pct'], '%')}"
               f"  •  近五日法人合計 {_value(info['inst_5d_lots'], ' 張')}")
+        quarter = quarter_summary(row["code"], row["data_date"], raw)
+        if quarter:
+            values = [quarter["period"]]
+            if quarter["roe"] is not None:
+                values.append(f"單季年化 ROE {quarter['previous']:.3f}% → {quarter['roe']:.3f}%")
+            if quarter["fscore"] is not None:
+                values.append(f"季度財務檢查 {quarter['fscore']}/9")
+            print("  •  ".join(values))
         if row["track_type"] == "ACTIVE" and plan.get("entry_allowed") is True:
             low, high = card["entry_range"]
             print(f"模擬區間 {low:.2f}–{high:.2f}  •  停損 {card['stop_loss']:.2f}"
