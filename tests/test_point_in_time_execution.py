@@ -109,6 +109,10 @@ def test_enabled_breaker_never_silently_authorizes_an_entry_on_failure(monkeypat
 def test_every_exit_reconciles_in_cents_with_no_duplicate_open_fee(initial, direction):
     prices = pd.read_csv(PRICES / "2382.csv")
     cfg = _config()
+    if direction == -1:
+        # One full lot must fit the position and risk caps.
+        initial *= 10
+        cfg.short_inventory = {"2026-04-01": {"2382": 1000}}
     cfg.initial_capital = initial
     signal = _signal() | {"direction": direction, "stop_price": 287 - 18 * direction,
                           "entry_price": prices.loc[prices.date == cfg.start_date, "close"].item(),

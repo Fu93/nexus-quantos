@@ -222,6 +222,10 @@ class BacktestConfig:
     #   - "nearest_open": 離開盤價近者先觸發 (供 A/B 比較)
     intrabar_policy: str = "sl_first"
 
+    # Borrowable TW shares documented before the simulated fill, by trade
+    # date and security. A close or a reported short balance is not inventory.
+    short_inventory: Optional[Mapping[str, Mapping[str, int]]] = None
+
 
 
 @dataclass
@@ -291,6 +295,19 @@ class Portfolio:
     def market_value(self) -> float:
         return sum(p.current_value for p in self.positions)
 
+    def closing_balances(self) -> Dict[str, float]:
+        """Separate restricted proceeds and collateral from spendable cash."""
+        shorts = [p for p in self.positions if p.direction < 0]
+        return {
+            "cash": _cash_amount(self.cash),
+            "market_value": _cash_amount(self.market_value),
+            "gross_market_value": _cash_amount(sum(abs(p.current_value) for p in self.positions)),
+            "short_proceeds": _cash_amount(sum(p.entry_value for p in shorts)),
+            "locked_margin": _cash_amount(sum(p.locked_margin for p in shorts)),
+            "total_equity": _cash_amount(self.total_equity),
+            "open_positions": len(self.positions),
+        }
+
     @property
     def total_equity(self) -> float:
         pos_equity = sum(
@@ -325,6 +342,11 @@ class Portfolio:
 
     def add_position(self, pos: Position):
         """新增倉位（做多扣本金+買費；放空鎖定法定保證金+賣費+賣稅，杜絕現金虛胖）"""
+        if (pos.direction not in (-1, 1) or pos.shares <= 0
+                or (pos.direction == -1 and (pos.shares % 1000 != 0
+                    or type(self.config.short_margin_rate) not in (float, int)
+                    or not np.isfinite(self.config.short_margin_rate) or self.config.short_margin_rate < .90))):
+            raise ValueError("Invalid position or odd-lot TW credit short")
         if pos.current_value == 0.0:
             pos.current_value = pos.entry_value if pos.direction == 1 else -pos.entry_value
         else:
@@ -934,7 +956,10 @@ def run_backtest(
         # Record the first binding gate and the actual state of both gates.
         # A pending order carries its own decision until a fill or rejection.
         for sig in daily_signals:
-            sig_dir = int(sig.get("direction", 1))
+            sig_dir = sig.get("direction", 1)
+            if isinstance(sig_dir, (bool, np.bool_)) or pd.isna(sig_dir) or sig_dir not in (-1, 1):
+                raise ValueError("Signal direction must be 1 or -1")
+            sig_dir = int(sig_dir)
             sig_period = sig.get("period", "mid")
             stock_id = sig["stock_id"]
             state = states.get(sig_period, states["short"])
@@ -1097,12 +1122,7 @@ def run_backtest(
         daily_return = (curr_equity - prev_equity) / prev_equity if prev_equity > 0 else 0
 
         portfolio.equity_curve.append({
-            "date": current_date,
-            "cash": round(portfolio.cash, 2),
-            "market_value": round(portfolio.market_value, 2),
-            "total_equity": round(curr_equity, 2),
-            "daily_return": daily_return,
-            "open_positions": len(portfolio.positions),
+            "date": current_date, **portfolio.closing_balances(), "daily_return": daily_return,
         })
 
     # The daily loop has already processed every eligible bar. Expire
@@ -1159,13 +1179,10 @@ def run_backtest(
             if len(portfolio.equity_curve) >= 2
             else config.initial_capital
         )
-        portfolio.equity_curve[-1]["cash"] = round(portfolio.cash, 2)
-        portfolio.equity_curve[-1]["market_value"] = round(portfolio.market_value, 2)
-        portfolio.equity_curve[-1]["total_equity"] = final_eq
+        portfolio.equity_curve[-1].update(portfolio.closing_balances())
         portfolio.equity_curve[-1]["daily_return"] = (
             (final_eq - prev_eq) / prev_eq if prev_eq > 0 else 0.0
         )
-        portfolio.equity_curve[-1]["open_positions"] = len(portfolio.positions)
 
     # 6. 計算指標
     equity_df = pd.DataFrame(portfolio.equity_curve)
@@ -1240,7 +1257,24 @@ def _execute_entry(
     atr = entry_info.get("atr", 0)
     stop_mult = entry_info.get("stop_mult", 2.0)
     stop_price = entry_info.get("stop_price", 0)
-    direction = int(entry_info.get("direction", 1))
+    direction = entry_info.get("direction", 1)
+    if isinstance(direction, bool) or direction not in (-1, 1):
+        _record_rejection(entry_info, "bad_direction")
+        return
+    if direction == -1:
+        schedule = portfolio.config.short_inventory
+        session = schedule.get(entry_date) if isinstance(schedule, Mapping) else None
+        borrow = session.get(entry_info["stock_id"]) if isinstance(session, Mapping) else None
+        if type(borrow) is not int or borrow < 0:
+            _record_rejection(entry_info, "short_inventory_unavailable")
+            return
+        if borrow < 1000:
+            _record_rejection(entry_info, "short_inventory_insufficient")
+            return
+        rate = portfolio.config.short_margin_rate
+        if type(rate) not in (float, int) or not _math.isfinite(rate) or rate < .90:
+            _record_rejection(entry_info, "invalid_short_margin")
+            return
     # 方向感知停損價：若提供 stop_mult + atr，以「實際進場價」重算，
     # 與 paper_trading._simulate_atr_exit_v5 一致（多頭在下方、空頭在上方）。
     # 避免 signals_df 以決策日收盤價計算的 stop_price 與 T+1 實際進場價錯位。
@@ -1299,13 +1333,23 @@ def _execute_entry(
     #     2. 1 股雖在台股 2020 起盤中零股合法, 但它與部位計算給出的
     #        目標量能差數百倍, 等於用一個雜訊單掩蓋「此訊號今日不可執行」。
     #   改為: 部分成交縮放到 0 就直接拒單, 記錄原因。
+    if direction == -1:
+        shares = min(shares, borrow) // 1000 * 1000
     fill_ratio = float(entry_info.get("fill_ratio", 1.0))
-    if 0.0 < fill_ratio < 1.0:
+    if not 0 < fill_ratio <= 1:
+        _record_rejection(entry_info, "bad_fill_ratio")
+        return
+    if fill_ratio < 1.0:
         _scaled = int(shares * fill_ratio)
         if _scaled <= 0:
             _record_rejection(entry_info, "partial_fill_below_1_share")
             return
         shares = _scaled
+    if direction == -1:
+        shares = shares // 1000 * 1000
+        if not shares:
+            _record_rejection(entry_info, "short_below_board_lot")
+            return
 
     if shares <= 0:
         _record_rejection(entry_info, "shares_zero")
@@ -1343,6 +1387,8 @@ def _execute_entry(
     max_pos_val = portfolio.total_equity * portfolio.config.max_position_pct
     if shares * entry_price > max_pos_val:
         shares = int(max_pos_val / entry_price)
+        if direction == -1:
+            shares = shares // 1000 * 1000
     if shares <= 0 or not portfolio.can_add_position(industry, shares * entry_price):
         _record_rejection(entry_info, "position_cap")
         return
@@ -1355,13 +1401,21 @@ def _execute_entry(
                 _record_rejection(entry_info, "insufficient_cash")
                 return
     else:
-        short_rate = getattr(portfolio.config, "short_margin_rate", 0.90)
-        margin_required = shares * entry_price * (short_rate + portfolio.config.sell_fee + portfolio.config.sell_tax)
-        if margin_required > portfolio.cash:
-            shares = int(portfolio.cash / (entry_price * (short_rate + portfolio.config.sell_fee + portfolio.config.sell_tax)))
-            if shares <= 0:
-                _record_rejection(entry_info, "insufficient_cash")
-                return
+        from core.trading_constants import sell_tax_rate
+        tax = (sell_tax_rate(code=entry_info["stock_id"]) if portfolio.config.sell_tax == .003
+               else portfolio.config.sell_tax)
+        sale_rate = portfolio.config.sell_fee + tax
+        # Margin and costs post as separate cent-rounded transactions.
+        affordable = int((portfolio.cash + .01) / (entry_price * (rate + sale_rate)))
+        shares = min(shares, affordable // 1000 * 1000)
+        if shares > 0:
+            amount = _cash_amount(shares * entry_price)
+            debit = _cash_amount(amount, rate) + _cash_amount(amount, portfolio.config.sell_fee, tax)
+            if _cash_amount(debit) > portfolio.cash:
+                shares -= 1000
+        if shares <= 0:
+            _record_rejection(entry_info, "insufficient_cash")
+            return
 
     # 停利目標解耦 (Decouple TP from stop_mult to keep profit targets realistic)
     # 由 regime_params 讀取 TP_MULT（TP1=2.0×ATR / TP2=4.0×ATR），
@@ -1593,7 +1647,10 @@ def _check_exit(
             row["date"] == pos.entry_date
             and getattr(pos, "_entry_mode", "") == "T1_pullback_limit"
         )
-        if not _skip_same_bar_tp and not pos.tp1_executed and pos.tp1_price > 0:
+        # A single TW credit lot cannot be split. Keep the original stop and
+        # allow only a whole-position exit at the final target or other gate.
+        can_split = pos.direction == 1 or pos.shares >= 2000
+        if not _skip_same_bar_tp and can_split and not pos.tp1_executed and pos.tp1_price > 0:
             tp1_hit = (pos.direction == 1 and day_high >= pos.tp1_price) or \
                       (pos.direction == -1 and day_low <= pos.tp1_price)
             if tp1_hit:
@@ -1627,6 +1684,8 @@ def _check_exit(
                         trailing_pct = float(config.override_midlong_trailing_pct)
                     if portfolio is not None and trades is not None and pos.shares > 1:
                         partial_shares = pos.shares // 2
+                        if pos.direction == -1:
+                            partial_shares = partial_shares // 1000 * 1000
                         if partial_shares > 0:
                             frac = partial_shares / pos.shares
                             partial_cost = _pro_rata(pos.entry_value, partial_shares, pos.shares)
