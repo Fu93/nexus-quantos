@@ -299,15 +299,14 @@ class OmniFeatureBus:
         # 5.1 CB Arbitrage Engine
         cb_near = None
         if not _pit_skip("cb_arbitrage_engine"):
-            cb_near = False
             try:
                 from core.cb_arbitrage_engine import cb_arbitrage_engine
                 cb_res = cb_arbitrage_engine.get_cb_analysis_for_stock(clean_code)
-                if cb_res.get("has_cb"):
-                    top_cb = cb_res.get("top_cb") or {}
-                    if top_cb.get("state") in ("ABOVE_130_REDEMPTION_ZONE", "PUMP_TO_REDEMPTION_TARGET") or top_cb.get("is_above_130"):
-                        cb_near = True
-                _rec("cb_arbitrage_engine", True)
+                # A generic 130% ratio does not establish contractual redemption
+                # terms. Do not turn it or absent quotes into a trading feature.
+                value = (cb_res.get("top_cb") or {}).get("near_verified_call")
+                cb_near = value if type(value) is bool else None
+                _rec("cb_arbitrage_engine", cb_near is not None)
             except Exception as e:
                 _rec("cb_arbitrage_engine", False, e)
         features["cb_near_130"] = cb_near

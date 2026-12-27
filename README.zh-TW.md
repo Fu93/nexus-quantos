@@ -60,6 +60,8 @@ npm --prefix frontend/app run build
 
 [長榮收盤研究報告](http://127.0.0.1:8501/decision?lang=zh-TW#2603)列出示範中收盤日相同的 7 檔普通股。可以切換日線和週線、查看缺少的資料，或按「匯出」下載離線互動報告。示範中所有標的都只供觀察。選擇「研究終端」即可帶入目前的股票代號。
 
+在終端輸入 [`2603 CB`](docs/OPERATIONS.md#compare-convertible-exposures)，按 **試算平價 · 365 天**。將持有張數從十張改為一張，觀察整張限制會留下多少曝險。此例使用有日期的股價，自訂轉債條款只供試算。
+
 `quantos demo` 會建立獨立暫存目錄和本金 1,000 萬元的模擬帳戶。按 Ctrl+C 正常關閉後，這次的模擬委託會清除。若要使用自己的工作目錄，請改用 `quantos serve`。[操作指南](docs/OPERATIONS.md)另有 Docker 啟動方式、加速重跑和資料路徑說明。
 
 ## 如何解讀績效

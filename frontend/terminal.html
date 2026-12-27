@@ -13,6 +13,8 @@
   <script src="/static/terminal_receipts.js"></script>
   <link rel="stylesheet" href="/static/terminal_options.css">
   <script src="/static/terminal_options.js"></script>
+  <link rel="stylesheet" href="/static/terminal_cb.css">
+  <script src="/static/terminal_cb.js"></script>
   <link rel="stylesheet" href="/static/terminal_attribution.css">
   <script src="/static/terminal_attribution.js"></script>
   <script src="/static/terminal_fdc3.js"></script>
@@ -2913,132 +2915,7 @@
 
         <!-- Convertible Bond Sub-Panel -->
         <div id="panelCbView" style="display:none;">
-          <!-- 4 CB KPI Badges -->
-          <div style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr; gap:8px; margin-bottom:10px;">
-            <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--amber-terminal);">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">本標的關聯可轉債 (CB)</span>
-                <span id="cbUnderlyingBadge" class="tag-whale">--</span>
-              </div>
-              <div style="font-size:14px; font-weight:700; color:var(--amber-terminal);" id="cbCurrentPriceBadge">
-                -- 元
-              </div>
-              <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                轉換價格: <span id="cbConvPriceBadge" style="color:#fff; font-weight:600;">--</span>
-              </div>
-            </div>
-
-            <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--cyan-terminal);">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">轉換平價 (PARITY)</span>
-                <span id="cbParityTag" class="tag-foreign">IN-THE-MONEY</span>
-              </div>
-              <div style="font-size:14px; font-weight:700; color:var(--cyan-terminal);" id="cbParityBadge">
-                -- 元
-              </div>
-              <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                每張可換: <span id="cbSharesBadge" style="color:#fff; font-weight:600;">-- 股</span>
-              </div>
-            </div>
-
-            <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--tw-bull-red);">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">轉換溢價率 (PREMIUM)</span>
-                <span id="cbPremiumRegimeTag" class="tag-scalper">BALANCED</span>
-              </div>
-              <div style="font-size:14px; font-weight:700; color:var(--tw-bull-red);" id="cbPremiumBadge">
-                --%
-              </div>
-              <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                純債底價: <span id="cbBondFloorBadge" style="color:#fff; font-weight:600;">-- 元</span>
-              </div>
-            </div>
-
-            <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--tw-bear-green);">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">全市場折價套利雷達</span>
-                <span id="cbArbCountTag" class="tag-whale">MONITORING</span>
-              </div>
-              <div style="font-size:14px; font-weight:700; color:var(--tw-bear-green);" id="cbArbCountBadge">
-                -- 檔套利機會
-              </div>
-              <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                離賣回日: <span id="cbDaysBadge" style="color:#fff; font-weight:600;">-- 天</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Arbitrage Alert Banner -->
-          <div id="cbAlertBanner" class="alert-banner" style="margin-bottom:8px; font-size:11px;">
-            [可轉債評價] 載入台灣可轉換公司債平價與套利分析中...
-          </div>
-
-          <!-- CB Delta-Neutral Hedging & Greeks Radar -->
-          <div id="cbGreeksContainer" style="display:none; background:#162032; padding:8px; border-radius:3px; margin-bottom:8px; border-left:3px solid var(--cyan-terminal);">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-              <span style="color:#fff; font-size:11px; font-weight:700;">&lt;HEDGE / GREEKS&gt; 可轉債 BSM 希臘字母與 Delta-Neutral 對沖執行建議</span>
-              <span id="cbHedgeBadge" class="tag-foreign">DELTA HEDGE</span>
-            </div>
-            <div style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr 1fr; gap:8px; font-size:10px;">
-              <div>
-                <span style="color:var(--text-muted);">BSM Delta (Δ):</span>
-                <span id="cbDeltaVal" style="color:var(--tw-bull-red); font-weight:700;">--</span>
-              </div>
-              <div>
-                <span style="color:var(--text-muted);">BSM Gamma (Γ):</span>
-                <span id="cbGammaVal" style="color:#fff; font-weight:700;">--</span>
-              </div>
-              <div>
-                <span style="color:var(--text-muted);">目標空單對沖 (張):</span>
-                <span id="cbShortLotsVal" style="color:var(--cyan-terminal); font-weight:700;">-- 張</span>
-              </div>
-              <div>
-                <span style="color:var(--text-muted);">零股餘額 (股):</span>
-                <span id="cbOddRemainderVal" style="color:var(--amber-terminal); font-weight:700;">-- 股</span>
-              </div>
-              <div>
-                <span style="color:var(--text-muted);">對沖比率:</span>
-                <span id="cbHedgeRatioVal" style="color:#fff; font-weight:700;">--%</span>
-              </div>
-            </div>
-            <div id="cbHedgeRegNote" style="margin-top:6px; font-size:10px; color:var(--text-muted);">
-              --
-            </div>
-          </div>
-
-          <!-- Controls to switch between Underlying CB vs All Market CBs -->
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-            <div style="display:flex; gap:6px;">
-              <button class="btn-tab active" id="btnCbUnderlyingOnly" onclick="toggleCbScope('UNDERLYING')">標的關聯 CB</button>
-              <button class="btn-tab" id="btnCbMarketAll" onclick="toggleCbScope('ALL')">全市場 CB 套利看板</button>
-            </div>
-            <div style="font-size:10px; color:var(--text-muted);">
-              法規依據：TWSE/TPEx 可轉換公司債發行暨買賣辦法
-            </div>
-          </div>
-
-          <!-- CB Quant Table -->
-          <table class="quant-table" style="font-size:10px;">
-            <thead>
-              <tr>
-                <th>CB 代碼</th>
-                <th>CB 名稱</th>
-                <th>標的現股</th>
-                <th>現貨價</th>
-                <th>轉換價</th>
-                <th>轉換平價</th>
-                <th>CB 市價</th>
-                <th>溢價率 (%)</th>
-                <th>純債底價</th>
-                <th>信用評等</th>
-                <th>屬性評等</th>
-                <th>套利動作指引</th>
-              </tr>
-            </thead>
-            <tbody id="cbTableBody">
-              <tr><td colspan="12" style="text-align:center;color:var(--text-muted);">載入可轉換公司債評價中...</td></tr>
-            </tbody>
-          </table>
+          <section id="cbResearch" translate="no"></section>
         </div>
 
         <!-- Analyst Consensus Sub-Panel -->
@@ -6823,9 +6700,6 @@
         "costMatchedReports", "costGroups"],
       fa: ["faQuarterBadge", "faPitEps", "faAnnualEps", "faTtmEps", "faFairValue", "faMarginSafety", "faPe", "faClose", "faNote", "faRange"],
       chain: ["chainScope", "chainThematicTags", "chainStockTitle", "chainTierBadge", "chainMoatBadge", "chainNodeDetail", "chainPipelineText"],
-      cb: ["cbArbCountBadge", "cbArbCountTag", "cbUnderlyingBadge", "cbCurrentPriceBadge",
-        "cbConvPriceBadge", "cbSharesBadge", "cbParityBadge", "cbPremiumBadge", "cbBondFloorBadge",
-        "cbDaysBadge", "cbAlertBanner"],
       anr: ["anrRatingBadge", "anrRatingText", "anrCoverageText", "anrUpsideBadge", "anrTargetMedian",
         "anrTargetRange", "anrSurpCategory", "anrSurpPct", "anrSurpScore", "anrForwardEps",
         "anrYoyReported", "anrNarrativeBox"],
@@ -6879,6 +6753,7 @@
         ["breadthBarAdv", "breadthBarDec"].forEach(id => { document.getElementById(id).style.width = "0%"; });
       }
       if (panel === "cost") document.getElementById("costDistribution")?.replaceChildren();
+      if (panel === "cb") document.getElementById("cbResearch")?.replaceChildren();
       if (panel === "vpin") window.QuantosVolume?.clear(document.getElementById("activityPanel"));
       if (panel === "heatmap" || panel === "footprint") {
         window.QuantosVolume?.clear(document.getElementById(panel + "View"));
@@ -9268,7 +9143,7 @@
         ]), deskText("缺少可定位的分點"));
         put("CbCount", cb.has_cb ? deskText`${cb.quote_date || "—"} · ${cb.cb_count} 筆可轉債報價` : deskText("本地缺少可轉債報價"));
         paintFlowRows("whalesCbList", (cb.cb_list || []).map(row => [
-          `${row.cb_code} ${row.cb_name}`, deskText`轉換價 ${cash(row.conversion_price)} · 溢價率 ${pct(row.cpr_pct)}`
+          `${row.quote_date} · ${row.cb_code} ${row.cb_name}`, deskText`轉換價 ${cash(row.conversion_price)} · 溢價率 ${pct(row.cpr_pct)}`
         ]), deskText("無法判定是否有流通中的可轉債"));
       });
     }
@@ -10568,166 +10443,23 @@
       }, "image/png");
     }
 
-    // Convertible Bond Data Loader
-    let currentCbScope = "UNDERLYING";
-    let cachedUnderlyingCbs = [];
-    let cachedMarketCbs = [];
-
     async function loadConvertibleBondData(symbol) {
       const sym = sanitizeSymbol(symbol || currentSymbol);
-      cachedMarketCbs = [];
-      cachedUnderlyingCbs = [];
-      document.getElementById("cbGreeksContainer").style.display = "none";
+      const root = document.getElementById("cbResearch");
+      root.textContent = ticketText("讀取股債報價…", "Reading dated quotes…");
       await loadSymbolPanel("cb", sym, async () => {
-        const settled = await Promise.allSettled([
-          panelJson(`/api/terminal/convertible_bonds/${sym}`),
-          panelJson("/api/terminal/convertible_bonds_market")
+        const [stock, market] = await Promise.all([
+          panelJson(`/api/terminal/convertible_bonds/${sym}`, {}, { keepUnavailable: true }),
+          panelJson("/api/terminal/convertible_bonds_market", {}, { keepUnavailable: true }).catch(() => null)
         ]);
-        const [underlyingRes, marketRes] = settled;
-        if (underlyingRes.status !== "fulfilled") throw underlyingRes.reason;
-        const issue = underlyingRes.value.convertible_bonds?.[0]?.cb_code;
-        const [greeksRes] = issue ? await Promise.allSettled([
-          panelJson(`/api/terminal/cb_greeks/${sym}?cb_code=${encodeURIComponent(issue)}`)
-        ]) : [{ status: "unavailable" }];
-        return { underlyingRes, marketRes, greeksRes };
-      }, ({ underlyingRes, marketRes, greeksRes }) => {
-        if (marketRes.status === "fulfilled") {
-          const mData = marketRes.value;
-          cachedMarketCbs = mData.bonds || [];
-          document.getElementById("cbArbCountBadge").textContent = deskText`${mData.arbitrage_count || 0} 檔套利機會`;
-          document.getElementById("cbArbCountBadge").style.color = (mData.arbitrage_count > 0) ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
-          document.getElementById("cbArbCountTag").textContent = (mData.arbitrage_count > 0) ? "ARBITRAGE ACTIVE" : "MONITORING";
-        }
-
-        if (greeksRes.status === "fulfilled") {
-          const gData = greeksRes.value;
-          const gBox = document.getElementById("cbGreeksContainer");
-          if (gBox && gData && gData.data && gData.data.delta !== undefined) {
-            const g = gData.data;
-            gBox.style.display = "block";
-            document.getElementById("cbDeltaVal").textContent = (typeof g.delta === 'number') ? g.delta.toFixed(4) : '--';
-            document.getElementById("cbGammaVal").textContent = (typeof g.gamma === 'number') ? g.gamma.toFixed(5) : '--';
-            const cbNum = (v) => (typeof v === "number" && Number.isFinite(v)) ? v : null;
-            const cbLots = cbNum(g.target_short_lots);
-            const cbShares = cbNum(g.target_short_shares);
-            const cbOdd = cbNum(g.odd_lot_remainder);
-            const cbHedge = cbNum(g.hedge_ratio_pct);
-            document.getElementById("cbShortLotsVal").textContent = deskText`${cbLots === null ? '--' : cbLots} 張 (${cbShares === null ? '--' : cbShares.toLocaleString()} 股)`;
-            document.getElementById("cbOddRemainderVal").textContent = deskText`${cbOdd === null ? '--' : cbOdd} 股`;
-            document.getElementById("cbHedgeRatioVal").textContent = cbHedge === null ? "--%" : `${cbHedge}%`;
-            document.getElementById("cbHedgeRegNote").textContent = deskText`法規對沖指引: ${g.regulatory_note || deskText('以放空現股進行避險需確認可借數量、費用及交易限制。')}`;
-          } else if (gBox) {
-            gBox.style.display = "none";
-          }
-        } else {
-          const gBox = document.getElementById("cbGreeksContainer");
-          if (gBox) gBox.style.display = "none";
-        }
-
-        if (underlyingRes.status === "fulfilled") {
-          const uData = underlyingRes.value;
-          cachedUnderlyingCbs = uData.convertible_bonds || [];
-          if (cachedUnderlyingCbs.length > 0) {
-            const topCb = cachedUnderlyingCbs[0];
-            document.getElementById("cbUnderlyingBadge").textContent = topCb.cb_code;
-            document.getElementById("cbCurrentPriceBadge").textContent = deskText`${topCb.cb_market_price} 元`;
-            document.getElementById("cbConvPriceBadge").textContent = deskText`${topCb.conversion_price} 元`;
-            document.getElementById("cbParityBadge").textContent = deskText`${topCb.parity} 元`;
-            document.getElementById("cbSharesBadge").textContent = deskText`${topCb.shares_per_bond.toLocaleString()} 股`;
-            
-            const premVal = topCb.premium_pct;
-            const premElem = document.getElementById("cbPremiumBadge");
-            premElem.textContent = `${premVal >= 0 ? '+' : ''}${premVal.toFixed(2)}%`;
-            premElem.style.color = premVal < 0 ? "var(--tw-bull-red)" : (premVal > 15 ? "var(--tw-bear-green)" : "var(--amber-terminal)");
-
-            document.getElementById("cbBondFloorBadge").textContent = deskText`${topCb.bond_floor} 元`;
-            document.getElementById("cbDaysBadge").textContent = deskText`${topCb.days_to_put} 天`;
-
-            const alertBanner = document.getElementById("cbAlertBanner");
-            if (topCb.arbitrage_flag) {
-              alertBanner.className = "alert-banner alert-danger";
-              alertBanner.textContent = deskText`[價差觀察] ${topCb.cb_name} (${topCb.cb_code}) 呈現折價 ${topCb.premium_pct}%，扣除模型費用後價差估算: +${topCb.net_arbitrage_yield_pct}%。請先確認券源、時點與成交條件。`;
-            } else {
-              alertBanner.className = "alert-banner";
-              alertBanner.textContent = deskText`[可轉債評價] ${topCb.cb_name} (${topCb.cb_code}) 當前平價 ${topCb.parity} 元，溢價率 ${topCb.premium_pct}%，純債底價 ${topCb.bond_floor} 元 (信評: ${topCb.credit_rating})，分類: ${topCb.category_label}。`;
-            }
-          } else {
-            currentCbScope = "ALL";
-            const btnUnd = document.getElementById("btnCbUnderlyingOnly");
-            const btnAll = document.getElementById("btnCbMarketAll");
-            if (btnUnd) btnUnd.classList.remove("active");
-            if (btnAll) btnAll.classList.add("active");
-
-            if (cachedMarketCbs.length > 0) {
-              const topCb = cachedMarketCbs[0];
-              document.getElementById("cbUnderlyingBadge").textContent = `${topCb.underlying_code} (${topCb.cb_code})`;
-              document.getElementById("cbCurrentPriceBadge").textContent = deskText`${topCb.cb_market_price} 元`;
-              document.getElementById("cbConvPriceBadge").textContent = deskText`${topCb.conversion_price} 元`;
-              document.getElementById("cbParityBadge").textContent = deskText`${topCb.parity} 元`;
-              document.getElementById("cbSharesBadge").textContent = deskText`${topCb.shares_per_bond.toLocaleString()} 股`;
-              const premVal = topCb.premium_pct;
-              const premElem = document.getElementById("cbPremiumBadge");
-              premElem.textContent = `${premVal >= 0 ? '+' : ''}${premVal.toFixed(2)}%`;
-              premElem.style.color = premVal < 0 ? "var(--tw-bull-red)" : (premVal > 15 ? "var(--tw-bear-green)" : "var(--amber-terminal)");
-              document.getElementById("cbBondFloorBadge").textContent = deskText`${topCb.bond_floor} 元`;
-              document.getElementById("cbDaysBadge").textContent = deskText`${topCb.days_to_put} 天`;
-              document.getElementById("cbAlertBanner").className = "alert-banner";
-              document.getElementById("cbAlertBanner").textContent = deskText`[市場概況] 標的 ${sym} 查無可轉債資料。全市場清單共 ${cachedMarketCbs.length} 檔，第一筆為 ${topCb.cb_name} 平價 ${topCb.parity} 元，溢價率 ${topCb.premium_pct}%。`;
-            } else {
-              document.getElementById("cbUnderlyingBadge").textContent = "NONE";
-              document.getElementById("cbCurrentPriceBadge").textContent = deskText("-- 元");
-              document.getElementById("cbConvPriceBadge").textContent = "--";
-              document.getElementById("cbParityBadge").textContent = deskText("-- 元");
-              document.getElementById("cbSharesBadge").textContent = deskText("-- 股");
-              document.getElementById("cbPremiumBadge").textContent = "--%";
-              document.getElementById("cbBondFloorBadge").textContent = deskText("-- 元");
-              document.getElementById("cbDaysBadge").textContent = deskText("-- 天");
-              document.getElementById("cbAlertBanner").className = "alert-banner";
-              document.getElementById("cbAlertBanner").textContent = deskText`[資訊提示] 查無 ${sym} 的可轉債資料，無法確認發行情形。`;
-            }
-          }
-        }
-        renderCbTable();
-      });
-    }
-
-    function toggleCbScope(scope) {
-      currentCbScope = scope;
-      document.getElementById("btnCbUnderlyingOnly").classList.toggle("active", scope === "UNDERLYING");
-      document.getElementById("btnCbMarketAll").classList.toggle("active", scope === "ALL");
-      renderCbTable();
-    }
-
-    function renderCbTable() {
-      const tbody = document.getElementById("cbTableBody");
-      if (!tbody) return;
-      tbody.innerHTML = "";
-      const list = (currentCbScope === "UNDERLYING") ? cachedUnderlyingCbs : cachedMarketCbs;
-      if (list.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="12" style="text-align:center;color:var(--text-muted);">${deskText("無可轉債數據")}</td></tr>`;
-        return;
-      }
-      list.forEach(b => {
-        const isArb = b.arbitrage_flag;
-        const premColor = b.premium_pct < 0 ? "var(--tw-bull-red)" : (b.premium_pct > 15 ? "var(--tw-bear-green)" : "var(--amber-terminal)");
-        const uCode = sanitizeSymbol(b.underlying_code);
-        const row = document.createElement("tr");
-        if (isArb) row.style.background = "rgba(255, 59, 48, 0.1)";
-        row.innerHTML = `
-          <td style="font-weight:700; color:var(--amber-terminal);">${escapeHtml(b.cb_code)}</td>
-          <td style="font-weight:600;">${escapeHtml(b.cb_name)}</td>
-          <td><span class="bbg-ticker-link" onclick="executeCmd('${uCode} GP')">${uCode}</span> <span style="color:#fff; margin-left:3px;">${escapeHtml(b.underlying_name)}</span></td>
-          <td>${escapeHtml(b.spot_price)}</td>
-          <td>${escapeHtml(b.conversion_price)}</td>
-          <td style="font-weight:700; color:var(--cyan-terminal);">${escapeHtml(b.parity)}</td>
-          <td style="font-weight:700;">${escapeHtml(b.cb_market_price)}</td>
-          <td style="font-weight:700; color:${premColor};">${b.premium_pct >= 0 ? '+' : ''}${escapeHtml(b.premium_pct)}%</td>
-          <td>${escapeHtml(b.bond_floor)}</td>
-          <td><span class="tag-foreign">${escapeHtml(b.credit_rating)}</span></td>
-          <td><span class="${isArb ? 'tag-scalper' : 'tag-whale'}">${escapeHtml(b.category_label)}</span></td>
-          <td>${isArb ? `<button class="btn-tab" style="font-size:9px; padding:1px 4px; border-color:var(--tw-bull-red); color:var(--tw-bull-red);" onclick="executeCmd('${uCode} CB')">${deskText("查看價差")}</button>` : `<span style="color:var(--text-muted);">-</span>`}</td>
-        `;
-        tbody.appendChild(row);
+        return { stock, market };
+      }, ({ stock, market }) => {
+        window.QuantosCB.draw(root, {
+          stock, market, sym, t: ticketText,
+          active: () => currentSymbol === sym && currentTile3Tab === "CB",
+          switchTo: code => executeWithResolvedSymbol(code, "CB"),
+          request: params => panelJson(`/api/terminal/cb_greeks/${sym}?${params}`)
+        });
       });
     }
 

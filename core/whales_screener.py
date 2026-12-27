@@ -6,7 +6,6 @@ sampling, validation and ranking.
 """
 from __future__ import annotations
 
-import json
 import logging
 import math
 import re
@@ -248,15 +247,16 @@ def _pairs(cutoff, screen):
     screen.matches.sort(key=lambda r: (-r["pair_screen"]["correlation"], r["code"]))
 
 
-def _closes(pairs):
+def same_day_closes(pairs, database=None):
     """Look up only same-session closes. A quote is optional for non-price screens."""
     prices = {}
-    if not pairs or not INST_DB_PATH.is_file():
+    database = INST_DB_PATH if database is None else database
+    if not pairs or not database.is_file():
         return prices
     codes = sorted({code for code, _ in pairs})
     days = sorted({day for _, day in pairs})
     try:
-        with db_session(INST_DB_PATH, readonly=True) as db:
+        with db_session(database, readonly=True) as db:
             # Batch to fit the variable limit even on older SQLite builds.
             for start in range(0, len(codes), 250):
                 batch = codes[start:start + 250]
@@ -269,7 +269,7 @@ def _closes(pairs):
     except _SOURCE_ERRORS:
         logger.debug("Same-day closes unavailable", exc_info=True)
         return {}
-    if INST_DB_PATH == DATA_DIR / "institutional.db":
+    if database == DATA_DIR / "institutional.db":
         # A frozen daily bar may cover the ranking's date even when the quote
         # table only holds a later publication. Never substitute the last close.
         for code in {key[0] for key in pairs if key not in prices}:
@@ -292,30 +292,14 @@ def _bonds(cutoff, screen):
     path = INST_DB_PATH.with_name("taiwan_convertible_bonds.json")
     if not path.is_file():
         return
-    bonds = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(bonds, list):
-        raise ValueError("Invalid bond registry")
+    from core.convertible_bond_engine import read_registry
     screen.reason = "NEED_DATED_QUOTES"
-    candidates = {}
-    for bond in bonds:
-        if not isinstance(bond, dict):
-            screen.rejected += 1
-            continue
-        code, note = bond.get("underlying_code"), bond.get("cb_code")
-        day, price, conversion = bond.get("quote_date"), bond.get("cb_market_price"), bond.get("conversion_price")
-        try:
-            if (not isinstance(code, str) or not _SYMBOL.fullmatch(code)
-                    or not isinstance(note, str) or not _SYMBOL.fullmatch(note)
-                    or not _positive(price) or not _positive(conversion) or not isinstance(day, str)
-                    or day > cutoff or _valid_day(day) >= date.fromisoformat(bond["maturity_date"])):
-                raise ValueError("Need dated convertible terms and price")
-        except (TypeError, KeyError, ValueError):
-            screen.rejected += 1
-            continue
-        if note in candidates:
-            raise ValueError("Duplicate bond quotation")
-        candidates[note] = (code, day, price, conversion)
-    prices = _closes({(code, day) for code, day, *_ in candidates.values()})
+    bonds, screen.rejected = read_registry(path, cutoff)
+    candidates = {
+        row["cb_code"]: (row["underlying_code"], row["quote_date"], row["cb_market_price"], row["conversion_price"])
+        for row in bonds
+    }
+    prices = same_day_closes({(code, day) for code, day, *_ in candidates.values()})
     for note, (code, day, price, conversion) in candidates.items():
         close = prices.get((code, day))
         if close is None:
@@ -367,7 +351,7 @@ class WhalesScreenerEngine:
                     screens[key] = _Screen(reason="INVALID_REPORT")
 
         lists = {k: screens[k].matches[:limit] for k in selected}
-        prices = _closes({(r["code"], r["trade_date"]) for rows in lists.values() for r in rows
+        prices = same_day_closes({(r["code"], r["trade_date"]) for rows in lists.values() for r in rows
                           if "price" not in r})
         securities = SecuritiesMaster.get()
         for key, rows in lists.items():

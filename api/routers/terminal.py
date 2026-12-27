@@ -411,12 +411,13 @@ def get_terminal_geo_anomalies_route(code: str):
 
 @router.get("/api/terminal/cb_synergy/{code}")
 def get_terminal_cb_synergy_route(code: str):
-    """[T-Terminal <CB>] 可轉債現貨聯動、平價轉換率與 130% 強贖套利雷達"""
+    """同日可轉債與現股價格，並列轉換價值和溢價率。"""
     try:
-        clean_code = str(code).replace('.TWO', '').replace('.TW', '').strip()
         from core.cb_arbitrage_engine import cb_arbitrage_engine
-        res = cb_arbitrage_engine.get_cb_analysis_for_stock(clean_code)
+        res = cb_arbitrage_engine.get_cb_analysis_for_stock(code)
         return JSONResponse(content=res)
+    except ValueError as exc:
+        raise HTTPException(422, "Invalid stock symbol") from exc
     except Exception as e:
         logger.error(f"[api/terminal/cb_synergy] 查詢失敗 {code}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
@@ -902,10 +903,12 @@ def get_terminal_stock_chain_route(code: str):
 
 @router.get("/api/terminal/convertible_bonds/{code}")
 def get_terminal_convertible_bonds_route(code: str):
-    """[T-Terminal <CB>] 查詢個股可轉換公司債 (CB) 平價 Parity、溢價率與純債底價"""
+    """查詢同日股債報價，另列手動試算可用的最近收盤價。"""
     try:
         res = TerminalCBService.get_convertible_bonds(code)
         return JSONResponse(content=res)
+    except ValueError as exc:
+        raise HTTPException(422, "Invalid stock symbol") from exc
     except Exception as e:
         logger.error(f"[api/terminal/convertible_bonds] 查詢失敗 {code}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
@@ -913,7 +916,7 @@ def get_terminal_convertible_bonds_route(code: str):
 
 @router.get("/api/terminal/convertible_bonds_market")
 def get_terminal_convertible_bonds_market_route():
-    """[T-Terminal <CB> / <ARB>] 全市場可轉換公司債 (CB) 監控看板與折價套利雷達"""
+    """本地可轉債同日配對清單與缺漏筆數。"""
     try:
         dash = TerminalCBService.get_market_dashboard()
         return JSONResponse(content=dash)
@@ -1117,20 +1120,24 @@ def get_terminal_cb_greeks_route(
     cb_code: Optional[str] = None,
     conversion_price: Optional[float] = None,
     holding_cb_bonds: int = 10,
-    volatility: float = 0.30
+    volatility: float = 0.30,
+    maturity_date: Optional[date] = None,
+    reference_price: Optional[float] = None,
+    quote_date: Optional[date] = None,
+    dividend_yield: float = 0.02,
+    credit_spread: float = 0.015,
 ):
-    """[T-Terminal <CB> / <GREEKS>] 計算可轉債 BSM 選擇權 Greeks 與 Delta 中性避險方案"""
+    """同日報價或自訂轉換價與到期日。利率與波動率以小數輸入。"""
     try:
         res = TerminalCBService.compute_cb_greeks(
-            code=code,
-            cb_code=cb_code,
-            conversion_price=conversion_price,
-            holding_cb_bonds=holding_cb_bonds,
-            volatility=volatility
+            code, cb_code, conversion_price, holding_cb_bonds, volatility,
+            maturity_date, reference_price, quote_date, dividend_yield, credit_spread,
         )
         return JSONResponse(content=res)
     except HTTPException:
         raise
+    except (ValueError, OverflowError) as exc:
+        raise HTTPException(422, "Invalid convertible scenario or issue selection") from exc
     except Exception as e:
         logger.error(f"[api/terminal/cb_greeks] 可轉債 Greeks 計算失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))

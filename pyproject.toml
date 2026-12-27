@@ -191,6 +191,7 @@ frontend = [
     "index.html", "shared.css", "terminal.html", "terminal_depth.js",
     "terminal_execution.js", "terminal_fdc3.js", "terminal_locale.js",
     "terminal_receipts.js", "terminal_volume.js", "terminal_options.js", "terminal_options.css",
+    "terminal_cb.js", "terminal_cb.css",
     "terminal_attribution.js", "terminal_attribution.css",
     "vendor/lightweight-charts.standalone.production.js",
     "dist/index.html", "dist/assets/*-*.js", "dist/assets/*-*.css",

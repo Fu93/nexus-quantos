@@ -179,6 +179,14 @@ For single-period Brinson–Fachler attribution, supply a UTF-8 CSV with the fol
 start_date,end_date,sector,portfolio_weight,benchmark_weight,portfolio_return_pct,benchmark_return_pct
 ```
 
+### Compare convertible exposures
+
+Enter `2603 CB` in the terminal. The bundled archive has a stock close of NT$259.50 on 2026-12-22 and no local bond quote. Choose **Try at par · 365d** to set an illustrative conversion price equal to the close and a 365-day term. The price and premium stay blank unless you enter a hypothetical bond price. The scenario never becomes a quote.
+
+With ten bonds, 30% annual volatility, a 1.6% risk-free rate, a 2% dividend yield and a 1.5% spread, the model has 2,093.93 shares of exposure. Two board lots cover 95.51%, leaving 93.93 share equivalents. Change the holding to one bond and recalculate. The model delta per share is unchanged, while board-lot coverage falls to zero. Open the cost breakdown or export JSON to check both legs at each stock shock.
+
+In a research workspace, `data/taiwan_convertible_bonds.json` may supply a list with one object per issue. Each needs `cb_code`, `underlying_code`, `quote_date`, `maturity_date`, `conversion_price` effective on that day and `cb_market_price` per 100 face. Codes are strings, dates use YYYY-MM-DD and prices are positive numbers. The stock close must exist on the same date. Choose the issue explicitly if more than one matches. A discount on a dated close establishes neither conversion rights nor borrow availability.
+
 ### Inspect a TXO expiry
 
 Open the terminal and enter `DERIV`. The selector lists unexpired series by volume. In the demo, the most active contract on 2026-12-22 is `202612W4`, expiring on 2026-12-23. Click **Call peak** to jump to 42,900, **Near ATM** to go back to 38,700, then **CSV** to export all 169 strikes. The 77,220 open calls and 42,904 open puts imply a put/call ratio of 55.56%. The lowest aggregate intrinsic payout is at 38,000. Open interest alone cannot establish dealer positioning or forecast settlement.

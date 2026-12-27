@@ -58,6 +58,8 @@ With the full build, open [the dashboard in English](http://127.0.0.1:8501/?lang
 
 Open the [closing report for 2603](http://127.0.0.1:8501/decision?lang=en#2603) to see the seven ordinary shares with matching closing dates. Compare daily and weekly bars, inspect missing inputs, or take the report offline with **Export**. The demo keeps every name on watch. Select **Terminal** to carry the symbol into the workspace.
 
+In the terminal, enter [`2603 CB`](docs/OPERATIONS.md#compare-convertible-exposures) and choose **Try at par · 365d**. Change the holding from ten bonds to one to see how board lots affect residual exposure. The example uses a dated stock close and hypothetical bond terms.
+
 `quantos demo` builds a private workspace and starts a separate NT$10 million paper account. Press Ctrl+C to end the session. A normal shutdown discards its orders. Use `quantos serve` for your own workspace. See [Docker, optional caching and data paths](docs/OPERATIONS.md) for details.
 
 ## Read the results

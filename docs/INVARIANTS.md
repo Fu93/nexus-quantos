@@ -269,3 +269,9 @@ The sector view still covers 1,940 of 1,990 classified members in 34 industries.
 - [Replay](../tests/test_scheduled_paper_ledger.py) uses explicit opening cash and actual fills. A reservation has no market value until it fills. Do not infer fills or quantities. Apply partial and same-day exits before marking the remaining position. Require the exact symbol and close on each held session. Roll back the replay on inconsistent fills or unavailable marks, with no changes to the underlying orders.
 
 - The scheduled dashboard consumes the child's matching scan receipt. It can reserve an approved next-session opening scenario only before the open. Validate costs on the actual quantity. Fill only inside the approved price interval and use the same fixed stop and final target. Disclose staged alternatives separately. Withdraw pending orders superseded by a completed same-session scan. See [scan-to-paper replay](../tests/test_scan_paper_orders.py).
+
+### Convertible observations and scenarios
+
+- Match an explicit issue to its underlying and same-day stock close. Unknown issuance, missing quotes, missing puts and unknown credit ratings stay unknown. Never infer a callable event from a 130% price ratio, or a hedge from aggregate lending activity.
+- Value a European call plus discounted zero-coupon principal per 100 face. For 100,000 face per bond, exposure is the unrounded call delta times face divided by the conversion price times quantity. Floor the aggregate exposure to 1,000-share lots before calculating coverage and residual risk. Full bond theta includes accretion of principal, on ACT/365.
+- Revalue constant-time shocks and subtract a round-trip cost budget based on model marks. Include the stock sell tax and separate fees, plus 3% annual borrow for the lesser of 30 days and the term. The costs are hypothetical. The model ignores issuer calls, puts, coupons, conversion windows, default and liquidity.
