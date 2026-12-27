@@ -97,6 +97,36 @@ def _write_tables(out, review, report):
     ), ({**r, **point} for r, point in zip(review["sessions"], report["risk"]["timeline"], strict=True)))
 
 
+def _verify_record_replay(root, equity, exits, report):
+    """Rebuild the entry cohort from bare T+1 records. Do not feed it the signal dates."""
+    from collections import Counter
+    import pandas as pd
+    from core.db_helper import db_session
+    from taiwan_strategy.backtest.bridge import run_v5_backtest_from_records
+    from taiwan_strategy.backtest.engine import BacktestConfig
+
+    with db_session(str(root / "strategy.db"), readonly=True) as db:
+        records = pd.read_sql_query("SELECT * FROM trade_records", db)
+    prices = {code: pd.read_csv(root / "price_cache" / f"{code}.csv")
+              for code in set(records.stock_id) if code.isascii() and code.isalnum()}
+    cfg = BacktestConfig(report["start_date"], report["end_date"], initial_capital=report["initial_capital_twd"])
+    replay = run_v5_backtest_from_records(records, config=cfg, price_data=prices)
+    if (len(replay.decisions) != report["total_settled_trades"] or replay.open_positions
+            or replay.metrics["statistical_gate"]["gate_passed"]):
+        raise ValueError("A selected cohort must reconcile to positions and cannot validate the strategy")
+    expected = Counter((r["stock_id"], r["signal_date"], r["entry_date"], r["exit_date"], r["quantity"],
+                        r["entry_price"], r["exit_price"], r["costs"], r["pnl_net"]) for r in exits)
+    actual = Counter((t.stock_id, t.signal_date, t.entry_date, t.exit_date, t.shares,
+                      t.entry_price, t.exit_price, t.costs, t.pnl_net) for t in replay.trades)
+    if actual != expected:
+        raise ValueError("Replaying the recorded entries changed the priced exits")
+    fields = ("date", "cash", "market_value", "total_equity", "open_positions")
+    for recorded, rebuilt in zip(equity, replay.equity_curve.to_dict("records"), strict=True):
+        if any(recorded[k] != rebuilt[k] for k in fields):
+            raise ValueError(f"Record replay diverged on {recorded['date']}")
+    print(f"Reconciled {len(replay.decisions)} recorded entries, {len(exits)} exits and {len(equity)} daily balances.")
+
+
 def capture(root: Path, *, tables: Path | None = None) -> dict:
     import pandas as pd
     from api.services.equity_service import aligned_performance, historical_review
@@ -110,6 +140,7 @@ def capture(root: Path, *, tables: Path | None = None) -> dict:
                                "short_inventory_unavailable"} for d in orders):
         raise ValueError("Unexplained historical decision")
     if tables is not None:
+        _verify_record_replay(root, equity, exits, report)
         _write_tables(tables, review, report)
     benchmark = pd.read_csv(root / "price_cache/TAIEX.csv")
     performance = aligned_performance(benchmark, equity, exits, frozen=True)

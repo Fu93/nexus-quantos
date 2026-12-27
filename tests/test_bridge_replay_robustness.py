@@ -46,3 +46,106 @@ def test_all_pending_returns_empty_frame():
     df = pd.DataFrame([_row("A", 0, 0, 1, None)])
     out = trade_records_to_signals(df)
     assert out.empty
+
+
+def _quotes():
+    return pd.DataFrame([
+        {"date": date, "open": opening, "low": opening - 1, "high": opening + 1,
+         "close": close, "volume": 10000000}
+        for date, opening, close in [
+            ("2026-01-23", 100., 100.), ("2026-01-26", 103., 104.), ("2026-01-27", 108., 108.),
+        ]
+    ])
+
+
+def _fill(**changes):
+    return {**_row("2603", 0, 1, 0, 103.5), "date": "2026-01-26",
+            "industry": "航運業", "regime_at_entry": "caution", **changes}
+
+
+def test_partial_exits_are_one_prior_friday_decision_and_repricing_uses_no_future_fill():
+    from taiwan_strategy.backtest.bridge import run_v5_backtest_from_records
+    from taiwan_strategy.backtest.engine import BacktestConfig
+
+    records = pd.DataFrame([_fill(quantity=5, exit_price=106.), _fill(quantity=6, exit_price=99.)])
+    cfg = BacktestConfig("2026-01-23", "2026-01-27")
+    original = records.copy()
+    data = {"2603": _quotes()}
+    unpriced = trade_records_to_signals(records)
+    assert unpriced.signal_date.tolist() == ["2026-01-23"]
+    assert unpriced.entry_price.isna().all() and unpriced.stop_price.isna().all()
+    priced = trade_records_to_signals(records, price_data=data)
+    assert priced.entry_price.tolist() == [100.] and priced.stop_price.tolist() == [96.]
+    assert priced.recorded_entry_date.tolist() == ["2026-01-26"]
+    assert priced.equals(trade_records_to_signals(records.assign(
+        signal_date="2026-01-23", entry_price=107., exit_price=110., quantity=429), price_data=data))
+    result = run_v5_backtest_from_records(records, config=cfg, price_data=data)
+    decision, = result.decisions
+    assert decision["signal_date"] == "2026-01-23" and decision["entry_date"] == "2026-01-26"
+    assert decision["regime"] == "caution" and result.trades[0].entry_reference == 103.
+    assert result.metrics["replay_basis"] == "recorded_entries_only"
+    assert not result.metrics["statistical_gate"]["gate_passed"]
+    pd.testing.assert_frame_equal(records, original)
+    default = run_v5_backtest_from_records(records, price_data=data)
+    assert default.config.start_date == "2026-01-23" and default.config.end_date >= "2026-01-26"
+    assert default.decisions[0]["entry_date"] == "2026-01-26"
+
+
+def test_no_synthetic_confidence_industry_atr_or_percent_stop_in_ledger_replay():
+    import numpy as np
+    bad = [
+        {"entry_price": -1}, {"entry_price": True}, {"entry_price": np.inf}, {"entry_price": "NA"},
+        {"atr_at_entry": np.bool_(True)}, {"atr_at_entry": -3}, {"atr_at_entry": np.nan},
+        {"confidence_effective": 102.}, {"confidence_effective": False},
+        {"industry": None}, {"stop_multiplier": -1}, {"stop_multiplier": "bad"},
+        {"stop_multiplier": None}, {"stock_id": "   "}, {"date": "2026-01-25"},
+        {"date": "2026-02-31"}, {"signal_date": "2026-01-26"},
+        {"signal_date": "2026-01-22"}, {"date": pd.NaT},
+    ]
+    for update in bad:
+        assert trade_records_to_signals(pd.DataFrame([_fill(**update)], dtype=object)).empty, update
+    one = pd.DataFrame([_fill()])
+    for key in ("date", "entry_price", "stock_id", "industry", "atr_at_entry", "confidence_effective"):
+        assert trade_records_to_signals(one.drop(columns=key)).empty
+    signals = trade_records_to_signals(one.drop(columns="stop_multiplier"), price_data={"2603": _quotes()})
+    assert signals.stop_mult.tolist() == [2.] and signals.stop_price.tolist() == [96.]
+
+
+def test_conflicting_legs_cannot_be_resolved_by_input_order():
+    df = pd.DataFrame([_fill(), _fill(mid=-1), _fill(stock_id="2615")])
+    for source in (df, df.iloc[::-1]):
+        assert trade_records_to_signals(source).stock_id.tolist() == ["2615"]
+
+
+def test_missing_trade_date_quote_never_slips_one_day_forward():
+    from taiwan_strategy.backtest.bridge import run_v5_backtest_from_records
+    from taiwan_strategy.backtest.engine import BacktestConfig
+    records = pd.DataFrame([_fill()])
+    cfg = BacktestConfig("2026-01-23", "2026-01-27")
+    for omit in ["2026-01-23", "2026-01-26"]:
+        data = {"2603": _quotes().query("date != @omit")}
+        result = run_v5_backtest_from_records(records, config=cfg, price_data=data)
+        assert not result.trades
+        assert result.equity_curve.cash.eq(cfg.initial_capital).all()
+    missing = run_v5_backtest_from_records(records, fetch_prices=False)
+    assert missing.metrics["error"] == "No price data" and not missing.trades
+
+
+def test_only_the_recorded_session_regime_can_authorize_a_replay():
+    import pytest
+    from taiwan_strategy.backtest import bridge, engine
+    market = {"2603": _quotes(), "2615": _quotes()}
+    records = pd.DataFrame([_fill(exit_date="2026-01-27"), _fill(stock_id="2615", regime_at_entry="bull")])
+    for frame in (records, records.drop(columns="regime_at_entry")):
+        result = bridge.run_v5_backtest_from_records(frame, price_data=market)
+        assert not result.trades and len(result.decisions) == 2
+        assert result.config.end_date == "2026-01-27"
+        assert all(d["reason"] == "missing_or_conflicting_regime" for d in result.decisions)
+    one = trade_records_to_signals(records.head(1), price_data=market)
+    cfg = engine.BacktestConfig("2026-01-23", "2026-01-27")
+    standalone = engine.run_backtest(cfg, one, market)
+    assert standalone.trades[0].regime_at_entry == "caution"
+    assert standalone.metrics["statistical_gate"]["verdict"] == "GATE_SELECTED_ENTRY_COHORT"
+    cfg.entry_mode = "T_close"
+    with pytest.raises(ValueError, match="Recorded"):
+        engine.run_backtest(cfg, one, market)

@@ -777,6 +777,22 @@ class BacktestPrices(Mapping[str, pd.DataFrame]):
         return len(self.bars)
 
 
+MARKET_REGIMES = frozenset(("bull", "bear", "sideway", "caution"))
+
+
+def _decision_regime(day, rows, regimes):
+    """A supplied session state must be available and consistent across symbols."""
+    observations = [row["regime"] for row in rows if "regime" in row]
+    if regimes is not None:
+        observations.append(regimes.get(day))
+    if not observations:
+        # Preserve the unconditional research baseline for standalone rule tests.
+        return "bull"
+    if not all(isinstance(x, str) and x in MARKET_REGIMES for x in observations):
+        return None
+    return observations[0] if len(set(observations)) == 1 else None
+
+
 def _invalid_entry(info: dict) -> Optional[str]:
     """Reject an unpriced or unmeasured proposal before it can reserve an order."""
     for field, reason in (("entry_price", "bad_signal_price"), ("atr", "bad_atr"),
@@ -826,6 +842,9 @@ def run_backtest(
         raise ValueError("Opening priority must be explicit")
     if config.target_gap_policy not in ("cap", "opening"):
         raise ValueError("Unknown target gap policy")
+    recorded = "recorded_entry_date" in signals_df
+    if recorded and config.entry_mode not in ("T1_open", "T1_open_slippage", "T1_pullback_limit"):
+        raise ValueError("Recorded T+1 orders cannot execute on the signal close")
     portfolio = Portfolio(config)
     trades: List[Trade] = []
     pending_entries: List[Dict] = []
@@ -865,6 +884,11 @@ def run_backtest(
                 next_row = series.rows.get(current_date)
                 if next_row is None or current_date <= pending["signal_date"]:
                     remaining_pending.append(pending)
+                    continue
+
+                if recorded and (not isinstance(pending.get("recorded_entry_date"), str)
+                                 or pending["recorded_entry_date"] != current_date):
+                    _record_rejection(pending, "missing_recorded_open")
                     continue
 
                 # ── T1 限價拉回撮合 (微觀結構排隊佇列與穿價撮合引擎) ──────────
@@ -965,7 +989,7 @@ def run_backtest(
             states = dict.fromkeys(periods, {"is_triggered": False})
 
         # 2. 處理當日訊號 → 進場或掛單
-        curr_regime = regime_at_date.get(current_date, "bull") if regime_at_date else "bull"
+        curr_regime = _decision_regime(current_date, daily_signals, regime_at_date)
         # Record the first binding gate and the actual state of both gates.
         # A pending order carries its own decision until a fill or rejection.
         for sig in daily_signals:
@@ -987,7 +1011,9 @@ def run_backtest(
                 "reason": "no_next_bar", "entry_date": None,
             }
             decisions.append(decision)
-            if sig_dir > 0 and decision["breaker_active"]:
+            if curr_regime is None:
+                decision["reason"] = "missing_or_conflicting_regime"
+            elif sig_dir > 0 and decision["breaker_active"]:
                 decision["reason"] = "circuit_breaker_long"
             elif curr_regime == "bear" and sig_dir > 0:
                 decision["reason"] = "bear_long"
@@ -1030,6 +1056,8 @@ def run_backtest(
             }
             if "stop_price" in sig:
                 entry_info["stop_price"] = float(sig["stop_price"])
+            if "recorded_entry_date" in sig:
+                entry_info["recorded_entry_date"] = sig["recorded_entry_date"]
 
             if config.entry_mode == "T_close":
                 # 2026-09-30: 明確警告 unfillable fill。
@@ -1219,6 +1247,14 @@ def run_backtest(
     if unsettled:
         base_metrics["statistical_gate"] = {
             "gate_passed": False, "verdict": "GATE_UNSETTLED_POSITIONS", "wfe_evaluated": False,
+        }
+
+    if recorded:
+        # The ledger cannot supply candidates that were rejected or never filled.
+        base_metrics["replay_basis"] = "recorded_entries_only"
+        base_metrics["statistical_gate"] = {
+            "gate_passed": False, "institutional_grade": False, "wfe_evaluated": False,
+            "dsr_evaluated": False, "verdict": "GATE_SELECTED_ENTRY_COHORT",
         }
 
     logger.debug("掛單方向: %s | 進場拒絕: %s | 訊號跳過: %s", dict(_DBG_DIR), dict(_DBG_REJECT), dict(_DBG_SKIP))

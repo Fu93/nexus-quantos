@@ -1,15 +1,19 @@
 import pandas as pd
 import numpy as np
 from typing import Dict, List, Optional, Tuple
+from datetime import date
 from pathlib import Path
 import sys
 
 from core.logger import logger
-from taiwan_strategy.contracts import entry_intent
+from taiwan_strategy.contracts import entry_intent, finite_observation
 
 from .engine import (
     BacktestConfig,
+    BacktestPrices,
+    MARKET_REGIMES,
     BacktestResult,
+    _traded_bar,
     run_backtest,
     BUY_FEE,
     SELL_FEE,
@@ -19,13 +23,8 @@ from .engine import (
 
 def _as_positive_float(value) -> Optional[float]:
     """回傳有限正數，否則 None。ATR 必須可量測；缺值不得以現價百分比代打。"""
-    try:
-        f = float(value)
-    except (TypeError, ValueError):
-        return None
-    if not np.isfinite(f) or f <= 0:
-        return None
-    return f
+    observed = finite_observation(value)
+    return observed if observed is not None and observed > 0 else None
 
 
 def _backtest_stop_multiplier(period: str, regime: str, atr_percentile) -> float:
@@ -52,92 +51,95 @@ def _backtest_stop_multiplier(period: str, regime: str, atr_percentile) -> float
     return round(stop + vol_offset, 2)
 
 
-def trade_records_to_signals(trades_df: pd.DataFrame) -> pd.DataFrame:
-    if trades_df.empty:
-        return pd.DataFrame(columns=[
-            "stock_id", "signal_date", "period", "direction",
-            "entry_price", "stop_price", "atr", "confidence", "industry",
-        ])
+_RECORD_FIELDS = (
+    "stock_id", "signal_date", "period", "direction", "entry_price", "stop_price",
+    "atr", "stop_mult", "confidence", "confidence_effective", "industry",
+    "recorded_entry_date", "regime",
+)
 
-    df = trades_df.copy()
 
-    # SQLite NULL becomes NaN when pandas reads a numeric column.
-    votes = df.reindex(columns=["long", "mid", "short"]).astype(object)
+def _session(value) -> Optional[date]:
+    if isinstance(value, pd.Timestamp) and pd.notna(value) and value == value.normalize():
+        return value.date()
+    if type(value) is date:
+        return value
+    if isinstance(value, str):
+        try:
+            day = date.fromisoformat(value)
+        except ValueError:
+            return None
+        if day.isoformat() == value:
+            return day
+    return None
+
+
+def _price_records(signals: pd.DataFrame, book: BacktestPrices) -> pd.DataFrame:
+    """Join only the decision close. T+1 fills and exit prices are not features."""
+    records = []
+    for row in signals.to_dict("records"):
+        series = book.bars.get(row["stock_id"])
+        bar = series.rows.get(row["signal_date"]) if series is not None else None
+        if _traded_bar(bar):
+            close = float(bar["close"])
+            row["entry_price"] = close
+            row["stop_price"] = close - row["direction"] * row["stop_mult"] * row["atr"]
+        records.append(row)
+    return pd.DataFrame.from_records(records, columns=_RECORD_FIELDS)
+
+
+def trade_records_to_signals(trades_df: pd.DataFrame, *, price_data=None) -> pd.DataFrame:
+    """Group exits into the original T+1 proposals under the paper ledger contract.
+
+    `date` is the scheduled entry day. For older records without a signal date
+    use the preceding exchange session. Without the decision bars, the reference
+    and stop remain unknown. A recorded fill only establishes cohort membership.
+    """
+    from core.trading_calendar import is_trading_day, previous_trading_day
+
+    proposals = {}
+    ambiguous = set()
+    # A NULL direction in SQLite becomes NaN in a numeric pandas column.
+    votes = trades_df.reindex(columns=["long", "mid", "short"]).astype(object)
     votes = votes.where(votes.notna(), None)
-    intents = [entry_intent(v) for v in votes.to_dict("records")]
-    df["period"] = [v[0] if v else None for v in intents]
-    df["direction"] = [v[1] if v else 0 for v in intents]
-    df["signal_date"] = df["date"]
+    for record, vote in zip(trades_df.to_dict("records"), votes.to_dict("records"), strict=True):
+        sid, industry = record.get("stock_id"), record.get("industry")
+        day = _session(record.get("date"))
+        if (not isinstance(sid, str) or not sid.isascii() or not sid.isalnum()
+                or not isinstance(industry, str) or not industry.strip()
+                or day is None or day.year < 1900 or not is_trading_day(day)
+                or _as_positive_float(record.get("entry_price")) is None):
+            continue
+        signal_day = previous_trading_day(day)
+        if "signal_date" in record and _session(record["signal_date"]) != signal_day:
+            continue
 
-    # 2026-10-10 (bugfix): 尚未進場的單（entry_price NULL）在 astype(float)
-    # 直接炸。沒進場就沒有可 replay 的成交，整筆跳過。
-    if "entry_price" in df.columns:
-        df = df[df["entry_price"].notna()].copy()
-        if df.empty:
-            return pd.DataFrame(columns=[
-                "stock_id", "signal_date", "period", "direction",
-                "entry_price", "stop_price", "atr", "stop_mult", "confidence", "industry",
-            ])
+        intent = entry_intent(vote)
+        atr = _as_positive_float(record.get("atr_at_entry"))
+        mult = _as_positive_float(record.get("stop_multiplier", 2.0))
+        raw = _as_positive_float(record.get("confidence", record.get("confidence_effective")))
+        effective = _as_positive_float(record.get("confidence_effective", raw))
+        if (not intent or atr is None or mult is None or not np.isfinite(mult * atr)
+                or raw is None or raw > 100 or effective is None or effective > 100):
+            continue
+        period, direction = intent
+        regime = record.get("regime_at_entry")
+        row = {
+            "stock_id": sid, "signal_date": signal_day.isoformat(), "recorded_entry_date": day.isoformat(),
+            "period": period, "direction": direction, "entry_price": None, "stop_price": None,
+            "atr": atr, "stop_mult": mult, "confidence": raw, "confidence_effective": effective,
+            "industry": industry.strip(), "regime": regime if isinstance(regime, str) and regime in MARKET_REGIMES else None,
+        }
+        key = (sid, signal_day)
+        if key in proposals and proposals[key] != row:
+            ambiguous.add(key)
+        proposals[key] = row
 
-    # 2026-10-25 (P0-4): ATR 是停損與 trailing ATR 的唯一波動度來源。
-    #   舊碼 atr_at_entry=NaN → stop = entry - mult*0 = entry（零風險距離），
-    #   atr 再以 entry_price*0.03 代打；atr 欄整欄缺席時更以固定 5% 造停損，
-    #   且連帶忽略已提供的 stop_multiplier。現在兩個事實分開判斷：
-    #   - stop_multiplier：有欄就逐列讀，缺值用政策預設 2.0（不是波動度）；
-    #   - atr_at_entry：必須是有限正值，缺值/NaN/inf/<=0 的列直接跳過，
-    #     與 generate_backtest_signals 的 ATR 缺失口徑一致，不產生任何代打停損。
-    has_multiplier = "stop_multiplier" in df.columns
-    has_atr = "atr_at_entry" in df.columns
-
-    df["stop_mult"] = (
-        pd.to_numeric(df["stop_multiplier"], errors="coerce").fillna(2.0)
-        if has_multiplier else 2.0
-    )
-
-    atr_values = (
-        pd.to_numeric(df["atr_at_entry"], errors="coerce")
-        if has_atr else pd.Series(np.nan, index=df.index)
-    )
-    atr_valid = atr_values.map(lambda v: _as_positive_float(v) is not None)
-    if not atr_valid.all():
-        skipped_no_atr = int((~atr_valid).sum())
-        logger.warning(
-            f"[bridge] {skipped_no_atr} 筆交易紀錄缺可量測 ATR，已跳過（不以百分比代打停損）"
-        )
-        df = df[atr_valid].copy()
-        atr_values = atr_values[atr_valid]
-        if df.empty:
-            return pd.DataFrame(columns=[
-                "stock_id", "signal_date", "period", "direction",
-                "entry_price", "stop_price", "atr", "stop_mult", "confidence", "industry",
-            ])
-
-    if has_multiplier and has_atr:
-        df["stop_price"] = df["entry_price"] - df["direction"] * df["stop_mult"] * atr_values
-        df["atr"] = atr_values
-    else:
-        # atr 欄存在但 stop_multiplier 缺欄：數值路徑與修復前完全相同（5% 停損 +
-        # 實測 atr_at_entry），只有 ATR 缺值的列已被上述閘門移除。
-        df["stop_price"] = df["entry_price"] * (1 - df["direction"] * 0.05)
-        df["atr"] = atr_values
-
-    df["confidence"] = df.get("confidence_effective", df.get("confidence", 70))
-    df["industry"] = df.get("industry", "")
-
-    df = df[df["direction"] != 0].reset_index(drop=True)
-
-    result = df[[
-        "stock_id", "signal_date", "period", "direction",
-        "entry_price", "stop_price", "atr", "stop_mult", "confidence", "industry",
-    ]].copy()
-
-    result["entry_price"] = result["entry_price"].astype(float)
-    result["stop_price"] = result["stop_price"].astype(float)
-    result["atr"] = result["atr"].astype(float)
-    result["stop_mult"] = result["stop_mult"].astype(float)
-    result["confidence"] = result["confidence"].astype(float)
-
-    return result
+    rows = [row for key, row in proposals.items() if key not in ambiguous]
+    signals = pd.DataFrame.from_records(rows, columns=_RECORD_FIELDS)
+    if price_data is None or signals.empty:
+        return signals
+    book = price_data if isinstance(price_data, BacktestPrices) else BacktestPrices(price_data)
+    return _price_records(signals, book)
 
 
 def fetch_price_data(stock_ids: List[str], offline: bool = True) -> Dict[str, pd.DataFrame]:
@@ -170,37 +172,29 @@ def run_v5_backtest_from_records(
     fetch_prices: bool = True,
     price_data: Optional[Dict[str, pd.DataFrame]] = None,
 ) -> BacktestResult:
-    signals_df = trade_records_to_signals(trades_df)
-    if signals_df.empty:
-        return BacktestResult(
-            config=config or BacktestConfig(start_date="", end_date=""),
-            equity_curve=pd.DataFrame(),
-            trades=[],
-            metrics={"total_trades": 0},
-            open_positions=0,
-        )
-
+    """Reprice only previously filled proposals, not the original selection process."""
+    signals = trade_records_to_signals(trades_df)
     if config is None:
-        dates = signals_df["signal_date"].dropna()
-        config = BacktestConfig(
-            start_date=dates.min() if len(dates) > 0 else "2020-01-01",
-            end_date=dates.max() if len(dates) > 0 else "2025-12-31",
-        )
+        # Keep the last recorded holding period in scope. Exit details are
+        # never passed through to the engine as decision or pricing inputs.
+        end = signals["recorded_entry_date"].max() if len(signals) else ""
+        if end and "exit_date" in trades_df:
+            keys = set(zip(signals.stock_id, signals.recorded_entry_date))
+            for sid, opened, closed in trades_df[["stock_id", "date", "exit_date"]].itertuples(index=False, name=None):
+                last, first = _session(closed), _session(opened)
+                if last and first and isinstance(sid, str) and (sid, first.isoformat()) in keys:
+                    end = max(end, last.isoformat())
+        config = BacktestConfig(start_date=signals["signal_date"].min() if len(signals) else "", end_date=end)
+    if price_data is None and fetch_prices and not signals.empty:
+        price_data = fetch_price_data(sorted(set(signals["stock_id"])))
+    book = price_data if isinstance(price_data, BacktestPrices) else BacktestPrices(price_data or {})
+    priced = _price_records(signals, book)
 
-    if price_data is None and fetch_prices:
-        stock_ids = signals_df["stock_id"].unique().tolist()
-        price_data = fetch_price_data(stock_ids)
-
-    if not price_data:
-        return BacktestResult(
-            config=config,
-            equity_curve=pd.DataFrame(),
-            trades=[],
-            metrics={"total_trades": 0, "error": "No price data"},
-            open_positions=0,
-        )
-
-    return run_backtest(config, signals_df, price_data)
+    result = run_backtest(config, priced, book)
+    result.metrics.update(ledger_rows=len(trades_df), recorded_proposals=len(signals))
+    if not signals.empty and not book:
+        result.metrics["error"] = "No price data"
+    return result
 
 
 def prepare_factor_timelines(stock_ids: List[str], start_date: Optional[str] = None) -> Dict[str, Dict]:
