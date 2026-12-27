@@ -175,3 +175,28 @@ def test_daily_closes_preserve_precision_and_patterns_use_real_dates(monkeypatch
     assert not read("2603")
     bars.latest_date, bars.latest_close = dates[-1], 12.48
     assert not read("2603")
+
+
+@pytest.mark.parametrize("length,window", [(20, 20), (58, 58), (60, 20), (180, 90)])
+def test_overlays_use_only_completed_lookbacks_and_keep_pre_window_warmup(length, window):
+    from core.chart_data_service import ChartDataService
+    from scripts.seed_demo_snapshot import SRC_SNAP_DIR
+
+    frame = pd.read_csv(SRC_SNAP_DIR / "price_cache/2603.csv")
+    frame = frame[frame.volume > 0].tail(length)
+    kline = SimpleNamespace(name="Evergreen", board=".TW", **{col + "s": frame[col].tolist() for col in frame})
+    daily = ChartDataService.from_kline("2603", kline, days=window)["daily"]
+    assert len(daily["candles"]) == window
+    for days in (5, 20, 60, 120):
+        expected = frame.close.rolling(days).mean().tail(window).dropna()
+        series = daily[f"ma{days}"]
+        assert [v["time"] for v in series] == list(frame.loc[expected.index, "date"])
+        assert [v["value"] for v in series] == pytest.approx(expected.tolist(), abs=0.005001)
+    expected_mean = frame.close.rolling(20).mean()
+    std = frame.close.rolling(20).std(ddof=0)
+    bands = daily["bollinger"]
+    assert len(bands) == min(window, length - 19)
+    for k, scale in [("upper", 2), ("lower", -2)]:
+        expected = (expected_mean + scale * std).tail(window).dropna()
+        assert [v["time"] for v in bands] == list(frame.loc[expected.index, "date"])
+        assert [v[k] for v in bands] == pytest.approx(expected.tolist(), abs=0.005001)

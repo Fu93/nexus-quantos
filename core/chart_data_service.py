@@ -31,7 +31,7 @@ from core.anchored_vwap_engine import (
     calc_anchored_volume_profile,
 )
 import structure_filter as sf
-from core.indicators import macd_series, rsi_series
+from core.indicators import bollinger_series, macd_series, rsi_series, sma_series
 from core.chart_observations import close_location_volume, research_levels, traded_bars, weekly_bars
 from core.unified_engine import UnifiedAssetEngine
 from trailing_stop import chandelier
@@ -102,19 +102,12 @@ class ChartDataService:
         latest_date = dates[-1]
 
         # 2. 技術指標序列計算 (預熱無缺漏)
-        ma20 = []
-        ma60 = []
-        ma120 = []
-        vol_ma20 = []
-        for i in range(n):
-            m20 = sum(closes[max(0, i - 19):i + 1]) / min(20, i + 1) if i >= 19 else None
-            m60 = sum(closes[max(0, i - 59):i + 1]) / min(60, i + 1) if i >= 59 else None
-            m120 = sum(closes[max(0, i - 119):i + 1]) / min(120, i + 1) if i >= 119 else None
-            vm20 = sum(volumes[max(0, i - 19):i + 1]) / min(20, i + 1) if i >= 19 else None
-            ma20.append(round(m20, 2) if m20 is not None else None)
-            ma60.append(round(m60, 2) if m60 is not None else None)
-            ma120.append(round(m120, 2) if m120 is not None else None)
-            vol_ma20.append(round(vm20, 1) if vm20 is not None else None)
+        # Warm up on the same history as RSI, before cutting the visible range.
+        ma5 = sma_series(closes, 5)
+        ma20, upper, lower = bollinger_series(closes, p=20, m=2.0)
+        ma60 = sma_series(closes, 60)
+        ma120 = sma_series(closes, 120)
+        vol_ma20 = sma_series(volumes, 20) if not index else []
 
         # 吊燈停損線 (Chandelier Stop)
         try:
@@ -132,11 +125,13 @@ class ChartDataService:
         dif, dea, macd_hist = macd_series(closes)
         rsi14 = rsi_series(closes)
 
+        def series(values, precision=2):
+            return [
+                {"time": dates[i], "value": round(values[i], precision)}
+                for i in range(start_cut, len(values)) if values[i] is not None
+            ]
+
         daily_candles = []
-        daily_ma20 = []
-        daily_ma60 = []
-        daily_ma120 = []
-        daily_vol_ma20 = []
         daily_chandelier = []
         daily_cvd = []
         macd_hist_records = []
@@ -154,14 +149,6 @@ class ChartDataService:
                 "close": closes[i],
                 "volume": None if index else int(volumes[i])
             })
-            if ma20[i] is not None:
-                daily_ma20.append({"time": d_str, "value": ma20[i]})
-            if ma60[i] is not None:
-                daily_ma60.append({"time": d_str, "value": ma60[i]})
-            if ma120[i] is not None:
-                daily_ma120.append({"time": d_str, "value": ma120[i]})
-            if not index and vol_ma20[i] is not None:
-                daily_vol_ma20.append({"time": d_str, "value": vol_ma20[i]})
             if chandelier_series[i] is not None:
                 daily_chandelier.append({"time": d_str, "value": chandelier_series[i]})
             if not index:
@@ -277,10 +264,15 @@ class ChartDataService:
             "data_date": latest_date,
             "daily": {
                 "candles": daily_candles,
-                "ma20": daily_ma20,
-                "ma60": daily_ma60,
-                "ma120": daily_ma120,
-                "vol_ma20": daily_vol_ma20,
+                "ma5": series(ma5),
+                "ma20": series(ma20),
+                "ma60": series(ma60),
+                "ma120": series(ma120),
+                "vol_ma20": series(vol_ma20, 1),
+                "bollinger": [
+                    {"time": dates[i], "upper": round(upper[i], 2), "lower": round(lower[i], 2)}
+                    for i in range(start_cut, n) if upper[i] is not None and lower[i] is not None
+                ],
                 "chandelier": daily_chandelier,
                 "cvd": daily_cvd,
                 "cvd_basis": None if index else "close_location_volume_proxy",

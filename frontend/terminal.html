@@ -900,6 +900,7 @@
       position: relative;
     }
     #tile1[data-candles] #quantChartCanvas { display: block; position: absolute; inset: 0; }
+    #chartOverlays button:disabled { color:#8495ad !important; border-color:#263849 !important; background:none !important; cursor:help; }
     #chartReports { display:none; }
     #tile1[data-candles][data-reports] :is(#quantChartCanvas,#chartOverlays,#avwapControls) { display:none !important; }
     #tile1[data-candles][data-reports] #chartReports {
@@ -1985,11 +1986,11 @@
           </div>
           <!-- Technical Indicators Overlay Buttons -->
           <div id="chartOverlays" style="display:flex; gap:3px; align-items:center;">
-            <button class="btn-tab active" id="btnTaMa5" onclick="toggleTaOverlay('MA5')" style="font-size:9px; padding:1px 4px; border-color:#38bdf8; color:#38bdf8;">MA5</button>
-            <button class="btn-tab active" id="btnTaMa20" onclick="toggleTaOverlay('MA20')" style="font-size:9px; padding:1px 4px; border-color:var(--amber-terminal); color:var(--amber-terminal);">MA20</button>
-            <button class="btn-tab active" id="btnTaMa60" onclick="toggleTaOverlay('MA60')" style="font-size:9px; padding:1px 4px; border-color:#ec4899; color:#ec4899;">MA60</button>
-            <button class="btn-tab" id="btnTaBoll" onclick="toggleTaOverlay('BOLL')" style="font-size:9px; padding:1px 4px;">BOLL</button>
-            <button class="btn-tab" id="btnTaRsi" onclick="toggleTaOverlay('RSI')" style="font-size:9px; padding:1px 4px;">RSI</button>
+            <button class="btn-tab" disabled aria-pressed="false" id="btnTaMa5" onclick="toggleTaOverlay('MA5')" style="font-size:9px; padding:1px 4px; border-color:#38bdf8; color:#38bdf8;">MA5</button>
+            <button class="btn-tab" disabled aria-pressed="false" id="btnTaMa20" onclick="toggleTaOverlay('MA20')" style="font-size:9px; padding:1px 4px; border-color:var(--amber-terminal); color:var(--amber-terminal);">MA20</button>
+            <button class="btn-tab" disabled aria-pressed="false" id="btnTaMa60" onclick="toggleTaOverlay('MA60')" style="font-size:9px; padding:1px 4px; border-color:#ec4899; color:#ec4899;">MA60</button>
+            <button class="btn-tab" disabled aria-pressed="false" id="btnTaBoll" onclick="toggleTaOverlay('BOLL')" style="font-size:9px; padding:1px 4px;">BOLL</button>
+            <button class="btn-tab" disabled aria-pressed="false" id="btnTaRsi" onclick="toggleTaOverlay('RSI')" style="font-size:9px; padding:1px 4px;">RSI</button>
           </div>
           <!-- Floating Crosshair HUD -->
           <div id="chartHudInfo" style="font-size:10px; color:#cbd5e1; margin-left:6px; font-family:Consolas, monospace; white-space:nowrap; overflow:hidden;"></div>
@@ -4541,6 +4542,10 @@
           hud.append("(" + (isUp ? "+" : "") + chg + ") ");
           if (currentChartData.volume_unit === "shares" && Number.isFinite(c.volume)) {
             field(ticketText("股數", "Shares"), c.volume.toLocaleString(), "var(--cyan-terminal)");
+          }
+          for (const [id, {values, color}] of Object.entries(priceOverlays)) {
+            const pt = activeTaOverlays.has(id) && values.get(c.time);
+            if (pt) field(id, id === "BOLL" ? `${pt.lower.toFixed(2)} – ${pt.upper.toFixed(2)}` : pt.value.toFixed(2), color);
           }
           if (activeTaOverlays.has("RSI") && chartRsi.has(c.time)) {
             field("RSI 14", chartRsi.get(c.time).toFixed(1), "#c084fc");
@@ -8206,6 +8211,7 @@
       resetAnchor();
       currentChartData = null;
       chartRsi.clear();
+      setOverlays(null);
       const isIndex = currentInstrumentKind === "INDEX" || /^(?:\^?TWII|TAIEX)$/.test(sym);
       const orderInput = document.getElementById("orderCode");
       if (orderInput.value === sym) resetTicketQuote(isIndex);
@@ -8240,9 +8246,18 @@
               (isIndex ? bar.volume !== null : !Number.isFinite(bar.volume) || bar.volume <= 0))) {
           throw new Error("CHART_QUOTE_MISMATCH");
         }
-        for (const point of json.daily.rsi || []) {
-          if (Number.isFinite(point.value) && point.value >= 0 && point.value <= 100) chartRsi.set(point.time, point.value);
+        const times = new Set(candles.map(bar => bar.time));
+        let previous = "";
+        for (const point of Array.isArray(json.daily.rsi) ? json.daily.rsi : []) {
+          if (!times.has(point?.time) || point.time <= previous ||
+              !Number.isFinite(point.value) || point.value < 0 || point.value > 100) {
+            chartRsi.clear();
+            break;
+          }
+          chartRsi.set(point.time, point.value);
+          previous = point.time;
         }
+        setOverlays(json.daily);
         currentChartData = json;
         if (candles.length > 0) {
           const lastCandle = candles[candles.length - 1];
@@ -8295,20 +8310,64 @@
       });
     }
 
-    // Technical Indicator Overlays State & Toggles
-    const activeTaOverlays = new Set(["MA5", "MA20", "MA60"]);
-
+    // Keep user choices across tickers. Draw only values returned for this
+    // window, including the pre-window history used to warm up each indicator.
+    const selectedOverlays = new Set(["MA5", "MA20", "MA60"]);
+    const activeTaOverlays = new Set();
+    const priceOverlays = {
+      MA5:  { key: "ma5", color: "#38bdf8" },
+      MA20: { key: "ma20", color: "#ffb000" },
+      MA60: { key: "ma60", color: "#ec4899" },
+      BOLL: { key: "bollinger", color: "#81c9ef" }
+    };
+    function overlayButton(id) {
+      return document.getElementById("btnTa" + id[0] + id.slice(1).toLowerCase());
+    }
+    function setOverlays(daily) {
+      const times = new Set((daily?.candles || []).map(bar => bar.time));
+      for (const [id, config] of Object.entries(priceOverlays)) {
+        const map = new Map();
+        let previous = "";
+        const points = daily?.[config.key];
+        if (Array.isArray(points)) {
+          for (const pt of points) {
+            const valid = id === "BOLL" ? Number.isFinite(pt?.upper) && Number.isFinite(pt?.lower)
+              && pt.lower <= pt.upper : Number.isFinite(pt?.value) && pt.value > 0;
+            if (!valid || !times.has(pt.time) || pt.time <= previous) {
+              map.clear();
+              break;
+            }
+            previous = pt.time;
+            map.set(pt.time, pt);
+          }
+        }
+        config.values = map;
+      }
+      refreshOverlayButtons();
+    }
+    function refreshOverlayButtons() {
+      activeTaOverlays.clear();
+      for (const id of [...Object.keys(priceOverlays), "RSI"]) {
+        const btn = overlayButton(id);
+        const ready = (id === "RSI" ? chartRsi : priceOverlays[id].values).size > 0;
+        const enabled = ready && selectedOverlays.has(id);
+        if (enabled) activeTaOverlays.add(id);
+        btn.disabled = !ready;
+        btn.setAttribute("aria-pressed", String(enabled));
+        btn.classList.toggle("active", enabled);
+        btn.title = ready
+          ? (id === "BOLL" ? ticketText("20 日均線 ± 2 個母體標準差", "20-session SMA ± 2 population standard deviations") : id)
+          : ticketText(`${id} 日線不足或指標缺失`, `${id} is unavailable for this history`);
+        btn.setAttribute("aria-label", btn.title);
+      }
+    }
     function toggleTaOverlay(indicator) {
-      if (activeTaOverlays.has(indicator)) {
-        activeTaOverlays.delete(indicator);
-      } else {
-        activeTaOverlays.add(indicator);
-      }
-      const btn = document.getElementById(`btnTa${indicator.charAt(0) + indicator.slice(1).toLowerCase()}`);
-      if (btn) btn.classList.toggle("active", activeTaOverlays.has(indicator));
-      if (currentChartData && currentChartData.daily && currentChartData.daily.candles) {
-        renderCanvasChart(currentChartData.daily.candles, currentChartData.anchors || {});
-      }
+      if (overlayButton(indicator)?.disabled !== false || !currentChartData) return;
+      if (selectedOverlays.has(indicator)) selectedOverlays.delete(indicator);
+      else selectedOverlays.add(indicator);
+      refreshOverlayButtons();
+      document.getElementById("chartHudInfo").replaceChildren();
+      renderCanvasChart(currentChartData.daily.candles, currentChartData.anchors || []);
     }
 
     function renderCanvasChart(candles, anchors) {
@@ -8356,8 +8415,23 @@
           maxP = Math.max(maxP, point.vwap);
         }
       }
-      minP *= 0.985;
-      maxP *= 1.015;
+      const lines = [];
+      for (const [id, {values, color}] of Object.entries(priceOverlays)) {
+        if (!activeTaOverlays.has(id)) continue;
+        for (const key of id === "BOLL" ? ["lower", "upper"] : ["value"]) {
+          const prices = candles.map(c => values.get(c.time)?.[key]);
+          for (const v of prices) {
+            if (Number.isFinite(v)) {
+              minP = Math.min(minP, v);
+              maxP = Math.max(maxP, v);
+            }
+          }
+          lines.push({prices, color, id});
+        }
+      }
+      const padding = Math.max((maxP - minP) * 0.04, Math.abs(maxP) * 0.005, 0.01);
+      minP -= padding;
+      maxP += padding;
 
       const n = candles.length;
       const step = plotW / n;
@@ -8418,66 +8492,23 @@
         ctx.fillRect(x - candleW / 2, bodyY, candleW, bodyH);
       });
 
-      // 3. Draw Moving Averages (MA5, MA20, MA60) & Bollinger Bands
-      function calcMA(period) {
-        const ma = [];
-        for (let i = 0; i < n; i++) {
-          if (i < period - 1) {
-            ma.push(null);
-          } else {
-            let sum = 0;
-            for (let j = 0; j < period; j++) sum += candles[i - j].close;
-            ma.push(sum / period);
-          }
-        }
-        return ma;
-      }
-
-      function drawLineSeries(series, strokeColor, lineWidth = 1.2) {
-        ctx.strokeStyle = strokeColor;
-        ctx.lineWidth = lineWidth;
+      // A sequence with a single valid point is a dot. Never bridge missing dates.
+      for (const {prices, color, id} of lines) {
+        ctx.strokeStyle = color;
+        ctx.fillStyle = color;
+        ctx.globalAlpha = id === "BOLL" ? 0.7 : 1;
+        ctx.lineWidth = id === "MA20" ? 1.4 : 1.2;
         ctx.beginPath();
-        let started = false;
-        series.forEach((val, i) => {
-          if (val === null || val === undefined) return;
-          const x = i * step + step / 2;
-          const y = mainHeight - ((val - minP) / (maxP - minP)) * mainHeight;
-          if (!started) {
-            ctx.moveTo(x, y);
-            started = true;
-          } else {
-            ctx.lineTo(x, y);
-          }
+        prices.forEach((value, i) => {
+          if (!Number.isFinite(value)) return;
+          const x = (i + 0.5) * step;
+          const y = mainHeight - ((value - minP) / (maxP - minP)) * mainHeight;
+          if (Number.isFinite(prices[i-1])) ctx.lineTo(x, y);
+          else if (Number.isFinite(prices[i+1])) ctx.moveTo(x, y);
+          else ctx.fillRect(x - 1.5, y - 1.5, 3, 3);
         });
         ctx.stroke();
-      }
-
-      const ma5 = calcMA(5);
-      const ma20 = calcMA(20);
-      const ma60 = calcMA(60);
-
-      if (activeTaOverlays.has("MA5")) drawLineSeries(ma5, "#38bdf8", 1.2);
-      if (activeTaOverlays.has("MA20")) drawLineSeries(ma20, "#ffb000", 1.4);
-      if (activeTaOverlays.has("MA60")) drawLineSeries(ma60, "#ec4899", 1.2);
-
-      // Bollinger Bands (20, 2-sigma)
-      if (activeTaOverlays.has("BOLL")) {
-        const upperBoll = [];
-        const lowerBoll = [];
-        for (let i = 0; i < n; i++) {
-          if (i < 19 || ma20[i] === null) {
-            upperBoll.push(null);
-            lowerBoll.push(null);
-          } else {
-            let variance = 0;
-            for (let j = 0; j < 20; j++) variance += Math.pow(candles[i - j].close - ma20[i], 2);
-            const std = Math.sqrt(variance / 20);
-            upperBoll.push(ma20[i] + 2.0 * std);
-            lowerBoll.push(ma20[i] - 2.0 * std);
-          }
-        }
-        drawLineSeries(upperBoll, "rgba(56, 189, 248, 0.6)", 1.0);
-        drawLineSeries(lowerBoll, "rgba(56, 189, 248, 0.6)", 1.0);
+        ctx.globalAlpha = 1;
       }
 
       // Match the chart API's Wilder series, including warm-up and any missing dates.

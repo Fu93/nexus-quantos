@@ -464,3 +464,40 @@ def test_empty_symbol_copy_and_reload_after_import(desk, lang, width):
     expect(desk.locator("#chartQuotePrice")).to_have_text("262.00")
     expect(desk.locator("#chartAsOf")).to_have_text("2026-12-21")
     expect(desk.locator("#orderPrice")).to_have_value("262")
+
+
+def test_chart_disables_empty_overlays_without_losing_user_choices(desk):
+    open_desk(desk)
+    ma60 = desk.locator("#btnTaMa60")
+    ma20 = desk.locator("#btnTaMa20")
+    bands = desk.locator("#btnTaBoll")
+    chart = desk.locator("#quantChartCanvas")
+    expect(ma60).to_have_attribute("aria-pressed", "true")
+    ma20.click()
+    bands.click()
+    payload = desk.request.get("/api/terminal/chart_data/2603?days=58&include_plan=false").json()
+    data = payload["daily"]
+    data["ma60"] = []
+    data["rsi"] = [{"time": "2099-11-01", "value": 80}]
+    desk.route("**/chart_data/2603*", lambda r: r.fulfill(json=payload))
+    cmd = desk.locator("#cmdInput")
+    cmd.fill("2603 GP")
+    cmd.press("Enter")
+    expect(desk.locator("#chartQuotePrice")).to_have_text("262.00")
+    expect(ma60).to_be_disabled()
+    expect(ma60).to_have_attribute("aria-pressed", "false")
+    expect(ma20).to_be_enabled()
+    expect(ma20).to_have_attribute("aria-pressed", "false")
+    expect(desk.locator("#btnTaRsi")).to_be_disabled()
+    expect(bands).to_have_attribute("aria-pressed", "true")
+    chart.hover(position={"x": chart.bounding_box()["width"] - 66, "y": 42})
+    hud = desk.locator("#chartHudInfo")
+    latest = data["bollinger"][-1]
+    expect(hud).to_contain_text(f"BOLL {latest['lower']:.2f} – {latest['upper']:.2f}")
+    expect(hud).to_contain_text(f"MA5 {data['ma5'][-1]['value']:.2f}")
+    expect(hud).not_to_contain_text("MA60")
+    cmd.fill("2330 GP")
+    cmd.press("Enter")
+    expect(ma60).to_be_enabled()
+    expect(ma60).to_have_attribute("aria-pressed", "true")
+    expect(ma20).to_have_attribute("aria-pressed", "false")
