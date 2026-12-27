@@ -1655,6 +1655,16 @@
     .guided-paper #panelEmsView .btn-action { min-height: 40px; }
     .guided-paper #panelEmsView .tag-foreign { max-width: 100%; }
     .guided-paper #orderBand { line-height: 1.5; }
+    #lossControl {
+      border-inline-start: 2px solid #ffb966;
+      background: #30261a;
+      color: #ffdaac;
+      line-height: 1.55;
+      white-space: normal;
+      font-size: 12px;
+      margin-block: 8px;
+      padding: 6px 10px;
+    }
     .guided-paper :is(button:disabled, input:read-only) { opacity: .7; cursor: default; }
     .guided-paper #orderPrice:read-only { color: #e0edff; }
     .guided-paper :focus-visible { outline: 2px solid #feb739; outline-offset: 3px; }
@@ -3315,6 +3325,7 @@
                 <span data-ticket-en="Taiwan equities  /  1,000 shares per lot">EMS  ·  台股委託  /  每張 1,000 股</span>
                 <div id="orderSource" class="ems-source" data-ticket-en="Waiting for quote">等候標的報價</div>
                 <div id="orderBand" class="ems-source" hidden></div>
+                <div id="lossControl" role="status" aria-live="polite" hidden></div>
               </div>
               <div class="form-row">
                 <span class="form-label" data-ticket-en="Symbol">股票代碼:</span>
@@ -4253,7 +4264,6 @@
         NAKED_SHORT_PROHIBITED: "You cannot sell more shares than you hold.",
         SIZE_LIMIT_EXCEEDED: "This exceeds the order size limit.",
         INSUFFICIENT_CASH: "Insufficient cash including fees.",
-        QUOTE_DATE_MISMATCH: "Quote changed. Reload the symbol.",
         DATA_UNAVAILABLE: "Two valid consecutive closing prices are required.",
         PAPER_RECEIPT_UNCONFIRMED: "Check the ledger before sending another order.",
         PAPER_REQUEST_CONFLICT: "This request ID already identifies a different order.",
@@ -4261,7 +4271,7 @@
         STALE_PAPER_QUOTE: "Update the latest settled session before placing a paper order.",
         QUOTE_PRICE_MISMATCH: "The closing price changed. Reload this security.",
         QUOTE_DATE_MISMATCH: "There is a newer session. Reload this security.",
-        CONSECUTIVE_LOSS_LOCKOUT: "Trading is paused after consecutive losses.",
+        CONSECUTIVE_LOSS_LOCKOUT: "New positions are paused. You can still reduce or close existing positions.",
         CIRCUIT_BREAKER: "The account drawdown limit is active.",
       };
       return messages[key] ? `${messages[key]} [${key}]` : String(reason);
@@ -10366,6 +10376,34 @@
       updateOrderValue();
     }
 
+    function paintLossControl() {
+      const state = emsAccount?.loss_control;
+      const locked = Boolean(state?.entry_locked_until) || state?.entry_size_multiplier === 0 ||
+        currentQuote.capacity?.limiting_gate === "REJECT_CONSECUTIVE_LOSS_LOCKOUT";
+      const note = document.getElementById("lossControl");
+      let message = "";
+      if (locked) {
+        const expiry = Date.parse(state?.entry_locked_until);
+        const time = Number.isFinite(expiry) ? new Intl.DateTimeFormat("sv-SE", {
+          timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit",
+          hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: "2-digit"
+        }).format(expiry) : "";
+        message = ticketText(
+          "連虧冷卻" + (time ? "至 " + time + "（台北時間）" : "中") + "。僅可減倉或平倉。",
+          "Entry cooldown" + (time ? " until " + time + " Taipei time" : "") + ". You can still reduce or close positions."
+        );
+      } else if (state?.entry_size_multiplier > 0 && state.entry_size_multiplier < 1) {
+        const percent = Math.round(state.entry_size_multiplier * 100);
+        message = ticketText(
+          "連虧 " + state.consecutive_losses + " 筆，新倉上限降至原來的 " + percent + "%。",
+          state.consecutive_losses + " consecutive losses. Entry limits are now " + percent + "% of normal."
+        );
+      }
+      if (note.textContent !== message) note.textContent = message;
+      note.hidden = !message;
+      return locked;
+    }
+
     function updateOrderValue() {
       executionEstimate?.sync();
       const rawPrice = Number(document.getElementById("orderPrice").value);
@@ -10386,11 +10424,12 @@
       const val = price * shares;
       const ready = canQuote && validSize && Number.isFinite(val) && val > 0 &&
         Number.isFinite(rawPrice) && rawPrice > 0 && (orderType !== "MKT" || rawPrice === cap.close);
+      const entryLocked = paintLossControl();
       document.querySelectorAll("#panelEmsView .btn-action").forEach(btn => {
-        btn.disabled = !ready || submittingTicket;
+        btn.disabled = !ready || submittingTicket || (entryLocked && btn.classList.contains("btn-buy"));
       });
       document.getElementById("orderBasis").textContent = direct ? ticketText("收盤金額", "At close") : ticketText("限價金額", "At limit");
-      document.getElementById("orderMax").disabled = !canQuote || !direct || !cap.max_buy_lots;
+      document.getElementById("orderMax").disabled = !canQuote || !direct || entryLocked || !cap.max_buy_lots;
       document.getElementById("orderSharesDisplay").textContent = validSize ? shares.toLocaleString() : "--";
       document.getElementById("orderTotalValue").textContent = ready ? `NT$ ${twd(val)}` : "--";
       updateOrderTickSizeUI();
@@ -10410,6 +10449,7 @@
       const quotePrice = snapToLegalTick(rawPrice);
       let issue = "";
       if (!ready) issue = ticketText("等待有效報價與帳戶", "Check price, size and account");
+      else if (entryLocked) issue = ticketText("連虧冷卻中", "Entry cooldown");
       else if (cap.band && (quotePrice < cap.band[0] || quotePrice > cap.band[1])) {
         issue = ticketText("超出漲跌停範圍", "Outside daily band");
       } else if (direct && quotePrice < cap.close) issue = ticketText("限價低於收盤價", "Below the close");
@@ -10434,7 +10474,7 @@
       const price = snapToLegalTick(rawPrice);
       document.getElementById("orderPrice").value = price;
       const lots = Number(document.getElementById("orderLots").value);
-      if (submittingTicket) return;
+      if (submittingTicket || (action === "BUY" && paintLossControl())) return;
       if (!emsAccount || emsAccount.simulation !== true || !currentQuote.symbol ||
           !currentQuote.capacity ||
           currentQuote.symbol !== code || !Number.isFinite(price) || price <= 0 ||
@@ -10582,12 +10622,16 @@
     }
 
     let accountRevision = 0;
+    let cooldownRefresh;
     async function refreshAccountSummary() {
       const revision = ++accountRevision;
       try {
         const data = await panelJson("/api/terminal/account");
         if (revision !== accountRevision) return;
         emsAccount = data;
+        clearTimeout(cooldownRefresh);
+        const wait = Date.parse(data.loss_control?.entry_locked_until) - Date.now();
+        if (wait > 0 && wait < 2147482000) cooldownRefresh = setTimeout(refreshAccountSummary, wait + 1000);
         if (receipts && !receipts.belongs(data.paper_session)) receipts.unavailable();
         const pendingQuote = refreshPaperCapacity();
         document.getElementById("orderPrice").readOnly = document.getElementById("orderTypeSelect").value === "MKT";

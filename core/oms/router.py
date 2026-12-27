@@ -23,6 +23,7 @@ from core.market_time import market_now_str
 logger = logging.getLogger(__name__)
 
 import core.oms.paper_ledger as paper_ledger
+from core.oms import settlements
 from core.oms.order import Order, OrderStatus, OrderAction, OrderPriceType, ExecutionAlgoType
 from core.oms.state_machine import OrderStateMachine
 from core.oms.risk_gate import PreTradeRiskGate, RiskGateResult
@@ -199,6 +200,7 @@ class PaperBrokerClient(BaseBrokerClient):
         # 訂單儲存: {order_id: Order}
         self.orders: Dict[str, Order] = {}
         self.paper_session = uuid.uuid4().hex
+        self._open_trades = {}
         self._ledger_source: Optional[tuple[Path, bytes]] = None
         self._ticket_receipts = {}
         self._request_keys = {}
@@ -220,6 +222,7 @@ class PaperBrokerClient(BaseBrokerClient):
             preview._lock = threading.RLock()
             preview.paper_session = uuid.uuid4().hex
             preview.positions = deepcopy(self.positions)
+            preview._open_trades = deepcopy(self._open_trades)
             preview.orders = deepcopy(self.orders)
             preview.risk_gate = deepcopy(self.risk_gate)
             preview._request_keys = {}
@@ -382,7 +385,15 @@ class PaperBrokerClient(BaseBrokerClient):
         target = Path(path).resolve()
         with self._lock:
             self._require_settled_unlocked()
+            streak_gate = self.risk_gate.streak_gate
+            if streak_gate is None:
+                raise ValueError("Cannot save a paper account without loss controls")
+            checkpoint = streak_gate.checkpoint()
+            copy(streak_gate).restore(checkpoint)
             state, content = paper_ledger.prepare(self.market_spec.code, {
+                # Imported balances may not contain their original opening fills.
+                "open_trades": {**dict.fromkeys(self.positions), **self._open_trades},
+                "loss_control": checkpoint,
                 "cash": self.cash,
                 "initial_equity": self.initial_equity,
                 "high_water_mark": self.high_water_mark,
@@ -409,6 +420,10 @@ class PaperBrokerClient(BaseBrokerClient):
             try:
                 state = paper_ledger.decode(content, self.market_spec.code)
                 self._check_valuation(state)
+                streak_gate = copy(self.risk_gate.streak_gate)
+                if streak_gate is None:
+                    raise ValueError("Missing loss control policy")
+                streak_gate.restore(state["loss_control"])
             except (ValueError, TypeError, OverflowError, RecursionError) as exc:
                 raise ValueError(f"paper ledger corrupt: {target.name}: {exc}") from exc
 
@@ -425,6 +440,8 @@ class PaperBrokerClient(BaseBrokerClient):
             self.realized_pnl_twd = state["realized_pnl_twd"]
             self.deficit_liability_twd = state["deficit_liability_twd"]
             self.positions = state["positions"]
+            self._open_trades = state["open_trades"]
+            self.risk_gate.streak_gate = streak_gate
             self._ledger_source = (target, content)
             self.paper_session = session
             self.orders.clear()
@@ -707,6 +724,12 @@ class PaperBrokerClient(BaseBrokerClient):
             self._credit_cash_unlocked(net_delta)
         self.realized_pnl_twd += net_pnl
         self.positions.pop(sym, None)
+        settlements.apply_fill(
+            self._open_trades, self.risk_gate.streak_gate, symbol=sym,
+            action=OrderAction.BUY_TO_COVER if side == "SHORT" else OrderAction.SELL,
+            remaining=0, notional=mark * point_val * contracts, fees=comm + tax,
+            reason="MARGIN_LIQUIDATION",
+        )
         if hasattr(self, "audit_journal"):
             self.audit_journal.append(
                 event_type="FORCED_LIQUIDATION",
@@ -1331,6 +1354,23 @@ class PaperBrokerClient(BaseBrokerClient):
             )
             return False
         order.stock_id = order.stock_id.replace(".TWO", "").replace(".TW", "").strip()
+        opening = order.stock_id not in self.positions
+        size_multiplier = 1.
+        gate = self.risk_gate.streak_gate
+        if gate is not None and order.action in (OrderAction.BUY, OrderAction.SHORT_SELL):
+            # A resting entry can outlive another position's losing close.
+            limit = gate.evaluate_streak_risk(order.stock_id, order.action)
+            if limit["blocked"]:
+                OrderStateMachine.transition(order, OrderStatus.REJECTED, reason=limit["reason"])
+                return False
+            size_multiplier = limit["size_multiplier"]
+            if size_multiplier < 1. and (
+                order.quantity > max(1, int(self.risk_gate.max_single_lots * size_multiplier)) * 1000
+                or self._order_exposure(order.stock_id, order.price, order.quantity) >
+                    self.risk_gate.max_notional_twd * size_multiplier
+            ):
+                OrderStateMachine.transition(order, OrderStatus.REJECTED, reason="LOSS_SIZE_LIMIT_AT_MATCH")
+                return False
         notional = order.price * order.quantity
         if self.market_spec.code != "TWSE":
             from core.market_spec import evaluate_cross_market_cost
@@ -1388,7 +1428,7 @@ class PaperBrokerClient(BaseBrokerClient):
                 return False
             pos = existing_pos or {"shares": 0, "avg_cost": 0.0}
             account_equity = self.get_circuit_breaker_status()["current_equity"]
-            max_position_value = max(0.0, account_equity * self.risk_gate.max_single_position_pct)
+            max_position_value = max(0.0, account_equity * self.risk_gate.max_single_position_pct * size_multiplier)
             current_value = self._calc_position_notional(order.stock_id, pos) if existing_pos else 0.0
             # 2026-10-17 修復(獨立探針 probe_oms): 單一標的 20% 曝險上限只約束現貨部位；
             #   期貨為保證金交易（1 口 TXF 名目即 400 萬，遠高於一般帳戶淨值 20%），
@@ -1488,7 +1528,7 @@ class PaperBrokerClient(BaseBrokerClient):
                 order_exposure = self._order_exposure(
                     order.stock_id, order.price, order.quantity
                 )
-                if current_short_notional + order_exposure > account_equity * self.risk_gate.max_single_position_pct:
+                if current_short_notional + order_exposure > account_equity * self.risk_gate.max_single_position_pct * size_multiplier:
                     OrderStateMachine.transition(
                         order,
                         OrderStatus.REJECTED,
@@ -1680,6 +1720,12 @@ class PaperBrokerClient(BaseBrokerClient):
             commission=comm,
             tax=tax
         )
+        settlements.apply_fill(
+            self._open_trades, gate, symbol=order.stock_id, action=order.action, new=opening,
+            remaining=self.positions.get(order.stock_id, {}).get("shares", 0),
+            notional=self._order_exposure(order.stock_id, order.price, order.quantity),
+            fees=comm + tax,
+        )
         return True
 
     def get_positions(self) -> Dict[str, Dict[str, Any]]:
@@ -1713,6 +1759,7 @@ class PaperBrokerClient(BaseBrokerClient):
                 "unrealized_pnl_twd": round(unrealized, 2),
                 "deficit_liability_twd": round(getattr(self, "deficit_liability_twd", 0.0), 2),
                 "circuit_breaker": cb,
+                "loss_control": self.risk_gate.streak_gate.status() if self.risk_gate.streak_gate else None,
                 "drawdown_limit_pct": self.drawdown_circuit_breaker_pct,
                 "futures_margin": self.get_margin_status(),
                 "positions_count": len(self.positions),

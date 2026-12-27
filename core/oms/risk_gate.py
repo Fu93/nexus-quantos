@@ -15,6 +15,7 @@ from typing import Dict, Any, Optional, List
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from core.market_time import market_now
 from core.oms.order import Order, OrderAction
 from core.tick_mesh import round_to_tick, is_valid_tick_price, ordinary_equity_band
 from core.trading_friction import TradingFrictionEngine
@@ -79,6 +80,80 @@ class StreakRiskGate:
         self._global_consecutive_wins = 0
         self._lockout_until: Optional[datetime] = None
 
+    @staticmethod
+    def _clock(moment: Optional[datetime] = None) -> datetime:
+        now = market_now()
+        if moment is None:
+            return now
+        if not isinstance(moment, datetime):
+            raise ValueError("Expected a settlement time")
+        if moment.tzinfo is None:
+            return moment.replace(tzinfo=now.tzinfo)
+        return moment.astimezone(now.tzinfo)
+
+    def status(self, current_time: Optional[datetime] = None) -> Dict[str, Any]:
+        until = self._lockout_until
+        locked = until is not None and self._clock(current_time) < until
+        return {
+            "consecutive_losses": self._global_consecutive_losses,
+            "consecutive_wins": self._global_consecutive_wins,
+            "entry_locked_until": until.isoformat() if locked else None,
+            "entry_size_multiplier": 0. if locked else (0.60 if self._global_consecutive_losses >= 2 else 1.),
+        }
+
+    def checkpoint(self) -> Dict[str, Any]:
+        """Keep the absolute deadline, even if a later risk-reducing trade wins."""
+        return {
+            "losses": self._global_consecutive_losses,
+            "wins": self._global_consecutive_wins,
+            "until": self._lockout_until.isoformat() if self._lockout_until else None,
+            "short_exits": {
+                symbol: [{"return_pct": row["pnl_pct"], "settled_at": row["settled_at"].isoformat(),
+                          "reason": row["exit_reason"]} for row in rows]
+                for symbol, rows in self._symbol_history.items()
+            },
+        }
+
+    def restore(self, data: Dict[str, Any]) -> None:
+        """Validate all counters and time zones before replacing any active state."""
+        def time_value(value):
+            if not isinstance(value, str):
+                raise ValueError("Invalid settlement time")
+            dt = datetime.fromisoformat(value)
+            if dt.tzinfo is None:
+                raise ValueError("Missing settlement time zone")
+            return self._clock(dt)
+
+        if not isinstance(data, dict) or set(data) != {"losses", "wins", "until", "short_exits"}:
+            raise ValueError("Incomplete loss control")
+        losses, wins = data["losses"], data["wins"]
+        if (type(losses) is not int or type(wins) is not int or min(losses, wins) < 0 or (losses and wins)):
+            raise ValueError("Invalid settled trade counters")
+        until = time_value(data["until"]) if data["until"] is not None else None
+        if losses >= self.lockout_consecutive_losses and not until:
+            raise ValueError("Missing lockout time")
+        if not isinstance(data["short_exits"], dict):
+            raise ValueError("Invalid short settlements")
+        history = {}
+        for symbol, rows in data["short_exits"].items():
+            if (not isinstance(symbol, str) or not symbol or symbol != symbol.strip().upper()
+                    or not isinstance(rows, list) or not 1 <= len(rows) <= self.win_size):
+                raise ValueError("Invalid short history")
+            history[symbol] = items = []
+            for row in rows:
+                if not isinstance(row, dict) or set(row) != {"return_pct", "settled_at", "reason"}:
+                    raise ValueError("Missing short settlement fields")
+                pnl = row["return_pct"]
+                when = time_value(row["settled_at"])
+                if (type(pnl) not in (int, float) or not math.isfinite(pnl) or not isinstance(row["reason"], str)
+                        or (items and when < items[-1]["settled_at"])):
+                    raise ValueError("Invalid short settlement")
+                items.append({"direction": "SHORT", "pnl_pct": pnl, "settled_at": when,
+                              "exit_reason": row["reason"], "is_loss": pnl < 0})
+        self._symbol_history = history
+        self._lockout_until = until
+        self._global_consecutive_losses, self._global_consecutive_wins = losses, wins
+
     def record_settled_trade(
         self,
         symbol: str,
@@ -92,8 +167,12 @@ class StreakRiskGate:
         """
         clean_sym = symbol.strip().upper()
         norm_dir = direction.strip().upper()
-        dt = settled_at or datetime.now()
-        is_loss = (pnl_pct < 0.0)
+        dt = self._clock(settled_at)
+        if not clean_sym or norm_dir not in {"LONG", "SHORT", "BUY", "SELL"}:
+            raise ValueError("Invalid settlement symbol or side")
+        if type(pnl_pct) not in (float, int) or not math.isfinite(pnl_pct):
+            raise ValueError("Invalid settlement return")
+        is_loss = pnl_pct < 0.0
 
         record = {
             "direction": norm_dir,
@@ -103,11 +182,11 @@ class StreakRiskGate:
             "is_loss": is_loss
         }
 
-        if clean_sym not in self._symbol_history:
-            self._symbol_history[clean_sym] = []
-        self._symbol_history[clean_sym].append(record)
-        if len(self._symbol_history[clean_sym]) > self.win_size * 2:
-            self._symbol_history[clean_sym] = self._symbol_history[clean_sym][-self.win_size:]
+        # Long exits cannot erase recent short losses for the seven-day short gate.
+        if norm_dir in ("SHORT", "SELL"):
+            recent = self._symbol_history.setdefault(clean_sym, [])
+            recent.append(record)
+            del recent[:-self.win_size]
 
         if is_loss:
             self._global_consecutive_losses += 1
@@ -115,7 +194,7 @@ class StreakRiskGate:
             if self._global_consecutive_losses >= self.lockout_consecutive_losses:
                 self._lockout_until = dt + timedelta(hours=24)
         else:
-            self._global_consecutive_wins += 1
+            self._global_consecutive_wins = self._global_consecutive_wins + 1 if pnl_pct > 0 else 0
             self._global_consecutive_losses = 0
 
     def evaluate_streak_risk(
@@ -129,7 +208,7 @@ class StreakRiskGate:
         """
         評估連虧風控狀態，回傳是否阻擋委託及部位縮放倍數。
         """
-        now = current_time or datetime.now()
+        now = self._clock(current_time)
         clean_sym = symbol.strip().upper()
 
         is_risk_reducing = (
@@ -137,12 +216,12 @@ class StreakRiskGate:
             (action == OrderAction.BUY_TO_COVER and current_position_side == "SHORT")
         )
         if allow_risk_reducing is not None:
-            is_risk_reducing = bool(allow_risk_reducing)
+            is_risk_reducing = bool(allow_risk_reducing) and action in (OrderAction.SELL, OrderAction.BUY_TO_COVER)
         if self._lockout_until and now < self._lockout_until and not is_risk_reducing:
             rem_hrs = (self._lockout_until - now).total_seconds() / 3600.0
             return {
                 "blocked": True,
-                "reason": f"CONSECUTIVE_LOSS_LOCKOUT: 帳戶已連續虧損 {self._global_consecutive_losses} 筆，強制冷卻禁閉中 (剩餘 {rem_hrs:.1f} 小時)",
+                "reason": f"CONSECUTIVE_LOSS_LOCKOUT: 連虧冷卻期間僅可減倉或平倉 (剩餘 {rem_hrs:.1f} 小時)",
                 "gate_code": "REJECT_CONSECUTIVE_LOSS_LOCKOUT",
                 "size_multiplier": 0.0
             }
@@ -348,13 +427,14 @@ class PreTradeRiskGate:
 
         # 1.2 連虧禁閉與單標的禁空檢驗 (Streak Risk Gate)
         # 平倉/減倉永遠放行，避免風控鎖把既有風險變成無法退出的部位。
+        size_mult = 1.0
         effective_max_lots = self.max_single_lots
         is_risk_reducing = (
             (action == OrderAction.SELL and current_position_side == "LONG") or
             (action == OrderAction.BUY_TO_COVER and current_position_side == "SHORT")
         )
         if allow_risk_reducing is not None:
-            is_risk_reducing = bool(allow_risk_reducing)
+            is_risk_reducing = bool(allow_risk_reducing) and action in (OrderAction.SELL, OrderAction.BUY_TO_COVER)
         elif action in (OrderAction.SELL, OrderAction.BUY_TO_COVER) and current_position_side is None:
             is_risk_reducing = (
                 (action == OrderAction.SELL and held_shares >= quantity) or
@@ -398,11 +478,11 @@ class PreTradeRiskGate:
             snapped_price = price
 
         lots = quantity // 1000
-        if not is_risk_reducing and lots > effective_max_lots:
+        if not is_risk_reducing and quantity > effective_max_lots * 1000:
             return RiskGateResult(
                 passed=False,
                 snapped_price=snapped_price,
-                reason=f"SIZE_LIMIT_EXCEEDED: 單筆委託上限 {effective_max_lots} 張 (經風控動態調節)，當前請求 {lots} 張",
+                reason=f"SIZE_LIMIT_EXCEEDED: 單筆委託上限 {effective_max_lots} 張 (經風控動態調節)，當前請求 {quantity:,} 股",
                 gate_code="REJECT_SIZE_CAP"
             )
 
@@ -450,11 +530,12 @@ class PreTradeRiskGate:
         else:
             notional = snapped_price * quantity
 
-        if not is_risk_reducing and notional > self.max_notional_twd:
+        maximum_notional = self.max_notional_twd * size_mult
+        if not is_risk_reducing and notional > maximum_notional:
             return RiskGateResult(
                 passed=False,
                 snapped_price=snapped_price,
-                reason=f"NOTIONAL_LIMIT_EXCEEDED: 委託金額 {notional:,.0f} 元超過單筆上限 {self.max_notional_twd:,.0f} 元",
+                reason=f"NOTIONAL_LIMIT_EXCEEDED: 委託金額 {notional:,.0f} 元超過單筆上限 {maximum_notional:,.0f} 元",
                 gate_code="REJECT_NOTIONAL_CAP"
             )
 
@@ -516,7 +597,8 @@ class PreTradeRiskGate:
                 estimated_costs = max(minimum_commission_twd, notional * position_commission_rate)
                 estimated_costs += notional * sell_tax_rate(code=symbol)
 
-            max_position_value = max(0.0, account_equity * self.max_single_position_pct)
+            position_cap = self.max_single_position_pct * size_mult
+            max_position_value = max(0.0, account_equity * position_cap)
             projected_position_value = current_position_value + notional + estimated_costs
             if projected_position_value > max_position_value:
                 return RiskGateResult(
@@ -524,7 +606,7 @@ class PreTradeRiskGate:
                     snapped_price=snapped_price,
                     reason=(
                         f"POSITION_LIMIT_EXCEEDED: 委託後單一標的曝險 {projected_position_value:,.0f} 元 "
-                        f"超過帳戶淨值 {self.max_single_position_pct:.0%} 上限 {max_position_value:,.0f} 元"
+                        f"超過帳戶淨值 {position_cap:.0%} 上限 {max_position_value:,.0f} 元"
                     ),
                     gate_code="REJECT_POSITION_CAP",
                     details={"projected_position_value": projected_position_value, "max_position_value": max_position_value}

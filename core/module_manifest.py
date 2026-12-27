@@ -77,6 +77,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "oms.risk_gate",
         "oms.router",
         "oms.paper_ledger",
+        "oms.settlements",
         "oms.algo_executor",
         "oms.order",
         "oms.state_machine",

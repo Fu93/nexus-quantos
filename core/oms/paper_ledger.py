@@ -10,9 +10,10 @@ from pathlib import Path
 
 from core.atomic_storage import atomic_write, exclusive_lock
 from core.market_time import market_now
+from core.oms.settlements import checked_open_trades
 from core.trading_constants import futures_initial_margin
 
-VERSION = 2
+VERSION = 3
 
 
 def _number(value, name):
@@ -67,7 +68,7 @@ def validate(raw, market):
     if not isinstance(raw, dict):
         raise ValueError("paper ledger must be an object")
     version = raw.get("version")
-    if type(version) is not int or version not in (1, VERSION):
+    if type(version) is not int or version not in (1, 2, VERSION):
         raise ValueError("unsupported paper ledger version")
     numbers = {key: _number(raw.get(key), key)
                for key in ("cash", "initial_equity", "high_water_mark", "realized_pnl_twd")}
@@ -78,12 +79,13 @@ def validate(raw, market):
         raise ValueError("invalid paper account balances")
     if raw.get("market", "TWSE" if version == 1 else None) != market:
         raise ValueError("paper ledger market mismatch")
-    if version == VERSION:
+    if version >= 2:
         if not isinstance(raw.get("revision"), str) or not re.fullmatch("[a-f0-9]{32}", raw["revision"]):
             raise ValueError("invalid paper ledger revision")
         if datetime.fromisoformat(str(raw.get("saved_at"))).tzinfo is None:
             raise ValueError("paper ledger timestamp requires an offset")
-    if set(raw) - numbers.keys() - {"positions", "version", "market", "saved_at", "revision"}:
+    extra = {"open_trades", "loss_control"} if version == VERSION else set()
+    if set(raw) - numbers.keys() - extra - {"positions", "version", "market", "saved_at", "revision"}:
         raise ValueError("unsupported paper ledger fields")
     holdings = raw.get("positions")
     if not isinstance(holdings, dict):
@@ -91,7 +93,17 @@ def validate(raw, market):
     positions = {sym: _holding(sym, pos) for sym, pos in holdings.items()}
     if len({sym.upper() for sym in positions}) != len(positions):
         raise ValueError("duplicate paper position")
-    return {**numbers, "positions": positions}
+    if version == VERSION:
+        if not isinstance(raw.get("loss_control"), dict):
+            raise ValueError("incomplete paper loss control")
+        loss_control = raw["loss_control"]
+        trades = checked_open_trades(raw.get("open_trades"), positions)
+    else:
+        # Earlier snapshots have no fill history. Keep each legacy position
+        # unscored until it closes. New positions start from a known flat state.
+        loss_control = {"losses": 0, "wins": 0, "until": None, "short_exits": {}}
+        trades = {symbol: None for symbol in positions}
+    return {**numbers, "positions": positions, "open_trades": trades, "loss_control": loss_control}
 
 
 def read_bytes(path: Path):
@@ -104,7 +116,7 @@ def read_bytes(path: Path):
 def decode(content: bytes, market: str):
     raw = json.loads(content.decode("utf-8"), object_pairs_hook=_unique_fields)
     state = validate(raw, market)
-    if raw["version"] == VERSION and raw["positions"] != state["positions"]:
+    if raw["version"] >= 2 and raw["positions"] != state["positions"]:
         raise ValueError("incomplete current position record")
     return state
 
