@@ -28,6 +28,7 @@ STATUTORY_COMMISSION_RATE = 0.001425   # 法定券商手續費 0.1425%
 SWING_TAX_RATE = 0.0030                # 一般個股賣出證交稅 (0.3%)
 DAY_TRADE_TAX_RATE = 0.0015            # 個股當沖賣出證交稅 (0.15%)
 ETF_TAX_RATE = 0.0010                  # ETF 賣出證交稅 (0.1%)
+CONVERTIBLE_BOND_FEE_RATE = 0.001      # 轉債試算每邊手續費假設，另列證交稅
 CONVERTIBLE_BOND_TAX_RATE = 0.0        # 可轉債停徵至 2036-12-31
 INDEX_FUTURES_TAX_RATE = 0.00002       # 期貨交易稅 (0.002%)
 

@@ -7,11 +7,11 @@ import math
 
 from core.macro_params import RISK_FREE_RATE
 from core.trading_constants import (
+    CONVERTIBLE_BOND_FEE_RATE as CB_FEE,
     CONVERTIBLE_BOND_TAX_RATE, MIN_COMMISSION_TWD, SWING_TAX_RATE, commission_rate,
 )
 
 FACE = 100_000
-CB_FEE = 0.001
 BORROW_RATE = 0.03
 
 
