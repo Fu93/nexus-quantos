@@ -74,3 +74,54 @@ def test_demo_explains_matching_closes_and_hands_selected_stock_to_terminal(desk
     after = desk.request.get(account).json()
     for key in ("cash_balance_twd", "positions"):
         assert before[key] == after[key]
+
+
+@pytest.mark.parametrize("frozen", [True, False])
+@pytest.mark.parametrize("built", [True, False])
+def test_only_a_demo_without_a_build_opens_the_closing_report(tmp_path, monkeypatch, frozen, built):
+    import core.paths as paths
+    from api.routers import views
+
+    monkeypatch.setattr(paths, "FROZEN_DEMO", frozen)
+    monkeypatch.setattr(views, "frontend_dir", tmp_path)
+    monkeypatch.setattr(views, "dist_dir", tmp_path / "dist")
+    (tmp_path / "index.html").write_text("local setup")
+    if built:
+        (tmp_path / "dist").mkdir()
+        (tmp_path / "dist/index.html").write_text("command center")
+    result = views.serve_index("en", "2603")
+    if frozen and not built:
+        assert result.status_code == 307
+        assert result.headers["location"] == "/decision?lang=en&symbol=2603"
+        assert result.headers["cache-control"] == "no-store"
+        bad = views.serve_index("https://external.invalid", "2330&extra=1")
+        assert bad.headers["location"] == "/decision?lang=zh-TW&symbol=2330%26extra%3D1"
+    else:
+        assert result.status_code == 200
+        assert result.body == (b"command center" if built else b"local setup")
+
+
+def test_review_to_paper_and_back_keeps_symbol_and_changes_no_balance(desk):
+    from playwright.sync_api import expect
+
+    desk.set_viewport_size({"width": 375, "height": 844})
+    account = "/api/terminal/account"
+    initial = desk.request.get(account).json()
+    desk.goto("/decision?lang=en&symbol=9999")
+    expect(desk.locator("#practice")).to_be_hidden()
+    assert not desk.locator("#ticket").get_attribute("href")
+    desk.locator("#picker").click()
+    desk.locator("#searchBox").fill("2603")
+    desk.locator("#searchBox").press("Enter")
+    expect(desk.locator("#practice")).to_be_visible()
+    desk.locator("#ticket").click()
+    expect(desk.locator("#orderCode")).to_have_value("2603")
+    expect(desk.locator("#orderBand")).to_contain_text("276.50")
+    expect(desk.locator("#paperOverview")).to_have_attribute("href", "/decision?lang=en&symbol=2603")
+    desk.locator("#paperLanguage").click()
+    expect(desk.locator("#paperOverview")).to_have_text("← 收盤研究")
+    desk.locator("#paperOverview").click()
+    expect(desk.locator("#ticker")).to_have_text("2603")
+    expect(desk.locator("#history")).to_have_text("歷史示範")
+    final = desk.request.get(account).json()
+    assert initial["cash_balance_twd"] == final["cash_balance_twd"] and initial["positions"] == final["positions"]

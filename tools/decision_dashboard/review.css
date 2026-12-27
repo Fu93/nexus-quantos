@@ -94,9 +94,16 @@ header { background: var(--paper); border-bottom: 1px solid var(--rule) }
 #picker:hover, .stepper button:hover { border-color: var(--accent) }
 #picker svg { width: 16px; height: 16px }
 kbd { font: 500 .72rem var(--mono); color: var(--muted); background: var(--wash); padding: 3px 6px; border-radius: 4px }
-#tape { display: flex; padding: 3px; gap: 10px; overflow: auto; scrollbar-width: thin; margin: 0 -3px }
+#tape {
+  --slots: 5;
+  display: flex; padding: 3px; gap: 10px; overflow: auto; scrollbar-width: thin; margin: 0 -3px;
+  scroll-snap-type: x mandatory; scroll-padding-inline: 3px;
+}
+@media (max-width: 1349px) { #tape { --slots: 4 } }
+@media (max-width: 1069px) { #tape { --slots: 3 } }
 #tape button {
-  flex: 1 0 255px; border-radius: 8px; border-color: var(--rule); background: var(--paper);
+  flex: 1 0 calc((100% + 10px) / var(--slots) - 10px); scroll-snap-align: start;
+  border-radius: 8px; border-color: var(--rule); background: var(--paper);
   padding: 12px 18px; justify-content: flex-start; text-align: left; gap: 10px; min-width: 0;
 }
 #tape button[aria-current=true] { border-color: var(--ink); box-shadow: inset 0 -3px 0 var(--amber) }
@@ -125,6 +132,10 @@ h1 { font-size: clamp(1.6rem, 2.1vw, 2.05rem); letter-spacing: -.025em; line-hei
 dt { font-size: .8rem; color: var(--muted); margin-bottom: 3px }
 dd { font: 600 1.04rem/1.45 var(--mono); overflow-wrap: anywhere }
 .mini-status { display: none }
+#practice { display: grid; gap: 6px; margin: 16px 0; align-items: center }
+#ticket { color: var(--accent); font-weight: 700; width: fit-content; text-underline-offset: .25em }
+#ticket span + span { margin-left: .3em }
+#practice small { color: var(--muted); font-size: .81rem; line-height: 1.5 }
 .spread { display: grid; grid-template-columns: minmax(0, 1fr) clamp(342px, 29vw, 420px); gap: 18px; align-items: stretch }
 .chart-panel {
   background: var(--plot-bg); color: #f5f7f5; border-radius: 12px; --focus: #85cced;
@@ -376,7 +387,7 @@ body:has(dialog[open]) { overflow: hidden }
   :root, :root[data-theme] { --ink:#101e26; --muted:#34484f; --rule:#adbdc6; --paper:white; --bg:white; --accent:#084e46; --signal:#713300; --up:#9f252c; --down:#035; print-color-adjust:exact }
   @page { margin: 13mm }
   .wrap { width:100% }
-  header .actions, #tape, #picker, #workspace, .stepper, .mini-status, .toolbar, .more, #reset, .tabs, footer, button, dialog { display:none !important }
+  header .actions, #tape, #picker, #workspace, #practice, .stepper, .mini-status, .toolbar, .more, #reset, .tabs, footer, button, dialog { display:none !important }
   .quote { padding: 10px 0 }
   .spread { display: block }
   .chart-panel, #decision, article { break-inside:avoid }

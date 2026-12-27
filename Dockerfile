@@ -50,7 +50,7 @@ FROM scratch AS app-files
 COPY --from=frontend-builder /build/dist /app/frontend/dist
 
 # Keep private workspace data and build dependencies out of the runtime.
-COPY pyproject.toml README.md app.py main.py cron_runner.py /app/
+COPY pyproject.toml README.md LICENSE app.py main.py cron_runner.py /app/
 COPY core /app/core
 COPY api /app/api
 COPY taiwan_strategy /app/taiwan_strategy

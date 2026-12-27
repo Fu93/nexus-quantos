@@ -193,6 +193,11 @@
       [t("成交量（張）", "Volume · lots"), num(current.volume / 1000, 3)],
       [t("5 日漲跌", "5D change"), nice(movePct(r, 5))],
     ]);
+    const allowPractice = liveRoute && r.demo && !missing;
+    get("practice").hidden = !allowPractice;
+    if (allowPractice) {
+      get("ticket").href = "/terminal?" + new URLSearchParams({symbol:r.code, lang:t("zh-TW", "en"), view:"ems", from:"decision"});
+    } else get("ticket").removeAttribute("href");
     get("workspace").hidden = !liveRoute;
     if (liveRoute) {
       get("home").href = "/?lang=" + t("zh-TW", "en");
@@ -219,7 +224,7 @@
     get("explain").textContent = p.allowed
       ? t("當日通過模擬條件，以下為原始計畫上限。未假設帳戶本金或成交。", "Paper conditions passed at this close. No account balance or fill is assumed.")
       : r.demo
-      ? t("示範只檢視歷史收盤和當日可用的研究資料，未產生模擬交易。", "This demo reviews historical closes and dated research. It creates no paper trades.")
+      ? t("本頁用收盤時已知的資料評估條件。查看報告不會下單。", "This review uses the information available at the close. Reading it leaves your account unchanged.")
       : r.date !== p.as_of
       ? t("這筆行情早於製表時的最近收盤日。保留當日研究結果，不產生新增部位。", "This report uses an earlier close. The research remains available, with no new allocation.")
       : t("當日未通過全部風控條件。這份研究不列出交易價位。", "Entry checks did not all pass at this close. Trade levels are withheld.");
@@ -495,6 +500,8 @@
     }
     if (keepFocus) active.focus({preventScroll: true});
   }
+
+  new ResizeObserver(() => highlight()).observe(get("tape"));
 
   function step(offset, keyboard = false) {
     if (rows.length < 2) return;

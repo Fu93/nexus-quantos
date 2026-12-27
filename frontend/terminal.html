@@ -4201,6 +4201,13 @@
       document.getElementById("orderTickSizeTag").title = "Prices round to the nearest tick for TWD stocks or ETFs";
     }
 
+    const originSymbol = ticketQuery.get("symbol");
+    if (ticketQuery.get("from") === "decision" && /^[0-9]{4}$/.test(originSymbol)) {
+      const back = document.getElementById("paperOverview");
+      back.href = "/decision?" + new URLSearchParams({lang: deskLang, symbol: originSymbol});
+      back.textContent = ticketText("← 收盤研究", "← Closing report");
+    }
+
     function fullDeskUrl(symbol) {
       return "/terminal?" + new URLSearchParams({ symbol, lang: deskLang });
     }

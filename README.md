@@ -25,7 +25,7 @@ The [static case](docs/site/index.html) works offline from a checkout. It plays 
 
 ## Quick start
 
-Use a source checkout, Python 3.12 or 3.13, and Node.js 22.12+ with npm. Installation downloads dependencies. The historical demo can then run offline with the [bundled data](examples/demo_snapshot/).
+Use Python 3.12 or 3.13. The full dashboard also uses Node.js 22.12+ with npm. Installation downloads dependencies. The historical demo can then run offline with the [bundled data](examples/demo_snapshot/).
 
 ```bash
 git clone https://github.com/Fu93/nexus-quantos.git
@@ -52,7 +52,9 @@ npm --prefix frontend/app run build
 
 </details>
 
-Open [the dashboard in English](http://127.0.0.1:8501/?lang=en). Follow **Why no entry? → Check prices → Open paper ticket**. The [four-panel terminal](http://127.0.0.1:8501/terminal?lang=en) also has an English / 繁體中文 switch. Issuer names, broker branches and source documents retain their original wording.
+**Python only** · Skip the npm lines. `quantos demo` opens the [closing report](http://127.0.0.1:8501/?lang=en) with charts, CSV export and an independent paper ticket. Run `quantos tour` for a command-line walkthrough.
+
+With the full build, open [the dashboard in English](http://127.0.0.1:8501/?lang=en). Follow **Why no entry? → Check prices → Open paper ticket**. The [four-panel terminal](http://127.0.0.1:8501/terminal?lang=en) also has an English / 繁體中文 switch. Issuer names, broker branches and source documents retain their original wording.
 
 Open the [closing report for 2603](http://127.0.0.1:8501/decision?lang=en#2603) to see the seven ordinary shares with matching closing dates. Compare daily and weekly bars, inspect missing inputs, or take the report offline with **Export**. The demo keeps every name on watch. Select **Terminal** to carry the symbol into the workspace.
 
@@ -92,7 +94,7 @@ The following commands run from the repo root in the Python environment above. T
 
 ```bash
 python scripts/export_demo_case.py --check
-python examples/quickstart_flagship_tour.py --output-dir reports
+quantos tour --output-dir reports
 quantos hrp --symbols 2330,2454,2317,2382 --days 120 --max-weight 0.30
 quantos risk 2330:0.3,2603:0.3 --source demo --html reports/portfolio.html
 ```

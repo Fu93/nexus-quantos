@@ -25,7 +25,7 @@
 
 ## 在本機執行
 
-請先安裝 Python 3.12 或 3.13，以及附帶 npm 的 Node.js 22.12 以上版本。首次安裝需要連網，之後可用[內附資料](examples/demo_snapshot/)離線示範。
+請先安裝 Python 3.12 或 3.13。完整工作台另需附帶 npm 的 Node.js 22.12 以上版本。首次安裝需要連網，之後可用[內附資料](examples/demo_snapshot/)離線示範。
 
 **macOS / Linux**
 
@@ -54,7 +54,9 @@ npm --prefix frontend/app run build
 
 </details>
 
-開啟[戰情總覽](http://127.0.0.1:8501/?lang=zh)，依序點選 **為何沒開倉？ → 核對價格 → 開啟模擬委託**。[完整四格終端](http://127.0.0.1:8501/terminal?lang=zh-TW)也能切換繁體中文和英文。公司名、券商分點名和公告保留原文。
+**只有 Python 也能試用**。略過 npm 指令，執行 `quantos demo` 後開啟[收盤研究](http://127.0.0.1:8501/)。可以看圖、匯出 CSV 和試下模擬單。偏好命令列可直接執行 `quantos tour`。
+
+建置完整工作台後，開啟[戰情總覽](http://127.0.0.1:8501/?lang=zh)，依序點選 **為何沒開倉？ → 核對價格 → 開啟模擬委託**。[完整四格終端](http://127.0.0.1:8501/terminal?lang=zh-TW)也能切換繁體中文和英文。公司名、券商分點名和公告保留原文。
 
 [長榮收盤研究報告](http://127.0.0.1:8501/decision?lang=zh-TW#2603)列出示範中收盤日相同的 7 檔普通股。可以切換日線和週線、查看缺少的資料，或按「匯出」下載離線互動報告。示範中所有標的都只供觀察。選擇「研究終端」即可帶入目前的股票代號。
 
@@ -94,7 +96,7 @@ npm --prefix frontend/app run build
 
 ```bash
 python scripts/export_demo_case.py --check
-python examples/quickstart_flagship_tour.py --output-dir reports
+quantos tour --output-dir reports
 quantos hrp --symbols 2330,2454,2317,2382 --days 120 --max-weight 0.30
 quantos risk 2330:0.3,2603:0.3 --source demo --html reports/portfolio.html
 ```

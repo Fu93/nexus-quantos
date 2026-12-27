@@ -1751,6 +1751,9 @@ def main():
     p_omsa = subparsers.add_parser("oms-audit", help="檢驗 SHA-256 雜湊鏈 OMS 審計日誌完整性")
     p_omsa.add_argument("--limit", type=int, default=25, help="顯示最近 N 筆審計事件")
 
+    p_tour = subparsers.add_parser("tour", help="離線執行七項研究檢查，匯出圖表與壓力測試結果")
+    p_tour.add_argument("--output-dir", default="reports", help="圖表輸出路徑（預設為目前目錄下的 reports）")
+
     p_demo = subparsers.add_parser("demo", help="啟動隔離的歷史行情與模擬交易示範")
     p_demo.add_argument("--host", default="127.0.0.1")
     p_demo.add_argument("--port", type=int, default=8501)
@@ -1775,6 +1778,11 @@ def main():
     if args.command == "paper-ledger":
         from taiwan_strategy.live.paper_ledger import command
         raise SystemExit(command(args))
+    if args.command == "tour":
+        entry = os.path.join(PWD, "examples", "quickstart_flagship_tour.py")
+        if not os.path.isfile(entry):
+            parser.error("找不到離線導覽。請從同一版本的完整專案或安裝套件重新安裝。")
+        raise SystemExit(subprocess.run([sys.executable, entry, "--output-dir", args.output_dir]).returncode)
     if args.command == "demo":
         # Keep the temporary workspace owner as the CLI process. An extra
         # subprocess.call kills that owner on Ctrl+C before it can clean up.

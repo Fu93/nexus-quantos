@@ -6,7 +6,7 @@
 |---|---|---|
 | Inspect the case without dependencies | [GitHub Pages](https://fu93.github.io/nexus-quantos/) or open `docs/site/index.html` in a checkout | Static observations and recorded paper outcomes in `docs/site/case.js` |
 | Try the dashboard and paper broker | `quantos demo` | A private temporary session with its own database and in-memory paper account |
-| Reproduce the five-stock stress test | `python examples/quickstart_flagship_tour.py --output-dir reports` | Temporary input workspace. PNG and HTML go to the chosen output directory. |
+| Reproduce the five-stock stress test | `quantos tour --output-dir reports` | Temporary input workspace. PNG and HTML go to the chosen output directory. |
 | Run with your own input data | `quantos serve --host 127.0.0.1 --port 8501` | Your configured workspace. Missing data can make features unavailable. |
 
 The [quick start](../README.md#quick-start) covers a fresh clone on macOS, Linux and Windows. Run the commands below from the repository root in the same Python environment. To change the dashboard, rebuild the React app and restart the demo so its temporary copy includes the new frontend.
@@ -18,13 +18,29 @@ npm --prefix frontend/app run build
 quantos demo --host 127.0.0.1 --port 8501
 ```
 
-Open [Overview](http://127.0.0.1:8501/?lang=en). Press Ctrl+C to stop. Everyone using the same demo server shares one simulated account. Start separate local instances on different ports for independent trials. A hard kill or power loss can leave a directory named `quantos-demo-*` under the system temporary directory. A new launch creates its own directory and does not reuse the old paper account.
+For the Python-only demo, skip npm. With the web extras installed, `quantos demo` opens the closing report at the site root when a dashboard build is absent. Choose **Open paper ticket** to practice with the selected stock. The link back retains the original symbol. An exported HTML file is read-only.
+
+After building the dashboard, open [Overview](http://127.0.0.1:8501/?lang=en). Press Ctrl+C to stop. Everyone using the same demo server shares one simulated account. Start separate local instances on different ports for independent trials. A hard kill or power loss can leave a directory named `quantos-demo-*` under the system temporary directory. A new launch creates its own directory and does not reuse the old paper account.
 
 The market overview refreshes on request. Concurrent requests share one result per server process for 15 seconds. A first request after expiry waits for the data provider. Importing the router or leaving the server idle does not poll for quotes.
 
 In a regular workspace the TWSE Market Information System (MIS) quote has its own 60-second cache. The screen shows the exchange date, which can precede today's date. The price comes from `z` and the percentage requires a valid previous close in `y`. The MIS turnover label uses `staticObj.tz` from the matching session of [the TSE summary](https://mis.twse.com.tw/stock/data/mis_ohlc_TSE.txt). It can differ from [TWSE's after-trading total](https://www.twse.com.tw/rwd/zh/afterTrading/FMTQIK?date=20261224&response=json). Timestamps and share counts never supply monetary turnover.
 
 If the index feed fails, the overview can show a dated TAIEX close. A market regime inferred from the 0050 ETF is labelled separately. The ETF price cannot supply index points. Missing quotes, percentages and exposure limits are left blank. The demo keeps the bundled closing observations and does not call MIS.
+
+### Test a wheel from a clean source checkout
+
+Run the npm build first if the wheel should include the Command Center. Build in a fresh checkout to avoid stale files under `build/`. The commands below assume Bash, Python 3.12 or 3.13 and an empty `dist/`. The client is a new virtual environment.
+
+```bash
+python -m pip wheel --no-deps -w dist .
+python -m venv .wheel-client
+wheel=(dist/nexus_quantos-*.whl)
+.wheel-client/bin/python -m pip install "${wheel[0]}[web]"
+.wheel-client/bin/python -I scripts/check_installed_demo.py --full
+```
+
+Omit `--full` for the Python-only build. This check runs the installed CLI from a temporary directory. It exercises risk, allocation, the tour, the local server and the paper account without relying on the checkout. The coverage gate for the full offline test suite is 55%.
 
 ### Closing report and interactive paper account
 

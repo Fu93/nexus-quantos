@@ -748,9 +748,13 @@ def seed_demo(dry_run: bool = False, bars_only: bool = False) -> dict:
 
 
 def _serve_session(host: str, port: int, run_server) -> int:
-    if not (REPO_ROOT / "frontend/dist/index.html").is_file():
-        raise DemoError("Build the dashboard first: cd frontend/app && npm ci && npm run build")
+    from importlib.util import find_spec
+
+    if any(find_spec(package) is None for package in ("fastapi", "uvicorn", "PIL")):
+        raise DemoError('Web dependencies are missing. Install from the project with python -m pip install -e ".[web]"')
     _check_location()
+    mode = "Command Center" if (REPO_ROOT / "frontend/dist/index.html").is_file() else "Closing report"
+    print(f"[DEMO] {mode} + paper trading. Preparing an isolated historical replay…", flush=True)
     with tempfile.TemporaryDirectory(prefix="quantos-demo-") as temp:
         session = Path(temp) / "session"
         if DEMO_ROOT.exists():

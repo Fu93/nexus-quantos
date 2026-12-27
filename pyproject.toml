@@ -1,10 +1,11 @@
 [project]
 name = "nexus-quantos"
 version = "2.2.0"
-description = "Market-Agnostic, Fail-Closed Quantitative Research, Multi-Asset OMS & Institutional Terminal Platform"
+description = "Taiwan equity research with reproducible historical replays, portfolio analysis and isolated paper trading"
 requires-python = ">=3.12"
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "Hon Fu" },
 ]
@@ -26,7 +27,6 @@ classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Financial and Insurance Industry",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
@@ -148,16 +148,21 @@ omit = [
 precision = 1
 
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
+include-package-data = false
 py-modules = ["app", "main", "cron_runner"]
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = [
     "core*",
+    "config",
+    "examples",
+    "frontend",
+    "models",
     "api*",
     "pipelines*",
     "scripts*",
@@ -167,5 +172,30 @@ include = [
 ]
 
 [tool.setuptools.package-data]
-"*" = ["*.json"]
-"tools.portfolio_report" = ["*.html", "*.css", "*.js"]
+# Only ship the public snapshot, reference tables, renderers and published UI assets.
+# Local caches, credentials, model experiments and the frontend development tree stay out.
+config = ["security_master_instruments.json", "trading_calendar.json"]
+examples = [
+    "demo_snapshot/daily_chain_report.json",
+    "demo_snapshot/fundamentals_status.json",
+    "demo_snapshot/institutional_demo.db",
+    "demo_snapshot/market_data_demo.db",
+    "demo_snapshot/piotroski_monthly.json",
+    "demo_snapshot/roe_monthly.json",
+    "demo_snapshot/price_cache/TAIEX.csv",
+    "demo_snapshot/price_cache/[0-9][0-9][0-9][0-9].csv",
+    "demo_snapshot/tw_cache/[0-9][0-9][0-9][0-9]_TW.json",
+]
+frontend = [
+    "index.html", "shared.css", "terminal.html", "terminal_depth.js",
+    "terminal_execution.js", "terminal_fdc3.js", "terminal_locale.js",
+    "terminal_receipts.js", "terminal_volume.js",
+    "vendor/lightweight-charts.standalone.production.js",
+    "dist/index.html", "dist/assets/*-*.js", "dist/assets/*-*.css",
+    "dist/assets/*-*.woff2", "dist/assets/*-*.svg",
+]
+models = ["alpha_xgboost_v1.json", "alpha_xgboost_v1.meta.json"]
+scripts = ["taipei_jobs.json"]
+tools = ["fail_open_baseline.json", "orphan_modules_baseline.json", "raw_sqlite_baseline.json", "test_collection_baseline.json"]
+"tools.decision_dashboard" = ["document.html", "review.css", "plot.js", "review.js"]
+"tools.portfolio_report" = ["document.html", "portfolio.css", "portfolio.js"]

@@ -9,7 +9,7 @@ import logging
 from pathlib import Path, PurePosixPath
 from threading import Lock
 from fastapi import APIRouter
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 router = APIRouter(tags=["views"])
 
@@ -137,12 +137,20 @@ def serve_terminal_popout():
 
 
 @router.get("/")
-def serve_index():
-    for candidate in (dist_dir / "index.html", frontend_dir / "index.html"):
-        if candidate.exists():
-            content = candidate.read_text(encoding="utf-8")
-            return HTMLResponse(content=content)
-    return {"message": "Frontend not found."}
+def serve_index(lang: str = "zh-TW", symbol: str = "2603"):
+    from core.paths import FROZEN_DEMO
+
+    candidate = dist_dir / "index.html"
+    if not candidate.is_file():
+        if FROZEN_DEMO:
+            # The chart, historical review and paper ticket need no Node.js build.
+            from urllib.parse import urlencode
+            params = urlencode({"lang": "en" if lang == "en" else "zh-TW", "symbol": symbol})
+            return RedirectResponse(f"/decision?{params}", headers={"Cache-Control": "no-store"})
+        candidate = frontend_dir / "index.html"
+    if candidate.is_file():
+        return HTMLResponse(content=candidate.read_text(encoding="utf-8"))
+    return HTMLResponse("Frontend not found.", status_code=503)
 
 
 # HTML5 History API: 支援 React 前端客戶端子路由，防止 F5 重新整理或書籤 404
