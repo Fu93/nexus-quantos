@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import DemoPath from '../components/DemoPath';
 import DecisionReview from '../components/DecisionReview';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -14,7 +14,7 @@ function ValuationBadge({ val, t }: { val?: string | null; t: (zh: string, en: s
   const raw = (val || '').trim();
   if (!raw) return <span className="val-badge" style={{ color: 'var(--text-dim)' }}>--</span>;
   const num = Number(raw);
-  if (!Number.isNaN(num)) {
+  if (Number.isFinite(num)) {
     const color = num >= 60 ? 'var(--gain)' : num >= 40 ? 'var(--warn)' : 'var(--loss)';
     return (
       <span className="val-badge" style={{ color, border: `1px solid ${color}` }} title={t(`估值分數 ${num}`, `Valuation score ${num}`)}>
@@ -66,8 +66,20 @@ function SignalRow({
             : null;
   const details = sig.signal_details || {};
   // 缺分數就是未知：不得用 75（或 0 / alpha 分數）冒充真分數。
+  const detailId = useId();
+  const basis = sig.score_basis;
+  const basisLabel = basis === 'REVENUE_AND_EPS' ? t('營收年增率及單季 EPS', 'Revenue growth and quarterly EPS')
+    : basis === 'REVENUE' ? t('營收年增率', 'Revenue growth')
+    : basis === 'EPS' ? t('單季 EPS', 'Quarterly EPS')
+    : basis === 'MODEL_ONLY' ? t('未取得營收年增率及單季 EPS', 'Revenue growth and quarterly EPS unavailable')
+    : null;
+  const turnover = typeof sig.avg_turnover === 'number' && Number.isFinite(sig.avg_turnover) && sig.avg_turnover >= 0
+    ? sig.avg_turnover.toLocaleString('en-US', { maximumFractionDigits: 0 }) : null;
+  const turnoverLabel = sig.turnover_basis === 'CLOSE_TIMES_SHARES'
+    ? t('按每日收盤價 × 成交股數估算', 'Estimated from daily close × shares traded')
+    : sig.turnover_basis === 'REPORTED_TURNOVER' ? t('每日公布成交金額', 'Reported daily amounts') : null;
   const fundScore =
-    typeof sig.fund_score === 'number' && Number.isFinite(sig.fund_score)
+    basis !== 'MODEL_ONLY' && typeof sig.fund_score === 'number' && Number.isFinite(sig.fund_score)
       ? sig.fund_score
       : null;
   const techScore =
@@ -83,6 +95,7 @@ function SignalRow({
           ? t('空頭', 'Bearish')
           : t('盤整', 'Range');
   const disp = formatTickerDisplay(sig.stock_id, isEn);
+  const name = disp.name || (!isEn && sig.stock_name !== disp.code ? sig.stock_name : '');
   const techReason = localizeTechReason(sig.tech_reason, isEn) || t('無特別型態', 'No special pattern');
   const isML = details.ml_enhanced;
 
@@ -90,10 +103,16 @@ function SignalRow({
     <>
       <tr className={expanded ? 'expanded' : ''} onClick={onToggle}>
         <td>
-          <div className="ticker">
-            {disp.code}
-            {disp.name && <span className="ticker-inline-name" style={{ fontWeight: 400 }}>{disp.name}</span>}
-          </div>
+          <button
+            type="button"
+            className="ticker signal-toggle"
+            aria-expanded={expanded}
+            aria-controls={detailId}
+            aria-label={t(`查看 ${disp.code} 訊號依據`, `Evidence for ${disp.code}`)}
+          >
+            <span className="signal-chevron" aria-hidden="true">›</span>
+            <span>{disp.code}{name && <span className="ticker-inline-name">{name}</span>}</span>
+          </button>
         </td>
         <td className="price mono">{details.close ? details.close.toLocaleString() : '—'}</td>
         <td>
@@ -119,7 +138,7 @@ function SignalRow({
           )}
         </td>
       </tr>
-      <tr className={`detail-row${expanded ? ' expanded' : ''}`}>
+      <tr id={detailId} className={`detail-row${expanded ? ' expanded' : ''}`} hidden={!expanded}>
         <td colSpan={5}>
           <div className="detail-panel">
               <div className="factor-list">
@@ -133,10 +152,10 @@ function SignalRow({
                   <span className="factor-val">{fundScore != null ? fundScore.toFixed(1) : t('未取得', 'N/A')}</span>
                 </div>
                 <div className="factor-row">
-                  <span className="factor-label wide">{t('技術面分數', 'Technical Score')}</span>
+                  <span className="factor-label wide">{basisLabel ? t('技術加分（上限 7.5）', 'Technical bonus / 7.5') : t('技術面分數', 'Technical score')}</span>
                   <div className="factor-track">
                     {techScore != null && (
-                      <div className="factor-fill" style={{ width: `${Math.min(100, techScore)}%` }} />
+                      <div className="factor-fill" style={{ width: `${Math.min(100, Math.max(0, techScore) * 100 / (basisLabel ? 7.5 : 100))}%` }} />
                     )}
                   </div>
                   <span className="factor-val">{techScore != null ? techScore.toFixed(1) : t('未取得', 'N/A')}</span>
@@ -151,15 +170,34 @@ function SignalRow({
                 </div>
                 <div className="factor-row text-row">
                   <span className="factor-label">{t('模型引擎', 'Scoring Engine')}</span>
-                  <span className="factor-engine">{isML == null ? t('未取得', 'N/A') : isML ? 'XGBoost' : t('固定規則', 'Static rules')}</span>
+                  <span className="factor-engine">{isML == null ? t('未取得', 'N/A') : isML ? t('機器學習調整', 'ML adjusted') : t('固定規則', 'Rules')}</span>
+                </div>
+                <div className="factor-row text-row small-valuation">
+                  <span className="factor-label">{t('估值', 'Valuation')}</span>
+                  <ValuationBadge val={sig.valuation_position} t={t} />
                 </div>
               </div>
               <div className="waterfall">
                 <div className="wf-total wf-total--flush">
-                  <span>{t('綜合信心指數', 'Composite Confidence')}{isML ? ' (XGBoost Enhanced)' : ''}</span>
+                  <span>{t('綜合信心指數', 'Composite confidence')}</span>
                   <span className="dynamic-score">{conf != null ? conf.toFixed(1) : t('未取得', 'N/A')}</span>
                 </div>
-                <div style={{ marginTop: 10, display: 'flex', justifyContent: 'flex-end' }}>
+                <p className="signal-note">{t('信心值用於排序，無法直接推算勝率。', 'Confidence ranks candidates. It does not predict a win rate.')}</p>
+                {basisLabel && (
+                  <dl className="signal-inputs">
+                    {typeof sig.score === 'number' && Number.isFinite(sig.score) && (
+                      <div><dt>{t('模型分數', 'Model score')}</dt><dd>{sig.score.toFixed(1)}</dd></div>
+                    )}
+                    <div><dt>{t('財務依據', 'Financial inputs')}</dt><dd>{basisLabel}</dd></div>
+                    {turnover && turnoverLabel && (
+                      <div>
+                        <dt>{t('20 日均成交額', '20-day mean turnover')}</dt>
+                        <dd>NT${turnover}<small>{turnoverLabel}</small></dd>
+                      </div>
+                    )}
+                  </dl>
+                )}
+                <div className="signal-chart-link">
                   <button
                     type="button"
                     className="row-ghost-btn"
@@ -169,7 +207,7 @@ function SignalRow({
                       onOpenChart(cleanCode);
                     }}
                   >
-                    {t('2K 圖 ↗', '2K ↗')}
+                    {t(`查看 ${disp.code} 走勢 ↗`, `Chart ${disp.code} ↗`)}
                   </button>
                 </div>
               </div>
@@ -185,7 +223,7 @@ export default function Signals() {
   const { demoMode } = useTrustState();
   const { isEn, t } = useLocale();
   const navigate = useNavigate();
-  const [expanded, setExpanded] = useState<number | null>(null);
+  const [expanded, setExpanded] = useState<string | null>(null);
   const [params] = useSearchParams();
   const [search, setSearch] = useState(() => params.get('symbol') ?? '');
   const [sortField, setSortField] = useState<'stock_id' | 'close' | 'confidence' | 'valuation' | 'direction'>('confidence');
@@ -249,7 +287,10 @@ export default function Signals() {
     let list = [...signals];
     // 搜尋：股票代碼
     const q = search.trim().toLowerCase();
-    if (q) list = list.filter((s) => s.stock_id.toLowerCase().includes(q));
+    if (q) list = list.filter((s) => {
+      const { name } = formatTickerDisplay(s.stock_id, isEn);
+      return [s.stock_id, s.stock_name, name].some((part) => part?.toLowerCase().includes(q));
+    });
     // 排序
     const dir = sortDir === 'asc' ? 1 : -1;
     const keyOf = (s: Signal): number | string | null => {
@@ -257,7 +298,14 @@ export default function Signals() {
         case 'stock_id': return s.stock_id;
         case 'close': return s.signal_details?.close ?? null;
         case 'confidence': return s.confidence_effective ?? s.confidence ?? null;
-        case 'valuation': return s.valuation_position ?? null;
+        case 'valuation': {
+          const value = s.valuation_position?.trim().toLowerCase();
+          if (!value) return null;
+          if (value === 'high') return 100;
+          if (value === 'mid') return 50;
+          if (value === 'low') return 0;
+          return Number.isFinite(Number(value)) ? Number(value) : null;
+        }
         case 'direction': {
           const du = (s.direction || '').toUpperCase();
           if (du === 'LONG') return 1;
@@ -277,7 +325,7 @@ export default function Signals() {
       return ((va as number) - (vb as number)) * dir;
     });
     return list;
-  }, [signals, search, sortField, sortDir]);
+  }, [signals, search, sortField, sortDir, isEn]);
 
   const toggleSort = (field: typeof sortField) => {
     if (sortField === field) {
@@ -288,10 +336,21 @@ export default function Signals() {
     }
   };
 
-  const sortArrow = (field: typeof sortField) => (
-    <span style={{ opacity: sortField === field ? 1 : 0.35, color: sortField === field ? 'var(--amber-terminal)' : 'inherit', marginLeft: 4 }}>
-      {sortField === field ? (sortDir === 'asc' ? '▲' : '▼') : '⇅'}
-    </span>
+  const columns = {
+    stock_id: t('股票', 'Symbol'),
+    close: t('收盤價', 'Close'),
+    confidence: t('信心值', 'Confidence'),
+    valuation: t('估值', 'Valuation'),
+    direction: t('方向', 'Side'),
+  };
+  const order = sortDir === 'asc' ? t('升序', 'ascending') : t('降序', 'descending');
+  const sortHeader = (field: typeof sortField) => (
+    <th scope="col" key={field} className="sortable"
+      aria-sort={sortField === field ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}>
+      <button type="button" onClick={() => toggleSort(field)}>
+        {columns[field]}<span aria-hidden="true">{sortField === field ? (sortDir === 'asc' ? '▲' : '▼') : '⇅'}</span>
+      </button>
+    </th>
   );
 
   const [macdList, setMacdList] = useState<MACDCandidate[]>([]);
@@ -331,7 +390,7 @@ export default function Signals() {
       <DemoPath step="signals" />
       <SectionHead
         title={demoMode.isDemo ? t('歷史候選訊號', 'Historical candidates') : t('選股結果', 'Stock screen')}
-        sub={hasSignals ? `${t('依信心值降序', 'Sorted by confidence')} · ${srcLabel}` : srcLabel}
+        sub={hasSignals ? `${columns[sortField]} ${order} · ${srcLabel}` : srcLabel}
         right={
           <span className="section-sub mono">
             {scanLabel ?? (signals ? t(`${signals.length} 檔選股`, `${signals.length} picks`) : signalsUnavailable ? t('資料不可用', 'Unavailable') : '...')}
@@ -642,36 +701,30 @@ export default function Signals() {
           </svg>
           <div>
             <strong>{t('資料可能過時', 'Potentially Stale Data')}</strong> —{' '}
-            {t('目前顯示的是', 'Showing scan from')}{' '}
-            <span className="stale-scan-date">{meta?.scan_date || '--'}</span>{' '}
-            {t('的掃描結果，晚於此日期的訊號尚未更新。', 'cached snapshot.')}
+            {t('掃描日為', 'The scan is dated')}{' '}
+            <span className="stale-scan-date">{meta?.scan_date || '--'}</span>
+            {t('，之後的訊號尚未更新。', '. Newer signals are unavailable.')}
           </div>
         </div>
       )}
 
-      <div className="table-card">
+      <div className="table-card signal-sheet">
         <div className="signals-toolbar">
           <input
             type="text"
             className="signals-search"
-            placeholder={t('搜尋股票代碼…', 'Filter ticker symbol...')}
+            placeholder={t('搜尋代碼或名稱', 'Search by symbol or name')}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            aria-label={t('搜尋股票代碼', 'Filter ticker symbol')}
+            aria-label={t('搜尋代碼或名稱', 'Search by symbol or name')}
           />
           <span className="signals-count mono">
             {visibleSignals ? t(`${visibleSignals.length} 檔`, `${visibleSignals.length} items`) : ''}
           </span>
         </div>
-        <table>
+        <table aria-label={t('選股結果', 'Screen results')}>
           <thead>
-            <tr>
-              <th className="sortable" onClick={() => toggleSort('stock_id')}>{t('股票', 'Symbol')}{sortArrow('stock_id')}</th>
-              <th className="sortable" onClick={() => toggleSort('close')}>{t('收盤價', 'Close')}{sortArrow('close')}</th>
-              <th className="sortable" onClick={() => toggleSort('confidence')}>{t('信心值', 'Confidence')}{sortArrow('confidence')}</th>
-              <th className="sortable" onClick={() => toggleSort('valuation')}>{t('估值', 'Valuation')}{sortArrow('valuation')}</th>
-              <th className="sortable" onClick={() => toggleSort('direction')}>{t('方向', 'Side')}{sortArrow('direction')}</th>
-            </tr>
+            <tr>{(Object.keys(columns) as Array<keyof typeof columns>).map(sortHeader)}</tr>
           </thead>
           <tbody>
             {signals === null ? (
@@ -704,12 +757,12 @@ export default function Signals() {
                 ))
               )
             ) : visibleSignals && visibleSignals.length > 0 ? (
-              visibleSignals.map((sig, idx) => (
+              visibleSignals.map((sig) => (
                 <SignalRow
-                  key={`${sig.stock_id}-${idx}`}
+                  key={sig.stock_id}
                   sig={sig}
-                  expanded={expanded === idx}
-                  onToggle={() => setExpanded(expanded === idx ? null : idx)}
+                  expanded={expanded === sig.stock_id}
+                  onToggle={() => setExpanded(expanded === sig.stock_id ? null : sig.stock_id)}
                   onOpenChart={(code) => navigate(`/charts?symbol=${encodeURIComponent(code)}`)}
                   isEn={isEn}
                   t={t}

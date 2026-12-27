@@ -201,11 +201,11 @@ def _load_latest_short_signals():
 
     try:
         import pandas as pd
-        df = pd.read_csv(latest, encoding="utf-8-sig", dtype={"stock_id": "string"})
+        df = pd.read_csv(latest, encoding="utf-8-sig", dtype={"stock_id": "string", "stock_name": "string"})
     except Exception:
         try:
             import pandas as pd
-            df = pd.read_csv(latest, encoding="utf-8", dtype={"stock_id": "string"})
+            df = pd.read_csv(latest, encoding="utf-8", dtype={"stock_id": "string", "stock_name": "string"})
         except Exception as exc:
             # 回傳 None 代表「快取不可用」→ 端點改跑即時掃描，但失敗原因必須跟著回應走。
             _SIGNAL_CACHE_STATE["status"] = "SCAN_CSV_READ_ERROR"

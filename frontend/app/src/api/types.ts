@@ -108,6 +108,11 @@ export interface SignalDetails {
 
 export interface Signal {
   stock_id: string;
+  stock_name?: string | null;
+  as_of_date?: string | null;
+  score_basis?: string | null;
+  avg_turnover?: number | null;
+  turnover_basis?: string | null;
   confidence?: number;
   confidence_effective?: number;
   /** 權威方向欄位：'LONG' | 'SHORT' | 'NEUTRAL' | null */

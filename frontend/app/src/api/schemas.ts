@@ -75,6 +75,11 @@ export const ChartMetaSchema = z.object({
 });
 export const SignalSchema = z.object({
   stock_id: z.string(),
+  stock_name: S,
+  as_of_date: S,
+  score_basis: S,
+  avg_turnover: N,
+  turnover_basis: S,
   confidence: N,
   confidence_effective: N,
   direction: S,      // 權威方向：'LONG' | 'SHORT' | 'NEUTRAL' | null

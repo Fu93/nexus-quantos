@@ -96,8 +96,9 @@ export function localizeExitReason(reason: string | null | undefined, isEn: bool
 
 export function localizeTechReason(reason: string | null | undefined, isEn: boolean): string {
   if (!reason) return '';
-  if (!isEn) return reason;
-  let out = reason;
+  const confirmations = /確認(\d+)\/(\d+)/g;
+  if (!isEn) return reason.replace(confirmations, '符合 $1 項，門檻 $2 項');
+  let out = reason.replace(confirmations, '$1 confirmations, $2 required');
   const pairs: Array<[string, string]> = [
     ['路徑', 'path'],
     ['多頭排列', 'Bullish alignment'],
@@ -109,6 +110,16 @@ export function localizeTechReason(reason: string | null | undefined, isEn: bool
     ['黃金交叉', 'Golden cross'],
     ['死亡交叉', 'Death cross'],
     ['無特別型態', 'No special pattern'],
+    ['動態RSI', 'RSI percentile'],
+    ['SuperTrend多頭', 'bullish SuperTrend'],
+    ['SuperTrend空頭', 'bearish SuperTrend'],
+    ['羅倫茲預估', 'Lorentzian estimate'],
+    ['共線性折數', 'collinearity adjustment'],
+    ['週neutral', 'weekly neutral'],
+    ['週down', 'weekly downtrend'],
+    ['週up', 'weekly uptrend'],
+    ['20日上升趨勢', ' rising over 20 sessions'],
+    ['20日下降趨勢', ' falling over 20 sessions'],
   ];
   for (const [zh, en] of pairs) {
     out = out.replaceAll(zh, en);

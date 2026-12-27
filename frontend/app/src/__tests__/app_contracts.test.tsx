@@ -432,6 +432,61 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
     }
   });
 
+  it('keeps the expanded symbol through filtering and sorting, and labels modeled inputs', async () => {
+    const data = useData().data;
+    const before = { signals: data.signals, signalsMeta: data.signalsMeta };
+    try {
+      const result = sch.SignalSchema.parse({
+        stock_id: '0052', stock_name: '富邦科技', score_basis: 'MODEL_ONLY', score: 75,
+        avg_turnover: 2439287986.42, turnover_basis: 'CLOSE_TIMES_SHARES',
+        tech_reason: 'EMA9 > EMA21, 動態RSI=51% [SuperTrend多頭], 羅倫茲預估=1.0 (確認3/2, 共線性折數 0.80)',
+      });
+      expect(result.stock_id).toBe('0052');
+      expect(result.turnover_basis).toBe('CLOSE_TIMES_SHARES');
+      data.signals = [
+        { stock_id: result.stock_id, stock_name: result.stock_name, score_basis: result.score_basis,
+          score: 75, confidence_effective: 50.9, fund_score: null, valuation_position: '100',
+          avg_turnover: result.avg_turnover, turnover_basis: result.turnover_basis,
+          tech_reason: result.tech_reason ?? '', signal_details: { close: 56.4, tech_score: 7.5 } },
+        { stock_id: '0050', confidence_effective: 49.4, valuation_position: '9',
+          score_basis: 'REVENUE', fund_score: 78, avg_turnover: 7650000, turnover_basis: 'REPORTED_TURNOVER' },
+      ];
+      data.signalsMeta = { source: 'cache', scan_date: '2026-05-21', is_stale: true };
+      const report = renderEn(<Signals />);
+      const table = screen.getByRole('table', { name: 'Screen results' });
+      const details = () => table.querySelector('.detail-row.expanded');
+      const toggle = screen.getByRole('button', { name: 'Evidence for 0052' });
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(details()?.id).toBe(toggle.getAttribute('aria-controls'));
+      expect(details()?.textContent).toContain('NT$2,439,287,986');
+      expect(details()?.textContent).toContain('Estimated from daily close');
+      expect(details()?.textContent).toContain('3 confirmations, 2 required');
+      expect(details()?.textContent).not.toMatch(/[\u3400-\u9FFF]/);
+      expect(details()?.textContent).toContain('Model score75.0');
+      expect(details()?.textContent).toContain('Fundamental ScoreN/A');
+      expect(details()?.querySelector<HTMLElement>('.factor-fill')?.style.width).toBe('100%');
+      const sort = screen.getByRole('button', { name: 'Symbol' });
+      fireEvent.click(sort);
+      fireEvent.click(sort);
+      expect(sort.parentElement?.getAttribute('aria-sort')).toBe('ascending');
+      expect(table.querySelector('.signal-toggle')?.textContent).toContain('0050');
+      expect(details()?.textContent).toContain('Chart 0052');
+      fireEvent.click(screen.getByRole('button', { name: 'Valuation' }));
+      expect(table.querySelector('.signal-toggle')?.textContent).toContain('0052');
+      fireEvent.change(screen.getByRole('textbox', { name: 'Search by symbol or name' }), { target: { value: 'Taiwan 50' } });
+      expect(details()).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Evidence for 0050' }));
+      expect(details()?.textContent).toContain('Revenue growth');
+      expect(details()?.textContent).toContain('Reported daily amounts');
+      expect(details()?.textContent).toContain('Fundamental Score78.0');
+      await waitFor(() => expect(table.querySelectorAll('.signal-toggle').length).toBe(1));
+      report.unmount();
+    } finally {
+      Object.assign(data, before);
+    }
+  });
+
   it('distinguishes missing offline scans from completed empty scans in both views', async () => {
     const data = useData().data;
     const before = { signals: data.signals, signalsMeta: data.signalsMeta };

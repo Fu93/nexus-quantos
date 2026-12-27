@@ -676,6 +676,12 @@ def get_twse_stock_list(*, offline: bool = False):
         from core.securities_master import SecuritiesMaster
         master = SecuritiesMaster.get()
         names, industries = _get_fallback_stock_list()
+        for code in names:
+            security = master.lookup(code)
+            if security:
+                # A display name is safe here. Today's classification cannot
+                # stand in for historical industry membership on old CSVs.
+                names[code] = security.name
         for path in Path(TW_CACHE_DIR).glob("*_TW*.json"):
             code = path.stem.split("_")[0]
             sec = master.lookup(code)
