@@ -14,6 +14,11 @@ core.crypto.risk_sizer
 
 import os
 import json
+import math
+from decimal import Decimal, ROUND_FLOOR, localcontext
+from numbers import Real
+
+from .constants import COST_TAKER, COST_MAKER, COST_SLIP, FUNDING_PER_8H
 from functools import lru_cache
 from typing import Optional, Dict, Any, Tuple
 
@@ -24,7 +29,6 @@ DIST_MAIN_THRESHOLD = 5.0   # 主卡距現價門檻%
 MIN_MAIN_CONF = 50          # 絕對信心門檻
 _MAX_DRAWDOWN = 0.15        # 目標最大回撤閾值 (15%)
 
-_KELLY_RISK_MIN = 0.0025    # kelly 模式 eff_risk 下限 0.25%
 _KELLY_RISK_MAX = 0.015     # kelly 模式 eff_risk 上限 1.50%
 _KELLY_CONF_UP = 1.25       # conf>=75 且 RR>=2 的最大放大
 _KELLY_CONF_DOWN = 0.75     # conf<50 降級
@@ -41,25 +45,25 @@ def _account_breaker():
     return CircuitBreaker()
 
 
+def _finite(x):
+    return isinstance(x, Real) and not isinstance(x, bool) and abs(x) <= 1e16
+
+
 def _env_eq() -> float:
-    try:
-        return float(os.environ.get('ACCOUNT_EQUITY', _ACCOUNT_EQUITY))
-    except (ValueError, TypeError, IndexError):
-        return _ACCOUNT_EQUITY
+    return _env_float('ACCOUNT_EQUITY', _ACCOUNT_EQUITY)
 
 
 def _env_risk() -> float:
-    try:
-        return float(os.environ.get('RISK_PCT', _RISK_PCT))
-    except (ValueError, TypeError, IndexError):
-        return _RISK_PCT
+    return _env_float('RISK_PCT', _RISK_PCT)
 
 
 def _env_float(name: str, default: float) -> float:
+    """Absent settings use the paper scenario. Malformed overrides disable sizing."""
     try:
-        return float(os.environ.get(name, default))
+        value = float(os.environ.get(name, default))
     except (TypeError, ValueError):
-        return default
+        return 0.
+    return value if _finite(value) else 0.
 
 
 def _env_flag(name: str, default: str = '1') -> bool:
@@ -73,15 +77,18 @@ def _env_sizing_mode() -> str:
 
 
 def get_streak_state() -> Tuple[int, float, str]:
-    """讀取連敗/回撤狀態檔 (data/crypto_streak_state.json)"""
+    """Distinguish a fresh paper workspace from a corrupt risk record."""
     try:
-        import paper_logger as _pl
-        st = _pl.load_streak_state(_STREAK_STATE_PATH)
-        if not st:
-            return 0, 0.0, "無狀態檔(尚無已結算樣本)"
-        return int(st.get('loss_streak') or 0), float(st.get('dd_pct') or 0.0), (st.get('note') or '')
-    except Exception as _e:
-        return 0, 0.0, f"狀態讀取失敗({_e})"
+        with open(_STREAK_STATE_PATH, encoding="utf-8") as source:
+            st = json.load(source)
+        streak, dd = st["loss_streak"], st["dd_pct"]
+        if type(streak) is not int or streak < 0 or not _finite(dd) or not 0 <= dd <= 1:
+            raise ValueError("INVALID_DRAWDOWN")
+        return streak, dd, str(st.get("note") or "")
+    except FileNotFoundError:
+        return 0, 0., "無狀態檔（尚無已結算樣本）"
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise ValueError("INVALID_DRAWDOWN") from exc
 
 
 def kelly_risk_mult(conf, rr=None, regime=None, dd_pct=0.0) -> Dict[str, Any]:
@@ -89,15 +96,14 @@ def kelly_risk_mult(conf, rr=None, regime=None, dd_pct=0.0) -> Dict[str, Any]:
     try:
         from core.tail_risk_allocator import TailRiskAllocator
         _kr = TailRiskAllocator.calc_dynamic_half_kelly(
-            0.5, 1.5, regime=regime or 'BULL', current_drawdown=max(0.0, float(dd_pct or 0.0))
+            0.5, 1.5, regime=regime or 'UNKNOWN', current_drawdown=dd_pct
         )
-        kappa = float(_kr.get('regime_discount') or 0.0)
-        psi = float(_kr.get('drawdown_brake') or 1.0)
-    except Exception:
-        kappa, psi = 0.40, 1.0
-    if kappa <= 0:
-        kappa = 0.40
-    psi = max(0.20, min(1.0, psi))
+        kappa = _kr['regime_discount']
+        psi = _kr['drawdown_brake']
+        if not all(_finite(x) and 0 <= x <= 1 for x in (kappa, psi)):
+            raise ValueError("INVALID_RISK_MULTIPLIER")
+    except (ImportError, ArithmeticError, ValueError, TypeError, KeyError):
+        kappa, psi = 0., 0.
     conf = float(conf or 0)
     if conf < 50:
         conf_adj = _KELLY_CONF_DOWN
@@ -135,11 +141,16 @@ def drawdown_de_risk(loss_streak=None, dd_pct=None) -> Tuple[float, str]:
     if not _env_flag('ENABLE_DD_DERISK', '1'):
         return 1.0, "回撤縮倉停用(ENABLE_DD_DERISK=0)"
     if loss_streak is None or dd_pct is None:
-        _s, _dd_file, _note = get_streak_state()
+        try:
+            _s, _dd_file, _note = get_streak_state()
+        except ValueError:
+            return 0.0, "無法核對連敗或回撤，暫停試算"
         if loss_streak is None:
             loss_streak = _s
         if dd_pct is None:
             dd_pct = _dd_file
+    if not _finite(dd_pct) or not 0 <= dd_pct <= 1 or type(loss_streak) is not int or loss_streak < 0:
+        return 0.0, "無效連敗或回撤，暫停試算"
     tdd = _MAX_DRAWDOWN * 100
     dd_real = max(0.0, min(1.0, dd_pct or 0.0)) * 100
     dd_streak = min(100.0, (loss_streak or 0) * (tdd / 8))
@@ -153,82 +164,126 @@ def drawdown_de_risk(loss_streak=None, dd_pct=None) -> Tuple[float, str]:
     return mult, f"回撤{dd:.1f}%({_src})→風控縮倉至{mult*100:.0f}%"
 
 
-def fixed_risk_size(entry, stop, kind='long', symbol='', conf=None, rr=None, regime=None, dd_pct=None) -> Optional[Dict[str, Any]]:
-    """固定R倉位: 依單筆願意虧的 % 反推建議倉位"""
+def _valid_stop(entry, stop, kind):
+    if not all(_finite(x) and 1e-12 <= x <= 1e12 for x in (entry, stop)):
+        return False
+    return (kind == "long" and stop < entry) or (kind == "short" and stop > entry)
+
+
+def scenario_costs(entry, stop, kind, *, target=None, maker=False, funding=None, hold_days=1.):
+    """Estimate both paths per base unit. Funding inputs are percent per eight hours.
+
+    Exit at the taker fee. Reserve the cost of adverse funding only. Absent a
+    rate, reserve the documented scenario allowance for either direction.
+    """
+    if (not _valid_stop(entry, stop, kind) or type(maker) is not bool
+            or not _finite(hold_days) or not 0 <= hold_days <= 365
+            or (funding is not None and (not _finite(funding) or abs(funding) >= 100))):
+        raise ValueError("INVALID_COST_SCENARIO")
+    if target is not None and not _valid_stop(entry, target, "short" if kind == "long" else "long"):
+        raise ValueError("INVALID_TARGET")
+    adverse = FUNDING_PER_8H if funding is None else max(0., funding / 100 * (1 if kind == "long" else -1))
+    reserve = adverse * math.ceil(hold_days * 3)
+    entry_fee = COST_MAKER if maker else COST_TAKER
+    fixed = entry * (entry_fee + COST_SLIP + reserve)
+    stop_cost = fixed + stop * COST_TAKER
+    target_cost = fixed + target * COST_TAKER if target is not None else None
+    return {
+        "stop_cost": stop_cost, "stop_loss": abs(entry - stop) + stop_cost,
+        "target_cost": target_cost, "funding_reserve": entry * reserve,
+        "funding_assumed": funding is None, "funding_intervals": math.ceil(hold_days * 3),
+    }
+
+
+def fixed_risk_size(entry, stop, kind='long', symbol='', conf=None, rr=None, regime=None,
+                    dd_pct=None, *, funding=None, hold_days=None) -> Optional[Dict[str, Any]]:
+    """Budget one simulated position including the costs of stopping out."""
     global _BREAKER_BLOCK_REASON
     _BREAKER_BLOCK_REASON = None
-    if not entry or not stop or entry <= 0 or stop <= 0:
+
+    def decline(reason):
+        global _BREAKER_BLOCK_REASON
+        _BREAKER_BLOCK_REASON = reason
         return None
+
+    eq, base = _env_eq(), _env_risk()
+    exposure = _env_float("SYMBOL_MAX_EXPOSURE_PCT", 25.) / 100
+    if not _valid_stop(entry, stop, kind):
+        return decline("價格或停損方向無效")
+    if (not 0 < eq <= 1e12 or not 0 < base <= 1 or not 0 < exposure <= 1
+            or (dd_pct is not None and (not _finite(dd_pct) or not 0 <= dd_pct <= 1))):
+        return decline("試算本金、風險預算、回撤或曝險上限無效或為零")
+    if hold_days is None:
+        hold_days = 2.5 if regime == "盤整" else 1.
+    try:
+        costs = scenario_costs(entry, stop, kind, funding=funding, hold_days=hold_days)
+    except ValueError:
+        return decline("資金費率或持有期間無效")
 
     if _env_flag('ENABLE_CIRCUIT_BREAKER', '1'):
-        allowed, reason = _account_breaker().check_pre_trade(_env_eq(), trade_type='crypto')
-        if not allowed:
-            _BREAKER_BLOCK_REASON = reason
-            print(f"\033[91m[熔斷警告] [斷路器] {reason} — 禁止開新倉\033[0m")
-            return None
+        try:
+            allowed, reason = _account_breaker().check_pre_trade(eq, trade_type='crypto')
+        except Exception:
+            return decline("無法讀取模擬帳戶風控")
+        if allowed is not True:
+            return decline(reason or "帳戶風控未通過")
 
-    risk_dist = abs(entry - stop)
-    if risk_dist <= 0:
-        return None
-    pct = risk_dist / entry
-    eq = _env_eq()
-    rpct = _env_risk()
-    _base = rpct
-    _sizing_note = None
-
-    if _env_sizing_mode() == 'kelly':
-        _dd = dd_pct if dd_pct is not None else get_streak_state()[1]
-        _km = kelly_risk_mult(conf, rr, regime, _dd)
-        rpct = min(_KELLY_RISK_MAX, max(_KELLY_RISK_MIN, rpct * _km['kelly_mult']))
-        _sizing_note = (
-            f"kelly分解: base {_base*100:.2f}% × kappa {_km['kappa']:.2f} × psi {_km['psi']:.2f}"
-            f" × conf {_km['conf_adj']:.2f} = eff_risk {rpct*100:.2f}% (clamp {_KELLY_RISK_MIN*100:.2f}%~{_KELLY_RISK_MAX*100:.2f}%; {_km['note']})"
-        )
-    elif _env_flag('ENABLE_DD_DERISK', '1'):
-        _dd = dd_pct if dd_pct is not None else get_streak_state()[1]
-        _dm, _dn = drawdown_de_risk(dd_pct=_dd)
-        if _dm < 1.0:
-            rpct = rpct * _dm
-            _sizing_note = f"fixed+回撤護盾: base {_base*100:.2f}% × dmult {_dm:.2f} = eff_risk {rpct*100:.2f}% ({_dn})"
-            if rpct <= 0:
-                _BREAKER_BLOCK_REASON = _dn
-                print(f" [91m[回撤護盾] {_dn} — 建議不開新倉 [0m")
-
+    mode = _env_sizing_mode()
+    if os.environ.get("SIZING_MODE", "fixed").strip().lower() != mode:
+        return decline("未知試算模式")
+    mult, note = 1., None
+    if _env_flag('ENABLE_DD_DERISK', '1') or mode == "kelly":
+        try:
+            streak, recorded_dd, _ = get_streak_state()
+        except ValueError:
+            return decline("無法核對連敗或回撤")
+        dd = max(recorded_dd, dd_pct or 0.)
+        mult, note = drawdown_de_risk(streak, dd)
+        if mult <= 0:
+            return decline(note)
+    risk = base * mult
+    if mode == "kelly":
+        if ((conf is not None and (not _finite(conf) or not 0 <= conf <= 100))
+                or (rr is not None and (not _finite(rr) or rr < 0))):
+            return decline("信心或報酬風險比無效")
+        factors = kelly_risk_mult(conf, rr, regime, dd)
+        # Both discounts use the same drawdown. Use the stricter cap once.
+        if not _finite(factors.get("kelly_mult")) or factors["kelly_mult"] < 0:
+            return decline("無法核對 Kelly 乘數")
+        risk = min(risk, _KELLY_RISK_MAX, base * factors["kelly_mult"])
+        note = f"Kelly 乘數 {factors['kelly_mult']:.3f}，回撤上限乘數 {mult:.3f}，不超過原預算"
     if kind == 'short' and _env_flag('ENABLE_SHORT_GUARD', '1'):
         try:
-            import risk_engine_v0 as rk
-            if rpct > rk.SHORT_PER_RISK:
-                rpct = rk.SHORT_PER_RISK
-                _note_str = f"做空風險上限 {rk.SHORT_PER_RISK*100:.1f}% 守護"
-                _sizing_note = f"{_sizing_note} | {_note_str}" if _sizing_note else _note_str
-        except Exception:
-            pass
+            from pipelines.risk_engine_v0 import SHORT_PER_RISK
+        except ImportError:
+            return decline("無法核對做空風險限制")
+        if not _finite(SHORT_PER_RISK) or not 0 < SHORT_PER_RISK <= 1:
+            return decline("做空風險限制無效")
+        risk = min(risk, SHORT_PER_RISK)
+    if risk <= 0:
+        return decline("風險預算用盡")
 
-    risk_val = eq * rpct
-    if pct <= 0 or risk_val <= 0:
-        return None
-    pos_value = risk_val / pct
-
-    _capped = False
-    _exp_note = None
-    _max_pct = _env_float('SYMBOL_MAX_EXPOSURE_PCT', 25.0) / 100.0
-    if _max_pct > 0 and pos_value > eq * _max_pct:
-        _capped = True
-        pos_value = eq * _max_pct
-        risk_val = pos_value * pct
-        _exp_note = f"單幣曝險上限{_max_pct*100:.0f}%權益 → 名義縮至{pos_value:.0f} USDT(風險同降至{risk_val:.1f} USDT)"
-
-    qty = pos_value / entry
+    # Never round the displayed quantity above either budget. This is a
+    # research quantity, independent of any venue's minimum order size.
+    cash, price, unit_loss = (Decimal(str(x)) for x in (eq, entry, costs["stop_loss"]))
+    budget = cash * Decimal(str(risk))
+    cap = cash * Decimal(str(exposure))
+    with localcontext() as context:
+        context.prec = 50
+        by_risk, by_exposure = budget / unit_loss, cap / price
+        qty = min(by_risk, by_exposure).quantize(Decimal("0.000001"), rounding=ROUND_FLOOR)
+    if not qty:
+        return decline("風險預算不足一個試算單位")
+    actual = qty * unit_loss
+    value = qty * price
+    capped = by_exposure < by_risk
     return {
-        "risk_usdt": round(risk_val, 2),
-        "pos_value": round(pos_value, 2),
-        "qty": round(qty, 6),
-        "lev_implied": round(pos_value / eq, 2),
-        "pct_sl": round(pct * 100, 2),
-        "equity": eq,
-        "risk_pct": rpct * 100,
-        "sizing_mode": _env_sizing_mode(),
-        "sizing_note": _sizing_note,
-        "exposure_capped": _capped,
-        "exposure_note": _exp_note
+        "risk_usdt": float(actual), "risk_budget_usdt": float(budget),
+        "stop_cost_usdt": float(qty * Decimal(str(costs["stop_cost"]))),
+        "funding_reserve_usdt": float(qty * Decimal(str(costs["funding_reserve"]))),
+        "funding_assumed": costs["funding_assumed"], "funding_intervals": costs["funding_intervals"],
+        "pos_value": float(value), "qty": float(qty), "lev_implied": round(float(value / cash), 6),
+        "pct_sl": abs(entry - stop) / entry * 100, "equity": eq, "risk_pct": risk * 100,
+        "sizing_mode": mode, "sizing_note": note, "exposure_capped": capped,
+        "exposure_note": f"已按單幣曝險上限 {exposure:.2%} 縮減數量" if capped else None,
     }

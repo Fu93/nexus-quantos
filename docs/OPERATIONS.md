@@ -259,6 +259,14 @@ The first example holds 30% in each stock and 40% in cash. Bare codes share the 
 - `--html` accepts a new file or a previous QuantOS portfolio export. It refuses symlinks and unrelated files. Check the path and permissions if the status is `EXPORT_FAILED` (exit 1).
 - `--json` includes every return interval. A missing measurement has a reason or a null value. Exit code 2 signals invalid input. Exit code 1 means the requested review could not be produced.
 
+### Check a simulated loss budget
+
+In the crypto research cards, `ACCOUNT_EQUITY` sets the scenario balance in USDT. `RISK_PCT` is a fraction of equity, while `SYMBOL_MAX_EXPOSURE_PCT` is a percentage of equity. The unlevered sizing calculation accepts positive values up to 1 and 100 respectively. Setting either budget to zero suppresses sizing. Missing settings use the project's paper defaults. Malformed overrides, an invalid stop direction or an unreadable drawdown record disable sizing.
+
+The displayed quantity rounds down to six decimals after applying the notional cap and the loss budget. The latter includes both taker fees, the round-trip slippage assumption and a reserve for adverse funding at the selected horizon. A missing funding rate uses the [documented scenario allowance](../core/crypto/constants.py). An expected rebate never increases the quantity. A maker-entry comparison can show a different reward-to-risk ratio. Both paths charge for the exit.
+
+A stop gap can exceed the estimate. Venue quantity steps, liquidation tiers, queue position and future funding are unknown. The card cannot authorize a trade.
+
 ### Trace a moving-average crossover
 
 ```bash
