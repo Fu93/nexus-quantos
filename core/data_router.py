@@ -415,10 +415,10 @@ class DataRouter:
                     "adj_available": False, "data_quality": "DATA_UNAVAILABLE_ADJ_FACTORS"}
         return {**raw, **tracks, "c": adj_close, "adj_factors": ratios, "adj_available": True, "data_quality": "OK"}
 
-    def get_ohlcv_adj(self, symbol: str, range_: str = "5y", *, expected_raw=None) -> Tuple[List[str], List[float]]:
+    def get_ohlcv_adj(self, symbol: str, range_: str = "5y", *, expected_raw=None, local_only=False) -> Tuple[List[str], List[float]]:
         """Never backfill a missing adjusted observation or infer the factor from a raw close."""
         code, board, full_symbol, is_tw = _route(symbol)
-        if not _offline() and self.breaker_secondary.can_execute():
+        if not local_only and not _offline() and self.breaker_secondary.can_execute():
             try:
                 url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{full_symbol}"
                        f"?interval=1d&range={range_}&events=div,splits")

@@ -206,6 +206,26 @@ def _observed_industry_breadth(profile, detail, as_of):
     return pct, f"產業內 {detail['ma20_samples']} 檔具足額日線，收盤高於 20 日均線占 {pct:.1f}%。"
 
 
+def _screen_adjustment_gaps(zones, dates, closes, adjusted_days, adjusted, *, lookback):
+    """A three-bar gap must not straddle a change in the adjustment basis."""
+    from core.data_router import _adjusted_series
+
+    reference = dict(zip(*_adjusted_series(adjusted_days, adjusted), strict=True))
+    keys, values = _adjusted_series(dates, closes)
+    ratios = [reference[day] / close for day, close in zip(keys[-lookback:], values[-lookback:], strict=True)]
+    # Small quoting and floating-point differences are not corporate events.
+    changes = {i for i in range(1, len(ratios)) if abs(ratios[i] / ratios[i-1] - 1) > .0025}
+    retained = []
+    for zone in zones:
+        i = zone["formed_idx"]  # relative to the input lookback window
+        if not 2 <= i < len(ratios):
+            raise ValueError("Invalid gap offset")
+        if i not in changes and i - 1 not in changes:
+            retained.append(zone)
+    return retained, {"status": "CHECKED", "excluded_gaps": len(zones) - len(retained),
+                      "factor_changes": [keys[-len(ratios):][i] for i in sorted(changes)]}
+
+
 class UnifiedAssetEngine:
     def __init__(self, code: str, market: Optional[MarketType] = None):
         clean = code.strip()
@@ -215,8 +235,12 @@ class UnifiedAssetEngine:
                 market = MarketType.CRYPTO_FUTURES
             else:
                 market = MarketType.TW_STOCK
+        self.requested_board = None
         if market == MarketType.TW_STOCK:
-            clean = clean.upper().replace(".TWO", "").replace(".TW", "").strip()
+            clean = clean.upper()
+            if clean.endswith((".TW", ".TWO")):
+                clean, suffix = clean.rsplit(".", 1)
+                self.requested_board = "." + suffix
         self.code = clean
         self.market = market
         # 引擎健康度追蹤器（單次決策生命週期內有效；不變更決策結果）
@@ -271,7 +295,10 @@ class UnifiedAssetEngine:
         import trailing_stop as ts
         import synth_decision as sd
 
-        # 1. 取得歷史資料與股票名稱 (支援 .TW / .TWO 智能容錯)
+        import re
+        from core.board_registry import guess_board
+        if not re.fullmatch(r"[0-9]{4,6}[A-Z]?", self.code):
+            return None
         name_map_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "name_map.json")
         stock_name = ""
         board = None
@@ -287,8 +314,12 @@ class UnifiedAssetEngine:
                 self._record_stage("symbol_master", False, e_symbol_master)
 
         c, o, h, l, v, dates = None, None, None, None, None, None
-        is_twse_num = (self.code.isdigit() and int(self.code) < 6000) or self.code in ("6415", "6669", "6533")
-        boards_to_try = [board] if board else [".TW", ".TWO"] if is_twse_num else [".TWO", ".TW"]
+        if board and board not in (".TW", ".TWO"):
+            return None
+        if self.requested_board and board and self.requested_board != board:
+            return None
+        board = self.requested_board or board
+        boards_to_try = [board] if board else sorted((".TW", ".TWO"), key=lambda b: b != guess_board(self.code))
         for b_try in boards_to_try:
             try:
                 sym = self.code + b_try
@@ -312,34 +343,16 @@ class UnifiedAssetEngine:
             return None
         if any(a >= b for a, b in zip(dates, dates[1:])):
             return None
-        if not all(type(x) in (float, int) and math.isfinite(x) and x > 0 for x in (o[-1], h[-1], l[-1], c[-1])):
-            return None
-        if not (l[-1] <= c[-1] <= h[-1] and l[-1] <= o[-1] <= h[-1]):
-            return None
+        for opening, high, low, close, shares in zip(o, h, l, c, v, strict=True):
+            if (not all(type(x) in (float, int) and math.isfinite(x) and x > 0
+                        for x in (opening, high, low, close, shares))
+                    or not low <= min(close, opening) <= max(close, opening) <= high
+                    or int(shares) != shares or shares >= 2**53):
+                return None
         is_etf = tw_tick_flags(self.code)["is_etf"]
         observed_bars = (h, l, c, v)
-        c = ta.clean(c); o = ta.clean(o); h = ta.clean(h); l = ta.clean(l)
-        v = [x or 0 for x in v]
-        # 2026-10-10 (bugfix): clean 只做向前填充；若整串全是 None（長期停牌/
-        # Yahoo 全空報價），c[-1] 為 None 會污染下游全部計算。無價=無訊號。
-        if c[-1] is None:
-            return None
         price = c[-1]
         n = len(c)
-
-        # 取得未還原收盤價 (用於除權息事件與斷層免疫分析)
-        raw_c = c
-        try:
-            cache_file = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "tw_cache", f"{self.code}_TW.json")
-            if not os.path.exists(cache_file):
-                cache_file = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "tw_cache", f"{self.code}_TWO.json")
-            if os.path.exists(cache_file):
-                with open(cache_file, "r", encoding="utf-8") as cf:
-                    c_data = json.load(cf)
-                    if c_data.get("raw_c") and len(c_data["raw_c"]) == len(c):
-                        raw_c = c_data["raw_c"]
-        except Exception:
-            raw_c = c
 
         dimensions = []
 
@@ -389,24 +402,20 @@ class UnifiedAssetEngine:
 
         active_fvgs = sf.fvg_zone(h, l, c, lookback=120, need_active=True)
 
-        nearby_div_note = None
+        # A factor change can indicate a split or distribution. Without
+        # issuer records it cannot establish the amount of a cash dividend.
+        gap_check = {"status": "UNAVAILABLE", "excluded_gaps": None}
         try:
-            from .dividend_calendar import DividendCalendar
-            div_events = DividendCalendar.detect_dividend_events(dates, raw_c, c, o)
-            valid_fvgs, neutralized_fvgs = DividendCalendar.sanitize_fvgs_for_dividends(active_fvgs, div_events)
-            active_fvgs = valid_fvgs
-            if div_events and len(dates) > 0:
-                last_div = div_events[-1]
-                if last_div.ex_date in dates and (len(dates) - 1 - dates.index(last_div.ex_date)) <= 25:
-                    neut_tag = f" ｜ 已免疫 {len(neutralized_fvgs)} 個除息斷層假缺口" if neutralized_fvgs else ""
-                    nearby_div_note = f"近期除息: {last_div.ex_date} 每股配息 {last_div.dividend_per_share} 元 (除息缺口已免疫{neut_tag})"
+            from core.data_router import DataRouter
+            adjusted_days, adjusted = DataRouter().get_ohlcv_adj(
+                self.code + board, range_="1y", expected_raw=(dates, c), local_only=True,
+            )
+            active_fvgs, gap_check = _screen_adjustment_gaps(
+                active_fvgs, dates, c, adjusted_days, adjusted, lookback=120,
+            )
             self._record_stage("dividend_calendar", True)
-        except Exception as e_div:
-            # 除息缺口未免疫：FVG 清單可能含假缺口（技術面評分會因此偏高），必須現形。
-            nearby_div_note = (
-                (nearby_div_note + " ｜ ") if nearby_div_note else ""
-            ) + f"除息斷層免疫不可用（{type(e_div).__name__}: {e_div}）；FVG 未經除息校正"
-            self._record_stage("dividend_calendar", False, e_div)
+        except (OSError, RuntimeError, ValueError, TypeError, LookupError, ArithmeticError) as exc:
+            self._record_stage("dividend_calendar", False, exc)
         bull_fvgs = [g for g in active_fvgs if g['side'] == 'bull']
         top_fvg = bull_fvgs[0] if bull_fvgs else None
 
@@ -1726,6 +1735,7 @@ class UnifiedAssetEngine:
                     "regulatory_guardrail": reg_guard["status"],
                     "regime_sizing": _regime["regime_name"],
                     "current_session": signal_date == closed,
+                    "adjustment_gap_check": gap_check,
                 },
                 "base_score": base_score,
                 "base_breakdown": base_breakdown_str,

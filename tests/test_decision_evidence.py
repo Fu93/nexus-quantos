@@ -294,3 +294,49 @@ def test_atr_failure_is_reported_and_cannot_create_an_entry(isolated, monkeypatc
     assert subject.analyze() is None
     health = subject._health_snapshot()
     assert "atr" in health["failed_engines"] and "atr" not in health["succeeded_engines"]
+
+
+def test_explicit_market_cannot_be_replaced_by_a_better_populated_cache(isolated, monkeypatch):
+    import tw_technical
+
+    original = tw_technical.fetch_ohlcv
+    seen = []
+
+    def tracked(symbol, *args, **kwargs):
+        seen.append(symbol)
+        return original(symbol, *args, **kwargs)
+
+    monkeypatch.setattr(tw_technical, "fetch_ohlcv", tracked)
+    assert engine.UnifiedAssetEngine("2603.TWO").analyze() is None
+    assert seen == ["2603.TWO"]
+    (isolated / "data/name_map.json").write_text('{"2603":{"board":".TW"}}')
+    assert engine.UnifiedAssetEngine("2603.two").analyze() is None
+    assert engine.UnifiedAssetEngine("2603.TW.TWO").analyze() is None
+    assert seen == ["2603.TWO"]
+    card = engine.UnifiedAssetEngine("2603.tw").analyze()
+    assert card.raw_data["board"] == ".TW"
+    assert card.raw_data["data_status"]["adjustment_gap_check"]["status"] == "UNAVAILABLE"
+
+
+@pytest.mark.parametrize(("column", "bad"), [(1, 0), (2, 1), (3, 150), (4, None), (5, 0), (5, 123.5)])
+def test_internal_missing_observations_cannot_be_carried_forward(column, bad, monkeypatch):
+    import tw_technical
+
+    dates = [f"2026-01-{i:02}" for i in range(1, 32)]
+    history = [dates] + [[100.] * len(dates) for _ in range(5)]
+    history[column][5] = bad
+    monkeypatch.setattr(tw_technical, "fetch_ohlcv", lambda *a: history)
+    assert engine.UnifiedAssetEngine("2330.TW").analyze() is None
+
+
+@pytest.mark.parametrize("ratio", [.5, 2., .99])
+def test_price_gaps_straddling_changes_in_basis_are_excluded_in_both_directions(ratio):
+    days = [f"2026-01-{d:02}" for d in range(5, 16)]
+    prices = [100.] * len(days)
+    adjusted = [100. * ratio] * 7 + [100.] * 4
+    zones = [{"formed_idx": i, "side": "bull"} for i in range(2, 7)]
+    kept, status = engine._screen_adjustment_gaps(zones, days, prices, days, adjusted, lookback=7)
+    assert [z["formed_idx"] for z in kept] == [2, 5, 6]
+    assert status == {"status": "CHECKED", "factor_changes": [days[7]], "excluded_gaps": 2}
+    with pytest.raises(KeyError):
+        engine._screen_adjustment_gaps(zones, days, prices, days[:-1], adjusted[:-1], lookback=7)
