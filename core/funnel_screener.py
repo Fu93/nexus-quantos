@@ -217,6 +217,17 @@ class InstitutionalFunnelScreener:
             if FROZEN_DEMO:
                 marker = _load_map(self.root / "DEMO_SNAPSHOT.json")
                 verified = marker.get("daily_quote_volume_unit") == "shares" and marker.get("as_of_date") == day
+            details = {}
+            if verified and "daily_quote_details" in tables and "daily_quote_sessions" in tables:
+                for code, board, name, amount in db.execute("""
+                    SELECT q.code, d.board, d.name, d.amount FROM daily_quotes q
+                    JOIN daily_quote_details d ON d.date=q.date AND d.code=q.code
+                         AND d.close=q.close AND d.volume=q.volume
+                    JOIN daily_quote_sessions s ON d.date=s.date AND d.observed_at=s.observed_at
+                    WHERE q.date=? AND length(q.code)=4""", (day,)):
+                    if (board in (".TW", ".TWO") and isinstance(name, str) and name.strip()
+                            and type(amount) is int and 0 < amount <= 10**16):
+                        details[code] = board, name, amount
             venues = {}
             if "margin_daily" in tables:
                 columns = {col[1] for col in db.execute("PRAGMA table_info(margin_daily)")}
@@ -243,13 +254,14 @@ class InstitutionalFunnelScreener:
                 continue
             meta = self.name_map.get(code)
             meta = meta if isinstance(meta, dict) else {}
-            boards = {b for b in (meta.get("board"), venues.get(code)) if b in (".TW", ".TWO")}
+            venue, name, amount = details.get(code, (None, None, None))
+            boards = {b for b in (meta.get("board"), venues.get(code), venue) if b in (".TW", ".TWO")}
             if not boards:
                 boards = {"." + ext for ext in ("TW", "TWO") if f"{code}_{ext}.json" in filenames}
             stocks[code] = FunnelCandidate(
-                code, str(meta.get("name") or code), boards.pop() if len(boards) == 1 else "",
-                close, None, shares, close * shares, tier_tag="T1_DB_REAL", data_date=day,
-                trade_value_basis="close_x_shares", volume_verified=verified,
+                code, str(name or meta.get("name") or code), boards.pop() if len(boards) == 1 else "",
+                close, None, shares, amount if amount is not None else close * shares, tier_tag="T1_DB_REAL", data_date=day,
+                trade_value_basis="exchange" if amount is not None else "close_x_shares", volume_verified=verified,
             )
         return stocks
 

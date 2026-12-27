@@ -491,12 +491,12 @@ class MarketDataSync:
     def _fetch_twse_daily_quotes(self, trade_date: str):
         from core.exchange_quotes import parse_twse
         url = f"{_TWSE_URLS['mi_index']}&date={trade_date.replace('-', '')}"
-        return parse_twse(_http_json(url), trade_date)
+        return parse_twse(_http_json(url), trade_date, details=True)
 
     def _fetch_tpex_daily_quotes(self, trade_date: str):
         from core.exchange_quotes import parse_tpex
         url = f"{_TPEX_URLS['quotes']}?response=json&date={trade_date.replace('-', '/')}"
-        return parse_tpex(_http_json(url, tpex=True, timeout=60), trade_date)
+        return parse_tpex(_http_json(url, tpex=True, timeout=60), trade_date, details=True)
 
     # ------------------------------------------------------------------
     # 0. 全市場估值/產業快照 (官方 Bulk, 無逐檔請求)

@@ -1,6 +1,7 @@
 """Contracts for paired daily close publication and raw-bar updates."""
 from copy import deepcopy
 from datetime import datetime
+from pathlib import Path
 import json
 import sqlite3
 
@@ -267,3 +268,51 @@ def test_renewing_one_bar_cannot_certify_a_different_instrument(service, tmp_pat
     assert service._apply_quotes_to_tw_cache({"2330": BAR}, DAY, issues=issues) == 0
     assert issues == {path.name: reason}
     assert json.loads(path.read_text()) == original
+
+
+@pytest.mark.parametrize("problem", ["0", "1,2", "4e8", "-100", "", True])
+def test_requested_turnover_cannot_be_inferred_from_the_close(problem):
+    tw = listed()
+    tw["tables"][0]["data"][0][4] = problem
+    ot = otc()
+    ot["tables"][0]["data"][0][9] = problem
+    for parse, payload in [(ex.parse_twse, tw), (ex.parse_tpex, ot)]:
+        with pytest.raises(ValueError):
+            parse(payload, DAY, details=True)
+
+
+@pytest.mark.parametrize("tamper", ["stamp", "volume", "close", "invalid", "older_format", "board"])
+def test_same_receipt_turnover_changes_the_liquidity_test_only_with_verified_inputs(
+        service, tmp_path, monkeypatch, tamper):
+    from core import funnel_screener as fs
+
+    monkeypatch.setattr(fs, "last_closed_session", lambda: DAY)
+    screener = fs.InstitutionalFunnelScreener(str(tmp_path))
+    screener.database = Path(service.db_path)
+    screener.eps_data = {"6488": [["2026Q3", 1.2]], "2330": [["2026Q3", 2.3]]}
+    prices, _ = ex.parse_twse(listed(), DAY, details=True)
+    stock = ex.parse_tpex(otc(), DAY, details=True)
+    stock["6488"].update(v=55_000, amount=30_100_000)
+    assert prices["2330"]["amount"] == 51_000_000_000 and stock["6488"]["name"] == "環球晶"
+    ex.publish(service.db_path, DAY, prices, stock)
+    universe = screener._local_quotes()
+    item = universe["6488"]
+    assert item.trade_value_basis == "exchange" and item.trade_value == 30_100_000
+    assert item.board == ".TWO" and item.name == "環球晶"
+    assert {c.code for c in screener.tier2_liquidity_and_solvency_filter(universe)} == {"2330", "6488"}
+
+    if tamper == "older_format":
+        ex.publish(service.db_path, DAY, prices, ex.parse_tpex(otc(), DAY))
+    elif tamper == "board":
+        screener.name_map = {"6488": {"board": ".TW"}}
+    else:
+        change = {"stamp": "observed_at='other'", "volume": "volume=1234", "close": "close=380",
+                  "invalid": "amount=-1"}[tamper]
+        with db_session(service.db_path) as db:
+            db.execute(f"UPDATE daily_quote_details SET {change} WHERE code='6488'")
+    universe = screener._local_quotes()
+    if tamper == "board":
+        assert not universe["6488"].board
+    else:
+        assert universe["6488"].trade_value_basis != "exchange"
+    assert [c.code for c in screener.tier2_liquidity_and_solvency_filter(universe)] == ["2330"]

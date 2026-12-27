@@ -83,7 +83,7 @@ def _header(doc, day):
     return date.fromisoformat(day)
 
 
-def _bars(table, board, *, managed=False, seen=None):
+def _bars(table, board, *, managed=False, seen=None, details=False):
     tw = board == ".TW"
     columns = TWSE_FIELDS if tw else TPEX_FIELDS
     if [str(f).strip() for f in table["fields"][:len(columns)]] != columns:
@@ -113,19 +113,24 @@ def _bars(table, board, *, managed=False, seen=None):
         if None in values or not qty or not low <= min(o, c) <= max(o, c) <= h:
             raise ValueError(f"Unusable OHLCV for {symbol}")
         quotes[symbol] = {"o": o, "h": h, "l": low, "c": c, "v": qty, "board": board}
+        if details and re.fullmatch(r"[1-8][0-9]{3}", symbol):
+            amount = _integer(row[4 if tw else 9])
+            if amount <= 0:
+                raise ValueError(f"Missing traded value for {symbol}")
+            quotes[symbol].update(name=row[1].strip(), amount=amount)
     if not managed and not quotes:
         raise ValueError(f"No valid bars in {board} report")
     return quotes, totals
 
 
-def parse_twse(doc, day):
+def parse_twse(doc, day, *, details=False):
     dt = _header(doc, day)
     table = _table(doc, "每日收盤行情")
     tag = f"{dt.year - 1911}年{dt.month:02}月{dt.day:02}日"
     if (doc.get("type") != "ALLBUT0999" or not table["title"].startswith(tag)
             or "不含權證" not in table["title"]):
         raise ValueError("Wrong TWSE report date or scope")
-    quotes, turnover = _bars(table, ".TW")
+    quotes, turnover = _bars(table, ".TW", details=details)
     summary = _table(doc, "大盤統計資訊")
     if (not summary["title"].startswith(tag)
             or summary["fields"] != ["成交統計", "成交金額(元)", "成交股數(股)", "成交筆數"]):
@@ -144,14 +149,14 @@ def parse_twse(doc, day):
     return quotes, close[0]
 
 
-def parse_tpex(doc, day):
+def parse_tpex(doc, day, *, details=False):
     dt = _header(doc, day)
     table = _table(doc, "上櫃股票行情")
     if (table.get("date") != f"{dt.year - 1911}/{dt.month:02}/{dt.day:02}"
             or table.get("totalCount") != len(table["data"])):
         raise ValueError("Wrong TPEx report date or row count")
     seen = set()
-    quotes, turnover = _bars(table, ".TWO", seen=seen)
+    quotes, turnover = _bars(table, ".TWO", seen=seen, details=details)
     # The stock summary also includes the separate managed-stock table.
     # Account for those shares without admitting managed stocks to the
     # ordinary candidate universe. Its totalCount is a string.
@@ -178,6 +183,10 @@ def publish(path, day, listed, otc):
             if (not _CODE.fullmatch(code) or bar.get("board") != board or
                     not _valid_bar(tuple(bar.get(k) for k in "ohlcv"))):
                 raise ValueError(f"Invalid {board} quote in publication")
+            if "amount" in bar or "name" in bar:
+                if (type(bar.get("amount")) is not int or not 0 < bar["amount"] <= 10**16
+                        or not isinstance(bar.get("name"), str) or not bar["name"].strip()):
+                    raise ValueError(f"Invalid turnover record for {code}")
     merged = {**listed, **otc}
     rows = [(code, day, q["o"], q["h"], q["l"], q["c"], q["v"]) for code, q in merged.items()]
     with db_session(path) as db:
@@ -198,9 +207,22 @@ def publish(path, day, listed, otc):
         db.execute("""CREATE TABLE IF NOT EXISTS daily_quote_sessions (
             date TEXT PRIMARY KEY, listed_count INTEGER, otc_count INTEGER, volume_unit TEXT,
             observed_at TEXT NOT NULL)""")
+        observed = market_now().isoformat(timespec="microseconds")
         db.execute(
             "INSERT OR REPLACE INTO daily_quote_sessions VALUES (?,?,?,?,?)",
-            (day, len(listed), len(otc), "shares", market_now().isoformat()),
+            (day, len(listed), len(otc), "shares", observed),
+        )
+        # Keep the original seven-column OHLCV schema readable by legacy
+        # clients. Bind supplementary fields to the same receipt and values.
+        db.execute("""CREATE TABLE IF NOT EXISTS daily_quote_details (
+            date TEXT NOT NULL, code TEXT NOT NULL, board TEXT NOT NULL, name TEXT NOT NULL,
+            amount INTEGER NOT NULL, close REAL NOT NULL, volume INTEGER NOT NULL,
+            observed_at TEXT NOT NULL, PRIMARY KEY(date,code))""")
+        db.execute("DELETE FROM daily_quote_details WHERE date=?", (day,))
+        db.executemany(
+            "INSERT INTO daily_quote_details VALUES (?,?,?,?,?,?,?,?)",
+            ((day, code, q["board"], q["name"], q["amount"], q["c"], q["v"], observed)
+             for code, q in merged.items() if "amount" in q),
         )
     return merged
 
