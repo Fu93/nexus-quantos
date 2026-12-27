@@ -244,3 +244,55 @@ def test_health_sample_is_bounded_and_keeps_quickstart_pair_first(cache):
     sample = imported_securities()
     assert sample["partial"] and sample["checked"] == 4
     assert [r["code"] for r in sample["items"][:2]] == ["2330", "0050"]
+
+
+def test_scan_uses_imported_quotes_without_csv_and_ignores_an_online_symbol_cache(cache, monkeypatch):
+    from taiwan_strategy.universe.filters import get_liquid_universe
+
+    # The explicit offline option must work independently of environment flags.
+    monkeypatch.delenv("QUANTOS_OFFLINE")
+    monkeypatch.setattr(prices.get_twse_stock_list, "_cache", ({"9999": "Online"}, {}))
+    payload = daily(61, "6488.TWO")
+    payload.update(o=[501] * 61, l=[499] * 61, h=[502] * 61, c=[500] * 61, v=[510_000] * 61)
+    file = publish(cache, payload, "6488_TWO.json")
+    names, _ = prices.get_twse_stock_list(offline=True)
+    assert set(names) == {"6488"}
+    symbols = ["6488", "6488", "../6488", "9999"]
+
+    def universe(day, folder=None):
+        return get_liquid_universe(symbols, price_cache_dir=folder, as_of_date=day)
+
+    assert not list(cache.parent.glob("*.csv"))
+    assert universe(payload["dates"][-3]) == []  # Only 59 bars available on that date.
+    assert universe(payload["dates"][-2]) == ["6488"]
+    assert universe(payload["dates"][-1], cache / "other") == []
+    payload["v"][-1] = 100_000  # Last 20-day average falls below 500k.
+    publish(cache, payload, file.name)
+    assert universe(payload["dates"][-1]) == []
+    assert universe(payload["dates"][-2]) == ["6488"]
+    file.rename(cache / "old")
+    assert universe(payload["dates"][-2]) == []
+    assert prices.get_twse_stock_list(offline=True) == ({}, {})
+
+
+def test_isolated_csv_uses_complete_window_and_current_close(cache):
+    from taiwan_strategy.universe.filters import get_liquid_universe
+
+    folder = cache / "study"
+    folder.mkdir()
+    dates = daily(61)["dates"]
+    frame = pd.DataFrame({"date": dates, "volume": [800_000.] * 61, "close": [51.] * 61})
+
+    def universe(data, day=dates[-1]):
+        data.to_csv(folder / "2603.csv", index=False)
+        return get_liquid_universe(["2603"], price_cache_dir=folder, as_of_date=day)
+
+    assert universe(frame.iloc[::-1]) == ["2603"]
+    assert universe(frame.iloc[:-1]) == []
+    assert universe(frame.drop(columns="date")) == []
+    assert universe(pd.concat([frame, frame.iloc[-1:]])) == []
+    assert universe(frame.assign(close=frame.close.mask(frame.index == 60))) == []
+    assert universe(frame.assign(volume=frame.volume.mask(frame.index == 48))) == []
+    assert universe(frame.assign(volume=frame.volume.mask(frame.index == 60, float("inf")))) == []
+    assert universe(frame.assign(volume=frame.volume.mask(frame.index == 60, -1))) == []
+    assert universe(frame.assign(close=frame.close.mask(frame.index == 60)), dates[-2]) == ["2603"]

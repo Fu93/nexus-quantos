@@ -39,11 +39,16 @@ def truncate_to_date(price_data: pd.DataFrame, as_of_date: Optional[str]):
         return price_data
     if not as_of_date:
         return price_data
+    from core.market_time import parse_as_of_date
     if "date" not in price_data.columns:
-        return price_data
-    cutoff = str(as_of_date)[:10]
-    dates = price_data["date"].astype(str).str.slice(0, 10)
-    return price_data[dates <= cutoff]
+        return price_data.iloc[:0]
+    cutoff = pd.Timestamp(parse_as_of_date(as_of_date))
+    price_data = price_data.reset_index(drop=True)
+    days = pd.to_datetime(price_data["date"], errors="coerce").dt.normalize()
+    known = days[days <= cutoff]
+    if known.duplicated().any() or known.empty or known.max() != cutoff:
+        return price_data.iloc[:0]
+    return price_data.loc[known.sort_values().index]
 
 
 def filter_by_liquidity(
@@ -62,19 +67,23 @@ def filter_by_liquidity(
     Returns:
         True if liquid
     """
-    if price_data is None or len(price_data) < window:
+    if type(window) is not int or window < 1 or price_data is None or len(price_data) < window:
         return False
 
+    price_data = price_data.tail(window)
     # 跨成交量欄位自動融合串接，支援 Trading_Volume / volume / Volume 多源資料混合
     vol_series = pd.Series(np.nan, index=price_data.index, dtype=float)
     for c in ["Trading_Volume", "volume", "Volume"]:
         if c in price_data.columns:
+            if any(isinstance(v, (bool, np.bool_)) for v in price_data[c]):
+                return False
             vol_series = vol_series.combine_first(pd.to_numeric(price_data[c], errors="coerce"))
 
-    tail_vols = vol_series.tail(window).dropna()
-    if len(tail_vols) < max(1, window // 2):
+    tail_vols = vol_series.to_numpy(dtype=float, na_value=np.nan)
+    if not np.isfinite(tail_vols).all() or (tail_vols < 0).any():
         return False
-    return float(tail_vols.mean()) >= min_avg_volume
+    mean = float(tail_vols.mean())
+    return bool(np.isfinite(mean) and mean >= min_avg_volume)
 
 
 def filter_by_price(
@@ -90,16 +99,19 @@ def filter_by_price(
     close_col = next((c for c in ["close", "Close"] if c in price_data.columns), None)
     if close_col is None:
         return False
-    valid_closes = pd.to_numeric(price_data[close_col], errors="coerce").dropna()
-    if valid_closes.empty:
+    latest = price_data[close_col].iloc[-1]
+    if isinstance(latest, (bool, np.bool_)):
         return False
-    latest_close = float(valid_closes.iloc[-1])
-    return min_price <= latest_close <= max_price
+    try:
+        price = float(latest)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return bool(np.isfinite(price) and min_price <= price <= max_price)
 
 
 def get_liquid_universe(
     all_stock_ids: List[str],
-    price_cache_dir: str = "price_cache",
+    price_cache_dir: Optional[str] = None,
     min_avg_volume: float = MIN_AVG_VOLUME_20D,
     min_price: float = MIN_CLOSE_PRICE,
     max_price: float = MAX_CLOSE_PRICE,
@@ -113,7 +125,7 @@ def get_liquid_universe(
 
     Args:
         all_stock_ids: 全部股票代碼
-        price_cache_dir: 價格快取目錄
+        price_cache_dir: 預設走與掃描器相同的本機行情，明確傳入其他目錄時僅讀該目錄的 CSV
         min_avg_volume: 20日均量下限
         min_price: 股價下限
         max_price: 股價上限
@@ -132,11 +144,15 @@ def get_liquid_universe(
     from pathlib import Path
     from .exclusion import is_excluded
 
-    result: List[str] = []
-    cache_dir = Path(price_cache_dir)
+    from core import data_loader
 
-    for sid in all_stock_ids:
-        sid_str = str(sid).strip()
+    result: List[str] = []
+    active = Path(data_loader.PRICE_CACHE_DIR).resolve()
+    cache_dir = Path(price_cache_dir).resolve() if price_cache_dir is not None else active
+
+    for sid_str in sorted({str(sid).strip() for sid in all_stock_ids if type(sid) in (int, str)}):
+        if not sid_str.isascii() or not sid_str.isalnum():
+            continue
 
         if exclude_etf and sid_str.startswith(EXCHANGE_ETF_PREFIXES):
             continue
@@ -145,12 +161,19 @@ def get_liquid_universe(
         if is_excluded(sid_str, as_of_date=as_of_date):
             continue
 
-        path = cache_dir / f"{sid_str}.csv"
-        if not path.exists():
-            continue
-
         try:
-            df = pd.read_csv(path)
+            if cache_dir == active:
+                # Resolve the same complete exchange / Parquet / CSV series
+                # the scanner will actually trade, including CLI-only imports.
+                df = data_loader.get_price_cached(sid_str, offline=True)
+            else:
+                # A caller-supplied research folder stays isolated.
+                path = cache_dir / f"{sid_str}.csv"
+                if not path.is_file() or path.is_symlink():
+                    continue
+                df = pd.read_csv(path)
+            if df is None or df.empty:
+                continue
             # 2026-09-30 修復(存續者偏差): 先截斷到基準日, 再做所有篩選。
             #   舊碼直接對整份 CSV 用 tail(20)/iloc[-1], 等於用「今日」的
             #   成交量與股價去篩選歷史標的。
@@ -162,7 +185,7 @@ def get_liquid_universe(
             if not filter_by_price(df, min_price, max_price):
                 continue
             result.append(sid_str)
-        except Exception:
+        except (ValueError, KeyError, OSError, TypeError, OverflowError):
             continue
 
     return result

@@ -639,7 +639,7 @@ def _fetch_stock_list_twse():
     return None, None
 
 
-def get_twse_stock_list():
+def get_twse_stock_list(*, offline: bool = False):
     """
     取得台股上市股票清單
     
@@ -648,20 +648,20 @@ def get_twse_stock_list():
             - name_map: {stock_id: stock_name}
             - industry_map: {stock_id: industry_category}
     """
-    if not hasattr(get_twse_stock_list, "_cache"):
-        get_twse_stock_list._cache = None
-        
-    if get_twse_stock_list._cache is not None:
+    from core.data_router import _offline
+    local_only = offline or _offline()
+    if not local_only and getattr(get_twse_stock_list, "_cache", None) is not None:
         return get_twse_stock_list._cache
 
     def _get_fallback_stock_list():
         try:
-            cache_files = list(Path(PRICE_CACHE_DIR).glob("*.csv"))
+            root = Path(PRICE_CACHE_DIR)
+            cache_files = [*root.glob("*.csv"), *(root.parent / "price_cache_parquet").glob("*.parquet")]
             name_map = {}
             industry_map = {}
             for f in cache_files:
                 sid = f.stem
-                if len(sid) == 4 and sid.isdigit():
+                if len(sid) == 4 and sid.isascii() and sid.isdigit() and f.is_file() and not f.is_symlink():
                     name_map[sid] = sid
                     industry_map[sid] = "其他"
             if name_map:
@@ -671,8 +671,7 @@ def get_twse_stock_list():
             pass
         return {}, {}
 
-    from core.data_router import _offline
-    if _offline():
+    if local_only:
         from core.data_provider import TW_CACHE_DIR
         from core.securities_master import SecuritiesMaster
         master = SecuritiesMaster.get()

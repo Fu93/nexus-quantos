@@ -274,12 +274,13 @@ def generate_backtest_signals(
         #   舊碼在此處算一次, 結果整段回測共用同一份清單 —— 用 2026-10 的流動性
         #   與股價去篩選 2024 年的標的。改為逐日重建: 留 _universe_spec,
         #   在迴圈內依當日日期重算。
+        from core.paths import PRICE_CACHE_DIR
         _universe_spec = {
             "mode": "liquid",
             # 2026-10-10 修復: 原碼引用未定義的模組層常數 PRICE_CACHE_DIR ->
             #   這個字串 universe 分支一執行就 NameError。改由本函式已算出的
             #   project_root 推導（與 fetch_price_data 同一慣例）。
-            "price_cache_dir": str(project_root / "price_cache"),
+            "price_cache_dir": str(PRICE_CACHE_DIR),
             "min_avg_volume": 500_000,
         }
         logger.info(
@@ -331,7 +332,7 @@ def generate_backtest_signals(
         if _universe_spec is not None:
             from core.data_loader import get_twse_stock_list
             from taiwan_strategy.universe.filters import get_liquid_universe
-            _name_map, _ = get_twse_stock_list()
+            _name_map, _ = get_twse_stock_list(offline=offline)
             day_universe = get_liquid_universe(
                 all_stock_ids=list(_name_map.keys()),
                 price_cache_dir=_universe_spec["price_cache_dir"],

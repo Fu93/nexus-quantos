@@ -435,7 +435,7 @@ def scan_market(
         if missing:
             raise ValueError(f"Missing security reference: {sorted(missing)}")
     else:
-        name_map, industry_map = get_twse_stock_list()
+        name_map, industry_map = get_twse_stock_list(offline=offline)
 
     # 大盤環境判讀
     regime = "bull"
