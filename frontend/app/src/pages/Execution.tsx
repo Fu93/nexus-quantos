@@ -1,19 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import type * as echarts from 'echarts';
 import { useData, useTrustState } from '../store/DataProvider';
 import { useLocale } from '../i18n/useLocale';
 import { formatTickerDisplay, localizeExitReason } from '../i18n/localizeData';
 import { api } from '../api/client';
-import { Card, Kpi, SectionHead } from '../components/primitives';
-import EChart from '../components/EChart';
+import { Card, SectionHead } from '../components/primitives';
+import AllocationStudy, { SignalArchive } from '../components/AllocationStudy';
 import type {
-  CryptoSignalsResponse,
   ExecutionRecord,
   FrictionQuoteData,
   MarketSpecItem,
   OmsAuditJournalData,
-  UnifiedPortfolioResponse,
 } from '../api/types';
 import OptimizerLab from '../components/OptimizerLab';
 import { downloadCsv, executionCsv } from '../api/ledger';
@@ -97,7 +94,7 @@ function ExecutionRow({
 
 export default function Execution() {
   const { data } = useData();
-  const { demoMode } = useTrustState();
+  const { demoMode, unknown } = useTrustState();
   const { isEn, t } = useLocale();
   const navigate = useNavigate();
 
@@ -111,9 +108,6 @@ export default function Execution() {
   const [rangeError, setRangeError] = useState(false);
   const [loadingRange, setLoadingRange] = useState(false);
   const invalidRange = !!startDate && !!endDate && startDate > endDate;
-  const [unified, setUnified] = useState<UnifiedPortfolioResponse | null>(null);
-  const [cryptoSig, setCryptoSig] = useState<CryptoSignalsResponse | null>(null);
-  const [crossLoading, setCrossLoading] = useState(true);
 
   // v1.2.0 Pillar 6A: Global MarketSpec Statutory Friction Calculator
   const [marketSpecs, setMarketSpecs] = useState<MarketSpecItem[]>([]);
@@ -135,17 +129,6 @@ export default function Execution() {
   // v1.2.0 Pillar 6B: SHA-256 Hash-Chained OMS Audit Journal
   const [auditJournal, setAuditJournal] = useState<OmsAuditJournalData | null>(null);
   const [auditLoading, setAuditLoading] = useState(true);
-
-  const loadCrossAsset = useCallback(async () => {
-    setCrossLoading(true);
-    const [uRes, cRes] = await Promise.all([
-      api.unifiedPortfolio(),
-      api.cryptoSignals(),
-    ]);
-    setUnified(uRes);
-    setCryptoSig(cRes);
-    setCrossLoading(false);
-  }, []);
 
   const loadAuditJournal = useCallback(async () => {
     setAuditLoading(true);
@@ -183,33 +166,13 @@ export default function Execution() {
   }, []);
 
   useEffect(() => {
-    void loadCrossAsset();
     void loadAuditJournal();
     void (async () => {
       const specs = await api.marketSpecs();
       if (specs) setMarketSpecs(specs);
     })();
     void runFrictionQuote('TWSE', 'BUY', '262', '1000', false, false);
-  }, [loadCrossAsset, loadAuditJournal, runFrictionQuote]);
-
-  const donutOption = useMemo<echarts.EChartsOption>(() => {
-    const allocs = unified?.status === 'success' ? (unified.allocations ?? []) : [];
-    return {
-      backgroundColor: 'transparent',
-      tooltip: { trigger: 'item', formatter: '{b}: {c}%' },
-      legend: { show: false },
-      series: [
-        {
-          type: 'pie',
-          radius: ['48%', '78%'],
-          avoidLabelOverlap: true,
-          itemStyle: { borderRadius: 5, borderWidth: 2 },
-          label: { show: false },
-          data: allocs.map((a) => ({ name: a.name, value: a.weight_pct ?? 0 })),
-        },
-      ],
-    };
-  }, [unified]);
+  }, [loadAuditJournal, runFrictionQuote]);
 
   const exec = records ?? data.execution;
   const netPnl = exec?.length && exec.every(r => r.pnl_net != null)
@@ -452,6 +415,9 @@ export default function Execution() {
       </details>
 
       <OptimizerLab />
+      {unknown ? <p className="kpi-note" role="status">
+        {t('尚未確認行情來源，暫不計算配置。', 'Waiting for a verified data source before calculating weights.')}
+      </p> : <AllocationStudy key={String(demoMode.isDemo)} demo={demoMode.isDemo} />}
 
       {/* v1.2.0 Pillars 6A & 6B: Global MarketSpec Friction + SHA-256 OMS Audit Journal */}
       <div className="grid grid-2" style={{ marginTop: 20, alignItems: 'start' }}>
@@ -631,231 +597,7 @@ export default function Execution() {
         </Card>
       </div>
 
-      {/* 跨資產 Black-Litterman 最佳配置 & 加密對沖訊號 */}
-      <div style={{ marginTop: 28 }}>
-        <SectionHead
-          title={t('跨資產 Black-Litterman 配置 & 加密對沖訊號', 'Cross-Asset Black-Litterman & Crypto Hedge Signals')}
-          sub={t(
-            '台股多因子現貨與加密永續合約之貝葉斯最優權重邊界（Fail-Closed：未載入真實候選池前不顯示模擬權重）',
-            'Bayesian optimal weights across TWSE equities and crypto perpetuals (Fail-Closed)',
-          )}
-          right={
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ padding: '5px 12px', fontSize: 12 }}
-              onClick={() => void loadCrossAsset()}
-              disabled={crossLoading}
-            >
-              {crossLoading ? t('更新中...', 'Updating...') : t('重新整理配置', 'Refresh Allocation')}
-            </button>
-          }
-        />
-
-        {(() => {
-          const isOk = unified?.status === 'success';
-          const s = isOk ? unified?.summary : null;
-          const allocs = isOk ? (unified?.allocations ?? []) : [];
-          const sigs = cryptoSig?.signals ?? [];
-          const sigUnavailable =
-            !cryptoSig ||
-            (cryptoSig.status != null && cryptoSig.status !== 'success') ||
-            !!cryptoSig.error;
-          const sigReason =
-            cryptoSig?.reason || cryptoSig?.error || t('端點無回應或資料不可用', 'Endpoint unavailable');
-
-          return (
-            <>
-              <div className="grid grid-4" style={{ marginBottom: 18 }}>
-                <Card title={t('跨資產投組夏普值 (Sharpe)', 'Cross-Asset Sharpe')}>
-                  <Kpi
-                    value={crossLoading ? '...' : s?.sharpe_ratio != null ? String(s.sharpe_ratio) : 'N/A'}
-                    note={`${t('多元化比率', 'Div. Ratio')}: ${s?.diversification_ratio != null ? `${s.diversification_ratio}x` : '--'}`}
-                  />
-                </Card>
-                <Card title={t('台股 Alpha 權重 (TWSE)', 'TWSE Alpha Weight')}>
-                  <Kpi
-                    value={
-                      crossLoading
-                        ? '...'
-                        : s?.tw_equity_allocation_pct != null
-                          ? `${s.tw_equity_allocation_pct}%`
-                          : '--'
-                    }
-                    note={t('多因子漏斗精選標的', 'Multi-factor funnel picks')}
-                  />
-                </Card>
-                <Card title={t('加密合約避險權重 (Crypto)', 'Crypto Hedge Weight')}>
-                  <Kpi
-                    value={
-                      crossLoading
-                        ? '...'
-                        : s?.crypto_perp_allocation_pct != null
-                          ? `${s.crypto_perp_allocation_pct}%`
-                          : '--'
-                    }
-                    note={t('SMC 聰明錢結構對沖', 'SMC structural hedge')}
-                  />
-                </Card>
-                <Card title={t('單日 95% CVaR 風控', 'Daily 95% CVaR')}>
-                  <Kpi
-                    value={
-                      crossLoading
-                        ? '...'
-                        : s?.cvar_95_daily_pct != null
-                          ? `${s.cvar_95_daily_pct}%`
-                          : '--'
-                    }
-                    note={
-                      isOk
-                        ? t(`已配置 ${allocs.length} 檔標的`, `${allocs.length} assets allocated`)
-                        : t('候選池未就緒 (Fail-Closed)', 'Candidate pool unavailable (Fail-Closed)')
-                    }
-                  />
-                </Card>
-              </div>
-
-              <div className="grid grid-2" style={{ alignItems: 'start' }}>
-                <div className="table-card">
-                  <div className="card-title" style={{ padding: '16px 20px 12px', marginBottom: 0 }}>
-                    {t('Black-Litterman 動態配置權重表', 'Black-Litterman Dynamic Allocation Table')}
-                  </div>
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>{t('類別', 'Class')}</th>
-                        <th>{t('標的', 'Asset')}</th>
-                        <th>{t('現價', 'Price')}</th>
-                        <th>{t('量化評分', 'Score')}</th>
-                        <th>{t('波動率', 'Vol')}</th>
-                        <th>{t('最佳權重', 'Weight')}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {crossLoading ? (
-                        <tr>
-                          <td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-dim)', padding: 20 }}>
-                            {t('載入 Black-Litterman 配置中...', 'Loading Black-Litterman allocation...')}
-                          </td>
-                        </tr>
-                      ) : isOk && allocs.length > 0 ? (
-                        allocs.map((a, idx) => (
-                          <tr key={`${a.asset_id}-${idx}`}>
-                            <td>
-                              <span className={`badge ${a.asset_class === 'TW_EQUITY' ? 'long' : 'short'}`}>
-                                {a.asset_class === 'TW_EQUITY' ? t('台股現貨', 'TW Equity') : t('加密合約', 'Crypto Perp')}
-                              </span>
-                            </td>
-                            <td className="ticker">
-                              {a.name}{' '}
-                              <span className="section-sub" style={{ fontWeight: 400 }}>
-                                {a.asset_id}
-                              </span>
-                            </td>
-                            <td className="mono price">
-                              {a.close_price != null && a.close_price > 0
-                                ? a.close_price.toLocaleString()
-                                : '--'}
-                            </td>
-                            <td className="mono">{a.score != null ? a.score : '--'}</td>
-                            <td className="mono">
-                              {a.volatility_pct != null ? `${a.volatility_pct}%` : '--'}
-                            </td>
-                            <td className="mono" style={{ fontWeight: 700 }}>
-                              {a.weight_pct != null ? `${a.weight_pct}%` : '--'}
-                            </td>
-                          </tr>
-                        ))
-                      ) : (
-                        <tr>
-                          <td colSpan={6} style={{ padding: 16 }}>
-                            <EmptyState
-                              icon="[FAIL-CLOSED]"
-                              title={t('尚無有效跨資產候選池', 'No Live Cross-Asset Candidate Pool')}
-                              description={
-                                unified?.message ||
-                                t(
-                                  '目前未取得真實跨資產候選池（DATA_UNAVAILABLE），不顯示模擬或等權重假配置。',
-                                  'Live cross-asset pool unavailable (DATA_UNAVAILABLE); synthetic weights suppressed.',
-                                )
-                              }
-                            />
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                  {isOk && allocs.length > 0 && (
-                    <Card title={t('投組權重分佈 (Weight Distribution)', 'Portfolio Weight Distribution')}>
-                      <EChart option={donutOption} height={220} />
-                    </Card>
-                  )}
-
-                  <div className="table-card">
-                    <div className="card-title" style={{ padding: '16px 20px 12px', marginBottom: 0 }}>
-                      {t('即時加密合約訊號', 'Live Crypto Perp Signals')} (
-                      {sigUnavailable ? t('不可用', 'Unavailable') : `${sigs.length}`})
-                    </div>
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>{t('標的', 'Symbol')}</th>
-                          <th>{t('方向', 'Side')}</th>
-                          <th>{t('價格', 'Price')}</th>
-                          <th>{t('停損 / 停利', 'SL / TP')}</th>
-                          <th>{t('資金費率', 'Funding')}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {crossLoading ? (
-                          <tr>
-                            <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-dim)', padding: 16 }}>
-                              {t('載入加密即時訊號中...', 'Loading live crypto signals...')}
-                            </td>
-                          </tr>
-                        ) : sigUnavailable ? (
-                          <tr>
-                            <td colSpan={5} style={{ textAlign: 'center', color: 'var(--loss)', padding: 16, fontSize: 12 }}>
-                              {t('加密訊號讀取失敗', 'Crypto signals unavailable')} — {sigReason}
-                            </td>
-                          </tr>
-                        ) : sigs.length === 0 ? (
-                          <tr>
-                            <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-dim)', padding: 16, fontSize: 12 }}>
-                              {t('目前無觸發中之加密合約訊號', 'No active crypto perp signals')}
-                            </td>
-                          </tr>
-                        ) : (
-                          sigs.slice(0, 8).map((cs, i) => (
-                            <tr key={`${cs.symbol}-${i}`}>
-                              <td className="ticker">{cs.symbol}</td>
-                              <td>
-                                <span className={`badge ${cs.side === 'LONG' ? 'long' : 'short'}`}>
-                                  {cs.side}
-                                </span>
-                              </td>
-                              <td className="mono price">{cs.price != null ? cs.price : '--'}</td>
-                              <td className="mono" style={{ fontSize: 11 }}>
-                                {cs.sl != null ? cs.sl : '--'} / {cs.tp != null ? cs.tp : '--'}
-                              </td>
-                              <td className="mono">
-                                {cs.funding != null ? `${(Number(cs.funding) * 100).toFixed(4)}%` : '--'}
-                              </td>
-                            </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </div>
-            </>
-          );
-        })()}
-      </div>
+      {!unknown && !demoMode.isDemo && <SignalArchive />}
     </div>
   );
 }

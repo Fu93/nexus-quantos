@@ -234,6 +234,12 @@ The sector view still covers 1,940 of 1,990 classified members in 34 industries.
 - [Taiwan outcomes](../tests/test_prediction_settlement.py) need a plan recorded after the signal close and before the next session opens. Match the signal close, board and every required trading date. A zone requires actual overlap. Use the open inside the band or the first crossed boundary. Invalid or missing bars keep the row pending.
 - Compare against an index or BTC only when both entry and exit observations align. Keep the benchmark and excess return empty after an intrabar fill. Check net labels against the side, actual entry and exit notionals, and costs before using them. A score bin needs observed gains and losses to estimate a payoff ratio. Never substitute a gross return or a fixed prior.
 
+### Matched portfolio risk
+
+- [Allocation tests](../tests/test_unified_allocation.py) require common trading dates before calculating returns, nonzero variance, complete TWD valuations and reconciled weights including idle cash. Failure must leave the allocation empty. A periodic signal is insufficient to value a derivative.
+- Fixed baskets estimate weights through the training close and wait one more close before measuring 20 holding returns. Re-estimated final weights must never set the starting allocation. A roster from an end-of-period scan has no historical evaluation.
+- The [signal archive](../tests/test_signal_archive.py) reads only the named recorder table in a normal workspace. Never select another table, infer a direction or scale recorded percentage points twice.
+
 ### Position attribution and drawdown
 
 - A [replay report](../core/replay_attribution.py) reads one completed run in a single read transaction. Match each T+1 entry to its signal and each exit to that entry. Verify gross P&L less costs at cent precision per fill, then combine partial exits for the win rate. Require a matching count of open positions each day and reconcile cumulative realized net P&L at every flat close.

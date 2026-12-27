@@ -245,10 +245,13 @@ async def get_overview():
 
 
 @router.get("/api/portfolio/unified")
-async def get_unified_portfolio_route():
+async def get_unified_portfolio_route(symbols: str | None = None, days: int = 60, cap_pct: float = 40):
+    """Unleveraged, read-only risk allocation over matched Taiwan sessions."""
     try:
         from core.cross_asset_orchestrator import get_unified_portfolio_allocation
-        return await asyncio.to_thread(get_unified_portfolio_allocation)
+        from fastapi.responses import JSONResponse
+        report = await asyncio.to_thread(get_unified_portfolio_allocation, symbols, days=days, cap_pct=cap_pct)
+        return JSONResponse(content=report, headers={"Cache-Control": "no-store"})
     except Exception as e:
         from api.middleware.security import sanitize_error_detail
         import logging as _lg

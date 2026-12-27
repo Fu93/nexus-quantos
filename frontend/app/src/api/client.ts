@@ -334,11 +334,14 @@ export const api = {
     }
   },
 
-  unifiedPortfolio: () =>
-    safeJson<UnifiedPortfolioResponse>(
-      fetchWithTimeout('/api/portfolio/unified', {}, 15000),
+  unifiedPortfolio: (symbols?: string, days = 60, capPct = 40) => {
+    const params = new URLSearchParams({days: String(days), cap_pct: String(capPct)});
+    if (symbols != null) params.set('symbols', symbols);
+    return safeJson<UnifiedPortfolioResponse>(
+      fetchWithTimeout('/api/portfolio/unified?' + params.toString(), {}, 15000),
       sch.UnifiedPortfolioSchema,
-    ),
+    );
+  },
 
   cryptoSignals: () =>
     safeJson<CryptoSignalsResponse>(

@@ -125,6 +125,24 @@ The first example holds 30% in each stock and 40% in cash. Bare codes share the 
 - `--html` accepts a new file or a previous QuantOS portfolio export. It refuses symlinks and unrelated files. Check the path and permissions if the status is `EXPORT_FAILED` (exit 1).
 - `--json` includes every return interval. A missing measurement has a reason or a null value. Exit code 2 signals invalid input. Exit code 1 means the requested review could not be produced.
 
+### Compare dated allocations
+
+In the full dashboard, open [Execution](http://127.0.0.1:8501/execution?lang=en) and scroll below **Allocation lab**. Choose **Mixed sectors**, a 60-session fit and a 40% cap. The fixed basket contains 2330, 2603, 2881 and 2412.
+
+- **Closing weights and risk** estimates hierarchical risk parity (HRP) from the last 60 matched daily returns. The weight limit leaves excess funds in cash. Risk share is each holding's covariance with the portfolio times its weight, divided by portfolio variance. The worst three days at constant closing weights averaged a loss of 3.20%.
+- **20-session hold** fits a separate set of weights through November 19, starts at the November 20 close and holds until December 18. HRP returned 4.36%, equal weights 3.62% and the fully invested price index 6.67%. Both portfolios start with the same cash, which earns zero. Taiwan returns omit dividends and trading costs. The roster was selected for illustration. This comparison cannot establish future performance.
+- Use **Weights CSV** for both weight dates and **Curve CSV** for the starting level and 20 later closes. Try the technology basket too. Its common history ends on October 22. Both portfolios lost money over those 20 sessions.
+
+`GET /api/portfolio/unified?symbols=2330,2603&days=60&cap_pct=20` leaves 60% in cash. Supply 2 to 24 distinct names including a Taiwan security. A fixed basket requires the requested return window plus 22 consecutive closes for the starting level, next-close delay and evaluation. The demo uses only its staged prices. A normal workspace uses local data through the latest completed session. Omitting `symbols` in a normal workspace requires at least two verified active scan cards. Those weights respect each card's cap and have no retrospective holding comparison.
+
+**Optional perpetual sleeve** · Supply an already valued, fully collateralized TWD series. For example, `2330,CRYPTO:BTCUSDT:SHORT` reads `price_cache/BTCUSDT_SHORT_TWD.csv` with the following header.
+
+```csv
+close_time,symbol,side,nav_twd
+```
+
+Each row needs a Taipei close such as `2026-12-18T13:30:00+08:00`, the exact symbol and side, and a positive TWD net asset value. Include the position direction, exchange rates and funding in that value. QuantOS cannot verify those upstream inputs. It checks identities, dates and values, and never inverts the short return again. It does not infer exposure from a recorded signal. The optional **Perpetual signal archive** shows recorded rates in percentage points with Taipei timestamps. The demo never reads that archive.
+
 ### Reconcile a replay
 
 In `quantos demo`, open the terminal and enter `ATTR` or `BPORT`. The 311 candidates produced 74 closed positions and 123 exits. The replay starts with NT$1 million. Orders in the separate NT$10 million paper account never enter this report.
