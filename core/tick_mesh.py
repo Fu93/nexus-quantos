@@ -22,34 +22,47 @@ import math
 from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING, ROUND_HALF_UP
 from typing import Tuple, List, Optional
 
-def get_tick_size(price: float, *, is_etf: bool = False, is_futures: bool = False) -> float:
-    """
-    取得給定價格在台股市場之法定跳動單位
-    """
-    if isinstance(price, bool) or not math.isfinite(price):
-        raise ValueError("Tick reference must be a finite price")
+# (exclusive upper bound in cents, step in cents). Boundaries use the next band.
+_STOCK_TICKS = ((1000, 1), (5000, 5), (10000, 10), (50000, 50), (100000, 100), (math.inf, 500))
+_ETF_TICKS = ((5000, 1), (math.inf, 5))
+_INDEX_FUTURE_TICKS = ((math.inf, 100),)
+
+
+def _tick_bands(is_etf, is_futures):
     if is_futures:
         if is_etf:
             raise ValueError("A TWSE ETF cannot also be a TAIFEX index future")
-        # TX / MTX. The contract multiplier affects notional, never the price grid.
-        return 1.0
+        return _INDEX_FUTURE_TICKS
+    return _ETF_TICKS if is_etf else _STOCK_TICKS
+
+
+def get_tick_size(price: float, *, is_etf: bool = False, is_futures: bool = False) -> float:
+    """Return the legal step from a price to the next higher level."""
+    if isinstance(price, bool) or not math.isfinite(price):
+        raise ValueError("Tick reference must be a finite price")
     p = abs(price)
-    # TWD-denominated ETF units. TWSE ETF trading rules
-    # https://www.twse.com.tw/zh/products/securities/etf/overview/rules.html
-    if is_etf:
-        return 0.01 if p < 50 else 0.05
-    if p < 10.0:
-        return 0.01
-    elif p < 50.0:
-        return 0.05
-    elif p < 100.0:
-        return 0.10
-    elif p < 500.0:
-        return 0.50
-    elif p < 1000.0:
-        return 1.00
-    else:
-        return 5.00
+    for boundary, step in _tick_bands(is_etf, is_futures):
+        if p < boundary / 100:
+            return step / 100
+    raise ValueError("Tick reference outside the price ladder")
+
+
+def tick_distance(a: float, b: float, *, is_etf: bool = False, is_futures: bool = False) -> int:
+    """Number of legal steps between two quoted prices, in either direction."""
+    if not all(is_valid_tick_price(p, is_etf=is_etf, is_futures=is_futures) for p in (a, b)):
+        raise ValueError("Expected prices on the instrument's tick ladder")
+    lo, hi = sorted((round(a * 100), round(b * 100)))
+    steps = 0
+    for boundary, size in _tick_bands(is_etf, is_futures):
+        if lo >= boundary:
+            continue
+        stop = min(hi, boundary)
+        steps += (stop - lo) // size
+        if stop == hi:
+            break
+        lo = stop
+    return steps
+
 
 def tw_tick_flags(symbol: str) -> dict[str, bool]:
     """Symbol convention shared by the local paper desk and the execution models."""

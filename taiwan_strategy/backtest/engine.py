@@ -688,7 +688,7 @@ class _DailyBars:
             raise ValueError("Missing or duplicate daily quote date")
         self.frame = frame.assign(date=dates).sort_values("date", kind="stable")
         self.dates = self.frame["date"].tolist()
-        cols = [c for c in ("date", "open", "high", "low", "max", "min", "close", "volume")
+        cols = [c for c in ("date", "open", "high", "low", "max", "min", "close", "volume", "Volume", "Trading_Volume")
                 if c in self.frame]
         self.rows = dict(zip(self.dates, self.frame[cols].to_dict("records")))
         self._liquidity: dict[int, tuple[float, bool]] = {}
@@ -742,6 +742,8 @@ def run_backtest(
     Returns:
         BacktestResult
     """
+    if config.entry_mode == "T1_pullback_limit" and config.limit_fill_mode not in ("queue_depletion", "conservative", "touch"):
+        raise ValueError("Unknown pullback fill mode")
     if config.target_gap_policy not in ("cap", "opening"):
         raise ValueError("Unknown target gap policy")
     portfolio = Portfolio(config)
@@ -787,69 +789,21 @@ def run_backtest(
 
                 # ── T1 限價拉回撮合 (微觀結構排隊佇列與穿價撮合引擎) ──────────
                 if config.entry_mode == "T1_pullback_limit":
-                    direction = int(pending["direction"])
-                    decision_close = float(pending.get("decision_close", 0))
-                    limit_pct = 0.015  # 1.5% 拉回門檻
-                    raw_limit = decision_close * (1 - limit_pct) if direction == 1 else decision_close * (1 + limit_pct)
-
-                    limit_price = _tick_align_stop(raw_limit, decision_close, direction, stock_id)
-
-                    mode = getattr(config, "limit_fill_mode", "queue_depletion")
-                    if mode == "touch":
-                        # 傳統碰價即成交 (Naive Touch Fill)
-                        hit = float(next_row["low"]) <= limit_price if direction == 1 else float(next_row["high"]) >= limit_price
-                        if hit:
-                            entry_price = limit_price
-                        else:
-                            _record_rejection(pending, "pullback_not_hit")
-                            continue
-                    elif mode == "conservative":
-                        # 嚴格實質穿價 (Discrete Tick Penetration Only)
-                        from core.limit_fill_engine import LimitFillEngine
-                        res = LimitFillEngine.evaluate_single_bar_fill(
-                            limit_price=limit_price,
-                            open_price=float(next_row["open"]),
-                            high_price=float(next_row["high"]),
-                            low_price=float(next_row["low"]),
-                            close_price=float(next_row["close"]),
-                            volume=float(next_row.get("volume", 0)),
-                            is_short=(direction == -1),
-                            stop_loss=float(pending.get("stop_price", 0)) or None,
-                        )
-                        if res.is_filled:
-                            entry_price = res.fill_price
-                            if res.fill_status == "STOPPED_OUT_INTRADAY":
-                                pending["_intraday_stop_out"] = True
-                        else:
-                            _record_rejection(pending, "pullback_not_penetrated")
-                            continue
-                    else:
-                        # 預設：微觀結構排隊佇列消耗模型 (Queue Depletion Model)
-                        from core.limit_fill_engine import LimitFillEngine
-                        end = bisect_right(series.dates, pending["signal_date"])
-                        hist_20d = series.frame.iloc[max(0, end - 20):end]
-                        adv_20_sh = float(_extract_volume(hist_20d).mean()) if not hist_20d.empty else 0.0
-                        res = LimitFillEngine.evaluate_queue_depletion_fill(
-                            limit_price=limit_price,
-                            open_price=float(next_row["open"]),
-                            high_price=float(next_row["high"]),
-                            low_price=float(next_row["low"]),
-                            close_price=float(next_row["close"]),
-                            volume=float(next_row.get("volume", 0)),
-                            order_shares=1000,
-                            adv_20_shares=adv_20_sh,
-                            is_short=(direction == -1),
-                            stop_loss=float(pending.get("stop_price", 0)) or None,
-                        )
-                        if res.is_filled:
-                            entry_price = res.fill_price
-                            if res.fill_ratio < 1.0:
-                                pending["fill_ratio"] = res.fill_ratio
-                            if res.fill_status == "STOPPED_OUT_INTRADAY":
-                                pending["_intraday_stop_out"] = True
-                        else:
-                            _record_rejection(pending, "queue_not_depleted")
-                            continue
+                    direction = pending["direction"]
+                    # Price and size the order before consulting its execution bar.
+                    # A scanner's suggested entry can differ from the observed close.
+                    prior = series.rows.get(pending["signal_date"], {}).get("close")
+                    if (isinstance(prior, bool) or not isinstance(prior, (int, float))
+                            or not np.isfinite(prior) or prior <= 0):
+                        _record_rejection(pending, "bad_pullback_reference")
+                        continue
+                    pending["decision_close"] = prior
+                    raw_limit = prior * (1 - direction * .015)
+                    entry_price = _tick_align_stop(raw_limit, prior, direction, stock_id)
+                    end = bisect_right(series.dates, pending["signal_date"])
+                    history = series.frame.iloc[max(0, end - 20):end]
+                    pending["_limit_bar"] = next_row
+                    pending["_adv_shares"] = float(_extract_volume(history).mean())
                 else:
                     try:
                         entry_price = float(next_row.get("open"))
@@ -872,9 +826,9 @@ def run_backtest(
                 _before_n = len(portfolio.positions)
                 _execute_entry(portfolio, pending, entry_price, next_row["date"], trades)
                 # 嚴禁豁免進場當根止損：若限價回測判定 STOPPED_OUT_INTRADAY，立刻以停損價結算虧損
-                if pending.get("_intraday_stop_out") and len(portfolio.positions) > _before_n:
+                if pending.get("_stop_fill") is not None and len(portfolio.positions) > _before_n:
                     _new_pos = portfolio.positions[-1]
-                    _stop_px = float(pending.get("stop_price") or _new_pos.stop_price or entry_price)
+                    _stop_px = pending["_stop_fill"]
                     _pnl_net, _pnl_pct, _exit_fee = portfolio.remove_position(
                         _new_pos, _stop_px, next_row["date"], "進場當根停損 (STOPPED_OUT_INTRADAY)"
                     )
@@ -1202,6 +1156,26 @@ def _record_rejection(info: Dict, reason: str) -> None:
         info["_decision"]["reason"] = reason
 
 
+def _limit_execution(config, info, limit, stop, shares):
+    """Apply the chosen daily fill rule to a pre-sized order once."""
+    from core.limit_fill_engine import LimitFillEngine
+
+    bar = info["_limit_bar"]
+    short = info["direction"] == -1
+    args = dict(
+        limit_price=limit, open_price=bar.get("open"), high_price=bar.get("high", bar.get("max")),
+        low_price=bar.get("low", bar.get("min")), close_price=bar.get("close"),
+        volume=bar.get("volume", bar.get("Trading_Volume", bar.get("Volume"))),
+        symbol=info["stock_id"], order_shares=shares, lot_size=1000 if short else 1,
+        stop_loss=stop, is_short=short,
+    )
+    if config.limit_fill_mode == "queue_depletion":
+        return LimitFillEngine.evaluate_queue_depletion_fill(**args, adv_20_shares=info["_adv_shares"])
+    return LimitFillEngine.evaluate_single_bar_fill(
+        **args, min_penetration_ticks=0 if config.limit_fill_mode == "touch" else 1,
+    )
+
+
 def _execute_entry(
     portfolio: Portfolio,
     entry_info: Dict,
@@ -1265,6 +1239,18 @@ def _execute_entry(
         #   也不讓它因檔位吸附而變得比理論值更早觸發 (那會擴大虧損)。
         _raw_stop = entry_price - direction * float(stop_mult) * float(atr)
         stop_price = _tick_align_stop(_raw_stop, entry_price, direction, symbol) if _raw_stop > 0 else round(_raw_stop, 2)
+    limit = None
+    if portfolio.config.entry_mode == "T1_pullback_limit":
+        limit = entry_price
+        planned = entry_info.get("stop_price", 0.)
+        if not _math.isfinite(planned) or planned < 0 or "_limit_bar" not in entry_info:
+            _record_rejection(entry_info, "invalid_limit_order")
+            return
+        if planned > 0:
+            stop_price = _tick_align_stop(planned, limit, direction, symbol)
+        if not _math.isfinite(stop_price) or stop_price <= 0 or direction * (limit - stop_price) <= 0:
+            _record_rejection(entry_info, "bad_stop")
+            return
     if stop_price > 0 and entry_price > 0:
         stop_distance = abs(entry_price - stop_price)
         stop_distance_pct = stop_distance / entry_price
@@ -1278,21 +1264,24 @@ def _execute_entry(
     # 動態部位規模計算 (Dynamic Position Sizing)
     try:
         from taiwan_strategy.risk.position_sizing import calc_portfolio_risk_budget_sizing
-        shares, position_value = calc_portfolio_risk_budget_sizing(
+        sizing_atr = atr if atr > 0 else (entry_price * 0.02)
+        if limit is not None:
+            sizing_atr = max(sizing_atr, stop_distance / stop_mult)
+        shares, _ = calc_portfolio_risk_budget_sizing(
             total_equity=portfolio.total_equity,
             current_cash=portfolio.cash,
             entry_price=entry_price,
-            atr=atr if atr > 0 else (entry_price * 0.02),
+            atr=sizing_atr,
             confidence_score=entry_info.get("confidence", 70.0),
             stop_multiplier=stop_mult,
             risk_per_trade=config_risk_per_trade(portfolio),
             max_position_pct=portfolio.config.max_position_pct,
             min_cash_pct=0.20
         )
-    except Exception:
-        position_value = portfolio.total_equity * config_risk_per_trade(portfolio) / stop_distance_pct
-        position_value = min(position_value, portfolio.total_equity * portfolio.config.max_position_pct)
-        shares = int(position_value / entry_price)
+    except (ArithmeticError, ValueError, TypeError):
+        # A sizing failure must not switch to an uncapped fallback allocation.
+        _record_rejection(entry_info, "sizing_unavailable")
+        return
         
     if entry_info.get("regime") == "caution":
         shares = int(shares * 0.5)
@@ -1330,6 +1319,22 @@ def _execute_entry(
 
     # 動態市場衝擊滑價 (Market Impact Slippage)
     entry_reference = entry_info.get("entry_reference", entry_price)
+    if limit is not None:
+        fill = _limit_execution(portfolio.config, entry_info, limit, stop_price, shares)
+        decision = entry_info.get("_decision", {})
+        decision.update(limit_price=limit, order_shares=shares, filled_shares=0,
+                        fill_status=fill.fill_status, penetration_ticks=fill.penetration_ticks)
+        if not fill.is_filled:
+            _record_rejection(entry_info, {
+                "UNFILLED_MISSED": "pullback_not_hit",
+                "UNFILLED_TOUCH_ONLY": "pullback_not_penetrated",
+                "UNFILLED_QUEUE_EXHAUSTED": "queue_not_depleted",
+            }.get(fill.fill_status, fill.fill_status.lower()))
+            return
+        shares = fill.filled_shares
+        entry_reference = entry_price = fill.fill_price
+        if fill.exit_price is not None:
+            entry_info["_stop_fill"] = fill.exit_price
     avg_turnover = entry_info.get("avg_turnover_20d", 0.0)
     entry_slippage = 0.0
     if avg_turnover > 0:
@@ -1353,6 +1358,10 @@ def _execute_entry(
     #   1000 元以上跳 5 元, 吸附誤差最大 5 元/股 -> 高價股部位超限最明顯。
     #   正確做法: 先吸附再檢查上限, 確保上限檢查與實際建倉用同一個價格。
     entry_price = _tick_align_tp(entry_price, entry_price, direction, symbol)
+    if limit is not None:
+        # Impact may consume price improvement. It cannot violate a limit.
+        entry_price = min(entry_price, limit) if direction == 1 else max(entry_price, limit)
+        entry_slippage = direction * (entry_price - entry_reference) / entry_reference
     if entry_price <= 0:
         _record_rejection(entry_info, "bad_entry_price")
         return
@@ -1478,6 +1487,8 @@ def _execute_entry(
     portfolio.add_position(pos)
     if "_decision" in entry_info:
         entry_info["_decision"].update(reason="entered", entry_date=entry_date)
+        if limit is not None:
+            entry_info["_decision"]["filled_shares"] = shares
 
 
 def _target_basis(pos, target, day, opening, config):

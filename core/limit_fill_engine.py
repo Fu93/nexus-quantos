@@ -1,36 +1,113 @@
-# -*- coding: utf-8 -*-
-"""
-core/limit_fill_engine.py
-Taiwan Stock Discrete Limit Order Penetration & Queue Fill Engine
+"""Daily-bar limit order simulations for Taiwan stocks and ETFs.
 
-Solves Backtest Illusions:
-1. Eliminates naive "touch-fill" (碰價即成交): requires true discrete tick penetration (穿價成交).
-2. Distinguishes between gap-down open fills vs queue priority fills.
-3. Models intraday adverse selection & immediate same-day stop-out risk.
+A daily range can prove a trade through a limit, but it does not reveal the
+opening auction allocation or queue priority. All quantities are in shares.
 """
-
-import math
-from typing import Dict, Any, Optional, List
 from dataclasses import dataclass
-from core.tick_mesh import get_tick_size, floor_to_tick, ceil_to_tick, round_to_tick
+import math
+from numbers import Real
+from typing import Any, Dict, List, Optional
+
+from core.tick_mesh import ceil_to_tick, floor_to_tick, is_valid_tick_price, tick_distance, tw_tick_flags
+
 
 @dataclass
 class LimitFillResult:
     is_filled: bool
-    fill_status: str          # "FILLED_PENETRATION", "FILLED_GAP_OPEN", "FILLED_QUEUE_DEPLETED", "PARTIAL_FILLED_QUEUE", "UNFILLED_TOUCH_ONLY", "UNFILLED_QUEUE_EXHAUSTED", "UNFILLED_MISSED", "STOPPED_OUT_INTRADAY"
-    fill_price: float         # Actual execution price aligned to discrete tick
-    penetration_ticks: int    # Ticks traded below limit_price
-    queue_risk: str           # "SAFE_PENETRATION", "QUEUE_DEPENDENT", "HIGH_ADVERSE_SELECTION"
-    executed_day_index: int   # Day index on which order filled (0 = first day)
+    fill_status: str
+    fill_price: float
+    penetration_ticks: int
+    queue_risk: str
+    executed_day_index: int
     exit_price: Optional[float] = None
     exit_status: Optional[str] = None
-    fill_ratio: float = 1.0   # 成交比例 (0.0 ~ 1.0)
-    filled_shares: int = 0    # 實際成交股數
-    queue_depleted_volume: float = 0.0  # 估計被消耗之排隊量 (股)
+    fill_ratio: float = 0.0
+    filled_shares: int = 0
+    queue_depleted_volume: float = 0.0
+
+
+def _miss(reason, ticks=0, queue="NONE", consumed=0.0):
+    return LimitFillResult(False, reason, 0.0, ticks, queue, -1, queue_depleted_volume=consumed)
+
+
+def _number(value):
+    return isinstance(value, Real) and not isinstance(value, bool) and -1e15 < value < 1e15
+
+
+def _match(limit_price, opening, high, low, close, volume, *, symbol, short, stop, shares, lot,
+           avg_volume, penetration, queue_ratio=None):
+    if (not _number(limit_price) or limit_price <= 0 or type(short) is not bool
+            or type(shares) is not int or shares <= 0 or type(lot) is not int or lot <= 0 or shares % lot
+            or type(penetration) is not int or penetration < 0
+            or not _number(avg_volume) or avg_volume < 0
+            or (stop is not None and (not _number(stop) or stop <= 0))
+            or (queue_ratio is not None and (not _number(queue_ratio) or not 0 <= queue_ratio <= 1))):
+        return _miss("UNFILLED_INVALID_ORDER")
+    flags = tw_tick_flags(symbol)
+    if (not _number(volume) or volume < 0 or int(volume) != volume
+            or not all(_number(x) and is_valid_tick_price(x, **flags) for x in (opening, high, low, close))
+            or not low <= opening <= high or not low <= close <= high):
+        return _miss("UNFILLED_INVALID_BAR")
+    if not volume:
+        return _miss("UNFILLED_NO_VOLUME")
+
+    align = ceil_to_tick if short else floor_to_tick
+    limit = align(limit_price, **flags)
+    stop = align(stop, **flags) if stop is not None else None
+    side = -1 if short else 1
+    if limit <= 0 or (stop is not None and (stop <= 0 or side * (limit - stop) <= 0)):
+        return _miss("UNFILLED_INVALID_ORDER")
+    extreme = high if short else low
+    if side * (extreme - limit) > 0:
+        return _miss("UNFILLED_MISSED")
+
+    ticks = tick_distance(limit, extreme, **flags)
+    # Opening exactly at a limit does not guarantee auction priority.
+    through = side * (opening - limit) < 0
+    risk = "SAFE_PENETRATION"
+    fill = opening if through else limit
+    capacity = int(volume)
+    consumed = 0.0
+    if through:
+        status = "FILLED_GAP_OPEN"
+    elif ticks >= penetration:
+        status = "FILLED_PENETRATION" if ticks else "FILLED_TOUCH"
+        if not ticks:
+            risk = "QUEUE_DEPENDENT"
+    elif queue_ratio is None:
+        return _miss("UNFILLED_TOUCH_ONLY", ticks, "QUEUE_DEPENDENT")
+    else:
+        if avg_volume <= 0:
+            return _miss("UNFILLED_MISSING_HISTORY", ticks, "QUEUE_DEPENDENT")
+        # An arcsine volume profile is a sensitivity assumption. Use observed
+        # volume to bound execution only after the order size has been fixed.
+        levels = 1 + tick_distance(low, high, **flags)
+        consumed = min(float(volume), volume * (2 / math.pi) * math.asin(math.sqrt(1 / levels)))
+        ahead = queue_ratio * max(1000.0, avg_volume * .005)
+        capacity = math.floor(max(0.0, consumed - ahead))
+        risk, status = "QUEUE_DEPENDENT", "FILLED_QUEUE_DEPLETED"
+
+    filled = min(capacity, shares) // lot * lot
+    if not filled:
+        reason = "UNFILLED_QUEUE_EXHAUSTED" if consumed else "UNFILLED_BELOW_LOT"
+        return _miss(reason, ticks, risk, consumed)
+    if filled < shares:
+        status = "PARTIAL_FILLED_QUEUE" if consumed else "PARTIAL_FILLED_VOLUME"
+    if avg_volume > 0 and volume > avg_volume * 2.2 and side * (close - limit) < 0:
+        risk = "HIGH_ADVERSE_SELECTION"
+    exit_price = exit_status = None
+    if stop is not None and side * (extreme - stop) <= 0:
+        gap = side * (opening - stop) <= 0
+        exit_price = opening if gap else stop
+        exit_status = ("STOPPED_OUT_GAP_UP" if short else "STOPPED_OUT_GAP_DOWN") if gap else "STOPPED_OUT_INTRADAY"
+        status, risk = "STOPPED_OUT_INTRADAY", "HIGH_ADVERSE_SELECTION"
+    return LimitFillResult(
+        True, status, float(fill), ticks, risk, 0, exit_price=exit_price, exit_status=exit_status,
+        filled_shares=filled, fill_ratio=filled / shares, queue_depleted_volume=consumed,
+    )
+
 
 class LimitFillEngine:
-    """Microstructure Limit Order Matching Engine"""
-
     @staticmethod
     def evaluate_single_bar_fill(
         limit_price: float,
@@ -42,136 +119,16 @@ class LimitFillEngine:
         avg_volume: float = 0.0,
         min_penetration_ticks: int = 1,
         stop_loss: Optional[float] = None,
-        is_short: bool = False
+        is_short: bool = False,
+        *,
+        symbol: str = "",
+        order_shares: int = 1,
+        lot_size: int = 1,
     ) -> LimitFillResult:
-        """
-        Evaluate if a limit BUY order at `limit_price` was genuinely filled on a single bar.
-        
-        Rules:
-        1. If Open <= limit_price: Filled at Open (Gap-down entry).
-        2. If Low > limit_price: Missed completely (Unfilled).
-        3. If Low == limit_price: Touch-only without penetration. In real LOB, sitting at tail of queue.
-           Treated as UNFILLED under conservative institutional backtesting.
-        4. If Low < limit_price:
-           Ticks penetrated = (limit_price - low_price) / tick_size.
-           If penetration >= min_penetration_ticks: Confirmed FILLED at limit_price.
-        5. Stop-loss check: If stop_loss is provided and Low <= stop_loss:
-           If Open <= stop_loss, stopped out at Open.
-           Otherwise stopped out at stop_loss (Intraday stop-out).
-        """
-        tick_size = get_tick_size(limit_price)
-        # Buy limits are rounded down; sell limits are rounded up so the order
-        # never silently becomes more aggressive than the requested price.
-        from core.tick_mesh import ceil_to_tick as _ceil_tick
-        from core.tick_mesh import floor_to_tick as _floor_tick
-        norm_limit = _ceil_tick(limit_price) if is_short else _floor_tick(limit_price)
-
-        # 1. Price never reached limit
-        if (high_price < norm_limit) if is_short else (low_price > norm_limit):
-            return LimitFillResult(
-                is_filled=False,
-                fill_status="UNFILLED_MISSED",
-                fill_price=0.0,
-                penetration_ticks=0,
-                queue_risk="NONE",
-                executed_day_index=-1
-            )
-
-        # 2. Gap down open at or below limit
-        opened_through_limit = open_price >= norm_limit if is_short else open_price <= norm_limit
-        if opened_through_limit:
-            # Check if opened below stop_loss
-            opened_through_stop = bool(stop_loss) and (open_price >= stop_loss if is_short else open_price <= stop_loss)
-            if stop_loss and opened_through_stop:
-                return LimitFillResult(
-                    is_filled=True,
-                    fill_status="STOPPED_OUT_INTRADAY",
-                    fill_price=round_to_tick(open_price),
-                    penetration_ticks=int((high_price - norm_limit) / tick_size) if is_short else int((norm_limit - low_price) / tick_size),
-                    queue_risk="HIGH_ADVERSE_SELECTION",
-                    executed_day_index=0,
-                    exit_price=round_to_tick(open_price),
-                    exit_status="STOPPED_OUT_GAP_DOWN"
-                )
-            # Normal gap fill at Open
-            fill_p = round_to_tick(open_price)
-            pen_ticks = int(round((high_price - norm_limit) / tick_size)) if is_short else int(round((norm_limit - low_price) / tick_size))
-            
-            # Check intraday stop-out
-            hit_stop = bool(stop_loss) and (high_price >= stop_loss if is_short else low_price <= stop_loss)
-            if stop_loss and hit_stop:
-                return LimitFillResult(
-                    is_filled=True,
-                    fill_status="STOPPED_OUT_INTRADAY",
-                    fill_price=fill_p,
-                    penetration_ticks=pen_ticks,
-                    queue_risk="HIGH_ADVERSE_SELECTION",
-                    executed_day_index=0,
-                    exit_price=_ceil_tick(stop_loss) if is_short else floor_to_tick(stop_loss),
-                    exit_status="STOPPED_OUT_INTRADAY"
-                )
-
-            return LimitFillResult(
-                is_filled=True,
-                fill_status="FILLED_GAP_OPEN",
-                fill_price=fill_p,
-                penetration_ticks=pen_ticks,
-                queue_risk="SAFE_PENETRATION",
-                executed_day_index=0
-            )
-
-        # 3. Touch only (Low == limit_price)
-        touched_only = abs(high_price - norm_limit) < (tick_size * 0.5) if is_short else abs(low_price - norm_limit) < (tick_size * 0.5)
-        if touched_only:
-            return LimitFillResult(
-                is_filled=False,
-                fill_status="UNFILLED_TOUCH_ONLY",
-                fill_price=0.0,
-                penetration_ticks=0,
-                queue_risk="QUEUE_DEPENDENT",
-                executed_day_index=-1
-            )
-
-        # 4. Penetration (Low < limit_price)
-        pen_ticks = int(round((high_price - norm_limit) / tick_size)) if is_short else int(round((norm_limit - low_price) / tick_size))
-        if pen_ticks < min_penetration_ticks:
-            return LimitFillResult(
-                is_filled=False,
-                fill_status="UNFILLED_TOUCH_ONLY",
-                fill_price=0.0,
-                penetration_ticks=pen_ticks,
-                queue_risk="QUEUE_DEPENDENT",
-                executed_day_index=-1
-            )
-
-        # Check if penetrated all the way to stop loss
-        hit_stop = bool(stop_loss) and (high_price >= stop_loss if is_short else low_price <= stop_loss)
-        if stop_loss and hit_stop:
-            return LimitFillResult(
-                is_filled=True,
-                fill_status="STOPPED_OUT_INTRADAY",
-                fill_price=norm_limit,
-                penetration_ticks=pen_ticks,
-                queue_risk="HIGH_ADVERSE_SELECTION",
-                executed_day_index=0,
-                exit_price=_ceil_tick(stop_loss) if is_short else floor_to_tick(stop_loss),
-                exit_status="STOPPED_OUT_INTRADAY"
-            )
-
-        # Adverse selection check: Volume surge during down day
-        queue_risk = "SAFE_PENETRATION"
-        adverse_close = close_price > norm_limit if is_short else close_price < norm_limit
-        if avg_volume > 0 and volume > avg_volume * 2.2 and adverse_close:
-            queue_risk = "HIGH_ADVERSE_SELECTION"
-
-        return LimitFillResult(
-            is_filled=True,
-            fill_status="FILLED_PENETRATION",
-            fill_price=norm_limit,
-            penetration_ticks=pen_ticks,
-            queue_risk=queue_risk,
-            executed_day_index=0
-        )
+        """Use a strict trade-through unless the caller requests optimistic touch fills."""
+        return _match(limit_price, open_price, high_price, low_price, close_price, volume,
+                      symbol=symbol, short=is_short, stop=stop_loss, shares=order_shares, lot=lot_size,
+                      avg_volume=avg_volume, penetration=min_penetration_ticks)
 
     @staticmethod
     def match_multi_day_window(
@@ -180,38 +137,29 @@ class LimitFillEngine:
         max_wait_days: int = 3,
         min_penetration_ticks: int = 1,
         stop_loss: Optional[float] = None,
-        is_short: bool = False
+        is_short: bool = False,
+        *,
+        symbol: str = "",
+        order_shares: int = 1,
+        lot_size: int = 1,
     ) -> LimitFillResult:
-        """
-        Simulate a limit order sitting on the book for up to `max_wait_days`.
-        `daily_kbars`: list of dicts with keys 'open', 'high', 'low', 'close', 'volume', 'avg_volume'.
-        """
-        for day_idx in range(min(max_wait_days, len(daily_kbars))):
-            kb = daily_kbars[day_idx]
-            res = LimitFillEngine.evaluate_single_bar_fill(
-                limit_price=limit_price,
-                open_price=kb['open'],
-                high_price=kb['high'],
-                low_price=kb['low'],
-                close_price=kb['close'],
-                volume=kb.get('volume', 0),
-                avg_volume=kb.get('avg_volume', 0),
-                min_penetration_ticks=min_penetration_ticks,
-                stop_loss=stop_loss,
-                is_short=is_short
+        """Return the first fill. Cancel any remainder after a partial execution."""
+        if type(max_wait_days) is not int or max_wait_days < 1:
+            return _miss("UNFILLED_INVALID_ORDER")
+        for index, bar in enumerate(daily_kbars[:max_wait_days]):
+            if not isinstance(bar, dict):
+                return _miss("UNFILLED_INVALID_BAR")
+            result = LimitFillEngine.evaluate_single_bar_fill(
+                limit_price, bar.get("open"), bar.get("high"), bar.get("low"), bar.get("close"),
+                bar.get("volume"), bar.get("avg_volume", 0), min_penetration_ticks, stop_loss, is_short,
+                symbol=symbol, order_shares=order_shares, lot_size=lot_size,
             )
-            if res.is_filled:
-                res.executed_day_index = day_idx
-                return res
-
-        return LimitFillResult(
-            is_filled=False,
-            fill_status="UNFILLED_MISSED",
-            fill_price=0.0,
-            penetration_ticks=0,
-            queue_risk="EXPIRED",
-            executed_day_index=-1
-        )
+            if result.is_filled:
+                result.executed_day_index = index
+                return result
+            if result.fill_status.startswith("UNFILLED_INVALID"):
+                return result
+        return _miss("UNFILLED_MISSED", queue="EXPIRED")
 
     @staticmethod
     def evaluate_queue_depletion_fill(
@@ -226,180 +174,16 @@ class LimitFillEngine:
         is_short: bool = False,
         stop_loss: Optional[float] = None,
         queue_ahead_ratio: float = 0.50,
+        *,
+        symbol: str = "",
+        lot_size: int = 1,
     ) -> LimitFillResult:
-        """
-        微觀結構訂單簿排隊佇列消耗模型 (Order Book Queue Depletion Model)
-        -------------------------------------------------------------
-        依據 Biais, Hillion & Spatt (1995), Bouchaud et al. (2002) 與 Cont & de Larrard (2013):
-        消除「碰價即成交 (Naive Touch Fill)」回測作弊幻覺，精確判定：
-        1. 實質穿價 (Low < Limit - 1 tick): 100% 完全成交
-        2. 未及限價 (Low > Limit): 0% 未成交
-        3. 碰價未穿 (Low == Limit): 訂單處於隊尾，需滿足：
-           觸價成交量 V_touch > 前置排隊量 Q_ahead，方可依剩餘容量部分成交或完全成交。
-        """
-        norm_limit = ceil_to_tick(limit_price) if is_short else floor_to_tick(limit_price)
-        tick_size = get_tick_size(norm_limit)
-
-        # 1. 價格未觸及限價
-        if (high_price < norm_limit) if is_short else (low_price > norm_limit):
-            return LimitFillResult(
-                is_filled=False,
-                fill_status="UNFILLED_MISSED",
-                fill_price=0.0,
-                penetration_ticks=0,
-                queue_risk="NONE",
-                executed_day_index=-1,
-                fill_ratio=0.0,
-                filled_shares=0,
-                queue_depleted_volume=0.0
-            )
-
-        # 2. 開盤跳空開過限價 (Gap Open)
-        opened_through_limit = open_price >= norm_limit if is_short else open_price <= norm_limit
-        if opened_through_limit:
-            opened_through_stop = bool(stop_loss) and (open_price >= stop_loss if is_short else open_price <= stop_loss)
-            if stop_loss and opened_through_stop:
-                return LimitFillResult(
-                    is_filled=True,
-                    fill_status="STOPPED_OUT_INTRADAY",
-                    fill_price=round_to_tick(open_price),
-                    penetration_ticks=int((high_price - norm_limit) / tick_size) if is_short else int((norm_limit - low_price) / tick_size),
-                    queue_risk="HIGH_ADVERSE_SELECTION",
-                    executed_day_index=0,
-                    exit_price=round_to_tick(open_price),
-                    exit_status="STOPPED_OUT_GAP_DOWN",
-                    fill_ratio=1.0,
-                    filled_shares=order_shares,
-                    queue_depleted_volume=float(order_shares)
-                )
-
-            hit_stop = bool(stop_loss) and (high_price >= stop_loss if is_short else low_price <= stop_loss)
-            if stop_loss and hit_stop:
-                return LimitFillResult(
-                    is_filled=True,
-                    fill_status="STOPPED_OUT_INTRADAY",
-                    fill_price=round_to_tick(open_price),
-                    penetration_ticks=int(round((high_price - norm_limit) / tick_size)) if is_short else int(round((norm_limit - low_price) / tick_size)),
-                    queue_risk="HIGH_ADVERSE_SELECTION",
-                    executed_day_index=0,
-                    exit_price=ceil_to_tick(stop_loss) if is_short else floor_to_tick(stop_loss),
-                    exit_status="STOPPED_OUT_INTRADAY",
-                    fill_ratio=1.0,
-                    filled_shares=order_shares,
-                    queue_depleted_volume=float(order_shares)
-                )
-
-            return LimitFillResult(
-                is_filled=True,
-                fill_status="FILLED_GAP_OPEN",
-                fill_price=round_to_tick(open_price),
-                penetration_ticks=int(round((high_price - norm_limit) / tick_size)) if is_short else int(round((norm_limit - low_price) / tick_size)),
-                queue_risk="SAFE_PENETRATION",
-                executed_day_index=0,
-                fill_ratio=1.0,
-                filled_shares=order_shares,
-                queue_depleted_volume=float(order_shares)
-            )
-
-        # 3. 實質穿價檢查 (至少穿透 1 個完整 tick)
-        is_penetrated = (high_price >= norm_limit + tick_size * 0.99) if is_short else (low_price <= norm_limit - tick_size * 0.99)
-        if is_penetrated:
-            pen_ticks = int(round((high_price - norm_limit) / tick_size)) if is_short else int(round((norm_limit - low_price) / tick_size))
-            hit_stop = bool(stop_loss) and (high_price >= stop_loss if is_short else low_price <= stop_loss)
-            if stop_loss and hit_stop:
-                return LimitFillResult(
-                    is_filled=True,
-                    fill_status="STOPPED_OUT_INTRADAY",
-                    fill_price=norm_limit,
-                    penetration_ticks=pen_ticks,
-                    queue_risk="HIGH_ADVERSE_SELECTION",
-                    executed_day_index=0,
-                    exit_price=ceil_to_tick(stop_loss) if is_short else floor_to_tick(stop_loss),
-                    exit_status="STOPPED_OUT_INTRADAY",
-                    fill_ratio=1.0,
-                    filled_shares=order_shares,
-                    queue_depleted_volume=float(order_shares)
-                )
-
-            return LimitFillResult(
-                is_filled=True,
-                fill_status="FILLED_PENETRATION",
-                fill_price=norm_limit,
-                penetration_ticks=pen_ticks,
-                queue_risk="SAFE_PENETRATION",
-                executed_day_index=0,
-                fill_ratio=1.0,
-                filled_shares=order_shares,
-                queue_depleted_volume=float(order_shares)
-            )
-
-        # 4. 碰價未穿 (Touch-Only: Low == Limit Price) -> 啟動排隊佇列消耗精算
-        price_range = max(tick_size, high_price - low_price)
-        ratio_val = min(1.0, tick_size / price_range)
-        # U-Shape / Arcsine volume partition for boundary tick
-        v_touch = volume * (2.0 / math.pi) * math.asin(math.sqrt(ratio_val))
-
-        # 估計該檔位委託簿深度 (Book Depth) 與前置排隊量 (Queue Ahead)
-        base_depth = adv_20_shares * 0.005 if adv_20_shares > 0 else volume * 0.005
-        book_depth = max(1000.0, base_depth)
-        queue_ahead = queue_ahead_ratio * book_depth
-
-        surplus_vol = v_touch - queue_ahead
-        if surplus_vol <= 0:
-            # 觸價成交量甚至不足以消化前面排隊的單子 -> 0% 未成交
-            return LimitFillResult(
-                is_filled=False,
-                fill_status="UNFILLED_QUEUE_EXHAUSTED",
-                fill_price=0.0,
-                penetration_ticks=0,
-                queue_risk="QUEUE_DEPENDENT",
-                executed_day_index=-1,
-                fill_ratio=0.0,
-                filled_shares=0,
-                queue_depleted_volume=round(v_touch, 1)
-            )
-
-        # 有剩餘成交量可供消化本單
-        fill_ratio = min(1.0, max(0.0, surplus_vol / max(1.0, float(order_shares))))
-        fill_ratio = round(fill_ratio, 4)
-        filled_shares = int(order_shares * fill_ratio)
-
-        if fill_ratio >= 1.0:
-            return LimitFillResult(
-                is_filled=True,
-                fill_status="FILLED_QUEUE_DEPLETED",
-                fill_price=norm_limit,
-                penetration_ticks=0,
-                queue_risk="QUEUE_DEPENDENT",
-                executed_day_index=0,
-                fill_ratio=1.0,
-                filled_shares=order_shares,
-                queue_depleted_volume=round(v_touch, 1)
-            )
-        elif filled_shares > 0:
-            return LimitFillResult(
-                is_filled=True,
-                fill_status="PARTIAL_FILLED_QUEUE",
-                fill_price=norm_limit,
-                penetration_ticks=0,
-                queue_risk="QUEUE_DEPENDENT",
-                executed_day_index=0,
-                fill_ratio=fill_ratio,
-                filled_shares=filled_shares,
-                queue_depleted_volume=round(v_touch, 1)
-            )
-        else:
-            return LimitFillResult(
-                is_filled=False,
-                fill_status="UNFILLED_QUEUE_EXHAUSTED",
-                fill_price=0.0,
-                penetration_ticks=0,
-                queue_risk="QUEUE_DEPENDENT",
-                executed_day_index=-1,
-                fill_ratio=0.0,
-                filled_shares=0,
-                queue_depleted_volume=round(v_touch, 1)
-            )
+        """At a touch, deduct estimated queue depth from the volume at that level."""
+        if queue_ahead_ratio is None:
+            return _miss("UNFILLED_INVALID_ORDER")
+        return _match(limit_price, open_price, high_price, low_price, close_price, volume,
+                      symbol=symbol, short=is_short, stop=stop_loss, shares=order_shares, lot=lot_size,
+                      avg_volume=adv_20_shares, penetration=1, queue_ratio=queue_ahead_ratio)
 
     @staticmethod
     def estimate_queue_fill_probability(
@@ -408,38 +192,36 @@ class LimitFillEngine:
         bar_low: float,
         bar_volume: float,
         book_depth: float = 500.0,
-        avg_bar_volume: float = 0.0
+        avg_bar_volume: float = 0.0,
+        *,
+        symbol: str = "",
+        is_short: bool = False,
     ) -> Dict[str, Any]:
-        """
-        微觀結構排隊成交機率連續模型 (Queue Position Fill Probability)
-        -------------------------------------------------------------
-        消除二元「碰價未穿即未成交」過度悲觀偏誤，建立連續 FIFO 排隊估算：
-        - 實質穿價 (Low < Limit): 100% 成交
-        - 未及限價 (Low > Limit): 0% 成交
-        - 碰價未穿 (Low == Limit): 依據觸價成交量 vs 盤口前置排隊深度的比值動態求解機率
-        """
-        tick_size = get_tick_size(limit_price)
-        norm_limit = round_to_tick(limit_price)
-
-        if bar_low > norm_limit:
+        """An uncalibrated sensitivity estimate per share. Never used to book a fill."""
+        flags = tw_tick_flags(symbol)
+        if (type(is_short) is not bool or not _number(limit_price) or limit_price <= 0
+                or not _number(book_depth) or book_depth <= 0 or not _number(bar_volume)
+                or bar_volume <= 0 or int(bar_volume) != bar_volume
+                or not _number(avg_bar_volume) or avg_bar_volume < 0
+                or not all(_number(p) and is_valid_tick_price(p, **flags) for p in (bar_high, bar_low))
+                or bar_high < bar_low):
+            return {"status": "DATA_UNAVAILABLE", "fill_probability": None}
+        norm_limit = (ceil_to_tick if is_short else floor_to_tick)(limit_price, **flags)
+        if norm_limit <= 0:
+            return {"status": "DATA_UNAVAILABLE", "fill_probability": None}
+        delta = bar_high - norm_limit if is_short else norm_limit - bar_low
+        if delta < 0:
             return {
-                "fill_probability": 0.0,
-                "status": "UNTOUCHED",
-                "estimated_queue_ahead": int(book_depth),
-                "desc": "價格未觸及限價，成交機率 0%"
+                "fill_probability": 0.0, "status": "UNTOUCHED",
+                "estimated_queue_ahead": int(book_depth), "desc": "價格未觸及限價",
             }
-
-        if bar_low < (norm_limit - tick_size * 0.5):
+        if delta > 0:
             return {
-                "fill_probability": 1.0,
-                "status": "CONFIRMED_PENETRATION",
-                "estimated_queue_ahead": 0,
-                "desc": "實質穿價成交，成交機率 100%"
+                "fill_probability": 1.0, "status": "CONFIRMED_PENETRATION",
+                "estimated_queue_ahead": 0, "desc": "已穿價，模型假設可成交",
             }
-
-        # 碰價未穿 (Touch-Only)
-        price_range = max(tick_size, bar_high - bar_low)
-        vol_at_touch = bar_volume * (tick_size / price_range)
+        levels = 1 + tick_distance(bar_low, bar_high, **flags)
+        vol_at_touch = min(float(bar_volume), bar_volume * (2 / math.pi) * math.asin(math.sqrt(1 / levels)))
         est_queue_ahead = max(10.0, book_depth * 0.5)
 
         if vol_at_touch >= (est_queue_ahead + book_depth * 0.3):
@@ -456,7 +238,7 @@ class LimitFillEngine:
             "status": "QUEUE_TOUCH_ESTIMATE",
             "estimated_queue_ahead": int(est_queue_ahead),
             "estimated_touch_volume": round(vol_at_touch, 1),
-            "desc": f"碰價未穿，觸價估計成交量 {vol_at_touch:.0f} 張 / 排隊估計 {est_queue_ahead:.0f} 張，預估排隊成交機率 {prob*100:.1f}%"
+            "desc": f"碰價未穿，觸價估計成交量 {vol_at_touch:.0f} 股 / 排隊估計 {est_queue_ahead:.0f} 股，預估排隊成交機率 {prob*100:.1f}%"
         }
 
     @staticmethod
