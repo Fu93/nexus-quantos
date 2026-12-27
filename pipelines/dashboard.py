@@ -177,9 +177,8 @@ def main():
     print(f"\n[OK] 已完成，耗時 {dur:.1f} 秒")
     if not (offline or codes):
         try:
-            from api.routers.signals import refresh_macd_candidates_cache
-            cand_res, _ = refresh_macd_candidates_cache(limit_universe=300, persist=True)
-            print(f"[MACD] 已更新 {len(cand_res)} 檔候選")
+            from api.routers.signals import publish_macd_watchlist
+            publish_macd_watchlist()
         except Exception as exc:
             print(f"[警告] MACD 快取未更新 ({type(exc).__name__})")
 

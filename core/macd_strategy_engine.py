@@ -30,6 +30,7 @@ core/macd_strategy_engine.py
 """
 
 import math
+from numbers import Real
 from dataclasses import dataclass, field, asdict
 from enum import Enum
 from typing import List, Dict, Any, Optional, Tuple
@@ -1055,6 +1056,17 @@ class MACDStrategyEngine:
         if n < 50:
             return {"status": "INSUFFICIENT_DATA", "signals": []}
 
+        columns = (opens, highs, lows, closes, volumes)
+        if (len(dates) != n or any(len(col) != n for col in columns)
+                or any(not isinstance(d, str) or not d for d in dates)
+                or any(a >= b for a, b in zip(dates, dates[1:]))):
+            return {"status": "INVALID_HISTORY", "signals": []}
+        for o, h, low, c, v in zip(*columns):
+            if (any(isinstance(x, bool) or not isinstance(x, Real) or not 0 < x <= 10**16
+                    for x in (o, h, low, c, v))
+                    or not low <= min(o, c) <= max(o, c) <= h):
+                return {"status": "INVALID_BAR", "signals": []}
+
         macd, sig, hist = compute_standard_macd(closes)
         ema50 = ema_calc(closes, 50)
         atr = atr_rma_calc(highs, lows, closes, 14)
@@ -1095,54 +1107,54 @@ class MACDStrategyEngine:
             return matched
 
         curr_i = n - 1
-        curr_atr = atr[curr_i] or (closes[curr_i] * 0.02)
+        curr_atr = atr[curr_i]
+        if curr_atr is None or not math.isfinite(curr_atr) or curr_atr <= 0:
+            return {"status": "NO_MEASURED_ATR", "signals": []}
 
-        # 檢驗最近 6 根 K 棒中是否有進行中的 KeyBar 狀態機生命週期
+        # A fresh match cannot move an existing breakout threshold. Observe
+        # the five closes *after* its key bar. LONG reports confirmation on
+        # this session only, never ownership of shares or a simulated fill.
         active_status = "FLAT"
         cand_strats: List[str] = []
-        cand_key_high = highs[curr_i]
-        cand_key_low = lows[curr_i]
-        cand_stop_price = round(cand_key_low - (curr_atr * 1.0), 2)
         cand_age = 0
-
-        scan_start = max(50, curr_i - 5)
-        for b in range(scan_start, curr_i + 1):
-            m_strats = eval_strats(b)
-            if m_strats:
-                # 發現候選棒
-                cand_strats = m_strats
-                cand_key_high = highs[b]
-                cand_key_low = lows[b]
-                b_atr = atr[b] or (closes[b] * 0.02)
-                cand_stop_price = round(cand_key_low - (b_atr * 1.0), 2)
-                active_status = "SIGNAL_PENDING"
-                cand_age = 0
-            elif active_status == "SIGNAL_PENDING":
+        candidate_date = None
+        for b in range(49, n):
+            if active_status == "LONG":
+                active_status = "FLAT"
+            if active_status == "SIGNAL_PENDING":
                 cand_age += 1
-                # 檢驗失效: 結構破位
                 if closes[b] < cand_key_low:
                     active_status = "FLAT"
-                    cand_strats = []
-                # 檢驗失效: 逾時 (超過 5 根未突破)
-                elif cand_age > 5:
-                    active_status = "FLAT"
-                    cand_strats = []
-                # 檢驗確認: 收盤突破 key_high
                 elif closes[b] > cand_key_high:
-                    v_now = volumes[b]
-                    v_ma = vol_ma20[b] or v_now
-                    if v_now >= 1.20 * v_ma:
-                        active_status = "LONG"
-                    else:
-                        active_status = "FLAT"
-                        cand_strats = []
+                    mean = vol_ma20[b]
+                    active_status = ("LONG" if mean is not None and mean > 0
+                                     and volumes[b] >= 1.2 * mean else "FLAT")
+                elif cand_age >= 5:
+                    active_status = "FLAT"
+                continue
+
+            matches = eval_strats(b)
+            if not matches:
+                continue
+            b_atr = atr[b]
+            if b_atr is None or not math.isfinite(b_atr) or b_atr <= 0:
+                continue
+            cand_stop_price = round(lows[b] - b_atr, 2)
+            if not 0 < cand_stop_price < highs[b]:
+                continue
+            cand_strats = matches
+            cand_key_high = highs[b]
+            cand_key_low = lows[b]
+            active_status = "SIGNAL_PENDING"
+            candidate_date = dates[b]
+            cand_age = 0
 
         if active_status in ("SIGNAL_PENDING", "LONG"):
             key_high = cand_key_high
             key_low = cand_key_low
             stop_price = cand_stop_price
             matched_strategies = cand_strats
-            age = max(1, cand_age)
+            age = cand_age
         else:
             key_high = highs[curr_i]
             key_low = lows[curr_i]
@@ -1151,7 +1163,7 @@ class MACDStrategyEngine:
             age = 0
 
         entry_trigger = round(key_high, 2)
-        r_unit = max(0.1, entry_trigger - stop_price)
+        r_unit = entry_trigger - stop_price
         tp1_1_5r = round(entry_trigger + 1.5 * r_unit, 2)
         tp2_2_5r = round(entry_trigger + 2.5 * r_unit, 2)
 
@@ -1160,11 +1172,14 @@ class MACDStrategyEngine:
             f"收盤突破關鍵K高點 {entry_trigger} 且成交量達 1.2x MA20 成立多頭進場；"
             f"若收盤跌破 {round(key_low, 2)} 立即失效作廢。"
             if active_status == "SIGNAL_PENDING"
-            else ("已確認突破多頭持倉中" if active_status == "LONG" else "常態運行，等待信號")
+            else ("收盤價與成交量已確認突破，尚未模擬成交" if active_status == "LONG" else "常態運行，等待信號")
         )
 
         return {
             "symbol_status": active_status,
+            "as_of_date": dates[curr_i],
+            "key_date": candidate_date if matched_strategies else None,
+            "volume_ratio": volumes[curr_i] / vol_ma20[curr_i] if vol_ma20[curr_i] else None,
             "active_strategies": matched_strategies,
             "key_high": round(key_high, 2),
             "key_low": round(key_low, 2),

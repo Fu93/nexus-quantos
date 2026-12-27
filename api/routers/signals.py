@@ -4,7 +4,6 @@ api/routers/signals.py
 Quant signals, trade execution, walk-forward, factor research, and crypto signals.
 Zero-emoji compliant.
 """
-import os
 import sys
 import json
 import time
@@ -396,202 +395,124 @@ async def get_signals(cached_only: bool = False):
 
 _MACD_CANDIDATES_CACHE = {"ts": 0.0, "data": None, "meta": None}
 _MACD_CANDIDATES_TTL = 300.0
-_MACD_CACHE_FILE = Path("data/cache/latest_macd_candidates.json")
+_MACD_CACHE_FILE = RUNTIME_ROOT / "data/cache/latest_macd_candidates.json"
+_MACD_LOCK = threading.RLock()
+_MACD_LIMIT = 300
 
 
-def _load_persisted_macd_candidates(max_age_hours: float = 24.0) -> Optional[Tuple[List[Dict[str, Any]], Dict[str, Any]]]:
-    """讀取持久化 MACD 候選快照 (校驗當日新鮮度，防止舊資料永久霸佔)
+def _load_persisted_macd_candidates(max_age_hours: float = 24.0):
+    from api.services.macd_radar import digest
 
-    2026-10-21 (靜默失效 BUILD): 舊碼 `except Exception: pass` 讓「檔案損毀」與
-    「尚無快取」同形——端點直接重算並回 success。現在失敗會寫入 _MACD_PERSIST_STATE，
-    隨回應的 meta 一併揭露。
-    """
-    if not _MACD_CACHE_FILE.exists():
-        _MACD_PERSIST_STATE["status"] = "MISSING"
-        _MACD_PERSIST_STATE["reason"] = None
+    if not _MACD_CACHE_FILE.is_file() or _MACD_CACHE_FILE.is_symlink():
+        _MACD_PERSIST_STATE.update(status="MISSING", reason=None)
         return None
     try:
-        if _MACD_CACHE_FILE.exists():
-            # 校驗檔案修改時間
-            mtime = _MACD_CACHE_FILE.stat().st_mtime
-            age_hours = (time.time() - mtime) / 3600.0
-            with open(_MACD_CACHE_FILE, "r", encoding="utf-8") as f:
-                payload = json.load(f)
-            data = payload.get("data")
-            meta = payload.get("meta", {})
-            if isinstance(data, list):
-                # 若超過 max_age_hours，標註 is_stale
-                meta["is_stale"] = bool(age_hours > max_age_hours)
-                _MACD_PERSIST_STATE["status"] = "OK"
-                _MACD_PERSIST_STATE["reason"] = None
-                return data, meta
-            _MACD_PERSIST_STATE["status"] = "CORRUPT"
-            _MACD_PERSIST_STATE["reason"] = "payload.data 不是 list"
-            logger.warning("[macd] 持久化快取格式異常，改為現場重算: %s", _MACD_CACHE_FILE)
-    except Exception as exc:
-        _MACD_PERSIST_STATE["status"] = "READ_ERROR"
-        _MACD_PERSIST_STATE["reason"] = f"{type(exc).__name__}: {exc}"
-        logger.warning("[macd] 持久化快取讀取失敗: %s: %s", type(exc).__name__, exc)
-    return None
-
-
-def refresh_macd_candidates_cache(limit_universe: int = 300, persist: bool = True, max_workers: int = 8) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """
-    全市場/Universe MACD 候選批次掃描與快取預熱函式。
-    採用 ThreadPoolExecutor 多執行緒並行運算（將冷啟動 20 秒壓制至 2 秒內）。
-    """
-    global _MACD_CANDIDATES_CACHE
-    from concurrent.futures import ThreadPoolExecutor
-    from core.data_provider import UnifiedDataProvider
-    from core.macd_strategy_engine import MACDStrategyEngine
-
-    nm = UnifiedDataProvider.get_name_map()
-    codes_to_scan = list(nm.keys())[:limit_universe]
-
-    scan_errors: List[Dict[str, str]] = []
-
-    def _scan_one(code: str) -> Optional[Dict[str, Any]]:
-        try:
-            k = UnifiedDataProvider.get_kline(code, days=90)
-            if not k or len(k.closes) < 45:
-                return None
-            res = MACDStrategyEngine.scan_symbol(
-                k.dates, list(k.opens), list(k.highs), list(k.lows), list(k.closes), list(k.volumes)
-            )
-            stock_name = nm[code].get("name", code)
-            st = res.get("symbol_status", "FLAT")
-            if st in ("SIGNAL_PENDING", "LONG"):
-                return {
-                    "symbol": f"{code} {stock_name}",
-                    "code": code,
-                    "name": stock_name,
-                    "current_close": res.get("current_close"),
-                    "entry_trigger": res.get("entry_trigger"),
-                    "key_high": res.get("key_high"),
-                    "key_low": res.get("key_low"),
-                    "stop_price": res.get("stop_price"),
-                    "atr": res.get("atr"),
-                    "active_strategies": res.get("active_strategies", []),
-                    "symbol_status": st,
-                    "age": res.get("age", 1),
-                    "max_age": res.get("max_age", 5),
-                    "tp1_1_5r": res.get("tp1_1_5r"),
-                    "tp2_2_5r": res.get("tp2_2_5r"),
-                    "invalidation_condition": res.get("invalidation_condition"),
-                    "macd": res.get("macd"),
-                    "signal": res.get("signal"),
-                    "histogram": res.get("histogram"),
-                    "ema50": res.get("ema50"),
-                    "confirmation_hint": res.get("confirmation_hint")
-                }
-        except Exception as e:
-            # 單一標的失敗在掃描中可接受（跳過），但失敗數必須揭露：否則
-            # “全市場都炸掉”與“今天沒有候選”在回應上完全一樣。
-            logger.warning("MACD scan skipped for %s: %s: %s", code, type(e).__name__, e)
-            scan_errors.append({"code": code, "error": type(e).__name__})
+        age = (time.time() - _MACD_CACHE_FILE.stat().st_mtime) / 3600
+        payload = json.loads(_MACD_CACHE_FILE.read_text(encoding="utf-8"))
+        data, meta = payload["data"], payload["meta"]
+        if (not isinstance(data, list) or not isinstance(meta, dict)
+                or digest([data, meta]) != payload.get("checksum")):
+            _MACD_PERSIST_STATE.update(status="CORRUPT", reason="INVALID_SNAPSHOT")
             return None
+        if not 0 <= age <= max_age_hours:
+            _MACD_PERSIST_STATE.update(status="EXPIRED", reason=None)
+            return None
+        _MACD_PERSIST_STATE.update(status="OK", reason=None)
+        return data, meta
+    except (TypeError, KeyError, ValueError, OSError) as exc:
+        _MACD_PERSIST_STATE.update(status="READ_ERROR", reason=type(exc).__name__)
+        logger.warning("MACD snapshot read failed (%s)", type(exc).__name__)
         return None
 
-    all_candidates = []
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        results = executor.map(_scan_one, codes_to_scan)
-        for r in results:
-            if r is not None:
-                all_candidates.append(r)
 
-    meta = {
-        "source": "live_lakehouse",
-        "scan_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "total_pending": len(all_candidates),
-        "scanned_universe": len(codes_to_scan),
-        "failed_symbols": len(scan_errors),
-        "failed_symbol_details": scan_errors[:20],
-        "is_stale": False,
-        "persist_error": None,
-    }
+def refresh_macd_candidates_cache(limit_universe: int = 300, persist: bool = True, max_workers: int = 8):
+    """Only publish a screen that used one revision of the underlying quotes."""
+    from api.services import macd_radar
+    from core.atomic_storage import atomic_write
 
-    _MACD_CANDIDATES_CACHE["ts"] = time.time()
-    _MACD_CANDIDATES_CACHE["data"] = all_candidates
-    _MACD_CANDIDATES_CACHE["meta"] = meta
+    with _MACD_LOCK:
+        for _ in range(2):
+            batch = macd_radar.inputs(limit_universe)
+            data, meta = macd_radar.scan(batch, max_workers)
+            if batch.revision == macd_radar.inputs(limit_universe).revision:
+                break
+        else:
+            return [], {**meta, "is_stale": True, "reason": "INPUTS_CHANGED"}
 
-    if persist:
-        try:
-            _MACD_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-            import threading
-            tmp_f = f"{_MACD_CACHE_FILE}.{os.getpid()}.{threading.get_ident()}.tmp"
-            with open(tmp_f, "w", encoding="utf-8") as f:
-                json.dump({"data": all_candidates, "meta": meta}, f, ensure_ascii=False, indent=2)
-            os.replace(tmp_f, _MACD_CACHE_FILE)
-            _MACD_PERSIST_STATE["status"] = "OK"
-            _MACD_PERSIST_STATE["reason"] = None
-        except Exception as exc:
-            # 寫不回磁碟不影響本次回應（記憶體快取仍有效），但下次冷啟動會少了這份快照。
-            meta["persist_error"] = f"{type(exc).__name__}: {exc}"
-            _MACD_PERSIST_STATE["status"] = "WRITE_ERROR"
-            _MACD_PERSIST_STATE["reason"] = meta["persist_error"]
-            logger.warning("[macd] 持久化快取寫入失敗: %s: %s", type(exc).__name__, exc)
-
-    return all_candidates, meta
+        if not meta["completed_symbols"]:
+            return data, meta
+        if persist and not FROZEN_DEMO:
+            try:
+                checksum = macd_radar.digest([data, meta])
+                raw = json.dumps({"data": data, "meta": meta, "checksum": checksum},
+                                 ensure_ascii=False, allow_nan=False).encode("utf-8")
+                atomic_write(_MACD_CACHE_FILE, raw)
+                _MACD_PERSIST_STATE.update(status="OK", reason=None)
+            except (TypeError, ValueError, OSError) as exc:
+                meta["persist_error"] = type(exc).__name__
+                _MACD_PERSIST_STATE.update(status="WRITE_ERROR", reason=meta["persist_error"])
+                logger.warning("MACD snapshot write failed (%s)", type(exc).__name__)
+        _MACD_CANDIDATES_CACHE.update(ts=time.time(), data=data, meta=meta)
+        return data, meta
 
 
-def _macd_response_meta(meta: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """把持久化快取狀態附在 meta 上，讓「快取損毀」與「尚無快取」可辨識。"""
-    out = dict(meta or {})
-    out["persisted_cache"] = dict(_MACD_PERSIST_STATE)
-    return out
+def publish_macd_watchlist():
+    """A scheduler must not mark a missing or unwritten report as successful."""
+    if FROZEN_DEMO:
+        raise RuntimeError("READ_ONLY_DEMO")
+    _, meta = refresh_macd_candidates_cache(_MACD_LIMIT, persist=True)
+    if meta.get("is_stale") or not meta.get("completed_symbols") or meta.get("persist_error"):
+        raise RuntimeError(meta.get("reason") or meta.get("persist_error") or "NO_COMPLETE_HISTORIES")
+    print(f"[MACD] {meta['as_of_date']} 完成 {meta['completed_symbols']}/{meta['scanned_universe']} 檔，"
+          f"待突破 {meta['total_pending']} 檔，當日確認 {meta['total_confirmed']} 檔")
+
+
+def _macd_snapshot():
+    from api.services.macd_radar import inputs
+
+    with _MACD_LOCK:
+        batch = inputs(_MACD_LIMIT)
+
+        def valid(meta):
+            return (isinstance(meta, dict) and not meta.get("is_stale")
+                    and meta.get("revision") == batch.revision
+                    and meta.get("as_of_date") == batch.session)
+
+        cache = _MACD_CANDIDATES_CACHE
+        if (cache.get("data") is not None and valid(cache.get("meta"))
+                and 0 <= time.time() - cache["ts"] < _MACD_CANDIDATES_TTL):
+            data, meta = cache["data"], cache["meta"]
+        else:
+            saved = _load_persisted_macd_candidates()
+            if saved is not None and valid(saved[1]):
+                data, meta = saved
+                cache.update(ts=time.time(), data=data, meta=meta)
+            else:
+                data, meta = refresh_macd_candidates_cache(_MACD_LIMIT, True)
+        public = {k: v for k, v in meta.items() if k != "revision"}
+        public["persisted_cache"] = dict(_MACD_PERSIST_STATE)
+        return data, public
 
 
 @router.get("/api/signals/macd_candidates")
 async def get_macd_candidates(status: Optional[str] = "SIGNAL_PENDING", limit: int = 50):
-    """
-    [規格打通] 獲取依據《MACD 技術分析與交易策略規格》之最新全市場候選與關鍵K線追蹤訊號。
-    輸出包含: 突破觸發價 entry_trigger, 防守停損 stop_price, 關鍵K高低點, 策略清單, 1.5R/2.5R階梯與操作提示。
-    """
-    global _MACD_CANDIDATES_CACHE
-    now = time.time()
-
-    # 1. 記憶體快取命中 (TTL 300s)
-    if (
-        _MACD_CANDIDATES_CACHE["data"] is not None
-        and (now - _MACD_CANDIDATES_CACHE["ts"]) < _MACD_CANDIDATES_TTL
-    ):
-        data = _MACD_CANDIDATES_CACHE["data"]
-        meta = _macd_response_meta(_MACD_CANDIDATES_CACHE["meta"])
-        filtered = data if status == "all" else [d for d in data if d.get("symbol_status") == status]
-        return {"status": "success", "data": filtered[:limit], "meta": meta}
-
-    # 2. 持久化磁碟快取命中 (校驗新鮮度)
-    persisted = await asyncio.to_thread(_load_persisted_macd_candidates, 24.0)
-    if persisted is not None:
-        p_data, p_meta = persisted
-        if not p_meta.get("is_stale", False):
-            _MACD_CANDIDATES_CACHE["ts"] = now
-            _MACD_CANDIDATES_CACHE["data"] = p_data
-            _MACD_CANDIDATES_CACHE["meta"] = p_meta
-            filtered = p_data if status == "all" else [d for d in p_data if d.get("symbol_status") == status]
-            return {"status": "success", "data": filtered[:limit], "meta": _macd_response_meta(p_meta)}
-
-    # 3. 冷啟動或快取過期現場計算並持久化 (多執行緒並行秒開)
-    all_candidates, meta = await asyncio.to_thread(refresh_macd_candidates_cache, 250, True)
-    meta = _macd_response_meta(meta)
-    filtered = all_candidates if status == "all" else [d for d in all_candidates if d.get("symbol_status") == status]
-
-    # 2026-10-21 (靜默失效 BUILD): 全數失敗 / 宇宙為空 都不得回 success + []。
+    """The same coverage and status rules apply to local, memory and fresh results."""
+    if status not in ("all", "LONG", "SIGNAL_PENDING") or type(limit) is not int or limit < 1:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=422, detail="Invalid MACD status or limit")
+    data, meta = await asyncio.to_thread(_macd_snapshot)
     scanned = int(meta.get("scanned_universe") or 0)
     failed = int(meta.get("failed_symbols") or 0)
-    if scanned == 0:
-        meta["reason"] = "掃描宇宙為空（UnifiedDataProvider.get_name_map() 無可用標的）"
-        return {"status": "unavailable", "data": None, "meta": meta}
-    if failed >= scanned:
-        meta["reason"] = f"{failed}/{scanned} 檔掃描失敗，本次沒有任何一檔完成計算"
-        return {"status": "error", "data": None, "meta": meta}
+    completed = int(meta.get("completed_symbols", scanned - failed))
+    if meta.get("is_stale") or not scanned or completed <= 0:
+        errors = meta.get("failure_counts") or {}
+        broken = failed > 0 and (not errors or errors.get("CALCULATION_FAILED", 0) == failed)
+        meta.setdefault("reason", "NO_SYMBOLS" if not scanned else "NO_COMPLETE_HISTORIES")
+        return {"status": "error" if broken else "unavailable", "data": None, "meta": meta}
     if failed:
         meta["partial"] = True
-    return {
-        "status": "success",
-        "data": filtered[:limit],
-        "meta": meta
-    }
+    filtered = data if status == "all" else [r for r in data if r["symbol_status"] == status]
+    return {"status": "success", "data": filtered[:limit], "meta": meta}
 
 
 def _performance_unavailable(reason: str, remedy: str) -> dict:
