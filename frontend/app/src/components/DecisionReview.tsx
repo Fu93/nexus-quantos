@@ -46,12 +46,15 @@ export function FlatPeriod({ review, start, end }: { review: HistoricalReview; s
   const scans = days.filter(d => d.scanned_symbols != null);
   const count = scans.reduce((n, s) => n + (s.candidates ?? 0), 0);
   const risk = scans.reduce((n, s) => n + (s.risk_blocked ?? 0), 0);
+  const unavailable = scans.reduce((n, s) => n + (s.borrow_blocked ?? 0), 0);
   return (
     <details className="flat-period">
       <summary>{t('這段期間為何空倉？', 'Why was the account flat?')}</summary>
       <p>
         {t(`${start} 至 ${end} 每日收盤持倉皆為空。共掃描 ${scans.length} 次，${count} 筆候選中有 ${risk} 筆受風控限制。`,
           `No positions at any close from ${start} to ${end}. Risk controls blocked ${risk} of ${count} candidates across ${scans.length} scans.`)}
+        {unavailable > 0 && t(`另有 ${unavailable} 筆空方訊號缺少可借券資料。`,
+          ` A further ${unavailable} short signals lacked borrow data.`)}
         {' '}<Link to={isEn ? '/signals?lang=en' : '/signals'}>{t('查看決策紀錄', 'See decisions')} →</Link>
       </p>
     </details>
@@ -65,6 +68,7 @@ function DecisionCard({ decision: d }: { decision: HistoricalDecision }) {
     entered: t('已開倉', 'Entered'),
     circuit_breaker_long: t('斷路器暫停做多', 'Long entries suspended'),
     bear_long: t('空頭期間暫停做多', 'Bear-market restriction'),
+    short_inventory_unavailable: t('缺少可借券資料', 'No borrow data'),
     dup_stock: t('已有同檔持倉', 'Position already open'),
     no_next_bar: t('區間內缺少下一根 K 棒', 'No next session in range'),
   };
@@ -85,7 +89,10 @@ function DecisionCard({ decision: d }: { decision: HistoricalDecision }) {
         ? t('訊號日屬於空頭，策略不建立新的多方部位。', 'The market regime on the signal date prohibited new longs.')
         : d.reason === 'dup_stock'
           ? t('次日撮合時仍持有同檔股票，策略禁止重複開倉。', 'The position was still open at the next matching session. Adding to it was disallowed.')
-          : t('此候選未成交。', 'This candidate did not fill.');
+          : d.reason === 'short_inventory_unavailable'
+            ? t('回放沒有當日可借券股數，無法確認能否借到整張股票。保留訊號，未模擬放空。',
+              'The archive has no borrow quantity for the entry date. Without evidence of an available board lot, the short was skipped.')
+            : t('此候選未成交。', 'This candidate did not fill.');
   return (
     <article className="decision-card" aria-live="polite">
       <div className="decision-head">
@@ -120,6 +127,7 @@ export default function DecisionReview({ review, run }: Props) {
     { title: t('全部候選', 'Candidates'), rows: decisions },
     { title: t('受風控限制', 'Risk blocked'), rows: decisions.filter(isRiskBlock) },
     { title: t('已持有', 'Already held'), rows: decisions.filter(d => d.reason === 'dup_stock') },
+    { title: t('缺少可借券資料', 'No borrow data'), rows: decisions.filter(d => d.reason === 'short_inventory_unavailable') },
     { title: t('已開倉', 'Entered'), rows: decisions.filter(d => d.entry_date != null) },
   ];
   const [tab, setTab] = useState(0);

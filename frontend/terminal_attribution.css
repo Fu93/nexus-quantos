@@ -93,3 +93,10 @@
   #attrBoard .attr-count { display:none; }
   #attrBoard .attr-fill { gap:4px; padding:4px 0; }
 }
+
+#attrBoard .attr-assumptions summary {
+  grid-template-columns:auto 1fr;
+  color:var(--attr-note);
+  padding:7px 5px;
+}
+#attrBoard .attr-assumptions .attr-note { padding:0 6px; }

@@ -38,6 +38,77 @@
       finite(row[key]) && children.every(v => finite(v[key])) && total(children, key) === cents(row[key])
     ) && cents(row.gross_twd) - cents(row.costs_twd) === cents(row.net_twd);
   }
+  const prices = ["entry_reference", "entry_low", "entry_high", "exit_reference", "exit_open",
+    "exit_low", "exit_high", "comparison_exit"];
+  const amounts = ["reference_gross_twd", "foregone_gap_twd", "entry_drag_twd", "exit_drag_twd",
+    "entry_costs_twd", "exit_costs_twd"];
+  const balances = ["cash_twd", "market_value_twd", "short_proceeds_twd", "locked_margin_twd", "gross_market_value_twd"];
+  const money = x => finite(x) && Number.isSafeInteger(cents(x)) && Math.abs(cents(x) - x * 100) < .00001;
+  const inRange = (x, lo, hi) => lo <= x && x <= hi;
+  function checkedFill(p, f) {
+    const dir = p.direction, size = f.quantity * dir;
+    if (![1, -1].includes(dir) || (dir === -1 && f.quantity % 1000) ||
+        !prices.every(k => money(f[k]) && f[k] > 0) ||
+        !amounts.every(k => money(f[k]) && (k === "reference_gross_twd" || f[k] >= 0)) ||
+        !inRange(f.entry_reference, f.entry_low, f.entry_high) || !inRange(f.exit_open, f.exit_low, f.exit_high) ||
+        !inRange(f.comparison_exit, f.exit_low, f.exit_high) ||
+        f.entry_outside !== !inRange(p.entry_price, f.entry_low, f.entry_high) ||
+        f.exit_outside !== !inRange(f.exit_price, f.exit_low, f.exit_high)) return false;
+    const gap = /^TP[12] /.test(f.exit_reason) && p.entry_date < f.exit_date &&
+      dir * (f.exit_open - f.exit_reference) > 0;
+    const basis = gap ? f.exit_open : f.exit_reference;
+    return f.comparison_exit === basis && cents(f.reference_gross_twd) === size * (cents(basis) - cents(f.entry_reference)) &&
+      cents(f.foregone_gap_twd) === size * (cents(basis) - cents(f.exit_reference)) &&
+      cents(f.entry_drag_twd) === size * (cents(p.entry_price) - cents(f.entry_reference)) &&
+      cents(f.exit_drag_twd) === size * (cents(f.exit_reference) - cents(f.exit_price)) &&
+      cents(f.gross_twd) === size * (cents(f.exit_price) - cents(p.entry_price)) &&
+      cents(f.entry_costs_twd) + cents(f.exit_costs_twd) === cents(f.costs_twd);
+  }
+  function checkedBook(d) {
+    const report = d.execution, fills = d.trades.flatMap(p => p.fills);
+    if (!report || new Set(fills.map(f => f.id)).size !== fills.length ||
+        !amounts.every(k => money(report[k]) && cents(report[k]) === total(fills, k)) ||
+        report.outside_entries !== d.trades.filter(p => p.fills[0].entry_outside).length ||
+        report.outside_exits !== fills.filter(f => f.exit_outside).length ||
+        report.favorable_gaps !== fills.filter(f => f.foregone_gap_twd > 0).length ||
+        report.outside_targets !== fills.filter(f => !inRange(f.exit_reference, f.exit_low, f.exit_high)).length) return false;
+    const days = new Map(d.risk.timeline.map(x => [x.date, {cash:0, held:0, delta:0}]));
+    for (const p of d.trades) {
+      const start = days.get(p.entry_date), end = days.get(p.exit_date);
+      if (!start || !end || p.entry_date <= p.signal_date || p.exit_date !== p.fills.at(-1).exit_date) return false;
+      start.delta++;
+      end.delta--;
+      for (const f of p.fills) {
+        const exit = days.get(f.exit_date);
+        if (!exit || f.exit_date < p.entry_date || f.exit_date > p.exit_date || !checkedFill(p, f) ||
+            !prices.slice(0, 3).every(k => p.fills[0][k] === f[k])) return false;
+        const value = cents(p.entry_price) * f.quantity;
+        const deposit = p.direction === -1 ? value * 9 / 10 : value;
+        if (p.direction === -1) {
+          start.held += value;
+          exit.held -= value;
+        }
+        start.cash -= deposit + cents(f.entry_costs_twd);
+        exit.cash += deposit + cents(f.gross_twd) - cents(f.exit_costs_twd);
+      }
+    }
+    let cash = cents(d.initial_capital_twd), held = 0, positions = 0, peak = 0, prior = 0;
+    return d.risk.timeline.every(x => {
+      const flow = days.get(x.date);
+      cash += flow.cash;
+      held += flow.held;
+      positions += flow.delta;
+      const equity = cents(x.equity_twd);
+      peak = Math.max(peak, equity);
+      const validReturn = prior ? Math.abs(100 * (equity - prior) / prior - x.return_pct) < 1e-8 : x.return_pct === null;
+      prior = equity;
+      return balances.every(k => money(x[k])) && cash === cents(x.cash_twd) && held === cents(x.short_proceeds_twd) &&
+        held * 9 / 10 === cents(x.locked_margin_twd) && positions === x.open_positions &&
+        cash + held * 19 / 10 + cents(x.market_value_twd) === equity &&
+        x.gross_market_value_twd >= Math.abs(x.market_value_twd) && (held > 0 || x.gross_market_value_twd === x.market_value_twd) &&
+        validReturn && Math.abs(100 * (equity - peak) / peak - x.drawdown_pct) < 1e-8;
+    });
+  }
   function valid(d) {
     if (!d || d.status !== "success" || !Array.isArray(d.symbol_breakdown) ||
         !count(d.total_settled_trades) || d.risk?.status !== "success") return false;
@@ -71,7 +142,7 @@
         matches(p, p.fills) && p.fills.every(f => count(f.quantity) && f.quantity > 0 && finite(f.exit_price) && typeof f.exit_reason === "string") &&
         p.quantity === p.fills.reduce((n, f) => n + f.quantity, 0)) &&
       positions.reduce((n, v) => n + v.fills.length, 0) === d.exit_count &&
-      list.every(x => {
+      checkedBook(d) && list.every(x => {
         const group = positions.filter(p => p.symbol === x.key);
         return x.trades === group.length && matches(x, group);
       });
@@ -95,7 +166,7 @@
   function exportPositions(data, positions) {
     const columns = ["run_id", "symbol", "name", "period", "direction", "signal_date", "entry_date",
       "entry_price", "position_quantity", "id", "exit_date", "quantity", "exit_price", "exit_reason",
-      "gross_twd", "costs_twd", "net_twd"];
+      "gross_twd", "costs_twd", "net_twd", ...prices, ...amounts, "entry_outside", "exit_outside"];
     const rows = positions.flatMap(p => p.fills.map(f => ({
       ...p, ...f, run_id: data.run_id, position_quantity: p.quantity
     })));
@@ -173,6 +244,19 @@
       } else if (impact) {
         pane.append(note(impact));
       }
+      const a = d.execution, slip = node("details", "attr-assumptions");
+      slip.append(node("summary", "", t("從參考價到淨損益", "From reference prices to net P&L")),
+        metrics([t("參考損益", "Reference P&L"), signed(a.reference_gross_twd)],
+          [t("停利價差", "Capped gaps"), number(a.foregone_gap_twd)],
+          [t("進場價差", "Entry impact"), number(a.entry_drag_twd)],
+          [t("出場價差", "Exit impact"), number(a.exit_drag_twd)]),
+        note(t(`固定股數下，有 ${a.favorable_gaps} 筆隔夜跳空只認停利價。參考損益扣除這筆價差、進出場衝擊與檔位取整，即為毛損益。`,
+          `At fixed quantities, ${a.favorable_gaps} favorable opening gaps were capped at the target. Subtract the gaps and both rounded price impacts from reference P&L to get gross. `)),
+        note(t(`毛損益再扣進場 ${number(a.entry_costs_twd)} 元及出場 ${number(a.exit_costs_twd)} 元。費稅與固定滑價只扣一次。`,
+          `Gross less entry charges of NT$${number(a.entry_costs_twd)} and exit charges of NT$${number(a.exit_costs_twd)} gives net. Charges include fees, taxes and any fixed slippage.`)),
+        note(t(`模型進場價有 ${a.outside_entries} 筆、出場價有 ${a.outside_exits} 筆超出當日高低區間，其中 ${a.outside_targets} 筆停利門檻已在區間外。這些是模擬價格。`,
+          `Modeled prices fall outside the daily range for ${a.outside_entries} entries and ${a.outside_exits} exits. Of those exits, ${a.outside_targets} targets already lay outside the bar. These prices are simulated.`)));
+      pane.append(slip);
       const scale = Math.max(1, ...list.map(x => Math.abs(x.net_twd)));
       const title = node("div", "attr-line attr-kicker");
       title.append(node("span", "", t("點選標的查看出場", "Select a symbol to inspect fills")),
@@ -221,12 +305,23 @@
           number(row.quantity, 0) + " × " + row.entry_price].join(" · ")),
         metrics([t("毛損益", "Gross"), signed(row.gross_twd)], [t("成本", "Costs"), number(row.costs_twd)],
           [t("淨損益", "Net"), signed(row.net_twd), tone(row.net_twd)], [t("淨報酬", "Return"), percent(row.net_return_pct)]));
+      const first = row.fills[0];
+      el.append(note([t("次日開盤 ", "Next open ") + number(first.entry_reference),
+        number(first.entry_low) + "–" + number(first.entry_high),
+        t("模型進場 ", "Modeled entry ") + number(row.entry_price) +
+          (first.entry_outside ? t("（區間外）", " (outside range)") : "")].join(" · ")));
       for (const f of row.fills) {
         const fill = node("div", "attr-fill");
         fill.append(node("span", "", f.exit_date), node("span", "", reason(f.exit_reason)),
           node("b", tone(f.net_twd), signed(f.net_twd)),
           node("small", "", [number(f.quantity, 0) + " × " + f.exit_price,
             t("毛損益 ", "Gross ") + signed(f.gross_twd), t("成本 ", "Costs ") + number(f.costs_twd)].join(" · ")));
+        fill.append(node("small", "", [t("開盤 ", "Open ") + number(f.exit_open),
+          number(f.exit_low) + "–" + number(f.exit_high),
+          t("出場基準 ", "Exit basis ") + number(f.exit_reference),
+          t("模型出場 ", "Modeled exit ") + number(f.exit_price) +
+            (f.exit_outside ? t("（區間外）", " (outside range)") : "")].join(" · ")));
+        if (f.foregone_gap_twd) fill.append(node("small", "", t("未計入的有利跳空價差 ", "Capped gap · NT$") + number(f.foregone_gap_twd)));
         el.append(fill);
       }
       return el;
@@ -337,7 +432,7 @@
       }
       controls.append(button(t("每日 CSV", "Daily CSV"), () =>
         download("quantos-daily-" + data.end_date + ".csv",
-          ["run_id", "date", "equity_twd", "return_pct", "drawdown_pct"],
+          ["run_id", "date", "equity_twd", "return_pct", "drawdown_pct", "open_positions", ...balances],
           nav.map(row => ({...row, run_id: data.run_id})))));
       select(nav.length - 1);
       pane.append(readout, plot, cursor, controls);

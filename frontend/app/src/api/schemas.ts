@@ -319,7 +319,8 @@ export const HistoricalReviewSchema = z.object({
   })),
   sessions: z.array(z.object({
     date: z.string(), scanned_symbols: z.number().nullable(), candidates: z.number().nullable(),
-    risk_blocked: z.number().nullable(), entries: z.number(), exits: z.number(),
+    risk_blocked: z.number().nullable(), borrow_blocked: z.number().nullable(), duplicates: z.number().nullable(),
+    entries: z.number(), exits: z.number(),
     open_positions: z.number(), cash: z.number(), market_value: z.number(), total_equity: z.number(),
   })).min(1),
 });
