@@ -34,6 +34,7 @@ def stage_runtime(root: Path, *, web: bool) -> None:
                        "frontend/terminal_macro.js", "frontend/terminal_macro.css",
                        "frontend/terminal_cb.js", "frontend/terminal_cb.css",
                        "frontend/terminal_attribution.js", "frontend/terminal_attribution.css",
+                       "frontend/terminal_risk.js", "frontend/terminal_risk.css",
                        "frontend/terminal_execution.js", "frontend/terminal_receipts.js", "frontend/index.html", "frontend/shared.css"))
         inputs.extend(p.relative_to(SOURCE).as_posix() for p in (SOURCE / "frontend/dist").rglob("*")
                       if p.is_file())

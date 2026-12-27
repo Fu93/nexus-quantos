@@ -27,7 +27,7 @@ FACTORS = (INDEX, "0051-0050", "0052-0050")
 
 def unavailable(reason, *, codes=(), days=None, model=None):
     return {
-        "status": "DATA_UNAVAILABLE", "available": False, "reason": reason,
+        "status": "DATA_UNAVAILABLE", "available": False, "reason": reason, "frozen": paths.FROZEN_DEMO,
         "symbols": list(codes), "model": model, "sessions": days, "risk_decomposition": None,
     }
 
@@ -155,6 +155,7 @@ def evaluate(symbols=None, weights=None, *, days=60, model="market"):
         if any(c in allocation for c in PROXIES):
             return unavailable("PROXY_IN_PORTFOLIO", codes=allocation, days=days, model=model)
         requested.extend(PROXIES)
+    detail = {}
     try:
         # The frozen workspace already contains its one split correction.
         # A normal workspace must cover the latest closed session.
@@ -166,16 +167,24 @@ def evaluate(symbols=None, weights=None, *, days=60, model="market"):
         if session and prices.dates[-1] != session:
             raise ValueError("INCOMPLETE_PANEL")
         return _attribute(prices, allocation, days, model)
-    except InsufficientCoverage:
+    except InsufficientCoverage as exc:
         reason = "INSUFFICIENT_HISTORY"
+        detail = {"common_closes": exc.common, "needed_closes": exc.needed,
+                  "affected": [code for code, count in exc.counts.items() if count < exc.needed]}
     except (ValueError, OSError, TypeError, KeyError, OverflowError, np.linalg.LinAlgError) as exc:
-        reason = str(exc).partition(":")[0]
+        reason, _, message = str(exc).partition(":")
+        if reason == "MISSING_PRICE_HISTORY" or reason.startswith("MISSING_CLOSE_ON_"):
+            # Return identifiers from the validated request, never raw paths or error text.
+            reported = [v.strip().removesuffix(".csv") for v in message.split(",")]
+            detail["affected"] = [key for key in [*requested, INDEX] if key in reported]
+            if reason.startswith("MISSING_CLOSE_ON_"):
+                reason = "INCOMPLETE_PANEL"
         if reason not in {
             "NO_CLOSED_SESSION", "INCOMPLETE_PANEL", "ASSET_VARIANCE_ZERO", "BENCHMARK_VARIANCE_ZERO",
             "UNIDENTIFIED_FACTORS", "UNRECONCILED_VARIANCE", "PRICE_HISTORY_GAP", "MISSING_PRICE_HISTORY",
         }:
             reason = "INCOMPLETE_PANEL"
-    return unavailable(reason, codes=allocation, days=days, model=model)
+    return {**unavailable(reason, codes=allocation, days=days, model=model), **detail}
 
 
 def from_instructions(symbols, *, days=60, model="market"):

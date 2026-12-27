@@ -19,6 +19,8 @@
   <script src="/static/terminal_cb.js"></script>
   <link rel="stylesheet" href="/static/terminal_attribution.css">
   <script src="/static/terminal_attribution.js"></script>
+  <link rel="stylesheet" href="/static/terminal_risk.css">
+  <script src="/static/terminal_risk.js"></script>
   <script src="/static/terminal_fdc3.js"></script>
   <script>
     (function initQuantosApiAuth() {
@@ -1910,7 +1912,7 @@
         <button class="bbg-key bbg-key-yellow" onclick="switchTile4Tab('EMS')" title="OMS / EMS Execution Desk">&lt;EMS&gt;</button>
         <button class="bbg-key bbg-key-amber" onclick="executeCmd('STATARB')" title="Statistical Arbitrage Radar">&lt;STATARB&gt;</button>
         <button class="bbg-key bbg-key-amber" onclick="executeCmd('ETFARB')" title="ETF Cash-Futures Basis Monitor">&lt;ETFARB&gt;</button>
-        <button class="bbg-key bbg-key-amber" onclick="executeCmd('BARRA')" title="Barra Factor Risk Model">&lt;BARRA&gt;</button>
+        <button class="bbg-key bbg-key-amber" onclick="executeCmd('BARRA')" title="Historical portfolio risk">&lt;BARRA&gt;</button>
         <button class="bbg-key bbg-key-amber" onclick="executeCmd('DSR')" title="Deflated Sharpe Ratio Test">&lt;DSR&gt;</button>
         <button class="bbg-key bbg-key-amber" style="background:#b35309; border-color:#d97706; color:#fff;" onclick="executeCmd('SCREEN')" title="全市場主力大戶異動雷達">&lt;SCREEN&gt;</button>
         <button class="bbg-key bbg-key-red" onclick="pressCancelKey()" title="Clear Command Line">&lt;CANCEL&gt;</button>
@@ -3361,76 +3363,9 @@
           <section id="attrBoard" aria-label="ATTR"></section>
         </div>
 
-        <!-- Barra Risk Model Sub-Panel -->
+        <!-- The portfolio and market sample each own their request and downloads. -->
         <div id="panelBarraView" style="display:none;">
-          <div style="display:flex; gap:8px; margin-bottom:8px; align-items:center;">
-            <span class="form-label" style="width:70px;">組合標的:</span>
-            <input type="text" id="barraSymbolsInput" class="form-input" style="flex:1;" value="2330, 2317, 2454, 2382, 2603">
-            <button class="btn-action" onclick="runBarraRiskModel()">執行 Barra 風險分解</button>
-          </div>
-
-          <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; margin-bottom:10px;">
-            <div style="background:#162032; padding:6px; border-radius:2px; text-align:center; border-top:2px solid var(--tw-bull-red);">
-              <div style="color:var(--text-muted); font-size:10px;">總組合波動率 (Total Vol)</div>
-              <div id="barraTotalVol" style="font-size:13px; font-weight:700; color:var(--tw-bull-red);">--%</div>
-            </div>
-            <div style="background:#162032; padding:6px; border-radius:2px; text-align:center; border-top:2px solid var(--amber-terminal);">
-              <div style="color:var(--text-muted); font-size:10px;">系統性因子風險占比 (Factor Risk %)</div>
-              <div id="barraFactorRiskPct" style="font-size:13px; font-weight:700; color:var(--amber-terminal);">--%</div>
-            </div>
-            <div style="background:#162032; padding:6px; border-radius:2px; text-align:center; border-top:2px solid var(--cyan-terminal);">
-              <div style="color:var(--text-muted); font-size:10px;">特質風險占比 (Specific Risk %)</div>
-              <div id="barraSpecificRiskPct" style="font-size:13px; font-weight:700; color:var(--cyan-terminal);">--%</div>
-            </div>
-          </div>
-
-          <div style="background:#111726; border:1px solid #1e293b; padding:6px 10px; border-radius:2px; margin-bottom:8px; font-size:11px;">
-            <span class="tag-foreign">[Barra Ledoit-Wolf 收縮]</span> 透過解析估計優化樣條協方差矩陣，精確解耦 Size / Value / Momentum / Volatility / Liquidity 風險暴露。
-          </div>
-
-          <table class="quant-table">
-            <thead>
-              <tr>
-                <th>風格因子 (Style Factor)</th>
-                <th>組合加權暴露 (Z-Score)</th>
-                <th>因子邊際風險貢獻 (MCR)</th>
-                <th>因子風險占比 (%)</th>
-                <th>機構風控解讀</th>
-              </tr>
-            </thead>
-            <tbody id="barraFactorsTableBody">
-              <tr><td colspan="5" style="text-align:center;color:var(--text-muted);">點擊「執行 Barra 風險分解」進行組合協方差收縮與風險解耦...</td></tr>
-            </tbody>
-          </table>
-
-          <!-- Factor Orthogonalization & VIF Collinearity Section -->
-          <div style="margin-top:14px; border-top:1px solid #1e293b; padding-top:8px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-              <span style="font-weight:700; color:var(--amber-terminal); font-size:11px;">
-                [動態因子正交化 &amp; 共線性診斷] 台灣 Alpha 5 核心因子 (Gram-Schmidt &amp; Lowdin 對稱正交)
-              </span>
-              <div style="display:flex; gap:6px; align-items:center;">
-                <span id="orthoCondNumBadge" class="tag-foreign" style="font-size:9px;">條件數 &kappa;: --</span>
-                <button class="btn-action" style="padding:2px 8px; font-size:10px;" onclick="runFactorOrthogonalization()">執行正交化與衰減精算</button>
-              </div>
-            </div>
-            <table class="quant-table" style="font-size:10px; margin-bottom:0;">
-              <thead>
-                <tr>
-                  <th>量化因子名稱</th>
-                  <th>因果先後順序</th>
-                  <th style="text-align:right;">VIF (膨脹因子)</th>
-                  <th style="text-align:center;">共線性診斷</th>
-                  <th style="text-align:right;">OU 衰減半衰期 (t<sub>1/2</sub>)</th>
-                  <th style="text-align:right;">擁擠度指標 (FCI)</th>
-                  <th style="text-align:center;">擁擠狀態</th>
-                </tr>
-              </thead>
-              <tbody id="orthoFactorsTableBody">
-                <tr><td colspan="7" style="text-align:center;color:var(--text-muted);">點擊「執行正交化與衰減精算」啟動 Gram-Schmidt / Lowdin 與 VIF 檢定...</td></tr>
-              </tbody>
-            </table>
-          </div>
+          <section id="riskBoard" aria-label="BARRA"></section>
         </div>
 
         <!-- Deflated Sharpe Ratio (DSR) Anti-Overfitting Sub-Panel -->
@@ -3694,8 +3629,8 @@
           </tr>
           <tr>
             <td style="color:var(--amber-terminal); font-weight:700;">BARRA</td>
-            <td>開啟 Barra 多因子模型風險分解 (Ledoit-Wolf 協方差收縮與風格暴露)</td>
-            <td>Tile 4: Barra Risk</td>
+            <td>檢查投組的歷史波動、每日報酬與市場因子重疊</td>
+            <td>Tile 4 · Historical Risk</td>
           </tr>
           <tr>
             <td style="color:var(--amber-terminal); font-weight:700;">DSR / OVERFIT</td>
@@ -6284,9 +6219,8 @@
         loadAttributionData(attrMode);
         updateBreadcrumb(currentSymbol, "ATTR", "ATTRIBUTION & RISK");
       } else if (tab === "BARRA") {
-        runBarraRiskModel();
-        runFactorOrthogonalization();
-        updateBreadcrumb(currentSymbol, "BARRA", "BARRA MULTI-FACTOR RISK DECOMPOSITION");
+        riskDesk.refresh({local:emsAccount?.frozen_demo === false});
+        updateBreadcrumb(currentSymbol, "BARRA", "HISTORICAL RISK");
       } else if (tab === "DSR") {
         runDsrTest();
         updateBreadcrumb(currentSymbol, "DSR", "DEFLATED SHARPE RATIO HYPOTHESIS TEST");
@@ -6765,6 +6699,9 @@
     };
 
     const panelLoadSeq = Object.create(null);
+    const riskDesk = window.QuantosRisk?.mount(document.getElementById("riskBoard"), ticketText,
+      runBarraRiskModel, runFactorOrthogonalization, () => currentSymbol,
+      key => { panelLoadSeq[key] = (panelLoadSeq[key] || 0) + 1; });
 
     function panelView(panel) {
       return document.getElementById(PANEL_VIEWS[panel] || "");
@@ -7300,110 +7237,19 @@
     }
 
     async function runBarraRiskModel() {
-      const rawSyms = document.getElementById("barraSymbolsInput").value || "2330, 2317, 2454, 2382, 2603";
-      await loadSymbolPanel("barra", currentSymbol, () => panelJson(`/api/terminal/risk/barra_decomposition?symbols=${encodeURIComponent(rawSyms)}`), (d) => {
-        const decomp = d.risk_decomposition || {};
-
-        const barraPct = (v) => (typeof v === "number" && Number.isFinite(v)) ? `${v.toFixed(2)}%` : "--";
-        document.getElementById("barraTotalVol").textContent = barraPct(decomp.total_volatility_pct);
-        document.getElementById("barraFactorRiskPct").textContent = barraPct(decomp.factor_risk_pct);
-        document.getElementById("barraSpecificRiskPct").textContent = barraPct(decomp.specific_risk_pct);
-
-        const tbody = document.getElementById("barraFactorsTableBody");
-        tbody.innerHTML = "";
-
-        const exposures = decomp.portfolio_factor_exposures || {};
-        const mcr = decomp.factor_marginal_risk_contributions || {};
-        const factorInterp = {
-          "Size": deskText("大型市值龍頭 vs 小型股流動性溢價敏感度 (ln(市值))"),
-          "Beta_Volatility": deskText("60日高 Beta 投機性波動溢價與劇烈回撤暴露"),
-          "Momentum": deskText("台股 12M-1M 動能延續或高檔均值回歸風險"),
-          "Value_EP": deskText("本益比反轉與價值低估防禦因子 (E/P)"),
-          "Dividend_Yield": deskText("現金殖利率防禦屬性與除息行情敏感度"),
-          "Earnings_Quality": deskText("Piotroski F-score 與實質營運現金流品質"),
-          "Liquidity_Turnover": deskText("60日股份換手率與巨額委託衝擊成本"),
-          "Leverage_Debt": deskText("財務槓桿與負債權益比率信用風險"),
-          "Short_Crowding": deskText("融資融券使用率與空頭踩踏擁擠度"),
-          "Foreign_Ratio": deskText("外資機構集中持股與跨國資金流向敏感度")
-        };
-
-        const pctrDict = decomp.factor_percentage_risk_contributions || {};
-
-        // 缺欄不得以 0 σ / 0 bps 冒充；風險佔比也不得由 z 值回推捏造
-        const barraNum = (v) => (typeof v === "number" && Number.isFinite(v)) ? v : null;
-        Object.keys(exposures).forEach(factor => {
-          const z = barraNum(exposures[factor]);
-          const riskContr = barraNum(mcr[factor]);
-          const pctrVal = barraNum(pctrDict[factor]);
-          const tr = document.createElement("tr");
-          tr.innerHTML = `
-            <td style="font-weight:700; color:var(--amber-terminal);">${factor}</td>
-            <td style="color:${z === null ? 'var(--text-muted)' : (z >= 0 ? 'var(--tw-bull-red)' : 'var(--tw-bear-green)')}; font-weight:600;">
-              ${z === null ? '-- σ' : (z >= 0 ? '+' : '') + z.toFixed(2) + ' σ'}
-            </td>
-            <td style="color:var(--cyan-terminal); font-weight:600;">
-              ${riskContr === null ? '-- bps' : (riskContr * 1000).toFixed(3) + ' bps'}
-            </td>
-            <td style="color:#fff; font-weight:700;">
-              ${pctrVal === null ? '--' : pctrVal.toFixed(1) + '%'}
-            </td>
-            <td style="color:var(--text-muted); font-size:10px;">
-              ${factorInterp[factor] || deskText('Barra GEM 風格系統風險因子')}
-            </td>
-          `;
-          tbody.appendChild(tr);
-        });
-      }, { global: true });
+      const params = riskDesk.begin("barra");
+      await loadSymbolPanel("barra", currentSymbol,
+        () => panelJson("/api/terminal/risk/barra_decomposition?" + params, undefined, {keepUnavailable:true}),
+        data => riskDesk.paint("barra", data),
+        {global:true, silentOverlay:true, onFailure:() => riskDesk.paint("barra", null)});
     }
 
     async function runFactorOrthogonalization() {
-      await loadSymbolPanel("ortho", currentSymbol, () => panelJson("/api/terminal/factors/orthogonalization?top_n=20"), (json) => {
-        const data = json.data || {};
-        const tbody = document.getElementById("orthoFactorsTableBody");
-        if (!tbody) return;
-        tbody.innerHTML = "";
-
-        const condBadge = document.getElementById("orthoCondNumBadge");
-        if (condBadge) {
-          condBadge.textContent = deskText`條件數 κ: ${data.condition_number || '--'} (${data.is_system_stable ? deskText('穩定') : deskText('需降維')})`;
-          condBadge.className = data.is_system_stable ? "tag-foreign" : "tag-scalper";
-        }
-
-        const vifs = data.vif_reports || [];
-        const decays = data.decay_reports || [];
-        const crowdings = data.crowding_reports || [];
-
-        const factorNames = {
-          "MICRO_OFI": deskText("微觀訂單流不平衡 (Microstructure OFI/VPIN)"),
-          "TDCC_WHALE": deskText("集保千張大戶持股週變動率 (TDCC Concentration)"),
-          "BROKER_SYN": deskText("外資五大主力券商分點買賣超 (Foreign Syndicate)"),
-          "PEAD_SURPRISE": deskText("營收盈餘公布後漂移 (Revenue PEAD)"),
-          "VAL_BASIS": deskText("資券互鎖與價值基差 (Margin/Borrow Basis)")
-        };
-        const orderRank = {
-          "MICRO_OFI": deskText("1. 毫秒微觀 (先驗)"),
-          "TDCC_WHALE": deskText("2. 週度集保 (因果序2)"),
-          "BROKER_SYN": deskText("3. 日度分點 (因果序3)"),
-          "PEAD_SURPRISE": deskText("4. 月度財報 (因果序4)"),
-          "VAL_BASIS": deskText("5. 結構基差 (後驗殘差)")
-        };
-
-        vifs.forEach(v => {
-          const dec = decays.find(d => d.factor_name === v.factor_name) || {};
-          const crw = crowdings.find(c => c.factor_name === v.factor_name) || {};
-          const tr = document.createElement("tr");
-          tr.innerHTML = `
-            <td style="font-weight:700; color:var(--amber-terminal);">${factorNames[v.factor_name] || v.factor_name}</td>
-            <td style="color:var(--text-muted);">${orderRank[v.factor_name] || '--'}</td>
-            <td style="text-align:right; font-weight:700; color:${v.vif < 5 ? 'var(--tw-bear-green)' : 'var(--tw-bull-red)'};">${v.vif.toFixed(2)}</td>
-            <td style="text-align:center;"><span class="${v.is_collinear ? 'tag-scalper' : 'tag-foreign'}">${v.status}</span></td>
-            <td style="text-align:right; font-weight:600; color:var(--cyan-terminal);">${dec.half_life_days !== undefined ? dec.half_life_days + deskText(' 天') : '--'}</td>
-            <td style="text-align:right; font-weight:700; color:#fff;">${crw.composite_fci !== undefined ? crw.composite_fci.toFixed(2) : '--'}</td>
-            <td style="text-align:center;"><span class="${!crw.regime || crw.regime === 'CROWDED' || crw.regime === 'EXTREME' ? 'tag-scalper' : 'tag-whale'}">${crw.regime || '--'}</span></td>
-          `;
-          tbody.appendChild(tr);
-        });
-      }, { global: true });
+      const params = riskDesk.begin("ortho");
+      await loadSymbolPanel("ortho", currentSymbol,
+        () => panelJson("/api/terminal/factors/orthogonalization?" + params, undefined, {keepUnavailable:true}),
+        data => riskDesk.paint("ortho", data),
+        {global:true, silentOverlay:true, onFailure:() => riskDesk.paint("ortho", null)});
     }
 
     const executionEstimate = window.QuantosExecution?.mount(ticketText, terminalSymbolKnown);

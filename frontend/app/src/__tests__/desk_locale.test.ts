@@ -84,6 +84,23 @@ describe('standalone desk language contract', () => {
     doc.querySelectorAll('script:not([src])').forEach(script => {
       inspect(ts.createSourceFile('desk.js', script.textContent || '', ts.ScriptTarget.Latest, false, ts.ScriptKind.JS));
     });
+    // The risk desk is now a separate script with paired language literals.
+    // Include each label once and reject untranslated text outside these calls.
+    const risk = readFileSync('../terminal_risk.js', 'utf8');
+    function inspectRisk(node: ts.Node) {
+      if (ts.isStringLiteralLike(node) && chinese.test(node.text)) {
+        const call = node.parent;
+        if (!ts.isCallExpression(call) || !ts.isIdentifier(call.expression) ||
+            !['t', 'msg'].includes(call.expression.text) || call.arguments[0] !== node ||
+            call.arguments.length !== 2 || !ts.isStringLiteralLike(call.arguments[1]) ||
+            !call.arguments[1].text.trim() || chinese.test(call.arguments[1].text)) {
+          missing.add(node.text);
+        }
+        count++;
+      }
+      ts.forEachChild(node, inspectRisk);
+    }
+    inspectRisk(ts.createSourceFile('terminal_risk.js', risk, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS));
     expect(count).toBeGreaterThan(400);
     expect([...missing]).toEqual([]);
   });

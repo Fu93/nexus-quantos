@@ -36,6 +36,7 @@ def test_blank_server_never_returns_default_volatility(tmp_path, monkeypatch):
     assert result["status"] == "DATA_UNAVAILABLE" and result["reason"] == "MISSING_PRICE_HISTORY"
     assert result["risk_decomposition"] is None and "total_volatility_pct" not in result
     assert "14.2" not in response.body.decode()
+    assert result["affected"] == ["2330"] and not result["frozen"]
     assert not FactorRiskEngine.decompose_with_barra([{"symbol": "2330", "weight": 1}])["data_ok"]
 
 
@@ -182,3 +183,6 @@ def test_only_explicit_cache_venues_are_comparable(monkeypatch, tmp_path):
     monkeypatch.setattr(data_provider.DataProvider, "get_cached_close_series", staticmethod(read))
     assert risk.evaluate(["6488", "2330"])["status"] == "DATA_UNAVAILABLE"
     assert seen == ["6488.TWO", "2330.TW", "^TWII"]
+    missing = risk.evaluate(["6488", "2330"])
+    assert missing["needed_closes"] == 61 and missing["common_closes"] == 1
+    assert missing["affected"] == ["6488", "2330", "TAIEX"]
