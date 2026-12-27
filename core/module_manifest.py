@@ -62,6 +62,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "volume_cost_anchor",
         "analyst_consensus_engine",
         "sector_engine",
+        "twse_industries",
         "corporate_event_calendar",
         "darkhorse_engine",
         "valuation"

@@ -111,7 +111,7 @@ def _cached(code, cutoff):
 
 def _classifications(folder, demo):
     """Optional snapshot labels are descriptive only and never enter the historical fit."""
-    from core.sector_engine import OFFICIAL_SECTOR_NAMES
+    from core.twse_industries import OFFICIAL_SECTOR_NAMES
 
     db = folder / ("market_data_demo.db" if demo else "market_data.db")
     if not db.is_file():
@@ -154,7 +154,6 @@ def _quality(folder, last):
 
 
 def panel(codes, *, source="local", days=60, as_of=None, prices_dir=None):
-    from core.paths import PRICE_CACHE_DIR
     if source not in ("demo", "local") or (prices_dir is not None and source != "local"):
         raise ValueError("INVALID_PRICE_SOURCE")
     if type(days) is not int or not 20 <= days <= 1250:
@@ -163,8 +162,13 @@ def panel(codes, *, source="local", days=60, as_of=None, prices_dir=None):
     cutoff = parse_as_of_date(as_of) if as_of is not None else latest
     if cutoff > latest or not has_calendar_coverage(cutoff) or not is_trading_day(cutoff):
         raise ValueError("INVALID_OR_UNSETTLED_DATE")
-    folder = DEMO / "price_cache" if source == "demo" else (
-        Path(prices_dir) if prices_dir is not None else Path(PRICE_CACHE_DIR))
+    if source == "demo":
+        folder = DEMO / "price_cache"
+    elif prices_dir is not None:
+        folder = Path(prices_dir)
+    else:
+        from core.paths import PRICE_CACHE_DIR
+        folder = Path(PRICE_CACHE_DIR)
     keys = [*codes, INDEX]
     files = {key: folder / f"{key}.csv" for key in keys}
     if not files[INDEX].is_file() and (folder / "^TWII.csv").is_file():

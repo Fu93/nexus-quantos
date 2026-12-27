@@ -176,3 +176,35 @@ def test_cli_is_read_only_and_outputs_one_machine_readable_result(tmp_path):
     status, data = cli("--portfolio", "2603:30%,2330:30%", "--source", "demo")
     assert status == 0 and len(data["series"]) == 61 and math.isclose(data["cash_weight"], .4)
     assert [p.name for p in reports.iterdir()] == ["latest_cards.json"]
+
+
+@pytest.mark.parametrize("params", [
+    ["2603", "--source", "demo"], ["2603", "--prices-dir", str(DEMO / "price_cache")], [],
+])
+def test_risk_never_runs_global_data_refresh_even_with_network_enabled(params, monkeypatch, capsys):
+    import main
+    from core import market_data_sync
+
+    monkeypatch.delenv("QUANTOS_FROZEN_DEMO", raising=False)
+    monkeypatch.delenv("QUANTOS_OFFLINE", raising=False)
+    monkeypatch.setattr(market_data_sync, "MarketDataSync", lambda: pytest.fail("Unexpected market refresh"))
+    monkeypatch.setattr(sys, "argv", ["quantos", "risk", *params, "--json"])
+    if params:
+        main.main()
+        assert json.loads(capsys.readouterr().out)["status"] == "OK"
+    else:
+        with pytest.raises(SystemExit) as err:
+            main.main()
+        assert err.value.code == 2
+
+
+@pytest.mark.parametrize("command", [
+    ["risk", "2330", "--source", "demo", "--json"],
+    ["risk", "2330", "--prices-dir", str(DEMO / "price_cache"), "--json"],
+    ["hrp", "--symbols", "2330,2603,2454,2317", "--source", "demo", "--max-weight", "0.3"],
+])
+def test_explicit_history_does_not_create_any_runtime_folders(command, tmp_path):
+    env = {**os.environ, "QUANT_HOME": str(tmp_path), "QUANTOS_OFFLINE": "1", "PYTHONUTF8": "1"}
+    subprocess.run([sys.executable, str(ROOT / "main.py"), *command], cwd=tmp_path,
+                   env=env, check=True, capture_output=True, text=True, timeout=60)
+    assert not list(tmp_path.iterdir())

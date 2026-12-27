@@ -1478,7 +1478,6 @@ def cmd_hrp(args):
     from pathlib import Path
 
     from core.hrp_optimizer import HierarchicalRiskParityOptimizer
-    from core.paths import PRICE_CACHE_DIR
     from core.portfolio_history import aligned_returns
 
     symbols = [s.strip().upper() for s in str(args.symbols).split(",")]
@@ -1488,6 +1487,8 @@ def cmd_hrp(args):
         sys.exit(2)
 
     source = args.source
+    if source != "demo":
+        from core.paths import PRICE_CACHE_DIR
     if source == "auto":
         # Refuse a partial local panel. Never splice sample history into a
         # user's cached prices just because a symbol has no local file.
@@ -1812,7 +1813,7 @@ def main():
 
     # 全域數據自動保鮮感應 (Auto-Heal Sync: 盤後自動極速補齊三大法人與當日行情)
     offline = any(os.environ.get(key) == "1" for key in ("QUANTOS_FROZEN_DEMO", "QUANTOS_OFFLINE"))
-    if not offline and args.command in ("event", "scan", "dashboard", "darkhorse", "revenue", "sector", "risk", "workflow"):
+    if not offline and args.command in ("event", "scan", "dashboard", "darkhorse", "revenue", "sector", "workflow"):
         try:
             from core.market_data_sync import MarketDataSync
             MarketDataSync().auto_sync_if_needed()
