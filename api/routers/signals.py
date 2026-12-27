@@ -665,15 +665,8 @@ def get_performance():
 
     try:
         if FROZEN_DEMO:
-            observations = db_query(
-                "SELECT e.*, p.universe_size FROM demo_equity e JOIN pipeline_runs p ON e.run_id=p.run_id "
-                "ORDER BY e.date", strict=True,
-            )
-            decisions = db_query("SELECT * FROM demo_decisions", strict=True)
-            exits = db_query(
-                "SELECT d.*, t.stock_id, t.date AS entry_date, t.exit_date "
-                "FROM demo_fills d JOIN trade_records t ON d.trade_id=t.id", strict=True,
-            )
+            from core.replay_attribution import verified_replay
+            observations, decisions, exits, _ = verified_replay(strat_db_p)
         else:
             observations = db_query(
                 "SELECT date, cash, market_value, total_equity FROM portfolio_equity ORDER BY date"

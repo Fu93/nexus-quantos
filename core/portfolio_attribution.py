@@ -232,8 +232,16 @@ def describe(data):
             f"{data['total_settled_trades']} 筆完整部位  {data['exit_count']} 筆出場  勝率 {data['win_rate_pct']:.2f}%",
             f"毛損益 {data['gross_twd']:+,.2f} 元  成本 {data['costs_twd']:,.2f} 元  淨損益 {data['net_twd']:+,.2f} 元",
             f"全期報酬 {data['total_cumulative_return_pct']:+.4f}%  最大回撤 {risk['max_drawdown_pct']:.4f}%",
-            "代號     部位   淨損益（元）   貢獻（百分點）",
         ]
+        if detail := data.get("execution"):
+            lines.extend([
+                f"固定股數的參考損益 {detail['reference_gross_twd']:+,.2f} 元  "
+                f"停利門檻放棄的跳空價差 {detail['foregone_gap_twd']:,.2f} 元",
+                f"價格衝擊與取整已計入毛損益  進場 {detail['entry_drag_twd']:,.2f} 元  "
+                f"出場 {detail['exit_drag_twd']:,.2f} 元",
+                f"模型價格超出日內區間  進場 {detail['outside_entries']} 筆  出場 {detail['outside_exits']} 筆",
+            ])
+        lines.append("代號     部位   淨損益（元）   貢獻（百分點）")
         lines.extend(f"{g['key']:<7} {g['trades']:>4} {g['net_twd']:>14,.2f} {g['contribution_pp']:>12.4f}"
                      for g in data["symbol_breakdown"])
     else:

@@ -215,3 +215,74 @@ def test_no_future_or_same_day_comparison(monkeypatch):
         reports.sector_attribution(sectors())
     with pytest.raises(ValueError, match="INVALID_SECTOR_COLUMNS"):
         reports.sector_attribution([])
+
+
+def with_execution():
+    daily, decisions, exits = run()
+    for row, cash in zip(daily, (1000, 498, 856, 1014), strict=True):
+        row.update(cash=cash, total_equity=cash + row["market_value"],
+                   short_proceeds=0, locked_margin=0, gross_market_value=row["market_value"])
+    for f in exits:
+        f.update(entry_reference=99, entry_low=98, entry_high=99.99, entry_costs=1)
+    exits[0].update(exit_reference=81, exit_low=80, exit_high=83, exit_open=82)
+    exits[1].update(exit_reference=120, exit_low=123, exit_high=128, exit_open=125, exit_reason="TP1 partial")
+    return daily, decisions, exits
+
+
+def test_cash_movements_and_outside_prices_are_separate_from_the_reference_bar():
+    result = engine.replay_summary(*with_execution())
+    assert result["execution"] == {
+        "reference_gross_twd": 42, "foregone_gap_twd": 15, "entry_drag_twd": 5, "exit_drag_twd": 2,
+        "entry_costs_twd": 2, "exit_costs_twd": 4, "outside_entries": 1, "outside_exits": 1,
+        "favorable_gaps": 1, "outside_targets": 1,
+    }
+    assert result["trades"][0]["fills"][0]["comparison_exit"] == 125
+    assert result["gross_twd"] == 20 and result["net_twd"] == 14
+    assert [v["cash_twd"] for v in result["risk"]["timeline"]] == [1000, 498, 856, 1014]
+    assert "15.00" in reports.describe(result)
+
+
+@pytest.mark.parametrize(("table", "i", "change"), [
+    (0, 1, dict(cash=500, market_value=498, gross_market_value=498)),  # same total equity
+    (0, 2, dict(gross_market_value=239)), (0, 2, dict(short_proceeds=5)),
+    (2, 0, dict(entry_reference=99.01)), (2, 0, dict(exit_open=79)),
+    (2, 0, dict(entry_costs=2)), (2, 1, dict(entry_costs=4)),
+    (2, 0, dict(exit_reference=79)), (2, 0, dict(exit_reference=84)),
+    (2, 1, dict(exit_reason="stop")), (2, 0, dict(entry_low=100)),
+    (2, 0, dict(exit_low=float("nan"))), (2, 1, dict(exit_high=None)),
+])
+def test_balanced_totals_alone_do_not_verify_price_evidence(table, i, change):
+    data = with_execution()
+    data[table][i].update(change)
+    with pytest.raises(ValueError):
+        engine.replay_summary(*data)
+
+
+def test_missing_reference_or_margin_column_fails_closed():
+    for table, key in [(2, "exit_open"), (2, "entry_costs"), (0, "locked_margin")]:
+        data = with_execution()
+        del data[table][0][key]
+        with pytest.raises(ValueError, match="INCOMPLETE"):
+            engine.replay_summary(*data)
+
+
+def test_short_sale_proceeds_and_collateral_are_unavailable_until_each_cover():
+    daily, decisions, exits = with_execution()
+    decisions[0].update(direction=-1)
+    for row, cash, value, held in zip(
+        daily, (1000000, 819998, 929996, 999994), (0, -200000, -80000, 0), (0, 200000, 100000, 0), strict=True
+    ):
+        row.update(cash=cash, market_value=value, short_proceeds=held, locked_margin=held * .90,
+                   gross_market_value=-value, total_equity=cash + value + held * 1.9)
+    for f, price, net in zip(exits, (120, 80), (-20003, 19997), strict=True):
+        f.update(entry_reference=100, entry_high=101, exit_price=price, short=-1, exit_reference=price,
+                 exit_low=price-1, exit_high=price+1, exit_open=price, quantity=1000, pnl_net=net)
+    report = engine.replay_summary(daily, decisions, exits)
+    assert report["net_twd"] == -6
+    assert report["risk"]["timeline"][2]["locked_margin_twd"] == 90000
+    daily[2].update(cash=1019996, locked_margin=0)
+    with pytest.raises(ValueError, match="BAD_RESTRICTED_BALANCES"):
+        engine.replay_summary(daily, decisions, exits)
+    exits[1].update(quantity=999, pnl_net=19977)
+    with pytest.raises(ValueError, match="ODD_LOT_SHORT"):
+        engine.replay_summary(daily, decisions, exits)

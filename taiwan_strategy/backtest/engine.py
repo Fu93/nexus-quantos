@@ -104,53 +104,19 @@ _DBG_SKIP = collections.Counter()  # [DEBUG] 訊號被跳過的原因計數
 _T_CLOSE_WARNED = set()  # 確保 T_close 診斷模式的警告只印一次
 
 
-def _tick_align_tp(tp_price: float, entry_price: float, direction: int) -> float:
-    """把停利價吸附到台股法定跳動檔位。
+def _tick_align_tp(tp_price: float, entry_price: float, direction: int, symbol: str = "") -> float:
+    """Round against the order on entry and away from the entry on targets."""
+    from core.tick_mesh import ceil_to_tick, floor_to_tick, tw_tick_flags
 
-    2026-09-30 (與 _tick_align_stop 同批修復): 停損價已吸附檔位, 但
-    TP1/TP2 仍用 round(x, 2) —— 同一根持倉的出場兩端口徑不一致。
-    這是真實缺陷而非潔癖: engine.py 的 TP1 部分停利會直接以 pos.tp1_price
-    計算 partial_exit_value 並記入現金 (當時 line ~1296), 也就是說
-    系統真的用一個交易所不接受的價格讓現金進出。
-
-    實測 18 組 (進場價 × ATR × regime) 中 6 組 TP1 非法:
-      1050.30 + 2.0×25.0 = 1100.30  -> tick=5.0, 非法 (應 1105)
-      179.45  + 2.0×5.5  = 190.45   -> tick=0.5, 非法 (應 190.5)
-
-    方向感知: 停利向上吸附 (多頭 ceil / 空頭 floor), 讓實際停利位
-    不早於理論值, 避免系統性低估獲利 (等同於給策略白送便宜)。
-    """
-    try:
-        from core.tick_mesh import ceil_to_tick, floor_to_tick
-        if tp_price > 0 and entry_price > 0:
-            return ceil_to_tick(tp_price) if direction >= 1 \
-                else floor_to_tick(tp_price)
-    except Exception:
-        pass
-    return round(tp_price, 2)
+    if tp_price <= 0 or entry_price <= 0:
+        return round(tp_price, 2)
+    snap = ceil_to_tick if direction > 0 else floor_to_tick
+    return snap(tp_price, **tw_tick_flags(symbol))
 
 
-def _tick_align_stop(stop_price: float, entry_price: float,
-                     direction: int) -> float:
-    """把停損價吸附到台股法定跳動檔位。
-
-    2026-09-30 (孤狼復活): 這是 core/tick_mesh.py 的既有能力, 但全專案
-    原本只用 round(x, 2) —— 那是數學取位, 不是交易所檔位。
-
-    方向感知:
-      - 多頭 (direction=1): 停損在下方 → floor_to_tick (向下),
-        讓實際停損位不早於理論值, 避免虧損被擴大
-      - 空頭 (direction=-1): 停損在上方 → ceil_to_tick (向上),
-        同理保護空頭
-    """
-    try:
-        from core.tick_mesh import floor_to_tick, ceil_to_tick
-        if stop_price > 0 and entry_price > 0:
-            return floor_to_tick(stop_price) if direction >= 1 \
-                else ceil_to_tick(stop_price)
-    except Exception:
-        pass
-    return round(stop_price, 2)
+def _tick_align_stop(stop_price: float, entry_price: float, direction: int, symbol: str = "") -> float:
+    """Use a sell floor or buy ceiling, on the instrument's own price ladder."""
+    return _tick_align_tp(stop_price, entry_price, -direction, symbol)
 
 
 @dataclass
@@ -225,6 +191,10 @@ class BacktestConfig:
     # Borrowable TW shares documented before the simulated fill, by trade
     # date and security. A close or a reported short balance is not inventory.
     short_inventory: Optional[Mapping[str, Mapping[str, int]]] = None
+
+    # Compare a favorable opening gap to a target-capped stress valuation.
+    # Stop/target collision priority is deliberately unchanged in both runs.
+    target_gap_policy: str = "cap"
 
 
 
@@ -663,6 +633,7 @@ class Trade:
     # what each partial leg paid after adverse tick alignment.
     entry_reference: Optional[float] = None
     exit_reference: Optional[float] = None
+    entry_costs: Optional[float] = None  # Allocated opening charge for this leg.
 
 
 @dataclass
@@ -771,6 +742,8 @@ def run_backtest(
     Returns:
         BacktestResult
     """
+    if config.target_gap_policy not in ("cap", "opening"):
+        raise ValueError("Unknown target gap policy")
     portfolio = Portfolio(config)
     trades: List[Trade] = []
     pending_entries: List[Dict] = []
@@ -819,8 +792,7 @@ def run_backtest(
                     limit_pct = 0.015  # 1.5% 拉回門檻
                     raw_limit = decision_close * (1 - limit_pct) if direction == 1 else decision_close * (1 + limit_pct)
 
-                    from core.tick_mesh import ceil_to_tick, floor_to_tick
-                    limit_price = ceil_to_tick(raw_limit) if direction == -1 else floor_to_tick(raw_limit)
+                    limit_price = _tick_align_stop(raw_limit, decision_close, direction, stock_id)
 
                     mode = getattr(config, "limit_fill_mode", "queue_depletion")
                     if mode == "touch":
@@ -926,6 +898,7 @@ def run_backtest(
                         slippage_pct=round(_new_pos.entry_slippage_pct, 4),
                         entry_reference=_new_pos.entry_reference,
                         exit_reference=_stop_px,
+                        entry_costs=_new_pos._open_fee,
                     ))
             pending_entries = remaining_pending
 
@@ -1076,9 +1049,7 @@ def run_backtest(
                     #   價格完成一筆真實的資金移動。
                     #   方向: 賣出向下取 (floor, 不高估賣出所得),
                     #   空單回補向上取 (ceil, 不低估回補成本)。
-                    exit_price = _tick_align_stop(_raw_exit,
-                                                  pos.entry_price,
-                                                  pos.direction) \
+                    exit_price = _tick_align_stop(_raw_exit, pos.entry_price, pos.direction, stock_id) \
                         if _raw_exit > 0 else round(_raw_exit, 2)
 
                 pnl_net, pnl_pct, exit_fee = portfolio.remove_position(
@@ -1106,6 +1077,7 @@ def run_backtest(
                     slippage_pct=round(pos.entry_slippage_pct + slippage, 4),
                     entry_reference=pos.entry_reference,
                     exit_reference=exit_reference,
+                    entry_costs=pos._open_fee,
                 ))
 
         # 4. 更新當日權益曲線
@@ -1143,8 +1115,7 @@ def run_backtest(
         # 2026-09-30: 收盤價理論上已是合法檔位 (資料源保證), 但仍統一吸附
         #   以確保「收盤價未對齊」的資料源不會污染帳務與 trade_records。
         _last_close = float(last_row["close"])
-        exit_price = (_tick_align_stop(_last_close, pos.entry_price,
-                                       pos.direction)
+        exit_price = (_tick_align_stop(_last_close, pos.entry_price, pos.direction, stock_id)
                       if _last_close > 0 else _last_close)
         pnl_net, pnl_pct, exit_fee = portfolio.remove_position(
             pos, exit_price, last_row["date"], "回測結束強制出場"
@@ -1169,6 +1140,7 @@ def run_backtest(
             slippage_pct=round(pos.entry_slippage_pct, 4),
             entry_reference=pos.entry_reference,
             exit_reference=_last_close,
+            entry_costs=pos._open_fee,
         ))
 
     # 同步末日淨值快照並重算末日 daily_return，確保結算出場後的 equity_curve[-1] 與 sum(pnl_net) 精確守恆
@@ -1257,6 +1229,7 @@ def _execute_entry(
     atr = entry_info.get("atr", 0)
     stop_mult = entry_info.get("stop_mult", 2.0)
     stop_price = entry_info.get("stop_price", 0)
+    symbol = entry_info["stock_id"]
     direction = entry_info.get("direction", 1)
     if isinstance(direction, bool) or direction not in (-1, 1):
         _record_rejection(entry_info, "bad_direction")
@@ -1291,7 +1264,7 @@ def _execute_entry(
         #   停損採 floor 是刻意的保守取向 —— 寧可讓停損位比理論值略低,
         #   也不讓它因檔位吸附而變得比理論值更早觸發 (那會擴大虧損)。
         _raw_stop = entry_price - direction * float(stop_mult) * float(atr)
-        stop_price = _tick_align_stop(_raw_stop, entry_price, direction) if _raw_stop > 0 else round(_raw_stop, 2)
+        stop_price = _tick_align_stop(_raw_stop, entry_price, direction, symbol) if _raw_stop > 0 else round(_raw_stop, 2)
     if stop_price > 0 and entry_price > 0:
         stop_distance = abs(entry_price - stop_price)
         stop_distance_pct = stop_distance / entry_price
@@ -1379,7 +1352,7 @@ def _execute_entry(
     #   shares=1980 -> 部位 2,009,700 元, 超出 2,000,000 上限達 9,700 元 (0.485%)。
     #   1000 元以上跳 5 元, 吸附誤差最大 5 元/股 -> 高價股部位超限最明顯。
     #   正確做法: 先吸附再檢查上限, 確保上限檢查與實際建倉用同一個價格。
-    entry_price = _tick_align_tp(entry_price, entry_price, direction)
+    entry_price = _tick_align_tp(entry_price, entry_price, direction, symbol)
     if entry_price <= 0:
         _record_rejection(entry_info, "bad_entry_price")
         return
@@ -1446,9 +1419,9 @@ def _execute_entry(
         # 2026-09-30: TP 亦須吸附法定檔位。停損已修而停利未修會造成
         #   同一持倉兩端口徑不一致, 且 TP1 會直接作為現金出入庫價。
         tp1 = _tick_align_tp(entry_price + direction * tp1_mult * atr,
-                             entry_price, direction)
+                             entry_price, direction, symbol)
         tp2 = _tick_align_tp(entry_price + direction * tp2_mult * atr,
-                             entry_price, direction)
+                             entry_price, direction, symbol)
     else:
         tp1 = tp2 = 0.0
     # 初始 trailing 停用（0 = 未啟動），硬停損 stop_price 仍正常運作
@@ -1470,7 +1443,7 @@ def _execute_entry(
         entry_price=entry_price,
         shares=shares,
         entry_value=round(shares * entry_price, 2),
-        stop_price=_tick_align_stop(stop_price, entry_price, direction),
+        stop_price=_tick_align_stop(stop_price, entry_price, direction, symbol),
         trailing_stop=trailing,
         position_sizing_mult=1.0,
         industry=industry,
@@ -1505,6 +1478,13 @@ def _execute_entry(
     portfolio.add_position(pos)
     if "_decision" in entry_info:
         entry_info["_decision"].update(reason="entered", entry_date=entry_date)
+
+
+def _target_basis(pos, target, day, opening, config):
+    """A favorable opening gap is observable only for a previously open position."""
+    if config.target_gap_policy == "cap" or day <= pos.entry_date:
+        return target
+    return max(opening, target) if pos.direction == 1 else min(opening, target)
 
 
 def _check_exit(
@@ -1617,10 +1597,10 @@ def _check_exit(
             if pos.peak_close > pos.entry_price + (pos.atr * TRAIL_ACTIVATE_ATR):
                 floor_trailing = _tick_align_stop(
                     pos.entry_price * (1 + ROUND_TRIP_COST),
-                    pos.entry_price, pos.direction)
+                    pos.entry_price, pos.direction, pos.stock_id)
                 new_trailing = _tick_align_stop(
                     pos.peak_close * (1 - trailing_pct),
-                    pos.entry_price, pos.direction)
+                    pos.entry_price, pos.direction, pos.stock_id)
                 new_trailing = max(new_trailing, floor_trailing)
                 # 多頭移動停損只允許向上收緊（鎖利），絕不往下放寬
                 if pos.trailing_stop == 0 or new_trailing > pos.trailing_stop:
@@ -1631,10 +1611,10 @@ def _check_exit(
             if pos.peak_close != 0 and pos.peak_close < pos.entry_price - (pos.atr * TRAIL_ACTIVATE_ATR):
                 ceil_trailing = _tick_align_stop(
                     pos.entry_price * (1 - ROUND_TRIP_COST),
-                    pos.entry_price, pos.direction)
+                    pos.entry_price, pos.direction, pos.stock_id)
                 new_trailing = _tick_align_stop(
                     pos.peak_close * (1 + trailing_pct),
-                    pos.entry_price, pos.direction)
+                    pos.entry_price, pos.direction, pos.stock_id)
                 new_trailing = min(new_trailing, ceil_trailing)
                 # 空頭移動停損只允許向下收緊（鎖利），絕不往上放寬
                 if pos.trailing_stop == 0 or new_trailing < pos.trailing_stop:
@@ -1674,7 +1654,7 @@ def _check_exit(
                 if can_execute:
                     pos.tp1_executed = True
                     pos.stop_price = _tick_align_stop(
-                        pos.entry_price, pos.entry_price, pos.direction)
+                        pos.entry_price, pos.entry_price, pos.direction, pos.stock_id)
                     trailing_pct = 0.05
                     if (
                         pos.period in ("mid", "long")
@@ -1689,7 +1669,8 @@ def _check_exit(
                         if partial_shares > 0:
                             frac = partial_shares / pos.shares
                             partial_cost = _pro_rata(pos.entry_value, partial_shares, pos.shares)
-                            partial_exit_value = _cash_amount(partial_shares * pos.tp1_price)
+                            first_price = _target_basis(pos, pos.tp1_price, row["date"], day_open, config)
+                            partial_exit_value = _cash_amount(partial_shares * first_price)
                             # Residual cents belong to the remaining shares.
                             partial_open_fee = _pro_rata(pos._open_fee, partial_shares, pos.shares)
                             pos._open_fee = _cash_amount(pos._open_fee - partial_open_fee)
@@ -1721,7 +1702,7 @@ def _check_exit(
                                 entry_date=pos.entry_date,
                                 entry_price=pos.entry_price,
                                 exit_date=row["date"],
-                                exit_price=pos.tp1_price,
+                                exit_price=first_price,
                                 shares=partial_shares,
                                 direction=pos.direction,
                                 period=pos.period,
@@ -1735,7 +1716,8 @@ def _check_exit(
                                 costs=round(partial_open_fee + fee, 2),
                                 slippage_pct=round(pos.entry_slippage_pct, 4),
                                 entry_reference=pos.entry_reference,
-                                exit_reference=pos.tp1_price,
+                                exit_reference=first_price,
+                                entry_costs=partial_open_fee,
                             ))
                     _tp1_done_this_bar = True
 
@@ -1768,7 +1750,8 @@ def _check_exit(
                     pass
                 else:
                     pos.tp2_executed = True
-                    return round(pos.tp2_price, 2), row["date"], "TP2 停利出場"
+                    final_price = _target_basis(pos, pos.tp2_price, row["date"], day_open, config)
+                    return round(final_price, 2), row["date"], "TP2 停利出場"
 
         # === 4c. 停滯出場（B3）：短期多方單長期浮虧，於 max_hold 前提前認錯 ===
         if (

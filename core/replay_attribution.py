@@ -109,6 +109,67 @@ def measured_risk(sessions):
     }
 
 
+_REFERENCE_FIELDS = (
+    "entry_reference", "entry_low", "entry_high", "exit_reference", "exit_open", "exit_low", "exit_high",
+)
+_EVIDENCE = frozenset((*_REFERENCE_FIELDS, "entry_costs"))
+_BALANCES = frozenset(("short_proceeds", "locked_margin", "gross_market_value"))
+_DRAGS = ("reference_gross_twd", "foregone_gap_twd", "entry_drag_twd", "exit_drag_twd",
+          "entry_costs_twd", "exit_costs_twd")
+
+
+def _execution(row, direction):
+    """Separate observed bars, capped targets, rounded impact and cash charges.
+
+    Opening gaps are a fixed-quantity decomposition, not a second portfolio
+    simulation. Never use a later high or low to improve a modeled execution.
+    """
+    if not _EVIDENCE.intersection(row):
+        return {}
+    _require(_EVIDENCE.issubset(row), "INCOMPLETE_EXECUTION_EVIDENCE")
+    opening, lo, hi, basis, out, low, high = (_cents(row[k]) for k in _REFERENCE_FIELDS)
+    _require(0 < lo <= opening <= hi and 0 < low <= out <= high and basis > 0, "BAD_REFERENCE_RANGE")
+    if row["entry_date"] == row["exit_date"]:
+        _require((opening, lo, hi) == (out, low, high), "INCONSISTENT_BAR")
+    reference = basis
+    if row["exit_reason"].startswith(("TP1 ", "TP2 ")) and row["entry_date"] < row["exit_date"]:
+        if direction * (out - basis) > 0:
+            reference = out
+    _require(low <= reference <= high, "UNSUPPORTED_EXIT_REFERENCE")
+    buy, sell, qty = _cents(row["entry_price"]), _cents(row["exit_price"]), row["quantity"]
+    entry_cost, costs = _cents(row["entry_costs"]), _cents(row["costs"])
+    gap = direction * (reference - basis) * qty
+    entry_drag = direction * (buy - opening) * qty
+    exit_drag = direction * (basis - sell) * qty
+    _require(min(entry_drag, exit_drag, entry_cost, costs - entry_cost) >= 0, "INVALID_EXECUTION_COSTS")
+    return {
+        **{k: row[k] for k in _REFERENCE_FIELDS}, "comparison_exit": reference / 100,
+        "reference_gross_twd": direction * (reference - opening) * qty / 100,
+        "foregone_gap_twd": gap / 100, "entry_drag_twd": entry_drag / 100, "exit_drag_twd": exit_drag / 100,
+        "entry_costs_twd": entry_cost / 100, "exit_costs_twd": (costs - entry_cost) / 100,
+        "entry_outside": not lo <= buy <= hi, "exit_outside": not low <= sell <= high,
+    }
+
+
+def _execution_summary(positions, gross, costs):
+    fills = [f for p in positions for f in p["fills"]]
+    observed = ["entry_reference" in f for f in fills]
+    if not any(observed):
+        return None
+    _require(all(observed), "INCOMPLETE_EXECUTION_EVIDENCE")
+    sums = {k: sum(_cents(f[k]) for f in fills) for k in _DRAGS}
+    _require(sums["reference_gross_twd"] - sums["foregone_gap_twd"] - sums["entry_drag_twd"]
+             - sums["exit_drag_twd"] == gross and sums["entry_costs_twd"] + sums["exit_costs_twd"] == costs,
+             "UNRECONCILED_EXECUTION")
+    return {
+        **{k: v / 100 for k, v in sums.items()},
+        "outside_entries": sum(p["fills"][0]["entry_outside"] for p in positions),
+        "outside_exits": sum(f["exit_outside"] for f in fills),
+        "favorable_gaps": sum(f["foregone_gap_twd"] > 0 for f in fills),
+        "outside_targets": sum(not f["exit_low"] <= f["exit_reference"] <= f["exit_high"] for f in fills),
+    }
+
+
 def _exit(row, entry, sequence):
     period = entry["period"]
     direction = entry["direction"]
@@ -122,10 +183,12 @@ def _exit(row, entry, sequence):
     buy, sell = _cents(row["entry_price"]), _cents(row["exit_price"])
     costs, net = _cents(row["costs"]), _cents(row["pnl_net"])
     _require(type(qty) is int and qty > 0 and buy > 0 and sell > 0 and costs >= 0, "BAD_FILL")
+    _require(direction == 1 or qty % 1000 == 0, "ODD_LOT_SHORT")
     gross = (sell - buy) * qty * direction
     _require(gross - costs == net, "FILL_NOT_RECONCILED")
     _require(isinstance(row["exit_reason"], str) and bool(row["exit_reason"].strip()), "MISSING_EXIT_REASON")
     return {
+        **_execution(row, direction),
         "id": row["trade_id"], "exit_date": row["exit_date"], "quantity": qty,
         "exit_price": sell / 100, "exit_reason": row["exit_reason"],
         "gross_twd": gross / 100, "costs_twd": costs / 100, "net_twd": net / 100,
@@ -136,6 +199,8 @@ def _position(decision, exits, sequence):
     _require(exits, "MISSING_EXIT")
     fills = [_exit(row, decision, sequence) for row in sorted(exits, key=lambda v: (v["exit_date"], v["trade_id"]))]
     _require(len({_cents(t["entry_price"]) for t in exits}) == 1, "ENTRY_PRICE_MISMATCH")
+    _require(len({(f.get("entry_reference"), f.get("entry_low"), f.get("entry_high")) for f in fills}) == 1,
+             "ENTRY_REFERENCE_MISMATCH")
     quantity = sum(f["quantity"] for f in fills)
     unit = _cents(exits[0]["entry_price"])
     net = sum(_cents(f["net_twd"]) for f in fills)
@@ -208,14 +273,32 @@ def replay_summary(daily, decisions, exits, *, fill_count=None):
     _require(fill_count is None or len(signatures) == fill_count, "UNMATCHED_FILL_COUNT")
     positions = [_position(d, grouped[key], sequence) for key, d in entered.items()]
     positions.sort(key=lambda p: (p["entry_date"], p["symbol"]))
-    delta, realized = Counter(), Counter()
+    delta, realized, collateral, cashflows = Counter(), Counter(), Counter(), Counter()
+    details = any("entry_reference" in f for p in positions for f in p["fills"])
+    balances = details or any(_BALANCES.intersection(row) for row in daily) or any(
+        p["direction"] == -1 for p in positions
+    )
     for p in positions:
         delta[p["entry_date"]] += 1
         delta[p["exit_date"]] -= 1
         for f in p["fills"]:
-            realized[f["exit_date"]] += _cents(f["net_twd"])
-    outstanding = booked = 0
-    for row in daily:
+            begin, end_day = p["entry_date"], f["exit_date"]
+            realized[end_day] += _cents(f["net_twd"])
+            principal = _cents(p["entry_price"]) * f["quantity"]
+            settlement = _cents(f["exit_price"]) * f["quantity"]
+            if p["direction"] == -1:
+                collateral[begin] += principal
+                collateral[end_day] -= principal
+                # The historical replay fixes the initial margin at 90%.
+                # Board lots make this exact to the cent, even on partial exits.
+                principal, settlement = principal * 9 // 10, principal * 19 // 10 - settlement
+            if details:
+                _require("entry_costs_twd" in f, "INCOMPLETE_EXECUTION_EVIDENCE")
+                cashflows[begin] -= principal + _cents(f["entry_costs_twd"])
+                cashflows[end_day] += settlement - _cents(f["exit_costs_twd"])
+    outstanding = booked = held = 0
+    expected_cash = start
+    for row, point in zip(daily, risk["timeline"], strict=True):
         day = row["date"]
         outstanding += delta[day]
         booked += realized[day]
@@ -224,8 +307,20 @@ def replay_summary(daily, decisions, exits, *, fill_count=None):
                  (type(scanned) is int and shortlisted[day] <= scanned <= row["universe_size"]),
                  "MISSING_SCAN_COVERAGE")
         nav, cash, marks = (_cents(row[k]) for k in ("total_equity", "cash", "market_value"))
+        held += collateral[day]
+        expected_cash += cashflows[day]
+        if balances:
+            _require(_BALANCES.issubset(row), "INCOMPLETE_BALANCES")
+        gross_value = _cents(row["gross_market_value"]) if balances else marks
+        margin = held * 9 // 10
+        _require(held == _cents(row.get("short_proceeds", 0)) and margin == _cents(row.get("locked_margin", 0))
+                 and gross_value >= abs(marks) and (held > 0 or gross_value == marks), "BAD_RESTRICTED_BALANCES")
         _require(type(row["open_positions"]) is int and row["open_positions"] == outstanding
-                 and cash + marks == nav, "DAILY_LEDGER_MISMATCH")
+                 and cash + marks + held + margin == nav, "DAILY_LEDGER_MISMATCH")
+        _require(not details or cash == expected_cash, "CASHFLOW_MISMATCH")
+        point.update(cash_twd=cash / 100, market_value_twd=marks / 100,
+                     short_proceeds_twd=held / 100, locked_margin_twd=margin / 100,
+                     gross_market_value_twd=gross_value / 100, open_positions=outstanding)
         # Every flat checkpoint must reconcile, even if two bad exits cancel by the final date.
         if not outstanding:
             _require(not marks and start + booked == nav, "UNRECONCILED_FLAT_DAY")
@@ -244,6 +339,7 @@ def replay_summary(daily, decisions, exits, *, fill_count=None):
         "initial_capital_twd": start / 100, "closing_equity_twd": end / 100,
         "candidates": len(decisions), "total_settled_trades": len(positions), "exit_count": len(exits),
         "gross_twd": gross / 100, "costs_twd": costs / 100, "net_twd": net / 100,
+        "execution": _execution_summary(positions, gross, costs),
         "total_cumulative_return_pct": 100 * net / start,
         "cost_share_gross_pct": 100 * costs / gross if gross > 0 else None,
         "net_excluding_top_symbol_twd": (net - largest) / 100 if largest > 0 else None,
@@ -254,7 +350,7 @@ def replay_summary(daily, decisions, exits, *, fill_count=None):
     }
 
 
-def read_replay(path):
+def verified_replay(path):
     """Read all tables under one SQLite snapshot. Never repair or create the source."""
     if not Path(path).is_file():
         raise ValueError("NO_REPLAY_DB")
@@ -272,4 +368,10 @@ def read_replay(path):
         count = conn.execute("SELECT COUNT(*) FROM demo_fills").fetchone()[0]
         _require(conn.execute("SELECT COUNT(*) FROM trade_records").fetchone()[0] == count, "UNMATCHED_FILL_COUNT")
         _require(conn.execute("SELECT COUNT(*) FROM demo_equity").fetchone()[0] == len(daily), "MIXED_RUN_IDS")
-    return replay_summary(daily, decisions, exits, fill_count=count)
+    _require(all(_EVIDENCE.issubset(row) for row in exits), "INCOMPLETE_EXECUTION_EVIDENCE")
+    report = replay_summary(daily, decisions, exits, fill_count=count)
+    return daily, decisions, exits, report
+
+
+def read_replay(path):
+    return verified_replay(path)[-1]

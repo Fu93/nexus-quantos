@@ -23,6 +23,7 @@ def historical_review(observations: list[dict], decisions: list[dict], exits: li
         raise ValueError("Expected a closed run with unique daily observations")
     ordered = sorted(decisions, key=lambda d: (d["signal_date"], d["stock_id"]), reverse=True)
     candidates, blocked, entries = Counter(), Counter(), Counter()
+    borrow_blocked, duplicates = Counter(), Counter()
     entered, seen = set(), set()
     for item in ordered:
         day = item["signal_date"]
@@ -41,6 +42,10 @@ def historical_review(observations: list[dict], decisions: list[dict], exits: li
             raise ValueError("Rejected signal with an entry")
         elif item["reason"] in {"circuit_breaker_long", "bear_long"}:
             blocked[day] += 1
+        elif item["reason"] == "short_inventory_unavailable":
+            borrow_blocked[day] += 1
+        elif item["reason"] == "dup_stock":
+            duplicates[day] += 1
     if entered != {(t["stock_id"], t["signal_date"], t["entry_date"]) for t in exits}:
         raise ValueError("Decisions disagree with closed trades")
     closed = Counter(t["exit_date"] for t in exits)
@@ -57,6 +62,8 @@ def historical_review(observations: list[dict], decisions: list[dict], exits: li
         sessions.append({
             "date": day, "scanned_symbols": n, "candidates": candidates[day] if n is not None else None,
             "risk_blocked": blocked[day] if n is not None else None,
+            "borrow_blocked": borrow_blocked[day] if n is not None else None,
+            "duplicates": duplicates[day] if n is not None else None,
             "entries": entries[day], "exits": closed[day], "open_positions": row["open_positions"],
             "cash": row["cash"], "market_value": row["market_value"], "total_equity": row["total_equity"],
         })

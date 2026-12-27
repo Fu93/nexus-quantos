@@ -37,7 +37,7 @@ SRC_SNAP_DIR = REPO_ROOT / "examples" / "demo_snapshot"
 DEMO_ROOT = REPO_ROOT / "data" / "quantos-demo"
 MARKER = "data/DEMO_SNAPSHOT.json"
 MODE = "FROZEN_HISTORICAL_DEMO_SNAPSHOT"
-FORMAT_VERSION = 4
+FORMAT_VERSION = 5
 SUPPLEMENTS = {
     "institutional_demo.db": "institutional.db",
     "market_data_demo.db": "market_data.db",
@@ -220,7 +220,7 @@ def _verified_snapshot() -> dict:
     if not marker.is_file() or marker.is_symlink() or marker.parent.is_symlink():
         raise DemoError("Missing managed demo marker. Existing files were left untouched.")
     meta = json.loads(marker.read_text(encoding="utf-8"))
-    if not isinstance(meta, dict) or meta.get("mode") != MODE or meta.get("format") not in (3, FORMAT_VERSION):
+    if not isinstance(meta, dict) or meta.get("mode") != MODE or meta.get("format") not in (3, 4, FORMAT_VERSION):
         raise DemoError("Unrecognized demo format. No changes made.")
     manifest = meta.get("manifest")
     if (not isinstance(manifest, dict) or not manifest or manifest != _manifest(DEMO_ROOT)
@@ -245,7 +245,7 @@ def clean_demo(dry_run: bool = False) -> List[str]:
     return owned
 
 
-def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
+def _compute_real_demo_artifacts(root: Path, demo_codes: List[str], *, target_gap_policy="cap") -> dict:
     """Run the authoritative indicator, PIT signal scanner, and T+1 backtest engines on frozen historical bars.
 
     Strictly Zero-Fake / Zero-Heuristic:
@@ -459,7 +459,7 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
         end_date=end_date,
         initial_capital=1_000_000.0,
         entry_mode="T1_open",
-        intrabar_policy="sl_first",
+        intrabar_policy="sl_first", target_gap_policy=target_gap_policy,
         enable_circuit_breaker=True,
     )
     if signals_df.empty:
@@ -507,13 +507,14 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
                 run_id TEXT NOT NULL, date TEXT NOT NULL, cash REAL NOT NULL,
                 market_value REAL NOT NULL, total_equity REAL NOT NULL,
                 open_positions INTEGER NOT NULL, daily_return REAL NOT NULL,
-                scanned_symbols INTEGER,
+                scanned_symbols INTEGER, gross_market_value REAL NOT NULL,
+                short_proceeds REAL NOT NULL, locked_margin REAL NOT NULL,
                 PRIMARY KEY(run_id, date)
             )
         """)
-        conn.executemany("INSERT INTO demo_equity VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
+        conn.executemany("INSERT INTO demo_equity VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
             (run_id, r.date, r.cash, r.market_value, r.total_equity, int(r.open_positions),
-             r.daily_return, coverage.get(r.date))
+             r.daily_return, coverage.get(r.date), r.gross_market_value, r.short_proceeds, r.locked_margin)
             for r in curve.itertuples()
         ])
         conn.execute("""
@@ -536,10 +537,15 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
         conn.execute("""
             CREATE TABLE demo_fills (
                 trade_id INTEGER PRIMARY KEY REFERENCES trade_records(id), run_id TEXT NOT NULL,
-                signal_date TEXT NOT NULL, pnl_net REAL NOT NULL, costs REAL NOT NULL
+                signal_date TEXT NOT NULL, pnl_net REAL NOT NULL, costs REAL NOT NULL,
+                entry_reference REAL NOT NULL, exit_reference REAL NOT NULL,
+                entry_low REAL NOT NULL, entry_high REAL NOT NULL,
+                exit_open REAL NOT NULL, exit_low REAL NOT NULL, exit_high REAL NOT NULL,
+                entry_costs REAL NOT NULL
             )
         """)
         n_trades = 0
+        candles = {code: frame.set_index("date", verify_integrity=True) for code, frame in price_data.items()}
         if bt_res.trades:
             for t in bt_res.trades:
                 t_name = names[t.stock_id]
@@ -589,8 +595,17 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str]) -> dict:
                         round(float(t.entry_price) * int(getattr(t, "shares", 0) or 0), 2),
                     ),
                 )
-                conn.execute("INSERT INTO demo_fills VALUES (?, ?, ?, ?, ?)",
-                             (saved.lastrowid, run_id, t.signal_date, t.pnl_net, t.costs))
+                # Never back-fit execution prices to the day's eventual range.
+                # Keep observed prices alongside the separate counterfactual fills.
+                entry = candles[t.stock_id].loc[t.entry_date]
+                exit_bar = candles[t.stock_id].loc[t.exit_date]
+                if t.entry_reference != float(entry["open"]):
+                    raise DemoError("Fill reference differs from the next opening price")
+                conn.execute("INSERT INTO demo_fills VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
+                    saved.lastrowid, run_id, t.signal_date, t.pnl_net, t.costs,
+                    t.entry_reference, t.exit_reference, float(entry["low"]), float(entry["high"]),
+                    float(exit_bar["open"]), float(exit_bar["low"]), float(exit_bar["high"]), t.entry_costs,
+                ))
                 n_trades += 1
 
         demo_regime = regimes[end_date]
