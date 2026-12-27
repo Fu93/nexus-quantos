@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import Any
 
 import pandas as pd
@@ -39,7 +40,20 @@ def benchmark_comparison(stock: pd.Series, benchmark: pd.Series) -> tuple[list[f
     }
 
 
-def traded_bars(dates, opens, highs, lows, closes, volumes):
+@dataclass(frozen=True)
+class IndexObservation:
+    """An observed index level in points, with no trade plan or research score."""
+    symbol: str
+    price: float
+    action: str
+    data_date: str
+
+    @property
+    def raw_data(self):
+        return {"data_date": self.data_date}
+
+
+def traded_bars(dates, opens, highs, lows, closes, volumes, *, index=False):
     """Read aligned traded bars. Never forward-fill OHLC or repair their range."""
     from datetime import date
     from numbers import Real
@@ -52,7 +66,7 @@ def traded_bars(dates, opens, highs, lows, closes, volumes):
         if (isinstance(volume, bool) or not isinstance(volume, Real) or not math.isfinite(volume)
                 or volume < 0 or int(volume) != volume):
             raise ValueError("Invalid share volume")
-        if not volume:
+        if not volume and not index:
             continue
         raw = day.isoformat()[:10] if isinstance(day, date) else str(day)
         if date.fromisoformat(raw).isoformat() != raw or (result[0] and raw <= result[0][-1]):
@@ -168,6 +182,10 @@ def research_levels(card: Any, latest_date: str, close: float) -> dict | None:
     if (not all(type(p) in (int, float) and math.isfinite(p) and p > 0 for p in (price, close))
             or not math.isclose(price, close, abs_tol=1e-6)):
         return None
+
+    if isinstance(card, IndexObservation):
+        return dict.fromkeys(("direction", "entry_range", "stop_loss", "tp1", "tp2", "down_target",
+                              "fair_price", "valuation_scenario", "volume_weighted_typical_20"))
 
     def positive(value):
         if type(value) in (float, int) and math.isfinite(value) and value > 0:

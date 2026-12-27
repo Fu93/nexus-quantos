@@ -220,6 +220,8 @@ async def get_terminal_chart_route(
                 "generation": pair.generation,
                 "investor_flows": observations.get("investor_flows"),
                 "volume_line": observations.get("volume_line"),
+                "subject": observations.get("subject"),
+                "unit": observations.get("unit"),
                 "volume_profile": observations.get("volume_profile"),
                 "anchor": observations.get("anchor"),
                 "data_date": observations.get("data_date"),

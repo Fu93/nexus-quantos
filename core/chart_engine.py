@@ -57,7 +57,7 @@ import structure_filter as sf
 from core.unified_engine import UnifiedAssetEngine
 from core.paths import FROZEN_DEMO, PRICE_CACHE_DIR
 from core.chart_observations import (
-    benchmark_comparison, close_location_volume, investor_totals,
+    IndexObservation, benchmark_comparison, close_location_volume, investor_totals,
     research_levels, scenario_label, traded_bars, weekly_bars,
 )
 
@@ -284,37 +284,28 @@ class InstitutionalChartEngine:
         def _tr(zh: str, en: str) -> str:
             return en if is_en else zh
 
-        code = symbol.upper().replace('.TWO', '').replace('.TW', '').strip()
-
-        # 1. 執行核心統一決策卡分析
-        engine = UnifiedAssetEngine(code)
-        card = engine.analyze()
-        if not card:
-            print(f"[ChartEngine] 無法分析標的: {code}")
-            return None
-
-        # 2. 抓取完整歷史行情
-        code_clean = code.lstrip("^")
-        fetch_range = "2y" if int(days) > 180 else "1y"
-        if code_clean in ("TWII", "TAIEX"):
-            symbols_to_try = ["^TWII", "TWII"]
+        subject = symbol.upper().strip()
+        is_index = subject in ("TWII", "TAIEX", "^TWII")
+        if is_index:
+            code, instrument = "TWII", "^TWII"
+            show_plan = show_valuation = show_vpvr = False
         else:
-            try:
-                import scanner as _sc
-                pref_board = _sc.board_of(code)
-            except Exception:
-                from core.board_registry import guess_board
-                pref_board = guess_board(code)
-            other_board = ".TW" if pref_board == ".TWO" else ".TWO"
-            symbols_to_try = [code + pref_board, code + other_board]
-        dates, o, h, l, c, v = None, None, None, None, None, None
-        for sym in symbols_to_try:
-            try:
-                dates, o, h, l, c, v = traded_bars(*ta.fetch_ohlcv(sym, range_=fetch_range))
-                if c is not None and len(c) >= 30:
-                    break
-            except Exception:
-                continue
+            engine = UnifiedAssetEngine(subject)
+            card = engine.analyze()
+            if not card:
+                print(f"[ChartEngine] 無法分析標的 {subject}")
+                return None
+            code, board = engine.code, card.raw_data.get("board")
+            if board not in (".TW", ".TWO") or card.symbol.split()[0] != code:
+                return None
+            instrument = code + board
+
+        fetch_range = "2y" if int(days) > 180 else "1y"
+        try:
+            dates, o, h, l, c, v = traded_bars(*ta.fetch_ohlcv(instrument, range_=fetch_range), index=is_index)
+        except (TypeError, OSError, RuntimeError, LookupError, ArithmeticError, ValueError) as exc:
+            _logger.warning("[chart] %s history unavailable (%s)", instrument, exc)
+            return None
 
         if c is None or len(c) < 20:
             print(f"[ChartEngine] 行情數據不足: {code}")
@@ -334,6 +325,9 @@ class InstitutionalChartEngine:
         }, index=pd.DatetimeIndex(dts))
 
         latest_date = df.index[-1].date().isoformat()
+        if is_index:
+            card = IndexObservation(_tr("台灣加權指數", "TAIEX"), float(c[-1]),
+                                    _tr("市場指數", "Market index"), latest_date)
         levels = research_levels(card, latest_date, float(df["Close"].iloc[-1]))
         if levels is None:
             _logger.warning("[chart] %s decision card and last bar disagree", code)
@@ -361,7 +355,9 @@ class InstitutionalChartEngine:
         # snapshot has closes only and is never presented as an OHLCV series.
         comparison = p_bench_series = None
         try:
-            if FROZEN_DEMO:
+            if is_index:
+                c_tw = None
+            elif FROZEN_DEMO:
                 frame = pd.read_csv(PRICE_CACHE_DIR / "TAIEX.csv", usecols=["date", "close"])
                 d_tw, c_tw = frame["date"], frame["close"]
             else:
@@ -377,7 +373,9 @@ class InstitutionalChartEngine:
         # Net share flows require dated, reconciled reports for every plotted session.
         flow_summary = None
         try:
-            flows = investor_totals(os.path.join(BASE_DIR, "data", "institutional.db"), code, dates[head_abs:])
+            flows = None if is_index else investor_totals(
+                os.path.join(self.data_dir, "institutional.db"), code, dates[head_abs:],
+            )
             if flows:
                 flow_summary = {k: v for k, v in flows.items() if k not in ("foreign", "trust")}
         except Exception as exc:
@@ -485,7 +483,7 @@ class InstitutionalChartEngine:
         av_anchor_tag = p_anchor = None
         try:
             from core.anchored_vwap_engine import calc_anchored_vwap_profile
-            av_prof = calc_anchored_vwap_profile(
+            av_prof = {} if is_index else calc_anchored_vwap_profile(
                 str(code),
                 [d.strftime('%Y-%m-%d') for d in df.index],
                 df['High'].tolist(),
@@ -803,12 +801,14 @@ class InstitutionalChartEngine:
         action_str = _translate_en_tag(card.action) if is_en else clean_txt(card.action)
         if FROZEN_DEMO:
             action_str = _tr("歷史研究 · 訊號不代表可開倉", "Historical study · Entry rules apply")
-        conf_str = f"{card.confidence:.1f} pts" if is_en else f"{card.confidence:.1f}分"
+        conf_str = "" if is_index else (f"{card.confidence:.1f} pts" if is_en else f"{card.confidence:.1f}分")
 
         relative = _tr("加權指數比較資料不足", "TAIEX comparison unavailable")
         if comparison is not None:
             relative = _tr("相對加權", "vs TAIEX") + f" {comparison['excess_pp']:+.1f} pp · " + comparison["end"]
-        if is_en:
+        if is_index:
+            hud_line1 = f"{stock_name}  ·  {latest_date}  ·  {price_now:,.2f} " + _tr("點", "points")
+        elif is_en:
             hud_line1 = f"{stock_name}  ·  {latest_date}  ·  NT$ {price_now:.2f}  |  {action_str}  ·  {conf_str}  |  {relative}"
         else:
             hud_line1 = f"{stock_name}  ·  {latest_date}  ·  NT$ {price_now:.2f}  ｜  {action_str}  ·  {conf_str}  ｜  {relative}"
@@ -816,6 +816,8 @@ class InstitutionalChartEngine:
         typical_label = _tr("20 日成交量加權典型價", "20D volume-weighted typical price")
         typical = f"{inst_cost:.2f}" if inst_cost else _tr("資料不足", "N/A")
         hud_line2 = f"{typical_label} {typical}"
+        if is_index:
+            hud_line2 = _tr("指數以點數表示，成交量採市場交易量", "Index in points · Market volume")
         if show_valuation:
             hud_line2 += "    |    " + scenario_label(levels, is_en)
 
@@ -856,6 +858,7 @@ class InstitutionalChartEngine:
         tmp_png = f"{out_path}.{os.getpid()}.{threading.get_ident()}.tmp.png"
         try:
             metadata = {"data_date": latest_date, "bars": n_win, "comparison": comparison,
+                        "subject": instrument, "unit": "points" if is_index else "TWD",
                         "trade_plan": levels if show_plan else None,
                         "volume_profile": profile,
                         "anchor": {k: v for k, v in p_anchor.items() if k not in {"vp", "series"}} if p_anchor else None,
@@ -1064,7 +1067,10 @@ class InstitutionalChartEngine:
         if inst_cost:
             descriptions.append(_t("20 日成交量加權典型價", "20D volume-weighted typical price")
                                 + f" {inst_cost:.2f}")
-        descriptions.append(scenario_label(levels, is_en))
+        is_index = isinstance(card, IndexObservation)
+        price_text = (f"{price_now:,.2f} " + _t("點", "points")) if is_index else f"${price_now:.2f}"
+        if not is_index:
+            descriptions.append(scenario_label(levels, is_en))
         sub_metrics_html = html.escape("  |  ".join(descriptions))
         _lbl_entry_hi = _t('進場上限', 'Entry Hi')
         _lbl_entry_lo = _t('進場下限', 'Entry Lo')
@@ -1128,6 +1134,9 @@ class InstitutionalChartEngine:
             (_t("資料日期", "Last price date"), last_session),
             (_t("情境估值", "P/E model"), scenario_label(levels, is_en)),
         ]
+        if is_index:
+            detail_rows[-1] = (_t("市場指數", "Market index"), price_text)
+            _hud_default = _t("指數以點數表示，成交量採市場交易量。", "Index in points. Volume covers the market.")
         model = levels.get("valuation_scenario")
         if model:
             detail_rows.append((_t("營收年增率", "Revenue growth YoY"),
@@ -1148,6 +1157,7 @@ class InstitutionalChartEngine:
     <title>{_escaped_sym} | {_page_title_suffix}</title>
     <style>
         * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+        {"#btnPlan,#btnAvwap,#btnFair,#btnAnchorMode,#chartDetails p:first-of-type {display:none}" if is_index else ""}
         body {{ background-color: #131722; color: #d1d4dc; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft JhengHei", Roboto, sans-serif; overflow: hidden; height: 100vh; display: flex; flex-direction: column; }}
         .header {{ background: #1e222d; border-bottom: 1px solid #2a2e39; padding: 7px 16px; display: flex; justify-content: space-between; align-items: center; flex-shrink: 0; z-index: 10; }}
         .title-group h1 {{ font-size: 15.5px; color: #ffffff; display: flex; align-items: center; gap: 8px; }}
@@ -1213,7 +1223,7 @@ class InstitutionalChartEngine:
 <body>
     <div class="header">
         <div class="title-group">
-            <h1>{_escaped_sym} <span>${price_now:.2f}</span> <span class="badge">{_escaped_action}</span> <span class="tv-badge">TradingView v5.2</span></h1>
+            <h1>{_escaped_sym} <span>{price_text}</span> <span class="badge">{_escaped_action}</span> <span class="tv-badge">TradingView v5.2</span></h1>
             <div class="sub-metrics">{sub_metrics_html}</div>
         </div>
         <div class="controls" role="group" aria-label="{_t('走勢圖設定', 'Chart settings')}">

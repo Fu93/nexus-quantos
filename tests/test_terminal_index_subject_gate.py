@@ -201,3 +201,22 @@ def test_offline_financials_skip_credentials_and_remote_requests(monkeypatch):
     monkeypatch.setattr(fscore.urllib.request, "urlopen", lambda *a, **k: pytest.fail("offline access"))
     assert fscore._finmind("TaiwanStockFinancialStatements", "2330") == []
     assert fscore.get_fscore("2330", use_cache=False) == []
+
+
+def test_index_export_uses_observed_points_without_an_equity_signal(observed_terminal_prices, monkeypatch):
+    from core.chart_engine import UnifiedAssetEngine
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("No equity decision is required to chart TAIEX")
+
+    monkeypatch.setattr(UnifiedAssetEngine, "analyze", unexpected)
+    response = client.get("/api/terminal/chart/TAIEX?format=meta&days=60&lang=en")
+    assert response.status_code == 200
+    fields = response.json()
+    assert fields["subject"] == "^TWII" and fields["unit"] == "points"
+    assert fields["bars"] == 60 and fields["data_date"] == "2026-12-21"
+    assert all(fields[key] is None for key in ("trade_plan", "comparison", "volume_profile", "investor_flows", "anchor"))
+    assert client.get(fields["png_url"]).content.startswith(b"\x89PNG")
+    page = client.get(fields["html_url"])
+    assert page.status_code == 200 and "39,520.69 points" in page.text
+    assert "$39520.69" not in page.text and "P/E model" not in page.text
