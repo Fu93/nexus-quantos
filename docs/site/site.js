@@ -320,8 +320,15 @@
       `The bundle is dated ${run.as_of}. The last scan on ${run.end} found ${run.latest} signals with eligible prices for ${run.eligible} of ${run.universe} symbols. The last common TAIEX close is ${curve.at(-1)[0]}.`,
       `資料包日期是 ${run.as_of}。最後一次掃描在 ${run.end}，共 ${run.universe} 檔，其中 ${run.eligible} 檔有當日行情，產生 ${run.latest} 筆訊號。加權指數最後一個可比較的收盤日為 ${curve.at(-1)[0]}。`));
     text('run-note',t(
-      `The full run started with ${cash(run.initial)}. Of ${run.candidates} candidates across ${run.scans} scans, risk checks blocked ${run.risk} and existing positions accounted for ${run.duplicates} more. The remaining ${run.entries} entries produced ${run.exits} exit fills because positions can close in parts.`,
-      `全期本金 ${cash(run.initial)}。${run.scans} 次掃描共產生 ${run.candidates} 筆候選，其中 ${run.risk} 筆受風控限制，另有 ${run.duplicates} 筆已有同檔持倉。實際開倉 ${run.entries} 筆，因分批出場而有 ${run.exits} 筆平倉。`));
+      `The full run started with ${cash(run.initial)}. Of ${run.candidates} candidates across ${run.scans} scans, risk checks blocked ${run.risk}, ${run.duplicates} already had positions and ${run.borrow_blocked} short signals lacked dated borrow quantities. The remaining ${run.entries} entries produced ${run.exits} exit fills because positions can close in parts.`,
+      `全期本金 ${cash(run.initial)}。${run.scans} 次掃描共產生 ${run.candidates} 筆候選，其中 ${run.risk} 筆受風控限制，${run.duplicates} 筆已持有，另有 ${run.borrow_blocked} 筆缺少當日可借券股數。實際開倉 ${run.entries} 筆，因分批出場而有 ${run.exits} 筆平倉。`));
+    const ex = run.execution;
+    text('cost-note',t(
+      `At fixed sizes, reference P&L was ${cash(ex.reference_gross_twd)}. Capping favorable gaps at the target reduced this by ${cash(ex.foregone_gap_twd)}. Price impact and tick rounding took ${cash(ex.entry_drag_twd + ex.exit_drag_twd)}. Charges of ${cash(run.charges)} left ${cash(run.net)}.`,
+      `按原股數計算，參考損益為 ${cash(ex.reference_gross_twd)}。有利跳空只計至停利點，少了 ${cash(ex.foregone_gap_twd)}。進出場的價格衝擊與檔位取整再扣 ${cash(ex.entry_drag_twd + ex.exit_drag_twd)}，扣除費用 ${cash(run.charges)} 後剩下 ${cash(run.net)}。`));
+    text('range-note',t(
+      `Modeled prices for ${ex.outside_entries} entries and ${ex.outside_exits} exits fall outside the daily range. The bar alone cannot verify execution at those prices. Match the files by stock_id and signal_date. Keep stock_id as text to retain leading zeros.`,
+      `有 ${ex.outside_entries} 筆進場、${ex.outside_exits} 筆出場的模型價格超出當日高低價。單靠日線無法確認能以該價格成交。請用 stock_id 和 signal_date 核對決策與出場，匯入時將代號設為文字以保留開頭的零。`));
     plot(); candles(); orderPanel(); gallery();
     if (window.showResearch) window.showResearch(zh);
     else text('study-summary',t('Study unavailable. See the linked study notes.','驗證資料未載入，請參閱方法與結論。'));

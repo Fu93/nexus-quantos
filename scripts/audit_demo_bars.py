@@ -28,10 +28,11 @@ KEYS = ("open", "high", "low", "close")
 HALF_CENT = Decimal(".005")
 # A reference outcome for each version keeps both increases and decreases visible.
 EXPECTED = {
-    "archive": (300, 71, 119, 29076.55, 12914.55),
-    "published": (311, 74, 123, 29724.00, 6616.55),
-    "exchange": (314, 74, 123, 29735.57, 7384.53),
-    "restart": (308, 71, 119, 29305.90, 14294.60),
+    "archive": (324, 75, 126, 31751.56, 1007.90),
+    "published": (329, 79, 132, 32858.76, 1999.63),
+    "opening": (329, 79, 132, 33161.20, 15139.88),
+    "exchange": (332, 79, 132, 32866.46, 2762.97),
+    "restart": (326, 76, 128, 32477.08, 9694.68),
 }
 
 
@@ -114,7 +115,7 @@ FINGERPRINT = "50b2022b4cb1d7d8e8793b6c436e0501cf51aaac7469d544429c2a72a41ef732"
 
 def restage(root, name, series, market):
     """Only change the selected inputs in a disposable, already staged copy."""
-    if name == "published":
+    if name in ("published", "opening"):
         return
     for symbol, rows in series.items():
         path = root / "price_cache" / f"{symbol}.csv"
@@ -144,14 +145,14 @@ def restage(root, name, series, market):
         cache.write_text(json.dumps(doc, allow_nan=False), encoding="utf-8")
 
 
-def measure():
+def measure(target_gap_policy="cap"):
     """Called once inside each temporary workspace to isolate strategy state."""
     offline_only()
     root = Path.cwd()
     from core.db_helper import db_session
     from api.services.equity_service import historical_review
     symbols = sorted(f.stem.split("_")[0] for f in (root / "data/tw_cache").glob("*.json"))
-    demo._compute_real_demo_artifacts(root, symbols)
+    demo._compute_real_demo_artifacts(root, symbols, target_gap_policy=target_gap_policy)
     with db_session(root / "strategy.db", readonly=True, row_factory=True) as db:
         def rows(query):
             return [dict(item) for item in db.execute(query)]
@@ -175,7 +176,8 @@ def replay(name, series, market):
         for script in (Path(__file__), Path(demo.__file__)):
             shutil.copyfile(script, root / "scripts" / script.name)
         env = {**os.environ, **demo_environment(root), "QUANTOS_OFFLINE": "1"}
-        subprocess.run([sys.executable, "-c", "from scripts.audit_demo_bars import measure\nmeasure()"],
+        policy = "opening" if name == "opening" else "cap"
+        subprocess.run([sys.executable, "-c", "from scripts.audit_demo_bars import measure\nmeasure(" + repr(policy) + ")"],
                        cwd=root, env=env, check=True, stdout=subprocess.DEVNULL)
         return tuple(json.loads((root / "summary.json").read_bytes()))
 

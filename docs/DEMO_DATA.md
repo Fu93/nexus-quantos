@@ -1,6 +1,6 @@
 # How one split changed the walkthrough
 
-The 12-symbol replay earned **NT$6,616.55** after costs on NT$1 million from January 23 to December 21, 2026. Correcting the units of a single ETF cut the previously reported profit by NT$6,298. The historical [decision card](site/index.html#decision) still blocks the December 14 entry for 2603. Its last 20 medium-term exits now have a 40% win rate and a trade Sharpe of −1.64.
+The 12-symbol replay earned **NT$1,999.63** on NT$1 million over 219 sessions from January 23 to December 21, 2026. This result is small compared with the cost of trading and the effect of a single change in execution assumptions. The [decision card](site/index.html#decision) blocks the December 14 signal for 2603. The last 20 medium-term exits had a 20% win rate and a trade Sharpe of −3.52.
 
 ## What changed
 
@@ -16,18 +16,40 @@ quantos hrp --symbols 0052,0051,1104 --source demo --max-weight 1
 
 The portfolio commands use the [same verified conversion](../core/frozen_prices.py) in memory. With mixed units, the November 17 close implied a one-session loss of 85.69%. The adjusted change was a gain of 0.20%. Across 236 common return intervals, the weight assigned to 0052 changes from 2.25% to 13.26%. The interval across the suspension spans multiple trading days. HRP reports the correction under `split_adjustments` when the sample includes converted prices. Local inputs must already use consistent units.
 
-## The same strategy with four inputs
+## Five ways to replay the same period
 
-The strategy, calendar, starting cash and costs were held constant for all four runs. Each run uses a separate process and a fresh workspace. Net P&L already includes charges. There were 219 sessions and 74 scan dates.
+Each run uses a separate process and a fresh workspace. Starting cash, the calendar, fee rates and 74 scan dates stay fixed. The opening-price sensitivity changes only how the strategy values favorable overnight gaps at profit targets. The other variants change the historical inputs. Net P&L already includes charges.
 
-| Daily bar source | Candidates | Entries | Exit fills | Charges (NT$) | Net P&L (NT$) |
+| Data and profit target policy | Candidates | Entries | Exit fills | Charges (NT$) | Net P&L (NT$) |
 |---|---:|---:|---:|---:|---:|
-| Archived prices and volumes with mixed split units | 300 | 71 | 119 | 29,076.55 | 12,914.55 |
-| **Published demo** with consistent units and archived volumes | **311** | **74** | **123** | **29,724.00** | **6,616.55** |
-| Consistent units and TWSE full-day share counts | 314 | 74 | 123 | 29,735.57 | 7,384.53 |
-| TWSE counts with 0052 indicator history starting at resumption | 308 | 71 | 119 | 29,305.90 | 14,294.60 |
+| Archived prices and volumes with mixed split units | 324 | 75 | 126 | 31,751.56 | 1,007.90 |
+| **Published demo** with consistent units and archived volumes | **329** | **79** | **132** | **32,858.76** | **1,999.63** |
+| Published data with favorable gaps valued at the open | 329 | 79 | 132 | 33,161.20 | 15,139.88 |
+| Consistent units and TWSE full-day share counts | 332 | 79 | 132 | 32,866.46 | 2,762.97 |
+| TWSE counts with 0052 indicator history starting at resumption | 326 | 76 | 128 | 32,477.08 | 9,694.68 |
 
 The last variant discards the 18 observations before resumption. This shortens the indicator history and changes when 0052 first qualifies for screening. We retain that history in the published case. Comparing these results measures sensitivity to inputs. The highest result was not a selection criterion. None of these runs includes cash dividends or establishes future profitability.
+
+## What the modeled prices mean
+
+The public files contain all [329 decisions](site/case-decisions.csv), [132 exits](site/case-exits.csv) and [219 daily balances](site/case-daily.csv). Import `stock_id` as text. Join decisions and exits by `stock_id` and `signal_date`. Blank scan fields indicate a day without a scheduled scan. The first daily return is blank because there is no prior close in this run.
+
+Run `quantos demo`, open `ATTR` in the terminal and expand **From reference prices to net P&L**. The positions tab exports every leg to CSV. The daily file under `RISK` contains the same run ID. Recombine the fills for each symbol and signal date before computing the win rate. Use the actual exit quantities to apportion each entry price difference. The calculation below uses the published sizes throughout.
+
+| Step | Change (NT$) | Running P&L (NT$) |
+|---|---:|---:|
+| Next open to exit reference, crediting better opens on overnight targets | | 81,155.33 |
+| Cap 24 favorable opening gaps at the profit target | −13,782.45 | 67,372.88 |
+| Entry price impact and adverse tick rounding | −20,039.98 | 47,332.90 |
+| Exit price impact and adverse tick rounding | −12,474.51 | 34,858.39 |
+| Entry charges | −8,618.41 | 26,239.98 |
+| Exit charges, including any fixed slippage charged in cash | −24,240.35 | **1,999.63** |
+
+The adjusted prices for **15 entries and 23 exits** are outside their daily ranges. On 11 of those exits even the capped target was below the low. For example, 2330 opened at NT$2,280 on April 27 and traded between NT$2,265 and NT$2,330. The model capped the second target at NT$2,200 and credited NT$2,195 after impact. These effective prices model a cost. The daily bar cannot prove an order would have traded there. The replay never uses the eventual high or low to improve an earlier fill.
+
+Replaying the whole account with the opening rule raises net P&L by NT$13,140.25. Adding NT$13,782.45 to the published result would miss changes in cash, later position sizes and charges. The main case retains the original conservative cap. Neither rule measures queue priority.
+
+The archive lacks dated stock-loan inventory. All four short candidates remain in the decision file with `short_inventory_unavailable` and none creates a simulated fill. The scanner omits missing fundamental observations from cross-sectional calculations. ETF prices follow their own tick ladder. Historical reports generated before these checks used different assumptions and cannot be compared as strategy improvements.
 
 ## What the exchange comparison can establish
 
@@ -38,7 +60,7 @@ The last variant discards the 18 observations before resumption. This shortens t
 
 ## Reproduce the comparison
 
-Use a [source installation](../README.md#quick-start). The first two commands need no network. The first recomputes both archived and published results. The second checks the published walkthrough against the generated case file.
+Use a [source installation](../README.md#quick-start). The first two commands need no network. The first recomputes the archived, published and opening-price cases. The second checks the published walkthrough against the generated case file.
 
 ```sh
 python -m scripts.audit_demo_bars --replay
@@ -52,4 +74,4 @@ python -m scripts.audit_demo_bars --cache ../quantos-bars --fetch
 python -m scripts.audit_demo_bars --cache ../quantos-bars --replay
 ```
 
-The second command reads the cache offline and runs all four variants. The [auditor](../scripts/audit_demo_bars.py) checks the normalized symbol, date, price and share count digest before replay. A later data revision should be investigated separately. Existing workspaces from format 3 remain intact. `quantos demo` rebuilds the current case in a temporary directory when needed.
+The second command reads the cache offline and runs all five variants. The [auditor](../scripts/audit_demo_bars.py) checks the normalized symbol, date, price and share count digest before replay. A later data revision should be investigated separately. Existing workspaces from format 3 remain intact. `quantos demo` rebuilds the current case in a temporary directory when needed.

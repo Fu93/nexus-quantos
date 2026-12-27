@@ -21,7 +21,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 SYMBOL = "2603"
-PUBLISHED = ("case.js", "2603.en.html", "2603.zh.html", "2330_interactive.html")
+TABLES = ("case-decisions.csv", "case-exits.csv", "case-daily.csv")
+PUBLISHED = ("case.js", *TABLES, "2603.en.html", "2603.zh.html", "2330_interactive.html")
 
 
 def order_examples(previous: float, close: float) -> dict:
@@ -60,20 +61,56 @@ def order_examples(previous: float, close: float) -> dict:
     return {"reference": previous, "close": close, "low": low, "high": high, "cash": initial, "orders": outcomes}
 
 
-def capture(root: Path) -> dict:
+def _write_tables(out, review, report):
+    """Publish only deterministic fields of the disposable replay. Omit database IDs."""
+    def value(v):
+        if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@")):
+            raise ValueError("Unexpected text in historical CSV")
+        if isinstance(v, bool):
+            return int(v)
+        if isinstance(v, float):
+            return round(v, 8)
+        return v
+
+    def write(name, columns, records):
+        with (out / name).open("w", encoding="utf-8-sig", newline="") as stream:
+            writer = csv.writer(stream, lineterminator="\n")
+            writer.writerow(columns)
+            writer.writerows([value(row[k]) for k in columns] for row in records)
+
+    write(TABLES[0], (
+        "stock_id", "name", "signal_date", "close", "direction", "period", "regime", "breaker_active",
+        "sample_size", "win_rate", "trade_sharpe", "reason", "entry_date",
+    ), reversed(review["decisions"]))
+    write(TABLES[1], (
+        "stock_id", "signal_date", "entry_date", "direction", "period", "entry_price", "exit_number",
+        "exit_date", "exit_reason", "quantity", "exit_price", "gross_twd", "costs_twd", "net_twd",
+        "entry_reference", "entry_low", "entry_high", "exit_open", "exit_low", "exit_high",
+        "exit_reference", "comparison_exit", "reference_gross_twd", "foregone_gap_twd",
+        "entry_drag_twd", "exit_drag_twd", "entry_costs_twd", "exit_costs_twd", "entry_outside", "exit_outside",
+    ), ({**p, **f, "stock_id": p["symbol"], "exit_number": i}
+        for p in report["trades"] for i, f in enumerate(p["fills"], start=1)))
+    write(TABLES[2], (
+        "date", "scanned_symbols", "candidates", "risk_blocked", "borrow_blocked", "duplicates", "entries", "exits",
+        "open_positions", "cash_twd", "market_value_twd", "short_proceeds_twd", "locked_margin_twd",
+        "gross_market_value_twd", "equity_twd", "return_pct", "drawdown_pct",
+    ), ({**r, **point} for r, point in zip(review["sessions"], report["risk"]["timeline"], strict=True)))
+
+
+def capture(root: Path, *, tables: Path | None = None) -> dict:
     import pandas as pd
     from api.services.equity_service import aligned_performance, historical_review
-    from core.db_helper import db_session
+    from core.replay_attribution import verified_replay
 
-    with db_session(root / "strategy.db", readonly=True, row_factory=True) as db:
-        def rows(sql):
-            return [dict(r) for r in db.execute(sql)]
-
-        equity = rows("SELECT e.*, p.universe_size FROM demo_equity e JOIN pipeline_runs p USING(run_id)")
-        orders = rows("SELECT * FROM demo_decisions")
-        exits = rows("SELECT d.*, t.stock_id, t.date AS entry_date, t.exit_date FROM demo_fills d "
-                     "JOIN trade_records t ON t.id=d.trade_id")
+    equity, orders, exits, report = verified_replay(root / "strategy.db")
     review = historical_review(equity, orders, exits)
+    if review["net_pnl"] != report["net_twd"] or review["costs"] != report["costs_twd"]:
+        raise ValueError("The daily and fill reports disagree")
+    if any(d["reason"] not in {"entered", "bear_long", "circuit_breaker_long", "dup_stock",
+                               "short_inventory_unavailable"} for d in orders):
+        raise ValueError("Unexplained historical decision")
+    if tables is not None:
+        _write_tables(tables, review, report)
     benchmark = pd.read_csv(root / "price_cache/TAIEX.csv")
     performance = aligned_performance(benchmark, equity, exits, frozen=True)
     daily = review["sessions"]
@@ -101,6 +138,8 @@ def capture(root: Path) -> dict:
             "latest": daily[-1]["candidates"], "candidates": len(orders), "exits": len(exits),
             "entries": sum(s["entries"] for s in daily),
             "risk": sum(s["risk_blocked"] or 0 for s in daily),
+            "borrow_blocked": sum(d["reason"] == "short_inventory_unavailable" for d in orders),
+            "execution": report["execution"],
             "duplicates": sum(d["reason"] == "dup_stock" for d in orders),
         },
     }
@@ -111,7 +150,7 @@ def _render(check: bool) -> None:
     offline_only()
     out = ROOT / "output"
     out.mkdir()
-    record = json.dumps(capture(ROOT), ensure_ascii=False, allow_nan=False, indent=2, sort_keys=True)
+    record = json.dumps(capture(ROOT, tables=out), ensure_ascii=False, allow_nan=False, indent=2, sort_keys=True)
     (out / "case.js").write_text(
         "// Generated by scripts/export_demo_case.py from the bundled snapshot.\n"
         f"window.QUANTOS_CASE = {record};\n", encoding="utf-8",
@@ -126,6 +165,9 @@ def _render(check: bool) -> None:
         html = out / f"{code}_interactive.html"
         if not image or not html.exists() or '<script src="http' in html.read_text(encoding="utf-8"):
             raise ValueError(f"Offline chart unavailable for {code}")
+        # An empty font rule leaves a whitespace-only line in the offline CSS.
+        html.write_text(html.read_text(encoding="utf-8").replace("\n        \n        body {", "\n        body {"),
+                        encoding="utf-8")
         if html.name != target:
             html.rename(out / target)
 
@@ -153,14 +195,15 @@ def main() -> int:
                        cwd=root, env={**os.environ, **demo_environment(root)}, check=True)
         target = ROOT / "docs/site"
         if args.check:
-            if ((root / "output/case.js").read_text(encoding="utf-8") !=
-                    (target / "case.js").read_text(encoding="utf-8")):
-                raise ValueError("Published case differs from the local replay")
-            print("Verified the published decision, common-close NAV and paper fills.")
+            for name in ("case.js", *TABLES):
+                if ((root / "output" / name).read_text(encoding="utf-8") !=
+                        (target / name).read_text(encoding="utf-8")):
+                    raise ValueError(f"Published case differs from the local replay in {name}")
+            print("Verified every decision, daily balance, exit, common close and paper outcome.")
         else:
             for name in PUBLISHED:
                 shutil.copyfile(root / "output" / name, target / name)
-            print("Rebuilt the historical case and three self-contained charts.")
+            print("Rebuilt the historical case, three ledgers and three self-contained charts.")
     return 0
 
 
