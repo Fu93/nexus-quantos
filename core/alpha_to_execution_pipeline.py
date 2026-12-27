@@ -18,10 +18,12 @@ core/alpha_to_execution_pipeline.py - 全自動實盤閉環「神經中樞」
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import Decimal, ROUND_CEILING
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 import logging
 import math
+import re
 import uuid
 
 logger = logging.getLogger(__name__)
@@ -34,7 +36,7 @@ from core.oms.order import (
     ExecutionAlgoType
 )
 from core.oms.state_machine import OrderStateMachine
-from core.oms.router import UnifiedBrokerRouter, BaseBrokerClient, PaperBrokerClient
+from core.oms.router import UnifiedBrokerRouter
 from core.oms.risk_gate import PreTradeRiskGate, RiskGateResult
 from core.oms.policy import (
     MAX_SINGLE_WEIGHT,
@@ -47,7 +49,8 @@ from core.portfolio_optimizer import (
     PortfolioOptimizationResult
 )
 from core.barra_risk_model import BarraRiskModel
-from core.tick_mesh import round_to_tick
+from core.tick_mesh import round_to_tick, tw_tick_flags
+from core.trading_constants import BROKER_MIN_COMMISSION_TWD, STATUTORY_COMMISSION_RATE
 from core.post_trade_tca_engine import PostTradeTCAEngine, PortfolioTCAReport
 
 
@@ -55,6 +58,66 @@ from core.post_trade_tca_engine import PostTradeTCAEngine, PortfolioTCAReport
 #   會在子單限價/滑價/手續費上溢到 20.00% 以上，被風控以 POSITION_LIMIT 拒掉最後
 #   幾筆切片。這不是風控上限，而是規劃層為成交摩擦預留的緩衝；不改變任何風控參數。
 _EXECUTION_HEADROOM_PCT = 0.01
+
+
+def _number(value) -> bool:
+    try:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    except (TypeError, OverflowError):
+        return False
+
+
+def _buy_reserve(price: float, shares: int, max_orders: int) -> Decimal:
+    """Principal plus an upper bound on commissions across arbitrary positive slices."""
+    if shares <= 0:
+        return Decimal(0)
+    count = min(shares, max_orders)
+    value = Decimal(str(price)) * shares
+    minimum = Decimal(str(BROKER_MIN_COMMISSION_TWD))
+    # Either every slice pays the minimum, or at least one pays the rate.
+    # Reserve the undiscounted rate and allow each remaining order its floor.
+    commission = (value * Decimal(str(STATUTORY_COMMISSION_RATE))).to_integral_value(rounding=ROUND_CEILING)
+    return value + max(count * minimum, commission + (count - 1) * minimum)
+
+
+def _funded_quantities(buys, prices, cash, max_orders, rank):
+    """Scale requested buys together, then allocate single-share residuals deterministically."""
+    desired = dict(buys)
+
+    def reserve(symbol, qty):
+        return _buy_reserve(prices[symbol], qty, max_orders)
+
+    def total(quantities):
+        return sum((reserve(sym, qty) for sym, qty in quantities.items()), Decimal(0))
+
+    if total(desired) <= cash:
+        return desired
+    # Use an integer scale to within one share of the largest requested quantity.
+    # The feasibility test includes commission floors, so it is not linear.
+    scale = max(desired.values())
+    low, high = 0, scale
+    while low < high:
+        trial = (low + high + 1) // 2
+        quantities = {sym: qty * trial // scale for sym, qty in buys}
+        if total(quantities) <= cash:
+            low = trial
+        else:
+            high = trial - 1
+    funded = {sym: qty * low // scale for sym, qty in buys}
+    remaining = cash - total(funded)
+    order = sorted(desired, key=lambda sym: (-(desired[sym] * (low + 1) - funded[sym] * scale), -rank[sym], sym))
+    for sym in order:
+        qty = funded[sym]
+        extra = reserve(sym, qty + 1) - reserve(sym, qty)
+        if qty < desired[sym] and extra <= remaining:
+            remaining -= extra
+            funded[sym] += 1
+    return funded
+
+
+def _usable_returns(row) -> bool:
+    return (isinstance(row, (list, tuple)) and len(row) >= 10
+            and all(_number(r) and r > -1 for r in row) and min(row) < max(row))
 
 
 class RebalanceStrategy(Enum):
@@ -82,6 +145,8 @@ class RebalancePlan:
     risk_decisions: Dict[str, RiskGateResult] = field(default_factory=dict)
     summary: str = ""
     diagnostics: List[str] = field(default_factory=list)
+    reserved_buy_cash: float = 0.0
+    return_dates: List[str] = field(default_factory=list)
 
 
 class AlphaToExecutionPipeline:
@@ -122,14 +187,41 @@ class AlphaToExecutionPipeline:
         algo_duration_minutes: float = 120.0,
         algo_slices: int = 6,
         risk_aversion: float = 1e-7,
-        symbol_metadata: Optional[Dict[str, Dict[str, Any]]] = None
+        symbol_metadata: Optional[Dict[str, Dict[str, Any]]] = None,
+        symbol_caps: Optional[Dict[str, float]] = None,
+        execution_profiles: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> RebalancePlan:
         """
         執行完整量化管線：協方差分解 -> 組合優化 -> 資本約束調度 -> 母子單切片。
         """
         plan_id = f"PLAN-{datetime.now().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6].upper()}"
         diagnostics: List[str] = []
-        algo_strategy = execution_algo or self.default_algo
+        algo_strategy = self.default_algo if execution_algo is None else execution_algo
+        if not isinstance(algo_strategy, RebalanceStrategy) or algo_strategy is RebalanceStrategy.VWAP:
+            raise ValueError("DATA_UNAVAILABLE: VWAP needs an observed intraday volume curve")
+        if algo_strategy is RebalanceStrategy.IMMEDIATE:
+            algo_slices = 1
+        if (type(algo_slices) is not int or not 1 <= algo_slices <= 1440
+                or not _number(algo_duration_minutes) or algo_duration_minutes <= 0
+                or not _number(risk_aversion) or risk_aversion < 0):
+            raise ValueError("INVALID_EXECUTION_PARAMETERS")
+        if (not _number(total_portfolio_capital) or total_portfolio_capital <= 0
+                or not _number(current_cash) or current_cash < 0):
+            raise ValueError("DATA_UNAVAILABLE: invalid capital or available cash")
+        if not _number(max_single_weight) or not 0 < max_single_weight <= 1:
+            raise ValueError("INVALID_MAX_SINGLE_WEIGHT")
+        if not isinstance(current_positions, dict) or any(
+                type(value) is not int or value < 0 for value in current_positions.values()):
+            raise ValueError("INVALID_CASH_EQUITY_POSITIONS")
+        if (not isinstance(symbols, (list, tuple)) or any(
+                not isinstance(s, str) or not re.fullmatch(r"[0-9]{4,6}[A-Z]?", s) for s in symbols)
+                or len(symbols) != len(set(symbols))):
+            raise ValueError("INVALID_OR_DUPLICATE_STOCK_CODE")
+        current_positions, current_prices = dict(current_positions), dict(current_prices)
+        if symbol_caps is None:
+            symbol_caps = {}
+        if any(k not in symbols or not _number(v) or not 0 < v <= 1 for k, v in symbol_caps.items()):
+            raise ValueError("INVALID_SYMBOL_CAP")
 
         # 1. 組合優化 (Black-Litterman / Markowitz SLSQP)
         n = len(symbols)
@@ -149,9 +241,16 @@ class AlphaToExecutionPipeline:
             )
 
         # Fail-Closed: 任何標的缺少有效價格即拒絕出計畫，嚴禁以 100.0 等假價格代入
-        bad_px = [s for s in symbols if not (current_prices.get(s) and current_prices[s] > 0)]
+        bad_px = [s for s in symbols if not _number(current_prices.get(s)) or current_prices[s] <= 0]
         if bad_px:
             raise ValueError(f"DATA_UNAVAILABLE: 標的缺少有效價格 {bad_px}，拒絕產生再平衡計畫")
+
+        if (len(historical_returns) != n or any(not _usable_returns(row) for row in historical_returns)
+                or len({len(row) for row in historical_returns}) != 1):
+            raise ValueError("DATA_UNAVAILABLE: expected matching non-degenerate return histories")
+        if confidence_scores is not None and (len(confidence_scores) != n or any(
+                not _number(value) or not 0 <= value <= 100 for value in confidence_scores)):
+            raise ValueError("INVALID_CONFIDENCE_SCORES")
 
         optimizer = InstitutionalPortfolioOptimizer(
             symbols=symbols,
@@ -165,7 +264,11 @@ class AlphaToExecutionPipeline:
             prices=[current_prices[s] for s in symbols]
         )
 
-        target_weights = {s: w for s, w in zip(opt_res.symbols, opt_res.weights)}
+        if (len(opt_res.symbols) != n or len(opt_res.weights) != n or set(opt_res.symbols) != set(symbols)
+                or any(not _number(w) or w < 0 or w > 1 for w in opt_res.weights)
+                or math.fsum(opt_res.weights) > 1.0 + 1e-8):
+            raise ValueError("INVALID_WEIGHTS: incomplete or inadmissible allocation")
+        target_weights = dict(zip(opt_res.symbols, opt_res.weights, strict=True))
         diagnostics.extend(opt_res.diagnostics)
 
         # 2026-10-18 修復(避險閉環不一致): 舊碼只把 max_single_weight 傳給優化器，
@@ -174,31 +277,10 @@ class AlphaToExecutionPipeline:
         #   逐筆拒掉 —— 計畫看起來合法，實際半數子單永遠成交不了。
         #   這裡在生成訂單前就用「呼叫端宣告上限」與「單一標的曝險政策上限」中較嚴者
         #   夾擠權重；不重新分配被削掉的權重(保留現金)，也不放寬風控。
-        try:
-            _declared_cap = float(max_single_weight)
-            if not (math.isfinite(_declared_cap) and _declared_cap > 0.0):
-                raise ValueError(max_single_weight)
-        except (TypeError, ValueError):
-            diagnostics.append(
-                f"INVALID_MAX_SINGLE_WEIGHT: {max_single_weight!r}，改用政策上限 "
-                f"{MAX_SINGLE_POSITION_PCT:.0%}"
-            )
-            _declared_cap = MAX_SINGLE_POSITION_PCT
-        _effective_cap = min(_declared_cap, MAX_SINGLE_POSITION_PCT)
-        # 預留執行摩擦(手續費/稅/滑價/限價跳動)，確保目標曝險不會因成交價高於
-        #   規劃價而跨過風控上限。未分配部分同樣保留現金。
-        _planning_cap = _effective_cap * (1.0 - _EXECUTION_HEADROOM_PCT)
-
         for _sym in symbols:
-            _w = target_weights.get(_sym, 0.0)
-            try:
-                _w = float(_w)
-            except (TypeError, ValueError):
-                _w = math.nan
-            if not math.isfinite(_w):
-                diagnostics.append(f"INVALID_WEIGHT: {_sym} 權重非有限值 ({_w!r})，視為 0")
-                target_weights[_sym] = 0.0
-                continue
+            _w = float(target_weights[_sym])
+            _effective_cap = min(max_single_weight, MAX_SINGLE_POSITION_PCT, symbol_caps.get(_sym, 1.0))
+            _planning_cap = _effective_cap * (1.0 - _EXECUTION_HEADROOM_PCT)
             if _w > _planning_cap:
                 diagnostics.append(
                     f"WEIGHT_CLAMPED: {_sym} 目標權重 {_w:.2%} 超過規劃上限 "
@@ -214,24 +296,18 @@ class AlphaToExecutionPipeline:
         target_shares: Dict[str, int] = {}
         delta_shares: Dict[str, int] = {}
 
+        prices = {sym: round_to_tick(current_prices[sym], **tw_tick_flags(sym)) for sym in symbols}
+        if any(px <= 0 for px in prices.values()):
+            raise ValueError("DATA_UNAVAILABLE: price below the first valid tick")
         for sym in symbols:
-            px = current_prices.get(sym, 0.0)
-            if px <= 0.0:
-                diagnostics.append(f"標的 {sym} 價格異常 ({px})，跳過再平衡股數估算")
-                target_shares[sym] = current_positions.get(sym, 0)
-                delta_shares[sym] = 0
-                continue
-
-            target_val = total_portfolio_capital * target_weights.get(sym, 0.0)
-            target_sh = int(math.floor(target_val / px))
-            curr_sh = current_positions.get(sym, 0)
-            delta_sh = target_sh - curr_sh
-
+            # Rounding up to a legal limit must not increase the share budget.
+            target_val = Decimal(str(total_portfolio_capital)) * Decimal(str(target_weights[sym]))
+            target_sh = int(target_val / Decimal(str(max(prices[sym], current_prices[sym]))))
             target_shares[sym] = target_sh
-            delta_shares[sym] = delta_sh
+            delta_shares[sym] = target_sh - current_positions.get(sym, 0)
 
         # 3. 動態資本約束調度 (Cash-Feasibility Scheduling)
-        # 遵循論文原則：賣單優先釋放流動性，買單依資金可用量梯次跟進
+        # 賣單優先排序，買單只使用已可動用的現金。
         sells: List[Tuple[str, int]] = []
         buys: List[Tuple[str, int]] = []
 
@@ -241,18 +317,36 @@ class AlphaToExecutionPipeline:
             elif d_sh > 0:
                 buys.append((sym, d_sh))
 
+        # Only already available money can fund a proposed buy. A sell may
+        # reject, fill partially, or settle later. Never borrow its proceeds.
+        budget = Decimal(str(min(current_cash, total_portfolio_capital)))
+        remaining = budget
+        funded = []
+        rank = dict(zip(symbols, confidence_scores or [0] * n, strict=True))
+        quantities = _funded_quantities(buys, prices, budget, algo_slices, rank)
+        for sym, desired in buys:
+            qty = quantities[sym]
+            if qty < desired:
+                diagnostics.append(f"CASH_LIMIT: {sym} 買入 {desired} 股縮至 {qty} 股，已預留拆單手續費")
+                target_shares[sym] = current_positions.get(sym, 0) + qty
+                target_weights[sym] = target_shares[sym] * prices[sym] / total_portfolio_capital
+                delta_shares[sym] = qty
+            if qty:
+                remaining -= _buy_reserve(prices[sym], qty, algo_slices)
+                funded.append((sym, qty))
+        buys = funded
+
         # 4. 生成 Parent Meta-Orders (母單)
         parent_orders: List[Order] = []
 
         # (4.1) 先排賣單
         for sym, qty in sells:
-            px = current_prices[sym]
             parent_order = Order(
                 order_id=f"PRNT-{sym}-SELL-{uuid.uuid4().hex[:6].upper()}",
                 stock_id=sym,
                 action=OrderAction.SELL,
                 quantity=qty,
-                price=round_to_tick(px),
+                price=prices[sym],
                 status=OrderStatus.PENDING,
                 order_type=OrderPriceType.LMT,
                 details={
@@ -267,14 +361,13 @@ class AlphaToExecutionPipeline:
         # (4.2) 再排買單
         meta = symbol_metadata or {}
         for sym, qty in buys:
-            px = current_prices[sym]
             tox_ops = meta.get(sym, {})
             parent_order = Order(
                 order_id=f"PRNT-{sym}-BUY-{uuid.uuid4().hex[:6].upper()}",
                 stock_id=sym,
                 action=OrderAction.BUY,
                 quantity=qty,
-                price=round_to_tick(px),
+                price=prices[sym],
                 status=OrderStatus.PENDING,
                 order_type=OrderPriceType.LMT,
                 details={
@@ -358,11 +451,20 @@ class AlphaToExecutionPipeline:
                 all_child_orders.append(p_order)
                 continue
             if algo_strategy == RebalanceStrategy.ALMGREN_CHRISS:
+                profile = {}
+                if execution_profiles is not None:
+                    profile = execution_profiles.get(p_order.stock_id) or {}
+                    if not profile.get("adv_20") or not profile.get("vol_daily"):
+                        raise ValueError(f"DATA_UNAVAILABLE: missing execution inputs for {p_order.stock_id}")
+                    p_order.details.update(execution_as_of=profile["as_of"], adv_20_shares=profile["adv_20"],
+                                           daily_volatility=profile["vol_daily"])
                 children = AlgoExecutor.decompose_order_almgren_chriss(
                     parent_order=p_order,
                     duration_minutes=algo_duration_minutes,
                     num_slices=algo_slices,
-                    risk_aversion=risk_aversion
+                    risk_aversion=risk_aversion,
+                    adv_override=profile.get("adv_20"),
+                    vol_override=profile.get("vol_daily"),
                 )
             else:
                 children = AlgoExecutor.decompose_order_twap(
@@ -370,6 +472,19 @@ class AlphaToExecutionPipeline:
                     duration_minutes=algo_duration_minutes,
                     num_slices=algo_slices
                 )
+            if not children or sum(c.quantity for c in children) != p_order.quantity:
+                raise ValueError("INVALID_SLICE_QUANTITIES")
+            for child in children:
+                if not _number(child.price) or child.price <= 0 or type(child.quantity) is not int or child.quantity <= 0:
+                    raise ValueError("INVALID_ORDER_SLICE")
+                if algo_strategy is RebalanceStrategy.IMMEDIATE:
+                    p_order.algo_type = child.algo_type = ExecutionAlgoType.DIRECT
+                # Impact projections are estimates, not permission to trade
+                # through the parent limit or spend beyond the cash reserve.
+                limit = min if p_order.action == OrderAction.BUY else max
+                if limit(child.price, p_order.price) != child.price:
+                    child.details["model_price"] = child.price
+                    child.price = p_order.price
             all_child_orders.extend(children)
 
         summary = (
@@ -391,7 +506,8 @@ class AlphaToExecutionPipeline:
             parent_orders=parent_orders,
             child_orders=all_child_orders,
             summary=summary,
-            diagnostics=diagnostics
+            diagnostics=diagnostics,
+            reserved_buy_cash=float(budget - remaining),
         )
         self.history_plans.append(plan)
         return plan
@@ -698,91 +814,157 @@ class AlphaToExecutionPipeline:
         historical_returns: Optional[List[List[float]]] = None,
         execution_algo: Optional[RebalanceStrategy] = None,
         returns_by_symbol: Optional[Dict[str, List[float]]] = None,
+        close_history: Optional[Dict[str, Tuple[List[str], List[float]]]] = None,
+        volume_history: Optional[Dict[str, List[float]]] = None,
     ) -> RebalancePlan:
         """
         以 OmniIntelligenceCIOBrain 的六維情報輸出報告直接生成機構級再平衡計畫。
         自動排除觸發硬性一票否決 (Hard Veto) 之標的，並運用 PSS (Perfect Storm Score) 作為觀點信心值。
         """
-        curr_pos = current_positions or {}
-        curr_px = current_prices or {}
+        from core.portfolio_history import aligned_returns
+        from core.optimal_execution_trajectory import OptimalExecutionTrajectoryEngine
+        from core.forming_bar_fix import settled_session
+        from core.market_time import market_today, parse_as_of_date
+        from core.trading_calendar import current_session_day, has_calendar_coverage, is_trading_day
 
-        # 1. 篩選未觸發一票否決且具備多頭信號之標的
-        valid_reports = []
-        for r in reports:
-            if getattr(r, "is_hard_veto_triggered", False):
+        latest_session = settled_session()
+        curr_pos = {} if current_positions is None else current_positions
+        curr_px = {} if current_prices is None else current_prices
+        if sum(source is not None for source in (historical_returns, returns_by_symbol, close_history)) > 1:
+            raise ValueError("AMBIGUOUS_RETURN_SOURCE")
+        if historical_returns is not None and len(historical_returns) != len(reports):
+            raise ValueError("UNALIGNED_REPORT_ROWS")
+        by_symbol = {}
+        dropped = []
+        rows, histories, caps, profiles = {}, {}, {}, {}
+        requires_profile = (execution_algo or self.default_algo) is RebalanceStrategy.ALMGREN_CHRISS
+        seen = set()
+        thresholds = {"ALPHA_CONVICTION_BUY": 85, "TACTICAL_BUY": 70, "SQUEEZE_LONG": 70}
+        for i, report in enumerate(reports):
+            symbol = getattr(report, "symbol", None)
+            if not isinstance(symbol, str) or not re.fullmatch(r"[0-9]{4,6}[A-Z]?", symbol):
+                dropped.append("DATA_UNAVAILABLE: invalid stock code")
                 continue
-            act = getattr(r, "strategic_action", "")
-            if act in ("ALPHA_CONVICTION_BUY", "TACTICAL_BUY", "SQUEEZE_LONG") or not act:
-                valid_reports.append(r)
-
-        dropped_msgs: List[str] = []
-
-        # 2. 取得真實歷史報酬率。優先序: 呼叫端提供 > returns_by_symbol > 離線價格快取。
-        #    Fail-Closed: 真實報酬 < 10 筆的標的直接剔除，嚴禁以常數序列/正弦波捏造
-        #    (常數序列方差為 0，會使協方差矩陣退化並讓優化器得出虛假結論)。
-        if historical_returns is not None and len(historical_returns) == len(valid_reports):
-            kept_reports = list(valid_reports)
-            hist_ret = [list(h) for h in historical_returns]
-        else:
-            kept_reports = []
-            per_symbol_rets: List[List[float]] = []
-            for r in valid_reports:
-                real_rets: List[float] = []
-                if returns_by_symbol and returns_by_symbol.get(r.symbol):
-                    real_rets = [float(x) for x in returns_by_symbol[r.symbol]]
-                else:
-                    try:
-                        from core.data_loader import get_price_cached
-                        df_px = get_price_cached(r.symbol, offline=True)
-                        if df_px is not None and len(df_px) >= 5 and "close" in df_px.columns:
-                            c_vals = df_px["close"].tail(31).values
-                            real_rets = [float((c_vals[t_] - c_vals[t_ - 1]) / c_vals[t_ - 1]) for t_ in range(1, len(c_vals))]
-                    except Exception:
-                        real_rets = []
-                if len(real_rets) >= 10:
-                    kept_reports.append(r)
-                    per_symbol_rets.append(real_rets[-30:])
-                else:
-                    dropped_msgs.append(f"DATA_UNAVAILABLE: {r.symbol} 真實歷史報酬 {len(real_rets)} 筆 (<10)，剔除出優化池")
-            # 對齊至共同長度 (不補 0、不捏造)
-            common_len = min((len(x) for x in per_symbol_rets), default=0)
-            hist_ret = [x[-common_len:] for x in per_symbol_rets] if common_len else []
-
-        symbols = [r.symbol for r in kept_reports]
-        conf_scores = [float(getattr(r, "perfect_storm_score", 50.0)) for r in kept_reports]
-
-        # 3. 價格必須是呼叫端提供的真實價格；缺價標的剔除而非以 100.0 代入
-        prices: Dict[str, float] = {}
-        final_symbols: List[str] = []
-        final_hist: List[List[float]] = []
-        final_conf: List[float] = []
-        for i, s in enumerate(symbols):
-            px = curr_px.get(s)
-            if px is None or px <= 0:
-                dropped_msgs.append(f"DATA_UNAVAILABLE: {s} 無有效價格，剔除出優化池")
+            if symbol in seen:
+                raise ValueError(f"DUPLICATE_REPORT: {symbol}")
+            seen.add(symbol)
+            action = getattr(report, "strategic_action", None)
+            if (getattr(report, "is_hard_veto_triggered", None) is not False
+                    or getattr(report, "veto_reasons", None) or action == "AVOID_HOLD"):
+                dropped.append(f"NO_TRADE: {symbol} vetoed or not cleared")
                 continue
-            prices[s] = px
-            final_symbols.append(s)
-            final_hist.append(hist_ret[i])
-            final_conf.append(conf_scores[i])
-        symbols, hist_ret, conf_scores = final_symbols, final_hist, final_conf
+            score = getattr(report, "perfect_storm_score", None)
+            price = curr_px.get(symbol)
+            cap = getattr(report, "target_position_pct", max_single_weight)
+            risk = getattr(report, "risk_multiplier", 1.0)
+            if (not isinstance(action, str) or action not in thresholds
+                    or not _number(score) or not thresholds[action] <= score <= 100
+                    or not _number(cap) or not 0 < cap <= 1 or not _number(risk) or risk <= 0
+                    or not _number(price) or price <= 0):
+                dropped.append(f"DATA_UNAVAILABLE: {symbol} invalid signal, price or sizing")
+                continue
+            pit = getattr(report, "pit_context", {})
+            if not isinstance(pit, dict) or type(pit.get("applied", False)) is not bool:
+                dropped.append(f"DATA_UNAVAILABLE: {symbol} invalid session metadata")
+                continue
+            dated = pit.get("latest_bar")
+            requested = pit.get("requested_as_of")
+            if (("latest_bar" in pit and not dated)
+                    or (pit.get("applied") and not requested)
+                    or (requested is not None and not dated)):
+                dropped.append(f"DATA_UNAVAILABLE: {symbol} incomplete session metadata")
+                continue
+            if dated and (returns_by_symbol is not None or historical_returns is not None):
+                dropped.append(f"DATA_UNAVAILABLE: {symbol} dated prices required")
+                continue
+            if historical_returns is not None or returns_by_symbol is not None:
+                # Positional rows refer to the original report list, before vetoes.
+                row = historical_returns[i] if historical_returns is not None else returns_by_symbol.get(symbol)
+                if not _usable_returns(row):
+                    dropped.append(f"DATA_UNAVAILABLE: {symbol} invalid or insufficient returns")
+                    continue
+                rows[symbol] = list(row)
+            else:
+                # If the caller supplied a panel, a hole cannot be filled from
+                # today's cache. Never fall through to a different data vintage.
+                if close_history is None:
+                    from core.data_provider import DataProvider
+                    request = DataProvider._history_request(symbol)
+                    cached, _ = DataProvider._load_cached_kline(symbol, request[1]) if request else (None, None)
+                    history = (cached["dates"], cached["c"]) if cached else None
+                    volumes = cached["v"] if cached else None
+                else:
+                    history = close_history.get(symbol)
+                    volumes = (volume_history or {}).get(symbol)
+                try:
+                    dates, values = history
+                    if len(dates) != len(values) or not dates or len(set(dates)) != len(dates):
+                        raise ValueError
+                    if list(dates) != sorted(dates):
+                        raise ValueError
+                    end = dates.index(dated) + 1 if dated else len(dates)
+                    if end < 11 or not _number(values[end - 1]) or not math.isclose(
+                        price, values[end - 1], rel_tol=1e-9, abs_tol=1e-8
+                    ):
+                        raise ValueError
+                    last_day = parse_as_of_date(dates[end - 1])
+                    if last_day > latest_session:
+                        raise ValueError
+                    if requested is not None:
+                        day = parse_as_of_date(requested)
+                        if (day > market_today() or not has_calendar_coverage(day)
+                                or last_day != min(latest_session, current_session_day(day))):
+                            raise ValueError
+                    for raw, price_at_close in zip(dates[:end], values[:end], strict=True):
+                        day = parse_as_of_date(raw)
+                        if (not has_calendar_coverage(day) or not is_trading_day(day)
+                                or not _number(price_at_close) or price_at_close <= 0):
+                            raise ValueError
+                    if requires_profile:
+                        if volumes is None or len(volumes) != len(dates):
+                            raise ValueError
+                        profiles[symbol] = OptimalExecutionTrajectoryEngine.profile_from_history(
+                            symbol, dates[:end], values[:end], volumes[:end]
+                        )
+                    histories[symbol] = (dates[:end], values[:end])
+                except (TypeError, IndexError, AttributeError, ValueError, ArithmeticError):
+                    dropped.append(f"DATA_UNAVAILABLE: {symbol} missing or conflicting dated history")
+                    continue
+            caps[symbol] = cap
+            by_symbol[symbol] = report
 
-        sym_metadata = {
-            r.symbol: getattr(r, "tactical_operations", {}) or {}
-            for r in kept_reports
-        }
+        dates = []
+        if histories:
+            try:
+                if len({days[-1] for days, _ in histories.values()}) != 1:
+                    raise ValueError("Last close dates differ")
+                dates, panel = aligned_returns(histories, min_returns=10, allow_single=True)
+                dates = dates[-31:]
+                rows = {sym: values[-30:] for sym, values in zip(histories, panel, strict=True)}
+                if not all(_usable_returns(row) for row in rows.values()):
+                    raise ValueError("Degenerate common return series")
+            except ValueError as exc:
+                dropped.append(f"DATA_UNAVAILABLE: {exc}")
+                rows, dates = {}, []
+        elif len({len(row) for row in rows.values()}) > 1:
+            dropped.append("DATA_UNAVAILABLE: unequal undated return histories")
+            rows.clear()
+
+        symbols = list(rows)
         plan = self.generate_rebalance_plan(
             symbols=symbols,
-            historical_returns=hist_ret,
+            historical_returns=[rows[s][-30:] for s in symbols],
             current_positions=curr_pos,
-            current_prices=prices,
+            current_prices={s: curr_px[s] for s in symbols},
             total_portfolio_capital=total_portfolio_capital,
             current_cash=current_cash,
-            confidence_scores=conf_scores if conf_scores else None,
+            confidence_scores=[by_symbol[s].perfect_storm_score for s in symbols] or None,
             max_single_weight=max_single_weight,
             execution_algo=execution_algo,
-            symbol_metadata=sym_metadata
+            symbol_caps={s: caps[s] for s in symbols},
+            execution_profiles=profiles if histories and requires_profile else None,
+            symbol_metadata={s: getattr(by_symbol[s], "tactical_operations", {}) or {} for s in symbols},
         )
-        if dropped_msgs:
-            plan.diagnostics.extend(dropped_msgs)
+        plan.return_dates = dates
+        plan.diagnostics.extend(dropped)
         return plan

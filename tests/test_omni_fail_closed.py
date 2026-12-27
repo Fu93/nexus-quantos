@@ -441,14 +441,6 @@ class TestPipelineFailClosedInputs:
 
 
 # ------------------------------------------------ paper end-to-end loop
-def _closes_series(base, n=31):
-    out, px = [], base
-    for i in range(n):
-        px = px * (1.0 + 0.004 * (((i * 7) % 11) - 5) / 5.0)
-        out.append(round(px, 2))
-    return out
-
-
 @pytest.mark.usefixtures("frozen_omni_market")
 class TestPaperEndToEnd:
     """非 dry-run: risk_gate -> router(Paper) -> fills -> TCA -> 帳本持久化 -> 下一輪讀回。"""
@@ -461,6 +453,9 @@ class TestPaperEndToEnd:
             r = orig(symbol, current_price, raw_dim_data, market_regime_override)
             r.strategic_action = "TACTICAL_BUY"
             r.perfect_storm_score = 78.0
+            r.target_position_pct = 0.10
+            r.risk_multiplier = 1.0
+            r.regime_name = "RANGE_CHOP"
             r.is_hard_veto_triggered = False
             r.veto_reasons = []
             return r
@@ -468,13 +463,18 @@ class TestPaperEndToEnd:
         monkeypatch.setattr(B, "evaluate_omni_intelligence", staticmethod(fake))
 
     def _harvest(self):
-        bases = {"2330": 600.0, "2317": 105.0, "2454": 1200.0}
+        from core.data_router import DataRouter
 
         def _h(syms, as_of_date=None):
             out = {}
             for s in syms:
-                cl = _closes_series(bases[s])
-                out[s] = ({"_closes": cl, "_failed_engines": []}, cl[-1])
+                days, *_, closes, volumes = DataRouter().get_ohlcv(s)
+                end = days.index(as_of_date) + 1
+                window = slice(end - 31, end)
+                out[s] = ({"_closes": closes[window], "_close_dates": days[window],
+                           "_volumes": volumes[window], "_failed_engines": [],
+                           "_pit": {"applied": True, "requested_as_of": as_of_date,
+                                    "latest_bar": as_of_date}}, closes[end - 1])
             return out
 
         return _h
@@ -486,7 +486,7 @@ class TestPaperEndToEnd:
         monkeypatch.setattr(o.feature_bus, "harvest_batch", self._harvest())
         init_cash = o.pipeline.router.cash
 
-        res = o.run_cycle(symbols=["2330", "2317", "2454"], dry_run=False)
+        res = o.run_cycle(symbols=["2330", "2317", "2454"], as_of_date="2026-09-30", dry_run=False)
 
         assert res["execution_status"] in ("COMPLETED", "PARTIAL"), res["execution_details"].get("risk_rejections")
         assert res["executed_fills"] > 0
@@ -519,7 +519,7 @@ class TestPaperEndToEnd:
             return real_plan(**k)
 
         monkeypatch.setattr(o2.pipeline, "generate_plan_from_omni_reports", _spy)
-        res2 = o2.run_cycle(symbols=["2330", "2317", "2454"], dry_run=True)
+        res2 = o2.run_cycle(symbols=["2330", "2317", "2454"], as_of_date="2026-09-30", dry_run=True)
         assert "LEDGER_LOADED" in res2["account_notes"]
         assert seen["current_positions"] == {k: v["shares"] for k, v in fresh.positions.items()}
         assert seen["current_cash"] == pytest.approx(fresh.cash)
@@ -530,7 +530,7 @@ class TestPaperEndToEnd:
         ledger = str(tmp_path / "paper_omni_ledger.json")
         o = _make_orch(tmp_path, ledger_path=ledger)
         monkeypatch.setattr(o.feature_bus, "harvest_batch", self._harvest())
-        res = o.run_cycle(symbols=["2330", "2317", "2454"], dry_run=True)
+        res = o.run_cycle(symbols=["2330", "2317", "2454"], as_of_date="2026-09-30", dry_run=True)
         assert res["ledger_saved"] is False
         assert not os.path.exists(ledger)
 

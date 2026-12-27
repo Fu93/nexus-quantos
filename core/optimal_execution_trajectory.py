@@ -25,14 +25,10 @@ Implements:
 100% Zero-Emoji Compliance. Strictly empirical inputs.
 """
 
-import os
-import sys
 import math
-import json
 import logging
-from pathlib import Path
-from typing import Dict, Any, List, Optional, Tuple
-from dataclasses import dataclass, field, asdict
+from typing import Dict, Any, List, Optional
+from dataclasses import dataclass, asdict
 import numpy as np
 
 from core.tick_mesh import tw_tick_flags, floor_to_tick, ceil_to_tick
@@ -41,8 +37,6 @@ from core.trading_constants import STATUTORY_COMMISSION_RATE, BROKER_MIN_COMMISS
 
 logger = logging.getLogger("optimal_execution_trajectory")
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-TW_CACHE_DIR = BASE_DIR / "data" / "tw_cache"
 
 
 @dataclass
@@ -112,58 +106,44 @@ class OptimalExecutionTrajectoryEngine:
     TWSE_COMMISSION_RATE = STATUTORY_COMMISSION_RATE
     MIN_COMMISSION_TWD = BROKER_MIN_COMMISSION_TWD
 
+    @staticmethod
+    def profile_from_history(symbol, dates, closes, volumes):
+        """Use the final 20 returns and daily share counts on the same sessions."""
+        from datetime import date
+        from core.forming_bar_fix import settled_session
+        from core.trading_calendar import has_calendar_coverage, is_trading_day, previous_trading_day
+
+        if not 21 <= len(dates) == len(closes) == len(volumes):
+            raise ValueError("INSUFFICIENT_EXECUTION_HISTORY")
+        days = [date.fromisoformat(d) for d in dates[-21:]]
+        if (days[-1] > settled_session() or not is_trading_day(days[-1])
+                or any(day.isoformat() != raw or not has_calendar_coverage(day)
+                       for day, raw in zip(days, dates[-21:], strict=True))
+                or any(previous_trading_day(days[i]) != days[i - 1] for i in range(1, len(days)))):
+            raise ValueError("UNALIGNED_EXECUTION_HISTORY")
+        prices, shares = closes[-21:], volumes[-20:]
+        if (any(type(c) not in (float, int) or not math.isfinite(c) or c <= 0 for c in prices)
+                or any(type(v) not in (float, int) or not 0 < v < 2**53 or int(v) != v for v in shares)):
+            raise ValueError("INVALID_EXECUTION_HISTORY")
+        returns = [p / prior - 1 for prior, p in zip(prices, prices[1:])]
+        vol = float(np.std(returns))
+        if not math.isfinite(vol) or vol <= 0:
+            raise ValueError("INVALID_EXECUTION_VOLATILITY")
+        return {"symbol": symbol, "price": float(prices[-1]), "adv_20": math.fsum(shares) / 20,
+                "vol_daily": vol, "as_of": days[-1].isoformat()}
+
     @classmethod
-    def get_stock_market_profile(cls, symbol: str) -> Optional[Dict[str, float]]:
-        """
-        Reads empirical ADV, daily volatility, and closing price from tw_cache or lakehouse.
-        Strictly zero synthetic mock values.
-        """
-        clean_code = symbol.replace(".TW", "").replace("_TW", "").strip()
-        cache_path = TW_CACHE_DIR / f"{clean_code}_TW.json"
-        if not cache_path.exists():
-            # Try TPEx
-            cache_path = TW_CACHE_DIR / f"{clean_code}_TWO.json"
-            if not cache_path.exists():
-                return None
+    def get_stock_market_profile(cls, symbol: str) -> Optional[Dict[str, Any]]:
+        """Read the same verified venue and share unit as the price provider."""
+        from core.data_provider import DataProvider
 
         try:
-            with open(cache_path, "r", encoding="utf-8") as f:
-                d = json.load(f)
-            closes = d.get("c", [])
-            volumes = d.get("v", [])
-            if len(closes) < 10:
-                return None
-
-            p0 = float(closes[-1])
-            if p0 <= 0:
-                return None
-
-            # Calculate 20-day ADV (shares)
-            #  2026-10-11 修復(合成值剔除 / 不變量 4): 舊碼在 v_window 為空時塞入合成
-            #  adv_20=1e6、vol_daily=2%。本方法 docstring 自稱 "Strictly zero synthetic
-            #  mock values"，卻以合成值推算市場衝擊 → 冷資料/量能缺口標的的成本被系統性低估。
-            #  改為「無真實量價 → 回 None」，由 solve_trajectory 向 DataProvider 取真實資料。
-            v_window = [float(v) for v in volumes[-20:] if v is not None and v > 0]
-            if not v_window:
-                return None
-            adv_20 = float(np.mean(v_window))
-
-            # Calculate 20-day return volatility
-            c_window = [float(c) for c in closes[-21:] if c is not None and c > 0]
-            if len(c_window) < 5:
-                return None
-            rets = np.diff(c_window) / c_window[:-1]
-            vol_daily = float(np.std(rets))
-
-            return {
-                "symbol": clean_code,
-                "price": p0,
-                "adv_20": max(1000.0, adv_20),
-                "vol_daily": max(0.005, vol_daily)
-            }
-        except Exception as e:
-            logger.error(f"[OptimalExecution] Failed to parse cache for {symbol}: {e}")
-            return None
+            kline = DataProvider.get_kline(symbol, days=21)
+            if kline is not None:
+                return cls.profile_from_history(symbol, kline.dates, kline.closes, kline.volumes)
+        except (TypeError, ValueError, ArithmeticError, AttributeError) as exc:
+            logger.info("EXECUTION_PROFILE_UNAVAILABLE symbol=%s type=%s", symbol, type(exc).__name__)
+        return None
 
     @classmethod
     def solve_trajectory(
@@ -216,41 +196,7 @@ class OptimalExecutionTrajectoryEngine:
             adv = float(adv_override) if adv_override is not None else prof["adv_20"]
             vol_daily = float(vol_override) if vol_override is not None else prof["vol_daily"]
         else:
-            from core.data_provider import DataProvider
-            # 取 21 日真實量價：同時供最新價、ADV 與日報酬波動率使用 (拒絕合成值)。
-            kline = DataProvider.get_kline(symbol, days=21)
-            closes_real = [
-                float(c) for c in (getattr(kline, "closes", None) or []) if c and float(c) > 0
-            ]
-            vols_real = [
-                float(v) for v in (getattr(kline, "volumes", None) or []) if v and float(v) > 0
-            ]
-            if price_override and price_override > 0:
-                p0 = float(price_override)
-            elif closes_real:
-                p0 = closes_real[-1]
-            else:
-                raise ValueError(f"查無標的 {symbol} 之市場概況與最新價格")
-            # 2026-10-11 修復(合成值剔除): 舊碼無快取概況時以合成 adv=1e6 / vol=2% 推算
-            #   執行成本，使冷快取標的的市場衝擊被系統性低估。改為向 DataProvider 取
-            #   21 日真實量價自行推導；量價不足時明確拒絕，不以合成值冒充實證成本。
-            if adv_override and adv_override > 0:
-                adv = float(adv_override)
-            elif vols_real:
-                adv = float(np.mean(vols_real[-20:]))
-            else:
-                raise ValueError(
-                    f"查無標的 {symbol} 之成交量資料，拒絕以合成 ADV 估算執行成本"
-                )
-            if vol_override and vol_override > 0:
-                vol_daily = float(vol_override)
-            elif len(closes_real) >= 5:
-                rets = np.diff(closes_real[-21:]) / np.asarray(closes_real[-21:])[:-1]
-                vol_daily = float(np.std(rets))
-            else:
-                raise ValueError(
-                    f"查無標的 {symbol} 之足夠報酬序列，拒絕以合成波動率估算執行成本"
-                )
+            raise ValueError(f"DATA_UNAVAILABLE: {symbol} 需要連續 21 個交易日的收盤價及成交股數")
 
         if not math.isfinite(p0) or p0 <= 0.0:
             raise ValueError(f"標的 {symbol} 價格無效 ({p0!r})，拒絕估算執行軌跡")

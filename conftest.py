@@ -154,7 +154,7 @@ def frozen_omni_market(tmp_path, monkeypatch, request):
         return
     import socket
 
-    from core import data_router, omni_master_orchestrator, optimal_execution_trajectory
+    from core import data_provider, data_router, omni_master_orchestrator
     from scripts.seed_demo_snapshot import stage_inputs
 
     def unexpected_network(*args, **kwargs):
@@ -165,7 +165,10 @@ def frozen_omni_market(tmp_path, monkeypatch, request):
     cache = root / "data" / "tw_cache"
     monkeypatch.setattr(data_router, "FROZEN_DEMO", True)
     monkeypatch.setattr(data_router, "TW_CACHE_DIR", str(cache))
-    monkeypatch.setattr(optimal_execution_trajectory, "TW_CACHE_DIR", cache)
+    monkeypatch.setattr(data_provider, "FROZEN_DEMO", True)
+    monkeypatch.setattr(data_provider, "TW_CACHE_DIR", str(cache))
+    monkeypatch.setattr(data_provider.DataProvider, "_memory_cache", {})
+    monkeypatch.setattr(data_provider.DataProvider, "_name_map_cache", {})
     monkeypatch.setattr(omni_master_orchestrator, "REPORTS_DIR", str(root / "reports"))
     monkeypatch.setattr(socket, "getaddrinfo", unexpected_network)
     monkeypatch.setattr(socket.socket, "connect", unexpected_network)

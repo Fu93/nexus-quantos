@@ -19,15 +19,13 @@ core/oms/algo_executor.py - 智慧演算法執行調度器 (Execution Management
 """
 
 import logging
-import uuid
 from typing import List, Dict, Any, Optional
-from datetime import datetime
 from dataclasses import dataclass, field
 
 logger = logging.getLogger(__name__)
 
 from core.oms.order import Order, OrderStatus, OrderAction, OrderPriceType, ExecutionAlgoType
-from core.optimal_execution_trajectory import OptimalExecutionTrajectoryEngine, ExecutionTrajectoryResult
+from core.optimal_execution_trajectory import OptimalExecutionTrajectoryEngine
 from core.tick_mesh import round_to_tick, tick_step, tw_tick_flags
 from core.mbo_orderbook_engine import L2Snapshot
 # 2026-10-12 SSOT: 券商折讓自單一事實來源取用 (0.60)。舊碼本地硬編 0.30,
@@ -87,7 +85,6 @@ class AdaptiveMicrostructurePegger:
 
         best_bid = bids[0].price
         best_ask = asks[0].price
-        mid_price = l2_snapshot.mid_price
         microprice = l2_snapshot.microprice
         book_imbalance = l2_snapshot.book_imbalance  # (BidVol - AskVol) / (BidVol + AskVol)
 
@@ -265,7 +262,10 @@ class AlgoExecutor:
         num_slices: int = 12,
         execution_mode: str = "SWING",
         risk_aversion: float = 1e-7,
-        broker_discount: float = DEFAULT_BROKER_DISCOUNT
+        broker_discount: float = DEFAULT_BROKER_DISCOUNT,
+        *,
+        adv_override: Optional[float] = None,
+        vol_override: Optional[float] = None,
     ) -> List[Order]:
         """
         將母單依據 Almgren-Chriss 模型分解為 N 筆子單切片。
@@ -282,7 +282,9 @@ class AlgoExecutor:
             num_slices=num_slices,
             risk_aversion=risk_aversion,
             broker_discount=broker_discount,
-            price_override=parent_order.price
+            price_override=parent_order.price,
+            adv_override=adv_override,
+            vol_override=vol_override,
         )
 
         # 2026-10-10 修復(核心孤兒模組研究 O-1): 切片量改由最大餘數法統一分配，

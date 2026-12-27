@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from datetime import date
+from datetime import date, datetime
 
 
 def aligned_returns(
@@ -12,13 +12,14 @@ def aligned_returns(
     *,
     min_returns: int,
     window: int | None = None,
+    allow_single: bool = False,
 ) -> tuple[list[str], list[list[float]]]:
     """Return close dates and one fewer returns, preserving the requested symbol order.
 
     Intersect *before* differencing. When one asset missed a session the next
     available return must span the very same interval for every asset.
     """
-    if len(series) < 2:
+    if len(series) < 2 and not (allow_single and len(series) == 1):
         raise ValueError("Portfolio optimization requires at least 2 distinct symbols")
     if min_returns < 1 or (window is not None and window < min_returns):
         raise ValueError(f"At least {min_returns} common returns are required")
@@ -32,12 +33,14 @@ def aligned_returns(
         obs: dict[str, float] = {}
         try:
             for day, price in zip(*data, strict=True):
-                key = date.fromisoformat(str(day)[:10]).isoformat()
+                key = day.date().isoformat() if isinstance(day, datetime) else str(day)
+                if date.fromisoformat(key).isoformat() != key or isinstance(price, bool):
+                    raise ValueError("invalid date or boolean price")
                 value = float(price)
                 if key in obs or not math.isfinite(value) or value <= 0:
                     raise ValueError("duplicate date or invalid closing price")
                 obs[key] = value
-        except (ValueError, TypeError) as exc:
+        except (ValueError, TypeError, OverflowError) as exc:
             raise ValueError(f"Invalid price history for {symbol} ({exc})") from exc
         prices[symbol] = obs
     if missing:
@@ -51,4 +54,6 @@ def aligned_returns(
         dates = dates[-needed:]
     returns = [[obs[end] / obs[start] - 1 for start, end in zip(dates, dates[1:])]
                for obs in prices.values()]
+    if any(not math.isfinite(r) or r <= -1 for row in returns for r in row):
+        raise ValueError("Invalid common return interval")
     return dates, returns

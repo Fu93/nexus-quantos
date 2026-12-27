@@ -22,7 +22,6 @@ from core.omni_intelligence_brain import OmniIntelligenceCIOBrain, OmniIntellige
 from core.alpha_to_execution_pipeline import AlphaToExecutionPipeline, RebalancePlan, RebalanceStrategy
 from core.omni_master_orchestrator import OmniMasterOrchestrator
 from core.engine_health import EngineHealthTracker
-from core.oms.order import Order, OrderAction, OrderStatus
 
 
 pytestmark = pytest.mark.usefixtures("frozen_omni_market")
@@ -101,7 +100,6 @@ class TestOmniBrainAndAlphaPipeline(unittest.TestCase):
             "ALPHA_CONVICTION_BUY", "TACTICAL_BUY", "AVOID_HOLD", "SQUEEZE_LONG"
         ])
 
-    @pytest.mark.live_data
     def test_generate_plan_from_omni_reports_conserves_quantities(self):
         """驗證從 OmniReports 生成再平衡計畫且遵守母子單總量守恆不變量"""
         reports = []
@@ -122,6 +120,11 @@ class TestOmniBrainAndAlphaPipeline(unittest.TestCase):
             # 設定建倉信號以檢驗拆單切片之母子單總量守恆 (O-1)
             rep.strategic_action = "TACTICAL_BUY"
             rep.perfect_storm_score = 78.0
+            rep.target_position_pct = 0.10
+            rep.risk_multiplier = 1.0
+            rep.regime_name = "RANGE_CHOP"
+            rep.is_hard_veto_triggered = False
+            rep.veto_reasons = []
             reports.append(rep)
 
 

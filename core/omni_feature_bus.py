@@ -140,7 +140,7 @@ class OmniFeatureBus:
         if px is None:
             features.update(_data_unavailable=True, _data_unavailable_reason=reason,
                             _failed_engines=failed_engines, _engine_health=_health_snapshot(),
-                            _closes=[], _close_dates=[])
+                            _closes=[], _close_dates=[], _volumes=[])
             features["_pit"] = {
                 "requested_as_of": pit_date.isoformat() if pit_date else None,
                 "applied": pit_date is not None, "historical_mode": pit_historical,
@@ -550,6 +550,7 @@ class OmniFeatureBus:
         # 供 pipeline 計算真實歷史報酬 (最近 31 根收盤 → 30 筆報酬)，避免再讀快取或捏造
         features["_closes"] = [float(c) for c in closes[-31:]]
         features["_close_dates"] = dates[-31:]
+        features["_volumes"] = volumes[-31:]
         return features, px
 
     def harvest_batch(
