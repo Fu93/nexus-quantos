@@ -287,6 +287,13 @@ def _evidence(item):
         macro = {}
     if breadth.get("date") != day:
         breadth = {}
+    close_reference = {}
+    if item.get("engine_source") == "historical_demo" and item.get("board") == ".TW":
+        from api.services.terminal_reference import closing_valuation, market_context
+
+        close_reference = closing_valuation(item["code"], day, item["close"])
+        if close_reference and not breadth:
+            breadth = market_context(day)
     holders = _mapping(raw.get("tdcc_profile"))
     if (holders.get("stock_id") != item["code"] or not _valid_day(holders.get("date"))
             or holders["date"] > day):
@@ -317,6 +324,7 @@ def _evidence(item):
         "quarter": quarter, "industry": _industry_observations(scores, day),
         "monthly": _monthly_observations(scores, day),
         "valuation": valuation, "market_pause": pause,
+        "closing_multiples": _fields(close_reference, ("pe", "pb", "yield_pct")) if close_reference else None,
         "screen": {
             "points": _momentum_points(funnel),
             **_fields(funnel, ("momentum_score", "observed_points", "possible_points",
@@ -385,6 +393,7 @@ def enrich_cards_with_kline(cards_data, embed_b64: bool = False):
     market = DataProvider.get_latest_market_date()
     reference = DataProvider.get_cached_close_series("TWII", days=520)
     benchmark = dict(zip(*reference, strict=True)) if reference else {}
+    demo_benchmark = None
     enriched = []
     for item in cards_data:
         code, board = item.get("code"), item.get("board")
@@ -398,7 +407,14 @@ def enrich_cards_with_kline(cards_data, embed_b64: bool = False):
         if not frame:
             continue
         out = deepcopy(item)
-        out["chart_data"] = _chart(item, frame, benchmark, kline)
+        matched = benchmark
+        if not reference and item.get("engine_source") == "historical_demo":
+            from api.services.terminal_reference import benchmark_closes
+
+            if demo_benchmark is None:
+                demo_benchmark = benchmark_closes(market)
+            matched = demo_benchmark
+        out["chart_data"] = _chart(item, frame, matched, kline)
         profile = build_micro_and_risk_profile(out, session=session)
         out.update(risk_data=profile["risk"], micro_data=profile["micro"], review_plan=profile["plan"])
         for field, dark in (("chart_png_b64", False), ("chart_png_b64_dark", True)):

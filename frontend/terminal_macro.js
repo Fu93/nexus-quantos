@@ -425,15 +425,42 @@
       const basis = report?.txf_basis;
       const flow = report?.institutional_flow;
       const index = report?.tpex;
-      function tape(id, price, date, places) {
+      // These are independent exchange closes. Never pass them to the basis,
+      // ADR scenario, history or order panels.
+      const sample = report?.frozen === true && isDay(report.display_closes?.date)
+        ? report.display_closes : null;
+      const stamp = document.getElementById("tapeSession");
+      if (stamp) stamp.textContent = sample
+        ? sample.date + t(" 各市場收盤", " Local closes")
+        : !report ? t("行情載入失敗", "Quote request failed")
+        : report.frozen ? t("歷史示範", "Snapshot") : t("市場行情", "Markets");
+      function tape(id, price, date, places, source, prefix = "") {
         const el = document.getElementById(id);
-        if (el) el.textContent = positive(price) ? fmt(price,places)+(date ? " · "+date : "") : "—";
+        if (!el) return;
+        const valid = positive(price) && isDay(date);
+        const missing = !report ? t("載入失敗", "Failed") : report.frozen
+          ? t("未收錄", "Not included") : t("缺報價", "No quote");
+        el.textContent = valid ? prefix + fmt(price,places) + (sample ? "" : " · "+date) : missing;
+        el.title = valid ? source + " · " + date : missing;
+        el.classList.toggle("tape-missing", !valid);
       }
-      tape("tapeTaiex",basis?.spot_price,basis?.spot_date,1);
-      tape("tapeTpex",index?.index,index?.quote_date,1);
-      tape("tapeTxf",basis?.futures_price,basis?.futures_date,0);
-      tape("tapeAdr",last?.adr_usd,last?.date,2);
-      tape("tapeFx",last?.usdtwd_rate,last?.date,4);
+      if (sample) {
+        tape("tapeTaiex",sample.taiex,sample.date,2,"TWSE · MI_INDEX");
+        tape("tapeTpex",sample.tpex,sample.date,2,"TPEx · inx");
+        const txMonth = /^\d{4}(0[1-9]|1[0-2])$/.test(sample.tx_month);
+        tape("tapeTxf",txMonth ? sample.tx_last : null,sample.date,0,
+          t("期交所 · 日盤最後成交價", "TAIFEX · last day-session trade"),sample.tx_month+" · ");
+        tape("tapeAdr",sample.tsm_usd,sample.date,2,"Yahoo Finance · TSM · New York","US$");
+        tape("tapeFx",sample.usdtwd,sample.date,4,"Yahoo Finance · TWD=X · London");
+      } else {
+        const cash = report?.index_reference;
+        const useSpot = positive(basis?.spot_price) && isDay(basis?.spot_date);
+        tape("tapeTaiex",useSpot ? basis.spot_price : cash?.price,useSpot ? basis.spot_date : cash?.date,2,"TAIEX");
+        tape("tapeTpex",index?.index,index?.quote_date,2,"TPEx");
+        tape("tapeTxf",basis?.futures_price,basis?.futures_date,0,basis?.contract || "TXF");
+        tape("tapeAdr",last?.adr_usd,last?.date,2,"TSM","US$");
+        tape("tapeFx",last?.usdtwd_rate,last?.date,4,"USD/TWD");
+      }
       info.textContent = report ? (stock ? t("2330 收盤 ", "2330 close ") + stock.date : t("無現貨行情", "Stock close missing"))
         : t("價格載入失敗 · 可手動試算", "Quotes failed · Enter prices manually");
       latest.hidden = !last;

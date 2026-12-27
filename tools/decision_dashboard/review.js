@@ -100,10 +100,10 @@
     theme(doc.dataset.theme === "ink");
   }
 
-  function stats(container, pairs) {
+  function stats(container, pairs, missing = "—") {
     const children = pairs.map(([key, value, suffix]) => {
       const cell = el("div");
-      const n = el("dd", value);
+      const n = el("dd", value === "—" ? missing : value);
       if (suffix && value !== "—") n.append(el("small", " " + suffix));
       cell.append(el("dt", key), n);
       return cell;
@@ -248,6 +248,11 @@
       const issues = el("ul");
       for (const reason of p.reasons) {
         if ((r.date !== p.as_of && reason.includes("最近收盤日")) || (r.demo && reason === "唯讀歷史示範")) continue;
+        if (reason === "缺少同日大盤資料" && r.demo && Number.isFinite(r.chart.candlesticks.at(-1).taiex)) {
+          issues.append(el("li", t("已有指數收盤價，策略仍缺判斷市況所需的高低價歷史",
+            "The index close is available. Regime checks still need daily high and low history.")));
+          continue;
+        }
         const label = reason === "大盤熔斷" ? "策略依大盤風控規則暫停新增模擬部位" : reason;
         const translation = Object.hasOwn(denial, label) ? denial[label] : label;
         issues.append(el("li", t(label, translation)));
@@ -304,11 +309,11 @@
     return node;
   }
 
-  function article(heading, items, description) {
+  function article(heading, items, description, missing) {
     const part = el("article");
     part.append(el("h3", heading));
     if (items instanceof Node) part.append(items);
-    else if (items.length) part.append(stats(el("dl"), items));
+    else if (items.length) part.append(stats(el("dl"), items, missing));
     if (description) part.append(el("p", description, "note"));
     return part;
   }
@@ -506,17 +511,19 @@
 
   function market(r) {
     const a = r.research, h = a.holders, m = a.market, f = a.screen, v = a.valuation;
+    const unavailable = t("資料不足", "Unavailable");
+    const count = v => Number.isFinite(v) ? num(v, 0) : unavailable;
     const part = article(t("市場背景", "Market context"), [
       [t("加權指數", "TAIEX"), num(r.chart.candlesticks.at(-1).taiex), t("點", "pts")],
-      [t("市場上漲／下跌", "Advances / declines"), num(m.total_advance, 0) + " / " + num(m.total_decline, 0)],
+      [t("市場上漲／下跌", "Advances / declines"), count(m.total_advance) + " / " + count(m.total_decline)],
       [t("外資臺指期淨未平倉", "Foreign net TX open interest"), signed(m.foreign_tx_net_oi, 0), t("口", "contracts")],
-      [t("外資臺指期日變動", "Daily change in foreign TX"), signed(m.foreign_tx_daily_diff, 0), t("口", "contracts")],
+      [t("外資臺指期當日淨交易量", "Foreign net TX trading volume"), signed(m.foreign_tx_daily_diff, 0), t("口", "contracts")],
       [t("選擇權賣權／買權未平倉比", "Put/call open interest"), m.call_oi > 0 && m.put_oi != null ? ratio(m.put_oi / m.call_oi) : "—"],
       [t("市場敏感度 β", "Market beta"), num(r.risk.beta_raw, 3)],
     ], r.risk.observations != null ? t(
       `以最近 ${r.risk.observations} 筆同日收盤價的日報酬估計 β，R² 為 ${num(r.risk.r_squared)}。衍生品部位只描述當日市場。`,
       `Beta uses daily returns from ${r.risk.observations} matched closes. R² is ${num(r.risk.r_squared)}. Derivatives positions refer to this date only.`)
-      : t("缺少足夠連續且同日的收盤價或報酬變異，未列出 β。", "Beta requires consecutive matched closes and return variation."));
+      : t("缺少足夠連續且同日的收盤價或報酬變異，未列出 β。", "Beta requires consecutive matched closes and return variation."), unavailable);
     const basis = f?.eps_basis === "ytd" ? t("累計", "YTD") : f?.eps_basis === "annualized" ? t("年化", "Ann.") : "";
     const fundamentals = article(t("公司資料", "Company data"), [
       [`${f?.eps_period || v?.quarter || ""} ${f ? basis : t("年化", "Ann.")} EPS`, num(f ? f.eps : v?.annualized_eps)],
@@ -525,7 +532,22 @@
       [t("集保股東人數", "TDCC holders"), num(h.total_shareholders, 0)],
       [t("千張以上持股比", "Holders with ≥1,000 lots"), pct(h.large_1000_ratio)],
       [t("集保資料日期", "TDCC date"), h.date || "—"],
-    ]);
+    ], null, unavailable);
+    if (a.fscore == null) {
+      fundamentals.append(el("p", t("這期無法核對完整的九項財務檢查，未計分。缺項不算零分。",
+        "A complete set of nine quarterly checks could not be verified. Missing checks are unscored."), "note"));
+    }
+    const q = a.closing_multiples;
+    if (q) {
+      fundamentals.append(el("h3", t("證交所收盤估值", "TWSE closing multiples") + " · " + r.date));
+      fundamentals.append(stats(el("dl"), [
+        [t("本益比", "P/E"), num(q.pe), "×"],
+        [t("股價淨值比", "P/B"), num(q.pb), "×"],
+        [t("殖利率", "Dividend yield"), pct(q.yield_pct)]
+      ]));
+      fundamentals.append(el("p", t("依證交所個股日報表核對收盤價。僅供比較，未納入原始評分。",
+        "Matched to the TWSE daily close. These figures do not affect the original score."), "note"));
+    }
     if (v) {
       fundamentals.append(el("h3", t("本益比情境", "P/E scenario")));
       fundamentals.append(el("p", t(
@@ -534,6 +556,10 @@
       fundamentals.append(el("p", t(
         "依申報期限篩選資料。獲利與倍數假設對景氣循環股尤其敏感，情境價只用於研究，不作為目標價。",
         "Inputs use filing deadlines. Cyclical earnings and assumed multiples can change sharply. The scenario is separate from trade targets."), "note"));
+    }
+    if (r.demo && Number.isFinite(m.total_advance) && Number.isFinite(m.total_decline)) {
+      part.append(el("p", t("漲跌家數合計上市與上櫃股票，排除平盤、無成交及無法比較者。",
+        "Advances and declines cover TWSE and TPEx stocks. Flat, untraded and incomparable issues are excluded."), "note"));
     }
     get("marketPanel").replaceChildren(part, fundamentals);
   }

@@ -104,9 +104,12 @@ class TerminalSecurityService:
         market = _dated_multiples(clean, close_date) if close_date and not fund else {}
         excluded_date = None
         if not market and close_date and not fund:
+            from api.services.terminal_reference import closing_valuation
+
             latest = _dated_multiples(clean).get("date")
             if latest and latest > close_date:
                 excluded_date = latest
+            market = closing_valuation(clean, close_date, close)
         reports = PITFinancialService.get_pit_quarterly_eps(clean, close_date, 1) if close_date and not fund else []
         earnings = reports[0] if reports else {}
         roe_month, roe = _dated_roe(clean, close_date) if not fund else (None, None)
@@ -129,6 +132,7 @@ class TerminalSecurityService:
             "custody_value_estimate_twd": equity_proxy,
             "ttm_eps": earnings.get("eps_ttm"), "annualized_eps": earnings.get("eps_annualized"),
             "earnings_period": earnings.get("quarter_str"), "multiples_date": market.get("date"),
+            "multiples_source": market.get("source"),
             "pe_ratio": market.get("pe"), "pb_ratio": market.get("pb"), "dividend_yield_pct": market.get("yield_pct"),
             "roe_month": roe_month, "roe_pct": roe, "quarterly_quality": quality,
             "whale_holding_ratio": _num(tdcc.get("large_1000_ratio")),

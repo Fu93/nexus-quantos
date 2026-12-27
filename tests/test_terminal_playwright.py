@@ -204,8 +204,15 @@ def test_industry_date_scope_and_peer_switch(desk, width, lang, industry):
     expect(desk.locator("#desSectorBadge")).to_have_text(industry)
     expect(desk.locator("#desLaterIndustry")).to_contain_text("2026-12-22")
     expect(desk.locator("#desBusinessSummary")).to_contain_text("2026-12-22")
-    expect(desk.locator("#desPeVal")).to_contain_text("--")
-    expect(desk.locator("#desPbVal")).to_contain_text("--")
+    expect(desk.locator("#desThemes")).to_be_hidden()
+    expect(desk.locator("#desPeVal")).to_have_text("22.34 x")
+    expect(desk.locator("#desPbVal")).to_have_text("8.13 x")
+    expect(desk.locator("#desDivYield")).to_have_text("1.00 %")
+    expect(desk.locator("#desValuationSource")).to_have_attribute("href", re.compile(r"BWIBBU_d\?date=20261221&"))
+    expect(desk.locator("#tapeSession")).to_contain_text("2026-12-21")
+    for key, value in [("Taiex", "39,520.69"), ("Tpex", "304.80"), ("Txf", "202701 · 39,873"),
+                       ("Adr", "US$358.04"), ("Fx", "33.1038")]:
+        expect(desk.locator("#tape" + key)).to_have_text(value)
     expect(desk.locator("#desSharesOut")).to_have_text("25,932,364,000")
     assert overview.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
     market = select(2, "Map")
@@ -227,6 +234,12 @@ def test_industry_date_scope_and_peer_switch(desk, width, lang, industry):
     desk.locator("#chainPeersTableBody tr").filter(has_text="2454").locator("button").click()
     expect(desk.locator("#chainStockTitle")).to_contain_text("2454.TW")
     expect(row).to_contain_text("2330")
+    select(3, "Des")
+    desk.locator("#cmdInput").fill("0050 DES")
+    desk.locator("#cmdInput").press("Enter")
+    expect(desk.locator("#desValuationSource")).to_be_hidden()
+    for field in ("desPeVal", "desPbVal", "desDivYield"):
+        expect(desk.locator("#" + field)).to_have_text("N/A" if lang == "en" else "不適用")
 
 
 @pytest.mark.parametrize("width,lang,symbol,side,lots,day,price", [

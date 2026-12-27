@@ -1,5 +1,6 @@
 """The disposable archive is the only automatic input to /decision."""
 import json
+from statistics import linear_regression
 
 import pytest
 
@@ -51,12 +52,29 @@ def test_demo_explains_matching_closes_and_hands_selected_stock_to_terminal(desk
     expect(desk.locator("#home")).to_have_attribute("href", "/?lang=en")
     rows = json.loads(desk.locator("#dataset").text_content())
     assert [r["code"] for r in rows] == ["2308", "2330", "2382", "2412", "2454", "2603", "2881"]
+    if width > 790:
+        expect(desk.locator('#tape [aria-current="true"]')).to_be_in_viewport(ratio=0.98)
     for r in rows:
         assert r["demo"] and r["date"] == "2026-12-21"
         assert not r["plan"]["allowed"] and r["plan"]["allocation"] == 0
-        assert r["risk"]["beta_raw"] is None
-    if width > 790:
-        expect(desk.locator('#tape [aria-current="true"]')).to_be_in_viewport(ratio=0.98)
+        bars = r["chart"]["candlesticks"]
+        assert bars[-1]["taiex"] == 39520.69 and bars[-2]["taiex"] == 38437.38
+        assert r["risk"]["observations"] == 60
+
+        def returns(key):
+            return [b[key] / a[key] - 1 for a, b in zip(bars[-60:-1], bars[-59:], strict=True)]
+
+        assert r["risk"]["beta_raw"] == pytest.approx(linear_regression(returns("taiex"), returns("close")).slope)
+        assert r["research"]["market"]["total_advance"] == 1459
+        assert r["research"]["market"]["total_decline"] == 380
+        assert r["research"]["closing_multiples"]["pe"] > 0
+    desk.locator("#market").click()
+    expect(desk.locator("#marketPanel")).to_contain_text("39,520.69")
+    expect(desk.locator("#marketPanel")).to_contain_text("1,459 / 380")
+    expect(desk.locator("#marketPanel")).to_contain_text("TWSE closing multiples")
+    expect(desk.locator("#marketPanel")).to_contain_text("6.11%")
+    expect(desk.locator("#marketPanel")).to_contain_text("Foreign net TX trading volume")
+    assert desk.evaluate("document.documentElement.scrollWidth <= innerWidth")
     desk.goto("/decision?lang=en&symbol=9999")
     expect(desk.locator("#missing")).to_contain_text("Showing 2308")
     desk.locator("#picker").click()

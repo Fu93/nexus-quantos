@@ -713,6 +713,11 @@ def get_terminal_macro_arbitrage_route(
             tsm_adr_usd=tsm_adr_usd,
             usdtwd_rate=usdtwd_rate
         )
+        if FROZEN_DEMO and all(x is None for x in (
+            spot_price, futures_price, tsmc_tw_price, tsm_adr_usd, usdtwd_rate
+        )):
+            from api.services.terminal_reference import tape_closes
+            data["display_closes"] = tape_closes()
         return JSONResponse(content={**data, "frozen": FROZEN_DEMO})
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="INVALID_OR_INCOMPLETE_MACRO_INPUTS") from exc
