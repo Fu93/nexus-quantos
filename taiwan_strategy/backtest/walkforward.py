@@ -6,6 +6,7 @@ A window with no usable fit holds cash and has no retention ratio.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from itertools import product
 from math import isfinite, sqrt
@@ -15,7 +16,7 @@ import numpy as np
 import pandas as pd
 
 from core.trading_constants import TRADING_DAYS_PER_YEAR
-from .engine import BacktestConfig, BacktestPrices, BacktestResult, run_backtest
+from .engine import BacktestConfig, BacktestPrices, BacktestResult, MARKET_REGIMES, run_backtest
 
 
 DEFAULT_TRAIN_DAYS = 120
@@ -97,9 +98,31 @@ def _dates(column: pd.Series) -> pd.Series:
     return pd.to_datetime(column, errors="raise").dt.strftime("%Y-%m-%d")
 
 
-def _prepare_inputs(signals_df, price_data, base_config, regime_at_date):
-    if base_config.entry_mode == "T_close":
+def _require_research_sample(signals, config):
+    if config.entry_mode == "T_close":
         raise ValueError("T_close is diagnostic only and cannot be used for validation")
+    if "recorded_entry_date" in signals:
+        raise ValueError("A selected cohort of recorded fills cannot validate or fit a strategy")
+
+
+def _observed_window(signals, start, end, days=None):
+    """Keep dated scanner metadata inside the same training or test boundary."""
+    timeline = signals.attrs.get("market_sessions")
+    if timeline is None:
+        return signals
+    scoped = {d: info for d, info in timeline.items() if start <= d <= end}
+    if days is not None and sorted(scoped) != days:
+        raise ValueError("Incomplete scanner session calendar")
+    if any(not isinstance(info, Mapping) or not isinstance(info.get("regime"), str)
+           or info["regime"] not in MARKET_REGIMES for info in scoped.values()):
+        raise ValueError("Unknown market regime during the evaluation window")
+    result = signals.copy()
+    result.attrs["market_sessions"] = scoped
+    return result
+
+
+def _prepare_inputs(signals_df, price_data, base_config, regime_at_date):
+    _require_research_sample(signals_df, base_config)
     signals = signals_df.assign(signal_date=_dates(signals_df["signal_date"]))
     frames = {}
     calendar = set()
@@ -115,12 +138,16 @@ def _prepare_inputs(signals_df, price_data, base_config, regime_at_date):
     start = base_config.start_date or signals.signal_date.min()
     end = base_config.end_date or max(calendar, default=start)
     days = sorted(day for day in calendar if start <= day <= end)
-    signals = signals[signals.signal_date.between(start, end)]
+    signals = _observed_window(signals[signals.signal_date.between(start, end)], start, end, days)
     for sid, group in signals.groupby("stock_id", dropna=False):
         if sid not in frames or not group.signal_date.isin(frames[sid].date).all():
             raise ValueError(f"Missing signal-day quote for {sid}")
 
-    regimes = regime_at_date
+    return signals, frames, days, _checked_regimes(signals, regime_at_date)
+
+
+def _checked_regimes(signals, regimes):
+    """Validate the direct grid entry point and the rolling evaluator alike."""
     if regimes is None and "regime" in signals:
         pairs = signals[["signal_date", "regime"]].drop_duplicates()
         if pairs.signal_date.duplicated().any():
@@ -128,13 +155,18 @@ def _prepare_inputs(signals_df, price_data, base_config, regime_at_date):
         regimes = dict(zip(pairs.signal_date, pairs.regime))
     if regimes is not None:
         regimes = {pd.Timestamp(d).date().isoformat(): value for d, value in regimes.items()}
-        if any(not isinstance(regimes.get(d), str) or not regimes[d].strip() for d in signals.signal_date):
+        if any(not isinstance(regimes.get(d), str) or regimes[d] not in MARKET_REGIMES for d in signals.signal_date):
             raise ValueError("Missing signal-day market regime")
-    return signals, frames, days, regimes
+        timeline = signals.attrs.get("market_sessions")
+        if timeline is not None and any(timeline[d]["regime"] != regimes[d] for d in signals.signal_date):
+            raise ValueError("Signal regime disagrees with the observed session")
+        if "regime" in signals and not signals.regime.eq(signals.signal_date.map(regimes)).fillna(False).all():
+            raise ValueError("Conflicting signal and validation regimes")
+    return regimes
 
 
 def _slice(signals, frames, regimes, start, end):
-    rows = signals[signals.signal_date.between(start, end)]
+    rows = _observed_window(signals[signals.signal_date.between(start, end)], start, end)
     # The opening impact calculation uses the preceding 20 completed bars.
     # Keep that history even though the portfolio starts flat.
     prices = {}
@@ -173,12 +205,17 @@ def fit_parameters(
     regimes: dict[str, str] | None = None,
 ) -> BacktestResult | None:
     """Fit the declared grid on a training slice. Keep the first exact tie."""
+    _require_research_sample(signals, config)
     if signals.empty:
         return None
     if (not signals.signal_date.between(config.start_date, config.end_date).all()
             or any((frame.date > config.end_date).any() for frame in prices.values())):
         raise ValueError("Training slice crosses the fit boundary")
     book = BacktestPrices(prices)
+    if "market_sessions" in signals.attrs:
+        days = [day for day in book.calendar if config.start_date <= day <= config.end_date]
+        signals = _observed_window(signals, config.start_date, config.end_date, days)
+    regimes = _checked_regimes(signals, regimes)
     best = None
     highest = -float("inf")
     for stop, hold in product(STOP_MULTIPLIERS, HOLD_LIMITS):
@@ -232,13 +269,14 @@ def run_walk_forward(
 ) -> WalkForwardResult:
     """Use the configured trading calendar, with no cross-window positions."""
     result = WalkForwardResult(train_days=train_days, test_days=test_days, step_days=step_days)
-    if signals_df.empty or not price_data:
+    known_scan = bool(signals_df.attrs.get("market_sessions"))
+    if (signals_df.empty and not known_scan) or not price_data:
         result.recommendation = "DATA_UNAVAILABLE"
         return result
 
     signals, prices, days, regimes = _prepare_inputs(signals_df, price_data, base_config, regime_at_date)
     windows = _generate_date_windows(days, train_days, test_days, step_days)
-    if len(windows) < MIN_WINDOWS or signals.empty:
+    if len(windows) < MIN_WINDOWS or (signals.empty and not known_scan):
         result.recommendation = "INSUFFICIENT_WINDOWS"
         return result
     result.unused_sessions = len(days) - 1 - days.index(windows[-1][-1])

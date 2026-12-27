@@ -218,3 +218,75 @@ def test_endpoint_rejects_inconsistent_or_corrupt_inputs(tmp_path, monkeypatch):
 
     monkeypatch.setattr(wf, "run_walk_forward", replace_inputs)
     assert router.get_walkforward()["data"]["reason"] == "WALKFORWARD_INPUT_CHANGED"
+
+
+def _observations(frame):
+    return {_date(frame, i): {"regime": "bull", "symbol": "TAIEX", "close": 20000.} for i in range(20, 44)}
+
+
+def test_closed_trade_cohort_cannot_be_used_to_select_parameters():
+    prices = _bars()
+    cfg = _config(prices)
+    signals = _signals(prices, [20, 25, 29, 37]).assign(recorded_entry_date="2026-02-12")
+    with pytest.raises(ValueError, match="selected"):
+        wf.run_walk_forward(signals, {"2330": prices}, cfg, 9, 5, 5)
+    with pytest.raises(ValueError, match="selected"):
+        wf.run_parameter_sensitivity_analysis(signals, {"2330": prices}, cfg)
+    with pytest.raises(ValueError, match="selected"):
+        wf.fit_parameters(cfg, signals, {"2330": prices})
+
+
+@pytest.mark.parametrize("case", ["gap", "unknown", "disagree"])
+def test_incomplete_scanner_dates_cannot_score_a_fit(case):
+    prices = _bars()
+    cfg = _config(prices)
+    signals = _signals(prices, [20, 25, 29, 37])
+    signals.attrs["market_sessions"] = _observations(prices)
+    if case == "gap":
+        prices = prices.drop(21)
+    elif case == "unknown":
+        signals.attrs["market_sessions"][_date(prices, 27)]["regime"] = None
+    else:
+        signals.attrs["market_sessions"][_date(prices, 25)]["regime"] = "bear"
+    with pytest.raises(ValueError, match="session|regime"):
+        wf.run_walk_forward(signals, {"2330": prices}, cfg, 9, 5, 5)
+
+
+def test_market_metadata_is_sliced_at_the_same_boundary_as_the_quotes():
+    prices = _bars()
+    signals = _signals(prices, [20, 29, 37])
+    signals.attrs["market_sessions"] = _observations(prices)
+    inputs = wf._prepare_inputs(signals, {"2330": prices}, _config(prices), None)
+    train, _, _ = wf._slice(inputs[0], inputs[1], inputs[3], _date(prices, 20), _date(prices, 28))
+    assert list(train.attrs["market_sessions"]) == [_date(prices, i) for i in range(20, 29)]
+    assert len(signals.attrs["market_sessions"]) == 24
+
+
+def test_known_cash_only_scan_is_included_as_no_fit_without_a_score():
+    prices = _bars()
+    empty = _signals(prices, [20]).iloc[:0].copy()
+    empty.attrs["market_sessions"] = _observations(prices)
+    result = wf.run_walk_forward(empty, {"2330": prices}, _config(prices), 9, 5, 5)
+    assert result.total_windows == 3 and result.oos_avg_return == 0.
+    assert all(window.status == "NO_FIT" for window in result.windows)
+    assert result.consistency_score is result.oos_avg_sharpe is None
+
+
+@pytest.mark.parametrize("bad_input", ["same_close", "different_state", "missing_session", "bad_state"])
+def test_direct_parameter_fit_cannot_bypass_the_observation_contract(bad_input):
+    prices = _bars()
+    signals = _signals(prices, [20, 29, 37])
+    signals.attrs["market_sessions"] = _observations(prices)
+    config = _config(prices)
+    rows, frames, _, regimes = wf._prepare_inputs(signals, {"2330": prices}, config, None)
+    rows, frames, regimes = wf._slice(rows, frames, regimes, config.start_date, config.end_date)
+    if bad_input == "same_close":
+        config = replace(config, entry_mode="T_close")
+    elif bad_input == "different_state":
+        regimes[config.start_date] = "caution"
+    elif bad_input == "missing_session":
+        rows.attrs["market_sessions"].pop(config.start_date)
+    else:
+        rows.attrs["market_sessions"][config.start_date]["regime"] = []
+    with pytest.raises(ValueError, match="T_close|session|regime"):
+        wf.fit_parameters(config, rows, frames, regimes)
