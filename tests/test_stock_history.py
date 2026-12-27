@@ -276,3 +276,22 @@ def test_never_follow_checkpoint_links(transport, tmp_path):
     with pytest.raises(ValueError, match="符號連結"):
         stocks.update("2330", END, months=1)
     assert not list(other.iterdir()) and not transport
+
+
+def test_local_names_do_not_hide_verified_types_or_override_conflicting_boards(tmp_path, monkeypatch):
+    from core import securities_master as securities
+    monkeypatch.setattr(securities, "DATA_DIR", tmp_path)
+    (tmp_path / "stock_official_sectors.json").write_text(
+        json.dumps({"2330": {"name": "Local TSMC", "board": ".TW", "sector_name": "Foundry"}}))
+    (tmp_path / "name_map.json").write_text(json.dumps({
+        "6488": {"name": "Local Wafers"}, "8299": {"name": "Wrong venue", "board": ".TW"},
+        "00687C": {"name": "USD listing", "board": ".TW"},
+    }))
+    master = securities.SecuritiesMaster()
+    monkeypatch.setattr(securities.SecuritiesMaster, "_instance", master)
+    verified = stocks.resolve_codes("2330,6488")
+    assert verified["2330"].name == "Local TSMC" and verified["2330"].sector == "Foundry"
+    assert verified["2330"].kind == "STOCK" and verified["6488"].board == ".TWO"
+    for code in ("8299", "00687C"):
+        with pytest.raises(ValueError):
+            stocks.resolve_codes(code)

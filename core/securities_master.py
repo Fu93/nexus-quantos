@@ -17,6 +17,7 @@ core/securities_master.py
 --------------------------------
 1. ``data/stock_official_sectors.json``：代碼 → {name, board, sector_code, sector_name}
 2. ``data/name_map.json``：代碼 → {name, board} (主檔缺漏時的補充)
+3. ``config/security_master_instruments.json`` 提供 ISIN 市場與商品類型。
 
 Zero-emoji compliant.
 """
@@ -127,18 +128,17 @@ class SecuritiesMaster:
         extra = cls._read_json(REPO_ROOT / "config" / "security_master_instruments.json")
         for code, meta in (extra.get("instruments") or {}).items():
             c = normalize_token(code)
-            if not c or c in out:
+            if not c or not isinstance(meta, dict):
                 continue
-            name = str((meta or {}).get("name") or "").strip()
-            if not name:
+            local = out.get(c)
+            name = local.name if local else str(meta.get("name") or "").strip()
+            board = str(meta.get("board") or "")
+            if not name or (local and local.board and local.board != board):
+                # A conflicting local venue can remain searchable. Do not
+                # authorize a download by assigning it a different market's type.
                 continue
-            out[c] = Security(
-                code=c,
-                name=name,
-                board=str((meta or {}).get("board") or ""),
-                sector="",
-                kind=str((meta or {}).get("kind") or ""),
-            )
+            out[c] = Security(code=c, name=name, board=board, sector=local.sector if local else "",
+                              kind=str(meta.get("kind") or ""))
         return out
 
     @classmethod
