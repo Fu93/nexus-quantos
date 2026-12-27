@@ -68,6 +68,8 @@ export default function Overview() {
   const { ok, unknown, problems, demoMode } = useTrustState();
   const rt = useRealtimeMarket(!demoMode.isDemo && !unknown && !data.health?.offline);
   const navigate = useNavigate();
+  const filings = data.health?.data_health?.fundamentals;
+  const domains = data.health?.data_health?.daily_chain?.domains?.length;
   const { theme } = useTheme();
   const { isEn, t } = useLocale();
   const colors = useMemo(() => getChartThemeColors(theme), [theme]);
@@ -515,11 +517,21 @@ export default function Overview() {
         </section>}
 
         {demoMode.isDemo ? (
-          review && <BacktestSummary review={review} />
+          <>
+            {review && <BacktestSummary review={review} />}
+            {filings?.universe === 'demo_equities' && !!filings.universe_size && filings.both_covered != null && (
+              <button className="text-link-btn filing-link" type="button"
+                onClick={() => navigate(`/ops?lang=${isEn ? 'en' : 'zh-TW'}#filing-coverage`)}>
+                {t(`申報月份 ${filings.required_filing_month} · ROE 與財務分數齊備 ${filings.both_covered}/${filings.universe_size} 檔 · 查看明細`,
+                   `${filings.required_filing_month} filings · ROE and quarterly score for ${filings.both_covered}/${filings.universe_size} equities · Inspect coverage`)}
+                <IconArrowUpRight size={13} />
+              </button>
+            )}
+          </>
         ) : (
           !firstRun && <section className="infra-strip" aria-label={t('官方資料鏈與管線健康度', 'Infrastructure & Data Chain')}>
             <div className="infra-cell">
-              <span className="k">{t('官方資料鏈 (8 域)', 'Official Data Chain')}</span>
+              <span className="k">{t('官方資料鏈', 'Official Data Chain')}</span>
               <span
                 className="v mono"
                 style={{
@@ -527,7 +539,7 @@ export default function Overview() {
                 }}
               >
                 {data.health?.data_health?.daily_chain?.status === 'ok'
-                  ? t('8 域正常 · TWSE/TPEx', '8/8 Nominal · TWSE')
+                  ? domains ? t(`${domains} 個來源正常`, `${domains} sources OK`) : t('檢查正常', 'Checks OK')
                   : data.health?.data_health?.daily_chain?.status ?? '—'}
               </span>
             </div>

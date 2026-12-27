@@ -176,6 +176,10 @@ export interface DataHealthComponent {
   domains?: DataHealthDomain[] | null;
   universe?: string | null;
   universe_size?: number | null;
+  required_filing_month?: string | null;
+  local_coverage_status?: string | null;
+  missing_roe_codes?: string[] | null;
+  missing_fscore_codes?: string[] | null;
   coverage_pct?: number | null;
   roe_covered?: number | null;
   fscore_covered?: number | null;

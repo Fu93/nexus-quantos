@@ -50,63 +50,17 @@ FS_PATH = os.path.join(BASE, "data", "piotroski_monthly.json")
 
 from core.fundamental_coverage import (  # noqa: E402
     compute_and_write_status,
+    coverage_flags,
+    required_month,
     format_status,
     select_codes,
     source_capabilities,
 )
 
+from core.quarterly_storage import merge_missing, read_object as _load_json  # noqa: E402
+
 _YF_MODULE = find_spec("yfinance") is not None
 _UV = shutil.which("uv")
-
-
-def _load_json(p):
-    """2026-09-29 修復(debug-deep7): 舊版直接 json.load — 一次行程中斷造成截斷 JSON 後,
-    每日財務補抓永久 JSONDecodeError(無自癒路徑)。改: 讀失敗把壞檔隔離為 .corrupt 後回 {},
-    讓本輪視為全缺重建。"""
-    if not os.path.exists(p):
-        return {}
-    try:
-        with open(p, encoding="utf-8") as f:
-            return json.load(f)
-    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
-        try:
-            os.replace(p, p + ".corrupt")
-            print(f"[警告] {os.path.basename(p)} 損毀({e}), 已隔離為 .corrupt, 本輪重建")
-        except OSError:
-            print(f"[警告] {os.path.basename(p)} 損毀且無法隔離: {e}")
-        return {}
-
-
-def _dump_json(obj, p):
-    """2026-09-29 修復(debug-deep7): open(p,'w') 先截斷再寫 — dump 途中被殺/斷電會落下
-    截斷 JSON 毒化 ROE/F-Score 資料庫。改暫存檔 + os.replace 原子置換(比照 cron_runner 心跳)。"""
-    os.makedirs(os.path.dirname(os.path.abspath(p)), exist_ok=True)
-    tmp = f"{p}.{os.getpid()}.tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(obj, f, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, p)
-    finally:
-        if os.path.exists(tmp):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-
-
-def _merge_quarters(old, new):
-    """2026-09-29 修復(debug-deep7): 舊碼 roe_db[code]=rl 整批取代 — yfinance 只回近 4-5 季,
-    檔案一旦走過 yf 路徑, FinMind 抓的數年歷史就被永久截短(不可逆, 無備份)。
-    改逐季合併: 既有季保留(不被短歷史覆寫), 只補缺漏季。"""
-    if not old:
-        return list(new)
-    m = {str(k): v for k, v in old}
-    for k, v in new:
-        if str(k) not in m:
-            m[str(k)] = v
-    return sorted(m.items())
 
 
 def _yf_fetch(code):
@@ -234,12 +188,13 @@ def _nonneg_int_arg(args, name, default=0):
         return default
 
 
-def _fetch_yf_codes(codes, workers, roe_db, fs_db):
+def _fetch_yf_codes(codes, workers):
     """回傳 (attempted, fetched, failed_codes)。"""
     if not codes:
         return 0, 0, []
     fetched = 0
     failed = []
+    updates = []
     workers = max(1, min(int(workers), 8))
 
     def _one(code):
@@ -257,11 +212,8 @@ def _fetch_yf_codes(codes, workers, roe_db, fs_db):
 
     try:
         for i, (code, rl, fl) in enumerate(iterator, 1):
-            if rl:
-                roe_db[code] = _merge_quarters(roe_db.get(code), rl)
-            if fl:
-                fs_db[code] = _merge_quarters(fs_db.get(code), fl)
             if rl or fl:
+                updates.append({"code": code, "roe": rl or [], "fscore": fl or []})
                 fetched += 1
             else:
                 failed.append(code)
@@ -270,6 +222,11 @@ def _fetch_yf_codes(codes, workers, roe_db, fs_db):
     finally:
         if workers > 1:
             executor.shutdown(wait=True)
+    if updates:
+        changes = merge_missing(ROE_PATH, FS_PATH, updates)
+        conflicts = sum(change["kept_existing"] for change in changes.values())
+        if conflicts:
+            print(f"  有 {conflicts} 筆與已存紀錄不同，保留原值。")
     return len(codes), fetched, failed
 
 
@@ -286,12 +243,17 @@ def main():
 
     roe_db = _load_json(ROE_PATH)
     fs_db = _load_json(FS_PATH)
-    initial_both = len([c for c in codes if c in roe_db and c in fs_db])
-    todo = [c for c in codes if c not in roe_db or c not in fs_db]
+    month = required_month()
+
+    def coverage(code):
+        return sum(coverage_flags(roe_db, fs_db, code, month))
+
+    initial_both = sum(coverage(c) == 2 for c in codes)
+    todo = [c for c in codes if coverage(c) < 2]
     caps = source_capabilities()
 
     print(f"每日財務補抓 | scope={scope} | 掃描 {len(codes)} 檔 | 需補 {len(todo)} 檔")
-    if not todo:
+    if not todo or caps.get("offline"):
         status = compute_and_write_status(run_scope=scope, scope_codes=codes,
                                           scanned=len(codes), attempted=0,
                                           fetched=0, sources=caps)
@@ -315,14 +277,14 @@ def main():
 
     if not finmind_only and caps["yfinance"]:
         print(f"第一段: yfinance 補 {len(todo)} 檔 (workers={workers})...")
-        n, got, failed = _fetch_yf_codes(todo, workers, roe_db, fs_db)
+        n, got, failed = _fetch_yf_codes(todo, workers)
         attempted += n
         fetched += got
         if got:
-            _dump_json(roe_db, ROE_PATH)
-            _dump_json(fs_db, FS_PATH)
+            roe_db = _load_json(ROE_PATH)
+            fs_db = _load_json(FS_PATH)
         # 有 ROE 但缺 F-Score 的代碼仍要交給 FinMind；不能只看「完全失敗」清單。
-        fm_todo = [c for c in todo if c not in roe_db or c not in fs_db]
+        fm_todo = [c for c in todo if coverage(c) < 2]
         print(f"[{'OK' if got else 'PARTIAL'}] yfinance 完成: 成功 {got}/{n} 檔")
     elif finmind_only:
         print("第一段: --finmind-only，跳過 yfinance")
@@ -336,7 +298,7 @@ def main():
             fetch_piotroski.main(["--codes", ",".join(fm_todo), "--out", FS_PATH])
             roe_db = _load_json(ROE_PATH)
             fs_db = _load_json(FS_PATH)
-            remain = [c for c in fm_todo if c not in roe_db or c not in fs_db]
+            remain = [c for c in fm_todo if coverage(c) < 2]
             attempted += len(fm_todo)
             fm_todo = remain
             print(f"  FinMind 補完: 剩餘缺 {len(remain)} 檔")
@@ -353,7 +315,7 @@ def main():
         # progress instead of retrying ROE-only financials that cannot produce
         # the balance-sheet inputs for an F-Score.
         candidates = [c for c in fm_todo if is_stock_code(c)]
-        candidates.sort(key=lambda c: (c in roe_db) + (c in fs_db))
+        candidates.sort(key=coverage)
         mops_codes = candidates[:mops_limit]
         if mops_codes:
             print(f"第三段: MOPS 官方財報補 {len(mops_codes)} 檔 (免 token)...")
@@ -366,7 +328,7 @@ def main():
                 roe_db = _load_json(ROE_PATH)
                 fs_db = _load_json(FS_PATH)
                 attempted += len(mops_codes)
-                fm_todo = [c for c in fm_todo if c not in roe_db or c not in fs_db]
+                fm_todo = [c for c in fm_todo if coverage(c) < 2]
                 print(f"  MOPS 完成: codes={stats['codes_with_data']} "
                       f"roe_added={stats['roe_added']} fscore_added={stats['fscore_added']} "
                       f"failed={len(stats['failed'])}")
@@ -387,14 +349,14 @@ def main():
                 roe_db = _load_json(ROE_PATH)
                 fs_db = _load_json(FS_PATH)
                 attempted += len(public_codes)
-                fm_todo = [c for c in fm_todo if c not in roe_db or c not in fs_db]
+                fm_todo = [c for c in fm_todo if coverage(c) < 2]
                 print(f"  FinMind 公開端點完成: ok={stats['with_data']} "
                       f"partial={stats['partial']} no_data={stats['no_data']} "
                       f"errors={stats['errors']}")
             except Exception as e:
                 print(f"  [警告] FinMind 公開端點補抓失敗: {e}")
 
-    after_both = len([c for c in codes if c in roe_db and c in fs_db])
+    after_both = sum(coverage(c) == 2 for c in codes)
     status = compute_and_write_status(
         run_scope=scope,
         scope_codes=codes,

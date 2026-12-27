@@ -55,6 +55,10 @@ def test_commands_hotkeys_history_and_modals(desk):
         if modal == "#sysDiagModal":
             diagnostics = desk.locator("#sysDiagContent")
             expect(diagnostics).to_contain_text("DEMO · PAPER")
+            expect(diagnostics).to_contain_text("Demo equities")
+            expect(diagnostics).to_contain_text("5/9 (55.56%)")
+            expect(desk.locator("#diagFilingCoverage")).to_contain_text("ROE 6/9")
+            expect(desk.locator("#diagFilingCoverage")).to_contain_text("Quarterly score 5/9 · Missing 1104")
             expect(diagnostics).not_to_contain_text(re.compile("ARMED & SAFE|32,768 slots|SHIOAJI"))
         desk.locator(modal + " .close-modal").click()
         expect(desk.locator(modal)).to_be_hidden()

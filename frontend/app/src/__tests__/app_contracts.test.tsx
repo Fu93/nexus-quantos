@@ -368,6 +368,31 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
     });
   });
 
+  it('separates filing-month equity coverage from historical totals and excludes funds', () => {
+    const h = useData().data.health!;
+    const old = h.data_health;
+    try {
+      h.data_health = sch.DataHealthSchema.parse({
+        status: 'degraded', daily_chain: { status: 'ok' },
+        fundamentals: {
+          status: 'partial', reported_status: 'complete', local_coverage_status: 'partial',
+          universe: 'demo_equities', required_filing_month: '2026-11', reason: 'FILING_COVERAGE:5/9',
+          both_covered: 5, universe_size: 9, coverage_pct: 55.56, roe_covered: 6, fscore_covered: 5,
+          missing_roe_codes: ['2308', '2412', '2881'], missing_fscore_codes: ['1104', '2308', '2412', '2881'],
+        },
+      });
+      const { container } = renderEn(<Health />);
+      const note = container.querySelector('#health-data-fundamentals-reason')!.textContent;
+      expect(note).toContain('Demo equities · Both measures 5/9 (55.56%)');
+      expect(note).toContain('Filing month 2026-11');
+      expect(note).toContain('ROE 6/9 · Missing 2308, 2412, 2881');
+      expect(note).toContain('Quarterly score 5/9 · Missing 1104');
+      expect(note).not.toContain('FILING_COVERAGE');
+    } finally {
+      h.data_health = old;
+    }
+  });
+
   it('keeps unavailable tests distinct from a failed check and from CI', () => {
     const h = useData().data.health!;
     const previous = h.pytest;

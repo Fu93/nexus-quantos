@@ -342,6 +342,9 @@ export function useTrustState(): {
         for (const reason of reasons) {
           if (reason === 'daily_chain:REPORT_MISSING') {
             problems.push(tr('尚無每日資料檢查報告', 'Daily data report missing'));
+          } else if (reason.startsWith('fundamentals:FILING_COVERAGE:') && dh.fundamentals?.universe_size) {
+            const counts = `${dh.fundamentals.both_covered}/${dh.fundamentals.universe_size}`;
+            problems.push(tr(`當期 ROE 與季度財務分數齊備 ${counts}`, `Current ROE and quarterly score available for ${counts} equities`));
           } else if (reason === 'fundamentals:REPORT_MISSING') {
             problems.push(tr('尚無基本面覆蓋報告', 'Fundamentals report missing'));
           } else {

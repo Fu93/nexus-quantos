@@ -104,6 +104,14 @@ Both imports accept `--date YYYY-MM-DD`. The calendar uses filing deadlines as a
 
 **Read the results.** Run `quantos scan --offline --codes 2317 --view pro` to replace the saved screen. For a retained company, open **Inputs** and under **Score breakdown** expand the quarterly and industry rows. **Points earned** shows the separate momentum calculation, which always uses 110 possible points. In a 2026-12-24 check for 2317, 59.52 points rounded to 54.1 out of 100 even with all 110 points covered. A dash and a measured zero earn the same credit but have different coverage.
 
+### Check filing coverage and resume an import
+
+Use **Operations → System, ML & Data Health** to compare ROE coverage with quarterly score coverage. The denominator comes from the demo price list, the tracked issuer directory or local price files. The counts use the latest filing window available at the cutoff. Zero is valid. An older quarter, a later quarter or a score outside 0–9 cannot fill a gap.
+
+From a source checkout, `python -m core.fundamentals_backfill --status --dry-run` reports local coverage without writing files. A provider run with `--dry-run` may still make network requests. The resumable MOPS and FinMind importers recheck both series before skipping an issuer and reread both files under a shared lock before writing. Conflicting source values are counted in `kept_existing` and leave the original observations in place.
+
+If the process stops between file replacements, rerun the same command to complete any missing series. A damaged or disputed cache needs a verified copy or a source reconciliation before resuming. The importer leaves the damaged file in place.
+
 ### Trace a valuation to the market close
 
 In a regular workspace with closing prices, run the following commands after both exchanges have published their latest reports. The first command is optional. It lets the importer match institutional trades to the same session.

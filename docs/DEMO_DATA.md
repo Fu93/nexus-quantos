@@ -58,6 +58,18 @@ The archive lacks dated stock-loan inventory. All four short candidates remain i
 - The bundled daily series and the December 22 cross-sectional `daily_quotes` snapshot serve different purposes. The [snapshot](INVARIANTS.md#restoring-comparable-volumes-in-the-december-22-snapshot) uses exchange shares on both boards. Historical indicators and simulated fills retain provider volumes in the published replay. Never splice new exchange bars onto a cache labelled `archived_provider`.
 - The index file contains 265 closes from November 17, 2025 through December 18, 2026. They matched TWSE `FMTQIK` at the displayed precision. It contains no daily ranges. The [independent 11-period study](VALIDATION_RESULTS.md) uses a different data set, rule and calendar window. It is unaffected by this fixture repair.
 
+## Which equities have both quarterly measures?
+
+The replay price list contains nine ordinary shares and three ETFs. The November 2026 filing window has ROE for six equities and the quarterly nine-item score for five. Only **5 of 9** equities have both measures.
+
+| Local data at the snapshot date | Equity codes |
+| --- | --- |
+| Both measures | 2317, 2330, 2382, 2454, 2603 |
+| ROE only | 1104 |
+| Neither measure for the current period | 2308, 2412, 2881 |
+
+The archived summary counted six issuers with nonempty files. Its score for 1104 ends in March. The data health page rechecks the filing period against the full replay equity list without changing the archive. Follow **Inspect coverage** from Overview. The count describes the snapshot date and cannot establish what was known at every entry.
+
 ## Reproduce the comparison
 
 Use a [source installation](../README.md#quick-start). The first two commands need no network. The first recomputes the archived, published and opening-price cases. The second checks the published walkthrough against the generated case file.

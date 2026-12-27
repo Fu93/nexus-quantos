@@ -237,3 +237,42 @@ class TestHealthSurfaces:
         monkeypatch.setattr(market, "get_live_taiex", lambda: {"status": "DATA_UNAVAILABLE"})
         out = market._compute_overview()["data"]
         assert out["data_health"] is marker
+
+
+def test_demo_recounts_equities_from_manifest_and_excludes_funds(tmp_path):
+    data = tmp_path / "data"
+    _write(data / "DEMO_SNAPSHOT.json", {
+        "mode": "FROZEN_HISTORICAL_DEMO_SNAPSHOT", "as_of_date": "2026-12-22",
+        "files": [f"data/tw_cache/{c}_TW.json" for c in ("0050", "1104", "2308", "2317")]
+                 + ["data/tw_cache/6488_TWO.json", "data/tw_cache/TWII_index.json"],
+    })
+    _write(data / "daily_chain_report.json", _daily_report(target="2026-12-22"))
+    _write(data / "fundamentals_status.json", _fundamentals_report(generated="2026-12-22T17:00:00"))
+    _write(data / "roe_monthly.json", {c: [["2026-11", 0]] for c in ["1104", "2317", "6488"]})
+    _write(data / "piotroski_monthly.json", {"1104": [["2026-03", 6]], "2317": [["2026-11", 0]],
+                                              "6488": [["2026-11", 2]], "0050": [["2026-11", 7]]})
+    original = {p: p.read_bytes() for p in data.iterdir()}
+    result = build_report_health(tmp_path)
+    assert not result["ok"]
+    fund = result["fundamentals"]
+    assert fund["reported_status"] == "complete"
+    assert fund["status"] == "partial" and fund["reason"] == "FILING_COVERAGE:2/4"
+    assert fund["universe"] == "demo_equities" and fund["required_filing_month"] == "2026-11"
+    assert (fund["universe_size"], fund["roe_covered"], fund["fscore_covered"], fund["both_covered"]) == (4, 3, 2, 2)
+    assert fund["missing_roe_codes"] == ["2308"] and fund["missing_fscore_codes"] == ["1104", "2308"]
+    assert {p: p.read_bytes() for p in data.iterdir()} == original
+
+
+def test_local_count_is_not_a_substitute_for_a_missing_report(tmp_path):
+    data = tmp_path / "data"
+    _write(data / "tw_cache" / "2317_TW.json", {})
+    _write(data / "roe_monthly.json", {"2317": [["2026-11", 0]]})
+    _write(data / "piotroski_monthly.json", {"2317": [["2026-11", 0]]})
+    health = build_report_health(tmp_path, expected_tw_date="2026-12-22")
+    fund = health["fundamentals"]
+    assert fund["status"] == "unknown" and not fund["ok"]
+    assert fund["local_coverage_status"] == "complete" and fund["universe"] == "local_equities"
+    assert fund["both_covered"] == fund["universe_size"] == 1 and fund["reason"] == "REPORT_MISSING"
+    (data / "name_map.json").write_text("{")
+    fund = build_report_health(tmp_path, expected_tw_date="2026-12-22")["fundamentals"]
+    assert fund["status"] == "unknown" and fund["reason"] == "FILING_SCOPE_UNREADABLE"

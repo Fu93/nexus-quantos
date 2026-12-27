@@ -1775,3 +1775,13 @@
     .view-flush .demo-path a { grid-column: 2; }
     .view-flush .demo-step { display: none; }
 }
+
+.filing-link.text-link-btn {
+  align-self:flex-start;
+  min-height: 40px;
+  line-height: 1.6;
+  padding: 6px 4px;
+  text-align: start;
+}
+.filing-link svg { flex: none; }
+#health-data-fundamentals-reason:focus { outline: 2px solid var(--brand); outline-offset: 5px; }

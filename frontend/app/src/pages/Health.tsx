@@ -91,10 +91,27 @@ export default function Health() {
     ? t('後端未提供 data_health；不得視為正常', 'Backend omitted data_health; fail-closed unknown')
     : null;
   const chainReason = visibleReason(chain, chainStatus);
-  const fundReason = visibleReason(fund, fundStatus);
-  const fundCoverage = fund?.both_covered != null && fund?.universe_size != null
+  const detailReason = visibleReason(fund, fundStatus)?.split('; FILING_COVERAGE:')[0];
+  const fundReason = detailReason?.startsWith('FILING_COVERAGE:') ? null
+    : detailReason === 'REPORT_MISSING' ? t('缺少每日覆蓋報告。', 'Daily coverage report missing.') : detailReason;
+  const scopeName = fund?.universe === 'demo_equities' ? t('範例普通股', 'Demo equities')
+    : fund?.universe === 'local_equities' ? t('本機普通股', 'Local equities')
+    : fund?.universe === 'tracked_equities' ? t('追蹤普通股', 'Tracked equities') : t('基本面', 'Fundamentals');
+  const missing = (codes?: string[] | null, total?: number | null) => {
+    if (!codes?.length) return null;
+    const more = (total ?? 0) - codes.length;
+    return codes.join(', ') + (more > 0 ? t(`，另有 ${more} 檔`, ` and ${more} more`) : '');
+  };
+  const fundCoverage = fund?.both_covered != null && fund?.universe_size != null && fund.universe_size > 0
     ? `${fund.both_covered}/${fund.universe_size} (${fund.coverage_pct != null ? fund.coverage_pct : '?'}%)`
     : null;
+
+  useEffect(() => {
+    if (window.location.hash !== '#filing-coverage' || !fundCoverage) return;
+    const panel = document.getElementById('health-data-fundamentals-reason');
+    panel?.focus({ preventScroll: true });
+    panel?.scrollIntoView?.({ block: 'center' });
+  }, [Boolean(fundCoverage)]);
 
   const prov = h?.ml_model_provenance;
   const schedules = data.schedules ?? [];
@@ -245,8 +262,26 @@ export default function Health() {
           </span>
         </div>
         {(fundCoverage || fundReason) && (
-          <div id="health-data-fundamentals-reason" className="kpi-note" style={{ fontFamily: 'var(--mono)', lineHeight: 1.6 }}>
-            {fundCoverage && <div>{t(`覆蓋 ${fundCoverage}`, `Coverage: ${fundCoverage}`)}</div>}
+          <div id="health-data-fundamentals-reason" className="kpi-note" tabIndex={-1}
+            style={{ color: 'var(--text-mid)', fontFamily: 'var(--mono)', fontSize: '.8rem', lineHeight: 1.6 }}>
+            {fundCoverage && <div style={{ color: 'var(--text)' }}>{scopeName} · {t('兩項齊備', 'Both measures')} {fundCoverage}</div>}
+            {fundCoverage && fund?.local_coverage_status && (
+              <div id="filing-coverage" style={{ overflowWrap: 'anywhere', lineHeight: 1.75 }}>
+                <div>{t('申報月份', 'Filing month')} {fund.required_filing_month}</div>
+                {[
+                  { label: 'ROE', n: fund.roe_covered, missing: missing(fund.missing_roe_codes, fund.missing_roe) },
+                  { label: t('九項財務分數', 'Quarterly score'), n: fund.fscore_covered,
+                    missing: missing(fund.missing_fscore_codes, fund.missing_fscore) },
+                ].map(row => <div key={row.label}>
+                  {row.label} {row.n}/{fund.universe_size}
+                  {row.missing && <span style={{ color: 'var(--warn)' }}> · {t('缺少', 'Missing')} {row.missing}</span>}
+                </div>)}
+                {fund.universe === 'demo_equities' && <div>{t(
+                  '範圍涵蓋回放中的普通股，排除 ETF。以申報期限估算可用日期。',
+                  'Counts include the replay equities and exclude ETFs. Filing deadlines approximate availability.'
+                )}</div>}
+              </div>
+            )}
             {fundReason && <div>{fundReason}</div>}
           </div>
         )}

@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import argparse
 import html
-import json
 import math
 import os
 import re
@@ -44,6 +43,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from core.quarterly_quality import finite as _finite
+from core.quarterly_storage import read_object as _read_json, write_object as _atomic_write
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -417,11 +417,6 @@ def recent_periods(today: Optional[Any] = None) -> List[Tuple[int, int]]:
     return periods
 
 
-def _load_state(path: str) -> Dict[str, Any]:
-    data = _read_json(path)
-    return data if isinstance(data, dict) else {}
-
-
 def bulk_backfill(
     codes: Sequence[str],
     periods: Sequence[Tuple[int, int]],
@@ -440,87 +435,22 @@ def bulk_backfill(
     starts where it stopped.  Only observed periods are merged; existing
     periods are never overwritten.
     """
-    codes = list(dict.fromkeys(str(c).strip() for c in codes if str(c).strip()))
-    periods = list(periods)
-    state_path = resume_path or os.path.join(DATA_DIR, "mops_backfill_state.json")
-    state = _load_state(state_path) if state_path else {}
-    if state.get("periods") != [[y, s] for y, s in periods]:
-        state = {"version": 1, "periods": [[y, s] for y, s in periods],
-                 "done": {}, "failed": {}}
-    done = dict(state.get("done") or {})
-    failed = dict(state.get("failed") or {})
-    todo = codes if retry else [c for c in codes if c not in done]
+    from core.fundamental_coverage import required_month
+    from core.quarterly_storage import backfill_batch
 
-    roe_db = _read_json(ROE_PATH)
-    fs_db = _read_json(FS_PATH)
-    stats: Dict[str, Any] = {
-        "source": "MOPS", "requested": len(codes), "todo": len(todo),
-        "processed": 0, "with_data": 0, "no_data": 0, "failed": 0,
-        "roe_added": 0, "fscore_added": 0, "quarters_fetched": 0,
-    }
-    started = time.time()
-
-    def flush(final: bool = False) -> None:
-        if dry_run:
-            return
-        _atomic_write(ROE_PATH, roe_db)
-        _atomic_write(FS_PATH, fs_db)
-        state["done"] = done
-        state["failed"] = failed
-        state["updated_at"] = datetime.now().isoformat(timespec="seconds")
-        state["elapsed_seconds"] = round(time.time() - started, 1)
-        _atomic_write(state_path, state)
-
-    if not todo:
-        return stats
-    workers = max(1, min(int(workers), 8))
-    if workers == 1:
-        results = (_fetch_code(c, periods, pause) for c in todo)
-        executor = None
-    else:
-        executor = ThreadPoolExecutor(max_workers=workers)
-        futures = [executor.submit(_fetch_code, c, periods, pause) for c in todo]
-        results = (f.result() for f in as_completed(futures))
-
-    try:
-        for i, result in enumerate(results, 1):
-            code = result["code"]
-            roe, fscore = result["roe"], result["fscore"]
-            old_roe, added_roe = merge_series(roe_db.get(code), roe)
-            old_fs, added_fs = merge_series(fs_db.get(code), fscore)
-            if roe:
-                roe_db[code] = old_roe
-            if fscore:
-                fs_db[code] = old_fs
-            stats["processed"] += 1
-            stats["quarters_fetched"] += result["quarters"]
-            if roe or fscore:
-                stats["with_data"] += 1
-                done[code] = {"status": "ok", "roe_added": added_roe,
-                              "fscore_added": added_fs, "quarters": result["quarters"]}
-                failed.pop(code, None)
-            else:
-                stats["no_data"] += 1
-                done[code] = {"status": "no_data", "quarters": result["quarters"]}
-            stats["roe_added"] += added_roe
-            stats["fscore_added"] += added_fs
-            if progress and (i % flush_every == 0 or i == len(todo)):
-                print(f"  MOPS 進度 {i}/{len(todo)} | with_data={stats['with_data']} "
-                      f"no_data={stats['no_data']} roe+{stats['roe_added']} "
-                      f"fscore+{stats['fscore_added']}", flush=True)
-            if i % flush_every == 0:
-                flush()
-    except Exception as e:
-        stats["error"] = f"{type(e).__name__}: {e}"
-    finally:
-        if executor is not None:
-            executor.shutdown(wait=True)
-        if not dry_run:
-            flush(final=True)
-    stats["elapsed_seconds"] = round(time.time() - started, 1)
-    stats["done_total"] = len(done)
-    stats["failed_total"] = len(failed)
-    return stats
+    periods = sorted(set(periods))
+    if not periods or any(q not in (1, 2, 3, 4) for _, q in periods):
+        raise ValueError("INVALID_MOPS_PERIODS")
+    month = _available_month(*periods[-1])
+    if month > required_month():
+        raise ValueError("MOPS_UNPUBLISHED_PERIOD")
+    return backfill_batch(
+        codes, source="MOPS", fetch=lambda c: _fetch_code(c, periods, pause),
+        roe_path=ROE_PATH, score_path=FS_PATH, month=month,
+        scope={"periods": [[y, q] for y, q in periods]},
+        resume_path=resume_path or os.path.join(DATA_DIR, "mops_backfill_state.json"),
+        retry=retry, workers=workers, flush_every=flush_every, dry_run=dry_run, progress=progress,
+    )
 
 
 def parity(
@@ -607,25 +537,6 @@ def parity(
     if report_path:
         _atomic_write(report_path, stats)
     return stats
-
-
-def _read_json(path: str) -> Dict[str, Any]:
-    """A damaged local series must never become an empty merge target."""
-    if os.path.islink(path):
-        raise ValueError("MOPS_UNSAFE_CACHE")
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except FileNotFoundError:
-        return {}
-    if not isinstance(data, dict):
-        raise ValueError("MOPS_INVALID_CACHE")
-    return data
-
-
-def _atomic_write(path: str, data: Dict[str, Any]) -> None:
-    from core.atomic_storage import atomic_write
-    atomic_write(Path(path), json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8"))
 
 
 def merge_series(existing: Any, incoming: Iterable[Sequence[Any]]) -> Tuple[List[Any], int]:
@@ -807,7 +718,14 @@ def backfill(codes: Sequence[str], years: Sequence[int], *, sleep: float = 0.3,
     automatically.  No values are written for a code unless its statement
     tables actually parsed.
     """
-    codes = [str(c).strip() for c in codes if str(c).strip()]
+    from core.fundamental_coverage import required_month
+    from core.quarterly_storage import merge_missing
+    if os.getenv("QUANTOS_OFFLINE") == "1" or os.getenv("QUANTOS_FROZEN_DEMO") == "1":
+        raise ValueError("MOPS_OFFLINE")
+    month = required_month()
+    codes = list(dict.fromkeys(str(c).strip() for c in codes if str(c).strip()))
+    if not all(is_stock_code(c) for c in codes):
+        raise ValueError("INVALID_QUARTERLY_ISSUER")
     years = sorted(set(int(y) for y in years))
     periods: List[Tuple[int, int]] = []
     if years:
@@ -824,8 +742,10 @@ def backfill(codes: Sequence[str], years: Sequence[int], *, sleep: float = 0.3,
         "failed": [],
         "latest": {},
     }
-    roe_db = _read_json(ROE_PATH)
-    fs_db = _read_json(FS_PATH)
+    _read_json(ROE_PATH)
+    _read_json(FS_PATH)
+    updates = []
+    periods = [period for period in periods if _available_month(*period) <= month]
 
     for code in codes:
         quarters: List[Dict[str, Any]] = []
@@ -842,14 +762,7 @@ def backfill(codes: Sequence[str], years: Sequence[int], *, sleep: float = 0.3,
         stats["codes_with_data"] += 1
         stats["quarters_fetched"] += len(quarters)
         roe, fscore = build_records(quarters)
-        old_roe, added_roe = merge_series(roe_db.get(code), roe)
-        old_fs, added_fs = merge_series(fs_db.get(code), fscore)
-        if roe:
-            roe_db[code] = old_roe
-        if fscore:
-            fs_db[code] = old_fs
-        stats["roe_added"] += added_roe
-        stats["fscore_added"] += added_fs
+        updates.append({"code": code, "roe": roe, "fscore": fscore})
         if roe or fscore:
             stats["latest"][code] = {
                 "roe": roe[-1] if roe else None,
@@ -857,19 +770,10 @@ def backfill(codes: Sequence[str], years: Sequence[int], *, sleep: float = 0.3,
                 "quarters": len(quarters),
             }
         if progress:
-            print(
-                f"  {code}: quarters={len(quarters)} "
-                f"roe+{added_roe} fscore+{added_fs} "
-                f"latest_roe={roe[-1] if roe else None} "
-                f"latest_f={fscore[-1] if fscore else None}",
-                flush=True,
-            )
-
-    if not dry_run:
-        if stats["roe_added"] or roe_db:
-            _atomic_write(ROE_PATH, roe_db)
-        if stats["fscore_added"] or fs_db:
-            _atomic_write(FS_PATH, fs_db)
+            print(f"  {code} · 取得 {len(quarters)} 季 · ROE {len(roe)} 筆 · 財務分數 {len(fscore)} 筆", flush=True)
+    changes = merge_missing(ROE_PATH, FS_PATH, updates, dry_run=dry_run) if updates else {}
+    for field in ("roe_added", "fscore_added", "kept_existing"):
+        stats[field] = sum(c[field] for c in changes.values())
     return stats
 
 
@@ -912,35 +816,40 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     from core.fundamental_coverage import (
-        compute_and_write_status, format_status, select_codes, source_capabilities,
+        compute_and_write_status, compute_status, coverage_flags, format_status, select_codes, source_capabilities,
     )
     print("MOPS 官方財報回填 | 來源: mopsov.twse.com.tw t164sb03/04/05")
 
+    if os.getenv("QUANTOS_OFFLINE") == "1" or os.getenv("QUANTOS_FROZEN_DEMO") == "1":
+        parser.error("離線模式無法下載財報。")
     periods = _parse_periods(args.periods) if args.periods else recent_periods()
     if args.parity:
         parity_codes = ([c.strip() for c in args.codes.split(",") if c.strip()]
                         if args.codes else None)
         stats = parity(periods=periods, codes=parity_codes,
                        limit=args.limit if args.limit else None,
-                       workers=args.workers, pause=args.pause, report_path=args.report)
+                       workers=args.workers, pause=args.pause, report_path=None if args.dry_run else args.report)
         print("MOPS parity:")
         for key in ("compared_codes", "roe_compared", "fscore_compared",
                     "roe_mean_abs_delta_pp", "roe_max_abs_delta_pp", "roe_within_0_5pp",
                     "roe_over_1pp", "fscore_exact_match", "fscore_mean_abs_delta",
                     "fscore_max_abs_delta", "material_disagreement", "authority", "mops_role"):
             print(f"  {key}: {stats.get(key)}")
-        print(f"  report: {args.report}")
+        if not args.dry_run:
+            print(f"  report: {args.report}")
         return 0
 
-    before = compute_and_write_status(run_scope="full", sources=source_capabilities())
+    inspect_status = compute_status if args.dry_run else compute_and_write_status
+    before = inspect_status(run_scope="full", sources=source_capabilities())
     print("回填前: " + format_status(before))
 
     if args.all:
         roe_db = _read_json(ROE_PATH)
         fs_db = _read_json(FS_PATH)
-        codes = [c for c in select_codes(full=True) if is_stock_code(c)
-                 and (c not in roe_db or c not in fs_db)]
-        codes.sort(key=lambda c: (c in roe_db) + (c in fs_db))
+        month = _available_month(*max(periods))
+        counts = {c: sum(coverage_flags(roe_db, fs_db, c, month))
+                  for c in select_codes(full=True) if is_stock_code(c)}
+        codes = sorted((c for c in counts if counts[c] < 2), key=counts.get)
         if args.limit:
             codes = codes[:args.limit]
         stats = bulk_backfill(codes, periods, workers=args.workers, pause=args.pause,
@@ -948,7 +857,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                               dry_run=args.dry_run)
         print("MOPS 全量結果: " + " ".join(
             f"{k}={stats.get(k)}" for k in
-            ("requested", "todo", "processed", "with_data", "no_data", "failed",
+            ("requested", "todo", "processed", "with_data", "partial", "no_data", "errors", "kept_existing",
              "roe_added", "fscore_added", "elapsed_seconds", "done_total")
         ))
     else:
@@ -970,7 +879,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if not args.dry_run:
         after = compute_and_write_status(run_scope="full", sources=source_capabilities())
         print("回填後: " + format_status(after))
-    return 0
+    return int(bool(stats.get("errors") or stats.get("failed")))
 
 
 if __name__ == "__main__":
