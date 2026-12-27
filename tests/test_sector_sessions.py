@@ -1,4 +1,5 @@
-"""Quarterly screening must not borrow future membership or bridge missing market sessions."""
+"""Sector screening must not borrow future membership or bridge missing market sessions."""
+import json
 from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -90,6 +91,11 @@ def test_reuse_measured_turnover_calendar_and_sample_sizes(service, monkeypatch,
     assert result["rs_20d"] == 4.8 and result["ma20_breadth_pct"] == 50
     assert _observed_industry_breadth(profile, result, DAY)[0] == 50
     assert _observed_industry_breadth({}, result, DAY)[0] is None
+    from api.routers.terminal import get_terminal_stock_chain_route
+    comparison = json.loads(get_terminal_stock_chain_route("2330").body)["industry"]
+    assert comparison["ma20_above_count"] == 1 and comparison["rs_20d"] == 4.8
+    assert comparison["date"] == DAY and "stocks" not in comparison
+    assert json.loads(get_terminal_stock_chain_route("2317").body)["industry"] is None
     main.cmd_sector(SimpleNamespace(name="2330", top=1))
     message = capsys.readouterr().out
     assert "2026-12-27" in message and "20 日等權平均相對加權指數 +4.800" in message

@@ -880,9 +880,21 @@ def get_terminal_stock_chain_route(code: str):
         clean_code = code.replace(".TWO", "").replace(".TW", "").strip()
         engine = SectorEngine()
         profile = engine.get_stock_profile(clean_code)
+        comparison = engine.analyze_sector(clean_code) if profile.get("sector_code") else None
+        industry = None
+        if (comparison and comparison["scope"] == "INDUSTRY"
+                and comparison["id"] == profile["sector_id"]
+                and profile.get("classification_date") and profile["classification_date"] <= comparison["date"]
+                and any(r["code"] == profile["code"] for r in comparison["stocks"])
+                and comparison["ma20_samples"] >= 2):
+            industry = {k: comparison[k] for k in (
+                "date", "sector_code", "ma20_samples", "ma20_above_count", "ma20_breadth_pct",
+                "rs_5d", "rs_5d_samples", "rs_20d", "rs_20d_samples",
+            )}
         return JSONResponse(content={
             "status": "success" if profile.get("classification_source") else "DATA_UNAVAILABLE",
             "code": clean_code,
+            "industry": industry,
             "profile": profile
         })
     except Exception as e:

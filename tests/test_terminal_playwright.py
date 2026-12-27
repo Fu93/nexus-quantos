@@ -426,3 +426,53 @@ def test_regular_workspace_quotes_respect_settled_date_and_server_capacity(desk,
     expect(desk.locator("#paperCash")).to_be_hidden()
     expect(desk.locator("#paperCredit")).to_be_empty()
     assert not any(url.endswith("/order") for url in seen)
+
+def test_small_industry_view_exposes_both_column_sets_and_clears_on_peer_change(desk):
+    def heat(route):
+        route.fulfill(json={
+            "status": "success", "covered": 2, "classified": 3, "date": "2026-12-22",
+            "basis": "REPORTED_TURNOVER", "sectors": [{
+                "name": "半導體業", "observed": 2, "members": 3, "total_val_億": 123.45,
+                "classification_period": "2026-11", "turnover_share_pct": 27.36,
+                "return_samples": 2, "avg_pct": 1.1, "breadth_pct": 50,
+            }]
+        })
+
+    def chain(route):
+        route.fulfill(json={
+            "status": "success", "code": "2330", "profile": {
+                "symbol": "2330.TW", "name": "台積電", "sector_code": "24",
+                "classification_period": "2026-11", "sector_name": "半導體業",
+                "peer_date": "2026-12-22", "peer_candidates": 8,
+                "peers_matrix": [{"code": "2603", "name": "Test peer", "close": 100, "pct": 0.0}],
+            }, "industry": {
+                "date": "2026-12-22", "sector_code": "24", "ma20_samples": 4,
+                "ma20_above_count": 1, "ma20_breadth_pct": 25, "rs_5d": 0,
+                "rs_5d_samples": 3, "rs_20d": -1.123, "rs_20d_samples": 4,
+            },
+        })
+
+    desk.route("**/api/terminal/sector_heatmap?summary=true", heat)
+    desk.route("**/api/terminal/stock_chain/2330", chain)
+    desk.set_viewport_size({"width": 320, "height": 920})
+    desk.goto("/terminal?symbol=2330&lang=en")
+    desk.locator('.desk-nav button[data-tile="tile2"]').click()
+    desk.locator("#btnTabMap").click()
+    wrap = desk.locator("#sectorTableWrap")
+    expect(wrap).to_contain_text("123.45")
+    assert wrap.evaluate("e=>e.scrollWidth <= e.clientWidth+1")
+    desk.locator('[data-sector-view="move"]').click()
+    assert wrap.evaluate("e=>e.scrollWidth <= e.clientWidth+1")
+    assert "+1.10%" in wrap.inner_text() and "123.45" not in wrap.inner_text()
+    desk.locator('[data-sector-view="value"]').click()
+    assert "+1.10%" not in wrap.inner_text() and "123.45" in wrap.inner_text()
+    desk.locator("#btnTabChain").click()
+    comparison = desk.locator("#chainComparison")
+    expect(comparison).to_contain_text("1 / 4")
+    expect(comparison).to_contain_text("0.000")
+    expect(comparison).to_contain_text("-1.123")
+    expect(desk.locator("#chainNodeDetail")).to_be_hidden()
+    expect(desk.locator("#chainPipeline")).to_be_hidden()
+    desk.locator("#chainPeersTableBody button").first.click()
+    expect(desk.locator("#chainStockTitle")).to_contain_text("2603.TW")
+    expect(comparison).to_be_empty()

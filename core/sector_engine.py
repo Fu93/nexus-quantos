@@ -512,6 +512,7 @@ class SectorEngine:
             if len(days) >= 20 and all(day in data for day in days[:20]):
                 above.append(row["close"] > math.fsum(data[d][0] for d in days[:20]) / 20)
         match["ma20_samples"] = len(above)
+        match["ma20_above_count"] = sum(above) if above else None
         match["ma20_breadth_pct"] = round(100 * sum(above) / len(above), 1) if above else None
         stock = next((r for r in match["stocks"] if r["code"] == code), None)
         if stock and stock["pct"] is not None and match["leader"]:

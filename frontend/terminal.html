@@ -1811,6 +1811,31 @@
     .breadth-grid > div > div:first-child { min-height:32px; }
     .breadth-grid > div > div:first-child > span { white-space:normal; }
     #panelMapView table.turnover-only tr > :nth-child(n+5) { display:none; }
+    #sectorTableWrap { max-height:clamp(300px,55dvh,620px); overflow:auto; border:1px solid var(--border-color); }
+    #sectorTableWrap td, #chainPeersTableBody td { padding-block:6px; font-size:11px; }
+    #sectorTableWrap td:first-child { overflow-wrap:anywhere; }
+    #sectorScope, #chainScope { color:#90a7c4 !important; font-size:11px !important; }
+    #chainComparison { margin:12px 0 14px; }
+    #chainComparison:empty, #panelChainView #chainNodeDetail[hidden] { display:none; }
+    #chainComparison dl { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); margin:0; gap:5px; }
+    #chainComparison dl > div { background:#0e1a2b; padding:10px 7px; border-block-start:1px solid #405b7b; }
+    #chainComparison dt { color:#acc1db; line-height:1.4; font-size:10px; }
+    #chainComparison dd { margin:5px 0 0; font-size:clamp(12px,4.4cqi,17px); color:#eff8ff; font-weight:700; overflow-wrap:anywhere; }
+    #chainComparison small { display:block; margin-top:5px; color:#a4b9d4; font-size:10.5px; }
+    #chainComparison p { color:#91a7c3; margin:7px 0; font-size:10.5px; line-height:1.55; }
+    #chainPeersTableBody button { min-height:34px; font-size:11px; padding:4px 7px; color:#98dffc; background:#0a2135; border:1px solid #2e506d; }
+    #chainPeersTableBody button:hover, #chainPeersTableBody button:focus-visible { background:#164466; color:white; }
+    #sectorViewChoice { display:none; }
+    @container (max-width:570px) {
+      #sectorViewChoice:not([hidden]) { display:flex; gap:3px; padding:3px; background:#0e1a2b; margin:7px 0; }
+      #sectorViewChoice button { flex:1; min-height:33px; font-size:12px; background:none; border:none; color:#b9cbe2; cursor:pointer; }
+      #sectorViewChoice button[aria-pressed="true"] { background:#233652; color:#ffbf24; font-weight:700; }
+      #sectorTableWrap:not([data-view="move"]) tr > :nth-child(n+5),
+      #sectorTableWrap[data-view="move"] tr > :nth-child(n+2):nth-child(-n+4) { display:none; }
+      #sectorTableWrap td, #chainPeersTableBody td { padding-block:8px !important; }
+      #sectorTableWrap th { font-size:10px; }
+      #chainPeersTableBody button { min-height:40px; }
+    }
     #panelMapView .quant-table th { white-space:normal; line-height:1.25; }
     #panelMapView .quant-table :is(th,td):first-child { white-space:normal; }
     #scopeDate, #chainScope, #sectorScope, #desBusinessSummary, #breadthNarrativeBanner { line-height:1.5; }
@@ -2455,7 +2480,11 @@
           </div>
 
           <div id="sectorScope" style="margin:6px 0;color:var(--text-muted);font-size:10px;line-height:1.5;">--</div>
-          <div style="max-height:285px; overflow:auto; border:1px solid var(--border-color);">
+          <div id="sectorViewChoice" role="group" aria-label="產業比較" hidden>
+            <button type="button" data-sector-view="value" aria-pressed="true" aria-controls="sectorTableWrap">成交金額</button>
+            <button type="button" data-sector-view="move" aria-pressed="false" aria-controls="sectorTableWrap">漲跌與廣度</button>
+          </div>
+          <div id="sectorTableWrap" class="table-scroll" tabindex="0">
             <table class="quant-table" style="font-size:10px; margin-bottom:0;">
               <thead style="position:sticky;top:0;background:var(--bg-panel,#111722);z-index:1;">
                 <tr>
@@ -2494,14 +2523,15 @@
             </div>
           </div>
 
+          <div id="chainComparison" aria-live="polite"></div>
           <!-- Chain Pipeline Flow Narrative -->
-          <div style="background:#111726; border:1px solid #1e293b; padding:6px 10px; border-radius:2px; margin-bottom:8px; font-size:10px; color:var(--cyan-terminal);">
+          <div id="chainPipeline" hidden style="background:#111726; border:1px solid #1e293b; padding:6px 10px; border-radius:2px; margin-bottom:8px; font-size:10px; color:var(--cyan-terminal);">
             <span style="color:var(--text-muted); font-weight:700;">供應鏈路徑</span>
             <span id="chainPipelineText">--</span>
           </div>
 
           <div id="chainScope" style="margin:5px 0;font-size:10px;color:var(--text-muted);">--</div>
-          <div style="max-height:220px; overflow-y:auto; border:1px solid var(--border-color);">
+          <div style="border:1px solid var(--border-color);">
             <table class="quant-table" style="font-size:10px; margin-bottom:0;">
               <thead>
                 <tr>
@@ -6750,7 +6780,12 @@
         document.getElementById("tile1").removeAttribute("data-reports");
         document.getElementById("chartReports").replaceChildren();
       }
+      if (panel === "chain") {
+        document.getElementById("chainComparison").replaceChildren();
+        document.getElementById("chainPipeline").hidden = true;
+      }
       if (panel === "map") {
+        document.getElementById("sectorViewChoice").hidden = true;
         ["breadthBarAdv", "breadthBarDec"].forEach(id => { document.getElementById(id).style.width = "0%"; });
       }
       if (panel === "cost") document.getElementById("costDistribution")?.replaceChildren();
@@ -7678,7 +7713,22 @@
         const tbody = document.getElementById("sectorHeatmapTableBody");
         const scope = document.getElementById("sectorScope");
         const sectors = heat?.sectors || [];
-        tbody.closest("table").classList.toggle("turnover-only", !sectors.some(s => s.return_samples > 0));
+        const hasChange = sectors.some(s => s.return_samples > 0);
+        const choice = document.getElementById("sectorViewChoice");
+        choice.hidden = !hasChange;
+        choice.setAttribute("aria-label", ticketText("產業比較", "Industry measures"));
+        const choose = key => {
+          document.getElementById("sectorTableWrap").dataset.view = key;
+          for (const button of choice.querySelectorAll("button"))
+            button.setAttribute("aria-pressed", String(button.dataset.sectorView === key));
+        };
+        for (const button of choice.querySelectorAll("button")) {
+          button.onclick = () => choose(button.dataset.sectorView);
+          button.textContent = button.dataset.sectorView === "value"
+            ? ticketText("成交金額", "Turnover") : ticketText("漲跌與廣度", "Price & breadth");
+        }
+        if (!hasChange) choose("value");
+        tbody.closest("table").classList.toggle("turnover-only", !hasChange);
         if (!sectors.length) {
           scope.textContent = deskText("產業分析暫無可用報價");
           tbody.replaceChildren();
@@ -7697,7 +7747,7 @@
           const tr = tbody.insertRow();
           const cells = [deskText(s.name || "--"), `${s.observed}/${s.members}`,
             number(s.total_val_億, 2), number(s.turnover_share_pct, 2, "%"),
-            number(s.return_samples, 0), number(s.avg_pct, 2, "%"), number(s.breadth_pct, 1, "%")];
+            number(s.return_samples, 0), (s.avg_pct > 0 ? "+" : "") + number(s.avg_pct, 2, "%"), number(s.breadth_pct, 1, "%")];
           cells.forEach((text, i) => {
             const cell = tr.insertCell();
             cell.textContent = text;
@@ -7714,6 +7764,45 @@
       }, { global: true });
     }
 
+    function showIndustryComparison(profile, data) {
+      const target = document.getElementById("chainComparison");
+      target.replaceChildren();
+      if (!data || !profile.peer_date || data.date !== profile.peer_date || data.sector_code !== profile.sector_code ||
+          !Number.isFinite(data.ma20_breadth_pct) || !Number.isInteger(data.ma20_samples) || data.ma20_samples < 2 ||
+          !Number.isInteger(data.ma20_above_count) || data.ma20_above_count < 0 || data.ma20_above_count > data.ma20_samples ||
+          Math.abs(data.ma20_breadth_pct - 100 * data.ma20_above_count / data.ma20_samples) > .05001) return false;
+      const dl = document.createElement("dl");
+      function item(label, value, caption) {
+        const box = document.createElement("div");
+        const title = document.createElement("dt");
+        const number = document.createElement("dd");
+        const samples = document.createElement("small");
+        title.textContent = label;
+        number.textContent = value;
+        samples.textContent = caption;
+        number.append(samples);
+        box.append(title, number);
+        dl.append(box);
+      }
+      item(ticketText("高於 MA20", "Above MA20"), data.ma20_breadth_pct.toFixed(1) + "%",
+        `${data.ma20_above_count} / ${data.ma20_samples}`);
+      for (const days of [5, 20]) {
+        const name = "rs_" + days + "d";
+        const value = data[name];
+        const count = data[name + "_samples"];
+        const ok = Number.isFinite(value) && count >= 2;
+        item(ticketText(`${days} 日相對強弱`, `${days}D relative`),
+          ok ? `${value > 0 ? "+" : ""}${value.toFixed(3)}` : "—",
+          ok ? ticketText(`${count} 檔`, `${count} stocks`) : ticketText("資料不足", "No sample"));
+      }
+      const note = document.createElement("p");
+      note.textContent = ticketText(
+        "相對強弱為產業等權平均漲跌幅減去加權指數漲跌幅，單位為百分點。只採用區間內連續收盤價，未還原權息。",
+        "Relative change in percentage points is the equal-weight industry return less TAIEX. Uses consecutive unadjusted closes.");
+      target.append(dl, note);
+      return true;
+    }
+
     async function loadStockChainData(symbol) {
       const sym = sanitizeSymbol(symbol);
       await loadSymbolPanel("chain", sym, () => panelJson(`/api/terminal/stock_chain/${sym}`), (json) => {
@@ -7723,8 +7812,12 @@
         const tier = document.getElementById("chainTierBadge");
         tier.textContent = p.tier || p.classification_period || p.classification_date || "--";
         document.getElementById("chainMoatBadge").textContent = deskText(p.sector_name || "分類未收錄");
-        document.getElementById("chainNodeDetail").textContent = p.node_detail || deskText("未提供產品或客戶關係資料。");
-        document.getElementById("chainPipelineText").textContent = p.supply_chain_chain || deskText("未收錄供應鏈路徑");
+        const hasData = showIndustryComparison(p, json.industry);
+        const node = document.getElementById("chainNodeDetail");
+        node.hidden = hasData && !p.node_detail;
+        node.textContent = p.node_detail || deskText("未提供產品或客戶關係資料。");
+        document.getElementById("chainPipeline").hidden = !p.supply_chain_chain;
+        document.getElementById("chainPipelineText").textContent = p.supply_chain_chain || "";
         const tagsContainer = document.getElementById("chainThematicTags");
         tagsContainer.replaceChildren();
         (p.thematic_tags || []).forEach(t => {
