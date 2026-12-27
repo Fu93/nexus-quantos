@@ -289,6 +289,7 @@ def cmd_analyze(args):
                 take_profit=card.take_profit,
                 rr_ratio=card.rr_ratio,
                 observation_date=(card.raw_data or {}).get("data_date"),
+                evidence=(card.raw_data or {}).get("evidence"),
             )
         except Exception as e:
             # 回饋帳本登錄失敗不中斷主流程，但必須留下線索 (預測閉環斷鏈將影響後續校準)
@@ -1643,7 +1644,8 @@ def main():
     p_watch.add_argument("--notify", action="store_true", help="若觸發熔斷或就位警報，自動發送通知")
 
     # audit
-    p_audit = subparsers.add_parser("audit", help="審計歷史決策卡之實際後續績效與分箱統計 (外部有效性審計)")
+    p_audit = subparsers.add_parser("audit", help="唯讀檢視歷史決策卡績效與樣本外校準")
+    p_audit.add_argument("--settle", action="store_true", help="先結算並寫入預測帳本，可能存取市場資料")
 
     # risk
     p_risk = subparsers.add_parser("risk", help="機構級投資組合風險拆解與宏觀對沖審計 (Barra 5-Factor + 產業集中度 + 台指期宏觀避險)")
@@ -2017,59 +2019,46 @@ def cmd_risk(args):
     print("=" * 75)
 
 def cmd_audit_performance(args):
-    """審計歷史預測表現與分箱統計 (外部有效性審計)"""
+    """Read the ledger without making market requests unless explicitly settling."""
     from core.empirical_tracker import EmpiricalTracker
-    tracker = EmpiricalTracker()
-    res = tracker.audit_predictions()
-    if res.get("status") == "empty":
-        print("[統計] [歷史回測審計] 尚無歷史預測記錄。請先執行 'python main.py analyze <代碼>' 累積預測日誌。")
+    from core.position_advice import describe_calibration, symbol_token
+
+    try:
+        tracker = EmpiricalTracker()
+        if getattr(args, "settle", False) and tracker.records:
+            tracker.auto_settle_ledger(persist=True)
+        report = tracker.audit_predictions()
+    except (ValueError, OSError, RuntimeError) as exc:
+        print(f"無法完成預測審計 • {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    if report["status"] == "empty":
+        print("尚無歷史預測。通過風控的研究計畫才會納入追蹤。")
         return
-
-    print("=" * 70)
-    print("  [統計] [外部有效性審計] 歷史決策卡分箱績效與預測回饋報告")
-    print("=" * 70)
-    print(f"累計原始評估日誌: {res['total_raw_records']} 筆 -> 去除同日重複後獨立樣本: {res['dedup_total']} 筆")
-    print("-" * 70)
-
-    pools = res.get("pools", {})
-    for p_name, p_data in pools.items():
-        title = "[台股] 台股現貨樣本池 (TW Stock)" if p_name == "tw_stock" else "[加密] 加密期貨樣本池 (Crypto Futures)"
-        req_horizon = "至少 T+5 交易日" if p_name == "tw_stock" else "至少 30 根 4h K線 (120 小時)"
-        print(f"【{title}】")
-        print(f"  • 獨立評估樣本: {p_data['total_samples']} 檔次 | 已結算樣本: {p_data['matured_count']} 筆 | 觀察中(未滿T+5): {p_data['pending_count']} 筆")
-        _nt = p_data.get('not_touched_count', 0)
-        _zt = p_data.get('zone_touch_count', 0)
-        _sd = p_data.get('signal_day_count', 0)
-        if _nt or _zt or _sd:
-            print(f"  • 進場模式: 等回踩進區間 {_zt} 筆 | 訊號日現價 {_sd} 筆 | 未觸及區間未成交 {_nt} 筆"
-                  f"{'  (已結算績效僅含「等回踩進區間 + 訊號日」, 排除未成交)' if _nt else ''}")
-
-        if p_data['matured_count'] == 0:
-            print(f"  [注意] [嚴格統計門檻警告] 本池所有樣本距評估日均未滿 {req_horizon}，目前全數處於觀察期，無已結算樣本。")
-            print("     在樣本未走完足夠交易週期前，嚴禁計算表面勝率與平均報酬率，目前數據不具備任何預測能力之證明！")
-        else:
-            ic_val = p_data.get("spearman_rank_ic", 0.0)
-            print(f"  • 預測能力檢定: Spearman Rank IC = {ic_val:+.3f} ({'顯著正相關 (具排序預測力)' if ic_val > 0.05 else '弱相關或樣本累積中'})")
-            dsr = p_data.get("dsr_info")
-            if dsr:
-                print(f"  • 防過度擬合檢定: DSR = {dsr['deflated_sharpe_ratio']*100:.1f}% (觀測夏普 {dsr['sharpe_ratio']:.2f} | 試驗校正 N={dsr['n_trials']} | 偏態 {dsr['skewness']:.2f} | 峰態 {dsr['kurtosis']:.2f})")
-                print(f"    ↳ 判定: {dsr['verdict']}")
-            print(f"{'分箱區間':<24} | {'已結算':<6} | {'T+5 報酬':<10} | {'勝率 (%)':<8} | {'最大浮盈 MFE':<12} | {'最大浮虧 MAE':<12} | {'TP/SL 觸及'}")
-            print("-" * 94)
-            for b in p_data["bucket_stats"]:
-                tp_sl_str = f"TP:{b.get('tp_hits',0)} / SL:{b.get('sl_hits',0)}"
-                print(f"{b['label']:<22} | {b['sample_size']:<6} | {b['avg_return_pct']:>+8.2f}% | {b['win_rate_pct']:>6.1f}% | {b.get('avg_mfe_pct', 0.0):>+10.2f}% | {b.get('avg_mae_pct', 0.0):>+10.2f}% | {tp_sl_str}")
-        print("-" * 94)
-
-    print("【近期評估樣本走勢與時間窗對照 (Feedback Ledger)】")
-    for r in res.get("recent_predictions", []):
-        curr_p = r.get("current_price", r['price'])
-        stat_lbl = r.get("status_label", "")
-        ret_val = r.get("t5_return_pct") if r.get("is_matured") else r.get("interim_ret_pct", 0.0)
-        ret_str = f"{ret_val:>+5.2f}%" if ret_val is not None else "N/A"
-        pens_str = f" | 懲罰: {len(r.get('penalties', []))}項" if r.get('penalties') else ""
-        print(f"  • [{r['date']}] {r['symbol']} | 評估價: {r['price']:.2f} -> 現價: {curr_p:.2f} ({ret_str}) | 信心分: {r['confidence']:.1f}{pens_str}\n    ↳ 結算狀態: {stat_lbl}")
-    print("=" * 70)
+    print(f"預測審計 • 最近台股收盤 {report['as_of']} • 帳本共 {report['total_raw_records']} 筆")
+    print("同日同代碼重複整組排除。僅統計已結算的固定持有期淨報酬，含成本，未模擬提前停損或停利。")
+    print("不同樣本的持有期可能重疊，相關性只用於描述歷史。")
+    for market, pool in report["pools"].items():
+        if not pool["total_samples"]:
+            continue
+        tw = market == "tw_stock"
+        label = "台股 • 成交後五個交易日" if tw else "加密資產 • 30 根四小時線"
+        print(f"\n{label} • 納入 {pool['matured_count']} 筆，待結算 {pool['pending_count']} 筆，"
+              f"未成交 {pool['not_touched_count']} 筆，排除 {pool['excluded_count']} 筆")
+        if tw:
+            print(describe_calibration(pool["calibration"]))
+        ic = pool["spearman_rank_ic"]
+        print(f"分數與淨報酬的 Spearman 相關 {ic:+.3f}" if ic is not None
+              else "無法計算 Spearman 相關，至少需要五筆且兩組數值均有變化。")
+        for bucket in pool["bucket_stats"]:
+            if bucket["sample_size"]:
+                print(f"  {bucket['label']} 分 • {bucket['sample_size']} 筆 • "
+                      f"平均淨報酬 {bucket['avg_net_return_pct']:+.2f}% • "
+                      f"淨報酬為正 {bucket['net_win_rate_pct']:.1f}%")
+    if report["recent_predictions"]:
+        print("\n最近納入的預測")
+        for row in report["recent_predictions"]:
+            print(f"  {row['date']} • {symbol_token(row)} • {row['confidence']:.1f} 分 • "
+                  f"結算 {row['exit_date']} • 淨報酬 {row['t5_net_return_pct']:+.2f}%")
 
 if __name__ == "__main__":
     main()

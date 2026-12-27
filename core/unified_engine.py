@@ -998,12 +998,14 @@ class UnifiedAssetEngine:
                 )
 
         # 讀取實證滾動 Rank IC 產出之動態因子權重 (若存在則進行 50% 貝葉斯收縮調和)
-        dyn_weight_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "dynamic_factor_weights.json")
+        from core.paths import DATA_DIR as runtime_data
+        dyn_weight_path = runtime_data / "dynamic_factor_weights.json"
         if os.path.exists(dyn_weight_path):
             try:
                 with open(dyn_weight_path, "r", encoding="utf-8") as f:
                     _dyn_json = json.load(f)
-                    if _dyn_json.get("status") == "success" and "factor_weights" in _dyn_json:
+                    if (_dyn_json.get("status") == "success" and _dyn_json.get("basis") == "recorded_pillars_v1"
+                            and _dyn_json.get("as_of") == signal_date):
                         dyn_weights = valid_regime_weights(_dyn_json, signal_date)
                         w_chip_dyn = dyn_weights.get("institutional_chip", w_chip)
                         w_sec_dyn = dyn_weights.get("sector_industry", w_sec)

@@ -10,12 +10,12 @@ core/empirical_tracker.py
 """
 
 import os
-import sys
 import json
 import logging
 import datetime
-import math
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional
+
+from core.paths import DATA_DIR
 
 logger = logging.getLogger("twquant.empirical")
 
@@ -28,7 +28,6 @@ _SETTLEMENT_FIELDS = (
     "benchmark_return_pct", "t5_alpha_pct", "mfe_pct", "mae_pct",
     "outcome", "settled_at",
 )
-DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 LEDGER_FILE = os.path.join(DATA_DIR, "prediction_ledger.json")
 
 
@@ -50,24 +49,117 @@ def tw_round_trip_cost_pct(code: str) -> float:
     return round(STATUTORY_COMMISSION_RATE * 100.0 * 2.0 + sell_tax_rate(code=code) * 100.0, 3)
 
 
-def calc_spearman_rank_ic(x: List[float], y: List[float]) -> float:
-    """純 Python 標準庫實現 Spearman Rank 相關係數 (Rank IC)，零第三方依賴"""
-    if len(x) < 5 or len(y) < 5 or len(x) != len(y):
-        return 0.0
-    def rank(arr):
-        s = sorted(range(len(arr)), key=lambda i: arr[i])
-        r = [0.0] * len(arr)
-        for rank_idx, orig_idx in enumerate(s):
-            r[orig_idx] = float(rank_idx + 1)
-        return r
-    rx = rank(x)
-    ry = rank(y)
-    n = len(x)
-    d_sq = sum((rx[i] - ry[i]) ** 2 for i in range(n))
-    denom = n * (n * n - 1)
-    if denom == 0:
-        return 0.0
-    return round(1.0 - (6.0 * d_sq) / denom, 3)
+def calc_spearman_rank_ic(x: List[float], y: List[float]) -> Optional[float]:
+    """Midranks for ties. No correlation when a series has zero variance."""
+    from statistics import StatisticsError, correlation
+
+    from core.position_advice import finite
+
+    if len(x) < 5 or len(x) != len(y) or not all(map(finite, [*x, *y])):
+        return None
+    try:
+        return round(correlation(x, y, method="ranked"), 6)
+    except StatisticsError:
+        return None
+
+
+def _crypto_symbol(symbol):
+    return symbol.endswith(("USDT", "BUSD", "USDC")) or symbol.startswith("CRYPTO:")
+
+
+def _summarize_pool(rows, as_of, *, tw_stock):
+    """Accept only dated fills. Missing excursions and empty bins stay unknown."""
+    from collections import Counter
+    from statistics import fmean
+
+    from core.position_advice import finite, iso_day, observation_key, settled_tw_sample
+
+    counts = Counter(observation_key(r) for r in rows)
+    labels = ("<50", "50–<60", "60–<75", "≥75")
+    bins = {label: [] for label in labels}
+    settled = []
+    pending = untouched = excluded = 0
+    for row in rows:
+        key = observation_key(row)
+        day = iso_day(key[1])
+        if not key[0] or not day or day > as_of or counts[key] != 1:
+            excluded += 1
+            continue
+        if row.get("settled") is False:
+            pending += 1
+            continue
+        if row.get("settled") is not True:
+            excluded += 1
+            continue
+        if row.get("outcome") == "ZONE_NOT_TOUCHED":
+            untouched += 1
+            continue
+        score = row.get("confidence")
+        if tw_stock:
+            if settled_tw_sample(row, as_of) is None:
+                excluded += 1
+                continue
+        elif (not finite(score) or not 0 <= score <= 100
+              or not finite(row.get("t5_return_pct")) or not finite(row.get("t5_net_return_pct"))
+              or not str(row.get("exit_date", "")).startswith("4h+")
+              or not iso_day(str(row.get("settled_at", ""))[:10])
+              or row["settled_at"][:10] > as_of.isoformat()):
+            excluded += 1
+            continue
+        label = labels[sum(score >= edge for edge in (50, 60, 75))]
+        bins[label].append(row)
+        settled.append(row)
+
+    def average(bucket, key):
+        values = [r[key] for r in bucket if finite(r.get(key))]
+        return round(fmean(values), 3) if values else None
+
+    def positive_pct(bucket, key):
+        return round(fmean(r[key] > 0 for r in bucket) * 100, 1) if bucket else None
+
+    stats = []
+    for label, bucket in bins.items():
+        stats.append({
+            "label": label, "sample_size": len(bucket),
+            "avg_return_pct": average(bucket, "t5_return_pct"),
+            "avg_net_return_pct": average(bucket, "t5_net_return_pct"),
+            "avg_alpha_pct": average(bucket, "t5_alpha_pct"),
+            "avg_mfe_pct": average(bucket, "mfe_pct"), "avg_mae_pct": average(bucket, "mae_pct"),
+            "win_rate_pct": positive_pct(bucket, "t5_return_pct"),
+            "net_win_rate_pct": positive_pct(bucket, "t5_net_return_pct"),
+            "tp_hits": sum(r.get("outcome") == "TP_HIT" for r in bucket),
+            "sl_hits": sum(r.get("outcome") == "SL_HIT" for r in bucket),
+        })
+    return {
+        "total_samples": len(rows), "matured_count": len(settled), "excluded_count": excluded,
+        "pending_count": pending, "not_touched_count": untouched,
+        "zone_touch_count": sum(r.get("entry_mode") == "zone_touch" for r in settled),
+        "next_open_count": sum(r.get("entry_mode") == "next_bar_open" for r in settled),
+        "spearman_rank_ic": calc_spearman_rank_ic(
+            [r["confidence"] for r in settled], [r["t5_net_return_pct"] for r in settled]),
+        # Overlapping observations are not an independent daily P&L series.
+        "dsr_info": None, "bucket_stats": stats,
+    }, settled
+
+
+def _recorded_factors(evidence, day):
+    """Capture only full, contemporaneous pillar scores at prediction time."""
+    from core.position_advice import finite
+
+    if (not isinstance(evidence, dict) or evidence.get("as_of") != day
+            or evidence.get("kind") != "DESCRIPTIVE_INDEX" or evidence.get("observed_weight") != 1
+            or evidence.get("chip_coverage_pct") != 100):
+        return None
+    scores = evidence.get("scores")
+    names = ("sector", "chips", "revenue", "fundamental", "technicals")
+    if not isinstance(scores, dict) or not all(
+            finite(scores.get(k)) and 0 <= scores[k] <= 100 for k in names):
+        return None
+    return {
+        "institutional_chip": scores["chips"], "sector_industry": scores["sector"],
+        "smc_structure": scores["technicals"],
+        "revenue_valuation": (scores["revenue"] + scores["fundamental"]) / 2,
+    }
 
 
 class EmpiricalTracker:
@@ -76,33 +168,25 @@ class EmpiricalTracker:
         self.records = self._load_ledger()
 
     def _load_ledger(self) -> List[Dict[str, Any]]:
-        if not os.path.exists(self.ledger_path):
-            return []
+        from core.position_advice import iso_day, symbol_token
+
         try:
-            with open(self.ledger_path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception as e:
-            # 2026-09-29 修復(debug-deep8): 損毀不得無聲歸零整本預測帳本 — 隔離壞檔
-            #   為 .corrupt 留證, 並印出警告(舊碼 return [] 讓歷史預測全消失、id 從1重編)。
-            try:
-                os.replace(self.ledger_path, self.ledger_path + ".corrupt")
-                print(f"[警告] 預測帳本 {self.ledger_path} 損毀({e}), 已隔離為 .corrupt")
-            except OSError:
-                print(f"[警告] 預測帳本損毀且無法隔離: {e}")
+            with open(self.ledger_path, "r", encoding="utf-8") as stream:
+                rows = json.load(stream)
+        except FileNotFoundError:
             return []
+        # A corrupt ledger must not become an empty one or be moved by a read.
+        if not isinstance(rows, list) or any(
+            not isinstance(row, dict) or not symbol_token(row) or not iso_day(row.get("date"))
+            for row in rows
+        ):
+            raise ValueError("PREDICTION_LEDGER_INVALID")
+        return rows
 
     def _save_ledger(self):
-        try:
-            # 2026-09-29 修復(debug-deep8): 原子寫 — 裸 open('w') 在 dump 途中被殺
-            #  (cron 1800s timeout/斷電)會落下半截 JSON, 下次 load 整本帳本無聲歸零。
-            # 2026-10-13 修復(方案B): 暫存檔名加入 PID 與 ThreadID，杜絕 Windows 跨進程 PermissionError [WinError 32] 競態。
-            import threading
-            tmp = f"{self.ledger_path}.{os.getpid()}.{threading.get_ident()}.tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self.records, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, self.ledger_path)
-        except Exception as e:
-            print(f"[警告] 預測帳本寫入失敗: {e}")
+        from core.card_publication import export_json
+
+        export_json(self.ledger_path, self.records)
 
     def deduplicate_pending(self) -> Dict[str, Any]:
         """
@@ -140,7 +224,8 @@ class EmpiricalTracker:
                           entry_range: Optional[tuple] = None,
                           stop_loss: Optional[float] = None,
                           take_profit: Optional[float] = None,
-                          rr_ratio: Optional[float] = None, *, observation_date: Optional[str] = None) -> Dict[str, Any]:
+                          rr_ratio: Optional[float] = None, *, observation_date: Optional[str] = None,
+                          evidence: Optional[dict] = None) -> Dict[str, Any]:
         from core.market_time import market_now
         now = market_now()
         timestamp_str = now.strftime("%Y-%m-%d %H:%M:%S")
@@ -148,6 +233,7 @@ class EmpiricalTracker:
         if observed > now.date():
             raise ValueError("Future prediction date")
         date_str = observed.isoformat()
+        factors = _recorded_factors(evidence, date_str)
 
         clean_penalties = [p[0] if isinstance(p, (list, tuple)) else str(p) for p in penalties]
 
@@ -171,6 +257,7 @@ class EmpiricalTracker:
                     "take_profit": round(take_profit, 2) if take_profit else None,
                     "rr_ratio":    round(rr_ratio, 2) if rr_ratio else None,
                     "updated_at":  timestamp_str,
+                    "factor_scores": factors,
                 })
                 self._save_ledger()
                 return existing
@@ -178,6 +265,7 @@ class EmpiricalTracker:
         entry = {
             "id": len(self.records) + 1,
             "timestamp": timestamp_str,
+            "factor_scores": factors,
             "date": date_str,
             "symbol": symbol,
             "price": round(price, 2),
@@ -611,214 +699,29 @@ class EmpiricalTracker:
         }
 
     def audit_predictions(self) -> Dict[str, Any]:
-        """完整審計歷史決策卡：自動結算成熟樣本、精算分箱單調性與 Spearman Rank IC"""
-        self.auto_settle_ledger(persist=True)
+        """Review the current ledger without market requests or implicit writes."""
+        from core.decision_policy import last_closed_session
+        from core.position_advice import calibration_audit, observation_key, symbol_token
 
-        total_raw = len(self.records)
-        if total_raw == 0:
+        if not self.records:
             return {"status": "empty", "message": "尚無歷史預測記錄"}
-
-        dedup_map = {}
-        for r in self.records:
-            k = (r.get("symbol", "").strip(), r.get("date", "").strip())
-            dedup_map[k] = r
-        records = list(dedup_map.values())
-
-        pools = {"tw_stock": [], "crypto_futures": []}
-        for r in records:
-            sym_raw = r.get("symbol", "").split(" ")[0].upper()
-            if sym_raw.endswith("USDT") or sym_raw.endswith("BUSD") or sym_raw.endswith("USDC") or sym_raw.startswith("CRYPTO:"):
-                pools["crypto_futures"].append(r)
-            else:
-                pools["tw_stock"].append(r)
-
-        pool_results = {}
-        all_inspected = []
-
-        for p_name, pool_records in pools.items():
-            buckets = {
-                "B1_under_50": {"label": "< 50分 (重度背離/空方)", "count": 0, "returns": [], "net_returns": [], "alphas": [], "mfes": [], "maes": [], "tp_hits": 0, "sl_hits": 0},
-                "B2_50_to_60": {"label": "50~60分 (觀望防守)", "count": 0, "returns": [], "net_returns": [], "alphas": [], "mfes": [], "maes": [], "tp_hits": 0, "sl_hits": 0},
-                "B3_60_to_75": {"label": "60~75分 (逢低防禦)", "count": 0, "returns": [], "net_returns": [], "alphas": [], "mfes": [], "maes": [], "tp_hits": 0, "sl_hits": 0},
-                "B4_over_75":  {"label": ">= 75分 (強勢共振)", "count": 0, "returns": [], "net_returns": [], "alphas": [], "mfes": [], "maes": [], "tp_hits": 0, "sl_hits": 0},
-            }
-            matured_count = 0
-            pending_count = 0
-            zone_touch_count = 0
-            signal_day_count = 0
-            not_touched_count = 0
-            conf_series = []
-            ret_series = []
-
-            _live_cache = {}
-            def _live_price(sym_raw):
-                """抓最新收盤價(每符號快取一次)。失敗回 None"""
-                if sym_raw in _live_cache:
-                    return _live_cache[sym_raw]
-                try:
-                    if p_name == "tw_stock":
-                        import tw_technical as _t
-                        clean = sym_raw.upper().replace(".TWO", "").replace(".TW", "").strip()
-                        boards = [".TWO", ".TW"] if (clean.isdigit() and int(clean) >= 6000 and clean != "8046") else [".TW", ".TWO"]
-                        for b in boards:
-                            try:
-                                _d, _o, _h, _l, c, _v = _t.fetch_ohlcv(clean + b)
-                                if c and c[-1] is not None:
-                                    _live_cache[sym_raw] = float(c[-1])
-                                    return _live_cache[sym_raw]
-                            except Exception:
-                                continue
-                    else:
-                        import crypto_futures as _cf
-                        _o, _h, _l, c, _v = _cf.get_ohlcv(sym_raw, "4h", "2mo", prefer_binance=True)
-                        if c and c[-1] is not None:
-                            _live_cache[sym_raw] = float(c[-1])
-                            return _live_cache[sym_raw]
-                except Exception:
-                    pass
-                _live_cache[sym_raw] = None
-                return None
-
-            for rec in pool_records:
-                rec_copy = dict(rec)
-                # [即時]2026-09-17 修正: sym_raw 須逐筆取自該記錄 (原先誤用分池迴圈末筆=2330, 導致全部現價抓到台積電)
-                sym_raw = rec.get("symbol", "").split(" ")[0].upper()
-                conf = float(rec_copy.get("confidence", 50.0))
-                is_settled = rec_copy.get("settled", False)
-
-                if is_settled and rec_copy.get("t5_return_pct") is not None:
-                    matured_count += 1
-                    t5_ret = float(rec_copy["t5_return_pct"])
-                    # 舊紀錄未落 cost_pct 時以 SSOT 標的別成本回填(取代硬編 0.585)。
-                    cost_pct = float(rec_copy.get("cost_pct", tw_round_trip_cost_pct(sym_raw) if p_name == "tw_stock" else 0.08))
-                    t5_net_ret = float(rec_copy.get("t5_net_return_pct", round(t5_ret - cost_pct, 2)))
-                    t5_alpha = rec_copy.get("t5_alpha_pct")
-                    mfe = float(rec_copy.get("mfe_pct", 0.0))
-                    mae = float(rec_copy.get("mae_pct", 0.0))
-                    outcome = rec_copy.get("outcome", "T5_SETTLED")
-                    # [即時]2026-09-17 進場模式分類: zone_touch=等回踩進區間 /
-                    # next_bar_open=訊號日次根開盤 (2026-09-30 debug-deep11 取代舊的 signal_day 前視基準)
-                    if rec_copy.get("entry_mode") == "zone_touch":
-                        zone_touch_count += 1
-                    elif rec_copy.get("entry_mode") in ("next_bar_open", "signal_day"):
-                        signal_day_count += 1
-
-                    conf_series.append(conf)
-                    ret_series.append(t5_ret)
-
-                    if conf < 50.0: b_key = "B1_under_50"
-                    elif conf < 60.0: b_key = "B2_50_to_60"
-                    elif conf < 75.0: b_key = "B3_60_to_75"
-                    else: b_key = "B4_over_75"
-
-                    buckets[b_key]["count"] += 1
-                    buckets[b_key]["returns"].append(t5_ret)
-                    buckets[b_key]["net_returns"].append(t5_net_ret)
-                    if t5_alpha is not None:
-                        buckets[b_key]["alphas"].append(float(t5_alpha))
-                    buckets[b_key]["mfes"].append(mfe)
-                    buckets[b_key]["maes"].append(mae)
-                    if outcome == "TP_HIT": buckets[b_key]["tp_hits"] += 1
-                    elif outcome == "SL_HIT": buckets[b_key]["sl_hits"] += 1
-
-                    rec_copy["status_label"] = f"已結算 (T+5: {rec_copy.get('exit_date')} 價位 {rec_copy.get('exit_price', 0):.2f})"
-                    # 已結算: 現價 = 實際出場價 (取代錄入時價格, 避免「現價=評估價 +0.00%」誤導)
-                    rec_copy["current_price"] = rec_copy.get("exit_price") or rec_copy.get("price")
-                elif is_settled and rec_copy.get("outcome") == "ZONE_NOT_TOUCHED":
-                    # [即時]2026-09-17 區間計劃衡量: 5 根內從未回踩進場區間 → 未成交, 不計入績效
-                    not_touched_count += 1
-                    rec_copy["status_label"] = "已結算 (未觸及進場區間, 未成交)"
-                    rec_copy["current_price"] = rec_copy.get("price")
-                    rec_copy["is_matured"] = False
-                else:
-                    pending_count += 1
-                    rec_copy["status_label"] = "觀察中 (歷經中，未滿T+5)"
-                    # 未結算: 抓最新收盤價作現價, 並算即時浮動報酬 (取代固定 +0.00%)
-                    _lp = _live_price(sym_raw)
-                    if _lp is not None:
-                        rec_copy["current_price"] = round(_lp, 4)
-                        _ref = float(rec_copy.get("price") or 0.0)
-                        if _ref > 0:
-                            rec_copy["interim_ret_pct"] = round((_lp / _ref - 1.0) * 100.0, 2)
-
-                # 供 main.py / 外部消費者直接判斷結算狀態，避免各自重複解析 status_label
-                rec_copy["is_matured"] = bool(is_settled and rec_copy.get("t5_return_pct") is not None)
-                all_inspected.append(rec_copy)
-
-            bucket_stats = []
-            for k, b in buckets.items():
-                cnt = b["count"]
-                rets = b["returns"]
-                net_rets = b["net_returns"]
-                mfes = b["mfes"]
-                maes = b["maes"]
-                avg_ret = round(sum(rets) / cnt, 2) if cnt > 0 else 0.0
-                avg_net_ret = round(sum(net_rets) / cnt, 2) if cnt > 0 else 0.0
-                avg_alpha = round(sum(b["alphas"]) / len(b["alphas"]), 2) if b["alphas"] else 0.0
-                avg_mfe = round(sum(mfes) / cnt, 2) if cnt > 0 else 0.0
-                avg_mae = round(sum(maes) / cnt, 2) if cnt > 0 else 0.0
-                win_rate = round(len([r for r in rets if r > 0.0]) / cnt * 100.0, 1) if cnt > 0 else 0.0
-                win_rate_net = round(len([r for r in net_rets if r > 0.0]) / cnt * 100.0, 1) if cnt > 0 else 0.0
-                bucket_stats.append({
-                    "bucket": k,
-                    "label": b["label"],
-                    "sample_size": cnt,
-                    "avg_return_pct": avg_ret,
-                    "avg_net_return_pct": avg_net_ret,
-                    "avg_alpha_pct": avg_alpha,
-                    "avg_mfe_pct": avg_mfe,
-                    "avg_mae_pct": avg_mae,
-                    "win_rate_pct": win_rate,
-                    "net_win_rate_pct": win_rate_net,
-                    "tp_hits": b["tp_hits"],
-                    "sl_hits": b["sl_hits"]
-                })
-
-            spearman_ic = calc_spearman_rank_ic(conf_series, ret_series) if len(conf_series) >= 5 else 0.0
-
-            # 2026-10-13 P0 閉環: 計算 Marcos López de Prado DSR (Deflated Sharpe Ratio) 檢定
-            dsr_info = None
-            if len(ret_series) >= 5:
-                try:
-                    from core.deflated_sharpe import DEFAULT_TRIAL_VARIANCE, analyze_returns_dsr
-                    # 將百分比收益轉為小數收益
-                    decimal_rets = [r / 100.0 for r in ret_series]
-                    # 2026-10-20: 試驗夏普變異數必須顯式給定 (年化口徑)。此處沿用全庫
-                    #   唯一的預設常數，不再讓本模組自己決定 0.5/1.0。
-                    dsr_res = analyze_returns_dsr(
-                        decimal_rets,
-                        n_trials=max(1, len(bucket_stats) * 5),
-                        var_trials=DEFAULT_TRIAL_VARIANCE,
-                    )
-                    dsr_info = {
-                        "sharpe_ratio": dsr_res.get("annualized_sharpe_ratio", dsr_res.get("sharpe_ratio", 0.0)),
-                        "deflated_sharpe_ratio": dsr_res.get("deflated_sharpe_ratio", 0.0),
-                        "is_significant": dsr_res.get("is_significant", False),
-                        "n_trials": dsr_res.get("n_trials", 1),
-                        "skewness": dsr_res.get("skewness", 0.0),
-                        "kurtosis": dsr_res.get("kurtosis", 0.0),
-                        "verdict": dsr_res.get("verdict", "")
-                    }
-                except Exception as _e:
-                    logger.debug(f"[audit_predictions] DSR 檢定計算降級: {_e}")
-
-            pool_results[p_name] = {
-                "total_samples": len(pool_records),
-                "matured_count": matured_count,
-                "pending_count": pending_count,
-                "not_touched_count": not_touched_count,
-                "zone_touch_count": zone_touch_count,
-                "signal_day_count": signal_day_count,
-                "spearman_rank_ic": spearman_ic,
-                "dsr_info": dsr_info,
-                "bucket_stats": bucket_stats
-            }
-
+        session = last_closed_session()
+        cutoff = datetime.date.fromisoformat(session)
+        pools = {}
+        recent = []
+        for name in ("tw_stock", "crypto_futures"):
+            tw = name == "tw_stock"
+            rows = [r for r in self.records if _crypto_symbol(symbol_token(r)) != tw]
+            pools[name], settled = _summarize_pool(rows, cutoff, tw_stock=tw)
+            if tw:
+                pools[name]["calibration"] = calibration_audit(rows, session)
+            recent.extend(settled)
         return {
-            "total_raw_records": total_raw,
-            "dedup_total": len(records),
-            "pools": pool_results,
-            "recent_predictions": all_inspected[-8:]
+            "status": "ok", "as_of": session,
+            "total_raw_records": len(self.records),
+            "dedup_total": len({observation_key(r) for r in self.records}),
+            "pools": pools,
+            "recent_predictions": sorted(recent, key=lambda r: (r["date"], symbol_token(r)))[-8:],
         }
 
     @classmethod
@@ -921,123 +824,57 @@ class EmpiricalTracker:
         }
 
     def calculate_rolling_rank_ic_and_factor_weights(
-        self,
-        lookback: int = 50,
-        output_path: Optional[str] = None
+        self, lookback: int = 50, output_path: Optional[str] = None
     ) -> Dict[str, Any]:
-        """
-        計算歷史預測帳本之滾動 Spearman Rank IC (Information Coefficient)，
-        並依據實證 IC 表現進行貝葉斯因子權重收縮 (Empirical Factor Shrinkage)，
-        將動態因子權重持久化寫入 data/dynamic_factor_weights.json。
-        """
-        settled_records = [
-            r for r in self.records 
-            if r.get("settled") and r.get("t5_return_pct") is not None
-        ]
-        
-        target_path = output_path or os.path.join(DATA_DIR, "dynamic_factor_weights.json")
-        default_weights = {
-            "institutional_chip": 0.30,
-            "sector_industry": 0.25,
-            "smc_structure": 0.25,
-            "revenue_valuation": 0.20
+        """Measure settled ex-ante scores. Text penalties cannot reconstruct factors."""
+        from core.card_publication import export_json
+        from core.decision_policy import last_closed_session
+        from core.market_time import market_now
+        from core.position_advice import finite, observation_key
+
+        if type(lookback) is not int or lookback < 1:
+            raise ValueError("Invalid lookback")
+        session = last_closed_session()
+        _, settled = _summarize_pool(self.records, datetime.date.fromisoformat(session), tw_stock=True)
+        baseline = {
+            "institutional_chip": 0.30, "sector_industry": 0.25,
+            "smc_structure": 0.25, "revenue_valuation": 0.20,
         }
-
-        if len(settled_records) < 5:
-            res = {
-                "status": "insufficient_data",
-                "sample_count": len(settled_records),
-                "rank_ic": {"overall_confidence": 0.0},
-                "factor_weights": default_weights,
-                "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            }
-            res["weights_persisted"] = True
-            try:
-                with open(target_path, "w", encoding="utf-8") as f:
-                    json.dump(res, f, ensure_ascii=False, indent=2)
-            except Exception as e:
-                # 2026-10-18 (靜默失敗可觀測化): 寫檔失敗舊碼直接吞掉 → 呼叫端以為
-                #   權重已落盤，下一輪仍讀到舊檔。改為明確標記未落盤與原因。
-                res["weights_persisted"] = False
-                res["persist_error"] = f"{type(e).__name__}: {e}"
-                logger.warning(
-                    "dynamic_factor_weights PERSIST_FAILED path=%s error=%s: %s",
-                    target_path, type(e).__name__, e
-                )
-            return res
-
-        recent = settled_records[-lookback:]
-        actual_returns = [float(r["t5_return_pct"]) for r in recent]
-        conf_scores = [float(r.get("confidence", 50.0)) for r in recent]
-        base_scores = [float(r.get("base_score", 50.0)) for r in recent]
-        
-        # 因子代理序列 (Proxy factor series)
-        # 1. 法人籌碼 (Institutional): base_score 減去外資/主力扣分項
-        inst_scores = []
-        for r in recent:
-            b = float(r.get("base_score", 50.0))
-            pen = sum(5.0 for p in r.get("penalties", []) if any(k in str(p) for k in ["法人", "外資", "主力"]))
-            inst_scores.append(b - pen)
-
-        # 2. SMC結構 (Structure): 依據 rr_ratio 與 entry_range 緊密程度
-        smc_scores = []
-        for r in recent:
-            rr = float(r.get("rr_ratio") or 2.0)
-            smc_scores.append(rr * 20.0)
-
-        # 3. 營收估值 (Valuation): 依據本益比/營收扣分
-        val_scores = []
-        for r in recent:
-            pen = sum(5.0 for p in r.get("penalties", []) if any(k in str(p) for k in ["營收", "估值", "虧損", "衰退"]))
-            val_scores.append(70.0 - pen)
-
-        # 4. 產業動能 (Sector Momentum): 綜合信心與基底分之超額分量
-        sector_scores = [c - b + 50.0 for c, b in zip(conf_scores, base_scores)]
-
-        ic_overall = calc_spearman_rank_ic(conf_scores, actual_returns)
-        ic_inst = calc_spearman_rank_ic(inst_scores, actual_returns)
-        ic_smc = calc_spearman_rank_ic(smc_scores, actual_returns)
-        ic_val = calc_spearman_rank_ic(val_scores, actual_returns)
-        ic_sector = calc_spearman_rank_ic(sector_scores, actual_returns)
-
-        # 權重收縮：基準權重 60% + 實證正 IC 導向調整 40% (負 IC 收縮至底線 0.05)
-        raw_weights = {
-            "institutional_chip": max(0.05, default_weights["institutional_chip"] * (1.0 + ic_inst)),
-            "sector_industry": max(0.05, default_weights["sector_industry"] * (1.0 + ic_sector)),
-            "smc_structure": max(0.05, default_weights["smc_structure"] * (1.0 + ic_smc)),
-            "revenue_valuation": max(0.05, default_weights["revenue_valuation"] * (1.0 + ic_val))
+        eligible = []
+        for row in settled:
+            scores = row.get("factor_scores")
+            if isinstance(scores, dict) and all(
+                    finite(scores.get(k)) and 0 <= scores[k] <= 100 for k in baseline):
+                eligible.append(row)
+        eligible.sort(key=lambda r: (r["exit_date"], observation_key(r)))
+        recent = eligible[-lookback:]
+        returns = [r["t5_net_return_pct"] for r in recent]
+        rank_ic = {
+            name: calc_spearman_rank_ic([r["factor_scores"][name] for r in recent], returns)
+            for name in baseline
         }
-        tot_w = sum(raw_weights.values()) or 1.0
-        final_weights = {k: round(v / tot_w, 3) for k, v in raw_weights.items()}
-
+        varied = all(value is not None for value in rank_ic.values())
+        # Do not let a single day's large cross-section masquerade as history.
+        ready = varied and len(recent) >= 30 and len({r["date"] for r in recent}) >= 10
+        weights = {}
+        if ready:
+            tilted = {k: max(0.05, weight * (1 + rank_ic[k])) for k, weight in baseline.items()}
+            total = sum(tilted.values())
+            weights = {k: value / total for k, value in tilted.items()}
         result = {
-            "status": "success",
-            "sample_count": len(recent),
-            "lookback_window": lookback,
+            "status": "success" if ready else "insufficient_data",
+            "sample_count": len(recent), "lookback_window": lookback,
             "rank_ic": {
-                "overall_confidence": ic_overall,
-                "institutional_chip": ic_inst,
-                "sector_industry": ic_sector,
-                "smc_structure": ic_smc,
-                "revenue_valuation": ic_val
+                **rank_ic,
+                "overall_confidence": calc_spearman_rank_ic([r["confidence"] for r in recent], returns),
             },
-            "factor_weights": final_weights,
-            "baseline_weights": default_weights,
-            "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            "basis": "recorded_pillars_v1", "as_of": session, "factor_weights": weights,
+            "baseline_weights": baseline, "updated_at": market_now().isoformat(timespec="seconds"),
+            "weights_persisted": True,
         }
-
-        result["weights_persisted"] = True
         try:
-            with open(target_path, "w", encoding="utf-8") as f:
-                json.dump(result, f, ensure_ascii=False, indent=2)
-        except Exception as e:
-            # 2026-10-18 (靜默失敗可觀測化): 同 insufficient_data 分支，留下落盤狀態。
-            result["weights_persisted"] = False
-            result["persist_error"] = f"{type(e).__name__}: {e}"
-            logger.warning(
-                "dynamic_factor_weights PERSIST_FAILED path=%s error=%s: %s",
-                target_path, type(e).__name__, e
-            )
-
+            export_json(output_path or os.path.join(DATA_DIR, "dynamic_factor_weights.json"), result)
+        except OSError as exc:
+            result.update(weights_persisted=False, persist_error=str(exc))
+            logger.warning("dynamic_factor_weights PERSIST_FAILED %s", exc)
         return result
-
