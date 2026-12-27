@@ -920,7 +920,10 @@
       font-size: 10px;
       flex-wrap: wrap;
     }
+    #chartAsOf { color: #a5b7cb; font-size: 10px; font-weight: 400 }
     .chart-stock-summary {
+      flex-wrap: wrap;
+      align-items: center;
       font-weight: 700;
       font-size: 11.5px;
       color: #fff;
@@ -1241,6 +1244,7 @@
     .btn-action:hover { background: #ffc433; }
     .btn-buy { background: var(--tw-bull-red); color: #fff; }
     .btn-buy:hover { background: #ff5247; }
+    #panelEmsView .btn-action:disabled { cursor: not-allowed; color: #a5b3c8; background: #1d293b; border-color: #34465c }
     .btn-sell { background: var(--tw-bear-green); color: #000; }
     .btn-sell:hover { background: #33eb91; }
 
@@ -1782,9 +1786,10 @@
       <div class="tile-content">
         <div class="chart-sub-toolbar">
           <div class="chart-stock-summary">
+            <span id="chartAsOf"></span>
             <span id="chartQuotePrice" style="color:var(--text-muted);">--</span>
             <span id="chartQuoteChange" style="color:var(--text-muted);">--</span>
-            <span style="color:var(--text-muted);font-weight:normal;">VOL: <span id="chartQuoteVol" style="color:#fff;">--</span> 張</span>
+            <span id="chartVolumeLabel" style="color:var(--text-muted);font-weight:normal;">VOL: <span id="chartQuoteVol" style="color:#fff;">--</span> <span data-ticket-en="lots">張</span></span>
           </div>
           <!-- Technical Indicators Overlay Buttons -->
           <div style="display:flex; gap:3px; align-items:center;">
@@ -3251,7 +3256,7 @@
               </div>
               <div class="form-row">
                 <span class="form-label" data-ticket-en="Symbol">股票代碼:</span>
-                <input type="text" id="orderCode" aria-label="股票代碼" onchange="loadAllTiles(this.value)" class="form-input" value="2330" style="width:120px;">
+                <input type="text" id="orderCode" aria-label="股票代碼" onchange="applyTicketSymbol(this.value)" class="form-input" value="2330" style="width:120px;">
               </div>
               <div class="form-row">
                 <span class="form-label" data-ticket-en="Type">委託種類:</span>
@@ -3309,8 +3314,8 @@
                 </div>
               </div>
               <div style="margin-top:6px; display:flex; gap:8px;">
-                <button class="btn-action btn-buy" onclick="submitTerminalOrder('BUY')" data-ticket-en="Paper buy">送出買單 (BUY)</button>
-                <button class="btn-action btn-sell" onclick="submitTerminalOrder('SELL')" data-ticket-en="Paper sell">送出賣單 (SELL)</button>
+                <button class="btn-action btn-buy" disabled onclick="submitTerminalOrder('BUY')" data-ticket-en="Paper buy">送出買單 (BUY)</button>
+                <button class="btn-action btn-sell" disabled onclick="submitTerminalOrder('SELL')" data-ticket-en="Paper sell">送出賣單 (SELL)</button>
               </div>
             </div>
 
@@ -4620,7 +4625,7 @@
       const urlParams = new URLSearchParams(window.location.search);
       const tileParam = urlParams.get("popout") || urlParams.get("tile");
       const popoutTileId = /^tile[1-4]$/.test(tileParam) ? tileParam : null;
-      const initSymbol = urlParams.get("symbol") || "2330";
+      const initSymbol = urlParams.get("symbol") ?? "2330";
       const initChannel = urlParams.get("channel") || "GREEN";
       const ticket = urlParams.get("view") === "ems";
       if (ticket) {
@@ -4728,8 +4733,24 @@
           const isUp = c.close >= c.open;
           const col = isUp ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
           const chg = (c.close - c.open).toFixed(2);
-          const chgPct = ((c.close / Math.max(0.01, c.open) - 1) * 100).toFixed(2);
-          hud.innerHTML = `${deskText`[${c.time || ''}] 開:`}<b style="color:#fff;">${c.open.toFixed(1)}</b> ${deskText("高:")}<b style="color:var(--tw-bull-red);">${c.high.toFixed(1)}</b> ${deskText("低:")}<b style="color:var(--tw-bear-green);">${c.low.toFixed(1)}</b> ${deskText("收:")}<b style="color:${col};">${c.close.toFixed(1)}</b> ${deskText`(${isUp ? '+' : ''}${chg}) 量:`}<b style="color:var(--cyan-terminal);">${Number(c.volume || 0).toLocaleString()}</b>`;
+          hud.replaceChildren("[" + c.time + "] ");
+          function field(label, value, color = "#fff") {
+            const el = document.createElement("b");
+            el.style.color = color;
+            el.textContent = value;
+            hud.append(label + " ", el, " ");
+          }
+          field(ticketText("開", "O"), c.open.toFixed(2));
+          field(ticketText("高", "H"), c.high.toFixed(2), "var(--tw-bull-red)");
+          field(ticketText("低", "L"), c.low.toFixed(2), "var(--tw-bear-green)");
+          field(ticketText("收", "C"), c.close.toFixed(2) + (currentChartData.price_unit === "points" ? ticketText(" 點", " pts") : ""), col);
+          hud.append("(" + (isUp ? "+" : "") + chg + ") ");
+          if (currentChartData.volume_unit === "shares" && Number.isFinite(c.volume)) {
+            field(ticketText("股數", "Shares"), c.volume.toLocaleString(), "var(--cyan-terminal)");
+          }
+          if (activeTaOverlays.has("RSI") && chartRsi.has(c.time)) {
+            field("RSI 14", chartRsi.get(c.time).toFixed(1), "#c084fc");
+          }
           const point = selectedAnchor?.series?.find(pt => pt.time === c.time);
           if (point) hud.append(" · AVWAP " + point.vwap.toFixed(2));
         }
@@ -5293,15 +5314,6 @@
       const sym = sanitizeSymbol(symbol);
       currentSymbol = sym;
       resetTiles();
-
-      // FDC3 2.0 跨視窗上下文廣播 (通知副螢幕與衛星視窗同步切換標的)
-      if (window.fdc3Broker && typeof window.fdc3Broker.broadcastInstrument === "function") {
-        try {
-          window.fdc3Broker.broadcastInstrument(sym);
-        } catch (e) {
-          console.warn("[FDC3] broadcastInstrument error:", e);
-        }
-      }
 
       if (!second || second === "GP") {
         loadAllTiles(sym);
@@ -6609,8 +6621,8 @@
     }
 
     async function calcTrailingStopLadder() {
-      const code = (document.getElementById("orderCode").value || currentSymbol || "").trim();
-      const price = parseFloat(document.getElementById("orderPrice").value) || currentPrice;
+      const code = ticketSymbol(document.getElementById("orderCode").value);
+      const price = parseFloat(document.getElementById("orderPrice").value);
       const box = document.getElementById("trailStopResults");
       if (!code || !Number.isFinite(price) || price <= 0) {
         if (box) box.textContent = deskText("資料不可用: 缺少標的代碼或有效價格，不以預設 1000 元計算停損階梯。");
@@ -6818,13 +6830,17 @@
     // 也不對每個端點各發一次必定 404 的請求 (主控台保持乾淨)。
     let symbolLoadSeq = 0;
     let checkingIdentity = false;
-    function setTileUnknownOverlay(sym) {
+    function setTileUnknownOverlay(sym, unavailable = false) {
       document.querySelectorAll(".tile").forEach((tile) => {
         let el = tile.querySelector(".symbol-unknown-overlay");
         if (!el) {
           el = document.createElement("div");
           el.className = "symbol-unknown-overlay";
           tile.appendChild(el);
+        }
+        if (unavailable) {
+          el.textContent = ticketText("無法核對證券主檔，請稍後重試。", "Could not check the instrument register. Try again.");
+          return;
         }
         el.innerHTML = `<div><div style="color:var(--amber-terminal);font-weight:700;margin-bottom:6px;">${deskText("[DATA_UNAVAILABLE] 未知標的")}</div>`
           + `<div>${deskText`${escapeHtml(sym)} 不在證券主檔內 (SYMBOL_NOT_IDENTIFIED)`}</div>`
@@ -6916,7 +6932,7 @@
         "desClose", "desMcapTwd", "desAnnualEps", "desRevenueSources", "des52wLow", "des52wPos", "des52wHigh",
         "desPeVal", "desPbVal", "desDivYield", "desRoeVal", "desWhaleRatio",
         "desTotalShareholders", "desBusinessSummary"],
-      chart: ["chartQuotePrice", "chartQuoteChange", "chartQuoteVol"],
+      chart: ["chartAsOf", "chartQuotePrice", "chartQuoteChange", "chartQuoteVol"],
       map: ["breadthAdrVal", "breadthRegimeTag", "breadthRiskMul", "totalAdvCount", "totalDecCount", "twseAdvRatio",
             "tpexAdvRatio", "limitUpCount", "limitDownCount", "tsmcChgVal", "tsmcCamoTag", "tsmcCamoStatusText", "breadthNarrativeBanner", "sectorScope"],
       whales: ["whalesVerdictBanner", "whalesSignalPills", "whalesInstitutionalNet", "whalesCoverage",
@@ -7098,13 +7114,49 @@
       }
     }
 
+    function ticketSymbol(value) {
+      const code = String(value ?? "").trim().toUpperCase().replace(/\.(TW|TWO)$/, "");
+      return /^\d{4,6}[A-Z]?$/.test(code) ? code : "";
+    }
+
+    function resetTicketQuote(index) {
+      currentQuote = { price: null, prev_close: null, index };
+      document.getElementById("orderPrice").value = "";
+      document.getElementById("orderPrevClose").textContent = "--";
+      document.getElementById("orderSource").textContent = index
+        ? ticketText("指數以點數計價，僅供研究。", "Index in points · research only")
+        : ticketText("等候標的報價", "Waiting for quote");
+      document.getElementById("orderBand").hidden = true;
+      document.getElementById("orderStatusBox").style.display = "none";
+      updateOrderValue();
+    }
+
+    function applyTicketSymbol(value) {
+      const sym = ticketSymbol(value);
+      if (sym) {
+        loadAllTiles(sym);
+        return;
+      }
+      resetTicketQuote(false);
+      document.getElementById("orderSource").textContent = ticketText("請輸入有效的台股代碼", "Enter a Taiwan equity symbol");
+    }
+
     // Load All Tiles Data for a Symbol
     async function loadAllTiles(symbol) {
       commandEpoch++;
       const guided = document.body.classList.contains("guided-paper");
-      const sym = guided ? String(symbol).trim().toUpperCase().replace(/\.(TW|TWO)$/, "") : sanitizeSymbol(symbol);
-      currentSymbol = sym;
+      const token = String(symbol ?? "").trim().toUpperCase().replace(/\.(TW|TWO)$/, "");
+      const sym = guided ? ticketSymbol(symbol) : token;
       const seq = ++symbolLoadSeq;
+      if (!sym || !/^(?:[0-9]{2}[A-Z0-9]{2,6}|\^?TWII|TAIEX)$/.test(sym)) {
+        checkingIdentity = false;
+        document.body.removeAttribute("data-checking-symbol");
+        document.getElementById("orderCode").value = String(symbol ?? "");
+        applyTicketSymbol("");
+        if (!guided) setTileUnknownOverlay(token);
+        return;
+      }
+      currentSymbol = sym;
       if (sym !== currentQuote.symbol) {
         resetAnchor(true);
         currentChartData = null;
@@ -7120,27 +7172,13 @@
       };
       paintSymbol();
       document.getElementById("orderCode").value = sym;
-      currentQuote = { price: 0, prev_close: 0 };
-      document.getElementById("orderPrice").value = "";
-      document.getElementById("orderPrevClose").textContent = "--";
-      document.getElementById("orderSource").textContent = ticketText("等候標的報價", "Waiting for quote");
-      document.getElementById("orderBand").hidden = true;
+      resetTicketQuote(false);
+      document.getElementById("chartHudInfo").replaceChildren();
       document.getElementById("fullDesk").href = fullDeskUrl(sym);
-      document.getElementById("orderStatusBox").style.display = "none";
-      updateOrderValue();
       if (guided) {
-        const source = document.getElementById("orderSource");
-        if (!/^[0-9]{4,6}[A-Z]?$/.test(sym)) {
-          source.textContent = ticketText("請輸入有效的台股代碼", "Enter a Taiwan equity symbol");
-          return;
-        }
         currentQuote.symbol = sym;
         await refreshPaperCapacity();
         return;
-      }
-
-      if (window.fdc3Broker) {
-        window.fdc3Broker.broadcastInstrument(sym);
       }
 
       // 身分閘門：未知標的不發任何資料請求 (見 setTileUnknownOverlay)
@@ -7151,15 +7189,21 @@
       checkingIdentity = false;
       document.body.removeAttribute("data-checking-symbol");
       currentInstrumentKind = (identity && identity.kind) ? identity.kind : "";
-      if (identity?.known && currentInstrumentKind !== "INDEX") paintSymbol(identity.board);
+      if (currentInstrumentKind === "INDEX") resetTicketQuote(true);
+      else if (identity?.known) paintSymbol(identity.board);
       if (currentTile3Tab === "MOPS") {
         document.getElementById("mopsScopeBadge").textContent = deskText`${displayCode(sym)} 申報`;
       }
-      if (identity && identity.known === false) {
-        setTileUnknownOverlay(sym);
+      if (!identity?.known) {
+        setTileUnknownOverlay(sym, !identity);
         return;
       }
       clearTileUnknownOverlay();
+      try {
+        window.fdc3Broker?.broadcastInstrument?.(sym);
+      } catch (error) {
+        console.warn("[FDC3] broadcastInstrument error", error);
+      }
 
       // 多螢幕衛星視窗輕量化模式: 僅加載彈出視窗所屬 Tile 之數據，避免並發搶佔後端運算資源
       const isPopout = document.body.classList.contains("satellite-popout-active");
@@ -8550,39 +8594,64 @@
       }
     }
 
+    const chartRsi = new Map();
+
     // Tile 1: Chart Data & Rendering
     async function loadChartData(symbol) {
       const sym = sanitizeSymbol(symbol || currentSymbol);
       resetAnchor();
       currentChartData = null;
+      chartRsi.clear();
+      const isIndex = currentInstrumentKind === "INDEX" || /^(?:\^?TWII|TAIEX)$/.test(sym);
+      const orderInput = document.getElementById("orderCode");
+      if (orderInput.value === sym) resetTicketQuote(isIndex);
+      document.getElementById("chartVolumeLabel").hidden = isIndex;
+      document.getElementById("chartHudInfo").replaceChildren();
       await loadSymbolPanel("chart", sym, () => panelJson(`/api/terminal/chart_data/${sym}?days=180&include_plan=false`), (json) => {
+        const candles = json.daily?.candles;
+        const expectedCode = isIndex ? "TWII" : sym;
+        const expectedBoard = boardByCode.get(sym);
+        const matches = isIndex ? json.board === ".index" && json.price_unit === "points" && json.volume_unit === null
+          : [".TW", ".TWO"].includes(json.board) && (!expectedBoard || json.board === expectedBoard)
+            && json.price_unit === "TWD" && json.volume_unit === "shares";
+        if (json.code !== expectedCode || !matches || !Array.isArray(candles) ||
+            (candles.length && (candles.at(-1).time !== json.data_date || candles.at(-1).close !== json.current_price)) ||
+            candles.some((bar, i) => !/^\d{4}-\d{2}-\d{2}$/.test(bar.time) || (i && bar.time <= candles[i - 1].time) ||
+              ![bar.open, bar.high, bar.low, bar.close].every(v => Number.isFinite(v) && v > 0) ||
+              bar.low > Math.min(bar.open, bar.close) || bar.high < Math.max(bar.open, bar.close) ||
+              (isIndex ? bar.volume !== null : !Number.isFinite(bar.volume) || bar.volume <= 0))) {
+          throw new Error("CHART_QUOTE_MISMATCH");
+        }
+        for (const point of json.daily.rsi || []) {
+          if (Number.isFinite(point.value) && point.value >= 0 && point.value <= 100) chartRsi.set(point.time, point.value);
+        }
         currentChartData = json;
-
-        const candles = (json.daily && json.daily.candles) ? json.daily.candles : [];
         if (candles.length > 0) {
           const lastCandle = candles[candles.length - 1];
           document.getElementById("avwapCustomDate").max = lastCandle.time;
-          const prevCandle = candles[Math.max(0, candles.length - 2)];
-          currentQuote.symbol = sym;
-          currentQuote.date = json.data_date;
-          currentQuote.price = lastCandle.close;
-          document.getElementById("orderSource").textContent =
-            `${sym}  ·  ${json.data_date || "--"} ${ticketText("收盤", "close")}  ${twd(lastCandle.close)}`;
-          currentQuote.prev_close = candles.length > 1 ? prevCandle.close : null;
-          const diff = lastCandle.close - prevCandle.close;
-          const diffPct = (diff / prevCandle.close) * 100;
+          document.getElementById("chartAsOf").textContent = json.data_date;
+          const prior = candles.at(-2)?.close;
+          const diff = prior ? lastCandle.close - prior : null;
+          const color = diff === null || diff === 0 ? "var(--text-muted)" : diff > 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
+          const units = isIndex ? ticketText(" 點", " pts") : "";
+          document.getElementById("chartQuotePrice").textContent = lastCandle.close.toFixed(2) + units;
+          document.getElementById("chartQuotePrice").style.color = color;
+          document.getElementById("chartQuoteChange").textContent = diff === null ? "--"
+            : `${diff > 0 ? "+" : ""}${diff.toFixed(2)} (${(diff / prior * 100).toFixed(2)}%)`;
+          document.getElementById("chartQuoteChange").style.color = color;
+          document.getElementById("chartQuoteVol").textContent = isIndex ? "--"
+            : (lastCandle.volume / 1000).toLocaleString("en-US", {maximumFractionDigits: 3});
 
-          document.getElementById("chartQuotePrice").textContent = lastCandle.close.toFixed(2);
-          document.getElementById("chartQuotePrice").style.color = diff >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
-          document.getElementById("chartQuoteChange").textContent = `${diff >= 0 ? "+" : ""}${diff.toFixed(2)} (${diffPct.toFixed(2)}%)`;
-          document.getElementById("chartQuoteChange").style.color = diff >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
-          document.getElementById("chartQuoteVol").textContent = (lastCandle.volume / 1000).toLocaleString();
-
-          // Sync Order Ticket price & prev close
-          document.getElementById("orderPrice").value = lastCandle.close;
-          document.getElementById("orderPrevClose").textContent = currentQuote.prev_close?.toFixed(2) ?? "--";
-          refreshPaperCapacity();
-          updateOrderValue();
+          // A chart never supplies a paper ticket for an index or a different draft.
+          if (!isIndex && ticketSymbol(orderInput.value) === sym) {
+            currentQuote = {symbol: sym, date: json.data_date, price: lastCandle.close, prev_close: prior ?? null};
+            document.getElementById("orderSource").textContent =
+              `${sym}  ·  ${json.data_date} ${ticketText("收盤", "close")}  ${twd(lastCandle.close)}`;
+            document.getElementById("orderPrice").value = lastCandle.close;
+            document.getElementById("orderPrevClose").textContent = prior?.toFixed(2) ?? "--";
+            refreshPaperCapacity();
+            updateOrderValue();
+          }
           checkActiveAlerts(sym, lastCandle.close);
 
           if (currentTile1Mode.startsWith("AVWAP_")) applyCustomAnchor();
@@ -8650,7 +8719,9 @@
       const priceAxisWidth = 65;
       const timeAxisHeight = 22;
       const plotW = width - priceAxisWidth;
-      const mainHeight = (height - timeAxisHeight) * 0.76;
+      const drawRsi = activeTaOverlays.has("RSI");
+      const drawVolume = !drawRsi && currentChartData?.volume_unit === "shares";
+      const mainHeight = (height - timeAxisHeight) * (drawRsi || drawVolume ? 0.76 : 1);
       const volTop = mainHeight + 4;
       const volHeight = (height - timeAxisHeight) * 0.20;
 
@@ -8704,9 +8775,11 @@
         const color = isBull ? "#ff3b30" : "#00e676";
 
         // Volume Bar
-        const vH = (c.volume / (maxV || 1)) * volHeight;
-        ctx.fillStyle = isBull ? "rgba(255,59,48,0.25)" : "rgba(0,230,118,0.25)";
-        ctx.fillRect(x - candleW / 2, (height - timeAxisHeight) - vH, candleW, vH);
+        if (drawVolume && maxV > 0 && Number.isFinite(c.volume)) {
+          const vH = (c.volume / maxV) * volHeight;
+          ctx.fillStyle = isBull ? "rgba(255,59,48,0.25)" : "rgba(0,230,118,0.25)";
+          ctx.fillRect(x - candleW / 2, (height - timeAxisHeight) - vH, candleW, vH);
+        }
 
         // High-Low Wick
         const yHigh = mainHeight - ((c.high - minP) / (maxP - minP)) * mainHeight;
@@ -8789,39 +8862,9 @@
         drawLineSeries(lowerBoll, "rgba(56, 189, 248, 0.6)", 1.0);
       }
 
-      // Relative Strength Index (RSI 14) Technical Indicator
-      if (activeTaOverlays.has("RSI")) {
-        const rsi14 = [];
-        const rsiPeriod = 14;
-        let gains = 0, losses = 0;
-        for (let i = 0; i < n; i++) {
-          if (i === 0) {
-            rsi14.push(null);
-            continue;
-          }
-          const diff = candles[i].close - candles[i - 1].close;
-          if (i <= rsiPeriod) {
-            if (diff >= 0) gains += diff;
-            else losses -= diff;
-            if (i < rsiPeriod) {
-              rsi14.push(null);
-            } else {
-              const avgGain = gains / rsiPeriod;
-              const avgLoss = losses / rsiPeriod;
-              const rs = avgLoss === 0 ? 100 : avgGain / avgLoss;
-              rsi14.push(100 - (100 / (1 + rs)));
-            }
-          } else {
-            const gain = diff >= 0 ? diff : 0;
-            const loss = diff < 0 ? -diff : 0;
-            const prevGain = gains / rsiPeriod;
-            const prevLoss = losses / rsiPeriod;
-            gains = (prevGain * (rsiPeriod - 1) + gain) / rsiPeriod;
-            losses = (prevLoss * (rsiPeriod - 1) + loss) / rsiPeriod;
-            const rs = losses === 0 ? 100 : gains / losses;
-            rsi14.push(100 - (100 / (1 + rs)));
-          }
-        }
+      // Match the chart API's Wilder series, including warm-up and any missing dates.
+      if (drawRsi) {
+        const rsi14 = candles.map(bar => chartRsi.get(bar.time));
 
         const rsiTop = volTop;
         const rsiBottom = height - timeAxisHeight;
@@ -8845,7 +8888,10 @@
         ctx.beginPath();
         let rsiStarted = false;
         rsi14.forEach((val, i) => {
-          if (val === null || val === undefined) return;
+          if (!Number.isFinite(val)) {
+            rsiStarted = false;
+            return;
+          }
           const x = i * step + step / 2;
           const y = rsiBottom - (val / 100) * rsiH;
           if (!rsiStarted) {
@@ -8862,7 +8908,7 @@
         if (latestRsi !== null && latestRsi !== undefined) {
           ctx.fillStyle = "#c084fc";
           ctx.font = "bold 9px Consolas, monospace";
-          ctx.fillText(`RSI(14): ${latestRsi.toFixed(1)}`, plotW + 5, rsiBottom - 6);
+          ctx.fillText(`RSI ${latestRsi.toFixed(1)}`, plotW + 5, rsiBottom - 6);
         }
       }
 
@@ -10255,13 +10301,16 @@
       const price = emsAccount?.frozen_demo && currentQuote.price > 0 ? currentQuote.price : rawPrice;
       const lots = Number(document.getElementById("orderLots").value);
       const shares = lots * 1000;
-      const validSize = Number.isInteger(lots) && lots > 0;
+      const validSize = Number.isSafeInteger(lots) && lots > 0 && lots <= 1000;
       document.getElementById("orderSharesDisplay").textContent = validSize ? shares.toLocaleString() : "--";
       const cap = currentQuote.capacity;
-      if (document.body.classList.contains("guided-paper")) {
-        document.querySelectorAll("#panelEmsView .btn-action").forEach(btn => { btn.disabled = !cap; });
-      }
-      document.getElementById("orderMax").disabled = !emsAccount || (emsAccount.frozen_demo && !cap?.max_buy_lots);
+      const canQuote = emsAccount?.simulation === true && Boolean(currentQuote.symbol) &&
+        currentQuote.symbol === ticketSymbol(document.getElementById("orderCode").value) &&
+        currentQuote.prev_close > 0 && currentQuote.price > 0 && (!emsAccount.frozen_demo || Boolean(cap));
+      document.querySelectorAll("#panelEmsView .btn-action").forEach(btn => {
+        btn.disabled = !canQuote || submittingTicket || !validSize || rawPrice <= 0;
+      });
+      document.getElementById("orderMax").disabled = !canQuote || (emsAccount.frozen_demo && !cap?.max_buy_lots);
       const val = price * shares;
       document.getElementById("orderTotalValue").textContent = validSize && val > 0 ? `NT$ ${val.toLocaleString()}` : "--";
       updateOrderTickSizeUI();
@@ -10272,7 +10321,7 @@
       const holding = emsAccount?.positions?.[currentQuote.symbol];
       document.getElementById("accShares").textContent = emsAccount?.positions && currentQuote.symbol
         ? `${currentQuote.symbol} · ${(holding?.shares ?? 0).toLocaleString()} ${ticketText("股", "shares")}` : "--";
-      const ready = [rate, minimum, availCash].every(Number.isFinite) && val > 0 && validSize && rawPrice > 0;
+      const ready = canQuote && [rate, minimum, availCash].every(Number.isFinite) && val > 0 && validSize && rawPrice > 0;
       const fee = ready ? Math.max(minimum, val * rate) : null;
       document.getElementById("orderRate").textContent = ready ? `(${(rate * 100).toFixed(4)}% · ${ticketText("最低", "min")} ${minimum})` : "";
       document.getElementById("orderEstFee").textContent = ready ? `NT$ ${twd(fee)}` : "NT$ --";
@@ -10312,11 +10361,14 @@
         }
       }
     }
+    document.getElementById("orderCode").addEventListener("input", () => {
+      resetTicketQuote(false);
+    });
     document.getElementById("orderPrice").addEventListener("input", updateOrderValue);
     document.getElementById("orderLots").addEventListener("input", updateOrderValue);
 
     async function submitTerminalOrder(action) {
-      const code = document.getElementById("orderCode").value;
+      const code = ticketSymbol(document.getElementById("orderCode").value);
       const rawPrice = parseFloat(document.getElementById("orderPrice").value);
       const price = snapToLegalTick(rawPrice);
       document.getElementById("orderPrice").value = price;
@@ -10324,8 +10376,8 @@
       if (submittingTicket) return;
       if (!emsAccount || emsAccount.simulation !== true || !currentQuote.symbol ||
           (emsAccount.frozen_demo && !currentQuote.capacity) ||
-          currentQuote.symbol !== sanitizeSymbol(code) || !Number.isFinite(price) || price <= 0 ||
-          !Number.isInteger(lots) || lots <= 0) {
+          currentQuote.symbol !== code || !Number.isFinite(price) || price <= 0 ||
+          !Number.isSafeInteger(lots) || lots <= 0 || lots > 1000) {
         const warning = document.getElementById("orderStatusBox");
         warning.style.display = "block";
         warning.textContent = ticketText("[EMS 拒絕] 請確認模擬帳戶、標的報價、價格與整數張數。", "Check the paper account, symbol, price and whole lots.");
@@ -10348,6 +10400,7 @@
 
       try {
         submittingTicket = true;
+        updateOrderValue();
         const res = await fetch("/api/terminal/order", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -10401,6 +10454,7 @@
         statusBox.textContent = `${ticketText("請先確認委託紀錄，避免重複送出。", "Check order history before resubmitting.")} ${e.message}`;
       } finally {
         submittingTicket = false;
+        updateOrderValue();
       }
     }
 
@@ -10608,6 +10662,10 @@
         output.textContent = label;
         output.hidden = false;
         renderCanvasChart(bars, data.anchors);
+      }
+      if (data.price_unit === "points") {
+        paint("unavailable", ticketText("指數沒有可用的個股成交量，無法計算 AVWAP。", "AVWAP requires traded shares. This is an index."));
+        return;
       }
       if (type === "DATE" && !requested) {
         paint("unavailable", ticketText("請選擇起算日。", "Choose a starting date."));

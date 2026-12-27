@@ -284,3 +284,95 @@ def test_execution_estimate_is_read_only_and_csv_reconciles(desk, width, lang, s
     desk.locator("#orderCode").fill("2603")
     expect(desk.locator("#acResults")).to_be_hidden()
     assert not submitted
+
+
+@pytest.mark.parametrize("symbol,lang", [("TWII", "en"), ("TAIEX", "zh-TW"), ("^TWII", "en")])
+def test_index_chart_uses_points_api_rsi_and_no_equity_ticket(desk, observed_terminal_prices, symbol, lang):
+    from core.chart_data_service import ChartDataService
+
+    data = ChartDataService.get_symbol_chart_data("TWII", 180, include_plan=False)
+    assert data["current_price"] == 39520.69
+    assert data["daily"]["rsi"][-1]["time"] == data["data_date"]
+    requests = []
+    desk.on("request", lambda r: requests.append(r.url))
+    desk.route("**/chart_data/*", lambda route: route.fulfill(json=data))
+    desk.goto(f"/terminal?symbol={symbol}&lang={lang}")
+    expect(desk.locator("#chartQuotePrice")).to_have_text("39520.69 " + ("pts" if lang == "en" else "點"))
+    expect(desk.locator("#chartAsOf")).to_have_text("2026-12-21")
+    expect(desk.locator("#chartVolumeLabel")).to_be_hidden()
+    expect(desk.locator("#orderPrice")).to_have_value("")
+    expect(desk.locator("#orderSource")).to_contain_text("Index" if lang == "en" else "指數")
+    for control in ("#orderMax", ".btn-buy", ".btn-sell"):
+        expect(desk.locator(control)).to_be_disabled()
+    desk.locator("#btnTaRsi").click()
+    chart = desk.locator("#quantChartCanvas")
+    chart.hover(position={"x": chart.bounding_box()["width"] - 66, "y": 42})
+    hud = desk.locator("#chartHudInfo")
+    expect(hud).to_contain_text("39520.69")
+    expect(hud).to_contain_text(f"RSI 14 {data['daily']['rsi'][-1]['value']:.1f}")
+    expect(hud).not_to_contain_text("Shares" if lang == "en" else "股數")
+    desk.locator("#btnTabAvwapYtd").click()
+    expect(desk.locator("#avwapStatus")).to_have_attribute("data-state", "unavailable")
+    assert not any("/paper-quote/" in url or url.endswith(("/order", "/calc_avwap")) for url in requests)
+
+
+@pytest.mark.parametrize("mode", ["", "&view=ems"])
+def test_clearing_symbol_clears_the_entire_ticket_and_cannot_resubmit_last_symbol(desk, mode):
+    requests = []
+    desk.on("request", lambda r: requests.append(r.url))
+    desk.goto(f"/terminal?lang=en&symbol=2603{mode}")
+    if not mode:
+        desk.locator("#btnTabEms").click()
+    expect(desk.locator("#orderBand")).to_contain_text("Buy up to")
+    code = desk.locator("#orderCode")
+    code.fill("")
+    expect(desk.locator("#orderPrice")).to_have_value("")
+    expect(desk.locator("#orderTotalValue")).to_have_text("--")
+    expect(desk.locator("#orderMax")).to_be_disabled()
+    expect(desk.locator(".btn-buy")).to_be_disabled()
+    code.press("Tab")
+    expect(code).to_have_value("")
+    expect(desk.locator("#orderSource")).to_contain_text("Enter a Taiwan equity symbol")
+    expect(desk.locator("#orderBand")).to_be_hidden()
+    assert not any(url.endswith("/order") or "/paper-quote/2330" in url for url in requests)
+    code.fill("2603")
+    code.press("Tab")
+    expect(desk.locator("#orderBand")).to_contain_text("Buy up to")
+    expect(desk.locator(".btn-buy")).to_be_enabled()
+
+
+@pytest.mark.parametrize("field,bad", [("code", "2603"), ("data_date", "2026-12-22"),
+                                       ("volume_unit", "lots"), ("board", ".TWO"), ("current_price", 2.0)])
+def test_mismatched_chart_never_prices_a_ticket(desk, field, bad):
+    data = desk.request.get("/api/terminal/chart_data/2330?days=180&include_plan=false").json()
+    assert data[field] != bad
+    data[field] = bad
+    desk.route("**/chart_data/*", lambda route: route.fulfill(json=data))
+    with desk.expect_response("**/chart_data/*"):
+        desk.goto("/terminal?symbol=2330&lang=en")
+    expect(desk.locator("#terminalMode")).to_have_text("DEMO · PAPER")
+    expect(desk.locator("#chartQuotePrice")).to_have_text("--")
+    expect(desk.locator("#orderPrice")).to_have_value("")
+    expect(desk.locator("#orderMax")).to_be_disabled()
+    expect(desk.locator(".btn-buy")).to_be_disabled()
+
+
+@pytest.mark.parametrize("token", ["", "undefined", "null", "23%2730"])
+def test_bad_deep_link_never_selects_a_default_security(desk, token):
+    requests = []
+    desk.on("request", lambda r: requests.append(r.url))
+    desk.goto(f"/terminal?lang=en&symbol={token}")
+    expect(desk.locator("#tile1 .symbol-unknown-overlay")).to_be_visible()
+    expect(desk.locator("#orderPrice")).to_have_value("")
+    expect(desk.locator(".btn-buy")).to_be_disabled()
+    assert not any("/paper-quote/" in url or "/chart_data/" in url for url in requests)
+
+
+def test_unknown_registry_state_never_loads_a_company_ticket(desk):
+    requests = []
+    desk.on("request", lambda r: requests.append(r.url))
+    desk.route("**/securities/search?*", lambda route: route.fulfill(status=200, body="{}broken"))
+    desk.goto("/terminal?lang=en&symbol=2603")
+    expect(desk.locator("#tile1 .symbol-unknown-overlay")).to_contain_text("instrument register")
+    expect(desk.locator(".btn-buy")).to_be_disabled()
+    assert not any("/paper-quote/" in url or "/chart_data/" in url for url in requests)
