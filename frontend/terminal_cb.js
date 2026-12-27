@@ -149,33 +149,57 @@
     }, "cbExport"));
   }
 
+  let requested = null;
   function draw(root, {stock, market, sym, t, active, request, switchTo}) {
     if (stock?.code !== sym || !Array.isArray(stock.convertible_bonds)) throw new Error("Invalid stock");
     const rows = stock.convertible_bonds.filter(r => pair(r) && r.underlying_code === sym);
+    const target = requested?.underlying_code === sym ? requested : null;
+    requested = null;
     const ref = stock.reference_close;
     const available = day(ref?.date) && positive(ref?.close);
     const all = (market?.bonds || []).filter(pair);
     const book = node("details", "cb-book");
     book.id = "cbBook";
     if (all.length) {
+      const search = node("input");
+      search.type = "search";
+      search.placeholder = t("股票、債券代號或名稱", "Stock, bond code or name");
+      search.setAttribute("aria-label", search.placeholder);
+      const list = node("div", "cb-list");
+      const show = () => {
+        const q = search.value.trim().toUpperCase();
+        list.replaceChildren();
+        for (const r of all) {
+          if (![r.cb_code, r.cb_name, r.underlying_code, r.underlying_name]
+              .some(v => String(v || "").toUpperCase().includes(q))) continue;
+          const btn = action("", () => {
+            book.open = false;
+            if (r.underlying_code !== sym) {
+              requested = r;
+              switchTo(r.underlying_code);
+            } else if (rows.some(x => x.cb_code === r.cb_code && x.quote_date === r.quote_date)) {
+              selection.value = r.cb_code;
+              choose();
+              selection.focus();
+            } else {
+              book.open = true;
+              list.textContent = t("清單已變更，請重新開啟 CB。", "List changed. Please reopen CB.");
+            }
+          });
+          btn.append(node("b", "", r.cb_code), node("span", "", r.cb_name),
+            node("span", "", r.quote_date), node("b", "", pct(r.premium_pct)));
+          list.append(btn);
+        }
+        if (!list.childElementCount) list.textContent = t("查無相符報價", "No matching quote");
+      };
+      search.addEventListener("input", show);
+      book.addEventListener("toggle", () => { if (book.open) show(); });
       book.append(node("summary", "", t(`本地股債配對 · ${all.length} 筆`, `Local pairs · ${all.length}`)),
-        node("p", "cb-note", t("點選債券查看發行公司，日期及溢價率各依當筆報價。", "Choose a bond to view its issuer. Premiums use each row’s date.")));
-      for (const r of all) {
-        const btn = action("", () => {
-          book.open = false;
-          if (r.underlying_code !== sym) switchTo(r.underlying_code);
-          else if (rows.some(x => x.cb_code === r.cb_code)) {
-            selection.value = r.cb_code;
-            choose();
-          }
-        });
-        btn.append(node("b", "", r.cb_code), node("span", "", r.quote_date), node("b", "", pct(r.premium_pct)));
-        book.append(btn);
-      }
+        node("p", "cb-note", t("選擇債券可查看轉換條款，溢價率各依當日報價。", "Choose a bond for terms. Premiums use each row’s date.")), search, list);
     }
     const panel = node("div");
     root.replaceChildren(panel);
-    if (all.length) root.append(book);
+    if (all.length) root.prepend(book);
     if (!rows.length && !available) {
       panel.append(node("p", "cb-note", t(`${sym} 缺少有日期的收盤價，無法試算。`, `No dated close for ${sym}. Scenario unavailable.`)));
       return;
@@ -189,6 +213,14 @@
     selection.id = "cbIssue";
     for (const r of rows) selection.add(new Option(`${r.cb_code} · ${r.cb_name || r.underlying_code}`, r.cb_code));
     if (available) selection.add(new Option(t("自訂假設", "Scenario"), ""));
+    if (target && rows.some(r => r.cb_code === target.cb_code && r.quote_date === target.quote_date)) {
+      selection.value = target.cb_code;
+    } else if (target || rows.length > 1) {
+      const prompt = new Option(t("選擇債券", "Choose issue"), "PICK");
+      prompt.disabled = true;
+      selection.prepend(prompt);
+      selection.value = "PICK";
+    }
     const conversion = field("conversion_price", "", 0.0001, 1e7);
     const price = field("reference_price", "", 0.0001, 1e7);
     price.required = false;
@@ -247,6 +279,15 @@
     function choose() {
       invalidate();
       const bond = issue();
+      form.hidden = selection.value === "PICK";
+      if (form.hidden) {
+        headline.textContent = sym;
+        notice.textContent = target
+          ? t("原先選取的報價已變更，請重新選擇。", "Quote has changed. Choose an issue again.")
+          : t("同一公司有多檔轉債，請指定債券。", "Multiple issues found. Choose one to start.");
+        if (!rows.length && available) panel.insertBefore(selection, form);
+        return;
+      }
       headline.replaceChildren(node("b", "", sym + " · " + (bond ? t("股債同日", "Paired close") : t("假設試算", "Scenario"))),
         node("b", "cb-blue", `${bond?.quote_date || ref?.date} · ${t("股價", "Spot")} ${number(bond?.spot_price || ref?.close)}`));
       notice.textContent = bond
@@ -264,6 +305,21 @@
           [t("轉換價", "Strike"), number(bond.conversion_price)],
           [t("到期日", "Maturity"), bond.maturity_date],
           [t("溢價率", "Premium"), pct(bond.premium_pct)]));
+        if (bond.source === "TPEX_CB_DAILY_V1") {
+          const note = text => terms.append(node("p", "cb-note", text));
+          note(t(`櫃買看板 · 價格生效 ${bond.effective_date} · 發行檔 ${bond.registry_date}`,
+            `TPEx · Price effective ${bond.effective_date} · Issue register ${bond.registry_date}`));
+          const early = bond.quote_date < bond.conversion_start;
+          terms.append(node("b", early ? "cb-amber" : "cb-blue",
+            t(early ? "尚未到轉換起日" : "公告轉換期間", early ? "Conversion has not started" : "Stated conversion period")
+            + ` · ${bond.conversion_start} → ${bond.conversion_end}`));
+          if (bond.call_start) terms.append(node("p", "cb-amber", t("贖回期間", "Issuer call") +
+            ` · ${bond.call_start} → ${bond.call_end} · ${number(bond.call_price)}`));
+          if (bond.put_start) note(t("賣回期間", "Investor put") +
+            ` · ${bond.put_start} → ${bond.put_end} · ${number(bond.put_price)}`);
+          if (bond.delist_date) note(t("預定下櫃", "Delisting date") + " · " + bond.delist_date);
+          note(t("看板由發行人填報，請另核對停止轉換公告。下方模型忽略上述窗口及贖回。", "Issuer-reported. Check conversion suspensions separately. The model ignores these windows and calls."));
+        }
         form.requestSubmit();
       }
     }

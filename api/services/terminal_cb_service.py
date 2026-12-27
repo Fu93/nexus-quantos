@@ -69,4 +69,8 @@ class TerminalCBService:
             scenario_premium_pct=round(100 * (reference_price / (100 * spot / conversion_price) - 1), 6)
             if reference_price is not None else None,
         )
+        if not manual:
+            # Preserve evidence in the download even when the simple model
+            # ignores specific windows and coupons.
+            plan["observation"] = row
         return {"status": "success", "data": plan}

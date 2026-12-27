@@ -8,13 +8,16 @@ from pathlib import Path
 import re
 import sqlite3
 
-from core.cb_arbitrage_advanced import BORROW_RATE, CB_FEE, FACE
+from core.cb_arbitrage_advanced import BORROW_RATE, FACE
 from core.db_helper import db_session
 from core.institutional_flows import reporting_day
 from core.paths import DATA_DIR
 from core.revenue_history import report_date
 from core.trading_calendar import is_trading_day
-from core.trading_constants import CONVERTIBLE_BOND_TAX_RATE, SWING_TAX_RATE, commission_rate
+from core.trading_constants import (
+    CONVERTIBLE_BOND_FEE_RATE as CB_FEE,
+    CONVERTIBLE_BOND_TAX_RATE, SWING_TAX_RATE, commission_rate,
+)
 
 CB_FILE = DATA_DIR / "taiwan_convertible_bonds.json"
 INST_DB_PATH = DATA_DIR / "institutional.db"
@@ -56,7 +59,33 @@ def _term(row, cutoff):
 
 def read_registry(path, cutoff):
     """A file is one snapshot per issue. Ambiguous identities invalidate the file."""
+    excluded = 0
+    managed = None
+    if not path.exists() and path.name == "taiwan_convertible_bonds.json":
+        # An explicit user file takes precedence. Never fall through a malformed
+        # file to silently serve an older observation.
+        options = [p for p in (path.parent / "convertible_quotes").glob("*.json")
+                   if _day(p.stem) and p.stem <= cutoff]
+        if options:
+            managed = path = max(options, key=lambda p: p.stem)
     rows = json.loads(path.read_text(encoding="utf-8"))
+    if managed:
+        from core.convertible_quotes import SCHEMA
+        if (not isinstance(rows, dict) or rows.get("format") != SCHEMA or rows.get("quote_date") != path.stem
+                or not isinstance(rows.get("bonds"), list) or rows.get("paired_count") != len(rows["bonds"])
+                or type(rows.get("board_count")) is not int or rows["board_count"] < len(rows["bonds"])):
+            raise ValueError("Inconsistent managed convertible report")
+        excluded = rows["board_count"] - len(rows["bonds"])
+        for row in rows["bonds"]:
+            if (not isinstance(row, dict) or row.get("source") != SCHEMA or row.get("quote_date") != path.stem
+                    or row.get("registry_date") != rows.get("registry_date")
+                    or not _day(row.get("registry_date")) or row["registry_date"] < path.stem
+                    or not _number(row.get("reported_spot")) or not _day(row.get("effective_date"))
+                    or row["effective_date"] > path.stem or not _day(row.get("conversion_start"))
+                    or row.get("conversion_end") != row.get("maturity_date")
+                    or not _term(row, cutoff) or row["conversion_start"] > row["conversion_end"]):
+                raise ValueError("Inconsistent managed convertible terms")
+        rows = rows["bonds"]
     if not isinstance(rows, list):
         raise ValueError("Invalid convertible registry")
     good = {}
@@ -67,7 +96,7 @@ def read_registry(path, cutoff):
         if key in good:
             raise ValueError("Duplicate bond quotation")
         good[key] = row
-    return list(good.values()), len(rows) - len(good)
+    return list(good.values()), excluded + len(rows) - len(good)
 
 
 def _label(row, key):
@@ -183,8 +212,16 @@ class ConvertibleBondEngine:
         matched = []
         for row in rows:
             spot = _number(closes.get((row["underlying_code"], row["quote_date"])))
-            if spot:
-                matched.append(self.evaluate_bond(row, spot))
+            if spot and row.get("reported_spot", spot) == spot:
+                item = self.evaluate_bond(row, spot)
+                from core.convertible_quotes import SCHEMA
+                if row.get("source") == SCHEMA:
+                    for field in ("source", "registry_date", "effective_date", "conversion_start", "conversion_end",
+                                  "put_start", "put_end", "call_start", "call_end", "delist_date"):
+                        item[field] = _label(row, field) or None
+                    item["call_price"] = _number(row.get("call_price"))
+                    item["coupon_pct"] = row.get("coupon_pct") if type(row.get("coupon_pct")) in (int, float) else None
+                matched.append(item)
         return sorted(matched, key=lambda r: (-_day(r["quote_date"]).toordinal(), r["cb_code"]))
 
     def get_cbs_for_underlying(self, code):

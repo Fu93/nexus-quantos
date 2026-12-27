@@ -290,19 +290,18 @@ def same_day_closes(pairs, database=None):
 
 def _bonds(cutoff, screen):
     path = INST_DB_PATH.with_name("taiwan_convertible_bonds.json")
-    if not path.is_file():
-        return
     from core.convertible_bond_engine import read_registry
+    try:
+        bonds, screen.rejected = read_registry(path, cutoff)
+    except FileNotFoundError:
+        return
     screen.reason = "NEED_DATED_QUOTES"
-    bonds, screen.rejected = read_registry(path, cutoff)
-    candidates = {
-        row["cb_code"]: (row["underlying_code"], row["quote_date"], row["cb_market_price"], row["conversion_price"])
-        for row in bonds
-    }
-    prices = same_day_closes({(code, day) for code, day, *_ in candidates.values()})
-    for note, (code, day, price, conversion) in candidates.items():
+    prices = same_day_closes({(r["underlying_code"], r["quote_date"]) for r in bonds})
+    for row in bonds:
+        note, code, day = row["cb_code"], row["underlying_code"], row["quote_date"]
+        price, conversion = row["cb_market_price"], row["conversion_price"]
         close = prices.get((code, day))
-        if close is None:
+        if close is None or row.get("reported_spot", close) != close:
             screen.rejected += 1
             continue
         parity = 100 * close / conversion

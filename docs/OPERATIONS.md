@@ -185,7 +185,18 @@ Enter `2603 CB` in the terminal. The bundled archive has a stock close of NT$259
 
 With ten bonds, 30% annual volatility, a 1.6% risk-free rate, a 2% dividend yield and a 1.5% spread, the model has 2,093.93 shares of exposure. Two board lots cover 95.51%, leaving 93.93 share equivalents. Change the holding to one bond and recalculate. The model delta per share is unchanged, while board-lot coverage falls to zero. Open the cost breakdown or export JSON to check both legs at each stock shock.
 
-In a research workspace, `data/taiwan_convertible_bonds.json` may supply a list with one object per issue. Each needs `cb_code`, `underlying_code`, `quote_date`, `maturity_date`, `conversion_price` effective on that day and `cb_market_price` per 100 face. Codes are strings, dates use YYYY-MM-DD and prices are positive numbers. The stock close must exist on the same date. Choose the issue explicitly if more than one matches. A discount on a dated close establishes neither conversion rights nor borrow availability.
+To import public quotes in a research workspace, use the same completed trading day for both steps. This optional import is separate from the demo and from `sync --type all`.
+
+```sh
+quantos sync --type quote --date 2026-12-24
+quantos sync --type cb --date 2026-12-24
+```
+
+Open `CB` and search **Local pairs** by issuer or issue. The [TPEx convertible board and transaction reports](https://www.tpex.org.tw/zh-tw/bond/info/statistics-cb/day.html) are dated. The [issue register](https://www.tpex.org.tw/openapi/v1/bond_ISSBD5_data) is a current cross-check on identity and maturity. Availability changes over time. The matched set can omit older issues, so it is unsuitable as a point-in-time universe. An issuer may post a future conversion price or amend terms. Check notices for redemption, suspension and conversion rights. The simple sensitivity model ignores these constraints, including shortened life after a call.
+
+Each `data/convertible_quotes/YYYY-MM-DD.json` records source URLs, SHA-256 digests, counts and reasons for exclusions. The latest eligible snapshot feeds the terminal. Scheduled synchronization does not update these files. A missing stock history calls for `sync --type quote` first. If a date fails validation, the existing file is retained.
+
+An existing `data/taiwan_convertible_bonds.json` takes precedence over imports and may supply a list with one object per issue. Each needs `cb_code`, `underlying_code`, `quote_date`, `maturity_date`, `conversion_price` effective on that day and `cb_market_price` per 100 face. Codes are strings, dates use YYYY-MM-DD and prices are positive numbers. The stock close must exist on the same date. Choose the issue explicitly if more than one matches. A discount on a dated close establishes neither conversion rights nor borrow availability.
 
 ### Inspect a TXO expiry
 

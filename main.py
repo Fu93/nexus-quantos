@@ -568,6 +568,19 @@ def cmd_darkhorse(args):
 
 def cmd_sync(args):
     """全市場數據官方 Bulk 自動補檔 (MI_INDEX / T86 / 月營收)"""
+    if args.type == "cb":
+        from core.convertible_quotes import sync
+        try:
+            report = sync(args.date)
+        except Exception as exc:
+            print(f"轉債日報未更新，保留原本資料。{exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        print(f"{report['quote_date']} 股債同日配對 {report['paired_count']}/{report['board_count']} 檔"
+              f" · 債券發行資料日 {report['registry_date']}")
+        for reason, count in report["rejected"].items():
+            print(f"略過 {count} 檔 · {reason}")
+        print("僅使用達生效日的看板價格。轉換、贖回與停止交易期間仍須查閱發行公告。")
+        return
     from core.market_data_sync import MarketDataSync
     # 收集失敗步驟，避免結尾一律報「全流程完成」而掩蓋中斷/失敗的事實。
     _sync_failures = []
@@ -1682,7 +1695,7 @@ def main():
     create.add_argument("--cash", type=float, required=True, help="新台幣模擬本金")
     # sync
     p_sync = subparsers.add_parser("sync", help="全市場數據官方 Bulk 自動補檔 (MI_INDEX / T86 / 月營收 / 資券 / 處置 / 寬度 / TAIFEX / TDCC / EPS / 股利)")
-    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
+    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "cb", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
     p_sync.add_argument("--date", type=str, help="指定補檔日期 (YYYY-MM-DD)")
     p_sync.add_argument("--codes", type=str, help="指定補檔股票代碼 (逗號分隔)")
     p_sync.add_argument("--limit", type=int, default=None, help="指定股利補檔數量上限")

@@ -182,6 +182,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "cross_market_arbitrage_engine",
         "cb_arbitrage_advanced",
         "convertible_bond_engine",
+        "convertible_quotes",
         "derivatives_engine",
         "etf_basket_arbitrage",
         "event_pipeline",
