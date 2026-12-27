@@ -22,6 +22,10 @@ def test_cb_scenario_changes_invalidate_export(desk, tmp_path, width, lang):
     command(desk, "CB")
     board = desk.locator("#cbResearch")
     expect(board).to_contain_text("259.50")
+    notice = board.locator("#cbDateCheck")
+    for text in ("2026-12-21", "262.00", "2026-12-22", "259.50"):
+        expect(notice).to_contain_text(text)
+    expect(desk.locator("#orderPrice")).to_have_value("262")
     expect(desk.locator("#cbSource")).to_contain_text("No matched" if lang == "en" else "缺少同日")
     expect(desk.locator("#cb-conversion_price")).to_have_value("")
     assert not calls
@@ -30,6 +34,7 @@ def test_cb_scenario_changes_invalidate_export(desk, tmp_path, width, lang):
     expect(result).to_contain_text("95.51%")
     expect(result).to_contain_text("-5,893.49")
     assert result.locator(".cb-shock").count() == 5
+    expect(desk.locator("#orderPrice")).to_have_value("262")
     with desk.expect_download() as event:
         desk.locator("#cbExport").click()
     path = tmp_path / "model.json"
@@ -53,6 +58,8 @@ def test_cb_scenario_changes_invalidate_export(desk, tmp_path, width, lang):
     assert len(calls) == 2
     command(desk, "2330 CB")
     expect(board).to_contain_text("2,145.00")
+    expect(notice).not_to_contain_text("259.50")
+    expect(notice).not_to_contain_text("262.00")
     expect(desk.locator("#cb-conversion_price")).to_have_value("")
     expect(desk.locator("#cbExport")).to_have_count(0)
 

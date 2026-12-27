@@ -149,8 +149,27 @@
     }, "cbExport"));
   }
 
+  // Reconcile the chosen report with the chart actually on screen. Either
+  // response may finish first. A scenario never reprices the paper ticket.
+  function compareDates(root, chart, t) {
+    const label = root.querySelector("#cbDateCheck");
+    if (!label) return;
+    label.hidden = true;
+    label.textContent = "";
+    const {symbol, date, price} = label.dataset;
+    if (!chart || chart.code !== symbol || chart.price_unit !== "TWD" || !positive(chart.current_price)
+        || !day(chart.data_date) || !day(date) || !positive(Number(price))) return;
+    const close = number(chart.current_price);
+    if (date === chart.data_date && Number(price) === chart.current_price) return;
+    label.hidden = false;
+    label.textContent = t(
+      `轉債頁採用 ${date} 收盤 ${number(Number(price))} 元。走勢圖為 ${chart.data_date} 收盤 ${close} 元。試算不會更改模擬委託價。`,
+      `This panel uses the ${date} close of NT$${number(Number(price))}. The chart shows NT$${close} on ${chart.data_date}. This calculation leaves the paper ticket unchanged.`
+    );
+  }
+
   let requested = null;
-  function draw(root, {stock, market, sym, t, active, request, switchTo}) {
+  function draw(root, {stock, market, sym, t, active, request, switchTo, chart}) {
     if (stock?.code !== sym || !Array.isArray(stock.convertible_bonds)) throw new Error("Invalid stock");
     const rows = stock.convertible_bonds.filter(r => pair(r) && r.underlying_code === sym);
     const target = requested?.underlying_code === sym ? requested : null;
@@ -209,6 +228,10 @@
     const headline = node("div", "cb-head");
     const notice = node("p", "cb-note");
     notice.id = "cbSource";
+    const dates = node("p", "cb-note cb-amber");
+    dates.id = "cbDateCheck";
+    dates.hidden = true;
+    dates.setAttribute("aria-live", "polite");
     const selection = node("select");
     selection.id = "cbIssue";
     for (const r of rows) selection.add(new Option(`${r.cb_code} · ${r.cb_name || r.underlying_code}`, r.cb_code));
@@ -264,7 +287,7 @@
     }, "cbExample");
     actions.append(submit, example);
     form.append(termInputs, terms, assumptions, actions);
-    panel.append(headline, notice);
+    panel.append(headline, dates, notice);
     if (rows.length) panel.append(label(t("指定債券或試算", "Issue or scenario"), selection));
     panel.append(form, status, out);
     let seq = 0;
@@ -280,6 +303,10 @@
       invalidate();
       const bond = issue();
       form.hidden = selection.value === "PICK";
+      dates.dataset.symbol = sym;
+      dates.dataset.date = form.hidden ? "" : (bond?.quote_date || ref?.date || "");
+      dates.dataset.price = form.hidden ? "" : String(bond?.spot_price || ref?.close || "");
+      compareDates(root, chart?.(), t);
       if (form.hidden) {
         headline.textContent = sym;
         notice.textContent = target
@@ -359,5 +386,5 @@
     });
     choose();
   }
-  window.QuantosCB = { draw };
+  window.QuantosCB = { draw, compareDates };
 })();

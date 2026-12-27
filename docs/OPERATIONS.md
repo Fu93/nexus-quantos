@@ -200,7 +200,7 @@ start_date,end_date,sector,portfolio_weight,benchmark_weight,portfolio_return_pc
 
 ### Compare convertible exposures
 
-Enter `2603 CB` in the terminal. The bundled archive has a stock close of NT$259.50 on 2026-12-22 and no local bond quote. Choose **Try at par · 365d** to set an illustrative conversion price equal to the close and a 365-day term. The price and premium stay blank unless you enter a hypothetical bond price. The scenario never becomes a quote.
+Enter `2603 CB` in the terminal. The demo's daily market report records NT$259.50 on 2026-12-22 and has no local bond quote. The separate bar series stops at NT$262.00 on 2026-12-21. The panel discloses both dates when they differ. The chart and paper ticket keep the bar series price. Choose **Try at par · 365d** to set an illustrative conversion price equal to the close and a 365-day term. The price and premium stay blank unless you enter a hypothetical bond price. The scenario never becomes a quote.
 
 With ten bonds, 30% annual volatility, a 1.6% risk-free rate, a 2% dividend yield and a 1.5% spread, the model has 2,093.93 shares of exposure. Two board lots cover 95.51%, leaving 93.93 share equivalents. Change the holding to one bond and recalculate. The model delta per share is unchanged, while board-lot coverage falls to zero. Open the cost breakdown or export JSON to check both legs at each stock shock.
 

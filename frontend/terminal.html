@@ -6940,6 +6940,7 @@
       if (sym !== currentQuote.symbol) {
         resetAnchor(true);
         currentChartData = null;
+        window.QuantosCB.compareDates(document.getElementById("cbResearch"), null, ticketText);
         resetPanelFields("chart");
       }
       if (chart2kState.symbol && sym !== chart2kState.symbol) clear2kChart();
@@ -8210,6 +8211,7 @@
       const sym = sanitizeSymbol(symbol || currentSymbol);
       resetAnchor();
       currentChartData = null;
+      window.QuantosCB.compareDates(document.getElementById("cbResearch"), null, ticketText);
       chartRsi.clear();
       setOverlays(null);
       const isIndex = currentInstrumentKind === "INDEX" || /^(?:\^?TWII|TAIEX)$/.test(sym);
@@ -8259,6 +8261,7 @@
         }
         setOverlays(json.daily);
         currentChartData = json;
+        window.QuantosCB.compareDates(document.getElementById("cbResearch"), json, ticketText);
         if (candles.length > 0) {
           const lastCandle = candles[candles.length - 1];
           document.getElementById("avwapCustomDate").max = lastCandle.time;
@@ -10457,7 +10460,7 @@
         return { stock, market };
       }, ({ stock, market }) => {
         window.QuantosCB.draw(root, {
-          stock, market, sym, t: ticketText,
+          stock, market, sym, t: ticketText, chart: () => currentChartData,
           active: () => currentSymbol === sym && currentTile3Tab === "CB",
           switchTo: code => executeWithResolvedSymbol(code, "CB"),
           request: params => panelJson(`/api/terminal/cb_greeks/${sym}?${params}`)
