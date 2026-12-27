@@ -29,12 +29,6 @@ for _p_d in (_p_os.path.dirname(_p_os.path.abspath(__file__)), _p_os.path.dirnam
         _p_sys.path.insert(0, _p_d)
 import os, sys, json, time, math, sqlite3, threading, urllib.request, urllib.parse, subprocess, statistics
 
-# ── P0 風控: 帳戶級硬斷路器 ──
-try:
-    from core.circuit_breaker import CircuitBreaker
-    _CIRCUIT_BREAKER = CircuitBreaker()
-except ImportError:
-    _CIRCUIT_BREAKER = None
 if sys.platform == "win32":
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -165,7 +159,7 @@ def _p(x):
 from core.crypto.risk_sizer import (
     _ACCOUNT_EQUITY, DIST_MAIN_THRESHOLD, MIN_MAIN_CONF, _MAX_DRAWDOWN,
     _KELLY_RISK_MIN, _KELLY_RISK_MAX, _KELLY_CONF_UP, _KELLY_CONF_DOWN,
-    _BREAKER_BLOCK_REASON, _STREAK_STATE_PATH,
+    _account_breaker, _BREAKER_BLOCK_REASON, _STREAK_STATE_PATH,
     _env_eq, _env_risk, _env_float, _env_flag, _env_sizing_mode,
     get_streak_state, kelly_risk_mult, _breaker_label, drawdown_de_risk, fixed_risk_size
 )
@@ -636,13 +630,13 @@ def main():
     else:
         print(f"  [防守][警告] 回撤護盾: {_dnote}")
     # ── 2026-09-27 風控通電: 斷路器狀態上卡(L1/L2/L3 的 PnL 來源=paper_logger 結算寫入) ──
-    if _CIRCUIT_BREAKER:
+    if _env_flag('ENABLE_CIRCUIT_BREAKER', '1'):
         try:
-            _bs=_CIRCUIT_BREAKER.status()
+            _bs = _account_breaker().status()
             print(f"  [斷路器] 今日P&L {_bs['daily_pnl']:+.2f} USDT(熔斷線 -{_bs['daily_limit']*100:.0f}%) | "
                   f"本週 {_bs['weekly_pnl']:+.2f} USDT(熔斷線 -{_bs['weekly_limit']*100:.0f}%) | 單筆 -{_bs['single_trade_limit']*100:.0f}%")
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"  [斷路器] 無法讀取帳戶風控 ({type(exc).__name__})")
     print(f"  [Sizing] 模式: {_env_sizing_mode()}"
           + (f" (base {_env_risk()*100:.2f}%, clamp {_KELLY_RISK_MIN*100:.2f}%~{_KELLY_RISK_MAX*100:.2f}%, 放大上限×{_KELLY_CONF_UP})"
              if _env_sizing_mode()=='kelly' else f" (固定 {_env_risk()*100:.2f}%R, 現行不變)")

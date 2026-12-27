@@ -389,3 +389,29 @@ def test_crypto_recorder_keeps_the_score_used_for_short_selection(tmp_path, monk
     point, = ledger.records
     assert point["symbol"] == "CRYPTO:ETHUSDT" and point["action"] == "SELL"
     assert point["confidence"] == point["base_score"] == 88
+
+
+def test_clean_import_does_not_touch_the_account_and_sizing_still_checks_it():
+    import subprocess
+
+    probe = """
+import os, sys
+from types import SimpleNamespace
+calls = []
+class Breaker:
+    def __init__(self):
+        calls.append("opened")
+    def check_pre_trade(self, equity, *, trade_type):
+        calls.append(trade_type)
+        return False, "blocked"
+
+sys.modules["core.circuit_breaker"] = SimpleNamespace(CircuitBreaker=Breaker)
+from core.crypto import fetcher, constants, risk_sizer
+from pipelines import crypto_futures
+assert not calls, calls
+os.environ["ENABLE_CIRCUIT_BREAKER"] = "1"
+assert risk_sizer.fixed_risk_size(100, 95) is None
+assert risk_sizer.fixed_risk_size(100, 95) is None
+assert calls == ["opened", "crypto", "crypto"], calls
+"""
+    subprocess.run([sys.executable, "-c", probe], check=True, timeout=45)

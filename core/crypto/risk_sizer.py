@@ -14,6 +14,7 @@ core.crypto.risk_sizer
 
 import os
 import json
+from functools import lru_cache
 from typing import Optional, Dict, Any, Tuple
 
 _ACCOUNT_EQUITY = 10000.0   # 預設帳戶權益 (USDT)
@@ -33,12 +34,11 @@ _BREAKER_BLOCK_REASON = None
 _REPO_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _STREAK_STATE_PATH = os.path.join(_REPO_DIR, "data", "crypto_streak_state.json")
 
-# 斷路器單例
-try:
+@lru_cache(maxsize=1)
+def _account_breaker():
+    """Do not open an account database just to import prices or fee constants."""
     from core.circuit_breaker import CircuitBreaker
-    _CIRCUIT_BREAKER = CircuitBreaker()
-except ImportError:
-    _CIRCUIT_BREAKER = None
+    return CircuitBreaker()
 
 
 def _env_eq() -> float:
@@ -160,8 +160,8 @@ def fixed_risk_size(entry, stop, kind='long', symbol='', conf=None, rr=None, reg
     if not entry or not stop or entry <= 0 or stop <= 0:
         return None
 
-    if _CIRCUIT_BREAKER and _env_flag('ENABLE_CIRCUIT_BREAKER', '1'):
-        allowed, reason = _CIRCUIT_BREAKER.check_pre_trade(_env_eq(), trade_type='crypto')
+    if _env_flag('ENABLE_CIRCUIT_BREAKER', '1'):
+        allowed, reason = _account_breaker().check_pre_trade(_env_eq(), trade_type='crypto')
         if not allowed:
             _BREAKER_BLOCK_REASON = reason
             print(f"\033[91m[熔斷警告] [斷路器] {reason} — 禁止開新倉\033[0m")
