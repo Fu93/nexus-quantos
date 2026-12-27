@@ -248,7 +248,7 @@ def _resolve_signal_direction(sig) -> int:
             return 0.0
     return -1 if any(_v(period) < 0 for period in ("short", "mid", "long")) else 1
 
-def _paper_capacity(conn, session, *, exclude_id=None):
+def _paper_capacity(conn, session, *, exclude_id=None, exclude_card=None):
     """Read one session's balance and all outstanding reservations together."""
     from taiwan_strategy.risk.portfolio_accounting import _calculate_trade_cost
 
@@ -280,6 +280,15 @@ def _paper_capacity(conn, session, *, exclude_id=None):
                 return None
             selling = _resolve_signal_direction(dict(short=short, mid=mid, long=long)) < 0
             cash -= value + _calculate_trade_cost(code, value / quantity, quantity, is_sell=selling)
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='paper_card_orders'").fetchone():
+        for key, value, reserve in conn.execute(
+            "SELECT id,reserved_value,reserved_cash FROM paper_card_orders WHERE state='PENDING'"
+        ):
+            if key != exclude_card:
+                if not _finite_positive(value) or not _finite_positive(reserve) or reserve < value:
+                    return None
+                invested += value
+                cash -= reserve
     return equity, invested, max(0., min(cash, equity - invested))
 
 
@@ -304,6 +313,8 @@ def sync_signals_to_paper_trades(signals: List[Dict[str, Any]], as_of_date: str,
     inserted_count = 0
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        from taiwan_strategy.db.schema import TABLE_SCHEMAS
+        conn.execute(TABLE_SCHEMAS["paper_card_orders"])
         capacity = _paper_capacity(conn, as_of_date)
         if capacity is None:
             return 0
@@ -336,7 +347,9 @@ def sync_signals_to_paper_trades(signals: List[Dict[str, Any]], as_of_date: str,
                 "SELECT id FROM trade_records WHERE stock_id = ? AND exit_price IS NULL LIMIT 1",
                 (stock_id,)
             ).fetchone()
-            if existing_open:
+            if existing_open or conn.execute(
+                    "SELECT 1 FROM paper_card_orders WHERE state='PENDING' AND stock_id=?", (stock_id,)
+            ).fetchone():
                 continue
 
             # 規則二：避免同一天重複寫入（以 T+1 進場日為準）
@@ -623,10 +636,16 @@ def update_paper_trade_exits(as_of_date: str = None):
     with get_connection() as conn:
         conn.row_factory = sqlite3.Row
         conn.execute("BEGIN IMMEDIATE")
+        from taiwan_strategy.live.card_orders import fill_pending
         conn.execute(TABLE_SCHEMAS["paper_exit_legs"])
+        conn.execute(TABLE_SCHEMAS["paper_card_orders"])
         _fill_t1_entry_prices(conn, as_of_date)
+        fill_pending(conn, as_of_date)
         open_rows = conn.execute(
             """SELECT * FROM trade_records WHERE exit_price IS NULL
                AND entry_price IS NOT NULL AND date <= ? ORDER BY date,id""", (as_of_date,)
         ).fetchall()
-        return sum(_settle_fills(conn, row, as_of_date) for row in open_rows)
+        levels = {row["trade_id"]: dict(stop=row["stop"], target=row["target"]) for row in conn.execute(
+            "SELECT trade_id,stop,target FROM paper_card_orders WHERE state='FILLED'"
+        )}
+        return sum(_settle_fills(conn, row, as_of_date, levels=levels.get(row["id"])) for row in open_rows)
