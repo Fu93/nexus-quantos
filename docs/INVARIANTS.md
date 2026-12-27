@@ -224,3 +224,5 @@ The sector view still covers 1,940 of 1,990 classified members in 34 industries.
 
 - [Reservation and fill tests](../tests/test_paper_open_evidence.py) use private SQLite files. Initialization must preserve conflicting fills for reconciliation. Reserve all signals in one transaction against the exact closing balance, including pending reservations. Risk includes fees on both sides and sell tax. Maintain cash, exposure, position and legal lot limits together.
 - Only one observed open on the intended next trading day can fill a pending order. Do not infer a missing open from a close or a later session. Recheck the reserved quantity at that price and never raise it. Missing account evidence blocks sizing.
+
+- [Daily simulated exits](../tests/test_paper_exit_legs.py) count the entry day as session one. Use the more adverse of the opening and stop prices for stop gaps. On a daily collision, the stop wins. A moved stop starts on the next session. Record each exit's integer quantity, date and legal price in `paper_exit_legs`. Charge each leg separately and keep the weighted average as an accounting value. A later replay cannot revise already realized legs.

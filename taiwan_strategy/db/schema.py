@@ -243,6 +243,18 @@ TABLE_SCHEMAS = {
         )
     """,
 
+    "paper_exit_legs": """
+        CREATE TABLE IF NOT EXISTS paper_exit_legs (
+            trade_id INTEGER NOT NULL REFERENCES trade_records(id),
+            sequence INTEGER NOT NULL CHECK(sequence > 0),
+            date TEXT NOT NULL,
+            quantity INTEGER NOT NULL CHECK(quantity > 0),
+            price REAL NOT NULL CHECK(price > 0),
+            reason TEXT NOT NULL,
+            PRIMARY KEY (trade_id, sequence)
+        )
+    """,
+
     "portfolio_equity": """
         CREATE TABLE IF NOT EXISTS portfolio_equity (
             date TEXT PRIMARY KEY,

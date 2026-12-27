@@ -2,14 +2,12 @@ import math
 import logging
 import sqlite3
 import pandas as pd
-import numpy as np
 from datetime import datetime
 from typing import List, Dict, Any, Optional
 
 logger = logging.getLogger(__name__)
 
-from taiwan_strategy.db.store import append_trade, get_connection, update_trade_exit
-from taiwan_strategy.config import get_settings
+from taiwan_strategy.db.store import append_trade, get_connection
 from taiwan_strategy.config.regime_params import REGIME_BASE
 from taiwan_strategy.config.feature_flags import FEATURE_FLAGS
 from core.data_loader import get_price_cached
@@ -453,228 +451,45 @@ def sync_signals_to_paper_trades(signals: List[Dict[str, Any]], as_of_date: str,
     return inserted_count
 
 
+def _atr_levels(stock_id, entry, direction, atr, stop_mult, period, regime):
+    """Freeze the legacy ATR parameters supplied by the strategy."""
+    if _finite_positive(atr) is None or _finite_positive(stop_mult) is None:
+        raise ValueError("MISSING_PAPER_STOPS")
+    params = REGIME_BASE.get(regime or "sideway")
+    if not params:
+        raise ValueError("UNKNOWN_REGIME")
+    first, final = params["TP_MULT"]["tp1"], params["TP_MULT"]["tp2"]
+    if period in ("mid", "long") and direction == 1:
+        from taiwan_strategy.backtest.engine import BacktestConfig
+        defaults = BacktestConfig.__dataclass_fields__
+        first = defaults["override_midlong_tp1_mult"].default or first
+        final = defaults["override_midlong_tp2_mult"].default or final
+    target = _snap_tp(entry, direction, final, atr, stock_id)
+    early = _snap_tp(entry, direction, first, atr, stock_id)
+    return {
+        "stop": _snap_stop(entry, direction, stop_mult, atr, stock_id),
+        "target": target,
+        "first_target": early if FEATURE_FLAGS.get("partial_take_profit") and early != target else None,
+    }
+
+
 def _simulate_atr_exit_v5(stock_id, entry_date, entry_price, direction, atr_at_entry, stop_mult, max_hold,
                           period=None, regime_at_entry=None, as_of_date=None):
-    if pd.isna(stop_mult) or stop_mult is None:
-        stop_mult, max_hold = _resolve_stop_params(period, regime_at_entry, max_hold, direction=direction)
-    
-    if pd.isna(atr_at_entry) or atr_at_entry <= 0:
-        return None, None, "無ATR值,無法出場"
-        
-    price_df = get_price_cached(str(stock_id), offline=True)
-    if price_df is None or len(price_df) < 1:
-        return None, None, None
+    """Legacy two-lot scenario. Ledger reconciliation always uses actual quantities."""
+    from core.decision_policy import last_closed_session
+    from taiwan_strategy.live.paper_exits import simulate
 
-    # 正規化欄位：離線 parquet 資料源儲存 high/low，統一對映為 max/min
-    # 避免 row["max"]/row["min"] 拋出 KeyError 'max'（parquet 未做重命名的差異）
-    if "max" not in price_df.columns and "high" in price_df.columns:
-        price_df = price_df.rename(columns={"high": "max", "low": "min"})
-    if "max" not in price_df.columns or "min" not in price_df.columns:
+    try:
+        levels = _atr_levels(stock_id, entry_price, direction, atr_at_entry, stop_mult, period, regime_at_entry)
+        legs = simulate(get_price_cached(stock_id, offline=True), stock_id=stock_id, entry_date=entry_date,
+                        as_of_date=as_of_date or last_closed_session(), quantity=2000, direction=direction,
+                        entry_price=entry_price, max_hold=max_hold, **levels)
+    except (TypeError, ValueError) as exc:
+        return None, None, str(exc)
+    if sum(leg.quantity for leg in legs) != 2000:
         return None, None, None
-
-    # 確保 date 是字串來比對
-    price_df["date_str"] = price_df["date"].astype(str)
-    if as_of_date:
-        # 僅保留 entry_date 到 as_of_date 之間的價格，避免未來數據洩漏 (look-ahead leak)
-        price_df = price_df[(price_df["date_str"] >= entry_date) & (price_df["date_str"] <= as_of_date)]
-    else:
-        price_df = price_df[price_df["date_str"] >= entry_date]
-    price_df = price_df.sort_values("date").reset_index(drop=True)
-    if len(price_df) < 1:
-        return None, None, None
-        
-    max_hold = int(max_hold) if pd.notna(max_hold) else 30
-
-    # 由 regime_params 讀取停利目標倍數（TP1=2.0×ATR / TP2=4.0×ATR），
-    # 與回測引擎 engine.py 一致，避免兩端硬編碼漂移。
-    _regime_key = regime_at_entry if regime_at_entry in REGIME_BASE else "sideway"
-    _tp_mults = REGIME_BASE.get(_regime_key, {}).get("TP_MULT", {"tp1": 2.0, "tp2": 4.0})
-    tp1_mult = float(_tp_mults.get("tp1", 2.0))
-    tp2_mult = float(_tp_mults.get("tp2", 4.0))
-    # [Step D] mid-long 賠率修復：與引擎 engine.py BacktestConfig 覆寫同步。
-    #   對 mid/long 多方套用 TP1=1.5×ATR / TP2=3×ATR（A/B 勝出，止血 -68.5k→-32.9k）。
-    #   僅作用於 period in (mid, long) 且 direction==1，不影響 short 週期與放空。
-    #   由 BacktestConfig 預設值讀取，與引擎一致，避免兩端硬編碼漂移。
-    if period in ("mid", "long") and direction == 1:
-        from taiwan_strategy.backtest.engine import BacktestConfig as _BTC
-        _bt_defaults = _BTC.__dataclass_fields__
-        _tp1_cfg = _bt_defaults["override_midlong_tp1_mult"].default
-        _tp2_cfg = _bt_defaults["override_midlong_tp2_mult"].default
-        tp1_mult = _tp1_cfg if _tp1_cfg is not None else tp1_mult
-        tp2_mult = _tp2_cfg if _tp2_cfg is not None else tp2_mult
-
-    if not FEATURE_FLAGS.get("partial_take_profit", False):
-        # 2026-09-30 (孤狼復活): 停損/停利價必須吸附到台股法定跳動檔位。
-        #   原本直接用 `entry_price ± mult * atr` 的原始浮點值, 例如
-        #   2330 進場 2575、atr=62.5、mult=3 → 2387.5, 而 1000 元以上
-        #   個股的最小跳動是 5 元, 2387.5 落在 2385 與 2390 之間 ——
-        #   交易所會拒單。回測模擬時卻照著這個非法價比對 K 棒高低點,
-        #   等於模擬了一個現實中不存在的成交。
-        #   停損向下吸附 (多頭 floor / 空頭 ceil): 寧可讓停損位比理論值
-        #   略遠, 也不讓它因取位而更早觸發。
-        _raw_stop = entry_price - direction * stop_mult * atr_at_entry
-        _raw_tp = entry_price + direction * tp2_mult * atr_at_entry
-        try:
-            from core.tick_mesh import floor_to_tick, ceil_to_tick
-            stop_price = (floor_to_tick(_raw_stop) if direction >= 1
-                          else ceil_to_tick(_raw_stop)) if _raw_stop > 0 \
-                else round(_raw_stop, 2)
-            tp_price = (ceil_to_tick(_raw_tp) if direction >= 1
-                        else floor_to_tick(_raw_tp)) if _raw_tp > 0 \
-                else round(_raw_tp, 2)
-        except Exception:
-            stop_price = round(_raw_stop, 2)
-            tp_price = round(_raw_tp, 2)
-        for i, row in price_df.iterrows():
-            day_high, day_low, day_close = float(row["max"]), float(row["min"]), float(row["close"])
-            day_open = float(row.get("open", day_close))
-            if i == 0:
-                # 進場當根 K 棒：嚴禁日內穿倉止損豁免 (No Intrabar Stop Loss Immunity)
-                if direction == 1:
-                    sl_hit = day_low <= stop_price
-                    tp_hit = day_high >= tp_price
-                    if sl_hit:
-                        actual_sl = min(day_open, stop_price) if day_open <= stop_price else stop_price
-                        return round(actual_sl, 2), row["date_str"][:10], "停損觸發"
-                else:
-                    sl_hit = day_high >= stop_price
-                    tp_hit = day_low <= tp_price
-                    if sl_hit:
-                        actual_sl = max(day_open, stop_price) if day_open >= stop_price else stop_price
-                        return round(actual_sl, 2), row["date_str"][:10], "停損觸發"
-                continue
-            if direction == 1:
-                actual_sl = min(day_open, stop_price) if day_open <= stop_price else stop_price
-                is_sl = day_low <= stop_price
-                is_tp = day_high >= tp_price
-                if is_sl and is_tp:
-                    if day_close < day_open or abs(day_open - stop_price) <= abs(day_open - tp_price):
-                        return round(actual_sl, 2), row["date_str"][:10], "停損觸發"
-                    else:
-                        return round(tp_price, 2), row["date_str"][:10], "停利觸發"
-                elif is_sl:
-                    return round(actual_sl, 2), row["date_str"][:10], "停損觸發"
-                elif is_tp:
-                    return round(tp_price, 2), row["date_str"][:10], "停利觸發"
-            else:
-                actual_sl = max(day_open, stop_price) if day_open >= stop_price else stop_price
-                is_sl = day_high >= stop_price
-                is_tp = day_low <= tp_price
-                if is_sl and is_tp:
-                    if day_close > day_open or abs(day_open - stop_price) <= abs(day_open - tp_price):
-                        return round(actual_sl, 2), row["date_str"][:10], "停損觸發"
-                    else:
-                        return round(tp_price, 2), row["date_str"][:10], "停利觸發"
-                elif is_sl:
-                    return round(actual_sl, 2), row["date_str"][:10], "停損觸發"
-                elif is_tp:
-                    return round(tp_price, 2), row["date_str"][:10], "停利觸發"
-            if i >= max_hold: return round(float(day_close), 2), row["date_str"][:10], "時間出場"
-        if len(price_df) >= max_hold:
-            last = price_df.iloc[-1]
-            return round(float(last["close"]), 2), last["date_str"][:10], "時間出場"
-        return None, None, None
-
-    # TP1 分批出場邏輯 (解耦 TP 與 stop_mult)
-    # 2026-09-30: 同上, 三個價位都必須吸附到法定跳動檔位。
-    #   進場價本身也吸附: 它來自 DB 的 trade_records.entry_price,
-    #   舊資料可能是 slippage 未吸附的價格, 保本停損會跟著非法。
-    entry_price = _snap_price(entry_price, direction)
-    stop_price = _snap_stop(entry_price, direction, stop_mult, atr_at_entry)
-    tp1_price = _snap_tp(entry_price, direction, tp1_mult, atr_at_entry)
-    tp2_price = _snap_tp(entry_price, direction, tp2_mult, atr_at_entry)
-    tp1_hit = False
-    leg1_price, leg1_date = None, None
-    for i, row in price_df.iterrows():
-        day_high, day_low, day_close = float(row["max"]), float(row["min"]), float(row["close"])
-        day_open = float(row.get("open", day_close))
-        if i == 0:
-            # 進場當根 K 棒：嚴禁日內穿倉止損豁免 (No Intrabar Stop Loss Immunity)
-            if direction == 1:
-                sl_hit = day_low <= stop_price
-                tp_hit = day_high >= tp1_price
-                if sl_hit:
-                    actual_sl = min(day_open, stop_price) if day_open <= stop_price else stop_price
-                    return round(actual_sl, 2), row["date_str"][:10], "全額停損觸發(未達TP1)"
-                elif tp_hit:
-                    tp1_hit, leg1_price, leg1_date, stop_price = True, tp1_price, row["date_str"][:10], entry_price
-            else:
-                sl_hit = day_high >= stop_price
-                tp_hit = day_low <= tp1_price
-                if sl_hit:
-                    actual_sl = max(day_open, stop_price) if day_open >= stop_price else stop_price
-                    return round(actual_sl, 2), row["date_str"][:10], "全額停損觸發(未達TP1)"
-                elif tp_hit:
-                    tp1_hit, leg1_price, leg1_date, stop_price = True, tp1_price, row["date_str"][:10], entry_price
-            continue
-        if not tp1_hit:
-            if direction == 1:
-                actual_sl = min(day_open, stop_price) if day_open <= stop_price else stop_price
-                is_sl = day_low <= stop_price
-                is_tp = day_high >= tp1_price
-                if is_sl and is_tp:
-                    # 碰撞保守裁決：陰線或開盤離停損較近者優先停損
-                    if day_close < day_open or abs(day_open - stop_price) <= abs(day_open - tp1_price):
-                        return round(actual_sl, 2), row["date_str"][:10], "全額停損觸發(未達TP1)"
-                    else:
-                        tp1_hit, leg1_price, leg1_date, stop_price = True, tp1_price, row["date_str"][:10], entry_price
-                elif is_sl:
-                    return round(actual_sl, 2), row["date_str"][:10], "全額停損觸發(未達TP1)"
-                elif is_tp:
-                    tp1_hit, leg1_price, leg1_date, stop_price = True, tp1_price, row["date_str"][:10], entry_price
-            else:
-                actual_sl = max(day_open, stop_price) if day_open >= stop_price else stop_price
-                is_sl = day_high >= stop_price
-                is_tp = day_low <= tp1_price
-                if is_sl and is_tp:
-                    if day_close > day_open or abs(day_open - stop_price) <= abs(day_open - tp1_price):
-                        return round(actual_sl, 2), row["date_str"][:10], "全額停損觸發(未達TP1)"
-                    else:
-                        tp1_hit, leg1_price, leg1_date, stop_price = True, tp1_price, row["date_str"][:10], entry_price
-                elif is_sl:
-                    return round(actual_sl, 2), row["date_str"][:10], "全額停損觸發(未達TP1)"
-                elif is_tp:
-                    tp1_hit, leg1_price, leg1_date, stop_price = True, tp1_price, row["date_str"][:10], entry_price
-            if i >= max_hold:
-                return round(float(day_close), 2), row["date_str"][:10], "時間出場(未達TP1)"
-        else:
-            if direction == 1:
-                actual_sl = min(day_open, stop_price) if day_open <= stop_price else stop_price
-                is_sl = day_low <= stop_price
-                is_tp = day_high >= tp2_price
-                if is_sl and is_tp:
-                    # 碰撞保護：若同一根 K 棒同時觸及保本停損與 TP2，落實保守裁決
-                    if day_close < day_open or abs(day_open - stop_price) <= abs(day_open - tp2_price):
-                        return round((leg1_price + actual_sl) / 2, 2), row["date_str"][:10], f"TP1利({leg1_date}) + 剩餘保本出場"
-                    else:
-                        return round((leg1_price + tp2_price) / 2, 2), row["date_str"][:10], f"TP1利({leg1_date}) + 剩餘TP2利"
-                elif is_sl:
-                    return round((leg1_price + actual_sl) / 2, 2), row["date_str"][:10], f"TP1利({leg1_date}) + 剩餘保本出場"
-                elif is_tp:
-                    return round((leg1_price + tp2_price) / 2, 2), row["date_str"][:10], f"TP1利({leg1_date}) + 剩餘TP2利"
-            else:
-                actual_sl = max(day_open, stop_price) if day_open >= stop_price else stop_price
-                is_sl = day_high >= stop_price
-                is_tp = day_low <= tp2_price
-                if is_sl and is_tp:
-                    if day_close > day_open or abs(day_open - stop_price) <= abs(day_open - tp2_price):
-                        return round((leg1_price + actual_sl) / 2, 2), row["date_str"][:10], f"TP1利({leg1_date}) + 剩餘保本出場"
-                    else:
-                        return round((leg1_price + tp2_price) / 2, 2), row["date_str"][:10], f"TP1利({leg1_date}) + 剩餘TP2利"
-                elif is_sl:
-                    return round((leg1_price + actual_sl) / 2, 2), row["date_str"][:10], f"TP1利({leg1_date}) + 剩餘保本出場"
-                elif is_tp:
-                    return round((leg1_price + tp2_price) / 2, 2), row["date_str"][:10], f"TP1利({leg1_date}) + 剩餘TP2利"
-            if i >= max_hold:
-                return round((leg1_price + float(day_close)) / 2, 2), row["date_str"][:10], f"TP1利({leg1_date}) + 剩餘時間出場"
-    
-    last = price_df.iloc[-1]
-    # 未達 max_hold 且未觸發停利/停損：維持持有中，不強制平倉。
-    # 避免資料窗結束（最後一根K棒）時誤把所有倉位判斷為「時間出場」，造成假出場。
-    if len(price_df) - 1 < max_hold:
-        return None, None, None
-    if tp1_hit: return round((leg1_price + float(last["close"])) / 2, 2), last["date_str"][:10], f"TP1利({leg1_date}) + 剩餘時間出場"
-    return round(float(last["close"]), 2), last["date_str"][:10], "時間出場(未達TP1)"
+    return (sum(leg.price * leg.quantity for leg in legs) / 2000, legs[-1].day,
+            " + ".join(leg.reason for leg in legs))
 
 
 def _observed_open(stock_id, date, prices):
@@ -747,114 +562,71 @@ def _fill_t1_entry_prices(conn, as_of_date: str):
     return filled
 
 
+def _settle_fills(conn, row, as_of_date, *, levels=None):
+    from taiwan_strategy.live.paper_exits import ExitLeg, realized, simulate
+
+    trade_id, code = row["id"], row["stock_id"]
+    record = dict(row)
+    quantity = record.get("quantity")
+    entry = _finite_positive(record.get("entry_price"))
+    if type(quantity) is not int or quantity < 1 or not entry:
+        logger.warning("Trade %s lacks an actual quantity or entry price", trade_id)
+        return False
+    direction = _resolve_signal_direction(row)
+    try:
+        if levels is None:
+            levels = _atr_levels(code, entry, direction, row["atr_at_entry"], row["stop_multiplier"],
+                                 _get_period_of(record), row["regime_at_entry"])
+        legs = simulate(get_price_cached(code, offline=True), stock_id=code, entry_date=row["date"],
+                        as_of_date=as_of_date, quantity=quantity, direction=direction,
+                        entry_price=entry, max_hold=row["max_hold_days"], **levels)
+    except (TypeError, ValueError) as exc:
+        logger.warning("Trade %s awaiting reconciliation (%s)", trade_id, exc)
+        return False
+
+    prior = [ExitLeg(*r) for r in conn.execute(
+        """SELECT date, quantity, price, reason FROM paper_exit_legs
+           WHERE trade_id=? ORDER BY sequence""", (trade_id,),
+    )]
+    if legs[:len(prior)] != prior:
+        logger.warning("Trade %s has inconsistent history. Existing fills preserved", trade_id)
+        return False
+    for sequence, leg in enumerate(legs[len(prior):], len(prior) + 1):
+        conn.execute("""INSERT INTO paper_exit_legs (trade_id,sequence,date,quantity,price,reason)
+                        VALUES(?,?,?,?,?,?)""",
+                     (trade_id, sequence, leg.day, leg.quantity, leg.price, leg.reason))
+    if sum(leg.quantity for leg in legs) < quantity:
+        return False
+    price, percent = realized(code, entry, direction, quantity, legs)
+    conn.execute(
+        """UPDATE trade_records SET exit_price=?, exit_date=?, pnl_pct=?, exit_reason=?
+           WHERE id=? AND exit_price IS NULL""",
+        (price, legs[-1].day, round(percent, 6), " + ".join(leg.reason for leg in legs), trade_id),
+    )
+    return True
+
+
 def update_paper_trade_exits(as_of_date: str = None):
-    """
-    掃描所有未出場的虛擬訂單，檢查是否觸發停利/停損。
+    """Apply fills and any exits, including first-session stops, in one transaction."""
+    from core.decision_policy import last_closed_session
+    from core.trading_calendar import is_trading_day
+    from taiwan_strategy.db.schema import TABLE_SCHEMAS
 
-    流程：
-    1. 從指定交易日的實際開盤價補上 T+1 成交，缺開盤價保留待查
-    2. 再掃描所有 exit_price 為空的訂單，模擬停利/停損出場
-    """
-    import sqlite3
+    cutoff = last_closed_session()
     if as_of_date is None:
-        # 2026-10-26: 舊碼用 datetime.now()（機器本地日）當「今天」。在倫敦
-        #   機器上台北 00:00–08:00 會拿到前一天；休市日則會用一個交易所
-        #   沒有開盤的日期補 T+1 進場價、記出場日 —— 等於在幻影日成交。
-        from core.trading_calendar import current_session_day
-        as_of_date = current_session_day().strftime("%Y-%m-%d")
-    else:
-        # 顯式指定日期同樣不得是休市日：寧可整輪失敗，也不寫出不存在的成交。
-        from core.trading_calendar import is_trading_day
-        _d = datetime.strptime(str(as_of_date)[:10], "%Y-%m-%d").date()
-        if not is_trading_day(_d):
-            raise ValueError(f"NOT_A_TRADING_DAY:{as_of_date}")
-
+        as_of_date = cutoff
+    day = datetime.strptime(as_of_date, "%Y-%m-%d").date()
+    if not is_trading_day(day) or day.isoformat() != as_of_date:
+        raise ValueError(f"NOT_A_TRADING_DAY:{as_of_date}")
+    if as_of_date > cutoff:
+        raise ValueError("UNSETTLED_SESSION")
     with get_connection() as conn:
         conn.row_factory = sqlite3.Row
         conn.execute("BEGIN IMMEDIATE")
-        # Step 1: 補上今日(T+1)該進場訂單的進場價
+        conn.execute(TABLE_SCHEMAS["paper_exit_legs"])
         _fill_t1_entry_prices(conn, as_of_date)
-
-        # Step 2: 取得所有未出場訂單（含今日剛進場、尚未出場的）
-        pending_rows = conn.execute(
-            "SELECT * FROM trade_records WHERE exit_price IS NULL AND entry_price IS NOT NULL"
+        open_rows = conn.execute(
+            """SELECT * FROM trade_records WHERE exit_price IS NULL
+               AND entry_price IS NOT NULL AND date <= ? ORDER BY date,id""", (as_of_date,)
         ).fetchall()
-        
-    if not pending_rows:
-        return 0
-
-    as_of_dt = datetime.strptime(as_of_date, "%Y-%m-%d")
-    updated_count = 0
-    for row in pending_rows:
-        trade_id = row["id"]
-        entry_date = row["date"]
-        
-        # 剛進場 3 天內通常不會立刻更新（依循原版邏輯，可選）
-        days_passed = _days_since_entry(entry_date, as_of_dt)
-        if days_passed is not None and days_passed < 1:
-            continue
-
-        direction = _resolve_signal_direction(row)
-        
-        # determine period
-        # 2026-10-10 (bugfix): DB NULL `!= 0` 恆為 True，會把方向缺失列
-        # 全部誤判為 long（錯用 long 的停損倍數與持有天數）。
-        period = "short"
-        if (row["long"] or 0) != 0: period = "long"
-        elif (row["mid"] or 0) != 0: period = "mid"
-
-        exit_price, exit_date, reason = _simulate_atr_exit_v5(
-            stock_id=row["stock_id"],
-            entry_date=entry_date,
-            entry_price=float(row["entry_price"]),
-            direction=direction,
-            atr_at_entry=row["atr_at_entry"],
-            stop_mult=row["stop_multiplier"],
-            max_hold=row["max_hold_days"],
-            period=period,
-            regime_at_entry=row["regime_at_entry"],
-            as_of_date=as_of_date
-        )
-        
-        if exit_price is not None:
-            entry_p = float(row["entry_price"])
-            exit_p = float(exit_price)
-            if entry_p > 0:
-                # 2026-10-21 (P4): 低消 20 元是「每筆」而非「每股」。舊碼用
-                #   comm_r * price 的百分比模型，10 股 × 100 元的來回手續費
-                #   實收 40 元卻只扣 1.71 元，淨報酬被高估（實測 9.49% vs 5.67%）。
-                try:
-                    qty = int(row["quantity"] or 0)
-                except (IndexError, KeyError, TypeError, ValueError):
-                    qty = 0
-                if qty > 0:
-                    net_pnl_pct = _net_pnl_pct_with_fees(
-                        row["stock_id"], entry_p, exit_p, qty, direction
-                    )
-                else:
-                    # 舊資料列沒有 quantity：只能退回百分比模型（無低消），並留下警訊。
-                    logger.warning(
-                        "[paper_trading] trade_id=%s quantity 缺失，pnl_pct 以無低消近似值計算",
-                        trade_id,
-                    )
-                    comm_r = commission_rate()
-                    tax_r = sell_tax_rate(code=row["stock_id"])
-                    if direction == 1:
-                        costs = comm_r * entry_p + (comm_r + tax_r) * exit_p
-                        net_pnl_pct = ((exit_p - entry_p) - costs) / entry_p * 100.0
-                    else:
-                        costs = (comm_r + tax_r) * entry_p + comm_r * exit_p
-                        net_pnl_pct = ((entry_p - exit_p) - costs) / entry_p * 100.0
-            else:
-                net_pnl_pct = 0.0
-
-            update_trade_exit(
-                trade_id=trade_id,
-                exit_price=float(exit_price),
-                exit_date=exit_date,
-                pnl_pct=round(net_pnl_pct, 2),
-                reason=reason
-            )
-            updated_count += 1
-
-    return updated_count
+        return sum(_settle_fills(conn, row, as_of_date) for row in open_rows)
