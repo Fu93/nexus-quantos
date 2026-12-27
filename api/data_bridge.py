@@ -9,18 +9,19 @@ import re
 import glob
 import json
 import logging
+import math
 import sqlite3
 import datetime
 from typing import Dict, Any, List, Optional
-from core.db_helper import get_db_connection
+from core import paths
+from core.db_helper import db_session, get_db_connection
 
 logger = logging.getLogger("twquant.api.data_bridge")
-_SAFE_SQL_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA_DIR = os.path.join(BASE_DIR, "data")
-REPORTS_DIR = os.path.join(BASE_DIR, "reports")
-LOGS_DIR = os.path.join(BASE_DIR, "logs")
+DATA_DIR = str(paths.DATA_DIR)
+REPORTS_DIR = str(paths.RUNTIME_ROOT / "reports")
+LOGS_DIR = str(paths.RUNTIME_ROOT / "logs")
 
 
 def get_system_health() -> Dict[str, Any]:
@@ -131,60 +132,78 @@ def get_latest_market_scan() -> Dict[str, Any]:
     return result
 
 
-def get_crypto_signals(limit: int = 50) -> Dict[str, Any]:
-    """Retrieve recent crypto futures signals, funding rates, and streak states."""
-    res: Dict[str, Any] = {
-        "signals": [],
-        "streak_state": {},
-        "total_recorded": 0
+def _recorded_signal(row, now):
+    """Decode recorder columns without guessing the direction, weights or funding units."""
+    stamp = row["ts"]
+    when = datetime.datetime.strptime(stamp, "%Y-%m-%d %H:%M")
+    if stamp != when.strftime("%Y-%m-%d %H:%M") or when > now:
+        raise ValueError("INVALID_SIGNAL_TIME")
+    symbol, side = row["symbol"], str(row["direction"]).upper()
+    if not isinstance(symbol, str) or not re.fullmatch("[A-Z0-9]{2,16}USDT", symbol) or side not in ("LONG", "SHORT"):
+        raise ValueError("INVALID_SIGNAL_IDENTITY")
+    for field in ("price", "stop", "target", "funding", "side_score"):
+        value = row.get(field)
+        if value is None and field != "price":
+            continue
+        if type(value) not in (int, float) or not math.isfinite(value):
+            raise ValueError("INVALID_SIGNAL_NUMBER")
+        if field in ("price", "stop", "target") and value <= 0:
+            raise ValueError("INVALID_SIGNAL_PRICE")
+    if row.get("side_score") is not None and not 0 <= row["side_score"] <= 100:
+        raise ValueError("INVALID_SIGNAL_SCORE")
+    stop, target = row.get("stop"), row.get("target")
+    if stop and target and not (stop < target if side == "LONG" else stop > target):
+        raise ValueError("INVALID_SIGNAL_BARRIERS")
+    return {
+        "symbol": symbol, "side": side, "timestamp": stamp, "price": row["price"],
+        "sl": stop, "tp": target, "score": row.get("side_score"),
+        "funding": row.get("funding"), "funding_pct": row.get("funding"),
+        "degraded": bool(row.get("degraded")),
     }
 
-    # Streak state
-    streak_path = os.path.join(DATA_DIR, "crypto_streak_state.json")
-    if os.path.exists(streak_path):
-        try:
-            with open(streak_path, "r", encoding="utf-8") as f:
-                res["streak_state"] = json.load(f)
-        except Exception:
-            pass
 
-    # SQLite signals
+def get_crypto_signals(limit: int = 50) -> Dict[str, Any]:
+    """Read dated, locally recorded signals. No archive is bundled with the frozen demo."""
+    from core.market_time import now_naive
+
+    def missing(reason):
+        return {"status": "DATA_UNAVAILABLE", "reason": reason, "signals": [], "total_recorded": None,
+                "streak_state": None, "basis": "RECORDED_HISTORY"}
+
+    if paths.FROZEN_DEMO:
+        return missing("NO_DEMO_CRYPTO_HISTORY")
+    if type(limit) is not int or not 1 <= limit <= 200:
+        return missing("INVALID_SIGNAL_LIMIT")
     db_path = os.path.join(DATA_DIR, "crypto_signals.db")
-    if os.path.exists(db_path):
+    if not os.path.isfile(db_path) or os.path.islink(db_path):
+        return missing("NO_CRYPTO_ARCHIVE")
+    try:
+        with db_session(db_path, readonly=True, row_factory=True, commit_on_exit=False) as conn:
+            conn.execute("BEGIN")
+            columns = {r["name"] for r in conn.execute("PRAGMA table_info(crypto_sig)")}
+            if not {"symbol", "direction", "price", "ts"} <= columns:
+                return missing("INVALID_CRYPTO_ARCHIVE")
+            count = conn.execute("SELECT count(*) FROM crypto_sig").fetchone()[0]
+            now = now_naive()
+            signals = [_recorded_signal(dict(r), now) for r in conn.execute(
+                "SELECT * FROM crypto_sig ORDER BY ts DESC, rowid DESC LIMIT ?", (limit,)
+            )]
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, sqlite3.Error) as exc:
+        logger.warning("Recorded crypto signals unavailable (%s)", type(exc).__name__)
+        return missing("INVALID_CRYPTO_ARCHIVE")
+    streak = None
+    path = os.path.join(DATA_DIR, "crypto_streak_state.json")
+    if os.path.isfile(path) and not os.path.islink(path):
         try:
-            conn = get_db_connection(db_path, readonly=True)
-            conn.row_factory = sqlite3.Row
-            cur = conn.cursor()
-            cur.execute("SELECT name FROM sqlite_master WHERE type='table'")
-            tables = [r[0] for r in cur.fetchall()]
-            
-            target_table = "crypto_sig" if "crypto_sig" in tables else (tables[0] if tables else None)
-
-            if target_table and _SAFE_SQL_IDENT_RE.match(target_table):
-                cur.execute(f'SELECT * FROM "{target_table}" ORDER BY rowid DESC LIMIT ?', (limit,))
-                raw_rows = [dict(row) for row in cur.fetchall()]
-                # Format fields for frontend
-                formatted_signals = []
-                for r in raw_rows:
-                    formatted_signals.append({
-                        "symbol": r.get("symbol", "--"),
-                        "side": (r.get("direction") or "LONG").upper(),
-                        "price": r.get("price"),
-                        "pattern": f"Score: {r.get('score', '--')} | Struct: {r.get('struct', '--')}",
-                        "sl": r.get("stop"),
-                        "tp": r.get("target"),
-                        "funding": r.get("funding"),
-                        "timestamp": r.get("ts")
-                    })
-                res["signals"] = formatted_signals
-                cur.execute(f'SELECT count(*) FROM "{target_table}"')
-                res["total_recorded"] = cur.fetchone()[0]
-            conn.close()
-        except Exception as e:
-            from api.middleware.security import sanitize_error_detail
-            res["error"] = sanitize_error_detail(logger, "data_bridge:crypto_signals", e)
-
-    return res
+            with open(path, encoding="utf-8") as f:
+                obj = json.load(f)
+            json.dumps(obj, allow_nan=False)
+            if isinstance(obj, dict):
+                streak = obj
+        except (OSError, ValueError, TypeError, RecursionError):
+            logger.warning("Unreadable crypto streak history")
+    return {"status": "success", "basis": "RECORDED_HISTORY", "timezone": "Asia/Taipei",
+            "signals": signals, "streak_state": streak, "total_recorded": count}
 
 
 def get_paper_trading_summary() -> Dict[str, Any]:
