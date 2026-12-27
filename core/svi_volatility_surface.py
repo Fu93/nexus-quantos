@@ -1,251 +1,198 @@
-# -*- coding: utf-8 -*-
-"""
-core/svi_volatility_surface.py
-================================================================================
-Gatheral Quasi-Explicit SVI (Stochastic Volatility Inspired) Volatility Surface.
-================================================================================
-Calibrates arbitrage-free implied volatility smiles across TAIFEX options chains:
-- Raw SVI Formulation: w(k) = a + b * (rho * (k - m) + sqrt((k - m)^2 + sigma^2))
-- Quasi-Explicit Calibration Algorithm (Gatheral & Jacquier)
-- Butterfly Arbitrage Verification (Breeden-Litzenberger Non-Negative Density g(k) >= 0)
-- Calendar Spread Arbitrage Verification (dw/dtau >= 0)
-- Dividend Forward Index Construction
-
-100% Zero-Emoji Compliance. Deterministic mathematical optimization.
-"""
+"""Single-expiry SVI fit to observed OTM quotes, with finite-grid diagnostics."""
+from __future__ import annotations
 
 import math
-from typing import Dict, Any, List, Optional, Tuple
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+
 import numpy as np
+from scipy.optimize import brentq, least_squares
+
+from core.market_beta import finite
 
 
 @dataclass
 class SVISliceParameters:
-    a: float        # Vertical level of variance
-    b: float        # Slope of the asymptotes (b >= 0)
-    rho: float      # Skew parameter (-1 < rho < 1)
-    m: float        # Horizontal translation
-    sigma: float    # Curvature / smoothness at-the-money (sigma > 0)
-    tau: float      # Time to maturity (years)
-    forward: float  # Forward index price
-    rmse: float = 0.0
-    is_arbitrage_free: bool = True
-    roger_lee_satisfied: bool = True
+    a: float
+    b: float
+    rho: float
+    m: float
+    sigma: float
+    tau: float
+    forward: float
+    rmse: float = 0.
+    # One finite grid cannot certify all strikes or calendar spreads.
+    is_arbitrage_free: bool | None = None
+    roger_lee_satisfied: bool = False
+    butterfly_grid_passed: bool = False
+    min_strike: float | None = None
+    max_strike: float | None = None
+    observations: int = 0
+    iv_rmse_pp: float | None = None
 
 
 class SVIVolatilitySurface:
-    """
-    Parametric SVI Volatility Surface Model for TAIFEX Options Chains.
-    """
+    """Fit total variance w(k), where k = log(K/F), independently for each maturity."""
 
     def __init__(self):
-        self.slices: Dict[str, SVISliceParameters] = {}
+        self.slices: dict[str, SVISliceParameters] = {}
 
     @staticmethod
-    def raw_svi_total_variance(k: Any, a: float, b: float, rho: float, m: float, sigma: float) -> Any:
-        """
-        Calculates total implied variance w(k) = sigma_BS^2 * tau.
-        k = ln(K / F) (log-moneyness), supports scalar float or vectorized np.ndarray.
-        """
-        dis = (k - m)
-        if isinstance(dis, np.ndarray):
-            return a + b * (rho * dis + np.sqrt(dis * dis + sigma * sigma))
-        return a + b * (rho * dis + math.sqrt(dis * dis + sigma * sigma))
+    def raw_svi_total_variance(k, a, b, rho, m, sigma):
+        x = k - m
+        hyp = np.hypot(x, sigma) if isinstance(x, np.ndarray) else math.hypot(x, sigma)
+        return a + b * (rho * x + hyp)
 
     @classmethod
-    def implied_volatility(cls, strike: float, forward: float, tau: float, params: SVISliceParameters) -> float:
-        """
-        Converts SVI total variance back into annualized implied volatility sigma_BS.
-        """
-        if tau <= 0.0 or strike <= 0.0 or forward <= 0.0:
-            return 0.20
-        k = math.log(strike / forward)
-        w = cls.raw_svi_total_variance(k, params.a, params.b, params.rho, params.m, params.sigma)
-        w_clamped = max(1e-6, w)
-        return round(math.sqrt(w_clamped / tau), 4)
-
-    @classmethod
-    def verify_roger_lee_boundary(cls, params: SVISliceParameters) -> bool:
-        """
-        Verifies Roger Lee extreme tail slope no-arbitrage boundary:
-        b * (1 + |rho|) <= min(2.0, 4.0 / tau)
-        """
-        tau_safe = max(1e-4, params.tau)
-        max_bound = min(2.0, 4.0 / tau_safe)
-        lhs = params.b * (1.0 + abs(params.rho))
-        return bool(lhs <= max_bound + 1e-6)
-
-    @classmethod
-    def verify_butterfly_arbitrage(cls, params: SVISliceParameters, k_grid: Optional[List[float]] = None) -> bool:
-        """
-        Verifies absence of butterfly arbitrage (non-negative risk-neutral density g(k) >= 0):
-        g(k) = (1 - k*w'/(2w))^2 - (w'^2 / 4)*(1/w + 1/4) + w''/2 >= 0
-        """
-        if k_grid is None:
-            k_grid = [x * 0.02 for x in range(-25, 26)]  # Moneyness from -0.5 to +0.5
-
-        a, b, rho, m, sigma = params.a, params.b, params.rho, params.m, params.sigma
-
-        for k in k_grid:
-            dis = k - m
-            hypot = math.sqrt(dis * dis + sigma * sigma)
-            w = a + b * (rho * dis + hypot)
-            if w <= 1e-6:
-                return False
-
-            # First derivative w'(k)
-            dw = b * (rho + dis / hypot)
-
-            # Second derivative w''(k)
-            d2w = b * (sigma * sigma) / (hypot * hypot * hypot)
-
-            term1 = (1.0 - (k * dw) / (2.0 * w)) ** 2
-            term2 = (dw * dw / 4.0) * (1.0 / w + 0.25)
-            term3 = d2w / 2.0
-            gk = term1 - term2 + term3
-
-            if gk < -1e-5:
-                return False
-        return True
-
-    def calibrate_slice(
-        self,
-        expiry_code: str,
-        forward: float,
-        tau: float,
-        strikes: List[float],
-        market_ivs: List[float]
-    ) -> SVISliceParameters:
-        """
-        Calibrates SVI slice parameters from observed market strikes and implied volatilities.
-        Uses Gatheral-Jacquier Quasi-Explicit transformation with Roger Lee tail constraints.
-        """
-        lee_bound = min(2.0, 4.0 / max(1e-4, tau))
-
-        if len(strikes) < 3 or len(strikes) != len(market_ivs):
-            # Fallback default reasonable parameters for Taiwan equities
-            default_p = SVISliceParameters(
-                a=0.04 * tau,
-                b=min(0.12, lee_bound * 0.5),
-                rho=-0.35,
-                m=0.0,
-                sigma=0.10,
-                tau=tau,
-                forward=forward,
-                rmse=0.0,
-                is_arbitrage_free=True,
-                roger_lee_satisfied=True
-            )
-            self.slices[expiry_code] = default_p
-            return default_p
-
-        ks = np.array([math.log(max(1.0, k) / forward) for k in strikes], dtype=np.float64)
-        market_w = np.array([max(1e-4, iv * iv * tau) for iv in market_ivs], dtype=np.float64)
-
-        best_params: Optional[Tuple[float, float, float, float, float]] = None
-        min_loss = 1e9
-
-        # Grid search over (m, sigma)
-        m_cands = np.linspace(-0.15, 0.15, 15)
-        sigma_cands = np.linspace(0.02, 0.35, 15)
-
-        for m_val in m_cands:
-            for sig_val in sigma_cands:
-                dis = ks - m_val
-                hyp = np.sqrt(dis * dis + sig_val * sig_val)
-
-                # Inner constrained linear regression:
-                # w(k) = a + d * dis + c * hyp  (where d = b * rho, c = b, requiring c >= |d| >= 0)
-                A = np.column_stack([np.ones_like(ks), dis, hyp])
-                try:
-                    coefs, _, _, _ = np.linalg.lstsq(A, market_w, rcond=None)
-                    a_fit, d_fit, c_fit = float(coefs[0]), float(coefs[1]), float(coefs[2])
-
-                    # Enforce b >= 0, |rho| < 1, and Roger Lee tail bound
-                    if c_fit > 0.001 and abs(d_fit) < c_fit:
-                        b_fit = c_fit
-                        rho_fit = d_fit / c_fit
-
-                        if b_fit * (1.0 + abs(rho_fit)) <= lee_bound + 1e-4:
-                            # Enforce min w(k) >= 0
-                            if a_fit + b_fit * sig_val * math.sqrt(max(0.0, 1.0 - rho_fit * rho_fit)) >= 0:
-                                pred_w = a_fit + b_fit * (rho_fit * dis + hyp)
-                                loss = float(np.sum((pred_w - market_w) ** 2))
-                                if loss < min_loss:
-                                    min_loss = loss
-                                    best_params = (a_fit, b_fit, rho_fit, m_val, sig_val)
-                except Exception:
-                    continue
-
-        if best_params is None:
-            # Fallback to robust baseline
-            avg_w = float(np.mean(market_w))
-            safe_b = min(0.10, lee_bound * 0.4)
-            best_params = (avg_w * 0.8, safe_b, -0.30, 0.0, 0.10)
-
-        a_opt, b_opt, rho_opt, m_opt, sig_opt = best_params
-        rmse = float(math.sqrt(min_loss / len(strikes))) if min_loss < 1e8 else 0.01
-
-        slice_param = SVISliceParameters(
-            a=round(a_opt, 6),
-            b=round(b_opt, 6),
-            rho=round(rho_opt, 6),
-            m=round(m_opt, 6),
-            sigma=round(sig_opt, 6),
-            tau=tau,
-            forward=forward,
-            rmse=round(rmse, 6),
-            is_arbitrage_free=True,
-            roger_lee_satisfied=True
+    def implied_volatility(cls, strike, forward, tau, params):
+        if not all(finite(x) and x > 0 for x in (strike, forward, tau)):
+            raise ValueError("INVALID_SVI_INPUTS")
+        if forward != params.forward or tau != params.tau:
+            raise ValueError("SVI_SLICE_MISMATCH")
+        variance = cls.raw_svi_total_variance(
+            math.log(strike / forward), params.a, params.b, params.rho, params.m, params.sigma,
         )
+        if not finite(variance) or variance <= 0:
+            raise ValueError("INVALID_SVI_VARIANCE")
+        return math.sqrt(variance / tau)
 
-        # Butterfly and Roger Lee test
-        butterfly_ok = self.verify_butterfly_arbitrage(slice_param)
-        roger_lee_ok = self.verify_roger_lee_boundary(slice_param)
-        slice_param.is_arbitrage_free = butterfly_ok and roger_lee_ok
-        self.slices[expiry_code] = slice_param
-        return slice_param
+    @staticmethod
+    def verify_roger_lee_boundary(params):
+        if (not all(finite(x) for x in (params.a, params.b, params.rho, params.sigma, params.m,
+                                        params.tau, params.forward)) or
+                params.tau <= 0 or params.forward <= 0 or params.sigma <= 0 or params.b < 0 or abs(params.rho) >= 1):
+            return False
+        return bool(params.b * (1. + abs(params.rho)) < 2.)
 
-    def get_smile_curve(self, expiry_code: str, num_points: int = 25) -> Dict[str, Any]:
-        """
-        Generates continuous smooth SVI smile curve points for frontend chart rendering.
-        """
+    @classmethod
+    def verify_butterfly_arbitrage(cls, params, k_grid=None):
+        """Check the Gatheral density condition locally and in the wings on a finite grid."""
+        if not cls.verify_roger_lee_boundary(params):
+            return False
+        a, b, rho, m, sigma = params.a, params.b, params.rho, params.m, params.sigma
+        if a + b * sigma * math.sqrt(1 - rho * rho) <= 0:
+            return False
+        if k_grid is None:
+            k = np.r_[np.linspace(-2., 2., 801), m + sigma * np.linspace(-10., 10., 501)]
+        else:
+            k = np.asarray(k_grid, dtype=float)
+        if k.ndim != 1 or not len(k) or not np.all(np.isfinite(k)):
+            return False
+        x = k - m
+        d = np.hypot(x, sigma)
+        w = a + b * (rho * x + d)
+        if np.any(w <= 0) or not np.all(np.isfinite(w)):
+            return False
+        first = b * (rho + x / d)
+        second = b * sigma**2 / d**3
+        density = (1 - k * first / (2 * w))**2 - .25 * first**2 * (1 / w + .25) + .5 * second
+        return bool(np.all(np.isfinite(density)) and np.min(density) >= -1e-10)
+
+    def calibrate_slice(self, expiry_code, forward, tau, strikes, market_ivs):
+        """Fit the linear SVI terms for each center and scale, then refine locally."""
+        if not isinstance(expiry_code, str) or not expiry_code.strip():
+            raise ValueError("INVALID_EXPIRY_CODE")
+        self.slices.pop(expiry_code, None)
+        if (not finite(forward) or forward <= 0 or not finite(tau) or tau <= 0 or
+                len(strikes) < 5 or len(strikes) != len(market_ivs) or
+                any(not finite(v) or v <= 0 for row in (strikes, market_ivs) for v in row) or
+                any(a >= b for a, b in zip(strikes, strikes[1:])) or
+                not strikes[0] < forward < strikes[-1]):
+            raise ValueError("INVALID_SVI_SAMPLE")
+        ks = np.log(np.asarray(strikes, dtype=float) / forward)
+        ivs = np.asarray(market_ivs, dtype=float)
+        with np.errstate(over="ignore", invalid="ignore"):
+            market = ivs**2 * tau
+        if not np.all(np.isfinite(market)) or np.any(market <= 0):
+            raise ValueError("INVALID_SVI_VARIANCE")
+        width, scale = float(np.ptp(ks)), float(np.mean(market))
+        if not finite(width) or width <= 0 or not finite(scale):
+            raise ValueError("INVALID_SVI_SAMPLE")
+        best = None
+
+        def consider(a, b, rho, m, sigma):
+            nonlocal best
+            if b < 0 or sigma <= 0 or abs(rho) >= 1 or a + b * sigma * math.sqrt(1 - rho**2) <= 0:
+                return
+            fitted = self.raw_svi_total_variance(ks, a, b, rho, m, sigma)
+            rmse = float(np.sqrt(np.mean((fitted - market)**2)))
+            if not finite(rmse) or (best and rmse >= best.rmse):
+                return
+            p = SVISliceParameters(*map(float, (a, b, rho, m, sigma)), tau, forward, rmse)
+            if not self.verify_butterfly_arbitrage(p):
+                return
+            p.roger_lee_satisfied = p.butterfly_grid_passed = True
+            p.min_strike, p.max_strike = float(strikes[0]), float(strikes[-1])
+            p.observations = len(ks)
+            p.iv_rmse_pp = float(100 * np.sqrt(np.mean((np.sqrt(fitted / tau) - ivs)**2)))
+            best = p
+
+        if float(np.ptp(market)) <= scale * 1e-12:
+            # Constant observed variance is exactly representable by the b=0 submodel.
+            consider(scale, 0., 0., 0., width)
+        else:
+            for center in np.linspace(ks[0] - .25 * width, ks[-1] + .25 * width, 25):
+                x = ks - center
+                for spread in np.geomspace(.015 * width, 2 * width, 17):
+                    basis = np.column_stack([np.ones_like(ks), x, np.hypot(x, spread)])
+                    try:
+                        (a, d, b), _, rank, _ = np.linalg.lstsq(basis, market, rcond=None)
+                    except np.linalg.LinAlgError:
+                        continue
+                    if rank == 3 and b > abs(d):
+                        consider(a, b, d / b, center, spread)
+        if best is None:
+            raise ValueError("SVI_NO_VALID_FIT")
+        if best.b > 0:
+            def residual(p):
+                return (self.raw_svi_total_variance(ks, *p) - market) / scale
+
+            start = (best.a, best.b, best.rho, best.m, best.sigma)
+            refined = least_squares(
+                residual, start, x_scale="jac", max_nfev=200,
+                bounds=([-np.inf, 0., -1., ks[0] - width, width * .001],
+                        [np.inf, 2., 1., ks[-1] + width, width * 5]),
+            )
+            if refined.success:
+                consider(*refined.x)
+        self.slices[expiry_code] = best
+        return best
+
+    @classmethod
+    def _delta_strike(cls, p, rate, call):
+        """Solve for absolute Black-76 forward delta of 0.25 within the fitted strike range."""
+        lo, hi = (p.forward, p.max_strike) if call else (p.min_strike, p.forward)
+        discount = math.exp(-rate * p.tau)
+
+        def residual(k):
+            std = cls.implied_volatility(k, p.forward, p.tau, p) * math.sqrt(p.tau)
+            d1 = math.log(p.forward / k) / std + std / 2
+            return .5 * discount * math.erfc((-1 if call else 1) * d1 / math.sqrt(2)) - .25
+
+        if residual(lo) * residual(hi) > 0:
+            return None
+        return float(brentq(residual, lo, hi))
+
+    def get_smile_curve(self, expiry_code, num_points=25, *, rate=.016):
         if expiry_code not in self.slices:
-            return {"status": "error", "message": f"Slice {expiry_code} not calibrated"}
-
+            return {"status": "DATA_UNAVAILABLE", "reason": "UNCALIBRATED_SLICE"}
+        if type(num_points) is not int or not 2 <= num_points <= 1001 or not finite(rate) or abs(rate) > 1:
+            raise ValueError("INVALID_SMILE_REQUEST")
         p = self.slices[expiry_code]
-        fwd = p.forward
-        tau = p.tau
+        grid = np.linspace(p.min_strike, p.max_strike, num_points)
+        def iv(k):
+            return self.implied_volatility(float(k), p.forward, p.tau, p)
 
-        min_k = fwd * 0.85
-        max_k = fwd * 1.15
-        strike_grid = np.linspace(min_k, max_k, num_points)
-
-        points = []
-        for k_val in strike_grid:
-            iv = self.implied_volatility(float(k_val), fwd, tau, p)
-            points.append({
-                "strike": round(float(k_val), 1),
-                "moneyness": round(float(k_val / fwd), 4),
-                "implied_vol_pct": round(iv * 100.0, 2)
-            })
-
-        atm_iv = self.implied_volatility(fwd, fwd, tau, p)
-        skew_25d = self.implied_volatility(fwd * 0.95, fwd, tau, p) - self.implied_volatility(fwd * 1.05, fwd, tau, p)
-
+        call = self._delta_strike(p, rate, True)
+        put = self._delta_strike(p, rate, False)
+        skew = (iv(put) - iv(call)) * 100 if put and call else None
         return {
-            "status": "success",
-            "expiry": expiry_code,
-            "forward_price": fwd,
-            "tau_years": tau,
-            "atm_vol_pct": round(atm_iv * 100.0, 2),
-            "skew_25d_pct": round(skew_25d * 100.0, 2),
-            "parameters": {
-                "a": p.a, "b": p.b, "rho": p.rho, "m": p.m, "sigma": p.sigma
-            },
-            "rmse": p.rmse,
-            "is_arbitrage_free": p.is_arbitrage_free,
-            "roger_lee_satisfied": p.roger_lee_satisfied,
-            "smile_points": points
+            "status": "success", "expiry": expiry_code, "forward_price": p.forward, "tau_years": p.tau,
+            "atm_vol_pct": 100 * iv(p.forward), "skew_25d_pct": skew,
+            "put_25d_strike": put, "call_25d_strike": call,
+            "parameters": {"a": p.a, "b": p.b, "rho": p.rho, "m": p.m, "sigma": p.sigma},
+            "rmse": p.rmse, "iv_rmse_pp": p.iv_rmse_pp, "observations": p.observations,
+            "is_arbitrage_free": p.is_arbitrage_free, "roger_lee_satisfied": p.roger_lee_satisfied,
+            "butterfly_grid_passed": p.butterfly_grid_passed, "check_scope": "SINGLE_EXPIRY_GRID_AND_WINGS",
+            "smile_points": [{"strike": float(k), "moneyness": float(k / p.forward), "implied_vol_pct": 100 * iv(k)}
+                             for k in grid],
         }

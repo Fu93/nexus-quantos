@@ -199,6 +199,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "night_session_arbitrage",
         "novice_formatter",
         "odd_lot_arbitrage",
+        "option_chain",
         "options_greeks_engine",
         "order_flow_engine",
         "order_flow_toxicity_engine",

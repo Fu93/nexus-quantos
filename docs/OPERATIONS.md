@@ -125,6 +125,14 @@ The first example holds 30% in each stock and 40% in cash. Bare codes share the 
 - `--html` accepts a new file or a previous QuantOS portfolio export. It refuses symlinks and unrelated files. Check the path and permissions if the status is `EXPORT_FAILED` (exit 1).
 - `--json` includes every return interval. A missing measurement has a reason or a null value. Exit code 2 signals invalid input. Exit code 1 means the requested review could not be produced.
 
+### Inspect a TXO expiry
+
+Open the terminal and enter `DERIV`. The selector lists unexpired series by volume. In the demo, the most active contract on 2026-12-22 is `202612W4`, expiring on 2026-12-23. Click **Call peak** to jump to 42,900, **Near ATM** to go back to 38,700, then **CSV** to export all 169 strikes. The 77,220 open calls and 42,904 open puts imply a put/call ratio of 55.56%. The lowest aggregate intrinsic payout is at 38,000. Open interest alone cannot establish dealer positioning or forecast settlement.
+
+**IV smile** compares individual observations with a single-expiry fit. **Greeks** uses the same fitted curve. In this sample, 31 traded out-of-the-money settlements produce a fitted ATM volatility near 40.3%. The assumed annual rate is 1.60% with continuous compounding. The [TAIEX reference](../examples/txo_index_reference.json) records the [TWSE daily row](https://www.twse.com.tw/rwd/zh/TAIEX/MI_5MINS_HIST?date=20261201&response=json) for this chain only. The portfolio and hedge examples retain their own earlier cutoffs.
+
+Select `202706` while viewing Greeks. The sample lacks enough pairs to estimate a forward for that series. You can still inspect the open interest and export the settlements. Missing estimates stay blank. To reproduce a selection through the API, pass the same `as_of_date=2026-12-22&expiry=202612W4` to `/api/terminal/derivatives_surface` and `/api/terminal/derivatives/svi_surface`.
+
 ### Try a historical hedge scenario
 
 Enter `HEDGE` in the terminal command bar. Supply portfolio capital in TWD and a beta measured against the TAIEX, including any uninvested cash. No values are prefilled. The result uses the displayed TAIEX close as an index proxy and TAIFEX positioning from that same day. It estimates a short hedge and cannot submit an order. The display uses the paper engine's margin assumptions. Actual contract prices, basis, fees and margin requirements can differ.

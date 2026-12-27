@@ -8,11 +8,11 @@ Terminal 衍生品分析業務邏輯層。
 """
 
 import math
-import time
 from dataclasses import asdict
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any
 
-from core.derivatives_engine import DerivativesEngine
+from core.derivatives_engine import DerivativesEngine, observed_iv_rows
+from core.option_chain import RATE, OptionDataError, load_chain
 from core.svi_volatility_surface import SVIVolatilitySurface
 from core.options_greeks_engine import OptionsGreeksEngine
 from core.factor_orthogonalization import FactorOrthogonalizationEngine
@@ -23,82 +23,39 @@ class TerminalDerivativesService:
 
     @classmethod
     def get_svi_surface(
-        cls,
-        spot_price: Optional[float] = None,
-        days_to_expiry: int = 14,
-        num_strikes: int = 15
+        cls, spot_price: Optional[float] = None, days_to_expiry: Optional[int] = None, num_strikes: int = 31,
+        *, expiry=None, as_of_date=None, forward=None, tau=None, rate=RATE,
     ) -> Dict[str, Any]:
-        """Gatheral SVI 波動率曲面校準與高階希臘字母 (Vanna, Volga, Charm, Smile Delta) 矩陣"""
+        """Calibrate the display, Greek ladder and diagnostics against one dated chain."""
         engine = DerivativesEngine()
-        spot = spot_price if spot_price and spot_price > 1000.0 else engine.get_latest_index_price()
-        macro_info = engine.get_latest_taifex_macro()
-
-        tau = max(1.0, float(days_to_expiry)) / 365.0
-        forward = OptionsGreeksEngine.construct_forward(spot, tau)
-        expiry_code = f"TXO_{days_to_expiry}D"
-
-        # 實證 TAIFEX 選擇權報價 IV 切片
-        strikes, market_ivs = engine.get_empirical_options_iv_slice(
-            forward=forward,
-            tau=tau,
-            num_strikes=num_strikes
+        chain = load_chain(
+            engine.db_path, as_of=as_of_date, expiry=expiry, days=days_to_expiry,
+            spot=spot_price, forward=forward, tau=tau, rate=rate,
         )
-
-        svi_model = SVIVolatilitySurface()
-        params = svi_model.calibrate_slice(
-            expiry_code=expiry_code,
-            forward=forward,
-            tau=tau,
-            strikes=strikes,
-            market_ivs=market_ivs
-        )
-
-        smile_data = svi_model.get_smile_curve(expiry_code, num_points=25)
-
-        # 計算高階希臘字母矩陣
-        greeks_chain = []
-        for k in strikes:
-            k_moneyness = math.log(k / forward)
-            w = SVIVolatilitySurface.raw_svi_total_variance(
-                k_moneyness, params.a, params.b, params.rho, params.m, params.sigma
-            )
-            vol = round(math.sqrt(max(1e-4, w) / tau), 4)
-
-            # SVI 一階偏導 w'(k)
-            dis = k_moneyness - params.m
-            hyp = math.sqrt(dis * dis + params.sigma * params.sigma)
-            dwdk = params.b * (params.rho + dis / hyp)
-
-            g = OptionsGreeksEngine.calculate_greeks(
-                forward=forward,
-                strike=k,
-                tau=tau,
-                volatility=vol,
-                dwdk=dwdk
-            )
-            greeks_chain.append(asdict(g))
-
+        quotes = observed_iv_rows(chain, num_strikes)
+        strikes = [q["strike"] for q in quotes]
+        ivs = [q["iv"] for q in quotes]
+        fwd, years = chain.forward, chain.tau
+        model = SVIVolatilitySurface()
+        try:
+            params = model.calibrate_slice(chain.code, fwd, years, strikes, ivs)
+            smile = model.get_smile_curve(chain.code, num_points=25, rate=rate)
+            greeks = []
+            for quote in quotes:
+                k = quote["strike"]
+                x = math.log(k / fwd) - params.m
+                derivative = params.b * (params.rho + x / math.hypot(x, params.sigma))
+                g = OptionsGreeksEngine.calculate_greeks(
+                    fwd, k, years, model.implied_volatility(k, fwd, years, params),
+                    rate=rate, dwdk=derivative,
+                )
+                greeks.append({**asdict(g), "observed_iv": quote["iv"], "side": quote["side"]})
+        except (ArithmeticError, ValueError) as exc:
+            raise OptionDataError("SVI_FIT_UNAVAILABLE") from exc
         return {
-            "status": "success",
-            "as_of_time": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "spot_price": spot,
-            "forward_price": forward,
-            "days_to_expiry": days_to_expiry,
-            "tau_years": round(tau, 4),
-            "macro_pc_ratio": macro_info.get("pc_ratio", 100.0),
-            "macro_bias": macro_info.get("macro_bias", "NEUTRAL"),
-            "svi_parameters": {
-                "a": params.a,
-                "b": params.b,
-                "rho": params.rho,
-                "m": params.m,
-                "sigma": params.sigma,
-                "rmse": params.rmse,
-                "is_arbitrage_free": params.is_arbitrage_free,
-                "roger_lee_satisfied": params.roger_lee_satisfied
-            },
-            "smile_curve": smile_data,
-            "greeks_matrix": greeks_chain
+            "status": "success", **chain.metadata(), "as_of_time": chain.day,
+            "spot_price": chain.spot, "observed_ivs": quotes, "svi_parameters": asdict(params),
+            "smile_curve": smile, "greeks_matrix": greeks, "delta_basis": "DISCOUNTED_FORWARD",
         }
 
     @classmethod

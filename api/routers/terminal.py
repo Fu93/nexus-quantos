@@ -15,7 +15,7 @@ import numpy as np
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Optional, List, Dict, Any, Tuple, Literal
-from dataclasses import asdict
+from core.option_chain import RATE as OPTION_RATE, OptionDataError
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
@@ -769,23 +769,29 @@ def get_terminal_risk_analytics_route():
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
+def _option_reply(build):
+    """Keep valid partial panels usable without turning missing inputs into a server error."""
+    try:
+        payload = build()
+    except OptionDataError as exc:
+        payload = {"status": "DATA_UNAVAILABLE", "available": False, "reason": str(exc)}
+    return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/api/terminal/derivatives_surface")
 def get_terminal_derivatives_surface_route(
-    spot_price: Optional[float] = None,
-    days_to_expiry: int = 14
+    spot_price: Optional[float] = None, days_to_expiry: Optional[int] = None,
+    expiry: Optional[str] = None, as_of_date: Optional[str] = None,
 ):
-    """[T-Terminal <DERIV> / <MAXPAIN>] 台指選擇權 (TXO) 波動率曲面、最大痛點與未平倉長城"""
-    try:
-        from core.derivatives_engine import DerivativesEngine
-        engine = DerivativesEngine()
-        result = engine.build_options_surface(
-            spot_override=spot_price,
-            days_to_expiry=days_to_expiry
-        )
-        return JSONResponse(content={"status": "success", "data": result.to_dict()})
-    except Exception as e:
-        logger.error(f"[api/terminal/derivatives_surface] 選擇權曲面計算失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
+    """All strikes and observed open interest for one TXO expiry."""
+    from core.derivatives_engine import DerivativesEngine
+
+    return _option_reply(lambda: {
+        "status": "success",
+        "data": DerivativesEngine().build_options_surface(
+            spot_override=spot_price, days_to_expiry=days_to_expiry, expiry=expiry, as_of_date=as_of_date,
+        ).to_dict(),
+    })
 
 
 @router.get("/api/terminal/macro_hedge_plan")
@@ -1145,75 +1151,40 @@ def get_terminal_shioaji_pool_health_route():
 
 
 @router.get("/api/terminal/options/surface")
-def get_terminal_options_surface_route(expiry: str = "TXO_NEAR", forward: Optional[float] = None, tau: float = 0.05):
-    """[T-Terminal <VOL> / <SVI>] TAIFEX 台指選擇權全履約價 Gatheral SVI 隱含波動率微笑曲面"""
-    cache = ModelCacheRegistry.get().get_or_create("options_surface", ttl_seconds=60.0, maxsize=32)
-    cache_key = generate_cache_key("svi_surface", expiry=expiry, forward=forward or 0.0, tau=tau)
-    hit, cached_val = cache.get(cache_key)
-    if hit:
-        return JSONResponse(content=cached_val)
+def get_terminal_options_surface_route(
+    expiry: str = "TXO_NEAR", forward: Optional[float] = None, tau: Optional[float] = None,
+    as_of_date: Optional[str] = None, num_strikes: int = 31, rate: float = OPTION_RATE,
+):
+    """SVI curve inside the observed strike interval. Maturity must match the selected series."""
+    def build():
+        result = TerminalDerivativesService.get_svi_surface(
+            expiry=expiry, forward=forward, tau=tau, as_of_date=as_of_date, num_strikes=num_strikes, rate=rate,
+        )
+        return {**result["smile_curve"], "trade_date": result["trade_date"], "expiry_date": result["expiry_date"],
+                "days_to_expiry": result["days_to_expiry"], "forward_source": result["forward_source"], "rate": rate}
 
-    try:
-        t0 = time.perf_counter()
-        from core.derivatives_engine import DerivativesEngine
-        from core.svi_volatility_surface import SVIVolatilitySurface
-        deriv = DerivativesEngine()
-        fwd = forward if forward and forward > 1000.0 else deriv.get_latest_index_price()
-        strikes, market_ivs = deriv.get_empirical_options_iv_slice(forward=fwd, tau=tau, num_strikes=15)
-
-        surface = SVIVolatilitySurface()
-        surface.calibrate_slice(expiry, forward=fwd, tau=tau, strikes=strikes, market_ivs=market_ivs)
-        curve = surface.get_smile_curve(expiry, num_points=25)
-        cost_ms = (time.perf_counter() - t0) * 1000.0
-        cache.set(cache_key, curve, cost_ms=cost_ms)
-        return JSONResponse(content=curve)
-    except Exception as e:
-        logger.error(f"[api/terminal/options/surface] SVI 波動率曲面計算失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
+    return _option_reply(build)
 
 
 @router.get("/api/terminal/options/greeks")
 def get_terminal_options_greeks_route(
-    forward: Optional[float] = None,
-    tau: float = 0.05,
-    rate: float = 0.016,
-    num_strikes: int = 11
+    forward: Optional[float] = None, tau: Optional[float] = None, rate: float = OPTION_RATE,
+    num_strikes: int = 31, expiry: str = "TXO_NEAR", as_of_date: Optional[str] = None,
 ):
-    """[T-Terminal <GREEKS> / <RISK>] 歐式 Black-76 一階與二階希臘字母矩陣 (Delta, Gamma, Vega, Theta, Vanna, Volga)"""
-    cache = ModelCacheRegistry.get().get_or_create("options_greeks", ttl_seconds=60.0, maxsize=32)
-    cache_key = generate_cache_key("greeks_chain", forward=forward or 0.0, tau=tau, rate=rate, num_strikes=num_strikes)
-    hit, cached_val = cache.get(cache_key)
-    if hit:
-        return JSONResponse(content=cached_val)
-
-    try:
-        t0 = time.perf_counter()
-        from core.derivatives_engine import DerivativesEngine
-        from core.options_greeks_engine import OptionsGreeksEngine
-        from core.svi_volatility_surface import SVIVolatilitySurface
-
-        deriv = DerivativesEngine()
-        fwd = forward if forward and forward > 1000.0 else deriv.get_latest_index_price()
-        cal_strikes, market_ivs = deriv.get_empirical_options_iv_slice(forward=fwd, tau=tau, num_strikes=num_strikes)
-
-        surface = SVIVolatilitySurface()
-        slice_p = surface.calibrate_slice("TXO", forward=fwd, tau=tau, strikes=cal_strikes, market_ivs=market_ivs)
-
-        ivs = [surface.implied_volatility(k, fwd, tau, slice_p) for k in cal_strikes]
-        greeks = OptionsGreeksEngine.calculate_chain_greeks(fwd, tau, cal_strikes, ivs, rate=rate)
-        out_greeks = {
-            "status": "success",
-            "forward": fwd,
-            "tau_years": tau,
-            "count": len(greeks),
-            "greeks_ladder": [asdict(g) for g in greeks]
+    """Black-76 Greeks at the recorded OTM calibration strikes."""
+    def build():
+        data = TerminalDerivativesService.get_svi_surface(
+            expiry=expiry, forward=forward, tau=tau, as_of_date=as_of_date, num_strikes=num_strikes, rate=rate,
+        )
+        return {
+            "status": "success", "forward": data["forward_price"], "tau_years": data["tau_years"],
+            "trade_date": data["trade_date"], "expiry_date": data["expiry_date"], "expiry": data["contract_month"],
+            "days_to_expiry": data["days_to_expiry"], "forward_source": data["forward_source"], "rate": rate,
+            "count": len(data["greeks_matrix"]), "greeks_ladder": data["greeks_matrix"],
+            "delta_basis": data["delta_basis"],
         }
-        cost_ms = (time.perf_counter() - t0) * 1000.0
-        cache.set(cache_key, out_greeks, cost_ms=cost_ms)
-        return JSONResponse(content=out_greeks)
-    except Exception as e:
-        logger.error(f"[api/terminal/options/greeks] Greeks 矩陣計算失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
+
+    return _option_reply(build)
 
 
 @router.get("/api/terminal/arbitrage/night_tx")
@@ -1439,21 +1410,14 @@ def get_terminal_statarb_etf_monitor_route():
 
 @router.get("/api/terminal/derivatives/svi_surface")
 def get_terminal_svi_surface_route(
-    spot_price: Optional[float] = None,
-    days_to_expiry: int = 14,
-    num_strikes: int = 15
+    spot_price: Optional[float] = None, days_to_expiry: Optional[int] = None, num_strikes: int = 31,
+    expiry: Optional[str] = None, as_of_date: Optional[str] = None, rate: float = OPTION_RATE,
 ):
-    """[T-Terminal <DERIV>] Gatheral SVI 波動率曲面校準與高階希臘字母 (Vanna, Volga, Charm, Smile Delta) 矩陣"""
-    try:
-        out_data = TerminalDerivativesService.get_svi_surface(
-            spot_price=spot_price,
-            days_to_expiry=days_to_expiry,
-            num_strikes=num_strikes
-        )
-        return JSONResponse(content=out_data)
-    except Exception as e:
-        logger.error(f"[api/terminal/derivatives/svi_surface] SVI 曲面計算失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
+    """One dated TXO calibration and its Black-76 Greek ladder."""
+    return _option_reply(lambda: TerminalDerivativesService.get_svi_surface(
+        spot_price=spot_price, days_to_expiry=days_to_expiry, num_strikes=num_strikes,
+        expiry=expiry, as_of_date=as_of_date, rate=rate,
+    ))
 
 
 @router.get("/api/terminal/factors/orthogonalization")

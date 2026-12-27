@@ -111,11 +111,13 @@ def _cached(code, cutoff):
     return out
 
 
-def dated_index_close() -> tuple[str, float]:
+def dated_index_close(*, through=None) -> tuple[str, float]:
     """Return an observed, settled TAIEX close for a dated hedge scenario."""
     from core.paths import PRICE_CACHE_DIR, FROZEN_DEMO
 
     cutoff = settled_session()
+    if through is not None:
+        cutoff = min(cutoff, parse_as_of_date(through))
     if FROZEN_DEMO:
         bars = _csv(Path(PRICE_CACHE_DIR) / "TAIEX.csv", cutoff)
         if not bars:

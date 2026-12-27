@@ -15,12 +15,13 @@ Computes:
 """
 
 import math
+from core.market_beta import finite
 from typing import Dict, Any, List, Optional, Tuple
 from dataclasses import dataclass
 
 
 def _std_norm_cdf(x: float) -> float:
-    return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+    return .5 * math.erfc(-x / math.sqrt(2.))
 
 
 def _std_norm_pdf(x: float) -> float:
@@ -69,7 +70,10 @@ class OptionsGreeksEngine:
         Constructs Forward Index price accounting for Taiwan cash dividend season:
         F = (S0 - PV(Div)) * exp((r - q) * tau)
         """
-        adjusted_spot = max(1.0, spot - discrete_dividends_pv)
+        if (not all(finite(x) for x in (spot, tau, rate, dividend_yield, discrete_dividends_pv)) or
+                tau <= 0 or not 0 <= discrete_dividends_pv < spot):
+            raise ValueError("INVALID_FORWARD_INPUT")
+        adjusted_spot = spot - discrete_dividends_pv
         return round(adjusted_spot * math.exp((rate - dividend_yield) * tau), 2)
 
     @staticmethod
@@ -84,10 +88,13 @@ class OptionsGreeksEngine:
         Extracts implied synthetic forward from Put-Call Parity:
         F = K + exp(r * tau) * (C - P)
         """
-        if tau <= 0.0:
-            return round(strike + (call_price - put_price), 2)
+        if (not all(finite(x) for x in (strike, call_price, put_price, tau, rate)) or
+                min(strike, call_price, put_price, tau) <= 0):
+            raise ValueError("INVALID_PARITY_INPUT")
         forward = strike + math.exp(rate * tau) * (call_price - put_price)
-        return round(max(1.0, forward), 2)
+        if not finite(forward) or forward <= 0:
+            raise ValueError("INVALID_PARITY_FORWARD")
+        return forward
 
     @staticmethod
     def calculate_greeks(
@@ -101,11 +108,11 @@ class OptionsGreeksEngine:
         """
         Closed-form analytical Black-76 Greeks including Vanna, Volga, Charm, and smile-consistent Delta.
         """
-        f = max(1.0, float(forward))
-        k = max(1.0, float(strike))
-        t = max(1e-4, float(tau))
-        v = max(1e-4, float(volatility))
-        r = float(rate)
+        if (not all(finite(x) for x in (forward, strike, tau, volatility, rate)) or
+                min(forward, strike, tau, volatility) <= 0 or abs(rate * tau) > 100 or
+                (dwdk is not None and not finite(dwdk))):
+            raise ValueError("INVALID_GREEKS_INPUT")
+        f, k, t, v, r = map(float, (forward, strike, tau, volatility, rate))
 
         sqrt_t = math.sqrt(t)
         d1 = (math.log(f / k) + 0.5 * v * v * t) / (v * sqrt_t)
@@ -162,8 +169,8 @@ class OptionsGreeksEngine:
         return OptionGreeksResult(
             strike=k,
             forward=f,
-            tau=round(t, 4),
-            volatility=round(v, 4),
+            tau=t,
+            volatility=v,
             call_price=round(max(0.0, call_px), 2),
             put_price=round(max(0.0, put_px), 2),
             call_delta=round(call_delta, 4),
@@ -193,8 +200,11 @@ class OptionsGreeksEngine:
     ) -> List[OptionGreeksResult]:
         """Calculates Greeks matrix across a full strike chain."""
         results = []
-        dwdk_vals = dwdk_list if (dwdk_list and len(dwdk_list) == len(strikes)) else [None] * len(strikes)
-        for k, v, dw in zip(strikes, volatilities, dwdk_vals):
+        if (not len(strikes) or len(volatilities) != len(strikes)
+                or (dwdk_list is not None and len(dwdk_list) != len(strikes))):
+            raise ValueError("MISALIGNED_GREEKS_INPUTS")
+        dwdk_vals = dwdk_list if dwdk_list is not None else [None] * len(strikes)
+        for k, v, dw in zip(strikes, volatilities, dwdk_vals, strict=True):
             g = cls.calculate_greeks(
                 forward=forward,
                 strike=k,

@@ -11,6 +11,8 @@
   <script src="/static/terminal_depth.js"></script>
   <script src="/static/terminal_execution.js"></script>
   <script src="/static/terminal_receipts.js"></script>
+  <link rel="stylesheet" href="/static/terminal_options.css">
+  <script src="/static/terminal_options.js"></script>
   <script src="/static/terminal_fdc3.js"></script>
   <script>
     (function initQuantosApiAuth() {
@@ -2871,69 +2873,7 @@
 
         <!-- Derivatives & Options Desk Sub-Panel -->
         <div id="panelDerivView" style="display:none;">
-          <!-- 4 KPI Badges -->
-          <div style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr; gap:8px; margin-bottom:10px;">
-            <!-- Card 1: Max Pain Point -->
-            <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--amber-terminal);">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">莊家最大痛點 (Max Pain)</span>
-                <span class="tag-whale" id="derivMaxPainBadge">-- 點</span>
-              </div>
-              <div style="font-size:14px; font-weight:700; color:var(--amber-terminal);" id="derivMaxPainPoint">
-                -- 點
-              </div>
-              <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                莊家總賠付: <span id="derivMaxPainTwd" style="color:#fff; font-weight:600;">--</span>
-              </div>
-            </div>
-
-            <!-- Card 2: Call Wall -->
-            <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--tw-bull-red);">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">壓力長城 (Call Wall)</span>
-                <span class="tag-scalper">RESISTANCE</span>
-              </div>
-              <div style="font-size:14px; font-weight:700; color:var(--tw-bull-red);" id="derivCallWallStrike">
-                -- 點
-              </div>
-              <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                未平倉口數: <span id="derivCallWallOi" style="color:#fff; font-weight:600;">-- 口</span>
-              </div>
-            </div>
-
-            <!-- Card 3: Put Wall -->
-            <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--tw-bear-green);">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">支撐長城 (Put Wall)</span>
-                <span class="tag-foreign">SUPPORT</span>
-              </div>
-              <div style="font-size:14px; font-weight:700; color:var(--tw-bear-green);" id="derivPutWallStrike">
-                -- 點
-              </div>
-              <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                未平倉口數: <span id="derivPutWallOi" style="color:#fff; font-weight:600;">-- 口</span>
-              </div>
-            </div>
-
-            <!-- Card 4: P/C Ratio & Sentiment -->
-            <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--cyan-terminal);">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">選擇權 P/C Ratio</span>
-                <span class="tag-whale" id="derivMmBiasTag">ANALYZING</span>
-              </div>
-              <div style="font-size:14px; font-weight:700; color:var(--cyan-terminal);" id="derivPcRatioText">
-                --%
-              </div>
-              <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                成交量比: <span id="derivPcVolText" style="color:#fff; font-weight:600;">--%</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Narrative Strategy Banner -->
-          <div id="derivNarrativeBanner" class="alert-banner" style="margin-bottom:8px; font-size:11px;">
-            [衍生品盤勢分析] 載入台指選擇權籌碼與波動率曲面中...
-          </div>
+          <section id="txoBoard" aria-label="TAIFEX TXO"></section>
 
           <section id="hedgePanel" aria-labelledby="hedgeTitle">
             <div class="hedge-heading">
@@ -2963,83 +2903,6 @@
             <div id="hedgeActionPlanText" role="status" aria-live="polite"></div>
           </section>
 
-          <!-- SVI Model & Higher-Order Greeks Toolbar -->
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; background:#0f172a; padding:6px 8px; border-radius:3px; border:1px solid var(--border-color);">
-            <div style="display:flex; align-items:center; gap:8px;">
-              <span style="font-weight:700; font-size:11px; color:#fff;">&lt;VOL / SVI&gt; Gatheral SVI 波動率曲面</span>
-              <span id="sviArbFreeTag" class="tag-foreign" style="font-size:9px;">ARBITRAGE-FREE: g(k) &ge; 0</span>
-              <span style="font-size:10px; color:var(--text-muted);">ATM IV: <strong id="sviAtmVolVal" style="color:var(--amber-terminal);">--%</strong></span>
-              <span style="font-size:10px; color:var(--text-muted);">25-Delta Skew: <strong id="sviSkewVal" style="color:var(--cyan-terminal);">--%</strong></span>
-            </div>
-            <div style="display:flex; gap:4px;">
-              <button id="btnDerivViewOI" class="mini-btn active" onclick="switchDerivTable('OI')">OI 壁壘階梯</button>
-              <button id="btnDerivViewSVI" class="mini-btn" onclick="switchDerivTable('SVI')">SVI 波動率微笑</button>
-              <button id="btnDerivViewGreeks" class="mini-btn" onclick="switchDerivTable('GREEKS')">全階 Greeks (含 Vanna/Volga)</button>
-            </div>
-          </div>
-
-          <!-- 1. Options Strike Ladder Table with OI Visual Bars -->
-          <div id="derivOiTableContainer" style="max-height:240px; overflow-y:auto; border:1px solid var(--border-color);">
-            <table class="quant-table" style="font-size:10px; margin-bottom:0;">
-              <thead>
-                <tr>
-                  <th style="text-align:right; width:10%;">賣權 Delta</th>
-                  <th style="text-align:right; width:10%;">賣權 IV%</th>
-                  <th style="text-align:right; width:22%;">賣權未平倉 (Put OI)</th>
-                  <th style="text-align:center; width:16%;">履約價 (Strike)</th>
-                  <th style="text-align:left; width:22%;">買權未平倉 (Call OI)</th>
-                  <th style="text-align:left; width:10%;">買權 IV%</th>
-                  <th style="text-align:left; width:10%;">買權 Delta</th>
-                </tr>
-              </thead>
-              <tbody id="derivStrikeTableBody">
-                <tr><td colspan="7" style="text-align:center;color:var(--text-muted);">載入選擇權履約價階梯...</td></tr>
-              </tbody>
-            </table>
-          </div>
-
-          <!-- 2. SVI Volatility Smile Table -->
-          <div id="derivSviTableContainer" style="display:none; max-height:240px; overflow-y:auto; border:1px solid var(--border-color);">
-            <table class="quant-table" style="font-size:10px; margin-bottom:0;">
-              <thead>
-                <tr>
-                  <th style="text-align:center;">履約價 (Strike)</th>
-                  <th style="text-align:center;">價內外 Moneyness (K/F)</th>
-                  <th style="text-align:center;">SVI 擬合隱含波動率 (IV%)</th>
-                  <th style="text-align:center;">遠期標的 (Forward)</th>
-                  <th style="text-align:center;">無套利驗證 (Breeden-Litzenberger)</th>
-                </tr>
-              </thead>
-              <tbody id="derivSviTableBody">
-                <tr><td colspan="5" style="text-align:center;color:var(--text-muted);">載入 SVI 波動率微笑曲面...</td></tr>
-              </tbody>
-            </table>
-          </div>
-
-          <!-- 3. Greeks Matrix Table (Black-76 + Vanna + Volga) -->
-          <div id="derivGreeksTableContainer" style="display:none; max-height:240px; overflow-y:auto; border:1px solid var(--border-color);">
-            <table class="quant-table" style="font-size:10px; margin-bottom:0;">
-              <thead>
-                <tr>
-                  <th style="text-align:center;">Strike</th>
-                  <th style="text-align:right;">Call Px</th>
-                  <th style="text-align:right;">Put Px</th>
-                  <th style="text-align:right;">Call Δ</th>
-                  <th style="text-align:right;">Put Δ</th>
-                  <th style="text-align:right;">Gamma (Γ)</th>
-                  <th style="text-align:right;">Vega (1%)</th>
-                  <th style="text-align:right;">Theta (1d)</th>
-                  <th style="text-align:right; color:var(--cyan-terminal);">Vanna (∂Δ/∂σ)</th>
-                  <th style="text-align:right; color:var(--amber-terminal);">Volga (∂V/∂σ)</th>
-                  <th style="text-align:right; color:var(--tw-bear-green);">Charm (∂Δ/∂t)</th>
-                  <th style="text-align:right; color:var(--tw-bull-red);">Smile Δ</th>
-                </tr>
-              </thead>
-              <tbody id="derivGreeksTableBody">
-                <tr><td colspan="12" style="text-align:center;color:var(--text-muted);">載入高階 Greeks 矩陣...</td></tr>
-              </tbody>
-            </table>
-          </div>
         </div>
 
         <!-- Convertible Bond Sub-Panel -->
@@ -5398,6 +5261,7 @@
         resetTiles();
         switchTile3Tab("DERIV");
         if (tokens[0] === "HEDGE") focusHedge();
+        else switchDerivTable("OI");
         return;
       }
       if (tokens[0] === "GREEKS") {
@@ -5549,6 +5413,7 @@
         loadAllTiles(sym);
         switchTile3Tab("DERIV");
         if (second === "HEDGE") focusHedge();
+        else switchDerivTable("OI");
       } else if (second === "GREEKS") {
         loadAllTiles(sym);
         switchTile3Tab("DERIV");
@@ -8146,223 +8011,20 @@
       }
     });
 
+    const txoBoard = window.QuantosOptions?.mount(document.getElementById("txoBoard"), ticketText, panelJson);
+
     async function loadDerivativesData() {
-      await loadSymbolPanel("deriv", currentSymbol, () => panelJson("/api/terminal/derivatives_surface"), async surf => {
-        if (surf) {
-          const d = surf.data || {};
-
-          // 2026-10-04: OI 缺失時後端會回 null（而非 0），這裡必須顯示「資料缺漏」
-          // 而非用 || 0 把它渲染成假值「0 點」—— 那等於把誠實降級又包回誤導。
-          const fmtNum = (v, suffix, digits = 0) =>
-            (v === null || v === undefined) ? deskText("資料缺漏")
-              : `${Number(v).toLocaleString(undefined, { maximumFractionDigits: digits })}${suffix}`;
-
-          // 1. Max pain card
-          const maxPain = (d.max_pain_strike === null || d.max_pain_strike === undefined)
-            ? deskText("資料缺漏") : deskText`${d.max_pain_strike} 點`;
-          document.getElementById("derivMaxPainBadge").textContent = maxPain;
-          document.getElementById("derivMaxPainPoint").textContent = maxPain;
-          document.getElementById("derivMaxPainTwd").textContent =
-            (d.min_pain_value_twd === null || d.min_pain_value_twd === undefined)
-              ? deskText("資料缺漏") : `NT$ ${Number(d.min_pain_value_twd).toLocaleString()}`;
-
-          // 2. Call Wall
-          document.getElementById("derivCallWallStrike").textContent =
-            (d.call_wall_strike === null || d.call_wall_strike === undefined) ? deskText("資料缺漏") : deskText`${d.call_wall_strike} 點`;
-          document.getElementById("derivCallWallOi").textContent = fmtNum(d.call_wall_oi, deskText(" 口"));
-
-          // 3. Put Wall
-          document.getElementById("derivPutWallStrike").textContent =
-            (d.put_wall_strike === null || d.put_wall_strike === undefined) ? deskText("資料缺漏") : deskText`${d.put_wall_strike} 點`;
-          document.getElementById("derivPutWallOi").textContent = fmtNum(d.put_wall_oi, deskText(" 口"));
-
-          // 4. P/C ratio
-          document.getElementById("derivPcRatioText").textContent = fmtNum(d.pc_ratio_oi, "%", 2);
-          document.getElementById("derivPcVolText").textContent = fmtNum(d.pc_ratio_volume, "%", 2);
-          const biasTag = document.getElementById("derivMmBiasTag");
-          const bias = d.market_maker_bias || "OI_DATA_UNAVAILABLE";
-          biasTag.textContent = bias === "OI_DATA_UNAVAILABLE" ? deskText("OI 資料缺漏") : bias;
-          biasTag.className = (bias === "OI_DATA_UNAVAILABLE" || bias.includes("BEAR")) ? "tag-scalper" : (bias.includes("BULL") ? "tag-foreign" : "tag-whale");
-
-          // 5. Narrative Banner
-          document.getElementById("derivNarrativeBanner").textContent = deskText`[衍生品盤勢分析] ${d.narrative || '--'}`;
-
-          // 6. Strike Ladder Table
-          const tbody = document.getElementById("derivStrikeTableBody");
-          tbody.innerHTML = "";
-          const strikes = d.strikes || [];
-
-          // Find maximum OI for relative width rendering
-          let maxOi = 1;
-          strikes.forEach(s => {
-            if (s.call_oi > maxOi) maxOi = s.call_oi;
-            if (s.put_oi > maxOi) maxOi = s.put_oi;
-          });
-
-          strikes.forEach(s => {
-            const tr = document.createElement("tr");
-            if (s.is_max_pain) {
-              tr.style.background = "rgba(255, 179, 0, 0.15)";
-            } else if (s.is_call_wall) {
-              tr.style.background = "rgba(255, 23, 68, 0.12)";
-            } else if (s.is_put_wall) {
-              tr.style.background = "rgba(0, 230, 118, 0.12)";
-            }
-
-            let badge = "";
-            if (s.is_max_pain) badge = ' <span class="tag-whale" style="color:var(--amber-terminal); font-size:9px;">[MAX PAIN]</span>';
-            else if (s.is_call_wall) badge = ' <span class="tag-scalper" style="color:var(--tw-bull-red); font-size:9px;">[CALL WALL]</span>';
-            else if (s.is_put_wall) badge = ' <span class="tag-foreign" style="color:var(--tw-bear-green); font-size:9px;">[PUT WALL]</span>';
-
-            const putBarWidth = Math.round((s.put_oi / maxOi) * 100);
-            const callBarWidth = Math.round((s.call_oi / maxOi) * 100);
-
-            tr.innerHTML = `
-              <td style="text-align:right; color:var(--text-muted);">${s.put_delta.toFixed(3)}</td>
-              <td style="text-align:right; color:var(--cyan-terminal);">${s.put_iv_pct.toFixed(1)}%</td>
-              <td style="text-align:right; position:relative;">
-                <div style="position:absolute; right:0; top:2px; bottom:2px; width:${putBarWidth}%; background:rgba(0, 230, 118, 0.25); border-radius:2px; pointer-events:none;"></div>
-                <span style="position:relative; z-index:1; font-weight:700; color:var(--tw-bear-green);">${s.put_oi.toLocaleString()}</span>
-              </td>
-              <td style="text-align:center; font-weight:800; color:#fff;">${s.strike}${badge}</td>
-              <td style="text-align:left; position:relative;">
-                <div style="position:absolute; left:0; top:2px; bottom:2px; width:${callBarWidth}%; background:rgba(255, 23, 68, 0.25); border-radius:2px; pointer-events:none;"></div>
-                <span style="position:relative; z-index:1; font-weight:700; color:var(--tw-bull-red);">${s.call_oi.toLocaleString()}</span>
-              </td>
-              <td style="text-align:left; color:var(--cyan-terminal);">${s.call_iv_pct.toFixed(1)}%</td>
-              <td style="text-align:left; color:var(--text-muted);">${s.call_delta.toFixed(3)}</td>
-            `;
-            tbody.appendChild(tr);
-          });
-        }
-
-        // 7. Fetch Gatheral SVI Volatility Surface & Greeks Matrix
-        try {
-          let sviFullRes = await fetch("/api/terminal/derivatives/svi_surface");
-          if (!sviFullRes.ok) {
-            sviFullRes = await fetch("/api/terminal/options/surface");
-          }
-
-          if (sviFullRes.ok) {
-            const fullSvi = await sviFullRes.json();
-            const params = fullSvi.svi_parameters || {};
-            const smile = fullSvi.smile_curve || fullSvi;
-            const greeksList = fullSvi.greeks_matrix || [];
-
-            const atmEl = document.getElementById("sviAtmVolVal");
-            if (atmEl) atmEl.textContent = `${smile.atm_vol_pct || fullSvi.atm_vol_pct || '--'}%`;
-            const skewEl = document.getElementById("sviSkewVal");
-            const skewVal = smile.skew_25d_pct !== undefined ? smile.skew_25d_pct : fullSvi.skew_25d_pct;
-            if (skewEl) {
-              skewEl.textContent = (skewVal !== undefined && skewVal !== null)
-                ? `${skewVal >= 0 ? '+' : ''}${skewVal}%`
-                : `--%`;
-            }
-            
-            const arbTag = document.getElementById("sviArbFreeTag");
-            if (arbTag) {
-              const isFree = (params.is_arbitrage_free !== undefined ? params.is_arbitrage_free : fullSvi.is_arbitrage_free);
-              const leeOk = params.roger_lee_satisfied !== undefined ? params.roger_lee_satisfied : true;
-              arbTag.textContent = (isFree && leeOk) ? "ARBITRAGE-FREE: g(k) >= 0 | LEE WINGS: PASS" : "SMILE ARBITRAGE DETECTED";
-              arbTag.className = (isFree && leeOk) ? "tag-foreign" : "tag-scalper";
-            }
-
-            const sviTbody = document.getElementById("derivSviTableBody");
-            const pts = smile.smile_points || fullSvi.smile_points;
-            if (sviTbody && pts) {
-              sviTbody.innerHTML = "";
-              pts.forEach(pt => {
-                const tr = document.createElement("tr");
-                const mRatio = (pt.moneyness * 100).toFixed(1);
-                tr.innerHTML = `
-                  <td style="text-align:center; font-weight:700; color:#fff;">${pt.strike}</td>
-                  <td style="text-align:center; color:${pt.moneyness >= 1 ? 'var(--tw-bull-red)' : 'var(--tw-bear-green)'}; font-weight:600;">
-                    ${mRatio}% (${pt.moneyness >= 1 ? 'OTM Call / ITM Put' : 'ITM Call / OTM Put'})
-                  </td>
-                  <td style="text-align:center; color:var(--cyan-terminal); font-weight:700;">${pt.implied_vol_pct.toFixed(2)}%</td>
-                  <td style="text-align:center; color:var(--text-muted);">${fullSvi.forward_price || fullSvi.forward || '--'}</td>
-                  <td style="text-align:center;"><span class="tag-foreign" style="font-size:9px;">PASS (g(k) &ge; 0 &amp; Lee Bounds)</span></td>
-                `;
-                sviTbody.appendChild(tr);
-              });
-            }
-
-            const greeksTbody = document.getElementById("derivGreeksTableBody");
-            let renderList = greeksList;
-            if (greeksTbody && (!renderList || renderList.length === 0)) {
-              try {
-                const gFallbackRes = await fetch("/api/terminal/options/greeks");
-                if (gFallbackRes.ok) {
-                  const gFallbackData = await gFallbackRes.json();
-                  renderList = gFallbackData.greeks_ladder || [];
-                }
-              } catch (e) {
-                console.warn("Options greeks fallback error:", e);
-              }
-            }
-
-            if (greeksTbody && renderList && renderList.length > 0) {
-              greeksTbody.innerHTML = "";
-              // 未回傳的希臘字母必須顯示 '--'，不得以 0 冒充實測值
-              const gk = (v, digits) => {
-                const n = (typeof v === "number") ? v : (typeof v === "string" && v.trim() !== "" ? Number(v) : NaN);
-                return Number.isFinite(n) ? n.toFixed(digits) : "--";
-              };
-              const fwdRaw = fullSvi.forward_price !== undefined ? fullSvi.forward_price : fullSvi.forward;
-              const fwd = (typeof fwdRaw === "number" && Number.isFinite(fwdRaw)) ? fwdRaw : null;
-              renderList.forEach(g => {
-                const tr = document.createElement("tr");
-                const strike = (typeof g.strike === "number" && Number.isFinite(g.strike)) ? g.strike : null;
-                const isAtm = strike !== null && fwd !== null && Math.abs(strike - fwd) < 150;
-                if (isAtm) tr.style.background = "rgba(255, 179, 0, 0.12)";
-                tr.innerHTML = `
-                  <td style="text-align:center; font-weight:700; color:#fff;">${strike === null ? '--' : strike}${isAtm ? ' *' : ''}</td>
-                  <td style="text-align:right; color:var(--tw-bull-red);">${gk(g.call_price, 1)}</td>
-                  <td style="text-align:right; color:var(--tw-bear-green);">${gk(g.put_price, 1)}</td>
-                  <td style="text-align:right; color:var(--tw-bull-red); font-weight:600;">${gk(g.call_delta, 3)}</td>
-                  <td style="text-align:right; color:var(--tw-bear-green); font-weight:600;">${gk(g.put_delta, 3)}</td>
-                  <td style="text-align:right; color:#fff;">${gk(g.gamma !== undefined ? g.gamma : g.call_gamma, 5)}</td>
-                  <td style="text-align:right; color:var(--cyan-terminal);">${gk(g.vega, 2)}</td>
-                  <td style="text-align:right; color:var(--text-muted);">${gk(g.call_theta, 1)}</td>
-                  <td style="text-align:right; color:var(--cyan-terminal); font-weight:700;">${gk(g.vanna, 4)}</td>
-                  <td style="text-align:right; color:var(--amber-terminal); font-weight:700;">${gk(g.volga, 4)}</td>
-                  <td style="text-align:right; color:var(--tw-bear-green); font-weight:600;">${gk(g.call_charm, 6)}</td>
-                  <td style="text-align:right; color:var(--tw-bull-red); font-weight:700;">${gk(g.smile_delta !== undefined ? g.smile_delta : g.call_delta, 3)}</td>
-                `;
-                greeksTbody.appendChild(tr);
-              });
-            }
-          }
-        } catch (e) {
-          console.warn("SVI and Greeks matrix error:", e);
-        }
-      }, {
-        global: true, silentOverlay: true,
-        onFailure: () => {
-          for (const el of document.querySelectorAll("#panelDerivView [id^=deriv]:is(span,div:not([id$=Container]))")) {
-            el.textContent = "—";
-          }
-          document.querySelectorAll("#panelDerivView tbody").forEach(body => body.replaceChildren());
-          document.getElementById("derivNarrativeBanner").textContent =
-            ticketText("選擇權資料無法核對。仍可使用下方的獨立試算。", "Options unavailable. You can still run the hedge scenario below.");
-        },
-      });
+      if (txoBoard) {
+        await txoBoard.load();
+        if (scenarioPanel.contains(document.activeElement)) scenarioPanel.scrollIntoView({ block: "nearest" });
+        return;
+      }
+      document.getElementById("txoBoard").textContent = ticketText("選擇權元件無法載入。", "Options module unavailable.");
     }
 
     function switchDerivTable(mode) {
-      const btnOI = document.getElementById("btnDerivViewOI");
-      const btnSVI = document.getElementById("btnDerivViewSVI");
-      const btnGreeks = document.getElementById("btnDerivViewGreeks");
-      if (btnOI) btnOI.classList.toggle("active", mode === "OI");
-      if (btnSVI) btnSVI.classList.toggle("active", mode === "SVI");
-      if (btnGreeks) btnGreeks.classList.toggle("active", mode === "GREEKS");
-
-      const cOI = document.getElementById("derivOiTableContainer");
-      const cSVI = document.getElementById("derivSviTableContainer");
-      const cGreeks = document.getElementById("derivGreeksTableContainer");
-      if (cOI) cOI.style.display = mode === "OI" ? "block" : "none";
-      if (cSVI) cSVI.style.display = mode === "SVI" ? "block" : "none";
-      if (cGreeks) cGreeks.style.display = mode === "GREEKS" ? "block" : "none";
+      txoBoard?.switchView(mode);
+      document.getElementById("txoBoard").scrollIntoView({ block: "start" });
     }
 
     async function loadMarketBreadthAndSectors() {

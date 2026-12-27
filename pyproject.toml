@@ -176,6 +176,7 @@ include = [
 # Local caches, credentials, model experiments and the frontend development tree stay out.
 config = ["security_master_instruments.json", "trading_calendar.json"]
 examples = [
+    "txo_index_reference.json",
     "demo_snapshot/daily_chain_report.json",
     "demo_snapshot/fundamentals_status.json",
     "demo_snapshot/institutional_demo.db",
@@ -189,7 +190,7 @@ examples = [
 frontend = [
     "index.html", "shared.css", "terminal.html", "terminal_depth.js",
     "terminal_execution.js", "terminal_fdc3.js", "terminal_locale.js",
-    "terminal_receipts.js", "terminal_volume.js",
+    "terminal_receipts.js", "terminal_volume.js", "terminal_options.js", "terminal_options.css",
     "vendor/lightweight-charts.standalone.production.js",
     "dist/index.html", "dist/assets/*-*.js", "dist/assets/*-*.css",
     "dist/assets/*-*.woff2", "dist/assets/*-*.svg",

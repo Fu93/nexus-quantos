@@ -228,6 +228,13 @@ The sector view still covers 1,940 of 1,990 classified members in 34 industries.
 - Preserve the observation date separately from the Taipei write time. Record each approved symbol at most once per session and regime. Carry the same closing price and approved levels to forward tracking. A failed analysis must never supply a successful scan receipt.
 - Derive the index regime and five-session relative return from one reference series. Require identical trading days, sufficiently long daily and weekly samples, and a published accounting score. Preserve observed zeroes. [Change or withhold a bar](../tests/test_scan_inputs.py) to check that incomplete inputs cannot produce a candidate.
 
+### TXO settlements and volatility
+
+- A [chain](../core/option_chain.py) comes from one settled trading day and one recorded, unexpired contract. Every strike needs one call and one put. Open interest totals and minimum intrinsic payout include every strike, including those off screen. Missing open interest invalidates the affected totals. The multiplier is NT$50 per point.
+- Estimate the forward by put–call parity using the median of the five smallest absolute settlement spreads with positive volume on both sides. At least three pairs must qualify. The maturity is actual calendar days divided by 365. Missing inputs leave the corresponding estimates empty.
+- The [fit](../tests/test_option_analytics.py) uses only traded OTM settlements strictly inside option bounds. Skew is the difference between 25-delta put and call volatility in percentage points. Both roots must lie within the observed strike range. The finite density grid and wing checks apply to this expiry only. General absence of arbitrage remains unverified.
+- A [change of expiry](../tests/test_option_browser.py) clears the old model. The desk reconciles dates, totals and settlements before displaying new results. Neither the options desk nor the hedge calculator opens a position.
+
 ### Scheduled paper account
 
 - [Reservation and fill tests](../tests/test_paper_open_evidence.py) use private SQLite files. Initialization must preserve conflicting fills for reconciliation. Reserve all signals in one transaction against the exact closing balance, including pending reservations. Risk includes fees on both sides and sell tax. Maintain cash, exposure, position and legal lot limits together.

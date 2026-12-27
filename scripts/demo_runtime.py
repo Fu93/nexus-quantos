@@ -24,11 +24,12 @@ def stage_runtime(root: Path, *, web: bool) -> None:
     for package in ("core", "taiwan_strategy", "pipelines", "api"):
         inputs.extend(p.relative_to(SOURCE).as_posix() for p in (SOURCE / package).rglob("*.py"))
     if web:
-        inputs.extend(("main.py", "app.py", "tools/build_decision_dashboard.py",
+        inputs.extend(("main.py", "app.py", "examples/txo_index_reference.json", "tools/build_decision_dashboard.py",
                        "tools/decision_dashboard/document.html", "tools/decision_dashboard/review.css",
                        "tools/decision_dashboard/plot.js", "tools/decision_dashboard/review.js",
                        "frontend/terminal.html", "frontend/terminal_fdc3.js",
                        "frontend/terminal_locale.js", "frontend/terminal_volume.js", "frontend/terminal_depth.js",
+                       "frontend/terminal_options.js", "frontend/terminal_options.css",
                        "frontend/terminal_execution.js", "frontend/terminal_receipts.js", "frontend/index.html", "frontend/shared.css"))
         inputs.extend(p.relative_to(SOURCE).as_posix() for p in (SOURCE / "frontend/dist").rglob("*")
                       if p.is_file())
