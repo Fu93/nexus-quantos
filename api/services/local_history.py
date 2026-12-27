@@ -3,7 +3,7 @@ from pathlib import Path
 import re
 
 
-def imported_securities() -> dict:
+def imported_securities(*, preferred=None) -> dict:
     from core import data_provider
     from core.data_loader import exchange_history_path, read_exchange_history
     from core.paths import FROZEN_DEMO
@@ -26,7 +26,7 @@ def imported_securities() -> dict:
         except OSError:
             continue
         code = path.name.split("_")[0]
-        rank = {"2330": 0, "0050": 1}.get(code, 2)
+        rank = -1 if code == preferred else {"2330": 0, "0050": 1}.get(code, 2)
         files.append((rank, -stamp, code, path))
     master = SecuritiesMaster.get()
     for _, _, code, path in sorted(files)[:16]:

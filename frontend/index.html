@@ -1,33 +1,280 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-TW">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Nexus QuantOS — Command Center</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>Nexus QuantOS · 本機研究</title>
+  <script>
+    const query = new URLSearchParams(location.search);
+    const preferred = query.get('lang') || navigator.language || 'zh-TW';
+    const lang = /^zh/i.test(preferred) ? 'zh-TW' : 'en';
+    document.documentElement.lang = lang;
+    document.title = 'Nexus QuantOS · ' + (lang === 'en' ? 'Local research' : '本機研究');
+  </script>
   <style>
-    :root { color-scheme: dark; }
-    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: #0a0f18; color: #d8e2ee; display: grid; place-items: center; min-height: 100vh; }
-    .card { max-width: 620px; padding: 32px; border: 1px solid #1e2d45; border-radius: 12px; background: #101826; }
-    h1 { margin: 0 0 8px; font-size: 22px; color: #ffb000; letter-spacing: 0.4px; }
-    p { line-height: 1.6; color: #9fb2c9; font-size: 14px; }
-    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 20px 0; }
-    a.btn { text-decoration: none; padding: 10px 16px; border-radius: 6px; font-weight: 600; font-size: 13px; border: 1px solid #2c4160; color: #e6f0fa; background: #172438; }
-    a.btn.primary { background: #ffb000; color: #0a0f18; border-color: #ffb000; }
-    code { background: #0a0f18; padding: 3px 6px; border-radius: 4px; color: #7dd3fc; font-size: 12px; }
+    :root { color-scheme: dark; --paper:#0b0d10; --panel:#12151a; --text:#f4f5f8; --muted:#abb4c3; --accent:#f0b649; --line:#2c313b }
+    [hidden], :lang(zh-TW) .en, :lang(en) .zh { display:none !important }
+    * { box-sizing:border-box }
+    body { margin:0; background:var(--paper); color:var(--text); font:16px/1.65 system-ui,sans-serif }
+    main { width:min(100%,810px); margin:auto; padding:0 clamp(18px,5vw,48px) 40px }
+    header,nav,footer,.line { display:flex; align-items:center; flex-wrap:wrap; gap:10px 22px }
+    header { justify-content:space-between; border-bottom:1px solid var(--line); padding:22px 0 }
+    header strong { display:inline-flex; gap:9px; align-items:center; font-size:17px }
+    svg { color:var(--accent) }
+    a { color:var(--accent); text-underline-offset:4px; font-size:14px; font-weight:600 }
+    a:hover { color:white }
+    a:focus-visible, button:focus-visible, summary:focus-visible { outline:2px solid var(--accent); outline-offset:4px }
+    .label { margin:32px 0 8px; letter-spacing:.1em; color:var(--accent); font:600 12px/1.5 ui-monospace,monospace }
+    h1 { font-size:clamp(26px,5vw,38px); letter-spacing:-.025em; line-height:1.25; margin:0 0 12px; text-wrap:balance }
+    p { color:var(--muted); font-size:15px; max-width:65ch; margin:10px 0 16px }
+    .line { padding:10px 12px; background:var(--panel); border:1px solid var(--line); border-radius:6px; gap:10px }
+    code { font:14px/1.65 ui-monospace,monospace; overflow-wrap:anywhere; user-select:all; flex:1; min-width:0 }
+    code span { display:inline-block; white-space:nowrap }
+    button { color:var(--text); background:var(--paper); font:inherit; font-size:13px; cursor:pointer; border-radius:4px; padding:6px 12px; min-height:40px; border:1px solid var(--line) }
+    nav { margin:20px 0 28px }
+    nav .primary { background:var(--accent); color:#141516; border-radius:5px; text-decoration:none; padding:10px 18px }
+    nav .primary:hover { background:#ffd27e; color:#141516 }
+    details,footer { border-top:1px solid var(--line) }
+    summary { padding:16px 0; cursor:pointer; font-weight:600 }
+    summary::marker { color:var(--accent) }
+    details p { margin-top:-3px }
+    details[open] { padding-bottom:20px }
+    details a { display:inline-block; margin-top:10px }
+    footer { padding:18px 0; color:var(--muted); font-size:13px }
+    footer a { font-size:13px; color:var(--muted) }
+    .group { display:flex; align-items:center; justify-content:space-between; gap:14px; margin-top:18px }
+    .group p { font-size:14px; margin:0; }
+    button:hover { border-color:var(--accent) }
+    button:disabled { opacity:.65; cursor:progress }
+    #refresh { flex-shrink:0; color:var(--accent) }
+    #quotes { margin-block:12px 18px; font-variant-numeric:tabular-nums }
+    .row { border-bottom:1px solid var(--line); padding:12px 0; display:grid; align-items:center; gap:12px; grid-template-columns:minmax(0,1fr) 22% auto; text-decoration:none; font-size:16px; font-weight:600; color:var(--text) }
+    .row:first-child { border-top:1px solid var(--line) }
+    a.row:hover { color:var(--accent); background:var(--panel) }
+    .row span { min-width:0; overflow-wrap:anywhere }
+    .row span:last-child { text-align:right }
+    .row small { display:block; color:var(--muted); font-weight:400; font-size:13px }
+    .row svg { width:100%; height:38px }
+    .row svg.decline { color:#67c9b1 }
+    .row svg.gain { color:#ff9088 }
+    #notice { margin-block:12px; border-inline-start:2px solid var(--accent); padding-left:12px }
+    #screen .line + .line { margin-top:8px }
+    @media(max-width:450px) { .row { grid-template-columns:minmax(0,1fr) auto } .row svg { display:none } }
+    @media(max-width:370px){ .line button { padding:6px 9px } code { font-size:12px } }
   </style>
 </head>
 <body>
-  <main class="card">
-    <h1>NEXUS QUANTOS</h1>
-    <p>The React 19 Command Center bundle (<code>frontend/dist/</code>) has not been built yet in this checkout. You can open the zero-dependency <strong>Bloomberg-Style Terminal</strong> immediately, or build the SPA below.</p>
-    <div class="actions">
-      <a class="btn primary" href="/terminal">Open Bloomberg Terminal (/terminal)</a>
-      <a class="btn" href="/docs">OpenAPI Docs (/docs)</a>
-      <a class="btn" href="/decision">Decision Dashboard (/decision)</a>
-      <a class="btn" href="/health">Health Check (/health)</a>
-    </div>
-    <p>To enable the React 19 Command Center at <code>/</code>:</p>
-    <p><code>cd frontend/app &amp;&amp; npm ci &amp;&amp; npm run build</code></p>
-  </main>
-</body>
-</html>
+<main>
+  <header>
+    <strong><svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="2" y="2" width="20" height="20" rx="3"/><path d="M5 15l5-6 4 3 5-6M5 18h14"/></svg>Nexus QuantOS</strong>
+    <a id="lang" href="?lang=en"><span class="zh">English</span><span class="en">繁中</span></a>
+  </header>
+  <p class="label"><span class="zh">本機研究 · 模擬帳戶</span><span class="en">LOCAL RESEARCH · PAPER</span></p>
+  <h1 id="headline"><span class="zh">從台股收盤價開始</span><span class="en">Explore Taiwan market closes</span></h1>
+  <div class="group">
+    <p role="status" id="status"></p>
+    <button type="button" id="refresh"><span class="zh">讀取本機資料</span><span class="en">Check local files</span></button>
+  </div>
+  <p id="notice" hidden></p>
+  <div id="quotes" hidden></div>
+  <div id="intro">
+  <p class="zh">研究終端可直接使用。初次使用時，在另一個終端機啟用相同的 Python 環境，連網下載交易所日線。完成後開啟圖表，核對交易日和收盤價。</p>
+  <p class="en">The research terminal is ready. For your first chart, run this online import in a second shell with the same Python environment. Then check the trading date and close.</p>
+  </div>
+  <p id="update" hidden><span class="zh">在終端機更新日線 · 需連網</span><span class="en">Refresh prices in a shell · Requires internet</span></p>
+  <div class="line"><code id="history">quantos sync --type history --codes 2330,0050</code></div>
+  <nav>
+    <a id="desk" class="primary" href="/terminal?symbol=2330"><span class="zh">開啟研究終端</span><span class="en">Open research terminal</span> ↗</a>
+    <a id="report" href="/decision"><span class="zh">收盤報告</span><span class="en">Closing report</span></a>
+  </nav>
+  <details id="screen">
+    <summary><span class="zh">準備選股資料</span><span class="en">Prepare a stock screen</span></summary>
+    <p class="zh">以下以鴻海（2317）為例。第一行連網下載日線、指數、財報、法人及交易所公告，第二行檢查資料。兩步都保留原有研究清單。</p>
+    <p class="en">For this example, download the public price, index, filing, institutional and regulatory inputs for 2317. The second command checks local files. Both preserve the saved list.</p>
+    <div class="line"><code>quantos sync --type screen --codes 2317</code></div>
+    <div class="line"><code>quantos scan --check --codes 2317</code></div>
+    <p class="zh">完成檢查後可執行離線選股。這一步會更新研究清單，即使沒有股票入選也會取代舊清單。</p>
+    <p class="en">After verifying the inputs, run the offline screen. This replaces the saved list even if no stock qualifies.</p>
+    <div class="line"><code>quantos scan --offline --codes 2317</code></div>
+    <a id="summary" href="/decision?summary=1"><span class="zh">查看最近一次掃描</span><span class="en">Review the last scan</span> ↗</a>
+  </details>
+  <details open>
+    <summary><span class="zh">免下載行情，先試歷史示範</span><span class="en">Try the offline historical demo</span></summary>
+    <p class="zh">另開終端機啟動獨立的模擬帳戶。關閉示範時，這次的模擬委託會清除。</p>
+    <p class="en">Run this in a second shell. The demo has a separate paper account. Stopping the demo discards its orders.</p>
+    <div class="line"><code id="demo">quantos demo --port 8502</code></div>
+    <a id="try" hidden><span class="zh">啟動後開啟本機示範</span><span class="en">Open the local demo after launch</span> ↗</a>
+  </details>
+  <details>
+    <summary><span class="zh">啟用完整戰情總覽</span><span class="en">Enable the full dashboard</span></summary>
+    <p class="zh">這個版本未包含完整總覽。請在原始碼目錄用 Node.js 22.12 以上執行以下兩行，再從該目錄以可編輯模式安裝並重新啟動服務。</p>
+    <p class="en">This installation omits the dashboard build. From a source checkout with Node.js 22.12 or newer, run the two build commands, install the checkout in editable mode and restart the server.</p>
+    <div class="line"><code>npm --prefix frontend/app ci</code></div>
+    <div class="line"><code>npm --prefix frontend/app run build</code></div>
+    <div class="line"><code>python -m pip install -e ".[web]"</code></div>
+  </details>
+  <footer>
+    <a href="/docs"><span class="zh">API 文件</span><span class="en">API reference</span></a>
+    <a href="/api/health"><span class="zh">系統狀態 JSON</span><span class="en">System health JSON</span></a>
+  </footer>
+</main>
+<script>
+  const el = id => document.getElementById(id);
+  const candidate = (query.get('symbol') || '').toUpperCase();
+  const en = lang === 'en';
+  const t = (zh, english) => en ? english : zh;
+  const valid = /^[0-9]{4,6}[A-Z]?(?:\.TWO?)?$/;
+  el('summary').href = '/decision?summary=1&lang=' + lang;
+  function destination(code, explicit) {
+    const params = new URLSearchParams({symbol:code, lang});
+    el('desk').href = '/terminal?' + params;
+    el('report').href = '/decision?' + params;
+    const other = new URLSearchParams({lang:en ? 'zh-TW' : 'en'});
+    if (explicit) other.set('symbol', code);
+    el('lang').href = '?' + other;
+    const target = el('history');
+    target.textContent = 'quantos sync --type history --codes ' + (explicit ? code : '2330,0050');
+    const button = target.nextElementSibling;
+    if (button) resetCopy(button, target);
+    el('desk').textContent = t('開啟研究終端', 'Open terminal') + ' · ' + code + ' ↗';
+  }
+  function cash(n) {
+    return n.toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:4});
+  }
+  function security(item) {
+    const {code, name, market, sessions, as_of, closes} = item;
+    if (!/^[0-9]{4,6}[A-Z]?$/.test(code) || !['TWSE','TPEx'].includes(market) ||
+        !Number.isInteger(sessions) || sessions <= 0 || !/^\d{4}-\d\d-\d\d$/.test(as_of) ||
+        !Array.isArray(closes) || closes.length !== Math.min(sessions,24) ||
+        closes.some(v => !Number.isFinite(v) || v <= 0)) throw Error('Invalid history');
+    const last = closes.at(-1);
+    const row = document.createElement(sessions >= 20 ? 'a' : 'div');
+    row.className = 'row';
+    if (sessions >= 20) row.href = '/terminal?' + new URLSearchParams({symbol:code, lang});
+    function value(label, caption) {
+      const cell = document.createElement('span');
+      const small = document.createElement('small');
+      cell.textContent = label;
+      small.textContent = caption;
+      cell.append(small);
+      return cell;
+    }
+    const spark = document.createElementNS('http://www.w3.org/2000/svg','svg');
+    spark.setAttribute('viewBox','0 0 132 38');
+    spark.setAttribute('aria-hidden','true');
+    if (closes.length >= 2) {
+      const low = Math.min(...closes), high = Math.max(...closes);
+      const line = document.createElementNS(spark.namespaceURI,'polyline');
+      const points = closes.map((n, i) =>
+        [2 + 128 * i / (closes.length-1), high === low ? 19 : 34 - 30 * (n-low)/(high-low)].join(','));
+      if (last !== closes[0]) spark.setAttribute('class',last > closes[0] ? 'gain' : 'decline');
+      line.setAttribute('points',points.join(' '));
+      line.setAttribute('fill','none');
+      line.setAttribute('stroke','currentColor');
+      line.setAttribute('stroke-width','1.7');
+      line.setAttribute('stroke-linejoin','round');
+      spark.append(line);
+    }
+    const label = t(code + ' ' + (name || ''),code + ' · ' + market);
+    const caption = t(market + ' · ' + sessions + ' 日',sessions + ' sessions');
+    row.append(value(label,caption),spark,value('NT$' + cash(last),as_of));
+    return row;
+  }
+  async function refresh() {
+    const button = el('refresh');
+    if (button.disabled) return;
+    button.disabled = true;
+    el('status').textContent = t('讀取中…','Reading local files…');
+    el('notice').hidden = true;
+    el('quotes').replaceChildren();
+    el('quotes').hidden = true;
+    el('intro').hidden = false;
+    el('update').hidden = true;
+    el('headline').textContent = t('從台股收盤價開始','Explore Taiwan market closes');
+    try {
+      const url = '/api/local/history';
+      const get = params => fetch(url + params, {cache:'no-store', signal:AbortSignal.timeout(12500)});
+      let response = await get(valid.test(candidate) ? '?symbol=' + encodeURIComponent(candidate) : '');
+      if (response.status === 400 && candidate) response = await get('');
+      if (!response.ok) throw Error('Unavailable');
+      const {data} = await response.json();
+      const {items, preferred, partial, rejected} = data;
+      if (!Array.isArray(items) || items.length > 4 || (preferred != null &&
+          (!valid.test(candidate) || candidate.split('.')[0] !== preferred))) throw Error('Invalid response');
+      const rows = items.map(security);
+      const chosen = preferred || items.find(row => row.sessions >= 20)?.code || '2330';
+      destination(chosen, Boolean(preferred) || chosen !== '2330');
+      const notes = [];
+      if (candidate && !preferred) notes.push(t('代號或市場無法核對，已顯示本機預設標的。','The requested symbol or market could not be verified. Showing local defaults.'));
+      if (rejected) notes.push(t(`略過 ${rejected} 份無法核對的檔案。`,`Skipped ${rejected} unverified file(s).`));
+      if (items.some(i => i.sessions < 20)) notes.push(t('圖表至少需要 20 個交易日。','Charts require at least 20 sessions.'));
+      if (notes.length) {
+        el('notice').textContent = notes.join(t('',' '));
+        el('notice').hidden = false;
+      }
+      el('quotes').replaceChildren(...rows);
+      el('quotes').hidden = !items.length;
+      el('intro').hidden = items.some(i => i.code === chosen && i.sessions >= 20);
+      el('update').hidden = !el('intro').hidden;
+      if (items.length) {
+        el('headline').textContent = t('本機收盤行情','Local closing prices');
+        button.textContent = t('重新讀取','Refresh');
+        const count = t(`列出 ${items.length} 檔`,`Showing ${items.length}`);
+        const scope = partial ? t(' · 部分標的',' · Sample') : '';
+        const hint = items.some(i => i.sessions >= 20) ? t(' · 點選查看日線',' · Select a chart') : '';
+        el('status').textContent = count + scope + hint;
+      } else {
+        el('status').textContent = t('尚未讀到交易所日線。','No verified exchange files yet.');
+      }
+    } catch {
+      destination('2330', false);
+      el('status').textContent = t('無法讀取本機資料。請檢查服務後再試。','Could not check local files. Verify the server and retry.');
+    } finally {
+      button.disabled = false;
+    }
+  }
+  function resetCopy(button, code) {
+    const words = code.textContent.split(' ');
+    code.replaceChildren();
+    for (const word of words) {
+      if (code.firstChild) code.append(' ');
+      const token = document.createElement('span');
+      token.textContent = word;
+      code.append(token);
+    }
+    button.textContent = t('複製','Copy');
+    button.setAttribute('aria-label', button.textContent + ' ' + code.textContent);
+  }
+  const port = location.port === '8502' ? 8503 : 8502;
+  el('demo').textContent = 'quantos demo --port ' + port;
+  if (['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)) {
+    el('try').href = 'http://127.0.0.1:' + port + '/?lang=' + lang;
+    el('try').hidden = false;
+  }
+  document.querySelectorAll('.line').forEach(line => {
+    const button = document.createElement('button');
+    const code = line.querySelector('code');
+    button.type = 'button';
+    resetCopy(button, code);
+    button.setAttribute('aria-live', 'polite');
+    button.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(code.textContent);
+        button.textContent = en ? 'Copied' : '已複製';
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(code);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+        button.textContent = en ? 'Copy manually' : '請手動複製';
+      }
+    };
+    line.append(button);
+  });
+  destination('2330', false);
+  el('refresh').onclick = refresh;
+  refresh();
+</script>
+</body></html>

@@ -54,7 +54,7 @@ npm --prefix frontend/app run build
 
 </details>
 
-**只有 Python 也能試用**。略過 npm 指令，執行 `quantos demo` 後開啟[收盤研究](http://127.0.0.1:8501/)。可以看圖、匯出 CSV 和試下模擬單。偏好命令列可直接執行 `quantos tour`。
+**只有 Python 也能試用**。略過 npm 指令，執行 `quantos demo` 後開啟[收盤研究](http://127.0.0.1:8501/)。可以看圖、匯出 CSV 和試下模擬單。偏好命令列可直接執行 `quantos tour`。在自己的工作區執行 `quantos serve --offline` 會開啟精簡首頁，匯入後按「讀取本機資料」可查看最多四檔的收盤價與日期。
 
 建置完整工作台後，開啟[戰情總覽](http://127.0.0.1:8501/?lang=zh)，依序點選 **為何沒開倉？ → 核對價格 → 開啟模擬委託**。[完整四格終端](http://127.0.0.1:8501/terminal?lang=zh-TW)也能切換繁體中文和英文。公司名、券商分點名和公告保留原文。
 

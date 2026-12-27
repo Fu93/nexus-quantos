@@ -52,7 +52,7 @@ npm --prefix frontend/app run build
 
 </details>
 
-**Python only** · Skip the npm lines. `quantos demo` opens the [closing report](http://127.0.0.1:8501/?lang=en) with charts, CSV export and an independent paper ticket. Run `quantos tour` for a command-line walkthrough.
+**Python only** · Skip the npm lines. `quantos demo` opens the [closing report](http://127.0.0.1:8501/?lang=en) with charts, CSV export and an independent paper ticket. Run `quantos tour` for a command-line walkthrough. In your own workspace, `quantos serve --offline` opens a compact home page that reads up to four imported instruments. Use **Check local files** after an import.
 
 With the full build, open [the dashboard in English](http://127.0.0.1:8501/?lang=en). Follow **Why no entry? → Check prices → Open paper ticket**. The [four-panel terminal](http://127.0.0.1:8501/terminal?lang=en) also has an English / 繁體中文 switch. Issuer names, broker branches and source documents retain their original wording.
 

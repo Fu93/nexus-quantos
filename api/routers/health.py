@@ -245,6 +245,28 @@ async def get_schedules():
     )
 
 
+@router.get("/api/local/history")
+def local_history(symbol: str | None = None):
+    """Small read-only sample for installations without the Command Center."""
+    from api.services.local_history import imported_securities
+    from core.stock_history import resolve_codes
+
+    headers = {"Cache-Control": "no-store"}
+    if FROZEN_DEMO:
+        return JSONResponse({"status": "unavailable", "data": None}, status_code=409, headers=headers)
+    preferred = None
+    if symbol is not None:
+        try:
+            if not re.fullmatch(r"[0-9]{4,6}[A-Z]?(?:\.TWO?)?", symbol):
+                raise ValueError("INVALID_HISTORY_SYMBOL")
+            preferred = next(iter(resolve_codes(symbol)))
+        except ValueError:
+            return JSONResponse({"status": "invalid", "data": None}, status_code=400, headers=headers)
+    result = imported_securities(preferred=preferred)
+    result["preferred"] = preferred
+    return JSONResponse({"status": "success", "data": result}, headers=headers)
+
+
 @router.get("/api/screen/inputs")
 def screen_inputs(code: str):
     """Read only. Never use this endpoint to populate a cache or initiate a scan."""
