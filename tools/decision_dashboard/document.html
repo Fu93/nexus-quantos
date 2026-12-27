@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-Hant" data-theme="paper">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'">
+  <title>收盤研究 · Nexus QuantOS</title>
+  <style>@@style@@</style>
+</head>
+<body>
+<svg class="defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="moon" viewBox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></symbol>
+  <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></symbol>
+  <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+  <symbol id="sliders" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 18h10m4 0h4"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="18" r="2"/></symbol>
+  <symbol id="x" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5"/></symbol>
+  <symbol id="expand" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h17m-6-6 6 6-6 6"/></symbol>
+</svg>
+<a class="skip" href="#review" data-en="Skip to selected stock">前往個股研究</a>
+<header>
+  <div class="wrap bar">
+    <div class="brand">
+      <svg aria-hidden="true" viewBox="0 0 40 40"><rect width="40" height="40" rx="10" fill="#142127"/>
+        <path d="M8 28h24M8 23l8-8 5 4 10-10" fill="none" stroke="#ffbd54" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/></svg>
+      <strong>Nexus QuantOS</strong>
+    </div>
+    <span class="header-name" data-en="Market close">收盤研究</span>
+    <a id="workspace" hidden data-en="Terminal">研究終端</a>
+    <div class="actions">
+      <button type="button" id="theme" class="icon" data-title="夜間模式" data-tip="Dark theme">
+        <svg aria-hidden="true"><use href="#moon"/></svg>
+      </button>
+      <button type="button" id="lang">EN</button>
+      <button type="button" id="save" class="primary" data-title="匯出報告" data-tip="Export report">
+        <svg aria-hidden="true"><use href="#download"/></svg><span data-en="Export">匯出</span>
+      </button>
+    </div>
+  </div>
+</header>
+<noscript>請開啟 JavaScript 以檢視這份離線報告。 Enable JavaScript to review this offline report.</noscript>
+<main class="wrap">
+  <div class="topline">
+    <div class="stamp"><span id="history"></span><time id="day"></time><span id="asof"></span></div>
+    <button id="picker" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K">
+      <svg aria-hidden="true"><use href="#search"/></svg><span id="findTitle"></span><kbd id="combo">Ctrl K</kbd>
+    </button>
+  </div>
+  <nav id="tape" aria-label="研究清單"></nav>
+  <section id="review" aria-labelledby="heading" tabindex="-1">
+    <div class="quote">
+      <div class="identity">
+        <span id="ticker"></span><h1 id="heading"></h1><span id="board"></span>
+        <div class="stepper">
+          <button type="button" id="prev" class="icon" data-title="上一檔" data-tip="Previous stock">
+            <svg class="reverse" aria-hidden="true"><use href="#chevron"/></svg></button>
+          <button type="button" id="next" class="icon" data-title="下一檔" data-tip="Next stock">
+            <svg aria-hidden="true"><use href="#chevron"/></svg></button>
+        </div>
+      </div>
+      <div class="price"><strong id="close"></strong><span>TWD</span><span id="move"></span></div>
+      <dl id="headline"></dl>
+    </div>
+    <div class="mini-status"><b id="miniState"></b><span id="miniAllocation"></span><a href="#decision" data-en="Details">查看原因</a></div>
+    <div class="spread">
+      <section class="chart-panel" id="graph" aria-label="價格與成交量">
+        <div class="toolbar">
+          <div class="group" id="period">
+            <button data-mode="daily" data-en="Day">日線</button><button data-mode="weekly" data-en="Week">週線</button>
+          </div>
+          <div class="group" id="ranges"></div>
+          <button class="icon" id="layers" aria-haspopup="dialog" data-title="圖層與技術指標" data-tip="Chart layers and indicators">
+            <svg aria-hidden="true"><use href="#sliders"/></svg></button>
+          <button class="icon" id="expandChart" data-title="放大圖表" data-tip="Expand chart"><svg aria-hidden="true"><use href="#expand"/></svg></button>
+        </div>
+        <div class="readout" id="cursor"></div>
+        <div id="plot" tabindex="0" role="group" aria-describedby="help"></div>
+        <div class="plot-footer">
+          <div id="legend"></div>
+          <button id="reset" data-en="Reset view">還原視野</button>
+        </div>
+        <span id="help" class="sr" data-en="Use left and right arrows to inspect closes, Home or End for either edge. Drag to pan, scroll to zoom. The data table is below.">用左右鍵逐筆查看，Home 或 End 跳至首尾，拖曳平移，滾輪縮放。下方另有數據表。</span>
+      </section>
+      <aside id="decision" tabindex="-1" aria-labelledby="reasonTitle">
+        <div class="eyebrow"><span data-en="Decision at the close">當日決策</span><span id="statusCode"></span></div>
+        <h2 id="reasonTitle"></h2>
+        <p id="explain"></p>
+        <dl class="budget" id="budget"></dl>
+        <div id="grounds"></div>
+        <div class="score">
+          <div><span data-en="Research score">研究分數</span><strong id="score"></strong><small>/ 100</small></div>
+          <div><span data-en="Weight covered">權重覆蓋</span><b id="coverage"></b></div>
+        </div>
+        <div class="meter" id="meter" aria-hidden="true"><span></span></div>
+        <p class="note" id="scoreNote"></p>
+        <button class="more" id="why"><span data-en="Inspect score inputs">查看分數組成</span><svg aria-hidden="true"><use href="#arrow"/></svg></button>
+      </aside>
+    </div>
+  </section>
+  <section id="details" aria-label="研究依據">
+    <div class="tabs" role="tablist">
+      <button id="factors" role="tab" data-en="Inputs" aria-controls="factorPanel">評分依據</button>
+      <button id="technical" role="tab" data-en="Price" aria-controls="techPanel">量價結構</button>
+      <button id="market" role="tab" data-en="Context" aria-controls="marketPanel">市場與基本面</button>
+      <button id="records" role="tab" data-en="Data" aria-controls="recordPanel">行情明細</button>
+    </div>
+    <div role="tabpanel" id="factorPanel" aria-labelledby="factors" tabindex="0"></div>
+    <div role="tabpanel" id="techPanel" aria-labelledby="technical" tabindex="0" hidden></div>
+    <div role="tabpanel" id="marketPanel" aria-labelledby="market" tabindex="0" hidden></div>
+    <div role="tabpanel" id="recordPanel" aria-labelledby="records" tabindex="0" hidden></div>
+  </section>
+  <div class="method">
+    <p id="method"></p>
+    <p data-en="Research only. This snapshot cannot submit orders and has no account connection. Price changes compare observed closes and exclude cash distributions.">本頁用於研究，未連接帳戶，無法下單。漲跌按相鄰收盤價計算，未計入現金配息。</p>
+  </div>
+</main>
+<footer class="wrap">
+  <span>Nexus QuantOS</span><span>Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer noopener">TradingView Lightweight Charts™</a></span>
+</footer>
+<dialog id="switcher" aria-labelledby="listTitle">
+  <div class="dialog-head"><h2 id="listTitle" data-en="Compare scan results">比較掃描結果</h2>
+    <button class="icon dismiss" data-title="關閉" data-tip="Close"><svg aria-hidden="true"><use href="#x"/></svg></button>
+  </div>
+  <input type="search" id="searchBox" autocomplete="off" autofocus>
+  <div id="matches"></div>
+</dialog>
+<dialog id="chartOptions" aria-labelledby="optionsTitle">
+  <div class="dialog-head"><h2 id="optionsTitle" data-en="Chart layers">圖層與技術指標</h2>
+    <button class="icon dismiss" data-title="關閉" data-tip="Close"><svg aria-hidden="true"><use href="#x"/></svg></button>
+  </div>
+  <div id="choices"></div>
+  <button class="primary dismiss" data-en="View chart">回到圖表</button>
+</dialog>
+<dialog id="export" aria-labelledby="exportTitle">
+  <div class="dialog-head"><h2 id="exportTitle" data-en="Export report">匯出報告</h2>
+    <button class="icon dismiss" data-title="關閉" data-tip="Close"><svg aria-hidden="true"><use href="#x"/></svg></button>
+  </div>
+  <div id="downloads"></div>
+</dialog>
+<div id="announce" class="sr" role="status" aria-live="polite"></div>
+<script type="application/json" id="dataset">@@payload@@</script>
+<script>@@vendor@@</script>
+<script>@@chart@@</script>
+<script>@@logic@@</script>
+</body>
+</html>
