@@ -100,11 +100,43 @@
     return svg;
   }
 
-  function mount(root, t) {
+  function validCurve(report) {
+    const integer = n => Number.isSafeInteger(n) && n >= 0;
+    return report?.status === "OK" && ["TAIFEX_SNAPSHOT","TAIFEX_OPENAPI"].includes(report.source)
+      && isDay(report.trade_date) && (report.spot === null || positive(report.spot))
+      && report.basis_type === "SETTLEMENT_MINUS_TAIEX_CLOSE"
+      && Array.isArray(report.contracts) && report.contracts.length === 6
+      && report.contracts.every((q, i, all) => q && typeof q.month === "string" && /^[0-9]{4}(0[1-9]|1[0-2])$/.test(q.month)
+        && isDay(q.expiry) && q.expiry >= report.trade_date && q.expiry.slice(0,7).replace("-","") === q.month
+        && (!i || all[i-1].month < q.month) && positive(q.settlement)
+        && [q.open_interest,q.volume].every(integer) && (q.night_volume === null || integer(q.night_volume))
+        && (q.last === null || positive(q.last) && q.volume > 0)
+        && (q.night_last === null || positive(q.night_last) && q.night_volume > 0)
+        && (report.spot === null ? q.basis === null
+          : finite(q.basis) && Math.abs(q.basis - (q.settlement - report.spot)) < .005001));
+  }
+
+  function exportContracts(report) {
+    if (!validCurve(report)) return;
+    const header = ["trade_date","source","month","expiry","taiex_close","settlement","basis_settle",
+      "regular_last","basis_last","volume","open_interest","prior_night_last","prior_night_volume"];
+    const csv = [header.join(","), ...report.contracts.map(q => [
+      report.trade_date, report.source, q.month, q.expiry, report.spot, q.settlement, q.basis, q.last,
+      q.last && report.spot ? (q.last - report.spot).toFixed(2) : null,
+      q.volume, q.open_interest, q.night_last, q.night_volume
+    ].join(","))].join("\r\n");
+    const a = element("a");
+    a.download = "TX-" + report.trade_date + ".csv";
+    a.href = URL.createObjectURL(new Blob([csv + "\r\n"], {type:"text/csv;charset=utf-8"}));
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1200);
+  }
+
+  function mount(root, t, onPage) {
     const note = text => element("p", "mc-note", text);
     const info = element("span", "mc-info", t("查詢收盤資料…", "Checking closes…"));
-    const panes = {parity: group(""), history: group(""), night: group("")};
-    const titles = {parity: t("ADR 換算", "ADR parity"), history:t("歷史溢價", "History"), night:t("夜盤情境", "Night TX")};
+    const panes = {parity: group(""), history: group(""), contracts: group(""), night: group("")};
+    const titles = {parity: t("ADR 換算", "ADR parity"), history:t("歷史溢價", "History"), contracts:t("台指期", "TX curve"), night:t("夜盤情境", "Night TX")};
     const tabs = group("mc-tabs");
     for (const [key, panel] of Object.entries(panes)) {
       panel.id = "mcPanel-" + key;
@@ -158,7 +190,8 @@
     panes.night.append(model, nightStatus, nightResult,
       note(t("敏感度假設為台積電每變動 1 元影響 8.35 點，其餘科技股比重 65%、β 為 0.60。請輸入同一 TX 合約的夜盤價格與參考價。",
         "The scenario uses 8.35 index points per TWD, a 65% tech weight and a beta of 0.60. Use the same TX contract for both prices.")));
-    const mast = group("mc-row", element("b","","TSM / 2330 · TXF"), info);
+    const heading = element("b","");
+    const mast = group("mc-row", heading, info);
     root.replaceChildren(mast, tabs, common, actions, ...Object.values(panes), future);
     root.addEventListener("input", event => {
       if (!common.contains(event.target) && !model.contains(event.target)) return;
@@ -170,13 +203,18 @@
     });
 
     function select(key) {
+      const changed = page !== key;
       page = key;
+      root.dataset.page = page;
+      heading.textContent = page === "contracts" ? t("台指期交割月份", "TX delivery months") : "TSM / 2330 · TXF";
+      info.hidden = page === "contracts";
+      if (changed) onPage?.(page);
       for (const [id, pane] of Object.entries(panes)) {
         pane.hidden = id !== page;
         tabs.querySelector("#mcTab-" + id).setAttribute("aria-pressed", String(page === id));
       }
-      actions.hidden = common.hidden = page === "history";
-      future.hidden = page === "history" || !future.childElementCount;
+      actions.hidden = common.hidden = page === "history" || page === "contracts";
+      future.hidden = common.hidden || !future.childElementCount;
     }
     function apply(row) {
       if (!row) return;
@@ -303,7 +341,83 @@
       resize.observe(chart);
     }
 
+    let selectedMonth = "", txBasis = "settlement";
+    function renderContracts(report) {
+      const host = panes.contracts;
+      host.replaceChildren();
+      if (!validCurve(report)) {
+        host.append(note(t("台指期月報價無法核對。請在研究工作區匯入同日的指數和台指期日報。",
+          "Could not verify TX prices. Import the index and futures reports for the same day.")),
+          element("code","","quantos sync --type quote"), element("code","","quantos sync --type tx"));
+        return;
+      }
+      const quotes = report.contracts;
+      const spot = report.spot;
+      const selected = quotes.find(q => q.month === selectedMonth) || quotes[0];
+      selectedMonth = selected.month;
+      const byLast = txBasis === "last";
+      const spread = q => byLast ? (q.last && spot ? q.last - spot : null) : q.basis;
+      const controls = group("mc-buttons");
+      for (const [key,label] of [["settlement",t("結算價","Settle")],["last",t("日盤末筆","Last trade")]]) {
+        const b = button("mcTx-" + key, label, () => {
+          txBasis = key;
+          renderContracts(report);
+          document.getElementById(b.id)?.focus({preventScroll:true});
+        });
+        b.setAttribute("aria-pressed", String(key === txBasis));
+        controls.append(b);
+      }
+      const day = element("b","",report.trade_date + (report.source === "TAIFEX_SNAPSHOT" ? t(" · 快照"," · Snapshot") : " · TAIFEX"));
+      const csv = button("mcTxCsv", "CSV", () => exportContracts(report));
+      csv.title = t("匯出各月合約和兩種基差","Export contracts and both spreads");
+      const headline = group("mc-stats",metric("TAIEX",fmt(spot)),
+        metric(selected.month + (byLast ? t(" 末筆"," last") : t(" 結算"," settle")),fmt(selected[txBasis],0),"mc-sky"),
+        metric(t("基差 · 點","Basis · pts"),signed(spread(selected)),"mc-gold"));
+      headline.id = "mcTxQuote";
+      headline.setAttribute("aria-live","polite");
+      host.append(group("mc-row", day, csv),headline,
+        group("mc-row",element("span","mc-info",t("期貨 − 加權指數","TX − TAIEX")), controls));
+
+      const list = group("mc-contracts");
+      const labels = [t("交割月","Month"),t("末筆","Last"),t("結算","Settle"),t("基差","Basis"),t("未平倉","OI")];
+      list.append(group("mc-contract-labels",...labels.map(v=>element("span","",v))));
+      const spreads = quotes.map(spread).filter(finite);
+      const floor = Math.min(0,...spreads), width = Math.max(0,...spreads)-floor || 1;
+      for (const q of quotes) {
+        const b = button("mcTx-" + q.month,"",() => {
+          selectedMonth = q.month;
+          renderContracts(report);
+          document.getElementById(b.id)?.focus({preventScroll:true});
+        });
+        b.setAttribute("aria-pressed", String(q === selected));
+        const fields = [q.month, fmt(q.last,0), fmt(q.settlement,0), signed(spread(q)), fmt(q.open_interest,0)];
+        b.setAttribute("aria-label",labels.map((v,i)=>v+" "+fields[i]).join(" · "));
+        for (const [i,value] of fields.entries()) {
+          const cell = element("span",i === 3 ? "mc-basis" : "", value);
+          if (i === 3 && finite(spread(q))) {
+            const left = (Math.min(0,spread(q)) - floor) * 100 / width;
+            const end = (Math.max(0,spread(q)) - floor) * 100 / width;
+            const color = spread(q) < 0 ? "#633b22" : "#17435d";
+            cell.style.backgroundImage = "linear-gradient(to right,transparent "+left+"%,"+color+" "+left+"% "+end+"%,transparent "+end+"%)";
+          }
+          b.append(cell);
+        }
+        list.append(b);
+      }
+      const detail = group("mc-stats",metric(t("日盤成交量","Day vol"),fmt(selected.volume,0)),
+        metric(t("前夜末筆","Prior night"),fmt(selected.night_last,0)), metric(t("前夜成交量","Night vol"),fmt(selected.night_volume,0)));
+      const expiry = note(selected.month + t(" 到期日 "," expiry ") + selected.expiry);
+      host.append(list,expiry,detail);
+      if (selected.volume > 0 && !selected.last) {
+        host.append(note(t("缺少單式成交高低價，末筆價不列入比較。","Outright range missing. The last price is withheld.")));
+      }
+      if (!spot) host.append(note(t("缺少同日加權指數，基差留白。","Same-day TAIEX missing. Basis unavailable.")));
+      host.append(note(t("前夜指歸入本交易日的盤後時段。一般交易時段和現貨收盤時間可能不同。基差未扣除利息、股息與交易成本。",
+        "Prior night belongs to this trading date. Cash and futures can close at different times. Basis excludes financing, dividends and trading costs.")));
+    }
+
     function update(report) {
+      renderContracts(report?.tx_curve);
       rows = checked(report?.history) ? report.history : [];
       const reference = report?.stock_reference;
       const stock = positive(reference?.price) && isDay(reference?.date) ? reference : null;
@@ -353,6 +467,7 @@
     }
     latest.hidden = true;
     renderHistory();
+    panes.contracts.append(note(t("查詢交割月份…","Loading delivery months…")));
     refresh();
     select(page);
     return {select,update};

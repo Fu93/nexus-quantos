@@ -18,7 +18,6 @@ from core.data_router import _offline
 from core.db_helper import db_session
 from core.market_time import market_now
 from core.paths import DATA_DIR
-from core.trading_calendar import has_calendar_coverage, is_trading_day, next_trading_day
 
 DB_PATH = DATA_DIR / "institutional.db"
 
@@ -80,23 +79,10 @@ def _price(value, *, optional=False):
 
 
 def contract_expiry(code: str) -> datetime.date:
-    """TAIFEX tXO specification. Weekly Wed/Fri, monthly third Wed, next open session on holidays."""
-    if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}(?:W[1245]|F[12345])?", code):
-        raise TaifexOptionsSourceError("TXO_INVALID_CONTRACT")
     try:
-        first = datetime.date(int(code[:4]), int(code[4:6]), 1)
-        week = int(code[7]) if len(code) == 8 else 3
-        weekday = 4 if code[6:7] == "F" else 2
-        day = first + datetime.timedelta(days=(weekday - first.weekday()) % 7 + 7 * (week - 1))
-    except (ValueError, OverflowError) as exc:
-        raise TaifexOptionsSourceError("TXO_INVALID_CONTRACT") from exc
-    if day.month != first.month or not has_calendar_coverage(day):
-        raise TaifexOptionsSourceError("TXO_UNKNOWN_EXPIRY")
-    if not is_trading_day(day):
-        day = next_trading_day(day)
-        if not has_calendar_coverage(day) or not is_trading_day(day):
-            raise TaifexOptionsSourceError("TXO_UNKNOWN_EXPIRY")
-    return day
+        return public.contract_expiry(code)
+    except public.TaifexSourceError as exc:
+        raise TaifexOptionsSourceError(str(exc)) from exc
 
 
 def _validate_pairs(keys):

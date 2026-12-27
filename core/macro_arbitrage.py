@@ -428,6 +428,7 @@ class MacroArbitrageEngine:
         from core.data_provider import DataProvider
         from core.data_router import _offline
         from core.taifex_fetcher import get_tx_night_session, matching_night_session
+        from core.taifex_futures import curve
 
         supplied = (tsmc_tw_price, tsm_adr_usd, usdtwd_rate)
         if any(value is not None and not _quote(value) for value in (*supplied, spot_price, futures_price)):
@@ -492,11 +493,13 @@ class MacroArbitrageEngine:
         # observed sentiment on the date of another series.
         same_day = flow.get("date") == adr.get("date") and adr.get("date") is not None
         composite = self.compute_composite_sentiment(flow, adr.get("z_score") if same_day else None)
-        has_data = adr["available"] or basis["status"] == "OK" or flow.get("source") == "DATABASE"
+        term = curve(self.db_path)
+        has_data = (adr["available"] or basis["status"] == "OK" or flow.get("source") == "DATABASE"
+                    or term["status"] == "OK")
         return {
             "status": "success" if has_data else "DATA_UNAVAILABLE",
             "timestamp": market_now().isoformat(timespec="seconds"),
-            "stock_reference": stock, "index_reference": taiex, "txf_basis": basis,
+            "stock_reference": stock, "index_reference": taiex, "txf_basis": basis, "tx_curve": term,
             "tpex": tpex if tpex else {"status": "DATA_UNAVAILABLE", "index": None, "change_pct": None},
             "adr_parity": adr, "history": history[-WINDOW:],
             "institutional_flow": flow, "composite_sentiment_score": composite["score"],

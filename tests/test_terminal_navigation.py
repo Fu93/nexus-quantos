@@ -363,3 +363,65 @@ def test_adr_plot_navigation_export_and_rejected_data(desk, tmp_path):
     desk.locator("#mcTab-history").click()
     expect(view.locator("svg")).to_have_count(0)
     expect(view).to_contain_text("quantos sync --type adr")
+
+
+@pytest.mark.parametrize("lang,width", [("zh-TW", 390), ("en", 320)])
+def test_tx_curve_compares_both_spreads_without_changing_the_equity(desk, tmp_path, lang, width):
+    import csv
+
+    desk.set_viewport_size({"width": width, "height": 928})
+    desk.goto(f"/terminal?lang={lang}&symbol=2603")
+    expect(desk.locator("#pitSymbolBadge")).to_have_text("2603.TW")
+    bar = desk.locator("#cmdInput")
+    bar.fill("TXF")
+    bar.press("Enter")
+    pane = desk.locator("#mcPanel-contracts")
+    expect(pane).to_be_visible()
+    expect(desk.locator("#mcTxQuote")).to_contain_text("+246.98", timeout=15_000)
+    expect(desk.locator("#pitSymbolBadge")).to_have_text("TX")
+    expect(desk.locator("#orderCode")).to_have_value("2603")
+    assert pane.evaluate("p=>p.clientWidth===p.scrollWidth")
+    expect(pane.locator(".mc-contracts button")).to_have_count(6)
+    desk.locator("#mcTx-last").click()
+    expect(desk.locator("#mcTxQuote")).to_contain_text("+265.98")
+    expect(pane).to_contain_text("38,162")
+    desk.locator("#mcTx-202712").click()
+    expect(pane).to_contain_text("2027-12-15")
+    expect(desk.locator("#mcTxQuote")).to_contain_text("—")
+    desk.locator("#mcTx-settlement").click()
+    expect(desk.locator("#mcTxQuote")).to_contain_text("+1,165.98")
+    with desk.expect_download() as event:
+        desk.locator("#mcTxCsv").click()
+    assert event.value.suggested_filename == "TX-2026-12-24.csv"
+    path = tmp_path / "export.csv"
+    event.value.save_as(path)
+    with path.open(encoding="utf-8", newline="") as stream:
+        exported = list(csv.DictReader(stream))
+    assert len(exported) == 6 and exported[0]["basis_settle"] == "246.98"
+    assert exported[0]["basis_last"] == "265.98" and exported[-1]["basis_last"] == ""
+    desk.locator("#mcTab-parity").click()
+    expect(desk.locator("#pitSymbolBadge")).to_have_text("2330.TW")
+    bar.fill("DERIV")
+    bar.press("Enter")
+    expect(desk.locator("#pitSymbolBadge")).to_have_text("TXO")
+    expect(desk.locator("#orderCode")).to_have_value("2603")
+
+
+def test_wrong_tx_basis_clears_the_display_and_export(desk):
+    open_desk(desk)
+    bar = desk.locator("#cmdInput")
+    bar.fill("TX")
+    bar.press("Enter")
+    expect(desk.locator("#mcTxQuote")).to_contain_text("+246.98", timeout=15_000)
+
+    def bad_spread(route):
+        data = route.fetch().json()
+        data["tx_curve"]["contracts"][0]["basis"] += 1
+        route.fulfill(json=data)
+
+    desk.route("**/macro_arbitrage", bad_spread)
+    bar.fill("TXF")
+    bar.press("Enter")
+    expect(desk.locator("#mcPanel-contracts")).to_contain_text("quantos sync --type tx")
+    expect(desk.locator("#mcTxQuote")).to_have_count(0)
+    expect(desk.locator("#mcTxCsv")).to_have_count(0)

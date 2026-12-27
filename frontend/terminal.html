@@ -3621,8 +3621,13 @@
             <td>Tile 3 · Cross-market</td>
           </tr>
           <tr>
+            <td style="color:var(--amber-terminal); font-weight:700;">TX / TXF</td>
+            <td>比較各月台指期結算價與日盤末筆價，匯出基差與未平倉量</td>
+            <td>Tile 3 · TX curve</td>
+          </tr>
+          <tr>
             <td style="color:var(--amber-terminal); font-weight:700;">DERIV / MAXPAIN / HEDGE</td>
-            <td>開啟台指選擇權莊家最大痛點、未平倉長城與動態 Beta 避險</td>
+            <td>檢視台指選擇權結算價、未平倉量、最低賠付與避險情境</td>
             <td>Tile 3: Derivatives</td>
           </tr>
           <tr>
@@ -4939,6 +4944,7 @@
       if (tokens[0] === "TXF" || tokens[0] === "TX" || tokens[0] === "TXF1" || tokens[0] === "TAIEX_FUT") {
         resetTiles();
         switchTile3Tab("ARB");
+        macroBoard?.select("contracts");
         return;
       }
       if (["HV", "OFI", "VPIN"].includes(tokens[0])) {
@@ -5930,10 +5936,16 @@
       if (!checkingIdentity) loadActiveTile2Data(currentSymbol);
     }
 
+    function panelSecurity(stock) {
+      if (currentTile3Tab === "DERIV") return "TXO";
+      if (currentTile3Tab !== "ARB") return stock;
+      return document.getElementById("macroBoard").dataset.page === "contracts" ? "TX" : "2330.TW";
+    }
+
     function switchTile3Tab(tab) {
       if (compactDesk.matches) selectDeskTile("tile3");
       currentTile3Tab = tab;
-      document.getElementById("pitSymbolBadge").textContent = tab === "ARB" ? "2330.TW" : displayCode(currentSymbol);
+      document.getElementById("pitSymbolBadge").textContent = panelSecurity(displayCode(currentSymbol));
       document.getElementById("btnTabRev").classList.toggle("active", tab === "REV");
       const btnDes = document.getElementById("btnTabDes");
       if (btnDes) btnDes.classList.toggle("active", tab === "DES");
@@ -5962,7 +5974,7 @@
         DERIV: "OPTIONS & HEDGE SCENARIOS", CB: "CONVERTIBLE BONDS",
         ANR: "REVENUE EXPECTATIONS & SCENARIOS", MOPS: "MOPS FILINGS",
       };
-      updateBreadcrumb(tab === "ARB" ? "2330" : currentSymbol, tab, descriptions[tab]);
+      updateBreadcrumb(panelSecurity(currentSymbol), tab, descriptions[tab]);
       if (!checkingIdentity) loadActiveTile3Data(currentSymbol);
     }
 
@@ -6914,8 +6926,7 @@
       const paintSymbol = board => {
         const suffix = [".TW", ".TWO"].includes(board) ? board : "";
         for (const id of ["chartSymbolBadge", "chipSymbolBadge", "pitSymbolBadge", "crumbSecBadge"]) {
-          document.getElementById(id).textContent = id === "pitSymbolBadge" && currentTile3Tab === "ARB"
-            ? "2330.TW" : sym + suffix;
+          document.getElementById(id).textContent = id === "pitSymbolBadge" ? panelSecurity(sym + suffix) : sym + suffix;
         }
       };
       paintSymbol();
@@ -7417,7 +7428,12 @@
         setDsrUnavailable(deskText`後端拒絕計算 (${reason})${detail ? ": " + detail : ""}`) });
     }
 
-    const macroBoard = window.QuantosMacro?.mount(document.getElementById("macroBoard"), ticketText);
+    const macroBoard = window.QuantosMacro?.mount(document.getElementById("macroBoard"), ticketText, page => {
+      if (currentTile3Tab !== "ARB") return;
+      document.getElementById("pitSymbolBadge").textContent = panelSecurity(currentSymbol);
+      updateBreadcrumb(panelSecurity(currentSymbol), page === "contracts" ? "TXF" : "ARB",
+        page === "contracts" ? "TX FUTURES BY DELIVERY MONTH" : "TXF BASIS & ADR PARITY");
+    });
     async function loadMacroArbitrageData() {
       if (!macroBoard) {
         document.getElementById("macroBoard").textContent = ticketText("無法載入跨市場工具。", "Cross-market panel unavailable.");

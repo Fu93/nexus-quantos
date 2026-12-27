@@ -587,6 +587,21 @@ def cmd_sync(args):
             print("本機還沒有同日的 2330 收盤價。可使用 quantos sync --type quote 匯入台股日報。")
         print("各市場收盤時間不同。僅供收盤後回顧。")
         return
+    if args.type in ("tx", "futures"):
+        from core.taifex_futures import sync
+        if args.codes or args.limit is not None:
+            print("台指期匯入涵蓋所有交割月份，不能指定代號或筆數。", file=sys.stderr)
+            raise SystemExit(2)
+        try:
+            report = sync(args.date)
+        except Exception as exc:
+            print(f"台指期日報未更新，保留原本資料。{exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        print(f"{report['date']} · 台指期 TX · 期交所日報")
+        for row in report["contracts"]:
+            print(f"  {row['month']} · 日盤末筆 {_observation(row['last'], ',.0f')} 點"
+                  f" · 結算 {row['settlement']:,.2f} 點 · 未平倉 {row['open_interest']:,} 口")
+        return
     if args.type in ("options", "txo"):
         from core.taifex_options_sync import fetch_and_store_taifex_options
         if args.codes or args.limit is not None:
@@ -1733,8 +1748,8 @@ def main():
     create = account_commands.add_parser("open", help="在空白帳本指定一次模擬本金")
     create.add_argument("--cash", type=float, required=True, help="新台幣模擬本金")
     # sync
-    p_sync = subparsers.add_parser("sync", help="匯入台灣公開市場資料，或單獨取用 TXO、可轉債、TSM 和匯率日線")
-    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "adr", "cb", "options", "txo", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
+    p_sync = subparsers.add_parser("sync", help="匯入台灣公開市場資料，或單獨取用 TX、TXO、可轉債、TSM 和匯率日線")
+    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
     p_sync.add_argument("--date", type=str, help="指定補檔日期 (YYYY-MM-DD)")
     p_sync.add_argument("--codes", type=str, help="指定補檔股票代碼 (逗號分隔)")
     p_sync.add_argument("--limit", type=int, default=None, help="指定股利補檔數量上限")

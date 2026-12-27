@@ -24,7 +24,8 @@ def stage_runtime(root: Path, *, web: bool) -> None:
     for package in ("core", "taiwan_strategy", "pipelines", "api"):
         inputs.extend(p.relative_to(SOURCE).as_posix() for p in (SOURCE / package).rglob("*.py"))
     if web:
-        inputs.extend(("main.py", "app.py", "examples/txo_index_reference.json", "tools/build_decision_dashboard.py",
+        inputs.extend(("main.py", "app.py", "examples/txo_index_reference.json",
+                       "examples/tx_session_reference.json", "tools/build_decision_dashboard.py",
                        "tools/decision_dashboard/document.html", "tools/decision_dashboard/review.css",
                        "tools/decision_dashboard/plot.js", "tools/decision_dashboard/review.js",
                        "frontend/terminal.html", "frontend/terminal_fdc3.js",

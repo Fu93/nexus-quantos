@@ -56,3 +56,32 @@
   #macroBoard .mc-stat span,#macroBoard label span { font-size:11px; }
   #macroBoard .mc-stat strong { font-size:12px; }
 }
+
+#macroBoard .mc-tabs { grid-template-columns:repeat(4,minmax(0,1fr)); }
+#macroBoard .mc-contracts { margin:8px 0; }
+#macroBoard .mc-contracts :is(.mc-contract-labels,button) {
+  width:100%; display:grid; grid-template-columns:1.05fr 1fr 1fr 1.56fr 1.16fr; align-items:center;
+  font:inherit; border-radius:0; border-width:0 0 1px; padding:0; line-height:2.5;
+  font-variant-numeric:tabular-nums; text-align:right; background:transparent;
+}
+#macroBoard .mc-contracts .mc-contract-labels { color:var(--mc-note); }
+#macroBoard .mc-contracts span { padding:0 4px; white-space:nowrap; }
+#macroBoard .mc-contracts span:first-child { text-align:left; }
+#macroBoard .mc-contracts button:hover { background:#14243a; }
+#macroBoard .mc-contracts button[aria-pressed=true] { background:#163049; color:#bceaff; box-shadow:inset 2px 0 var(--mc-sky); }
+#macroBoard .mc-contracts .mc-basis { line-height:1.65; color:#ffdd99; }
+#mcPanel-contracts .mc-buttons button { color:var(--mc-note); }
+#mcPanel-contracts .mc-buttons [aria-pressed=true] { background:#1a354a; color:#a9e3ff; }
+@media (max-width: 840px), (pointer: coarse) {
+  #macroBoard .mc-contracts button,#macroBoard .mc-tabs button,#mcPanel-contracts button { min-height:40px; }
+}
+@container (width < 430px) {
+  #macroBoard .mc-tabs button { padding:6px 2px; font-size:11px; }
+  #macroBoard .mc-contracts { font-size:11px; }
+  #macroBoard .mc-contracts span { padding:0 2px; }
+}
+@container (width < 325px) {
+  #macroBoard .mc-tabs { grid-template-columns:1fr 1fr; }
+  #macroBoard .mc-contracts { font-size:10px; }
+  #macroBoard .mc-contracts button { min-height:36px; }
+}

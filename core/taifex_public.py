@@ -1,7 +1,7 @@
 """TAIFEX daily reports. Volume is a flow. Open interest is a single closing balance."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 import hashlib
 import json
 import re
@@ -9,7 +9,7 @@ import urllib.request
 
 from core.data_router import _offline
 from core.market_time import market_now
-from core.trading_calendar import has_calendar_coverage, is_trading_day, previous_trading_day
+from core.trading_calendar import has_calendar_coverage, is_trading_day, next_trading_day, previous_trading_day
 
 REPORTS = {
     "ratio": "PutCallRatio",
@@ -61,6 +61,26 @@ def settled_date(value=None, *, now=None) -> str:
     day = session_date(value)
     if day > latest:
         raise TaifexSourceError(f"TAIFEX_NOT_SETTLED:{day}")
+    return day
+
+
+def contract_expiry(code: str) -> date:
+    """TAIFEX TX and TXO specifications. Weekly Wed/Fri, monthly third Wed, next open session on holidays."""
+    if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}(?:W[1245]|F[12345])?", code):
+        raise TaifexSourceError("TAIFEX_INVALID_CONTRACT")
+    try:
+        first = date(int(code[:4]), int(code[4:6]), 1)
+        week = int(code[7]) if len(code) == 8 else 3
+        weekday = 4 if code[6:7] == "F" else 2
+        day = first + timedelta(days=(weekday - first.weekday()) % 7 + 7 * (week - 1))
+    except (ValueError, OverflowError) as exc:
+        raise TaifexSourceError("TAIFEX_INVALID_CONTRACT") from exc
+    if day.month != first.month or not has_calendar_coverage(day):
+        raise TaifexSourceError("TAIFEX_UNKNOWN_EXPIRY")
+    if not is_trading_day(day):
+        day = next_trading_day(day)
+        if not has_calendar_coverage(day) or not is_trading_day(day):
+            raise TaifexSourceError("TAIFEX_UNKNOWN_EXPIRY")
     return day
 
 

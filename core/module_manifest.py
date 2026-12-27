@@ -223,6 +223,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "streaming_ipc_gateway",
         "svi_volatility_surface",
         "taifex_fetcher",
+        "taifex_futures",
         "taifex_public",
         "taifex_options_sync",
         "taifex_weekly_options_engine",

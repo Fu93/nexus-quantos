@@ -198,6 +198,14 @@ Each `data/convertible_quotes/YYYY-MM-DD.json` records source URLs, SHA-256 dige
 
 An existing `data/taiwan_convertible_bonds.json` takes precedence over imports and may supply a list with one object per issue. Each needs `cb_code`, `underlying_code`, `quote_date`, `maturity_date`, `conversion_price` effective on that day and `cb_market_price` per 100 face. Codes are strings, dates use YYYY-MM-DD and prices are positive numbers. The stock close must exist on the same date. Choose the issue explicitly if more than one matches. A discount on a dated close establishes neither conversion rights nor borrow availability.
 
+### Compare TX delivery months
+
+Enter `TXF`. Each row represents a [TAIFEX index futures contract](https://www.taifex.com.tw/cht/2/tX). Pick a delivery month to see the expiry, regular-session volume and prior night session on the same report. Switch between **Settle** and **Last trade**. The bars show the selected price minus the same-day TAIEX close, in index points. A missing outright trading range withholds the last price. CSV exports retain both spread columns.
+
+In the [frozen 2026-12-24 example](../examples/tx_session_reference.json), the January 2027 TX settled at 38,287 and last traded at 38,306. Subtract the TWSE close of 38,040.02 to get +246.98 and +265.98 points respectively. The reported after-hours close of 38,162 belongs to the preceding night. These are observations at different times. No dividend, financing, execution or hedging estimate is inferred.
+
+A research workspace can import the latest [daily report](https://openapi.taifex.com.tw/v1/DailyMarketReportFut) with `quantos sync --type tx` and the spot close separately with `quantos sync --type quote`. A missing spot close on the report date leaves the spread blank. Both imports are independent of the fixed demo and of any manual price scenario. A failed synchronization preserves the previously saved report.
+
 ### Inspect a TXO expiry
 
 Open the terminal and enter `DERIV`. The selector lists unexpired series by volume. In the demo, the most active contract on 2026-12-22 is `202612W4`, expiring on 2026-12-23. Click **Call peak** to jump to 42,900, **Near ATM** to go back to 38,700, then **CSV** to export all 169 strikes. The 77,220 open calls and 42,904 open puts imply a put/call ratio of 55.56%. The lowest aggregate intrinsic payout is at 38,000. Open interest alone cannot establish dealer positioning or forecast settlement.
