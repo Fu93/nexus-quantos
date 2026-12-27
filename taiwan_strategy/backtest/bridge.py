@@ -40,14 +40,14 @@ def _backtest_stop_multiplier(period: str, regime: str, atr_percentile) -> float
     period_key = period if period in ("short", "mid", "long") else "short"
     stop = float(base.get("ATR_STOP_MULTIPLIER", {}).get(period_key, 2.0))
     vol_offset = 0.0
-    try:
-        pct = float(atr_percentile)
+    if atr_percentile is not None:
+        pct = finite_observation(atr_percentile)
+        if pct is None or not 0 <= pct <= 100:
+            raise ValueError("Invalid ATR percentile")
         if pct > 80:
             vol_offset = -0.5
         elif pct < 20:
             vol_offset = 0.5
-    except (TypeError, ValueError):
-        pass
     return round(stop + vol_offset, 2)
 
 
@@ -154,12 +154,16 @@ def fetch_price_data(stock_ids: List[str], offline: bool = True) -> Dict[str, pd
         try:
             df = get_price_cached(sid, offline=offline)
             if df is not None and len(df) > 0:
-                col_map = {"max": "high", "min": "low"}
-                df = df.rename(columns=col_map)
-                for col in ["date", "open", "high", "low", "close", "volume"]:
-                    if col not in df.columns:
-                        df[col] = np.nan
-                price_data[sid] = df[["date", "open", "high", "low", "close", "volume"]].copy()
+                if not df.columns.is_unique:
+                    raise ValueError("Ambiguous daily bar columns")
+                aliases = {"max": "high", "min": "low", "Trading_Volume": "volume", "Volume": "volume"}
+                for old, new in aliases.items():
+                    if old in df and new not in df:
+                        df = df.rename(columns={old: new})
+                fields = ["date", "open", "high", "low", "close", "volume"]
+                if "reference_price" in df:
+                    fields.append("reference_price")
+                price_data[sid] = df.reindex(columns=fields).copy()
         except Exception as e:
             logger.error(f"[bridge] error fetching {sid}: {e}")
 
@@ -220,6 +224,102 @@ def prepare_factor_timelines(stock_ids: List[str], start_date: Optional[str] = N
     return timelines
 
 
+_SCAN_FIELDS = (
+    "stock_id", "signal_date", "period", "direction", "entry_price", "stop_price", "atr",
+    "stop_mult", "confidence", "confidence_effective", "industry", "lorentzian_pred", "regime",
+)
+
+
+def _measured_once(*values):
+    """An explicit zero or conflicting field must not be hidden by a fallback."""
+    if not values:
+        return None
+    observed = _as_positive_float(values[0])
+    if observed is None or any(_as_positive_float(value) != observed for value in values[1:]):
+        return None
+    return observed
+
+
+def _proposal(sig, session, regime, allowed):
+    if not isinstance(sig, dict):
+        return None
+    sid = sig.get("stock_id")
+    if not isinstance(sid, str) or not sid.isascii() or not sid.isalnum() or sid == "TAIEX":
+        return None
+    if allowed is not None and sid not in allowed:
+        return None
+    detail, intent = sig.get("signal_details", {}), entry_intent(sig)
+    if not isinstance(detail, dict) or intent is None:
+        return None
+    if any(not isinstance(row[field], str) or row[field] != session
+           for row in (sig, detail) for field in ("as_of_date", "signal_date") if field in row):
+        return None
+    if any(k in detail for k in ("long", "mid", "short")) and entry_intent(detail) != intent:
+        return None
+
+    period, direction = intent
+    close = _measured_once(*(row[key] for row, key in (
+        (sig, "entry_price"), (detail, "close"), (sig, "close")) if key in row))
+    atr = _measured_once(*(row["atr_at_entry"] for row in (sig, detail) if "atr_at_entry" in row))
+    if close is None or atr is None:
+        logger.warning("[bridge] %s %s 缺少一致的決策價格或實測 ATR", sid, session)
+        return None
+    pct = sig.get("atr_percentile", detail.get("atr_percentile"))
+    try:
+        mult = _backtest_stop_multiplier(period, regime, pct)
+    except ValueError:
+        return None
+    stop = round(close - direction * mult * atr, 2)
+    if not np.isfinite(stop) or stop <= 0 or direction * (close - stop) <= 0:
+        return None
+
+    # Unknown predictions and optional classifications remain unknown.
+    pred = sig.get("lorentzian_pred", detail.get("lorentzian_pred"))
+    if pred is not None:
+        pred = finite_observation(pred)
+        if pred is None or direction * pred <= -3:
+            return None
+    raw = finite_observation(sig.get("confidence", sig.get("confidence_effective")))
+    effective = finite_observation(sig.get("confidence_effective", raw))
+    return {
+        "stock_id": sid, "signal_date": session, "period": period, "direction": direction,
+        "entry_price": close, "stop_price": stop, "atr": atr, "stop_mult": mult,
+        "confidence": raw, "confidence_effective": effective, "industry": sig.get("industry"),
+        "lorentzian_pred": pred, "regime": regime,
+    }
+
+
+def _price_window(prices, start_date, end_date):
+    """Keep completed bars for the first ADV estimate, never future quotes."""
+    result = {}
+    for sid, frame in prices.items():
+        dates = pd.to_datetime(frame["date"], errors="coerce").dt.strftime("%Y-%m-%d")
+        if dates.isna().any() or dates.duplicated().any():
+            raise ValueError(f"Missing or duplicate daily session for {sid}")
+        ordered = frame.assign(date=dates).sort_values("date")
+        left = max(0, ordered.date.searchsorted(start_date) - 20)
+        right = ordered.date.searchsorted(end_date, side="right")
+        result[sid] = ordered.iloc[left:right].copy()
+    return result
+
+
+def _consistent_proposals(rows, prices):
+    """The quote cannot revise the decision. Never borrow yesterday's price."""
+    by_symbol = {sid: dict(zip(frame.date, frame.close)) for sid, frame in prices.items()}
+    result = []
+    for row in rows:
+        sid, session = row["stock_id"], row["signal_date"]
+        if sid in by_symbol:
+            actual = _as_positive_float(by_symbol[sid].get(session))
+            if actual is None or abs(actual - row["entry_price"]) > 1e-6:
+                logger.warning("[bridge] %s %s 無一致的當日收盤價，略過訊號", sid, session)
+                continue
+        # Preserve the reason for symbols missing from the book entirely.
+        # The execution engine will record no_price_data and cannot enter.
+        result.append(row)
+    return pd.DataFrame.from_records(result, columns=_SCAN_FIELDS)
+
+
 def generate_backtest_signals(
     start_date: str,
     end_date: str,
@@ -228,29 +328,18 @@ def generate_backtest_signals(
     pit_filter: Optional[bool] = None,
     **kwargs
 ) -> Tuple[pd.DataFrame, Dict[str, pd.DataFrame]]:
-    """
-    100% 呼叫路徑一致性重構
-    為了確保「回測即實盤」，此函數強制回測引擎「每一天」都去呼叫與戰情室 100% 相同的實盤掃描代碼 (`taiwan_strategy.facade.generate_signals`)。
-    這會大幅增加回測時間，但保證了所有資料過濾、原子性檢查、籌碼備援機制皆在歷史的每個時間點如實重現。
+    """Run the scanner separately for each historical decision date.
 
-    pit_filter 參數 (2026-09-30 修正):
-        舊碼宣告了這個參數但**函式體從未讀取它** —— 傳 True 或 False 完全沒有差別。
-        而 backtest/engine.py 的 docstring 卻宣稱「PIT 過濾由本函式處理」,
-        讓維護者誤以為籌碼/財報/月營收有做 PIT 過濾。實際上完全沒有。
-
-        調查結果: 唯一具備 PIT 能力的 prepare_factor_timelines (本檔第 160 行)
-        從未被任何呼叫端引用; core/pit_engine.py 只服務 live API;
-        build_institutional_factors 只被 __init__.py re-export。
-
-        修正為 fail-loud: 未明確傳入 pit_filter=True 時直接拋錯, 而不是
-        靜默接受一個不做任何事的開關。呼叫端 (facade.run_portfolio_backtest)
-        必須明確表達意圖。
+    The PIT switch selects the scanner's dated financial filter. It cannot
+    reconstruct companies missing from the input universe or prove that an
+    underlying data vendor retained every vintage. Prices include up to 20
+    earlier observations for liquidity calculations.
     """
     project_root = Path(__file__).resolve().parents[2]
     if str(project_root) not in sys.path:
         sys.path.insert(0, str(project_root))
 
-    if pit_filter is None:
+    if type(pit_filter) is not bool:
         raise ValueError(
             "generate_backtest_signals 必須明確指定 pit_filter (True/False)。\n"
             "  True  = 強制啟用 core.pit_engine 法定財報/月營收申報截止日 Point-in-Time 過濾\n"
@@ -289,7 +378,7 @@ def generate_backtest_signals(
     trade_days = get_trading_days(start_date, end_date)
     if not trade_days:
         logger.warning(f"[backtest] 區間 {start_date} ~ {end_date} 內無交易日")
-        return pd.DataFrame(), {}
+        return pd.DataFrame(columns=_SCAN_FIELDS), {}
 
     logger.info(f"[backtest] 開始歷史模擬回測訊號產生 (共 {len(trade_days)} 個交易日)...")
     logger.info(f"[backtest] 警告：為確保 100% 路徑一致性，這將執行完整的實盤掃描，可能需要較長時間。")
@@ -346,144 +435,16 @@ def generate_backtest_signals(
             stock_ids=day_universe,
             ignore_regime=False,
             offline=offline,
-            pit_filter=bool(pit_filter),
+            pit_filter=pit_filter,
         )
         
         allowed = set(day_universe) if day_universe is not None else None
         for sig in daily_signals:
-            if not isinstance(sig, dict):
-                continue
-            sid = sig.get("stock_id")
-            if not isinstance(sid, str) or not sid.isascii() or not sid.isalnum():
-                continue
-            if any(not isinstance(sig[field], str) or sig[field] != d_str
-                   for field in ("as_of_date", "signal_date") if field in sig):
-                continue
-            if allowed is not None and sid not in allowed:
-                continue
-            detail = sig.get("signal_details", {})
-            intent = entry_intent(sig)
-            if intent is None or not isinstance(detail, dict):
-                continue
-            if any(k in detail for k in ("long", "mid", "short")) and entry_intent(detail) != intent:
-                continue
-            period, direction = intent
+            proposal = _proposal(sig, d_str, regime, allowed)
+            if proposal is not None:
+                all_signals.append(proposal)
+                traded_stocks.add(proposal["stock_id"])
 
-            raw_px = sig.get("entry_price") or detail.get("close") or sig.get("close")
-            try:
-                last_price = float(raw_px) if raw_px is not None else 0.0
-            except (ValueError, TypeError):
-                last_price = 0.0
-
-            if last_price <= 0.0:
-                logger.warning(f"[bridge] {sid} 無有效真實收盤價，跳過該訊號 (fail-closed)")
-                continue
-            
-            # 停損計算：與紙上單 _resolve_stop_params 一致，
-            # 依 period + regime 取 ATR_STOP_MULTIPLIER，並套用 volatility cluster offset。
-            # stop_price 方向感知：多頭在進場價下方、空頭在進場價上方。
-            # 2026-10-22: 舊碼在缺 ATR 時以 last_price*2% 代打，等於替回測捏造停損
-            #   距離（stop_price / atr 欄位都直接進回測績效）。改為 fail-closed：
-            #   缺實測 ATR 就不產生這筆訊號，與缺收盤價的處理一致。
-            atr = _as_positive_float(
-                sig.get("atr_at_entry") or detail.get("atr_at_entry")
-            )
-            if atr is None:
-                logger.warning(
-                    f"[bridge] {sid} {d_str} 缺實測 ATR，跳過該訊號 "
-                    "(不以 2% 現價冒充波動度，避免回測停損距離失真)"
-                )
-                continue
-            atr_pct = sig.get("atr_percentile") or detail.get("atr_percentile")
-            stop_mult = _backtest_stop_multiplier(period, regime, atr_pct)
-            stop_price = round(last_price - direction * stop_mult * atr, 2)
-            
-            # ── Lorentzian 方向衝突過濾 ──────────────────────────────────
-            # 若 Lorentzian KNN 強力看反向（|pred| > 3），直接跳過此訊號
-            # 避免進場後因方向錯誤被停損掃出。
-            lz_pred = float(sig.get("lorentzian_pred", 0.0) or 0.0)
-            if direction == 1 and lz_pred <= -3:
-                logger.debug(f"[bridge] {sid} 多頭訊號被 Lorentzian 過濾 (pred={lz_pred:.1f})")
-                continue
-            if direction == -1 and lz_pred >= 3:
-                logger.debug(f"[bridge] {sid} 空頭訊號被 Lorentzian 過濾 (pred={lz_pred:.1f})")
-                continue
-            # ────────────────────────────────────────────────────────────
-
-            traded_stocks.add(sid)
-            all_signals.append({
-                "stock_id": sid,
-                "signal_date": d_str,
-                "period": period,
-                "direction": direction,
-                "entry_price": last_price,
-                "stop_price": stop_price,
-                "atr": round(atr, 2),
-                "stop_mult": stop_mult,
-                "confidence": sig.get("confidence_effective", 70.0),
-                "industry": sig.get("industry", "電子"),
-                "lorentzian_pred": lz_pred,
-            })
-
-    signals_df = pd.DataFrame(all_signals)
-    if not signals_df.empty:
-        signals_df = signals_df[signals_df["direction"] != 0].reset_index(drop=True)
-
-    # 3. 準備回測引擎需要的價格資料
-    price_data = {}
-    if not signals_df.empty:
-        logger.info(f"[backtest] 訊號生成完畢，開始抓取 {len(traded_stocks)} 檔標集的價格資料...")
-        price_data = fetch_price_data(sorted(traded_stocks), offline=offline)
-        
-        for sid, df in price_data.items():
-            if not df.empty:
-                dt_col = pd.to_datetime(df["date"])
-                mask = (dt_col >= pd.to_datetime(start_date)) & (dt_col <= pd.to_datetime(end_date))
-                filtered = df.loc[mask].copy()
-                filtered["date"] = filtered["date"].astype(str).str[:10]
-                price_data[sid] = filtered
-
-    # 3b. 回填真實收盤價
-    # 決策日的 signal_details 不含 close，導致 entry_price/stop_price/atr 淪為佔位符。
-    # 此處以「決策日當日實際收盤價」回填 entry_price，並以方向感知方式重算 stop_price
-    # （多頭在進場價下方、空頭在進場價上方，依 period+regime 的 ATR_STOP_MULTIPLIER），
-    # PIT 安全（訊號本就以當日資料生成）。不使用固定 0.95/0.02 佔位，避免做空停損方向錯誤。
-    if not signals_df.empty:
-        def _backfill_price(row):
-            sid = row["stock_id"]
-            d = pd.Timestamp(row["signal_date"])
-            pdf = price_data.get(sid)
-            if pdf is None or pdf.empty:
-                return row
-            # 2026-10-22: price_data 的 date 欄在這之前已轉成字串 ('YYYY-MM-DD')，
-            #   與 Timestamp 比等值永遠 False，大小比較直接 TypeError — 整個回測橋
-            #   在回填階段就中止（沒有回測結果，也看不到 ATR 代打的影響）。
-            #   統一轉成 datetime 再比較，保留原本「決策日 → 前一交易日」的 PIT 語意。
-            _dates = pd.to_datetime(pdf["date"], errors="coerce")
-            day = pdf[_dates == d]
-            if day.empty:
-                # 決策日缺價（資料缺漏），退回前一交易日收盤
-                prior = pdf[_dates < d]
-                if prior.empty:
-                    return row
-                day = prior.iloc[[-1]]
-            close = float(day.iloc[0]["close"])
-            if close > 0:
-                # 以決策日收盤價重新計算方向感知的停損價（ATR 倍數 + volatility offset）
-                stop_mult = float(row.get("stop_mult", _backtest_stop_multiplier(row.get("period", "short"), "sideway", None)))
-                atr = _as_positive_float(row.get("atr", 0))
-                if atr is None:
-                    # 不可達：上游第 354 行在 ATR 缺失時已跳過該訊號。保留原值，不改寫停損。
-                    logger.warning(
-                        f"[bridge] {sid} {row.get('signal_date')} 回填時無實測 ATR，保留原停損 (fail-closed)"
-                    )
-                    return row
-                row["entry_price"] = close
-                direction = int(row.get("direction", 1))
-                row["stop_price"] = round(close - direction * stop_mult * atr, 2)
-                row["atr"] = round(atr, 2)
-            return row
-
-        signals_df = signals_df.apply(_backfill_price, axis=1)
-
-    return signals_df, price_data
+    prices = fetch_price_data(sorted(traded_stocks), offline=offline) if traded_stocks else {}
+    prices = _price_window(prices, start_date, end_date)
+    return _consistent_proposals(all_signals, prices), prices

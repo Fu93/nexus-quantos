@@ -279,7 +279,7 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str], *, target_ga
     from core.pit_engine import PITFinancialService
     from core.securities_master import SecuritiesMaster
     from taiwan_strategy.backtest.bridge import _backtest_stop_multiplier
-    from taiwan_strategy.contracts import entry_intent
+    from taiwan_strategy.contracts import entry_intent, finite_observation
     from taiwan_strategy.backtest.engine import BacktestConfig, run_backtest
     from taiwan_strategy.db.schema import TABLE_SCHEMAS
     from taiwan_strategy.facade import MIN_SCAN_SESSIONS, get_market_regime_info, scan_market
@@ -400,11 +400,11 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str], *, target_ga
                 raise DemoError(f"Signal without a traded session for {code} on {d_str}")
             row_last = sub.iloc[-1]
             detail = sig.get("signal_details") or {}
-            close_px = float(sig.get("entry_price") or detail.get("close") or row_last["close"] or 0.0)
-            if not math.isclose(close_px, float(row_last["close"]), abs_tol=0.005):
+            close_px = finite_observation(sig.get("entry_price", detail.get("close")))
+            if close_px is None or not math.isclose(close_px, float(row_last["close"]), abs_tol=0.005):
                 raise DemoError(f"Signal price does not match the frozen bar for {code} on {d_str}")
-            atr_val = float(sig.get("atr_at_entry") or detail.get("atr_at_entry") or row_last.get("atr") or 0.0)
-            if close_px <= 0 or atr_val <= 0:
+            atr_val = finite_observation(sig.get("atr_at_entry", detail.get("atr_at_entry")))
+            if close_px <= 0 or atr_val is None or atr_val <= 0:
                 continue
 
             intent = entry_intent(sig)
@@ -414,14 +414,15 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str], *, target_ga
 
             ind = industries[code]
             name = names[code]
-            atr_pct = sig.get("atr_percentile") or detail.get("atr_percentile") or row_last.get("atr_percentile")
+            # A measured ATR can precede its percentile window. The scanner
+            # reports None then, while a measured zero is a low percentile.
+            atr_pct = sig.get("atr_percentile", detail.get("atr_percentile"))
             stop_mult = _backtest_stop_multiplier(period, regime, atr_pct)
             stop_px = round(close_px - direction * stop_mult * atr_val, 2)
 
-            conf_raw = sig.get("confidence")
-            conf_eff_raw = sig.get("confidence_effective")
-            conf_eff = float(conf_eff_raw if conf_eff_raw is not None else (conf_raw if conf_raw is not None else 0.0))
-            if conf_eff <= 0:
+            conf_raw = finite_observation(sig.get("confidence"))
+            conf_eff = finite_observation(sig.get("confidence_effective", conf_raw))
+            if conf_eff is None or not 0 < conf_eff <= 100:
                 continue
 
             pit_snap = PITFinancialService.resolve_pit_fundamentals(code, d_str, None)

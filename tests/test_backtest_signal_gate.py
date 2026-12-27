@@ -146,3 +146,64 @@ def test_an_unknown_confidence_cannot_win_a_tie_and_bad_override_cannot_enable_d
     cfg.override_stop_mult = -2.
     result = engine.run_backtest(cfg, pd.DataFrame([idea()]), market)
     assert result.decisions[0]["reason"] == "bad_stop_multiplier"
+
+
+@pytest.mark.parametrize("change", [
+    {"entry_price": float("nan")}, {"entry_price": True}, {"entry_price": float("inf")},
+    {"entry_price": 0., "close": 100.}, {"entry_price": None, "close": 100.},
+    {"entry_price": 100., "close": 99.}, {"atr_at_entry": 0.}, {"atr_at_entry": False},
+    {"atr_at_entry": float("nan")}, {"atr_at_entry": pd.NA}, {"atr_at_entry": 100.},
+    {"atr_percentile": True}, {"atr_percentile": -1}, {"atr_percentile": 101},
+    {"atr_percentile": float("nan")}, {"lorentzian_pred": pd.NA}, {"lorentzian_pred": "bad"},
+    {"lorentzian_pred": float("inf")}, {"lorentzian_pred": -3}, {"lorentzian_pred": True},
+    {"signal_details": {"atr_at_entry": 2., "close": 101.}},
+    {"signal_details": {"atr_at_entry": 2., "as_of_date": "2026-05-08"}},
+])
+def test_scan_never_replaces_an_invalid_observation_with_another_field(monkeypatch, change):
+    signals, fetched = replay(monkeypatch, [candidate(**change)])
+    assert signals.empty and fetched == []
+
+
+def test_zero_percentile_is_observed_and_absent_prediction_and_sector_remain_unknown(monkeypatch):
+    row = candidate(atr_percentile=0., signal_details={"atr_at_entry": 2.123456})
+    del row["confidence_effective"], row["industry"]
+    signals, _ = replay(monkeypatch, [row], regime="caution")
+    signal = signals.iloc[0]
+    assert signal.atr == 2.123456 and signal.regime == "caution"
+    assert signal.stop_mult == bridge._backtest_stop_multiplier("mid", "caution", None) + .5
+    assert pd.isna(signal.lorentzian_pred) and pd.isna(signal.industry) and pd.isna(signal.confidence)
+    assert signal.stop_price == round(100 - signal.stop_mult * signal.atr, 2)
+    blocked = engine.run_backtest(engine.BacktestConfig(DAY, "2026-05-08"), signals, {"2603": bars()})
+    assert not blocked.trades and blocked.decisions[0]["reason"] == "bad_confidence"
+
+
+def test_mismatched_session_price_cannot_rewrite_a_stale_signal(monkeypatch):
+    row = candidate()
+    for frame in (bars().iloc[1:], bars().assign(close=99.), bars().assign(close=False),
+                  bars().assign(close=float("nan"))):
+        signals, _ = replay(monkeypatch, [row], prices={"2603": frame})
+        assert signals.empty
+    signals, _ = replay(monkeypatch, [row], prices={"2603": bars()})
+    assert signals.entry_price.tolist() == [100.]
+
+
+def test_prior_bar_is_never_substituted_and_liquidity_keeps_completed_history(monkeypatch):
+    monkeypatch.setattr(facade, "generate_signals", lambda **kw: [candidate()] if kw["as_of_date"] == DAY else [])
+    monkeypatch.setattr(facade, "get_market_regime_info", lambda **kw: ("bull", {}))
+    sample = pd.concat([bars().head(1).assign(date="2026-05-05", close=99.),
+                        bars().head(1).assign(date="2026-05-06", close=99.), bars()], ignore_index=True)
+    monkeypatch.setattr(bridge, "fetch_price_data", lambda *a, **kw: {"2603": sample[sample.date != DAY]})
+    first, _ = bridge.generate_backtest_signals("2026-05-06", "2026-05-08", universe=["2603"], pit_filter=True)
+    assert first.empty
+    monkeypatch.setattr(bridge, "fetch_price_data", lambda *a, **kw: {"2603": sample.iloc[::-1]})
+    signals, prices = bridge.generate_backtest_signals(DAY, DAY, universe=["2603"], pit_filter=True)
+    assert signals.stock_id.tolist() == ["2603"]
+    assert prices["2603"].date.tolist() == ["2026-05-05", "2026-05-06", DAY]
+    result = engine.run_backtest(engine.BacktestConfig(DAY, DAY), signals, prices)
+    assert result.equity_curve.date.tolist() == [DAY]
+
+
+def test_pit_filter_is_an_explicit_boolean():
+    for unknown in (None, 0, "false", "true"):
+        with pytest.raises(ValueError, match="pit_filter"):
+            bridge.generate_backtest_signals(DAY, DAY, universe=[], pit_filter=unknown)
