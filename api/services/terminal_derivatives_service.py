@@ -4,7 +4,7 @@ api.services.terminal_derivatives_service
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Terminal 衍生品分析業務邏輯層。
 封裝 SVI (Stochastic Volatility Inspired) 波動率曲面校準、高階希臘字母矩陣
-以及 Fama-MacBeth 因子正交化 (Factor Orthogonalization)。
+以及 同日橫截面因子正交化 (Factor Orthogonalization)。
 """
 
 import math
@@ -60,10 +60,17 @@ class TerminalDerivativesService:
 
     @classmethod
     def run_factor_orthogonalization(cls, top_n: int = 25) -> Dict[str, Any]:
-        """台股動態因子正交化 (Gram-Schmidt & Lowdin)、VIF 共線性檢驗與半衰期衰減"""
-        engine = FactorOrthogonalizationEngine()
-        result = engine.run_full_orthogonalization(top_n=top_n)
-        return {
-            "status": "success",
-            "data": result.to_dict()
-        }
+        """以 21 個收盤日的同一批個股檢查因子重疊。"""
+        from numpy.linalg import LinAlgError
+        try:
+            result = FactorOrthogonalizationEngine().run_full_orthogonalization(top_n=top_n)
+        except (OSError, ValueError, LinAlgError, OverflowError) as exc:
+            reason = str(exc)
+            if reason not in {
+                "INVALID_SAMPLE_SIZE", "MISSING_MARKET_SESSIONS", "INSUFFICIENT_UNIVERSE", "MISSING_BENCHMARK",
+                "BENCHMARK_VARIANCE_ZERO", "INVALID_CORRELATION", "CONSTANT_EXPOSURE", "SINGULAR_FACTORS",
+                "INVALID_VIF",
+            }:
+                reason = "INCOMPLETE_CROSS_SECTION"
+            return {"status": "DATA_UNAVAILABLE", "reason": reason, "available": False, "data": None}
+        return {"status": "success", "available": True, "data": result.to_dict()}

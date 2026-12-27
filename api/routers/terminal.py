@@ -1434,10 +1434,10 @@ def get_terminal_svi_surface_route(
 
 @router.get("/api/terminal/factors/orthogonalization")
 def get_terminal_factor_orthogonalization_route(top_n: int = 25):
-    """[T-Terminal <BARRA>] 台股動態因子正交化 (Gram-Schmidt & Lowdin)、VIF 共線性檢驗與半衰期衰減引擎"""
+    """Market cross section on 21 matching closes, independent of the portfolio."""
     try:
         out_data = TerminalDerivativesService.run_factor_orthogonalization(top_n=top_n)
-        return JSONResponse(content=out_data)
+        return JSONResponse(content=out_data, headers={"Cache-Control": "no-store"})
     except Exception as e:
         logger.error(f"[api/terminal/factors/orthogonalization] 因子正交化失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))

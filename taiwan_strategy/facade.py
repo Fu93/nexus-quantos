@@ -48,11 +48,11 @@ from core.market_time import market_today
 
 def _finite_float_or_none(value):
     """Return a finite float or None; never turn a missing value into 50/20/0."""
-    if value is None or (isinstance(value, str) and not value.strip()):
+    if value is None or isinstance(value, (bool, np.bool_)) or (isinstance(value, str) and not value.strip()):
         return None
     try:
         v = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return v if np.isfinite(v) else None
 _meta_learner_path = Path(__file__).resolve().parent.parent / "models" / "meta_learner.json"
@@ -175,6 +175,34 @@ def _resolve_position_awareness() -> Tuple[bool, int]:
         return False, 0
 
 
+def _observed_percentile(value):
+    x = _finite_float_or_none(value)
+    return x if x is not None and 0 <= x <= 100 else None
+
+
+def _cross_section_inputs(snapshot, prices, session):
+    """Keep unavailable style exposures missing, including a gap inside 20 returns."""
+    from core.sector_sessions import window
+    data = snapshot or {}
+    pe = _observed_percentile(data.get("pe_percentile"))
+    atr = _observed_percentile(prices.iloc[-1].get("atr_percentile")) if len(prices) else None
+    momentum = None
+    if len(prices) >= 21 and "date" in prices and "close" in prices:
+        recent = prices.iloc[-21:]
+        observed = [str(d)[:10] for d in recent["date"]]
+        levels = list(map(_finite_float_or_none, recent["close"]))
+        try:
+            valid_dates = observed == window(session)[::-1]
+        except (ValueError, TypeError):
+            valid_dates = False
+        if valid_dates and all(price is not None and price > 0 for price in levels):
+            momentum = 100 * (levels[-1] / levels[0] - 1)
+    return {
+        "growth": _finite_float_or_none(data.get("rev_yoy")), "quality": _finite_float_or_none(data.get("eps_q")),
+        "momentum": momentum, "value": 100 - pe if pe is not None else None, "volatility": atr,
+    }
+
+
 def _valuation_from_snapshot(snapshot: Optional[Dict]) -> Tuple[Optional[str], Optional[Dict]]:
     """從因子快照推估值位置 (val_position, val_detail)。
 
@@ -189,15 +217,8 @@ def _valuation_from_snapshot(snapshot: Optional[Dict]) -> Tuple[Optional[str], O
     if not snapshot:
         return None, None
 
-    def _f(v):
-        try:
-            fv = float(v)
-            return fv if fv == fv else None
-        except (TypeError, ValueError):
-            return None
-
-    pe = _f(snapshot.get("pe_percentile"))
-    pb = _f(snapshot.get("pb_percentile"))
+    pe = _observed_percentile(snapshot.get("pe_percentile"))
+    pb = _observed_percentile(snapshot.get("pb_percentile"))
     vals = [p for p in (pe, pb) if p is not None]
     if not vals:
         return None, None
@@ -385,15 +406,8 @@ def scan_market(
             snapshot = PITFinancialService.resolve_pit_fundamentals(sid, as_of_date, snapshot)
         if snapshot:
             # 注意：無資料時欄位為 None/NaN，須先數值化，且不得把「無資料」誤當成「0%」
-            def _f(v):
-                try:
-                    f = float(v)
-                    return f if f == f else None  # NaN → None
-                except (TypeError, ValueError):
-                    return None
-
-            rev_yoy = _f(snapshot.get("rev_yoy"))
-            eps_q = _f(snapshot.get("eps_q"))
+            rev_yoy = _finite_float_or_none(snapshot.get("rev_yoy"))
+            eps_q = _finite_float_or_none(snapshot.get("eps_q"))
 
             # 營收 YoY 分段計分（有資料才計，無資料不加不減）
             if rev_yoy is not None and abs(rev_yoy) > 1e-6:
@@ -465,17 +479,6 @@ def scan_market(
 
         valuation = _valuation_from_snapshot(snapshot)
 
-        # 提取橫截面 5 大風格因子原始值供正交化引擎使用
-        growth_val = float(rev_yoy) if snapshot and rev_yoy is not None else 0.0
-        quality_val = float(eps_q) if snapshot and eps_q is not None else 0.0
-        c_curr = df_price["close"].iloc[-1] if len(df_price) > 0 else 0.0
-        c_prev20 = df_price["close"].iloc[-20] if len(df_price) >= 20 else 0.0
-        mom_val = float((c_curr / c_prev20 - 1.0) * 100.0) if c_prev20 > 0 else 0.0
-        pe_pct = snapshot.get("pe_percentile") if snapshot else None
-        val_val = 100.0 - float(pe_pct if pe_pct is not None else 50.0)
-        atr_pct = df_price.iloc[-1].get("atr_percentile") if "atr_percentile" in df_price.columns else None
-        vol_val = float(atr_pct if atr_pct is not None else 50.0)
-
         candidates.append({
             "sid": sid,
             "stock_name": stock_name,
@@ -485,16 +488,12 @@ def scan_market(
             "fund_reasons": fund_reasons,
             "valuation": valuation,
             "pit_snapshot": snapshot,
-            "growth": growth_val,
-            "quality": quality_val,
-            "momentum": mom_val,
-            "value": val_val,
-            "volatility": vol_val,
+            **_cross_section_inputs(snapshot, df_price, as_of_date),
         })
 
     # ── 橫截面因子正交化閘門 (Cross-Sectional Löwdin Orthogonalization Gate) ──
     FACTOR_COLS = ["growth", "quality", "momentum", "value", "volatility"]
-    if len(candidates) >= 5:
+    if len(candidates) > len(FACTOR_COLS):
         try:
             from core.factor_orthogonalization import FactorOrthogonalizationEngine
             candidates, ortho_diag = FactorOrthogonalizationEngine.orthogonalize_cross_section(
@@ -514,7 +513,7 @@ def scan_market(
         stock_name = cand["stock_name"]
         ind = cand["ind"]
         pure_alpha = cand.get("pure_alpha_score")
-        ortho_factors = {c: cand.get(f"{c}_ortho", 0.0) for c in FACTOR_COLS} if pure_alpha is not None else None
+        ortho_factors = {c: cand[f"{c}_ortho"] for c in FACTOR_COLS} if pure_alpha is not None else None
 
         # 產生多因子訊號 (含技術、基本面、正交純 Alpha、籌碼與信心值)
         sig = generate_signal(
