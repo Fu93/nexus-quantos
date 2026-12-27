@@ -264,6 +264,46 @@ def _session_factors(db_file, as_of_date: str) -> dict[str, dict]:
         return {}
 
 
+def _ordered_stock_ids(stock_ids):
+    """A repeated name gets one slot. Resolve ties by the unmodified security code."""
+    if isinstance(stock_ids, str):
+        stock_ids = [stock_ids]
+    codes = set()
+    for raw in stock_ids:
+        code = str(raw).strip() if isinstance(raw, (str, int)) and not isinstance(raw, bool) else ""
+        if not code or not code.isascii() or not code.isalnum():
+            raise ValueError("Expected a Taiwan security code without a board suffix")
+        codes.add(code)
+    return sorted(codes)
+
+
+def _scan_history(sid, *, offline, historical):
+    """Reuse indicators only while the files used to compute them are current."""
+    from core.data_loader import get_price_cached, price_revision
+    from core.indicators import calc_indicators
+
+    if offline:
+        cache = scan_market.__dict__.setdefault("_indicator_cache", {})
+        revision = price_revision(sid)
+        cached = cache.get(sid)
+        if any(revision) and cached is not None and cached[0] == revision:
+            return cached[1]
+        cache.pop(sid, None)
+
+    prices = get_price_cached(sid, offline=offline)
+    if prices is None or prices.empty:
+        return None
+    frame = calc_indicators(prices, last_row_only=not historical)
+    if offline:
+        # Check again after calculation. Never cache a result across a replacement.
+        if revision != price_revision(sid):
+            logger.warning("[scan_market] Price inputs for %s changed during the scan", sid)
+            return None
+        if any(revision):
+            cache[sid] = revision, frame
+    return frame
+
+
 def scan_market(
     as_of_date: Optional[str] = None,
     stock_ids: Optional[List[str]] = None,
@@ -315,9 +355,10 @@ def scan_market(
     )
     stacking = None if historical else meta_learner_weights
 
-    from core.data_loader import get_twse_stock_list, get_price_cached
-    from core.indicators import calc_indicators
+    from core.data_loader import get_twse_stock_list
     from .ml.dataset_builder import build_features_for_date
+    if stock_ids is not None:
+        stock_ids = _ordered_stock_ids(stock_ids)
     # Frozen runs carry their own classifications. Do not touch the live list
     # (or its all-"other" fallback) when a point-in-time list was supplied.
     if stock_reference is not None:
@@ -334,7 +375,7 @@ def scan_market(
         regime, regime_info = get_market_regime_info(as_of_date=as_of_date, offline=offline)
 
     if stock_ids is None:
-        all_ids = list(name_map.keys())
+        all_ids = sorted(name_map)
         stock_ids = get_liquid_universe(
             all_stock_ids=all_ids,
             price_cache_dir=str(PRICE_CACHE_DIR),
@@ -354,21 +395,10 @@ def scan_market(
     candidates = []
 
 
-    # In-memory cache for indicators to prevent O(N^2) backtest bottleneck
-    if not hasattr(scan_market, "_indicator_cache"):
-        scan_market._indicator_cache = {}
-
     for sid in stock_ids:
-        # Check indicator cache first
-        if offline and sid in scan_market._indicator_cache:
-            df_price = scan_market._indicator_cache[sid]
-        else:
-            df_price = get_price_cached(sid, offline=offline)
-            if df_price is None or df_price.empty:
-                continue
-            df_price = calc_indicators(df_price, last_row_only=not offline)
-            if offline:
-                scan_market._indicator_cache[sid] = df_price
+        df_price = _scan_history(sid, offline=offline, historical=historical)
+        if df_price is None:
+            continue
 
         idx = df_price["date"].searchsorted(as_of_date, side="right")
         df_price = df_price.iloc[:idx]
