@@ -345,6 +345,7 @@ globalThis.QuantosLocale = (() => {
     "供應鏈路徑": "Supply chain",
     "收盤價": "Close",
     "產業未分類": "Unclassified",
+    "尚未完成配置試算": "No allocation calculated",
     "產業分析暫無可用報價": "No comparable sector quotes",
     "收盤價 × 成交股數": "Close × shares traded",
     "申報成交額": "Reported turnover",
