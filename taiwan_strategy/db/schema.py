@@ -255,6 +255,14 @@ TABLE_SCHEMAS = {
         )
     """,
 
+    "paper_account": """
+        CREATE TABLE IF NOT EXISTS paper_account (
+            id INTEGER PRIMARY KEY CHECK(id = 1),
+            opened TEXT NOT NULL,
+            initial_cash REAL NOT NULL CHECK(initial_cash > 0)
+        )
+    """,
+
     "portfolio_equity": """
         CREATE TABLE IF NOT EXISTS portfolio_equity (
             date TEXT PRIMARY KEY,
