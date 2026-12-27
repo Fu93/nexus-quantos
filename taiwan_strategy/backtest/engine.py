@@ -144,6 +144,8 @@ class BacktestConfig:
     risk_per_trade: float = RISK_PER_TRADE
     industry_limit: float = INDUSTRY_LIMIT
     universe: str | List[str] = "twse_liquid_200"
+    # A T+1 day order expires if its next market session lacks a stock quote.
+    # False reproduces studies that explicitly waited for the next stock bar.
     skip_suspended: bool = True
     override_stop_mult: Optional[float] = None
     override_max_hold: Optional[int] = None
@@ -777,11 +779,13 @@ class BacktestPrices(Mapping[str, pd.DataFrame]):
 MARKET_REGIMES = frozenset(("bull", "bear", "sideway", "caution"))
 
 
-def _decision_regime(day, rows, regimes):
+def _decision_regime(day, rows, regimes, timeline):
     """A supplied session state must be available and consistent across symbols."""
     observations = [row["regime"] for row in rows if "regime" in row]
     if regimes is not None:
         observations.append(regimes.get(day))
+    if timeline is not None:
+        observations.append(timeline[day]["regime"])
     if not observations:
         # Preserve the unconditional research baseline for standalone rule tests.
         return "bull"
@@ -865,6 +869,8 @@ def run_backtest(
     """
     if config.entry_mode == "T1_pullback_limit" and config.limit_fill_mode not in ("queue_depletion", "conservative", "touch"):
         raise ValueError("Unknown pullback fill mode")
+    if type(config.skip_suspended) is not bool:
+        raise ValueError("Suspension policy must be explicit")
     if type(config.assume_opening_priority) is not bool:
         raise ValueError("Opening priority must be explicit")
     if config.target_gap_policy not in ("cap", "opening"):
@@ -896,9 +902,15 @@ def run_backtest(
     timeline = signals_df.attrs.get("market_sessions")
     if timeline is not None:
         timeline = {day: info for day, info in sorted(timeline.items()) if in_window(day)}
-        if regime_at_date is None:
-            regime_at_date = {day: info["regime"] for day, info in timeline.items()}
+        for day, info in timeline.items():
+            if not isinstance(info, Mapping) or not {"regime", "symbol", "close"}.issubset(info):
+                raise ValueError(f"Invalid scanner session for {day}")
+            if not isinstance(info["regime"], str) or info["regime"] not in MARKET_REGIMES:
+                timeline[day] = {**info, "regime": None}
     all_dates = [day for day in book.calendar if in_window(day) and (timeline is None or day in timeline)]
+    # A missing day is still a boundary for day orders and final settlement.
+    sessions = list(timeline) if timeline is not None else all_dates
+    successors = dict(zip(sessions, sessions[1:]))
     for current_date in all_dates:
         daily_signals = by_day.get(current_date, ())
         # 1. 處理前一日掛單的 T+1 進場（僅使用截至 current_date 的報價，避免前視偏差）
@@ -911,11 +923,14 @@ def run_backtest(
                     _DBG_REJECT["no_price_data"] += 1
                     remaining_pending.append(pending)
                     continue
-                # The union calendar visits every session. If this name is
-                # suspended the order remains pending until its first later bar.
                 series = book.bars[stock_id]
                 next_row = series.rows.get(current_date)
-                if next_row is None or current_date <= pending["signal_date"]:
+                if config.skip_suspended and (
+                    next_row is None or current_date != successors.get(pending["signal_date"])
+                ):
+                    _record_rejection(pending, "missing_next_session_quote")
+                    continue
+                if next_row is None:
                     remaining_pending.append(pending)
                     continue
 
@@ -1022,7 +1037,7 @@ def run_backtest(
             states = dict.fromkeys(periods, {"is_triggered": False})
 
         # 2. 處理當日訊號 → 進場或掛單
-        curr_regime = _decision_regime(current_date, daily_signals, regime_at_date)
+        curr_regime = _decision_regime(current_date, daily_signals, regime_at_date, timeline)
         # Record the first binding gate and the actual state of both gates.
         # A pending order carries its own decision until a fill or rejection.
         for sig in daily_signals:
@@ -1212,7 +1227,10 @@ def run_backtest(
 
     # The daily loop has already processed every eligible bar. Expire
     # unfilled orders here instead of opening them again at a different price.
-    last_date = all_dates[-1] if all_dates else config.end_date
+    last_date = sessions[-1] if sessions else config.end_date
+    for pending in pending_entries:
+        if config.skip_suspended and pending["signal_date"] in successors:
+            _record_rejection(pending, "missing_next_session_quote")
     pending_entries.clear()
 
     # 6. Only a tradable quote on the actual final session can settle a position.

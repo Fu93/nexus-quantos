@@ -300,11 +300,12 @@ def exit_legs(year: int, rule: str, result: BacktestResult, book: BacktestPrices
 
 
 def _primary(start, end):
-    # Preserve the original assumption of an available opening fill.
+    # The original study assumed auction priority and waited for the next
+    # eligible stock bar after a suspension. Report delayed entries separately.
     return BacktestConfig(
         start_date=start, end_date=end, initial_capital=INITIAL,
         entry_mode="T1_open", intrabar_policy="sl_first", enable_circuit_breaker=False,
-        universe="prior_close_twse_turnover", assume_opening_priority=True,
+        universe="prior_close_twse_turnover", assume_opening_priority=True, skip_suspended=False,
     )
 
 

@@ -188,12 +188,17 @@ def test_index_rejects_two_quotes_for_the_same_daily_session():
         run_backtest(_config(), pd.DataFrame([_signal()]), {"2382": pd.concat([history, history.iloc[[0]]])})
 
 
-def test_index_waits_for_first_session_in_that_instrument():
+def test_only_an_explicit_next_stock_bar_policy_waits_for_a_suspended_instrument():
     history = pd.read_csv(PRICES / "2382.csv")
     history = history[history.volume > 0]
     future = history[history.date > _config().start_date]
     partial = history.drop(future.index[:2])
-    result = run_backtest(_config(), pd.DataFrame([_signal()]), {"2382": partial, "clock": history})
+    book = {"2382": partial, "clock": history}
+    default = run_backtest(_config(), pd.DataFrame([_signal()]), book)
+    assert not default.trades and not default.open_positions
+    assert default.decisions[0]["reason"] == "missing_next_session_quote"
+    result = run_backtest(_config(skip_suspended=False), pd.DataFrame([_signal()]), book)
+    assert result.trades
     assert result.decisions[0]["entry_date"] == future.iloc[2].date
     assert all(t.entry_date == future.iloc[2].date for t in result.trades)
 

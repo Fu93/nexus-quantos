@@ -143,3 +143,62 @@ def test_caution_checks_aggregate_gross_value_after_impact_across_industries():
     assert sum(d["reason"] == "entered" for d in result.decisions) == 12
     assert sum(d["reason"] == "regime_exposure_cap" for d in result.decisions) == 3
     assert result.equity_curve.iloc[1].gross_market_value <= cfg.initial_capital * .5
+
+
+def _dated_replay():
+    signals = pd.DataFrame([dict(stock_id="2603", signal_date=DAYS[0], direction=1,
+                                 entry_price=100., period="mid", confidence=90, atr=2., industry="航運業")])
+    signals.attrs["market_sessions"] = {d: dict(regime="bull", symbol="TAIEX", close=20000.) for d in DAYS}
+    bars = pd.DataFrame([dict(date=d, open=100., high=101., low=99., close=100., volume=2000000)
+                         for d in DAYS])
+    return engine.BacktestConfig(DAYS[0], DAYS[-1]), signals, bars
+
+
+def test_missing_end_of_the_market_calendar_cannot_move_liquidation_back_in_time():
+    cfg, signals, bars = _dated_replay()
+    result = engine.run_backtest(cfg, signals, {"2603": bars.iloc[:2]})
+    assert result.metrics["session_coverage"]["missing_dates"] == [DAYS[2]]
+    assert result.decisions[0]["entry_date"] == DAYS[1]
+    assert result.open_positions == 1 and not result.metrics["settled"] and not result.trades
+    assert result.unsettled[0]["last_mark_date"] == DAYS[1]
+    assert result.unsettled[0]["reason"] == "NO_CURRENT_SETTLEMENT_BAR"
+    assert result.equity_curve.iloc[-1].open_positions == 1
+    assert not result.metrics["statistical_gate"]["gate_passed"]
+
+
+@pytest.mark.parametrize("clock", ["suspended", "missing_session", "unannotated"])
+@pytest.mark.parametrize("mode", ["T1_open", "T1_open_slippage", "T1_pullback_limit"])
+def test_day_order_expires_on_the_next_market_session_even_if_later_prices_are_available(clock, mode):
+    cfg, signals, bars = _dated_replay()
+    cfg.entry_mode = mode
+    quotes = {"2603": bars.drop(1)}
+    if clock != "missing_session":
+        quotes["clock"] = bars[["date", "close"]]
+    if clock == "unannotated":
+        signals.attrs.clear()
+    result = engine.run_backtest(cfg, signals, quotes)
+    assert not result.trades and not result.open_positions
+    assert result.decisions[0]["reason"] == "missing_next_session_quote"
+    assert result.decisions[0]["entry_date"] is None
+    assert result.equity_curve.total_equity.eq(cfg.initial_capital).all()
+
+
+def test_wait_for_next_stock_bar_requires_the_explicit_historical_protocol():
+    from scripts.run_holdout import _primary
+
+    _, signals, bars = _dated_replay()
+    signals.attrs.clear()
+    cfg = _primary(DAYS[0], DAYS[-1])
+    prices = {"2603": bars.drop(1), "clock": bars}
+    result = engine.run_backtest(cfg, signals, prices)
+    assert not cfg.skip_suspended and result.trades[0].entry_date == DAYS[-1]
+
+
+@pytest.mark.parametrize("observed", [None, "bear", "caution", "unrecognized"])
+def test_supplied_bull_override_cannot_replace_the_scanner_observation(observed):
+    cfg, signals, bars = _dated_replay()
+    signals.attrs["market_sessions"][DAYS[0]]["regime"] = observed
+    result = engine.run_backtest(cfg, signals, {"2603": bars}, {DAYS[0]: "bull"})
+    assert not result.trades and not result.open_positions
+    assert result.decisions[0]["reason"] == "missing_or_conflicting_regime"
+    assert signals.attrs["market_sessions"][DAYS[0]]["regime"] == observed
