@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
+import hashlib
 import json
 import re
 import urllib.request
@@ -85,6 +86,12 @@ def _percentage(value):
     if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", raw):
         raise TaifexSourceError("TAIFEX_INVALID_RATIO")
     return float(raw)
+
+
+def chain_digest(rows) -> str:
+    """Seal the exact TXO inputs used by both the OI and volatility views, in contract order."""
+    ordered = sorted(rows, key=lambda r: (r[1], r[3], r[4]))
+    return hashlib.sha256(json.dumps(ordered, allow_nan=False, separators=(",", ":")).encode()).hexdigest()
 
 
 def put_call(rows):

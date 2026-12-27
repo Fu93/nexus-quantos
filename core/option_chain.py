@@ -50,6 +50,7 @@ class Chain:
     forward_source: str
     rate: float
     parity_pairs: int
+    report: dict | None = None
 
     @property
     def tau(self):
@@ -63,6 +64,8 @@ class Chain:
             "forward_source": self.forward_source, "parity_pairs": self.parity_pairs,
             "strike_count": len(self.quotes), "available_series": self.series,
             "premium_source": "TAIFEX_SETTLEMENT", "scenario_only": True,
+            "report_source": self.report["source"] if self.report else "LOCAL_SNAPSHOT",
+            "session_report": self.report,
         }
 
 
@@ -91,6 +94,34 @@ def reference_close(day: str):
     return close if stamp == day else None
 
 
+def _session_report(con, rows):
+    """Older databases have rows only. Never claim independent checks for those rows."""
+    if not rows or not con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='taifex_options_reports'"
+    ).fetchone():
+        return None
+    report = con.execute(
+        """SELECT source, row_count, call_volume, put_volume, call_oi, put_oi, fetched_at, chain_digest
+           FROM taifex_options_reports WHERE trade_date=?""", (rows[0][0],)
+    ).fetchone()
+    if not report:
+        return None
+
+    from core.taifex_public import chain_digest
+
+    try:
+        totals = tuple(sum(r[index] for r in rows if r[4] == side)
+                       for index in (5, 6) for side in ("Call", "Put"))
+        if (report[0] not in ("TAIFEX_OPENAPI", "TAIFEX_DAILY_HTML")
+                or report[1] != len(rows) or report[2:6] != totals
+                or report[7] != chain_digest(rows)):
+            raise OptionDataError("OPTION_REPORT_MISMATCH")
+    except (ValueError, TypeError) as exc:
+        raise OptionDataError("OPTION_REPORT_MISMATCH") from exc
+    return dict(zip(("source", "rows", "call_volume", "put_volume", "call_oi", "put_oi",
+                     "fetched_at", "chain_digest"), report))
+
+
 def _rows(path, as_of):
     cutoff = settled_session()
     try:
@@ -103,6 +134,7 @@ def _rows(path, as_of):
         raise OptionDataError("NO_OPTION_DATABASE")
     try:
         with db_session(str(path), readonly=True) as con:
+            con.execute("BEGIN")
             rows = con.execute(
                 """SELECT trade_date, contract_month, expiry_date, strike, option_type,
                           volume, open_interest, settlement_price
@@ -111,6 +143,7 @@ def _rows(path, as_of):
                    ORDER BY contract_month, strike, option_type""",
                 (day.isoformat(),),
             ).fetchall()
+            report = _session_report(con, rows)
     except sqlite3.Error as exc:
         raise OptionDataError("OPTION_HISTORY_UNAVAILABLE") from exc
     if not rows or (as_of is not None and rows[0][0] != day.isoformat()):
@@ -121,7 +154,7 @@ def _rows(path, as_of):
         raise OptionDataError("INVALID_OPTION_DATE") from exc
     if not has_calendar_coverage(stamp) or not is_trading_day(stamp):
         raise OptionDataError("INVALID_OPTION_DATE")
-    return stamp, rows
+    return stamp, rows, report
 
 
 def _contracts(day, rows):
@@ -170,7 +203,7 @@ def load_chain(path, *, as_of=None, expiry=None, days=None, spot=None, forward=N
         raise OptionDataError("INVALID_OPTION_REFERENCE")
     if spot is not None and forward is not None:
         raise OptionDataError("AMBIGUOUS_OPTION_REFERENCE")
-    day, rows = _rows(path, as_of)
+    day, rows, report = _rows(path, as_of)
     series, chains = _contracts(day, rows)
     chosen = next((s for s in series if
                    expiry in (None, "TXO_NEAR", s["code"], s["expiry"])
@@ -215,4 +248,4 @@ def load_chain(path, *, as_of=None, expiry=None, days=None, spot=None, forward=N
     if forward is not None and (not finite(forward) or forward <= 0):
         raise OptionDataError("INVALID_OPTION_FORWARD")
     return Chain(day.isoformat(), chosen["code"], chosen["expiry"], chosen["days"],
-                 quotes, series, spot, spot_source, forward, source, float(rate), parity_pairs)
+                 quotes, series, spot, spot_source, forward, source, float(rate), parity_pairs, report)

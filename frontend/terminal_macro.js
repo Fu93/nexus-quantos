@@ -340,7 +340,7 @@
             fmt(basis.futures_price)+" · "+basis.futures_date));
       }
       if (flow?.source === "DATABASE" && isDay(flow.date)) {
-        future.append(element("b","",t("台指期淨未平倉 · ","TX net open interest · ") + flow.date),
+        future.append(element("b","",t("台指期淨未平倉與選擇權全到期別 · ","TX net OI & all TXO expiries · ") + flow.date),
           group("mc-stats",metric(t("外資 · 口","Foreign"),fmt(flow.foreign_tx_net_oi,0)),
             metric(t("投信 · 口","Trusts"),fmt(flow.itrust_tx_net_oi,0)),
             metric(t("自營商 · 口","Dealers"),fmt(flow.dealer_tx_net_oi,0))),

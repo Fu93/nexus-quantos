@@ -206,6 +206,23 @@ Open the terminal and enter `DERIV`. The selector lists unexpired series by volu
 
 Select `202706` while viewing Greeks. The sample lacks enough pairs to estimate a forward for that series. You can still inspect the open interest and export the settlements. Missing estimates stay blank. To reproduce a selection through the API, pass the same `as_of_date=2026-12-22&expiry=202612W4` to `/api/terminal/derivatives_surface` and `/api/terminal/derivatives/svi_surface`.
 
+### Update the TXO chain in a research workspace
+
+Use these commands from a checkout with the web dependencies installed. The demo stays on its bundled dates.
+
+```sh
+quantos sync --type quote
+quantos sync --type macro
+quantos sync --type options
+quantos serve
+```
+
+The first command supplies the same-day TAIEX close. The second supplies the **all-expiry** P/C ratios under `ARB`. The third imports [TXO daily settlements](https://openapi.taifex.com.tw/v1/DailyMarketReportOpt) for `DERIV`. It is opt-in. `sync --type all` does not request the options book.
+
+For each contract, strike and side, add regular and after-hours volume, then take open interest and settlement from the regular session. Validate both volume totals and both open interest totals against the [TAIFEX P/C report](https://openapi.taifex.com.tw/v1/PutCallRatio) before saving. The API omits expiry dates. We apply the [exchange rules](https://www.taifex.com.tw/cht/2/tXO) to the local trading calendar. Holidays roll to the next open day. On 2026-12-24 the most active series `202612F4` had 36,273 open puts and 49,125 open calls, or 73.84%. The market-wide ratio was 59.95% across nine expiries. The Friday contract expired on Monday 2026-12-28.
+
+Run after 15:00 Taipei time and allow time for both reports to be published. A date mismatch, a malformed row or an unavailable source stops the import. Retry after publication. With an older `--date YYYY-MM-DD` the command requires the exact dated 20-column regular-session report from TAIFEX. That source may be unavailable. It reports expiry dates and combined volume directly and lacks independent cross-checks. CSV exports identify the source. When switching expiry, compare the date in the selector with the trade date above it.
+
 ### Try a historical hedge scenario
 
 Enter `HEDGE` in the terminal command bar. Supply portfolio capital in TWD and a beta measured against the TAIEX, including any uninvested cash. No values are prefilled. The result uses the displayed TAIEX close as an index proxy and TAIFEX positioning from that same day. It estimates a short hedge and cannot submit an order. The display uses the paper engine's margin assumptions. Actual contract prices, basis, fees and margin requirements can differ.

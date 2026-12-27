@@ -24,7 +24,7 @@
   const fileFields = [
     "trade_date", "contract_month", "expiry_date", "strike", "call_oi", "put_oi", "call_vol", "put_vol",
     "call_settlement", "put_settlement", "call_iv_pct", "put_iv_pct", "call_delta", "put_delta",
-    "total_loss_pain", "spot_index", "forward_price", "forward_source", "rate",
+    "total_loss_pain", "spot_index", "forward_price", "forward_source", "rate", "report_source",
   ];
 
   function verified(data, expiry, day) {
@@ -34,9 +34,17 @@
         !Array.isArray(data.available_series) || !data.available_series.some(s => s?.code === data.contract_month && s.expiry === data.expiry_date) ||
         data.available_series.some(s => !seriesCode(s?.code) || !validDate(s.expiry) || s.expiry <= data.trade_date) ||
         !Array.isArray(data.strikes) || !data.strikes.length || data.strike_count !== data.strikes.length ||
+        !["LOCAL_SNAPSHOT", "TAIFEX_OPENAPI", "TAIFEX_DAILY_HTML"].includes(data.report_source) ||
         !["PUT_CALL_PARITY", "DATA_UNAVAILABLE"].includes(data.forward_source) ||
         (data.forward_source === "PUT_CALL_PARITY" ? !positive(data.forward_price) : data.forward_price !== null) ||
         (data.spot_index !== null && !positive(data.spot_index)) || !Number.isFinite(data.rate)) return false;
+    const all = data.session_report;
+    if (data.report_source === "LOCAL_SNAPSHOT") {
+      if (all !== null) return false;
+    } else if (all?.source !== data.report_source || !/^[a-f0-9]{64}$/.test(all.chain_digest) ||
+        ![all.rows, all.call_volume, all.put_volume, all.call_oi, all.put_oi].every(nonnegative) ||
+        !all.call_oi || !all.put_oi || all.rows < 2 * data.strike_count || all.call_volume < data.total_call_volume ||
+        all.put_volume < data.total_put_volume || all.call_oi < data.total_call_oi || all.put_oi < data.total_put_oi) return false;
     const rows = data.strikes;
     for (const [i, row] of rows.entries()) {
       if (!positive(row?.strike) || (i && rows[i - 1].strike >= row.strike) ||
@@ -71,6 +79,7 @@
     if (!fit || fit.status !== "success" || fit.trade_date !== book.trade_date || fit.contract_month !== book.contract_month ||
         fit.forward_price !== book.forward_price || fit.expiry_date !== book.expiry_date || fit.rate !== book.rate ||
         fit.forward_source !== book.forward_source || fit.spot_index !== book.spot_index ||
+        fit.report_source !== book.report_source || fit.session_report?.chain_digest !== book.session_report?.chain_digest ||
         fit.delta_basis !== "DISCOUNTED_FORWARD" || fit.svi_parameters?.butterfly_grid_passed !== true ||
         fit.svi_parameters?.roger_lee_satisfied !== true || !Array.isArray(fit.smile_curve?.smile_points)) return false;
     const points = fit.smile_curve.smile_points, quotes = fit.observed_ivs, greeks = fit.greeks_matrix;
@@ -94,7 +103,7 @@
     const fields = fileFields.join(",");
     const rows = book.strikes.map(row => fileFields.map(key => {
       const value = fileFields.slice(3, 15).includes(key) ? row[key] : book[key];
-      if (!["trade_date", "contract_month", "expiry_date", "forward_source"].includes(key)) {
+      if (!["trade_date", "contract_month", "expiry_date", "forward_source", "report_source"].includes(key)) {
         return Number.isFinite(value) ? String(value) : "";
       }
       return '"' + String(book[key]) + '"';
@@ -230,7 +239,7 @@
         fmt(d.call_wall_oi, 0, t(" 口", " OI")), chooseStrike(d.call_wall_strike));
       metric(t("賣權峰值", "Put peak"), fmt(d.put_wall_strike), "derivPutWallStrike",
         fmt(d.put_wall_oi, 0, t(" 口", " OI")), chooseStrike(d.put_wall_strike));
-      metric(t("未平倉 P/C", "P/C by OI"), fmt(d.pc_ratio_oi, 2, "%"), "derivPcRatioText",
+      metric(t("本期未平倉 P/C", "Expiry OI P/C"), fmt(d.pc_ratio_oi, 2, "%"), "derivPcRatioText",
         t("成交量 ", "Vol ") + fmt(d.pc_ratio_volume, 2, "%"));
     }
     function renderLadder() {
@@ -387,12 +396,24 @@
           book.days_to_expiry + unit, book.strike_count + t(" 個履約價"," strikes"),
           "TAIEX " + fmt(book.spot_index, 2), t("推算遠期價 ", "Implied forward ") + fmt(book.forward_price, 2),
           t("假設年利率 ", "Assumed rate ") + fmt(100 * book.rate, 2, "%"),
+          book.report_source === "TAIFEX_OPENAPI"
+            ? t("期交所全日總量已核對。依交易曆推算到期日。全到期別未平倉 P/C ",
+                "TAIFEX daily totals verified. Expiry from trading calendar. All expiries OI P/C ") +
+                fmt(100 * book.session_report.put_oi / book.session_report.call_oi, 2, "%")
+            : book.report_source === "TAIFEX_DAILY_HTML"
+              ? t("期交所歷史日報", "TAIFEX historical report")
+              : t("本機歷史快照", "Local snapshot"),
         ].join("  ·  ");
         paintBook();
         switchView(mode);
       } catch (e) {
         if (seq !== revision) return;
         source.textContent = t("無法核對選擇權資料。", "Chain unavailable.") + " [" + (e.reason || "UNVERIFIED_CHAIN") + "]";
+        if (!expiry) {
+          choose.replaceChildren();
+          choose.disabled = true;
+          source.textContent += t(" 研究工作區可執行 ", " In a research workspace run ") + "quantos sync --type options";
+        }
         return;
       }
 

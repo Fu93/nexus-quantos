@@ -111,3 +111,42 @@ def test_late_chain_and_wrong_model_never_replace_the_selected_expiry(desk):
     expect(panel).to_contain_text("UNVERIFIED_CHAIN")
     expect(desk.locator("#derivStrikeTableBody")).to_have_count(0)
     expect(desk.locator("#txoCsv")).to_be_disabled()
+
+
+def test_a_reconciled_snapshot_must_have_matching_report_totals(desk):
+    panel = open_options(desk, "DERIV")
+    expect(desk.locator("#derivPcRatioText")).to_have_text("55.56%")
+
+    def mark_verified(route):
+        payload = route.fetch().json()
+        data = payload["data"]
+        data["report_source"] = "TAIFEX_OPENAPI"
+        data["session_report"] = {
+            "source": "TAIFEX_OPENAPI", "chain_digest": "a" * 64, "rows": 338, "call_volume": 154404,
+            "put_volume": 127586, "call_oi": 77219, "put_oi": 42904,
+        }
+        route.fulfill(json=payload)
+
+    desk.route("**/derivatives_surface", mark_verified, times=1)
+    desk.locator("#txoReload").click()
+    expect(panel).to_contain_text("UNVERIFIED_CHAIN")
+    expect(panel).to_contain_text("quantos sync --type options")
+    expect(desk.locator("#txoSeries")).to_be_disabled()
+    expect(desk.locator("#txoCsv")).to_be_disabled()
+    expect(desk.locator("#derivStrikeTableBody")).to_have_count(0)
+    desk.locator("#txoReload").click()
+    expect(desk.locator("#derivPcRatioText")).to_have_text("55.56%")
+    expect(desk.locator("#txoCsv")).to_be_enabled()
+
+
+def test_a_fit_from_a_different_import_cannot_replace_current_values(desk):
+    def changed(route):
+        payload = route.fetch().json()
+        payload["session_report"] = {"chain_digest": "a" * 64}
+        route.fulfill(json=payload)
+
+    desk.route("**/derivatives/svi_surface?*", changed, times=1)
+    panel = open_options(desk, "GREEKS")
+    expect(panel).to_contain_text("UNVERIFIED_MODEL", timeout=15_000)
+    expect(desk.locator("#derivGreeksTableBody")).to_have_count(0)
+    expect(desk.locator("#txoCsv")).to_be_enabled()

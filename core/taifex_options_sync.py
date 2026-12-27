@@ -11,13 +11,16 @@ import time
 import datetime
 import urllib.request
 from pathlib import Path
-from typing import Any, List, Optional, Tuple
+from typing import List, Optional, Tuple
+
+from core import taifex_public as public
+from core.data_router import _offline
 from core.db_helper import db_session
 from core.market_time import market_now
-from core.trading_calendar import is_trading_day
+from core.paths import DATA_DIR
+from core.trading_calendar import has_calendar_coverage, is_trading_day, next_trading_day
 
-ROOT = Path(__file__).resolve().parent.parent
-DB_PATH = ROOT / "data" / "institutional.db"
+DB_PATH = DATA_DIR / "institutional.db"
 
 
 class TaifexOptionsError(RuntimeError):
@@ -50,36 +53,121 @@ def init_options_table(db_path: Path = DB_PATH):
             PRIMARY KEY (trade_date, contract_month, strike, option_type)
         )
         """)
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS taifex_options_reports (
+            trade_date TEXT PRIMARY KEY, source TEXT NOT NULL, row_count INTEGER NOT NULL,
+            call_volume INTEGER NOT NULL, put_volume INTEGER NOT NULL,
+            call_oi INTEGER NOT NULL, put_oi INTEGER NOT NULL, fetched_at TEXT NOT NULL,
+            chain_digest TEXT NOT NULL
+        )
+        """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_opt_date_strike ON taifex_options_daily (trade_date, strike)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_opt_month ON taifex_options_daily (contract_month, option_type)")
         conn.commit()
 
-def _to_num(val: str, is_float: bool = True):
-    """把報表文字轉數字；價格/成交量缺值沿用 0。OI 請用 _to_optional_int。"""
-    v = val.replace(",", "").replace("-", "").strip()
-    if not v:
-        return 0.0 if is_float else 0
+
+def _price(value, *, optional=False):
+    raw = str(value).strip()
+    if optional and raw in ("-", "--", ""):
+        return None
+    if (len(raw) > 20
+            or not re.fullmatch(r"(?:[0-9]+|[1-9][0-9]{0,2}(?:,[0-9]{3})+)(?:\.[0-9]+)?", raw)):
+        raise TaifexOptionsSourceError("TXO_INVALID_PRICE")
+    price = float(raw.replace(",", ""))
+    if not 0 < price < 10**8:
+        raise TaifexOptionsSourceError("TXO_INVALID_PRICE")
+    return price
+
+
+def contract_expiry(code: str) -> datetime.date:
+    """TAIFEX tXO specification. Weekly Wed/Fri, monthly third Wed, next open session on holidays."""
+    if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}(?:W[1245]|F[12345])?", code):
+        raise TaifexOptionsSourceError("TXO_INVALID_CONTRACT")
     try:
-        return float(v) if is_float else int(float(v))
-    except (ValueError, TypeError):
-        return 0.0 if is_float else 0
+        first = datetime.date(int(code[:4]), int(code[4:6]), 1)
+        week = int(code[7]) if len(code) == 8 else 3
+        weekday = 4 if code[6:7] == "F" else 2
+        day = first + datetime.timedelta(days=(weekday - first.weekday()) % 7 + 7 * (week - 1))
+    except (ValueError, OverflowError) as exc:
+        raise TaifexOptionsSourceError("TXO_INVALID_CONTRACT") from exc
+    if day.month != first.month or not has_calendar_coverage(day):
+        raise TaifexOptionsSourceError("TXO_UNKNOWN_EXPIRY")
+    if not is_trading_day(day):
+        day = next_trading_day(day)
+        if not has_calendar_coverage(day) or not is_trading_day(day):
+            raise TaifexOptionsSourceError("TXO_UNKNOWN_EXPIRY")
+    return day
 
 
-def _to_optional_int(val: Any) -> Optional[int]:
-    """OI 專用：'-' / '--' / 空字串 = 缺失 (None)，真正 '0' 才是 0。
+def _validate_pairs(keys):
+    pairs = {}
+    for code, strike, side in keys:
+        bucket = pairs.setdefault((code, strike), set())
+        if side not in ("Call", "Put") or side in bucket:
+            raise TaifexOptionsSourceError("TXO_DUPLICATE_OR_INVALID_SIDE")
+        bucket.add(side)
+    if any(len(sides) != 2 for sides in pairs.values()):
+        raise TaifexOptionsSourceError("TXO_INCOMPLETE_PAIR")
 
-    這是本次修復的核心：舊碼把『未沖銷契約量』的 '-' 也轉成 0，
-    結果整張表在盤前/夜盤同步時會留下看起來像真實零 OI 的列。
-    """
-    if val is None:
-        return None
-    s = str(val).replace(",", "").strip()
-    if not s or s in ("-", "--", "N/A"):
-        return None
-    try:
-        return int(float(s))
-    except (ValueError, TypeError):
-        return None
+
+def _totals(records):
+    return {
+        f"{side.lower()}_{field}": sum(r[index] for r in records if r[4] == side)
+        for field, index in (("volume", 7), ("oi", 8)) for side in ("Call", "Put")
+    }
+
+
+def parse_daily_options(rows, reference, day: str, fetched_at: str) -> List[tuple]:
+    """Join after-hours volume by identity. OI and settlement are regular-session observations."""
+    if not reference or reference.get("date") != day:
+        raise TaifexOptionsSourceError("TXO_RATIO_DATE_MISMATCH")
+    regular, night, expiries = {}, {}, {}
+    for row in rows:
+        if row.get("Contract") != "TXO":
+            continue
+        if public.session_date(row.get("Date")) != day:
+            raise TaifexOptionsSourceError("TXO_DATE_MISMATCH")
+        code = row.get("ContractMonth(Week)")
+        if not isinstance(code, str) or code not in expiries:
+            expiry = contract_expiry(code)
+            if expiry.isoformat() < day:
+                raise TaifexOptionsSourceError("TXO_EXPIRED_CONTRACT")
+            expiries[code] = expiry.strftime("%Y%m%d")
+        side = {"買權": "Call", "賣權": "Put"}.get(row.get("CallPut"))
+        if not side or row.get("TradingHalt") != "":
+            raise TaifexOptionsSourceError("TXO_UNKNOWN_SIDE_OR_HALT")
+        key = code, _price(row.get("StrikePrice")), side
+        volume = public.count(row.get("Volume"))
+        session = row.get("TradingSession")
+        if session == "盤後":
+            if key in night or row.get("OpenInterest") != "-" or row.get("SettlementPrice") != "-":
+                raise TaifexOptionsSourceError("TXO_INVALID_NIGHT_SESSION")
+            night[key] = volume
+        elif session == "一般":
+            if key in regular:
+                raise TaifexOptionsSourceError("TXO_DUPLICATE_DAY_CONTRACT")
+            close = _price(row.get("Close"), optional=volume == 0)
+            if volume == 0 and close is not None:
+                raise TaifexOptionsSourceError("TXO_CLOSE_WITHOUT_TRADE")
+            expires_today = expiries[code] == day.replace("-", "")
+            settle = _price(row.get("SettlementPrice"), optional=expires_today)
+            oi = public.count(row.get("OpenInterest"))
+            regular[key] = (close, settle, volume, oi)
+        else:
+            raise TaifexOptionsSourceError("TXO_UNKNOWN_SESSION")
+    _validate_pairs(regular)
+    _validate_pairs(night)
+    if night.keys() - regular.keys():
+        raise TaifexOptionsSourceError("TXO_UNMATCHED_NIGHT_CONTRACT")
+    records = [
+        (day, code, expiries[code], strike, side, close, settle,
+         volume + night.get((code, strike, side), 0), oi, fetched_at)
+        for (code, strike, side), (close, settle, volume, oi) in regular.items()
+    ]
+    for name, value in _totals(records).items():
+        if reference.get(name) != value or value <= 0:
+            raise TaifexOptionsSourceError(f"TXO_TOTAL_MISMATCH:{name}")
+    return records
 
 
 # 期交所每日行情表的欄位順序（2026-10-04 實測 18 欄）。用它而非硬寫索引，
@@ -171,6 +259,8 @@ _HEADER_ALIASES = {
 }
 
 _HEADER_ALIASES_20 = {
+    "night_volume": (12, "盤後交易時段成交量"),
+    "day_volume": (13, "一般交易時段成交量"),
     "last_price": (8, "最後成交價"),
     "settlement_price": (9, "結算價"),
     "volume": (14, "合計成交量"),
@@ -244,43 +334,24 @@ def parse_txa_html(html: str, fetched_at: str) -> Tuple[str, List[tuple]]:
         raise RuntimeError(f"TAIFEX_OPTIONS_DATE_INVALID:{trade_date}") from exc
 
     records: List[tuple] = []
-    skipped_short = 0
     for row_html in re.findall(r"<tr[^>]*>(.*?)</tr>", html, re.DOTALL | re.IGNORECASE):
         cols = _cells(row_html)
-        if len(cols) != expected_len:
-            if cols and cols[0] == "TXO":
-                skipped_short += 1
+        if not cols or cols[0] != "TXO":
             continue
-        if cols[0] != "TXO":
-            continue
+        if len(cols) != expected_len or cols[4] not in ("Call", "Put"):
+            raise TaifexOptionsSourceError("TXO_MALFORMED_ROW")
 
-        strike = _to_num(cols[3], is_float=True)
-        opt_type = cols[4].strip()
-        if strike <= 0 or opt_type not in ("Call", "Put"):
-            continue
-
-        if expected_len == 20:
-            vol = _to_num(cols[14], False)
-            oi = _to_optional_int(cols[15])
-        else:
-            vol = _to_num(cols[12], False)
-            oi = _to_optional_int(cols[13])
-
+        column = 14 if expected_len == 20 else 12
+        volume = public.count(cols[column])
+        if expected_len == 20 and public.count(cols[12]) + public.count(cols[13]) != volume:
+            raise TaifexOptionsSourceError("TXO_SESSION_VOLUME_MISMATCH")
+        raw_oi = cols[column + 1]
+        oi = None if raw_oi in ("", "-", "--", "N/A") else public.count(raw_oi)
         records.append((
-            trade_date,
-            cols[1].strip(),          # contract_month
-            cols[2].strip(),          # expiry_date
-            strike,
-            opt_type,
-            _to_num(cols[8]),         # last_price      ← close_price
-            _to_num(cols[9]),         # settlement_price
-            vol,                      # volume
-            oi,                       # open_interest
-            fetched_at,
+            trade_date, cols[1], cols[2], _price(cols[3]), cols[4],
+            _price(cols[8], optional=True), _price(cols[9], optional=True),
+            volume, oi, fetched_at,
         ))
-
-    if skipped_short:
-        print(f"[TAIFEX OPTIONS SYNC] 警告: {skipped_short} 列 TXO 欄位數 != {expected_len}，已跳過")
     return trade_date, records
 
 
@@ -294,6 +365,8 @@ def taifex_options_source_valid(
     """
     if not records:
         return False, "NO_TXO_ROWS"
+    if any(not isinstance(r, (tuple, list)) or len(r) != len(RECORD_FIELDS) for r in records):
+        return False, "TXO_MALFORMED_ROW"
     dates = {str(r[0]) for r in records}
     if len(dates) != 1:
         return False, f"MULTIPLE_TRADE_DATES:{','.join(sorted(dates))}"
@@ -304,17 +377,41 @@ def taifex_options_source_valid(
     missing_oi = sum(1 for r in records if r[8] is None)
     if missing_oi:
         return False, f"OI_MISSING:{missing_oi}/{len(records)}"
+    try:
+        public.session_date(actual_date)
+    except public.TaifexSourceError as exc:
+        return False, str(exc)
 
-    call_oi = sum(int(r[8]) for r in records if r[4] == "Call")
-    put_oi = sum(int(r[8]) for r in records if r[4] == "Put")
-    if call_oi <= 0 or put_oi <= 0:
-        return False, f"OI_NOT_POSITIVE:call={call_oi},put={put_oi}"
+    if any(type(r[i]) is not int or r[i] < 0 for r in records for i in (7, 8)):
+        return False, "TXO_INVALID_COUNTS"
+    totals = _totals(records)
+    if min(totals["call_oi"], totals["put_oi"]) <= 0:
+        return False, f"OI_NOT_POSITIVE:call={totals['call_oi']},put={totals['put_oi']}"
+    try:
+        _validate_pairs((r[1], r[3], r[4]) for r in records)
+        expiries = {}
+        for row in records:
+            code, raw = row[1:3]
+            if not isinstance(code, str):
+                return False, "TXO_INVALID_CONTRACT"
+            if code not in expiries:
+                expiries[code] = contract_expiry(code)
+            if (not re.fullmatch(r"[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2}", str(raw))
+                    or datetime.date.fromisoformat(str(raw)) != expiries[code]
+                    or expiries[code].isoformat() < actual_date):
+                return False, "TXO_EXPIRY_MISMATCH"
+            _price(row[3])
+    except (TaifexOptionsSourceError, TypeError, ValueError) as exc:
+        return False, str(exc)
     return True, "OK"
 
 
 def _fetch_options_html(query_date: str) -> str:
     """抓取單一日期的一般交易時段 (marketCode=0) 每日行情表。"""
     import urllib.parse
+
+    if _offline():
+        raise TaifexOptionsSourceError("OFFLINE_MARKET_DATA")
 
     params = {
         "queryType": "2",
@@ -350,23 +447,9 @@ def _fetch_options_html(query_date: str) -> str:
     ) from last_err
 
 
-def _recent_trading_dates(now: Optional[datetime.datetime] = None,
-                          lookback_days: int = 7) -> List[str]:
-    """以台北時間回推最近交易日；15:00 前先從前一交易日開始。"""
-    now = now or market_now()
-    start = now.date()
-    if now.hour < 15:
-        start -= datetime.timedelta(days=1)
-    dates: List[str] = []
-    for offset in range(lookback_days + 1):
-        d = start - datetime.timedelta(days=offset)
-        if is_trading_day(d):
-            dates.append(d.isoformat())
-    return dates
-
-
-def _replace_options_date(db_path: Path, trade_date: str, records: List[tuple]) -> None:
-    """先刪除同日所有舊列再寫入，避免缺漏履約價被舊資料補齊。"""
+def _replace_options_date(db_path: Path, trade_date: str, records: List[tuple], source: str) -> None:
+    """Replace the entire session and its independent reconciliation record together."""
+    totals = _totals(records)
     with db_session(str(db_path)) as conn:
         conn.execute("DELETE FROM taifex_options_daily WHERE trade_date=?", (trade_date,))
         conn.executemany("""
@@ -375,51 +458,49 @@ def _replace_options_date(db_path: Path, trade_date: str, records: List[tuple]) 
          close_price, settlement_price, volume, open_interest, fetched_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, records)
-        conn.commit()
+        conn.execute("""
+        INSERT OR REPLACE INTO taifex_options_reports
+        (trade_date, source, row_count, call_volume, put_volume, call_oi, put_oi, fetched_at, chain_digest)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (trade_date, source, len(records), totals["call_volume"], totals["put_volume"],
+              totals["call_oi"], totals["put_oi"], records[0][9],
+              public.chain_digest([(*r[:5], r[7], r[8], r[6]) for r in records])))
 
 
 def fetch_and_store_taifex_options(db_path: Path = DB_PATH, query_date: Optional[str] = None) -> int:
-    """同步 TAIFEX 選擇權每日結算至 SQLite；沒有真實 OI 就不寫。
-
-    只接受一般交易時段 (marketCode=0) 的 20 欄表，且整日 call/put OI 都必須 > 0。
-    若指定日期失敗，或最近交易日都無法取得完整 OI，拋 TaifexOptionsSourceError
-    （cron_runner 會記 rc=1），不以零值、舊履約價或前一交易日資料代替。
-    """
-    init_options_table(db_path)
-    candidates = (
-        [query_date.replace("/", "-")]
-        if query_date
-        else _recent_trading_dates()
-    )
-    if not candidates:
-        raise TaifexOptionsSourceError("TAIFEX_OPTIONS_NO_RECENT_TRADING_DAY")
-
-    errors: List[str] = []
-    for target in candidates:
-        try:
+    """Import the requested session only. Latest data must match the independent P/C publication."""
+    try:
+        now = market_now()
+        target = public.settled_date(query_date, now=now)
+        fetched_at = now.isoformat(timespec="seconds")
+        if target == public.settled_date(now=now):
+            source = "TAIFEX_OPENAPI"
+            rows = public.read_report("options")
+            reference = public.put_call(public.read_report("ratio")).get(target)
+            records = parse_daily_options(rows, reference, target, fetched_at)
+        else:
+            source = "TAIFEX_DAILY_HTML"
             html = _fetch_options_html(target.replace("-", "/"))
-            fetched_at = market_now().isoformat(timespec="seconds")
-            trade_date, records = parse_txa_html(html, fetched_at)
-            ok, reason = taifex_options_source_valid(records, expected_date=target)
-            if not ok:
-                errors.append(f"{target}:{reason}")
-                continue
-            _replace_options_date(db_path, trade_date, records)
-            call_oi = sum(int(r[8]) for r in records if r[4] == "Call")
-            put_oi = sum(int(r[8]) for r in records if r[4] == "Put")
-            print(
-                f"[TAIFEX OPTIONS SYNC] {trade_date}: {len(records)} 列，"
-                f"Call OI={call_oi:,}, Put OI={put_oi:,}"
-            )
-            return len(records)
-        except TaifexOptionsSourceError as exc:
-            errors.append(str(exc))
-        except Exception as exc:  # noqa: BLE001 - 逐日保留原因，最後 fail closed
-            errors.append(f"{target}:{type(exc).__name__}:{exc}")
+            if len(_verify_header(html) or ()) != EXPECTED_COLS_REGULAR:
+                raise TaifexOptionsSourceError("TXO_NEEDS_REGULAR_SESSION")
+            _, records = parse_txa_html(html, fetched_at)
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        init_options_table(db_path)
+        ok, reason = taifex_options_source_valid(records, expected_date=target)
+        if not ok:
+            raise TaifexOptionsSourceError(reason)
+    except (public.TaifexSourceError, ValueError, TypeError, RuntimeError) as exc:
+        raise TaifexOptionsSourceError(f"TAIFEX_OPTIONS_SYNC_FAILED:{exc}") from exc
 
-    raise TaifexOptionsSourceError(
-        "TAIFEX_OPTIONS_SYNC_FAILED:" + ";".join(errors)
-    )
+    _replace_options_date(db_path, target, records, source)
+    totals = _totals(records)
+    label = ("期交所日夜盤逐筆配對，與買賣權統計表核對。到期日依契約規則和休市曆計算。"
+             if source == "TAIFEX_OPENAPI" else "期交所歷史日報，成交量與到期日採用原表，未交叉核對。")
+    print(f"[TXO] {target} · {len(records):,} 筆 · {len({r[1] for r in records})} 個到期系列\n"
+          f"  買權成交 {totals['call_volume']:,} 口 · 未平倉 {totals['call_oi']:,} 口\n"
+          f"  賣權成交 {totals['put_volume']:,} 口 · 未平倉 {totals['put_oi']:,} 口\n"
+          f"  {label}")
+    return len(records)
 
 
 if __name__ == "__main__":

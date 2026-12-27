@@ -254,6 +254,7 @@ The sector view still covers 1,940 of 1,990 classified members in 34 industries.
 
 ### TXO settlements and volatility
 
+- The [daily importer](../tests/test_taifex_options_oi_contract.py) reconciles TXO contracts against the independently published call and put counts before replacing an entire session. It commits a digest of the valuation inputs with those rows. A mismatch blocks the chain and derived models. Existing snapshots without import receipts remain labelled as local.
 - A [chain](../core/option_chain.py) comes from one settled trading day and one recorded, unexpired contract. Every strike needs one call and one put. Open interest totals and minimum intrinsic payout include every strike, including those off screen. Missing open interest invalidates the affected totals. The multiplier is NT$50 per point.
 - Estimate the forward by put–call parity using the median of the five smallest absolute settlement spreads with positive volume on both sides. At least three pairs must qualify. The maturity is actual calendar days divided by 365. Missing inputs leave the corresponding estimates empty.
 - The [fit](../tests/test_option_analytics.py) uses only traded OTM settlements strictly inside option bounds. Skew is the difference between 25-delta put and call volatility in percentage points. Both roots must lie within the observed strike range. The finite density grid and wing checks apply to this expiry only. General absence of arbitrage remains unverified.

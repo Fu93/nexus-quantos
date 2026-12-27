@@ -1,9 +1,19 @@
 # -*- coding: utf-8 -*-
 """TAIFEX TXO options sync must store real OI, never zero-filled pages."""
+from datetime import date, datetime
+import sqlite3
+
 import pytest
 
-from core import taifex_options_sync as sync
+from core import taifex_options_sync as sync, option_chain
+from core.taifex_public import TaifexSourceError
 from core.db_helper import db_session
+
+
+@pytest.fixture(autouse=True)
+def fixed_day(monkeypatch):
+    monkeypatch.setattr(sync, "market_now", lambda: datetime(2026, 12, 27, 12))
+    monkeypatch.setattr(option_chain, "settled_session", lambda: date(2026, 12, 24))
 
 
 _HEADERS = (
@@ -19,7 +29,7 @@ def _row(option_type="Call", strike="45000", volume="13", oi="801"):
     cells = [
         "TXO", "202610F3", "20261016", strike, option_type,
         "2300", "2300", "2300", "2300", "-", "+490", "+27.07%",
-        "0", "0", volume, oi, "21", "-", "2300", "1370",
+        "0", volume, volume, oi, "21", "-", "2300", "1370",
     ]
     assert len(cells) == 20
     return "<tr>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>"
@@ -105,3 +115,145 @@ def test_sync_replaces_old_rows_for_date_instead_of_carrying_strikes(monkeypatch
             "WHERE trade_date='2026-10-16' ORDER BY option_type"
         ).fetchall()
     assert rows == [(45000.0, "Call", 801), (45000.0, "Put", 500)]
+
+
+DAY = "2026-12-24"
+
+
+@pytest.fixture
+def source(tmp_path, monkeypatch):
+    def row(side, volume, oi, strike="38000"):
+        return {
+            "Date": "20261224", "Contract": "TXO", "ContractMonth(Week)": "202612F4",
+            "StrikePrice": strike, "CallPut": side, "Close": "325" if volume else "-",
+            "Volume": str(volume), "TradingHalt": "", "OpenInterest": str(oi),
+            "SettlementPrice": "330" if oi != "-" else "-",
+            "TradingSession": "一般" if oi != "-" else "盤後",
+        }
+
+    feed = {
+        "options": [row("買權", 5, 15), row("賣權", 0, 10),
+                    row("賣權", 0, 0, "38100"), row("買權", 0, 0, "38100"),
+                    row("賣權", 8, "-"), row("買權", 5, "-"), {"Contract": "TEO"}],
+        "ratio": [{"Date": "20261224", "PutOI": "10", "CallOI": "15", "PutCallOIRatio%": "66.67",
+                   "PutVolume": "8", "CallVolume": "10", "PutCallVolumeRatio%": "80.00"}],
+    }
+    monkeypatch.setattr(sync.public, "read_report", feed.__getitem__)
+    monkeypatch.setattr(sync, "_fetch_options_html", lambda _: pytest.fail("unexpected date fallback"))
+    return tmp_path / "new" / "institutional.db", feed
+
+
+def test_openapi_reconciles_two_sessions_preserving_untraded_prices(source):
+    db, data = source
+    for day in (DAY, None):
+        data["options"].reverse()
+        assert sync.fetch_and_store_taifex_options(db, day) == 4
+    with db_session(str(db), readonly=True) as con:
+        assert con.execute("""SELECT strike,option_type,close_price,settlement_price,volume,open_interest
+            FROM taifex_options_daily ORDER BY strike,option_type""").fetchall() == [
+            (38000, "Call", 325, 330, 10, 15), (38000, "Put", None, 330, 8, 10),
+            (38100, "Call", None, 330, 0, 0), (38100, "Put", None, 330, 0, 0)]
+    chain = option_chain.load_chain(db, spot=38000)
+    assert chain.days == 4 and chain.expiry == "2026-12-28"
+    assert chain.report["source"] == "TAIFEX_OPENAPI"
+    assert (chain.report["rows"], chain.report["call_volume"], chain.report["put_oi"]) == (4, 10, 10)
+
+
+@pytest.mark.parametrize("code,expected", [
+    ("202612F4", "2026-12-28"), ("202612W5", "2026-12-30"), ("202701F1", "2027-01-04"),
+    ("202701W1", "2027-01-06"), ("202701", "2027-01-20"), ("202709", "2027-09-16"),
+])
+def test_expiries_follow_exchange_rules_and_verified_closures(code, expected):
+    assert sync.contract_expiry(code).isoformat() == expected
+
+
+@pytest.mark.parametrize("code", ["202613", "202612W3", "202612F5", "202612W6", "209911", "", None])
+def test_invalid_or_uncovered_expiries_are_rejected(code):
+    with pytest.raises(sync.TaifexOptionsSourceError):
+        sync.contract_expiry(code)
+
+
+@pytest.mark.parametrize("idx,name,value", [
+    (0, "Date", "20261223"), (1, "ContractMonth(Week)", "202612W4"), (1, "CallPut", "買權"),
+    (0, "StrikePrice", "0"), (0, "StrikePrice", "-38000"), (0, "TradingSession", ""),
+    (0, "Volume", "5.1"), (0, "Volume", "4"), (0, "OpenInterest", "-"),
+    (0, "OpenInterest", "-15"), (0, "OpenInterest", "16"), (0, "Close", "-"),
+    (1, "Close", "3"), (1, "SettlementPrice", "-"), (0, "SettlementPrice", "NaN"),
+    (2, "SettlementPrice", "-50"), (3, "Contract", "OTHER"), (3, "TradingHalt", "Y"),
+    (4, "OpenInterest", "0"), (4, "Volume", "9"), (4, "SettlementPrice", "NaN"),
+    (4, "StrikePrice", "38100"),
+])
+def test_invalid_rows_cannot_replace_an_existing_session(source, idx, name, value):
+    db, data = source
+    sync.fetch_and_store_taifex_options(db)
+    before = option_chain.load_chain(db, spot=38000)
+    data["options"][idx][name] = value
+    with pytest.raises(sync.TaifexOptionsSourceError):
+        sync.fetch_and_store_taifex_options(db)
+    assert option_chain.load_chain(db, spot=38000) == before
+
+
+@pytest.mark.parametrize("idx", [0, 4])
+def test_duplicate_contract_even_at_zero_volume_is_an_error(source, idx):
+    db, data = source
+    data["options"].append(dict(data["options"][idx], Volume="0", Close="-"))
+    with pytest.raises(sync.TaifexOptionsSourceError):
+        sync.fetch_and_store_taifex_options(db)
+
+
+def test_missing_source_day_and_after_hours_pairs(source):
+    db, data = source
+    data["ratio"][0]["Date"] = "20261223"
+    with pytest.raises(sync.TaifexOptionsSourceError, match="RATIO_DATE"):
+        sync.fetch_and_store_taifex_options(db)
+    data["ratio"][0]["Date"] = "20261224"
+    for row in data["options"][4:6]:
+        row["StrikePrice"] = "39000"
+    with pytest.raises(sync.TaifexOptionsSourceError, match="UNMATCHED_NIGHT"):
+        sync.fetch_and_store_taifex_options(db)
+
+
+@pytest.mark.parametrize("change", [
+    "UPDATE taifex_options_daily SET settlement_price=331 WHERE strike=38000",
+    "UPDATE taifex_options_daily SET volume=2 WHERE strike=38100",
+    "DELETE FROM taifex_options_daily WHERE strike=38100",
+    "UPDATE taifex_options_reports SET call_oi=10",
+])
+def test_data_drift_even_with_matching_totals_blocks_models_and_exports(source, change):
+    db, _ = source
+    sync.fetch_and_store_taifex_options(db)
+    with db_session(str(db)) as con:
+        con.execute(change)
+    with pytest.raises(option_chain.OptionDataError, match="OPTION_REPORT_MISMATCH"):
+        option_chain.load_chain(db, spot=38000)
+
+
+def test_failed_report_replacement_rolls_back_every_strike(source):
+    db, data = source
+    sync.fetch_and_store_taifex_options(db)
+    before = option_chain.load_chain(db, spot=38000)
+    with db_session(str(db)) as con:
+        con.execute("""CREATE TRIGGER fail BEFORE INSERT ON taifex_options_reports
+                     BEGIN SELECT RAISE(ABORT, 'blocked'); END""")
+    data["options"][1]["SettlementPrice"] = "305"
+    with pytest.raises(sqlite3.IntegrityError, match="blocked"):
+        sync.fetch_and_store_taifex_options(db, DAY)
+    assert option_chain.load_chain(db, spot=38000) == before
+
+
+@pytest.mark.parametrize("day", ["2026-12-25", "2026-12-28", DAY, "2026-10-16"])
+def test_closed_future_and_offline_requests_cannot_replace_sessions(monkeypatch, tmp_path, day):
+    db = tmp_path / "db.sqlite"
+    monkeypatch.setattr(sync.urllib.request, "urlopen", lambda *a, **k: pytest.fail("offline network"))
+    with pytest.raises(sync.TaifexOptionsSourceError, match="OFFLINE_MARKET_DATA|NOT_SETTLED|NOT_VERIFIED"):
+        sync.fetch_and_store_taifex_options(db, day)
+    assert not db.exists()
+
+
+@pytest.mark.parametrize("bad", [
+    _row(strike="-45000"), _row(volume="-1"), _row(oi="1.1"), _row().replace("<td>13</td>", ""),
+    _row(option_type="sell"), _row().replace("<td>13</td>", "<td>14</td>", 1),
+])
+def test_bad_html_rows_must_not_be_silently_skipped(bad):
+    with pytest.raises((sync.TaifexOptionsSourceError, TaifexSourceError)):
+        sync.parse_txa_html(_html([_row(), bad]), "test")
