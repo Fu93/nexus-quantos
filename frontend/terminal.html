@@ -6219,7 +6219,11 @@
         loadAttributionData(attrMode);
         updateBreadcrumb(currentSymbol, "ATTR", "ATTRIBUTION & RISK");
       } else if (tab === "BARRA") {
-        riskDesk.refresh({local:emsAccount?.frozen_demo === false});
+        if (riskDesk) {
+          riskDesk.refresh({local:emsAccount?.frozen_demo === false});
+        } else {
+          document.getElementById("riskBoard").textContent = ticketText("風險元件無法載入。", "Risk module unavailable.");
+        }
         updateBreadcrumb(currentSymbol, "BARRA", "HISTORICAL RISK");
       } else if (tab === "DSR") {
         runDsrTest();
@@ -6699,9 +6703,6 @@
     };
 
     const panelLoadSeq = Object.create(null);
-    const riskDesk = window.QuantosRisk?.mount(document.getElementById("riskBoard"), ticketText,
-      runBarraRiskModel, runFactorOrthogonalization, () => currentSymbol,
-      key => { panelLoadSeq[key] = (panelLoadSeq[key] || 0) + 1; });
 
     function panelView(panel) {
       return document.getElementById(PANEL_VIEWS[panel] || "");
@@ -7236,7 +7237,12 @@
       });
     }
 
+    const riskDesk = window.QuantosRisk?.mount(document.getElementById("riskBoard"), ticketText,
+      runBarraRiskModel, runFactorOrthogonalization, () => currentSymbol,
+      key => { panelLoadSeq[key] = (panelLoadSeq[key] || 0) + 1; });
+
     async function runBarraRiskModel() {
+      if (!riskDesk) return;
       const params = riskDesk.begin("barra");
       await loadSymbolPanel("barra", currentSymbol,
         () => panelJson("/api/terminal/risk/barra_decomposition?" + params, undefined, {keepUnavailable:true}),
@@ -7245,6 +7251,7 @@
     }
 
     async function runFactorOrthogonalization() {
+      if (!riskDesk) return;
       const params = riskDesk.begin("ortho");
       await loadSymbolPanel("ortho", currentSymbol,
         () => panelJson("/api/terminal/factors/orthogonalization?" + params, undefined, {keepUnavailable:true}),

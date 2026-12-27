@@ -152,3 +152,18 @@ def test_a_mismatched_or_missing_statement_is_never_downloadable(desk):
         if failed == "missing":
             expect(board).to_contain_text("quantos sync --type history --codes 2330 --months 5")
         desk.unroute(url)
+
+
+def test_absent_module_is_explained_without_submitting_a_request(desk):
+    seen = []
+    desk.on("request", lambda req: seen.append(urlsplit(req.url).path))
+    desk.route("**/static/terminal_risk.js", lambda r: r.fulfill(body="", content_type="application/javascript"))
+    desk.goto("/terminal?lang=en&symbol=2603")
+    field = desk.locator("#cmdInput")
+    field.fill("BARRA")
+    field.press("Enter")
+    expect(desk.locator("#riskBoard")).to_have_text("Risk module unavailable.")
+    assert REPORT not in seen and CHECK not in seen
+    field.fill("ATTR")
+    field.press("Enter")
+    expect(desk.locator("#attrBoard")).to_contain_text("+1,999.63", timeout=15000)
