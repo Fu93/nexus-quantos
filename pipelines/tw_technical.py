@@ -170,47 +170,39 @@ def support_resistance(c, h, l):
     sups.append(round(lo[-1],2)); resis.append(round(up[-1],2))
     return sorted(set(sups)), sorted(set(resis))
 
-# ─────────── 策略回測 (indicator-lab 精神) ───────────
-def backtest(c, v, lookback=60, hold=5, signal="ema_cross"):
-    """
-    簡易回測: 在過去 lookback 根K線中, 依訊號進場, 持有 hold 根後平倉
-    回傳 交易次數/勝率/總報酬/平均報酬/最大回撤
-    """
-    ma5=sma(c,5); ma20=sma(c,20)
-    trades=[]; equity=[1.0]
-    pos=None; entry=0
-    for i in range(max(20, len(c)-lookback), len(c)-1):
-        sig = (ma5[i-1]<=ma20[i-1] and ma5[i]>ma20[i])  # 金叉買
-        if sig and pos is None and i+hold<len(c):
-            entry=c[i]; pos=i
-        if pos is not None and i-pos>=hold:
-            exit_p=c[i]; ret=(exit_p-entry)/entry
-            trades.append(ret); pos=None
-            equity.append(equity[-1]*(1+ret))
-    if trades:
-        wins=[r for r in trades if r>0]
-        winrate=len(wins)/len(trades)*100
-        total=(equity[-1]-1)*100
-        avg=sum(trades)/len(trades)*100
-        peak=1.0; mdd=0
-        for e in equity:
-            peak=max(peak,e); mdd=max(mdd,(peak-e)/peak*100)
-        return {"trades":len(trades),"winrate":winrate,"total_ret":total,
-                "avg_ret":avg,"max_drawdown":mdd}
-    return {"trades":0,"winrate":0,"total_ret":0,"avg_ret":0,"max_drawdown":0}
+def backtest(c, v, lookback=60, hold=5, signal="sma_cross", *, dates=None, opens=None, symbol=None,
+             capital=10_000_000):
+    """Dated TW cash study. A close-only sequence cannot support a next-open fill."""
+    from core.technical_replay import crossover
 
-# ─────────── 主程式 ───────────
-if __name__ == "__main__":
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import patterns
-    import harmonic
-    if len(sys.argv)<2:
-        print("用法: python3 tw_technical.py <代號.TW/.TWO> [backtest]")
-        sys.exit(1)
-    sym=sys.argv[1]; do_bt = len(sys.argv)>2 and sys.argv[2]=="backtest"
-    dates,o,h,l,c,v=fetch_ohlcv(sym)
-    c=clean(c); h=clean(h); l=clean(l); o=clean(o)
-    n=len(c)
+    if dates is None or opens is None or not symbol:
+        raise ValueError("DATED_BARS_REQUIRED")
+    return crossover(symbol, dates, opens, c, v, lookback=lookback, hold=hold,
+                     signal=signal, capital=capital)
+
+
+def _crypto_observations(dates, opens, closes):
+    """Describe BTC-USD style daily spot bars without inventing account terms."""
+    from datetime import date, timedelta
+
+    if len(dates) < 80:
+        raise ValueError("INSUFFICIENT_CROSSOVER_HISTORY")
+    days = [date.fromisoformat(d) for d in dates[-80:]]
+    if any(b - a != timedelta(days=1) for a, b in zip(days, days[1:])):
+        raise ValueError("INCOMPLETE_CRYPTO_HISTORY")
+    fast, slow = sma(closes, 5), sma(closes, 20)
+    observations = []
+    for i in range(len(closes) - 60, len(closes) - 5):
+        if fast[i - 1] <= slow[i - 1] and fast[i] > slow[i]:
+            observations.append(100 * (closes[i + 5] / opens[i + 1] - 1))
+    return observations
+
+
+def _show(sym, columns):
+    from pipelines import harmonic, patterns
+
+    dates, o, h, l, c, v = columns
+    n = len(c)
     print(f"━━━ {sym} 進階技術分析 ({n} 交易日, {dates[0]} ~ {dates[-1]}) ━━━")
     if n<60: print("[WARN] 資料筆數偏少, 中長期指標僅供參考")
     print(f"\n[最新報價] 收盤 {c[-1]:.2f}  開 {o[-1]:.2f}  高 {h[-1]:.2f}  低 {l[-1]:.2f}")
@@ -231,41 +223,16 @@ if __name__ == "__main__":
     vote=vote_system(c,h,l,v,dif,dea,hist)
     print(f"\n[三維投票] 趨勢{vote['trend']:+d} 均值{vote['mean']:+d} 量價{vote['vol']:+d} "
           f"= 合計{vote['total']:+d} → {vote['signal']}")
-    # 決策紀律 (融合 fusionalpha 精髓)
-    try:
-        import os as _o
-        sys.path.insert(0, _o.path.dirname(_o.path.abspath(__file__)))
-        import discipline
-        lvl,cap,_=discipline.signal_strength(vote['total'], adx_v[-1] or 0)
-        tgt = up[-1] if vote['total']>0 else lo[-1]
-        stop = lo[-1] if vote['total']>0 else up[-1]
-        rr_ok, rr = discipline.risk_reward_ok(tgt, c[-1], stop, "long" if vote['total']>0 else "short")
-        is_crypto = ('USD' in sym) or ('-' in sym and sym.count('-')==1)
-        final=discipline.final_decision(vote['signal'], cap, adx_v[-1] or 0, rr_ok, "crypto" if is_crypto else 'stock', level=lvl)
-        print(f"[決策] 共振:{lvl} | 勝率上限:{cap*100:.0f}% | 盈虧比:{rr if rr is not None else 'N/A'} | → {final[0]}")
-        print(f"[紀律] {final[3]}")
-    except Exception as e:
-        print(f"[決策] 計算失敗: {e}")
+    print("[用途] 投票描述當日指標。缺少校準樣本時不提供勝率或倉位建議。")
     # 進階指標 (advanced_indicators.py, 零外部相依)
     try:
-        import os as _a
-        sys.path.insert(0, _a.path.dirname(_a.path.abspath(__file__)))
-        import advanced_indicators as adv
+        from pipelines import advanced_indicators as adv
         ad=adv.all_advanced(h,l,c,o,v)
-        _p=ad['ATR']
         sar_dir = "多頭" if (ad['SAR'] is not None and c[-1]>ad['SAR']) else "空頭"
         ichi_dir = "多頭" if (ad['Ichimoku_senA'] and ad['Ichimoku_senB'] and c[-1]>max(ad['Ichimoku_senA'],ad['Ichimoku_senB'])) else ("空頭" if (ad['Ichimoku_senA'] and ad['Ichimoku_senB'] and c[-1]<min(ad['Ichimoku_senA'],ad['Ichimoku_senB'])) else "震盪/雲內")
         cci_dir = "超買" if (ad['CCI'] and ad['CCI']>100) else ("超賣" if (ad['CCI'] and ad['CCI']<-100) else "中性")
         mfi_lbl = "超買" if (ad['MFI'] and ad['MFI']>80) else ("超賣" if (ad['MFI'] and ad['MFI']<20) else "中性")
         print(f"\n[進階指標] ATR={ad['ATR']:.2f}({ad['ATR_pct']:.1f}%) VWAP={ad['VWAP']:.2f} | 資金流 MFI={ad['MFI']:.1f}({mfi_lbl}) CMF={ad['CMF']:.3f}")
-        
-        # ─────────── 逐步邏輯分析整合 (2026-08-19 量化規範) ───────────
-        try:
-            import step_analysis as step
-            # 吸收過去一週的研究價值：SMC結構、法人防線、估值天花板、CZ勝率
-            step.generate_step_plan(sym.split('.')[0], sym, h, l, c, v)
-        except Exception as e:
-            print(f"\n[逐步邏輯] 整合分析失敗: {e}")
 
         print(f"           StochRSI K={ad['StochRSI_K']:.1f} D={ad['StochRSI_D']:.1f} WilliamsR={ad['WilliamsR']:.1f} CCI={ad['CCI']:.1f}({cci_dir})")
         print(f"           SAR={ad['SAR']:.2f}({sar_dir}追踪) Ichimoku: 轉換線{ad['Ichimoku_tenkan']:.1f}/基準線{ad['Ichimoku_kijun']:.1f} 雲A{ad['Ichimoku_senA']:.1f}/雲B{ad['Ichimoku_senB']:.1f}({ichi_dir})")
@@ -311,16 +278,16 @@ if __name__ == "__main__":
                 print(f"[持續形態] {ct['type']} ({ct['dir']}) | {ct['note']}{_extra}")
         else:
             print("[持續形態] 未偵測到整理型態")
-    except Exception as e:
-        pass
+    except (ValueError, KeyError, TypeError, IndexError, ArithmeticError) as exc:
+        print(f"[持續形態] 無法核對（{type(exc).__name__}）")
     # 和諧交易形態 (harmonic.py 蝴蝶/蝙蝠/加特利/螃蟹, 研究後自建)
     try:
         # [WARN] 2026-08-25 實盤校準定案: 自動化和諧D點無正edge(僅視覺參考,不當下單訊號)
         #    輸出層強制附警語, 避免未來盯盤者誤當板機。(詳 research/harmonic_manual_2330_result.md)
         hp=harmonic.analyze(h,l,c)
         if hp: print("[WARN] VISUAL_REF_ONLY | UNVERIFIED_EDGE (和諧D點僅供參考,非進場訊號)\n" + hp.rstrip())
-    except Exception:
-        pass
+    except (ValueError, KeyError, TypeError, IndexError, ArithmeticError) as exc:
+        print(f"[和諧形態] 無法核對（{type(exc).__name__}）")
     # 進階支撐壓力 + 費波納奇回撤
     try:
         sra=patterns.support_resistance_advanced(h,l,c)
@@ -335,18 +302,60 @@ if __name__ == "__main__":
     # 支撐壓力
     sups,resis=support_resistance(c,h,l)
     print(f"[支撐] {sups}  [壓力] {resis}")
-    # Kelly 倉位 + 風控 (若訊號明確才給)
+
+
+def main(argv=None):
+    import argparse
+    from datetime import datetime, timezone
+    import re
+
+    from core.data_router import DataRouter, DataSanitizer
+    from core.technical_replay import CASH_TICKER, demo_bars, describe
+
+    parser = argparse.ArgumentParser(description="技術指標與均線交叉研究")
+    parser.add_argument("symbol")
+    parser.add_argument("mode", nargs="?", choices=("backtest",))
+    parser.add_argument("--source", choices=("auto", "local", "demo"), default="auto")
+    args = parser.parse_args(argv)
+    sym = args.symbol.strip().upper()
     try:
-        if vote["signal"] != "觀望":
-            kp=patterns.kelly_position(0.55, 8, 5)  # 預設: 55%勝率, 均盈8% / 均損5%
-            print(f"[倉位建議(Kelly)] 半Kelly≈{kp['half_kelly']*100:.1f}%倉位 (勝率55%假設) | {kp['note']}")
-    except Exception as e:
-        pass
-    # 回測
-    if do_bt:
-        bt=backtest(c,v)
-        if bt["trades"]>0:
-            print(f"\n[策略回測-金叉買進持5日] 交易{bt['trades']}次 勝率{bt['winrate']:.0f}% "
-                  f"總報酬{bt['total_ret']:.1f}% 平均{bt['avg_ret']:.1f}% 最大回撤{bt['max_drawdown']:.1f}%")
+        if args.source == "demo":
+            columns = demo_bars(sym)
+        elif args.source == "local":
+            columns = DataRouter().get_ohlcv(sym, force_source="TERTIARY")
         else:
-            print("\n[策略回測] 樣本內無金叉交易, 無回測結果")
+            columns = fetch_ohlcv(sym)
+        verified = DataSanitizer.sanitize_ohlcv(*columns)
+        if not verified or not verified[0] or any(len(col) != len(verified[0]) for col in columns):
+            raise ValueError("INVALID_PRICE_HISTORY")
+        crypto = re.fullmatch(r"[A-Z0-9]{2,16}-USD", sym)
+        if crypto:
+            # The current UTC daily candle may still be open.
+            end = datetime.now(timezone.utc).date().isoformat()
+            n = sum(d < end for d in verified[0])
+            verified = tuple(col[:n] for col in verified)
+        if len(verified[0]) < 60:
+            raise ValueError("INSUFFICIENT_SETTLED_HISTORY")
+        _show(sym, verified)
+        if args.mode:
+            dates, o, _, _, c, v = verified
+            if CASH_TICKER.fullmatch(sym):
+                print(describe(backtest(c, v, dates=dates, opens=o, symbol=sym)))
+            elif crypto:
+                observations = _crypto_observations(dates, o, c)
+                print("[金叉觀察] 次日開盤至第 5 日收盤，事件可能重疊，未扣費用。")
+                if observations:
+                    print(f"共 {len(observations)} 筆，平均價格變動 {sum(observations) / len(observations):+.3f}%。")
+                else:
+                    print("沒有完整觀察區間。")
+            else:
+                raise ValueError("UNSUPPORTED_REPLAY_MARKET")
+    except (ValueError, KeyError, IndexError, TypeError, OSError, ArithmeticError, RuntimeError) as exc:
+        reason = str(exc) if isinstance(exc, ValueError) and str(exc).isidentifier() else "UNVERIFIED_HISTORY"
+        print(f"無法核對 {sym} 行情或研究結果（{reason}）。", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

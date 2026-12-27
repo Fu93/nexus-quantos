@@ -99,9 +99,12 @@ python scripts/export_demo_case.py --check
 quantos tour --output-dir reports
 quantos hrp --symbols 2330,2454,2317,2382 --days 120 --max-weight 0.30
 quantos risk 2330:0.3,2603:0.3 --source demo --html reports/portfolio.html
+quantos crossover 2603 --source demo
 ```
 
 The first command replays the published data in a temporary directory. The tour runs the separate stress test and writes PNG and interactive HTML charts. The HRP example allocates over 120 returns calculated after aligning closing dates. Add `--source demo` to force the bundled sample if you already have a local cache.
+
+The final command [traces two moving-average trades](docs/OPERATIONS.md#trace-a-moving-average-crossover). Each buys one lot at the next open. Add `--json` to inspect the fees and marked equity for every session.
 
 [Inspect the portfolio report](https://fu93.github.io/nexus-quantos/portfolio.html?lang=en) or open `reports/portfolio.html` offline. This separate example rebalances daily to 30% TSMC, 30% Evergreen and 40% cash. From September 18 to December 18, 2026 it lost 2.33% with 22.41% annualized volatility. The TAIEX price index lost 18.53%. Both exclude dividends, fees and taxes.
 

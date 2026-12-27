@@ -1501,6 +1501,24 @@ def cmd_friction(args):
     print(json.dumps(quote, indent=2, ensure_ascii=False))
 
 
+def cmd_crossover(args):
+    """One dated 5/20 study with a recorded next open and separate realized P&L."""
+    import csv
+    from core.technical_replay import describe, study
+
+    try:
+        result = study(args.symbol, source=args.source, lookback=args.days, hold=args.hold,
+                       signal=args.average + "_cross", capital=args.capital)
+    except (ValueError, TypeError, KeyError, OSError, csv.Error, ArithmeticError, RuntimeError) as exc:
+        reason = str(exc) if isinstance(exc, ValueError) and str(exc).isidentifier() else "UNVERIFIED_HISTORY"
+        if args.json:
+            print(json.dumps({"status": "DATA_UNAVAILABLE", "reason": reason, "closed": []}))
+        else:
+            print(f"無法核對回測資料（{reason}）。可用 quantos crossover 2603 --source demo 試跑。", file=sys.stderr)
+        raise SystemExit(1) from None
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False) if args.json else describe(result))
+
+
 def cmd_hrp(args):
     """階層風險平價 (HRP) 組合配置計算 (Lopez de Prado 2016)"""
     import csv
@@ -1784,6 +1802,15 @@ def main():
     p_fric.add_argument("--futures", action="store_true", help="指數期貨 (TWSE TAIFEX)")
     p_fric.add_argument("--maker", action="store_true", help="Maker 掛單費率")
 
+    p_cross = subparsers.add_parser("crossover", help="台股 5/20 均線交叉研究，次日開盤買入並計入費稅及滑價")
+    p_cross.add_argument("symbol", help="台股普通股或 ETF 代號")
+    p_cross.add_argument("--source", choices=("local", "demo"), default="local", help="本機快取或內附快照")
+    p_cross.add_argument("--days", type=int, default=60, help="訊號觀察交易日數")
+    p_cross.add_argument("--hold", type=int, default=5, help="預定持有交易日數，含進場日，至少 2 天")
+    p_cross.add_argument("--capital", type=float, default=10_000_000, help="模擬本金（新台幣），每次買入一張")
+    p_cross.add_argument("--average", choices=("sma", "ema"), default="sma", help="均線種類")
+    p_cross.add_argument("--json", action="store_true", help="輸出完整交易及每日淨值")
+
     # hrp (v2.1 Hierarchical Risk Parity CLI)
     p_hrp = subparsers.add_parser("hrp", help="階層風險平價 (HRP) 組合配置計算 (Lopez de Prado 2016)")
     p_hrp.add_argument("--symbols", type=str, default="2330,2454,2317,2382,0050", help="逗號分隔標的清單")
@@ -1930,6 +1957,8 @@ def main():
         cmd_oms(args)
     elif args.command == "friction":
         cmd_friction(args)
+    elif args.command == "crossover":
+        cmd_crossover(args)
     elif args.command == "hrp":
         cmd_hrp(args)
     elif args.command == "oms-audit":

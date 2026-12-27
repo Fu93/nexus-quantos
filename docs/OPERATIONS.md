@@ -125,6 +125,20 @@ The first example holds 30% in each stock and 40% in cash. Bare codes share the 
 - `--html` accepts a new file or a previous QuantOS portfolio export. It refuses symlinks and unrelated files. Check the path and permissions if the status is `EXPORT_FAILED` (exit 1).
 - `--json` includes every return interval. A missing measurement has a reason or a null value. Exit code 2 signals invalid input. Exit code 1 means the requested review could not be produced.
 
+### Trace a moving-average crossover
+
+```bash
+quantos crossover 2603 --source demo
+quantos crossover 2603 --source demo --json
+quantos crossover 2603 --source demo --average ema --days 90 --hold 5
+```
+
+The default study starts with NT$10 million, inspects 60 sessions after the 20-close warmup and uses a 5/20 simple moving average. A cross at the close queues one lot of 1,000 shares for the next open. Entry day counts as day one. A scheduled sale takes place at the fifth close. The engine uses the regular prior-close price band as a conservative filter, skipping buys at the upper bound and deferring sales at the lower bound. This cannot reconstruct a queue, corporate action or official adjusted reference. Avoid periods with unadjusted splits or exceptional limits.
+
+The sample for 2603 opened at 260 on October 14 and at 252.5 on December 1. After a 60% commission multiplier, the NT$20 minimum on each side, sell tax and half a tick of slippage per side, the two positions lost NT$2,222.67 and earned NT$5,781.81. Their combined net gain of NT$3,559.14 represents 0.0356% of starting cash. Returns exclude dividends and interest.
+
+The JSON includes each leg's charges and daily marked equity. Final-day signals await an observable open. Open lots retain their last mark separately from realized P&L. Only fully closed positions enter the win rate. Missing required sessions, incorrect exchange suffixes or insufficient history invalidate the calculation. Without `--source demo` this command uses only the local cache.
+
 ### Compare dated allocations
 
 In the full dashboard, open [Execution](http://127.0.0.1:8501/execution?lang=en) and scroll below **Allocation lab**. Choose **Mixed sectors**, a 60-session fit and a 40% cap. The fixed basket contains 2330, 2603, 2881 and 2412.

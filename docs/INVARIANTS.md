@@ -234,6 +234,11 @@ The sector view still covers 1,940 of 1,990 classified members in 34 industries.
 - [Taiwan outcomes](../tests/test_prediction_settlement.py) need a plan recorded after the signal close and before the next session opens. Match the signal close, board and every required trading date. A zone requires actual overlap. Use the open inside the band or the first crossed boundary. Invalid or missing bars keep the row pending.
 - Compare against an index or BTC only when both entry and exit observations align. Keep the benchmark and excess return empty after an intrabar fill. Check net labels against the side, actual entry and exit notionals, and costs before using them. A score bin needs observed gains and losses to estimate a payoff ratio. Never substitute a gross return or a fixed prior.
 
+### Moving-average study
+
+- The [5/20 study](../tests/test_technical_replay.py) uses the previous and current closed averages to detect a signal. Fill at the next observed open. Do not drop the last eligible exit, backfill missing bars, or settle a pending trade with an invented price.
+- Reconcile each lot and its entry and exit charges to daily account value. Report open marks separately. Empirical results count completed positions only. A vote level or a fixed probability cannot establish a win rate or stake size.
+
 ### Matched portfolio risk
 
 - [Allocation tests](../tests/test_unified_allocation.py) require common trading dates before calculating returns, nonzero variance, complete TWD valuations and reconciled weights including idle cash. Failure must leave the allocation empty. A periodic signal is insufficient to value a derivative.

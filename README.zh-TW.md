@@ -101,9 +101,12 @@ python scripts/export_demo_case.py --check
 quantos tour --output-dir reports
 quantos hrp --symbols 2330,2454,2317,2382 --days 120 --max-weight 0.30
 quantos risk 2330:0.3,2603:0.3 --source demo --html reports/portfolio.html
+quantos crossover 2603 --source demo
 ```
 
 第一行在暫存目錄重跑展示案例並核對結果。第二行執行五檔均線壓力測試，產生 PNG 圖檔與離線互動圖。第三行以階層風險平價（HRP）配置四檔股票，先對齊收盤日期，再取 120 筆報酬。若已有本機行情，想固定使用範例資料，請在最後加上 `--source demo`。
+
+最後一行會[重播長榮的兩筆均線交易](docs/OPERATIONS.md#trace-a-moving-average-crossover)，每次在訊號次日開盤買一張。加上 `--json` 可逐項核對費稅、滑價和每日帳戶淨值。
 
 [查看持倉風險報告](https://fu93.github.io/nexus-quantos/portfolio.html?lang=zh)或離線開啟 `reports/portfolio.html`。這是獨立的持倉試算，每天調整為台積電和長榮各 30%、現金 40%。2026 年 9 月 18 日至 12 月 18 日間，組合下跌 2.33%，年化波動率為 22.41%。同期加權指數下跌 18.53%。兩者均未計股利與費稅。
 
