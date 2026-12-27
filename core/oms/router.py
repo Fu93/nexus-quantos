@@ -8,6 +8,8 @@ core/oms/router.py - 統一券商路由器 (Unified Broker Routing Layer)
 3. 一鍵在模擬與實盤之間平滑切換，並自動掛載 PreTradeRiskGate。
 """
 
+from copy import deepcopy
+from numbers import Real
 import uuid
 import time
 import math
@@ -195,6 +197,9 @@ class PaperBrokerClient(BaseBrokerClient):
         self.positions: Dict[str, Dict[str, Any]] = {}
         # 訂單儲存: {order_id: Order}
         self.orders: Dict[str, Order] = {}
+        self.paper_session = uuid.uuid4().hex
+        self._ticket_receipts = {}
+        self._request_keys = {}
         self.risk_gate = PreTradeRiskGate(
             enforce_tick_snap=True,
             market_spec=self.market_spec,
@@ -819,7 +824,7 @@ class PaperBrokerClient(BaseBrokerClient):
         self,
         symbol: str = "",
         action: str = "BUY",
-        price: float = 100.0,
+        price: Optional[float] = None,
         lots: int = 1,
         order_type: str = "LMT",
         stop_loss: Optional[float] = None,
@@ -830,29 +835,64 @@ class PaperBrokerClient(BaseBrokerClient):
         order: Optional[Order] = None,
         shares: Optional[int] = None,
         snapshot_close: Optional[float] = None,
+        request_id: Optional[str] = None,
+        paper_session: Optional[str] = None,
+        quote_date: Optional[str] = None,
+        observed_close: Optional[float] = None,
     ) -> Dict[str, Any]:
+        """One paper account lock covers duplicate detection, settlement and its receipt."""
         with self._lock:
-            return self._submit_order_unlocked(
-                symbol=symbol,
-                action=action,
-                price=price,
-                lots=lots,
-                order_type=order_type,
-                stop_loss=stop_loss,
-                take_profit=take_profit,
-                code=code,
-                prev_close=prev_close,
-                is_day_trade=is_day_trade,
-                order=order,
-                shares=shares,
-                snapshot_close=snapshot_close,
+            if paper_session is not None and paper_session != self.paper_session:
+                raise ValueError("PAPER_SESSION_CHANGED")
+            if request_id is not None:
+                if order is not None or not isinstance(request_id, str) or not 1 <= len(request_id) <= 96:
+                    raise ValueError("INVALID_REQUEST_ID")
+                fields = (code or symbol, action, price, lots, shares, order_type, prev_close,
+                          snapshot_close, quote_date, observed_close, is_day_trade, stop_loss, take_profit)
+                if request_id in self._request_keys:
+                    original, answer = self._request_keys[request_id]
+                    if original != fields:
+                        raise ValueError("PAPER_REQUEST_CONFLICT")
+                    if answer is None:
+                        raise ValueError("PAPER_RECEIPT_UNCONFIRMED")
+                    return {**deepcopy(answer), "idempotent": True}
+                # Preserve the reservation if settlement raises after a partial write.
+                self._request_keys[request_id] = (fields, None)
+
+            before = round(self.cash, 2)
+            result = self._submit_order_unlocked(
+                symbol=symbol, action=action, price=price, lots=lots, order_type=order_type,
+                stop_loss=stop_loss, take_profit=take_profit, code=code, prev_close=prev_close,
+                is_day_trade=is_day_trade, order=order, shares=shares, snapshot_close=snapshot_close,
             )
+            oid = result["order_id"]
+            if result.get("idempotent"):
+                return {**result, **self._ticket_receipts.get(oid, {})}
+            if oid in self.orders and quote_date is not None:
+                after = round(self.cash, 2)
+                receipt = {
+                    "request_id": request_id,
+                    "paper_session": self.paper_session,
+                    "quote_date": quote_date,
+                    "reference_price": prev_close,
+                    "observed_close": observed_close,
+                    "limit_price": None if order_type == "MKT" else price,
+                    "execution_basis": "settled_close" if snapshot_close is not None else "staged_limit",
+                    "cash_before_twd": before,
+                    "cash_after_twd": after,
+                    "cash_change_twd": round(after - before, 2),
+                }
+                self._ticket_receipts[oid] = receipt
+                result.update(receipt)
+            if request_id is not None:
+                self._request_keys[request_id] = (fields, deepcopy(result))
+            return deepcopy(result)
 
     def _submit_order_unlocked(
         self,
         symbol: str = "",
         action: str = "BUY",
-        price: float = 100.0,
+        price: Optional[float] = None,
         lots: int = 1,
         order_type: str = "LMT",
         stop_loss: Optional[float] = None,
@@ -865,73 +905,47 @@ class PaperBrokerClient(BaseBrokerClient):
         snapshot_close: Optional[float] = None,
     ) -> Dict[str, Any]:
         if order is not None:
-            clean_sym = order.stock_id.replace(".TWO", "").replace(".TW", "").strip()
+            clean_sym = order.stock_id.strip().removesuffix(".TWO").removesuffix(".TW")
             order.stock_id = clean_sym
             act_enum = order.action if isinstance(order.action, OrderAction) else OrderAction(str(order.action).upper())
             qty = order.quantity
             price = order.price
             oid = order.order_id
-            # 2026-10-17 修復(獨立探針 probe_oms): Order 物件路徑同樣必須擋非有限股數，
-            #   否則後續 `qty // 1000` 等整數運算會直接拋例外（API 500、且無結構化原因）。
-            try:
-                _qty_is_finite = math.isfinite(float(qty))
-            except (TypeError, ValueError):
-                _qty_is_finite = False
-            if not _qty_is_finite:
-                return self._reject_malformed_order(
-                    clean_sym,
-                    act_enum,
-                    price,
-                    f"INVALID_QUANTITY: 委託股數必須為有限數值 (收到 {qty!r})"
-                )
+            if not isinstance(oid, str) or not oid.strip():
+                raise ValueError("INVALID_ORDER_ID")
+            previous = self.orders.get(oid)
+            if previous is not None:
+                if ((previous.stock_id, previous.action, previous.quantity, previous.price, previous.order_type,
+                     previous.algo_type, previous.parent_order_id)
+                        != (clean_sym, act_enum, qty, price, order.order_type, order.algo_type, order.parent_order_id)):
+                    raise ValueError("DUPLICATE_ORDER_ID")
+                return {**previous.to_dict(), "symbol": previous.stock_id, "simulated": True, "idempotent": True}
+            if order.status != OrderStatus.PENDING or order.filled_quantity:
+                raise ValueError("INVALID_INITIAL_ORDER_STATE")
+            if not self._whole_units(qty):
+                return self._reject_malformed_order(clean_sym, act_enum, price, "INVALID_QUANTITY: 請提供正整數股數")
             target_order = order
-            # 2026-10-11 修復(P0-3, 深度審計): 冪等性 —— 同一 Order 物件若已結算過
-            # (FILLED/REJECTED/CANCELLED)，直接回傳既有結果，禁止再次跑風控→SUBMITTED→
-            # 重複撮合（重放攻擊會造成雙重成交 / 雙重扣款）。OrderStateMachine 不允許
-            # 終態→SUBMITTED 的非法轉移，故必須在進入流程前短路。
-            if order.status in (OrderStatus.FILLED, OrderStatus.REJECTED, OrderStatus.CANCELLED):
-                return {
-                    "order_id": oid,
-                    "status": order.status.value,
-                    "symbol": clean_sym,
-                    "action": act_enum.value,
-                    "price": price,
-                    "quantity": qty,
-                    "lots": qty // 1000,
-                    "error_reason": getattr(order, "error_reason", ""),
-                    "simulated": True,
-                    "idempotent": True
-                }
         else:
             target_sym = code or symbol
-            clean_sym = target_sym.replace(".TWO", "").replace(".TW", "").strip()
+            clean_sym = target_sym.strip().removesuffix(".TWO").removesuffix(".TW") if isinstance(target_sym, str) else ""
             act_enum = OrderAction(action.upper())
-            # 2026-10-17 修復(獨立探針 probe_oms): 舊碼 `int(shares)` / `int(lots * 1000)`
-            #   對 nan/inf 直接拋 ValueError/OverflowError —— 壞掉的 API payload 變成
-            #   未捕捉 500，而不是結構化拒單（違反「風控失敗一律回結構化結果」契約）。
-            #   改為先驗證有限性，失敗即 fail-closed 拒單（不建單、不動帳）。
-            try:
-                raw_qty = float(shares) if shares is not None else float(lots) * 1000.0
-            except (TypeError, ValueError):
-                raw_qty = float("nan")
-            if not math.isfinite(raw_qty):
-                return self._reject_malformed_order(
-                    clean_sym,
-                    act_enum,
-                    price,
-                    f"INVALID_QUANTITY: 委託股數必須為有限數值 "
-                    f"(收到 {shares if shares is not None else lots!r})"
-                )
-            qty = int(raw_qty)
+            size = shares if shares is not None else lots
+            if not self._whole_units(size):
+                return self._reject_malformed_order(clean_sym, act_enum, price, "INVALID_QUANTITY: 請提供正整數股數或張數")
+            qty = int(size) if shares is not None else int(size) * 1000
             ot_upper = str(order_type).upper()
+            if ot_upper not in ("TWAP", "VWAP", "ICEBERG", "LMT", "MKT"):
+                return self._reject_malformed_order(clean_sym, act_enum, price, "INVALID_ORDER_TYPE")
             if ot_upper in ("TWAP", "VWAP", "ICEBERG"):
                 price_type = OrderPriceType.LMT
                 algo_enum = ExecutionAlgoType(ot_upper)
             else:
-                price_type = OrderPriceType(ot_upper) if ot_upper in ("LMT", "MKT") else OrderPriceType.LMT
+                price_type = OrderPriceType(ot_upper)
                 algo_enum = ExecutionAlgoType.DIRECT
 
-            oid = f"TW-OMS-{uuid.uuid4().hex[:8].upper()}"
+            oid = f"TW-OMS-{uuid.uuid4().hex[:16].upper()}"
+            if oid in self.orders:
+                raise ValueError("ORDER_ID_COLLISION")
             received = market_now_str("%Y-%m-%d %H:%M:%S")
             target_order = Order(
                 order_id=oid,
@@ -964,6 +978,10 @@ class PaperBrokerClient(BaseBrokerClient):
         #   改為顯式 opt-in(預設 False → 法定一般稅率 0.30%), 與 trading_constants /
         #   institutional_friction_engine 的 is_day_trade 慣例一致(同日買賣是否算當沖屬
         #   商品決策, 不由 order_type 猜測)。
+        if not clean_sym:
+            return self._reject_malformed_order(clean_sym, act_enum, price, "INVALID_SYMBOL")
+        if not self._positive_number(price):
+            return self._reject_malformed_order(clean_sym, act_enum, None, "INVALID_PRICE: 請提供有限正數價格")
         target_order.details["is_day_trade"] = bool(is_day_trade)
 
         parent_oid = getattr(target_order, "parent_order_id", None)
@@ -1230,6 +1248,17 @@ class PaperBrokerClient(BaseBrokerClient):
             "simulated": True,
             "message": msg
         }
+
+    @staticmethod
+    def _positive_number(value):
+        try:
+            return isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(value) and value > 0
+        except (TypeError, OverflowError, ValueError):
+            return False
+
+    @classmethod
+    def _whole_units(cls, value):
+        return cls._positive_number(value) and int(value) == value and value <= 2**53 - 1
 
     def _reject_malformed_order(
         self,
@@ -1650,7 +1679,8 @@ class PaperBrokerClient(BaseBrokerClient):
         return True
 
     def get_positions(self) -> Dict[str, Dict[str, Any]]:
-        return self.positions
+        with self._lock:
+            return deepcopy(self.positions)
 
     def get_account_summary(self) -> Dict[str, Any]:
         with self._lock:
@@ -1663,6 +1693,7 @@ class PaperBrokerClient(BaseBrokerClient):
             return {
                 "status": "success",
                 "account_id": f"{self.market_spec.code}-PAPER-VIP01",
+                "paper_session": self.paper_session,
                 "simulation": True,
                 "commission_rate": (self.commission_rate * self.broker_discount
                                     if self.market_spec.code == "TWSE" else self.market_spec.commission_rate),
@@ -1681,7 +1712,7 @@ class PaperBrokerClient(BaseBrokerClient):
                 "drawdown_limit_pct": self.drawdown_circuit_breaker_pct,
                 "futures_margin": self.get_margin_status(),
                 "positions_count": len(self.positions),
-                "positions": self.positions
+                "positions": deepcopy(self.positions)
             }
 
     def cancel_order(self, order_id: str) -> Dict[str, Any]:
@@ -1760,7 +1791,10 @@ class PaperBrokerClient(BaseBrokerClient):
                 "commission_twd": getattr(o, "commission_twd", 0.0),
                 "tax_twd": o.tax_twd,
                 "created_at": o.created_at,
-                "time": t_str
+                "time": t_str,
+                "algo_type": o.algo_type.value if isinstance(o.algo_type, ExecutionAlgoType) else str(o.algo_type),
+                "error_reason": o.error_reason if o.status == OrderStatus.REJECTED else "",
+                **self._ticket_receipts.get(oid, {}),
             })
         return result
 

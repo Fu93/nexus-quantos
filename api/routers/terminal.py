@@ -87,6 +87,8 @@ class TerminalOrderRequest(BaseModel):
     prev_close: Optional[float] = Field(None, gt=0, strict=True)
     quote_date: Optional[str] = None
     observed_close: Optional[float] = Field(None, gt=0, strict=True)
+    request_id: Optional[str] = Field(None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{7,95}$")
+    paper_session: Optional[str] = Field(None, pattern=r"^[a-f0-9]{32}$")
 
     @model_validator(mode="after")
     def validate_ticket(self):
@@ -612,6 +614,10 @@ def terminal_order_route(req: TerminalOrderRequest):
             order_type=eff_type,
             prev_close=reference,
             shares=req.shares,
+            request_id=req.request_id,
+            paper_session=req.paper_session,
+            quote_date=quote_date,
+            observed_close=close,
             **snapshot,
         )
         return JSONResponse(content={**res, "time_in_force": req.time_in_force, "quote_date": quote_date,
@@ -621,6 +627,8 @@ def terminal_order_route(req: TerminalOrderRequest):
     except HTTPException:
         raise
     except ValueError as ve:
+        if str(ve) in ("PAPER_REQUEST_CONFLICT", "PAPER_RECEIPT_UNCONFIRMED", "PAPER_SESSION_CHANGED"):
+            raise HTTPException(status_code=409, detail=str(ve)) from ve
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.error(f"[api/terminal/order] 下單執行失敗: {e}", exc_info=True)
@@ -645,7 +653,8 @@ def terminal_orders_route():
     try:
         client = get_terminal_broker()
         orders = client.get_orders()
-        return JSONResponse(content={"status": "SUCCESS", "count": len(orders), "orders": orders})
+        return JSONResponse(content={"status": "SUCCESS", "count": len(orders), "orders": orders},
+                            headers={"Cache-Control": "no-store"})
     except Exception as e:
         logger.error(f"[api/terminal/orders] 查詢委託回報失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
