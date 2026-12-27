@@ -463,40 +463,33 @@ def _sync_breadth(db_path: str, expected: str) -> Dict[str, Any]:
     now = _now_iso()
     try:
         from core.market_breadth_engine import (
-            sync_market_breadth_range, get_market_breadth_unavailable,
+            sync_market_breadth_range, get_market_breadth_unavailable, get_latest_market_breadth,
         )
         stats = sync_market_breadth_range(db_path, end_date=expected)
         unavailable_all = get_market_breadth_unavailable(db_path)
+        reading = get_latest_market_breadth(db_path, target_date=expected)
     except Exception as exc:
-        return _report("market_breadth", "TWSE MI_INDEX + TPEx daily close", None, expected,
+        return _report("market_breadth", "TWSE MI_INDEX + TPEx dailyQuotes", None, expected,
                        _coverage(0, 1), _last_sync(db_path, "market_breadth"),
                        error=f"SYNC_EXCEPTION:{type(exc).__name__}:{exc}")
 
-    latest_row = _row(
-        db_path,
-        "SELECT date, twse_advance, twse_decline, tpex_advance, tpex_decline, "
-        "total_advance, total_decline, adr_pct FROM market_breadth_daily "
-        "ORDER BY date DESC LIMIT 1",
-    )
-    latest = latest_row[0] if latest_row else None
+    latest = reading["date"] if reading else None
     err = None
     if expected in (stats.get("unavailable") or {}):
         err = f"BREADTH_UNAVAILABLE:{stats['unavailable'][expected]}"
-    elif not latest_row:
+    elif not reading:
         err = "BREADTH_NO_DATA"
-    elif int(latest_row[1] or 0) <= 0 or int(latest_row[2] or 0) <= 0:
-        err = "BREADTH_TWSE_EMPTY_ROW"
-    elif int(latest_row[3] or 0) <= 0 or int(latest_row[4] or 0) <= 0:
-        err = "BREADTH_TPEX_EMPTY_ROW"
+    elif latest != expected:
+        err = f"BREADTH_DATE_MISMATCH:{latest}!={expected}"
     elif stats.get("status") != "OK" and not stats.get("synced"):
         reasons = ";".join(f"{k}={v}" for k, v in (stats.get("unavailable") or {}).items())
         err = f"BREADTH_SYNC_FAILED:{reasons[:300]}"
 
-    complete = bool(latest_row and not err)
+    complete = bool(reading and not err)
     if not err:
         _record_sync(db_path, "market_breadth", now)
     return _report(
-        "market_breadth", "TWSE MI_INDEX + TPEx daily close", latest, expected,
+        "market_breadth", "TWSE MI_INDEX + TPEx dailyQuotes", latest, expected,
         _coverage(1 if complete else 0, 1),
         _last_sync(db_path, "market_breadth") or now,
         error=err,
@@ -507,10 +500,10 @@ def _sync_breadth(db_path: str, expected: str) -> Dict[str, Any]:
             "unavailable": stats.get("unavailable") or {},
             "removed_non_trading": stats.get("removed_non_trading") or [],
             "unavailable_history_count": len(unavailable_all),
-            "twse": {"advance": latest_row[1], "decline": latest_row[2]} if latest_row else None,
-            "tpex": {"advance": latest_row[3], "decline": latest_row[4]} if latest_row else None,
-            "totals": ({"advance": latest_row[5], "decline": latest_row[6],
-                        "adr_pct": latest_row[7]} if latest_row else None),
+            "twse": dict(advance=reading["twse_advance"], decline=reading["twse_decline"]) if complete else None,
+            "tpex": dict(advance=reading["tpex_advance"], decline=reading["tpex_decline"]) if complete else None,
+            "totals": (dict(advance=reading["total_advance"], decline=reading["total_decline"],
+                            adr_pct=reading["adr_pct"]) if complete else None),
         },
     )
 

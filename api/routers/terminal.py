@@ -811,7 +811,7 @@ def get_terminal_macro_hedge_plan_route(
 
 @router.get("/api/terminal/market_breadth")
 def get_terminal_market_breadth_route():
-    """[T-Terminal <MAP> / <BREADTH>] 全市場內部寬度 (ADR 騰落比與台積電掩護出貨偵測)"""
+    """上市與上櫃上漲占比。另列同日大型股分歧與決策卡適用的寬度倍率。"""
     try:
         from core.market_breadth_engine import get_latest_market_breadth
         data = get_latest_market_breadth()
@@ -821,7 +821,7 @@ def get_terminal_market_breadth_route():
                 content={
                     "status": "DATA_UNAVAILABLE",
                     "data": {"breadth_regime": "DATA_UNAVAILABLE"},
-                    "narrative": "市場寬度資料庫或資料表尚未建立 (DATA_UNAVAILABLE)。",
+                    "narrative": "缺少同日核對過的上市與上櫃漲跌資料。",
                 },
             )
 
@@ -837,8 +837,11 @@ def get_terminal_market_breadth_route():
         spread = data.get("is_tsmc_camouflage")
         if data.get("tsmc_change_pct") is None or (not spread and not data.get("mega_cap_available")):
             spread = None
+        weight = data.get("risk_multiplier")
+        applied = min(1., weight) if type(weight) in (int, float) and 0 <= weight <= 1.1 else None
         data = {**data, "is_tsmc_camouflage": spread, "large_cap_divergence": spread,
-                "limit_count_scope": "TWSE", "denominator": "ADVANCES_PLUS_DECLINES"}
+                "card_breadth_multiplier": applied, "limit_count_scope": "TWSE",
+                "denominator": "ADVANCES_PLUS_DECLINES"}
         narrative = f"{data.get('date', '')} 上漲占漲跌家數的 {adr:.2f}%，排除平盤。漲跌停家數僅計上市。"
 
         return JSONResponse(content={

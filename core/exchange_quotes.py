@@ -174,6 +174,54 @@ def parse_tpex(doc, day, *, details=False):
     return quotes
 
 
+def twse_breadth(doc, day):
+    """Read only the 股票 column after validating this session's MI_INDEX."""
+    parse_twse(doc, day)
+    table = _table(doc, "漲跌證券數合計")
+    if table["fields"] != ["類型", "整體市場", "股票"]:
+        raise ValueError("TWSE_BREADTH_COLUMNS")
+    rows = {row[0]: row[2] for row in table["data"]}
+    if len(rows) != len(table["data"]) or set(rows) != {"上漲(漲停)", "下跌(跌停)", "持平", "未成交", "無比價"}:
+        raise ValueError("TWSE_BREADTH_CATEGORIES")
+
+    def counts(label):
+        match = re.fullmatch(rf"({_NUMBER})\(({_NUMBER})\)", str(rows[label]).strip())
+        if not match or _integer(match[2]) > _integer(match[1]):
+            raise ValueError("TWSE_BREADTH_LIMIT_COUNT")
+        return _integer(match[1]), _integer(match[2])
+
+    up, ceiling = counts("上漲(漲停)")
+    down, floor = counts("下跌(跌停)")
+    flat = _integer(rows["持平"])
+    # No trades and no comparable price are separate exchange categories.
+    excluded = _integer(rows["未成交"]) + _integer(rows["無比價"])
+    if up + down + flat + excluded > len(_table(doc, "每日收盤行情")["data"]):
+        raise ValueError("TWSE_BREADTH_EXCEEDS_REPORT")
+    return dict(advance=up, decline=down, flat=flat, limit_up=ceiling, limit_down=floor,
+                excluded=excluded, date=day, error=None)
+
+
+def tpex_breadth(doc, day):
+    """Count comparable common shares in the validated TPEx dailyQuotes report."""
+    quotes = parse_tpex(doc, day)
+    counts = dict(advance=0, decline=0, flat=0, excluded=0, date=day, error=None)
+    for row in _table(doc, "上櫃股票行情")["data"]:
+        code, change = str(row[0]).strip(), str(row[3]).strip()
+        # Four-digit 7xxx tickers are real equities. Warrants have longer codes.
+        if not re.fullmatch(r"[1-9][0-9]{3}", code):
+            continue
+        if change in ("---", "--", "除權", "除息", "除權息", "除權除息", "無比價"):
+            counts["excluded"] += 1
+            continue
+        if code not in quotes or not re.fullmatch(rf"[-+]?{_NUMBER}(?:\.[0-9]+)?", change):
+            raise ValueError(f"TPEX_BREADTH_CHANGE:{code}")
+        delta = float(change.replace(",", ""))
+        if not math.isfinite(delta) or abs(delta) > 1e9:
+            raise ValueError(f"TPEX_BREADTH_CHANGE:{code}")
+        counts["advance" if delta > 0 else "decline" if delta < 0 else "flat"] += 1
+    return counts
+
+
 def publish(path, day, listed, otc, *, index_close=None):
     """Only update the two markets together, with unambiguous symbol ownership."""
     if index_close is not None and (type(index_close) not in (float, int) or not 0 < index_close <= 10**9):

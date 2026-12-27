@@ -476,3 +476,35 @@ def test_small_industry_view_exposes_both_column_sets_and_clears_on_peer_change(
     desk.locator("#chainPeersTableBody button").first.click()
     expect(desk.locator("#chainStockTitle")).to_contain_text("2603.TW")
     expect(comparison).to_be_empty()
+
+
+@pytest.mark.parametrize("width,lang", [(320, "en"), (740, "zh-TW"), (1440, "en")])
+def test_market_map_rendering_respects_both_boards_and_the_card_limit(desk, width, lang):
+    # One-decimal binary rounding would make the badge disagree with the banner.
+    data = dict(date="2026-12-24", adr_pct=64.35, risk_multiplier=1., card_breadth_multiplier=1.,
+                breadth_regime="BREADTH_NEUTRAL", total_advance=1128, total_decline=625,
+                twse_advance=651, twse_decline=321, twse_flat=105, twse_excluded=14,
+                tpex_advance=477, tpex_decline=304, tpex_flat=89, tpex_excluded=30,
+                limit_up_count=18, limit_down_count=1, tsmc_change_pct=None, large_cap_divergence=None)
+    desk.route("**/api/terminal/market_breadth", lambda route: route.fulfill(json={"status": "success", "data": data}))
+    desk.set_viewport_size({"width": width, "height": 920})
+    desk.goto(f"/terminal?symbol=2330&lang={lang}")
+    if desk.locator(".desk-nav").is_visible():
+        desk.locator('.desk-nav button[data-tile="tile2"]').click()
+    desk.locator("#btnTabMap").click()
+    expect(desk.locator("#breadthAdrVal")).to_have_text("64.35%")
+    expect(desk.locator("#breadthNarrativeBanner")).to_contain_text("64.35%")
+    expect(desk.locator("#breadthNarrativeBanner")).to_contain_text("2026-12-24")
+    expect(desk.locator("#breadthRiskMul")).to_have_text("1.00×")
+    expect(desk.locator("#tsmcCamoTag")).to_be_hidden()
+    expect(desk.locator("#breadthBoardRows td")).to_have_text(["651","321","105","14","477","304","89","30"])
+    assert desk.locator("#breadthOverview").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    if lang == "en":
+        assert not re.search(r"[一-鿿]", desk.locator("#breadthOverview").inner_text())
+    desk.unroute("**/api/terminal/market_breadth")
+    desk.route("**/api/terminal/market_breadth", lambda r: r.fulfill(json={"status": "DATA_UNAVAILABLE"}))
+    desk.locator("#btnTabMap").click()
+    expect(desk.locator("#breadthNarrativeBanner")).to_contain_text("quantos sync --type breadth")
+    expect(desk.locator("#breadthOverview")).to_be_hidden()
+    expect(desk.locator("#breadthBoardRows td")).to_have_count(0)
+    expect(desk.locator("#sectorHeatmapTableBody tr")).to_have_count(34)

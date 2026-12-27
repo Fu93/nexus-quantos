@@ -1505,9 +1505,13 @@ class UnifiedAssetEngine:
             breadth_info = get_latest_market_breadth(target_date=signal_date)
             if breadth_info and breadth_info.get("date") == signal_date:
                 b_mul = breadth_info["risk_multiplier"]
-                if type(b_mul) not in (int, float) or not 0 <= b_mul <= 1:
+                if type(b_mul) not in (int, float) or not (0 <= b_mul <= 1 or b_mul == 1.1):
                     raise ValueError("市場寬度倍率無效")
-                regime_mult = regime_mult * b_mul
+                # These indicators can trim the existing budget, never expand it.
+                breadth_info = dict(breadth_info, applied_risk_multiplier=min(1., b_mul))
+                regime_mult *= breadth_info["applied_risk_multiplier"]
+                if b_mul > 1:
+                    regime_label += " [市場寬度偏強，維持原風險上限]"
                 # AUDIT A-13: 不再用寫死清單當備援；市值排名不可用時回空集合，
                 #   本次不給予任何個股「權值股豁免」，而不是暗中假設前五檔。
                 mega_caps = breadth_info.get('mega_cap_symbols') or []
@@ -1533,9 +1537,12 @@ class UnifiedAssetEngine:
             macro_info = get_latest_taifex_macro(target_date=signal_date)
             if macro_info and macro_info.get("date") == signal_date:
                 m_mul = macro_info["macro_risk_multiplier"]
-                if type(m_mul) not in (int, float) or not 0 <= m_mul <= 1:
+                if type(m_mul) not in (int, float) or not (0 <= m_mul <= 1 or m_mul in (1.05, 1.15)):
                     raise ValueError("期交所風險倍率無效")
-                regime_mult = regime_mult * m_mul
+                macro_info = dict(macro_info, applied_risk_multiplier=min(1., m_mul))
+                regime_mult *= macro_info["applied_risk_multiplier"]
+                if m_mul > 1:
+                    regime_label += " [期交所部位偏多，維持原風險上限]"
                 if m_mul < 1.0:
                     regime_label += f" [期交所宏觀避險 {m_mul}x]"
             else:

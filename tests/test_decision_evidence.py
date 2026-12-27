@@ -361,3 +361,52 @@ def test_novice_report_saves_by_symbol_and_merges_only_on_request(isolated, monk
     with pytest.raises(SystemExit) as caught:
         main.cmd_analyze(args)
     assert caught.value.code == 1 and (folder / pub.SOURCE).read_text() == "truncated"
+
+
+@pytest.mark.parametrize(("breadth", "macro", "expected"), [
+    (1.1, 1.15, .33), (1.1, 1.05, .33), (1., 1., .33), (.4, 1.15, .132),
+    (.7, .75, .17325), (1.1, .85, .2805), (.5, .85, .14025), (0, 1.15, 0), (1.1, 0, 0),
+])
+def test_positive_market_readings_survive_the_card_without_raising_risk(
+        isolated, monkeypatch, breadth, macro, expected):
+    from core import market_breadth_engine as mb, taifex_macro_engine as tx, regulatory_guardrail
+    day = "2026-12-21"
+    monkeypatch.setattr(engine, "_taipei_now", lambda: datetime(2026, 12, 21, 17, 0))
+    monkeypatch.setattr(regulatory_guardrail, "check_regulatory_risk", lambda *a, **kw: {"status": "NORMAL"})
+    monkeypatch.setattr(engine, "evaluate_regime_sizing", lambda *a, **kw: dict(
+        ok=True, risk_multiplier=.33, label="test", is_circuit_breaker=False,
+        regime_name="BULL_NORMAL", kelly=None,
+    ))
+    broad = dict(date=day, risk_multiplier=breadth, adr_pct=70., mega_cap_symbols=[])
+    options = dict(date=day, macro_risk_multiplier=macro, pc_ratio=110, foreign_tx_net_oi=5_100)
+    observed = []
+    gate = engine.card_plan
+
+    def record_budget(**kwargs):
+        observed.append(kwargs["risk_multiplier"])
+        return gate(**kwargs)
+
+    monkeypatch.setattr(engine, "card_plan", record_budget)
+    monkeypatch.setattr(mb, "get_latest_market_breadth", lambda **kw: broad)
+    monkeypatch.setattr(tx, "get_latest_taifex_macro", lambda **kw: options)
+    card = engine.UnifiedAssetEngine("2603").analyze()
+    raw = card.raw_data
+    assert observed == pytest.approx([expected])
+    # Incomplete independent evidence still zeros the final budget.
+    assert not raw["plan"]["entry_allowed"]
+    assert raw["regime_multiplier"] == 0
+    assert raw["market_breadth"]["applied_risk_multiplier"] == min(1., breadth)
+    assert raw["taifex_macro"]["applied_risk_multiplier"] == min(1., macro)
+    assert {"market_breadth", "taifex_macro"}.issubset(raw["engine_health"]["succeeded_engines"])
+    assert "applied_risk_multiplier" not in broad and "applied_risk_multiplier" not in options
+
+
+@pytest.mark.parametrize("invalid", [-1, 1.2, 9, float("nan"), True, "1.1"])
+def test_invalid_market_multipliers_stay_unavailable(isolated, monkeypatch, invalid):
+    from core import market_breadth_engine as mb, taifex_macro_engine as tx
+    day = "2026-12-21"
+    monkeypatch.setattr(mb, "get_latest_market_breadth", lambda **kw: dict(date=day, risk_multiplier=invalid))
+    monkeypatch.setattr(tx, "get_latest_taifex_macro", lambda **kw: dict(date=day, macro_risk_multiplier=invalid))
+    raw = engine.UnifiedAssetEngine("2603").analyze().raw_data
+    assert raw["market_breadth"] is raw["taifex_macro"] is None
+    assert {"market_breadth", "taifex_macro"}.issubset(raw["engine_health"]["failed_engines"])

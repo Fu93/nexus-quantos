@@ -200,13 +200,20 @@ def test_real_breadth_query_ranks_the_observed_session_not_the_latest(tmp_path, 
         conn.execute("CREATE TABLE tdcc_distribution(date TEXT, stock_id TEXT, total_shares INT)")
         conn.execute("CREATE TABLE daily_quotes(date TEXT, code TEXT, close REAL)")
         for key, first in ((DAY, 2300), (LATER, 2500)):
-            conn.execute(
-                "INSERT INTO market_breadth_daily (date, total_advance, total_decline, adr_pct) VALUES (?,65,35,65)",
-                (key,),
-            )
             for n in range(5):
                 conn.execute("INSERT INTO tdcc_distribution VALUES (?,?,?)", (key, str(first + n), 50 + n))
                 conn.execute("INSERT INTO daily_quotes VALUES (?,?,?)", (key, str(first + n), 100.0))
+    # Publish both reports after both price sessions exist. A historical lookup
+    # must use the original rank even if later prices enter the database.
+    for key in (DAY, LATER):
+        mega = breadth.get_mega_cap_contribution(db, trade_date=key)
+        with db_session(db) as conn:
+            breadth._write_breadth_row(
+                conn, key, dict(date=key, advance=40, decline=25, flat=0, limit_up=2, limit_down=0),
+                dict(date=key, advance=25, decline=10, flat=1), mega,
+            )
+    with db_session(db) as conn:
+        conn.execute("UPDATE daily_quotes SET close=900 WHERE code='2300'")
     result = breadth.get_latest_market_breadth(str(db), target_date="2026-09-16")
     assert result["date"] == result["market_cap_as_of"] == DAY
     assert result["mega_cap_symbols"] == ["2304", "2303", "2302", "2301", "2300"]

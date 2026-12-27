@@ -104,6 +104,21 @@ Both imports accept `--date YYYY-MM-DD`. The calendar uses filing deadlines as a
 
 **Read the results.** Run `quantos scan --offline --codes 2317 --view pro` to replace the saved screen. For a retained company, open **Inputs** and under **Score breakdown** expand the quarterly and industry rows. **Points earned** shows the separate momentum calculation, which always uses 110 possible points. In a 2026-12-24 check for 2317, 59.52 points rounded to 54.1 out of 100 even with all 110 points covered. A dash and a measured zero earn the same credit but have different coverage.
 
+### Reconcile market breadth
+
+Run `quantos sync --type breadth` in a research workspace to download one closed session from TWSE and TPEx. Omit the date to use the latest eligible session after 14:00 in Taipei. Use `quantos sync --type breadth --date 2026-12-23` to check a specific date. Open **MAP** in the terminal to see the latest stored session, which can be later than a historical import. The terminal lists advances, declines, unchanged closes and exclusions for each board.
+
+For 23 December 2026 the exchange reports give these counts.
+
+| Board | Advances | Declines | Flat | Excluded |
+| --- | ---: | ---: | ---: | ---: |
+| TWSE | 187 | 830 | 56 | 18 |
+| TPEx | 218 | 591 | 50 | 41 |
+
+The advancing share was **405 ÷ 1,826 = 22.18%**. TWSE supplies the stock column and limit counts. TPEx uses four-digit ordinary shares including 7xxx. No trade, no comparable quote and TPEx corporate actions without a numeric change are excluded. Both files must pass the [paired market checks](INVARIANTS.md#closing-prices-volumes-and-the-index).
+
+A missing board or a wrong session returns an error and leaves the previous dated observation intact. Older rows that dropped 7xxx stocks require a fresh import. A blank large-cap comparison means the original import lacked a complete same-session comparison. Load eligible custody and closing records first, then import breadth again to update it. The breadth and derivatives factors can each reduce the decision card’s risk budget. A strong reading cannot raise the previous cap.
+
 ### Check monthly revenue
 
 `quantos sync --type revenue` imports the latest OpenAPI reports. Use `quantos sync --type revenue --months 3` to fetch dated [MOPS T21](https://mops.twse.com.tw/) CSVs for both markets. The screen uses this second form. Up to 24 months are available. Add `--date 2026-12-24` to evaluate the filing calendar at an earlier close. A report for November is eligible from December 10 under the cutoff model. The archive can include later revisions.

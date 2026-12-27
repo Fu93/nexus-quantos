@@ -1810,8 +1810,26 @@
     #panelMapView .breadth-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin-bottom:10px; }
     .breadth-grid > div > div:first-child, #panelChainView > div:first-child div,
     #panelDesView > div:first-child > div:first-child { display:flex; flex-wrap:wrap; gap:5px; align-items:center; }
-    .breadth-grid > div > div:first-child { min-height:32px; }
+    #breadthOverview { --text-muted:#a6b9d2; --tw-bull-red:#ff776f; --tw-bear-green:#3ee9a0; }
+    .breadth-grid > div {
+      --accent:var(--cyan-terminal); min-width:0; padding:8px; border-top:2px solid var(--accent);
+      background:#131f31; color:var(--text-muted); font-size:11px; line-height:1.35;
+    }
+    .breadth-grid > div:nth-child(2) { --accent:var(--tw-bull-red); }
+    .breadth-grid > div:nth-child(3) { --accent:var(--tw-bear-green); }
+    .breadth-grid > div:nth-child(4) { --accent:var(--amber-terminal); }
+    .breadth-grid > div > div:first-child { justify-content:space-between; }
+    .breadth-grid strong { display:block; margin:5px 0; font-size:17px; line-height:1.15; color:var(--accent); }
+    .breadth-grid b { color:#e9f1fc; white-space:nowrap; }
     .breadth-grid > div > div:first-child > span { white-space:normal; }
+    #breadthRegimeTag { font-size:10px; }
+    #breadthRegimeTag.tag-neutral { padding-inline:3px; background:#24364c; color:#d5e6fb; }
+    #breadthBoards td:nth-child(2) { color:var(--tw-bull-red); }
+    #breadthBoards td:nth-child(3) { color:var(--tw-bear-green); }
+    #breadthBoards { width:100%; border-collapse:collapse; font-size:11px; font-variant-numeric:tabular-nums; margin:0 0 7px; }
+    #breadthBoards :is(th,td) { text-align:right; padding:4px 3px; border-bottom:1px solid var(--border-color); }
+    #breadthBoards th { color:#a5b9d0; font-size:10px; font-weight:500; }
+    #breadthBoards tr > :first-child { text-align:left; }
     #panelMapView table.turnover-only tr > :nth-child(n+5) { display:none; }
     #sectorTableWrap { max-height:clamp(300px,55dvh,620px); overflow:auto; border:1px solid var(--border-color); }
     #sectorTableWrap td, #chainPeersTableBody td { padding-block:6px; font-size:11px; }
@@ -1843,7 +1861,8 @@
     #scopeDate, #chainScope, #sectorScope, #desBusinessSummary, #breadthNarrativeBanner { line-height:1.5; }
     @container (max-width:600px) {
       #panelMapView .breadth-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px; }
-      #panelMapView .breadth-grid > div > div:first-child { min-height:0; }
+      #panelMapView .breadth-grid > div { padding:7px; }
+      #panelMapView .breadth-grid > div > div:first-child { font-size:10px; gap:3px; }
     }
     @container (max-width:410px) {
       #panelChainView .quant-table th { white-space:normal; line-height:1.25; }
@@ -2409,74 +2428,47 @@
 
         <!-- Market Breadth & Sector Heatmap Sub-Panel -->
         <div id="panelMapView" style="display:none;">
-          <!-- 4 Breadth Summary Badges -->
-          <div class="breadth-grid">
-            <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--cyan-terminal);">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">上漲占比</span>
-                <span class="tag-whale" id="breadthRegimeTag">--</span>
+          <section id="breadthOverview" hidden>
+            <div class="breadth-grid">
+              <div>
+                <div><span>上漲占比</span><span class="tag-foreign" id="breadthRegimeTag">--</span></div>
+                <strong id="breadthAdrVal">--</strong>
+                <div><span>寬度倍率</span> <b id="breadthRiskMul">--</b></div>
               </div>
-              <div style="font-size:14px; font-weight:700; color:var(--cyan-terminal);" id="breadthAdrVal">
-                --%
+              <div>
+                <div>全市場上漲家數</div>
+                <strong id="totalAdvCount">--</strong>
+                <div><span>上市漲停</span> <b id="limitUpCount">--</b></div>
               </div>
-              <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                風控乘數: <span id="breadthRiskMul" style="color:#fff; font-weight:600;">--</span>
+              <div>
+                <div>全市場下跌家數</div>
+                <strong id="totalDecCount">--</strong>
+                <div><span>上市跌停</span> <b id="limitDownCount">--</b></div>
               </div>
-            </div>
-
-            <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--tw-bull-red);">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">全市場上漲家數</span>
-                <span class="tag-scalper" id="twseAdvRatio">TWSE: --</span>
-              </div>
-              <div style="font-size:14px; font-weight:700; color:var(--tw-bull-red);" id="totalAdvCount">
-                -- 家
-              </div>
-              <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                <span>上市漲停</span> <span id="limitUpCount" style="color:var(--tw-bull-red); font-weight:700;">-- 家</span>
+              <div>
+                <div><span>台積電與市場寬度</span><span id="tsmcCamoTag" hidden>--</span></div>
+                <strong id="tsmcChgVal">--</strong>
+                <div id="tsmcCamoStatusText">--</div>
               </div>
             </div>
-
-            <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--tw-bear-green);">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">全市場下跌家數</span>
-                <span class="tag-foreign" id="tpexAdvRatio">TPEx: --</span>
-              </div>
-              <div style="font-size:14px; font-weight:700; color:var(--tw-bear-green);" id="totalDecCount">
-                -- 家
-              </div>
-              <div style="margin-top:4px; font-size:10px; color:var(--text-muted);">
-                <span>上市跌停</span> <span id="limitDownCount" style="color:var(--tw-bear-green); font-weight:700;">-- 家</span>
-              </div>
-            </div>
-
-            <div style="background:#162032; padding:8px; border-radius:3px; border-top:2px solid var(--amber-terminal);">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <span style="color:var(--text-muted); font-size:10px;">台積電與市場寬度</span>
-                <span class="tag-whale" id="tsmcCamoTag">--</span>
-              </div>
-              <div style="font-size:14px; font-weight:700; color:var(--amber-terminal);" id="tsmcChgVal">
-                --%
-              </div>
-              <div style="margin-top:4px; font-size:10px; color:var(--text-muted);" id="tsmcCamoStatusText">
-                --
-              </div>
-            </div>
-          </div>
-
           <!-- Market Breadth Proportion Bar -->
           <div style="margin-bottom:8px;">
             <div style="display:flex; justify-content:space-between; font-size:10px; margin-bottom:2px;">
-              <span style="color:var(--tw-bull-red);">多頭擴散 (ADVANCES)</span>
-              <span style="color:var(--tw-bear-green);">空頭壓制 (DECLINES)</span>
+              <span style="color:var(--tw-bull-red);">上漲</span>
+              <span style="color:var(--tw-bear-green);">下跌</span>
             </div>
             <div style="height:6px; background:#1e293b; border-radius:3px; display:flex; overflow:hidden;">
-              <div id="breadthBarAdv" style="background:var(--tw-bull-red); width:50%;"></div>
-              <div id="breadthBarDec" style="background:var(--tw-bear-green); width:50%;"></div>
+              <div id="breadthBarAdv" style="background:var(--tw-bull-red); width:0%;"></div>
+              <div id="breadthBarDec" style="background:var(--tw-bear-green); width:0%;"></div>
             </div>
           </div>
 
-          <!-- Narrative Banner -->
+          <table id="breadthBoards" aria-describedby="breadthNarrativeBanner">
+            <thead><tr><th scope="col">市場</th><th scope="col">上漲</th><th scope="col">下跌</th>
+              <th scope="col">平盤</th><th scope="col">未比價</th></tr></thead>
+            <tbody id="breadthBoardRows"></tbody>
+          </table>
+          </section>
           <div id="breadthNarrativeBanner" class="alert-banner" style="margin-bottom:8px; font-size:11px;">
             [市場寬度分析] 載入全市場上市櫃騰落數據中...
           </div>
@@ -6671,8 +6663,7 @@
         "desPeVal", "desPbVal", "desDivYield", "desRoeVal", "desWhaleRatio",
         "desTotalShareholders", "desBusinessSummary"],
       chart: ["chartAsOf", "chartQuotePrice", "chartQuoteChange", "chartQuoteVol"],
-      map: ["breadthAdrVal", "breadthRegimeTag", "breadthRiskMul", "totalAdvCount", "totalDecCount", "twseAdvRatio",
-            "tpexAdvRatio", "limitUpCount", "limitDownCount", "tsmcChgVal", "tsmcCamoTag", "tsmcCamoStatusText", "breadthNarrativeBanner", "sectorScope"],
+      map: ["breadthAdrVal", "breadthRegimeTag", "breadthRiskMul", "totalAdvCount", "totalDecCount", "limitUpCount", "limitDownCount", "tsmcChgVal", "tsmcCamoTag", "tsmcCamoStatusText", "breadthNarrativeBanner", "sectorScope"],
       whales: ["whalesVerdictBanner", "whalesSignalPills", "whalesInstitutionalNet", "whalesCoverage",
         "whalesTdccRatio", "whalesTdccDate", "whalesRetailRatio", "whales1wDiff", "whalesMmrPct",
         "whalesMmrStatus", "whalesWinnerRatio", "whalesDecayedCost", "whalesNetLots", "whalesRange",
@@ -6723,6 +6714,8 @@
         document.getElementById("chainPipeline").hidden = true;
       }
       if (panel === "map") {
+        document.getElementById("breadthOverview").hidden = true;
+        document.getElementById("breadthBoardRows").textContent = "";
         document.getElementById("sectorViewChoice").hidden = true;
         ["breadthBarAdv", "breadthBarDec"].forEach(id => { document.getElementById(id).style.width = "0%"; });
       }
@@ -7496,14 +7489,15 @@
           heat: heat.status === "fulfilled" ? heat.value : null
         };
       }, ({ breadth, heat }) => {
-        if (breadth) {
-          const bObj = breadth;
-          const d = bObj.data || {};
+        const showBreadth = Number.isFinite(breadth?.data?.adr_pct);
+        document.getElementById("breadthOverview").hidden = !showBreadth;
+        if (showBreadth) {
+          const d = breadth.data;
 
-          const adr = (d.adr_pct !== null && d.adr_pct !== undefined) ? `${d.adr_pct.toFixed(1)}%` : `--%`;
+          const adr = `${d.adr_pct.toFixed(2)}%`;
           document.getElementById("breadthAdrVal").textContent = adr;
-          document.getElementById("breadthRiskMul").textContent = (d.risk_multiplier === null || d.risk_multiplier === undefined)
-            ? "--" : `${Number(d.risk_multiplier).toFixed(2)}x`;
+          document.getElementById("breadthRiskMul").textContent = Number.isFinite(d.card_breadth_multiplier)
+            ? `${d.card_breadth_multiplier.toFixed(2)}×` : "--";
 
           const tag = document.getElementById("breadthRegimeTag");
           tag.textContent = ({
@@ -7515,25 +7509,24 @@
           } else if (d.breadth_regime === "BREADTH_BLEEDING" || d.breadth_regime === "BREADTH_WEAK") {
             tag.className = "tag-scalper";
           } else if (d.breadth_regime === "BREADTH_NEUTRAL" || d.breadth_regime === "多空均衡") {
-            tag.className = "tag-whale";
+            tag.className = "tag-neutral";
           } else {
             tag.className = "tag-scalper";
           }
 
-          const bwInt = (v, suffix) => (typeof v === "number" && Number.isFinite(v)) ? `${v.toLocaleString()}${suffix}` : `--${suffix}`;
-          document.getElementById("totalAdvCount").textContent = bwInt(d.total_advance, deskText(" 家"));
-          document.getElementById("twseAdvRatio").textContent = `TWSE: ${bwInt(d.twse_advance, "")}`;
-          document.getElementById("limitUpCount").textContent = bwInt(d.limit_up_count, deskText(" 家"));
+          const bwInt = v => Number.isSafeInteger(v) && v >= 0 ? v.toLocaleString("en-US") : "--";
+          document.getElementById("totalAdvCount").textContent = bwInt(d.total_advance);
+          document.getElementById("limitUpCount").textContent = bwInt(d.limit_up_count);
 
-          document.getElementById("totalDecCount").textContent = bwInt(d.total_decline, deskText(" 家"));
-          document.getElementById("tpexAdvRatio").textContent = `TPEx: ${bwInt(d.tpex_decline, "")}`;
-          document.getElementById("limitDownCount").textContent = bwInt(d.limit_down_count, deskText(" 家"));
+          document.getElementById("totalDecCount").textContent = bwInt(d.total_decline);
+          document.getElementById("limitDownCount").textContent = bwInt(d.limit_down_count);
 
           const tsmcChg = (typeof d.tsmc_change_pct === "number" && Number.isFinite(d.tsmc_change_pct)) ? d.tsmc_change_pct : null;
           document.getElementById("tsmcChgVal").textContent = tsmcChg === null ? "--" : `${tsmcChg >= 0 ? '+' : ''}${tsmcChg.toFixed(2)}%`;
           document.getElementById("tsmcChgVal").style.color = tsmcChg === null ? "var(--text-muted)" : (tsmcChg >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
 
           const camoTag = document.getElementById("tsmcCamoTag");
+          camoTag.hidden = d.large_cap_divergence == null;
           const camoText = document.getElementById("tsmcCamoStatusText");
           if (d.large_cap_divergence === true) {
             camoTag.textContent = deskText("漲跌分歧");
@@ -7556,12 +7549,30 @@
           const decBar = document.getElementById("breadthBarDec");
           const rawAdr = (typeof d.adr_pct === "number" && Number.isFinite(d.adr_pct)) ? d.adr_pct : null;
           const safeAdr = rawAdr === null ? 0 : Math.min(100, Math.max(0, rawAdr));
-          advBar.style.width = `${safeAdr.toFixed(1)}%`;
-          decBar.style.width = `${rawAdr === null ? 0 : (100.0 - safeAdr).toFixed(1)}%`;
+          advBar.style.width = `${safeAdr.toFixed(2)}%`;
+          decBar.style.width = `${rawAdr === null ? 0 : (100.0 - safeAdr).toFixed(2)}%`;
 
-          document.getElementById("breadthNarrativeBanner").textContent = rawAdr === null
-            ? deskText("市場寬度資料不足")
-            : `${d.date} · ${deskText("上漲占比")} ${rawAdr.toFixed(2)}% · ${deskText("排除平盤，漲跌停僅計上市。")}`;
+          const boardRows = document.getElementById("breadthBoardRows");
+          boardRows.replaceChildren();
+          for (const key of ["twse", "tpex"]) {
+            const row = boardRows.insertRow();
+            const name = document.createElement("th");
+            name.scope = "row";
+            name.textContent = key === "twse" ? ticketText("上市", "TWSE") : ticketText("上櫃", "TPEx");
+            row.appendChild(name);
+            for (const field of ["advance", "decline", "flat", "excluded"])
+              row.insertCell().textContent = bwInt(d[key + "_" + field]);
+          }
+          const cap = d.risk_multiplier > 1
+            ? ticketText(" 市場偏強時仍維持原風險上限。", " Strong breadth cannot increase the risk budget.") : "";
+          document.getElementById("breadthNarrativeBanner").textContent =
+            `${d.date} · ${deskText("上漲占比")} ${rawAdr.toFixed(2)}% · ` +
+            ticketText("分母只含上漲和下跌，漲跌停僅計上市。", "Advances and declines only. Price limits cover TWSE only.") + cap;
+        } else {
+          document.getElementById("breadthNarrativeBanner").textContent = ticketText(
+            "缺少同日的上市、上櫃漲跌資料。可在研究環境執行 quantos sync --type breadth。",
+            "No verified TWSE and TPEx pair. In a research workspace run quantos sync --type breadth."
+          );
         }
         const tbody = document.getElementById("sectorHeatmapTableBody");
         const scope = document.getElementById("sectorScope");

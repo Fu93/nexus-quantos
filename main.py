@@ -876,13 +876,23 @@ def cmd_sync(args):
             else:
                 _fail(f"  [失敗] 處置/注意股票同步失敗: {e}")
     if args.type in ("all", "breadth"):
-        print("▶ 正在執行全市場內部騰落寬度與拉積盤診斷 (ADR + TSMC Camouflage)...")
+        print("▶ 核對上市、上櫃漲跌家數與交易日期")
         try:
-            from core.market_breadth_engine import sync_market_breadth
-            b_res = sync_market_breadth()
-            print(f"  [OK] 完成: 上漲 {b_res['total_advance']} 檔, 下跌 {b_res['total_decline']} 檔 | 騰落率: {b_res['adr_pct']:.1f}% | 體制: {b_res['breadth_regime']}")
+            from core.market_breadth_engine import sync_market_breadth, get_latest_market_breadth
+            result = sync_market_breadth(trade_date=args.date)
+            if result.get("status") != "OK":
+                raise RuntimeError(result.get("error") or "BREADTH_NO_DATA")
+            day = result["date"]
+            reading = get_latest_market_breadth(target_date=day)
+            if not reading or dict(reading, status="OK") != result:
+                raise RuntimeError("BREADTH_READBACK_MISMATCH")
+            print(f"  [OK] {day} 共上漲 {reading['total_advance']:,} 檔，下跌 {reading['total_decline']:,} 檔"
+                  f"。上漲占漲跌家數 {reading['adr_pct']:.2f}%，分母排除平盤與無法比價。")
+            for board, title in (("twse", "上市"), ("tpex", "上櫃")):
+                print(f"  {title} 上漲 {reading[board + '_advance']:,}，下跌 {reading[board + '_decline']:,}"
+                      f"，平盤 {reading[board + '_flat']:,}。")
         except Exception as e:
-            _fail(f"  [失敗] 市場內部寬度同步失敗: {e}")
+            _fail(f"  [失敗] 市場寬度同步失敗 {e}")
     if args.type in ("all", "macro"):
         print("▶ 正在執行期交所外資台指期未平倉與選擇權 Put/Call Ratio 宏觀同步...")
         try:

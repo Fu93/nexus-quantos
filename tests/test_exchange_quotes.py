@@ -316,3 +316,77 @@ def test_same_receipt_turnover_changes_the_liquidity_test_only_with_verified_inp
     else:
         assert universe["6488"].trade_value_basis != "exchange"
     assert [c.code for c in screener.tier2_liquidity_and_solvency_filter(universe)] == ["2330"]
+
+
+def _breadth_exchanges():
+    doc = listed()
+    doc["tables"].append({
+        "title": "漲跌證券數合計", "fields": ["類型", "整體市場", "股票"],
+        "data": [["上漲(漲停)", "1,941(34)", "1(1)"], ["下跌(跌停)", "9,879(235)", "0(0)"],
+                 ["持平", "344", "0"], ["未成交", "28,145", "1"], ["無比價", "2,571", "0"]],
+    })
+    other = otc()
+    first = other["tables"][0]
+    # Correct the ETF's trade count and include stock, warrant and preferred share examples.
+    first["data"][1][10] = "1"
+    for symbol, change in (("7547", "+6.70"), ("7402", "-3.70"), ("740201", "+0.1"), ("8349A", "+2.00"),
+                           ("1234", "0.00"), ("1235", "除息"), ("1236", "除權息")):
+        row = first["data"][0].copy()
+        row[0], row[3], row[8], row[10] = symbol, change, "100", "1"
+        first["data"].append(row)
+    first.update(totalCount=len(first["data"]), totalTradingShares="10,825,850", totalTranscations="18,504")
+    return doc, other
+
+
+def test_exchange_breadth_preserves_7xxx_stocks_and_excludes_uncomparable_changes(monkeypatch):
+    from core import market_breadth_engine as mb
+    docs = _breadth_exchanges()
+    requests = []
+
+    def report(url, tpex=False, **kwargs):
+        requests.append(url)
+        return docs[int(tpex)]
+
+    monkeypatch.setattr(sync, "_http_json", report)
+    assert mb.fetch_twse_breadth("115/12/22") == dict(
+        date=DAY, advance=1, decline=0, flat=0, limit_up=1, limit_down=0, error=None, excluded=1,
+    )
+    assert mb.fetch_tpex_breadth(DAY) == dict(
+        date=DAY, advance=1, decline=2, flat=1, error=None, excluded=2,
+    )
+    assert "MI_INDEX" in requests[0] and "date=20261222" in requests[0]
+    assert "dailyQuotes" in requests[1] and "date=2026/12/22" in requests[1]
+
+
+@pytest.mark.parametrize("mutation", [
+    lambda t: t["fields"].reverse(),
+    lambda t: t["data"].append(t["data"][0]),
+    lambda t: t["data"].pop(),
+    lambda t: t["data"][0].__setitem__(2, "1(2)"),
+    lambda t: t["data"][0].__setitem__(2, "1(0) remainder"),
+    lambda t: t["data"][0].__setitem__(2, "2,500(4)"),
+    lambda t: t["data"][0].__setitem__(2, "9,1(0)"),
+    lambda t: t["data"][3].__setitem__(2, None),
+])
+def test_damaged_twse_stock_column_is_never_partial(mutation):
+    doc, _ = _breadth_exchanges()
+    mutation(doc["tables"][-1])
+    with pytest.raises(ValueError):
+        ex.twse_breadth(doc, DAY)
+
+
+@pytest.mark.parametrize("value", ["nan", "-inf", "1,1.1 ", "—", "", None, "+10%", "1e2", "+12.00%", True])
+def test_bad_change_is_neither_flat_nor_an_excuse_to_drop_a_stock(value):
+    _, report = _breadth_exchanges()
+    report["tables"][0]["data"][0][3] = value
+    with pytest.raises(ValueError, match="TPEX_BREADTH_CHANGE"):
+        ex.tpex_breadth(report, DAY)
+
+
+def test_same_day_breadth_requires_reconcilable_full_quotes():
+    doc, report = _breadth_exchanges()
+    doc["tables"][1]["data"][-1][2] = "20"
+    report["tables"][0]["totalTradingShares"] = "999"
+    for parser, source in ((ex.twse_breadth, doc), (ex.tpex_breadth, report)):
+        with pytest.raises(ValueError, match="reconcile"):
+            parser(source, DAY)
