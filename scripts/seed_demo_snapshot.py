@@ -245,7 +245,26 @@ def clean_demo(dry_run: bool = False) -> List[str]:
     return owned
 
 
-def _compute_real_demo_artifacts(root: Path, demo_codes: List[str], *, target_gap_policy="cap") -> dict:
+def _replay_inputs(price_data, omit_symbol=None):
+    """Fix the warm-up and scan calendar before excluding a name from the investable set."""
+    dates = sorted({d for frame in price_data.values() for d in frame["date"].tolist()})
+    if len(dates) <= 65:
+        raise DemoError("Insufficient calendar for the historical scan.")
+    if omit_symbol is None:
+        return dates, price_data
+    if omit_symbol not in price_data or len(price_data) < 2:
+        raise DemoError("Expected a single known symbol to exclude from the replay.")
+    remaining = {code: frame for code, frame in price_data.items() if code != omit_symbol}
+    # The first two warm-up dates exist only for 2317. They affect the scan
+    # schedule but carry no orders. Never drop a date from the measured period.
+    traded = {d for frame in remaining.values() for d in frame["date"].tolist()}
+    if not traded.issuperset(dates[65:]):
+        raise DemoError("Exclusion changes the measured trading calendar.")
+    return dates, remaining
+
+
+def _compute_real_demo_artifacts(root: Path, demo_codes: List[str], *, target_gap_policy="cap",
+                                 omit_symbol: str | None = None) -> dict:
     """Run the authoritative indicator, PIT signal scanner, and T+1 backtest engines on frozen historical bars.
 
     Strictly Zero-Fake / Zero-Heuristic:
@@ -283,6 +302,7 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str], *, target_ga
 
     if set(price_data) != set(demo_codes) or not price_data:
         raise DemoError("One or more bundled price series are missing or too short.")
+    all_dates, price_data = _replay_inputs(price_data, omit_symbol)
     from core.sector_engine import OFFICIAL_SECTOR_NAMES
     with db_session(root / "data/market_data.db", readonly=True) as db:
         codes = {str(code): str(industry).zfill(2) for code, industry in
@@ -301,7 +321,6 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str], *, target_ga
     if hasattr(scan_market, "_indicator_cache"):
         delattr(scan_market, "_indicator_cache")
 
-    all_dates = sorted({d for df in price_data.values() for d in df["date"].tolist()})
     start_date, end_date = all_dates[65], all_dates[-1]
 
     run_id = f"demo-{uuid.uuid4().hex[:12]}"

@@ -23,7 +23,7 @@
 
 下載原始碼後，可直接用瀏覽器開啟 [docs/site/index.html](docs/site/index.html)，離線回放模擬券商實際跑過的 15 組委託。若要自行輸入價格、張數，查看持股限制和委託紀錄，請啟動本機版。兩種示範都使用歷史行情，不會送出實盤委託。
 
-**打包成單一離線檔**。在專案根目錄執行 `python -I -S scripts/build_offline_case.py`，再用瀏覽器開啟 `reports/QuantOS-demo.html`。檔案包含中英文展示、八份可下載的 CSV、個股互動圖與持倉風險報告。只需要 Python 標準函式庫。[本機開啟方式](docs/OPERATIONS.md#share-the-interactive-case)
+**打包成單一離線檔**。在專案根目錄執行 `python -I -S scripts/build_offline_case.py`，再用瀏覽器開啟 `reports/QuantOS-demo.html`。檔案包含中英文展示、九份可下載的 CSV、個股互動圖與持倉風險報告。只需要 Python 標準函式庫。[本機開啟方式](docs/OPERATIONS.md#share-the-interactive-case)
 
 ## 在本機執行
 
@@ -90,6 +90,8 @@ quantos scan --check --codes 2317
 | [五檔均線壓力測試](docs/BENCHMARK_REPORT.md) | 本金 1,000 萬元，同年 1 月 23 日至 12 月 21 日，停用熔斷 | 已扣費用 315,012.58 元，淨虧 **200,603.58 元**。若假設漲停開盤能排到買單，淨虧 146,213.11 元 |
 
 **67.09% 的勝率，為什麼只賺 0.20%？** 在終端輸入 `ATTR` 或執行 `quantos bport --source demo`。將 132 次出場合回 79 筆完整部位後，53 筆賺錢，平均獲利只有平均虧損的一半。毛利已計入模型的價格衝擊，費稅與固定滑價又吃掉其中 94.26%。台積電（`2330`）貢獻 13,778.02 元，其餘標的合計虧損 11,778.39 元。輸入 `RISK` 可[檢視完整 219 天的回撤](docs/OPERATIONS.md#reconcile-a-replay)，最大跌幅為 8.78%，從 6 月 3 日高點跌到 8 月 21 日。
+
+**拿掉台積電，會虧多少？** 從原帳本扣除台積電的貢獻，剩下的交易虧損 11,778.39 元。[只用其餘 11 檔重新掃描](docs/DEMO_DATA.md#what-if-one-symbol-is-left-out)，實際虧損 **5,581.46 元**。清單多了 3 筆候選，另有 9 筆共同候選的處理理由改變。[逐檔試算](https://fu93.github.io/nexus-quantos/?lang=zh#universe-audit)或[下載 12 組對照表](docs/site/case-universe.csv)。
 
 這 120 個共同收盤日有 **87 天空倉**，從 10 月 13 日起更是每天收盤都沒有持股。逐日計算持股市值占淨值的比例，再取平均，只有 **5.65%**。大盤下跌期間，低持股比重有助於減少損失。這段相對績效不能單獨證明選股能力。兩組樣本數量有限，均未計入股利，無法推論未來報酬。
 

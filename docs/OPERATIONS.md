@@ -91,7 +91,7 @@ From a source checkout, build a single HTML file in a dedicated directory. The b
 python -I -S scripts/build_offline_case.py --out reports/walkthrough/index.html
 ```
 
-Open `reports/walkthrough/index.html` in a browser. It includes all eight source tables, the three price charts, the portfolio report and both languages. The paper controls replay recorded outcomes. GitHub links and the installation commands require a network connection.
+Open `reports/walkthrough/index.html` in a browser. It includes all nine source tables, the three price charts, the portfolio report and both languages. The paper controls replay recorded outcomes. GitHub links and the installation commands require a network connection.
 
 If the browser blocks local files, run `python -m http.server 8503 --bind 127.0.0.1 --directory reports/walkthrough`, open [the local case](http://127.0.0.1:8503/) and stop the server with Ctrl+C. Serving this directory keeps unrelated files outside the web root.
 

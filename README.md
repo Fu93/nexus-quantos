@@ -23,7 +23,7 @@ On December 14, 2026, Evergreen Marine (`2603`) closed at NT$251.50 and qualifie
 
 The [static case](docs/site/index.html) works offline from a checkout. It plays back 15 recorded outcomes from the paper broker. The local app accepts your own prices and sizes, checks your available balance and positions, and records the result. Both use historical data. Neither demo places a live order.
 
-**Take the case offline.** From the checkout, run `python -I -S scripts/build_offline_case.py`. Open `reports/QuantOS-demo.html` in a browser. This one file includes both languages, eight downloadable CSVs, the price charts and the portfolio risk report. No dependencies are needed. [Local viewing options](docs/OPERATIONS.md#share-the-interactive-case)
+**Take the case offline.** From the checkout, run `python -I -S scripts/build_offline_case.py`. Open `reports/QuantOS-demo.html` in a browser. This one file includes both languages, nine downloadable CSVs, the price charts and the portfolio risk report. No dependencies are needed. [Local viewing options](docs/OPERATIONS.md#share-the-interactive-case)
 
 ## Quick start
 
@@ -88,6 +88,8 @@ For a closer look, run `quantos sync --type quality --codes 2317` and `quantos s
 | [Five-stock EMA stress test](docs/BENCHMARK_REPORT.md) · circuit breaker disabled | NT$10 million, Jan 23–Dec 21, 2026 | **−NT$200,603.58** after NT$315,012.58 in charges. Assuming opening priority gave −NT$146,213.11 |
 
 **Why did a 67.09% win rate earn only 0.20%?** Enter `ATTR` in the terminal or run `quantos bport --source demo`. The 132 exits closed 79 positions. Of those, 53 made money. The average gain was half the average loss. Charges absorbed 94.26% of gross profit after modeled price impact. TSMC (`2330`) contributed NT$13,778.02. The other securities lost NT$11,778.39 combined. Enter `RISK` to [inspect the full 219 closes](docs/OPERATIONS.md#reconcile-a-replay). The deepest decline was 8.78% from June 3 to August 21.
+
+**What happens without TSMC?** Subtracting TSMC's trades leaves a loss of NT$11,778.39. [Rescanning the other 11 symbols](docs/DEMO_DATA.md#what-if-one-symbol-is-left-out) lost **NT$5,581.46**. Three new candidates entered the shortlist and nine shared candidates had different decision reasons. [Try each exclusion](https://fu93.github.io/nexus-quantos/?lang=en#universe-audit) or [download all 12 runs](docs/site/case-universe.csv).
 
 The benchmark window excludes dates without both closes. The strategy held only cash on **87 of 120 closes**, including every close from October 13 onward. The average daily ratio of market value to equity was **5.65%**. Holding so little stock limited losses as the index fell. Both samples are small and selected in advance. Neither includes dividends or establishes stock-picking skill.
 

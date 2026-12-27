@@ -2,9 +2,10 @@
 import subprocess
 import sys
 
-from playwright.sync_api import expect
 import pytest
+from playwright.sync_api import expect
 
+from scripts import audit_demo_universe as universe
 from scripts import build_offline_case as package
 
 
@@ -39,6 +40,23 @@ def test_downloads_reports_and_tour_survive_offline_copy(chromium_browser, tmp_p
         page.set_content(path.read_text(encoding="utf-8"))
         expect(page.locator("#counts")).to_contain_text("329")
         expect(page.locator("#study-summary")).to_contain_text("11")
+        expect(page.locator("#gate-text")).to_contain_text("35%")
+        page.locator("#omit-link").click()
+        picker = page.locator("#omit")
+        expect(picker).to_have_value("2330")
+        expect(page.locator("#omit-results")).to_be_visible()
+        expect(page.locator("#omit-results dd").last).to_have_text("-5,581.46")
+        rows = universe._read(package.SITE / universe.SUMMARY)
+        for row in rows:
+            picker.select_option(row["omitted_symbol"])
+            actual = page.locator("#omit-results dd").all_inner_texts()
+            assert actual == [f"{float(row[k]):+,.2f}" for k in ("static_remainder_twd", "rerun_net_twd")]
+            note = page.locator("#omit-note").inner_text()
+            assert all(row[key] in note for key in ("omitted_symbol", "changed_reasons", "entries"))
+        page.locator("#lang").click()
+        expect(picker).to_have_value("2881")
+        expect(page.locator("#omit-note")).to_contain_text("Without" if lang == "zh" else "排除")
+        page.locator("#lang").click()
         page.locator("#tour-audit summary").click()
         expect(page.locator(".tour-table")).to_contain_text("200,603.58")
         expect(page.locator(".tour-table")).to_contain_text("1,999.63")

@@ -68,7 +68,9 @@
   <noscript>This interactive replay needs JavaScript. <a href="https://github.com/Fu93/nexus-quantos">Read the project documentation on GitHub.</a></noscript>
 
   <section class="total" aria-labelledby="total-title">
-    <div class="total-label"><h2 id="total-title" data-zh="全期回測">Full backtest</h2><p id="run-range"></p></div>
+    <div class="total-label"><h2 id="total-title" data-zh="全期回測">Full backtest</h2><p id="run-range"></p>
+      <a href="#universe-audit" id="omit-link" data-zh="拿掉台積電呢？ ↓">Without TSMC? ↓</a>
+    </div>
     <dl id="counts"></dl>
   </section>
 
@@ -216,6 +218,36 @@ quantos demo</code></pre>
         <a href="case-decisions.csv" download data-zh="候選決策 CSV ↓">Decisions CSV ↓</a>
         <a href="case-exits.csv" download data-zh="逐筆出場 CSV ↓">Exit fills CSV ↓</a>
         <a href="case-daily.csv" download data-zh="全期每日帳戶 CSV ↓">Daily account CSV ↓</a>
+      </div>
+    </details>
+    <details id="universe-audit">
+      <summary data-zh="少一檔股票，結果會怎麼變？">What if we left out one symbol?</summary>
+      <p data-zh="原本 12 檔淨賺 1,999.63 元。選一檔，比較直接扣除該檔損益與重新掃描其餘 11 檔的差別。">The 12-symbol run earned NT$1,999.63. Choose a name to compare subtracting its trades with rescanning the other 11.</p>
+      <div class="omit-control">
+        <label for="omit" data-zh="排除標的">Leave out</label>
+        <select id="omit">
+          <option value="0050" data-fixed="-10374.98" data-net="-3729.40" data-changes="9" data-entries="71" data-added="3" data-removed="0" data-zh="0050 · 元大台灣50">0050 · Yuanta Taiwan 50</option>
+          <option value="0051" data-fixed="6857.92" data-net="20731.74" data-changes="16" data-entries="70" data-added="3" data-removed="0" data-zh="0051 · 元大中型100">0051 · Yuanta Mid-Cap 100</option>
+          <option value="0052" data-fixed="1514.86" data-net="3487.89" data-changes="8" data-entries="70" data-added="3" data-removed="0" data-zh="0052 · 富邦科技">0052 · Fubon Technology</option>
+          <option value="1104" data-fixed="9438.37" data-net="15545.69" data-changes="10" data-entries="79" data-added="3" data-removed="0" data-zh="1104 · 環泥">1104 · Universal Cement</option>
+          <option value="2308" data-fixed="16037.74" data-net="9520.83" data-changes="16" data-entries="75" data-added="3" data-removed="0" data-zh="2308 · 台達電">2308 · Delta Electronics</option>
+          <option value="2317" data-fixed="1261.89" data-net="8083.65" data-changes="10" data-entries="75" data-added="3" data-removed="0" data-zh="2317 · 鴻海">2317 · Hon Hai</option>
+          <option value="2330" selected data-fixed="-11778.39" data-net="-5581.46" data-changes="9" data-entries="73" data-added="3" data-removed="0" data-zh="2330 · 台積電">2330 · TSMC</option>
+          <option value="2382" data-fixed="8880.62" data-net="15009.50" data-changes="9" data-entries="74" data-added="3" data-removed="0" data-zh="2382 · 廣達">2382 · Quanta</option>
+          <option value="2412" data-fixed="1999.63" data-net="1999.63" data-changes="0" data-entries="79" data-added="0" data-removed="0" data-zh="2412 · 中華電">2412 · Chunghwa Telecom</option>
+          <option value="2454" data-fixed="-11481.77" data-net="8839.10" data-changes="22" data-entries="70" data-added="3" data-removed="0" data-zh="2454 · 聯發科">2454 · MediaTek</option>
+          <option value="2603" data-fixed="12082.46" data-net="6326.78" data-changes="16" data-entries="77" data-added="3" data-removed="0" data-zh="2603 · 長榮">2603 · Evergreen Marine</option>
+          <option value="2881" data-fixed="-2442.42" data-net="43241.68" data-changes="21" data-entries="70" data-added="0" data-removed="0" data-zh="2881 · 富邦金">2881 · Fubon Financial</option>
+        </select>
+      </div>
+      <div id="omission" aria-live="polite" aria-atomic="true">
+        <dl id="omit-results"></dl>
+        <p id="omit-note"></p>
+      </div>
+      <p data-zh="每次都用相同本金、219 個交易日和 74 次掃描。重新選股會改變後續的資金和風控狀態。這是固定樣本的敏感度測試，無法據此判定未來該排除哪一檔。">All runs start with the same cash and use 219 sessions and 74 scans. Changing the shortlist can affect later sizing and risk checks. These historical comparisons cannot tell you which symbol to exclude in the future.</p>
+      <div class="study-links">
+        <a href="case-universe.csv" download data-zh="12 組排除測試 CSV ↓">All 12 reruns CSV ↓</a>
+        <a href="https://github.com/Fu93/nexus-quantos/blob/main/docs/DEMO_DATA.md#what-if-one-symbol-is-left-out" data-zh="核對每次重跑 ↗">Verify the reruns ↗</a>
       </div>
     </details>
     <details id="split-audit"><summary data-zh="ETF 分割與停利方式如何改變結果？">How much do the split and exit price matter?</summary>

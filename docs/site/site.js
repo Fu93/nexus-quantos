@@ -290,6 +290,25 @@
     pressed('views',view,'src');
   }
   for (const b of all('#views button')) b.onclick = () => { view=b.dataset.src; gallery(); };
+  function showOmission() {
+    const pick = el('omit').selectedOptions[0];
+    const { fixed, net, changes, entries, added, removed } = pick.dataset;
+    list(el('omit-results'), [
+      [t('Subtract only · NT$','只扣該檔損益 · 元'), signed(Number(fixed))],
+      [t('Rescan 11 symbols · NT$','其餘 11 檔重跑 · 元'), signed(Number(net))],
+    ]);
+    text('omit-note',t(
+      `Without ${pick.value}, the scanner added ${added} candidates and dropped ${removed} among the other names. It changed the decision reason for ${changes} shared candidates. The rerun opened ${entries} positions.`,
+      `排除 ${pick.value} 後，其他標的新增 ${added} 筆、減少 ${removed} 筆候選。共同候選中有 ${changes} 筆的處理理由改變。重跑共開倉 ${entries} 次。`));
+  }
+  el('omit').onchange = showOmission;
+  el('omit-link').onclick = () => {
+    el('omit').value = '2330';
+    el('universe-audit').open = true;
+    showOmission();
+  };
+  if (location.hash === '#universe-audit') el('universe-audit').open = true;
+
   function render() {
     document.documentElement.lang = zh ? 'zh-Hant' : 'en';
     document.title = t('Nexus QuantOS · Taiwan equity research and paper trading','Nexus QuantOS · 台股研究與模擬交易');
@@ -305,6 +324,7 @@
     el('lang').lang = zh?'en':'zh-Hant';
     el('portfolio').href = asset('portfolio.html') + (embedded ? '#lang=' : '?lang=') + (zh?'zh':'en');
     el('readme').href = 'https://github.com/Fu93/nexus-quantos/' + (zh?'blob/main/README.zh-TW.md':'#quick-start');
+    showOmission();
     text('run-range', `${run.start} — ${run.end}`);
     list(el('counts'),[
       [t('Candidates','候選訊號'),run.candidates],[t('Entries','實際開倉'),run.entries],
@@ -314,8 +334,8 @@
       `On ${decision.signal_date}, Evergreen (2603) closed at ${cash(decision.close)} and generated a medium-term long signal.`,
       `${decision.signal_date}，長榮（2603）收在 ${cash(decision.close)}，出現中期做多訊號。`));
     text('gate-text',t(
-      `The last ${decision.sample_size} medium-term exits had a ${num(decision.win_rate*100,0)}% win rate, but the trade Sharpe was ${num(decision.trade_sharpe)}. A reading below zero pauses new longs for this horizon.`,
-      `中期策略最近 ${decision.sample_size} 筆平倉的勝率為 ${num(decision.win_rate*100,0)}%，交易夏普值為 ${num(decision.trade_sharpe)}。夏普值低於 0，該週期暫停做多。`));
+      `The last ${decision.sample_size} medium-term exits had a ${num(decision.win_rate*100,0)}% win rate and a trade Sharpe of ${num(decision.trade_sharpe)}. Both fell below their thresholds of 35% and zero. Either breach pauses new longs.`,
+      `中期策略最近 ${decision.sample_size} 筆平倉的勝率為 ${num(decision.win_rate*100,0)}%，交易夏普值為 ${num(decision.trade_sharpe)}。勝率低於 35% 或夏普值低於 0 都會暫停做多，當天兩項都觸發了。`));
     text('quote-description',t(
       `On ${run.end}, the previous close was ${cash(paper.reference)}. Evergreen closed at ${cash(paper.close)}. The ordinary-stock price band was ${paper.low}–${paper.high}.`,
       `${run.end} 長榮收在 ${cash(paper.close)}。以前收 ${cash(paper.reference)} 計算，一般股票當日價格範圍為 ${paper.low} 至 ${paper.high} 元。`));

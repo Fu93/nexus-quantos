@@ -8,13 +8,13 @@ from __future__ import annotations
 import argparse
 import base64
 import json
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "docs" / "site"
-TABLES = ("case-decisions.csv", "case-exits.csv", "case-daily.csv", "holdout_daily.csv",
+TABLES = ("case-decisions.csv", "case-exits.csv", "case-daily.csv", "case-universe.csv", "holdout_daily.csv",
           "holdout_fills.csv", "holdout_opening.csv", "holdout_inputs.csv", "holdout_exclusions.csv")
 REPORTS = ("2330_interactive.html", "2603.zh.html", "2603.en.html", "portfolio.html")
 SCREENS = tuple(f"replay_{view}_{lang}.png"

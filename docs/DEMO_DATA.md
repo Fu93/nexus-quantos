@@ -30,6 +30,41 @@ Each run uses a separate process and a fresh workspace. Starting cash, the calen
 
 The last variant discards the 18 observations before resumption. This shortens the indicator history and changes when 0052 first qualifies for screening. We retain that history in the published case. Comparing these results measures sensitivity to inputs. The highest result was not a selection criterion. None of these runs includes cash dividends or establishes future profitability.
 
+## What if one symbol is left out?
+
+TSMC contributed NT$13,778.02. Subtracting that from the NT$1,999.63 net result leaves a **loss of NT$11,778.39** on everyone else's original trades. Removing TSMC before scanning and running the strategy again lost **NT$5,581.46**. Recomputing decisions and sizes changed the answer by NT$6,196.93.
+
+[Explore the 12 exclusions](https://fu93.github.io/nexus-quantos/?lang=en#universe-audit) · [Download the comparison](site/case-universe.csv) · [Inspect the runner](../scripts/audit_demo_universe.py)
+
+| Symbol left out | Remaining original P&L | New positions | Rerun P&L | Shared candidates with a different decision reason |
+|---|---:|---:|---:|---:|
+| 0050 | −10,374.98 | 71 | −3,729.40 | 9 |
+| 2330 | −11,778.39 | 73 | −5,581.46 | 9 |
+| 2412 | +1,999.63 | 79 | +1,999.63 | 0 |
+| 2454 | −11,481.77 | 70 | +8,839.10 | 22 |
+| 2881 | −2,442.42 | 70 | +43,241.68 | 21 |
+
+All amounts are in NT$. The other seven reruns were profitable. Only excluding 0050 or 2330 produced a net loss. For 2454 and 2881, subtraction and a full rerun give opposite signs. The excluded names were examined after observing the original result. The comparison measures sensitivity within this sample. Selecting the best exclusion would require a new, independent evaluation.
+
+### Follow a replacement
+
+The [scanner](../taiwan_strategy/facade.py) keeps up to ten long candidates per date and applies industry limits. On three dates the original ten included 2330. Without it, 2881 appeared on the shortlist. Its May 7 and May 12 signals led to entries on May 8 and May 13. Its June 5 signal met an existing position. Among the original candidates that remained, the May 15 signal for 2881 changed from an entry to a duplicate. On June 29, the breaker prevented the original entry in 0052.
+
+A candidate is identified by symbol and signal date. Added, removed and changed counts compare the other eleven symbols only. A changed reason includes switches between two different rejections. This count does not measure changes in quantities or fill prices.
+
+### Rerun the comparison
+
+From a checkout with the application dependencies installed, use either command. The first compares one exclusion with the baseline. The second runs all exclusions and retains the decisions, exit fills and daily balances for each run in a new directory. Both commands work offline.
+
+```bash
+python -m scripts.audit_demo_universe --omit 2330
+python -m scripts.audit_demo_universe --jobs 2 --output-dir reports/exclusions
+```
+
+Each process starts with the same NT$1 million, historical bars, market references, 74 scan dates and 219 measured sessions. The script fixes the calendar before changing the investable list. Only 2317 has prices on the first two warm-up dates. Dropping those dates would move the first scan from January 23 to January 27. If an exclusion would remove a measured trading date, the comparison stops.
+
+The runner compares the three baseline ledgers byte for byte with the published CSVs, reconciles each rerun and checks the selected rows against the public table. Preserve leading zeroes by importing symbol columns as text. The `ALL` directory is the baseline. Each other directory is named for the excluded symbol.
+
 ## What the modeled prices mean
 
 The public files contain all [329 decisions](site/case-decisions.csv), [132 exits](site/case-exits.csv) and [219 daily balances](site/case-daily.csv). Import `stock_id` as text. Join decisions and exits by `stock_id` and `signal_date`. Blank scan fields indicate a day without a scheduled scan. The first daily return is blank because there is no prior close in this run.
