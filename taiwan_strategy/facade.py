@@ -903,19 +903,15 @@ def run_portfolio_backtest(
         )
 
 
-    if signals_df is None or price_data is None:
+    if (signals_df is None) != (price_data is None):
+        raise ValueError("Supply signals_df and price_data together, or omit both to run the dated scanner")
+    if signals_df is None:
         from .backtest.bridge import generate_backtest_signals
         signals_df, price_data = generate_backtest_signals(
             start_date=config.start_date,
             end_date=config.end_date,
             universe=config.universe,
-            # 2026-09-30: 明確表達「因子側 PIT 過濾尚未實作」的知情同意。
-            #   舊碼傳 True 讓人以為已套用 PIT, 實則該參數從未生效。
-            #   殘餘偏差 (存續者偏差、因子公告日未過濾) 的揭露點是
-            #   taiwan_strategy/backtest/engine.py::compute_backtest_metrics
-            #   回傳的 statistical_gate 欄位 —— 它實際呼叫
-            #   core/backtest_score_validator.evaluate_institutional_backtest_gate,
-            #   並在 caveats 明確聲明未評估 WFE、未施加多重試驗懲罰。
+            offline=True,
             pit_filter=True,
         )
 

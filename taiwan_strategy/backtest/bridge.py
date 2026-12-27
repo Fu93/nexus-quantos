@@ -320,10 +320,52 @@ def _consistent_proposals(rows, prices):
     return pd.DataFrame.from_records(result, columns=_SCAN_FIELDS)
 
 
+def _market_session(info, day):
+    """Retain the observed index or ETF close even during indicator warm-up."""
+    unknown = {"regime": None, "symbol": None, "close": None}
+    if isinstance(info, tuple) and len(info) == 2:
+        regime, source = info
+    elif isinstance(info, dict):
+        regime, source = info.get("regime"), info
+    else:
+        return unknown
+    if not isinstance(source, dict) or not isinstance(regime, str) or regime not in MARKET_REGIMES:
+        return unknown
+    # Some programmatic callers pass an explicit state without market prices.
+    # Such a state can never supply a cash day on its own.
+    if not source or set(source) == {"regime"}:
+        return {**unknown, "regime": regime}
+    symbol = source.get("source_symbol")
+    date_key = source.get("source_date")
+    close = _as_positive_float(source.get("current_close"))
+    if (not isinstance(symbol, str) or symbol not in ("TAIEX", "0050")
+            or not isinstance(date_key, str) or date_key != day or close is None):
+        return unknown
+    rows = source.get("source_rows")
+    if type(rows) is not int or rows < 60:
+        regime = None
+    return {"regime": regime, "symbol": symbol, "close": close}
+
+
+def _add_market_clocks(prices, sessions):
+    """A close alone supplies a session, never an executable OHLCV quote."""
+    for symbol in ("TAIEX", "0050"):
+        clock = {day: s["close"] for day, s in sessions.items() if s["symbol"] == symbol}
+        if not clock:
+            continue
+        if symbol in prices:
+            actual = dict(zip(prices[symbol].date, prices[symbol].close))
+            if any(_as_positive_float(actual.get(day)) != close for day, close in clock.items()):
+                raise ValueError(f"Market reference changed during replay for {symbol}")
+        else:
+            frame = pd.DataFrame({"date": list(clock), "close": list(clock.values())})
+            prices[symbol] = frame.reindex(columns=["date", "open", "high", "low", "close", "volume"])
+
+
 def generate_backtest_signals(
     start_date: str,
     end_date: str,
-    universe: Optional[List[str]] = None,
+    universe: Optional[List[str] | str] = None,
     offline: bool = True,
     pit_filter: Optional[bool] = None,
     **kwargs
@@ -349,81 +391,44 @@ def generate_backtest_signals(
     from taiwan_strategy.facade import _ordered_stock_ids, generate_signals, get_market_regime_info
     from core.trading_calendar import get_trading_days
 
-    # universe 若為字串（如 config.universe="twse_liquid_200"），
-    # 需解析為實際股票代碼清單。否則 scan_market 會對字串逐字元迭代，
-    # 導致 0 訊號。
-    if isinstance(universe, str):
-        # 2026-09-30 修復(存續者偏差): 不再在日期迴圈「之前」用今日資料算一次股票池。
-        #   舊碼在此處算一次, 結果整段回測共用同一份清單 —— 用 2026-10 的流動性
-        #   與股價去篩選 2024 年的標的。改為逐日重建: 留 _universe_spec,
-        #   在迴圈內依當日日期重算。
-        from core.paths import PRICE_CACHE_DIR
-        _universe_spec = {
-            "mode": "liquid",
-            # 2026-10-10 修復: 原碼引用未定義的模組層常數 PRICE_CACHE_DIR ->
-            #   這個字串 universe 分支一執行就 NameError。改由本函式已算出的
-            #   project_root 推導（與 fetch_price_data 同一慣例）。
-            "price_cache_dir": str(PRICE_CACHE_DIR),
-            "min_avg_volume": 500_000,
-        }
-        logger.info(
-            "[backtest] universe 為字串 → 改為逐日重建股票池 "
-            "(消除『今日流動性凍結給全部歷史』的存續者偏差)")
-    else:
-        _universe_spec = None
-        if universe is not None:
-            universe = _ordered_stock_ids(universe)
-
+    # A single code stays a one-symbol universe, including leading zeros.
+    # Only the named preset rebuilds the liquid universe for each historical day.
+    import re
+    liquid = isinstance(universe, str) and universe == "twse_liquid_200"
+    if not liquid and universe is not None:
+        if isinstance(universe, str) and not re.fullmatch(r"[0-9][0-9A-Z]{3,7}", universe.strip()):
+            raise ValueError("Unknown universe preset or security code")
+        universe = _ordered_stock_ids(universe)
     # 取得回測區間內的所有交易日
     trade_days = get_trading_days(start_date, end_date)
     if not trade_days:
         logger.warning(f"[backtest] 區間 {start_date} ~ {end_date} 內無交易日")
         return pd.DataFrame(columns=_SCAN_FIELDS), {}
 
-    logger.info(f"[backtest] 開始歷史模擬回測訊號產生 (共 {len(trade_days)} 個交易日)...")
-    logger.info(f"[backtest] 警告：為確保 100% 路徑一致性，這將執行完整的實盤掃描，可能需要較長時間。")
-
+    logger.info("[backtest] 開始逐日回放，共 %d 個交易日", len(trade_days))
     all_signals = []
-    
-    # 用於儲存歷史曾經出現過買賣訊號的股票代號，以便最後抓取 price_data 供引擎使用
+    sessions = {}
     traded_stocks = set()
 
     for i, d in enumerate(trade_days):
-        d_str = d.strftime("%Y-%m-%d")
-        
-        # 1. 取得當天的大盤多空狀態
-        regime_info = get_market_regime_info(as_of_date=d_str, offline=offline)
-        if isinstance(regime_info, tuple):
-            regime = regime_info[0]
-        elif isinstance(regime_info, dict):
-            regime = regime_info.get("regime", "bull")
-        else:
-            regime = "bull"
-
+        d_str = d.isoformat()
+        raw = get_market_regime_info(as_of_date=d_str, offline=offline)
+        sessions[d_str] = _market_session(raw, d_str)
+        regime = sessions[d_str]["regime"]
         if i % 20 == 0:
             logger.info(f"[backtest] 進度: {i+1}/{len(trade_days)} 掃描決策日 {d_str} (Regime: {regime})")
 
-        # 若系統判定空頭強制避險且未關閉風控，當日不產生多頭新訊號
-        if regime == "bear":
-            # 實盤中若為 bear 預設全現金避險，這裡遵守同樣路徑
+        if regime is None or regime == "bear":
             continue
 
-        # 2. 決定當日股票池
-        #    2026-09-30 修復(存續者偏差): 若 universe 是字串規格, 逐日重建。
-        #    每日重建的成本是讀取 CSV, 但這是正確性必要支出 ——
-        #    共用一份「今日流動性」清單等於用未來資訊篩選過去樣本。
-        if _universe_spec is not None:
+        if liquid:
             from core.data_loader import get_twse_stock_list
             from taiwan_strategy.universe.filters import get_liquid_universe
-            _name_map, _ = get_twse_stock_list(offline=offline)
+            names, _ = get_twse_stock_list(offline=offline)
             day_universe = get_liquid_universe(
-                all_stock_ids=list(_name_map.keys()),
-                price_cache_dir=_universe_spec["price_cache_dir"],
-                min_avg_volume=_universe_spec["min_avg_volume"],
-                as_of_date=d_str,
+                all_stock_ids=list(names), min_avg_volume=500_000, as_of_date=d_str,
             )
             if not day_universe:
-                logger.info(f"[backtest] {d_str} 股票池為空 (該日尚無流動標的), 跳過")
                 continue
         else:
             day_universe = universe
@@ -447,4 +452,9 @@ def generate_backtest_signals(
 
     prices = fetch_price_data(sorted(traded_stocks), offline=offline) if traded_stocks else {}
     prices = _price_window(prices, start_date, end_date)
-    return _consistent_proposals(all_signals, prices), prices
+    proposals = _consistent_proposals(all_signals, prices)
+    _add_market_clocks(prices, sessions)
+    # Presence of this timeline distinguishes scanner coverage from arbitrary
+    # rule studies whose complete calendar is supplied by the caller.
+    proposals.attrs["market_sessions"] = sessions
+    return proposals, prices

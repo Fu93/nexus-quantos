@@ -9,12 +9,9 @@ v5.0 核心：將回測從"單筆訊號加總"升級為"組合層級回測"。
     - signal.py 的 look-ahead tripwire（偵測 max_date > as_of_date 直接拋錯）
     - facade.py 以 searchsorted 截斷價格資料至 as_of_date
     - 進場取 date > signal_date 的第一根 open（T1_open，預設）
-- 因子側 PIT：**尚未實作**（2026-09-30 修正此文件）
-    舊版此處宣稱「PIT 過濾由 bridge.py:generate_backtest_signals(pit_filter=True)
-    處理（價格截斷、因子公告日檢查、進場價修正）」，但實測該參數宣告後
-    從未被函式體讀取；唯一具備因子 PIT 能力的 prepare_factor_timelines
-    從未被任何呼叫端引用。故回測的籌碼/財報/月營收並未做公告日過濾。
-    殘餘偏差由 core/backtest_score_validator.py 在輸出中揭露。
+- 因子側 PIT：歷史掃描由 facade.scan_market 根據 pit_filter 啟用財報和營收
+    的法定公告時點過濾。直接傳入訊號的研究須自行核對當時可用的資料版本。
+    歷史回測也受限於輸入股票池是否保留已下市標的。
 - 真實成本（手續費、證交稅、滑價）
 - T+1 open 進場
 - 組合層級權益曲線（cash + positions + market_value）
@@ -146,7 +143,7 @@ class BacktestConfig:
     max_position_pct: float = MAX_POSITION_PCT
     risk_per_trade: float = RISK_PER_TRADE
     industry_limit: float = INDUSTRY_LIMIT
-    universe: str = "twse_liquid_200"
+    universe: str | List[str] = "twse_liquid_200"
     skip_suspended: bool = True
     override_stop_mult: Optional[float] = None
     override_max_hold: Optional[int] = None
@@ -814,6 +811,36 @@ def _invalid_entry(info: dict) -> Optional[str]:
     return None
 
 
+def _session_metrics(equity, timeline):
+    """Report gaps in the scanner calendar without bridging missing daily returns."""
+    if timeline is None:
+        return compute_backtest_metrics(equity)
+    days = list(timeline)
+    observed = set(equity.get("date", ()))
+    missing = [d for d in days if d not in observed]
+    unknown = [d for d in days if timeline[d]["regime"] is None]
+    if observed:
+        equity["market_regime"] = equity.date.map(lambda d: timeline[d]["regime"])
+        equity["market_symbol"] = equity.date.map(lambda d: timeline[d]["symbol"])
+        equity["market_close"] = equity.date.map(lambda d: timeline[d]["close"])
+        after_gap = {d for i, d in enumerate(days) if i and days[i-1] not in observed}
+        if after_gap:
+            equity.loc[equity.date.isin(after_gap), "daily_return"] = np.nan
+    status = "COMPLETE" if observed and not (missing or unknown) else (
+        "INCOMPLETE" if observed else "DATA_UNAVAILABLE"
+    )
+    metrics = compute_backtest_metrics(equity) if status == "COMPLETE" else {
+        "statistical_gate": {"gate_passed": False, "institutional_grade": False,
+                             "wfe_evaluated": False, "dsr_evaluated": False,
+                             "verdict": "GATE_INCOMPLETE_SESSIONS"},
+    }
+    metrics["session_coverage"] = {
+        "status": status, "expected": len(days), "observed": len(observed),
+        "missing_dates": missing, "unknown_regime_dates": unknown,
+    }
+    return metrics
+
+
 def run_backtest(
     config: BacktestConfig,
     signals_df: pd.DataFrame,
@@ -863,9 +890,15 @@ def run_backtest(
         for signal in _ordered_signals(signals_df).to_dict("records"):
             by_day[signal["signal_date"]].append(signal)
 
-    all_dates = [day for day in book.calendar
-                 if (not config.start_date or day >= config.start_date)
-                 and (not config.end_date or day <= config.end_date)]
+    def in_window(day):
+        return (not config.start_date or day >= config.start_date) and (not config.end_date or day <= config.end_date)
+
+    timeline = signals_df.attrs.get("market_sessions")
+    if timeline is not None:
+        timeline = {day: info for day, info in sorted(timeline.items()) if in_window(day)}
+        if regime_at_date is None:
+            regime_at_date = {day: info["regime"] for day, info in timeline.items()}
+    all_dates = [day for day in book.calendar if in_window(day) and (timeline is None or day in timeline)]
     for current_date in all_dates:
         daily_signals = by_day.get(current_date, ())
         # 1. 處理前一日掛單的 T+1 進場（僅使用截至 current_date 的報價，避免前視偏差）
@@ -1240,7 +1273,7 @@ def run_backtest(
 
     # 6. 計算指標
     equity_df = pd.DataFrame(portfolio.equity_curve)
-    base_metrics = compute_backtest_metrics(equity_df)
+    base_metrics = _session_metrics(equity_df, timeline)
     trade_metrics = _compute_trade_metrics(trades, portfolio.positions)
     base_metrics.update(trade_metrics)
     base_metrics["settled"] = not unsettled
@@ -1525,6 +1558,18 @@ def _execute_entry(
                 shares -= 1000
         if shares <= 0:
             _record_rejection(entry_info, "insufficient_cash")
+            return
+
+    if entry_info["regime"] == "caution":
+        # Halving each proposed quantity does not enforce the 50% gross
+        # exposure rule across multiple names. Count shorts at absolute value
+        # and use the exact fill and opening charges that the ledger will post.
+        value = _cash_amount(shares * entry_price)
+        costs = (_cash_amount(value, portfolio.config.buy_fee) if direction == 1
+                 else _cash_amount(value, portfolio.config.sell_fee, tax))
+        exposure = _cash_amount(sum(abs(p.current_value) for p in portfolio.positions) + value)
+        if 2 * exposure > _cash_amount(portfolio.total_equity - costs):
+            _record_rejection(entry_info, "regime_exposure_cap")
             return
 
     # 停利目標解耦 (Decouple TP from stop_mult to keep profit targets realistic)
