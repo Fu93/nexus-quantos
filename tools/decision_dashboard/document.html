@@ -23,14 +23,17 @@
 <a class="skip" href="#review" data-en="Skip to selected stock">前往個股研究</a>
 <header>
   <div class="wrap bar">
-    <div class="brand">
+    <a class="brand" id="home">
       <svg aria-hidden="true" viewBox="0 0 40 40"><rect width="40" height="40" rx="10" fill="#142127"/>
         <path d="M8 28h24M8 23l8-8 5 4 10-10" fill="none" stroke="#ffbd54" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/></svg>
-      <strong>Nexus QuantOS</strong>
-    </div>
+      <strong><span>Nexus </span>QuantOS</strong>
+    </a>
     <span class="header-name" data-en="Market close">收盤研究</span>
-    <a id="workspace" hidden data-en="Terminal">研究終端</a>
     <div class="actions">
+      <a id="workspace" hidden data-title="開啟研究終端" data-tip="Open in terminal">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
+        <span data-en="Terminal">研究終端</span>
+      </a>
       <button type="button" id="theme" class="icon" data-title="夜間模式" data-tip="Dark theme">
         <svg aria-hidden="true"><use href="#moon"/></svg>
       </button>
@@ -49,6 +52,7 @@
       <svg aria-hidden="true"><use href="#search"/></svg><span id="findTitle"></span><kbd id="combo">Ctrl K</kbd>
     </button>
   </div>
+  <p id="missing" role="status" hidden></p>
   <nav id="tape" aria-label="研究清單"></nav>
   <section id="review" aria-labelledby="heading" tabindex="-1">
     <div class="quote">

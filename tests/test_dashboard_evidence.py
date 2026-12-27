@@ -189,6 +189,8 @@ def test_offline_export_typing_enter_switches_once_and_preserves_veto(desk, chro
         page.set_content(source.derived(DASHBOARD).decode())
         assert page.locator("#plot canvas").count() > 0
         assert page.locator("#statusCode").inner_text() == "PAPER"
+        assert page.locator("#workspace").is_hidden()
+        assert page.locator("#home").get_attribute("href") is None
         page.keyboard.press("Control+k")
         page.locator("#searchBox").fill("2603")
         page.locator("#searchBox").press("Enter")

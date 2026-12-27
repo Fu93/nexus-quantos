@@ -378,6 +378,7 @@ def _public(item):
         "code": item["code"], "name": str(item.get("name") or ""), "board": item["board"],
         "date": item["data_date"], "close": item["close"],
         "plan": item["review_plan"], "chart": item["chart_data"],
+        "demo": item.get("engine_source") == "historical_demo",
         "risk": _fields(item["risk_data"], ("beta_raw", "observations", "r_squared")),
         "research": _evidence(item),
         "images": {"light": item["chart_png_b64"], "dark": item["chart_png_b64_dark"]},
@@ -399,6 +400,42 @@ def generate_html(cards_data):
         "payload": safe,
     }
     return re.sub(r"@@([a-z]+)@@", lambda m: components[m[1]], template)
+
+
+def historical_review(session):
+    """Read only the demo's own archive. Never publish over a real or simulated scan."""
+    from core.card_publication import scan_record
+    from core.decision_policy import withhold_scan_entry
+    from core.paths import FROZEN_DEMO
+    from core.tick_mesh import tw_tick_flags
+    from core.unified_engine import UnifiedAssetEngine
+
+    if not FROZEN_DEMO:
+        raise ValueError("NOT_FROZEN_DEMO")
+    directory = RUNTIME_ROOT / "data"
+    marker = json.loads((directory / "DEMO_SNAPSHOT.json").read_bytes())
+    if (not isinstance(marker, dict) or marker.get("mode") != "FROZEN_HISTORICAL_DEMO_SNAPSHOT"
+            or marker.get("source") != "examples/demo_snapshot/" or marker.get("bars_only") is not False):
+        raise ValueError("INVALID_DEMO_MARKER")
+    market_day = DataProvider.get_latest_market_date()
+    rows = []
+    for source in sorted((directory / "tw_cache").glob("*.json")):
+        match = re.fullmatch(r"([0-9]{4})_(TWO?)\.json", source.name)
+        if not match or source.is_symlink() or tw_tick_flags(match[1])["is_etf"]:
+            continue
+        subject = match[1] + "." + match[2]
+        history = DataProvider.get_kline(subject, days=260)
+        if not history or history.latest_date != market_day:
+            continue
+        card = UnifiedAssetEngine(subject).analyze()
+        if not card or card.raw_data.get("data_date") != market_day:
+            raise ValueError("INCOMPLETE_DEMO_REVIEW")
+        withhold_scan_entry(card, "唯讀歷史示範")
+        rows.append(scan_record(card, session, engine_source="historical_demo"))
+    enhanced = enrich_cards_with_kline(rows)
+    if len(enhanced) != len(rows) or not enhanced or any(r["review_plan"]["allowed"] for r in enhanced):
+        raise ValueError("INCOMPLETE_DEMO_REVIEW")
+    return generate_html(enhanced)
 
 
 def build_snapshot(snapshot: CardSnapshot, *, embed_b64=False) -> bool:

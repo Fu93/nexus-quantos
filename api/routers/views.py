@@ -4,7 +4,10 @@ api/routers/views.py
 HTML dashboards, frontend workspaces, and static built asset handlers.
 Zero-emoji compliant.
 """
+from functools import lru_cache
+import logging
 from pathlib import Path, PurePosixPath
+from threading import Lock
 from fastapi import APIRouter
 from fastapi.responses import HTMLResponse, Response
 
@@ -75,13 +78,33 @@ def serve_asset(file_path: str):
     return Response(content=content, media_type=media_type)
 
 
+_review_lock = Lock()
+
+
+@lru_cache(maxsize=1)
+def _demo_review(session):
+    from tools.build_decision_dashboard import historical_review
+
+    return historical_review(session)
+
+
 @router.get("/decision")
 def serve_decision_dashboard(lang: str = "zh-TW"):
     """Use an HTML report only when it corresponds to the current scan."""
-    from core.card_publication import CardSnapshot, DASHBOARD, scan_summary
+    from core.card_publication import CardSnapshot, DASHBOARD, SOURCE, scan_summary
+    from core.paths import FROZEN_DEMO
 
     headers = {"Cache-Control": "no-store"}
     lang = "en" if lang == "en" else "zh-TW"
+    if FROZEN_DEMO and not (reports_dir / SOURCE).exists():
+        from core.decision_policy import last_closed_session
+        try:
+            with _review_lock:
+                review = _demo_review(last_closed_session())
+            return HTMLResponse(review, headers=headers)
+        except (ValueError, OSError, RuntimeError, TypeError, LookupError) as exc:
+            logging.getLogger(__name__).warning("DEMO_REVIEW_UNAVAILABLE %s", type(exc).__name__)
+            return HTMLResponse(scan_summary([], lang=lang, missing=True), headers=headers)
     try:
         snapshot = CardSnapshot.read(reports_dir)
         cards = snapshot.cards

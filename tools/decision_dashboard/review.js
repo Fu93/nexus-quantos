@@ -12,7 +12,9 @@
     } catch { return null; }
   };
   let en = (query.get("lang") || doc.dataset.language || stored("lang")) === "en";
-  let selected = rows.find(r => r.code === (location.hash.slice(1) || query.get("symbol") || doc.dataset.selected)) || rows[0];
+  const requested = (/^#\d{4}$/.test(location.hash) && location.hash.slice(1)) || query.get("symbol") || doc.dataset.selected;
+  let selected = rows.find(r => r.code === requested) || rows[0];
+  let missing = Boolean(requested && selected.code !== requested);
   const t = (zh, english) => en ? english : zh;
   const announce = line => {get("announce").textContent = line;};
   const el = (tag, content, className) => {
@@ -46,6 +48,7 @@
   const panels = [...document.querySelectorAll('[role="tab"]')];
 
   const denial = {
+    "唯讀歷史示範": "Read-only historical demo",
     "籌碼樣本不完整": "Incomplete ownership or flow data",
     "缺少完整的流動性估計": "Incomplete liquidity estimates",
     "法規狀態不可用": "Trading restrictions could not be verified",
@@ -91,7 +94,7 @@
     get("searchBox").placeholder = t("搜尋股票代號或名稱", "Search by symbol or name");
     get("searchBox").setAttribute("aria-label", get("searchBox").placeholder);
     get("findTitle").textContent = t(`清單（${rows.length}）`, `List (${rows.length})`);
-    get("combo").textContent = /Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
+    get("combo").textContent = /Mac/.test(navigator.platform) ? "Cmd K" : "Ctrl K";
     get("tape").setAttribute("aria-label", t("切換研究標的", "Select a stock"));
     get("details").setAttribute("aria-label", t("研究依據", "Research evidence"));
     theme(doc.dataset.theme === "ink");
@@ -146,6 +149,7 @@
       get("tape").append(node);
     }
     get("prev").parentElement.hidden = rows.length < 2;
+    highlight();
   }
 
   function search() {
@@ -168,8 +172,12 @@
 
   function quote(r) {
     const past = r.date !== r.plan.as_of;
-    get("history").textContent = past ? t("歷史重播", "Replay") : t("收盤快照", "Snapshot");
+    get("history").textContent = r.demo ? t("歷史示範", "Demo") : past ? t("歷史重播", "Replay") : t("收盤快照", "Snapshot");
     get("asof").textContent = past ? t(`製表時最近收盤 ${r.plan.as_of}`, `Last close at publication ${r.plan.as_of}`) : "";
+    if (r.demo) {
+      get("asof").textContent = t(`示範資料中有 ${rows.length} 檔普通股具備同日收盤價`,
+        `${rows.length} ordinary shares with a matching close in the archive`);
+    }
     get("day").textContent = r.date;
     get("day").dateTime = r.date;
     get("ticker").textContent = r.code;
@@ -186,7 +194,15 @@
       [t("5 日漲跌", "5D change"), nice(movePct(r, 5))],
     ]);
     get("workspace").hidden = !liveRoute;
-    if (liveRoute) get("workspace").href = "/terminal?symbol=" + r.code + "&lang=" + t("zh-TW", "en");
+    if (liveRoute) {
+      get("home").href = "/?lang=" + t("zh-TW", "en");
+      get("workspace").href = "/terminal?symbol=" + r.code + "&lang=" + t("zh-TW", "en");
+    }
+    get("missing").hidden = !missing;
+    get("missing").textContent = missing ? t(
+      `指定的股票不在本次清單中。目前顯示 ${r.code}，可從清單切換。`,
+      `The requested stock is missing from this report. Showing ${r.code}. Choose another stock from the list.`
+    ) : "";
     document.title = `${r.code} ${r.name} · ${r.date} · Nexus QuantOS`;
   }
 
@@ -202,6 +218,8 @@
     get("reasonTitle").textContent = state;
     get("explain").textContent = p.allowed
       ? t("當日通過模擬條件，以下為原始計畫上限。未假設帳戶本金或成交。", "Paper conditions passed at this close. No account balance or fill is assumed.")
+      : r.demo
+      ? t("示範只檢視歷史收盤和當日可用的研究資料，未產生模擬交易。", "This demo reviews historical closes and dated research. It creates no paper trades.")
       : r.date !== p.as_of
       ? t("這筆行情早於製表時的最近收盤日。保留當日研究結果，不產生新增部位。", "This report uses an earlier close. The research remains available, with no new allocation.")
       : t("當日未通過全部風控條件。這份研究不列出交易價位。", "Entry checks did not all pass at this close. Trade levels are withheld.");
@@ -224,7 +242,7 @@
     } else {
       const issues = el("ul");
       for (const reason of p.reasons) {
-        if (r.date !== p.as_of && reason.includes("最近收盤日")) continue;
+        if ((r.date !== p.as_of && reason.includes("最近收盤日")) || (r.demo && reason === "唯讀歷史示範")) continue;
         const translation = Object.hasOwn(denial, reason) ? denial[reason] : reason;
         issues.append(el("li", t(reason, translation)));
       }
@@ -450,20 +468,32 @@
   function select(r, keepFocus = false) {
     if (!r) return;
     selected = r;
-    try { history.replaceState(null, "", "#" + r.code); } catch { /* opaque local file */ }
-    for (const btn of get("tape").children) {
-      const active = r.code === btn.dataset.code;
-      btn.setAttribute("aria-current", String(active));
-      if (active && keepFocus && get("tape").clientWidth) {
-        const rect = btn.getBoundingClientRect();
-        const bounds = get("tape").getBoundingClientRect();
-        if (rect.left < bounds.left || rect.right > bounds.right) {
-          get("tape").scrollLeft += (rect.left + rect.right - bounds.left - bounds.right) / 2;
-        }
-        btn.focus({preventScroll: true});
-      }
-    }
+    missing = false;
+    try {
+      const url = new URL(location.href);
+      url.hash = r.code;
+      if (url.searchParams.has("symbol")) url.searchParams.set("symbol", r.code);
+      history.replaceState(null, "", url.toString());
+    } catch { /* opaque local file */ }
+    highlight(keepFocus);
     render();
+  }
+
+  function highlight(keepFocus = false) {
+    const tape = get("tape");
+    let active;
+    for (const btn of tape.children) {
+      const current = selected.code === btn.dataset.code;
+      btn.setAttribute("aria-current", String(current));
+      if (current) active = btn;
+    }
+    if (!active || !tape.clientWidth) return;
+    const rect = active.getBoundingClientRect();
+    const bounds = tape.getBoundingClientRect();
+    if (rect.left < bounds.left || rect.right > bounds.right) {
+      tape.scrollLeft += (rect.left + rect.right - bounds.left - bounds.right) / 2;
+    }
+    if (keepFocus) active.focus({preventScroll: true});
   }
 
   function step(offset, keyboard = false) {
@@ -591,6 +621,10 @@
   window.addEventListener("hashchange", () => {
     const r = rows.find(r => r.code === location.hash.slice(1));
     if (r) select(r);
+    else if (/^#\d{4}$/.test(location.hash)) {
+      missing = true;
+      quote(selected);
+    }
   });
   document.addEventListener("keydown", e => {
     if (e.isComposing || document.querySelector("dialog[open]") || get("graph").classList.contains("large")) return;

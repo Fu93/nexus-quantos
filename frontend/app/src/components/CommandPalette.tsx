@@ -162,6 +162,14 @@ export default function CommandPalette() {
         run: () => { void refresh(); },
       },
       {
+        id: 'act-decision',
+        group: 'action',
+        label: t('開啟收盤研究報告', 'Open closing report'),
+        hint: '/decision',
+        keywords: 'decision report review dashboard snapshot 收盤 決策 圖表 研究 報告',
+        run: () => { window.open(`/decision?lang=${isEn ? 'en' : 'zh-TW'}`, '_blank', 'noopener,noreferrer'); },
+      },
+      {
         id: 'act-terminal',
         group: 'action',
         label: t('開啟四象限彭博工作台', 'Launch 4-Tile Institutional Terminal'),

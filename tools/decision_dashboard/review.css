@@ -61,7 +61,7 @@ a:focus-visible, button:focus-visible, [tabindex]:focus-visible, input:focus-vis
   outline: 3px solid var(--focus); outline-offset: 2px;
 }
 svg.defs { display: none }
-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+button svg, #workspace svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
 button.icon { padding: 0; width: 38px; height: 38px; flex: none }
 svg.reverse { transform: rotate(180deg) }
 .sr, .skip:not(:focus) {
@@ -76,10 +76,11 @@ svg.reverse { transform: rotate(180deg) }
 }
 header { background: var(--paper); border-bottom: 1px solid var(--rule) }
 .bar { gap: 20px; min-height: 70px; padding-block: 12px }
-.brand { gap: 10px; font-size: 1.24rem; letter-spacing: -.035em; white-space: nowrap }
+.brand { color: var(--ink); text-decoration: none; gap: 10px; font-size: 1.24rem; letter-spacing: -.035em; white-space: nowrap }
 .brand svg { width: 35px; height: 35px; flex: none }
 .header-name { color: var(--muted); border-left: 1px solid var(--rule); padding-left: 20px }
-#workspace { text-decoration: none; font-size: .9rem }
+#workspace { text-decoration: none; font-size: .9rem; display: flex; align-items: center; gap: 6px; min-height: 38px; padding-inline: 10px }
+#missing { color: var(--signal); background: var(--tag); padding: .65rem; margin: .5rem 0; border-radius: 6px; font-size: .88rem }
 #workspace:hover { text-decoration: underline }
 .actions { margin-left: auto; gap: 7px }
 #lang { font-family: inherit; min-width: 42px; padding: 8px 4px }
@@ -300,7 +301,9 @@ body:has(dialog[open]) { overflow: hidden }
   .wrap { width: calc(100% - 32px) }
   .brand { font-size: 1.05rem; gap: 7px }
   .brand svg { width: 30px; height: 30px }
-  #workspace { display: none }
+  #workspace span { display: none }
+  #workspace { padding-inline: 0; width: 38px; justify-content: center }
+  .bar { gap: 6px; flex-wrap: wrap }
   button.icon, #save { padding: 0; width: 38px; height: 38px }
   #save span { display: none }
   .stamp { gap: 6px; font-size: .8rem }
@@ -350,6 +353,7 @@ body:has(dialog[open]) { overflow: hidden }
 @media (max-width: 375px) {
   .wrap { width: calc(100% - 24px) }
   .brand { font-size: .99rem }
+  .bar:has(#workspace:not([hidden])) .brand strong span { display: none }
   .bar { gap: 4px }
   .actions { gap: 1px }
   .stamp, #day, #picker { font-size: .74rem }
