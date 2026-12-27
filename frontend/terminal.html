@@ -13,6 +13,8 @@
   <script src="/static/terminal_receipts.js"></script>
   <link rel="stylesheet" href="/static/terminal_options.css">
   <script src="/static/terminal_options.js"></script>
+  <link rel="stylesheet" href="/static/terminal_attribution.css">
+  <script src="/static/terminal_attribution.js"></script>
   <script src="/static/terminal_fdc3.js"></script>
   <script>
     (function initQuantosApiAuth() {
@@ -3506,81 +3508,9 @@
           </div>
         </div>
 
-        <!-- Portfolio Risk & Brinson Attribution View -->
+        <!-- Reconciled historical P&L or a local prediction ledger -->
         <div id="panelAttrView" style="display:none;">
-          <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin-bottom:8px;">
-            <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
-              <div style="color:var(--text-muted); font-size:10px;">總累積報酬</div>
-              <div id="attrCumRet" style="font-size:13px; font-weight:700; color:var(--tw-bull-red);">--%</div>
-            </div>
-            <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
-              <div id="attrWinRateLabel" style="color:var(--text-muted); font-size:10px;">觀察勝率 (--勝/--負)</div>
-              <div id="attrWinRate" style="font-size:13px; font-weight:700; color:var(--cyan-terminal);">--%</div>
-            </div>
-            <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
-              <div style="color:var(--text-muted); font-size:10px;">獲利因子 (Profit Factor)</div>
-              <div id="attrProfitFactor" style="font-size:13px; font-weight:700; color:var(--amber-terminal);">--</div>
-            </div>
-            <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
-              <div style="color:var(--text-muted); font-size:10px;">MFE/MAE 執行損益比</div>
-              <div id="attrPayoffRatio" style="font-size:13px; font-weight:700; color:#fff;">--x</div>
-            </div>
-          </div>
-
-          <!-- Brinson Tri-Factor Decomposition -->
-          <div style="background:#162032; padding:8px; border-radius:2px; margin-bottom:8px; font-size:11px;">
-            <div style="font-weight:700; color:var(--cyan-terminal); margin-bottom:6px; display:flex; justify-content:space-between;">
-              <span>Brinson-Fachler 多因子超額收益三元分解 (0050 同期基準)</span>
-              <span id="attrSampleTrades" style="color:var(--text-muted);">-- 筆已結算樣本</span>
-            </div>
-            <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px;">
-              <div style="background:#111726; padding:6px; border-radius:2px;">
-                <div style="color:var(--text-muted); font-size:10px;">大盤基準 (Market Beta)</div>
-                <div id="attrBetaContr" style="font-weight:700; color:var(--tw-bear-green);">--%</div>
-              </div>
-              <div style="background:#111726; padding:6px; border-radius:2px;">
-                <div style="color:var(--text-muted); font-size:10px;">產業輪動 (Sector Allocation)</div>
-                <div id="attrSectorContr" style="font-weight:700; color:var(--tw-bear-green);">--%</div>
-              </div>
-              <div style="background:#111726; padding:6px; border-radius:2px;">
-                <div style="color:var(--text-muted); font-size:10px;">純選股 Alpha (Selection)</div>
-                <div id="attrSelectionAlpha" style="font-weight:700; color:var(--tw-bull-red); font-size:12px;">--%</div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Risk VaR & Friction Banner -->
-          <div style="display:flex; justify-content:space-between; align-items:center; background:#111726; border:1px solid #1e293b; padding:6px 10px; border-radius:2px; margin-bottom:8px; font-size:11px;">
-            <div>
-              <span style="color:var(--text-muted);">1-Day 95% VaR:</span> <b id="attrVar95" style="color:var(--amber-terminal);">--%</b> |
-              <span style="color:var(--text-muted);">95% CVaR:</span> <b id="attrCvar95" style="color:var(--tw-bear-green);">--%</b> |
-              <span style="color:var(--text-muted);">最大回撤 (MDD):</span> <b id="attrMaxDd" style="color:#fff;">--%</b>
-            </div>
-            <div>
-              <span class="tag-foreign">[台股摩擦: 證交稅 0.3% + 手續費 2.8折]</span>
-            </div>
-          </div>
-
-          <!-- Sector Breakdown Table -->
-          <div style="max-height:160px; overflow-y:auto;">
-            <table class="quant-table">
-              <thead>
-                <tr>
-                  <th>產業名稱</th>
-                  <th>筆數</th>
-                  <th>策略權重</th>
-                  <th>官方大盤</th>
-                  <th>勝率 (%)</th>
-                  <th>平均報酬</th>
-                  <th>配置效應</th>
-                  <th>選股 Alpha</th>
-                </tr>
-              </thead>
-              <tbody id="attrSectorTableBody">
-                <tr><td colspan="8" style="text-align:center;color:var(--text-muted);">載入 Brinson 歸因矩陣數據中...</td></tr>
-              </tbody>
-            </table>
-          </div>
+          <section id="attrBoard" aria-label="ATTR"></section>
         </div>
 
         <!-- Barra Risk Model Sub-Panel -->
@@ -3880,8 +3810,8 @@
             <td>Tile 4: Execution</td>
           </tr>
           <tr>
-            <td style="color:var(--amber-terminal); font-weight:700;">ATTR / RISK</td>
-            <td>開啟 Brinson-Fachler 績效歸因與 VaR/CVaR 風險矩陣</td>
+            <td style="color:var(--amber-terminal); font-weight:700;">ATTR / BPORT / RISK</td>
+            <td>檢視完整部位損益、分批出場與每日回撤</td>
             <td>Tile 4: Attribution</td>
           </tr>
           <tr>
@@ -4696,7 +4626,6 @@
       compactDesk.addEventListener("change", () => selectDeskTile(document.body.dataset.mobileTile));
       loadMacroArbitrageData();
       if (!ticket) refreshAccountSummary();
-      loadAttributionData();
 
       window.addEventListener("resize", () => {
         if (currentChartData && currentChartData.daily && currentChartData.daily.candles) {
@@ -5232,9 +5161,9 @@
         switchTile4Tab("PORT");
         return;
       }
-      if (tokens[0] === "ATTR" || tokens[0] === "RISK") {
+      if (tokens[0] === "ATTR" || tokens[0] === "RISK" || tokens[0] === "BPORT") {
         resetTiles();
-        switchTile4Tab("ATTR");
+        switchTile4Tab("ATTR", tokens[0] === "RISK" ? "risk" : "summary");
         return;
       }
       if (tokens[0] === "EMS" || tokens[0] === "ORDER") {
@@ -5450,9 +5379,9 @@
       } else if (second === "PORT") {
         loadAllTiles(sym);
         switchTile4Tab("PORT");
-      } else if (second === "ATTR" || second === "RISK") {
+      } else if (second === "ATTR" || second === "RISK" || second === "BPORT") {
         loadAllTiles(sym);
-        switchTile4Tab("ATTR");
+        switchTile4Tab("ATTR", second === "RISK" ? "risk" : "summary");
       } else if (second === "STATARB" || second === "PAIR") {
         loadAllTiles(sym);
         switchTile4Tab("STATARB");
@@ -6420,7 +6349,7 @@
     let currentStatArbCluster = "ALL";
     let cachedStatArbPairs = [];
 
-    function switchTile4Tab(tab) {
+    function switchTile4Tab(tab, attrMode = "summary") {
       if (compactDesk.matches) selectDeskTile("tile4");
       currentTile4Tab = tab;
       document.getElementById("btnTabPort").classList.toggle("active", tab === "PORT");
@@ -6451,8 +6380,8 @@
         }
         updateBreadcrumb(currentSymbol, "EMS", "ORDER EXECUTION, SHA-256 AUDIT & FRICTION");
       } else if (tab === "ATTR") {
-        loadAttributionData();
-        updateBreadcrumb(currentSymbol, "ATTR", "BRINSON-FACHLER ATTRIBUTION & VAR");
+        loadAttributionData(attrMode);
+        updateBreadcrumb(currentSymbol, "ATTR", "ATTRIBUTION & RISK");
       } else if (tab === "BARRA") {
         runBarraRiskModel();
         runFactorOrthogonalization();
@@ -6785,88 +6714,17 @@
       }, { global: true });
     }
 
-    async function loadAttributionData() {
-      await loadSymbolPanel("attr", currentSymbol, async () => {
-        const [attr, risk] = await Promise.allSettled([
-          panelJson("/api/terminal/portfolio_attribution"),
-          panelJson("/api/terminal/risk_analytics")
-        ]);
-        if (attr.status !== "fulfilled" && risk.status !== "fulfilled") throw attr.reason;
-        return {
-          attr: attr.status === "fulfilled" ? attr.value : null,
-          risk: risk.status === "fulfilled" ? risk.value : null
-        };
-      }, ({ attr, risk }) => {
-        if (attr) {
-          const attrNum = (v) => (typeof v === "number" && Number.isFinite(v)) ? v : null;
-          const attrPct = (v, digits) => { const n = attrNum(v); return n === null ? "--" : `${n >= 0 ? '+' : ''}${n.toFixed(digits)}%`; };
-          const cumRet = attrNum(attr.total_cumulative_return_pct);
-          const cumColor = cumRet === null ? "var(--text-muted)" : (cumRet >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
-          const cumElem = document.getElementById("attrCumRet");
-          cumElem.textContent = attrPct(cumRet, 1);
-          cumElem.style.color = cumColor;
-
-          const winRate = attrNum(attr.win_rate_pct);
-          document.getElementById("attrWinRate").textContent = winRate === null ? "--" : `${winRate}%`;
-          if (attr.win_count !== undefined && attr.loss_count !== undefined) {
-            document.getElementById("attrWinRateLabel").textContent = deskText`觀察勝率 (${attr.win_count}勝/${attr.loss_count}負)`;
-          }
-          document.getElementById("attrProfitFactor").textContent = attr.profit_factor ?? "--";
-          document.getElementById("attrPayoffRatio").textContent = attr.payoff_efficiency_ratio == null ? "--" : `${attr.payoff_efficiency_ratio}x`;
-          document.getElementById("attrSampleTrades").textContent = attr.total_settled_trades == null ? deskText("-- 筆已結算樣本") : deskText`${attr.total_settled_trades} 筆已結算樣本`;
-
-          const b = attr.brinson_attribution || {};
-          const beta = attrNum(b.market_beta_contribution);
-          const secAlloc = attrNum(b.sector_allocation_contribution);
-          const selAlpha = attrNum(b.pure_selection_alpha);
-
-          const betaElem = document.getElementById("attrBetaContr");
-          betaElem.textContent = attrPct(beta, 1);
-          betaElem.style.color = beta === null ? "var(--text-muted)" : (beta >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
-
-          const secElem = document.getElementById("attrSectorContr");
-          secElem.textContent = attrPct(secAlloc, 1);
-          secElem.style.color = secAlloc === null ? "var(--text-muted)" : (secAlloc >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
-
-          const selElem = document.getElementById("attrSelectionAlpha");
-          selElem.textContent = attrPct(selAlpha, 1);
-          selElem.style.color = selAlpha === null ? "var(--text-muted)" : (selAlpha >= 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)");
-
-          const tbody = document.getElementById("attrSectorTableBody");
-          tbody.innerHTML = "";
-          (attr.sector_breakdown || []).forEach(row => {
-            const tr = document.createElement("tr");
-            const allocVal = attrNum(row.allocation_contribution);
-            const selVal = attrNum(row.selection_contribution);
-            const avgRet = attrNum(row.avg_return_pct);
-            const rowPct = (v) => attrNum(v) === null ? "--" : `${v}%`;
-            tr.innerHTML = `
-              <td style="color:#fff; font-weight:600;">${escapeHtml(deskText(row.sector || '--'))}</td>
-              <td>${row.trade_count == null ? '--' : row.trade_count}</td>
-              <td style="color:var(--cyan-terminal);">${rowPct(row.weight_pct)}</td>
-              <td style="color:var(--text-muted);">${rowPct(row.market_weight_pct)}</td>
-              <td style="color:#fff; font-weight:600;">${rowPct(row.win_rate)}</td>
-              <td style="color:${avgRet === null ? 'var(--text-muted)' : (avgRet >= 0 ? 'var(--tw-bull-red)' : 'var(--tw-bear-green)')}; font-weight:700;">
-                ${attrPct(avgRet, 2)}
-              </td>
-              <td style="color:${allocVal === null ? 'var(--text-muted)' : (allocVal >= 0 ? 'var(--tw-bull-red)' : 'var(--tw-bear-green)')};">
-                ${attrPct(allocVal, 2)}
-              </td>
-              <td style="color:${selVal === null ? 'var(--text-muted)' : (selVal >= 0 ? 'var(--tw-bull-red)' : 'var(--tw-bear-green)')}; font-weight:700;">
-                ${attrPct(selVal, 2)}
-              </td>
-            `;
-            tbody.appendChild(tr);
-          });
-        }
-
-        if (risk) {
-          const riskPct = (v) => (typeof v === "number" && Number.isFinite(v)) ? `${v}%` : "--";
-          document.getElementById("attrVar95").textContent = riskPct(risk.parametric_var_95_pct);
-          document.getElementById("attrCvar95").textContent = riskPct(risk.conditional_var_95_cvar);
-          document.getElementById("attrMaxDd").textContent = riskPct(risk.max_drawdown_pct);
-        }
-      }, { global: true });
+    const attrDesk = window.QuantosAttribution?.mount(document.getElementById("attrBoard"), ticketText);
+    async function loadAttributionData(mode) {
+      if (!attrDesk) {
+        document.getElementById("attrBoard").textContent = ticketText("歸因元件無法載入。", "Attribution module unavailable.");
+        return;
+      }
+      attrDesk.pending(mode);
+      // This response includes its own risk timeline from the same read transaction.
+      await loadSymbolPanel("attr", currentSymbol,
+        () => panelJson("/api/terminal/portfolio_attribution"), attrDesk.paint,
+        { global: true, silentOverlay: true, onFailure: attrDesk.fail });
     }
 
     // 未知標的的頁面級狀態：覆蓋整個 tile，不讓前一個標的的數字留在畫面上，
@@ -6988,8 +6846,6 @@
         "dispEndDateVal", "dispAdv", "dispShare", "dispSummary", "dispPriceDate"],
       odd: ["oddPricesVal", "oddGrossSpreadVal", "oddFrictionVal", "oddArbSignalBadge",
         "oddNetProfitVal", "oddActionText", "oddSource", "oddBanner"],
-      attr: ["attrCumRet", "attrWinRate", "attrProfitFactor", "attrPayoffRatio", "attrSampleTrades",
-        "attrBetaContr", "attrSectorContr", "attrSelectionAlpha", "attrVar95", "attrCvar95", "attrMaxDd"],
       statarb: ["statarbTimeBadge", "statarbTotalPairs", "statarbCointCount", "statarbActiveSignals",
         "statarbAvgHalfLife"],
     };
@@ -10994,9 +10850,32 @@
           right.classList.toggle("show", overflow && strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1);
         };
         strip.addEventListener("scroll", sync, { passive: true });
-        window.addEventListener("resize", sync);
-        if (window.ResizeObserver) new ResizeObserver(sync).observe(strip);
-        sync();
+        // Command shortcuts can reach a tab that is offscreen, especially on phones.
+        // Only reveal newly selected tabs. Manual scrolling must remain possible.
+        const revealActive = () => {
+          const tab = strip.querySelector(".btn-tab.active");
+          if (!tab || !strip.clientWidth) return;
+          const bounds = strip.getBoundingClientRect(), box = tab.getBoundingClientRect();
+          if (box.left < bounds.left || box.right > bounds.right) {
+            strip.scrollLeft += (box.left + box.right - bounds.left - bounds.right) / 2;
+          }
+          sync();
+        };
+        const refresh = () => { sync(); revealActive(); };
+        new MutationObserver(events => {
+          if (events.some(ev => ev.target.classList.contains("active"))) revealActive();
+        }).observe(strip, {attributes:true, subtree:true, attributeFilter:["class"]});
+        window.addEventListener("resize", refresh);
+        if (window.ResizeObserver) {
+          let visible = false;
+          new ResizeObserver(() => {
+            sync();
+            const expanded = strip.clientWidth > 0;
+            if (!visible && expanded) revealActive();
+            visible = expanded;
+          }).observe(strip);
+        }
+        refresh();
       });
     }
 

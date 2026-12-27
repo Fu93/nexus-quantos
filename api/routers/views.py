@@ -30,7 +30,8 @@ _ASSET_MIME = {
 }
 
 
-_STATIC_ALLOWLIST_FILES = frozenset({"shared.css", "terminal_fdc3.js", "terminal_locale.js", "terminal_volume.js", "terminal_depth.js", "terminal_execution.js", "terminal_receipts.js", "terminal_options.js", "terminal_options.css"})
+_STATIC_ALLOWLIST_FILES = frozenset({"shared.css", "terminal_fdc3.js", "terminal_locale.js", "terminal_volume.js", "terminal_depth.js", "terminal_execution.js", "terminal_receipts.js", "terminal_options.js", "terminal_options.css",
+                                      "terminal_attribution.js", "terminal_attribution.css"})
 
 
 @router.get("/static/{file_path:path}")

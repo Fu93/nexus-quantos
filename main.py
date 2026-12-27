@@ -1094,9 +1094,38 @@ def cmd_consensus(args):
 
 
 def cmd_attribution(args):
-    """彭博級 B-PORT 主動多因子績效與風險歸因 (Brinson-Fachler Model)"""
-    from core.portfolio_attribution import print_portfolio_attribution_report
-    print_portfolio_attribution_report()
+    """Use one identified source. Never join forecast returns into an account balance."""
+    import csv
+    from pathlib import Path
+    import tempfile
+
+    from core.portfolio_attribution import PortfolioAttributionEngine, describe, from_sector_file
+
+    try:
+        if args.source == "demo":
+            # Initialize paths in a fresh offline process before importing any engine.
+            with tempfile.TemporaryDirectory(prefix="quantos-attribution-") as directory:
+                session = Path(directory) / "replay"
+                subprocess.run(
+                    [sys.executable, "-c",
+                     "from pathlib import Path; import sys; "
+                     "from scripts.demo_runtime import offline_only; offline_only(); "
+                     "from scripts.seed_demo_snapshot import _prepare; _prepare(Path(sys.argv[1]), False)",
+                     str(session)],
+                    cwd=directory, env={**os.environ, "PYTHONPATH": PWD, "PYTHONDONTWRITEBYTECODE": "1"},
+                    stdout=sys.stderr, check=True,
+                )
+                data = PortfolioAttributionEngine(replay_path=session / "strategy.db").run_attribution()
+        elif args.sectors is not None:
+            data = from_sector_file(args.sectors)
+        else:
+            data = PortfolioAttributionEngine(args.ledger).run_attribution()
+    except (OSError, ValueError, csv.Error, subprocess.CalledProcessError, ArithmeticError) as exc:
+        reason = str(exc) if isinstance(exc, ValueError) and str(exc).isidentifier() else "ATTRIBUTION_INPUT_UNAVAILABLE"
+        data = {"status": "DATA_UNAVAILABLE", "available": False, "reason": reason}
+    print(json.dumps(data, ensure_ascii=False, allow_nan=False) if args.json else describe(data))
+    if data["status"] != "success":
+        raise SystemExit(1)
 
 
 def cmd_dashboard(args):
@@ -1696,9 +1725,14 @@ def main():
     p_cons.add_argument("code", nargs="?", default="", help="股票代碼 (例: 2330, 不填則顯示重點池榜單)")
     p_cons.add_argument("--code", type=str, dest="code_opt", help="股票代碼")
 
-    # bport / attribution (台版彭博主動績效歸因)
-    p_port = subparsers.add_parser("bport", help="彭博級主動風險與績效歸因矩陣 (B-PORT Brinson-Fachler, 台版彭博)")
-    p_attr = subparsers.add_parser("attribution", help="彭博級主動風險與績效歸因矩陣 (B-PORT 同義指令)")
+    for name in ("bport", "attribution"):
+        command = subparsers.add_parser(name, help="回測損益、預測統計或單期產業歸因")
+        source = command.add_mutually_exclusive_group()
+        source.add_argument("--source", choices=("demo", "local"), default="local",
+                            help="demo 在獨立目錄離線重算示範回測，local 讀取本機預測帳本")
+        source.add_argument("--ledger", help="指定台股預測帳本 JSON")
+        source.add_argument("--sectors", help="載入單期產業權重與報酬 CSV，計算 Brinson–Fachler 歸因")
+        command.add_argument("--json", action="store_true", help="附上全部明細與計算基礎的 JSON")
 
     # ui (整合原 run.py)
     p_ui = subparsers.add_parser("ui", help="啟動全資產視覺化總控台與 FastAPI 服務 (Cockpit & API Server, 整合原 run.py)")

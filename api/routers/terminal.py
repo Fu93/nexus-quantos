@@ -749,10 +749,10 @@ def get_terminal_adr_history_route(days: int = 60):
 
 @router.get("/api/terminal/portfolio_attribution")
 def get_terminal_portfolio_attribution_route():
-    """[T-Terminal <ATTR>] Brinson-Fachler 投資組合主動風險與績效歸因矩陣"""
+    """Closed demo trades with NAV, or independent local forecast observations."""
     try:
         data = TerminalRiskService.get_portfolio_attribution()
-        return JSONResponse(content=data)
+        return JSONResponse(content=data, headers={"Cache-Control": "no-store"})
     except Exception as e:
         logger.error(f"[api/terminal/portfolio_attribution] 績效歸因計算失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
@@ -760,10 +760,10 @@ def get_terminal_portfolio_attribution_route():
 
 @router.get("/api/terminal/risk_analytics")
 def get_terminal_risk_analytics_route():
-    """[T-Terminal <RISK>] 機構級投資組合風險中樞 (Parametric & Historical VaR 95%/99%, CVaR, 最大回撤)"""
+    """Report the horizon and data basis with each risk statistic."""
     try:
         data = TerminalRiskService.get_risk_analytics()
-        return JSONResponse(content=data)
+        return JSONResponse(content=data, headers={"Cache-Control": "no-store"})
     except Exception as e:
         logger.error(f"[api/terminal/risk_analytics] 風險矩陣計算失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))

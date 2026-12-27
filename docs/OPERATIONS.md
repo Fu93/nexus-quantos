@@ -125,6 +125,28 @@ The first example holds 30% in each stock and 40% in cash. Bare codes share the 
 - `--html` accepts a new file or a previous QuantOS portfolio export. It refuses symlinks and unrelated files. Check the path and permissions if the status is `EXPORT_FAILED` (exit 1).
 - `--json` includes every return interval. A missing measurement has a reason or a null value. Exit code 2 signals invalid input. Exit code 1 means the requested review could not be produced.
 
+### Reconcile a replay
+
+In `quantos demo`, open the terminal and enter `ATTR` or `BPORT`. The 311 candidates produced 74 closed positions and 123 exits. The replay starts with NT$1 million. Orders in the separate NT$10 million paper account never enter this report.
+
+1. Select **0050**. Expand the April 13 entry. Its two exits earned NT$1,694.95 and NT$1,590.90 after costs. Together they count as one winning position.
+2. Choose **2603** and export **Exits CSV**. The six rows sum to a net loss of NT$11,548.93. Choose **All symbols** and **All horizons** to export every fill. Sum `net_twd` across exits. The `position_quantity` column repeats the original size, while `quantity` counts only shares in that exit.
+3. Enter `RISK`, jump to **Trough** and step through sessions with the arrow keys. The June 3 peak remained unrecovered at the final close on December 21. **Daily CSV** includes all 219 sessions. The first daily return is blank. The 11 worst of the 218 returns define the historical 95% tail. The loss threshold is 0.6654% and the mean loss is 1.0302%.
+
+```bash
+quantos bport --source demo --json
+quantos bport --ledger ./my-predictions.json
+quantos bport --sectors ./sectors.csv --json
+```
+
+The demo command rebuilds the replay offline in a temporary directory. With a local prediction ledger, the report describes settled Taiwan forecasts from fill to T+5. These observations may overlap. Their average and loss tail cannot establish portfolio drawdown or one-day risk. Excess returns require a benchmark covering the same interval.
+
+For single-period Brinson–Fachler attribution, supply a UTF-8 CSV with the following header. Both weight columns use fractions and must each sum to one. Include cash when applicable. Report sector returns in percent, so `2.5` means a 2.5% gain. Use the same two completed trading dates in every row and include each sector once.
+
+```csv
+start_date,end_date,sector,portfolio_weight,benchmark_weight,portfolio_return_pct,benchmark_return_pct
+```
+
 ### Inspect a TXO expiry
 
 Open the terminal and enter `DERIV`. The selector lists unexpired series by volume. In the demo, the most active contract on 2026-12-22 is `202612W4`, expiring on 2026-12-23. Click **Call peak** to jump to 42,900, **Near ATM** to go back to 38,700, then **CSV** to export all 169 strikes. The 77,220 open calls and 42,904 open puts imply a put/call ratio of 55.56%. The lowest aggregate intrinsic payout is at 38,000. Open interest alone cannot establish dealer positioning or forecast settlement.

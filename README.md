@@ -70,6 +70,8 @@ Open the [closing report for 2603](http://127.0.0.1:8501/decision?lang=en#2603) 
 | Same strategy · last 120 shared closes | Both series rebased on June 26, ending Dec 18 | **−1.94%** vs **−13.76%** for TAIEX. Maximum strategy drawdown **−4.03%** |
 | [Five-stock EMA stress test](docs/BENCHMARK_REPORT.md) · trading suspension disabled | NT$10 million, Jan 23–Dec 21, 2026 | **−NT$146,213.11** after NT$316,682.61 in charges |
 
+**How did a 66.22% win rate earn just 0.66%?** Enter `ATTR` in the terminal or run `quantos bport --source demo`. The 123 exits closed 74 positions. Of those, 49 made money, but the average gain was only 0.53 times the average loss. Costs absorbed 81.79% of gross profit. ETF 0050 alone contributed NT$12,624.59. The other securities lost NT$6,008.04 combined. Enter `RISK` to [inspect the full 219 closes](docs/OPERATIONS.md#reconcile-a-replay). The deepest decline was 7.12% from June 3 to August 21.
+
 The benchmark window excludes dates without both closes. The strategy held only cash on **85 of 120 closes**, including every close from November 5 onward. The average daily ratio of market value to equity was **5.68%**. Holding so little stock limited losses as the index fell. Both samples are small and selected in advance. Neither includes dividends or establishes stock-picking skill.
 
 **One split changed the result.** The archive switches units partway through the history of ETF `0052`. Correcting the indicator inputs for its 7-for-1 split cut the original net profit from NT$12,914.55 to **NT$6,616.55**. Keeping the split correction and replacing archived volumes with TWSE full-day shares gave NT$7,384.53. [Reproduce the four runs and inspect the data](docs/DEMO_DATA.md).

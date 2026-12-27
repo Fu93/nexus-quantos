@@ -1077,7 +1077,7 @@ globalThis.QuantosLocale = (() => {
     "查詢歷史財報與估值情境": "Review historical reports and valuation scenarios.",
     "開啟 SciPy SLSQP 現代投資組合優化器 (產業中性化)": "Compare constrained allocation with hierarchical risk parity.",
     "開啟機構級預先風控下單執行介面": "Open the order ticket and pre-trade checks.",
-    "開啟 Brinson-Fachler 績效歸因與 VaR/CVaR 風險矩陣": "Review attribution and tail risk.",
+    "檢視完整部位損益、分批出場與每日回撤": "Review position P&L, partial exits and daily drawdowns.",
     "開啟台指選擇權莊家最大痛點、未平倉長城與動態 Beta 避險": "Inspect TAIEX options, open interest and beta hedges.",
     "開啟全市場騰落寬度 (ADR)、拉積盤偵測與類股輪動熱圖": "View market breadth, TSMC divergence and sector rotation.",
     "開啟個股三級供應鏈圖譜、核心題材標籤與同業行情聯動": "Explore the supply chain, sector tags and peers.",

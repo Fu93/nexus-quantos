@@ -207,6 +207,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "pairs_arbitrage_engine",
         "pit_engine",
         "portfolio_attribution",
+        "replay_attribution",
         "position_advice",
         "position_lifecycle_engine",
         "pre_market_engine",

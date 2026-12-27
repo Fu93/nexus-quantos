@@ -6,7 +6,7 @@ T-Terminal 風險中樞、Barra 多因子模型與防過擬合檢定服務 (Term
 ================================================================================
 職責：
 - Barra 風格多因子風險模型分解 (Ledoit-Wolf 協方差收縮、組合因子風險)
-- Brinson-Fachler 投資組合主動風險與績效歸因矩陣 (Portfolio Attribution)
+- 逐筆回測損益與預測帳本分析 (Portfolio Attribution)
 - 機構級投資組合風險指標中樞 (Parametric & Historical VaR, CVaR, 最大回撤)
 - 動態 Beta 中性避險方案精算 (TXF / MTX 整數規劃與保證金需求)
 - Marcos Lopez de Prado 偏態調整之多重試錯防過擬合檢定 (Deflated Sharpe Ratio)
@@ -132,14 +132,14 @@ class TerminalRiskService:
 
     @staticmethod
     def get_portfolio_attribution() -> Dict[str, Any]:
-        """Brinson-Fachler 投資組合主動風險與績效歸因矩陣"""
+        """Reconcile account outcomes or describe the forecast ledger."""
         from core.portfolio_attribution import PortfolioAttributionEngine
         engine = PortfolioAttributionEngine()
         return engine.run_attribution()
 
     @staticmethod
     def get_risk_analytics() -> Dict[str, Any]:
-        """機構級投資組合風險中樞 (Parametric & Historical VaR 95%/99%, CVaR, 最大回撤)"""
+        """Measure one explicitly identified return distribution."""
         from core.portfolio_attribution import PortfolioAttributionEngine
         engine = PortfolioAttributionEngine()
         return engine.calculate_risk_metrics()
