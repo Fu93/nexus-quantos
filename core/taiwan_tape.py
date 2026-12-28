@@ -10,7 +10,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from datetime import time as clock
-from threading import Lock
+from threading import RLock, Thread
 
 from core.market_time import market_now
 from core.quote_observations import MAX_AGE_SEC, fresh, market_open
@@ -101,7 +101,15 @@ def parse_snapshot(doc, venue, universe, now):
         if not clock(9) <= at.time() <= (clock(15) if venue == "ESB" else clock(13, 30)):
             continue
         price, hi, lo, op, vol, delta = [
-            row.get(k) for k in ("closePrice", "highPrice", "lowPrice", "openPrice", "tradeVolume", "change")
+            row.get(k)
+            for k in (
+                "closePrice",
+                "highPrice",
+                "lowPrice",
+                "openPrice",
+                "tradeVolume",
+                "change",
+            )
         ]
         if (
             not all(_numeric(n) for n in (price, hi, lo, op, vol, delta))
@@ -129,8 +137,15 @@ class Tape:
     """At most one shared refresh per five seconds, including concurrent tabs."""
 
     def __init__(self):
-        self.lock = Lock()
+        self.lock = RLock()
         self.context = None
+        self.worker = self.fast = None
+        self.timeout = 12
+        self.priority = {}
+        self.failures = 0
+        self.fallback = False
+        self.last_success = None
+        self.latency = None
         self.pending = []
         self.next = 0
         self.quotes = {}
@@ -153,7 +168,7 @@ class Tape:
             batch[c] = regular[c]
         channels = "%7C".join(f"{VENUES[r['board']]}_{c}.tw" for c, r in batch.items())
         try:
-            data = download(MIS + channels, timeout=12)
+            data = download(MIS + channels, timeout=self.timeout)
             updates = parse_mis(data, batch, market_now(), include_recent=True)
         except BAD_REPORT:
             # A slow or refused batch must not silently skip the unobserved symbols.
@@ -186,11 +201,66 @@ class Tape:
                     self.errors.append("FUGLE_" + v)
         return updates
 
-    def read(self, items, selected, revision):
+    def _sample(self, job, items, selected, key, venues, started):
+        # Only the main worker can advance the cursor. Never hold the web reader lock over I/O.
+        updates = {}
+        try:
+            if key:
+                updates = job._bulk(key, items, venues)
+                # On venue failure, cover affected regular symbols via the public feed only.
+                # The vendor key must never be sent to MIS.
+                unavailable = {
+                    "TSE" if v == "TIB" else v
+                    for v in venues
+                    if v in ("TSE", "OTC", "TIB") and "FUGLE_" + v in job.errors
+                }
+                subset = {
+                    c: r for c, r in items.items() if r["board"] in unavailable and c not in job.checked
+                }
+                if subset:
+                    job.fallback = True
+                    job.pending = [c for c in job.pending if c in subset]
+                    checked = job.checked.copy()
+                    updates.update(job._mis(subset, selected))
+                    job.checked.update(checked)
+            else:
+                updates = job._mis(items, selected)
+        except BAD_REPORT as exc:
+            LOG.warning("Quote sampling unavailable (%s)", type(exc).__name__)
+            job.errors.append("FUGLE_UNAVAILABLE" if key and not job.fallback else "MIS_UNAVAILABLE")
+        finally:
+            with self.lock:
+                if self.worker is job:
+                    self.worker = None
+                    self.pending, self.checked = job.pending, job.checked
+                    self.fallback = job.fallback
+                    self.batch_size, self.errors = job.batch_size, job.errors
+                    ended = time.monotonic()
+                    self.latency = round((ended - started) * 1000)
+                    if self.errors and not updates:
+                        self.failures += 1
+                        self.next = ended + min(30, 5 * 2 ** min(3, self.failures - 1))
+                    else:
+                        self.failures = 0
+                        self.last_success = market_now().isoformat(timespec="seconds")
+                    self._merge(updates)
+                elif self.fast is job:
+                    self.fast = None
+                    if not job.errors:
+                        self.last_success = market_now().isoformat(timespec="seconds")
+                        self._merge(updates)
+
+    def _merge(self, updates):
+        for c, q in updates.items():
+            prev = self.quotes.get(c)
+            if not prev or (q["time"] >= prev["time"] and q["volume"] >= prev["volume"]):
+                self.quotes[c] = q
+
+    def read(self, items, selected, revision, *, background=False):
         with self.lock:
             now = market_now()
             key = os.getenv("QUANTOS_FUGLE_API_KEY", "").strip()
-            regular = market_open(now)
+            regular = not offline() and market_open(now)
             esb = (
                 not offline()
                 and has_calendar_coverage(now.date())
@@ -201,32 +271,62 @@ class Tape:
             context = (now.date(), revision, mode, regular, esb)
             if self.context != context:
                 self.context = context
-                self.next = 0
+                self.worker = self.fast = None
+                self.priority.clear()
+                self.fallback = False
+                self.next = self.failures = 0
+                self.latency = self.last_success = None
                 self.batch_size = BATCH
                 self.pending.clear()
                 self.checked.clear()
                 self.quotes.clear()
                 self.errors = []
             active = regular or (esb and bool(key))
-            if active and items and time.monotonic() >= self.next:
-                self.next = time.monotonic() + 5
-                self.errors = []
-                if key:
-                    venues = (["TSE", "OTC", "TIB"] if regular else []) + (["ESB"] if esb else [])
-                    updates = self._bulk(key, items, venues)
+            started = time.monotonic()
+            if active and items:
+                self.priority = {c: t for c, t in self.priority.items() if started - t < 20}
+                self.priority.update(dict.fromkeys(selected, started))
+            if active and items and self.worker is None and started >= self.next:
+                self.next = started + 5
+                job = self.worker = Tape()
+                job.batch_size = self.batch_size
+                # A slow HTTP response can still contain a recent trade. Validate at receipt.
+                if background and not key:
+                    job.timeout = 35
+                job.started = started
+                job.tried_priority = False
+                job.pending, job.checked = self.pending.copy(), self.checked.copy()
+                picks = list(self.priority)[:PRIORITY]
+                for code in picks:
+                    del self.priority[code]
+                venues = (["TSE", "OTC", "TIB"] if regular else []) + (["ESB"] if esb else [])
+                args = (job, items, picks, key, venues, started)
+                if background:
+                    Thread(target=self._sample, args=args, daemon=True).start()
                 else:
-                    try:
-                        updates = self._mis(items, selected)
-                    except BAD_REPORT as exc:
-                        LOG.warning("MIS unavailable (%s)", type(exc).__name__)
-                        updates = {}
-                        self.errors.append("MIS_UNAVAILABLE")
-                if self.errors and not updates:
-                    self.next = time.monotonic() + 30
-                for c, q in updates.items():
-                    prev = self.quotes.get(c)
-                    if not prev or (q["time"] >= prev["time"] and q["volume"] >= prev["volume"]):
-                        self.quotes[c] = q
+                    self._sample(*args)
+            elif (
+                background
+                and active
+                and not key
+                and self.worker
+                and not self.fast
+                and started >= self.next
+                and started - self.worker.started >= 5
+                and not self.worker.tried_priority
+                and not self.failures
+            ):
+                # One short priority request per slow sweep. It shares the five-second
+                # start limit, owns no cursor, and cannot overwrite later observations.
+                top = {
+                    c: items[c] for c in list(self.priority)[:8] if c in items and items[c]["board"] in VENUES
+                }
+                if top:
+                    self.worker.tried_priority = True
+                    self.next = started + 5
+                    self.fast = Tape()
+                    args = (self.fast, top, list(top), "", [], started)
+                    Thread(target=self._sample, args=args, daemon=True).start()
             now = market_now()
             seconds = now.hour * 3600 + now.minute * 60 + now.second
 
@@ -254,6 +354,14 @@ class Tape:
                 "active": active,
                 "regular": regular,
                 "maxAge": MAX_AGE_SEC,
+                "sampling": self.worker is not None or self.fast is not None,
+                "priorityPending": self.fast is not None,
+                "fallback": self.fallback,
+                "retryIn": max(0, math.ceil(self.next - time.monotonic())),
+                "failures": self.failures,
+                "lastSuccess": self.last_success,
+                "latencyMs": self.latency,
+                "fraction": now.microsecond / 1e6,
                 "checked": len(self.checked),
                 "errors": list(self.errors),
                 "quotes": live,

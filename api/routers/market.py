@@ -367,27 +367,33 @@ def taiwan_quotes(symbols: str = ""):
     if any(c not in items for c in selected):
         raise HTTPException(422, "Unknown instrument")
     revision = (pair and pair["date"], tuple(esb["items"]) if esb else ())
-    return JSONResponse(tape.read(items, selected, revision), headers={"Cache-Control": "no-store"})
+    return JSONResponse(tape.read(items, selected, revision, background=True), headers={"Cache-Control": "no-store"})
 
 
 @router.get("/api/market/taiwan/history")
-def taiwan_history(symbol: str):
+def taiwan_history(symbol: str, limit: int = 21):
     from fastapi import HTTPException
-    from core.taiwan_board import BAD_REPORT, dates, session
+    from core.taiwan_history import history
 
     pair, _, _, items = _taiwan_universe()
     if symbol not in items:
         raise HTTPException(404, "Unknown instrument")
-    if not pair or items[symbol]["board"] == "ESB":
-        return {"bars": [], "status": "NO_DAILY_PAIR"}
-    bars = []
-    for day in dates(pair["date"], 21):
-        try:
-            row = session(day)["items"].get(symbol)
-        except BAD_REPORT:
-            row = None
-        if row and row["board"] == items[symbol]["board"] and row["price"] is not None:
-            bars.append({"date": day, **row})
-        else:
-            bars.append({"date": day, "price": None})
-    return {"bars": bars[::-1], "status": "CACHED"}
+    if not 1 <= limit <= 250:
+        raise HTTPException(422, "History range must be 1–250")
+    if not pair:
+        return {"bars": [], "verified": 0, "status": "NO_DAILY_PAIR"}
+    return history(symbol, items[symbol]["board"], pair["date"], limit)
+
+
+@router.get("/api/market/taiwan/statements")
+def taiwan_statements(symbol: str):
+    from fastapi import HTTPException
+    from core.taiwan_statements import issuer
+
+    _, _, _, items = _taiwan_universe()
+    if symbol not in items:
+        raise HTTPException(404, "Unknown instrument")
+    row = items[symbol]
+    if row["kind"] != "STOCK":
+        return {"code": symbol, "status": "NOT_APPLICABLE", "reports": [], "monthly": None}
+    return issuer(symbol, row["board"], row["name"])

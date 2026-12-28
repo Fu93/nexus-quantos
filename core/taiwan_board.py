@@ -227,13 +227,9 @@ def backfill(count):
     days = list(dates(quote_day(), count))
     if len(days) != count:
         raise ValueError("CALENDAR_UNAVAILABLE")
-    last = -100
-    for day in days:
-        if not (root() / (day + ".json.gz")).exists():
-            time.sleep(max(0, 5 - (time.monotonic() - last)))
-            last = time.monotonic()
-        data = session(day, fetch=True)
-        print(day, len(data["items"]), "TWSE + TPEx", flush=True)
+    from core.taiwan_history import sync_days
+
+    sync_days(days)
 
 
 def valuation_urls():
