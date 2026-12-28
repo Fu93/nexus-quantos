@@ -12,17 +12,17 @@ Mathematical & Structural Principles:
 5. Order Flow Imbalance (OFI) & Microprice computation:
    - Microprice = (BidVol1 * AskPrice1 + AskVol1 * BidPrice1) / (BidVol1 + AskVol1)
    - OFI = Delta(BidVol) - Delta(AskVol)
-6. Inter-Process Communication (IPC) integration with SharedMemoryRingBuffer (< 15ms).
-7. Strict Zero-Emoji compliance.
+6. Optional IPC for typed order events. HTTP and WS client replay do not attach it.
 """
 
-import sys
 import time
 import math
 import threading
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional
 from collections import deque
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass
+
+from core.quote_observations import quote_deltas, spread_ticks
 
 from core.shared_memory_ring_buffer import SharedMemoryRingBuffer
 
@@ -69,30 +69,39 @@ class L2Snapshot:
     timestamp_ns: int
     bids: List[PriceLevel]  # Best 5 bids descending
     asks: List[PriceLevel]  # Best 5 asks ascending
-    mid_price: float
-    microprice: float
-    spread_ticks: float
-    spread_bps: float
+    mid_price: Optional[float]
+    microprice: Optional[float]
+    spread_ticks: Optional[float]
+    spread_bps: Optional[float]
     total_bid_volume: int
     total_ask_volume: int
-    book_imbalance: float  # (BidVol - AskVol) / (BidVol + AskVol)
-    ofi: float
-    last_trade_price: float = 0.0
-    last_trade_volume: int = 0
+    book_imbalance: Optional[float]
+    ofi: Optional[float]
+    last_trade_price: Optional[float] = None
+    last_trade_volume: Optional[int] = None
+    orders_in_book: int = 0
+    cumulative_volume: int = 0
+    last_event: Optional[dict] = None
 
     def to_dict(self) -> Dict[str, Any]:
+        def rounded(value, digits):
+            return round(value, digits) if value is not None else None
+
         return {
+            "orders_in_book": self.orders_in_book,
+            "cumulative_volume": self.cumulative_volume,
+            "last_event": dict(self.last_event) if self.last_event else None,
             "symbol": self.symbol,
             "timestamp_ns": self.timestamp_ns,
-            "mid_price": round(self.mid_price, 2),
-            "microprice": round(self.microprice, 4),
-            "spread_ticks": round(self.spread_ticks, 2),
-            "spread_bps": round(self.spread_bps, 2),
+            "mid_price": rounded(self.mid_price, 4),
+            "microprice": rounded(self.microprice, 4),
+            "spread_ticks": rounded(self.spread_ticks, 2),
+            "spread_bps": rounded(self.spread_bps, 2),
             "total_bid_volume": self.total_bid_volume,
             "total_ask_volume": self.total_ask_volume,
-            "book_imbalance": round(self.book_imbalance, 4),
-            "ofi": round(self.ofi, 2),
-            "last_trade_price": round(self.last_trade_price, 2),
+            "book_imbalance": rounded(self.book_imbalance, 4),
+            "ofi": rounded(self.ofi, 2),
+            "last_trade_price": rounded(self.last_trade_price, 2),
             "last_trade_volume": self.last_trade_volume,
             "bids": [{"level": i + 1, "price": b.price, "volume": b.total_volume, "orders": b.order_count} for i, b in enumerate(self.bids)],
             "asks": [{"level": i + 1, "price": a.price, "volume": a.total_volume, "orders": a.order_count} for i, a in enumerate(self.asks)]
@@ -111,12 +120,14 @@ class MBOOrderBookReconstructor:
         self,
         symbol: str,
         ipc_buffer: Optional[SharedMemoryRingBuffer] = None,
-        tick_size: float = 0.5
+        tick_size: float = 0.5,
+        *, enforce_tw_ticks: bool = False,
     ):
         self._lock = threading.RLock()
         self.symbol = symbol
         self.ipc_buffer = ipc_buffer
         self.tick_size = tick_size
+        self.enforce_tw_ticks = enforce_tw_ticks
 
         # Order indices
         self.orders: Dict[int, MBOOrder] = {}  # order_id -> MBOOrder
@@ -124,16 +135,15 @@ class MBOOrderBookReconstructor:
         self.asks: Dict[float, deque] = {}     # price -> deque[MBOOrder]
 
         # Prior snapshot metrics for OFI calculation
-        self._prev_bid1 = 0.0
-        self._prev_bid1_vol = 0
-        self._prev_ask1 = 0.0
-        self._prev_ask1_vol = 0
-        self._current_ofi = 0.0
+        self._prev_top = None
+        self._current_ofi = None
+        self._event_time_ns = 0
+        self._last_event = None
 
         # Execution stats
         self._priority_counter = 0
-        self._last_trade_price = 0.0
-        self._last_trade_volume = 0
+        self._last_trade_price = None
+        self._last_trade_volume = None
         self._cumulative_volume = 0
 
     def process_order_event(
@@ -150,28 +160,75 @@ class MBOOrderBookReconstructor:
         Processes an incoming MBO event (ADD, MODIFY, CANCEL, EXECUTE).
         Returns the updated L2 order book snapshot and broadcasts to shared memory.
         """
-        ts = timestamp_ns if timestamp_ns is not None else time.time_ns()
-        if not isinstance(price, (int, float)) or not math.isfinite(float(price)) or float(price) < 0.0:
-            raise ValueError(f"INVALID_MBO_PRICE: price must be finite and >= 0 (got {price})")
-        if not isinstance(volume, int) or volume < 0 or volume > 1_000_000_000:
-            raise ValueError(f"INVALID_MBO_VOLUME: volume out of bounds (got {volume})")
-        if side not in (MBOSide.BUY, MBOSide.SELL):
-            raise ValueError(f"INVALID_MBO_SIDE: side must be 1 or -1 (got {side})")
+        if type(action) is not int or action not in (1, 2, 3, 4):
+            raise ValueError("INVALID_MBO_ACTION")
+        if type(order_id) is not int or not 0 < order_id < 2**63:
+            raise ValueError("INVALID_MBO_ID")
+        if type(order_type) is not int or order_type not in (MBOOrderType.LIMIT, MBOOrderType.MARKET):
+            raise ValueError("INVALID_MBO_TYPE")
+        if type(side) is not int or side not in (MBOSide.BUY, MBOSide.SELL):
+            raise ValueError("INVALID_MBO_SIDE")
+        if type(price) not in (int, float) or not 0 <= price <= 1e9 or not math.isfinite(price):
+            raise ValueError("INVALID_MBO_PRICE")
+        if type(volume) is not int or not 0 <= volume <= 1_000_000_000:
+            raise ValueError("INVALID_MBO_VOLUME")
+        if action in (MBOAction.ADD, MBOAction.EXECUTE) and not volume:
+            raise ValueError("INVALID_MBO_VOLUME")
+        if action == MBOAction.ADD and order_type == MBOOrderType.LIMIT and not price:
+            raise ValueError("INVALID_MBO_PRICE")
+        if self.enforce_tw_ticks and price:
+            from core.tick_mesh import is_valid_tick_price, tw_tick_flags
+
+            if not is_valid_tick_price(price, **tw_tick_flags(self.symbol)):
+                raise ValueError("INVALID_MBO_PRICE_TICK")
 
         with self._lock:
-            if action == MBOAction.ADD and order_id not in self.orders and len(self.orders) >= self.MAX_ACTIVE_ORDERS:
-                raise ValueError(f"MBO_BOOK_CAPACITY_EXCEEDED: max {self.MAX_ACTIVE_ORDERS} resting orders per symbol")
+            ts = timestamp_ns if timestamp_ns is not None else time.time_ns()
+            if type(ts) is not int or not 0 < ts < 2**63 or ts < self._event_time_ns:
+                raise ValueError("INVALID_MBO_TIME")
+            resting = self.orders.get(order_id)
+            prior = resting.volume if resting else 0
+            if action == MBOAction.ADD:
+                if resting is not None:
+                    raise ValueError("DUPLICATE_MBO_ORDER")
+                if order_type == MBOOrderType.LIMIT and len(self.orders) >= self.MAX_ACTIVE_ORDERS:
+                    crosses = (side == MBOSide.BUY and self.asks and price >= min(self.asks)) or (
+                        side == MBOSide.SELL and self.bids and price <= max(self.bids)
+                    )
+                    if not crosses:
+                        raise ValueError(f"MBO_BOOK_CAPACITY_EXCEEDED: max {self.MAX_ACTIVE_ORDERS} resting orders")
+            else:
+                if resting is None or resting.side != side or order_type != resting.order_type:
+                    raise ValueError("UNKNOWN_OR_MISMATCHED_MBO_ORDER")
+                if (price > 0 or action == MBOAction.EXECUTE) and price != resting.price:
+                    raise ValueError("MBO_PRICE_MISMATCH")
+                if action in (MBOAction.CANCEL, MBOAction.EXECUTE) and volume > prior:
+                    raise ValueError("MBO_SIZE_EXCEEDS_REMAINING")
+                if action == MBOAction.EXECUTE:
+                    queue = self.bids if side == MBOSide.BUY else self.asks
+                    best = max(queue) if side == MBOSide.BUY else min(queue)
+                    if queue[best][0] is not resting:
+                        raise ValueError("MBO_PRICE_TIME_PRIORITY")
 
+            before = self._cumulative_volume
             if action == MBOAction.ADD:
                 self._handle_add(order_id, side, float(price), volume, order_type, ts)
             elif action == MBOAction.MODIFY:
                 self._handle_modify(order_id, volume, ts)
             elif action == MBOAction.CANCEL:
-                self._handle_cancel(order_id, volume, ts)
-            elif action == MBOAction.EXECUTE:
-                self._handle_execute(order_id, float(price), volume, ts)
+                self._decrement(order_id, volume)
+            else:
+                self._handle_execute(order_id, float(price), volume)
 
-            snapshot = self.get_l2_snapshot()
+            filled = self._cumulative_volume - before
+            remaining = self.orders[order_id].volume if order_id in self.orders else 0
+            self._last_event = {
+                "order_id": order_id, "action": action, "side": side, "quantity": volume,
+                "filled": filled, "resting": remaining,
+                "cancelled": max(0, (volume if action == MBOAction.ADD else prior) - filled - remaining),
+            }
+            self._event_time_ns = ts
+            snapshot = self._get_l2_snapshot_unlocked(update=True)
 
             # Publish to Shared Memory IPC if configured
             if self.ipc_buffer:
@@ -198,9 +255,6 @@ class MBOOrderBookReconstructor:
             return snapshot
 
     def _handle_add(self, order_id: int, side: int, price: float, volume: int, order_type: int, ts: int):
-        if volume <= 0:
-            return
-
         self._priority_counter += 1
         order = MBOOrder(
             order_id=order_id,
@@ -215,17 +269,17 @@ class MBOOrderBookReconstructor:
 
         # Market Order Sweeping: if market order or crossing limit order, execute immediately
         if order_type == MBOOrderType.MARKET:
-            self._sweep_market_order(order, ts)
+            self._sweep_market_order(order)
             return
 
         # Check for crossing limits (aggressive crossing order)
         if side == MBOSide.BUY and self.asks and price >= min(self.asks.keys()):
-            rem = self._cross_sweep_order(order, ts)
+            rem = self._cross_sweep_order(order)
             if rem <= 0:
                 return
             order.volume = rem
         elif side == MBOSide.SELL and self.bids and price <= max(self.bids.keys()):
-            rem = self._cross_sweep_order(order, ts)
+            rem = self._cross_sweep_order(order)
             if rem <= 0:
                 return
             order.volume = rem
@@ -238,70 +292,43 @@ class MBOOrderBookReconstructor:
         book[price].append(order)
 
     def _handle_modify(self, order_id: int, new_volume: int, ts: int):
-        if order_id not in self.orders:
-            return
         order = self.orders[order_id]
-        if new_volume <= 0:
-            self._handle_cancel(order_id, order.volume, ts)
+        if not new_volume:
+            self._remove_order(order)
             return
-
         if new_volume > order.volume:
-            # Volume increase loses queue priority: moved to tail of price deque
+            # A size increase loses time priority, a decrease keeps it.
             book = self.bids if order.side == MBOSide.BUY else self.asks
-            if order.price in book:
-                try:
-                    book[order.price].remove(order)
-                except ValueError:
-                    pass
-                order.volume = new_volume
-                self._priority_counter += 1
-                order.priority_seq = self._priority_counter
-                book[order.price].append(order)
-        else:
-            # Volume decrease retains queue priority
-            order.volume = new_volume
+            queue = book[order.price]
+            queue.remove(order)
+            self._priority_counter += 1
+            order.priority_seq = self._priority_counter
+            order.timestamp_ns = ts
+            queue.append(order)
+        order.volume = new_volume
 
-    def _handle_cancel(self, order_id: int, cancel_volume: Optional[int], ts: int):
-        if order_id not in self.orders:
-            return
+    def _remove_order(self, order: MBOOrder):
+        book = self.bids if order.side == MBOSide.BUY else self.asks
+        queue = book[order.price]
+        queue.remove(order)
+        if not queue:
+            del book[order.price]
+        del self.orders[order.order_id]
+
+    def _decrement(self, order_id: int, volume: int):
         order = self.orders[order_id]
-        cv = cancel_volume if cancel_volume and cancel_volume > 0 else order.volume
-
-        if cv >= order.volume:
-            # Remove entire order
-            del self.orders[order_id]
-            book = self.bids if order.side == MBOSide.BUY else self.asks
-            if order.price in book:
-                try:
-                    book[order.price].remove(order)
-                except ValueError:
-                    pass
-                if not book[order.price]:
-                    del book[order.price]
+        if not volume or volume == order.volume:
+            self._remove_order(order)
         else:
-            order.volume -= cv
+            order.volume -= volume
 
-    def _handle_execute(self, order_id: int, exec_price: float, exec_volume: int, ts: int):
+    def _handle_execute(self, order_id: int, exec_price: float, exec_volume: int):
+        self._decrement(order_id, exec_volume)
         self._last_trade_price = exec_price
         self._last_trade_volume = exec_volume
         self._cumulative_volume += exec_volume
 
-        if order_id in self.orders:
-            order = self.orders[order_id]
-            if exec_volume >= order.volume:
-                del self.orders[order_id]
-                book = self.bids if order.side == MBOSide.BUY else self.asks
-                if order.price in book:
-                    try:
-                        book[order.price].remove(order)
-                    except ValueError:
-                        pass
-                    if not book[order.price]:
-                        del book[order.price]
-            else:
-                order.volume -= exec_volume
-
-    def _sweep_market_order(self, order: MBOOrder, ts: int):
+    def _sweep_market_order(self, order: MBOOrder):
         """Sweeps incoming market order against resting book."""
         book = self.asks if order.side == MBOSide.BUY else self.bids
         rem_vol = order.volume
@@ -312,12 +339,10 @@ class MBOOrderBookReconstructor:
             while q and rem_vol > 0:
                 resting = q[0]
                 fill_vol = min(rem_vol, resting.volume)
-                self._handle_execute(resting.order_id, best_price, fill_vol, ts)
+                self._handle_execute(resting.order_id, best_price, fill_vol)
                 rem_vol -= fill_vol
-            if not q and best_price in book:
-                del book[best_price]
 
-    def _cross_sweep_order(self, order: MBOOrder, ts: int) -> int:
+    def _cross_sweep_order(self, order: MBOOrder) -> int:
         """Sweeps crossing limit order against opposing book."""
         book = self.asks if order.side == MBOSide.BUY else self.bids
         rem_vol = order.volume
@@ -333,10 +358,8 @@ class MBOOrderBookReconstructor:
             while q and rem_vol > 0:
                 resting = q[0]
                 fill_vol = min(rem_vol, resting.volume)
-                self._handle_execute(resting.order_id, best_price, fill_vol, ts)
+                self._handle_execute(resting.order_id, best_price, fill_vol)
                 rem_vol -= fill_vol
-            if not q and best_price in book:
-                del book[best_price]
 
         return rem_vol
 
@@ -345,10 +368,12 @@ class MBOOrderBookReconstructor:
         Aggregates L3 orders into Best-N L2 Order Book depth snapshot.
         Calculates Microprice, Book Imbalance, and Order Flow Imbalance (OFI).
         """
+        if type(depth) is not int or not 1 <= depth <= 5000:
+            raise ValueError("INVALID_MBO_DEPTH")
         with self._lock:
             return self._get_l2_snapshot_unlocked(depth=depth)
 
-    def _get_l2_snapshot_unlocked(self, depth: int = 5) -> L2Snapshot:
+    def _get_l2_snapshot_unlocked(self, depth: int = 5, *, update: bool = False) -> L2Snapshot:
         sorted_bid_prices = sorted(self.bids.keys(), reverse=True)
         sorted_ask_prices = sorted(self.asks.keys())
 
@@ -370,76 +395,44 @@ class MBOOrderBookReconstructor:
         total_bid_vol = sum(b.total_volume for b in bids_l2)
         total_ask_vol = sum(a.total_volume for a in asks_l2)
 
-        # Mid Price and Microprice
-        if bid1 > 0 and ask1 > 0:
-            mid = (bid1 + ask1) * 0.5
-            tot_v1 = bid_vol1 + ask_vol1
-            microprice = (bid_vol1 * ask1 + ask_vol1 * bid1) / tot_v1 if tot_v1 > 0 else mid
-            try:
-                from core.tick_mesh import get_tick_size
-                effective_tick = get_tick_size(mid)
-            except Exception:
-                effective_tick = self.tick_size if self.tick_size > 0 else 0.5
-            spread_ticks = (ask1 - bid1) / effective_tick if effective_tick > 0 else 0.0
+        paired = bid1 > 0 and ask1 > bid1
+        mid = microprice = ticks = spread_bps = imbalance = top = None
+        if paired:
+            mid = (bid1 + ask1) / 2
+            microprice = (bid_vol1 * ask1 + ask_vol1 * bid1) / (bid_vol1 + ask_vol1)
+            ticks = spread_ticks(self.symbol, bid1, ask1)
             spread_bps = ((ask1 - bid1) / mid) * 10000.0
-        elif bid1 > 0:
-            mid = bid1
-            microprice = bid1
-            spread_ticks = 0.0
-            spread_bps = 0.0
-        elif ask1 > 0:
-            mid = ask1
-            microprice = ask1
-            spread_ticks = 0.0
-            spread_bps = 0.0
-        else:
-            mid = self._last_trade_price
-            microprice = self._last_trade_price
-            spread_ticks = 0.0
-            spread_bps = 0.0
+            imbalance = (total_bid_vol - total_ask_vol) / (total_bid_vol + total_ask_vol)
+            top = {"bid_price_1": bid1, "ask_price_1": ask1,
+                   "bid_volume_1": bid_vol1, "ask_volume_1": ask_vol1}
 
-        # Book Imbalance
-        denom = total_bid_vol + total_ask_vol
-        imbalance = (total_bid_vol - total_ask_vol) / denom if denom > 0 else 0.0
-
-        # Calculate Cont-Kukanov-Stoikov Order Flow Imbalance (OFI)
-        if self._prev_bid1 > 0 and self._prev_ask1 > 0:
-            if bid1 > self._prev_bid1:
-                delta_bid = bid_vol1
-            elif bid1 == self._prev_bid1:
-                delta_bid = bid_vol1 - self._prev_bid1_vol
-            else:
-                delta_bid = -self._prev_bid1_vol
-
-            if ask1 < self._prev_ask1:
-                delta_ask = ask_vol1
-            elif ask1 == self._prev_ask1:
-                delta_ask = ask_vol1 - self._prev_ask1_vol
-            else:
-                delta_ask = -self._prev_ask1_vol
-
-            self._current_ofi = float(delta_bid - delta_ask)
-
-        self._prev_bid1 = bid1
-        self._prev_bid1_vol = bid_vol1
-        self._prev_ask1 = ask1
-        self._prev_ask1_vol = ask_vol1
+        # Only an accepted order event advances the prior quote. Inspecting the
+        # same state or changing requested depth must leave the interval intact.
+        if update:
+            self._current_ofi = None
+            if self._prev_top and top:
+                bid_delta, ask_delta = quote_deltas(self._prev_top, top)
+                self._current_ofi = bid_delta - ask_delta
+            self._prev_top = top
 
         return L2Snapshot(
             symbol=self.symbol,
-            timestamp_ns=time.time_ns(),
+            timestamp_ns=self._event_time_ns,
             bids=bids_l2,
             asks=asks_l2,
             mid_price=mid,
             microprice=microprice,
-            spread_ticks=spread_ticks,
+            spread_ticks=ticks,
             spread_bps=spread_bps,
             total_bid_volume=total_bid_vol,
             total_ask_volume=total_ask_vol,
             book_imbalance=imbalance,
             ofi=self._current_ofi,
             last_trade_price=self._last_trade_price,
-            last_trade_volume=self._last_trade_volume
+            last_trade_volume=self._last_trade_volume,
+            orders_in_book=len(self.orders),
+            cumulative_volume=self._cumulative_volume,
+            last_event=dict(self._last_event) if self._last_event else None,
         )
 
     def get_queue_position(self, order_id: int) -> Optional[Dict[str, Any]]:

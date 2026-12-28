@@ -199,10 +199,13 @@ class DarkHorseEngine:
             cost_dev = 0.0
             faction = ""
         else:
-            chip_engine = BrokerChipEngine()
-            chip_res = chip_engine.analyze_chips(clean_code, o, h, l, c, v)
-            c5 = float(chip_res.concentration_5d)
-            c20 = float(chip_res.concentration_20d)
+            chip_engine = BrokerChipEngine(self.data_dir)
+            chip_res = chip_engine.analyze_chips(clean_code, o, h, l, c, v, dates=d)
+            if (not chip_res.is_inst_backed or chip_res.concentration_5d is None
+                    or chip_res.concentration_20d is None or chip_res.vwap_sessions < 20):
+                return None
+            c5 = chip_res.concentration_5d
+            c20 = chip_res.concentration_20d
             inst_cost = float(chip_res.anchor_cost)
             cost_dev = float(chip_res.deviation_pct)
             faction = chip_res.dominant_faction
@@ -223,6 +226,8 @@ class DarkHorseEngine:
         # 4. 營收轉機維度 (Turnaround Revenue)
         rev_engine = RevenueEngine()
         rev_res = rev_engine.analyze_revenue(clean_code)
+        if rev_res.score is None:
+            return None
         rev_yoy = float(rev_res.yoy_pct)
         rev_alpha = float(rev_res.alpha_rev)
         rev_rating = rev_res.rating

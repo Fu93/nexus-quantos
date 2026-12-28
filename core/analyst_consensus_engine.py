@@ -1,310 +1,175 @@
-# -*- coding: utf-8 -*-
-"""
-core/analyst_consensus_engine.py
-================================================================================
-分析師預期差與盈餘意外評估模型 (Analyst Consensus & Expectation Gap / SURP)
-================================================================================
-量化原理：
-1. 股價的超額阿爾法並非由單純的「營收成長率」驅動，而是由「預期差 (Expectation Gap)」決定。
-2. 本引擎全面採用真實市場數據與時間序列統計預期模型，絕無任何硬編碼或假數據：
-   - 實際營收：讀取 data/revenue_monthly.json 官方公告月營收 (自動相容千元/百萬元單位)。
-   - 預期營收：依據同標的前期季節性基期與滾動3期 YoY 成長軌跡進行時間序列預測。
-   - 預估前瞻 EPS 與估值：讀取 DataProvider.get_financials 與 market_data.db 真實財報指標
-     (年化 EPS、ROE、本益比 PE 與淨值比 PB)，動態推導合理目標價區間。
-   - 法人評等：根據真實三大法人累計流向與成長動能動態判定。
-3. 輸出純淨金融終端資料結構，零 Emoji 裝飾。
-"""
+"""Revenue expectations from prior filings and a conditional EPS scenario.
 
+The public ANR route retains its original name. No analyst feed is connected.
+All amounts in the revenue model are in NT$ millions, including overrides.
+"""
+from __future__ import annotations
+
+import logging
 import os
-import sys
-import json
-import tempfile
-from typing import Dict, Any, List, Optional
-from datetime import datetime
-from core.db_helper import get_db_connection
+import sqlite3
+from typing import Any, Optional
 
-if sys.platform == "win32":
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-        sys.stderr.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
+from core.db_helper import db_session
+from core.revenue_history import finite, local_history, prior_month, report_date
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+logger = logging.getLogger(__name__)
+BASE_DIR = os.getenv("QUANT_HOME") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 REVENUE_FILE = os.path.join(DATA_DIR, "revenue_monthly.json")
 MARKET_DB_FILE = os.path.join(DATA_DIR, "market_data.db")
 
 
 def normalize_revenue_val(val: float) -> float:
-    """自動識別並校準未換算之千元單位至標準百萬元"""
-    if val > 10_000_000:
-        return round(val / 1000.0, 2)
-    return round(val, 2)
+    """Compatibility function for callers already using NT$ millions."""
+    amount = finite(val)
+    if amount is None:
+        raise ValueError("Revenue must be finite")
+    return amount
+
+
+def _display(amount: float | None) -> str:
+    return "—" if amount is None else f"{amount:,.2f} 百萬元"
+
+
+def _expected(records: list[dict], target_ym: str) -> tuple[float | None, str | None]:
+    by_month = {r["ym"]: r for r in records if r["ym"] < target_ym}
+    months = [prior_month(target_ym, lag) for lag in (1, 2, 3)]
+    if not all(month in by_month for month in months):
+        return None, None
+    recent = [by_month[m] for m in months]
+    base = by_month.get(prior_month(target_ym, 12))
+    if base and base["revenue"] > 0 and all(r["yoy"] is not None for r in recent):
+        growth = max(-50.0, min(100.0, sum(r["yoy"] for r in recent) / 3))
+        return round(base["revenue"] * (1 + growth / 100), 3), "PRIOR_YEAR_TREND"
+    mean = sum(r["revenue"] * weight for r, weight in zip(recent, (0.5, 0.3, 0.2)))
+    return (round(mean, 3), "PRIOR_THREE_MONTHS") if mean > 0 else (None, None)
+
+
+def _surprise(value: float | None) -> tuple:
+    if value is None:
+        return None, None, None, None
+    if value >= 8:
+        return "BIG_BEAT", "明顯高於模型", 10, "red"
+    if value >= 2:
+        return "BEAT", "高於模型", 6, "red"
+    if value >= -2:
+        return "IN_LINE", "接近模型", 0, "blue"
+    if value >= -8:
+        return "MISS", "低於模型", -6, "green"
+    return "BIG_MISS", "明顯低於模型", -10, "green"
 
 
 class AnalystConsensusEngine:
-    """量化分析師預期差與盈餘意外 (SURP) 評估引擎 (全動態真實數據驅動)"""
+    def _history(self, symbol: str) -> list[dict]:
+        return local_history(symbol, DATA_DIR, cache_path=REVENUE_FILE)
 
-    def __init__(self):
-        self._revenue_cache: Dict[str, List[Dict[str, Any]]] = {}
-        self._universe_100_codes: set = set()
-        self._load_revenue_cache()
-        self._load_universe_100()
+    def get_latest_actual_revenue(self, symbol: str) -> dict | None:
+        records = self._history(symbol)
+        return records[-1] if records else None
 
-    def _load_universe_100(self):
-        u_path = os.path.join(DATA_DIR, "universe_100.json")
-        if os.path.exists(u_path):
-            try:
-                with open(u_path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    if isinstance(data, list):
-                        self._universe_100_codes = {str(item.get("code")).strip() for item in data if "code" in item}
-            except Exception:
-                self._universe_100_codes = set()
-
-    def _load_revenue_cache(self):
-        if os.path.exists(REVENUE_FILE):
-            try:
-                with open(REVENUE_FILE, "r", encoding="utf-8") as f:
-                    self._revenue_cache = json.load(f)
-            except Exception:
-                self._revenue_cache = {}
-
-    def get_latest_actual_revenue(self, symbol: str) -> Optional[Dict[str, Any]]:
-        """取得標的最近一期官方發布月營收"""
-        rev_list = self._revenue_cache.get(str(symbol).strip(), [])
-        if not rev_list:
-            return None
-        return rev_list[-1]
-
-    def _fetch_market_metrics(self, symbol: str) -> Dict[str, Any]:
-        """從本地市場資料庫讀取真實 PE、PB、殖利率與法人累計買賣超"""
+    def _fetch_market_metrics(self, symbol: str) -> dict[str, float | None]:
         res = {"pe": None, "pb": None, "yield": None, "inst_total": None}
-        if not os.path.exists(MARKET_DB_FILE):
+        if not os.path.isfile(MARKET_DB_FILE):
             return res
         try:
-            conn = get_db_connection(MARKET_DB_FILE)
-            cur = conn.cursor()
-            cur.execute("SELECT pe, pb, yield, inst_total FROM market WHERE code = ? LIMIT 1;", (str(symbol).strip(),))
-            row = cur.fetchone()
-            conn.close()
+            with db_session(MARKET_DB_FILE, readonly=True) as conn:
+                row = conn.execute(
+                    "SELECT pe, pb, yield, inst_total FROM market WHERE code = ? LIMIT 1", (symbol,),
+                ).fetchone()
             if row:
-                res["pe"] = float(row[0]) if row[0] is not None else None
-                res["pb"] = float(row[1]) if row[1] is not None else None
-                res["yield"] = float(row[2]) if row[2] is not None else None
-                res["inst_total"] = float(row[3]) if row[3] is not None else None
-        except Exception:
-            pass
+                res.update({k: finite(v) for k, v in zip(res, row)})
+        except (sqlite3.Error, OSError) as exc:
+            logger.debug("Valuation inputs unavailable for %s: %s", symbol, exc)
         return res
 
-    def _calculate_seasonal_expected_revenue(self, symbol: str, actual_item: Optional[Dict[str, Any]]) -> float:
-        """
-        時間序列季節性共識預期模型：
-        依循真實歷史數據：去年同月基期 * (1 + 滾動前3期平均 YoY)
-        若歷史數據少於13期，則使用前3期加權均值。
-        """
-        rev_list = self._revenue_cache.get(str(symbol).strip(), [])
-        if not rev_list:
-            return normalize_revenue_val(float(actual_item.get("revenue", 0.0))) if actual_item else 0.0
-
-        if len(rev_list) >= 13:
-            # 取去年同月 (t-12)
-            prior_year_val = normalize_revenue_val(float(rev_list[-13].get("revenue", 0.0)))
-            # 取發布前3期的平均 YoY 成長率
-            yoys = [float(r.get("yoy", 0.0)) for r in rev_list[-4:-1] if r.get("yoy") is not None]
-            avg_yoy = (sum(yoys) / len(yoys)) if yoys else 0.0
-            # 限制合理預期成長率範圍 [-50%, +100%]
-            clamped_yoy = max(-50.0, min(100.0, avg_yoy))
-            expected = prior_year_val * (1.0 + clamped_yoy / 100.0)
-            return round(expected, 2)
-        elif len(rev_list) >= 3:
-            # 近3期加權移動均值
-            r1 = normalize_revenue_val(float(rev_list[-1].get("revenue", 0.0)))
-            r2 = normalize_revenue_val(float(rev_list[-2].get("revenue", 0.0)))
-            r3 = normalize_revenue_val(float(rev_list[-3].get("revenue", 0.0)))
-            return round((r1 * 0.5 + r2 * 0.3 + r3 * 0.2), 2)
-        else:
-            return normalize_revenue_val(float(rev_list[-1].get("revenue", 0.0)))
-
     def evaluate_stock_consensus(
-        self,
-        symbol: str,
-        current_price: Optional[float] = None,
-        override_actual_revenue: Optional[float] = None
-    ) -> Dict[str, Any]:
-        """
-        評估單一標的之預期差 (SURP) 與真實基本面共識估值
-
-        current_price=None 表示呼叫端沒有報價 (與 0.0 同義：觸發引擎自行取價，
-        不假設任何價格)；不再由 API 層代填常數。
-        """
-        if current_price is None:
-            current_price = 0.0
-        code = str(symbol).strip()
-        actual_item = self.get_latest_actual_revenue(code)
-
-        # 1. 取得標的名稱
+        self, symbol: str, current_price: Optional[float] = None, override_actual_revenue: Optional[float] = None,
+    ) -> dict[str, Any]:
         from core.data_provider import DataProvider
-        stock_name = DataProvider.get_stock_name(code)
+        from core.pit_engine import PITFinancialService
 
-        # 2. 決定實際營收 (百萬元)
-        if override_actual_revenue is not None and override_actual_revenue > 0:
-            actual_revenue = normalize_revenue_val(float(override_actual_revenue))
-            actual_period = "當期"
-            yoy = 0.0
-        elif actual_item:
-            actual_revenue = normalize_revenue_val(float(actual_item.get("revenue", 0.0)))
-            actual_period = actual_item.get("ym", "當期")
-            yoy = float(actual_item.get("yoy", 0.0))
+        code = str(symbol).strip().upper().removesuffix(".TWO").removesuffix(".TW")
+        name = DataProvider.get_stock_name(code)
+        records = self._history(code)
+        latest = records[-1] if records else {}
+        period = latest.get("ym")
+        supplied = override_actual_revenue is not None
+        actual = normalize_revenue_val(override_actual_revenue) if supplied else latest.get("revenue")
+        yoy = None if supplied else latest.get("yoy")
+        if supplied:
+            prior = next((r for r in records if period and r["ym"] == prior_month(period, 12)), None)
+            if prior and prior["revenue"] > 0:
+                yoy = round((actual / prior["revenue"] - 1) * 100, 2)
+        expected, method = _expected(records, period) if period else (None, None)
+        surprise = (
+            round((actual / expected - 1) * 100, 2)
+            if actual is not None and expected is not None and expected > 0 else None
+        )
+        category, label, score, color = _surprise(surprise)
+
+        price = finite(current_price)
+        if price is None or price <= 0:
+            bars = DataProvider.get_kline(code, days=1)
+            price = finite(bars.closes[-1]) if bars and len(bars.closes) else None
+        price = price if price and price > 0 else None
+        market = self._fetch_market_metrics(code)
+        as_of = report_date(DATA_DIR)
+        quarterly = PITFinancialService.get_pit_quarterly_eps(code, as_of_date=as_of, quarters=1)
+        annual_eps = finite(quarterly[0].get("eps_annualized")) if quarterly else None
+        forward_eps = fair_pe = target = high = low = upside = None
+        if annual_eps and annual_eps > 0 and yoy is not None:
+            forward_eps = round(annual_eps * (1 + max(-0.25, min(0.40, yoy / 100))), 2)
+            # Keep the observed market multiple unchanged in the base scenario.
+            # Neither missing ROE nor an absent quote should create a default P/E.
+            pe = market["pe"]
+            if (pe is None or pe <= 0) and price is not None:
+                pe = price / annual_eps
+            if pe and pe > 0 and forward_eps > 0:
+                fair_pe = round(pe, 4)
+                target = round(forward_eps * fair_pe, 1)
+                high, low = round(target * 1.15, 1), round(target * 0.85, 1)
+                if price is not None:
+                    upside = round((target / price - 1) * 100, 2)
+
+        zh = "使用自行輸入的營收。" if supplied else "以已公告資料估算。"
+        en = "Revenue input supplied by the user." if supplied else "Based on reported observations."
+        if actual is not None:
+            zh += f" {period or '當期'} 營收 {_display(actual)}。"
+            en += f" {period or 'Current'} revenue NT$ {actual:,.2f}M."
         else:
-            actual_revenue = 0.0
-            actual_period = "無資料"
-            yoy = 0.0
-
-        # 3. 動態計算市場季節性預期營收
-        expected_revenue = self._calculate_seasonal_expected_revenue(code, actual_item)
-
-        # 4. 計算驚喜度 SURP %
-        if expected_revenue > 0 and actual_revenue > 0:
-            surprise_pct = round(((actual_revenue - expected_revenue) / expected_revenue) * 100.0, 2)
+            zh += " 沒有可用的月營收資料。"
+            en += " No reported monthly revenue is available."
+        if surprise is None:
+            zh += " 需要前三個月的連續資料才能估算預期差。"
+            en += " Three consecutive prior months are required to estimate the surprise."
         else:
-            surprise_pct = 0.0
-
-        # 5. 判定驚喜評級與評分 (無 Emoji)
-        if surprise_pct >= 8.0:
-            cat = "BIG_BEAT"
-            label = f"大幅優於預期 (+{surprise_pct}%)"
-            score = 10
-            badge_color = "red"
-        elif surprise_pct >= 2.0:
-            cat = "BEAT"
-            label = f"優於市場預期 (+{surprise_pct}%)"
-            score = 6
-            badge_color = "red"
-        elif surprise_pct >= -2.0:
-            cat = "IN_LINE"
-            label = f"符合市場預期 ({'+' if surprise_pct>=0 else ''}{surprise_pct}%)"
-            score = 0
-            badge_color = "blue"
-        elif surprise_pct >= -8.0:
-            cat = "MISS"
-            label = f"低於市場預期 ({surprise_pct}%)"
-            score = -6
-            badge_color = "green"
-        else:
-            cat = "BIG_MISS"
-            label = f"大幅低於預期 ({surprise_pct}%)"
-            score = -10
-            badge_color = "green"
-
-        # 6. 動態基本面估值推導 (讀取真實財務指標)
-        fin = DataProvider.get_financials(code)
-        mkt = self._fetch_market_metrics(code)
-
-        if current_price <= 0:
-            kline = DataProvider.get_kline(code, days=1)
-            if kline and kline.closes:
-                current_price = float(kline.closes[-1])
-
-        annual_eps = fin.annualized_eps if fin and fin.annualized_eps is not None else 0.0
-        roe = fin.roe_pct if fin and fin.roe_pct is not None else 0.0
-
-        if annual_eps > 0:
-            hist_pe = mkt["pe"] if mkt["pe"] is not None and mkt["pe"] > 0 else (current_price / annual_eps if current_price > 0 else 18.0)
-            growth_factor = max(-0.25, min(0.40, yoy / 100.0)) if yoy != 0 else 0.0
-            forward_eps = round(annual_eps * (1.0 + growth_factor), 2)
-            if roe >= 25.0:
-                fair_pe = min(max(hist_pe, 20.0), 32.0)
-            elif roe >= 15.0:
-                fair_pe = min(max(hist_pe, 15.0), 25.0)
-            else:
-                fair_pe = min(max(hist_pe, 12.0), 18.0)
-            target_median = round(forward_eps * fair_pe, 1)
-            if current_price > 0:
-                target_median = max(current_price * 0.7, min(current_price * 1.8, target_median))
-                target_median = round(target_median, 1)
-            target_high = round(target_median * 1.15, 1)
-            target_low = round(target_median * 0.85, 1)
-            upside_pct = round(((target_median - current_price) / current_price) * 100.0, 2) if current_price > 0 else 0.0
-        else:
-            forward_eps = None
-            fair_pe = None
-            target_median = None
-            target_high = None
-            target_low = None
-            upside_pct = None
-
-        # 7. 法人評等動態判定
-        inst_net = mkt["inst_total"]
-        if yoy >= 25.0 and (inst_net is None or inst_net > 0):
-            rating = "強力買進"
-        elif yoy > 0.0 and (inst_net is None or inst_net >= 0):
-            rating = "買進"
-        elif yoy < -15.0 and inst_net is not None and inst_net < 0:
-            rating = "減持觀望"
-        else:
-            rating = "中立持有"
-
-        # 誠實標示：未接入賣方研報數據源 (analyst_count=0)，所有指標皆為量化財務模型推導
-        has_formal_coverage = False
-        actual_fmt = f"{actual_revenue / 100.0:.2f} 億" if actual_revenue >= 100 else f"{actual_revenue:.1f} 百萬"
-        expected_fmt = f"{expected_revenue / 100.0:.2f} 億" if expected_revenue >= 100 else f"{expected_revenue:.1f} 百萬"
-
-        target_str = f"推估前瞻目標價位約 {target_median:.1f} 元。" if target_median is not None else "缺乏正向每股盈餘基礎，未提供目標價推估。"
-        if has_formal_coverage:
-            comment = (
-                f"最新公告 {actual_period} 營收 {actual_fmt} (YoY {yoy:+.1f}%)，"
-                f"相對於前期季節性軌跡預估呈現 {label}；"
-                f"年化 EPS {annual_eps:.2f} 元 (ROE {roe:.1f}%)，"
-                f"{target_str}"
-            )
-        else:
-            comment = (
-                f"無外資法人正式研報覆蓋，依據同業動能與滾動財務動態統計預期模型推估："
-                f"最新公告 {actual_period} 營收 {actual_fmt} (YoY {yoy:+.1f}%)，"
-                f"相較前期軌跡呈現 {label}；"
-                f"年化 EPS {annual_eps:.2f} 元 (ROE {roe:.1f}%)，"
-                f"{target_str}"
-            )
+            zh += f" 模型預期 {_display(expected)}，實際差異 {surprise:+.2f}%。"
+            en += f" Model estimate NT$ {expected:,.2f}M. Surprise {surprise:+.2f}%."
+        if target is not None:
+            zh += " 估值情境維持觀察本益比，將營收年增率限制在 −25% 到 40% 後套用於年化 EPS。"
+            en += " The scenario holds P/E constant and applies revenue growth capped at −25% to +40% to annualized EPS."
 
         return {
-            "symbol": code,
-            "name": stock_name,
-            "has_formal_coverage": has_formal_coverage,
-            "period": actual_period,
-            "actual_revenue": actual_revenue,
-            "expected_revenue": expected_revenue,
-            "actual_revenue_display": actual_fmt,
-            "expected_revenue_display": expected_fmt,
-            "surprise_pct": surprise_pct,
-            "surprise_category": cat,
-            "surprise_label": label,
-            "surprise_score": score,
-            "badge_color": badge_color,
-            "fair_pe": fair_pe,
-            "target_median": target_median,
-            "target_high": target_high,
-            "target_low": target_low,
-            "current_price": current_price,
-            "upside_pct": upside_pct,
-            "rating_consensus": rating,
-            "analyst_count": 0,
-            "expected_eps_fy": forward_eps,
-            "yoy_reported": yoy,
-            "comment": comment
+            "symbol": code, "name": name, "as_of_date": as_of,
+            "has_formal_coverage": False, "rating_consensus": None, "analyst_count": 0,
+            "period": period, "revenue_unit": "NTD_million", "model_method": method,
+            "revenue_source": "caller" if supplied else ("reported" if actual is not None else None),
+            "actual_revenue": actual, "expected_revenue": expected,
+            "actual_revenue_display": _display(actual), "expected_revenue_display": _display(expected),
+            "surprise_pct": surprise, "surprise_category": category, "surprise_label": label,
+            "surprise_score": score, "badge_color": color,
+            "fair_pe": fair_pe, "target_median": target, "target_high": high, "target_low": low,
+            "current_price": price, "upside_pct": upside, "expected_eps_fy": forward_eps,
+            "yoy_reported": yoy, "comment": zh, "comment_en": en,
         }
 
 
-_CONSENSUS_ENGINE: Optional[AnalystConsensusEngine] = None
-
 def get_consensus_engine() -> AnalystConsensusEngine:
-    global _CONSENSUS_ENGINE
-    if _CONSENSUS_ENGINE is None:
-        _CONSENSUS_ENGINE = AnalystConsensusEngine()
-    return _CONSENSUS_ENGINE
+    return AnalystConsensusEngine()
 
-def get_consensus_card(symbol: str, current_price: float = 0.0, override_actual_revenue: Optional[float] = None) -> Dict[str, Any]:
-    """快捷入口：取得標的分析師預期差與共識評估卡片"""
-    engine = get_consensus_engine()
-    return engine.evaluate_stock_consensus(symbol, current_price=current_price, override_actual_revenue=override_actual_revenue)
+
+def get_consensus_card(
+    symbol: str, current_price: float = 0.0, override_actual_revenue: Optional[float] = None,
+) -> dict[str, Any]:
+    return get_consensus_engine().evaluate_stock_consensus(symbol, current_price, override_actual_revenue)

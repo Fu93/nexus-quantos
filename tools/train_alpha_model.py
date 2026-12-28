@@ -108,7 +108,17 @@ def load_price_panel(price_dir: Path, max_symbols: int = 50) -> Dict[str, pd.Dat
             continue
         df = df.copy()
         df["date"] = df["date"].astype(str).str[:10]
-        df = df.sort_values("date").drop_duplicates(subset=["date"], keep="last").reset_index(drop=True)
+        if df.date.duplicated().any():
+            raise ValueError(f"Duplicate daily quote for {sym}")
+        # No trading means no observed close for a horizon or label.
+        volume = next((col for col in ("Trading_Volume", "volume", "Volume")
+                       if col in df and df[col].notna().any()), None)
+        if volume:
+            df = df.loc[pd.to_numeric(df[volume], errors="coerce") > 0]
+        close = pd.to_numeric(df.close, errors="coerce")
+        if not (np.isfinite(close) & (close > 0)).all():
+            raise ValueError(f"Invalid traded close for {sym}")
+        df = df.assign(close=close).sort_values("date").reset_index(drop=True)
         if len(df) >= 35:
             panel[sym] = df
     return panel
@@ -121,13 +131,17 @@ def build_training_panel(
     feature_names: Optional[List[str]] = None,
 ) -> pd.DataFrame:
     """Build time-ordered causal feature + forward-return panel across all symbols."""
+    if any(type(n) is not int or n <= 0 for n in (horizon_days, stride_days)):
+        raise ValueError("horizon_days and stride_days must be positive integers")
     feats_schema = list(feature_names or XGBoostAlphaModel().features)
     rows: List[Dict[str, Any]] = []
 
     for sym, df in sorted(price_panel.items()):
         n = len(df)
+        if not df.date.is_monotonic_increasing or not df.date.is_unique:
+            raise ValueError(f"Expected ordered unique sessions for {sym}")
         dates = df["date"].tolist()
-        for idx in range(25, n - horizon_days, max(1, int(stride_days))):
+        for idx in range(25, n - horizon_days, stride_days):
             as_of = str(dates[idx])
             label_end = str(dates[idx + horizon_days])
             hist_slice = df.iloc[: idx + 1]
@@ -262,7 +276,10 @@ def run_purged_cv_training(
         "n_samples": int(len(dataset)),
         "train_start": str(dataset["date"].iloc[0]),
         "train_end": str(dataset["date"].iloc[-1]),
+        "label_end": str(dataset["label_end_date"].max()),
         "feature_schema": feature_cols,
+        "observations_per_feature": {col: int(dataset[col].notna().sum()) for col in feature_cols},
+        "xgboost_version": str(xgb.__version__),
         "cpcv_folds_evaluated": len(fold_ics),
         "avg_purged_train_size": round(float(np.mean(fold_train_sizes)), 1),
         "avg_test_size": round(float(np.mean(fold_test_sizes)), 1),
@@ -293,7 +310,8 @@ def run_purged_cv_training(
         digest = hashlib.sha256(model_path.read_bytes()).hexdigest()
         provenance["saved"] = True
         provenance["model_sha256"] = digest
-        meta_path.write_text(json.dumps(provenance, indent=2, ensure_ascii=False), encoding="utf-8")
+        meta_path.parent.mkdir(parents=True, exist_ok=True)
+        meta_path.write_text(json.dumps(provenance, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
 
     return provenance
 

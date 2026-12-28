@@ -237,6 +237,7 @@ def load_fundamentals_report(
         "reason": "; ".join(dict.fromkeys(reasons)) if reasons else "COMPLETE",
         "universe": raw.get("universe"),
         "universe_size": raw.get("universe_size"),
+        "required_filing_month": raw.get("required_filing_month"),
         "coverage_pct": raw.get("coverage_pct"),
         "roe_covered": raw.get("roe_covered"),
         "fscore_covered": raw.get("fscore_covered"),
@@ -246,6 +247,41 @@ def load_fundamentals_report(
         "missing_fscore": raw.get("missing_fscore"),
         "sources": raw.get("sources"),
     }
+
+
+def _check_local_filings(data_dir, report, expected):
+    """Verify the issuer set independently of the provider's successful downloads.
+
+    A report can be missing or stale even when fresh local filings exist. Show
+    both facts. Local observations can downgrade a healthy report, never heal
+    a broken daily pipeline. Keep the original files unchanged.
+    """
+    from core.fundamental_coverage import compute_status
+
+    roe, score = data_dir / "roe_monthly.json", data_dir / "piotroski_monthly.json"
+    if not any(p.exists() for p in (roe, score, data_dir / "name_map.json", data_dir / "tw_cache")):
+        return report
+    try:
+        local = compute_status(roe_path=roe, fs_path=score, as_of=expected, sources={})
+    except (OSError, TypeError, ValueError):
+        return _unknown(report["source"], "FILING_SCOPE_UNREADABLE", expected_tw_date=expected)
+    if not local["universe_size"] and not (roe.exists() or score.exists() or data_dir.joinpath("name_map.json").exists()):
+        return report
+    verified = dict(report, local_coverage_status=local["status"])
+    for field in ("universe", "universe_size", "coverage_pct", "roe_covered", "fscore_covered",
+                  "both_covered", "missing_both", "missing_roe", "missing_fscore", "required_filing_month"):
+        verified[field] = local[field]
+    # The main health payload is polled. Bound the example lists.
+    for key in ("missing_roe_codes", "missing_fscore_codes"):
+        verified[key] = local[key][:12]
+    if local["status"] != "complete":
+        count, size = local["both_covered"], local["universe_size"]
+        reason = f"FILING_COVERAGE:{count}/{size}"
+        if report["ok"]:
+            verified.update(status=local["status"], ok=False, degraded=True, reason=reason)
+        else:
+            verified["reason"] = report["reason"] + "; " + reason
+    return verified
 
 
 def _load_demo_snapshot_meta(root: Path) -> Optional[Dict[str, Any]]:
@@ -269,6 +305,8 @@ def _load_demo_snapshot_meta(root: Path) -> Optional[Dict[str, Any]]:
             "is_demo": True,
             "mode": "FROZEN_HISTORICAL_DEMO_SNAPSHOT",
             "as_of_date": as_of or None,
+            "scan_date": raw.get("scan_date"),
+            "run_id": raw.get("run_id"),
             "source": str(raw.get("source") or "examples/demo_snapshot/"),
             "note": str(raw.get("note") or "Frozen real TWSE historical snapshot for offline demo."),
         }
@@ -310,6 +348,7 @@ def build_report_health(
         root / _FUNDAMENTALS_REL, expected_tw_date=expected
     )
 
+    fundamentals = _check_local_filings(root / "data", fundamentals, expected)
     reasons: List[str] = []
     for label, component in (("daily_chain", daily), ("fundamentals", fundamentals)):
         if component.get("degraded"):

@@ -22,6 +22,7 @@ import type {
   FactorsData,
   HealthData,
   OverviewData,
+  RealtimeMarketData,
   PerformanceData,
   PipelineRun,
   ScheduleItem,
@@ -42,6 +43,7 @@ export interface DataState {
   execStats: ExecStatsData | null;
   pipelineRuns: PipelineRun[] | null;
   walkforward: WalkforwardData | null;
+  sliceErrors: Partial<Record<LazySliceKey, boolean>>;
   factors: FactorsData | null;
   stratHealth: StratHealthData | null;
   factorExposure: FactorExposureRow[] | null;
@@ -64,6 +66,7 @@ const EMPTY: DataState = {
   execStats: null,
   pipelineRuns: null,
   walkforward: null,
+  sliceErrors: {},
   factors: null,
   stratHealth: null,
   factorExposure: null,
@@ -82,7 +85,7 @@ export type LazySliceKey = 'walkforward' | 'factorExposure' | 'execStats' | 'sch
 interface DataContextValue {
   data: DataState;
   refresh: () => Promise<RefreshResult>;
-  ensureSlice: (key: LazySliceKey) => void;
+  ensureSlice: (key: LazySliceKey, force?: boolean) => void;
 }
 
 const DataContext = createContext<DataContextValue>({
@@ -107,13 +110,16 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
   // 分層懶載入：高成本研究/排程端點（150s WFO、PowerShell schedules、factor_exposure、exec_stats）
   // 僅在進入對應分頁時按需抓取，避免首頁冷啟動 14 併發風暴。
-  const ensureSlice = useCallback((key: LazySliceKey) => {
+  const ensureSlice = useCallback((key: LazySliceKey, force = false) => {
     const now = Date.now();
     if (sliceInFlightRef.current[key]) return;
     const lastTs = sliceFetchedAtRef.current[key] ?? 0;
-    if (now - lastTs < SLICE_TTL_MS) return;
+    if (!force && now - lastTs < SLICE_TTL_MS) return;
 
     sliceInFlightRef.current[key] = true;
+    setData((prev) => prev.sliceErrors[key]
+      ? { ...prev, sliceErrors: { ...prev.sliceErrors, [key]: false } }
+      : prev);
     const loader =
       key === 'walkforward'
         ? api.walkforward()
@@ -126,13 +132,14 @@ export function DataProvider({ children }: { children: ReactNode }) {
     Promise.resolve(loader)
       .then((res) => {
         if (!mounted.current) return;
+        if (res == null) throw new Error("Slice unavailable");
         sliceFetchedAtRef.current[key] = Date.now();
-        if (res != null) {
-          setData((prev) => ({ ...prev, [key]: res }));
-        }
+        setData((prev) => ({ ...prev, [key]: res, sliceErrors: { ...prev.sliceErrors, [key]: false } }));
       })
       .catch(() => {
-        // 保留既有狀態，不中斷介面
+        if (mounted.current) {
+          setData((prev) => ({ ...prev, sliceErrors: { ...prev.sliceErrors, [key]: true } }));
+        }
       })
       .finally(() => {
         sliceInFlightRef.current[key] = false;
@@ -161,7 +168,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       };
 
       const overview = val(0, null);
-      const sig = val(1, { data: null, meta: null });
+      const sig = val<Awaited<ReturnType<typeof api.signals>>>(1, { data: null, meta: null });
+      const scanSkipped = sig.meta?.scan_skipped === true;
       const health = val(2, null);
       const perf = val(3, null);
       const exec = val(4, null);
@@ -171,7 +179,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
       const failedEndpoints: string[] = [];
       if (!overview) failedEndpoints.push('overview');
-      if (!sig?.data) failedEndpoints.push('signals');
+      if (!sig.data && (!scanSkipped || sig.meta?.scan_failed)) failedEndpoints.push('signals');
       if (!health) failedEndpoints.push('health');
       if (!perf) failedEndpoints.push('performance');
       if (!exec) failedEndpoints.push('execution');
@@ -184,8 +192,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setData((prev) => ({
         ...prev,
         overview: overview ?? prev.overview,
-        signals: sig?.data ?? prev.signals,
-        signalsMeta: sig?.meta ?? prev.signalsMeta,
+        signals: scanSkipped ? null : sig.data ?? prev.signals,
+        signalsMeta: sig.meta,
         health: health ?? prev.health,
         performance: perf ?? prev.performance,
         execution: exec ?? prev.execution,
@@ -317,7 +325,7 @@ export function useTrustState(): {
       return { problems, ok: false, unknown: true, circuitBreakerTriggered, demoMode };
     }
     if (h.db_status !== 'connected') problems.push(tr(`DB 連線異常 (${h.db_status})`, `DB error (${h.db_status})`));
-    if (h && h.ml_model_status !== 'Loaded') problems.push(tr('ML 模型未載入', 'ML model not loaded'));
+    if (h.ml_model_status !== 'Loaded') problems.push(tr('選用的 ML 模型未載入', 'Optional ML model unavailable'));
     const dh = h.data_health;
     if (!dh) {
       problems.push(tr('資料健康未回報（data_health 缺失）', 'Data health unreported (missing data_health)'));
@@ -331,10 +339,21 @@ export function useTrustState(): {
         const reasons = dh.reasons?.length
           ? dh.reasons
           : [tr('資料健康狀態非正常', 'Data health degraded')];
-        for (const reason of reasons) problems.push(`${tr('資料健康', 'Data health')}: ${reason}`);
+        for (const reason of reasons) {
+          if (reason === 'daily_chain:REPORT_MISSING') {
+            problems.push(tr('尚無每日資料檢查報告', 'Daily data report missing'));
+          } else if (reason.startsWith('fundamentals:FILING_COVERAGE:') && dh.fundamentals?.universe_size) {
+            const counts = `${dh.fundamentals.both_covered}/${dh.fundamentals.universe_size}`;
+            problems.push(tr(`當期 ROE 與季度財務分數齊備 ${counts}`, `Current ROE and quarterly score available for ${counts} equities`));
+          } else if (reason === 'fundamentals:REPORT_MISSING') {
+            problems.push(tr('尚無基本面覆蓋報告', 'Fundamentals report missing'));
+          } else {
+            problems.push(`${tr('資料健康', 'Data health')} · ${reason}`);
+          }
+        }
       }
     }
-    if (h.pytest && !h.pytest.running && !h.pytest.ok) {
+    if (h.pytest && !h.pytest.running && h.pytest.ok === false) {
       const msg =
         (h.pytest.failed ?? 0) > 0
           ? tr(`pytest ${h.pytest.failed} 失敗`, `pytest ${h.pytest.failed} failed`)
@@ -351,27 +370,25 @@ export function useTrustState(): {
   }, [data.health, data.factors, data.failedEndpoints, isEn]);
 }
 
-/** 即時大盤輪詢（60 秒），回傳 { data, loading } */
-export function useRealtimeMarket(): { data: RealtimeMarketValue | null } {
-  const [value, setValue] = useState<RealtimeMarketValue | null>(null);
+/** Undefined while the first request is pending, null after a failed request. */
+export function useRealtimeMarket(enabled = true) {
+  const [value, setValue] = useState<RealtimeMarketData | null>();
   useEffect(() => {
+    setValue(undefined);
+    if (!enabled) return;
     let mounted = true;
+    let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
-      const d = await api.realtimeMarket();
-      if (mounted && d) setValue({ index: d.index, changePct: d.change_pct, volumeBillion: d.volume_100m });
+      const next = await api.realtimeMarket().catch(() => null);
+      if (!mounted) return;
+      setValue(next);
+      timer = setTimeout(poll, 60_000);
     };
-    poll();
-    const timer = setInterval(poll, 60_000);
+    void poll();
     return () => {
       mounted = false;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
-  }, []);
-  return { data: value };
-}
-
-export interface RealtimeMarketValue {
-  index: number;
-  changePct: number;
-  volumeBillion: number;
+  }, [enabled]);
+  return { data: enabled ? value : undefined };
 }

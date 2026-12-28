@@ -29,12 +29,6 @@ for _p_d in (_p_os.path.dirname(_p_os.path.abspath(__file__)), _p_os.path.dirnam
         _p_sys.path.insert(0, _p_d)
 import os, sys, json, time, math, sqlite3, threading, urllib.request, urllib.parse, subprocess, statistics
 
-# ── P0 風控: 帳戶級硬斷路器 ──
-try:
-    from core.circuit_breaker import CircuitBreaker
-    _CIRCUIT_BREAKER = CircuitBreaker()
-except ImportError:
-    _CIRCUIT_BREAKER = None
 if sys.platform == "win32":
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -71,7 +65,6 @@ from core.crypto.constants import (
     FUNDING_PER_8H,
     CURRENT_REGIME,
     _TRIG_PROB_EMPIRICAL,
-    _RISK_PCT,
     _TIME_STOP_BARS,
     SYM2CODE,
 )
@@ -162,19 +155,44 @@ def _p(x):
     return round(x,4)
 
 ## ── 風控與以損定倉引擎 (自 core.crypto.risk_sizer 引入) ──
+from core.crypto import risk_sizer as _sizing
 from core.crypto.risk_sizer import (
     _ACCOUNT_EQUITY, DIST_MAIN_THRESHOLD, MIN_MAIN_CONF, _MAX_DRAWDOWN,
-    _KELLY_RISK_MIN, _KELLY_RISK_MAX, _KELLY_CONF_UP, _KELLY_CONF_DOWN,
-    _BREAKER_BLOCK_REASON, _STREAK_STATE_PATH,
+    _KELLY_RISK_MAX, _KELLY_CONF_UP, _KELLY_CONF_DOWN,
+    _account_breaker, _STREAK_STATE_PATH,
     _env_eq, _env_risk, _env_float, _env_flag, _env_sizing_mode,
     get_streak_state, kelly_risk_mult, _breaker_label, drawdown_de_risk, fixed_risk_size
 )
+
+
+def _show_paper_size(entry, stop, target, kind, confidence, funding):
+    """Use the displayed levels for both the cost estimate and the paper budget."""
+    days = 2.5 if CURRENT_REGIME == '盤整' else 1.
+    ratio, _ = net_rr(entry, stop, target, kind, funding, maker=False, hold_days=days)
+    if ratio is None or ratio <= 0:
+        print("   模擬部位暫停。價格、方向或扣費後報酬無法支持這筆試算。")
+        return
+    size = fixed_risk_size(entry, stop, kind, conf=confidence, rr=ratio,
+                           regime=CURRENT_REGIME, funding=funding, hold_days=days)
+    if not size:
+        print("   模擬部位暫停。", _sizing._BREAKER_BLOCK_REASON or "風控資料不足")
+        return
+    print(f"   模擬本金 {size['equity']:,.2f} USDT，進場 {entry:g}，停損 {stop:g}，淨 RR {ratio:.2f}。"
+          f"名義 {size['pos_value']:,.2f} USDT，數量 {size['qty']:.6f}。")
+    print(f"   停損情境估損 {size['risk_usdt']:.4f} USDT，預算 {size['risk_budget_usdt']:.4f} USDT。"
+          f"已計手續費、滑價和資金費準備 {size['stop_cost_usdt']:.4f} USDT"
+          f"（{'假設費率' if size['funding_assumed'] else '沿用觀測費率'}，最多 {size['funding_intervals']} 期）。"
+          "跳空時損失可能更高。")
+    for line in (size['sizing_note'], size['exposure_note']):
+        if line:
+            print("   ", line)
 
 
 def _print_coin_card(r, kind, lev):
     """單幣決策卡片(設計C): 主方向強調 + 進場距離/概率 + 淨RR + TP/SL + 理由 + 強平"""
     sym=r['symbol']; price=r['price']; lev=r.get('lev') or lev
     funding=r.get('funding')
+    rate_text = f"{funding}%" if funding is not None else "缺資料"
     h60=r.get('h60'); l60=r.get('l60')
     # 質疑2: 多空比過熱→單幣有效槓桿懲罰(順/逆勢同軌道規則)
     ls=r.get('longshort')
@@ -212,7 +230,7 @@ def _print_coin_card(r, kind, lev):
         # 2026-10-09 修復(deep-audit C3): 毛利 RR 以區間中點 _entry_mid 計算(entry_zone_short:1330),
         #   舊碼此處用 entry_high(eh) 讓「淨 RR>毛利 RR」(不可能)。改用同一中點口徑。
         _mid=(el+eh)/2.0 if (el and eh and eh>el) else eh
-        net,cost=net_rr(_mid, sz.get('stop'), sz.get('target1'), 'short', funding)  # 進場用區間中點(與毛利RR一致)
+        net,cost=net_rr(_mid, sz.get('stop'), sz.get('target1'), 'short', funding, hold_days=2.5 if CURRENT_REGIME=='盤整' else 1.)  # 進場用區間中點(與毛利RR一致)
         # 距離 (防 None: el/eh 可能缺失)
         if el is None or eh is None:
             reach_info="進場區資料不完整"
@@ -248,36 +266,25 @@ def _print_coin_card(r, kind, lev):
                     print(f"  [目標] {_ttnote}")
         except Exception:
             pass
-        # ── 研究修正(2026-08-17): 做空固定R倉位(以損定倉) — 2026-09-27 通電: 斷路器/凱利sizing/單幣曝險上限 ──
-        _sz1=bkz or bz
-        if _sz1:
-            _fsz=fixed_risk_size(_sz1.get('entry'), _sz1.get('stop'), 'short',
-                                 conf=r.get('short_score'), rr=_sz1.get('rr'), regime=CURRENT_REGIME)
-            if _fsz:
-                print(f"   低槓桿倉位({_fsz['sizing_mode']} {_fsz['risk_pct']:.2f}%R, jesse以損定倉): 名義{_fsz['pos_value']:.0f} USDT | "
-                      f"{_fsz['qty']:.6g} 幣 | SL距離{_fsz['pct_sl']:.2f}% | 風險{_fsz['risk_usdt']:.0f} USDT(帳戶{_fsz['equity']:.0f}, 現貨/低槓桿)")
-                if _fsz.get('sizing_note'): print(f"     [Sizing] {_fsz['sizing_note']}")   # sizing 分解(base×kappa×psi×conf=eff)
-                if _fsz.get('exposure_note'): print(f"     [曝險] {_fsz['exposure_note']}")  # 單幣曝險上限縮倉
-            else:
-                _bl=_breaker_label(_BREAKER_BLOCK_REASON)
-                if _bl: print(f"   \033[91m[熔斷警告] [斷路器] {_bl}\033[0m")   # 決策卡明確顯示熔斷(如 L2日損熔斷：暫停新倉)
         if bkz:
             print(f"   A位(破位回踩): {bkz.get('trigger','')}")
             # ── 量化規範13:36: 高費率→SL避開磁吸區(清算熱力圖機制, 防磁吸掃損) ──
-            _new_sl,_magnet_note=magnet_proof_stop(h60, bkz.get('stop'), bkz.get('atr') or (bkz.get('stop',price)*0.012 if bkz.get('stop') else price*0.012), funding, 'A位')
-            print(f"      進場 {_p(bkz.get('entry'))} | SL {_p(_new_sl)} | TP {_p(bkz.get('target1'))} | RR {bkz.get('rr')} (收盤破位+受阻確認, 順勢)")
+            _new_sl,_magnet_note=magnet_proof_stop(h60, bkz.get('stop'), bkz.get('atr'), funding, 'A位')
+            print(f"      進場 {_p(bkz.get('entry'))} | SL {_p(_new_sl)} | TP {_p(bkz.get('target1'))} (收盤破位+受阻確認, 順勢)")
             if _magnet_note: print(f"       {_magnet_note}")
+            _show_paper_size(bkz.get('entry'), _new_sl, bkz.get('target1'), 'short', r.get('short_score'), funding)
         if bz:
             _bd=(bz.get('entry')-price)/price*100 if bz.get('entry') else None
             _bdist=f"距現價 {_bd:+.1f}%" if _bd is not None else ""
             _bwarn=" [WARN]大概率不成交(破位已跑遠, 追不上)" if (_bd is not None and abs(_bd)>1.5) else ""
-            _new_slb,_magnet_noteb=magnet_proof_stop(h60, bz.get('stop'), bz.get('atr') or (bz.get('stop',price)*0.012 if bz.get('stop') else price*0.012), funding, 'B位')
-            print(f"  [瞬態] B位(破位追): {bz.get('trigger','')}→進場{_p(bz.get('entry'))} | SL {_p(_new_slb)} | TP {_p(bz.get('target1'))} | RR {bz.get('rr')} {_bdist}{_bwarn}")
+            _new_slb,_magnet_noteb=magnet_proof_stop(h60, bz.get('stop'), bz.get('atr'), funding, 'B位')
+            print(f"  [瞬態] B位(破位追): {bz.get('trigger','')}→進場{_p(bz.get('entry'))} | SL {_p(_new_slb)} | TP {_p(bz.get('target1'))} {_bdist}{_bwarn}")
             if _magnet_noteb: print(f"       {_magnet_noteb}")
+            if not bkz:
+                _show_paper_size(bz.get('entry'), _new_slb, bz.get('target1'), 'short', r.get('short_score'), funding)
         if not bkz and not bz:
             print(f"   (無合規做空位)")
-        print(f"  [WARN] 逆勢A位(等反彈)278樣本負期望已移除; 新A位為破位回踩(Osler學術依據)")
-        print(f"  [時間] 時間止損(風控V1.0): {_TIME_STOP_BARS}根4h(≈{_TIME_STOP_BARS*4}h)未達標強制平倉 | 單筆風險{_RISK_PCT*100:.2f}%(帳戶)")
+        print(f"  模擬時間停損為 {_TIME_STOP_BARS} 根四小時線，約 {_TIME_STOP_BARS*4} 小時。")
         print(f"  理由: {r.get('struct_desc','')} | {r.get('desc','')}")
         # 綜合研判摘要(描述層, 非方向訊號 — 回測顯示無短期alpha, 僅作結構化參考)
         _syn=r.get('synth')
@@ -285,8 +292,9 @@ def _print_coin_card(r, kind, lev):
             _ovr=' [WARN]逆勢' if '逆勢' in (_syn.get('verdict') or '') else ''
             print(f"   綜合研判 {_syn.get('score')}/100{_ovr}: {_syn.get('verdict')}")
         print(f"  對立面提醒: 做多因結構{r.get('struct',0):.0f}分{'被否決' if r.get('struct_block_long') else '弱'}, 不碰")
-        if r.get('liq_short'): print(f"  [WARN] {lev:.0f}x(名目)→有效{eff:.0f}x 做空強平≈{_p(price*(1+1/eff))}" + (" (盤整基準降槓)" if CURRENT_REGIME=='盤整' else ""))
-        print(f"  資金面: 費率{r.get('funding')}% | 多空比{r.get('longshort')}")
+        if r.get('liq_short'):
+            print(f"  槓桿假設 {lev:g} 倍，調整後 {eff:g} 倍。缺少保證金級距與帳戶資料，不估強平價。")
+        print(f"  資金費率 {rate_text}，多空比 {ls if ls is not None else '缺資料'}。")
         # 量化規範02:05: 做空鎖利後 Chandelier 追蹤保護
         _tl=r.get('trail_short')
         if _tl and _tl.get('trail'):
@@ -297,7 +305,7 @@ def _print_coin_card(r, kind, lev):
         # 2026-10-09 修復(deep-audit C3): 毛利 RR 以區間中點 _entry_mid 計算(entryzone_v4:268),
         #   舊碼此處用 entry_high(eh) → 淨 RR 與毛利不同口徑。改用同一中點口徑。
         _mid=(el+eh)/2.0 if (el and eh and eh>el) else eh
-        net,cost=net_rr(_mid, z.get('stop'), z.get('target1'), 'long', funding)  # 進場用區間中點(與毛利RR一致)
+        net,cost=net_rr(_mid, z.get('stop'), z.get('target1'), 'long', funding, hold_days=2.5 if CURRENT_REGIME=='盤整' else 1.)  # 進場用區間中點(與毛利RR一致)
         if el is None or eh is None:
             reach_info="進場區資料不完整"
         elif price>eh:
@@ -322,7 +330,7 @@ def _print_coin_card(r, kind, lev):
         if r.get('zone_narrow'):
             print(f"  [WARN] 進場區偏窄({width_pct:.1f}%), 注意滑點")
         print(f"  止損 {_p(z.get('stop'))} | 目標 {_p(z.get('target1'))} | 毛利RR {z.get('rr')}")
-        print(f"  [時間] 時間止損(風控V1.0): {_TIME_STOP_BARS}根4h(≈{_TIME_STOP_BARS*4}h)未達標強制平倉 | 單筆風險{_RISK_PCT*100:.2f}%(帳戶)")
+        print(f"  模擬時間停損為 {_TIME_STOP_BARS} 根四小時線，約 {_TIME_STOP_BARS*4} 小時。")
         # ── TV台灣版研究#5: 三階止盈(TP1結構→TP2延伸→TP3流動性帶/費波位) ──
         try:
             _tt1, _tt2, _tt3, _ttnote = tiered_targets(price, 'long', z.get('target1'), r.get('h4_series') or h60, r.get('l4_series') or l60, (r.get('liq_band') or {}).get('long'))
@@ -340,19 +348,7 @@ def _print_coin_card(r, kind, lev):
         _lb = (r.get('liq_band') or {}).get('long')
         if _lb and isinstance(_lb, dict) and _lb.get('note'):
             print(f"   {_lb['note']}")
-        # ── 研究修正(2026-08-17): 固定R倉位(以損定倉, jesse risk_to_size) ──
-        # 從「單筆願虧帳戶%」反推倉位, 而非照訊號大小下單
-        # 2026-09-27 通電: 斷路器閘門/SIZING_MODE(kelly需顯式開)/單幣曝險上限, 全部預設保守
-        _fsz=fixed_risk_size(eh, z.get('stop'), 'long',
-                             conf=r.get('score'), rr=z.get('rr'), regime=CURRENT_REGIME)
-        if _fsz:
-            print(f"   低槓桿倉位({_fsz['sizing_mode']} {_fsz['risk_pct']:.2f}%R, jesse以損定倉): 名義{_fsz['pos_value']:.0f} USDT | "
-                      f"{_fsz['qty']:.6g} 幣 | SL距離{_fsz['pct_sl']:.2f}% | 風險{_fsz['risk_usdt']:.0f} USDT(帳戶{_fsz['equity']:.0f}, 現貨/低槓桿)")
-            if _fsz.get('sizing_note'): print(f"     [Sizing] {_fsz['sizing_note']}")   # sizing 分解(base×kappa×psi×conf=eff)
-            if _fsz.get('exposure_note'): print(f"     [曝險] {_fsz['exposure_note']}")  # 單幣曝險上限縮倉
-        else:
-            _bl=_breaker_label(_BREAKER_BLOCK_REASON)
-            if _bl: print(f"   \033[91m[熔斷警告] [斷路器] {_bl}\033[0m")   # 決策卡明確顯示熔斷(如 L2日損熔斷：暫停新倉)
+        _show_paper_size(eh, z.get('stop'), z.get('target1'), 'long', r.get('score'), funding)
         # 量化規範02:05: 做多鎖利後 Chandelier 追蹤保護(子代理研究+回測: 先鎖利+讓餘倉奔跑最佳)
         _tl=r.get('trail_long')
         if _tl and _tl.get('trail'):
@@ -360,7 +356,7 @@ def _print_coin_card(r, kind, lev):
         net_s=f"{net:.1f}" if net is not None else "--"
         cost_s=f"{cost:.2f}%" if cost is not None else "--"
         hd=f"{2.5:.1f}天" if CURRENT_REGIME=='盤整' else f"{1.0:.1f}天"
-        print(f"  淨RR {net_s} (成本~{cost_s}, 預期持倉{hd}) | {reach_info}")
+        print(f"  區間中點掛單情境淨 RR {net_s}（目標成本約 {cost_s}，按 {hd} 估計）| {reach_info}")
         print(f"  觸發: 回調至進場區低接 | 突破 {_p(price*1.02)} 追多")
         bz=r.get('bzone_long')
         if bz:
@@ -381,8 +377,9 @@ def _print_coin_card(r, kind, lev):
             _ovr=' [WARN]逆勢' if '逆勢' in (_syn.get('verdict') or '') else ''
             print(f"   綜合研判 {_syn.get('score')}/100{_ovr}: {_syn.get('verdict')}")
         print(f"  對立面提醒: 做空信心 {r.get('short_score',0):.0f} {('(結構'+str(r.get('struct',0))+'強多頭,做空被否決)' if r.get('struct_block_short') else '(與主多矛盾,忽略)')}")
-        if r.get('liq_long'): print(f"  [WARN] {lev:.0f}x(名目)→有效{eff:.0f}x 做多強平≈{_p(price*(1-1/eff))}" + (" (盤整基準降槓)" if CURRENT_REGIME=='盤整' else ""))
-        print(f"  資金面: 費率{r.get('funding')}% | 多空比{r.get('longshort')}")
+        if r.get('liq_long'):
+            print(f"  槓桿假設 {lev:g} 倍，調整後 {eff:g} 倍。缺少保證金級距與帳戶資料，不估強平價。")
+        print(f"  資金費率 {rate_text}，多空比 {ls if ls is not None else '缺資料'}。")
         if net is not None and net<1.5:
             print(f"  [WARN] 淨RR<1.5, 扣成本後不划算")
 
@@ -612,7 +609,7 @@ def main():
     print(cap_line)
     # ── 2026-09-27 風控通電: 連敗/回撤狀態回寫 ──
     # 真實來源: 掃描 data/paper_logs 已結算交易(paper_logger.refresh_streak_state) →
-    #           data/crypto_streak_state.json(跨行程可靠); 失敗安靜降級為 0(誠實標示)
+    #           data/crypto_streak_state.json。狀態無法核對時不生成部位。
     _dd_real=0.0; _dd_src_note=''
     try:
         import paper_logger as _pl
@@ -622,8 +619,8 @@ def main():
         _dd_src_note=_st.get('note') or ''
         main.loss_streak=_dd_streak   # 模組屬性(相容舊讀取點)
     except Exception as _e:
-        _dd_streak=0
-        _dd_src_note=f"狀態回寫失敗({_e}), 以0計"
+        print(f"無法核對模擬回撤，已停止部位試算（{type(_e).__name__}）。")
+        return
     # ── 研究修正(2026-08-17): 回撤自動縮倉(drawdown de-risking) ──
     # 2026-09-27 通電: dd 來源=權益曲線自高點回落%(樣本足夠時) 與 連敗近似, 取大者;
     # 樣本不足 → dd=0 不動作(誠實標示)。ENABLE_DD_DERISK=0 可停用。
@@ -636,15 +633,15 @@ def main():
     else:
         print(f"  [防守][警告] 回撤護盾: {_dnote}")
     # ── 2026-09-27 風控通電: 斷路器狀態上卡(L1/L2/L3 的 PnL 來源=paper_logger 結算寫入) ──
-    if _CIRCUIT_BREAKER:
+    if _env_flag('ENABLE_CIRCUIT_BREAKER', '1'):
         try:
-            _bs=_CIRCUIT_BREAKER.status()
+            _bs = _account_breaker().status(trade_type='crypto')
             print(f"  [斷路器] 今日P&L {_bs['daily_pnl']:+.2f} USDT(熔斷線 -{_bs['daily_limit']*100:.0f}%) | "
                   f"本週 {_bs['weekly_pnl']:+.2f} USDT(熔斷線 -{_bs['weekly_limit']*100:.0f}%) | 單筆 -{_bs['single_trade_limit']*100:.0f}%")
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"  [斷路器] 無法讀取帳戶風控 ({type(exc).__name__})")
     print(f"  [Sizing] 模式: {_env_sizing_mode()}"
-          + (f" (base {_env_risk()*100:.2f}%, clamp {_KELLY_RISK_MIN*100:.2f}%~{_KELLY_RISK_MAX*100:.2f}%, 放大上限×{_KELLY_CONF_UP})"
+          + (f" (base {_env_risk()*100:.2f}%, 上限 {_KELLY_RISK_MAX*100:.2f}% 且不超過原預算)"
              if _env_sizing_mode()=='kelly' else f" (固定 {_env_risk()*100:.2f}%R, 現行不變)")
           + f" | 單幣曝險上限 {_env_float('SYMBOL_MAX_EXPOSURE_PCT', 25.0):.0f}%權益")
     # 質疑2: 多空比過熱 → 單幣槓桿懲罰(不是只標籤)。有效槓桿 = 名目 × 懲罰係數
@@ -788,13 +785,13 @@ def main():
                     lines.append(f"鎖利後追蹤: 站上{_p(_tl['trail'])}出場(Chandelier×{_tl.get('mult')})")
                 lines.append(f"理由: {r.get('desc','')}")
                 eff_=r.get('eff_lev') or lev
-                lines.append(f"對立面: 做多因結構{r.get('struct',0):.0f}{'否決' if r.get('struct_block_long') else '弱'},不碰 | 有效{eff_:.0f}x強平≈{_p(r.get('price')*(1+1/eff_))}")
+                lines.append(f"對立面: 做多因結構{r.get('struct',0):.0f}{'否決' if r.get('struct_block_long') else '弱'},不碰 | 槓桿情境 {eff_:g} 倍，未估強平價")
                 lines.append("--"*20)
             # 做多卡片
             for r in long_maj[:3]:
                 z=r.get('zone') or {}
                 _zmid=(z.get('entry_low',0)+z.get('entry_high',0))/2 if (z.get('entry_high') or 0)>(z.get('entry_low') or 0) else z.get('entry_low',0)
-                net,cost=net_rr(_zmid, z.get('stop'), z.get('target1'), 'long', r.get('funding'))
+                net,cost=net_rr(_zmid, z.get('stop'), z.get('target1'), 'long', r.get('funding'), hold_days=2.5 if CURRENT_REGIME=='盤整' else 1.)
                 net_s=f"淨{net:.1f}" if net is not None else "淨--"
                 _cont = _signal_continuation_label(r['symbol'], 'long')
                 lines.append(f"做多:{r['symbol']} {_cont}")
@@ -824,7 +821,7 @@ def main():
                 if _tl and _tl.get('trail'):
                     lines.append(f"鎖利後追蹤: 跌破{_p(_tl['trail'])}出場(Chandelier×{_tl.get('mult')})")
                 eff_=r.get('eff_lev') or lev
-                lines.append(f"對立面: 做空信心{r.get('short_score',0):.0f},忽略 | 有效{eff_:.0f}x強平≈{_p(r.get('price')*(1-1/eff_))}")
+                lines.append(f"對立面: 做空信心{r.get('short_score',0):.0f},忽略 | 槓桿情境 {eff_:g} 倍，未估強平價")
                 lines.append("--"*20)
             # 量化規範08-17質疑: 盤整市無主卡時不顯示「關注池」—信心分排行反而誘導誤操作
             # (「無合格訊號」與「做空LTC信心81」自相矛盾; 盤整不給訊號是功能非bug)

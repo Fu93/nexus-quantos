@@ -5,9 +5,52 @@
 開啟型別檢驗與資料邊界斷言，防範 NaN 或缺失欄位靜默傳播。
 """
 
+import math
 from dataclasses import dataclass, field
+from decimal import Decimal
+from numbers import Real
 from typing import Dict, List, Optional, Any
 import pandas as pd
+
+
+def finite_observation(value) -> Optional[float]:
+    """Accept measured scalars only. Flags, nulls and overflow are not observations."""
+    if isinstance(value, bool) or not isinstance(value, (Real, Decimal)):
+        return None
+    try:
+        number = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def entry_intent(row) -> Optional[tuple[str, int]]:
+    """Use the longest active horizon only when all active horizons agree.
+
+    Nulls can mean an inactive leg. Numeric strengths may be fractional in
+    historical ledgers. A missing, conflicting or malformed vote cannot
+    authorize an entry.
+    """
+    selected = None
+    for period in ("long", "mid", "short"):
+        value = row.get(period)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, Real):
+            return None
+        try:
+            if not math.isfinite(value):
+                return None
+        except OverflowError:
+            return None
+        if value == 0:
+            continue
+        direction = 1 if value > 0 else -1
+        if selected is not None and selected[1] != direction:
+            return None
+        if selected is None:
+            selected = (period, direction)
+    return selected
 
 
 @dataclass

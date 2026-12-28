@@ -9,16 +9,76 @@ Calculates:
 100% Zero-Emoji Compliance.
 """
 
-import math
 import logging
 from pathlib import Path
 from typing import Dict, Any, List, Optional
-from dataclasses import dataclass, field
-from core.db_helper import db_session, get_db_connection
+from dataclasses import asdict, dataclass
+from datetime import date
+from statistics import fmean, pstdev
+from core.macro_params import RISK_FREE_RATE
+from core.market_time import market_now
+from core.paths import DATA_DIR
 # 2026-10-20 (成本數學 SSOT): 現貨賣出證交稅取自單一事實來源。
 from core.trading_constants import SWING_TAX_RATE
 
 logger = logging.getLogger("macro_arbitrage")
+
+WINDOW = 60
+MIN_SAMPLE = 10
+
+
+def _number(value):
+    return type(value) in (float, int) and -1e12 < value < 1e12
+
+
+def _quote(value):
+    return _number(value) and value >= 1e-6
+
+
+def _baseline(history):
+    """Describe variation in previous sessions only. Never invent dispersion."""
+    if len(history) < MIN_SAMPLE or not all(_number(x) for x in history):
+        return None, None
+    std = pstdev(history)
+    return (fmean(history), std) if std > 1e-10 else (None, None)
+
+
+def _matched_rows(adr_bars, tw_series):
+    if not adr_bars or not tw_series:
+        return []
+    try:
+        days, prices = tw_series
+        if len(days) != len(prices) or list(days) != sorted(set(days)):
+            return []
+        tw = dict(zip(days, prices, strict=True))
+        previous = ""
+        history, premiums = [], []
+        for bar in adr_bars:
+            key = bar["date"]
+            if date.fromisoformat(key).isoformat() != key or key <= previous:
+                return []
+            previous = key
+            adr, fx, price = bar["adr_usd"], bar["usdtwd_rate"], tw.get(key)
+            if not all(_quote(v) for v in (price, adr, fx)):
+                continue
+            converted = adr * fx / 5
+            premium = (converted / price - 1) * 100
+            trailing = premiums[-WINDOW:]
+            mean, std = _baseline(trailing)
+            history.append({
+                "date": key, "adr_usd": adr, "usdtwd_rate": fx, "tw_close": price,
+                "adr_equivalent_tw_price": round(converted, 2), "premium_pct": round(premium, 6),
+                "sample_size": len(trailing),
+                "mean": round(mean, 4) if std else None, "std": round(std, 4) if std else None,
+                "z_score": round((premium - mean) / std, 2) if std else None,
+                "upper_2std": round(mean + 2 * std, 4) if std else None,
+                "lower_2std": round(mean - 2 * std, 4) if std else None,
+            })
+            premiums.append(premium)
+        return history
+    except (IndexError, TypeError, ValueError, KeyError, OverflowError):
+        return []
+
 
 @dataclass
 class TXFBasisResult:
@@ -66,14 +126,14 @@ class MacroArbitrageEngine:
     機構級跨市場宏觀套利與期現基差雷達。
     """
     def __init__(self, db_path: Optional[str] = None):
-        self.db_path = Path(db_path) if db_path else (Path(__file__).resolve().parent.parent / "data" / "institutional.db")
+        self.db_path = Path(db_path) if db_path else DATA_DIR / "institutional.db"
 
     @staticmethod
     def calculate_txf_basis(
         spot_price: float,
         futures_price: float,
         days_to_expiry: int = 15,
-        risk_free_rate: float = 0.016,
+        risk_free_rate: float = RISK_FREE_RATE,
         expected_div_points: Optional[float] = None,
         spot_tax_rate: float = SWING_TAX_RATE,
         broker_fee_rate: float = 0.0008
@@ -89,6 +149,13 @@ class MacroArbitrageEngine:
         除息點數若無實證來源，adjusted/net basis 一律 None，且不得輸出
         「除息貼水」或現金套利裁決；只保留可從現貨與期貨直接算出的毛基差。
         """
+        if not all(_quote(v) for v in (spot_price, futures_price, days_to_expiry)):
+            raise ValueError("INVALID_BASIS_INPUT")
+        if (any(not _number(v) or not 0 <= v <= 1 for v in (spot_tax_rate, broker_fee_rate))
+                or not _number(risk_free_rate) or not -1 <= risk_free_rate <= 1
+                or (expected_div_points is not None and (
+                    not _number(expected_div_points) or not 0 <= expected_div_points < spot_price))):
+            raise ValueError("INVALID_CARRY_INPUT")
         spot = float(spot_price)
         fut = float(futures_price)
         raw_basis = round(fut - spot, 2)
@@ -202,60 +269,34 @@ class MacroArbitrageEngine:
         換股比率：1 ADR = 5 普通股
         ADR折算台幣每股價 = (TSM_USD * USDTWD) / 5
         """
-        tw_p = float(tsmc_tw_price)
-        adr_usd = float(tsm_adr_usd)
-        if usdtwd_rate is None or usdtwd_rate <= 0:
+        if usdtwd_rate is None:
             from core.macro_data_fetcher import MacroDataFetcher
-            live_dict = MacroDataFetcher.get_live_adr_and_fx()
-            val = live_dict.get("usdtwd_rate")
-            if not val or float(val) <= 0:
-                raise ValueError("即時 USD/TWD 匯率不可用，無法計算 ADR 等價台幣")
-            fx = float(val)
-        else:
-            fx = float(usdtwd_rate)
+            usdtwd_rate = MacroDataFetcher.get_live_adr_and_fx().get("usdtwd_rate")
+        if not all(_quote(v) for v in (tsmc_tw_price, tsm_adr_usd, usdtwd_rate, adr_ratio)):
+            raise ValueError("INVALID_ADR_INPUT")
 
-        adr_equiv_tw = round((adr_usd * fx) / adr_ratio, 2)
-        spread_twd = round(adr_equiv_tw - tw_p, 2)
-        premium_pct = round((spread_twd / max(tw_p, 1.0)) * 100.0, 2)
-
-        # 歷史基準溢價必須來自實際樣本；樣本不足時不得以 11.5 / 3.2 常數
-        # 冒充「歷史均值」，也不得輸出均值回歸裁決。
-        MIN_SAMPLE = 10
-        sample_size = len(historical_premiums or [])
-        if sample_size >= MIN_SAMPLE:
-            mean_prem = sum(historical_premiums) / sample_size
-            var_prem = sum((x - mean_prem) ** 2 for x in historical_premiums) / sample_size
-            std_prem = math.sqrt(max(var_prem, 0.01))
-            baseline_available = True
-        else:
-            mean_prem = None
-            std_prem = None
-            baseline_available = False
-
-        z_score = (
-            round((premium_pct - mean_prem) / max(std_prem, 0.1), 2)
-            if baseline_available else None
-        )
-
+        tw_p, adr_usd, fx = float(tsmc_tw_price), float(tsm_adr_usd), float(usdtwd_rate)
+        equivalent = adr_usd * fx / adr_ratio
+        adr_equiv_tw = round(equivalent, 2)
+        spread_twd = round(equivalent - tw_p, 2)
+        premium = (equivalent / tw_p - 1) * 100
+        premium_pct = round(premium, 2)
+        samples = list(historical_premiums) if historical_premiums is not None else []
+        sample_size = len(samples)
+        mean_prem, std_prem = _baseline(samples)
+        baseline_available = std_prem is not None
+        z_score = round((premium - mean_prem) / std_prem, 2) if baseline_available else None
         if not baseline_available:
             signal = "BASELINE_UNAVAILABLE"
-            guidance = (
-                f"ADR 即時溢價 {premium_pct:+.2f}%，但歷史溢價樣本僅 {sample_size} 筆 "
-                f"(門檻 {MIN_SAMPLE} 筆)，無法計算 Z-Score 或均值回歸訊號；"
-                "不以常數基準冒充歷史統計。"
-            )
+            guidance = f"基準需至少 {MIN_SAMPLE} 個有效觀察值且標準差大於零。現有 {sample_size} 筆。"
         elif z_score >= 2.0:
-            signal = "ADR_EXTREME_OVERVALUED"
-            guidance = "ADR 溢價超過歷史均值 +2 倍標準差：ADR 面臨估值回調壓力，或台股現貨具備強烈補漲潛力 (配對交易：放空 ADR，做多台股現貨)。"
+            signal, guidance = "ADR_EXTREME_OVERVALUED", "溢價高於歷史均值至少兩個標準差。"
         elif z_score >= 1.0:
-            signal = "ADR_EXPANSION_BULLISH"
-            guidance = "ADR 溢價溫和擴大：外資在美股夜盤積極推升，台股開盤具跳空開高激勵動能。"
+            signal, guidance = "ADR_EXPANSION_BULLISH", "溢價高於歷史均值一至兩個標準差。"
         elif z_score <= -1.8:
-            signal = "ADR_EXTREME_DISCOUNT_COMPRESSION"
-            guidance = "ADR 溢價異常收斂至極低或折價：外資買盤冷卻，台股現貨相對承壓，留意防禦修正。"
+            signal, guidance = "ADR_EXTREME_DISCOUNT_COMPRESSION", "溢價低於歷史均值至少 1.8 個標準差。"
         else:
-            signal = "EQUILIBRIUM_FAIR"
-            guidance = "ADR 溢價處於歷史統計合理帶 (Z-Score 在 -1.0 到 +1.0 之間)，價格傳導平穩。"
+            signal, guidance = "EQUILIBRIUM_FAIR", "溢價位於所用統計區間內。"
 
         return ADRParityResult(
             tsmc_tw_price=tw_p,
@@ -320,132 +361,60 @@ class MacroArbitrageEngine:
         return {"score": score, "label": label, "missing": missing, "coverage": round(weight_sum, 2)}
 
     def get_institutional_futures_flow(self) -> Dict[str, Any]:
-        """
-        從 data/institutional.db 查詢台期所三大法人期貨未平倉最新佈局。
-        無實證數據時誠實揭露 DATA_UNAVAILABLE，杜絕虛構合成數字。
-
-        2026-10-19 (AUDIT): 缺資料時所有數值欄位一律 None。舊碼填入 0 / 0 / 0 / 100，
-        讓 oi_score=50、pc_score=60 (偏多) 進入 composite_sentiment_score，
-        使「沒有籌碼資料」看起來像「中性偏多」。None 才能讓下游剔除該分量。
-        """
-        if not self.db_path.exists():
-            return {
-                "date": "N/A",
-                "foreign_tx_net_oi": None,
-                "foreign_tx_daily_diff": None,
-                "itrust_tx_net_oi": None,
-                "dealer_tx_net_oi": None,
-                "pc_ratio": None,
-                "macro_bias": "DATA_UNAVAILABLE",
-                "source": "UNAVAILABLE"
-            }
-
+        """Read the same verified positions the risk service uses."""
+        import sqlite3
+        from core.taifex_macro_engine import get_latest_taifex_macro
         try:
-            conn = get_db_connection(str(self.db_path))
-            try:
-                row = conn.execute(
-                    """
-                    SELECT date, foreign_tx_net_oi, foreign_tx_daily_diff,
-                           itrust_tx_net_oi, dealer_tx_net_oi, pc_ratio, macro_bias
-                    FROM taifex_macro_daily
-                    ORDER BY date DESC LIMIT 1
-                    """
-                ).fetchone()
-                if row:
-                    # 個別欄位為 NULL 時保留 None，不以 0 / 100 補位。
-                    def _oi(idx):
-                        return None if row[idx] is None else int(row[idx])
-
-                    return {
-                        "date": None if row[0] is None else str(row[0]),
-                        "foreign_tx_net_oi": _oi(1),
-                        "foreign_tx_daily_diff": _oi(2),
-                        "itrust_tx_net_oi": _oi(3),
-                        "dealer_tx_net_oi": _oi(4),
-                        "pc_ratio": None if row[5] is None else float(row[5]),
-                        "macro_bias": str(row[6]) if row[6] is not None else "DATA_UNAVAILABLE",
-                        "source": "DATABASE"
-                    }
-            finally:
-                conn.close()
-        except Exception as e:
-            logger.error(f"[MacroArbitrageEngine] 查詢期貨籌碼失敗: {e}")
-
+            report = get_latest_taifex_macro(self.db_path)
+            if report:
+                return {**report, "source": "DATABASE"}
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            logger.warning("No dated TAIFEX position report (%s)", exc)
         return {
-            "date": "N/A",
-            "foreign_tx_net_oi": None,
-            "foreign_tx_daily_diff": None,
-            "itrust_tx_net_oi": None,
-            "dealer_tx_net_oi": None,
-            "pc_ratio": None,
-            "macro_bias": "DATA_UNAVAILABLE",
-            "source": "UNAVAILABLE"
+            "date": "N/A", "foreign_tx_net_oi": None, "foreign_tx_daily_diff": None,
+            "foreign_tx_net_volume": None, "dealer_tx_net_oi": None, "itrust_tx_net_oi": None,
+            "pc_ratio": None, "volume_ratio": None, "macro_bias": "DATA_UNAVAILABLE",
+            "source": "UNAVAILABLE",
         }
 
     def get_adr_history(self, days: int = 60) -> List[Dict[str, Any]]:
-        """
-        檢索 TSMC ADR (TSM.N) 與台積電現貨 (2330.TW) 真實歷史溢價時間序列，供圖表繪製河流通道。
-        絕不使用三角函數合成模擬偽造數據。
-        """
-        from core.macro_data_fetcher import MacroDataFetcher
+        """Same-labelled sessions for retrospective comparison, not simultaneous quotes."""
         from core.data_provider import DataProvider
-        import numpy as np
+        from core.macro_data_fetcher import MacroDataFetcher
 
-        adr_bars = MacroDataFetcher.get_adr_history(days=days + 15)
-        tw_series = DataProvider.get_cached_close_series("2330", days=days + 15)
-        live_fx_dict = MacroDataFetcher.get_live_adr_and_fx()
-        fx_val = live_fx_dict.get("usdtwd_rate")
-        if not fx_val or float(fx_val) <= 0:
-            raise ValueError("即時 USD/TWD 匯率不可用")
-        fx_rate = float(fx_val)
-
-        if not adr_bars or not tw_series:
+        if type(days) is not int or not 1 <= days <= 250:
+            raise ValueError("INVALID_HISTORY_WINDOW")
+        tw = DataProvider.get_cached_close_series("2330", days=500)
+        if not tw:
             return []
+        # Warm up each row with up to 60 earlier common sessions, independent
+        # of the visible range. Never let a later close change an earlier band.
+        return _matched_rows(MacroDataFetcher.get_adr_history(days=500), tw)[-days:]
 
-        tw_dict = dict(zip(tw_series[0], tw_series[1]))
-        history = []
-        premiums = []
-
-        for bar in adr_bars:
-            d_str = bar["date"]
-            adr_px = bar["adr_usd"]
-            # Look up closest or matching Taiwan trade date
-            tw_px = tw_dict.get(d_str)
-            if tw_px and tw_px > 0:
-                adr_equiv = (adr_px * fx_rate) / 5.0
-                prem = round(((adr_equiv - tw_px) / tw_px) * 100.0, 2)
-                premiums.append(prem)
-                history.append({
-                    "date": d_str,
-                    "premium_pct": prem,
-                    "adr_usd": adr_px,
-                    "tw_close": tw_px
-                })
-
-        if not history:
-            return []
-
-        if len(premiums) >= 10:
-            mean_prem = float(np.mean(premiums))
-            std_prem = max(0.1, float(np.std(premiums)))
-        else:
-            mean_prem = None
-            std_prem = None
-
-        for item in history:
-            if mean_prem is None or std_prem is None:
-                # 樣本不足：通道與 Z-Score 無統計意義，不能以常數畫線。
-                item["mean"] = None
-                item["z_score"] = None
-                item["upper_2std"] = None
-                item["lower_2std"] = None
-            else:
-                item["mean"] = round(mean_prem, 2)
-                item["z_score"] = round((item["premium_pct"] - mean_prem) / std_prem, 2)
-                item["upper_2std"] = round(mean_prem + 2.0 * std_prem, 2)
-                item["lower_2std"] = round(mean_prem - 2.0 * std_prem, 2)
-
-        return history[-days:]
+    @staticmethod
+    def _basis(spot, futures, source):
+        if not (_quote(spot) and _quote(futures)):
+            return {
+                "status": "DATA_UNAVAILABLE",
+                "missing": [k for k, v in (("spot_price", spot), ("futures_price", futures)) if not _quote(v)],
+                "spot_price": spot if _quote(spot) else None,
+                "futures_price": futures if _quote(futures) else None,
+                "futures_price_source": source or "UNAVAILABLE",
+                "raw_basis": None, "basis_pct": None, "adjusted_basis": None,
+                "annualized_yield_pct": None, "regime": "DATA_UNAVAILABLE",
+                "arbitrage_action": "NO_TRADE", "explanation": "缺少可比較的指數或期貨報價。",
+                "friction_points": None, "carry_interest_points": None, "net_basis": None,
+                "net_annualized_yield_pct": None, "net_reverse_basis": None,
+                "net_reverse_annualized_yield_pct": None,
+                "dividend_points": None, "dividend_points_source": "UNAVAILABLE",
+            }
+        observed = asdict(MacroArbitrageEngine.calculate_txf_basis(spot, futures))
+        # No expiry or dividend estimate in the two quotes. Do not annualize
+        # using the standalone calculator's illustrative tenor.
+        observed.update(status="OK", futures_price_source=source, annualized_yield_pct=None,
+                        carry_interest_points=None, arbitrage_action="NO_TRADE",
+                        explanation="僅列期貨和指數的價差。缺少到期日與除息估計，無法換算淨年化報酬。")
+        return observed
 
     def get_full_macro_profile(
         self,
@@ -455,190 +424,85 @@ class MacroArbitrageEngine:
         tsm_adr_usd: Optional[float] = None,
         usdtwd_rate: Optional[float] = None
     ) -> Dict[str, Any]:
-        """
-        產出全方位宏觀跨市場套利與未平倉整合資料包。
-        完全依據實證真實行情與期交所盤後數據。
-        """
-        from core.macro_data_fetcher import MacroDataFetcher
-        from core.data_provider import DataProvider, UnifiedDataProvider
+        """Keep dated daily comparisons, prior close and user scenarios distinct."""
+        from core.data_provider import DataProvider
+        from core.data_router import _offline
+        from core.taifex_fetcher import get_tx_night_session, matching_night_session
+        from core.taifex_futures import curve
 
-        live_fx_dict = MacroDataFetcher.get_live_adr_and_fx()
-        adr_val = tsm_adr_usd if (tsm_adr_usd and tsm_adr_usd > 0) else live_fx_dict.get("tsm_adr_usd")
-        if not adr_val or float(adr_val) <= 0:
-            raise ValueError("即時台積電 ADR 行情不可用")
-        adr_usd = float(adr_val)
+        supplied = (tsmc_tw_price, tsm_adr_usd, usdtwd_rate)
+        if any(value is not None and not _quote(value) for value in (*supplied, spot_price, futures_price)):
+            raise ValueError("INVALID_MACRO_QUOTE")
+        scenario = any(value is not None for value in supplied)
+        if scenario and (tsm_adr_usd is None or usdtwd_rate is None):
+            raise ValueError("SUPPLY_ADR_AND_FX_TOGETHER")
 
-        fx_val = usdtwd_rate if (usdtwd_rate and usdtwd_rate > 0) else live_fx_dict.get("usdtwd_rate")
-        if not fx_val or float(fx_val) <= 0:
-            raise ValueError("即時 USD/TWD 匯率不可用")
-        fx = float(fx_val)
+        def local(code):
+            series = DataProvider.get_cached_close_series(code, days=2)
+            if series and series[0] and series[1] and _quote(series[1][-1]):
+                return {"date": series[0][-1], "price": series[1][-1]}
+            return None
 
-        tw_2330 = tsmc_tw_price
-        if tw_2330 is None:
-            series = DataProvider.get_cached_close_series("2330", days=5)
-            if series and len(series[1]) > 0:
-                tw_2330 = float(series[1][-1])
+        stock = local("2330")
+        taiex = local("TWII")
+        spot = spot_price if spot_price is not None else (taiex or {}).get("price")
+        spot_day = None if spot_price is not None else (taiex or {}).get("date")
+        tpex, night = {}, {}
+        if not _offline():
+            from core.realtime_twse import get_realtime_index, get_realtime_tpex
+            if spot_price is None:
+                index = get_realtime_index(include_ohlc=False)
+                if index and _quote(index.get("index")):
+                    spot, spot_day = index["index"], index.get("quote_date")
+            tpex = get_realtime_tpex() or {}
 
-        if tw_2330 is None and self.db_path.exists():
-            try:
-                with db_session(str(self.db_path)) as conn:
-                    r = conn.execute("SELECT close FROM daily_quotes WHERE code = '2330' ORDER BY date DESC LIMIT 1").fetchone()
-                    if r and r[0]:
-                        tw_2330 = float(r[0])
-            except Exception:
-                pass
+        futures = futures_price
+        source = "CALLER" if futures_price is not None else None
+        if futures_price is None and spot is not None:
+            night = get_tx_night_session() or {}
+            if (night.get("status") == "OK" and _quote(night.get("close"))
+                    and (spot_price is not None or matching_night_session(spot_day, night))):
+                futures, source = night["close"], "TAIFEX_NIGHT"
+        basis = self._basis(spot, futures, source)
+        basis.update(spot_date=spot_day, futures_date=night.get("close_date"), contract=night.get("symbol"))
 
-        if tw_2330 is None:
-            kline = DataProvider.get_kline("2330", days=1)
-            if kline and kline.closes:
-                tw_2330 = float(kline.closes[-1])
-        if tw_2330 is None:
-            raise ValueError("台積電 (2330) 真實行情不可用")
+        history = self.get_adr_history(days=WINDOW + 1)
+        latest = history[-1] if history else None
+        adr = {"status": "DATA_UNAVAILABLE", "available": False, "signal": "BASELINE_UNAVAILABLE",
+               "action_guidance": "需 2330、TSM 和 USD/TWD 同一日期的收盤紀錄。"}
+        if scenario:
+            tw = tsmc_tw_price if tsmc_tw_price is not None else (stock or {}).get("price")
+            if tw is None:
+                raise ValueError("SUPPLY_TSMC_TW_PRICE")
+            inputs = tw, tsm_adr_usd, usdtwd_rate
+            prior = history[-WINDOW:]
+        elif latest:
+            inputs = latest["tw_close"], latest["adr_usd"], latest["usdtwd_rate"]
+            prior = history[:-1]
+        if scenario or latest:
+            samples = [(r["adr_usd"] * r["usdtwd_rate"] / 5 / r["tw_close"] - 1) * 100 for r in prior]
+            parity = self.calculate_adr_parity(*inputs, historical_premiums=samples)
+            adr = {**asdict(parity), "available": True,
+                   "status": "SCENARIO" if scenario else "DAILY_CLOSES",
+                   "date": None if scenario else latest["date"],
+                   "baseline_start": prior[0]["date"] if prior else None,
+                   "baseline_end": prior[-1]["date"] if prior else None}
 
-        spot = spot_price
-        if spot is None:
-            try:
-                from core.realtime_twse import get_realtime_index
-                rt = get_realtime_index(include_ohlc=False)
-                if rt and rt.get("index") and float(rt["index"]) > 0:
-                    spot = float(rt["index"])
-            except Exception:
-                pass
-
-        if spot is None:
-            try:
-                idx_kline = UnifiedDataProvider.get_kline('^TWII')
-                if idx_kline and idx_kline.closes:
-                    spot = float(idx_kline.closes[-1])
-            except Exception:
-                pass
-
-        if spot is None:
-            from core.derivatives_engine import DerivativesEngine
-            spot = DerivativesEngine().get_latest_index_price()
-
-        # 2026-10-19 (fail-closed): 缺期貨報價時不得以現貨指數冒充 futures_price。
-        # 先向期交所取真實夜盤台指期；取不到才回 DATA_UNAVAILABLE，不以現貨補位。
-        fut: Optional[float] = None
-        fut_source: Optional[str] = None
-        if futures_price is not None and float(futures_price) > 0:
-            fut = float(futures_price)
-            fut_source = "CALLER"
-        else:
-            try:
-                from core.taifex_fetcher import get_tx_night_session
-                _night = get_tx_night_session()
-                _close = _night.get("close") if _night.get("status") == "OK" else None
-                if _close is not None and float(_close) > 0:
-                    fut = float(_close)
-                    fut_source = "TAIFEX_NIGHT"
-                else:
-                    logger.warning(
-                        "[MacroArbitrageEngine] 台指期報價不可用，期現基差停用: %s",
-                        _night.get("error") or _night.get("status"),
-                    )
-            except Exception as exc:
-                logger.warning("[MacroArbitrageEngine] 期交所夜盤抓取失敗，期現基差停用: %s", exc)
-        basis_res = self.calculate_txf_basis(spot, fut) if fut is not None else None
-
-        # ADR 歷史基準必須來自實際樣本；計算失敗或樣本不足時 baseline_available=False。
-        historical_premiums: Optional[List[float]] = None
-        try:
-            hist_rows = self.get_adr_history(days=60)
-            historical_premiums = [
-                float(r["premium_pct"]) for r in hist_rows
-                if r.get("premium_pct") is not None
-            ]
-        except Exception as exc:
-            logger.warning(f"[MacroArbitrageEngine] ADR 歷史溢價樣本不可用: {exc}")
-        adr_res = self.calculate_adr_parity(
-            tw_2330, adr_usd, fx, historical_premiums=historical_premiums
-        )
-        inst_flow = self.get_institutional_futures_flow()
-
-        # Composite Arbitrage Sentiment Score (0 to 100)
-        # Foreign OI weight (40%), P/C Ratio weight (30%), ADR Premium weight (30%)
-        # 任一分量缺值 → 剔除並重新正規化；全缺 → score=None / DATA_UNAVAILABLE。
-        composite = self.compute_composite_sentiment(inst_flow, adr_res.z_score)
-        composite_score = composite["score"]
-        composite_missing = composite["missing"]
-
-        tpex_data = None
-        try:
-            from core.realtime_twse import get_realtime_tpex
-            tpex_data = get_realtime_tpex()
-        except Exception:
-            pass
-        if not tpex_data:
-            tpex_data = {"status": "DATA_UNAVAILABLE", "index": None, "change_pct": None, "yesterday_close": None}
-
-        import datetime
-        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        flow = self.get_institutional_futures_flow()
+        # A price scenario or an arbitrarily older report cannot describe
+        # observed sentiment on the date of another series.
+        same_day = flow.get("date") == adr.get("date") and adr.get("date") is not None
+        composite = self.compute_composite_sentiment(flow, adr.get("z_score") if same_day else None)
+        term = curve(self.db_path)
+        has_data = (adr["available"] or basis["status"] == "OK" or flow.get("source") == "DATABASE"
+                    or term["status"] == "OK")
         return {
-            "status": "success",
-            "timestamp": now_str,
-            "tpex": tpex_data,
-            "txf_basis": ({
-                "status": "OK",
-                "spot_price": basis_res.spot_price,
-                "futures_price": basis_res.futures_price,
-                "futures_price_source": fut_source,
-                "raw_basis": basis_res.raw_basis,
-                "basis_pct": basis_res.basis_pct,
-                "adjusted_basis": basis_res.adjusted_basis,
-                "annualized_yield_pct": basis_res.annualized_yield_pct,
-                "regime": basis_res.regime,
-                "arbitrage_action": basis_res.arbitrage_action,
-                "explanation": basis_res.explanation,
-                "friction_points": basis_res.friction_points,
-                "carry_interest_points": basis_res.carry_interest_points,
-                "net_basis": basis_res.net_basis,
-                "net_annualized_yield_pct": basis_res.net_annualized_yield_pct,
-                "net_reverse_basis": basis_res.net_reverse_basis,
-                "net_reverse_annualized_yield_pct": basis_res.net_reverse_annualized_yield_pct,
-                "dividend_points": basis_res.dividend_points,
-                "dividend_points_source": basis_res.dividend_points_source
-            } if basis_res is not None else {
-                "status": "DATA_UNAVAILABLE",
-                "missing": ["futures_price"],
-                "spot_price": round(float(spot), 2) if spot is not None else None,
-                "futures_price": None,
-                "futures_price_source": "UNAVAILABLE",
-                "raw_basis": None,
-                "basis_pct": None,
-                "adjusted_basis": None,
-                "annualized_yield_pct": None,
-                "regime": "DATA_UNAVAILABLE",
-                "arbitrage_action": "NO_TRADE",
-                "explanation": "缺少台指期 (TXF) 報價，不以現貨指數冒充期貨；期現基差與現金套利判斷停用。",
-                "friction_points": None,
-                "carry_interest_points": None,
-                "net_basis": None,
-                "net_annualized_yield_pct": None,
-                "net_reverse_basis": None,
-                "net_reverse_annualized_yield_pct": None,
-                "dividend_points": None,
-                "dividend_points_source": "UNAVAILABLE"
-            }),
-            "adr_parity": {
-                "tsmc_tw_price": adr_res.tsmc_tw_price,
-                "tsm_adr_usd": adr_res.tsm_adr_usd,
-                "usdtwd_rate": adr_res.usdtwd_rate,
-                "adr_ratio": adr_res.adr_ratio,
-                "adr_equivalent_tw_price": adr_res.adr_equivalent_tw_price,
-                "spread_twd": adr_res.spread_twd,
-                "premium_pct": adr_res.premium_pct,
-                "historical_mean_premium_pct": adr_res.historical_mean_premium_pct,
-                "historical_std_pct": adr_res.historical_std_pct,
-                "z_score": adr_res.z_score,
-                "baseline_available": adr_res.baseline_available,
-                "sample_size": adr_res.sample_size,
-                "signal": adr_res.signal,
-                "action_guidance": adr_res.action_guidance
-            },
-            "institutional_flow": inst_flow,
-            "composite_sentiment_score": composite_score,
-            "composite_missing": composite_missing,
-            "composite_coverage": composite["coverage"],
-            "composite_sentiment_label": composite["label"]
+            "status": "success" if has_data else "DATA_UNAVAILABLE",
+            "timestamp": market_now().isoformat(timespec="seconds"),
+            "stock_reference": stock, "index_reference": taiex, "txf_basis": basis, "tx_curve": term,
+            "tpex": tpex if tpex else {"status": "DATA_UNAVAILABLE", "index": None, "change_pct": None},
+            "adr_parity": adr, "history": history[-WINDOW:],
+            "institutional_flow": flow, "composite_sentiment_score": composite["score"],
+            "composite_missing": composite["missing"], "composite_coverage": composite["coverage"],
+            "composite_sentiment_label": composite["label"],
         }

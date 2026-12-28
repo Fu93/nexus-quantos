@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """Fail-closed regression tests for legacy strategy.db Paper entry sizing."""
 import math
-import sqlite3
 
 import pytest
 
@@ -38,7 +37,7 @@ def _signal(**overrides):
 
 
 def _trade_count(db_path):
-    with sqlite3.connect(db_path) as conn:
+    with store.get_connection(db_path) as conn:
         return conn.execute("SELECT COUNT(*) FROM trade_records").fetchone()[0]
 
 
@@ -94,7 +93,7 @@ def test_corrupt_open_position_exposure_blocks_new_entries(tmp_path, monkeypatch
 
 def test_missing_ledger_table_blocks_without_creating_fake_trade(tmp_path, monkeypatch):
     db_path = tmp_path / "missing-ledger.db"
-    with sqlite3.connect(db_path) as conn:
+    with store.get_connection(db_path) as conn:
         conn.execute(
             "CREATE TABLE trade_records (id INTEGER PRIMARY KEY, stock_id TEXT, "
             "date TEXT, exit_price REAL, position_value REAL)"
@@ -112,7 +111,7 @@ def test_valid_account_price_and_atr_still_create_sized_trade(tmp_path, monkeypa
         [_signal()], as_of_date="2026-10-20", regime="sideway"
     )
     assert inserted == 1
-    with sqlite3.connect(db_path) as conn:
+    with store.get_connection(db_path) as conn:
         quantity, position_value, risk_budget, atr = conn.execute(
             "SELECT quantity, position_value, risk_budget, atr_at_entry FROM trade_records"
         ).fetchone()
@@ -120,3 +119,15 @@ def test_valid_account_price_and_atr_still_create_sized_trade(tmp_path, monkeypa
     assert position_value == pytest.approx(quantity * 100.0)
     assert 0.0 < risk_budget <= 1_000_000.0 * 0.005 + 1e-6
     assert atr == pytest.approx(2.0)
+
+
+def test_same_confidence_ranks_by_model_without_logging_it_as_fundamentals(tmp_path, monkeypatch):
+    db_path = _setup_db(tmp_path, monkeypatch)
+    measured = _signal(stock_id="1104", score=75, fund_score=90)
+    model_only = _signal(stock_id="2603", score=80, fund_score=None)
+    assert paper.sync_signals_to_paper_trades(
+        [measured, model_only], as_of_date="2026-10-20", regime="sideway"
+    ) == 2
+    with store.get_connection(db_path) as conn:
+        records = conn.execute("SELECT stock_id, fund_score FROM trade_records ORDER BY id")
+        assert [tuple(row) for row in records] == [("2603", None), ("1104", 90)]

@@ -159,7 +159,7 @@ def test_absent_inputs_render_as_none_and_verdict_is_unavailable(monkeypatch):
     }
 
 
-def test_full_inputs_keep_measured_values_and_neutral_verdict(monkeypatch):
+def test_full_inputs_report_measured_values_without_safety_grade_or_intent(monkeypatch):
     _patch_engines(
         monkeypatch,
         chip=_chip_stub(coverage=100.0, missing=[], has_branch=True, inst_backed=True),
@@ -200,15 +200,20 @@ def test_full_inputs_keep_measured_values_and_neutral_verdict(monkeypatch):
     data = TerminalChipService.get_whales_penetration("2330")
 
     assert data["chip_summary"]["chip_score"] == 42.0
-    assert data["chip_summary"]["safety_grade"]
+    assert data["chip_summary"]["safety_grade"] is None
+    assert data["chip_summary"]["tactics_playbook"] is None
+    assert data["chip_summary"]["dominant_faction"] is None
     assert data["tdcc_summary"]["whale_1000_ratio"] == 84.7
     assert data["margin_summary"]["mmr_pct"] == 198.5
     assert data["cost_summary"]["winner_ratio_pct"] == 70.5
     assert data["geo_summary"]["nearest_dist_km"] == 60.37
     assert data["missing_inputs"] == []
     assert data["verdict_status"] == "SUCCESS"
-    # 全輸入齊備且無訊號時，「常態整理」才是量測結論
-    assert data["primary_verdict"] == "【主力結構常態整理·多空籌碼均衡】"
+    assert data["primary_verdict"] == "籌碼指標 42.0 分，輸入覆蓋率 100%。"
+    assert len(data["smart_money_verdict"]) == 5
+    assert "常態整理" not in str(data)
+    assert data["cb_summary"]["has_cb"] is None
+    assert data["current_price"] is None
 
 
 def test_chip_details_drops_unbacked_concentration(monkeypatch):

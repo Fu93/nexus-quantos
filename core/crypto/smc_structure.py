@@ -25,10 +25,6 @@ import trailing_stop as _ts
 from .fetcher import _log_warn
 from .constants import (
     CURRENT_REGIME,
-    COST_TAKER,
-    COST_MAKER,
-    COST_SLIP,
-    FUNDING_PER_8H,
     _TRIG_PROB_EMPIRICAL,
 )
 
@@ -283,30 +279,20 @@ def trigger_info(price, entry_low, entry_high):
 
 
 def net_rr(entry, stop, target, kind, funding, maker=True, hold_days=None):
-    """扣除成本後的淨 RR。kind='long'/'short'。回傳 (net_rr, cost_pct)"""
-    if not entry or not stop or not target or entry == stop:
+    """Net reward vs loss at the stop, with costs on each alternative path."""
+    from .risk_sizer import scenario_costs
+
+    if target is None:
         return None, None
     if hold_days is None:
         hold_days = 2.5 if CURRENT_REGIME == '盤整' else 1.0
-    fee = COST_MAKER if maker else COST_TAKER
-    if funding is not None:
-        fund = funding / 100.0
-    else:
-        fund = FUNDING_PER_8H
-    if kind == 'long':
-        fund_cost = fund * hold_days * 3
-    else:
-        fund_cost = -fund * hold_days * 3
-    cost_pct = fee * 2 + COST_SLIP + fund_cost
-    if kind == 'long':
-        risk = entry - stop
-        reward = max(target - entry - cost_pct * entry, 0)
-        net = reward / risk if risk > 0 else None
-    else:
-        risk = stop - entry
-        reward = max(entry - target - cost_pct * entry, 0)
-        net = reward / risk if risk > 0 else None
-    return net, cost_pct * 100
+    try:
+        costs = scenario_costs(entry, stop, kind, target=target, maker=maker,
+                               funding=funding, hold_days=hold_days)
+    except ValueError:
+        return None, None
+    reward = abs(target - entry) - costs["target_cost"]
+    return reward / costs["stop_loss"], costs["target_cost"] / entry * 100
 
 
 def structure_crypto(o, h, l, c, v, o1=None, h1=None, l1=None, c1=None, v1=None, atr_p=7, window=50):

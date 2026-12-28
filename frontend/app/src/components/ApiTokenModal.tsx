@@ -94,8 +94,8 @@ export default function ApiTokenModal() {
 
         <p style={{ fontSize: 13, color: 'var(--text-mid)', lineHeight: 1.6, marginBottom: 16 }}>
           {t(
-            '後端服務已啟用 QUANTOS_API_TOKEN 防護。請輸入有效權杖，系統將寫入本機瀏覽器並透過 X-API-Token 標頭重新載入戰情室資料。',
-            'This server enforces QUANTOS_API_TOKEN authentication. Enter your token to store it locally and authenticate requests via the X-API-Token header.',
+            '輸入工作站的存取權杖（QUANTOS_API_TOKEN）。此瀏覽器會儲存權杖並重新載入資料。',
+            'Enter the workspace access token (QUANTOS_API_TOKEN). This browser will save the token and reload your data.',
           )}
         </p>
 

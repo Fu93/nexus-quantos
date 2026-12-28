@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import argparse
 import html
-import json
+import math
 import os
 import re
 import ssl
@@ -38,8 +38,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import date, datetime
+from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from core.quarterly_quality import finite as _finite
+from core.quarterly_storage import read_object as _read_json, write_object as _atomic_write
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -93,30 +97,30 @@ _LABELS = {
     "revenue": ("營業收入合計",),
     "gross_profit": ("營業毛利（毛損）", "營業毛利（毛損）淨額"),
     "net_income": ("本期淨利（淨損）",),
+    "parent_profit": ("母公司業主（淨利/損）", "歸屬於母公司業主之淨利（損）"),
     "operating_cash_flow": ("營業活動之淨現金流入（流出）",),
 }
 
 
 def _clean_label(value: Any) -> str:
-    s = html.unescape(str(value or ""))
+    s = html.unescape("" if value is None else str(value))
     s = re.sub(r"<[^>]+>", "", s)
     s = s.replace("\u3000", "").replace(" ", "").strip()
-    return s.replace("（", "(").replace("）", ")")
+    return s.replace("（", "(").replace("）", ")").replace("∕", "/").replace("／", "/")
 
 
 def _num(value: Any) -> Optional[float]:
-    s = _clean_label(value).replace(",", "")
+    s = _clean_label(value)
     if s in ("", "-", "--", "---", "N/A", "NA"):
         return None
     # MOPS occasionally renders negative values as parentheses.
     neg = s.startswith("(") and s.endswith(")")
     if neg:
         s = s[1:-1]
-    try:
-        v = float(s)
-    except ValueError:
+    if not re.fullmatch(r"-?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?", s) or neg and s.startswith("-"):
         return None
-    return -v if neg else v
+    v = float(s.replace(",", ""))
+    return (-v if neg else v) if math.isfinite(v) else None
 
 
 def _table_rows(body: str) -> List[List[str]]:
@@ -151,7 +155,7 @@ def _current_column(header: Sequence[str], roc_year: int, kind: str) -> Optional
     """
     candidates = [
         i for i, cell in enumerate(header)
-        if i > 0 and f"{roc_year}年" in _clean_label(cell)
+        if i > 0 and _clean_label(cell).startswith(f"{roc_year}年")
     ]
     if not candidates:
         return None
@@ -163,17 +167,20 @@ def _current_column(header: Sequence[str], roc_year: int, kind: str) -> Optional
         i for i in candidates
         if "01月01日" in _clean_label(header[i]) or "年度" in _clean_label(header[i])
     ]
-    return ytd[0] if ytd else candidates[-1]
+    return ytd[0] if len(ytd) == 1 else None
 
 
 def _find_value(rows: Sequence[Sequence[str]], names: Sequence[str],
                 column: int) -> Optional[float]:
-    wanted = {_clean_label(n) for n in names}
-    for row in rows:
-        if not row:
-            continue
-        if _clean_label(row[0]) in wanted:
-            return _num(row[column]) if column < len(row) else None
+    # Prefer the first published concept (e.g. gross profit), even when
+    # another recognized concept appears later in the same statement.
+    for name in names:
+        label = _clean_label(name)
+        found = [r for r in rows if r and _clean_label(r[0]) == label]
+        if found:
+            if len(found) != 1 or column >= len(found[0]):
+                return None
+            return _num(found[0][column])
     return None
 
 
@@ -191,30 +198,63 @@ def _parse_statement(rows: Sequence[Sequence[str]], year: int, kind: str) -> Dic
     subheader = body[0] if body else []
     if any("%" in str(cell) for cell in subheader):
         col = 2 * col - 1
+    if col >= len(subheader) or _clean_label(subheader[col]) != "金額":
+        return {}
     if kind == "balance":
-        equity = _find_value(body, _LABELS["equity_parent"], col)
-        if equity is None:
-            equity = _find_value(body, _LABELS["equity_total"], col)
+        parent = _find_value(body, _LABELS["equity_parent"], col)
+        equity = parent if parent is not None else _find_value(body, _LABELS["equity_total"], col)
         return {
             "assets": _find_value(body, _LABELS["assets"], col),
             "current_assets": _find_value(body, _LABELS["current_assets"], col),
             "current_liabilities": _find_value(body, _LABELS["current_liabilities"], col),
             "long_term_borrowings": _find_value(body, _LABELS["long_term_borrowings"], col),
             "shares": _find_value(body, _LABELS["shares"], col),
-            "equity": equity,
+            "equity": equity, "equity_basis": "parent" if parent is not None else "total",
         }
     if kind == "income":
-        return {
+        result = {
             "revenue": _find_value(body, _LABELS["revenue"], col),
             "gross_profit": _find_value(body, _LABELS["gross_profit"], col),
             "net_income": _find_value(body, _LABELS["net_income"], col),
         }
+        parent = _find_value(body, _LABELS["parent_profit"], col)
+        if parent is not None:
+            result["parent_profit"] = parent
+        return result
     return {"operating_cash_flow": _find_value(body, _LABELS["operating_cash_flow"], col)}
+
+
+def _verified_statement(body, code, year, season, kind):
+    """Require an issuer, fiscal quarter, TWD unit and matching period column."""
+    if kind not in ENDPOINTS or not 1 <= season <= 4 or not is_stock_code(code):
+        return None
+    refs = re.findall(r"CO_ID=([0-9]+)&SYEAR=([0-9]+)&SSEASON=([0-9]+)&REPORT_ID=([A-Z])\b",
+                      html.unescape(body))
+    if (len(set(refs)) != 1 or refs[0][:3] != (code, str(year), str(season))
+            or refs[0][3] not in ("C", "A", "B")):
+        return None
+    roc = year - 1911
+    if f"民國{roc}年第{season}季" not in body or not re.search(r"單位：新台幣[仟千]元", body):
+        return None
+    rows = _table_rows(body)
+    header, _ = _header_and_body(rows)
+    if not header:
+        return None
+    col = _current_column(header, roc, kind)
+    end = f"{roc}年{season * 3:02d}月{(31, 30, 30, 31)[season-1]}日"
+    allowed = {end} if kind == "balance" else {f"{roc}年01月01日至{end}"}
+    if season == 4 and kind != "balance":
+        allowed.add(f"{roc}年度")
+    if col is None or header[col] not in allowed:
+        return None
+    return rows, refs[0][3]
 
 
 def _fetch_rows(code: str, board: str, year: int, season: int, kind: str,
                 timeout: int = 30, retries: int = 2,
-                pause: float = 0.0) -> Optional[List[List[str]]]:
+                pause: float = 0.0) -> Optional[Tuple[List[List[str]], str]]:
+    if os.getenv("QUANTOS_OFFLINE") == "1" or os.getenv("QUANTOS_FROZEN_DEMO") == "1":
+        return None
     data = {
         "step": "1",
         "firstin": "ture",
@@ -236,14 +276,16 @@ def _fetch_rows(code: str, board: str, year: int, season: int, kind: str,
             with urllib.request.urlopen(req, timeout=timeout, context=_SSL) as resp:
                 if not (200 <= resp.status < 300):
                     return None
-                body = resp.read().decode("utf-8", "replace")
+                payload = resp.read(2_000_001)
+                if len(payload) > 2_000_000:
+                    return None
+                body = payload.decode("utf-8")
             if "FOR SECURITY REASONS" in body or "無法顯示" in body:
                 _mark_mops_blocked()
                 if attempt < retries:
                     continue
                 return None
-            rows = _table_rows(body)
-            return rows or None
+            return _verified_statement(body, code, year, season, kind)
         except urllib.error.HTTPError as exc:
             if exc.code == 307:
                 _mark_mops_blocked()
@@ -262,45 +304,47 @@ def _fetch_rows(code: str, board: str, year: int, season: int, kind: str,
 
 
 def _available_month(year: int, season: int) -> str:
-    """Publication-safe availability month, matching the existing loaders."""
-    if season == 4:
-        return f"{year + 1:04d}-03"
-    return f"{year:04d}-{season * 3 + 2:02d}"
+    from core.quarterly_quality import filing_month
+    return filing_month(year, season)
 
 
 def is_stock_code(code: str) -> bool:
     """MOPS statements are for 4-digit common stocks, not ETFs/ETNs/warrants."""
     c = str(code).strip()
-    return len(c) == 4 and c.isdigit() and not c.startswith("0")
+    return re.fullmatch(r"[1-9][0-9]{3}", c) is not None
 
 
-def _board(code: str) -> str:
-    try:
-        from core.board_registry import guess_board
-        return "otc" if str(guess_board(code)).upper() == ".TWO" else "sii"
-    except Exception:
-        return "otc" if str(code).startswith("6") else "sii"
+def _board(code: str) -> Optional[str]:
+    from core.securities_master import SecuritiesMaster
+    item = SecuritiesMaster.get().lookup(code)
+    if not item or item.kind != "STOCK":
+        return None
+    return {".TW": "sii", ".TWO": "otc"}.get(item.board)
 
 
 def fetch_quarter(code: str, year: int, season: int, *, pause: float = 0.0) -> Optional[Dict[str, Any]]:
-    """Fetch and parse one official quarter; None if any required table is absent."""
-    board = _board(code)
-    bal_rows = _fetch_rows(code, board, year, season, "balance", pause=pause)
-    inc_rows = _fetch_rows(code, board, year, season, "income", pause=pause)
-    cf_rows = _fetch_rows(code, board, year, season, "cashflow", pause=pause)
-    if not (bal_rows and inc_rows and cf_rows):
+    """Fetch one calendar quarter. Never combine consolidated and standalone filings."""
+    if not is_stock_code(code) or season not in (1, 2, 3, 4):
         return None
-    bal = _parse_statement(bal_rows, year, "balance")
-    inc = _parse_statement(inc_rows, year, "income")
-    cf = _parse_statement(cf_rows, year, "cashflow")
+    board = _board(code)
+    if not board:
+        return None
+    parsed, scope = {}, None
+    for kind in ENDPOINTS:
+        part = _fetch_rows(code, board, year, season, kind, pause=pause)
+        if not part or (scope and scope != part[1]):
+            return None
+        rows, scope = part
+        parsed[kind] = _parse_statement(rows, year, kind)
+    bal, inc, cf = parsed["balance"], parsed["income"], parsed["cashflow"]
     if not bal or not inc or not cf:
         return None
     if bal.get("assets") is None or bal.get("equity") is None:
         return None
     if inc.get("net_income") is None:
         return None
-    return {"year": year, "season": season, "balance": bal, "income": inc,
-            "cashflow": cf, "source": "MOPS"}
+    return {"code": code, "year": year, "season": season, "balance": bal, "income": inc,
+            "cashflow": cf, "source": "MOPS", "scope": scope}
 
 
 def _derive_single_quarters(quarters: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -310,25 +354,29 @@ def _derive_single_quarters(quarters: Sequence[Dict[str, Any]]) -> List[Dict[str
     Q2/Q3/Q4 = current YTD - prior-quarter YTD; annual Q4 = annual - Q3 YTD.
     """
     by_key = {(int(q["year"]), int(q["season"])): q for q in quarters}
+    if len(by_key) != len(quarters) or any(not 1 <= s <= 4 for _, s in by_key):
+        raise ValueError("DUPLICATE_OR_INVALID_FISCAL_PERIOD")
     out: List[Dict[str, Any]] = []
     for (year, season), q in sorted(by_key.items()):
         inc = dict(q.get("income") or {})
         cf = dict(q.get("cashflow") or {})
         if season > 1:
             prev = by_key.get((year, season - 1))
-            if not prev:
+            if not prev or q.get("scope") != prev.get("scope"):
                 continue
-            for field in ("revenue", "gross_profit", "net_income"):
+            for field in ("revenue", "gross_profit", "net_income", "parent_profit"):
+                if field == "parent_profit" and field not in inc:
+                    continue
                 cur_v = inc.get(field)
                 prev_v = (prev.get("income") or {}).get(field)
-                if cur_v is None or prev_v is None:
+                if not _finite(cur_v) or not _finite(prev_v):
                     inc[field] = None
                 else:
                     inc[field] = cur_v - prev_v
             ocf = cf.get("operating_cash_flow")
             prev_ocf = (prev.get("cashflow") or {}).get("operating_cash_flow")
             cf["operating_cash_flow"] = (
-                None if ocf is None or prev_ocf is None else ocf - prev_ocf
+                ocf - prev_ocf if _finite(ocf) and _finite(prev_ocf) else None
             )
         out.append({**q, "income": inc, "cashflow": cf})
     return out
@@ -336,61 +384,8 @@ def _derive_single_quarters(quarters: Sequence[Dict[str, Any]]) -> List[Dict[str
 
 def build_records(quarters: Sequence[Dict[str, Any]]) -> Tuple[List[Tuple[str, float]], List[Tuple[str, int]]]:
     """Derive ROE and F-Score series from observed adjacent quarters only."""
-    qs = _derive_single_quarters(quarters)
-    roe: List[Tuple[str, float]] = []
-    fs: List[Tuple[str, int]] = []
-    for i in range(1, len(qs)):
-        cur, prev = qs[i], qs[i - 1]
-        # Do not bridge a missing quarter (e.g. FY2025 Q2 absent, Q3 present).
-        if (int(cur["year"]), int(cur["season"])) != (
-            int(prev["year"]), int(prev["season"]) + 1
-        ) and not (cur["season"] == 1 and prev["season"] == 4 and cur["year"] == prev["year"] + 1):
-            continue
-        bi, bp = cur["balance"], prev["balance"]
-        ii, ip = cur["income"], prev["income"]
-        ci, cp = cur["cashflow"], prev["cashflow"]
-        month = _available_month(int(cur["year"]), int(cur["season"]))
-
-        ni, ni_p = ii.get("net_income"), ip.get("net_income")
-        eq, eq_p = bi.get("equity"), bp.get("equity")
-        if ni is not None and eq and eq_p and eq > 0 and eq_p > 0:
-            roe.append((month, round((ni / ((eq + eq_p) / 2)) * 100 * 4, 3)))
-
-        ta, ta_p = bi.get("assets"), bp.get("assets")
-        ca, cl = bi.get("current_assets"), bi.get("current_liabilities")
-        ca_p, cl_p = bp.get("current_assets"), bp.get("current_liabilities")
-        lb, lb_p = bi.get("long_term_borrowings"), bp.get("long_term_borrowings")
-        sh, sh_p = bi.get("shares"), bp.get("shares")
-        rev, rev_p = ii.get("revenue"), ip.get("revenue")
-        gp, gp_p = ii.get("gross_profit"), ip.get("gross_profit")
-        ocf = ci.get("operating_cash_flow")
-        required = (ni, ni_p, ta, ta_p, ca, cl, ca_p, cl_p, lb, lb_p,
-                    sh, sh_p, rev, rev_p, gp, gp_p, ocf)
-        if any(v is None for v in required):
-            continue
-        if ta <= 0 or ta_p <= 0 or cl <= 0 or cl_p <= 0:
-            continue
-        score = 0
-        if ni > 0:
-            score += 1
-        if ocf > 0:
-            score += 1
-        if (ni / ta) > (ni_p / ta_p):
-            score += 1
-        if ocf > ni:
-            score += 1
-        if lb < lb_p:
-            score += 1
-        if (ca / cl) > (ca_p / cl_p):
-            score += 1
-        if sh <= sh_p:
-            score += 1
-        if rev > 0 and rev_p > 0 and (gp / rev) > (gp_p / rev_p):
-            score += 1
-        if (rev / ta) > (rev_p / ta_p):
-            score += 1
-        fs.append((month, score))
-    return roe, fs
+    from core.quarterly_quality import metrics, series
+    return series(metrics(_derive_single_quarters(quarters)))
 
 
 def _fetch_code(code: str, periods: Sequence[Tuple[int, int]], pause: float) -> Dict[str, Any]:
@@ -404,23 +399,22 @@ def _fetch_code(code: str, periods: Sequence[Tuple[int, int]], pause: float) -> 
 
 
 def recent_periods(today: Optional[Any] = None) -> List[Tuple[int, int]]:
-    """Last two publication-complete quarters, including the prior quarter when needed."""
-    d = today or datetime.now().date()
-    y, m = d.year, d.month
-    if m >= 11:
-        return [(y, 2), (y, 3)]
-    if m >= 8:
-        return [(y, 1), (y, 2)]
-    if m >= 5:
-        return [(y - 1, 4), (y, 1)]
-    if m >= 3:
-        return [(y - 1, 3), (y - 1, 4)]
-    return [(y - 1, 1), (y - 1, 2)]
+    """Inputs for two adjacent ROEs and the latest quarterly quality score."""
+    from core.market_time import market_today
+    from core.pit_engine import PointInTimeCalendar
 
-
-def _load_state(path: str) -> Dict[str, Any]:
-    data = _read_json(path)
-    return data if isinstance(data, dict) else {}
+    day = today or market_today()
+    y, q = PointInTimeCalendar.get_available_quarter(day.isoformat()[:10])
+    periods = []
+    # Three consecutive single quarters require one more YTD observation
+    # when the earliest comparison quarter is not Q1.
+    for lag in (2, 1, 0):
+        delta, n = divmod(q - lag - 1, 4)
+        periods.append((y + delta, n + 1))
+    first_y, first_q = periods[0]
+    if first_q > 1:
+        periods.insert(0, (first_y, first_q - 1))
+    return periods
 
 
 def bulk_backfill(
@@ -441,87 +435,22 @@ def bulk_backfill(
     starts where it stopped.  Only observed periods are merged; existing
     periods are never overwritten.
     """
-    codes = list(dict.fromkeys(str(c).strip() for c in codes if str(c).strip()))
-    periods = list(periods)
-    state_path = resume_path or os.path.join(DATA_DIR, "mops_backfill_state.json")
-    state = _load_state(state_path) if state_path else {}
-    if state.get("periods") != [[y, s] for y, s in periods]:
-        state = {"version": 1, "periods": [[y, s] for y, s in periods],
-                 "done": {}, "failed": {}}
-    done = dict(state.get("done") or {})
-    failed = dict(state.get("failed") or {})
-    todo = codes if retry else [c for c in codes if c not in done]
+    from core.fundamental_coverage import required_month
+    from core.quarterly_storage import backfill_batch
 
-    roe_db = _read_json(ROE_PATH)
-    fs_db = _read_json(FS_PATH)
-    stats: Dict[str, Any] = {
-        "source": "MOPS", "requested": len(codes), "todo": len(todo),
-        "processed": 0, "with_data": 0, "no_data": 0, "failed": 0,
-        "roe_added": 0, "fscore_added": 0, "quarters_fetched": 0,
-    }
-    started = time.time()
-
-    def flush(final: bool = False) -> None:
-        if dry_run:
-            return
-        _atomic_write(ROE_PATH, roe_db)
-        _atomic_write(FS_PATH, fs_db)
-        state["done"] = done
-        state["failed"] = failed
-        state["updated_at"] = datetime.now().isoformat(timespec="seconds")
-        state["elapsed_seconds"] = round(time.time() - started, 1)
-        _atomic_write(state_path, state)
-
-    if not todo:
-        return stats
-    workers = max(1, min(int(workers), 8))
-    if workers == 1:
-        results = (_fetch_code(c, periods, pause) for c in todo)
-        executor = None
-    else:
-        executor = ThreadPoolExecutor(max_workers=workers)
-        futures = [executor.submit(_fetch_code, c, periods, pause) for c in todo]
-        results = (f.result() for f in as_completed(futures))
-
-    try:
-        for i, result in enumerate(results, 1):
-            code = result["code"]
-            roe, fscore = result["roe"], result["fscore"]
-            old_roe, added_roe = merge_series(roe_db.get(code), roe)
-            old_fs, added_fs = merge_series(fs_db.get(code), fscore)
-            if roe:
-                roe_db[code] = old_roe
-            if fscore:
-                fs_db[code] = old_fs
-            stats["processed"] += 1
-            stats["quarters_fetched"] += result["quarters"]
-            if roe or fscore:
-                stats["with_data"] += 1
-                done[code] = {"status": "ok", "roe_added": added_roe,
-                              "fscore_added": added_fs, "quarters": result["quarters"]}
-                failed.pop(code, None)
-            else:
-                stats["no_data"] += 1
-                done[code] = {"status": "no_data", "quarters": result["quarters"]}
-            stats["roe_added"] += added_roe
-            stats["fscore_added"] += added_fs
-            if progress and (i % flush_every == 0 or i == len(todo)):
-                print(f"  MOPS 進度 {i}/{len(todo)} | with_data={stats['with_data']} "
-                      f"no_data={stats['no_data']} roe+{stats['roe_added']} "
-                      f"fscore+{stats['fscore_added']}", flush=True)
-            if i % flush_every == 0:
-                flush()
-    except Exception as e:
-        stats["error"] = f"{type(e).__name__}: {e}"
-    finally:
-        if executor is not None:
-            executor.shutdown(wait=True)
-        if not dry_run:
-            flush(final=True)
-    stats["elapsed_seconds"] = round(time.time() - started, 1)
-    stats["done_total"] = len(done)
-    stats["failed_total"] = len(failed)
-    return stats
+    periods = sorted(set(periods))
+    if not periods or any(q not in (1, 2, 3, 4) for _, q in periods):
+        raise ValueError("INVALID_MOPS_PERIODS")
+    month = _available_month(*periods[-1])
+    if month > required_month():
+        raise ValueError("MOPS_UNPUBLISHED_PERIOD")
+    return backfill_batch(
+        codes, source="MOPS", fetch=lambda c: _fetch_code(c, periods, pause),
+        roe_path=ROE_PATH, score_path=FS_PATH, month=month,
+        scope={"periods": [[y, q] for y, q in periods]},
+        resume_path=resume_path or os.path.join(DATA_DIR, "mops_backfill_state.json"),
+        retry=retry, workers=workers, flush_every=flush_every, dry_run=dry_run, progress=progress,
+    )
 
 
 def parity(
@@ -545,7 +474,7 @@ def parity(
         codes = [c for c in roe_db if c in fs_db and is_stock_code(c)]
     if limit:
         codes = codes[:int(limit)]
-    periods = list(periods or ([(datetime.now().year - 1, 4)] + recent_periods()))
+    periods = list(periods or recent_periods())
     if not codes:
         return {"source": "MOPS", "compared_codes": 0, "periods": [[y, s] for y, s in periods],
                 "roe_compared": 0, "fscore_compared": 0, "material_disagreement": False,
@@ -610,32 +539,6 @@ def parity(
     return stats
 
 
-def _read_json(path: str) -> Dict[str, Any]:
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
-
-
-def _atomic_write(path: str, data: Dict[str, Any]) -> None:
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    tmp = f"{path}.{os.getpid()}.tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-
-
 def merge_series(existing: Any, incoming: Iterable[Sequence[Any]]) -> Tuple[List[Any], int]:
     """Add only unseen periods; never overwrite a period already in the file."""
     current = list(existing) if isinstance(existing, (list, tuple)) else []
@@ -652,6 +555,161 @@ def merge_series(existing: Any, incoming: Iterable[Sequence[Any]]) -> Tuple[List
     return current, added
 
 
+def _merge_quality(data, code, incoming):
+    """Replaying a source may fill gaps, never revise a different provider's value."""
+    old = data.get(code, [])
+    if (not isinstance(old, list) or any(
+            not isinstance(x, list) or len(x) != 2 or not isinstance(x[0], str) or not _finite(x[1])
+            for x in old) or len(dict(old)) != len(old)):
+        raise ValueError(f"{code} 原有財報格式或月份重複，保留原檔。")
+    current = dict(old)
+    for month, value in incoming:
+        if month in current and current[month] != value:
+            raise ValueError(f"{code} {month} 資料來源的數值不一致，保留原檔。")
+    data[code], added = merge_series(old, incoming)
+    return added
+
+
+def merge_quality_file(path, updates):
+    """Keep earlier per-issuer history on refresh, including other issuers."""
+    from core.atomic_storage import exclusive_lock
+    if not updates:
+        return 0
+    with exclusive_lock(Path(path).with_name(".quality.lock")):
+        data = _read_json(path)
+        added = sum(_merge_quality(data, code, observations)
+                    for code, observations in updates.items())
+        if added:
+            _atomic_write(path, data)
+        return added
+
+
+def _report_path(folder, code, quarter):
+    year, season = quarter
+    if not is_stock_code(code):
+        raise ValueError("INVALID_QUARTERLY_ISSUER")
+    return Path(folder) / "quality_filings" / code / f"{year}Q{season}.json"
+
+
+def quarterly_inputs(folder, code, day):
+    """Read the period-specific extract saved by the explicit quality import."""
+    try:
+        periods = recent_periods(date.fromisoformat(day))
+        path = _report_path(folder, code, periods[-1])
+        if not path.is_file() or path.is_symlink() or path.stat().st_size > 65536:
+            return None
+        bundle = _read_json(path)
+        if bundle.get("source") != "MOPS" or bundle.get("unit") != "TWD_THOUSANDS":
+            return None
+        rows = bundle["quarters"]
+        if (not isinstance(rows, list) or len(rows) != len(periods)
+                or not all(isinstance(r, dict) and r.get("code") == code and r.get("source") == "MOPS"
+                           and r.get("scope") in ("A", "B", "C") and (r["year"], r["season"]) == q
+                           for r, q in zip(rows, periods, strict=True))):
+            return None
+        # Preserve only the public amounts needed to recompute the checks.
+        keys = {
+            "income": ("net_income", "parent_profit", "gross_profit", "revenue"),
+            "balance": ("assets", "current_assets", "current_liabilities", "long_term_borrowings",
+                        "shares", "equity"),
+            "cashflow": ("operating_cash_flow",),
+        }
+        clean = []
+        for row in _derive_single_quarters(rows):
+            fields = {k: row[k] for k in ("code", "scope", "source", "year", "season")}
+            for table, names in keys.items():
+                fields[table] = {key: row[table].get(key) for key in names if _finite(row[table].get(key))}
+            basis = row["balance"].get("equity_basis")
+            if basis not in ("parent", "total"):
+                return None
+            fields["balance"]["equity_basis"] = basis
+            clean.append(fields)
+        return clean if len(clean) == 3 else None
+    except (ValueError, KeyError, TypeError, OSError, AttributeError, OverflowError):
+        return None
+
+
+def local_quality(folder, codes, day, *, include_details=False):
+    """Check the existing statement extracts against the exact local score series. No download."""
+    from core.decision_policy import dated_quarter_series
+    from core.quarterly_quality import verified_details
+
+    try:
+        roes = _read_json(Path(folder) / "roe_monthly.json")
+        scores = _read_json(Path(folder) / "piotroski_monthly.json")
+    except (OSError, ValueError):
+        return {}
+    result = {}
+    for code in codes:
+        roe = dated_quarter_series(roes.get(code), day)
+        fscore = dated_quarter_series(scores.get(code), day, fscore=True)
+        if len(roe) < 2 or not fscore:
+            continue
+        records = quarterly_inputs(folder, code, day)
+        verified = verified_details(records, code=code, as_of=day, roe=roe[-1][1],
+                                    previous=roe[-2][1], fscore=fscore[-1][1])
+        if verified:
+            result[code] = {"roe": roe[-1][1], "checks": fscore[-1][1]}
+            if include_details:
+                year, season = roe[-1][0]
+                result[code].update(issuer=code, as_of=day, period=f"{year}Q{season}",
+                                    previous_roe=roe[-2][1], details=verified)
+    return result
+
+
+def sync_quality(codes, day, *, progress=print):
+    """Import a reproducible pair of quarterly ROEs and the latest nine-item score.
+
+    Run separately from a fast screen. Each symbol needs three statements for
+    each of three or four adjacent periods. An incomplete issuer is not written.
+    """
+    from core.atomic_storage import exclusive_lock
+    from core.market_time import market_today
+    from core.scan_inputs import symbols
+    selected = symbols(codes)
+    if os.getenv("QUANTOS_OFFLINE") == "1" or os.getenv("QUANTOS_FROZEN_DEMO") == "1":
+        raise ValueError("MOPS_OFFLINE")
+    cutoff = date.fromisoformat(day)
+    if cutoff > market_today() or cutoff.isoformat() != day:
+        raise ValueError("MOPS_INVALID_CUTOFF")
+    periods = recent_periods(cutoff)
+    last_two = [_available_month(*q) for q in periods[-2:]]
+    output = []
+    for code in selected:
+        quarters = []
+        for year, season in periods:
+            progress(f"  公開資訊觀測站 · {code} {year}Q{season} · 資產負債、損益與現金流量")
+            data = fetch_quarter(code, year, season, pause=2.5)
+            if not data or data.get("code") != code or (data["year"], data["season"]) != (year, season):
+                raise ValueError(f"{code} {year}Q{season} 報表不足或期別不符。")
+            quarters.append(data)
+        roe, score = build_records(quarters)
+        if ([k for k, _ in roe[-2:]] != last_two or not score or score[-1][0] != last_two[-1]):
+            raise ValueError(f"{code} 無法核對連續兩季 ROE 與當季九項財務指標。")
+        with exclusive_lock(Path(ROE_PATH).with_name(".quality.lock")):
+            r, f = _read_json(ROE_PATH), _read_json(FS_PATH)
+            added = _merge_quality(r, code, roe)
+            added_score = _merge_quality(f, code, score)
+            path = _report_path(Path(ROE_PATH).parent, code, periods[-1])
+            bundle = {"source": "MOPS", "unit": "TWD_THOUSANDS", "quarters": quarters}
+            if path.exists():
+                if _read_json(path) != bundle:
+                    raise ValueError(f"{code} 同期財報內容不一致，保留原檔。")
+            else:
+                _atomic_write(path, bundle)
+            if added:
+                _atomic_write(ROE_PATH, r)
+            if added_score:
+                _atomic_write(FS_PATH, f)
+        year, season = periods[-1]
+        result = {"code": code, "period": f"{year}Q{season}", "roe": roe[-1][1],
+                  "previous_roe": roe[-2][1], "fscore": score[-1][1]}
+        progress(f"  {code} {result['period']} · 單季年化 ROE {roe[-2][1]:.3f}% → {roe[-1][1]:.3f}%"
+                 f" · 季度財務分數 {score[-1][1]}/9")
+        output.append(result)
+    return output
+
+
 def backfill(codes: Sequence[str], years: Sequence[int], *, sleep: float = 0.3,
              dry_run: bool = False, progress: bool = True) -> Dict[str, Any]:
     """Fetch MOPS statements for codes and merge observed periods.
@@ -660,7 +718,14 @@ def backfill(codes: Sequence[str], years: Sequence[int], *, sleep: float = 0.3,
     automatically.  No values are written for a code unless its statement
     tables actually parsed.
     """
-    codes = [str(c).strip() for c in codes if str(c).strip()]
+    from core.fundamental_coverage import required_month
+    from core.quarterly_storage import merge_missing
+    if os.getenv("QUANTOS_OFFLINE") == "1" or os.getenv("QUANTOS_FROZEN_DEMO") == "1":
+        raise ValueError("MOPS_OFFLINE")
+    month = required_month()
+    codes = list(dict.fromkeys(str(c).strip() for c in codes if str(c).strip()))
+    if not all(is_stock_code(c) for c in codes):
+        raise ValueError("INVALID_QUARTERLY_ISSUER")
     years = sorted(set(int(y) for y in years))
     periods: List[Tuple[int, int]] = []
     if years:
@@ -677,8 +742,10 @@ def backfill(codes: Sequence[str], years: Sequence[int], *, sleep: float = 0.3,
         "failed": [],
         "latest": {},
     }
-    roe_db = _read_json(ROE_PATH)
-    fs_db = _read_json(FS_PATH)
+    _read_json(ROE_PATH)
+    _read_json(FS_PATH)
+    updates = []
+    periods = [period for period in periods if _available_month(*period) <= month]
 
     for code in codes:
         quarters: List[Dict[str, Any]] = []
@@ -695,14 +762,7 @@ def backfill(codes: Sequence[str], years: Sequence[int], *, sleep: float = 0.3,
         stats["codes_with_data"] += 1
         stats["quarters_fetched"] += len(quarters)
         roe, fscore = build_records(quarters)
-        old_roe, added_roe = merge_series(roe_db.get(code), roe)
-        old_fs, added_fs = merge_series(fs_db.get(code), fscore)
-        if roe:
-            roe_db[code] = old_roe
-        if fscore:
-            fs_db[code] = old_fs
-        stats["roe_added"] += added_roe
-        stats["fscore_added"] += added_fs
+        updates.append({"code": code, "roe": roe, "fscore": fscore})
         if roe or fscore:
             stats["latest"][code] = {
                 "roe": roe[-1] if roe else None,
@@ -710,19 +770,10 @@ def backfill(codes: Sequence[str], years: Sequence[int], *, sleep: float = 0.3,
                 "quarters": len(quarters),
             }
         if progress:
-            print(
-                f"  {code}: quarters={len(quarters)} "
-                f"roe+{added_roe} fscore+{added_fs} "
-                f"latest_roe={roe[-1] if roe else None} "
-                f"latest_f={fscore[-1] if fscore else None}",
-                flush=True,
-            )
-
-    if not dry_run:
-        if stats["roe_added"] or roe_db:
-            _atomic_write(ROE_PATH, roe_db)
-        if stats["fscore_added"] or fs_db:
-            _atomic_write(FS_PATH, fs_db)
+            print(f"  {code} · 取得 {len(quarters)} 季 · ROE {len(roe)} 筆 · 財務分數 {len(fscore)} 筆", flush=True)
+    changes = merge_missing(ROE_PATH, FS_PATH, updates, dry_run=dry_run) if updates else {}
+    for field in ("roe_added", "fscore_added", "kept_existing"):
+        stats[field] = sum(c[field] for c in changes.values())
     return stats
 
 
@@ -765,35 +816,40 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     from core.fundamental_coverage import (
-        compute_and_write_status, format_status, select_codes, source_capabilities,
+        compute_and_write_status, compute_status, coverage_flags, format_status, select_codes, source_capabilities,
     )
     print("MOPS 官方財報回填 | 來源: mopsov.twse.com.tw t164sb03/04/05")
 
+    if os.getenv("QUANTOS_OFFLINE") == "1" or os.getenv("QUANTOS_FROZEN_DEMO") == "1":
+        parser.error("離線模式無法下載財報。")
     periods = _parse_periods(args.periods) if args.periods else recent_periods()
     if args.parity:
         parity_codes = ([c.strip() for c in args.codes.split(",") if c.strip()]
                         if args.codes else None)
         stats = parity(periods=periods, codes=parity_codes,
                        limit=args.limit if args.limit else None,
-                       workers=args.workers, pause=args.pause, report_path=args.report)
+                       workers=args.workers, pause=args.pause, report_path=None if args.dry_run else args.report)
         print("MOPS parity:")
         for key in ("compared_codes", "roe_compared", "fscore_compared",
                     "roe_mean_abs_delta_pp", "roe_max_abs_delta_pp", "roe_within_0_5pp",
                     "roe_over_1pp", "fscore_exact_match", "fscore_mean_abs_delta",
                     "fscore_max_abs_delta", "material_disagreement", "authority", "mops_role"):
             print(f"  {key}: {stats.get(key)}")
-        print(f"  report: {args.report}")
+        if not args.dry_run:
+            print(f"  report: {args.report}")
         return 0
 
-    before = compute_and_write_status(run_scope="full", sources=source_capabilities())
+    inspect_status = compute_status if args.dry_run else compute_and_write_status
+    before = inspect_status(run_scope="full", sources=source_capabilities())
     print("回填前: " + format_status(before))
 
     if args.all:
         roe_db = _read_json(ROE_PATH)
         fs_db = _read_json(FS_PATH)
-        codes = [c for c in select_codes(full=True) if is_stock_code(c)
-                 and (c not in roe_db or c not in fs_db)]
-        codes.sort(key=lambda c: (c in roe_db) + (c in fs_db))
+        month = _available_month(*max(periods))
+        counts = {c: sum(coverage_flags(roe_db, fs_db, c, month))
+                  for c in select_codes(full=True) if is_stock_code(c)}
+        codes = sorted((c for c in counts if counts[c] < 2), key=counts.get)
         if args.limit:
             codes = codes[:args.limit]
         stats = bulk_backfill(codes, periods, workers=args.workers, pause=args.pause,
@@ -801,7 +857,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                               dry_run=args.dry_run)
         print("MOPS 全量結果: " + " ".join(
             f"{k}={stats.get(k)}" for k in
-            ("requested", "todo", "processed", "with_data", "no_data", "failed",
+            ("requested", "todo", "processed", "with_data", "partial", "no_data", "errors", "kept_existing",
              "roe_added", "fscore_added", "elapsed_seconds", "done_total")
         ))
     else:
@@ -823,7 +879,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if not args.dry_run:
         after = compute_and_write_status(run_scope="full", sources=source_capabilities())
         print("回填後: " + format_status(after))
-    return 0
+    return int(bool(stats.get("errors") or stats.get("failed")))
 
 
 if __name__ == "__main__":

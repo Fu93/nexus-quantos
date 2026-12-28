@@ -65,6 +65,7 @@ EXEMPT_PATHS: FrozenSet[str] = frozenset({
     "/favicon.ico",
     "/terminal",
     "/terminal/popout",
+    "/market",
     # React SPA HTML5 History client routes (serve static index.html shell only;
     # all data flows through authenticated /api/* and /ws/* endpoints)
     "/signals",

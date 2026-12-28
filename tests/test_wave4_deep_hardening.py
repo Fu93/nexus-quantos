@@ -98,11 +98,21 @@ def test_regulatory_guardrail_fails_closed_when_db_missing(tmp_path):
     assert res["risk_multiplier"] == 0.0
 
 
-def test_margin_chip_3d_short_diff_uses_diff_column_not_cumulative_balance():
-    """core/margin_chip_engine.py must sum r[4] (short_diff), never r[3] (short_balance)."""
-    src = (REPO_ROOT / "core" / "margin_chip_engine.py").read_text(encoding="utf-8")
-    assert "s_diff_3d = sum(float(r[4] or 0.0)" in src
-    assert "s_diff_3d = sum(float(r[3] or 0.0)" not in src
+def test_margin_chip_3d_short_diff_uses_diff_column_not_cumulative_balance(tmp_path):
+    """Use real rows whose changes and balances have very different totals."""
+    from core.db_helper import db_session
+    from core.margin_chip_engine import get_stock_margin_profile
+
+    path = tmp_path / "margin.db"
+    with db_session(path) as db:
+        db.execute("CREATE TABLE margin_daily(date, stock_id, short_balance, short_diff)")
+        db.executemany("INSERT INTO margin_daily VALUES (?, '2330', ?, ?)", [
+            ("2026-12-18", 500, 100), ("2026-12-21", 508, 8),
+            ("2026-12-22", 503, -5), ("2026-12-23", 507, 4),
+        ])
+    profile = get_stock_margin_profile("2330", path, as_of_date="2026-12-23")
+    assert profile["short_diff_3d"] == 7
+    assert profile["short_diff_5d"] is None
 
 
 def test_backtest_position_has_regime_at_entry_field():

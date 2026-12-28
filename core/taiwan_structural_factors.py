@@ -38,8 +38,6 @@ import sys
 import math
 from typing import Dict, Any, List, Optional, Tuple
 import numpy as np
-import polars as pl
-from scipy import stats
 
 if sys.platform == "win32":
     try:
@@ -122,7 +120,7 @@ class TaiwanStructuralFactors:
         """
         散戶籌碼背離率 (Retail Divergence Ratio, RDR)
         RDR = ΔLargeHolders(>=1000張) - ΔRetail(<=10張)
-        正值越高代表主力強烈吃貨，散戶割肉拋售
+        只描述兩個級距占比變化之差，無法辨識交易人。
         """
         return round(float(large_delta_pct - retail_delta_pct), 4)
 
@@ -254,62 +252,34 @@ class TaiwanStructuralFactors:
 
     @classmethod
     def evaluate_stock_structural_alpha(cls, symbol: str) -> Dict[str, Any]:
-        """
-        為單檔股票聚合評估台股結構性 Alpha 因子評分與特徵向量
-        """
-        from core.data_provider import DataProvider
-        clean = symbol.replace('.TWO', '').replace('.TW', '').strip()
+        """Read reported weekly ownership and the most recent closed price independently."""
+        from core.data_provider import DataProvider, DATA_DIR
+        from core.institutional_flows import clean_symbol, reporting_day
+        from core.revenue_history import report_date
+        from core.tdcc_shareholder_engine import get_stock_tdcc_profile
 
-        fin = DataProvider.get_financials(clean)
-        kline = DataProvider.get_kline(clean, days=60)
-        closes = kline.closes if (kline and kline.closes) else []
-        volumes = kline.volumes if (kline and kline.volumes) else []
+        clean = clean_symbol(symbol)
+        series = DataProvider.get_cached_close_series(clean, days=60)
+        boundary = report_date(DATA_DIR, reporting_day())
+        price, price_date = None, None
+        if series and len(series[0]) == len(series[1]):
+            for day, close in zip(reversed(series[0]), reversed(series[1])):
+                if day <= boundary:
+                    if type(close) in (int, float) and math.isfinite(close) and close > 0:
+                        price, price_date = float(close), day
+                    break
 
-        cur_price = float(closes[-1]) if closes else 100.0
-        vol_avg = float(sum(volumes[-20:]) / max(1, len(volumes[-20:]))) if volumes else 1000.0
-
-        # 計算常用結構指標
-        # 1. 5檔深度傾斜度 (必須基於真實盤中五檔或訂單簿引擎，盤後或無盤口時誠實標註 None，嚴禁偽造)
-        bdis = None
-        try:
-            from core.realtime_orderbook_engine import RealtimeOrderBookEngine
-            # 若有即時委託簿快照則精確計算
-            pass
-        except Exception:
-            pass
-
-        # 2. 籌碼集中度與大戶散戶分佈 (自 TDCC 官方集保資料庫真實查詢)
-        large_ratio = None
-        retail_ratio = None
-        hhi_score = None
-        rdr = None
-        try:
-            from core.tdcc_shareholder_engine import get_stock_tdcc_profile
-            tdcc = get_stock_tdcc_profile(clean)
-            if tdcc:
-                large_ratio = float(tdcc.get("large_1000_ratio", 0.0))
-                retail_ratio = float(tdcc.get("retail_10_ratio", 0.0))
-                # 優先使用 tdcc_shareholder_engine 已精算的完整 4 級 HHI
-                hhi_score = float(tdcc.get("hhi", round((large_ratio / 100.0) ** 2 * 10000.0, 1)))
-
-                # RDR 必須傳入「週變動差額 (% 點)」，而非絕對持股比率
-                diff_l1000 = float(tdcc.get("diff_1w_l1000", 0.0))
-                diff_r10 = float(tdcc.get("diff_1w_r10", 0.0))
-                rdr = cls.calculate_retail_divergence_ratio(large_delta_pct=diff_l1000, retail_delta_pct=diff_r10)
-        except Exception:
-            pass
-
-        comp_score = None
-        if large_ratio is not None and retail_ratio is not None:
-            comp_score = round(min(100.0, max(0.0, (large_ratio - retail_ratio + 50.0))), 2)
-
+        tdcc = get_stock_tdcc_profile(clean) or {}
+        large, small = tdcc.get("diff_1w_l1000"), tdcc.get("diff_1w_r10")
+        spread = (cls.calculate_retail_divergence_ratio(large, small)
+                  if large is not None and small is not None else None)
         return {
-            "status": "success",
-            "symbol": clean,
-            "current_price": cur_price,
-            "bdis_orderbook_skew": bdis,
-            "tdcc_hhi_concentration": hhi_score,
-            "retail_divergence_ratio": rdr,
-            "large_shareholder_pct": large_ratio,
-            "structural_composite_score": comp_score
+            "status": "success" if tdcc else "DATA_UNAVAILABLE",
+            "symbol": clean, "current_price": price, "price_date": price_date,
+            "bdis_orderbook_skew": None,
+            "tdcc_date": tdcc.get("date"), "tdcc_hhi_concentration": None,
+            "tdcc_band_hhi": tdcc.get("band_hhi"),
+            "retail_divergence_ratio": spread, "retail_divergence_unit": "percentage_points",
+            "large_shareholder_pct": tdcc.get("large_1000_ratio"),
+            "structural_composite_score": None,
         }

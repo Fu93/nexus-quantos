@@ -4,16 +4,14 @@ api/routers/charts.py
 Terminal charts, structured candlestick data, AVWAP, footprint, and liquidity heatmaps.
 Zero-emoji compliant.
 """
-import os
-import re
 import json
 import asyncio
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Annotated, Optional
 
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Query
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
@@ -24,11 +22,13 @@ from api.dependencies import (
     get_task_manager,
 )
 from api.middleware.security import sanitize_error_detail
-from core.db_helper import db_session
 from api.services.terminal_symbol_guard import (
+    data_unavailable_payload,
     require_supplied_symbol,
+    require_terminal_symbol,
     require_terminal_symbol_from_path,
     resolve_terminal_alias,
+    resolve_terminal_symbol,
 )
 
 logger = logging.getLogger("twquant.api")
@@ -40,7 +40,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 class AvwapRequest(BaseModel):
     code: str
     anchor_date: Optional[str] = None
-    anchor_type: Optional[str] = "YTD"
+    anchor_type: Optional[str] = None
+    model_config = {"extra": "forbid"}
 
 
 @router.post("/api/terminal/rebuild")
@@ -54,7 +55,8 @@ def rebuild_terminal_route(
         return {"status": "error", "message": cooldown_msg}
     try:
         from tools.build_decision_dashboard import main as build_main
-        build_main()
+        if not build_main():
+            return {"status": "DATA_UNAVAILABLE", "message": "沒有可用的掃描名單。"}
         reports_dir = REPO_ROOT / "reports"
         dashboard_file = reports_dir / "decision_dashboard.html"
         if dashboard_file.exists():
@@ -66,36 +68,9 @@ def rebuild_terminal_route(
 
 
 def _load_terminal_data():
-    """讀取決策卡 JSON。
+    from core.card_publication import terminal_cards
 
-    2026-10-20 (靜默失效 BUILD): 兩層 `except Exception: pass` 讓「檔案壞掉」與
-    「今天還沒產生卡片」在 API 上都表現為 `[]` —— 終端顯示空表格，沒有人知道
-    是解析失敗還是沒有資料。現在逐層記錄檔名與原因；回傳形狀不變（前端契約）。
-    """
-    reports_dir = REPO_ROOT / "reports"
-    enriched_file = reports_dir / "latest_enriched_cards.json"
-    if enriched_file.exists():
-        try:
-            with open(enriched_file, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception as exc:
-            logger.warning(
-                "[terminal_data] 讀取 %s 失敗 (%s: %s)，退回 raw cards",
-                enriched_file.name, type(exc).__name__, exc,
-            )
-    raw_file = reports_dir / "latest_cards.json"
-    if raw_file.exists():
-        try:
-            with open(raw_file, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception as exc:
-            logger.warning(
-                "[terminal_data] 讀取 %s 失敗 (%s: %s)，回傳空卡表",
-                raw_file.name, type(exc).__name__, exc,
-            )
-    else:
-        logger.info("[terminal_data] 尚無 %s", raw_file.name)
-    return []
+    return terminal_cards(REPO_ROOT / "reports")
 
 
 @router.get("/api/terminal/data")
@@ -134,129 +109,43 @@ def _chart_is_valid(path: Path, dark: bool) -> bool:
     return True
 
 
-def _find_or_generate_chart(
-    code_str: str,
-    dark: bool = False,
-    days: int = 120,
-    refresh: bool = False,
-    lang: str = "zh-TW",
-) -> Optional[Path]:
-    """查找或即時渲染標的 2K 高解析度量化交易圖 (同時同步產出離線互動 HTML5 儀表板)。
-
-    支援 `lang="en"` 與 `lang="zh-TW"` 獨立快取鍵。
-    """
-    clamped_days = max(30, min(500, int(days or 120)))
-    is_en = str(lang or "zh-TW").strip().lower().startswith("en")
-    lang_tag = "_en" if is_en else ""
-    suffix = f"{lang_tag}_quant_dark.png" if dark else f"{lang_tag}_quant.png"
-    charts_dir = REPO_ROOT / "reports" / "charts"
-    charts_dir.mkdir(parents=True, exist_ok=True)
-
-    if not refresh:
-        best_file = None
-        best_date = ""
-        pat_days = re.compile(rf"^{re.escape(code_str)}_(\d{{8}})_{clamped_days}d{re.escape(suffix)}$")
-        for fname in os.listdir(charts_dir):
-            m = pat_days.match(fname)
-            if m:
-                d_str = m.group(1)
-                if d_str > best_date:
-                    best_date = d_str
-                    best_file = fname
-
-        if best_file:
-            cand_p = charts_dir / best_file
-            if _chart_is_valid(cand_p, dark):
-                return cand_p
-
-        if clamped_days in (90, 120) and not is_en:
-            legacy_best = None
-            legacy_date = ""
-            pat_legacy = re.compile(rf"^{re.escape(code_str)}_(\d{{8}}){re.escape(suffix)}$")
-            for fname in os.listdir(charts_dir):
-                m = pat_legacy.match(fname)
-                if m and m.group(1) > legacy_date:
-                    legacy_date = m.group(1)
-                    legacy_best = fname
-            if legacy_best:
-                cand_legacy = charts_dir / legacy_best
-                if _chart_is_valid(cand_legacy, dark):
-                    return cand_legacy
-
+def _chart_pair(code, dark=False, days=120, refresh=False, lang="zh-TW", generation=None):
+    """Serve either a specific publication or a validated pair for this request."""
     try:
+        from api.services.chart_publication import ChartCache
         from core.chart_engine import InstitutionalChartEngine, _CHART_RENDER_LOCK
 
-        today_ymd = datetime.now().strftime("%Y%m%d")
-        out_fname = f"{code_str}_{today_ymd}_{clamped_days}d{suffix}"
-        html_fname = f"{code_str}_{today_ymd}_{clamped_days}d{lang_tag}_interactive.html"
+        cache = ChartCache(REPO_ROOT, code, days, dark, lang)
+        if generation is not None:
+            return cache.lookup(generation) if not refresh else None
+        if not refresh:
+            hit = cache.lookup()
+            if hit:
+                return hit
         with _CHART_RENDER_LOCK:
-            engine = InstitutionalChartEngine(output_dir=str(charts_dir))
-            gen_path = engine.generate_chart(
-                code_str,
-                days=clamped_days,
-                dark=dark,
-                lang="en" if is_en else "zh-TW",
-                output_filename=out_fname,
-                html_filename=html_fname,
-            )
-        _prune_chart_cache(charts_dir, max_files=80)
-        if gen_path and os.path.exists(gen_path):
-            return Path(gen_path)
-        logger.warning("[chart] 生成 %s 回傳空路徑（days=%s, dark=%s, lang=%s）", code_str, clamped_days, dark, lang)
+            # A parallel PNG or HTML request may have completed while we waited.
+            return (None if refresh else cache.lookup()) or cache.render(InstitutionalChartEngine, _chart_is_valid)
     except Exception as exc:
-        logger.warning("[chart] 生成 %s 失敗 (%s: %s)", code_str, type(exc).__name__, exc)
-
-    return None
-
-
-def _prune_chart_cache(charts_dir: Path, max_files: int = 80) -> None:
-    """保留最近使用的圖表快取，防止 reports/charts 無限膨脹。"""
-    try:
-        files = [p for p in charts_dir.iterdir() if p.is_file() and p.suffix.lower() in (".png", ".html")]
-        if len(files) <= max_files:
-            return
-        files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-        for old_p in files[max_files:]:
-            try:
-                old_p.unlink()
-            except OSError:
-                pass
-    except OSError:
-        pass
+        logger.warning("[chart] Cannot publish %s (%s days, %s): %s", code, days, lang, exc)
+        return None
 
 
-def _find_or_generate_interactive_html(
-    code_str: str,
-    days: int = 120,
-    dark: bool = True,
-    refresh: bool = False,
-    lang: str = "zh-TW",
-) -> Optional[Path]:
-    """確保當日 `{code}_{ymd}_{days}d[_en]_interactive.html` 離線互動圖表已按指定樣本窗與語系生成。"""
-    clamped_days = max(30, min(500, int(days or 120)))
-    is_en = str(lang or "zh-TW").strip().lower().startswith("en")
-    lang_tag = "_en" if is_en else ""
-    charts_dir = REPO_ROOT / "reports" / "charts"
-    charts_dir.mkdir(parents=True, exist_ok=True)
-    today_ymd = datetime.now().strftime("%Y%m%d")
-    html_path = charts_dir / f"{code_str}_{today_ymd}_{clamped_days}d{lang_tag}_interactive.html"
-    if not refresh and html_path.exists() and html_path.stat().st_size > 512:
-        return html_path
-    _find_or_generate_chart(code_str, dark=dark, days=clamped_days, refresh=True, lang=lang)
-    if html_path.exists() and html_path.stat().st_size > 512:
-        return html_path
-    return None
+def _find_or_generate_chart(code_str, dark=False, days=120, refresh=False, lang="zh-TW"):
+    """Compatibility for callers that need only the raster file."""
+    pair = _chart_pair(code_str, dark, max(30, min(500, int(days or 120))), refresh, lang)
+    return pair.png if pair else None
 
 
-def _inspect_chart_dimensions(png_path: Path) -> tuple:
+def _inspect_chart(png_path: Path) -> tuple:
     try:
         from PIL import Image
 
         with Image.open(png_path) as im:
-            return int(im.size[0]), int(im.size[1])
+            info = json.loads(im.info.get("QuantOS", "{}"))
+            return int(im.size[0]), int(im.size[1]), info
     except Exception as exc:
         logger.debug("[chart] 無法讀取 %s 尺寸: %s", png_path.name, exc)
-        return None, None
+        return None, None, {}
 
 
 @router.get("/api/terminal/chart/{code}")
@@ -267,6 +156,7 @@ async def get_terminal_chart_route(
     refresh: bool = False,
     format: str = "png",
     lang: str = "zh-TW",
+    generation: Optional[str] = None,
 ):
     """提供標的雙軌量化生圖服務：
     - `format=png` (預設): 串流 2K High-DPI 三面板量化實體圖 (`image/png`)
@@ -275,28 +165,34 @@ async def get_terminal_chart_route(
     - `lang`: 支援 `zh-TW`（預設）與 `en`（International English）
     """
     code_str = str(code).strip()
+    unsupported = _unsupported_chart_currency(code_str)
+    if unsupported is not None:
+        if format.strip().lower() == "meta":
+            return unsupported
+        raise HTTPException(status_code=409, detail="UNSUPPORTED_QUOTE_CURRENCY")
     alias = resolve_terminal_alias(code_str)
     target = alias.code if alias is not None else code_str
     clamped_days = max(30, min(500, int(days or 120)))
     fmt = str(format or "png").strip().lower()
     is_en = str(lang or "zh-TW").strip().lower().startswith("en")
     norm_lang = "en" if is_en else "zh-TW"
-    lang_tag = "_en" if is_en else ""
-
+    if fmt not in {"html", "meta", "png"}:
+        raise HTTPException(status_code=400, detail="Unknown chart format")
+    if refresh and generation is not None:
+        raise HTTPException(status_code=400, detail="Refresh needs a new publication")
+    pair = await asyncio.to_thread(_chart_pair, target, dark, clamped_days, refresh, norm_lang, generation)
+    if generation is not None and pair is None:
+        raise HTTPException(status_code=404, detail="Chart publication unavailable")
     if fmt == "html":
-        html_path = await asyncio.to_thread(
-            _find_or_generate_interactive_html, target, clamped_days, dark, refresh, norm_lang
-        )
-        if html_path and html_path.exists():
+        if pair:
             return FileResponse(
-                html_path,
+                pair.html,
                 media_type="text/html; charset=utf-8",
-                headers={"Cache-Control": "no-cache"},
+                headers={"Cache-Control": "private, max-age=300" if generation else "no-cache"},
             )
         raise HTTPException(status_code=404, detail=f"Interactive chart for {code} unavailable (no market data)")
 
-    chart_path = await asyncio.to_thread(_find_or_generate_chart, target, dark, clamped_days, refresh, norm_lang)
-
+    chart_path = pair.png if pair else None
     if fmt == "meta":
         if not chart_path or not chart_path.exists():
             return JSONResponse(
@@ -309,12 +205,10 @@ async def get_terminal_chart_route(
                     "reason": "NO_MARKET_DATA_FOR_CHART",
                 }
             )
-        today_ymd = datetime.now().strftime("%Y%m%d")
-        html_path = REPO_ROOT / "reports" / "charts" / f"{target}_{today_ymd}_{clamped_days}d{lang_tag}_interactive.html"
-        if not html_path.exists():
-            html_path = await asyncio.to_thread(_find_or_generate_interactive_html, target, clamped_days, dark, False, norm_lang) or html_path
-        w, h = await asyncio.to_thread(_inspect_chart_dimensions, chart_path)
-        mtime_iso = datetime.fromtimestamp(chart_path.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+        html_path = pair.html
+        w, h, observations = await asyncio.to_thread(_inspect_chart, chart_path)
+        from core.market_time import market_now
+        mtime_iso = datetime.fromtimestamp(chart_path.stat().st_mtime, tz=market_now().tzinfo).isoformat(timespec="seconds")
         dark_q = "true" if dark else "false"
         return JSONResponse(
             content={
@@ -331,25 +225,112 @@ async def get_terminal_chart_route(
                 "html_available": bool(html_path.exists()),
                 "html_size_bytes": int(html_path.stat().st_size) if html_path.exists() else 0,
                 "generated_at": mtime_iso,
-                "png_url": f"/api/terminal/chart/{target}?days={clamped_days}&dark={dark_q}&lang={norm_lang}&format=png",
-                "html_url": f"/api/terminal/chart/{target}?days={clamped_days}&dark={dark_q}&lang={norm_lang}&format=html",
+                "generation": pair.generation,
+                "investor_flows": observations.get("investor_flows"),
+                "volume_line": observations.get("volume_line"),
+                "subject": observations.get("subject"),
+                "unit": observations.get("unit"),
+                "volume_profile": observations.get("volume_profile"),
+                "anchor": observations.get("anchor"),
+                "data_date": observations.get("data_date"),
+                "bars": observations.get("bars"),
+                "comparison": observations.get("comparison"),
+                "trade_plan": observations.get("trade_plan"),
+                "png_url": f"/api/terminal/chart/{target}?days={clamped_days}&dark={dark_q}&lang={norm_lang}&format=png&generation={pair.generation}",
+                "html_url": f"/api/terminal/chart/{target}?days={clamped_days}&dark={dark_q}&lang={norm_lang}&format=html&generation={pair.generation}",
             }
         )
 
-    if chart_path and os.path.exists(chart_path):
-        cache_hdr = "no-cache" if refresh else "private, max-age=3600"
+    if chart_path and chart_path.is_file():
+        cache_hdr = "private, max-age=300" if generation else "no-cache"
         return FileResponse(chart_path, media_type="image/png", headers={"Cache-Control": cache_hdr})
     raise HTTPException(status_code=404, detail=f"Chart for {code} not found")
 
 
+def _unsupported_chart_currency(code, *, coverage=False):
+    from core.trading_constants import is_foreign_currency_etf
+
+    sec = resolve_terminal_symbol(code)
+    if not sec or not is_foreign_currency_etf(sec.code):
+        return None
+    result = data_unavailable_payload(
+        sec.code, context="chart", reason="UNSUPPORTED_QUOTE_CURRENCY",
+        missing=["currency_support"], detail="外幣 ETF 使用不同計價幣別及交易單位，無法套用台幣行情。",
+    )
+    if coverage:
+        result["coverage"] = _chart_coverage(code)
+    return JSONResponse(content=result)
+
+
+def _chart_coverage(code):
+    """Offer only recovery actions that apply to this security and workspace."""
+    from core.chart_data_service import MIN_CHART_BARS
+    from core.data_router import _offline
+    from core.paths import FROZEN_DEMO
+    from core.stock_history import supports_history
+
+    sec = require_terminal_symbol(code, context="chart")
+    supplied = code.strip().upper()
+    if supplied.endswith((".TW", ".TWO")) and supplied != sec.code + sec.board:
+        raise HTTPException(status_code=409, detail="SYMBOL_BOARD_MISMATCH")
+    source = None
+    if sec.kind == "INDEX" and sec.code == "TWII":
+        source = "index"
+    elif supports_history(sec):
+        source = "history"
+    return {
+        "code": sec.code, "kind": sec.kind, "board": ".index" if sec.kind == "INDEX" else sec.board,
+        "minimum_bars": MIN_CHART_BARS,
+        "offline": _offline(), "frozen": FROZEN_DEMO, "import_type": None if FROZEN_DEMO else source,
+    }
+
+
 @router.get("/api/terminal/chart_data/{code}")
-def get_terminal_chart_data_route(code: str, days: int = 260):
+def get_terminal_chart_data_route(
+    code: str, days: int = 260, include_plan: bool = True, coverage: bool = False,
+):
     """提供標的高精度結構化量化圖表資料封包 (含日/週K、指標、SMC缺口、AVWAP軌道、執行計畫)"""
     try:
         from core.chart_data_service import ChartDataService
+        unsupported = _unsupported_chart_currency(code, coverage=coverage and not include_plan)
+        if unsupported is not None:
+            return unsupported
         alias = resolve_terminal_alias(code)
         target = alias.code if alias is not None else code
-        data = ChartDataService.get_symbol_chart_data(target, days=days)
+        data = ChartDataService.get_symbol_chart_data(target, days=days, include_plan=include_plan)
+        if not data and coverage and not include_plan and target == code:
+            from core.taiwan_history import indexed_kline
+
+            prices = indexed_kline(code)
+            if prices:
+                data = ChartDataService.from_kline(code, prices, days=max(1, min(500, days)), include_plan=False)
+                if data:
+                    data["basis"] = "MARKET_REPORTS"
+        if not data and not include_plan and target == code:
+            # Imported market reports can be sparse and do not store the exchange.
+            # Serve them as independent records, never as signal or order inputs.
+            from core.exchange_quotes import continuous_tail, session_quotes
+            records = session_quotes(code, limit=max(1, min(500, days)))
+            if records:
+                return JSONResponse(content={
+                    "code": code, "status": "PARTIAL", "basis": "SESSION_QUOTES",
+                    **({"coverage": _chart_coverage(code)} if coverage else {}),
+                    "data_date": records[-1][0], "current_price": records[-1][4],
+                    "price_unit": "TWD", "volume_unit": "shares",
+                    "contiguous_count": len(continuous_tail(records)), "observations": [
+                        dict(zip(("time", "open", "high", "low", "close", "volume"), row, strict=True))
+                        for row in records
+                    ],
+                })
+        if not data and coverage and not include_plan:
+            details = _chart_coverage(target)
+            return JSONResponse(content={
+                **data_unavailable_payload(
+                    details["code"], context="chart", reason="PRICE_HISTORY_UNAVAILABLE",
+                    missing=["verified_daily_bars"], detail="標的已識別，尚無足夠且可核對的成交日線。",
+                ),
+                "coverage": details,
+            })
         if not data:
             raise HTTPException(status_code=404, detail=f"標的 {code} 查無量化圖表資料")
         return JSONResponse(content=data)
@@ -370,18 +351,9 @@ def post_calc_avwap_route(req: AvwapRequest):
     sec = require_supplied_symbol(req.code, context="chart/avwap", field="code")
     try:
         from core.chart_data_service import ChartDataService
-        from datetime import datetime
-        target_date = req.anchor_date
-        if not target_date:
-            now_y = datetime.now().year
-            if req.anchor_type == "YTD":
-                target_date = f"{now_y}-01-02"
-            elif req.anchor_type == "MTD":
-                target_date = f"{now_y}-{datetime.now().month:02d}-01"
-            else:
-                target_date = f"{now_y}-01-02"
-
-        res = ChartDataService.calculate_dynamic_avwap(sec.code, target_date)
+        res = ChartDataService.calculate_dynamic_avwap(sec.code, req.anchor_date, req.anchor_type)
+        if res.get("reason") in {"INVALID_ANCHOR_DATE", "INVALID_ANCHOR_TYPE", "CONFLICTING_ANCHOR"}:
+            return JSONResponse(content=res, status_code=422)
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/calc_avwap] 計算失敗 {req.code} @ {req.anchor_date}: {e}", exc_info=True)
@@ -392,90 +364,56 @@ def post_calc_avwap_route(req: AvwapRequest):
 
 
 @router.get("/api/terminal/footprint/{code}")
-def get_terminal_footprint_route(code: str, bars: int = 15, imbalance_ratio: float = 3.0):
-    """
-    [T-Terminal <FP>]
-    機構級訂單流足跡圖 (Order Flow Footprint)、POC 控制點與 Bid x Ask 價位撮合失衡
-    """
+def get_terminal_footprint_route(
+    code: str,
+    bars: Annotated[int, Query(ge=1, le=60)] = 15,
+    imbalance_ratio: Annotated[float, Query(gt=0, allow_inf_nan=False, deprecated=True)] = 3.0,
+):
+    """Daily ranges, close locations and estimated volume. No bid/ask attribution."""
+    from core.chart_observations import daily_chart_window
+    from core.footprint_engine import FootprintClusterEngine
+
+    target = code.strip().upper().removesuffix(".TWO").removesuffix(".TW")
     try:
-        from core.chart_data_service import ChartDataService
-        from core.footprint_engine import FootprintClusterEngine
-
-        clean_code = code.replace('.TWO', '').replace('.TW', '').strip()
-        chart_data = ChartDataService.get_symbol_chart_data(clean_code, days=45)
-        candles = []
-        if chart_data and "daily" in chart_data and "candles" in chart_data["daily"]:
-            candles = chart_data["daily"]["candles"]
-
-        if not candles:
-            db_path = REPO_ROOT / "data" / "institutional.db"
-            if db_path.exists():
-                with db_session(db_path) as conn:
-                    rows = conn.execute(
-                        "SELECT date, open, high, low, close, volume FROM daily_quotes "
-                        "WHERE code = ? ORDER BY date ASC",
-                        (clean_code,)
-                    ).fetchall()
-                    if rows:
-                        candles = [
-                            {"time": str(r[0]), "open": float(r[1]), "high": float(r[2]),
-                             "low": float(r[3]), "close": float(r[4]), "volume": int(r[5])}
-                            for r in rows[-bars:]
-                        ]
-
-        if not candles:
-            return JSONResponse(status_code=404, content={
-                "status": "error",
-                "message": f"無標的 {clean_code} 之行情數據",
-                "code": clean_code,
-                "footprint_bars": []
-            })
-
-        engine = FootprintClusterEngine(imbalance_ratio=imbalance_ratio)
-        res = engine.generate_footprint_series(clean_code, candles, num_bars=bars)
-        return JSONResponse(content=res)
-    except Exception as e:
-        logger.error(f"[api/terminal/footprint] 足跡圖計算失敗 {code}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/charts", e))
+        candles = daily_chart_window(target, bars)
+    except (ValueError, TypeError, OverflowError, AttributeError):
+        return JSONResponse(content={
+            "status": "DATA_UNAVAILABLE", "reason": "INVALID_TRADED_BARS", "code": target,
+            "synthetic": True, "order_flow_available": False, "footprint_bars": [],
+        })
+    engine = FootprintClusterEngine(imbalance_ratio=imbalance_ratio)
+    return JSONResponse(content=engine.generate_footprint_series(target, candles, num_bars=bars))
 
 
 @router.get("/api/terminal/liquidity_heatmap/{code}")
-def get_terminal_liquidity_heatmap_route(code: str, time_steps: int = 50, price_range_pct: float = 0.03):
-    """
-    [T-Terminal <HEATMAP>]
-    查詢機構級限價委託簿流動性深度熱圖 (Bookmap 規格) 與大額主力掛單長城
-    """
-    try:
-        from core.liquidity_heatmap_engine import LiquidityHeatmapEngine
-        clean_code = code.replace(".TWO", "").replace(".TW", "").strip()
-        engine = LiquidityHeatmapEngine()
-        data = engine.generate_liquidity_heatmap(
-            symbol=clean_code,
-            time_steps=time_steps,
-            price_range_pct=price_range_pct
-        )
-        return JSONResponse(content={"status": "success", "data": data})
-    except Exception as e:
-        logger.error(f"[api/terminal/liquidity_heatmap] 熱圖生成失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/charts", e))
+def get_terminal_liquidity_heatmap_route(
+    code: str,
+    time_steps: Annotated[int, Query(ge=1, le=500)] = 50,
+    price_range_pct: Annotated[Optional[float], Query(gt=0, lt=1)] = None,
+):
+    """Estimated volume by day and price. The optional band is a fraction of the last close."""
+    from core.liquidity_heatmap_engine import LiquidityHeatmapEngine
+
+    data = LiquidityHeatmapEngine().generate_liquidity_heatmap(code, time_steps, price_range_pct)
+    if data["status"] != "success":
+        return JSONResponse(content=data)
+    return JSONResponse(content={"status": "success", "data": data})
 
 
 @router.get("/api/terminal/orderflow/{code}")
 def get_terminal_orderflow_route(code: str):
-    """
-    [T-Terminal <ORDERFLOW> / <CVD>]
-    查詢機構級即時訂單流、微結構價格 (Micro-Price) 與累積量差 (CVD)
-    """
+    """Observed trades, estimated direction coverage and classified CVD."""
     try:
         from core.market_streamer import get_order_book
-        clean_code = code.replace(".TWO", "").replace(".TW", "").strip()
-        ob = get_order_book(clean_code)
-        snap = ob.order_flow.get_order_flow_snapshot()
-        return JSONResponse(content={
-            "status": "success",
-            "code": clean_code,
-            "order_flow": snap
-        })
+        clean_code = code.strip().upper().removesuffix(".TWO").removesuffix(".TW")
+        snap = get_order_book(clean_code).order_flow.get_order_flow_snapshot()
+        if (snap.get("symbol") != clean_code or snap.get("status") != "success"
+                or not snap.get("tick_count")):
+            return JSONResponse(content={
+                "status": "DATA_UNAVAILABLE", "reason": "NO_TICK_DATA",
+                "code": clean_code, "order_flow": None,
+            })
+        return JSONResponse(content={"status": "success", "code": clean_code, "order_flow": snap})
     except Exception as e:
         logger.error(f"[api/terminal/orderflow] 訂單流查詢失敗 {code}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/charts", e))

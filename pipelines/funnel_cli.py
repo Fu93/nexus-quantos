@@ -1,235 +1,159 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-funnel_screener.py
-台股全市場四階段漏斗式篩選系統 CLI (Institutional Funnel Screener CLI)
+"""Display the same dated stock screen in the main and standalone CLIs."""
 
-用法:
-  python funnel_screener.py                 # 預設執行完整四階段漏斗篩選
-  python funnel_screener.py --top 5         # 輸出最終決策名單前 5 名
-  python funnel_screener.py --tier3 30      # Tier 3 收斂至前 30 檔進決賽圈
-  python funnel_screener.py --watchdog      # 直接連動啟動盤中微觀即時監控
-  python funnel_screener.py --export out.json # 匯出結構化決策結果
-"""
+from __future__ import annotations
 
-import os as _p_os, sys as _p_sys
-for _p_d in (_p_os.path.dirname(_p_os.path.abspath(__file__)), _p_os.path.dirname(_p_os.path.dirname(_p_os.path.abspath(__file__)))):
-    if _p_d not in _p_sys.path:
-        _p_sys.path.insert(0, _p_d)
-import os
-import sys
-import time
-import json
 import argparse
-from typing import List
+from pathlib import Path
+import subprocess
+import sys
 
-if sys.platform == "win32":
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-        sys.stderr.reconfigure(encoding="utf-8")
-    except Exception:
-        pass  # stdout reconfigure 非關鍵 (僅 Windows 終端編碼)
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from core.card_publication import CardSnapshot, check_export, export_json, scan_record
+from core.data_router import _offline
+from core.decision_policy import last_closed_session, quarter_summary
+from core.funnel_screener import InstitutionalFunnelScreener
+from core.novice_formatter import NoviceViewFormatter
+from core.paths import RUNTIME_ROOT
 
-from core.funnel_screener import InstitutionalFunnelScreener, FunnelCandidate
-from core.signals import DecisionCard
-from core.novice_formatter import strip_emoji
 
-def safe_print(*args, **kwargs):
-    clean_args = []
-    for a in args:
-        if isinstance(a, str):
-            clean_args.append(strip_emoji(a))
-        else:
-            clean_args.append(a)
-    print(*clean_args, **kwargs)
+def _value(number, unit=""):
+    return f"{number:,.2f}{unit}" if number is not None else "無資料"
 
-def print_banner():
-    safe_print("""
-╔══════════════════════════════════════════════════════════════════════════════╗
-║        [INSTITUTIONAL QUANTITATIVE FUNNEL SCREENER (台股漏斗選股)]           ║
-║   1,900+ 全市場海選 -> 流動性體質過濾 -> 核心 Alpha 動能 -> 五大支柱微觀鑽探    ║
-╚══════════════════════════════════════════════════════════════════════════════╝
-""")
 
-def print_decision_report(top_picks: List[FunnelCandidate]):
-    if not top_picks:
-        safe_print("\n[注意] 漏斗篩選完成，但無標的通過最終嚴苛微觀決策門檻 (建議觀望或大盤逆風防禦)。")
+def print_decision_report(rows, view="both"):
+    if not rows:
+        print("掃描完成，沒有標的符合本次條件。")
         return
-
-    n_active = sum(1 for p in top_picks if getattr(p, 'track_type', 'ACTIVE') == "ACTIVE")
-    n_defensive = sum(1 for p in top_picks if getattr(p, 'track_type', 'ACTIVE') == "DEFENSIVE")
-
-    safe_print("\n" + "═" * 78)
-    safe_print(f"  [TOP PICKS] 最終機構級雙軌平衡決策清單 ([優選] 主攻: {n_active} 檔 ｜ [防守][警告] 防禦: {n_defensive} 檔 ｜ 總計: {len(top_picks)} 標的)")
-    safe_print("═" * 78)
-
-    for rank, item in enumerate(top_picks, 1):
-        card: DecisionCard = item.decision_card
-        track = getattr(item, 'track_type', 'ACTIVE')
-        if track == "ACTIVE":
-            track_badge = "[ACTIVE 主攻核心]"
-        elif track == "LOWBASE":
-            track_badge = "[觀察][LOWBASE 低基期反轉]"
+    for index, row in enumerate(rows, 1):
+        card = row["decision_card"]
+        raw = card["raw_data"]
+        info, plan = raw["funnel"], raw.get("plan") or {}
+        if view in ("novice", "both"):
+            print(NoviceViewFormatter.format_cli_novice_card(card))
+        if view not in ("pro", "both"):
+            continue
+        print(f"\n{index}. {row['code']}{row['board']} {row['name']}  •  {row['data_date']}"
+              f"  •  收盤 {_value(row['close'])} 元  •  {row['track_type']}")
+        coverage = (raw.get("evidence") or {}).get("observed_weight")
+        share = f"{coverage:.1%}" if type(coverage) in (int, float) and 0 <= coverage <= 1 else "無資料"
+        print(f"研究分數 {card['confidence']:.1f}/100  •  原始權重覆蓋 {share}，未估計勝率")
+        print(f"動能 {info['momentum_score']:.1f}/100  •  動能資料覆蓋 "
+              f"{info['observed_points']}/{info['possible_points']} 點")
+        print(f"MA20 {_value(info['ma20'])}  •  MA60 {_value(info['ma60'])}"
+              f"  •  成交量相對前五日均量 {_value(info['volume_to_prior_5d'], ' 倍')}"
+              f"  •  五日相對加權指數 {_value(info['rs_vs_taiex_5d_pp'], ' 個百分點')}")
+        basis = {"annualized": "年化估計", "ytd": "年初至今"}.get(info["eps_basis"], "")
+        print(f"{info['eps_period']} {basis} EPS {_value(info['eps'], ' 元')}"
+              f"  •  {info['revenue_month']} 營收年增 {_value(info['revenue_yoy_pct'], '%')}"
+              f"  •  近五日法人合計 {_value(info['inst_5d_lots'], ' 張')}")
+        quarter = quarter_summary(row["code"], row["data_date"], raw)
+        if quarter:
+            values = [quarter["period"]]
+            if quarter["roe"] is not None:
+                values.append(f"單季年化 ROE {quarter['previous']:.3f}% → {quarter['roe']:.3f}%")
+            if quarter["fscore"] is not None:
+                values.append(f"季度財務檢查 {quarter['fscore']}/9")
+            print("  •  ".join(values))
+        if row["track_type"] == "ACTIVE" and plan.get("entry_allowed") is True:
+            low, high = card["entry_range"]
+            print(f"模擬區間 {low:.2f}–{high:.2f}  •  停損 {card['stop_loss']:.2f}"
+                  f"  •  目標 {card['take_profit']:.2f}  •  上緣淨報酬風險比 {card['rr_limit']:.2f}")
+            print(f"資金上限 {plan['max_allocation_pct']:.2f}%  •  帳戶風險上限 {plan['account_risk_pct']:.3f}%"
+                  f"  •  組合模型權重 {_value(row['portfolio_weight_pct'], '%')}")
         else:
-            track_badge = "[防守][DEFENSIVE 逢低防禦]"
-        action_tag = f"【{card.action}】" if card else "【WATCH】"
-        conf_str = f"{card.confidence:.1f}/100" if card else "N/A"
-        price_str = f"${card.price:.2f}" if card else f"${item.close:.2f}"
-        weight_str = f" | 配置: {item.portfolio_weight_pct:.1f}%" if getattr(item, 'portfolio_weight_pct', None) is not None else ""
-        
-        safe_print(f"\n┌─── [TOP #{rank}] {item.code} {item.name} ({item.board}) ── {track_badge}{weight_str} ─────────┐")
-        safe_print(f"│ 現價: {price_str:<8} | 決策: {action_tag:<8} | 綜合信心: {conf_str:<8} | Alpha分: {item.alpha_score:<5.1f} │")
-        safe_print("├────────────────────────────────────────────────────────────────────────────┤")
-        
-        if card:
-            # 核心結論
-            safe_print(f"│ 【核心結論】 {card.verdict[:62]:<62} │")
-            
-            # 進場區間與止損目標
-            if card.entry_range and "作廢" not in getattr(card, 'action', ''):
-                e_low, e_high = card.entry_range
-                sg = card.raw_data.get('support_grade') if isinstance(card.raw_data, dict) else None
-                sg_badge = f" {sg['badge']}" if (sg and isinstance(sg, dict) and 'badge' in sg) else ""
-                safe_print(f"│ 【建議進場】 {e_low:.2f} ~ {e_high:.2f}{sg_badge:<20} | 止損: {card.stop_loss:.2f} | 第一目標: {card.take_profit:.2f} │")
-                if sg and sg.get('confluence_desc'):
-                    safe_print(f"│    ↳ 支撐交匯: {sg['confluence_desc'][:60]:<60} │")
-            else:
-                safe_print(f"│ 【執行指示】 信號已作廢/結構破位 — 交易點位已安全遮蔽 (禁止開倉下單)      │")
-            
-            # 雙軌盈虧比
-            if card.rr_limit or card.rr_market:
-                rr_lim = f"{card.rr_limit:.2f}:1" if card.rr_limit else "N/A"
-                rr_mkt = f"{card.rr_market:.2f}:1" if card.rr_market else "N/A"
-                safe_print(f"│ 【雙軌盈虧比】 限價回踩 RR [{rr_lim}] vs 市價追高 RR [{rr_mkt}]                 │")
-            
-            # 風控倉位指引 (依主攻或防禦軌道)
-            role_hint = "主攻部位 (建議上限 10~20%)" if track == "ACTIVE" else "逢低防禦先遣倉 (建議上限 3~7%)"
-            ps = card.raw_data.get('position_sizing') if (card.raw_data and isinstance(card.raw_data, dict)) else None
-            if isinstance(ps, dict):
-                pos_str = f"[{role_hint}] 承擔 {ps.get('risk_budget_pct', 0.0)}% 風險 (上限 {ps.get('max_position_pct', 0.0)}%)"
-                safe_print(f"│ 【風控指引】 {pos_str[:66]:<66} │")
-            elif getattr(item, 'portfolio_weight_pct', None) is not None:
-                pos_str = f"[{role_hint}] BL 最優權重: {item.portfolio_weight_pct:.1f}%"
-                safe_print(f"│ 【風控指引】 {pos_str[:66]:<66} │")
-            elif card.position_advice:
-                safe_print(f"│ 【風控指引】 [{role_hint}] {card.position_advice[:50]:<50} │")
-            else:
-                safe_print(f"│ 【風控指引】 {role_hint:<66} │")
+            reason = "、".join(plan.get("reasons") or []) or raw.get("masked_notice") or card.get("verdict")
+            print(f"僅供觀察 • 新增部位預算 0% • {reason or '無有效進場計畫'}")
+            if view == "pro":
+                from core.regime_sizing_engine import pause_explanation, verified_pause
+                if explanation := pause_explanation(verified_pause(raw)):
+                    print(explanation)
 
-            # 微觀校準指標
-            lc = card.raw_data.get('lifecycle', {}) if (card.raw_data and isinstance(card.raw_data, dict)) else {}
-            lc_label = lc.get('label', '[發條滿格 (FRESH 0/5)]')
-            mesh_tag = "依台股升降單位 (Tick Size) 取整對齊" if card.raw_data.get('tick_aligned') else "標準精度"
-            safe_print(f"│ 【微觀校準】 {mesh_tag} | {lc_label:<28} │")
 
-            # 五大支柱精華
-            safe_print("├────────────────────────────────────────────────────────────────────────────┤")
-            for dim in card.dimensions:
-                dim_name = dim['name']
-                dim_score = dim['score']
-                first_line = dim['desc'].splitlines()[0] if dim['desc'] else ""
-                # 清洗開頭冗餘前綴與格式
-                first_line = first_line.replace("官方三大法人集中度", "三大法人集中度")
-                first_line = first_line.replace("官方標準法定產業", "二級產業分類")
-                first_line = first_line.replace("佔比 0.0%", "佔比 <0.1%")
-                first_line = first_line.replace("【官方標準法定產業】", "【二級產業分類】")
-                
-                # 簡化標籤名稱，避免標籤佔用過多寬度
-                if "SMC" in dim_name:
-                    short_dim = "SMC結構"
-                elif "主力分點" in dim_name:
-                    short_dim = "主力籌碼"
-                elif "月營收" in dim_name:
-                    short_dim = "月營收動能"
-                elif "產業" in dim_name:
-                    short_dim = "產業族群"
-                else:
-                    short_dim = dim_name[:8]
+def _rows(results, session):
+    rows = []
+    for item in results["top_picks"]:
+        row = scan_record(item.decision_card, session)
+        if item.track_type == "LOWBASE" and row["track_type"] != "ACTIVE":
+            row["track_type"] = "LOWBASE"
+        if item.track_type != row["track_type"]:
+            raise ValueError(f"{item.code} 最終狀態已改變，請重新掃描")
+        row["name"] = item.name
+        if row["track_type"] == "ACTIVE":
+            row["portfolio_weight_pct"] = item.portfolio_weight_pct
+        rows.append(row)
+    return rows
 
-                if any(k in dim_name for k in ["SMC", "主力分點", "月營收", "產業族群"]):
-                    # 避免在字串中間粗暴截斷關鍵量化數據
-                    if len(first_line) > 65:
-                        display_text = first_line[:62] + "..."
-                    else:
-                        display_text = first_line
-                    safe_print(f"│ • {short_dim} [{dim_score}分]: {display_text:<58} │")
-        else:
-            safe_print(f"│ 5日漲幅: {item.rs_5d}% | 量比: {item.vol_ratio_5d}x | 營收YoY: {item.rev_yoy}%               │")
-        
-        safe_print(f"│ [覆盤指令] python main.py analyze {item.code:<42} │")
-        safe_print("└────────────────────────────────────────────────────────────────────────────┘")
-    
-    safe_print("\n" + "═" * 78)
-    safe_print("  [量化風控與交易紀律聲明] 本清單由主攻+防禦雙軌量化篩選產出，實單執行請嚴格恪守止損與防禦回踩規則。")
-    safe_print("═" * 78)
+
+def execute(args, directory, *, standalone=False):
+    import ops
+
+    if getattr(args, "watchdog", False) and _offline():
+        raise ValueError("離線模式無法啟動盤中行情監控")
+    if args.export:
+        check_export(directory, args.export, allow_source=not standalone)
+    if not (getattr(args, "offline", False) and _offline()):
+        ops.check_time(14, 30, getattr(args, "force", False))
+    session = last_closed_session()
+    screener = InstitutionalFunnelScreener(
+        min_price=getattr(args, "min_price", 15.), min_shares=getattr(args, "min_lots", 500.) * 1000.,
+    )
+    results = screener.run_funnel(
+        target_tier3=getattr(args, "tier3", 40), top_k=args.top, codes=getattr(args, "codes", None),
+    )
+    if session != last_closed_session():
+        raise RuntimeError("掃描跨越收盤時間，請重新執行")
+    rows = _rows(results, session)
+    if not standalone or args.watchdog:
+        from core.scan_review import review_for
+        snapshot = CardSnapshot.publish(directory, rows, review=review_for(results))
+        if args.export and not standalone:
+            snapshot.export(args.export)
+        full = snapshot.refresh_views()
+        print("已更新決策圖表。" if full else "已更新研究清單，可在 /decision 查看摘要。")
+    if standalone and args.export:
+        # Preserve the standalone envelope and its original top-level fields.
+        from core.market_time import market_now
+        export_json(args.export, {
+            "timestamp": market_now().isoformat(timespec="seconds"), "as_of": results["as_of"],
+            "stats": {**{f"tier{i}": results[f"tier{i}_total"] for i in range(1, 5)},
+                      "elapsed_s": results["total_elapsed_s"], "active": results["active_total"]},
+            "exclusions": results["exclusions"], "warnings": results["warnings"],
+            "top_picks": [
+                {**row, **{k: row["decision_card"].get(k) for k in (
+                    "action", "confidence", "entry_range", "stop_loss", "take_profit", "rr_ratio",
+                )}} for row in rows
+            ],
+        })
+    print_decision_report(rows, view=getattr(args, "view", "both"))
+    if args.export:
+        print(f"已匯出 {len(rows)} 筆至 {args.export}")
+    if getattr(args, "watchdog", False) and rows:
+        cmd = Path(__file__).with_name("intraday_watchdog.py")
+        subprocess.run([sys.executable, str(cmd), "--codes", ",".join(x["code"] for x in rows)], check=True)
+    return rows
+
 
 def main():
-    parser = argparse.ArgumentParser(description="機構級全市場四階段漏斗選股系統 (Institutional Funnel Screener)")
-    parser.add_argument("--top", type=int, default=5, help="最終決策名單數量 (預設: 5)")
-    parser.add_argument("--tier3", type=int, default=35, help="Tier 3 精鍊候選數量 (預設: 35)")
-    parser.add_argument("--min-price", type=float, default=15.0, help="最低股價門檻 (預設: 15.0)")
-    parser.add_argument("--min-lots", type=float, default=500, help="最低成交張數 (預設: 500)")
-    parser.add_argument("--export", type=str, default="", help="匯出結果至 JSON 檔案路徑")
-    parser.add_argument("--watchdog", action="store_true", help="篩選完後立即將 Top 標的加入 intraday_watchdog 即時監控")
-
+    parser = argparse.ArgumentParser(description="台股普通股篩選與模擬情境")
+    parser.add_argument("--top", type=int, default=5, help="輸出上限，包含觀察股")
+    parser.add_argument("--tier3", type=int, default=35, help="動能篩選名額")
+    parser.add_argument("--codes", help="逗號分隔的普通股代號")
+    parser.add_argument("--min-price", type=float, default=15., help="最低股價（元）")
+    parser.add_argument("--min-lots", type=float, default=500., help="最低成交量（張）")
+    parser.add_argument("--view", choices=["novice", "pro", "both"], default="both")
+    parser.add_argument("--force", action="store_true", help="略過執行時間檢查，仍須具備已收盤資料")
+    parser.add_argument("--export", default="", help="匯出含統計的 JSON 報告")
+    parser.add_argument("--watchdog", action="store_true", help="更新決策清單並啟動盤中監控")
     args = parser.parse_args()
+    try:
+        execute(args, RUNTIME_ROOT / "reports", standalone=True)
+    except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+        parser.exit(1, f"掃描未完成 • {exc}\n")
 
-    print_banner()
-    screener = InstitutionalFunnelScreener(
-        min_price=args.min_price,
-        min_shares=args.min_lots * 1000.0,
-        min_trade_value=30_000_000.0
-    )
-
-    results = screener.run_funnel(target_tier3=args.tier3, top_k=args.top)
-    top_picks = results.get("top_picks", [])
-
-    print_decision_report(top_picks)
-
-    # 匯出 JSON
-    if args.export:
-        export_data = {
-            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "stats": {
-                "tier1": results["tier1_total"],
-                "tier2": results["tier2_total"],
-                "tier3": results["tier3_total"],
-                "tier4": results["tier4_total"],
-                "elapsed_s": results["total_elapsed_s"]
-            },
-            "top_picks": [
-                {
-                    "code": p.code,
-                    "name": p.name,
-                    "board": p.board,
-                    "close": p.close,
-                    "alpha_score": p.alpha_score,
-                    "action": p.decision_card.action if p.decision_card else "WATCH",
-                    "confidence": p.decision_card.confidence if p.decision_card else 50.0,
-                    "entry_range": p.decision_card.entry_range if p.decision_card else None,
-                    "stop_loss": p.decision_card.stop_loss if p.decision_card else None,
-                    "take_profit": p.decision_card.take_profit if p.decision_card else None,
-                    "rr_ratio": p.decision_card.rr_ratio if p.decision_card else None
-                }
-                for p in top_picks
-            ]
-        }
-        with open(args.export, "w", encoding="utf-8") as f:
-            json.dump(export_data, f, ensure_ascii=False, indent=2)
-        print(f"\n[匯出] 決策名單已匯出至: {args.export}")
-
-    # 連動盤中即時監控 (Intraday Watchdog)
-    if args.watchdog and top_picks:
-        target_codes = [p.code for p in top_picks]
-        print(f"\n[啟動] Intraday Watchdog 盤中即時監控: {', '.join(target_codes)} ...")
-        import subprocess
-        watch_cmd = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "intraday_watchdog.py"), "--codes", ",".join(target_codes)]
-        try:
-            subprocess.run(watch_cmd)
-        except KeyboardInterrupt:
-            print("\n[結束] 監控手動終止。")
 
 if __name__ == "__main__":
     main()

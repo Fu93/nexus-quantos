@@ -55,14 +55,22 @@ def test_expected_revenue_month_follows_publication_deadline():
     assert chain.expected_revenue_month(date(2026, 11, 5)) == "2026-09"
     assert chain.expected_revenue_month(date(2026, 11, 11)) == "2026-10"
     assert chain.expected_revenue_month(date(2026, 1, 5)) == "2025-11"
+    assert chain.expected_revenue_month(date(2026, 1, 9)) == "2025-11"
+    assert chain.expected_revenue_month(date(2026, 1, 10)) == "2025-12"
     assert chain.expected_revenue_month(date(2026, 1, 11)) == "2025-12"
 
 
-def test_expected_eps_period_waits_for_45_day_filing_window():
+def test_expected_eps_period_uses_annual_and_interim_filing_windows():
     assert chain.expected_eps_period(date(2026, 10, 18)) == "2026Q2"
     assert chain.expected_eps_period(date(2026, 11, 20)) == "2026Q3"
     assert chain.expected_eps_period(date(2026, 5, 20)) == "2026Q1"
-    assert chain.expected_eps_period(date(2026, 3, 1)) == "2025Q4"
+    assert chain.expected_eps_period(date(2026, 3, 1)) == "2025Q3"
+    assert chain.expected_eps_period(date(2026, 3, 30)) == "2025Q3"
+    assert chain.expected_eps_period(date(2026, 3, 31)) == "2025Q4"
+    for month, day, before, after in [(5, 15, "2025Q4", "2026Q1"), (8, 14, "2026Q1", "2026Q2"),
+                                      (11, 14, "2026Q2", "2026Q3")]:
+        assert chain.expected_eps_period(date(2026, month, day - 1)) == before
+        assert chain.expected_eps_period(date(2026, month, day)) == after
 
 
 def test_empty_sources_are_error_even_if_old_rows_exist(tmp_path):
@@ -171,7 +179,7 @@ def test_market_snapshot_write_does_not_leak_old_values_into_new_snapshot(tmp_pa
     assert row[1] == 4.0
     assert row[2] is None         # NULL from this run must not reuse old PB under a new date
     assert row[3] == "31"
-    assert row[4] == 12345        # _write alone does not touch inst_total (sync refreshes it separately)
+    assert row[4] is None         # Old flow cannot inherit today’s valuation date.
     assert row[5] == "2026-10-16"
 
     # A later snapshot with all-None values must clear the fields, not carry old ones forward.
@@ -183,7 +191,7 @@ def test_market_snapshot_write_does_not_leak_old_values_into_new_snapshot(tmp_pa
         "SELECT pe, yield, pb, industry, inst_total, snapshot_date FROM market WHERE code='2330'"
     ).fetchone()
     assert row2[:4] == (None, None, None, None)
-    assert row2[4] == 12345
+    assert row2[4] is None
     assert row2[5] == "2026-10-17"
     con.close()
 
@@ -272,8 +280,8 @@ def test_taifex_writes_only_dates_with_both_sources(tmp_path, monkeypatch):
     from core import taifex_macro_engine as tx
 
     monkeypatch.setattr(tx, "fetch_taifex_pc_ratio", lambda *a, **k: {
-        "2026-10-16": {"pc_ratio": 67.6, "put_oi": 1, "call_oi": 2},
-        "2026-10-17": {"pc_ratio": 70.0, "put_oi": 3, "call_oi": 4},
+        "2026-10-16": {"pc_ratio": 67.6, "put_oi": 169, "call_oi": 250},
+        "2026-10-17": {"pc_ratio": 70.0, "put_oi": 7, "call_oi": 10},
     })
     monkeypatch.setattr(tx, "fetch_taifex_futures_oi", lambda *a, **k: {
         "2026-10-16": {
@@ -374,6 +382,9 @@ def test_taifex_query_window_clamps_to_trading_days(monkeypatch):
 def test_taifex_html_error_page_is_a_source_error(tmp_path, monkeypatch):
     """HTTP 200 + HTML 錯誤頁不是空資料，必須保留來源/請求/回應證據並 fail closed。"""
     from core import taifex_macro_engine as tx
+
+    # Exercise the mocked HTTP response rather than the offline guard.
+    monkeypatch.delenv("QUANTOS_OFFLINE", raising=False)
 
     class _HtmlResponse:
         def __enter__(self):

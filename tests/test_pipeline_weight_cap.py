@@ -29,7 +29,7 @@ def _fake_optimizer_result(weight: float) -> PortfolioOptimizationResult:
     )
 
 
-def test_pipeline_clamps_optimizer_weight_to_declared_and_policy_cap(monkeypatch):
+def test_pipeline_clamps_optimizer_weight_to_declared_and_policy_cap(monkeypatch, frozen_omni_market):
     """優化器回傳 100% 時，計畫不得原樣生成訂單去撞風控上限。"""
     monkeypatch.setattr(
         InstitutionalPortfolioOptimizer,

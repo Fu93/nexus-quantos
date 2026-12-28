@@ -22,27 +22,23 @@ Implements:
    - Value at Risk (VaR 95%) and Expected Shortfall (CVaR 95%)
    - Slippage vs TWAP benchmark (bps)
 
-100% Zero-Emoji Compliance. Strictly empirical inputs.
+Prices and volumes are observed or supplied by the caller. Impact coefficients
+and normally distributed execution risk are modelling assumptions.
 """
 
-import os
-import sys
 import math
-import json
 import logging
-from pathlib import Path
-from typing import Dict, Any, List, Optional, Tuple
-from dataclasses import dataclass, field, asdict
+from typing import Dict, Any, List, Optional
+from dataclasses import dataclass, asdict, fields
+from functools import wraps
 import numpy as np
 
-from core.tick_mesh import round_to_tick, floor_to_tick, ceil_to_tick
+from core.tick_mesh import tw_tick_flags, floor_to_tick, ceil_to_tick
 # 2026-10-11 (摩擦 SSOT): 佣金/稅率自單一事實來源取用，不再本地硬編。
 from core.trading_constants import STATUTORY_COMMISSION_RATE, BROKER_MIN_COMMISSION_TWD, sell_tax_rate, DEFAULT_BROKER_DISCOUNT
 
 logger = logging.getLogger("optimal_execution_trajectory")
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-TW_CACHE_DIR = BASE_DIR / "data" / "tw_cache"
 
 
 @dataclass
@@ -94,11 +90,60 @@ class ExecutionTrajectoryResult:
     twap_benchmark_cost_twd: float
     cost_savings_vs_twap_twd: float
     slices: List[ExecutionSlice]
+    as_of: Optional[str]
+    input_source: str
+    overrides: List[str]
+    broker_discount: float
+    commission_rate: float
+    minimum_commission_twd: float
+    sell_tax_rate: float
+    gross_notional_twd: float
+    tick_impact_twd: float
+    estimated_total_cost_twd: float
+    estimated_cash_flow_twd: float
 
     def to_dict(self) -> Dict[str, Any]:
-        res = asdict(self)
-        res["slices"] = [s.to_dict() if isinstance(s, ExecutionSlice) else s for s in self.slices]
-        return res
+        return asdict(self)
+
+
+def _finite(name, value):
+    if type(value) not in (int, float):
+        raise ValueError(f"INVALID_{name.upper()}")
+    try:
+        if math.isfinite(value):
+            return float(value)
+    except OverflowError:
+        pass
+    raise ValueError(f"INVALID_{name.upper()}")
+
+
+def _whole_shares(raw, quantity):
+    """Hamilton apportionment. Break equal remainders by earlier interval."""
+    floors = [int(math.floor(v)) for v in raw]
+    remaining = quantity - sum(floors)
+    if not 0 <= remaining <= len(raw):
+        raise ValueError("INVALID_EXECUTION_ROUNDING")
+    indices = sorted(range(len(raw)), key=lambda i: raw[i] - floors[i], reverse=True)
+    for i in indices[:remaining]:
+        floors[i] += 1
+    return floors
+
+
+def _checked_result(solve):
+    @wraps(solve)
+    def checked(*args, **kwargs):
+        try:
+            result = solve(*args, **kwargs)
+            for record in [result, *result.slices]:
+                for field in fields(record):
+                    value = getattr(record, field.name)
+                    if isinstance(value, float) and not math.isfinite(value):
+                        raise ValueError("INVALID_EXECUTION_RESULT")
+            return result
+        except ArithmeticError as exc:
+            raise ValueError("INVALID_EXECUTION_RANGE") from exc
+
+    return checked
 
 
 class OptimalExecutionTrajectoryEngine:
@@ -112,60 +157,47 @@ class OptimalExecutionTrajectoryEngine:
     TWSE_COMMISSION_RATE = STATUTORY_COMMISSION_RATE
     MIN_COMMISSION_TWD = BROKER_MIN_COMMISSION_TWD
 
+    @staticmethod
+    def profile_from_history(symbol, dates, closes, volumes):
+        """Use the final 20 returns and daily share counts on the same sessions."""
+        from datetime import date
+        from core.forming_bar_fix import settled_session
+        from core.trading_calendar import has_calendar_coverage, is_trading_day, previous_trading_day
+
+        if not 21 <= len(dates) == len(closes) == len(volumes):
+            raise ValueError("INSUFFICIENT_EXECUTION_HISTORY")
+        days = [date.fromisoformat(d) for d in dates[-21:]]
+        if (days[-1] > settled_session() or not is_trading_day(days[-1])
+                or any(day.isoformat() != raw or not has_calendar_coverage(day)
+                       for day, raw in zip(days, dates[-21:], strict=True))
+                or any(previous_trading_day(days[i]) != days[i - 1] for i in range(1, len(days)))):
+            raise ValueError("UNALIGNED_EXECUTION_HISTORY")
+        prices, shares = closes[-21:], volumes[-20:]
+        if (any(type(c) not in (float, int) or not math.isfinite(c) or c <= 0 for c in prices)
+                or any(type(v) not in (float, int) or not 0 < v < 2**53 or int(v) != v for v in shares)):
+            raise ValueError("INVALID_EXECUTION_HISTORY")
+        returns = [p / prior - 1 for prior, p in zip(prices, prices[1:])]
+        vol = float(np.std(returns))
+        if not math.isfinite(vol) or vol <= 0:
+            raise ValueError("INVALID_EXECUTION_VOLATILITY")
+        return {"symbol": symbol, "price": float(prices[-1]), "adv_20": math.fsum(shares) / 20,
+                "vol_daily": vol, "as_of": days[-1].isoformat()}
+
     @classmethod
-    def get_stock_market_profile(cls, symbol: str) -> Optional[Dict[str, float]]:
-        """
-        Reads empirical ADV, daily volatility, and closing price from tw_cache or lakehouse.
-        Strictly zero synthetic mock values.
-        """
-        clean_code = symbol.replace(".TW", "").replace("_TW", "").strip()
-        cache_path = TW_CACHE_DIR / f"{clean_code}_TW.json"
-        if not cache_path.exists():
-            # Try TPEx
-            cache_path = TW_CACHE_DIR / f"{clean_code}_TWO.json"
-            if not cache_path.exists():
-                return None
+    def get_stock_market_profile(cls, symbol: str) -> Optional[Dict[str, Any]]:
+        """Read the same verified venue and share unit as the price provider."""
+        from core.data_provider import DataProvider
 
         try:
-            with open(cache_path, "r", encoding="utf-8") as f:
-                d = json.load(f)
-            closes = d.get("c", [])
-            volumes = d.get("v", [])
-            if len(closes) < 10:
-                return None
-
-            p0 = float(closes[-1])
-            if p0 <= 0:
-                return None
-
-            # Calculate 20-day ADV (shares)
-            #  2026-10-11 修復(合成值剔除 / 不變量 4): 舊碼在 v_window 為空時塞入合成
-            #  adv_20=1e6、vol_daily=2%。本方法 docstring 自稱 "Strictly zero synthetic
-            #  mock values"，卻以合成值推算市場衝擊 → 冷資料/量能缺口標的的成本被系統性低估。
-            #  改為「無真實量價 → 回 None」，由 solve_trajectory 向 DataProvider 取真實資料。
-            v_window = [float(v) for v in volumes[-20:] if v is not None and v > 0]
-            if not v_window:
-                return None
-            adv_20 = float(np.mean(v_window))
-
-            # Calculate 20-day return volatility
-            c_window = [float(c) for c in closes[-21:] if c is not None and c > 0]
-            if len(c_window) < 5:
-                return None
-            rets = np.diff(c_window) / c_window[:-1]
-            vol_daily = float(np.std(rets))
-
-            return {
-                "symbol": clean_code,
-                "price": p0,
-                "adv_20": max(1000.0, adv_20),
-                "vol_daily": max(0.005, vol_daily)
-            }
-        except Exception as e:
-            logger.error(f"[OptimalExecution] Failed to parse cache for {symbol}: {e}")
-            return None
+            kline = DataProvider.get_kline(symbol, days=21)
+            if kline is not None:
+                return cls.profile_from_history(symbol, kline.dates, kline.closes, kline.volumes)
+        except (TypeError, ValueError, ArithmeticError, AttributeError) as exc:
+            logger.info("EXECUTION_PROFILE_UNAVAILABLE symbol=%s type=%s", symbol, type(exc).__name__)
+        return None
 
     @classmethod
+    @_checked_result
     def solve_trajectory(
         cls,
         symbol: str,
@@ -183,125 +215,56 @@ class OptimalExecutionTrajectoryEngine:
         """
         Solves discrete Almgren-Chriss optimal trajectory for specified trade.
         """
-        side_raw = str(side or "BUY").upper()
+        if not isinstance(symbol, str) or not symbol.strip():
+            raise ValueError("INVALID_SYMBOL")
+        symbol = symbol.strip().upper()
+        side_raw = side.strip().upper() if isinstance(side, str) else ""
         if side_raw in ("SELL", "SHORT_SELL", "SHORT"):
             side_clean = "SELL"
         elif side_raw in ("BUY", "BUY_TO_COVER", "LONG"):
             side_clean = "BUY"
         else:
-            side_clean = "BUY"
+            raise ValueError("INVALID_EXECUTION_SIDE")
+        mode_clean = execution_mode.strip().upper() if isinstance(execution_mode, str) else ""
+        if mode_clean not in ("SWING", "DAY_TRADE"):
+            raise ValueError("INVALID_EXECUTION_MODE")
+        flags = tw_tick_flags(symbol)
+        if flags["is_futures"]:
+            raise ValueError("Cash-equity trajectories require share volume and cannot price index futures")
 
-        mode_clean = execution_mode.upper()
-        if mode_clean not in ["SWING", "DAY_TRADE"]:
-            mode_clean = "SWING"
+        X0 = _finite("total_shares", total_shares)
+        if not (0 < X0 < 2**53 and X0.is_integer()):
+            raise ValueError("INVALID_TOTAL_SHARES")
+        if type(num_slices) is not int or not 1 <= num_slices <= 1440:
+            raise ValueError("INVALID_NUM_SLICES")
+        N = num_slices
+        T = _finite("duration_minutes", duration_minutes)
+        if not 0 < T <= 270:
+            raise ValueError("INVALID_DURATION_MINUTES")
+        tau = T / N
+        if tau < 1e-6:
+            raise ValueError("INVALID_INTERVAL")
+        risk_aversion = _finite("risk_aversion", risk_aversion)
+        broker_discount = _finite("broker_discount", broker_discount)
+        if risk_aversion < 0:
+            raise ValueError("INVALID_RISK_AVERSION")
+        if not 0 < broker_discount <= 1:
+            raise ValueError("INVALID_BROKER_DISCOUNT")
 
-        # Obtain market profile
-        prof = cls.get_stock_market_profile(symbol)
-        # 顯式傳入覆寫值時不可靜默忽略 <= 0 或非有限值（fail-closed）
-        if price_override is not None and (not math.isfinite(float(price_override)) or float(price_override) <= 0.0):
-            raise ValueError(f"標的 {symbol} price_override 必須為正有限值 (收到 {price_override!r})")
-        if adv_override is not None and (not math.isfinite(float(adv_override)) or float(adv_override) <= 0.0):
-            raise ValueError(f"標的 {symbol} adv_override 必須為正有限值 (收到 {adv_override!r})")
-        if vol_override is not None and (not math.isfinite(float(vol_override)) or float(vol_override) <= 0.0):
-            raise ValueError(f"標的 {symbol} vol_override 必須為正有限值 (收到 {vol_override!r})")
-
-        if prof is not None:
-            p0 = float(price_override) if price_override is not None else prof["price"]
-            adv = float(adv_override) if adv_override is not None else prof["adv_20"]
-            vol_daily = float(vol_override) if vol_override is not None else prof["vol_daily"]
-        else:
-            from core.data_provider import DataProvider
-            # 取 21 日真實量價：同時供最新價、ADV 與日報酬波動率使用 (拒絕合成值)。
-            kline = DataProvider.get_kline(symbol, days=21)
-            closes_real = [
-                float(c) for c in (getattr(kline, "closes", None) or []) if c and float(c) > 0
-            ]
-            vols_real = [
-                float(v) for v in (getattr(kline, "volumes", None) or []) if v and float(v) > 0
-            ]
-            if price_override and price_override > 0:
-                p0 = float(price_override)
-            elif closes_real:
-                p0 = closes_real[-1]
-            else:
-                raise ValueError(f"查無標的 {symbol} 之市場概況與最新價格")
-            # 2026-10-11 修復(合成值剔除): 舊碼無快取概況時以合成 adv=1e6 / vol=2% 推算
-            #   執行成本，使冷快取標的的市場衝擊被系統性低估。改為向 DataProvider 取
-            #   21 日真實量價自行推導；量價不足時明確拒絕，不以合成值冒充實證成本。
-            if adv_override and adv_override > 0:
-                adv = float(adv_override)
-            elif vols_real:
-                adv = float(np.mean(vols_real[-20:]))
-            else:
-                raise ValueError(
-                    f"查無標的 {symbol} 之成交量資料，拒絕以合成 ADV 估算執行成本"
-                )
-            if vol_override and vol_override > 0:
-                vol_daily = float(vol_override)
-            elif len(closes_real) >= 5:
-                rets = np.diff(closes_real[-21:]) / np.asarray(closes_real[-21:])[:-1]
-                vol_daily = float(np.std(rets))
-            else:
-                raise ValueError(
-                    f"查無標的 {symbol} 之足夠報酬序列，拒絕以合成波動率估算執行成本"
-                )
-
-        if not math.isfinite(p0) or p0 <= 0.0:
-            raise ValueError(f"標的 {symbol} 價格無效 ({p0!r})，拒絕估算執行軌跡")
-        if not math.isfinite(adv) or adv <= 0.0:
-            raise ValueError(f"標的 {symbol} ADV 無效 ({adv!r})，拒絕估算執行軌跡")
-        if not math.isfinite(vol_daily) or vol_daily <= 0.0:
-            raise ValueError(f"標的 {symbol} 日波動率必須為正有限值 ({vol_daily!r})，拒絕估算執行軌跡")
-
-        if total_shares <= 0:
-            return ExecutionTrajectoryResult(
-                symbol=symbol,
-                side=side_clean,
-                execution_mode=mode_clean,
-                total_shares=0.0,
-                initial_price=round(p0, 2),
-                adv_20_shares=round(adv, 1),
-                daily_volatility_pct=round(vol_daily * 100.0, 2),
-                risk_aversion_lambda=risk_aversion,
-                total_duration_minutes=round(duration_minutes, 1),
-                num_slices=num_slices,
-                kappa=0.0,
-                half_life_minutes=0.0,
-                gamma_perm=0.0,
-                eta_temp=0.0,
-                expected_slippage_bps=0.0,
-                expected_cost_twd=0.0,
-                cost_variance_twd2=0.0,
-                var_95_twd=0.0,
-                cvar_95_twd=0.0,
-                total_commission_twd=0.0,
-                total_tax_twd=0.0,
-                total_friction_twd=0.0,
-                vwap_equivalent_price=round(p0, 2),
-                twap_benchmark_cost_twd=0.0,
-                cost_savings_vs_twap_twd=0.0,
-                slices=[ExecutionSlice(
-                    step=0,
-                    time_minutes=0.0,
-                    remaining_shares=0.0,
-                    trade_shares=0.0,
-                    pct_of_total=100.0,
-                    benchmark_price=round(p0, 2),
-                    impact_price=round(p0, 2),
-                    discrete_tick_price=round(p0, 2),
-                    temp_impact_bps=0.0,
-                    perm_impact_bps=0.0,
-                    gross_notional=0.0,
-                    broker_commission=0.0,
-                    transaction_tax=0.0,
-                    total_friction=0.0
-                )]
-            )
-
-        X0 = float(total_shares)
-        T = max(1.0, float(duration_minutes))  # in minutes
-        N = max(1, int(num_slices))
-        tau = T / float(N)                     # slice duration in minutes
+        given = {"price": price_override, "adv_20": adv_override, "vol_daily": vol_override}
+        overrides = [name for name, value in given.items() if value is not None]
+        for name in overrides:
+            if _finite(name, given[name]) <= 0:
+                raise ValueError(f"INVALID_{name.upper()}")
+        prof = {} if len(overrides) == 3 else cls.get_stock_market_profile(symbol)
+        if prof is None:
+            raise ValueError("DATA_UNAVAILABLE: need 21 consecutive closes and observed share volumes")
+        if prof.get("symbol", symbol) != symbol:
+            raise ValueError("DATA_UNAVAILABLE: inconsistent execution profile")
+        profile = {**prof, **{key: given[key] for key in overrides}}
+        p0, adv, vol_daily = (_finite(name, profile.get(name)) for name in given)
+        if p0 < 0.01 or adv <= 0 or vol_daily <= 0:
+            raise ValueError("INVALID_EXECUTION_PROFILE")
 
         # Convert daily parameters into minute units
         # Taiwan trading session: 270 minutes (09:00 - 13:30)
@@ -315,32 +278,31 @@ class OptimalExecutionTrajectoryEngine:
 
         # Temporary impact parameter eta ($ / (shares/min))
         # Square-root temporary impact calibrated at average trading speed (X0 / T)
-        avg_rate = max(1.0, X0 / T)
+        avg_rate = X0 / T
         eta = (cls.Y_COEFF * vol_daily * p0) / (2.0 * math.sqrt(adv_min * avg_rate))
+        variance_rate = sigma_min ** 2
+        if not all(math.isfinite(x) and x > 0 for x in (gamma, eta, variance_rate)):
+            raise ValueError("INVALID_IMPACT_COEFFICIENTS")
 
-        # 2. Almgren-Chriss curvature kappa
-        # Continuous: kappa = sqrt(lambda * sigma^2 / eta)
-        # Discrete Almgren-Chriss formula: cosh(kappa * tau) = 1 + 0.5 * lambda * sigma^2 * tau^2 / eta
-        variance_rate = (sigma_min ** 2)
-        arg = 1.0 + 0.5 * (risk_aversion * variance_rate * (tau ** 2)) / eta
-        arg = max(1.0000001, arg)
-
-        try:
-            # arcosh(x) = ln(x + sqrt(x^2 - 1))
-            kappa_tau = math.acosh(arg)
-            kappa = kappa_tau / tau
-        except Exception:
-            kappa = math.sqrt(max(1e-9, risk_aversion * variance_rate / eta))
-
-        half_life_min = math.log(2.0) / kappa if kappa > 1e-6 else (T / 2.0)
+        # 2. This equivalent asinh form avoids losing small risk terms when
+        # adding to 1 inside acosh. A risk-neutral trajectory is exactly TWAP.
+        kappa = 2 * math.asinh(0.5 * tau * math.sqrt(risk_aversion * variance_rate / eta)) / tau
+        span = kappa * T
+        if not math.isfinite(span):
+            raise ValueError("INVALID_EXECUTION_CURVATURE")
+        if span < 1e-6:
+            half_life_min = T / 2
+        elif span > 25:
+            half_life_min = math.log(2) / kappa
+        else:
+            # Solve x(t) = X0 / 2 on the finite interval [0, T].
+            half_life_min = T - math.asinh(0.5 * math.sinh(span)) / kappa
 
         # 3. Trajectory computation
         # x_j = X0 * sinh(kappa * (T - t_j)) / sinh(kappa * T)
         slices: List[ExecutionSlice] = []
 
         remaining_shares = X0
-        cumulative_traded = 0.0
-        expected_cost_sum = 0.0
         cost_variance_sum = 0.0
         total_comm = 0.0
         total_tax = 0.0
@@ -355,40 +317,26 @@ class OptimalExecutionTrajectoryEngine:
 
         side_sign = 1.0 if side_clean == "BUY" else -1.0
 
-        # Pre-compute continuous HJB trajectory and enforce exact integer Hamilton largest-remainder conservation
-        raw_trades: List[float] = []
-        sim_rem = X0
-        for j in range(1, N + 1):
-            t_j = j * tau
-            if j == N:
-                x_target = 0.0
-            else:
-                if risk_aversion <= 1e-9 or (kappa * T) < 1e-6:
-                    x_target = X0 * (1.0 - t_j / T)
-                else:
-                    A = kappa * (T - t_j)
-                    B = kappa * T
-                    if B <= 25.0:
-                        ratio = math.sinh(A) / math.sinh(B)
-                    else:
-                        exp_2A = math.exp(-2.0 * A) if A < 30.0 else 0.0
-                        exp_2B = math.exp(-2.0 * B) if B < 30.0 else 0.0
-                        ratio = math.exp(-kappa * t_j) * (1.0 - exp_2A) / max(1e-12, 1.0 - exp_2B)
-                    x_target = X0 * max(0.0, min(1.0, ratio))
-                x_target = max(0.0, min(sim_rem, x_target))
-            raw_trades.append(max(0.0, sim_rem - x_target))
-            sim_rem = x_target
-
-        if abs(X0 - round(X0)) < 1e-6:
-            target_int = int(round(X0))
-            floors = [int(math.floor(v)) for v in raw_trades]
-            rem_int = target_int - sum(floors)
-            order_idx = sorted(range(N), key=lambda i: (raw_trades[i] - floors[i]), reverse=True)
-            for idx in order_idx[:max(0, rem_int)]:
-                floors[idx] += 1
-            alloc_trades: List[float] = [float(v) for v in floors]
+        # Compare against an executable, whole-share TWAP on the same grid.
+        per_slice, extra = divmod(int(X0), N)
+        twap_shares = [per_slice + (j < extra) for j in range(N)]
+        if span < 1e-6:
+            alloc_trades = twap_shares
         else:
-            alloc_trades = raw_trades
+            raw_trades = []
+            sim_rem = X0
+            for j in range(1, N + 1):
+                t_j = j * tau
+                if j == N:
+                    target = 0.0
+                else:
+                    # sinh(A)/sinh(B) in decaying exponentials only.
+                    ratio = (math.exp(-kappa * t_j) * math.expm1(-2 * kappa * (T - t_j))
+                             / math.expm1(-2 * span))
+                    target = min(sim_rem, max(0.0, X0 * ratio))
+                raw_trades.append(sim_rem - target)
+                sim_rem = target
+            alloc_trades = _whole_shares(raw_trades, int(X0))
 
         for j in range(1, N + 1):
             t_j = j * tau
@@ -398,7 +346,6 @@ class OptimalExecutionTrajectoryEngine:
             if j == N:
                 x_j = 0.0
             remaining_shares = x_j
-            cumulative_traded += n_j
 
             # Impact breakdown
             # Permanent impact shifts market price (exact midpoint of slice execution: X0 - 0.5 * (prev_rem + x_j))
@@ -417,12 +364,16 @@ class OptimalExecutionTrajectoryEngine:
             # Net impact price
             impact_px = p0 + side_sign * (perm_impact_shift + temp_impact_shift)
 
-            # Legal tick mesh rounding
+            # A non-positive or sub-tick sell estimate cannot yield revenue.
+            if not math.isfinite(impact_px) or impact_px < 0.01:
+                raise ValueError("IMPACT_OUTSIDE_PRICE_RANGE")
             if side_clean == "BUY":
-                tick_px = ceil_to_tick(impact_px)
+                tick_px = ceil_to_tick(impact_px, **flags)
             else:
-                tick_px = floor_to_tick(impact_px)
+                tick_px = floor_to_tick(impact_px, **flags)
 
+            if tick_px <= 0 or not math.isfinite(tick_px):
+                raise ValueError("IMPACT_OUTSIDE_PRICE_RANGE")
             gross_notional = round(n_j * tick_px, 2)
 
             # Broker commission with floor (zero-share slices incur 0 commission, never phantom NT$20)
@@ -438,16 +389,13 @@ class OptimalExecutionTrajectoryEngine:
             total_comm += comm
             total_tax += tax
 
-            # Contribution to Expected Cost and Variance
             # Use midpoint inventory over slice j so single-slice (N=1) execution accurately carries holding variance
-            slice_cost = 0.5 * gamma * (n_j ** 2) + eta * (n_j ** 2) / tau
-            expected_cost_sum += slice_cost
             mid_inventory = 0.5 * (prev_rem + x_j)
             cost_variance_sum += variance_rate * tau * (mid_inventory ** 2)
 
             slices.append(ExecutionSlice(
                 step=j,
-                time_minutes=round(t_j, 1),
+                time_minutes=round(t_j, 6),
                 remaining_shares=round(x_j, 1),
                 trade_shares=round(n_j, 1),
                 pct_of_total=round((n_j / X0) * 100.0, 2),
@@ -467,8 +415,7 @@ class OptimalExecutionTrajectoryEngine:
         ac_expected_cost = round(ac_expected_cost, 2)
         expected_bps = (ac_expected_cost / (X0 * p0)) * 10000.0
 
-        # TWAP benchmark cost for comparison: n_j = X0 / N for all j
-        twap_cost = 0.5 * gamma * (X0 ** 2) + eta * (X0 ** 2) / T
+        twap_cost = 0.5 * gamma * (X0 ** 2) + eta * sum(q ** 2 / tau for q in twap_shares)
         twap_cost = round(twap_cost, 2)
         cost_savings = round(twap_cost - ac_expected_cost, 2)
 
@@ -478,8 +425,10 @@ class OptimalExecutionTrajectoryEngine:
         cvar_95 = round(ac_expected_cost + 2.062 * cost_std, 2)
 
         # Volume-weighted average price across executed slices
-        tot_notional = sum(s.gross_notional for s in slices)
-        vwap_px = round(tot_notional / max(1.0, X0), 2)
+        tot_notional = round(math.fsum(s.gross_notional for s in slices), 2)
+        vwap_px = round(tot_notional / X0, 2)
+        discrete_cost = round(side_sign * (tot_notional - p0 * X0), 2)
+        friction_cost = round(total_comm + total_tax, 2)
 
         return ExecutionTrajectoryResult(
             symbol=symbol,
@@ -487,15 +436,15 @@ class OptimalExecutionTrajectoryEngine:
             execution_mode=mode_clean,
             total_shares=round(X0, 1),
             initial_price=round(p0, 2),
-            adv_20_shares=round(adv, 1),
-            daily_volatility_pct=round(vol_daily * 100.0, 2),
+            adv_20_shares=adv,
+            daily_volatility_pct=vol_daily * 100,
             risk_aversion_lambda=risk_aversion,
-            total_duration_minutes=round(T, 1),
+            total_duration_minutes=T,
             num_slices=N,
-            kappa=round(kappa, 6),
-            half_life_minutes=round(half_life_min, 1),
-            gamma_perm=round(gamma, 8),
-            eta_temp=round(eta, 6),
+            kappa=kappa,
+            half_life_minutes=half_life_min,
+            gamma_perm=gamma,
+            eta_temp=eta,
             expected_slippage_bps=round(expected_bps, 2),
             expected_cost_twd=ac_expected_cost,
             cost_variance_twd2=round(cost_variance_sum, 2),
@@ -503,9 +452,20 @@ class OptimalExecutionTrajectoryEngine:
             cvar_95_twd=cvar_95,
             total_commission_twd=round(total_comm, 2),
             total_tax_twd=round(total_tax, 2),
-            total_friction_twd=round(total_comm + total_tax, 2),
+            total_friction_twd=friction_cost,
             vwap_equivalent_price=vwap_px,
             twap_benchmark_cost_twd=twap_cost,
             cost_savings_vs_twap_twd=cost_savings,
-            slices=slices
+            slices=slices,
+            as_of=prof.get("as_of"),
+            input_source="SCENARIO" if len(overrides) == 3 else ("MIXED" if overrides else "OBSERVED"),
+            overrides=overrides,
+            broker_discount=broker_discount,
+            commission_rate=cls.TWSE_COMMISSION_RATE * broker_discount,
+            minimum_commission_twd=cls.MIN_COMMISSION_TWD,
+            sell_tax_rate=tax_rate,
+            gross_notional_twd=tot_notional,
+            tick_impact_twd=discrete_cost,
+            estimated_total_cost_twd=round(discrete_cost + friction_cost, 2),
+            estimated_cash_flow_twd=round(-side_sign * tot_notional - friction_cost, 2),
         )

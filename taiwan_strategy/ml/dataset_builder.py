@@ -26,13 +26,16 @@ def build_features_for_date(stock_id: str, as_of_date: str, price_data: pd.DataF
                     if cand in df.columns and df[cand].notna().sum() > 0:
                         vol_col = cand
                         break
-                volumes = df[vol_col].values if vol_col else np.ones(len(closes))
+                volumes = pd.to_numeric(df[vol_col], errors="coerce").to_numpy(dtype=float) if vol_col else None
                 
                 # 動能（安全除法：基準價格為 0 或 NaN 時回傳 np.nan，由 XGBoost native missing 處理）
                 def _safe_ret(new_p, old_p):
                     try:
                         old_f = float(old_p)
-                        return (float(new_p) / old_f) - 1 if old_f > 0 else np.nan
+                        new_f = float(new_p)
+                        if not (np.isfinite([old_f, new_f]).all() and min(old_f, new_f) > 0):
+                            return np.nan
+                        return new_f / old_f - 1
                     except (TypeError, ValueError, ZeroDivisionError):
                         return np.nan
 
@@ -42,21 +45,21 @@ def build_features_for_date(stock_id: str, as_of_date: str, price_data: pd.DataF
                 
                 # 20 日報酬標準差（pct_change 首項為 NaN，需至少 21 根 K 棒才有完整 20 個報酬點）
                 features['vol_20d'] = (
-                    float(pd.Series(closes).pct_change().rolling(20).std().iloc[-1])
+                    float(pd.Series(closes).pct_change(fill_method=None).rolling(20).std().iloc[-1])
                     if len(closes) >= 21
                     else np.nan
                 )
                 
                 # 成交量
-                features['vol_ratio_5d'] = np.mean(volumes[-5:]) / np.mean(volumes[-20:]) if np.mean(volumes[-20:]) > 0 else 1
+                features['vol_ratio_5d'] = np.nan
+                if volumes is not None and np.isfinite(volumes[-20:]).all() and np.min(volumes[-20:]) >= 0:
+                    average = volumes[-20:].mean()
+                    if average > 0:
+                        features['vol_ratio_5d'] = float(volumes[-5:].mean() / average)
                 
-                # 羅倫茲分類預測特徵
-                # 羅倫茲分類預測特徵（由 calc_indicators 注入，確保不為 NaN）
-                if 'lorentzian_pred' in df.columns:
-                    _lp = df['lorentzian_pred'].iloc[-1]
-                    features['lorentzian_pred'] = float(_lp) if pd.notna(_lp) else 0.0
-                else:
-                    features['lorentzian_pred'] = 0.0
+                # An unavailable classifier is distinct from an observed neutral prediction.
+                prediction = pd.to_numeric(df.iloc[-1].get("lorentzian_pred"), errors="coerce")
+                features['lorentzian_pred'] = float(prediction) if pd.notna(prediction) and np.isfinite(prediction) else np.nan
     except Exception as e:
         logger.warning(f"Error building price features for {stock_id}: {e}")
 
@@ -99,7 +102,7 @@ def build_features_for_date(stock_id: str, as_of_date: str, price_data: pd.DataF
 
 def calculate_forward_target(price_data: pd.DataFrame, as_of_date: str, horizon_days: int = 10) -> float:
     """
-    計算未來超額報酬 (Target Y)
+    計算未來價格報酬 (Target Y)
     連續報酬率 (regression / ranking)：close[t + horizon] / close[t] - 1。
 
     2026-10-10 修復（資料正確性）：
@@ -113,6 +116,8 @@ def calculate_forward_target(price_data: pd.DataFrame, as_of_date: str, horizon_
       或直接 KeyError —— 訓練標籤 Y 被默默算錯，模型學到的是噪聲。
       修法：一律先依日期排序並重建 0..n-1 位置索引，之後只用位置運算 (iloc)。
     """
+    if type(horizon_days) is not int or horizon_days <= 0:
+        raise ValueError("horizon_days must be a positive integer")
     if price_data is None or price_data.empty:
         return np.nan
     if 'date' not in price_data.columns or 'close' not in price_data.columns:
@@ -138,10 +143,10 @@ def calculate_forward_target(price_data: pd.DataFrame, as_of_date: str, horizon_
     if future_idx >= len(df):
         return np.nan  # 未來視窗尚未走完 → 標籤不可得 (不得用不完整資料硬算)
 
-    current_price = float(df.iloc[current_idx]['close'])
-    future_price = float(df.iloc[future_idx]['close'])
-    if not np.isfinite(current_price) or current_price == 0:
-        return np.nan  # 防除以零 / 非有限價格
+    prices = pd.to_numeric(df.iloc[[current_idx, future_idx]]["close"], errors="coerce")
+    current_price, future_price = prices.to_numpy(dtype=float, na_value=np.nan)
+    if not np.isfinite([current_price, future_price]).all() or min(current_price, future_price) <= 0:
+        return np.nan
     return (future_price / current_price) - 1
 
 def generate_training_dataset(

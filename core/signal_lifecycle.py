@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Dict, Any, List, Optional, Tuple
 
 class SignalLifeState(str, Enum):
+    DATE_MISMATCH = "DATE_MISMATCH"
     FRESH = "FRESH"                                       # 全新信號 (1~2 Bars, 滿格動能)
     DECAYING = "DECAYING"                                 # 發條半衰 (3~4 Bars, 能量衰退)
     TRIGGERED = "TRIGGERED"                               # 已進入回踩區間 (持倉/進場中)
@@ -43,6 +44,32 @@ class SignalAuditResult:
     lowest_since: float = 0.0
 
 class SignalLifecycleEngine:
+    @staticmethod
+    def last_closed_session(now):
+        """Return the most recent TW close observable at the given Taipei time."""
+        from core.trading_calendar import current_session_day, previous_trading_day
+
+        today = current_session_day(now)
+        if today == now.date() and (now.hour, now.minute) < (13, 30):
+            today = previous_trading_day(today)
+        return today.isoformat()
+
+    @classmethod
+    def audit_publication(cls, signal_date, now):
+        """Check the data day before calling a newly generated card fresh.
+
+        The card has no subsequent observations at publication. A timestamp
+        mismatch cannot establish whether it triggered or expired in between.
+        """
+        closed = cls.last_closed_session(now)
+        current = signal_date == closed
+        state = SignalLifeState.FRESH if current else SignalLifeState.DATE_MISMATCH
+        return {
+            "state": state.value, "as_of_date": signal_date, "last_closed_session": closed,
+            "label": "最近收盤日" if current else "非最近收盤日",
+            "directive": "依下方風控狀態判斷" if current else "歷史觀察",
+        }
+
     @staticmethod
     def _normalize_direction(direction: Any) -> str:
         """Normalize string/enum direction values without changing the legacy default."""

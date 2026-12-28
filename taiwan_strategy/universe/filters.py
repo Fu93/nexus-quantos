@@ -39,11 +39,16 @@ def truncate_to_date(price_data: pd.DataFrame, as_of_date: Optional[str]):
         return price_data
     if not as_of_date:
         return price_data
+    from core.market_time import parse_as_of_date
     if "date" not in price_data.columns:
-        return price_data
-    cutoff = str(as_of_date)[:10]
-    dates = price_data["date"].astype(str).str.slice(0, 10)
-    return price_data[dates <= cutoff]
+        return price_data.iloc[:0]
+    cutoff = pd.Timestamp(parse_as_of_date(as_of_date))
+    price_data = price_data.reset_index(drop=True)
+    days = pd.to_datetime(price_data["date"], errors="coerce").dt.normalize()
+    known = days[days <= cutoff]
+    if known.duplicated().any() or known.empty or known.max() != cutoff:
+        return price_data.iloc[:0]
+    return price_data.loc[known.sort_values().index]
 
 
 def filter_by_liquidity(
@@ -62,19 +67,23 @@ def filter_by_liquidity(
     Returns:
         True if liquid
     """
-    if price_data is None or len(price_data) < window:
+    if type(window) is not int or window < 1 or price_data is None or len(price_data) < window:
         return False
 
+    price_data = price_data.tail(window)
     # 跨成交量欄位自動融合串接，支援 Trading_Volume / volume / Volume 多源資料混合
     vol_series = pd.Series(np.nan, index=price_data.index, dtype=float)
     for c in ["Trading_Volume", "volume", "Volume"]:
         if c in price_data.columns:
+            if any(isinstance(v, (bool, np.bool_)) for v in price_data[c]):
+                return False
             vol_series = vol_series.combine_first(pd.to_numeric(price_data[c], errors="coerce"))
 
-    tail_vols = vol_series.tail(window).dropna()
-    if len(tail_vols) < max(1, window // 2):
+    tail_vols = vol_series.to_numpy(dtype=float, na_value=np.nan)
+    if not np.isfinite(tail_vols).all() or (tail_vols < 0).any():
         return False
-    return float(tail_vols.mean()) >= min_avg_volume
+    mean = float(tail_vols.mean())
+    return bool(np.isfinite(mean) and mean >= min_avg_volume)
 
 
 def filter_by_price(
@@ -90,16 +99,19 @@ def filter_by_price(
     close_col = next((c for c in ["close", "Close"] if c in price_data.columns), None)
     if close_col is None:
         return False
-    valid_closes = pd.to_numeric(price_data[close_col], errors="coerce").dropna()
-    if valid_closes.empty:
+    latest = price_data[close_col].iloc[-1]
+    if isinstance(latest, (bool, np.bool_)):
         return False
-    latest_close = float(valid_closes.iloc[-1])
-    return min_price <= latest_close <= max_price
+    try:
+        price = float(latest)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return bool(np.isfinite(price) and min_price <= price <= max_price)
 
 
 def get_liquid_universe(
     all_stock_ids: List[str],
-    price_cache_dir: str = "price_cache",
+    price_cache_dir: Optional[str] = None,
     min_avg_volume: float = MIN_AVG_VOLUME_20D,
     min_price: float = MIN_CLOSE_PRICE,
     max_price: float = MAX_CLOSE_PRICE,
@@ -113,7 +125,7 @@ def get_liquid_universe(
 
     Args:
         all_stock_ids: 全部股票代碼
-        price_cache_dir: 價格快取目錄
+        price_cache_dir: 預設走與掃描器相同的本機行情，明確傳入其他目錄時僅讀該目錄的 CSV
         min_avg_volume: 20日均量下限
         min_price: 股價下限
         max_price: 股價上限
@@ -132,11 +144,15 @@ def get_liquid_universe(
     from pathlib import Path
     from .exclusion import is_excluded
 
-    result: List[str] = []
-    cache_dir = Path(price_cache_dir)
+    from core import data_loader
 
-    for sid in all_stock_ids:
-        sid_str = str(sid).strip()
+    result: List[str] = []
+    active = Path(data_loader.PRICE_CACHE_DIR).resolve()
+    cache_dir = Path(price_cache_dir).resolve() if price_cache_dir is not None else active
+
+    for sid_str in sorted({str(sid).strip() for sid in all_stock_ids if type(sid) in (int, str)}):
+        if not sid_str.isascii() or not sid_str.isalnum():
+            continue
 
         if exclude_etf and sid_str.startswith(EXCHANGE_ETF_PREFIXES):
             continue
@@ -145,12 +161,19 @@ def get_liquid_universe(
         if is_excluded(sid_str, as_of_date=as_of_date):
             continue
 
-        path = cache_dir / f"{sid_str}.csv"
-        if not path.exists():
-            continue
-
         try:
-            df = pd.read_csv(path)
+            if cache_dir == active:
+                # Resolve the same complete exchange / Parquet / CSV series
+                # the scanner will actually trade, including CLI-only imports.
+                df = data_loader.get_price_cached(sid_str, offline=True)
+            else:
+                # A caller-supplied research folder stays isolated.
+                path = cache_dir / f"{sid_str}.csv"
+                if not path.is_file() or path.is_symlink():
+                    continue
+                df = pd.read_csv(path)
+            if df is None or df.empty:
+                continue
             # 2026-09-30 修復(存續者偏差): 先截斷到基準日, 再做所有篩選。
             #   舊碼直接對整份 CSV 用 tail(20)/iloc[-1], 等於用「今日」的
             #   成交量與股價去篩選歷史標的。
@@ -162,7 +185,7 @@ def get_liquid_universe(
             if not filter_by_price(df, min_price, max_price):
                 continue
             result.append(sid_str)
-        except Exception:
+        except (ValueError, KeyError, OSError, TypeError, OverflowError):
             continue
 
     return result
@@ -171,31 +194,57 @@ def get_liquid_universe(
 MIN_AVG_TURNOVER_20D = 5_000_000.0  # 20日日均成交金額下限（500萬台幣）
 
 
+def average_turnover(
+    price_data: pd.DataFrame,
+    window: int = LIQUIDITY_WINDOW_DAYS,
+) -> Tuple[Optional[float], Optional[str]]:
+    """Mean of complete daily amounts, or a clearly labelled daily price proxy.
+
+    A provider may include an entirely empty Trading_money column. Never
+    combine a partial amount series with a different measurement basis.
+    """
+    if type(window) is not int or window < 1 or price_data is None or len(price_data) < window:
+        return None, None
+    df = price_data.tail(window)
+    if "date" in df:
+        days = pd.to_datetime(df["date"], errors="coerce").dt.normalize()
+        if days.isna().any() or not days.is_monotonic_increasing or days.duplicated().any():
+            return None, None
+
+    def series(field, *, positive=False):
+        if field not in df or any(isinstance(x, (bool, np.bool_)) for x in df[field]):
+            return None
+        values = pd.to_numeric(df[field], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+        if not np.isfinite(values).all() or (values < 0).any() or (positive and (values == 0).any()):
+            return None
+        return values
+
+    with np.errstate(over="ignore", invalid="ignore"):
+        if "Trading_money" in df and df["Trading_money"].notna().any():
+            amounts = series("Trading_money")
+            basis = "REPORTED_TURNOVER"
+        else:
+            close = series("close", positive=True)
+            volume = series("volume" if "volume" in df else "Trading_Volume")
+            if close is None or volume is None:
+                return None, None
+            amounts = close * volume
+            basis = "CLOSE_TIMES_SHARES"
+        if amounts is not None:
+            mean = float(amounts.mean())
+            if np.isfinite(mean):
+                return mean, basis
+    return None, None
+
+
 def filter_by_turnover_value(
     price_data: pd.DataFrame,
     min_avg_turnover: float = MIN_AVG_TURNOVER_20D,
-    window: int = 20,
+    window: int = LIQUIDITY_WINDOW_DAYS,
 ) -> bool:
-    """
-    檢查單檔股票是否通過日均成交金額過濾（價格 * 成交量），避免滑價過大與流動性死水。
-
-    Args:
-        price_data: 價格 DataFrame，需有 close, volume 或 Value 欄位
-        min_avg_turnover: 日均成交金額下限（新台幣）
-        window: 計算窗口（天）
-    """
-    if price_data is None or len(price_data) < window:
-        return False
-
-    df = price_data.tail(window)
-    if "Trading_money" in df.columns:
-        turnover = df["Trading_money"].mean()
-    elif "close" in df.columns and "volume" in df.columns:
-        turnover = (df["close"] * df["volume"]).mean()
-    else:
-        return False
-
-    return bool(turnover >= min_avg_turnover)
+    """Require a complete window at the requested TWD threshold."""
+    amount, _ = average_turnover(price_data, window)
+    return bool(amount is not None and amount >= min_avg_turnover)
 
 
 def detect_market_regime(

@@ -2,6 +2,15 @@
 
 All notable changes to Nexus QuantOS are documented here.
 
+## Unreleased
+
+- Added an isolated historical workspace. Start it with `quantos demo`. Prepared snapshots now live under `data/quantos-demo/`. The cleanup command leaves earlier, unowned workspace files in place.
+- Recorded the actual decision for each candidate and daily cash, positions and equity. The dashboard now compares closing NAV with TAIEX on common dates. Historical results change with the corrected sector mapping, entry timing, order priority and fee rounding.
+- Linked the scanner, charts, downloadable records and a separate paper account in English and Traditional Chinese. The paper broker checks limits against the snapshot, including daily price bands for ordinary shares.
+- Fixed portfolio alignment, sector limits and cash accounting. The HRP command reports the source and refuses an incomplete symbol list.
+- Added the [interactive case](docs/site/index.html), a reproducibility check and a [separate stress test](docs/BENCHMARK_REPORT.md) shared by the CLI tour and report.
+
+
 ## [2.2.0] — Swiss Quant Ledger × Graphite Instrument Design System, Zero-CDN Typography & Deterministic Snapshot Parity
 
 ### Bespoke Institutional UI/UX & Zero-CDN Typography (`frontend/app/`, `docs/site/`)

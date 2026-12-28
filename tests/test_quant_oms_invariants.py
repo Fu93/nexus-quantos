@@ -350,15 +350,26 @@ def test_api_bind_security_assert_bind_is_safe():
             os.environ[TOKEN_ENV] = old_tok
 
 
-def test_terminal_chip_service_get_omni_intelligence_profile_with_price(monkeypatch, tmp_path):
+def test_terminal_chip_service_get_omni_intelligence_profile_with_price(monkeypatch, tmp_path, frozen_omni_market):
     """
     Quant Invariant 5: get_omni_intelligence_profile with explicit current_price must not raise UnboundLocalError.
     """
     import core.data_router as dr
+    import core.broker_chip as chips
+    # Exercise the explicit-price branch on a cold price cache with every
+    # external connection forbidden, including the former Yahoo fallback.
     monkeypatch.setattr(dr, "TW_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(chips, "DATA_DIR", tmp_path)
+    monkeypatch.delenv("QUANTOS_OFFLINE", raising=False)
+    monkeypatch.setattr(chips, "FROZEN_DEMO", True)
+    from types import SimpleNamespace
+    monkeypatch.setattr(chips, "threading", SimpleNamespace(
+        Thread=lambda *a, **kw: pytest.fail("Unexpected institutional background sync"),
+    ))
     from api.services.terminal_chip_service import TerminalChipService
     res = TerminalChipService.get_omni_intelligence_profile("2330", current_price=1000.0)
-    assert res is not None
+    assert res["status"] in ("DATA_UNAVAILABLE", "SUCCESS")
+    assert res["symbol"] == "2330" and "dimension_scores" in res
 
 
 def test_missing_trade_cache_resolves_via_datarouter(monkeypatch, tmp_path):
@@ -473,24 +484,33 @@ def test_convertible_bond_missing_price_does_not_trigger_discount_arbitrage():
     assert res["category"] == "NO_MARKET_PRICE"
 
 
-@pytest.mark.live_data
-def test_margin_chip_calc_short_squeeze_pure_python():
-    """
-    Quant Invariant 5 & AGENTS.md: margin_chip_engine must run purely in Python
-    without bytecode .pyc dependencies and compute real SSI.
-    """
+def test_margin_chip_calc_short_squeeze_pure_python(tmp_path):
+    """A real SQL read with known share units and a complete dated price window."""
+    from datetime import date
+    from core.db_helper import db_session
     from core.margin_chip_engine import calc_short_squeeze_model
-    res = calc_short_squeeze_model(
-        symbol="2330",
-        current_price=1000.0,
-        dates=["2026-10-15"],
-        closes=[980.0, 990.0, 1000.0] * 7,
-        volumes=[20_000_000.0] * 21
-    )
-    if res is not None:
-        assert "ssi" in res
-        assert "days_to_cover" in res
-        assert 0 <= res["ssi"] <= 100
+    from core.margin_history import _init
+    from core.trading_calendar import previous_trading_day
+
+    path = tmp_path / "isolated.db"
+    with db_session(path) as db:
+        _init(db)
+        db.execute("""INSERT INTO margin_daily
+            (date, stock_id, margin_balance, short_balance, market, updated_at)
+            VALUES ('2026-12-22','2330',1000,200,'TWSE','same')""")
+        db.execute("""INSERT INTO sbl_daily VALUES (
+            '2026-12-22','2330','甲','TWSE',300000,0,0,0,300000,24000,200000,'same')""")
+    sessions = [date(2026, 12, 22)]
+    for _ in range(19):
+        sessions.append(previous_trading_day(sessions[-1]))
+    dates = [day.isoformat() for day in reversed(sessions)]
+    closes = list(range(81, 101))
+    res = calc_short_squeeze_model("2330", 100, dates, closes, [100_000] * 20, path)
+    assert res["adv_lots"] == 100 and res["total_short_lots"] == 500
+    assert res["days_to_cover"] == 5
+    assert res["ssi"] == 56  # 40% * 40 + 40% * 50 + 20% * 100
+    no_volume = calc_short_squeeze_model("2330", 100, dates, closes, None, path)
+    assert no_volume["days_to_cover"] is no_volume["ssi"] is None
 
 
 def test_intraday_watchdog_live_no_orderbook_not_synthesized():
@@ -520,6 +540,7 @@ def test_intraday_watchdog_live_no_orderbook_not_synthesized():
     assert "state" in res
 
 
+@pytest.mark.live_data
 def test_terminal_mops_news_real_openapi_connection():
     """
     Quant Invariant 5: MOPS news endpoint must query real TWSE & TPEx OpenAPI,
@@ -531,6 +552,7 @@ def test_terminal_mops_news_real_openapi_connection():
     data = json.loads(resp.body.decode("utf-8"))
     assert data["source"] == "TWSE_TPEX_MOPS_OPENAPI"
     assert data["status"] in ("success", "empty")
+    assert set(data["fetched_at"]) == {"TWSE", "TPEx"}
     if data["items"]:
         item = data["items"][0]
         assert "code" in item
@@ -539,47 +561,59 @@ def test_terminal_mops_news_real_openapi_connection():
         assert item["market"] in ("TWSE", "TPEx")
 
 
-def test_revenue_engine_queries_institutional_db():
-    """
-    Quant Invariant 5: RevenueEngine must resolve monthly revenue from institutional.db,
-    preventing pipeline failure when external scrapers are blocked.
-    """
+def test_revenue_engine_queries_institutional_db(tmp_path, monkeypatch):
+    """The local path must work without a personal cache or a network fallback."""
+    import urllib.request
+
+    from core.db_helper import db_session
     from core.revenue_engine import RevenueEngine
-    eng = RevenueEngine()
-    series = eng.fetch_revenue_series("2330")
-    assert isinstance(series, list)
-    if series:
-        latest = series[-1]
-        assert "ym" in latest
-        assert "revenue" in latest
-        assert float(latest["revenue"]) > 0
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **kw: pytest.fail("Unexpected external read"))
+    with db_session(tmp_path / "institutional.db") as db:
+        db.execute("CREATE TABLE monthly_revenue (code, year_month, revenue, mom_pct, yoy_pct)")
+        db.execute("INSERT INTO monthly_revenue VALUES('2330','2024-01',246.8,0,NULL)")
+    series = RevenueEngine(data_dir=str(tmp_path)).fetch_revenue_series("2330")
+    assert len(series) == 1
+    assert series[0]["ym"] == "2024-01" and series[0]["revenue"] == 246.8
 
 
-def test_pit_engine_price_fallback_institutional_db():
-    """
-    Quant Invariant 5: PITFinancialService._load_prices_until must fall back to institutional.db daily_quotes
-    rather than synthesizing fake prices or failing prematurely.
-    """
-    from core.pit_engine import PITFinancialService
-    prices = PITFinancialService._load_prices_until("2330", as_of_date="2026-10-15", lookback=60)
-    assert isinstance(prices, list)
-    if prices:
-        assert all(p > 0 for p in prices)
+def test_pit_engine_price_fallback_institutional_db(tmp_path, monkeypatch):
+    """A historical window uses only local closes on or before the cutoff."""
+    from core import pit_engine
+    from core.data_provider import DataProvider
+    from core.db_helper import db_session
+
+    database = tmp_path / "institutional.db"
+    monkeypatch.setattr(pit_engine, "DB_PATH", str(database))
+    monkeypatch.setattr(pit_engine, "BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(DataProvider, "get_cached_close_series", lambda *a, **kw: None)
+    monkeypatch.setattr(DataProvider, "get_kline", lambda *a, **kw: pytest.fail("Unexpected live refresh"))
+    with db_session(database) as db:
+        db.execute("CREATE TABLE daily_quotes(code, date, close)")
+        db.executemany("INSERT INTO daily_quotes VALUES ('2330', ?, ?)",
+                       [(f"2026-09-{i:02d}", 100 + i) for i in range(1, 30)])
+    load = pit_engine.PITFinancialService._load_prices_until
+    assert load("2330", as_of_date="2026-09-19") == []
+    assert load("2330.TW", as_of_date="2026-09-24", lookback=20) == list(range(105, 125))
 
 
-def test_terminal_arbitrage_service_dynamic_wiring():
-    """
-    Quant Invariant 5: TerminalArbitrageService.compute_arbitrage_bands must dynamically
-    resolve futures price and basket spot rather than hardcoding static 23000/23050 values.
-    """
+def test_terminal_arbitrage_service_dynamic_wiring(monkeypatch):
+    """An index or scaled ETF alone cannot identify a futures basis."""
     from api.services.terminal_arbitrage_service import TerminalArbitrageService
-    res = TerminalArbitrageService.compute_arbitrage_bands()
-    assert res["status"] == "success"
+    from core.data_provider import DataProvider
+    from core.derivatives_engine import DerivativesEngine
+
+    monkeypatch.setattr(DerivativesEngine, "get_latest_index_price",
+                        lambda *a, **kw: pytest.fail("Substituted index for futures"))
+    monkeypatch.setattr(DataProvider, "get_cached_close_series",
+                        lambda *a, **kw: (["2026-06-17"], [210.00]))
+    assert TerminalArbitrageService.compute_arbitrage_bands()["status"] == "DATA_UNAVAILABLE"
+    monitor = TerminalArbitrageService.monitor_etf_arbitrage()
+    assert monitor["txf_reference_price"] is None and not monitor["etf_monitors"]
+    assert monitor["etf_quotes"][0]["etf_market_price"] == 210.0
+    res = TerminalArbitrageService.compute_arbitrage_bands(21025, 21129)
+    assert res["status"] == "success" and res["scenario_only"]
     arb = res["arbitrage"]
-    assert arb["futures_price"] > 1000.0
-    assert arb["basket_spot"] > 1000.0
+    assert arb["futures_price"] == 21129
+    assert arb["basket_spot"] == 21025
     assert arb["upper_arbitrage_bound"] > arb["lower_arbitrage_bound"]
-
-
-
-

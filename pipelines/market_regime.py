@@ -29,47 +29,45 @@ def _ma(vals,p):
     if len(vals)<p: return None
     return sum(vals[-p:])/p
 
-def market_regime():
-    """回傳 dict: {regime, day_trend, week_trend, ma20, ma20_prev, index_close}"""
+def market_regime(as_of_date=None, *, bars=None):
+    """Use only observed closes through the requested session, including its week to date."""
+    import math
+    from datetime import date
+
     try:
-        d,o,h,l,c,v=ta.fetch_ohlcv('^TWII')
-        c=ta.clean(c)
-        ma20=_ma(c,20); ma20_prev=_ma(c[:-1],20)
-        if ma20 is None: return {"regime":"unknown"}
-        # 日線
-        above20 = c[-1]>=ma20
-        ma20_up = ma20_prev is not None and ma20>ma20_prev
-        if above20 and ma20_up: day="多頭"
-        elif not above20 and not ma20_up: day="空頭"
-        else: day="盤整"
-        # 週線 (以日期分組成週K) — 依 ISO 週分組, 避免假日導致5根分組錯位
-        week_c = []
-        if d and len(d) == len(c):
-            from datetime import datetime as _dt
-            _groups = {}
-            for i, date_str in enumerate(d):
-                try:
-                    _d = _dt.strptime(str(date_str)[:10], "%Y-%m-%d")
-                    _wk = _d.isocalendar()[:2]  # (year, week)
-                except Exception:
-                    _wk = (0, i // 5)  # 日期解析失敗時回退
-                _groups.setdefault(_wk, []).append(c[i])
-            week_c = [bars[-1] for bars in _groups.values()]  # 每週最後一根收盤
-        else:
-            # 無日期時回退為 5 根分組 (legacy)
-            i = 0
-            while i < len(c):
-                week_c.append(c[min(i+4, len(c)-1)]); i += 5
-        wma20=_ma(week_c,20)
-        week="多頭" if (wma20 and week_c[-1]>=wma20) else ("空頭" if (wma20 and week_c[-1]<wma20) else "盤整")
-        # 綜合
-        if day=="空頭" and week=="空頭": regime="空頭"
-        elif day=="多頭" and week!="空頭": regime="多頭"
-        else: regime="盤整"
-        return {"regime":regime,"day_trend":day,"week_trend":week,
-                "ma20":round(ma20,0),"index_close":round(c[-1],0)}
-    except Exception as e:
-        return {"regime":"unknown","error":str(e)}
+        dates, _, _, _, closes, _ = bars if bars is not None else ta.fetch_ohlcv("^TWII")
+        cutoff = date.fromisoformat(str(as_of_date)) if as_of_date is not None else None
+        if len(dates) != len(closes):
+            raise ValueError("TWII 日期與收盤序列長度不符")
+        weeks = {}
+        prices = []
+        previous = None
+        for raw_day, price in zip(dates, closes):
+            day = date.fromisoformat(str(raw_day))
+            if cutoff is not None and day > cutoff:
+                continue
+            if previous is not None and day <= previous:
+                raise ValueError("TWII 日期重複或未排序")
+            if type(price) not in (int, float) or not math.isfinite(price) or price <= 0:
+                raise ValueError("TWII 收盤價缺失或無效")
+            previous = day
+            prices.append(price)
+            weeks[day.isocalendar()[:2]] = price
+        if cutoff is not None and previous != cutoff:
+            raise ValueError("缺少評估日的 TWII 收盤價")
+        if len(prices) < 21 or len(weeks) < 20:
+            raise ValueError("TWII 未滿 21 個日收盤與 20 個週收盤")
+        ma20, prior = _ma(prices, 20), _ma(prices[:-1], 20)
+        above, rising = prices[-1] >= ma20, ma20 > prior
+        day_trend = "多頭" if above and rising else ("空頭" if not above and not rising else "盤整")
+        week_trend = "多頭" if prices[-1] >= _ma(list(weeks.values()), 20) else "空頭"
+        regime = day_trend if day_trend == week_trend else "盤整"
+        return {"regime": regime, "day_trend": day_trend, "week_trend": week_trend,
+                "as_of_date": previous.isoformat(), "ma20": round(ma20, 0),
+                "ma20_prev": round(prior, 0), "index_close": round(prices[-1], 0)}
+    except Exception as exc:
+        return {"regime": "unknown", "error": str(exc)}
+
 
 def label(code_rs):
     """順/逆勢標籤: 傳入個股RS(近5日相對大盤), 回傳字串"""

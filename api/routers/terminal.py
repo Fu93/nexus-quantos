@@ -12,14 +12,16 @@ import time
 import logging
 import math
 import numpy as np
+from datetime import date
 from pathlib import Path
-from typing import Optional, List, Dict, Any, Tuple
-from dataclasses import asdict
-from datetime import datetime
+from typing import Annotated, Optional, List, Dict, Any, Tuple, Literal
+from core.option_chain import RATE as OPTION_RATE, OptionDataError
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from core.trading_constants import DEFAULT_BROKER_DISCOUNT, sell_tax_rate
 
 from api.dependencies import get_terminal_broker
 from api.middleware.security import sanitize_error_detail
@@ -41,10 +43,11 @@ from api.services.terminal_symbol_guard import (
     require_terminal_symbol_from_path,
     require_tradable_symbol,
 )
-from core.model_cache import ModelCacheRegistry, generate_cache_key
 from core.db_helper import db_session, get_db_connection
 # 2026-10-12 SSOT: 無風險利率一律取 core.macro_params (可由 MACRO_RF 覆寫), 不硬編 0.015。
 from core.macro_params import RISK_FREE_RATE
+from core.paths import FROZEN_DEMO
+from core.portfolio_history import InsufficientCoverage
 
 logger = logging.getLogger("twquant.api")
 # 2026-10-20 (fail-closed class): 任一帶 {code}/{symbol} 的終端路由先過身分閘門。
@@ -64,22 +67,40 @@ class TerminalOptimizeRequest(BaseModel):
     # 2026-10-21 (P0): 缺少 symbols 必須是拒絕 (404 SYMBOL_NOT_SUPPLIED)，
     #   不是 Pydantic 422，也不能代填任何觀察清單。
     symbols: Optional[List[str]] = None
-    max_sector_weight: float = 0.35
-    max_single_weight: float = 0.60
+    max_sector_weight: float = Field(0.35, gt=0, le=1)
+    max_single_weight: float = Field(0.60, gt=0, le=1)
     objective: str = "max_sharpe"
     linkage_method: str = "single"
     risk_free_rate: float = RISK_FREE_RATE
 
 
 class TerminalOrderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     code: str
     action: str
-    price: float
-    lots: int = 1
-    shares: Optional[int] = None
-    order_type: str = "LMT"
-    algo_type: Optional[str] = "DIRECT"
-    prev_close: Optional[float] = None
+    price: float = Field(gt=0, strict=True)
+    lots: int = Field(1, ge=0, strict=True)
+    shares: Optional[int] = Field(None, gt=0, strict=True)
+    order_type: Literal["LMT", "MKT"] = "LMT"
+    algo_type: Optional[Literal["DIRECT", "TWAP", "VWAP", "ICEBERG"]] = "DIRECT"
+    time_in_force: Literal["ROD"] = "ROD"
+    prev_close: Optional[float] = Field(None, gt=0, strict=True)
+    quote_date: Optional[str] = None
+    observed_close: Optional[float] = Field(None, gt=0, strict=True)
+    request_id: Optional[str] = Field(None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{7,95}$")
+    paper_session: Optional[str] = Field(None, pattern=r"^[a-f0-9]{32}$")
+
+    @model_validator(mode="after")
+    def validate_ticket(self):
+        if self.shares is None and not self.lots:
+            raise ValueError("A positive number of shares or lots is required")
+        if self.shares is not None and "lots" in self.model_fields_set and self.lots:
+            raise ValueError("Specify shares or lots, not both")
+        if self.action.upper() not in ("BUY", "SELL", "SHORT_SELL", "BUY_TO_COVER"):
+            raise ValueError("Unsupported paper order side")
+        if self.algo_type not in (None, "DIRECT") and self.order_type != "LMT":
+            raise ValueError("Staged paper algorithms require a limit price")
+        return self
 
 
 class TerminalCancelOrderRequest(BaseModel):
@@ -140,11 +161,12 @@ class OUCalibrateRequest(BaseModel):
 class ETFArbitrageRequest(BaseModel):
     # 2026-10-18: 現貨籃子與期貨價是市場資料，必須由呼叫端提供；
     #   不再以 23000/23050 代打。其餘到期/追蹤誤差/股息為情境假設， response 會標示來源。
-    basket_spot: float = Field(gt=0)
-    futures_price: float = Field(gt=0)
-    days_to_expiry: int = 15
-    tracking_error_bps: float = 12.0
-    expected_dividend_points: float = 0.0
+    model_config = ConfigDict(allow_inf_nan=False)
+    basket_spot: float = Field(gt=0, strict=True)
+    futures_price: float = Field(gt=0, strict=True)
+    days_to_expiry: int = Field(default=15, gt=0, strict=True)
+    tracking_error_bps: float = Field(default=12.0, ge=0, strict=True)
+    expected_dividend_points: float = Field(default=0.0, ge=0, strict=True)
     etf_code: Optional[str] = None
     holding_shares: Optional[float] = None
 
@@ -176,27 +198,27 @@ class AlmgrenChrissExecutionRequest(BaseModel):
     duration_minutes: float = 240.0
     num_slices: int = 12
     risk_aversion: float = 1e-7
-    broker_discount: float = 0.30
+    broker_discount: float = DEFAULT_BROKER_DISCOUNT
     price_override: Optional[float] = None
     adv_override: Optional[float] = None
     vol_override: Optional[float] = None
     time_horizon_mins: Optional[float] = None
     num_intervals: Optional[int] = None
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
 
 class MBOOrderEventRequest(BaseModel):
     # 同上：逐筆委託事件不得 quietly 掛到 2330 的訂單簿；嚴格驗證有限數值與邊界防止 DoS。
     symbol: Optional[str] = None
     action: int = Field(1, ge=1, le=4)  # 1=ADD, 2=MODIFY, 3=CANCEL, 4=EXECUTE
-    order_id: int = Field(..., ge=1)
+    order_id: int = Field(..., ge=1, lt=2**63)
     side: int = Field(1)  # 1=BUY, -1=SELL
     price: float = Field(..., ge=0.0, le=1e9, allow_inf_nan=False)
     volume: int = Field(..., ge=0, le=1_000_000_000)
     order_type: int = Field(1, ge=1, le=2)  # 1=LIMIT, 2=MARKET
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", strict=True)
 
 
 
@@ -273,7 +295,7 @@ def get_terminal_chip_details_route(code: str):
 
 @router.get("/api/terminal/tdcc_history/{code}")
 def get_terminal_tdcc_history_route(code: str, weeks: int = 26):
-    """[T-Terminal <TDCC>] 提供台股每週 TDCC 股權分散、千張大戶控盤比與散戶洗碼歷史時間序列"""
+    """[T-Terminal <TDCC>] 每週集保持股級距、人數及可供比較的週變動"""
     try:
         payload = TerminalChipService.get_tdcc_history(code, weeks=weeks)
         return JSONResponse(content=payload)
@@ -284,7 +306,7 @@ def get_terminal_tdcc_history_route(code: str, weeks: int = 26):
 
 @router.get("/api/terminal/margin_profile/{code}")
 def get_terminal_margin_profile_route(code: str):
-    """[T-Terminal <MARGIN>] 提供台股信用交易融資清算階梯、斷頭維持率真空區與軋空潛力評估
+    """[T-Terminal <MARGIN>] 提供台股信用交易餘額與歷史均價融資情境
 
     Fail-closed: 標的已識別但查無可驗證行情 (例如 00631L 不在三級資料路由內)
     時回 200 DATA_UNAVAILABLE，而不是 500。500 會讓前端面板保留上一檔的
@@ -302,22 +324,20 @@ def get_terminal_margin_profile_route(code: str):
             "reason": "MARGIN_DATA_UNAVAILABLE",
             "code": token,
             "context": f"margin_profile/{token}",
-            "detail": f"查無 {token} 的可驗證行情，無法建立融資斷頭階梯；不以舊值或 0 代打。",
+            "detail": f"查無 {token} 的可驗證行情，無法建立融資情境。",
         })
 
 
 @router.get("/api/terminal/cost_resonance/{code}")
-def get_terminal_cost_resonance_route(code: str):
-    """[T-Terminal <COST>] 提供全市場換手衰減 VWAP、獲利/套牢盤勝率矩陣、投信作帳雷達與鈦金共振帶"""
+def get_terminal_cost_resonance_route(code: str, window: Literal["20", "60", "120"] = "120"):
+    """[T-Terminal <COST>] 提供換手率衰減均價、估計成交量分布和相近參考價"""
     try:
         clean_code = str(code).replace('.TWO', '').replace('.TW', '').strip()
-        from core.data_router import DataRouter
         from core.institutional_cost_engine import analyze_institutional_cost_profile
 
-        dates, _, highs, lows, closes, volumes = DataRouter().get_ohlcv(clean_code)
-        curr_price = closes[-1] if closes else 0.0
-
-        res = analyze_institutional_cost_profile(clean_code, dates, highs, lows, closes, volumes)
+        dates, _, highs, lows, closes, volumes = TerminalChipService.history(clean_code)
+        res = analyze_institutional_cost_profile(clean_code, dates, highs, lows, closes, volumes,
+                                                 lookback_bars=int(window))
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/cost_resonance] 查詢失敗 {code}: {e}", exc_info=True)
@@ -326,7 +346,7 @@ def get_terminal_cost_resonance_route(code: str):
 
 @router.get("/api/terminal/whales_penetration/{code}")
 def get_terminal_whales_penetration_route(code: str):
-    """[T-Terminal <WHALES>] 一站式全景主力穿透總裁雷達：整合分點、集保、斷頭階梯、共振成本與意圖綜判"""
+    """[T-Terminal <WHALES>] 彙整分點排行、集保、資券、成本模型與資料日期"""
     try:
         payload = TerminalChipService.get_whales_penetration(code)
         return JSONResponse(content=payload)
@@ -339,14 +359,24 @@ def get_terminal_whales_penetration_route(code: str):
 def get_terminal_mandatory_recall_route(
     code: str,
     agm_date: Optional[str] = None,
-    ex_dividend_date: Optional[str] = None
+    ex_dividend_date: Annotated[Optional[str], Query(deprecated=True)] = None,
+    as_of_date: Optional[str] = None,
+    book_closure_start: Optional[str] = None,
 ):
-    """[T-Terminal <CHIP>] 股東會與除權息融券強制回補日曆推導與逼空脆弱性雷達"""
+    """停券預告。另可輸入常會開會日或除權息停止過戶起日試算，不接受除息交易日。"""
     try:
         payload = TerminalChipService.get_mandatory_short_recall_profile(
-            code=code, agm_date=agm_date, ex_dividend_date=ex_dividend_date
+            code=code, agm_date=agm_date, ex_dividend_date=ex_dividend_date,
+            as_of_date=as_of_date, book_closure_start=book_closure_start,
         )
         return JSONResponse(content=payload)
+    except ValueError as exc:
+        allowed = {
+            "INVALID_DATE", "CALENDAR_UNAVAILABLE", "SETTLEMENT_CALENDAR_UNAVAILABLE",
+            "USE_BOOK_CLOSURE_START", "AGM_REQUIRES_ORDINARY_STOCK", "FUTURE_OBSERVATION",
+            "SECURITY_MARKET_UNAVAILABLE", "RECALL_OUTSIDE_SESSION",
+        }
+        raise HTTPException(status_code=422, detail=str(exc) if str(exc) in allowed else "INVALID_RECALL_INPUT") from exc
     except Exception as e:
         logger.error(f"[api/terminal/chip/mandatory_recall] 查詢失敗 {code}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
@@ -354,7 +384,7 @@ def get_terminal_mandatory_recall_route(
 
 @router.get("/api/terminal/broker_track_record/{code}")
 def get_terminal_broker_track_record_route(code: str):
-    """[T-Terminal <WHALES>] 查詢特定個股核心券商分點之歷史波段勝率與常勝/反指標評級"""
+    """[T-Terminal <WHALES>] 上榜分點淨額方向與後五根日線收盤價變化的歷史對照"""
     try:
         from core.broker_win_rate_engine import broker_win_rate_engine
         clean_code = str(code).replace('.TWO', '').replace('.TW', '').strip()
@@ -380,12 +410,13 @@ def get_terminal_geo_anomalies_route(code: str):
 
 @router.get("/api/terminal/cb_synergy/{code}")
 def get_terminal_cb_synergy_route(code: str):
-    """[T-Terminal <CB>] 可轉債現貨聯動、平價轉換率與 130% 強贖套利雷達"""
+    """同日可轉債與現股價格，並列轉換價值和溢價率。"""
     try:
-        clean_code = str(code).replace('.TWO', '').replace('.TW', '').strip()
         from core.cb_arbitrage_engine import cb_arbitrage_engine
-        res = cb_arbitrage_engine.get_cb_analysis_for_stock(clean_code)
+        res = cb_arbitrage_engine.get_cb_analysis_for_stock(code)
         return JSONResponse(content=res)
+    except ValueError as exc:
+        raise HTTPException(422, "Invalid stock symbol") from exc
     except Exception as e:
         logger.error(f"[api/terminal/cb_synergy] 查詢失敗 {code}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
@@ -393,7 +424,7 @@ def get_terminal_cb_synergy_route(code: str):
 
 @router.get("/api/terminal/whale_syndicate/{code}")
 def get_terminal_whale_syndicate_route(code: str):
-    """[T-Terminal <SYNDICATE>] 主力合謀集團分群、假外資穿透與操盤生命週期引擎"""
+    """[T-Terminal <SYNDICATE>] 上榜分點買賣超與共同交易日相關係數"""
     try:
         clean_code = str(code).replace('.TWO', '').replace('.TW', '').strip()
         from core.whale_syndicate_engine import whale_syndicate_engine
@@ -407,9 +438,14 @@ def get_terminal_whale_syndicate_route(code: str):
 @router.get("/api/terminal/whales_screener")
 def get_terminal_whales_screener_route(
     radar: str = "all",
-    limit: int = 25
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
 ):
-    """[T-Terminal <SCREEN>] 全市場主力異動與大戶穿透批次掃描雷達 (大戶吃貨、隔日沖排雷、斷頭撿屍、軋空引爆、地緣買盤、可轉債套利、集團鎖碼)"""
+    """[SCREEN] Dated public disclosures, measurements and sample sizes by category."""
+    from core.whales_screener import radar_name
+    try:
+        radar = radar_name(radar)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:
         payload = TerminalChipService.get_whales_screener(radar=radar, limit=limit)
         return JSONResponse(content=payload)
@@ -419,7 +455,7 @@ def get_terminal_whales_screener_route(
 
 
 @router.get("/api/terminal/revenue_radar/{code}")
-def get_terminal_revenue_radar_route(code: str):
+def get_terminal_revenue_radar_route(code: str, include_reports: bool = False):
     """[T-Terminal <REV>] 提供台股高頻月營收動能雷達、YoY/MoM 季節性 Z-Score、PEAD 漂移判定
 
     Fail-closed: 無法識別的代號由 router 層閘門擋下 (404 SYMBOL_NOT_IDENTIFIED)，
@@ -427,6 +463,20 @@ def get_terminal_revenue_radar_route(code: str):
     """
     try:
         payload = TerminalFinancialService.get_revenue_radar(code)
+        if include_reports and payload.get("reason") == "NO_REVENUE_HISTORY":
+            from core.securities_master import SecuritiesMaster
+            from core.taiwan_board import frozen
+            from core.taiwan_statements import issuer
+
+            security = SecuritiesMaster.get().lookup(code)
+            if (not frozen() and security and security.code == code and security.kind == "STOCK"
+                    and security.board in (".TW", ".TWO")):
+                report = issuer(code, "TSE" if security.board == ".TW" else "OTC", security.name)
+                if report["reports"] or report["monthly"]:
+                    return JSONResponse(content={
+                        "status": "success", "code": code, "report": report,
+                        "score_available": False, "score": None, "basis": "MOPS_REPORTS",
+                    })
         return JSONResponse(content=payload)
     except Exception as e:
         logger.error(f"[api/terminal/revenue_radar] 查詢失敗 {code}: {e}", exc_info=True)
@@ -435,7 +485,13 @@ def get_terminal_revenue_radar_route(code: str):
 
 @router.get("/api/terminal/financials_pit/{code}")
 def get_terminal_financials_pit_route(code: str, as_of_date: Optional[str] = None):
-    """[T-Terminal <FA>] 提供嚴格無偏 Point-in-Time 財報、EPS 季度序列與河流圖估值"""
+    """[FA] 依申報期限過濾年初至今累計 EPS 與年化估值情境。"""
+    if as_of_date is not None:
+        try:
+            if date.fromisoformat(as_of_date).isoformat() != as_of_date:
+                raise ValueError
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Expected as_of_date in YYYY-MM-DD format.") from None
     try:
         profile = TerminalFinancialService.get_financials_pit(code, as_of_date=as_of_date)
         return JSONResponse(content=profile)
@@ -446,28 +502,13 @@ def get_terminal_financials_pit_route(code: str, as_of_date: Optional[str] = Non
 
 
 @router.post("/api/terminal/optimize_portfolio")
-def optimize_portfolio_route(req: TerminalOptimizeRequest):
+def optimize_portfolio_route(req: TerminalOptimizeRequest, coverage: bool = False):
     """[T-Terminal <PORT>] SciPy SLSQP 現代投資組合凸優化計算 (支援產業中性化上限約束)"""
     # 閘門置於 try 之外：未知/未提供/指數代號必須是 404 標準 payload，不是 500。
     secs = require_supplied_symbols(
         req.symbols, context="optimize_portfolio", field="symbols", tradable=True
     )
     symbols = [s.code for s in secs]
-    cache = ModelCacheRegistry.get().get_or_create("portfolio_optimization", ttl_seconds=300.0, maxsize=64)
-    cache_key = generate_cache_key(
-        "port_opt",
-        symbols=sorted(symbols),
-        max_sector_weight=req.max_sector_weight,
-        max_single_weight=req.max_single_weight,
-        objective=req.objective,
-        linkage_method=req.linkage_method,
-        risk_free_rate=req.risk_free_rate,
-    )
-    hit, cached_val = cache.get(cache_key)
-    if hit:
-        return JSONResponse(content=cached_val)
-    t0 = time.perf_counter()
-
     try:
         resp_data = TerminalPortfolioService.optimize_portfolio(
             symbols=symbols,
@@ -477,9 +518,14 @@ def optimize_portfolio_route(req: TerminalOptimizeRequest):
             max_single_weight=req.max_single_weight,
             linkage_method=req.linkage_method,
         )
-        cost_ms = (time.perf_counter() - t0) * 1000.0
-        cache.set(cache_key, resp_data, cost_ms=cost_ms)
         return JSONResponse(content=resp_data)
+    except InsufficientCoverage as exc:
+        if not coverage:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return JSONResponse(content={
+            "status": "DATA_UNAVAILABLE", "reason": "INSUFFICIENT_SHARED_CLOSES",
+            "per_symbol": exc.counts, "common_closes": exc.common, "required_closes": exc.needed,
+        })
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except HTTPException:
@@ -489,32 +535,104 @@ def optimize_portfolio_route(req: TerminalOptimizeRequest):
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
+def _historical_quote(code: str) -> tuple[str, float, float]:
+    """Resolve one board, two consecutive settled sessions and executable tick values."""
+    from core.data_provider import DataProvider
+    from core.forming_bar_fix import settled_session
+    from core.tick_mesh import is_valid_tick_price, ordinary_equity_band, tw_tick_flags
+    from core.trading_calendar import is_trading_day, previous_trading_day
+
+    sec = require_supplied_symbol(code, context="terminal/quote", field="code", tradable=True)
+    if sec.board not in (".TW", ".TWO") or code.strip().upper() not in (sec.code, sec.code + sec.board):
+        raise HTTPException(status_code=409, detail="SYMBOL_BOARD_MISMATCH")
+    # Never use the legacy boardless closes or let an order trigger a network refresh.
+    history = DataProvider.get_cached_close_series(sec.code + sec.board, days=2)
+    if not history or len(history[0]) != 2 or len(history[1]) != 2:
+        raise HTTPException(status_code=409, detail="DATA_UNAVAILABLE: 需要兩筆已核對的收盤價")
+    dates, closes = history
+    flags = tw_tick_flags(sec.code)
+    try:
+        day = date.fromisoformat(dates[-1])
+        latest = settled_session()
+        valid = (dates[-1] == day.isoformat() and day <= latest and is_trading_day(day)
+                 and dates[0] == previous_trading_day(day).isoformat()
+                 and all(is_valid_tick_price(p, **flags) for p in closes))
+        if valid and len(sec.code) == 4 and sec.code.isdigit() and not flags["is_etf"]:
+            low, high = ordinary_equity_band(closes[0])
+            valid = low <= closes[1] <= high
+    except (TypeError, ValueError, ArithmeticError, RuntimeError) as exc:
+        raise HTTPException(status_code=409, detail="DATA_UNAVAILABLE: 收盤價或日期無效") from exc
+    if not valid:
+        raise HTTPException(status_code=409, detail="DATA_UNAVAILABLE: 收盤價、交易日或價格範圍無法核對")
+    if not FROZEN_DEMO and day != latest:
+        raise HTTPException(status_code=409, detail="STALE_PAPER_QUOTE: 請先更新最近已結算日行情")
+    return dates[-1], closes[-2], closes[-1]
+
+
+@router.get("/api/terminal/paper-quote/{code}")
+def terminal_paper_quote(code: str):
+    """Return account-specific buying capacity at a confirmed close without creating an order."""
+    from core.tick_mesh import get_tick_size, ordinary_equity_band, tw_tick_flags
+
+    sec = require_supplied_symbol(code, context="terminal/paper-quote", field="code", tradable=True)
+    date, reference, close = _historical_quote(code)
+    flags = tw_tick_flags(sec.code)
+    ordinary = len(sec.code) == 4 and sec.code.isdigit() and not flags["is_etf"]
+    try:
+        caps = get_terminal_broker().snapshot_buy_capacity(sec.code, reference, close)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail="PAPER_QUOTE_UNAVAILABLE") from exc
+    return JSONResponse(content={
+        "code": sec.code, "date": date, "reference": reference, "close": close,
+        "tick_size": get_tick_size(close, **flags), "sell_tax_rate": sell_tax_rate(code=sec.code),
+        "band": ordinary_equity_band(reference) if ordinary else None, **caps,
+    }, headers={"Cache-Control": "no-store"})
+
+
 @router.post("/api/terminal/order")
 def terminal_order_route(req: TerminalOrderRequest):
-    """[T-Terminal <EMS>] 機構級預先風控委託送單 (支援 LMT/MKT 與 TWAP/VWAP/ICEBERG 演算法)
-
-    Fail-closed: 主檔無法識別 (或只是指數別名) 的代號在下單前就被拒絕；
-    這裡顯式再驗一次，確保直接呼叫 router 函式 (非 HTTP) 也不會把未知標的送進 OMS。
-    """
-    sec = require_supplied_symbol(
-        req.code, context="terminal/order", field="code", tradable=True
-    )
+    """Simulate direct fills at a server-observed close. Stage algorithms separately."""
+    sec = require_supplied_symbol(req.code, context="terminal/order", field="code", tradable=True)
     try:
-        client = get_terminal_broker()
         eff_type = req.algo_type if req.algo_type and req.algo_type != "DIRECT" else req.order_type
+        direct = eff_type in ("LMT", "MKT")
+        if FROZEN_DEMO and not direct:
+            raise HTTPException(status_code=422, detail="歷史快照不支援盤中演算法切單")
+        quote_date, reference, close = _historical_quote(req.code)
+        if req.quote_date is not None and req.quote_date != quote_date:
+            raise HTTPException(status_code=409, detail="QUOTE_DATE_MISMATCH: 請重新載入標的報價")
+        if req.observed_close is not None and (
+            req.observed_close != close or (req.prev_close is not None and req.prev_close != reference)
+        ):
+            raise HTTPException(status_code=409, detail="QUOTE_PRICE_MISMATCH: 請重新載入標的報價")
+        # A market order has no caller-selected fill price. The price of a limit
+        # order is only a constraint. The risk gate rechecks the fill and cash.
+        snapshot = {"snapshot_close": close} if direct else {}
+        price = close if eff_type == "MKT" else req.price
+        client = get_terminal_broker()
         res = client.submit_order(
             code=sec.code,
             action=req.action.upper(),
-            price=req.price,
+            price=price,
             lots=req.lots,
             order_type=eff_type,
-            prev_close=req.prev_close,
-            shares=req.shares
+            prev_close=reference,
+            shares=req.shares,
+            request_id=req.request_id,
+            paper_session=req.paper_session,
+            quote_date=quote_date,
+            observed_close=close,
+            **snapshot,
         )
-        return JSONResponse(content=res)
+        return JSONResponse(content={**res, "time_in_force": req.time_in_force, "quote_date": quote_date,
+                                     "reference_price": reference, "observed_close": close,
+                                     "execution_basis": "settled_close" if direct else "staged_limit"},
+                            headers={"Cache-Control": "no-store"})
     except HTTPException:
         raise
     except ValueError as ve:
+        if str(ve) in ("PAPER_REQUEST_CONFLICT", "PAPER_RECEIPT_UNCONFIRMED", "PAPER_SESSION_CHANGED"):
+            raise HTTPException(status_code=409, detail=str(ve)) from ve
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.error(f"[api/terminal/order] 下單執行失敗: {e}", exc_info=True)
@@ -539,7 +657,8 @@ def terminal_orders_route():
     try:
         client = get_terminal_broker()
         orders = client.get_orders()
-        return JSONResponse(content={"status": "SUCCESS", "count": len(orders), "orders": orders})
+        return JSONResponse(content={"status": "SUCCESS", "count": len(orders), "orders": orders},
+                            headers={"Cache-Control": "no-store"})
     except Exception as e:
         logger.error(f"[api/terminal/orders] 查詢委託回報失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
@@ -550,106 +669,36 @@ def terminal_account_route():
     """[T-Terminal <EMS>] 查詢交易帳戶餘額、庫存部位與風控熔斷狀態"""
     try:
         client = get_terminal_broker()
-        return JSONResponse(content=client.get_account_summary())
+        from core.forming_bar_fix import settled_session
+
+        return JSONResponse(content={**client.get_session_summary(), "frozen_demo": FROZEN_DEMO,
+                                     "settled_date": None if FROZEN_DEMO else settled_session().isoformat()},
+                            headers={"Cache-Control": "no-store"})
     except Exception as e:
         logger.error(f"[api/terminal/account] 查詢帳戶失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
-_MOPS_CACHE: Dict[str, Any] = {"items": [], "cached_at": 0.0}
-
-def _fetch_real_mops_news() -> List[Dict[str, Any]]:
-    now = time.time()
-    if _MOPS_CACHE["items"] and (now - _MOPS_CACHE["cached_at"] < 180.0):
-        return _MOPS_CACHE["items"]
-
-    items = []
-    # 1. 串接 TWSE OpenAPI 官方重大訊息端點 (上市公司)
-    try:
-        import urllib.request
-        twse_url = "https://openapi.twse.com.tw/v1/opendata/t187ap04_L"
-        req = urllib.request.Request(twse_url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            if isinstance(data, list):
-                for raw_row in data:
-                    row = {str(k).strip(): str(v).strip() if v is not None else "" for k, v in raw_row.items()}
-                    c = row.get("公司代號") or row.get("Code")
-                    if c:
-                        items.append({
-                            "code": c,
-                            "name": row.get("公司名稱") or row.get("Name") or "",
-                            "title": row.get("主旨") or row.get("Title") or "",
-                            "date": row.get("發言日期") or row.get("出表日期") or row.get("Date") or "",
-                            "time": row.get("發言時間") or row.get("Time") or "",
-                            "content": row.get("說明") or row.get("內容") or row.get("Content") or "",
-                            "market": "TWSE"
-                        })
-    except Exception as e:
-        logger.warning(f"[mops_news] 連線 TWSE MOPS OpenAPI 失敗: {e}")
-
-    # 2. 串接 TPEx OpenAPI 官方重大訊息端點 (上櫃公司)
-    try:
-        import urllib.request
-        tpex_url = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap04_O"
-        req = urllib.request.Request(tpex_url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            if isinstance(data, list):
-                for raw_row in data:
-                    row = {str(k).strip(): str(v).strip() if v is not None else "" for k, v in raw_row.items()}
-                    c = row.get("SecuritiesCompanyCode") or row.get("公司代號") or row.get("Code")
-                    if c:
-                        items.append({
-                            "code": c,
-                            "name": row.get("CompanyName") or row.get("公司名稱") or row.get("Name") or "",
-                            "title": row.get("主旨") or row.get("Subject") or row.get("Title") or "",
-                            "date": row.get("Date") or row.get("發言日期") or row.get("出表日期") or "",
-                            "time": row.get("發言時間") or row.get("Time") or "",
-                            "content": row.get("說明") or row.get("內容") or row.get("Content") or "",
-                            "market": "TPEx"
-                        })
-    except Exception as e:
-        logger.warning(f"[mops_news] 連線 TPEx MOPS OpenAPI 失敗: {e}")
-
-    if items:
-        _MOPS_CACHE["items"] = items
-        _MOPS_CACHE["cached_at"] = now
-    return _MOPS_CACHE["items"]
-
-
 @router.get("/api/terminal/mops_news")
 def get_terminal_mops_news_route(code: Optional[str] = None, limit: int = 25):
-    """[T-Terminal <MOPS>] 台灣公開資訊觀測站重大訊息與董事會公告即時流 (TWSE & TPEx OpenAPI 直連)
+    """Official TWSE and TPEx material announcements, ordered by publication time."""
+    from api.services.terminal_filings import announcements
 
-    已接通官方真實 OpenAPI 資料源 (TWSE t187ap04_L 及 TPEx mopsfin_t187ap04_O)，
-    具備記憶體快取與代碼精確過濾，絕不捏造虛假公告。
-
-    Args:
-        code: 股票代碼 (可帶 .TW/.TWO 後綴)；空值代表全市場。
-        limit: 回傳筆數上限。
-    """
-    clean_code = (code or "").replace(".TW", "").replace(".TWO", "").strip()
-    all_news = _fetch_real_mops_news()
-    if clean_code:
-        filtered = [item for item in all_news if item["code"] == clean_code]
-    else:
-        filtered = all_news
-
-    res_items = filtered[:limit]
-    return JSONResponse(content={
-        "status": "success" if res_items else ("not_found" if clean_code else "empty"),
-        "total": len(res_items),
-        "code": clean_code or "ALL",
-        "as_of": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "source": "TWSE_TPEX_MOPS_OPENAPI",
-        "items": res_items,
-    })
+    if not 1 <= limit <= 500:
+        raise HTTPException(status_code=422, detail="Expected limit from 1 to 500")
+    clean = (code or "").strip().upper().removesuffix(".TWO").removesuffix(".TW")
+    return JSONResponse(content=announcements(clean, limit, frozen=FROZEN_DEMO))
 
 
 @router.get("/api/terminal/orderbook/{code}")
 def get_terminal_orderbook_route(code: str):
     """[T-Terminal <L2 DOM>] 查詢台股即時最佳五檔盤口深度 (5-Bid / 5-Ask) 與逐筆成交快照"""
+    if FROZEN_DEMO:
+        return JSONResponse(content={
+            "code": code, "frozen": True, "available": False, "is_live": False,
+            "source": "UNAVAILABLE", "status": "DATA_UNAVAILABLE", "reason": "NO_SNAPSHOT_DEPTH",
+            "asks": [], "bids": [], "recent_trades": [],
+        })
     try:
         from core.market_streamer import get_order_book
         ob = get_order_book(code)
@@ -667,7 +716,7 @@ def get_terminal_macro_arbitrage_route(
     tsm_adr_usd: Optional[float] = None,
     usdtwd_rate: Optional[float] = None
 ):
-    """[T-Terminal <ARB>] 台指期期現基差 (TXF Basis) 與台積電 ADR (TSM.N) 跨市場統計套利雷達"""
+    """[ARB] Dated closes and separately labelled user scenarios."""
     try:
         from core.macro_arbitrage import MacroArbitrageEngine
         engine = MacroArbitrageEngine()
@@ -678,20 +727,30 @@ def get_terminal_macro_arbitrage_route(
             tsm_adr_usd=tsm_adr_usd,
             usdtwd_rate=usdtwd_rate
         )
-        return JSONResponse(content=data)
+        if FROZEN_DEMO and all(x is None for x in (
+            spot_price, futures_price, tsmc_tw_price, tsm_adr_usd, usdtwd_rate
+        )):
+            from api.services.terminal_reference import tape_closes
+            data["display_closes"] = tape_closes()
+        return JSONResponse(content={**data, "frozen": FROZEN_DEMO})
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="INVALID_OR_INCOMPLETE_MACRO_INPUTS") from exc
     except Exception as e:
         logger.error(f"[api/terminal/macro_arbitrage] 查詢失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/adr_parity_history")
-def get_terminal_adr_history_route(days: int = 60):
+def get_terminal_adr_history_route(days: int = Query(60, ge=1, le=250)):
     """[T-Terminal <ARB>] 台積電 ADR 歷史溢價率與均值回歸通道歷史數據"""
     try:
         from core.macro_arbitrage import MacroArbitrageEngine
         engine = MacroArbitrageEngine()
         history = engine.get_adr_history(days=days)
-        return JSONResponse(content={"status": "success", "history": history})
+        return JSONResponse(content={
+            "status": "success" if history else "DATA_UNAVAILABLE",
+            "history": history, "basis": "SAME_DATE_CLOSES", "window": 60, "min_observations": 10,
+        })
     except Exception as e:
         logger.error(f"[api/terminal/adr_parity_history] 查詢失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
@@ -699,10 +758,10 @@ def get_terminal_adr_history_route(days: int = 60):
 
 @router.get("/api/terminal/portfolio_attribution")
 def get_terminal_portfolio_attribution_route():
-    """[T-Terminal <ATTR>] Brinson-Fachler 投資組合主動風險與績效歸因矩陣"""
+    """Closed demo trades with NAV, or independent local forecast observations."""
     try:
         data = TerminalRiskService.get_portfolio_attribution()
-        return JSONResponse(content=data)
+        return JSONResponse(content=data, headers={"Cache-Control": "no-store"})
     except Exception as e:
         logger.error(f"[api/terminal/portfolio_attribution] 績效歸因計算失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
@@ -710,32 +769,38 @@ def get_terminal_portfolio_attribution_route():
 
 @router.get("/api/terminal/risk_analytics")
 def get_terminal_risk_analytics_route():
-    """[T-Terminal <RISK>] 機構級投資組合風險中樞 (Parametric & Historical VaR 95%/99%, CVaR, 最大回撤)"""
+    """Report the horizon and data basis with each risk statistic."""
     try:
         data = TerminalRiskService.get_risk_analytics()
-        return JSONResponse(content=data)
+        return JSONResponse(content=data, headers={"Cache-Control": "no-store"})
     except Exception as e:
         logger.error(f"[api/terminal/risk_analytics] 風險矩陣計算失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
+def _option_reply(build):
+    """Keep valid partial panels usable without turning missing inputs into a server error."""
+    try:
+        payload = build()
+    except OptionDataError as exc:
+        payload = {"status": "DATA_UNAVAILABLE", "available": False, "reason": str(exc)}
+    return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/api/terminal/derivatives_surface")
 def get_terminal_derivatives_surface_route(
-    spot_price: Optional[float] = None,
-    days_to_expiry: int = 14
+    spot_price: Optional[float] = None, days_to_expiry: Optional[int] = None,
+    expiry: Optional[str] = None, as_of_date: Optional[str] = None,
 ):
-    """[T-Terminal <DERIV> / <MAXPAIN>] 台指選擇權 (TXO) 波動率曲面、最大痛點與未平倉長城"""
-    try:
-        from core.derivatives_engine import DerivativesEngine
-        engine = DerivativesEngine()
-        result = engine.build_options_surface(
-            spot_override=spot_price,
-            days_to_expiry=days_to_expiry
-        )
-        return JSONResponse(content={"status": "success", "data": result.to_dict()})
-    except Exception as e:
-        logger.error(f"[api/terminal/derivatives_surface] 選擇權曲面計算失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
+    """All strikes and observed open interest for one TXO expiry."""
+    from core.derivatives_engine import DerivativesEngine
+
+    return _option_reply(lambda: {
+        "status": "success",
+        "data": DerivativesEngine().build_options_surface(
+            spot_override=spot_price, days_to_expiry=days_to_expiry, expiry=expiry, as_of_date=as_of_date,
+        ).to_dict(),
+    })
 
 
 @router.get("/api/terminal/macro_hedge_plan")
@@ -744,33 +809,20 @@ def get_terminal_macro_hedge_plan_route(
     portfolio_beta: float,
     regime: Optional[str] = None
 ):
-    """[T-Terminal <HEDGE>] 動態 Beta 中性避險方案精算 (TXF / MTX 整數規劃與保證金需求)
+    """Dated, short-only scenario using a user-supplied capital and signed beta."""
+    from core.macro_hedging_engine import HedgeInputUnavailable
 
-    2026-10-17 (A-09 同源): 組合資金與 Beta 為必要輸入；舊碼的 10,000,000 / 1.15
-    會讓不帶參數的請求得到一組與真實帳戶無關的避險口數。
-    """
     try:
-        if not (math.isfinite(portfolio_capital) and portfolio_capital > 0):
-            return JSONResponse(content={
-                "status": "DATA_UNAVAILABLE",
-                "available": False,
-                "missing": ["portfolio_capital"],
-                "message": "portfolio_capital 必須為有限正數；不以 1,000 萬常數代打",
-            })
-        if not (math.isfinite(portfolio_beta) and portfolio_beta > 0):
-            return JSONResponse(content={
-                "status": "DATA_UNAVAILABLE",
-                "available": False,
-                "missing": ["portfolio_beta"],
-                "message": "portfolio_beta 必須為有限正數；不以 1.15 常數代打",
-            })
-
         data = TerminalRiskService.get_macro_hedge_plan(
-            portfolio_capital=portfolio_capital,
-            portfolio_beta=portfolio_beta,
-            regime=regime
+            portfolio_capital=portfolio_capital, portfolio_beta=portfolio_beta, regime=regime
         )
-        return JSONResponse(content=data)
+        return JSONResponse(content=data, headers={"Cache-Control": "no-store"})
+    except HedgeInputUnavailable as exc:
+        return JSONResponse(content={
+            "status": "DATA_UNAVAILABLE", "available": False, "scenario_only": True,
+            "reason": exc.reason, "is_hedging_active": False,
+            "as_of": exc.detail if exc.reason == "MISSING_SAME_DAY_TAIFEX" else None,
+        }, headers={"Cache-Control": "no-store"})
     except Exception as e:
         logger.error(f"[api/terminal/macro_hedge_plan] 避險方案精算失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
@@ -778,7 +830,7 @@ def get_terminal_macro_hedge_plan_route(
 
 @router.get("/api/terminal/market_breadth")
 def get_terminal_market_breadth_route():
-    """[T-Terminal <MAP> / <BREADTH>] 全市場內部寬度 (ADR 騰落比與台積電掩護出貨偵測)"""
+    """上市與上櫃上漲占比。另列同日大型股分歧與決策卡適用的寬度倍率。"""
     try:
         from core.market_breadth_engine import get_latest_market_breadth
         data = get_latest_market_breadth()
@@ -788,22 +840,28 @@ def get_terminal_market_breadth_route():
                 content={
                     "status": "DATA_UNAVAILABLE",
                     "data": {"breadth_regime": "DATA_UNAVAILABLE"},
-                    "narrative": "市場寬度資料庫或資料表尚未建立 (DATA_UNAVAILABLE)。",
+                    "narrative": "缺少同日核對過的上市與上櫃漲跌資料。",
                 },
             )
 
-        adr = float(data.get("adr_pct", 0.0))
-        is_camo = data.get("is_tsmc_camouflage", False)
-        if is_camo:
-            narrative = "警告：偵測到台積電掩護出貨（拉積盤），權值股拉抬掩護中小型股大面走弱，建議收緊多頭暴險。"
-        elif adr >= 65.0:
-            narrative = f"市場內部多頭動能強勁，上漲家數佔比 {adr:.1f}%，漲停 {data.get('limit_up_count', 0)} 家，多頭健康擴散。"
-        elif 0.0 < adr <= 35.0:
-            narrative = f"市場內部寬度偏弱，下跌家數佔比 {(100.0 - adr):.1f}%，跌勢廣泛蔓延，防守警戒。"
-        elif adr == 0.0:
-            narrative = "市場內部寬度數據更新中或無即時報價。"
-        else:
-            narrative = f"市場多空處於動態平衡（騰落比 {adr:.1f}%），權值與中小型股呈現分歧輪動。"
+        adr = data.get("adr_pct")
+        measured = (type(adr) in (float, int) and math.isfinite(adr) and 0 <= adr <= 100
+                    and all(type(data.get(k)) is int and data[k] >= 0 for k in ("total_advance", "total_decline"))
+                    and data["total_advance"] + data["total_decline"] > 0)
+        if not measured or abs(100 * data["total_advance"] / (data["total_advance"] + data["total_decline"]) - adr) > .006:
+            return JSONResponse(content={
+                "status": "DATA_UNAVAILABLE", "data": {"breadth_regime": "DATA_UNAVAILABLE"},
+                "narrative": "上漲與下跌家數不足，或無法核對上漲占比。",
+            })
+        spread = data.get("is_tsmc_camouflage")
+        if data.get("tsmc_change_pct") is None or (not spread and not data.get("mega_cap_available")):
+            spread = None
+        weight = data.get("risk_multiplier")
+        applied = min(1., weight) if type(weight) in (int, float) and 0 <= weight <= 1.1 else None
+        data = {**data, "is_tsmc_camouflage": spread, "large_cap_divergence": spread,
+                "card_breadth_multiplier": applied, "limit_count_scope": "TWSE",
+                "denominator": "ADVANCES_PLUS_DECLINES"}
+        narrative = f"{data.get('date', '')} 上漲占漲跌家數的 {adr:.2f}%，排除平盤。漲跌停家數僅計上市。"
 
         return JSONResponse(content={
             "status": "success",
@@ -816,16 +874,20 @@ def get_terminal_market_breadth_route():
 
 
 @router.get("/api/terminal/sector_heatmap")
-def get_terminal_sector_heatmap_route():
+def get_terminal_sector_heatmap_route(summary: bool = False):
     """[T-Terminal <HEAT> / <ROT>] 台股產業族群即時動能熱圖與資金輪動矩陣"""
     try:
         from core.sector_engine import SectorEngine
         engine = SectorEngine()
         sectors = engine.rank_sectors()
         return JSONResponse(content={
-            "status": "success",
-            "count": len(sectors),
-            "sectors": sectors
+            "status": "success" if sectors else "DATA_UNAVAILABLE",
+            "count": len(sectors), "date": engine.quote_date, "basis": engine.turnover_basis,
+            "covered": sectors[0]["covered_universe_count"] if sectors else 0,
+            "scope": sectors[0]["scope"] if sectors else None,
+            "classified": len(engine.official_sectors) if not engine.sectors else None,
+            "sectors": ([{k: v for k, v in row.items() if k != "stocks"} for row in sectors]
+                        if summary else sectors)
         })
     except Exception as e:
         logger.error(f"[api/terminal/sector_heatmap] 產業熱圖計算失敗: {e}", exc_info=True)
@@ -840,9 +902,21 @@ def get_terminal_stock_chain_route(code: str):
         clean_code = code.replace(".TWO", "").replace(".TW", "").strip()
         engine = SectorEngine()
         profile = engine.get_stock_profile(clean_code)
+        comparison = engine.analyze_sector(clean_code) if profile.get("sector_code") else None
+        industry = None
+        if (comparison and comparison["scope"] == "INDUSTRY"
+                and comparison["id"] == profile["sector_id"]
+                and profile.get("classification_date") and profile["classification_date"] <= comparison["date"]
+                and any(r["code"] == profile["code"] for r in comparison["stocks"])
+                and comparison["ma20_samples"] >= 2):
+            industry = {k: comparison[k] for k in (
+                "date", "sector_code", "ma20_samples", "ma20_above_count", "ma20_breadth_pct",
+                "rs_5d", "rs_5d_samples", "rs_20d", "rs_20d_samples",
+            )}
         return JSONResponse(content={
-            "status": "success",
+            "status": "success" if profile.get("classification_source") else "DATA_UNAVAILABLE",
             "code": clean_code,
+            "industry": industry,
             "profile": profile
         })
     except Exception as e:
@@ -852,10 +926,12 @@ def get_terminal_stock_chain_route(code: str):
 
 @router.get("/api/terminal/convertible_bonds/{code}")
 def get_terminal_convertible_bonds_route(code: str):
-    """[T-Terminal <CB>] 查詢個股可轉換公司債 (CB) 平價 Parity、溢價率與純債底價"""
+    """查詢同日股債報價，另列手動試算可用的最近收盤價。"""
     try:
         res = TerminalCBService.get_convertible_bonds(code)
         return JSONResponse(content=res)
+    except ValueError as exc:
+        raise HTTPException(422, "Invalid stock symbol") from exc
     except Exception as e:
         logger.error(f"[api/terminal/convertible_bonds] 查詢失敗 {code}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
@@ -863,7 +939,7 @@ def get_terminal_convertible_bonds_route(code: str):
 
 @router.get("/api/terminal/convertible_bonds_market")
 def get_terminal_convertible_bonds_market_route():
-    """[T-Terminal <CB> / <ARB>] 全市場可轉換公司債 (CB) 監控看板與折價套利雷達"""
+    """本地可轉債同日配對清單與缺漏筆數。"""
     try:
         dash = TerminalCBService.get_market_dashboard()
         return JSONResponse(content=dash)
@@ -875,10 +951,7 @@ def get_terminal_convertible_bonds_market_route():
 
 @router.get("/api/terminal/analyst_consensus/{code}")
 def get_terminal_analyst_consensus_route(code: str):
-    """[T-Terminal <ANR> / <SURP>] 外資與投信法人共識分析、盈餘意外預期差 (SURP)
-
-    Fail-closed: 法人共識模型以財報共識為輸入，未識別代號由 router 層閘門擋下 (404)。
-    """
+    """以先前公告的月營收估算預期差，另列模型估值情境。未接入分析師研報。"""
     try:
         from core.analyst_consensus_engine import AnalystConsensusEngine
         from core.data_provider import DataProvider
@@ -939,11 +1012,10 @@ def get_terminal_gateway_metrics_route():
     """[T-Terminal <GATEWAY>] 查詢高頻行情串流解耦閘道與無鎖環形緩衝區 (Disruptor RingBuffer) 指標"""
     try:
         from core.streaming_ipc_gateway import StreamingIPCGateway
-        gw = StreamingIPCGateway.get_instance()
-        metrics = gw.get_throughput_metrics()
+        metrics = None if FROZEN_DEMO else StreamingIPCGateway.current_metrics()
         return JSONResponse(content={
-            "status": "success",
-            "metrics": metrics
+            "status": "success" if metrics is not None else "UNAVAILABLE",
+            "metrics": metrics,
         })
     except Exception as e:
         logger.error(f"[api/terminal/gateway/metrics] 查詢失敗: {e}", exc_info=True)
@@ -952,12 +1024,12 @@ def get_terminal_gateway_metrics_route():
 
 @router.get("/api/terminal/factors/microstructure/{code}")
 def get_terminal_microstructure_factors_route(code: str):
-    """[T-Terminal <VPIN> / <OFI>] 查詢 Rama Cont 委託流失衡 (OFI)、Easley VPIN 與 TSRV 波動率"""
+    """Return separate daily statistics and sampled quote observations."""
     try:
         from core.microstructure_factors import get_microstructure_factor_suite
         res = get_microstructure_factor_suite(code)
         if res.get("status") == "error":
-            return JSONResponse(status_code=404, content=res)
+            return JSONResponse(status_code=422 if res.get("message") == "INVALID_SYMBOL" else 404, content=res)
         return JSONResponse(content=res)
     except Exception as e:
         logger.error(f"[api/terminal/factors/microstructure] 計算失敗: {e}", exc_info=True)
@@ -965,13 +1037,15 @@ def get_terminal_microstructure_factors_route(code: str):
 
 
 @router.get("/api/terminal/risk/barra_decomposition")
-def get_terminal_barra_decomposition_route(symbols: Optional[str] = None):
-    """[T-Terminal <BARRA>] 執行 Barra 風格多因子模型分解，計算 Ledoit-Wolf 協方差收縮與組合因子風險"""
+def get_terminal_barra_decomposition_route(
+    symbols: Optional[str] = None, days: int = 60, model: str = "market",
+):
+    """Explain historical variance from a common set of completed sessions."""
     try:
-        res = TerminalRiskService.evaluate_barra_decomposition(symbols=symbols)
-        return JSONResponse(content=res)
+        res = TerminalRiskService.evaluate_barra_decomposition(symbols=symbols, days=days, model=model)
+        return JSONResponse(content=res, headers={"Cache-Control": "no-store"})
     except Exception as e:
-        logger.error(f"[api/terminal/risk/barra_decomposition] 分解失敗: {e}", exc_info=True)
+        logger.error("[api/terminal/risk/barra_decomposition] error=%s", type(e).__name__)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
@@ -995,35 +1069,40 @@ def run_terminal_dsr_test_route(req: DSRRequest):
 
 
 @router.get("/api/terminal/disposal/{code}")
-def get_terminal_disposal_stock_route(code: str, order_size_lots: float = 10.0):
-    """[T-Terminal <DISP>] 查詢台股處置股 5分/20分盤撮合機制、AMII 累積撮合失衡估計與解處置倒數"""
+def get_terminal_disposal_stock_route(code: str, order_size_lots: float = 10.0, as_of_date: Optional[date] = None):
+    """Dated exchange restrictions and the order's share of historical average volume."""
     try:
         from core.disposal_stock_engine import DisposalStockEngine
+        from core.regulatory_guardrail import session_day
+
         engine = DisposalStockEngine()
-        status = engine.get_disposal_status(code)
-        slippage = engine.calculate_amii_and_slippage(code, order_size_lots=order_size_lots)
+        day = session_day(as_of_date)
+        if day > session_day():
+            raise ValueError("Not a completed session")
+        observation = engine.calculate_amii_and_slippage(code, order_size_lots=order_size_lots, as_of_date=day)
         return JSONResponse(content={
-            "status": "success",
-            "disposal_status": status,
-            "slippage_impact": slippage
+            "status": "success", "disposal_status": engine.get_disposal_status(code, day),
+            "slippage_impact": observation,
         })
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid symbol, lots or observation day")
     except Exception as e:
-        logger.error(f"[api/terminal/disposal] 處置股查詢失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
 
 
 @router.get("/api/terminal/disposal_market")
-def get_terminal_disposal_market_route():
-    """[T-Terminal <DISP>] 獲取全市場監控中之處置股清單與撮合管制週期"""
+def get_terminal_disposal_market_route(as_of_date: Optional[date] = None):
+    """Return market coverage separately from the count of reported restrictions."""
     try:
         from core.disposal_stock_engine import DisposalStockEngine
-        engine = DisposalStockEngine()
-        disposals = engine.get_all_active_disposals()
-        return JSONResponse(content={
-            "status": "success",
-            "count": len(disposals),
-            "disposals": disposals
-        })
+        from core.regulatory_guardrail import session_day
+
+        day = session_day(as_of_date)
+        if day > session_day():
+            raise ValueError("Not a completed session")
+        return JSONResponse(content={"status": "success", **DisposalStockEngine().get_market_snapshot(day)})
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid observation day")
     except Exception as e:
         logger.error(f"[api/terminal/disposal_market] 處置股清單失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
@@ -1031,12 +1110,14 @@ def get_terminal_disposal_market_route():
 
 @router.get("/api/terminal/oddlot_arbitrage/{code}")
 def get_terminal_oddlot_arbitrage_route(code: str, lot_price: Optional[float] = None, odd_price: Optional[float] = None):
-    """[T-Terminal <ODD>] 查詢盤中零股 1 秒撮合價差、千分之三證交稅與手續費折讓後之無風險套利空間"""
+    """以整股與零股報價估算含稅費價差。兩邊的成交時點、庫存與可成交數量須另行確認。"""
     try:
         from core.odd_lot_arbitrage import OddLotArbitrageEngine
         engine = OddLotArbitrageEngine()
         res = engine.calculate_arbitrage_spread(code, lot_price=lot_price, odd_price=odd_price)
         return JSONResponse(content={"status": "success", "data": res})
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid board or odd-lot price") from exc
     except Exception as e:
         logger.error(f"[api/terminal/oddlot_arbitrage] 盤中零股套利精算失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
@@ -1044,12 +1125,15 @@ def get_terminal_oddlot_arbitrage_route(code: str, lot_price: Optional[float] = 
 
 @router.get("/api/terminal/oddlot_market_radar")
 def get_terminal_oddlot_market_radar_route():
-    """[T-Terminal <ODD>] 全市場權值股盤中零股 1 秒撮合套利機會雷達"""
+    """追蹤清單的整股與零股報價覆蓋率及價差。未取得雙邊報價時保留缺值。"""
     try:
         from core.odd_lot_arbitrage import OddLotArbitrageEngine
         engine = OddLotArbitrageEngine()
         radar = engine.evaluate_market_odd_lot_radar()
-        return JSONResponse(content={"status": "success", "count": len(radar), "radar": radar})
+        return JSONResponse(content={
+            "status": "success", "count": len(radar),
+            "priced_count": sum(row["available"] for row in radar), "radar": radar,
+        })
     except Exception as e:
         logger.error(f"[api/terminal/oddlot_market_radar] 零股雷達查詢失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
@@ -1061,20 +1145,24 @@ def get_terminal_cb_greeks_route(
     cb_code: Optional[str] = None,
     conversion_price: Optional[float] = None,
     holding_cb_bonds: int = 10,
-    volatility: float = 0.30
+    volatility: float = 0.30,
+    maturity_date: Optional[date] = None,
+    reference_price: Optional[float] = None,
+    quote_date: Optional[date] = None,
+    dividend_yield: float = 0.02,
+    credit_spread: float = 0.015,
 ):
-    """[T-Terminal <CB> / <GREEKS>] 計算可轉債 BSM 選擇權 Greeks 與 Delta 中性避險方案"""
+    """同日報價或自訂轉換價與到期日。利率與波動率以小數輸入。"""
     try:
         res = TerminalCBService.compute_cb_greeks(
-            code=code,
-            cb_code=cb_code,
-            conversion_price=conversion_price,
-            holding_cb_bonds=holding_cb_bonds,
-            volatility=volatility
+            code, cb_code, conversion_price, holding_cb_bonds, volatility,
+            maturity_date, reference_price, quote_date, dividend_yield, credit_spread,
         )
         return JSONResponse(content=res)
     except HTTPException:
         raise
+    except (ValueError, OverflowError) as exc:
+        raise HTTPException(422, "Invalid convertible scenario or issue selection") from exc
     except Exception as e:
         logger.error(f"[api/terminal/cb_greeks] 可轉債 Greeks 計算失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
@@ -1095,75 +1183,40 @@ def get_terminal_shioaji_pool_health_route():
 
 
 @router.get("/api/terminal/options/surface")
-def get_terminal_options_surface_route(expiry: str = "TXO_NEAR", forward: Optional[float] = None, tau: float = 0.05):
-    """[T-Terminal <VOL> / <SVI>] TAIFEX 台指選擇權全履約價 Gatheral SVI 隱含波動率微笑曲面"""
-    cache = ModelCacheRegistry.get().get_or_create("options_surface", ttl_seconds=60.0, maxsize=32)
-    cache_key = generate_cache_key("svi_surface", expiry=expiry, forward=forward or 0.0, tau=tau)
-    hit, cached_val = cache.get(cache_key)
-    if hit:
-        return JSONResponse(content=cached_val)
+def get_terminal_options_surface_route(
+    expiry: str = "TXO_NEAR", forward: Optional[float] = None, tau: Optional[float] = None,
+    as_of_date: Optional[str] = None, num_strikes: int = 31, rate: float = OPTION_RATE,
+):
+    """SVI curve inside the observed strike interval. Maturity must match the selected series."""
+    def build():
+        result = TerminalDerivativesService.get_svi_surface(
+            expiry=expiry, forward=forward, tau=tau, as_of_date=as_of_date, num_strikes=num_strikes, rate=rate,
+        )
+        return {**result["smile_curve"], "trade_date": result["trade_date"], "expiry_date": result["expiry_date"],
+                "days_to_expiry": result["days_to_expiry"], "forward_source": result["forward_source"], "rate": rate}
 
-    try:
-        t0 = time.perf_counter()
-        from core.derivatives_engine import DerivativesEngine
-        from core.svi_volatility_surface import SVIVolatilitySurface
-        deriv = DerivativesEngine()
-        fwd = forward if forward and forward > 1000.0 else deriv.get_latest_index_price()
-        strikes, market_ivs = deriv.get_empirical_options_iv_slice(forward=fwd, tau=tau, num_strikes=15)
-
-        surface = SVIVolatilitySurface()
-        surface.calibrate_slice(expiry, forward=fwd, tau=tau, strikes=strikes, market_ivs=market_ivs)
-        curve = surface.get_smile_curve(expiry, num_points=25)
-        cost_ms = (time.perf_counter() - t0) * 1000.0
-        cache.set(cache_key, curve, cost_ms=cost_ms)
-        return JSONResponse(content=curve)
-    except Exception as e:
-        logger.error(f"[api/terminal/options/surface] SVI 波動率曲面計算失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
+    return _option_reply(build)
 
 
 @router.get("/api/terminal/options/greeks")
 def get_terminal_options_greeks_route(
-    forward: Optional[float] = None,
-    tau: float = 0.05,
-    rate: float = 0.016,
-    num_strikes: int = 11
+    forward: Optional[float] = None, tau: Optional[float] = None, rate: float = OPTION_RATE,
+    num_strikes: int = 31, expiry: str = "TXO_NEAR", as_of_date: Optional[str] = None,
 ):
-    """[T-Terminal <GREEKS> / <RISK>] 歐式 Black-76 一階與二階希臘字母矩陣 (Delta, Gamma, Vega, Theta, Vanna, Volga)"""
-    cache = ModelCacheRegistry.get().get_or_create("options_greeks", ttl_seconds=60.0, maxsize=32)
-    cache_key = generate_cache_key("greeks_chain", forward=forward or 0.0, tau=tau, rate=rate, num_strikes=num_strikes)
-    hit, cached_val = cache.get(cache_key)
-    if hit:
-        return JSONResponse(content=cached_val)
-
-    try:
-        t0 = time.perf_counter()
-        from core.derivatives_engine import DerivativesEngine
-        from core.options_greeks_engine import OptionsGreeksEngine
-        from core.svi_volatility_surface import SVIVolatilitySurface
-
-        deriv = DerivativesEngine()
-        fwd = forward if forward and forward > 1000.0 else deriv.get_latest_index_price()
-        cal_strikes, market_ivs = deriv.get_empirical_options_iv_slice(forward=fwd, tau=tau, num_strikes=num_strikes)
-
-        surface = SVIVolatilitySurface()
-        slice_p = surface.calibrate_slice("TXO", forward=fwd, tau=tau, strikes=cal_strikes, market_ivs=market_ivs)
-
-        ivs = [surface.implied_volatility(k, fwd, tau, slice_p) for k in cal_strikes]
-        greeks = OptionsGreeksEngine.calculate_chain_greeks(fwd, tau, cal_strikes, ivs, rate=rate)
-        out_greeks = {
-            "status": "success",
-            "forward": fwd,
-            "tau_years": tau,
-            "count": len(greeks),
-            "greeks_ladder": [asdict(g) for g in greeks]
+    """Black-76 Greeks at the recorded OTM calibration strikes."""
+    def build():
+        data = TerminalDerivativesService.get_svi_surface(
+            expiry=expiry, forward=forward, tau=tau, as_of_date=as_of_date, num_strikes=num_strikes, rate=rate,
+        )
+        return {
+            "status": "success", "forward": data["forward_price"], "tau_years": data["tau_years"],
+            "trade_date": data["trade_date"], "expiry_date": data["expiry_date"], "expiry": data["contract_month"],
+            "days_to_expiry": data["days_to_expiry"], "forward_source": data["forward_source"], "rate": rate,
+            "count": len(data["greeks_matrix"]), "greeks_ladder": data["greeks_matrix"],
+            "delta_basis": data["delta_basis"],
         }
-        cost_ms = (time.perf_counter() - t0) * 1000.0
-        cache.set(cache_key, out_greeks, cost_ms=cost_ms)
-        return JSONResponse(content=out_greeks)
-    except Exception as e:
-        logger.error(f"[api/terminal/options/greeks] Greeks 矩陣計算失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
+
+    return _option_reply(build)
 
 
 @router.get("/api/terminal/arbitrage/night_tx")
@@ -1171,16 +1224,20 @@ def get_terminal_arbitrage_night_tx_route(
     tsm_adr: Optional[float] = None,
     night_tx: Optional[float] = None,
     fx: Optional[float] = None,
-    nasdaq_pct: float = 0.5,
-    structural_premium_pct: Optional[float] = None
+    nasdaq_pct: Optional[float] = None,
+    structural_premium_pct: Optional[float] = None,
+    reference_tx: Optional[float] = None,
+    tsmc_close_twd: Optional[float] = None,
 ):
-    """[T-Terminal <ARB> / <NIGHT>] TAIFEX 夜盤台指期 vs 台積電 ADR 跨市場無風險套利監控"""
+    """[NIGHT] Model the TX night session with an explicit same-contract reference."""
     try:
         data = TerminalArbitrageService.compute_night_tx_arbitrage(
             tsm_adr=tsm_adr,
             night_tx=night_tx,
             fx=fx,
             nasdaq_pct=nasdaq_pct,
+            reference_tx=reference_tx,
+            tsmc_close_twd=tsmc_close_twd,
             structural_premium_pct=structural_premium_pct
         )
         return JSONResponse(content=data)
@@ -1329,6 +1386,8 @@ def post_terminal_etf_arbitrage_bands_route(req: ETFArbitrageRequest):
             for key in ("days_to_expiry", "tracking_error_bps", "expected_dividend_points")
         }
         return JSONResponse(content=res)
+    except (ValueError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail="INVALID_BASIS_SCENARIO") from exc
     except Exception as e:
         logger.error(f"[api/terminal/statarb/etf_arbitrage_bands] 計算失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
@@ -1374,7 +1433,7 @@ def get_terminal_statarb_scan_route(cluster: Optional[str] = None):
 
 @router.get("/api/terminal/statarb/etf_monitor")
 def get_terminal_statarb_etf_monitor_route():
-    """[T-Terminal <ETFARB>] 即時監控 0050/0056/00878 現貨合成籃子與台指期貨無套利通道"""
+    """[ETFARB] Read dated fund closes. Comparable futures and basket inputs are separate."""
     try:
         out_data = TerminalArbitrageService.monitor_etf_arbitrage()
         return JSONResponse(content=out_data)
@@ -1385,29 +1444,22 @@ def get_terminal_statarb_etf_monitor_route():
 
 @router.get("/api/terminal/derivatives/svi_surface")
 def get_terminal_svi_surface_route(
-    spot_price: Optional[float] = None,
-    days_to_expiry: int = 14,
-    num_strikes: int = 15
+    spot_price: Optional[float] = None, days_to_expiry: Optional[int] = None, num_strikes: int = 31,
+    expiry: Optional[str] = None, as_of_date: Optional[str] = None, rate: float = OPTION_RATE,
 ):
-    """[T-Terminal <DERIV>] Gatheral SVI 波動率曲面校準與高階希臘字母 (Vanna, Volga, Charm, Smile Delta) 矩陣"""
-    try:
-        out_data = TerminalDerivativesService.get_svi_surface(
-            spot_price=spot_price,
-            days_to_expiry=days_to_expiry,
-            num_strikes=num_strikes
-        )
-        return JSONResponse(content=out_data)
-    except Exception as e:
-        logger.error(f"[api/terminal/derivatives/svi_surface] SVI 曲面計算失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
+    """One dated TXO calibration and its Black-76 Greek ladder."""
+    return _option_reply(lambda: TerminalDerivativesService.get_svi_surface(
+        spot_price=spot_price, days_to_expiry=days_to_expiry, num_strikes=num_strikes,
+        expiry=expiry, as_of_date=as_of_date, rate=rate,
+    ))
 
 
 @router.get("/api/terminal/factors/orthogonalization")
 def get_terminal_factor_orthogonalization_route(top_n: int = 25):
-    """[T-Terminal <BARRA>] 台股動態因子正交化 (Gram-Schmidt & Lowdin)、VIF 共線性檢驗與半衰期衰減引擎"""
+    """Market cross section on 21 matching closes, independent of the portfolio."""
     try:
         out_data = TerminalDerivativesService.run_factor_orthogonalization(top_n=top_n)
-        return JSONResponse(content=out_data)
+        return JSONResponse(content=out_data, headers={"Cache-Control": "no-store"})
     except Exception as e:
         logger.error(f"[api/terminal/factors/orthogonalization] 因子正交化失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
@@ -1421,6 +1473,10 @@ def post_terminal_almgren_chriss_route(req: AlmgrenChrissExecutionRequest):
     預設值變成對 2330 的完整排程，等於伺服器替呼叫端選了標的。
     """
     sec = require_supplied_symbol(req.symbol, context="execution/almgren_chriss", field="symbol")
+    for primary, alias in (("duration_minutes", "time_horizon_mins"), ("num_slices", "num_intervals")):
+        if (primary in req.model_fields_set and getattr(req, alias) is not None
+                and getattr(req, alias) != getattr(req, primary)):
+            raise HTTPException(status_code=422, detail="CONFLICTING_EXECUTION_PARAMETERS")
     try:
         duration = req.time_horizon_mins if req.time_horizon_mins is not None else req.duration_minutes
         slices = req.num_intervals if req.num_intervals is not None else req.num_slices
@@ -1438,6 +1494,13 @@ def post_terminal_almgren_chriss_route(req: AlmgrenChrissExecutionRequest):
             vol_override=req.vol_override
         )
         return JSONResponse(content=content)
+    except ValueError as exc:
+        if str(exc).startswith("DATA_UNAVAILABLE:"):
+            return JSONResponse(content={
+                "status": "DATA_UNAVAILABLE", "symbol": sec.code,
+                "reason": "EXECUTION_PROFILE_UNAVAILABLE",
+            })
+        raise HTTPException(status_code=422, detail="INVALID_EXECUTION_SCENARIO") from exc
     except Exception as e:
         logger.error(f"[api/terminal/execution/almgren_chriss] 最優執行軌跡排程失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(logger, "api/terminal", e))
@@ -1445,7 +1508,7 @@ def post_terminal_almgren_chriss_route(req: AlmgrenChrissExecutionRequest):
 
 @router.get("/api/terminal/execution/almgren_chriss")
 def get_terminal_almgren_chriss_route(
-    # 不再預設 2330：未指定標的就拒絕，而不是對著台積電排程。
+    request: Request,
     symbol: Optional[str] = None,
     total_shares: float = 50000.0,
     side: str = "BUY",
@@ -1453,19 +1516,27 @@ def get_terminal_almgren_chriss_route(
     duration_minutes: float = 240.0,
     num_slices: int = 12,
     risk_aversion: float = 1e-7,
-    broker_discount: float = 0.30
+    broker_discount: float = DEFAULT_BROKER_DISCOUNT,
+    price_override: Optional[float] = None,
+    adv_override: Optional[float] = None,
+    vol_override: Optional[float] = None,
+    time_horizon_mins: Optional[float] = None,
+    num_intervals: Optional[int] = None,
 ):
-    """[T-Terminal <EMS>] GET 版本的 Almgren-Chriss 最優執行軌跡排程器 (方便直接查詢)"""
-    req = AlmgrenChrissExecutionRequest(
-        symbol=symbol,
-        total_shares=total_shares,
-        side=side,
-        execution_mode=execution_mode,
-        duration_minutes=duration_minutes,
-        num_slices=num_slices,
-        risk_aversion=risk_aversion,
-        broker_discount=broker_discount
-    )
+    """Read-only estimate. Reject typos or ambiguous directions, including duplicate query keys."""
+    params = request.query_params
+    values = {
+        "symbol": symbol, "total_shares": total_shares, "side": side, "execution_mode": execution_mode,
+        "duration_minutes": duration_minutes, "num_slices": num_slices, "risk_aversion": risk_aversion,
+        "broker_discount": broker_discount, "price_override": price_override, "adv_override": adv_override,
+        "vol_override": vol_override, "time_horizon_mins": time_horizon_mins, "num_intervals": num_intervals,
+    }
+    if any(k not in values or len(params.getlist(k)) != 1 for k in params):
+        raise HTTPException(status_code=422, detail="INVALID_EXECUTION_PARAMETERS")
+    try:
+        req = AlmgrenChrissExecutionRequest(**{key: values[key] for key in params})
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail="INVALID_EXECUTION_PARAMETERS") from exc
     return post_terminal_almgren_chriss_route(req)
 
 
@@ -1524,7 +1595,7 @@ _get_mbo_reconstructor = TerminalLakehouseService.get_mbo_reconstructor
 
 @router.get("/api/terminal/mbo/reconstructed_book/{symbol}")
 def get_mbo_reconstructed_book_route(symbol: str):
-    """[MBO L3->L2] 回傳由 Market-by-Order 逐筆委託即時重建之最佳五檔、微觀價格與 OFI 訂單流失衡"""
+    """[MBO L3->L2] 本機回放所重建的委託簿。使用者輸入的事件與市場報價隔離。"""
     try:
         res = TerminalLakehouseService.get_reconstructed_book(symbol)
         return JSONResponse(content=res)
@@ -1550,7 +1621,7 @@ def get_mbo_queue_position_route(symbol: str, order_id: int):
 
 @router.post("/api/terminal/mbo/order_event")
 def post_mbo_order_event_route(req: MBOOrderEventRequest):
-    """[MBO Engine] 接收逐筆委託事件 (ADD, MODIFY, CANCEL, EXECUTE)，更新深度並推播共享記憶體 IPC
+    """[MBO Engine] 本機逐筆委託回放 (ADD, MODIFY, CANCEL, EXECUTE)，僅更新回放簿。
 
     Fail-closed: 訂單事件不得默默掛到 2330 的簿；代號必須由呼叫端提供且可識別。
     """
@@ -1672,7 +1743,7 @@ def get_terminal_security_description_route(code: str):
 
 @router.get("/api/terminal/factors/structural/{code}")
 def get_terminal_structural_factors_route(code: str):
-    """[T-Terminal <STRUCT>] 查詢台股特有 22 檔結構性 Alpha 因子 (TDCC籌碼熵值、隔日沖反轉、券資比擠壓)"""
+    """[T-Terminal <STRUCT>] 查詢集保級距占比、週變動差及對應資料日"""
     try:
         res = TerminalSecurityService.get_structural_factors(code)
         return JSONResponse(content=res)
@@ -1968,13 +2039,27 @@ def get_terminal_weekly_options_route(
 @router.get("/api/terminal/omni_war_room/{code}")
 def get_terminal_omni_war_room_route(
     code: str,
-    price: Optional[float] = None,
-    regime: Optional[str] = None
+    price: Annotated[Optional[float], Query(gt=0, le=1e9, allow_inf_nan=False)] = None,
+    regime: Optional[str] = None,
+    as_of_date: Optional[str] = None,
 ):
-    """[T-Terminal <OMNI-WAR-ROOM>] 全景情報神經網絡與動態體制感知總裁大腦作戰卡"""
+    """Inspect a dated daily close. Explicit price and regime scenarios are labelled."""
+    from core.market_time import market_today, parse_as_of_date
+    from core.omni_intelligence_brain import OmniIntelligenceCIOBrain
+
+    if as_of_date is not None:
+        try:
+            if parse_as_of_date(as_of_date) > market_today():
+                raise ValueError
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Expected a non-future date in YYYY-MM-DD format.") from None
+        if price is not None:
+            raise HTTPException(status_code=422, detail="A dated assessment uses the recorded close. Omit price.")
+    if regime is not None and regime not in OmniIntelligenceCIOBrain.REGIME_WEIGHT_MAP:
+        raise HTTPException(status_code=422, detail="Unknown market regime scenario.")
     try:
         res = TerminalChipService.get_omni_intelligence_profile(
-            code=code, current_price=price, market_regime=regime
+            code=code, current_price=price, market_regime=regime, as_of_date=as_of_date,
         )
         return JSONResponse(content=res)
     except Exception as e:

@@ -23,6 +23,7 @@ import type {
   ScheduleItem,
   Signal,
   SignalsMeta,
+  ScreenInputs,
   StratHealthData,
   TaskStatusData,
   TriggerResponse,
@@ -176,11 +177,13 @@ async function getEnvelope<T>(
 }
 
 export const api = {
+  screenInputs: (code: string) =>
+    getEnvelope<ScreenInputs>(`/api/screen/inputs?code=${encodeURIComponent(code)}`, sch.ScreenInputsSchema),
   overview: () => getEnvelope<OverviewData>('/api/overview', sch.OverviewSchema),
   schedules: () => getEnvelope<ScheduleItem[]>('/api/schedules', sch.ScheduleSchema),
   signals: async (): Promise<{ data: Signal[] | null; meta: SignalsMeta | null }> => {
     const env = await safeJson<ApiEnvelope<unknown>>(
-      fetchWithTimeout(`/api/signals?_=${Date.now()}`),
+      fetchWithTimeout(`/api/signals?cached_only=true&_=${Date.now()}`),
     );
     if (!env) {
       return { data: null, meta: null };
@@ -191,6 +194,9 @@ export const api = {
     const meta = parsedMeta?.success
       ? (parsedMeta.data as SignalsMeta)
       : ((env.meta as SignalsMeta | undefined) ?? null);
+    if (env.data === null && (meta?.scan_skipped || meta?.scan_failed || meta?.timed_out)) {
+      return { data: null, meta };
+    }
     const data = sch.SignalSchema.array().safeParse(env.data);
     if (!data.success) {
       console.warn('[api] /api/signals data 未通過 Zod schema 驗證', data.error.issues);
@@ -217,10 +223,11 @@ export const api = {
     );
     if (!env) return { data: null, meta: null, status: 'TRANSPORT_ERROR' };
     const parsed = sch.MACDCandidateSchema.array().safeParse(env.data);
+    if (!parsed.success && env.status === 'success') return { status: 'INVALID_SCAN', data: null, meta: null };
     return {
       data: parsed.success ? (parsed.data as MACDCandidate[]) : null,
       meta: env.meta ?? null,
-      status: env.status ?? 'success',
+      status: env.status ?? 'INVALID_SCAN',
     };
   },
   health: () => getEnvelope<HealthData>('/api/health', sch.HealthSchema),
@@ -258,27 +265,6 @@ export const api = {
       fetchWithTimeout('/api/trigger/stop', { method: 'POST' }, 15000),
       sch.TriggerResponseSchema,
     ),
-  submitOrder: (order: {
-    code: string;
-    action: string;
-    price: number;
-    lots?: number;
-    shares?: number;
-    order_type?: string;
-    algo_type?: string;
-  }) =>
-    safeJson<{ status: string; order_id?: string; detail?: string }>(
-      fetchWithTimeout(
-        '/api/terminal/order',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(order),
-        },
-        15000,
-      ),
-    ),
-
   chartMeta: async (
     code: string,
     days = 120,
@@ -334,11 +320,14 @@ export const api = {
     }
   },
 
-  unifiedPortfolio: () =>
-    safeJson<UnifiedPortfolioResponse>(
-      fetchWithTimeout('/api/portfolio/unified', {}, 15000),
+  unifiedPortfolio: (symbols?: string, days = 60, capPct = 40) => {
+    const params = new URLSearchParams({days: String(days), cap_pct: String(capPct)});
+    if (symbols != null) params.set('symbols', symbols);
+    return safeJson<UnifiedPortfolioResponse>(
+      fetchWithTimeout('/api/portfolio/unified?' + params.toString(), {}, 15000),
       sch.UnifiedPortfolioSchema,
-    ),
+    );
+  },
 
   cryptoSignals: () =>
     safeJson<CryptoSignalsResponse>(
@@ -392,10 +381,10 @@ export const api = {
     max_sector_weight?: number;
     max_single_weight?: number;
     linkage_method?: string;
-  }): Promise<{ data: PortfolioOptimizeResponse | null; error?: string }> => {
+  }): Promise<{ data: PortfolioOptimizeResponse | null; error?: string; coverage?: sch.PortfolioCoverage }> => {
     try {
       const r = await fetchWithTimeout(
-        '/api/terminal/optimize_portfolio',
+        '/api/terminal/optimize_portfolio?coverage=true',
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -405,12 +394,14 @@ export const api = {
       );
       const body: unknown = await r.json().catch(() => null);
       if (!r.ok) {
-        const msg =
-          body && typeof body === 'object' && 'detail' in body
-            ? String((body as { detail?: unknown }).detail ?? `HTTP ${r.status}`)
-            : `HTTP ${r.status}`;
+        const detail = body && typeof body === 'object' && 'detail' in body ? body.detail : body;
+        const msg = typeof detail === 'string' ? detail
+          : detail && typeof detail === 'object' && 'message' in detail ? String(detail.message)
+          : detail ? JSON.stringify(detail) : `HTTP ${r.status}`;
         return { data: null, error: msg };
       }
+      const coverage = sch.PortfolioCoverageSchema.safeParse(body);
+      if (coverage.success) return { data: null, coverage: coverage.data };
       const parsed = sch.PortfolioOptimizeResponseSchema.safeParse(body);
       if (!parsed.success) {
         return { data: null, error: 'Schema validation failed' };

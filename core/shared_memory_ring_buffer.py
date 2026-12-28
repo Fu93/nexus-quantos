@@ -5,21 +5,15 @@ core/shared_memory_ring_buffer.py
 Ultra-Low Latency Shared Memory IPC RingBuffer for Market-by-Order (MBO) Streams.
 ================================================================================
 Key Capabilities:
-1. Zero-Copy Cross-Process Shared Memory Buffer via multiprocessing.shared_memory.
-2. Lock-free Atomic Head/Tail Sequence counters with power-of-two capacity bitmask.
-3. Fixed 128-byte binary slot layout for sub-microsecond struct serialization.
-4. Latency performance: < 0.05ms (50 microseconds) intra-RAM IPC transfer.
-5. Strict Zero-Emoji compliance.
+1. Fixed-width binary records via multiprocessing.shared_memory.
+2. A single producer publishes to a power-of-two ring. Readers keep private offsets.
+3. Fixed 128-byte slots. A reserved flag distinguishes missing OFI from zero.
 """
 
-import sys
 import time
 import struct
-import logging
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional
 from multiprocessing import shared_memory
-
-logger = logging.getLogger("shared_memory_ring_buffer")
 
 # Binary Header: 64 bytes
 # 4s (magic: b"TWQ1")
@@ -49,7 +43,8 @@ MAGIC = b"TWQ1"
 # q  (bid_vol1: int64)
 # q  (ask_vol1: int64)
 # d  (ofi: float64)
-# 28s (reserved/aux padding to 128 bytes)
+# 28s (reserved/aux padding to 128 bytes). Legacy slots have zero padding.
+_NO_OFI = b"NO_OFI".ljust(28, b"\x00")
 SLOT_FORMAT = "<QqBb14sdqqiddqqd28s"
 SLOT_SIZE = struct.calcsize(SLOT_FORMAT)
 # 2026-10-10 修復: 這是跨程序共享記憶體的 ABI 不變量, 卻用模組層 assert 表達 ——
@@ -66,7 +61,7 @@ if SLOT_SIZE != 128:
 
 class SharedMemoryRingBuffer:
     """
-    Lock-Free Ultra-Low-Latency Shared Memory Ring Buffer for High-Frequency MBO Streams.
+    Fixed-size single-writer ring for market and order events.
     """
 
     def __init__(
@@ -103,14 +98,18 @@ class SharedMemoryRingBuffer:
                 self._init_header()
             except FileExistsError:
                 # 若已存在則安全附加，絕不銷毀現有進程正在寫入的 Buffer
-                self.shm = shared_memory.SharedMemory(name=self.name, create=False)
-                self._verify_header()
                 self.is_owner = False
-        else:
+
+        if not self.is_owner:
             self.shm = shared_memory.SharedMemory(name=self.name, create=False)
-            self._verify_header()
+            try:
+                self._verify_header()
+            except Exception:
+                self.shm.close()
+                raise
 
         self._local_read_seq = 0
+        self._local_dropped = 0
 
     def _init_header(self):
         """Initializes binary shared memory header."""
@@ -129,11 +128,15 @@ class SharedMemoryRingBuffer:
 
     def _verify_header(self):
         """Verifies binary compatibility of attached shared memory."""
-        magic, cap, slot_sz, w_seq, r_seq, dropped, writers, _ = struct.unpack_from(
-            HEADER_FORMAT, self.shm.buf, 0
-        )
+        if self.shm.size < HEADER_SIZE:
+            raise ValueError("Truncated ring header")
+        magic, cap, slot_sz, *_ = struct.unpack_from(HEADER_FORMAT, self.shm.buf, 0)
         if magic != MAGIC:
             raise ValueError(f"SharedMemory magic mismatch: expected {MAGIC}, got {magic}")
+        expected = HEADER_SIZE + cap * SLOT_SIZE
+        if not cap or cap & (cap-1) or slot_sz != SLOT_SIZE or expected > self.shm.size:
+            raise ValueError("Incompatible ring dimensions")
+        self.total_size = expected
         self.capacity = cap
         self.mask = cap - 1
 
@@ -150,11 +153,11 @@ class SharedMemoryRingBuffer:
         ask1: float = 0.0,
         bid_vol1: int = 0,
         ask_vol1: int = 0,
-        ofi: float = 0.0,
+        ofi: Optional[float] = None,
         timestamp_ns: Optional[int] = None
     ) -> int:
         """
-        Pushes a binary slot into shared memory. Latency < 10 microseconds.
+        Publish one binary slot, then advance the visible sequence.
         """
         ts = timestamp_ns if timestamp_ns is not None else time.time_ns()
         
@@ -164,7 +167,9 @@ class SharedMemoryRingBuffer:
         slot_idx = w_seq & self.mask
         offset = HEADER_SIZE + (slot_idx * SLOT_SIZE)
         
-        sym_bytes = symbol.encode("ascii", errors="ignore")[:14].ljust(14, b"\x00")
+        if not 0 < len(symbol) <= 14 or not symbol.isascii() or "\x00" in symbol:
+            raise ValueError("Invalid IPC symbol")
+        sym_bytes = symbol.encode("ascii").ljust(14, b"\x00")
         
         slot_bytes = struct.pack(
             SLOT_FORMAT,
@@ -181,21 +186,21 @@ class SharedMemoryRingBuffer:
             float(ask1),
             int(bid_vol1),
             int(ask_vol1),
-            float(ofi),
-            b"\x00" * 28
+            0.0 if ofi is None else float(ofi),
+            _NO_OFI if ofi is None else bytes(28)
         )
         
         # Write slot directly into buffer
         self.shm.buf[offset : offset + SLOT_SIZE] = slot_bytes
         
-        # Update write sequence atomically in header (offset 12 is w_seq in uint64)
+        # Publish only after copying the slot. Readers check the slot sequence as well.
         new_w_seq = w_seq + 1
         struct.pack_into("<Q", self.shm.buf, 12, new_w_seq)
         return new_w_seq
 
     def read_latest_slots(self, max_count: int = 100) -> List[Dict[str, Any]]:
         """
-        Reads recent unread or latest slots from shared memory. Zero-copy unpacking.
+        Read the oldest retained entries first. Never return newer data under a stale sequence.
         """
         _, _, _, w_seq, _, dropped, _, _ = struct.unpack_from(HEADER_FORMAT, self.shm.buf, 0)
         
@@ -208,6 +213,7 @@ class SharedMemoryRingBuffer:
 
         # If reader fell behind capacity, fast-forward to oldest available slot
         if (w_seq - self._local_read_seq) > self.capacity:
+            self._local_dropped += w_seq - self.capacity - self._local_read_seq
             self._local_read_seq = w_seq - self.capacity
             
         items_to_read = min(w_seq - self._local_read_seq, max_count)
@@ -221,10 +227,20 @@ class SharedMemoryRingBuffer:
             slot_data = struct.unpack_from(SLOT_FORMAT, self.shm.buf, offset)
             (
                 seq, ts, msg_type, side, sym_bytes, price, volume,
-                order_id, queue_pos, bid1, ask1, bid_vol1, ask_vol1, ofi, _
+                order_id, queue_pos, bid1, ask1, bid_vol1, ask_vol1, ofi, flags
             ) = slot_data
             
-            symbol = sym_bytes.decode("ascii", errors="ignore").rstrip("\x00")
+            # A producer can lap us between reading the header and the slot.
+            # Discard torn or overwritten entries, including malformed symbols.
+            self._local_read_seq += 1
+            if seq != curr_seq or struct.unpack_from("<Q", self.shm.buf, offset)[0] != curr_seq:
+                self._local_dropped += 1
+                continue
+            raw_symbol = sym_bytes.rstrip(b"\x00")
+            if not raw_symbol or not raw_symbol.isascii() or b"\x00" in raw_symbol:
+                self._local_dropped += 1
+                continue
+            symbol = raw_symbol.decode("ascii")
             
             results.append({
                 "seq": seq,
@@ -240,10 +256,8 @@ class SharedMemoryRingBuffer:
                 "ask1": ask1,
                 "bid_vol1": bid_vol1,
                 "ask_vol1": ask_vol1,
-                "ofi": ofi
+                "ofi": None if flags == _NO_OFI else ofi
             })
-            self._local_read_seq += 1
-            
         return results
 
     def get_stats(self) -> Dict[str, Any]:
@@ -259,6 +273,7 @@ class SharedMemoryRingBuffer:
             "write_sequence": w_seq,
             "local_read_sequence": self._local_read_seq,
             "unprocessed_backlog": max(0, w_seq - self._local_read_seq),
+            "local_dropped": self._local_dropped,
             "total_dropped": dropped,
             "active_writers": writers
         }

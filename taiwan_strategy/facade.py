@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
 
 from .config import STRATEGY_VERSION, PARAMS_VERSION, get_settings, FEATURE_FLAGS
-from .universe.filters import get_liquid_universe, detect_market_regime, filter_by_turnover_value
+from .universe.filters import MIN_AVG_TURNOVER_20D, average_turnover, detect_market_regime, get_liquid_universe
 from .scoring.signal import generate_signal
 from .risk.portfolio_risk import check_industry_concentration
 from .risk.position_sizing import calc_portfolio_risk_budget_sizing
@@ -42,16 +42,17 @@ _ml_conf_enabled = bool(FEATURE_FLAGS.get("use_ml_confidence", False))
 # 載入 Meta-Learner (元學習器) 融合權重
 import numpy as np
 import json
-from core.db_helper import get_db_connection
+from core.db_helper import db_session
+from core.market_time import market_today
 
 
 def _finite_float_or_none(value):
     """Return a finite float or None; never turn a missing value into 50/20/0."""
-    if value is None or (isinstance(value, str) and not value.strip()):
+    if value is None or isinstance(value, (bool, np.bool_)) or (isinstance(value, str) and not value.strip()):
         return None
     try:
         v = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return v if np.isfinite(v) else None
 _meta_learner_path = Path(__file__).resolve().parent.parent / "models" / "meta_learner.json"
@@ -73,6 +74,8 @@ def generate_signals(
     offline: bool = False,
     db_file: Optional[str] = None,
     pit_filter: bool = True,
+    *,
+    portfolio_replay: bool = False,
 ) -> List[Dict[str, Any]]:
     """
     實盤與回測 100% 同源的選股訊號產生 API。
@@ -85,6 +88,7 @@ def generate_signals(
         offline: 是否離線執行
         db_file: 資料庫檔案路徑 (選填)
         pit_filter: 是否強制套用法定財報/營收公告日 Point-in-Time 過濾 (預設 True)
+        portfolio_replay: 歷史組合的持倉限制由逐日回測引擎檢查
 
     Returns:
         通過評分與選股強型別契約之字典列表
@@ -94,6 +98,7 @@ def generate_signals(
         as_of_date=as_of_date,
         stock_ids=stock_ids,
         apply_risk_controls=True,
+        portfolio_replay=portfolio_replay,
         ignore_regime=ignore_regime,
         offline=offline,
         db_file=db_file,
@@ -103,10 +108,14 @@ def generate_signals(
     validated_signals = []
     for sig_dict in raw_signals:
         try:
+            score = _finite_float_or_none(sig_dict.get("score", sig_dict.get("fund_score")))
+            confidence = _finite_float_or_none(sig_dict.get("confidence_effective", sig_dict.get("confidence")))
+            if score is None or confidence is None:
+                continue
             contract = SignalOutput(
                 stock_id=sig_dict.get("stock_id", ""),
-                score=float(sig_dict.get("fund_score", sig_dict.get("score", 75.0))),
-                conf_effective=float(sig_dict.get("confidence_effective", sig_dict.get("confidence", 0))),
+                score=score,
+                conf_effective=confidence,
                 short=int(sig_dict.get("short", 0)),
                 mid=int(sig_dict.get("mid", 0)),
                 tech_reason=sig_dict.get("tech_reason", ""),
@@ -174,6 +183,34 @@ def _resolve_position_awareness() -> Tuple[bool, int]:
         return False, 0
 
 
+def _observed_percentile(value):
+    x = _finite_float_or_none(value)
+    return x if x is not None and 0 <= x <= 100 else None
+
+
+def _cross_section_inputs(snapshot, prices, session):
+    """Keep unavailable style exposures missing, including a gap inside 20 returns."""
+    from core.sector_sessions import window
+    data = snapshot or {}
+    pe = _observed_percentile(data.get("pe_percentile"))
+    atr = _observed_percentile(prices.iloc[-1].get("atr_percentile")) if len(prices) else None
+    momentum = None
+    if len(prices) >= 21 and "date" in prices and "close" in prices:
+        recent = prices.iloc[-21:]
+        observed = [str(d)[:10] for d in recent["date"]]
+        levels = list(map(_finite_float_or_none, recent["close"]))
+        try:
+            valid_dates = observed == window(session)[::-1]
+        except (ValueError, TypeError):
+            valid_dates = False
+        if valid_dates and all(price is not None and price > 0 for price in levels):
+            momentum = 100 * (levels[-1] / levels[0] - 1)
+    return {
+        "growth": _finite_float_or_none(data.get("rev_yoy")), "quality": _finite_float_or_none(data.get("eps_q")),
+        "momentum": momentum, "value": 100 - pe if pe is not None else None, "volatility": atr,
+    }
+
+
 def _valuation_from_snapshot(snapshot: Optional[Dict]) -> Tuple[Optional[str], Optional[Dict]]:
     """從因子快照推估值位置 (val_position, val_detail)。
 
@@ -188,15 +225,8 @@ def _valuation_from_snapshot(snapshot: Optional[Dict]) -> Tuple[Optional[str], O
     if not snapshot:
         return None, None
 
-    def _f(v):
-        try:
-            fv = float(v)
-            return fv if fv == fv else None
-        except (TypeError, ValueError):
-            return None
-
-    pe = _f(snapshot.get("pe_percentile"))
-    pb = _f(snapshot.get("pb_percentile"))
+    pe = _observed_percentile(snapshot.get("pe_percentile"))
+    pb = _observed_percentile(snapshot.get("pb_percentile"))
     vals = [p for p in (pe, pb) if p is not None]
     if not vals:
         return None, None
@@ -219,6 +249,133 @@ def _valuation_from_snapshot(snapshot: Optional[Dict]) -> Tuple[Optional[str], O
     return "mid", val_detail
 
 
+MIN_SCAN_SESSIONS = 60
+
+
+def _session_factors(db_file, as_of_date: str) -> dict[str, dict]:
+    import sqlite3
+
+    if not Path(db_file).is_file():
+        return {}
+    try:
+        with db_session(db_file, readonly=True, row_factory=True) as conn:
+            # On first boot the demo warms up the scanner before writing factors.
+            # An absent table is expected. An invalid schema still warrants a warning.
+            if not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name='factor_snapshots'"
+            ).fetchone():
+                return {}
+            rows = conn.execute("SELECT * FROM factor_snapshots WHERE date=?", (as_of_date,))
+            return {row["stock_id"]: dict(row) for row in rows}
+    except (sqlite3.Error, IndexError) as exc:
+        logger.warning("[scan_market] No factor snapshot for %s (%s)", as_of_date, type(exc).__name__)
+        return {}
+
+
+_MODEL_START = 75.0
+
+
+def _financial_component(snapshot):
+    """Score only the reported inputs. A prior and a sector bonus are not filings."""
+    fields = snapshot or {}
+    rev_yoy = _finite_float_or_none(fields.get("rev_yoy"))
+    eps_q = _finite_float_or_none(fields.get("eps_q"))
+    if rev_yoy is None and eps_q is None:
+        return None, "MODEL_ONLY", [f"缺少營收年增率與單季 EPS，模型以 {_MODEL_START:g} 分起算，無基本面評分"]
+
+    if rev_yoy is None:
+        basis = "EPS"
+    elif eps_q is None:
+        basis = "REVENUE"
+    else:
+        basis = "REVENUE_AND_EPS"
+
+    base_fund_score = _MODEL_START
+    fund_reasons = []
+    # 營收 YoY 分段計分（有資料才計，無資料不加不減）
+    if rev_yoy is not None and abs(rev_yoy) > 1e-6:
+        if rev_yoy > 30:
+            base_fund_score += 12
+            fund_reasons.append(f"營收 YoY 高速成長 (+{rev_yoy:.1f}%)")
+        elif rev_yoy > 15:
+            base_fund_score += 8
+            fund_reasons.append(f"營收 YoY 高成長 (+{rev_yoy:.1f}%)")
+        elif rev_yoy > 0:
+            base_fund_score += 3
+            fund_reasons.append(f"營收 YoY 正成長 (+{rev_yoy:.1f}%)")
+        elif rev_yoy < -15:
+            base_fund_score -= 12
+            fund_reasons.append(f"營收 YoY 嚴重衰退 ({rev_yoy:.1f}%)")
+        elif rev_yoy < -5:
+            base_fund_score -= 8
+            fund_reasons.append(f"營收 YoY 衰退 ({rev_yoy:.1f}%)")
+        else:
+            base_fund_score -= 3
+            fund_reasons.append(f"營收 YoY 微幅衰退 ({rev_yoy:.1f}%)")
+
+    # 單季 EPS 分段計分
+    if eps_q is not None and abs(eps_q) > 1e-6:
+        if eps_q > 3:
+            base_fund_score += 12
+            fund_reasons.append(f"單季 EPS 強勁 ({eps_q:.2f} 元)")
+        elif eps_q > 1.5:
+            base_fund_score += 8
+            fund_reasons.append(f"單季 EPS 穩健 ({eps_q:.2f} 元)")
+        elif eps_q > 0:
+            base_fund_score += 3
+            fund_reasons.append(f"單季 EPS 微幅獲利 ({eps_q:.2f} 元)")
+        elif eps_q < -1:
+            base_fund_score -= 15
+            fund_reasons.append(f"單季 EPS 大幅虧損 ({eps_q:.2f} 元)")
+        else:
+            base_fund_score -= 8
+            fund_reasons.append(f"單季 EPS 虧損 ({eps_q:.2f} 元)")
+
+    if not fund_reasons:
+        fund_reasons.append("已取得的財務數值未達加減分門檻")
+    return max(0.0, min(100.0, base_fund_score)), basis, fund_reasons
+
+
+def _ordered_stock_ids(stock_ids):
+    """A repeated name gets one slot. Resolve ties by the unmodified security code."""
+    if isinstance(stock_ids, str):
+        stock_ids = [stock_ids]
+    codes = set()
+    for raw in stock_ids:
+        code = str(raw).strip() if isinstance(raw, (str, int)) and not isinstance(raw, bool) else ""
+        if not code or not code.isascii() or not code.isalnum():
+            raise ValueError("Expected a Taiwan security code without a board suffix")
+        codes.add(code)
+    return sorted(codes)
+
+
+def _scan_history(sid, *, offline, historical):
+    """Reuse indicators only while the files used to compute them are current."""
+    from core.data_loader import get_price_cached, price_revision
+    from core.indicators import calc_indicators
+
+    if offline:
+        cache = scan_market.__dict__.setdefault("_indicator_cache", {})
+        revision = price_revision(sid)
+        cached = cache.get(sid)
+        if any(revision) and cached is not None and cached[0] == revision:
+            return cached[1]
+        cache.pop(sid, None)
+
+    prices = get_price_cached(sid, offline=offline)
+    if prices is None or prices.empty:
+        return None
+    frame = calc_indicators(prices, last_row_only=not historical)
+    if offline:
+        # Check again after calculation. Never cache a result across a replacement.
+        if revision != price_revision(sid):
+            logger.warning("[scan_market] Price inputs for %s changed during the scan", sid)
+            return None
+        if any(revision):
+            cache[sid] = revision, frame
+    return frame
+
+
 def scan_market(
     as_of_date: Optional[str] = None,
     stock_ids: Optional[List[str]] = None,
@@ -227,6 +384,9 @@ def scan_market(
     offline: bool = False,
     db_file: Optional[str] = None,
     pit_filter: bool = True,
+    stock_reference: Optional[Tuple[Dict[str, str], Dict[str, str]]] = None,
+    *,
+    portfolio_replay: bool = False,
 ) -> List[Dict[str, Any]]:
 
     """
@@ -240,14 +400,16 @@ def scan_market(
         ignore_regime: 是否忽略大盤空頭全現金避險（預設 False）
         offline: 是否離線執行
         db_file: 資料庫檔案路徑 (選填)
-        apply_risk_controls: 是否套用產業集中度風控
-        ignore_regime: 是否忽略大盤空頭全現金避險（預設 False）
+        portfolio_replay: 保留當日的產業配額，由回測引擎另行核對持倉
 
     Returns:
         選股結果字典列表
     """
+    if type(portfolio_replay) is not bool or (portfolio_replay and as_of_date is None):
+        raise ValueError("A portfolio replay requires an explicit decision date")
+    today = market_today().isoformat()
     if as_of_date is None:
-        as_of_date = datetime.now().strftime("%Y-%m-%d")
+        as_of_date = today
 
     # 在非交易日（週末、假日）呼叫時，自動退回到最近交易日
     # 這樣在週末就能看當週五的最新尚未退市訊號
@@ -260,12 +422,27 @@ def scan_market(
 
     # 讀取因子衰退反饋動態權重乘數（嚴格傳入 as_of_date 避免歷史回測偷看未來實盤紀錄）
     from taiwan_strategy.risk.decay_monitor import calculate_model_decay_multipliers
-    decay_mults = calculate_model_decay_multipliers(db_file, as_of_date=as_of_date if offline else None)
+    historical = portfolio_replay or offline or as_of_date < today
+    decay_mults = calculate_model_decay_multipliers(db_file, as_of_date=as_of_date if historical else None)
+    # Undated learned weights cannot be placed on a historical timeline.
+    allow_xgb = _ml_conf_enabled and _xgb_loaded and (
+        not historical or xgb_alpha_model.available_for_session(as_of_date)
+    )
+    stacking = None if historical else meta_learner_weights
 
-    from core.data_loader import get_twse_stock_list, get_price_cached
-    from core.indicators import calc_indicators
+    from core.data_loader import get_twse_stock_list
     from .ml.dataset_builder import build_features_for_date
-    name_map, industry_map = get_twse_stock_list()
+    if stock_ids is not None:
+        stock_ids = _ordered_stock_ids(stock_ids)
+    # Frozen runs carry their own classifications. Do not touch the live list
+    # (or its all-"other" fallback) when a point-in-time list was supplied.
+    if stock_reference is not None:
+        name_map, industry_map = stock_reference
+        missing = set(stock_ids or ()) - (name_map.keys() & industry_map.keys())
+        if missing:
+            raise ValueError(f"Missing security reference: {sorted(missing)}")
+    else:
+        name_map, industry_map = get_twse_stock_list(offline=offline)
 
     # 大盤環境判讀
     regime = "bull"
@@ -273,7 +450,7 @@ def scan_market(
         regime, regime_info = get_market_regime_info(as_of_date=as_of_date, offline=offline)
 
     if stock_ids is None:
-        all_ids = list(name_map.keys())
+        all_ids = sorted(name_map)
         stock_ids = get_liquid_universe(
             all_stock_ids=all_ids,
             price_cache_dir=str(PRICE_CACHE_DIR),
@@ -285,63 +462,22 @@ def scan_market(
             as_of_date=as_of_date,
         )
 
-    # 載入當日真實因子快照 (factor_snapshots DB, PIT-safe)
-    if not hasattr(scan_market, "_factor_db_cache"):
-        scan_market._factor_db_cache = {}
-        if offline:
-            try:
-                import sqlite3
-                _conn = get_db_connection(str(STRATEGY_DB_PATH))
-                _conn.row_factory = sqlite3.Row
-                for _r in _conn.execute("SELECT * FROM factor_snapshots"):
-                    d = _r["date"]
-                    if d not in scan_market._factor_db_cache:
-                        scan_market._factor_db_cache[d] = {}
-                    scan_market._factor_db_cache[d][_r["stock_id"]] = dict(_r)
-                _conn.close()
-            except Exception:
-                pass
-
-    _factor_snapshot_map = {}
-    if offline:
-        _factor_snapshot_map = scan_market._factor_db_cache.get(as_of_date, {})
-    else:
-        try:
-            import sqlite3
-            _conn = get_db_connection(str(STRATEGY_DB_PATH))
-            _conn.row_factory = sqlite3.Row
-            for _r in _conn.execute(
-                "SELECT * FROM factor_snapshots WHERE date=?", (as_of_date,)
-            ):
-                _factor_snapshot_map[_r["stock_id"]] = dict(_r)
-            _conn.close()
-        except Exception:
-            _factor_snapshot_map = {}
+    # Read only this run and session. A process-wide cache used to mix
+    # separate databases, and a missing table could leave a handle open.
+    _factor_snapshot_map = _session_factors(db_file or STRATEGY_DB_PATH, as_of_date)
 
     results = []
     candidates = []
 
 
-    # In-memory cache for indicators to prevent O(N^2) backtest bottleneck
-    if not hasattr(scan_market, "_indicator_cache"):
-        scan_market._indicator_cache = {}
-
     for sid in stock_ids:
-        # Check indicator cache first
-        if offline and sid in scan_market._indicator_cache:
-            df_price = scan_market._indicator_cache[sid]
-        else:
-            df_price = get_price_cached(sid, offline=offline)
-            if df_price is None or df_price.empty:
-                continue
-            df_price = calc_indicators(df_price, last_row_only=not offline)
-            if offline:
-                scan_market._indicator_cache[sid] = df_price
+        df_price = _scan_history(sid, offline=offline, historical=historical)
+        if df_price is None:
+            continue
 
-        IPO_OBSERVATION_DAYS = 60
         idx = df_price["date"].searchsorted(as_of_date, side="right")
         df_price = df_price.iloc[:idx]
-        if len(df_price) < IPO_OBSERVATION_DAYS:
+        if len(df_price) < MIN_SCAN_SESSIONS:
             continue
             
         # 資料原子性閘門 (Data Atomicity Gate)
@@ -353,7 +489,8 @@ def scan_market(
             continue
 
         # 短線日均成交額過濾
-        if not filter_by_turnover_value(df_price, min_avg_turnover=5_000_000.0):
+        turnover, turnover_basis = average_turnover(df_price)
+        if turnover is None or turnover < MIN_AVG_TURNOVER_20D:
             continue
 
         # 產業黑名單過濾：排除波動無效且勝率極低的四大產業以提升多空選股 Edge
@@ -364,65 +501,12 @@ def scan_market(
         stock_name = name_map.get(sid, sid)
 
 
-        # 基本面動態評分
-        # 基於真實因子快照 (rev_yoy / eps_q) 產生鑑別度，
-        # 預設 75，依成長性/獲利性分段加減，避免所有股票同分。
-        base_fund_score = 75.0
-        fund_reasons = []
         snapshot = _factor_snapshot_map.get(sid)
         if pit_filter:
             from core.pit_engine import PITFinancialService
             snapshot = PITFinancialService.resolve_pit_fundamentals(sid, as_of_date, snapshot)
-        if snapshot:
-            # 注意：無資料時欄位為 None/NaN，須先數值化，且不得把「無資料」誤當成「0%」
-            def _f(v):
-                try:
-                    f = float(v)
-                    return f if f == f else None  # NaN → None
-                except (TypeError, ValueError):
-                    return None
-
-            rev_yoy = _f(snapshot.get("rev_yoy"))
-            eps_q = _f(snapshot.get("eps_q"))
-
-            # 營收 YoY 分段計分（有資料才計，無資料不加不減）
-            if rev_yoy is not None and abs(rev_yoy) > 1e-6:
-                if rev_yoy > 30:
-                    base_fund_score += 12
-                    fund_reasons.append(f"營收 YoY 高速成長 (+{rev_yoy:.1f}%)")
-                elif rev_yoy > 15:
-                    base_fund_score += 8
-                    fund_reasons.append(f"營收 YoY 高成長 (+{rev_yoy:.1f}%)")
-                elif rev_yoy > 0:
-                    base_fund_score += 3
-                    fund_reasons.append(f"營收 YoY 正成長 (+{rev_yoy:.1f}%)")
-                elif rev_yoy < -15:
-                    base_fund_score -= 12
-                    fund_reasons.append(f"營收 YoY 嚴重衰退 ({rev_yoy:.1f}%)")
-                elif rev_yoy < -5:
-                    base_fund_score -= 8
-                    fund_reasons.append(f"營收 YoY 衰退 ({rev_yoy:.1f}%)")
-                else:
-                    base_fund_score -= 3
-                    fund_reasons.append(f"營收 YoY 微幅衰退 ({rev_yoy:.1f}%)")
-
-            # 單季 EPS 分段計分
-            if eps_q is not None and abs(eps_q) > 1e-6:
-                if eps_q > 3:
-                    base_fund_score += 12
-                    fund_reasons.append(f"單季 EPS 強勁 ({eps_q:.2f} 元)")
-                elif eps_q > 1.5:
-                    base_fund_score += 8
-                    fund_reasons.append(f"單季 EPS 穩健 ({eps_q:.2f} 元)")
-                elif eps_q > 0:
-                    base_fund_score += 3
-                    fund_reasons.append(f"單季 EPS 微幅獲利 ({eps_q:.2f} 元)")
-                elif eps_q < -1:
-                    base_fund_score -= 15
-                    fund_reasons.append(f"單季 EPS 大幅虧損 ({eps_q:.2f} 元)")
-                else:
-                    base_fund_score -= 8
-                    fund_reasons.append(f"單季 EPS 虧損 ({eps_q:.2f} 元)")
+        financial, score_basis, fund_reasons = _financial_component(snapshot)
+        base_fund_score = _MODEL_START if financial is None else financial
         # v5.0: 產業鏈加成 (Phase 3)
         try:
             from taiwan_strategy.factors.sector_chain import (
@@ -448,43 +532,29 @@ def scan_market(
         except Exception as ce:
             logger.debug(f"產業鏈計算失敗: {ce}")
 
-        if not fund_reasons:
-            fund_reasons.append("多因子基本面綜合選股")
-
         base_fund_score = max(0.0, min(100.0, base_fund_score))
 
         valuation = _valuation_from_snapshot(snapshot)
-
-        # 提取橫截面 5 大風格因子原始值供正交化引擎使用
-        growth_val = float(rev_yoy) if snapshot and rev_yoy is not None else 0.0
-        quality_val = float(eps_q) if snapshot and eps_q is not None else 0.0
-        c_curr = df_price["close"].iloc[-1] if len(df_price) > 0 else 0.0
-        c_prev20 = df_price["close"].iloc[-20] if len(df_price) >= 20 else 0.0
-        mom_val = float((c_curr / c_prev20 - 1.0) * 100.0) if c_prev20 > 0 else 0.0
-        pe_pct = snapshot.get("pe_percentile") if snapshot else None
-        val_val = 100.0 - float(pe_pct if pe_pct is not None else 50.0)
-        atr_pct = df_price.iloc[-1].get("atr_percentile") if "atr_percentile" in df_price.columns else None
-        vol_val = float(atr_pct if atr_pct is not None else 50.0)
 
         candidates.append({
             "sid": sid,
             "stock_name": stock_name,
             "ind": ind,
             "df_price": df_price,
+            "avg_turnover": turnover,
+            "turnover_basis": turnover_basis,
             "base_fund_score": base_fund_score,
+            "fund_score": financial,
+            "score_basis": score_basis,
             "fund_reasons": fund_reasons,
             "valuation": valuation,
             "pit_snapshot": snapshot,
-            "growth": growth_val,
-            "quality": quality_val,
-            "momentum": mom_val,
-            "value": val_val,
-            "volatility": vol_val,
+            **_cross_section_inputs(snapshot, df_price, as_of_date),
         })
 
     # ── 橫截面因子正交化閘門 (Cross-Sectional Löwdin Orthogonalization Gate) ──
     FACTOR_COLS = ["growth", "quality", "momentum", "value", "volatility"]
-    if len(candidates) >= 5:
+    if len(candidates) > len(FACTOR_COLS):
         try:
             from core.factor_orthogonalization import FactorOrthogonalizationEngine
             candidates, ortho_diag = FactorOrthogonalizationEngine.orthogonalize_cross_section(
@@ -504,7 +574,7 @@ def scan_market(
         stock_name = cand["stock_name"]
         ind = cand["ind"]
         pure_alpha = cand.get("pure_alpha_score")
-        ortho_factors = {c: cand.get(f"{c}_ortho", 0.0) for c in FACTOR_COLS} if pure_alpha is not None else None
+        ortho_factors = {c: cand[f"{c}_ortho"] for c in FACTOR_COLS} if pure_alpha is not None else None
 
         # 產生多因子訊號 (含技術、基本面、正交純 Alpha、籌碼與信心值)
         sig = generate_signal(
@@ -522,8 +592,12 @@ def scan_market(
         if sig is None:
             continue
 
-        score = sig.get("fund_score", base_fund_score)
-        conf = sig.get("conf", 50)
+        score = _finite_float_or_none(sig.get("score", sig.get("fund_score")))
+        conf = _finite_float_or_none(sig.get("conf"))
+        if score is None or conf is None:
+            continue
+        sig["fund_score"] = cand["fund_score"]
+        sig["score_basis"] = cand["score_basis"]
         short_sig = sig.get("short", 0)
         mid_sig = sig.get("mid", 0)
         long_sig = sig.get("long", 0)
@@ -531,7 +605,7 @@ def scan_market(
         # 僅對有觸發任何短/中/長線買賣訊號的股票，才進行機器學習信心預測，大幅節省 95% 無訊號個股的推理開銷
         if short_sig != 0 or mid_sig != 0 or long_sig != 0:
             # 機器學習阿爾法引擎 (ML Alpha Engine) 介入
-            if _ml_loaded and _ml_conf_enabled:
+            if _ml_loaded and _ml_conf_enabled and not historical:
                 try:
                     real_snapshot = cand.get("pit_snapshot")
                     if not real_snapshot:
@@ -561,7 +635,9 @@ def scan_market(
                             sig["ml_missing_features"] = _missing
                         else:
                             inp = ConfidenceInput(regime=regime, **_feature_values)
-                            raw_ml_score = float(ml_alpha_model.predict(inp))
+                            raw_ml_score = _finite_float_or_none(ml_alpha_model.predict(inp))
+                            if raw_ml_score is None:
+                                raise ValueError("No finite model confidence")
                             # alpha_model.predict() 已回傳 0-100 的信心分數，直接夾擠至 30~95 即可
                             conf = round(max(30.0, min(95.0, raw_ml_score)), 1)
                             sig["ml_enhanced"] = True
@@ -593,7 +669,9 @@ def scan_market(
 
             # XGBoost 回歸預測器介入 (Alpha Engine)
             xgb_conf = None
-            if _xgb_loaded and _ml_conf_enabled:
+            if historical and _ml_conf_enabled and _xgb_loaded and not allow_xgb:
+                sig["xgb_unavailable_reason"] = "MODEL_NOT_AVAILABLE_AT_SESSION"
+            if allow_xgb:
                 try:
                     real_snapshot = cand.get("pit_snapshot") or {}
                     feats = build_features_for_date(sid, as_of_date, df_price, real_snapshot)
@@ -611,11 +689,11 @@ def scan_market(
                     sig["lgbm_confidence"] = conf
                     sig["lz_prediction"] = lz_pred
 
-                    if meta_learner_weights and meta_learner_weights.get("model_type") == "logistic_regression" and lz_pred is not None:
-                        w_lgb = meta_learner_weights.get("lgbm_weight", 0.0) * decay_mults.get("lgbm", 1.0)
-                        w_xgb = meta_learner_weights.get("xgb_weight", 0.0) * decay_mults.get("xgb", 1.0)
-                        w_lz = meta_learner_weights.get("lz_weight", 0.0) * decay_mults.get("lz", 1.0)
-                        intercept = meta_learner_weights.get("intercept", 0.0)
+                    if stacking and stacking.get("model_type") == "logistic_regression" and lz_pred is not None:
+                        w_lgb = stacking.get("lgbm_weight", 0.0) * decay_mults.get("lgbm", 1.0)
+                        w_xgb = stacking.get("xgb_weight", 0.0) * decay_mults.get("xgb", 1.0)
+                        w_lz = stacking.get("lz_weight", 0.0) * decay_mults.get("lz", 1.0)
+                        intercept = stacking.get("intercept", 0.0)
                         
                         # Logistic regression logit
                         # [B5 hygiene] 尺度契約：conf(0-100) / xgb_conf(0-100) / lz_pred(-6..8) 與
@@ -635,7 +713,7 @@ def scan_market(
                         conf = round(conf * 0.5 + xgb_conf * 0.5, 1)
                         sig["conf_effective"] = conf
                         sig["conf"] = conf
-                        if meta_learner_weights and lz_pred is None:
+                        if stacking and lz_pred is None:
                             sig["meta_learner_unavailable_reason"] = "LORENTZIAN_UNAVAILABLE"
                 except Exception as xe:
                     logger.error(f"[XGB Predict] {sid} 預測失敗: {xe}")
@@ -688,14 +766,22 @@ def scan_market(
 
         # 將 supertrend_dir / ml_enhanced / entry_price 提升至 top-level，
         # 確保 persist_short_signals 落盤時成為 CSV 欄位，供儀表板顯示真實技術細節
+        effective = _finite_float_or_none(sig.get("conf_effective", conf))
+        close = _finite_float_or_none(df_price.iloc[-1].get("close"))
+        if effective is None or close is None or close <= 0:
+            continue
+        sig["close"] = close
         results.append({
             "stock_id": sid,
             "stock_name": stock_name,
             "industry": ind,
-            "fund_score": score,
+            "fund_score": sig["fund_score"],
+            "score_basis": sig["score_basis"],
+            "avg_turnover": cand["avg_turnover"],
+            "turnover_basis": cand["turnover_basis"],
             "score": score,
             "confidence": conf,
-            "confidence_effective": sig.get("conf_effective", conf),
+            "confidence_effective": effective,
             "tech_score": float(sig.get("tech_score", 0.0) or 0.0),
             "short": short_sig,
             "mid": mid_sig,
@@ -704,48 +790,44 @@ def scan_market(
             "supertrend_dir": sig.get("supertrend_dir"),
             "ml_enhanced": bool(sig.get("ml_enhanced", False)),
             "valuation_position": sig.get("valuation_position"),
-            "entry_price": float(df_price.iloc[-1].get("close", 0) or 0),
+            "entry_price": close,
             "reasons": sig.get("fund_reasons", fund_reasons),
             "as_of_date": as_of_date,
             "signal_details": sig,
-            "xgb_confidence": float(sig.get("xgb_confidence", 0.0) or 0.0),
+            "xgb_confidence": _finite_float_or_none(sig.get("xgb_confidence")),
             # 缺值保留 None（AUDIT A-12 同類原則）：不以 0.0 冒充「中性預測」。
             "lorentzian_pred": sig.get("lorentzian_pred"),
             "lz_boost": sig.get("lz_boost", ""),
         })
 
     # 依客觀信心值降序排序 (消除 stock_ids 遍歷順序之路徑依賴與隨機性)
-    results.sort(key=lambda x: (x.get("confidence_effective", 0), x.get("fund_score", 0)), reverse=True)
+    results.sort(key=lambda x: (x.get("confidence_effective", 0), x["score"]), reverse=True)
 
     # 產業集中度檢查 (按客觀實力降序評估，同產業保留最強前 3 檔，第 4 檔起降額/告警)
     if apply_risk_controls:
-        # ── 2026-10-10 修補(核心孤兒模組研究 O-6) ────────────────────────────
-        #   下面這道門檻只看「本輪掃描結果的檔數」，完全不看真實未平倉部位；
-        #   而 core/risk_control.py（讀 strategy.db 未平倉、以持倉佔比 40% 封鎖）
-        #   是完整可用卻零呼叫的孤兒 —— 倉庫裡更嚴格的那一份正是沒接上的那一份。
-        #   此處不贸然改用佔比制（單位不同，會改變全體訊號結果，需獨立授權），
-        #   但補上那份實作獨有的 fail-closed 不變量：讀不到持倉就不得假裝安全。
-        positions_readable, open_positions_total = _resolve_position_awareness()
-        if not positions_readable:
-            logger.error(
-                "無法讀取策略庫未平倉部位 (strategy.db) — 無法判斷既有產業曝險，"
-                "本輪所有買進訊號一律標記集中度告警並降額 (fail-closed)。已讀未平倉檔數=%s",
-                open_positions_total,
-            )
+        # Only today's paper workflow can consult its current open positions.
+        # A historical portfolio checks its own positions at each fill. The
+        # separate, within-scan sector limit applies in both workflows.
+        ledger_unavailable = False
+        if not portfolio_replay:
+            positions_readable, open_positions_total = _resolve_position_awareness()
+            ledger_unavailable = not positions_readable
+            if ledger_unavailable:
+                logger.error("策略持倉資料不可讀，買進訊號一律降額。已讀未平倉檔數=%s", open_positions_total)
 
         industry_count: Dict[str, int] = {}
         for r in results:
             _is_buy = (r.get("short") == 1) or (r.get("mid", 0) > 0) or (r.get("long", 0) > 0)
             if _is_buy:
                 ind = r.get("industry") or "其他"
-                if not positions_readable:
+                if ledger_unavailable:
                     _mark_concentration_limited(r, "持倉資料不可讀，集中度無法判定 (fail-closed)")
                 elif not check_industry_concentration(ind, industry_count, max_limit=3):
                     _mark_concentration_limited(r, f"產業 {ind} 持倉已達上限，建議暫緩買進")
                 industry_count[ind] = industry_count.get(ind, 0) + 1
 
     # 重新依調整後的信心值降序排序
-    results.sort(key=lambda x: (x.get("confidence_effective", 0), x.get("fund_score", 0)), reverse=True)
+    results.sort(key=lambda x: (x.get("confidence_effective", 0), x["score"]), reverse=True)
 
     # 訊號配額 / Top-N 排名：多空各取前 N 檔，避免單日訊號過多
     # 依方向分組：short=1 多頭、short=-1 放空、short=0 無短線方向
@@ -763,10 +845,10 @@ def scan_market(
     neutral = [r for r in results if r.get("short") == 0 and r.get("mid", 0) == 0 and r.get("long", 0) == 0]
 
     # 次要排序 (tie-breaker)：同信心值時，
-    # 多頭以基本面分數高者優先，放空以基本面分數低者優先（弱者優先放空）。
+    # 多頭以模型分數高者優先，放空以模型分數低者優先。基本面評分可缺值。
     # 主鍵都已依 confidence_effective 降序，此處僅套用同分時的取捨規則。
-    longs.sort(key=lambda r: (r.get("confidence_effective", 0), r.get("fund_score", 0)), reverse=True)
-    shorts.sort(key=lambda r: (r.get("confidence_effective", 0), -r.get("fund_score", 0)), reverse=True)
+    longs.sort(key=lambda r: (r.get("confidence_effective", 0), r["score"]), reverse=True)
+    shorts.sort(key=lambda r: (r.get("confidence_effective", 0), -r["score"]), reverse=True)
 
     # 產業分散挑選：依信心值降序逐一揀選，同一產業最多 MAX_PER_INDUSTRY 檔。
     # 超過產業上限的標的被跳過，由其他產業的次高信心股遞補。
@@ -824,19 +906,15 @@ def run_portfolio_backtest(
         )
 
 
-    if signals_df is None or price_data is None:
+    if (signals_df is None) != (price_data is None):
+        raise ValueError("Supply signals_df and price_data together, or omit both to run the dated scanner")
+    if signals_df is None:
         from .backtest.bridge import generate_backtest_signals
         signals_df, price_data = generate_backtest_signals(
             start_date=config.start_date,
             end_date=config.end_date,
             universe=config.universe,
-            # 2026-09-30: 明確表達「因子側 PIT 過濾尚未實作」的知情同意。
-            #   舊碼傳 True 讓人以為已套用 PIT, 實則該參數從未生效。
-            #   殘餘偏差 (存續者偏差、因子公告日未過濾) 的揭露點是
-            #   taiwan_strategy/backtest/engine.py::compute_backtest_metrics
-            #   回傳的 statistical_gate 欄位 —— 它實際呼叫
-            #   core/backtest_score_validator.evaluate_institutional_backtest_gate,
-            #   並在 caveats 明確聲明未評估 WFE、未施加多重試驗懲罰。
+            offline=True,
             pit_filter=True,
         )
 
@@ -855,19 +933,34 @@ def get_market_regime_info(as_of_date: Optional[str] = None, offline: bool = Fal
     from core.data_loader import get_price_cached
     # 優先使用真正的加權指數 (TAIEX)；若無資料才退回 0050 ETF 作為股價代理，
     # 避免戰情室把 0050 的價格(約100元)誤當成加權指數(約4萬點)顯示。
-    taiex_df = get_price_cached("TAIEX", offline=offline)
-    if as_of_date:
-        try:
-            cutoff = pd.Timestamp(as_of_date)
-            taiex_df = taiex_df[pd.to_datetime(taiex_df["date"]) <= cutoff].copy()
-        except Exception:
-            pass
-    if taiex_df is None or taiex_df.empty:
-        taiex_df = get_price_cached("0050", offline=offline)
-    if taiex_df is None or taiex_df.empty:
-        return "caution", {"reason": "無法取得加權指數/0050 歷史數據"}
-
-    return detect_market_regime(taiex_df)
+    cutoff = pd.Timestamp(as_of_date) if as_of_date else None
+    for symbol in ("TAIEX", "0050"):
+        prices = get_price_cached(symbol, offline=offline)
+        if prices is None or prices.empty:
+            continue
+        if cutoff is not None:
+            if "date" not in prices:
+                continue
+            dates = pd.to_datetime(prices["date"], errors="coerce")
+            prices = prices.loc[dates <= cutoff].copy()
+        if not prices.empty:
+            if "date" not in prices or "close" not in prices:
+                continue
+            dates = pd.to_datetime(prices["date"], errors="coerce")
+            closes = pd.to_numeric(prices["close"], errors="coerce")
+            if (dates.isna().any() or dates.dt.normalize().duplicated().any()
+                    or not (np.isfinite(closes) & closes.gt(0)).all()):
+                continue
+            prices = prices.assign(close=closes).sort_values("date")
+            regime, details = detect_market_regime(prices)
+            # A regime may use 0050. Its prices and averages are never TAIEX points.
+            last = pd.to_datetime(prices["date"], errors="coerce").max() if "date" in prices else None
+            return regime, {
+                **details, "current_close": float(prices["close"].iloc[-1]),
+                "source_symbol": symbol, "source_rows": len(prices),
+                "source_date": last.date().isoformat() if pd.notna(last) else None,
+            }
+    return "caution", {"reason": "無法取得加權指數/0050 歷史數據"}
 
 
 def run_omni_master_cycle(

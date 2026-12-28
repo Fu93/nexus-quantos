@@ -9,6 +9,7 @@ core/crypto/recorder.py
 - 同步至 Empirical Ledger (EmpiricalTracker)
 - 例外告警與部分成功提交
 """
+import logging
 import os
 import sys
 from datetime import datetime
@@ -24,6 +25,7 @@ try:
 except ImportError:
     _mt = None
 
+logger = logging.getLogger(__name__)
 ENABLE_SHORT_ALPHA = False
 MAX_SL_DIST_PCT = 8.0
 
@@ -142,9 +144,9 @@ def record_signals(results: List[Dict[str, Any]], regime: str, lev: float = 10.0
                 EmpiricalTracker().record_prediction(
                     symbol=f"CRYPTO:{r['symbol']}",
                     price=float(r['price']),
-                    confidence=float(r['score']),
+                    confidence=float(side_score),
                     action="BUY" if direction == 'long' else "SELL",
-                    base_score=float(r['score']),
+                    base_score=float(side_score),
                     penalties=[],
                     plan_status="ACTIVE",
                     entry_range=(_el, _eh) if (_el > 0 and _eh > 0) else None,
@@ -152,8 +154,8 @@ def record_signals(results: List[Dict[str, Any]], regime: str, lev: float = 10.0
                     take_profit=z.get('target1'),
                     rr_ratio=None
                 )
-            except Exception:
-                pass
+            except (OSError, ValueError, TypeError, RuntimeError) as exc:
+                logger.warning("Prediction ledger skipped %s (%s)", r["symbol"], type(exc).__name__)
 
         con.commit()
         con.close()

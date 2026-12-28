@@ -60,6 +60,7 @@ class TestFeatureBusNoSyntheticPrice:
         assert feats["_data_unavailable"] is True
         assert "data_router_ohlcv" in feats["_failed_engines"]
 
+    @pytest.mark.usefixtures("frozen_omni_market", "unavailable_realtime_feeds")
     def test_explicit_price_is_used_verbatim(self, monkeypatch):
         import core.data_router as dr
 
@@ -84,8 +85,10 @@ class TestBrainExcludesFailedDimensions:
     def test_failed_engine_dim_is_excluded_and_weights_renormalized(self):
         r = OmniIntelligenceCIOBrain.evaluate_omni_intelligence(
             "2330", 600.0,
-            {"_failed_engines": ["margin_chip_engine"]},
-            market_regime_override=None,
+            {"_failed_engines": ["margin_chip_engine"], "ofi_normalized": .2, "vpin_toxicity": .15,
+             "disposition_tier": 0, "mmr_status": "HEALTHY", "tdcc_whale_change_pct": .2,
+             "foreign_tx_net_oi": -150, "macd_golden_cross": False},
+            market_regime_override="RANGE_CHOP",
         )
         assert r.unavailable_dims == ["dim4_credit_margin_squeeze"]
         assert r.dynamic_weights["dim4_credit_margin_squeeze"] == 0.0
@@ -116,10 +119,11 @@ class TestBrainExcludesFailedDimensions:
         assert r.is_hard_veto_triggered is True
         assert r.target_position_pct == 0.0
 
-    def test_no_failures_keeps_all_dims_available(self):
+    def test_absent_dimensions_cannot_be_declared_healthy(self):
         r = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("2330", 600.0, {})
-        assert r.unavailable_dims == []
-        assert math.isclose(sum(r.dynamic_weights.values()), 1.0, abs_tol=1e-9)
+        assert set(r.unavailable_dims) == set(ALL_DIMS)
+        assert all(w == 0.0 for w in r.dynamic_weights.values())
+        assert r.target_position_pct == 0
 
 
 # ----------------------------------------------------------- orchestrator
@@ -380,6 +384,7 @@ def _varied_returns(k):
     return [0.001 * (((i * (k + 3)) % 11) - 5) for i in range(30)]
 
 
+@pytest.mark.usefixtures("frozen_omni_market")
 class TestPipelineFailClosedInputs:
     def _pipe(self):
         from core.alpha_to_execution_pipeline import AlphaToExecutionPipeline
@@ -436,14 +441,7 @@ class TestPipelineFailClosedInputs:
 
 
 # ------------------------------------------------ paper end-to-end loop
-def _closes_series(base, n=31):
-    out, px = [], base
-    for i in range(n):
-        px = px * (1.0 + 0.004 * (((i * 7) % 11) - 5) / 5.0)
-        out.append(round(px, 2))
-    return out
-
-
+@pytest.mark.usefixtures("frozen_omni_market")
 class TestPaperEndToEnd:
     """非 dry-run: risk_gate -> router(Paper) -> fills -> TCA -> 帳本持久化 -> 下一輪讀回。"""
 
@@ -455,6 +453,9 @@ class TestPaperEndToEnd:
             r = orig(symbol, current_price, raw_dim_data, market_regime_override)
             r.strategic_action = "TACTICAL_BUY"
             r.perfect_storm_score = 78.0
+            r.target_position_pct = 0.10
+            r.risk_multiplier = 1.0
+            r.regime_name = "RANGE_CHOP"
             r.is_hard_veto_triggered = False
             r.veto_reasons = []
             return r
@@ -462,13 +463,18 @@ class TestPaperEndToEnd:
         monkeypatch.setattr(B, "evaluate_omni_intelligence", staticmethod(fake))
 
     def _harvest(self):
-        bases = {"2330": 600.0, "2317": 105.0, "2454": 1200.0}
+        from core.data_router import DataRouter
 
         def _h(syms, as_of_date=None):
             out = {}
             for s in syms:
-                cl = _closes_series(bases[s])
-                out[s] = ({"_closes": cl, "_failed_engines": []}, cl[-1])
+                days, *_, closes, volumes = DataRouter().get_ohlcv(s)
+                end = days.index(as_of_date) + 1
+                window = slice(end - 31, end)
+                out[s] = ({"_closes": closes[window], "_close_dates": days[window],
+                           "_volumes": volumes[window], "_failed_engines": [],
+                           "_pit": {"applied": True, "requested_as_of": as_of_date,
+                                    "latest_bar": as_of_date}}, closes[end - 1])
             return out
 
         return _h
@@ -480,7 +486,7 @@ class TestPaperEndToEnd:
         monkeypatch.setattr(o.feature_bus, "harvest_batch", self._harvest())
         init_cash = o.pipeline.router.cash
 
-        res = o.run_cycle(symbols=["2330", "2317", "2454"], dry_run=False)
+        res = o.run_cycle(symbols=["2330", "2317", "2454"], as_of_date="2026-09-30", dry_run=False)
 
         assert res["execution_status"] in ("COMPLETED", "PARTIAL"), res["execution_details"].get("risk_rejections")
         assert res["executed_fills"] > 0
@@ -513,7 +519,7 @@ class TestPaperEndToEnd:
             return real_plan(**k)
 
         monkeypatch.setattr(o2.pipeline, "generate_plan_from_omni_reports", _spy)
-        res2 = o2.run_cycle(symbols=["2330", "2317", "2454"], dry_run=True)
+        res2 = o2.run_cycle(symbols=["2330", "2317", "2454"], as_of_date="2026-09-30", dry_run=True)
         assert "LEDGER_LOADED" in res2["account_notes"]
         assert seen["current_positions"] == {k: v["shares"] for k, v in fresh.positions.items()}
         assert seen["current_cash"] == pytest.approx(fresh.cash)
@@ -524,7 +530,7 @@ class TestPaperEndToEnd:
         ledger = str(tmp_path / "paper_omni_ledger.json")
         o = _make_orch(tmp_path, ledger_path=ledger)
         monkeypatch.setattr(o.feature_bus, "harvest_batch", self._harvest())
-        res = o.run_cycle(symbols=["2330", "2317", "2454"], dry_run=True)
+        res = o.run_cycle(symbols=["2330", "2317", "2454"], as_of_date="2026-09-30", dry_run=True)
         assert res["ledger_saved"] is False
         assert not os.path.exists(ledger)
 
@@ -558,7 +564,7 @@ class TestDisposalStockInvariants:
         assert rep.is_hard_veto_triggered is True
         assert any("二次處置" in v for v in rep.veto_reasons)
 
-    def test_unfreezing_genuine_absorption_gets_boost(self):
+    def test_unfreezing_low_pressure_is_descriptive_only(self):
         raw = {
             "disposition_tier": 1,
             "is_disposed": True,
@@ -567,7 +573,8 @@ class TestDisposalStockInvariants:
         }
         rep = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("1234", 100.0, raw_dim_data=raw)
         assert rep.dimension_scores["dim2_regulatory_boundary"] == 85.0
-        assert any("出關" in v and "真突破" in v for v in rep.key_verdicts)
+        assert any("處置即將結束" in v and "0.12" in v for v in rep.key_verdicts)
+        assert rep.target_position_pct == 0 and rep.is_hard_veto_triggered
 
     def test_unfreezing_dump_index_triggers_veto(self):
         raw = {
@@ -579,7 +586,7 @@ class TestDisposalStockInvariants:
         rep = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("1234", 100.0, raw_dim_data=raw)
         assert rep.dimension_scores["dim2_regulatory_boundary"] == 25.0
         assert rep.is_hard_veto_triggered is True
-        assert any("倒貨指數高達" in v for v in rep.veto_reasons)
+        assert any("賣壓指標 0.78" in v for v in rep.veto_reasons)
 
 
 class TestSmartMoneyDim3Invariants:
@@ -594,7 +601,7 @@ class TestSmartMoneyDim3Invariants:
         rep = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("2330", 100.0, raw_dim_data=raw)
         dim3 = rep.dimension_scores["dim3_whale_forensics"]
         assert dim3 >= 65.0
-        assert any("常勝分點" in v for v in rep.key_verdicts)
+        assert any("歷史正報酬比率為 78.5%" in v for v in rep.key_verdicts)
 
     def test_contrarian_trap_broker_penalizes_dim3(self):
         raw = {
@@ -604,7 +611,7 @@ class TestSmartMoneyDim3Invariants:
         rep = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("2330", 100.0, raw_dim_data=raw)
         dim3 = rep.dimension_scores["dim3_whale_forensics"]
         assert dim3 == 40.0
-        assert any("反指標套牢分點" in v for v in rep.key_verdicts)
+        assert any("歷史正報酬比率 28.0%" in v for v in rep.key_verdicts)
 
     def test_syndicate_pumping_by_score_or_flag(self):
         raw1 = {"is_syndicate_pumping": True}
@@ -613,8 +620,8 @@ class TestSmartMoneyDim3Invariants:
         rep2 = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("2330", 100.0, raw_dim_data=raw2)
         assert rep1.dimension_scores["dim3_whale_forensics"] >= 65.0
         assert rep2.dimension_scores["dim3_whale_forensics"] >= 65.0
-        assert any("做手集團合謀" in v for v in rep1.key_verdicts)
-        assert any("做手集團合謀" in v for v in rep2.key_verdicts)
+        assert any("多分點的買入條件" in v and "合謀" not in v for v in rep1.key_verdicts)
+        assert any("多分點的買入條件" in v and "合謀" not in v for v in rep2.key_verdicts)
 
 
 class TestDerivativesAndRecallInvariants:
@@ -625,17 +632,20 @@ class TestDerivativesAndRecallInvariants:
         rep2 = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("2330", 100.0, raw_dim_data={"cb_near_130": True})
         assert rep1.dimension_scores["dim5_derivatives_etf_flow"] == 65.0
         assert rep2.dimension_scores["dim5_derivatives_etf_flow"] == 65.0
-        assert any("可轉債逼近 130" in v for v in rep1.key_verdicts)
+        assert any("可轉債接近設定的 130%" in v for v in rep1.key_verdicts)
 
-    def test_imminent_mandatory_recall_triggers_squeeze(self):
+    def test_imminent_recall_and_financing_alone_cannot_establish_short_demand(self):
         raw = {
             "mandatory_recall_days": 5,
             "margin_utilization_pct": 35.0,
             "true_squeeze_index": 60.0,
         }
         rep = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("2330", 100.0, raw_dim_data=raw)
-        assert rep.dimension_scores["dim4_credit_margin_squeeze"] == 90.0
-        assert any("軋空" in v for v in rep.key_verdicts)
+        assert rep.dimension_scores["dim4_credit_margin_squeeze"] is None
+        assert rep.dynamic_weights["dim4_credit_margin_squeeze"] == 0
+        assert any("無法由時程推論" in v for v in rep.key_verdicts)
+        assert rep.target_position_pct == 0
+        assert "GEO_SQUEEZE_RESONANCE_BOOST" not in rep.resonance_boosters
 
 
 class TestPreTradeRiskGateToxicityInvariants:
@@ -738,6 +748,7 @@ class TestPreTradeRiskGateToxicityInvariants:
 
 
 
+@pytest.mark.usefixtures("frozen_omni_market")
 class TestMacroHedgingPipelineInvariants:
     """宏觀避險期貨委託生成與路由撮合閉環不變量 (Slice 3)"""
 
@@ -820,6 +831,8 @@ class TestP0DetoxAndMathematicalIntegrity:
         ]
         ledger_file.write_text(json.dumps(recs), encoding="utf-8")
         monkeypatch.setattr("core.portfolio_attribution.LEDGER_FILE", str(ledger_file))
+        # The fixture contains returns with no dates to match to a benchmark.
+        monkeypatch.setattr(PortfolioAttributionEngine, "_get_benchmark_date_map", lambda self: {})
         res = PortfolioAttributionEngine().calculate_risk_metrics()
         assert res["status"] == "success"
         # 驗證回撤必須接近 5.0%，絕不能是排序後的 9.75%
@@ -855,6 +868,7 @@ class TestP0DetoxAndMathematicalIntegrity:
             raise RuntimeError("Engine Crash")
         # 模擬戰情室 facade 崩潰
         monkeypatch.setattr("taiwan_strategy.facade.get_market_regime_info", _raise_error)
+        monkeypatch.setattr(market_router, "get_live_taiex", lambda: {})
         res = market_router._compute_overview()
         # 驗證不得虛假宣告為多頭
         regime_val = res["data"]["regime"]["regime"]
@@ -976,6 +990,10 @@ class TestWarRoomUsesFeatureBus:
         import core.omni_feature_bus as bus_mod
         from api.services.terminal_chip_service import TerminalChipService
 
+        monkeypatch.setattr(
+            TerminalChipService, "get_adr_parity_context",
+            staticmethod(lambda *args: {"available": False}),
+        )
         monkeypatch.setattr(
             bus_mod.OmniFeatureBus,
             "harvest_symbol_features",

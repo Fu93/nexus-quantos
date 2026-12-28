@@ -42,10 +42,10 @@ def trigger_premarket(tm: ProcessTaskManager = Depends(get_task_manager)):
 
 @router.post("/api/trigger/scan_macd", response_model=TriggerResponse)
 def trigger_scan_macd(tm: ProcessTaskManager = Depends(get_task_manager)):
-    """手動觸發 MACD 策略全市場候選即時掃描並刷新快照"""
+    """依最近完整交易日更新 MACD 候選清單。"""
     ok, msg, log_file = tm.start_task(
         "scan_macd",
-        [sys.executable, "-c", "from api.routers.signals import refresh_macd_candidates_cache; refresh_macd_candidates_cache(limit_universe=300, persist=True)"],
+        [sys.executable, "-c", "from api.routers.signals import publish_macd_watchlist; publish_macd_watchlist()"],
         Path("data/logs/live_scan_macd.log"),
         "MACD Candidates Scan"
     )

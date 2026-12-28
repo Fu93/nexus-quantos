@@ -1,553 +1,326 @@
-# -*- coding: utf-8 -*-
-"""
-core/anchored_vwap_engine.py
-事件錨定 VWAP 引擎 (Anchored VWAP Decision Engine) - Tier 2 精密版
-==================================================================
-打破傳統固定 20日/60日 移動平均線的滯後缺陷，精確從關鍵市場結構轉折點起算：
-1. 法人波段買進起點 (Institutional Inflow Epoch Anchor)
-2. 法說會/重大營運指引落地日 (Corporate Conference Anchor)
-3. 20日創波段新高放量突破日 (Breakout Anchor)
+"""Anchored, volume-weighted daily typical prices and estimated volume by price.
 
-精算出機構主力在該事件點後的真實持有成本與盈虧防守底線。
-Tier 2 升級:
-- 成交量加權標準差通道 (Volume-Weighted Standard Deviation Bands: +-1σ, +-2σ)
-- 現價動態 Z-Score 分位判讀 (機構吸籌帶 vs 主力棄守區)
+Each observation is a traded session. A daily candle cannot identify a trader's
+holdings, execution prices or the intraday distribution of transactions.
 """
+from __future__ import annotations
 
-import os
+from bisect import bisect_left, bisect_right
+from datetime import date
+import logging
 import math
-from typing import Dict, List, Any, Optional, Tuple
-from core.db_helper import get_db_connection
+from numbers import Real
+from pathlib import Path
+import sqlite3
+from typing import NamedTuple
 
-DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "institutional.db")
+from core.db_helper import db_session
+from core.institutional_flows import clean_symbol, history
+from core.trading_calendar import is_trading_day, next_trading_day
 
-def calc_anchored_vwap_with_bands(start_idx: int,
-                                  highs: List[float],
-                                  lows: List[float],
-                                  closes: List[float],
-                                  volumes: List[float]) -> Tuple[float, float, Dict[str, float]]:
-    """
-    計算自 start_idx 起算至最後一根 K 棒的成交量加權平均價 (AVWAP)
-    以及成交量加權標準差 (VWSD: sigma) 與 +-1σ, +-2σ 通道
-    """
-    n = len(closes)
-    if start_idx < 0 or start_idx >= n:
-        start_idx = max(0, n - 20)
+DB_PATH = str(Path(__file__).resolve().parents[1] / "data" / "institutional.db")
+logger = logging.getLogger(__name__)
 
-    cum_pv = 0.0
-    cum_vol = 0.0
 
-    for i in range(start_idx, n):
-        tp = (highs[i] + lows[i] + closes[i]) / 3.0
-        v = volumes[i]
-        cum_pv += tp * v
-        cum_vol += v
+class _Bar(NamedTuple):
+    high: float
+    low: float
+    close: float
+    shares: int
 
-    avwap = (cum_pv / cum_vol) if cum_vol > 0 else (closes[-1] if closes else 0.0)
 
-    # 計算成交量加權標準差 sigma
-    cum_sq_diff = 0.0
-    for i in range(start_idx, n):
-        tp = (highs[i] + lows[i] + closes[i]) / 3.0
-        v = volumes[i]
-        cum_sq_diff += v * ((tp - avwap) ** 2)
+def _date(value) -> str:
+    if isinstance(value, date):
+        return value.isoformat()[:10]
+    if not isinstance(value, str) or date.fromisoformat(value).isoformat() != value:
+        raise ValueError("Expected a calendar date in YYYY-MM-DD format")
+    return value
 
-    var = (cum_sq_diff / cum_vol) if cum_vol > 0 else 0.0
-    sigma = math.sqrt(var) if var > 0 else (avwap * 0.02)
 
-    bands = {
-        'sigma': round(sigma, 2),
-        'upper_1s': round(avwap + sigma, 2),
-        'lower_1s': round(avwap - sigma, 2),
-        'upper_2s': round(avwap + 2.0 * sigma, 2),
-        'lower_2s': round(avwap - 2.0 * sigma, 2),
-    }
+def _bars(highs, lows, closes, volumes, start=0):
+    if type(start) is not int or not 0 <= start < len(closes):
+        raise ValueError("Missing observations or anchor outside history")
+    if any(len(col) != len(closes) for col in (highs, lows, volumes)):
+        raise ValueError("Unaligned price and volume histories")
+    rows = []
+    for h, low, c, v in zip(highs[start:], lows[start:], closes[start:], volumes[start:], strict=True):
+        if not all(isinstance(x, Real) and not isinstance(x, bool) and math.isfinite(x) for x in (h, low, c, v)):
+            raise ValueError("Prices and volumes must be finite numbers")
+        if not (0 < low <= c <= h and v > 0 and v == int(v)):
+            raise ValueError("An anchored observation requires a traded bar and a positive share count")
+        rows.append(_Bar(float(h), float(low), float(c), int(v)))
+    return rows
 
-    return avwap, sigma, bands
 
-def calc_anchored_vwap_series(start_idx: int,
-                              dates: List[str],
-                              highs: List[float],
-                              lows: List[float],
-                              closes: List[float],
-                              volumes: List[float]) -> List[Dict[str, Any]]:
-    """
-    計算自 start_idx 起算至最後一根 K 棒的每日遞推成交量加權平均價 (AVWAP)
-    以及每日動態成交量加權標準差 (VWSD: sigma) 與 +-1σ, +-2σ 通道序列。
-    回傳格式符合 TradingView Lightweight Charts 時序格式：
-    [
-        {"time": "2024-01-15", "vwap": 580.5, "upper_1s": 592.1, "lower_1s": 568.9, "upper_2s": 603.7, "lower_2s": 557.3, "sigma": 11.6},
-        ...
-    ]
-    """
-    n = len(closes)
-    if start_idx < 0 or start_idx >= n:
-        start_idx = max(0, n - 20)
+def _dated(dates, highs, lows, closes, volumes):
+    if len(dates) != len(closes):
+        raise ValueError("Unaligned date and price histories")
+    days = [_date(d) for d in dates]
+    if any(b <= a for a, b in zip(days, days[1:])):
+        raise ValueError("Trading dates must be unique and increasing")
+    return days, _bars(highs, lows, closes, volumes)
 
-    cum_pv = 0.0
-    cum_vol = 0.0
-    # Welford weighted running variance accumulator to prevent catastrophic cancellation
-    # For four-digit stocks (e.g. 2330 @ 1000+, 3008 @ 3000+), E[X^2] - (E[X])^2 suffers severe precision loss.
-    m_weighted = 0.0
-    s_weighted = 0.0
-    series = []
 
-    for i in range(start_idx, n):
-        tp = (highs[i] + lows[i] + closes[i]) / 3.0
-        v = max(0.0, float(volumes[i]))
-        cum_pv += tp * v
-        cum_vol += v
+def _moments(rows):
+    """Weighted population dispersion of daily typical prices (West's update)."""
+    weight = 0
+    mean = moment = 0.0
+    for high, low, close, shares in rows:
+        price = math.fsum((high, low, close)) / 3
+        weight += shares
+        delta = price - mean
+        mean += (shares / weight) * delta
+        moment += shares * delta * (price - mean)
+        sigma = math.sqrt(max(0.0, moment / weight))
+        if not math.isfinite(mean) or not math.isfinite(moment):
+            raise ValueError("Non-finite anchored moments")
+        yield mean, sigma
 
-        if cum_vol > 0:
-            vwap = cum_pv / cum_vol
-            # Online weighted variance update (West / Welford algorithm):
-            if v > 0:
-                old_m = m_weighted
-                old_w = cum_vol - v
-                m_weighted = old_m + (v / cum_vol) * (tp - old_m)
-                s_weighted = s_weighted + v * (tp - old_m) * (tp - m_weighted)
-            variance = max(0.0, s_weighted / cum_vol)
-            sigma = math.sqrt(variance)
-        else:
-            vwap = closes[i]
-            sigma = vwap * 0.02
 
-        dt_str = str(dates[i])[:10] if i < len(dates) else f"T{i}"
-        series.append({
-            "time": dt_str,
-            "vwap": round(vwap, 2),
-            "upper_1s": round(vwap + sigma, 2),
-            "lower_1s": round(vwap - sigma, 2),
-            "upper_2s": round(vwap + 2.0 * sigma, 2),
-            "lower_2s": round(vwap - 2.0 * sigma, 2),
-            "sigma": round(sigma, 2)
-        })
-    return series
-
-def calc_custom_anchor_vwap(dates: List[str],
-                            highs: List[float],
-                            lows: List[float],
-                            closes: List[float],
-                            volumes: List[float],
-                            anchor_date: str) -> Dict[str, Any]:
-    """
-    自任意指定日期動態生根計算 AVWAP 軌道與價值區量能剖面。
-    若 anchor_date 非開市日，自動吸附至最近之次一交易日。
-    """
-    if not dates or not closes:
-        return {'status': 'EMPTY_DATA'}
-
-    target_idx = None
-    clean_target = str(anchor_date)[:10]
-    for idx, d in enumerate(dates):
-        if str(d)[:10] >= clean_target:
-            target_idx = idx
-            break
-
-    if target_idx is None:
-        target_idx = max(0, len(dates) - 20)
-
-    actual_anchor_date = str(dates[target_idx])[:10]
-    avwap, sigma, bands = calc_anchored_vwap_with_bands(target_idx, highs, lows, closes, volumes)
-    vp = calc_anchored_volume_profile(target_idx, highs, lows, closes, volumes)
-    series = calc_anchored_vwap_series(target_idx, dates, highs, lows, closes, volumes)
-
-    curr_price = closes[-1]
-    dev = (curr_price - avwap) / avwap * 100.0 if avwap > 0 else 0.0
-    z_score = (curr_price - avwap) / sigma if sigma > 0 else 0.0
-
+def _bands(mean: float, sigma: float) -> dict:
     return {
-        'status': 'OK',
-        'anchor_date': actual_anchor_date,
-        'anchor_index': target_idx,
-        'bars_ago': len(dates) - 1 - target_idx,
-        'avwap': round(avwap, 2),
-        'sigma': round(sigma, 2),
-        'bands': bands,
-        'vp': vp,
-        'z_score': round(z_score, 2),
-        'deviation_pct': round(dev, 1),
-        'series': series
+        "sigma": round(sigma, 2),
+        "upper_1s": round(mean + sigma, 2), "lower_1s": round(mean - sigma, 2),
+        "upper_2s": round(mean + 2 * sigma, 2), "lower_2s": round(mean - 2 * sigma, 2),
     }
 
-def calc_anchored_vwap_for_index(start_idx: int,
-                                 highs: List[float],
-                                 lows: List[float],
-                                 closes: List[float],
-                                 volumes: List[float]) -> float:
-    """計算自 start_idx 起算至最後一根 K 棒的成交量加權平均價 (AVWAP)"""
-    avwap, _, _ = calc_anchored_vwap_with_bands(start_idx, highs, lows, closes, volumes)
-    return avwap
 
-def detect_institutional_inflow_epoch(symbol: str,
-                                      dates: List[str],
-                                      db_path: str = DB_PATH) -> Optional[Tuple[str, int]]:
-    """
-    偵測法人由賣轉買的關鍵轉折日 (Inflow Epoch)
-    查詢 institutional.db 中三大法人買賣超連續淨買入的起始日
-    """
-    clean_id = symbol.upper().replace(".TWO", "").replace(".TW", "").strip()
-    if not os.path.exists(db_path) or not dates:
+def calc_anchored_vwap_with_bands(start_idx, highs, lows, closes, volumes):
+    rows = _bars(highs, lows, closes, volumes, start_idx)
+    mean, sigma = list(_moments(rows))[-1]
+    return mean, sigma, _bands(mean, sigma)
+
+
+def calc_anchored_vwap_for_index(start_idx, highs, lows, closes, volumes):
+    return calc_anchored_vwap_with_bands(start_idx, highs, lows, closes, volumes)[0]
+
+
+def _series(days, rows):
+    points = []
+    for day, (mean, sigma) in zip(days, _moments(rows), strict=True):
+        points.append({"time": day, "vwap": round(mean, 2), **_bands(mean, sigma)})
+    return points, mean, sigma
+
+
+def calc_anchored_vwap_series(start_idx, dates, highs, lows, closes, volumes):
+    days, rows = _dated(dates, highs, lows, closes, volumes)
+    if type(start_idx) is not int or not 0 <= start_idx < len(days):
+        raise ValueError("Invalid start index")
+    return _series(days[start_idx:], rows[start_idx:])[0]
+
+
+def detect_institutional_inflow_epoch(symbol, dates, db_path=DB_PATH):
+    """Most recent observed nonpositive → positive foreign plus trust flow."""
+    if len(dates) < 2:
         return None
-
     try:
-        # 2026-09-29 self-healing: 同 institutional_cost_engine — 缺索引時每檔 0.1s 全表掃描
-        from core.db_helper import ensure_index
-        ensure_index(db_path, "idx_inst_code_date", "institutional_daily", "code, trade_date DESC")
-        conn = get_db_connection(db_path)
-        cur = conn.cursor()
-        cur.execute("""
-            SELECT trade_date, foreign_net, trust_net, total_net
-            FROM institutional_daily
-            WHERE code = ?
-            ORDER BY trade_date ASC
-        """, (clean_id,))
-        rows = cur.fetchall()
-        conn.close()
-
-        if not rows:
-            return None
-
-        inflow_date = None
-        for i in range(len(rows) - 1, 0, -1):
-            curr_date, f_net, t_net, tot = rows[i]
-            prev_date, pf_net, pt_net, ptot = rows[i-1]
-            inst_buy = (f_net or 0) + (t_net or 0)
-            p_inst_buy = (pf_net or 0) + (pt_net or 0)
-
-            if inst_buy > 0 and p_inst_buy <= 0:
-                inflow_date = curr_date
-                break
-
-        if inflow_date and inflow_date in dates:
-            return inflow_date, dates.index(inflow_date)
-    except Exception:
-        pass
+        reports = history(db_path, symbol, as_of_date=dates[-1], limit=min(len(dates), 2500))
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        logger.debug("Skipping flow anchor for %s (%s)", symbol, exc)
+        return None
+    for current, prior in zip(reports, reports[1:]):
+        if current.foreign + current.trust <= 0 or prior.foreign + prior.trust > 0:
+            continue
+        idx = bisect_left(dates, current.day)
+        if 0 < idx < len(dates) and (dates[idx - 1], dates[idx]) == (prior.day, current.day):
+            return current.day, idx
     return None
 
-def detect_corporate_event_anchor(symbol: str,
-                                  dates: List[str],
-                                  db_path: str = DB_PATH) -> Optional[Tuple[str, int]]:
-    """
-    偵測最近一次法說會或重大營運指引公告日作為成本錨點
-    """
-    clean_id = symbol.upper().replace(".TWO", "").replace(".TW", "").strip()
-    if not os.path.exists(db_path) or not dates:
+
+def detect_corporate_event_anchor(symbol, dates, db_path=DB_PATH):
+    """Use only an actual dated entry in the local event calendar."""
+    if not dates or not Path(db_path).is_file():
         return None
-
     try:
-        conn = get_db_connection(db_path)
-        cur = conn.cursor()
-        cur.execute("""
-            SELECT name FROM sqlite_master WHERE type='table' AND name='corporate_event_calendar'
-        """)
-        if not cur.fetchone():
-            conn.close()
-            return None
-
-        cur.execute("""
-            SELECT event_date
-            FROM corporate_event_calendar
-            WHERE symbol = ? AND event_date <= ?
-            ORDER BY event_date DESC LIMIT 1
-        """, (clean_id, dates[-1]))
-        row = cur.fetchone()
-        conn.close()
-
-        if row and row[0] in dates:
-            return row[0], dates.index(row[0])
-    except Exception:
-        pass
+        code = clean_symbol(symbol)
+        with db_session(db_path, readonly=True) as db:
+            if not db.execute("PRAGMA table_info(corporate_event_calendar)").fetchone():
+                return None
+            rows = db.execute("""
+                SELECT DISTINCT event_date FROM corporate_event_calendar
+                 WHERE symbol = ? AND event_date BETWEEN ? AND ?
+                 ORDER BY event_date DESC
+            """, (code, dates[0], dates[-1])).fetchall()
+        for (day,) in rows:
+            if day in dates:
+                return day, dates.index(day)
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        logger.debug("Skipping calendar anchor for %s (%s)", symbol, exc)
     return None
 
-def detect_breakout_anchor(dates: List[str],
-                           highs: List[float],
-                           closes: List[float],
-                           volumes: List[float]) -> Optional[Tuple[str, int]]:
-    """
-    偵測最近一次 20 日放量突破新高的關鍵 K 棒作為錨點
-    """
-    n = len(closes)
-    if n < 25:
-        return None
 
-    for i in range(n - 1, 20, -1):
-        prior_20_max = max(highs[i-20:i])
-        vol_avg_20 = (sum(volumes[i-20:i]) / 20.0) if sum(volumes[i-20:i]) > 0 else 1.0
-        if closes[i] > prior_20_max and volumes[i] >= 1.2 * vol_avg_20:
+def detect_breakout_anchor(dates, highs, closes, volumes):
+    """Close above all prior 20 highs, on at least 120% of their mean volume."""
+    if len(dates) != len(closes) or len(highs) != len(dates) or len(volumes) != len(dates):
+        raise ValueError("Unaligned breakout observations")
+    for i in range(len(dates) - 1, 19, -1):
+        prior = volumes[i - 20:i]
+        if (all(v > 0 for v in prior) and closes[i] > max(highs[i - 20:i])
+                and volumes[i] >= 1.2 * math.fsum(prior) / 20):
             return dates[i], i
     return None
 
-def calc_anchored_volume_profile(start_idx: int,
-                                 highs: List[float],
-                                 lows: List[float],
-                                 closes: List[float],
-                                 volumes: List[float],
-                                 num_bins: int = 20) -> Dict[str, Any]:
-    """
-    計算自錨點起算之籌碼價值區量能剖面 (Anchored Volume Profile - AVP)
-    產出：
-    1. POC (Point of Control): 籌碼最密集核心線 (機構最大成交密集價)
-    2. VAH (Value Area High): 70% 價值區上界
-    3. VAL (Value Area Low): 70% 價值區下界
-    4. LVN (Low Volume Node): 流動性真空節點判定
-    """
-    sub_h = highs[start_idx:]
-    sub_l = lows[start_idx:]
-    sub_c = closes[start_idx:]
-    sub_v = volumes[start_idx:]
 
-    p_min = min(sub_l)
-    p_max = max(sub_h)
-    if p_max <= p_min:
-        p_max = p_min + 1.0
+def _volume_grid(rows, num_bins, bounds=None):
+    """Estimated shares per bin by interval overlap, including flat candles."""
+    if type(num_bins) is not int or not 1 <= num_bins <= 512:
+        raise ValueError("Invalid number of volume bins")
+    if bounds is not None:
+        floor, ceiling = bounds
+        if not (0 < floor < ceiling and math.isfinite(ceiling)):
+            raise ValueError("Invalid price band")
+    else:
+        floor, ceiling = min(r.low for r in rows), max(r.high for r in rows)
+    if floor == ceiling:
+        return [floor, ceiling], [[r.shares] for r in rows]
+    width = (ceiling - floor) / num_bins
+    edges = [floor + i * width for i in range(num_bins)] + [ceiling]
+    if any(b <= a for a, b in zip(edges, edges[1:])):
+        raise ValueError("Price range cannot be resolved into bins")
+    distribution = []
+    for bar in rows:
+        if bar.high == bar.low:
+            weights = [0.0] * num_bins
+            if floor <= bar.low <= ceiling:
+                weights[min(num_bins - 1, bisect_right(edges, bar.low) - 1)] = bar.shares
+        else:
+            weights = [
+                max(0.0, min(bar.high, b) - max(bar.low, a)) / (bar.high - bar.low) * bar.shares
+                for a, b in zip(edges, edges[1:])
+            ]
+        distribution.append(weights)
+    return edges, distribution
 
-    bin_w = (p_max - p_min) / float(num_bins)
-    bin_v = [0.0] * num_bins
-    bin_mid = [p_min + (i + 0.5) * bin_w for i in range(num_bins)]
 
-    total_vol = 0.0
-    for h_val, l_val, c_val, v_val in zip(sub_h, sub_l, sub_c, sub_v):
-        if v_val <= 0:
-            continue
-        total_vol += v_val
+def daily_volume_grid(highs, lows, closes, volumes, num_bins=35, *, bounds=None):
+    """Shared price edges and one vector of share estimates per trading day."""
+    return _volume_grid(_bars(highs, lows, closes, volumes), num_bins, bounds)
 
-        b_start = max(0, min(num_bins - 1, int((l_val - p_min) / bin_w)))
-        b_end = max(0, min(num_bins - 1, int((h_val - p_min) / bin_w)))
-        n_overlap = max(1, b_end - b_start + 1)
-        share_v = v_val / float(n_overlap)
-        for b in range(b_start, b_end + 1):
-            bin_v[b] += share_v
 
-    if total_vol <= 0:
-        curr = closes[-1]
+def _profile(rows, num_bins):
+    edges, grid = _volume_grid(rows, num_bins)
+    amounts = [math.fsum(bucket) for bucket in zip(*grid, strict=True)]
+    total = sum(r.shares for r in rows)
+    peak = max(amounts)
+    maxima = [i for i, value in enumerate(amounts) if math.isclose(value, peak, rel_tol=1e-10)]
+    result = {
+        "basis": "uniform_daily_range", "unit": "shares", "volume_shares": total,
+        "observations": len(rows), "edges": edges, "estimated_shares": amounts,
+        "peak_bins": maxima, "poc_volume": round(peak, 1),
+    }
+    if len(maxima) != 1:
         return {
-            'poc': round(curr, 2),
-            'vah': round(curr * 1.05, 2),
-            'val': round(curr * 0.95, 2),
-            'is_lvn': False,
-            'node_type': 'NORMAL'
+            **result, "poc": None, "val": None, "vah": None, "is_lvn": None,
+            "value_bins": [], "value_fraction": None, "node_type": "NO_UNIQUE_PEAK",
+            "node_desc": "多個價位區間並列量峰，無法選定單一峰值與價值區。",
         }
-
-    poc_idx = max(range(num_bins), key=lambda i: bin_v[i])
-    poc_price = bin_mid[poc_idx]
-    poc_vol = bin_v[poc_idx]
-
-    target_va_vol = total_vol * 0.7
-    accum_vol = poc_vol
-    low_idx = poc_idx
-    high_idx = poc_idx
-
-    while accum_vol < target_va_vol and (low_idx > 0 or high_idx < num_bins - 1):
-        up_v = bin_v[high_idx + 1] if high_idx + 1 < num_bins else -1.0
-        down_v = bin_v[low_idx - 1] if low_idx - 1 >= 0 else -1.0
-
-        if up_v >= down_v and up_v >= 0:
-            high_idx += 1
-            accum_vol += up_v
-        elif down_v >= 0:
-            low_idx -= 1
-            accum_vol += down_v
+    lower = upper = peak_idx = maxima[0]
+    poc = (edges[peak_idx] + edges[peak_idx + 1]) / 2
+    cumulative = peak
+    while cumulative < total * 0.7 and (lower > 0 or upper < len(amounts) - 1):
+        above = amounts[upper + 1] if upper < len(amounts) - 1 else -1.0
+        below = amounts[lower - 1] if lower else -1.0
+        if above >= below:
+            upper += 1
+            cumulative += above
         else:
-            break
-
-    val_price = max(p_min, bin_mid[low_idx] - bin_w / 2.0)
-    vah_price = min(p_max, bin_mid[high_idx] + bin_w / 2.0)
-
-    curr_price = closes[-1]
-    curr_bin = max(0, min(num_bins - 1, int((curr_price - p_min) / bin_w)))
-    curr_bin_v = bin_v[curr_bin]
-
-    is_lvn = curr_bin_v < 0.35 * poc_vol
-
-    if curr_price > vah_price:
-        node_type = 'VA_EXPANSION_BULL'
-        node_desc = '[EXPANSION]【脫離價值區向上擴展】現價高於 VAH，多頭擺脫核心籌碼區強勢推進'
-    elif curr_price < val_price:
-        node_type = 'VA_BREAKDOWN_BEAR'
-        node_desc = '[BREAKDOWN]【跌破價值區下界】現價低於 VAL，多數籌碼處於套牢浮額狀態'
-    elif abs(curr_price - poc_price) / poc_price <= 0.015:
-        node_type = 'POC_CORE_SUPPORT'
-        node_desc = '[POC-SUPPORT]【緊貼 POC 核心控盤線】正處於機構最厚實成本陣地，支撐摩擦力最強'
-    elif is_lvn:
-        node_type = 'LVN_VACUUM'
-        node_desc = '[LVN-VACUUM]【處於流動性真空節點 (LVN)】成交稀疏，價格波動迅速無摩擦阻力'
+            lower -= 1
+            cumulative += below
+    val, vah = edges[lower], edges[upper + 1]
+    close = rows[-1].close
+    current = min(len(amounts) - 1, bisect_right(edges, close) - 1)
+    sparse = amounts[current] < 0.35 * peak
+    if close > vah:
+        node, note = "VA_EXPANSION_BULL", "收盤高於估算價值區上緣。"
+    elif close < val:
+        node, note = "VA_BREAKDOWN_BEAR", "收盤低於估算價值區下緣。"
+    elif abs(close - poc) <= 0.015 * poc:
+        node, note = "NEAR_PEAK", "收盤與估算量峰相差不超過 1.5%。"
+    elif sparse:
+        node, note = "LOW_VOLUME_BIN", "收盤所在區間的估算量低於量峰的 35%。"
     else:
-        node_type = 'VALUE_AREA_INTERIOR'
-        node_desc = '[VALUE-AREA]【處於價值區內常態震盪】籌碼分佈均衡，在 VAL 與 VAH 間洗盤換手'
-
+        node, note = "VALUE_AREA_INTERIOR", "收盤位於估算價值區內。"
     return {
-        'poc': round(poc_price, 2),
-        'vah': round(vah_price, 2),
-        'val': round(val_price, 2),
-        'poc_volume': round(poc_vol, 1),
-        'is_lvn': is_lvn,
-        'node_type': node_type,
-        'node_desc': node_desc
+        **result, "poc": round(poc, 2), "vah": round(vah, 2), "val": round(val, 2),
+        "value_bins": list(range(lower, upper + 1)), "value_fraction": min(cumulative / total, 1.0),
+        "is_lvn": sparse, "node_type": node, "node_desc": note,
     }
 
-def calc_anchored_vwap_profile(symbol: str,
-                               dates: List[str],
-                               highs: List[float],
-                               lows: List[float],
-                               closes: List[float],
-                               volumes: List[float],
-                               db_path: str = DB_PATH) -> Dict[str, Any]:
-    """
-    計算全套事件錨定 VWAP 矩陣 (含標準差通道與 Z-Score 與 Volume Profile 價值區)
-    """
-    n = len(closes)
-    if n < 5:
-        return {'status': 'INSUFFICIENT_DATA', 'anchors': []}
 
-    curr_price = closes[-1]
+def calc_anchored_volume_profile(start_idx, highs, lows, closes, volumes, num_bins=20):
+    """Estimate a contiguous 70% value area only when the peak is unique."""
+    return _profile(_bars(highs, lows, closes, volumes, start_idx), num_bins)
+
+
+def _anchor(days, rows, index):
+    selected = rows[index:]
+    points, mean, sigma = _series(days[index:], selected)
+    close = selected[-1].close
+    return {
+        "anchor_date": days[index], "anchor_index": index, "data_date": days[-1],
+        "observations": len(selected), "bars_ago": len(selected) - 1,
+        "basis": "daily_hlc3_weighted_by_shares", "volume_shares": sum(r.shares for r in selected),
+        "avwap": round(mean, 2), "sigma": round(sigma, 2),
+        "bands": _bands(mean, sigma), "vp": _profile(selected, 20),
+        "z_score": round((close - mean) / sigma, 2) if sigma > 0 else None,
+        "deviation_pct": round((close / mean - 1) * 100, 1), "series": points,
+        "position": "ABOVE" if close > mean else "BELOW" if close < mean else "AT_AVWAP",
+    }
+
+
+def calc_custom_anchor_vwap(dates, highs, lows, closes, volumes, anchor_date):
+    """Roll forward within coverage. Do not substitute another lookback."""
+    try:
+        target = _date(anchor_date)
+    except (ValueError, TypeError):
+        return {"status": "DATA_UNAVAILABLE", "reason": "INVALID_ANCHOR_DATE"}
+    if not len(dates):
+        return {"status": "DATA_UNAVAILABLE", "reason": "NO_TRADED_BARS"}
+    days, rows = _dated(dates, highs, lows, closes, volumes)
+    bounds = {"requested_date": target, "first_date": days[0], "data_date": days[-1]}
+    if target > days[-1]:
+        return {**bounds, "status": "DATA_UNAVAILABLE", "reason": "ANCHOR_AFTER_HISTORY"}
+    if target < days[0]:
+        requested = date.fromisoformat(target)
+        if is_trading_day(requested) or next_trading_day(requested).isoformat() != days[0]:
+            return {**bounds, "status": "DATA_UNAVAILABLE", "reason": "ANCHOR_BEFORE_HISTORY"}
+    index = bisect_left(days, target)
+    return {
+        **bounds, "status": "OK", "rolled_forward": days[index] != target,
+        **_anchor(days, rows, index),
+    }
+
+
+def calc_anchored_vwap_profile(symbol, dates, highs, lows, closes, volumes, db_path=DB_PATH):
+    """Present observed event anchors, or a labelled trailing-low reference."""
+    try:
+        days, rows = _dated(dates, highs, lows, closes, volumes)
+    except (TypeError, ValueError, OverflowError):
+        return {"status": "DATA_UNAVAILABLE", "anchors": [], "reason": "INVALID_TRADED_BARS"}
+    if len(days) < 5:
+        return {"status": "INSUFFICIENT_DATA", "anchors": []}
+    events = (
+        ("INST_INFLOW", "外資與投信合計轉買", detect_institutional_inflow_epoch(symbol, days, db_path)),
+        ("CORP_EVENT", "公司行事曆事件", detect_corporate_event_anchor(symbol, days, db_path)),
+        ("BREAKOUT", "放量突破起攻錨點", detect_breakout_anchor(days, highs, closes, volumes)),
+    )
+    choices = [(key, label, event[1]) for key, label, event in events if event is not None]
+    if not choices:
+        width = min(60, len(days))
+        low_idx = min(range(len(days) - width, len(days)), key=lambda i: (rows[i].close, -i))
+        choices.append(("CYCLE_LOW", f"近 {width} 日收盤低點", low_idx))
     anchors = []
-
-    # ── 錨點 1: 法人轉折建倉日 ──
-    inst_res = detect_institutional_inflow_epoch(symbol, dates, db_path)
-    if inst_res:
-        i_date, i_idx = inst_res
-        avwap, sigma, bands = calc_anchored_vwap_with_bands(i_idx, highs, lows, closes, volumes)
-        vp = calc_anchored_volume_profile(i_idx, highs, lows, closes, volumes)
-        dev = (curr_price - avwap) / avwap * 100.0 if avwap > 0 else 0.0
-        z_score = (curr_price - avwap) / sigma if sigma > 0 else 0.0
-        bars_ago = n - 1 - i_idx
-        status = 'PROFIT_LOCKED' if curr_price >= avwap else 'UNDERWATER'
-        anchors.append({
-            'type': 'INST_INFLOW',
-            'name': '法人轉折建倉錨點',
-            'anchor_date': i_date,
-            'bars_ago': bars_ago,
-            'avwap': round(avwap, 2),
-            'sigma': round(sigma, 2),
-            'bands': bands,
-            'vp': vp,
-            'z_score': round(z_score, 2),
-            'deviation_pct': round(dev, 1),
-            'status': status,
-            'series': calc_anchored_vwap_series(i_idx, dates, highs, lows, closes, volumes),
-            'desc': (f"法人翻多日起算成本 ${avwap:.2f} (偏離 {dev:+.1f}%, Z: {z_score:+.2f}"
-                     f"σ, POC: ${vp['poc']:.2f}, 價值區: [${vp['val']}~${vp['vah']}])")
-        })
-
-    # ── 錨點 2: 法說指引落地日 ──
-    corp_res = detect_corporate_event_anchor(symbol, dates, db_path)
-    if corp_res:
-        c_date, c_idx = corp_res
-        avwap, sigma, bands = calc_anchored_vwap_with_bands(c_idx, highs, lows, closes, volumes)
-        vp = calc_anchored_volume_profile(c_idx, highs, lows, closes, volumes)
-        dev = (curr_price - avwap) / avwap * 100.0 if avwap > 0 else 0.0
-        z_score = (curr_price - avwap) / sigma if sigma > 0 else 0.0
-        bars_ago = n - 1 - c_idx
-        status = 'PROFIT_LOCKED' if curr_price >= avwap else 'UNDERWATER'
-        anchors.append({
-            'type': 'CORP_EVENT',
-            'name': '法說指引錨點',
-            'anchor_date': c_date,
-            'bars_ago': bars_ago,
-            'avwap': round(avwap, 2),
-            'sigma': round(sigma, 2),
-            'bands': bands,
-            'vp': vp,
-            'z_score': round(z_score, 2),
-            'deviation_pct': round(dev, 1),
-            'status': status,
-            'series': calc_anchored_vwap_series(c_idx, dates, highs, lows, closes, volumes),
-            'desc': (f"法說會後市場重估成本 ${avwap:.2f} (偏離 {dev:+.1f}%, Z: {z_score:+.2f}"
-                     f"σ, POC: ${vp['poc']:.2f}, 價值區: [${vp['val']}~${vp['vah']}])")
-        })
-
-    # ── 錨點 3: 放量突破日 ──
-    bo_res = detect_breakout_anchor(dates, highs, closes, volumes)
-    if bo_res:
-        b_date, b_idx = bo_res
-        avwap, sigma, bands = calc_anchored_vwap_with_bands(b_idx, highs, lows, closes, volumes)
-        vp = calc_anchored_volume_profile(b_idx, highs, lows, closes, volumes)
-        dev = (curr_price - avwap) / avwap * 100.0 if avwap > 0 else 0.0
-        z_score = (curr_price - avwap) / sigma if sigma > 0 else 0.0
-        bars_ago = n - 1 - b_idx
-        status = 'PROFIT_LOCKED' if curr_price >= avwap else 'UNDERWATER'
-        anchors.append({
-            'type': 'BREAKOUT',
-            'name': '放量突破起攻錨點',
-            'anchor_date': b_date,
-            'bars_ago': bars_ago,
-            'avwap': round(avwap, 2),
-            'sigma': round(sigma, 2),
-            'bands': bands,
-            'vp': vp,
-            'z_score': round(z_score, 2),
-            'deviation_pct': round(dev, 1),
-            'status': status,
-            'series': calc_anchored_vwap_series(b_idx, dates, highs, lows, closes, volumes),
-            'desc': (f"放量突破起漲成本 ${avwap:.2f} (偏離 {dev:+.1f}%, Z: {z_score:+.2f}"
-                     f"σ, POC: ${vp['poc']:.2f}, 價值區: [${vp['val']}~${vp['vah']}])")
-        })
-
-    # ── 備援錨點: 60 日波段低點 ──
-    if not anchors:
-        lowest_idx = closes.index(min(closes[-60:] if n >= 60 else closes))
-        avwap, sigma, bands = calc_anchored_vwap_with_bands(lowest_idx, highs, lows, closes, volumes)
-        vp = calc_anchored_volume_profile(lowest_idx, highs, lows, closes, volumes)
-        dev = (curr_price - avwap) / avwap * 100.0 if avwap > 0 else 0.0
-        z_score = (curr_price - avwap) / sigma if sigma > 0 else 0.0
-        bars_ago = n - 1 - lowest_idx
-        anchors.append({
-            'type': 'CYCLE_LOW',
-            'name': '波段起漲循環錨點',
-            'anchor_date': dates[lowest_idx] if lowest_idx < len(dates) else 'N/A',
-            'bars_ago': bars_ago,
-            'avwap': round(avwap, 2),
-            'sigma': round(sigma, 2),
-            'bands': bands,
-            'vp': vp,
-            'z_score': round(z_score, 2),
-            'deviation_pct': round(dev, 1),
-            'status': 'PROFIT_LOCKED' if curr_price >= avwap else 'UNDERWATER',
-            'series': calc_anchored_vwap_series(lowest_idx, dates, highs, lows, closes, volumes),
-            'desc': (f"波段低點起算主力成本 ${avwap:.2f} (偏離 {dev:+.1f}%, Z: {z_score:+.2f}"
-                     f"σ, POC: ${vp['poc']:.2f}, 價值區: [${vp['val']}~${vp['vah']}])")
-        })
-
-    primary_anchor = anchors[0]
-    p_cost = primary_anchor['avwap']
-    p_dev = primary_anchor['deviation_pct']
-    p_z = primary_anchor.get('z_score', 0.0)
-    p_bands = primary_anchor.get('bands', {})
-    p_vp = primary_anchor.get('vp', {})
-
-    if p_dev >= 0:
-        if p_z > 2.0:
-            regime_label = '[OVERBOUGHT]【事件成本極端超買 (突破+2σ)】'
-            detail_desc = (f"現價 (${curr_price:.2f}) 突破事件成本 +2σ 上軌 "
-                           f"(${p_bands.get('upper_2s', p_cost):.2f})，動能極度亢奮，嚴防短線均值回歸拉回！")
-        else:
-            regime_label = '[ANCHOR-SUPPORT]【守於主力事件成本之上】'
-            detail_desc = (f"現價 (${curr_price:.2f}) 站穩主力成本線 (${p_cost:.2f}) 之上 "
-                           f"(Z: {p_z:+.2f}σ)，機構處於浮盈鎖碼期，此成本線構成強烈鐵底支撐。")
-    elif p_z < -1.5:
-        regime_label = '[BREAKDOWN-DEFENSE]【實質跌破主力事件防禦底線 (跌破-1.5σ)】'
-        detail_desc = (f"現價 (${curr_price:.2f}) 實質跌破主力成本 -1σ 下軌 "
-                       f"(${p_bands.get('lower_1s', p_cost):.2f}) (Z: {p_z:+.2f}σ)，"
-                       f"判定主力放棄防守或多殺多停損出逃，嚴禁摸底接刀！")
-    else:
-        regime_label = '[PULLBACK-ZONE]【跌入機構回踩吸籌防守帶 (-1σ以內)】'
-        detail_desc = (f"現價 (${curr_price:.2f}) 輕度跌破主力均價 (${p_cost:.2f})，"
-                       f"但仍守於 -1σ 防守下軌 (${p_bands.get('lower_1s', p_cost):.2f}) 之上 "
-                       f"(Z: {p_z:+.2f}σ)，屬機構常態洗盤吸籌區間。")
-
+    for key, label, idx in choices:
+        metrics = _anchor(days, rows, idx)
+        note = f"{label}起算 AVWAP {metrics['avwap']:.2f}，收盤偏離 {metrics['deviation_pct']:+.1f}%"
+        anchors.append({**metrics, "name": label, "type": key, "status": metrics["position"], "desc": note})
+    primary = anchors[0]
+    position = {"ABOVE": "收盤高於", "BELOW": "收盤低於", "AT_AVWAP": "收盤等於"}[primary["position"]]
     return {
-        'status': 'OK',
-        'current_price': curr_price,
-        'anchors': anchors,
-        'primary_anchor': primary_anchor,
-        'primary_cost': p_cost,
-        'primary_deviation': p_dev,
-        'primary_z_score': p_z,
-        'primary_bands': p_bands,
-        'primary_vp': p_vp,
-        'regime_label': regime_label,
-        'detail_desc': detail_desc
+        "status": "OK", "current_price": rows[-1].close, "anchors": anchors,
+        "primary_anchor": primary, "primary_cost": primary["avwap"],  # Compatibility field.
+        "primary_avwap": primary["avwap"], "primary_deviation": primary["deviation_pct"],
+        "primary_z_score": primary["z_score"], "primary_bands": primary["bands"],
+        "primary_vp": primary["vp"], "regime_label": position + "錨定均價",
+        "detail_desc": primary["desc"] + "。日線典型價依股數加權，無法推算特定投資人的持倉。",
     }
-
-# Restored 2026-09-27 via transcript/pyc, bytecode-verified

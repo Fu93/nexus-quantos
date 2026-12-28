@@ -8,7 +8,7 @@ twstock-technical / signal_log.py
 每週五收盤後統計「上週選出的股票表現如何」回報量化規範。
 
 record_signals(candidates, regime): 每天 pipeline 完成後呼叫, 存入 signals.db
-  candidates = stage4 輸出(含 code/sym/score/zone{price,entry_low,entry_high,stop,target1})
+  candidates = stage5 通過最終檢查的台股決策卡
 
 weekly_stats(): 計算上週記錄信號的驗證統計(觸及進場區/反彈/破損/盈虧比)
 
@@ -67,6 +67,8 @@ def _extract_features(c):
             feat["fair_bull"] = rd.get("fair_bull")
             feat["fair_bear"] = rd.get("fair_bear")
             feat["plan_status"] = rd.get("plan_status")
+            feat["plan"] = rd.get("plan")
+            feat["data_date"] = rd.get("data_date")
             feat["trailing_stop"] = rd.get("trailing_stop")
         if card.dimensions:
             feat["dimensions_summary"] = [
@@ -75,27 +77,44 @@ def _extract_features(c):
             ]
     elif c.get('raw_data') or c.get('features'):
         feat = c.get('raw_data') or c.get('features')
-    return json.dumps(feat, ensure_ascii=False) if feat else None
+    return json.dumps(feat, ensure_ascii=False, allow_nan=False) if feat else None
 
-def record_signals(candidates, regime="?"):
-    """每天 pipeline 完成後呼叫, 記錄候選信號與完整多維特徵向量 (Feature Store)。
-    regime 用於區分股票/加密, 同日去重以 (record_date, regime) 為鍵。"""
-    if not candidates: return
-    con = _init()
-    today = datetime.now().strftime("%Y-%m-%d")
-    # 避免同日重複(以日期+regime 唯一, 股票/加密可分開記)
-    ex = con.execute("SELECT COUNT(*) FROM signals WHERE record_date=? AND regime=?", (today, regime)).fetchone()[0]
-    if ex > 0:
-        con.close(); return
-    for c in candidates:
-        z = c.get('zone') or {}
-        feat_json = _extract_features(c)
-        con.execute("INSERT INTO signals (record_date, code, sym, score, entry_low, entry_high, stop, target1, close, regime, features_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            (today, c.get('code'), c.get('sym'), c.get('score') or c.get('conf'),
-             z.get('entry_low'), z.get('entry_high'), z.get('stop'), z.get('target1') or z.get('target'),
-             z.get('price'), regime, feat_json))
-    con.commit(); con.close()
-    print(f"   已記錄 {len(candidates)} 檔信號 (含 Feature Store 特徵中台) → signals.db [{regime}]")
+def record_signals(candidates, regime="?", *, session=None):
+    """Keep the first approved observation per symbol, close and regime.
+
+    Read prices from the final card, never from an earlier stage's copied zone.
+    SQLite's writer lock serializes simultaneous scheduled and manual scans.
+    """
+    from contextlib import closing
+    from core.decision_policy import last_closed_session, scan_rejection
+
+    day = session or last_closed_session()
+    rows = []
+    for item in candidates:
+        card = item.get("card")
+        code = item.get("code")
+        if (not code or item.get("engine_ok") is False or item.get("entry_allowed") is not True
+                or scan_rejection(card, day, code=code)):
+            continue
+        rows.append((day, code, code + card.raw_data["board"], card.confidence,
+                     *card.entry_range, card.stop_loss, card.take_profit, card.price,
+                     regime, _extract_features(item)))
+    if not rows:
+        return 0
+    with closing(_init()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        count = 0
+        for row in rows:
+            cursor = con.execute(
+                """INSERT INTO signals (record_date, code, sym, score, entry_low, entry_high,
+                                        stop, target1, close, regime, features_json)
+                   SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS
+                       (SELECT 1 FROM signals WHERE record_date=? AND code=? AND regime=?)""",
+                (*row, row[0], row[1], regime),
+            )
+            count += cursor.rowcount
+    return count
+
 
 def load_signals(since=None):
     """載入信號(可指定起始日期)。回傳 list[dict]"""

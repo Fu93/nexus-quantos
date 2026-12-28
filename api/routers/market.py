@@ -9,17 +9,17 @@ import asyncio
 import threading
 import weakref
 import logging
-from fastapi import APIRouter
+import math
+from fastapi import APIRouter, Request
 
 logger = logging.getLogger("twquant.api.market")
 router = APIRouter(tags=["market"])
 
 _OVERVIEW_CACHE: dict = {"ts": 0.0, "data": None}
 _OVERVIEW_LOCK = threading.Lock()
-_OVERVIEW_ASYNC_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
-_OVERVIEW_BG_STARTED = threading.Event()
-_OVERVIEW_TTL = 60
-_OVERVIEW_BG_SEC = 15
+# A contended asyncio.Lock holds its loop. Weak values let both go after the last request.
+_OVERVIEW_ASYNC_LOCKS: weakref.WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakValueDictionary()
+_OVERVIEW_TTL = 15
 
 
 def _get_overview_async_lock() -> asyncio.Lock:
@@ -30,6 +30,16 @@ def _get_overview_async_lock() -> asyncio.Lock:
         lock = asyncio.Lock()
         _OVERVIEW_ASYNC_LOCKS[loop] = lock
     return lock
+
+
+def _number(value) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def get_live_taiex():
@@ -43,15 +53,21 @@ def get_live_taiex():
     try:
         from core.realtime_twse import get_realtime_index
         res = get_realtime_index(include_ohlc=False)
-        if res and res.get("index", 0) > 0:
+        price = _number(res.get("index")) if res else None
+        if price is not None and price > 0:
             return {
-                "price": float(res.get("index", 0.0)),
-                "change": float(res.get("change_pct", 0.0)),
-                "volume": float(res.get("volume_100m", 0.0)),
+                "price": price,
+                "change": _number(res.get("change_pct")),
+                "volume": _number(res.get("volume_100m")),
+                "date": res.get("quote_date"),
                 "status": "success",
             }
-        logger.warning("[live_taiex] 即時指數回傳空值或非正數: %r", res)
-        reason = "NO_LIVE_QUOTE"
+        from core.data_router import _offline
+        if _offline():
+            reason = "OFFLINE"
+        else:
+            logger.warning("[live_taiex] 即時指數回傳空值或非正數: %r", res)
+            reason = "NO_LIVE_QUOTE"
     except Exception as exc:
         logger.warning("[live_taiex] 即時指數取得失敗: %s: %s", type(exc).__name__, exc)
         reason = f"LIVE_QUOTE_ERROR:{type(exc).__name__}"
@@ -81,14 +97,17 @@ def _frozen_taiex_snapshot_quote(as_of_date: str | None = None) -> dict:
         df = df.sort_values("date").drop_duplicates(subset=["date"], keep="last")
         if df.empty:
             return {"price": 0.0, "change": None, "volume": 0.0, "status": "FROZEN_SNAPSHOT"}
-        last_close = float(df.iloc[-1]["close"])
+        last_close = _number(df.iloc[-1]["close"])
+        if last_close is None or last_close <= 0:
+            raise ValueError("Missing TAIEX close")
         chg = None
         if len(df) >= 2:
-            prev_close = float(df.iloc[-2]["close"])
-            if prev_close > 0:
+            prev_close = _number(df.iloc[-2]["close"])
+            if prev_close is not None and prev_close > 0:
                 chg = round((last_close - prev_close) / prev_close * 100.0, 2)
         return {
             "price": round(last_close, 2),
+            "date": df.iloc[-1]["date"],
             "change": chg,
             "volume": 0.0,
             "status": "FROZEN_SNAPSHOT",
@@ -121,53 +140,51 @@ def _compute_overview():
         regime_name = "未知 (UNKNOWN)"
         info = {"current_close": None, "taiex_volume": None}
 
-    _vol = info.get("taiex_volume")
-    if _vol is not None and float(_vol) > 0:
-        volume_billion = f"{float(_vol) / 1e8:.1f}"
-    else:
-        volume_billion = "N/A"
-
     live_data = _frozen_taiex_snapshot_quote(demo_as_of) if is_demo else get_live_taiex()
-    has_live = bool(live_data.get("price") and live_data["price"] > 0)
-    twse_close = round(live_data["price"] if has_live else (info.get("current_close") or 0.0), 2)
-    # 沒有即時報價就沒有漲跌幅：舊碼填 0.0，前端顯示「+0%」。
-    twse_change = round(float(live_data["change"]), 2) if has_live and live_data.get("change") is not None else None
-    if live_data.get("volume") and live_data["volume"] > 0:
-        volume_billion = f"{live_data['volume']:.1f}"
+    is_index = info.get("source_symbol") == "TAIEX"
+    price = _number(live_data.get("price"))
+    observed = price is not None and price > 0
+    if observed:
+        source = "FROZEN_SNAPSHOT" if is_demo else "TWSE_MIS"
+        quote_date = live_data.get("date")
+    else:
+        price = _number(info.get("current_close")) if is_index and info.get("source_date") else None
+        source = "TAIEX_CLOSE" if price is not None and price > 0 else None
+        quote_date = info.get("source_date") if source else None
+    change = _number(live_data.get("change")) if observed else None
+    # The historical volume series counts shares. Only MIS supplies a monetary amount.
+    amount = _number(live_data.get("volume")) if source == "TWSE_MIS" else None
+    rows = info.get("source_rows")
+    rows = rows if type(rows) is int and rows > 0 else 0
+    # A conservative trading fallback is not an observed market regime.
+    limit = _number(info.get("exposure_limit"))
+    if (rows < 60 or not info.get("source_date") or regime_name not in ("bull", "bear", "caution")
+            or limit is None or not 0 <= limit <= 1):
+        regime_name = "未知 (UNKNOWN)"
+        limit = None
+    sma = _number(info.get("sma200")) if is_index and rows >= 200 else None
 
     return {
         "status": "success",
         "data": {
             "regime": {"regime": regime_name},
-            "exposure": round(info.get("exposure_limit", 1.0) * 100, 1),
-            "twse_close": twse_close,
-            "twse_change": twse_change,
-            "twse_status": live_data.get("status", "success"),
+            "regime_symbol": info.get("source_symbol"),
+            "regime_date": info.get("source_date"),
+            "regime_sessions": rows,
+            "exposure": round(limit * 100, 1) if limit is not None and 0 <= limit <= 1 else None,
+            "twse_close": round(price, 2) if source else None,
+            "twse_change": round(change, 2) if change is not None else None,
+            "twse_date": quote_date,
+            "twse_source": source,
+            "twse_status": live_data.get("status", "success") if observed else "DATA_UNAVAILABLE",
             "twse_reason": live_data.get("reason"),
-            "sma200": round(info.get("sma200", 0), 2),
-            "volume_billion": volume_billion,
+            "sma200": round(sma, 2) if sma is not None and sma > 0 else None,
+            "volume_billion": f"{amount:.2f}" if amount is not None and amount > 0 else "N/A",
             # Persisted-report truth, shared with /api/health and the terminal
             # diagnostics. Missing/stale/partial must stay visible here.
             "data_health": data_health,
         }
     }
-
-
-def _overview_refresh():
-    while True:
-        try:
-            result = _compute_overview()
-            with _OVERVIEW_LOCK:
-                _OVERVIEW_CACHE["ts"] = time.time()
-                _OVERVIEW_CACHE["data"] = result
-        except Exception as exc:
-            # 背景更新器：不能讓例外殺掉執行緒，但也不要默默停在舊快取上。
-            # 舊碼是裸 pass，於是「總覽已經十分鐘沒更新」在日誌裡完全看不出來。
-            logger.warning(
-                "[overview_refresh] 總覽更新失敗，保留上次快取 (ts=%s): %s: %s",
-                _OVERVIEW_CACHE.get("ts"), type(exc).__name__, exc,
-            )
-        time.sleep(_OVERVIEW_BG_SEC)
 
 
 @router.get("/api/realtime_market")
@@ -220,34 +237,37 @@ async def get_realtime_market():
         }
 
 
+def _read_or_compute_overview() -> dict:
+    """Coalesce cold reads across event loops, including a cancelled first request."""
+    # Only worker threads acquire this lock. No event loop blocks on a slow feed.
+    from core.data_loader import price_revision
+    with _OVERVIEW_LOCK:
+        revision = (price_revision("TAIEX"), price_revision("0050"))
+        cached = _OVERVIEW_CACHE["data"]
+        if (cached is not None and revision == _OVERVIEW_CACHE.get("revision")
+                and time.monotonic() - _OVERVIEW_CACHE["ts"] < _OVERVIEW_TTL):
+            return cached
+        result = _compute_overview()
+        _OVERVIEW_CACHE.update(ts=time.monotonic(), data=result, revision=revision)
+        return result
+
+
 @router.get("/api/overview")
 async def get_overview():
-    _now = time.time()
-    with _OVERVIEW_LOCK:
-        if _OVERVIEW_CACHE["data"] is not None and (_now - _OVERVIEW_CACHE["ts"]) < _OVERVIEW_TTL:
-            return _OVERVIEW_CACHE["data"]
-    # 使用 asyncio.Lock 防護併發冷啟動，絕不跨越 await 持有同步 threading.Lock
+    # Idle servers and CLI imports must never start a quote poller. Queue waiters
+    # on their own event loop before handing work to the shared thread pool.
     async with _get_overview_async_lock():
-        with _OVERVIEW_LOCK:
-            if _OVERVIEW_CACHE["data"] is not None and (time.time() - _OVERVIEW_CACHE["ts"]) < _OVERVIEW_TTL:
-                return _OVERVIEW_CACHE["data"]
-        result = await asyncio.to_thread(_compute_overview)
-        with _OVERVIEW_LOCK:
-            _OVERVIEW_CACHE["ts"] = time.time()
-            _OVERVIEW_CACHE["data"] = result
-    return result
-
-
-if not _OVERVIEW_BG_STARTED.is_set():
-    _OVERVIEW_BG_STARTED.set()
-    threading.Thread(target=_overview_refresh, daemon=True, name="overview-refresh").start()
+        return await asyncio.to_thread(_read_or_compute_overview)
 
 
 @router.get("/api/portfolio/unified")
-async def get_unified_portfolio_route():
+async def get_unified_portfolio_route(symbols: str | None = None, days: int = 60, cap_pct: float = 40):
+    """Unleveraged, read-only risk allocation over matched Taiwan sessions."""
     try:
         from core.cross_asset_orchestrator import get_unified_portfolio_allocation
-        return await asyncio.to_thread(get_unified_portfolio_allocation)
+        from fastapi.responses import JSONResponse
+        report = await asyncio.to_thread(get_unified_portfolio_allocation, symbols, days=days, cap_pct=cap_pct)
+        return JSONResponse(content=report, headers={"Cache-Control": "no-store"})
     except Exception as e:
         from api.middleware.security import sanitize_error_detail
         import logging as _lg
@@ -303,6 +323,195 @@ async def get_cross_market_friction_quote(
             is_futures=is_futures,
             is_maker=is_maker,
         )
+        quote["impact_assumptions"] = {"adv_shares": adv_shares, "daily_vol": daily_vol}
         return {"status": "success", "data": quote}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+def _taiwan_universe():
+    from core.taiwan_board import board
+
+    pair, esb, errors = board.read()
+    rows = dict(pair["items"]) if pair else {}
+    if esb:
+        rows.update(esb["items"])
+    return pair, esb, errors, rows
+
+
+@router.get("/api/market/taiwan")
+def taiwan_market():
+    """Dated close and emerging-market statistics. Never read the demo or a paper account."""
+    from fastapi.responses import JSONResponse
+    from core.market_time import market_now
+    from core.taiwan_board import offline
+
+    pair, esb, errors, items = _taiwan_universe()
+    return JSONResponse({
+        "at": market_now().isoformat(timespec="seconds"), "offline": offline(),
+        "date": pair and pair["date"], "taiex": pair and pair["taiex"],
+        "esb": esb and esb["asof"], "errors": errors, "items": list(items.values()),
+    }, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/market/taiwan/trends")
+def taiwan_trends(symbols: str):
+    """Visible rows only. Never fetch upstream while drawing a sparkline."""
+    from fastapi import HTTPException
+    from core.taiwan_history import trends
+
+    codes = symbols.split(",")
+    if len(codes) > 14 or len(set(codes)) != len(codes):
+        raise HTTPException(422, "INVALID_SELECTION")
+    pair, _, _, items = _taiwan_universe()
+    if any(code not in items for code in codes):
+        raise HTTPException(422, "UNKNOWN_INSTRUMENT")
+    if not pair:
+        return {"date": None, "series": {}}
+    current = {code: items[code]["board"] for code in codes}
+    return {"date": pair["date"], "series": trends(current, pair["date"])}
+
+
+@router.get("/api/market/taiwan/tape")
+def taiwan_quotes(symbols: str = ""):
+    from fastapi import HTTPException
+    from fastapi.responses import JSONResponse
+    from core.taiwan_tape import PRIORITY, tape
+
+    selected = symbols.split(",") if symbols else []
+    if len(selected) > PRIORITY or len(selected) != len(set(selected)):
+        raise HTTPException(422, "Invalid priority list")
+    pair, esb, _, items = _taiwan_universe()
+    if any(c not in items for c in selected):
+        raise HTTPException(422, "Unknown instrument")
+    revision = (pair and pair["date"], tuple(esb["items"]) if esb else ())
+    return JSONResponse(tape.read(items, selected, revision, background=True), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/market/taiwan/stream")
+def taiwan_stream(request: Request, symbols: str = "", focus: str = ""):
+    """Same-origin local stream. Public quotes and licensed trade prints use distinct events."""
+    from fastapi import HTTPException
+    from fastapi.responses import StreamingResponse
+    from api.auth import is_loopback_host
+    from core.taiwan_board import frozen, offline
+    from core.taiwan_stream import events
+    from core.taiwan_tape import PRIORITY, tape
+
+    if (offline() or frozen() or not request.client or not is_loopback_host(request.client.host)
+            or not is_loopback_host(request.url.hostname)
+            or request.headers.get("origin", str(request.base_url).rstrip("/")) != str(request.base_url).rstrip("/")
+            or request.headers.get("sec-fetch-site") not in (None, "same-origin", "none")):
+        raise HTTPException(403, "LOCAL_ONLINE_ONLY")
+    priority = symbols.split(",") if symbols else []
+    if len(priority) > PRIORITY or len(set(priority)) != len(priority):
+        raise HTTPException(422, "INVALID_PRIORITY")
+    pair, esb, _, items = _taiwan_universe()
+    if (focus and focus not in items) or any(c not in items for c in priority):
+        raise HTTPException(422, "UNKNOWN_INSTRUMENT")
+    revision = (pair and pair["date"], tuple(esb["items"]) if esb else ())
+    return StreamingResponse(
+        events(request, items, priority, revision, tape, focus or None),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/api/market/taiwan/history")
+def taiwan_history(symbol: str, limit: int = 21, request: Request = None):
+    from fastapi import HTTPException
+    from core.taiwan_history import history
+
+    pair, _, _, items = _taiwan_universe()
+    if symbol not in items:
+        raise HTTPException(404, "Unknown instrument")
+    if not 1 <= limit <= 250:
+        raise HTTPException(422, "History range must be 1–250")
+    if not pair:
+        return {"bars": [], "verified": 0, "status": "NO_DAILY_PAIR"}
+    from core.broker_branch_pipeline import ranking_history
+
+    row = items[symbol]
+    result = history(symbol, row["board"], pair["date"], limit, name=row["name"], background=True)
+    window = {bar["date"] for bar in result["bars"]}
+    if row["board"] != "ESB":
+        result["rankings"] = [
+            entry for entry in ranking_history(symbol, pair["date"], limit=limit) if entry["date"] in window
+        ]
+    if request is not None and request.client:
+        from api.auth import is_loopback_host
+        from core.taiwan_branches import share_history
+        from core.taiwan_branch_archive import reports
+
+        if is_loopback_host(request.client.host) and is_loopback_host(request.url.hostname):
+            result["shareReports"] = [
+                entry for entry in share_history(symbol, row["board"], pair["date"], limit=limit) if entry["date"] in window
+            ]
+            if row["board"] != "ESB":
+                occupied = {v["date"] for v in result["rankings"] + result["shareReports"]}
+                result["archivedBranches"] = reports(symbol, result, occupied)
+            prior = {b["date"] for b in result.get("previous", []) if b["board"] == "ESB"}
+            if prior and row["board"] != "ESB":
+                result["previousShareReports"] = [
+                    entry for entry in share_history(symbol, "ESB", pair["date"], limit=limit) if entry["date"] in prior
+                ]
+    return result
+
+
+@router.get("/api/market/taiwan/statements")
+def taiwan_statements(symbol: str):
+    from fastapi import HTTPException
+    from core.taiwan_statements import issuer
+
+    _, _, _, items = _taiwan_universe()
+    if symbol not in items:
+        raise HTTPException(404, "Unknown instrument")
+    row = items[symbol]
+    if row["kind"] != "STOCK":
+        return {"code": symbol, "status": "NOT_APPLICABLE", "reports": [], "monthly": None}
+    return issuer(symbol, row["board"], row["name"])
+
+
+@router.get("/api/market/taiwan/coverage")
+def taiwan_coverage():
+    from fastapi.responses import JSONResponse
+    from core.taiwan_coverage import coverage
+
+    return JSONResponse(coverage(), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/market/taiwan/downloads")
+def taiwan_downloads():
+    from fastapi.responses import JSONResponse
+    from core.taiwan_board import frozen
+    from core.taiwan_coverage import downloads
+
+    return JSONResponse({"status": "idle"} if frozen() else downloads.read(), headers={"Cache-Control": "no-store"})
+
+
+@router.post("/api/market/taiwan/downloads/{action}", status_code=202)
+def taiwan_download(action: str, request: Request, symbol: str = ""):
+    from fastapi import HTTPException
+    from api.auth import is_loopback_host
+    from core.taiwan_board import offline
+    from core.taiwan_coverage import JOBS, downloads
+
+    # Fixed, local jobs only. Browser requests must originate from this very workspace.
+    if (offline() or not request.client or not is_loopback_host(request.client.host)
+            or not is_loopback_host(request.url.hostname)
+            or request.headers.get("origin") != f"{request.url.scheme}://{request.url.netloc}"
+            or request.headers.get("x-requested-with") != "QuantOS"):
+        raise HTTPException(403, "LOCAL_ONLINE_ONLY")
+    if action == "stop":
+        return downloads.stop()
+    if action not in JOBS:
+        raise HTTPException(422, "UNKNOWN_JOB")
+    try:
+        if action in ("branches", "branch-symbol-year"):
+            _, _, _, rows = _taiwan_universe()
+            if symbol not in rows or (action == "branches" and rows[symbol]["board"] not in ("TSE", "OTC")):
+                raise HTTPException(422, "INVALID_RANKING_SYMBOL")
+            return downloads.start(action, symbol)
+        return downloads.start(action)
+    except RuntimeError as exc:
+        raise HTTPException(409, "BUSY") from exc

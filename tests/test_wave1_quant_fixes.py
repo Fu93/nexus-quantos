@@ -174,16 +174,20 @@ def test_short_tp1_partial_exit_conserves_equity_and_margin():
     cfg = BacktestConfig(start_date="2026-01-01", end_date="2026-02-01", initial_capital=1_000_000.0, slippage=0.0)
     pf = Portfolio(cfg)
     pos = _pos(direction=-1, entry=100.0, stop=108.0)
+    # A TW credit short needs two board lots to make a partial cover.
+    pos.shares = pos._orig_shares = 2000
+    pos.current_value = -200_000.
+    pos.entry_value = 200_000.
     pos.tp1_price = 80.0
     pf.add_position(pos)
     trades = []
-    # TP1 hits at 80 -> closes 500 shares, releases 50% locked margin & open fee
+    # TP1 covers one lot at 80 and releases half the locked margin and opening fee.
     bar = pd.DataFrame([{"date": "2026-01-05", "open": 85.0, "high": 86.0, "low": 79.0, "close": 80.0, "volume": 1e6}])
     _check_exit(pos, bar, cfg, portfolio=pf, trades=trades)
     assert pos.tp1_executed is True
-    assert pos.shares == 500
-    assert pos.locked_margin == pytest.approx(45_000.0)
-    # Close remaining 500 shares at 80
+    assert pos.shares == 1000 and trades[0].shares == 1000
+    assert pos.locked_margin == pytest.approx(90_000.0)
+    # Close remaining 1000 shares at 80
     pnl2, _, _ = pf.remove_position(pos, exit_price=80.0, date="2026-01-06", reason="close", slippage_applied=True)
     total_pnl_net = trades[0].pnl_net + pnl2
     assert (pf.total_equity - 1_000_000.0) == pytest.approx(total_pnl_net, abs=0.05)

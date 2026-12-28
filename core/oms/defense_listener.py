@@ -15,6 +15,7 @@ core/oms/defense_listener.py
 
 import sys
 import time
+import math
 import logging
 import threading
 from typing import Dict, Any, List, Optional, Callable
@@ -33,6 +34,41 @@ from core.oms.router import BaseBrokerClient, PaperBrokerClient
 from core.oms.order import OrderAction, OrderPriceType
 
 logger = logging.getLogger("defense_listener")
+
+
+def _trade_symbol(value):
+    return value.strip().upper().removesuffix(".TWO").removesuffix(".TW") if isinstance(value, str) else ""
+
+
+def _eligible_trade(tick, now_ns=None):
+    """Only fresh executions can move triggers, stops or position extrema.
+
+    The local process_tick convenience API accepts an immediate observation
+    without a message-type field. Shared-memory readers require typed slots.
+    """
+    if not isinstance(tick, dict) or not isinstance(tick.get("symbol"), str):
+        return False
+    kind = tick.get("msg_type", 1)
+    if type(kind) is not int or kind != 1 or tick.get("is_simulated", False) is not False:
+        return False
+    if tick.get("is_stale") or tick.get("is_live", True) is not True:
+        return False
+    source = str(tick.get("source") or "").upper()
+    if (str(tick.get("data_quality", "LIVE")).upper() != "LIVE"
+            or any(word in source for word in ("SIMULATED", "REPLAY", "SYNTHETIC", "EOD", "MOCK", "UNAVAILABLE"))):
+        return False
+    if "timestamp_ns" in tick:
+        stamp = tick["timestamp_ns"]
+        if type(stamp) is not int or stamp <= 0 or abs((now_ns or time.time_ns()) - stamp) > 10_000_000_000:
+            return False
+    for key in ("price", "bid1", "ask1", "volume", "bid_vol1", "ask_vol1", "vol_pace", "pace_ratio", "obi"):
+        raw = tick.get(key, 0)
+        if type(raw) not in (int, float) or not -1 <= raw < 1e18 or not math.isfinite(raw):
+            return False
+        if (key == "obi" and raw > 1) or (key != "obi" and raw < 0):
+            return False
+    bid, ask = tick.get("bid1", 0), tick.get("ask1", 0)
+    return tick.get("price", 0) > 0 and not (bid and ask and bid >= ask)
 
 
 @dataclass
@@ -112,7 +148,7 @@ class RealtimeDefenseListener:
         """
         註冊需受即時動態棘輪防守之持倉標的
         """
-        norm_sym = symbol.strip().upper()
+        norm_sym = _trade_symbol(symbol)
         norm_dir = direction.strip().upper()
         init_peak_h = entry_price if norm_dir == "LONG" else 0.0
         init_peak_l = entry_price if norm_dir == "SHORT" else 0.0
@@ -150,7 +186,7 @@ class RealtimeDefenseListener:
 
     def unregister_position(self, symbol: str) -> bool:
         """解除特定標的之防守監控"""
-        norm_sym = symbol.strip().upper()
+        norm_sym = _trade_symbol(symbol)
         with self._positions_lock:
             if norm_sym in self.managed_positions:
                 del self.managed_positions[norm_sym]
@@ -202,7 +238,8 @@ class RealtimeDefenseListener:
             return False
 
         for slot in slots:
-            self.process_tick(slot)
+            if isinstance(slot, dict) and "msg_type" in slot and "timestamp_ns" in slot:
+                self.process_tick(slot)
         return True
 
     def process_tick(self, tick: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -213,19 +250,11 @@ class RealtimeDefenseListener:
         t0 = time.perf_counter()
         self._total_ticks_inspected += 1
 
-        sym = str(tick.get("symbol", "")).strip().upper()
+        if not _eligible_trade(tick):
+            return None
+        sym = _trade_symbol(tick["symbol"])
         if not sym:
             return None
-
-        # 2026-10-13 P2 閉環: 過期報價熔斷 (Stale Tick Guard)
-        # 若 Tick 時間戳與系統時間相差超過 10 秒（如重播延遲或網路嚴重積壓），拒絕平倉避免幽靈錯殺
-        tick_ts_ns = tick.get("timestamp_ns")
-        if tick_ts_ns and isinstance(tick_ts_ns, (int, float)):
-            now_ns = time.time_ns()
-            latency_sec = abs(now_ns - tick_ts_ns) / 1e9
-            if latency_sec > 10.0:
-                logger.warning(f"[RealtimeDefenseListener] 拋棄過期 Tick {sym} (延遲 {latency_sec:.2f}s > 10s)")
-                return None
 
         with self._positions_lock:
             pos = self.managed_positions.get(sym)
@@ -295,7 +324,7 @@ class RealtimeDefenseListener:
         # 4. 觸發防守：原子鎖標記「嘗試中」，待 OMS 真實受理成功後才視為已觸發，
         #    避免「訂單被拒卻標記 is_triggered=True」導致部位永久裸露（舊碼缺陷）。
         with self._positions_lock:
-            if pos.is_triggered or getattr(pos, "_exit_in_flight", False):
+            if self.managed_positions.get(sym) is not pos or pos.is_triggered or getattr(pos, "_exit_in_flight", False):
                 return None
             pos._exit_in_flight = True
 
@@ -375,7 +404,9 @@ class RealtimeDefenseListener:
         """
         微觀看門狗：盤中逆向選擇 (Adverse Selection) 爆量撤單與主力假單抽單熔斷
         """
-        sym = str(tick.get("symbol", "")).strip().upper()
+        if not _eligible_trade(tick):
+            return None
+        sym = _trade_symbol(tick["symbol"])
         if not sym:
             return None
 
@@ -481,6 +512,8 @@ class ManagedPendingEntry:
     is_triggered: bool = False            # 是否已擊發委託
     order_id: Optional[str] = None        # 擊發後取得之委託單號
     created_at: float = field(default_factory=time.time)
+    _in_flight: bool = field(default=False, init=False, repr=False)
+    _last_observation_ns: int = field(default=0, init=False, repr=False)
 
 
 class RealtimeEntryTriggerListener:
@@ -504,6 +537,7 @@ class RealtimeEntryTriggerListener:
 
         self.pending_entries: Dict[str, ManagedPendingEntry] = {}
         self._entries_lock = threading.Lock()
+        self._allocation_lock = threading.RLock()
 
         self._stop_event = threading.Event()
         self._listener_thread: Optional[threading.Thread] = None
@@ -528,7 +562,18 @@ class RealtimeEntryTriggerListener:
         signal_strength: float = 1.0
     ) -> ManagedPendingEntry:
         """註冊 SIGNAL_PENDING 候選標的並配置阿爾法品質評分"""
-        clean_sym = symbol.strip().upper().replace(".TWO", "").replace(".TW", "")
+        clean_sym = _trade_symbol(symbol)
+        if not clean_sym or type(suggested_shares) is not int or suggested_shares <= 0:
+            raise ValueError("A symbol and whole, positive shares are required")
+        action = OrderAction(action)
+        if action not in (OrderAction.BUY, OrderAction.SHORT_SELL):
+            raise ValueError("Only opening orders can be registered")
+        values = (entry_trigger, stop_price, min_volume_pace, rank_ic, win_rate, reward_risk, signal_strength)
+        if (not all(type(v) in (int, float) and math.isfinite(v) for v in values)
+                or min(entry_trigger, stop_price) <= 0 or min_volume_pace < 0 or not 0 <= win_rate <= 1
+                or (action == OrderAction.BUY and stop_price >= entry_trigger)
+                or (action == OrderAction.SHORT_SELL and stop_price <= entry_trigger)):
+            raise ValueError("Invalid entry thresholds")
         cand = ManagedPendingEntry(
             symbol=clean_sym,
             entry_trigger=float(entry_trigger),
@@ -543,7 +588,7 @@ class RealtimeEntryTriggerListener:
             reward_risk=reward_risk,
             signal_strength=signal_strength
         )
-        with self._entries_lock:
+        with self._allocation_lock, self._entries_lock:
             self.pending_entries[clean_sym] = cand
         logger.info(
             f"[EntryListener] 成功掛載候選標的: {clean_sym} 動作={action.value} "
@@ -552,96 +597,81 @@ class RealtimeEntryTriggerListener:
         return cand
 
     def unregister_candidate(self, symbol: str):
-        clean_sym = symbol.strip().upper().replace(".TWO", "").replace(".TW", "")
-        with self._entries_lock:
+        clean_sym = _trade_symbol(symbol)
+        with self._allocation_lock, self._entries_lock:
             self.pending_entries.pop(clean_sym, None)
 
     def _extract_broker_financials(self) -> Dict[str, float]:
         """從 broker_client 提取最新權益、現金與已用曝險"""
-        equity = 1_000_000.0
-        cash = 1_000_000.0
+        account = self.broker_client
+        cash = getattr(account, "cash", None)
+        positions = getattr(account, "positions", None)
+        if type(cash) not in (int, float) or not math.isfinite(cash) or cash < 0 or not isinstance(positions, dict):
+            raise ValueError("Missing or invalid available capital")
+        equity = account.update_mark_to_market() if hasattr(account, "update_mark_to_market") else None
+        if type(equity) not in (int, float) or not math.isfinite(equity) or equity <= 0:
+            raise ValueError("Missing or invalid account equity")
         invested = 0.0
-
-        if hasattr(self.broker_client, "cash"):
-            cash = float(getattr(self.broker_client, "cash", 0.0))
-        if hasattr(self.broker_client, "update_mark_to_market"):
-            equity = float(self.broker_client.update_mark_to_market())
-        elif hasattr(self.broker_client, "initial_equity"):
-            equity = float(getattr(self.broker_client, "initial_equity", cash))
-        else:
-            equity = cash
-
-        if hasattr(self.broker_client, "positions"):
-            pos_dict = getattr(self.broker_client, "positions", {})
-            if isinstance(pos_dict, dict):
-                invested = sum(
-                    float(p.get("shares", 0)) * float(p.get("last_price", p.get("avg_cost", 0.0)))
-                    for p in pos_dict.values()
-                )
-
-        return {
-            "total_equity": max(1.0, equity),
-            "available_cash": max(0.0, cash),
-            "current_invested_capital": max(0.0, invested)
-        }
+        for p in list(positions.values()):
+            shares = p.get("shares") if isinstance(p, dict) else None
+            price = p.get("last_price", p.get("avg_cost")) if isinstance(p, dict) else None
+            if (type(shares) is not int or type(price) not in (int, float)
+                    or not math.isfinite(price) or price <= 0):
+                raise ValueError("Unknown position exposure")
+            invested += abs(shares) * price
+        if not math.isfinite(invested):
+            raise ValueError("Invalid gross exposure")
+        return {"total_equity": equity, "available_cash": cash, "current_invested_capital": invested}
 
     def process_batch_ticks(self, ticks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """
-        開盤瞬間 / 突發微批次競態多標的委託分配與擊發 (Batch Race Scheduling)。
-        當開盤瞬間多檔股票同時穿價時，依 Rank IC / 預期勝率排程，杜絕平庸標的搶佔資金。
-        """
+        """Allocate once per symbol using its latest eligible print in the batch."""
         if not ticks:
             return []
-
-        qualifying_cands: List[ManagedPendingEntry] = []
-        tick_map: Dict[str, Dict[str, Any]] = {}
-        now_ns = time.time_ns()
-
-        for tick in ticks:
-            self._total_ticks_inspected += 1
-            sym = str(tick.get("symbol", "")).strip().upper()
-            if not sym:
-                continue
-
-            tick_ts_ns = tick.get("timestamp_ns")
-            if tick_ts_ns and isinstance(tick_ts_ns, (int, float)):
-                if abs(now_ns - tick_ts_ns) / 1e9 > 10.0:
+        with self._allocation_lock:
+            now_ns = time.time_ns()
+            latest = {}
+            for tick in ticks:
+                self._total_ticks_inspected += 1
+                if not _eligible_trade(tick, now_ns):
                     continue
+                sym = _trade_symbol(tick["symbol"])
+                stamp = tick.get("timestamp_ns", now_ns)
+                if sym and (sym not in latest or latest[sym][0] <= stamp):
+                    latest[sym] = (stamp, tick)
 
+            candidates = []
+            tick_map = {}
             with self._entries_lock:
-                cand = self.pending_entries.get(sym)
-                if cand is None or cand.is_triggered or getattr(cand, "_in_flight", False):
-                    continue
+                for sym, (stamp, tick) in latest.items():
+                    cand = self.pending_entries.get(sym)
+                    if (cand is None or cand.is_triggered or cand._in_flight
+                            or stamp < cand._last_observation_ns):
+                        continue
+                    cand._last_observation_ns = stamp
+                    # A resting ask above the trigger is not a breakout trade.
+                    price = tick["price"]
+                    crossed = (price <= cand.entry_trigger if cand.action == OrderAction.SHORT_SELL
+                               else price >= cand.entry_trigger)
+                    if not crossed or tick.get("vol_pace", 0) < cand.min_volume_pace:
+                        continue
+                    cand._in_flight = True
+                    candidates.append(cand)
+                    tick_map[sym] = tick
+            if not candidates:
+                return []
+            try:
+                return self._allocate_entries(candidates, tick_map)
+            finally:
+                with self._entries_lock:
+                    for candidate in candidates:
+                        candidate._in_flight = False
 
-            price = float(tick.get("price", 0.0))
-            ask1 = float(tick.get("ask1", 0.0))
-            bid1 = float(tick.get("bid1", 0.0))
-            vol_pace = float(tick.get("vol_pace", 1.0))
-
-            if cand.action == OrderAction.SHORT_SELL:
-                curr_price = min(price, bid1) if bid1 > 0 else price
-                if curr_price <= 0 or curr_price > cand.entry_trigger:
-                    continue
-            else:
-                curr_price = max(price, ask1) if ask1 > 0 else price
-                if curr_price <= 0 or curr_price < cand.entry_trigger:
-                    continue
-
-            if vol_pace < cand.min_volume_pace:
-                continue
-
-            qualifying_cands.append(cand)
-            tick_map[cand.symbol] = tick
-
-        if not qualifying_cands:
+    def _allocate_entries(self, qualifying_cands, tick_map):
+        try:
+            fin = self._extract_broker_financials()
+        except (TypeError, ValueError, ArithmeticError) as exc:
+            logger.warning("ENTRY_CAPITAL_UNAVAILABLE: %s", exc)
             return []
-
-        # 鎖定候選，標記 in_flight
-        with self._entries_lock:
-            for c in qualifying_cands:
-                c._in_flight = True
-
-        fin = self._extract_broker_financials()
         alloc_candidates = [
             AllocationCandidate(
                 symbol=c.symbol,
@@ -669,10 +699,15 @@ class RealtimeEntryTriggerListener:
         fired_records: List[Dict[str, Any]] = []
         from core.oms.order import Order, OrderStatus as _OS
 
+        pending = {c.symbol: c for c in qualifying_cands}
         for dec in decisions:
             sym = dec.symbol
-            cand = next((c for c in qualifying_cands if c.symbol == sym), None)
+            cand = pending.pop(sym, None)
             if cand is None:
+                continue
+            if (dec.action != cand.action or type(dec.allocated_shares) is not int
+                    or dec.allocated_shares > cand.suggested_shares):
+                logger.warning("INVALID_ALLOCATION: %s", sym)
                 continue
 
             t0 = time.perf_counter()

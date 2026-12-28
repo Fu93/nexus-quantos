@@ -5,7 +5,7 @@ core/module_manifest.py
 Nexus QuantOS — 全模組生命週期清冊與職責矩陣 (Module Manifest & Tier Taxonomy)
 ========================================================================================
 職責：
-  將全庫 144 個核心量化模組（含 core/oms/ 子模組）進行明確時態與作戰分層，打破孤島效應，
+  將核心量化模組（含 core/oms/ 子模組）依照執行時機與職責分層，
   杜絕「假死碼」與「靜默孤兒」，並作為 CI 自動化架構迴歸測試的單一事實來源 (SSOT)。
 
 四大時態層級 (Tiers)：
@@ -34,7 +34,7 @@ class ModuleTier(str, Enum):
 
 MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
     # -------------------------------------------------------------------------
-    # Tier 1: 六維情報與閉環指揮中樞 (27 模組)
+    # Tier 1: 六維情報與閉環指揮中樞
     # -------------------------------------------------------------------------
     ModuleTier.LIVE_ORCHESTRATOR: [
         "omni_master_orchestrator",
@@ -62,19 +62,22 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "volume_cost_anchor",
         "analyst_consensus_engine",
         "sector_engine",
+        "twse_industries",
         "corporate_event_calendar",
         "darkhorse_engine",
         "valuation"
     ],
 
     # -------------------------------------------------------------------------
-    # Tier 2: 組合優化、硬風控與執行拆單 (31 模組)
+    # Tier 2: 組合優化、硬風控與執行拆單
     # -------------------------------------------------------------------------
     ModuleTier.LIVE_EXECUTION_AND_RISK: [
         # core/oms 子模組
         "oms.policy",
         "oms.risk_gate",
         "oms.router",
+        "oms.paper_ledger",
+        "oms.settlements",
         "oms.algo_executor",
         "oms.order",
         "oms.state_machine",
@@ -89,6 +92,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "limit_fill_engine",
         "circuit_breaker",
         "barra_risk_model",
+        "return_risk",
         "portfolio_optimizer",
         "hrp_optimizer",
         "market_spec",
@@ -107,12 +111,17 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
     ],
 
     # -------------------------------------------------------------------------
-    # Tier 3: 行情基礎設施、日曆與數據湖倉 (31 模組)
+    # Tier 3: 行情基礎設施、日曆與數據湖倉
     # -------------------------------------------------------------------------
     ModuleTier.LIVE_DATA_AND_INFRA: [
         "module_manifest",
         "data_loader",
         "data_provider",
+        "portfolio_history",
+        "frozen_prices",
+        "portfolio_review",
+        "risk_inputs",
+        "market_beta",
         "db_helper",
         "logger",
         "config",
@@ -126,6 +135,26 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "daily_data_chain",
         "fundamental_coverage",
         "mops_fundamentals",
+        "quarterly_quality",
+        "quarterly_storage",
+        "revenue_archive",
+        "sector_sessions",
+        "revenue_history",
+        "margin_history",
+        "recall_notices",
+        "institutional_flows",
+        "exchange_quotes",
+        "taiwan_board",
+        "taiwan_branch_archive",
+        "taiwan_branches",
+        "taiwan_coverage",
+        "taiwan_history",
+        "taiwan_statements",
+        "taiwan_stream",
+        "taiwan_tape",
+        "stock_history",
+        "taiex_gap",
+        "taiex_history",
         "fundamentals_backfill",
         "lakehouse_manager",
         "partitioned_lakehouse",
@@ -148,7 +177,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
     ],
 
     # -------------------------------------------------------------------------
-    # Tier 4: 特種戰術雷達、終端服務與待整合外圍 (61 模組)
+    # Tier 4: 特種戰術雷達、終端服務與待整合外圍
     # -------------------------------------------------------------------------
     ModuleTier.SHADOW_AND_AUXILIARY: [
         "source_health",
@@ -159,13 +188,16 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "macro_params",
         "backtest_score_validator",
         "empirical_tracker",
+        "prediction_settlement",
         "chart_data_service",
         "chart_engine",
+        "chart_observations",
         "hedge_engine",
         "cross_asset_orchestrator",
         "cross_market_arbitrage_engine",
         "cb_arbitrage_advanced",
         "convertible_bond_engine",
+        "convertible_quotes",
         "derivatives_engine",
         "etf_basket_arbitrage",
         "event_pipeline",
@@ -184,15 +216,19 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "night_session_arbitrage",
         "novice_formatter",
         "odd_lot_arbitrage",
+        "option_chain",
         "options_greeks_engine",
         "order_flow_engine",
         "order_flow_toxicity_engine",
         "pairs_arbitrage_engine",
         "pit_engine",
         "portfolio_attribution",
+        "replay_attribution",
+        "technical_replay",
         "position_advice",
         "position_lifecycle_engine",
         "pre_market_engine",
+        "quote_observations",
         "realtime_orderbook_engine",
         "realtime_twse",
         "sanity_arbitration",
@@ -202,6 +238,8 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "streaming_ipc_gateway",
         "svi_volatility_surface",
         "taifex_fetcher",
+        "taifex_futures",
+        "taifex_public",
         "taifex_options_sync",
         "taifex_weekly_options_engine",
         "task_progress",
@@ -209,6 +247,11 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "twse_tmp_parser",
         "tw_mandatory_recall_engine",
         "unified_engine",
+        "decision_policy",
+        "card_publication",
+        "scan_review",
+        "scan_inputs",
+        "atomic_storage",
         "valuation_calibration",
         "valuation_tracker",
         "whales_screener",

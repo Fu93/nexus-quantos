@@ -344,7 +344,7 @@ def test_p2_sanitizer_drops_missing_close():
     from core.data_router import DataSanitizer
     dates = ["2026-01-01", "2026-01-02", "2026-01-03"]
     out_d, o, h, l, c, v = DataSanitizer.sanitize_ohlcv(
-        dates, [10.0, 10.0, 10.0], [11.0, 11.0, 11.0], [9.0, 9.0, 9.0],
+        dates, [10.0, 10.0, 10.0], [11.0, 11.0, 12.0], [9.0, 9.0, 9.0],
         [10.0, None, 12.0], [1.0, 1.0, 1.0],
     )
     assert out_d == ["2026-01-01", "2026-01-03"]
@@ -353,7 +353,7 @@ def test_p2_sanitizer_drops_missing_close():
 
 
 def test_p2_cache_nulls_not_filled_with_today(monkeypatch, tmp_path):
-    """P2-5: 歷史空洞不得以「今日報價」填充（應沿用前一根）。"""
+    """P2-5: 歷史空洞不得用任何其他交易日的價格填充。"""
     import json as _json
     from core import market_data_sync as mds
     cache = tmp_path / "tw_cache"
@@ -365,13 +365,12 @@ def test_p2_cache_nulls_not_filled_with_today(monkeypatch, tmp_path):
     }
     (cache / "2330_TW.json").write_text(_json.dumps(payload), encoding="utf-8")
     monkeypatch.setattr(mds, "TW_CACHE_DIR", str(cache))
-    sync = mds.MarketDataSync()
-    today_q = {"o": 98.0, "h": 100.0, "l": 97.0, "c": 99.0, "v": 500.0}
-    sync._apply_quotes_to_tw_cache({"2330": today_q}, "2026-01-07")
-    fixed = _json.loads((cache / "2330_TW.json").read_text(encoding="utf-8"))
-    assert fixed["c"][0] == 10.0, f"歷史空洞被今日報價污染: {fixed['c']}"
-    assert all(x is not None for x in fixed["c"])
-    assert fixed["c"][2] == 99.0
+    sync = mds.MarketDataSync(db_path=str(tmp_path / "institutional.db"))
+    today_q = {"o": 98.0, "h": 100.0, "l": 97.0, "c": 99.0, "v": 500.0, "board": ".TW"}
+    issues = {}
+    assert sync._apply_quotes_to_tw_cache({"2330": today_q}, "2026-01-07", issues=issues) == 0
+    assert issues == {"2330_TW.json": "INVALID_HISTORICAL_BAR"}
+    assert _json.loads((cache / "2330_TW.json").read_text(encoding="utf-8")) == payload
 
 
 def test_p2_db_query_strict_and_no_leak(monkeypatch, tmp_path):
@@ -386,19 +385,23 @@ def test_p2_db_query_strict_and_no_leak(monkeypatch, tmp_path):
 
 def test_p2_signals_scan_date_not_hardcoded(monkeypatch, tmp_path):
     """P2-7: legacy cards 分支的掃描日與 is_stale 必須由檔案 mtime 推導，不得硬編碼。"""
-    import os as _os
-    from datetime import datetime as _dt
-    import pytest
+    from datetime import datetime, timedelta, timezone
     import api.routers.signals as sig
-    empty = tmp_path / "daily_scan"
-    empty.mkdir()
-    monkeypatch.setattr(sig, "DAILY_SCAN_DIR", empty)
-    cards = sig.Path(sig.__file__).resolve().parent.parent.parent / "reports" / "latest_cards.json"
-    if not cards.exists():
-        pytest.skip("reports/latest_cards.json 不存在")
-    expected = _dt.fromtimestamp(_os.path.getmtime(cards)).strftime("%Y-%m-%d")
+
+    monkeypatch.setattr(sig, "DAILY_SCAN_DIR", tmp_path / "missing")
+    monkeypatch.setattr(sig, "RUNTIME_ROOT", tmp_path)
+    now = datetime(2026, 10, 12, 8, 30, tzinfo=timezone(timedelta(hours=8)))
+    monkeypatch.setattr(sig, "market_now", lambda: now)
+    cards = tmp_path / "reports/latest_cards.json"
+    cards.parent.mkdir()
+    cards.write_text('[{"code":"2330","decision_card":{"action":"觀望防守"}}]', encoding="utf-8")
+    # 16:15 UTC is already the next calendar day in Taipei.
+    stamp = datetime(2026, 10, 4, 16, 15, tzinfo=timezone.utc).timestamp()
+    os.utime(cards, (stamp, stamp))
     signals, scan_date, is_stale = sig._load_latest_short_signals()
-    assert scan_date == expected
+    assert scan_date == "2026-10-05"
+    assert signals[0]["direction"] == "NEUTRAL"
+    assert is_stale is True
     assert isinstance(is_stale, bool)
 
 
@@ -510,20 +513,34 @@ def test_p3_black_litterman_excludes_synthetic_inputs(monkeypatch):
 
 def test_p3_ml_pipeline_rejects_random_labels(tmp_path):
     """P3-2: 未接入真實標籤前，ML pipeline 必須拒絕以 np.random 合成標籤。"""
-    pytest.importorskip("lightgbm")
-    pytest.importorskip("xgboost")
-    import sqlite3
     import importlib.util
-    import pathlib
+    from pathlib import Path
     import pandas as pd
-    db = tmp_path / "crypto.db"
-    conn = sqlite3.connect(db)
-    pd.DataFrame({"struct": [1.0, 2.0], "rsi": [30.0, 40.0]}).to_sql("crypto_sig", conn, index=False)
-    conn.commit()
-    conn.close()
-    mod_path = pathlib.Path(__file__).resolve().parent.parent / "research" / "ml" / "ml_pipeline.py"
+    from core.db_helper import db_session
+    from tools.train_alpha_model import build_training_panel
+
+    root = Path(__file__).resolve().parents[1]
+    # The public trainer must use an actual future quote and must not label
+    # the unfinished tail. Altering the future cannot change today's inputs.
+    prices = pd.read_csv(root / "examples/demo_snapshot/price_cache/2330.csv")
+    prices = prices[prices.volume > 0].iloc[:36].reset_index(drop=True)
+    assert build_training_panel({"2330": prices.iloc[:-1]}).empty
+    original = build_training_panel({"2330": prices})
+    assert len(original) == 1
+    row = original.iloc[0]
+    assert row.date == prices.date[25] and row.label_end_date == prices.date[35]
+    assert row.target == pytest.approx(prices.close[35] / prices.close[25] - 1)
+    prices.loc[35, "close"] = prices.close[34]
+    changed = build_training_panel({"2330": prices})
+    pd.testing.assert_frame_equal(original.drop(columns="target"), changed.drop(columns="target"))
+    assert changed.target[0] == pytest.approx(prices.close[34] / prices.close[25] - 1)
+
+    mod_path = root / "research/ml/ml_pipeline.py"
     if not mod_path.exists():
-        pytest.skip("ml_pipeline.py 不存在")
+        return
+    db = tmp_path / "crypto.db"
+    with db_session(db) as conn:
+        pd.DataFrame({"struct": [1.0, 2.0], "rsi": [30.0, 40.0]}).to_sql("crypto_sig", conn, index=False)
     spec = importlib.util.spec_from_file_location("ml_pipeline_under_test", mod_path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -639,9 +656,10 @@ def test_p5_portfolio_hedge_sizes_from_real_twii(tmp_path):
     import json as _json
     from core.regime_sizing_engine import RegimeSizingEngine as E
 
+    from datetime import date, timedelta
     n = 70
     fixture = {
-        "dates": [f"2026-01-{i % 28 + 1:02d}" for i in range(n)],
+        "dates": [(date(2026, 1, 1) + timedelta(days=i)).isoformat() for i in range(n)],
         "c": [27000.0 + i for i in range(n)],
         "h": [27010.0 + i for i in range(n)],
         "l": [26990.0 + i for i in range(n)],

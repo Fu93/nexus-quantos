@@ -41,17 +41,24 @@ export default function StratHealth() {
   const { isEn, t } = useLocale();
   const colors = useMemo(() => getChartThemeColors(theme), [theme]);
   const sh = data.stratHealth;
+  const cap = data.overview?.exposure;
+  const pause = cap === 0 || data.factors?.decay_monitor?.is_triggered === true ||
+    sh?.position_size_factor === 0 || sh?.can_open_new === false;
+  const gateNote = pause ? t('策略暫停開倉', 'Strategy entries paused')
+    : sh?.can_open_new === true ? t('健康檢查通過，仍須風控核准', 'Health check passed. Risk approval required.')
+    : t('等待風控資料', 'Risk state pending');
 
   const hasData = sh?.has_closed_data === true && (sh?.closed_trade_count ?? 0) > 0;
   const lc = (sh?.level && LEVEL_COLORS[sh.level]) || 'var(--text-mid)';
 
   const history = sh?.rolling_history ?? [];
+  const daily = sh?.daily_equity ?? [];
   const { winOpt, sharpeOpt, equityOpt } = useMemo(() => {
-    if (history.length === 0) return { winOpt: null, sharpeOpt: null, equityOpt: null };
+    if (!daily.length && !history.length) return { winOpt: null, sharpeOpt: null, equityOpt: null };
     const dates = history.map((h) => h.date);
     const winRates = history.map((h) => h.win_rate_20t);
     const sharpes = history.map((h) => h.sharpe_20t);
-    const equities = history.map((h) => Number((h.equity / 10000).toFixed(2)));
+    const equities = daily.map((h) => h.total_equity);
     const nominalStroke = theme === 'dark' ? '#38bdf8' : '#0369a1';
     const nominalFill = theme === 'dark' ? 'rgba(56,189,248,0.12)' : 'rgba(3,105,161,0.08)';
     const jadeStroke = theme === 'dark' ? '#2cc4a2' : '#0e7660';
@@ -126,22 +133,23 @@ export default function StratHealth() {
 
     const equityOpt: EChartsOption = {
       ...base,
+      xAxis: { ...base.xAxis, data: daily.map(h => h.date) },
       yAxis: {
         type: 'value',
         scale: true,
         axisLabel: {
           color: colors.axisLabel,
           fontFamily: 'IBM Plex Mono, monospace',
-          formatter: (v: number) => (isEn ? `${(v / 100).toFixed(2)}M` : `${Math.round(v)}萬`),
+          formatter: (v: number) => (isEn ? `${(v / 1e6).toFixed(3)}M` : `${v / 1e4}萬`),
         },
         splitLine: { lineStyle: { color: colors.splitLine } },
       },
       series: [
         {
-          name: t('資產 (萬 TWD)', 'Equity (10k TWD)'),
+          name: t('淨值 (TWD)', 'Equity (TWD)'),
           type: 'line',
           data: equities,
-          smooth: 0.16,
+          smooth: false,
           lineStyle: { color: nominalStroke, width: 2 },
           areaStyle: { color: nominalFill },
           symbol: 'none',
@@ -149,8 +157,11 @@ export default function StratHealth() {
       ],
     };
 
-    return { winOpt, sharpeOpt, equityOpt };
-  }, [history, colors, theme, isEn, t]);
+    return {
+      winOpt: history.length ? winOpt : null, sharpeOpt: history.length ? sharpeOpt : null,
+      equityOpt: daily.length ? equityOpt : null,
+    };
+  }, [daily, history, colors, theme, isEn, t]);
 
   if (!sh) {
     return (
@@ -192,24 +203,24 @@ export default function StratHealth() {
           valueStyle={{ color: hasData ? lc : undefined }}
         />
         <KpiCard
-          title={t('短期勝率 (20T)', 'Short Win Rate (20T)')}
+          title={t('近 20 筆勝率', 'Last 20 exits')}
           value={hasData ? sh.win_rate_short : '--'}
           unit="%"
-          note={`${t('長期', 'Long')} ${hasData ? (sh.win_rate_long ?? '--') : '--'} %`}
+          note={`${t('近 60 筆', 'Last 60 exits')} ${hasData ? (sh.win_rate_long ?? '--') : '--'} %`}
           noteColor={hasData && (sh.win_rate_short ?? 0) >= 50 ? 'var(--ok)' : 'var(--warn)'}
         />
         <KpiCard
-          title={t('可用倉位乘數', 'Position Size Multiplier')}
+          title={t('健康度倉位乘數', 'Health sizing multiplier')}
           value={hasData ? sh.position_size_factor : '--'}
           unit="×"
-          note={hasData ? (sh.can_open_new ? t('可開新倉', 'New entries allowed') : t('暫停開新倉', 'New entries paused')) : t('待首筆平倉評估', 'Pending first close')}
-          noteColor={hasData ? (sh.can_open_new ? 'var(--ok)' : 'var(--crit)') : 'var(--text-mid)'}
+          note={gateNote}
+          noteColor={pause ? 'var(--warn)' : 'var(--text-mid)'}
         />
         <KpiCard
-          title={t('回撤 %', 'Drawdown %')}
-          value={hasData ? sh.drawdown_pct : '--'}
+          title={t('距全期高點回撤', 'Current drawdown')}
+          value={hasData ? sh.drawdown_pct ?? '--' : '--'}
           unit="%"
-          note={`DrawdownGuard: ${hasData ? (sh.drawdown_state || 'NORMAL') : t('待評估', 'Pending')}`}
+          note={hasData && sh.drawdown_pct != null ? sh.drawdown_state : t('缺少每日淨值', 'Daily equity unavailable')}
           noteColor={
             hasData
               ? (sh.drawdown_pct ?? 0) < 10
@@ -240,7 +251,7 @@ export default function StratHealth() {
             <EChart option={winOpt} height={260} />
           ) : (
             <div className="chart-empty" style={{ height: 260 }}>
-              {t('滾動勝率：待首筆出場後自動繪製', 'Rolling win rate populates after first closed trade')}
+              {t('需累積 20 筆平倉', 'Requires 20 exits')}
             </div>
           )}
         </Card>
@@ -249,19 +260,19 @@ export default function StratHealth() {
             <EChart option={sharpeOpt} height={260} />
           ) : (
             <div className="chart-empty" style={{ height: 260 }}>
-              {t('滾動夏普：待首筆出場後自動繪製', 'Rolling Sharpe populates after first closed trade')}
+              {t('需累積 20 筆平倉', 'Requires 20 exits')}
             </div>
           )}
         </Card>
       </div>
 
       <Card style={{ marginBottom: 18 }}>
-        <div className="card-title">{t('策略資產曲線 (以交易筆數為單位)', 'Strategy Equity Curve (by Trade Count)')}</div>
+        <div className="card-title">{t('逐日收盤淨值', 'Daily closing NAV')} · {daily[0]?.date} – {daily.at(-1)?.date}</div>
         {equityOpt ? (
           <EChart option={equityOpt} height={260} />
         ) : (
           <div className="chart-empty" style={{ height: 260 }}>
-            {t('資產曲線：待首筆出場後自動繪製', 'Equity curve populates after first closed trade')}
+            {t('尚無每日淨值紀錄', 'Daily equity unavailable')}
           </div>
         )}
       </Card>

@@ -31,7 +31,8 @@ class TestMACDStrategyEngine(unittest.TestCase):
     def setUp(self):
         # 構造 100 根合成測試數據 (具備平滑上升與拉回波段)
         self.n = 120
-        self.dates = [f"2026-01-{i+1:02d}" if i < 30 else f"2026-02-{i-29:02d}" for i in range(self.n)]
+        from core.trading_calendar import get_trading_days
+        self.dates = [d.isoformat() for d in get_trading_days("2025-01-03", "2025-08-31")][:self.n]
         
         # 價格序列：先平穩上升，再回檔，再創高
         self.closes = []
@@ -115,7 +116,7 @@ class TestMACDStrategyEngine(unittest.TestCase):
         fsm.on_bar_close(
             bar_idx=12, timestamp="2026-01-12",
             o=103.0, h=107.0, l=102.0, c=106.0,
-            atr_val=2.0, is_candidate_signal=False
+            v=1_200_000, vol_ma20_val=1_000_000, atr_val=2.0, is_candidate_signal=False
         )
         self.assertEqual(fsm.state, StrategyState.LONG)
         self.assertTrue(fsm.current_position.get("pending_fill"))

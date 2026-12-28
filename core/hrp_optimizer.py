@@ -21,7 +21,7 @@ Outperform Out-of-Sample", Journal of Portfolio Management, 42(4), 59-69:
 
 Fail-closed invariants:
   - Rejects empty/single-asset inputs or non-finite returns/covariance matrices.
-  - Enforces sum(w) == 1.0 and optional box bounds via exact KKT bounded
+  - Enforces sum(w) + cash_weight == 1.0 and box bounds via exact KKT bounded
     simplex projection (Condat 2016) whenever constraints bind.
   - Zero fabricated data; pure-Python fallback if SciPy is unavailable.
 """
@@ -279,6 +279,8 @@ class HierarchicalRiskParityOptimizer:
         max_single_weight: float = 1.0,
         asset_bounds: Optional[Sequence[Tuple[float, float]]] = None,
     ) -> HRPResult:
+        if not 0 < max_single_weight <= 1:
+            raise ValueError("max_single_weight must be in (0, 1]")
         _, dist = _cov_to_corr_and_dist(self.cov)
         sort_ix, solver_name, diagnostics = self._compute_seriation(dist)
 
@@ -312,35 +314,35 @@ class HierarchicalRiskParityOptimizer:
 
                 max_cap = sum(b[1] for b in eff_bounds)
                 if max_cap >= 1.0 - 1e-9:
-                    weights = _project_bounded_simplex(weights, eff_bounds, target_sum=1.0)
+                    weights = _project_bounded_simplex(weights, eff_bounds, target_sum=1.0, tol=1e-12)
                     diagnostics.append(
                         f"HRP weights projected onto bounded simplex (max_single_weight={max_single_weight:.2f})"
                     )
                 else:
                     # Strictly enforce hard per-asset cap and park unallocated residual in risk-free cash
                     target_total = max(0.0, max_cap)
-                    weights = _project_bounded_simplex(weights, eff_bounds, target_sum=target_total)
+                    weights = _project_bounded_simplex(weights, eff_bounds, target_sum=target_total, tol=1e-12)
                     diagnostics.append(
                         f"HRP box cap sum ({max_cap:.4f}) < 1.0; hard cap enforced and "
                         f"{1.0 - target_total:.2%} held in risk-free cash buffer"
                     )
 
         # Normalize to exact target_total within floating precision without violating box bounds
-        weights = [round(w, 6) for w in weights]
-        residual = round(target_total - sum(weights), 6)
+        weights = [round(w, 12) for w in weights]
+        residual = round(target_total - sum(weights), 12)
         if abs(residual) > 0:
             candidate_idx = None
             if eff_bounds is not None:
                 for i in sorted(range(self.n), key=lambda k: weights[k], reverse=(residual < 0)):
                     lo_i, hi_i = eff_bounds[i]
-                    new_w = round(weights[i] + residual, 6)
+                    new_w = round(weights[i] + residual, 12)
                     if lo_i - 1e-9 <= new_w <= hi_i + 1e-9:
                         candidate_idx = i
                         break
             if candidate_idx is None:
                 candidate_idx = max(range(self.n), key=lambda i: weights[i])
-            weights[candidate_idx] = round(weights[candidate_idx] + residual, 6)
-        cash_weight = max(0.0, round(1.0 - sum(weights), 6))
+            weights[candidate_idx] = round(weights[candidate_idx] + residual, 12)
+        cash_weight = max(0.0, round(1.0 - sum(weights), 12))
 
         # Portfolio statistics
         port_var = 0.0
@@ -355,7 +357,9 @@ class HierarchicalRiskParityOptimizer:
         ]
         weighted_vol = sum(weights[i] * asset_vols_ann[i] for i in range(self.n))
         div_ratio = weighted_vol / max(1e-12, port_vol_ann)
-        hhi = sum(w * w for w in weights)
+        # Cash is one holding. Omitting its square inflates effective N when
+        # the box constraints prevent full investment.
+        hhi = sum(w * w for w in weights) + cash_weight ** 2
         effective_n = (1.0 / hhi) if hhi > 1e-12 else 0.0
 
         return HRPResult(

@@ -4,7 +4,6 @@ api/routers/signals.py
 Quant signals, trade execution, walk-forward, factor research, and crypto signals.
 Zero-emoji compliant.
 """
-import os
 import sys
 import json
 import time
@@ -18,7 +17,8 @@ from typing import Optional, List, Dict, Any, Tuple
 
 from fastapi import APIRouter
 from api.database import db_query
-from core.paths import STRATEGY_DB_PATH, DAILY_SCAN_DIR, PRICE_CACHE_DIR
+from core.market_time import market_now, market_today
+from core.paths import STRATEGY_DB_PATH, DAILY_SCAN_DIR, PRICE_CACHE_DIR, FROZEN_DEMO, RUNTIME_ROOT
 
 logger = logging.getLogger("twquant.api")
 router = APIRouter(tags=["signals"])
@@ -30,8 +30,9 @@ _IC_HORIZON = 5
 _FACTORS_CACHE = {"ts": 0.0, "result": None}
 _FACTORS_TTL = 300
 
-_WALKWOFOR_CACHE = {"ts": 0.0, "result": None}
-_WALKWOFOR_TTL = 600
+_WALKFORWARD_CACHE = {"key": None, "ts": 0.0, "result": None}
+_WALKFORWARD_TTL = 600
+_WALKFORWARD_LOCK = threading.Lock()
 
 _performance_cache = None
 _performance_cache_mtime = None
@@ -65,121 +66,145 @@ def _ml_enhanced_available() -> bool:
         return False
 
 
-def _load_latest_short_signals():
-    from core.trading_calendar import previous_trading_day
-
-    _SIGNAL_CACHE_STATE["status"] = "OK"
-    _SIGNAL_CACHE_STATE["reason"] = None
-
-    scan_dir = DAILY_SCAN_DIR
-    files = sorted(scan_dir.glob("daily_short_signals_*.csv"), reverse=True) if scan_dir.exists() else []
-
-    if not files:
-        repo_root = Path(__file__).resolve().parent.parent.parent
-        cards_file = repo_root / "reports" / "latest_cards.json"
-        if cards_file.exists():
-            try:
-                with open(cards_file, "r", encoding="utf-8") as f:
-                    cards = json.load(f)
-                signals = []
-                ml_enhanced_available = _ml_enhanced_available()
-                for c in cards:
-                    code = str(c.get("code") or c.get("stock_id") or "")
-                    name = str(c.get("name") or "")
-                    score = float(c.get("alpha_score", 0.0) or 0.0)
-                    close_p = float(c.get("close", 0) or 0)
-                    dc = c.get("decision_card") or {}
-                    real_conf = float(dc.get("confidence") or score)
-                    dims = dc.get("dimensions") or []
-
-                    def _dim_score(keyword, default=0.0):
-                        for d in dims:
-                            if keyword in str(d.get("name", "")):
-                                try:
-                                    return float(d.get("score"))
-                                except Exception:
-                                    return default
-                        return default
-
-                    val_score = _dim_score("Valuation", 0.0)
-                    fund_score = _dim_score("基本面", score) or score
-                    tech_score = _dim_score("技術", score) or score
-                    action = str(dc.get("action", "") or "")
-                    is_short = ("放空" in action) or ("做空" in action) or ("short" in action.lower())
-                    # 2026-10-18 修復(AUDIT A-15): 舊碼固定 supertrend_dir=1，前端永遠顯示「多頭」。
-                    #   改讀卡片真實值；缺值回 None（前端顯示「未取得」），不偽造方向。
-                    raw_card = dc.get("raw_data") or {}
-                    st_dir = dc.get("supertrend_dir")
-                    if st_dir is None:
-                        st_dir = raw_card.get("supertrend_dir")
-                    if st_dir is not None:
-                        try:
-                            st_dir = int(float(st_dir))
-                        except (TypeError, ValueError):
-                            st_dir = None
-                    # 2026-10-21: 卡片是 UnifiedAssetEngine 的輸出；把它的可用性狀態一併帶進
-                    #   訊號面板，否則「引擎 fail-closed」在畫面上與「正常卡片」完全一樣。
-                    engine_health = raw_card.get("engine_health") or {}
-                    data_status = raw_card.get("data_status") or {}
-                    signals.append({
-                        "stock_id": f"{code} {name}".strip() if name else code,
-                        "fund_score": fund_score,
-                        "score": score,
-                        "confidence": real_conf,
-                        "confidence_effective": real_conf,
-                        "direction": "SHORT" if is_short else "LONG",
-                        "short": -1 if is_short else 1,
-                        "tech_reason": f"量化多因子精選 ({c.get('track_type', 'ALPHA')})",
-                        "valuation_position": str(val_score),
-                        "signal_details": {
-                            "close": close_p,
-                            "fund_score": fund_score,
-                            "supertrend_dir": st_dir,
-                            "ml_enhanced": ml_enhanced_available,
-                            "tech_score": tech_score,
-                            "regime_label": raw_card.get("regime_label"),
-                            "regime_multiplier": raw_card.get("regime_multiplier"),
-                            "plan_status": raw_card.get("plan_status"),
-                            "engine_health": engine_health,
-                            "data_status": data_status,
-                        },
-                    })
-                # 2026-10-11 修復(P2-7, 深度審計): 舊碼硬編碼 return signals, "2026-09-27", False，
-                #   使 latest_cards.json（實測為活路徑）永遠回報同一個掃描日且 is_stale 恆為 False
-                #   → 前端永遠看不到「快照已過期」。改由檔案 mtime 推導真實掃描日，並與下方 CSV
-                #   路徑採同一 previous_trading_day 新鮮度判準。
-                scan_date_iso = datetime.fromtimestamp(cards_file.stat().st_mtime).strftime("%Y-%m-%d")
-                try:
-                    is_stale_cards = _date.fromisoformat(scan_date_iso) < previous_trading_day(_date.today())
-                except Exception as exc:
-                    # 無法判定新鮮度時不得宣稱最新（fail closed：標成過期）。
-                    is_stale_cards = True
-                    _SIGNAL_CACHE_STATE["status"] = "STALE_CHECK_ERROR"
-                    _SIGNAL_CACHE_STATE["reason"] = f"{type(exc).__name__}: {exc}"
-                return signals, scan_date_iso, is_stale_cards
-            except Exception as exc:
-                # 卡片解析失敗時改走 CSV 路徑（真實資料仍在），但必須記下這次失敗：
-                # 否則「卡片損毀」與「根本沒有卡片」在回應上完全一樣。
-                _SIGNAL_CACHE_STATE["status"] = "CARDS_PARSE_ERROR"
-                _SIGNAL_CACHE_STATE["reason"] = f"{type(exc).__name__}: {exc}"
-                logger.warning("[signals] latest_cards.json 解析失敗，改走 CSV: %s: %s",
-                               type(exc).__name__, exc)
-        return None, None, False
-
-    latest = files[0]
-    scan_date = latest.stem.split("_")[-1]
+def _finite_float_or_none(value):
     try:
-        scan_date_iso = f"{scan_date[:4]}-{scan_date[4:6]}-{scan_date[6:8]}"
-    except Exception:
-        scan_date_iso = None
+        parsed = float(value)
+        return parsed if math.isfinite(parsed) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _card_direction(action: str, status: str) -> str | None:
+    """A defensive decision or an unrecognized card cannot authorize a side."""
+    action = action.strip().upper()
+    plan = status.upper()
+    if (any(k in plan for k in ("ON-HOLD", "DEFENSIVE", "BLOCKED", "暫緩", "禁止掛單"))
+            or any(k in action for k in ("嚴禁", "禁止", "觀望", "暫緩", "等待", "等回撤"))
+            or action in {"NEUTRAL", "HOLD", "WAIT", "AVOID", "NO TRADE"}):
+        return "NEUTRAL"
+    short = action in {"SHORT", "SELL SHORT"} or any(k in action for k in ("放空", "做空", "追空", "開空"))
+    long = action in {"LONG", "BUY"} or any(k in action for k in ("買進", "做多", "開多"))
+    if short == long:
+        return None
+    return "SHORT" if short else "LONG"
+
+
+def _card_signal(card: dict) -> dict:
+    code = str(card.get("code") or card.get("stock_id") or "").strip()
+    if not code:
+        raise ValueError("A decision card needs a symbol")
+    dc = card.get("decision_card") or {}
+    raw = dc.get("raw_data") or {}
+    name = str(card.get("name") or "").strip()
+
+    def dimension(keyword):
+        for item in dc.get("dimensions") or []:
+            if keyword in str(item.get("name", "")):
+                return _finite_float_or_none(item.get("score"))
+        return None
+
+    plan = str(raw.get("plan_status") or dc.get("plan_status") or "")
+    from core.decision_policy import entry_blocked
+    from types import SimpleNamespace
+    track = str(card.get("track_type") or "").strip().upper()
+    explicit_hold = bool(card.get("degraded") or (track and track != "ACTIVE")
+                         or entry_blocked(SimpleNamespace(raw_data=raw, plan_status=plan)))
+    direction = _card_direction(str(dc.get("action") or ""), plan)
+    if dc.get("direction") is not None and dc["direction"] != direction:
+        explicit_hold = True
+    if explicit_hold:
+        direction = "NEUTRAL"
+        if track != "ACTIVE" and track:
+            plan = track
+        elif plan == "ACTIVE":
+            plan = "BLOCKED"
+    confidence = _finite_float_or_none(dc.get("confidence"))
+    evidence = raw.get("evidence") or {}
+    scores = evidence.get("scores") or {}
+    fund = _finite_float_or_none(scores.get("fundamental")) if scores else dimension("基本面")
+    valuation = dimension("Valuation")
+    st = _finite_float_or_none(dc.get("supertrend_dir", raw.get("supertrend_dir")))
+    price = _finite_float_or_none(card.get("close"))
+    # Installed ML capability says nothing about how this historical row was scored.
+    ml = raw.get("ml_enhanced", dc.get("ml_enhanced"))
+    return {
+        "stock_id": f"{code} {name}".strip(),
+        "fund_score": fund,
+        "score": _finite_float_or_none(card.get("alpha_score")),
+        "confidence": confidence,
+        "confidence_effective": confidence,
+        "direction": direction,
+        "short": {"SHORT": -1, "NEUTRAL": 0, "LONG": 1}.get(direction),
+        "tech_reason": str(raw.get("tech_reason") or ""),
+        "valuation_position": None if valuation is None else str(valuation),
+        "signal_details": {
+            "close": price if price is not None and price > 0 else None,
+            "fund_score": fund,
+            "supertrend_dir": int(st) if st in (-1, 0, 1) else None,
+            "ml_enhanced": bool(ml) if ml in (0, 1) else None,
+            "tech_score": _finite_float_or_none(scores.get("technicals")) if scores else dimension("技術"),
+            "observed_weight": _finite_float_or_none(evidence.get("observed_weight")),
+            "gate_reasons": (raw.get("plan") or {}).get("reasons", []) if isinstance(raw.get("plan"), dict) else [],
+            "regime_label": raw.get("regime_label"),
+            "regime_multiplier": 0.0 if explicit_hold else _finite_float_or_none(raw.get("regime_multiplier")),
+            "plan_status": plan or None,
+            "engine_health": raw.get("engine_health") or {},
+            "data_status": raw.get("data_status") or {},
+        },
+    }
+
+
+def _scan_is_stale(days, now):
+    from core.signal_lifecycle import SignalLifecycleEngine
+    try:
+        closed = SignalLifecycleEngine.last_closed_session(now)
+        return any(_date.fromisoformat(day).isoformat() != closed for day in days)
+    except (TypeError, ValueError, OverflowError, OSError) as exc:
+        _SIGNAL_CACHE_STATE.update(status="STALE_CHECK_ERROR", reason=f"{type(exc).__name__}: {exc}")
+        return True
+
+
+def _load_latest_short_signals():
+    from core.card_publication import CardSnapshot, REVIEW, SOURCE
+
+    _SIGNAL_CACHE_STATE.update(status="OK", reason=None)
+    _SIGNAL_CACHE_STATE.pop("screen", None)
+    files = sorted(DAILY_SCAN_DIR.glob("daily_short_signals_*.csv"), reverse=True)
+    latest = files[0] if files else None
+    scan_date = latest.stem.split("_")[-1] if latest else ""
+    scan_date_iso = f"{scan_date[:4]}-{scan_date[4:6]}-{scan_date[6:8]}" if latest else None
+    folder = RUNTIME_ROOT / "reports"
+    now = market_now()
+    # An explicit, verified screen supersedes an older or same-session
+    # short-signal CSV. Legacy card exports keep the CSV-first convention.
+    if (folder / SOURCE).exists() and (not latest or (folder / REVIEW).exists()):
+        try:
+            snapshot = CardSnapshot.read(folder)
+            cards = snapshot.cards
+            screen = snapshot.review()
+            if not latest or (screen and screen["as_of"] >= scan_date_iso):
+                _ml_enhanced_available()
+                signals = [_card_signal(card) for card in cards]
+                written = datetime.fromtimestamp(snapshot.revision[2] / 1e9, tz=now.tzinfo).date().isoformat()
+                if screen:
+                    days = [screen["as_of"]]
+                    _SIGNAL_CACHE_STATE["screen"] = True
+                else:
+                    days = [str(c.get("data_date") or written)[:10] for c in cards] or [written]
+                return signals, min(days), _scan_is_stale(days, now)
+        except (OSError, ValueError, TypeError, KeyError, OverflowError, AttributeError) as exc:
+            _SIGNAL_CACHE_STATE.update(status="CARDS_PARSE_ERROR", reason=f"{type(exc).__name__}: {exc}")
+            logger.warning("[signals] latest_cards.json 解析失敗 • %s", type(exc).__name__)
+    if latest is None:
+        return None, None, False
 
     try:
         import pandas as pd
-        df = pd.read_csv(latest, encoding="utf-8-sig")
+        df = pd.read_csv(latest, encoding="utf-8-sig", dtype={"stock_id": "string", "stock_name": "string"})
     except Exception:
         try:
             import pandas as pd
-            df = pd.read_csv(latest, encoding="utf-8")
+            df = pd.read_csv(latest, encoding="utf-8", dtype={"stock_id": "string", "stock_name": "string"})
         except Exception as exc:
             # 回傳 None 代表「快取不可用」→ 端點改跑即時掃描，但失敗原因必須跟著回應走。
             _SIGNAL_CACHE_STATE["status"] = "SCAN_CSV_READ_ERROR"
@@ -187,16 +212,7 @@ def _load_latest_short_signals():
             logger.warning("[signals] 掃描快取讀取失敗 %s: %s: %s", latest, type(exc).__name__, exc)
             return None, scan_date_iso, False
     if df is None or df.empty:
-        return [], scan_date_iso, False
-
-    def _finite_float_or_none(val):
-        if val is None:
-            return None
-        try:
-            fv = float(val)
-            return fv if math.isfinite(fv) else None
-        except (TypeError, ValueError):
-            return None
+        return [], scan_date_iso, _scan_is_stale([scan_date_iso], now)
 
     def _clean_str_or_empty(val):
         if val is None:
@@ -212,7 +228,7 @@ def _load_latest_short_signals():
     signals = []
     for _, r in df.iterrows():
         short_raw = _finite_float_or_none(r.get("short"))
-        short_val = int(short_raw) if short_raw is not None else None
+        short_val = int(short_raw) if short_raw in (-1, 0, 1) else None
         mid_raw = _finite_float_or_none(r.get("mid"))
         long_raw = _finite_float_or_none(r.get("long"))
         dir_raw = _clean_str_or_empty(r.get("direction")).upper()
@@ -225,24 +241,27 @@ def _load_latest_short_signals():
         else:
             direction_val = None
         fund_score = _finite_float_or_none(r.get("fund_score"))
-        if fund_score is None:
-            fund_score = _finite_float_or_none(r.get("score"))
         tech_score = _finite_float_or_none(r.get("tech_score"))
         conf_val = _finite_float_or_none(r.get("confidence"))
         conf_eff_val = _finite_float_or_none(r.get("confidence_effective"))
         if conf_eff_val is None:
             conf_eff_val = conf_val
         close_val = _finite_float_or_none(r.get("entry_price"))
-        tech_reason = _clean_str_or_empty(r.get("tech_reason")) or "多因子趨勢強勢"
+        tech_reason = _clean_str_or_empty(r.get("tech_reason"))
         val_pos = _clean_str_or_empty(r.get("valuation_position")) or None
         st_raw = _finite_float_or_none(r.get("supertrend_dir"))
         st_dir = int(st_raw) if st_raw is not None else None
         ml_raw = _finite_float_or_none(r.get("ml_enhanced"))
-        ml_enhanced = bool(ml_raw) if ml_raw is not None else False
+        ml_enhanced = bool(ml_raw) if ml_raw in (0, 1) else None
         signals.append({
             "stock_id": _clean_str_or_empty(r.get("stock_id")),
+            "stock_name": _clean_str_or_empty(r.get("stock_name")) or None,
+            "as_of_date": scan_date_iso,
+            "avg_turnover": _finite_float_or_none(r.get("avg_turnover")),
+            "turnover_basis": _clean_str_or_empty(r.get("turnover_basis")) or None,
+            "score_basis": _clean_str_or_empty(r.get("score_basis")) or None,
             "fund_score": fund_score,
-            "score": fund_score,
+            "score": _finite_float_or_none(r.get("score")),
             "confidence": conf_val,
             "confidence_effective": conf_eff_val,
             "direction": direction_val,
@@ -258,18 +277,18 @@ def _load_latest_short_signals():
             },
         })
 
-    # 未知新鮮度 = 不可宣稱最新；只有成功比對且不早於前一交易日才算 fresh。
-    is_stale = True
-    if scan_date_iso:
-        try:
-            scan_d = _date.fromisoformat(scan_date_iso)
-            latest_close = previous_trading_day(_date.today())
-            is_stale = scan_d < latest_close
-        except Exception as exc:
-            _SIGNAL_CACHE_STATE["status"] = "STALE_CHECK_ERROR"
-            _SIGNAL_CACHE_STATE["reason"] = f"{type(exc).__name__}: {exc}"
+    return signals, scan_date_iso, _scan_is_stale([scan_date_iso], now)
 
-    return signals, scan_date_iso, is_stale
+
+_SCAN_READ_LOCK = threading.Lock()
+
+
+def _saved_scan():
+    # Capture the diagnostics on the same worker as the read. A concurrent
+    # request must not attach another workspace revision's status to this one.
+    with _SCAN_READ_LOCK:
+        result = _load_latest_short_signals()
+        return result, dict(_SIGNAL_CACHE_STATE), dict(_ML_CAPABILITY_STATE)
 
 
 def _run_scan_with_timeout(timeout_sec: int = 120):
@@ -318,8 +337,8 @@ def _run_scan_with_timeout(timeout_sec: int = 120):
 
 
 @router.get("/api/signals")
-async def get_signals():
-    cached, scan_date, is_stale = await asyncio.to_thread(_load_latest_short_signals)
+async def get_signals(cached_only: bool = False):
+    (cached, scan_date, is_stale), state, capability = await asyncio.to_thread(_saved_scan)
     if cached is not None:
         return {
             "status": "success",
@@ -329,19 +348,34 @@ async def get_signals():
                 "scan_date": scan_date,
                 "is_stale": is_stale,
                 # 快取路徑失敗（卡片損毀 / CSV 讀不到）會退回即時掃描；此處揭露曾發生的失敗。
-                "cache_state": dict(_SIGNAL_CACHE_STATE),
-                "ml_capability": dict(_ML_CAPABILITY_STATE),
+                "has_screen": state.pop("screen", False),
+                "cache_state": state,
+                "ml_capability": capability,
+            },
+        }
+
+    from core.data_router import _offline
+    if cached_only or _offline():
+        failed = state.get("status") != "OK"
+        missing = "OFFLINE_NO_SCAN" if _offline() else "NO_SAVED_SCAN"
+        return {
+            "status": "error" if failed else "unavailable",
+            "data": None,
+            "meta": {
+                "source": "none", "scan_date": scan_date, "scan_skipped": True,
+                "timed_out": False, "scan_failed": failed,
+                "reason": "SCAN_CACHE_UNREADABLE" if failed else missing,
             },
         }
 
     signals, timed_out, scan_error = await asyncio.to_thread(_run_scan_with_timeout, 120)
     meta = {
         "source": "live",
-        "scan_date": datetime.now().strftime("%Y-%m-%d"),
+        "scan_date": market_today().isoformat(),
         "timed_out": timed_out,
         "scan_failed": bool(scan_error),
-        "cache_state": dict(_SIGNAL_CACHE_STATE),
-        "ml_capability": dict(_ML_CAPABILITY_STATE),
+        "cache_state": state,
+        "ml_capability": capability,
     }
 
     # 逾時或 worker 例外都不得回 success + 空陣列；空陣列只代表「真的沒有訊號」。
@@ -361,202 +395,124 @@ async def get_signals():
 
 _MACD_CANDIDATES_CACHE = {"ts": 0.0, "data": None, "meta": None}
 _MACD_CANDIDATES_TTL = 300.0
-_MACD_CACHE_FILE = Path("data/cache/latest_macd_candidates.json")
+_MACD_CACHE_FILE = RUNTIME_ROOT / "data/cache/latest_macd_candidates.json"
+_MACD_LOCK = threading.RLock()
+_MACD_LIMIT = 300
 
 
-def _load_persisted_macd_candidates(max_age_hours: float = 24.0) -> Optional[Tuple[List[Dict[str, Any]], Dict[str, Any]]]:
-    """讀取持久化 MACD 候選快照 (校驗當日新鮮度，防止舊資料永久霸佔)
+def _load_persisted_macd_candidates(max_age_hours: float = 24.0):
+    from api.services.macd_radar import digest
 
-    2026-10-21 (靜默失效 BUILD): 舊碼 `except Exception: pass` 讓「檔案損毀」與
-    「尚無快取」同形——端點直接重算並回 success。現在失敗會寫入 _MACD_PERSIST_STATE，
-    隨回應的 meta 一併揭露。
-    """
-    if not _MACD_CACHE_FILE.exists():
-        _MACD_PERSIST_STATE["status"] = "MISSING"
-        _MACD_PERSIST_STATE["reason"] = None
+    if not _MACD_CACHE_FILE.is_file() or _MACD_CACHE_FILE.is_symlink():
+        _MACD_PERSIST_STATE.update(status="MISSING", reason=None)
         return None
     try:
-        if _MACD_CACHE_FILE.exists():
-            # 校驗檔案修改時間
-            mtime = _MACD_CACHE_FILE.stat().st_mtime
-            age_hours = (time.time() - mtime) / 3600.0
-            with open(_MACD_CACHE_FILE, "r", encoding="utf-8") as f:
-                payload = json.load(f)
-            data = payload.get("data")
-            meta = payload.get("meta", {})
-            if isinstance(data, list):
-                # 若超過 max_age_hours，標註 is_stale
-                meta["is_stale"] = bool(age_hours > max_age_hours)
-                _MACD_PERSIST_STATE["status"] = "OK"
-                _MACD_PERSIST_STATE["reason"] = None
-                return data, meta
-            _MACD_PERSIST_STATE["status"] = "CORRUPT"
-            _MACD_PERSIST_STATE["reason"] = "payload.data 不是 list"
-            logger.warning("[macd] 持久化快取格式異常，改為現場重算: %s", _MACD_CACHE_FILE)
-    except Exception as exc:
-        _MACD_PERSIST_STATE["status"] = "READ_ERROR"
-        _MACD_PERSIST_STATE["reason"] = f"{type(exc).__name__}: {exc}"
-        logger.warning("[macd] 持久化快取讀取失敗: %s: %s", type(exc).__name__, exc)
-    return None
-
-
-def refresh_macd_candidates_cache(limit_universe: int = 300, persist: bool = True, max_workers: int = 8) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """
-    全市場/Universe MACD 候選批次掃描與快取預熱函式。
-    採用 ThreadPoolExecutor 多執行緒並行運算（將冷啟動 20 秒壓制至 2 秒內）。
-    """
-    global _MACD_CANDIDATES_CACHE
-    from concurrent.futures import ThreadPoolExecutor
-    from core.data_provider import UnifiedDataProvider
-    from core.macd_strategy_engine import MACDStrategyEngine
-
-    nm = UnifiedDataProvider.get_name_map()
-    codes_to_scan = list(nm.keys())[:limit_universe]
-
-    scan_errors: List[Dict[str, str]] = []
-
-    def _scan_one(code: str) -> Optional[Dict[str, Any]]:
-        try:
-            k = UnifiedDataProvider.get_kline(code, days=90)
-            if not k or len(k.closes) < 45:
-                return None
-            res = MACDStrategyEngine.scan_symbol(
-                k.dates, list(k.opens), list(k.highs), list(k.lows), list(k.closes), list(k.volumes)
-            )
-            stock_name = nm[code].get("name", code)
-            st = res.get("symbol_status", "FLAT")
-            if st in ("SIGNAL_PENDING", "LONG"):
-                return {
-                    "symbol": f"{code} {stock_name}",
-                    "code": code,
-                    "name": stock_name,
-                    "current_close": res.get("current_close"),
-                    "entry_trigger": res.get("entry_trigger"),
-                    "key_high": res.get("key_high"),
-                    "key_low": res.get("key_low"),
-                    "stop_price": res.get("stop_price"),
-                    "atr": res.get("atr"),
-                    "active_strategies": res.get("active_strategies", []),
-                    "symbol_status": st,
-                    "age": res.get("age", 1),
-                    "max_age": res.get("max_age", 5),
-                    "tp1_1_5r": res.get("tp1_1_5r"),
-                    "tp2_2_5r": res.get("tp2_2_5r"),
-                    "invalidation_condition": res.get("invalidation_condition"),
-                    "macd": res.get("macd"),
-                    "signal": res.get("signal"),
-                    "histogram": res.get("histogram"),
-                    "ema50": res.get("ema50"),
-                    "confirmation_hint": res.get("confirmation_hint")
-                }
-        except Exception as e:
-            # 單一標的失敗在掃描中可接受（跳過），但失敗數必須揭露：否則
-            # “全市場都炸掉”與“今天沒有候選”在回應上完全一樣。
-            logger.warning("MACD scan skipped for %s: %s: %s", code, type(e).__name__, e)
-            scan_errors.append({"code": code, "error": type(e).__name__})
+        age = (time.time() - _MACD_CACHE_FILE.stat().st_mtime) / 3600
+        payload = json.loads(_MACD_CACHE_FILE.read_text(encoding="utf-8"))
+        data, meta = payload["data"], payload["meta"]
+        if (not isinstance(data, list) or not isinstance(meta, dict)
+                or digest([data, meta]) != payload.get("checksum")):
+            _MACD_PERSIST_STATE.update(status="CORRUPT", reason="INVALID_SNAPSHOT")
             return None
+        if not 0 <= age <= max_age_hours:
+            _MACD_PERSIST_STATE.update(status="EXPIRED", reason=None)
+            return None
+        _MACD_PERSIST_STATE.update(status="OK", reason=None)
+        return data, meta
+    except (TypeError, KeyError, ValueError, OSError) as exc:
+        _MACD_PERSIST_STATE.update(status="READ_ERROR", reason=type(exc).__name__)
+        logger.warning("MACD snapshot read failed (%s)", type(exc).__name__)
         return None
 
-    all_candidates = []
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        results = executor.map(_scan_one, codes_to_scan)
-        for r in results:
-            if r is not None:
-                all_candidates.append(r)
 
-    meta = {
-        "source": "live_lakehouse",
-        "scan_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "total_pending": len(all_candidates),
-        "scanned_universe": len(codes_to_scan),
-        "failed_symbols": len(scan_errors),
-        "failed_symbol_details": scan_errors[:20],
-        "is_stale": False,
-        "persist_error": None,
-    }
+def refresh_macd_candidates_cache(limit_universe: int = 300, persist: bool = True, max_workers: int = 8):
+    """Only publish a screen that used one revision of the underlying quotes."""
+    from api.services import macd_radar
+    from core.atomic_storage import atomic_write
 
-    _MACD_CANDIDATES_CACHE["ts"] = time.time()
-    _MACD_CANDIDATES_CACHE["data"] = all_candidates
-    _MACD_CANDIDATES_CACHE["meta"] = meta
+    with _MACD_LOCK:
+        for _ in range(2):
+            batch = macd_radar.inputs(limit_universe)
+            data, meta = macd_radar.scan(batch, max_workers)
+            if batch.revision == macd_radar.inputs(limit_universe).revision:
+                break
+        else:
+            return [], {**meta, "is_stale": True, "reason": "INPUTS_CHANGED"}
 
-    if persist:
-        try:
-            _MACD_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-            import threading
-            tmp_f = f"{_MACD_CACHE_FILE}.{os.getpid()}.{threading.get_ident()}.tmp"
-            with open(tmp_f, "w", encoding="utf-8") as f:
-                json.dump({"data": all_candidates, "meta": meta}, f, ensure_ascii=False, indent=2)
-            os.replace(tmp_f, _MACD_CACHE_FILE)
-            _MACD_PERSIST_STATE["status"] = "OK"
-            _MACD_PERSIST_STATE["reason"] = None
-        except Exception as exc:
-            # 寫不回磁碟不影響本次回應（記憶體快取仍有效），但下次冷啟動會少了這份快照。
-            meta["persist_error"] = f"{type(exc).__name__}: {exc}"
-            _MACD_PERSIST_STATE["status"] = "WRITE_ERROR"
-            _MACD_PERSIST_STATE["reason"] = meta["persist_error"]
-            logger.warning("[macd] 持久化快取寫入失敗: %s: %s", type(exc).__name__, exc)
-
-    return all_candidates, meta
+        if not meta["completed_symbols"]:
+            return data, meta
+        if persist and not FROZEN_DEMO:
+            try:
+                checksum = macd_radar.digest([data, meta])
+                raw = json.dumps({"data": data, "meta": meta, "checksum": checksum},
+                                 ensure_ascii=False, allow_nan=False).encode("utf-8")
+                atomic_write(_MACD_CACHE_FILE, raw)
+                _MACD_PERSIST_STATE.update(status="OK", reason=None)
+            except (TypeError, ValueError, OSError) as exc:
+                meta["persist_error"] = type(exc).__name__
+                _MACD_PERSIST_STATE.update(status="WRITE_ERROR", reason=meta["persist_error"])
+                logger.warning("MACD snapshot write failed (%s)", type(exc).__name__)
+        _MACD_CANDIDATES_CACHE.update(ts=time.time(), data=data, meta=meta)
+        return data, meta
 
 
-def _macd_response_meta(meta: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """把持久化快取狀態附在 meta 上，讓「快取損毀」與「尚無快取」可辨識。"""
-    out = dict(meta or {})
-    out["persisted_cache"] = dict(_MACD_PERSIST_STATE)
-    return out
+def publish_macd_watchlist():
+    """A scheduler must not mark a missing or unwritten report as successful."""
+    if FROZEN_DEMO:
+        raise RuntimeError("READ_ONLY_DEMO")
+    _, meta = refresh_macd_candidates_cache(_MACD_LIMIT, persist=True)
+    if meta.get("is_stale") or not meta.get("completed_symbols") or meta.get("persist_error"):
+        raise RuntimeError(meta.get("reason") or meta.get("persist_error") or "NO_COMPLETE_HISTORIES")
+    print(f"[MACD] {meta['as_of_date']} 完成 {meta['completed_symbols']}/{meta['scanned_universe']} 檔，"
+          f"待突破 {meta['total_pending']} 檔，當日確認 {meta['total_confirmed']} 檔")
+
+
+def _macd_snapshot():
+    from api.services.macd_radar import inputs
+
+    with _MACD_LOCK:
+        batch = inputs(_MACD_LIMIT)
+
+        def valid(meta):
+            return (isinstance(meta, dict) and not meta.get("is_stale")
+                    and meta.get("revision") == batch.revision
+                    and meta.get("as_of_date") == batch.session)
+
+        cache = _MACD_CANDIDATES_CACHE
+        if (cache.get("data") is not None and valid(cache.get("meta"))
+                and 0 <= time.time() - cache["ts"] < _MACD_CANDIDATES_TTL):
+            data, meta = cache["data"], cache["meta"]
+        else:
+            saved = _load_persisted_macd_candidates()
+            if saved is not None and valid(saved[1]):
+                data, meta = saved
+                cache.update(ts=time.time(), data=data, meta=meta)
+            else:
+                data, meta = refresh_macd_candidates_cache(_MACD_LIMIT, True)
+        public = {k: v for k, v in meta.items() if k != "revision"}
+        public["persisted_cache"] = dict(_MACD_PERSIST_STATE)
+        return data, public
 
 
 @router.get("/api/signals/macd_candidates")
 async def get_macd_candidates(status: Optional[str] = "SIGNAL_PENDING", limit: int = 50):
-    """
-    [規格打通] 獲取依據《MACD 技術分析與交易策略規格》之最新全市場候選與關鍵K線追蹤訊號。
-    輸出包含: 突破觸發價 entry_trigger, 防守停損 stop_price, 關鍵K高低點, 策略清單, 1.5R/2.5R階梯與操作提示。
-    """
-    global _MACD_CANDIDATES_CACHE
-    now = time.time()
-
-    # 1. 記憶體快取命中 (TTL 300s)
-    if (
-        _MACD_CANDIDATES_CACHE["data"] is not None
-        and (now - _MACD_CANDIDATES_CACHE["ts"]) < _MACD_CANDIDATES_TTL
-    ):
-        data = _MACD_CANDIDATES_CACHE["data"]
-        meta = _macd_response_meta(_MACD_CANDIDATES_CACHE["meta"])
-        filtered = data if status == "all" else [d for d in data if d.get("symbol_status") == status]
-        return {"status": "success", "data": filtered[:limit], "meta": meta}
-
-    # 2. 持久化磁碟快取命中 (校驗新鮮度)
-    persisted = await asyncio.to_thread(_load_persisted_macd_candidates, 24.0)
-    if persisted is not None:
-        p_data, p_meta = persisted
-        if not p_meta.get("is_stale", False):
-            _MACD_CANDIDATES_CACHE["ts"] = now
-            _MACD_CANDIDATES_CACHE["data"] = p_data
-            _MACD_CANDIDATES_CACHE["meta"] = p_meta
-            filtered = p_data if status == "all" else [d for d in p_data if d.get("symbol_status") == status]
-            return {"status": "success", "data": filtered[:limit], "meta": _macd_response_meta(p_meta)}
-
-    # 3. 冷啟動或快取過期現場計算並持久化 (多執行緒並行秒開)
-    all_candidates, meta = await asyncio.to_thread(refresh_macd_candidates_cache, 250, True)
-    meta = _macd_response_meta(meta)
-    filtered = all_candidates if status == "all" else [d for d in all_candidates if d.get("symbol_status") == status]
-
-    # 2026-10-21 (靜默失效 BUILD): 全數失敗 / 宇宙為空 都不得回 success + []。
+    """The same coverage and status rules apply to local, memory and fresh results."""
+    if status not in ("all", "LONG", "SIGNAL_PENDING") or type(limit) is not int or limit < 1:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=422, detail="Invalid MACD status or limit")
+    data, meta = await asyncio.to_thread(_macd_snapshot)
     scanned = int(meta.get("scanned_universe") or 0)
     failed = int(meta.get("failed_symbols") or 0)
-    if scanned == 0:
-        meta["reason"] = "掃描宇宙為空（UnifiedDataProvider.get_name_map() 無可用標的）"
-        return {"status": "unavailable", "data": None, "meta": meta}
-    if failed >= scanned:
-        meta["reason"] = f"{failed}/{scanned} 檔掃描失敗，本次沒有任何一檔完成計算"
-        return {"status": "error", "data": None, "meta": meta}
+    completed = int(meta.get("completed_symbols", scanned - failed))
+    if meta.get("is_stale") or not scanned or completed <= 0:
+        errors = meta.get("failure_counts") or {}
+        broken = failed > 0 and (not errors or errors.get("CALCULATION_FAILED", 0) == failed)
+        meta.setdefault("reason", "NO_SYMBOLS" if not scanned else "NO_COMPLETE_HISTORIES")
+        return {"status": "error" if broken else "unavailable", "data": None, "meta": meta}
     if failed:
         meta["partial"] = True
-    return {
-        "status": "success",
-        "data": filtered[:limit],
-        "meta": meta
-    }
+    filtered = data if status == "all" else [r for r in data if r["symbol_status"] == status]
+    return {"status": "success", "data": filtered[:limit], "meta": meta}
 
 
 def _performance_unavailable(reason: str, remedy: str) -> dict:
@@ -586,162 +542,69 @@ def get_performance():
     from core.paths import STRATEGY_DB_PATH
     strat_db_p = Path(STRATEGY_DB_PATH)
     strat_wal_p = Path(f"{strat_db_p}-wal")
-    try:
-        current_mtime = (
-            str(taiex_path.resolve()),
-            taiex_path.stat().st_mtime,
-            strat_db_p.stat().st_mtime if strat_db_p.exists() else 0.0,
-            strat_wal_p.stat().st_mtime if strat_wal_p.exists() else 0.0,
-        )
-    except FileNotFoundError:
-        current_mtime = None
+    from core.data_loader import exchange_history_path, read_exchange_history
+    from core.paths import file_revision
+    from core.data_router import _offline
 
-    if (
-        _performance_cache is not None
-        and current_mtime is not None
-        and current_mtime == _performance_cache_mtime
-    ):
+    official_path = None if FROZEN_DEMO else exchange_history_path("TAIEX")
+    current_mtime = tuple(file_revision(path) for path in (
+        taiex_path, official_path, strat_db_p, strat_wal_p,
+    ))
+    if (_performance_cache is not None and any(current_mtime[:2])
+            and current_mtime == _performance_cache_mtime):
         return {"status": "success", "data": _performance_cache}
 
-    if not taiex_path.exists() or taiex_path.stat().st_size == 0:
+    # Never combine a share series with a monetary amount or stitch unverified
+    # CSV sessions into an exchange-certified import. Use one complete track.
+    official = read_exchange_history("TAIEX") if official_path is not None else None
+    df = None
+    if taiex_path.is_file() and taiex_path.stat().st_size > 0:
         try:
-            from tools.fetch_taiex_cache import fetch_taiex_history
-            rows = fetch_taiex_history()
-            if rows:
-                taiex_path.parent.mkdir(parents=True, exist_ok=True)
-                tmp_taiex = taiex_path.with_suffix(".tmp")
-                with open(tmp_taiex, "w", encoding="utf-8") as f:
-                    f.write("date,close\n")
-                    for d, c in rows:
-                        f.write(f"{d},{c}\n")
-                os.replace(tmp_taiex, taiex_path)
-        except Exception as exc:
-            # 下載失敗本身不致命（檔案可能已存在），但若後續判定檔案缺失，
-            # 原因必須帶進回應，而不是只說「不存在」。
-            _taiex_fetch_error = f"{type(exc).__name__}: {exc}"
-            logger.warning("[performance] TAIEX 快取下載失敗: %s: %s", type(exc).__name__, exc)
-        else:
-            _taiex_fetch_error = None
-    else:
-        _taiex_fetch_error = None
+            df = pd.read_csv(taiex_path, usecols=["date", "close"])
+            df["date"] = pd.to_datetime(df["date"])
+        except (OSError, TypeError, ValueError) as exc:
+            logger.warning("[performance] Could not read TAIEX.csv (%s)", type(exc).__name__)
+            df = None
+            if official is None:
+                return _performance_unavailable("加權指數格式無法核對", "請確認 TAIEX.csv 的日期與收盤價。")
+    if official is not None and (df is None or df.empty or official["date"].max() >= df["date"].max()):
+        df = official
+    if df is None or df.empty:
+        if FROZEN_DEMO:
+            return _performance_unavailable("示範快照缺少加權指數", "請重新建立示範工作區。")
+        if not _offline():
+            try:
+                from tools.fetch_taiex_cache import fetch_taiex_history
+                rows = fetch_taiex_history()
+                if rows:
+                    df = pd.DataFrame(rows, columns=["date", "close"])
+                    df["date"] = pd.to_datetime(df["date"])
+            except Exception as exc:
+                logger.warning("[performance] Benchmark fetch failed (%s)", type(exc).__name__)
+                df = None
+        if df is None or df.empty:
+            return _performance_unavailable(
+                "尚無可核對的加權指數收盤價", "請在可連網的終端機執行 quantos sync --type index。"
+            )
 
-    if not taiex_path.exists():
-        _suffix = f"（下載失敗: {_taiex_fetch_error}）" if _taiex_fetch_error else ""
-        return _performance_unavailable(
-            f"基準行情檔缺失: {taiex_path.as_posix()} 不存在{_suffix}",
-            "請確認網路連線或產出 TAIEX 基準價格快取 (price_cache/TAIEX.csv) 後重試。",
-        )
+    from api.services.equity_service import aligned_performance, historical_review
 
     try:
-        df = pd.read_csv(taiex_path)
-        df["date"] = pd.to_datetime(df["date"])
-    except Exception as e:
-        return _performance_unavailable(
-            f"基準行情檔讀取失敗: {e}", f"請檢查 {taiex_path.as_posix()} 格式與內容。"
-        )
-
-    df = df.sort_values("date").drop_duplicates(subset=["date"], keep="last").tail(120).reset_index(drop=True)
-    if df.empty:
-        return _performance_unavailable(
-            f"基準行情檔無可用資料列: {taiex_path.as_posix()}",
-            "請先產出 TAIEX 基準價格快取 (price_cache/TAIEX.csv) 後重試。",
-        )
-
-    window_start = df.iloc[0]["date"].strftime("%Y-%m-%d")
-    window_end = df.iloc[-1]["date"].strftime("%Y-%m-%d")
-    trade_rows = db_query(
-        "SELECT exit_date, pnl_pct, position_value FROM trade_records "
-        "WHERE exit_date IS NOT NULL AND pnl_pct IS NOT NULL "
-        "ORDER BY exit_date ASC"
-    )
-    trade_rows = [
-        tr for tr in trade_rows
-        if window_start <= str(tr["exit_date"])[:10] <= window_end
-    ]
-
-    trade_pnl_by_date = {}
-    for tr in trade_rows:
-        d = str(tr["exit_date"])[:10]
-        val = float(tr["pnl_pct"] or 0.0)
-        pos_val = float(tr.get("position_value") or 0.0) if isinstance(tr, dict) else 0.0
-        trade_pnl_by_date.setdefault(d, []).append((val, pos_val))
-
-    first_close = df.iloc[0]["close"]
-    has_trades = len(trade_rows) > 0
-    initial_capital = 1_000_000.0
-    portfolio_equity = initial_capital
-    strategy_nav = 1.0
-    equity_curve = []
-    strat_daily_returns = []
-
-    # 2026-10-10 (bugfix): 基準首日收盤為 0/NaN 時整條 benchmark_return 會爆成 inf/nan。
-    try:
-        first_close_f = float(first_close)
-    except (TypeError, ValueError):
-        first_close_f = 0.0
-    _bench_valid = first_close_f != 0 and not pd.isna(first_close_f)
-    for _, row in df.iterrows():
-        d_str = row["date"].strftime("%Y-%m-%d")
-        b_ret = (row["close"] - first_close_f) / first_close_f * 100.0 if _bench_valid else 0.0
-
-        if d_str in trade_pnl_by_date:
-            day_trades = trade_pnl_by_date[d_str]
-            day_pnl_twd = 0.0
-            for pnl_pct, pos_val in day_trades:
-                # 以真實倉位市值計入投組損益；若舊紀錄無 position_value，採保守單倉 10% 權重，
-                # 避免把單筆個股漲跌當成 100% 全倉槓桿疊乘。
-                notional = pos_val if pos_val > 0 else (portfolio_equity * 0.10)
-                day_pnl_twd += notional * (pnl_pct / 100.0)
-            prev_eq = max(portfolio_equity, 1.0)
-            portfolio_equity = max(portfolio_equity + day_pnl_twd, 1.0)
-            day_ret = (portfolio_equity / prev_eq) - 1.0
-            strategy_nav = portfolio_equity / initial_capital
-            strat_ret = (strategy_nav - 1.0) * 100.0
-            strat_daily_returns.append(day_ret)
+        if FROZEN_DEMO:
+            from core.replay_attribution import verified_replay
+            observations, decisions, exits, _ = verified_replay(strat_db_p)
         else:
-            strat_ret = (strategy_nav - 1.0) * 100.0 if has_trades else None
-            strat_daily_returns.append(0.0)
-
-        equity_curve.append({
-            "date": d_str,
-            "benchmark": round(b_ret, 2),
-            "strategy": round(strat_ret, 2) if strat_ret is not None else None,
-            "benchmark_return": round(b_ret, 2),
-            "strategy_return": round(strat_ret, 2) if strat_ret is not None else None,
-        })
-
-    strat_total_return = round((strategy_nav - 1.0) * 100.0, 2) if has_trades else None
-    bench_total_return = round(equity_curve[-1]["benchmark_return"], 2)
-    alpha = (
-        round(strat_total_return - bench_total_return, 2)
-        if strat_total_return is not None
-        else None
-    )
-
-    if has_trades and len(strat_daily_returns) > 1:
-        s_s = pd.Series(strat_daily_returns)
-        mean_r = s_s.mean()
-        std_r = s_s.std()
-        sharpe = round(float((mean_r / std_r) * (252 ** 0.5)), 2) if std_r > 0 else 0.0
-        nav_series = pd.Series([1.0 + r["strategy_return"] / 100.0 for r in equity_curve])
-        peak = nav_series.cummax()
-        dd = (nav_series - peak) / peak
-        max_dd = round(float(dd.min()) * 100.0, 2)
-    else:
-        sharpe = None
-        max_dd = None
-
-    _performance_cache = {
-        "equity_curve": equity_curve,
-        "metrics": {
-            "total_return": strat_total_return,
-            "benchmark_return": bench_total_return,
-            "alpha": alpha,
-            "sharpe_ratio": sharpe,
-            "max_drawdown": max_dd,
-            "trade_count": len(trade_rows),
-        },
-    }
+            observations = db_query(
+                "SELECT date, cash, market_value, total_equity FROM portfolio_equity ORDER BY date"
+            )
+            exits = db_query("SELECT exit_date FROM trade_records WHERE exit_date IS NOT NULL")
+        result = aligned_performance(df, observations, exits, frozen=FROZEN_DEMO)
+        if FROZEN_DEMO:
+            result["review"] = historical_review(observations, decisions, exits)
+    except Exception as exc:
+        logger.warning("Equity alignment failed (%s): %s", type(exc).__name__, exc)
+        return _performance_unavailable("無法核對逐日淨值與基準價格", "請檢查回測批次、交易日期及價格。")
+    _performance_cache = result
     _performance_cache_mtime = current_mtime
     return {"status": "success", "data": _performance_cache}
 
@@ -756,11 +619,13 @@ def get_execution(start: str = "", end: str = ""):
         where_sql += (" AND " if where_sql else " WHERE ") + " date <= ?"
         params.append(end)
 
+    demo_fields = ", d.signal_date, d.run_id, d.pnl_net, d.costs" if FROZEN_DEMO else ""
+    demo_join = " JOIN demo_fills d ON d.trade_id=trade_records.id" if FROZEN_DEMO else ""
     trades_db = db_query(
         f"""SELECT stock_id, date, entry_price, atr_at_entry, stop_multiplier,
                   exit_date, exit_price, exit_reason, pnl_pct, regime_at_entry, confidence, confidence_effective,
-                  short, mid, long
-           FROM trade_records{where_sql} ORDER BY date DESC, id DESC""",
+                  short, mid, long, quantity{demo_fields}
+           FROM trade_records{demo_join}{where_sql} ORDER BY date DESC, id DESC""",
         tuple(params),
     )
 
@@ -831,6 +696,11 @@ def get_execution(start: str = "", end: str = ""):
         trades.append({
             "stock_id": t.get("stock_id"),
             "date": t.get("date"),
+            "signal_date": t.get("signal_date"),
+            "run_id": t.get("run_id"),
+            "pnl_net": t.get("pnl_net"),
+            "costs": t.get("costs"),
+            "quantity": t.get("quantity"),
             "entry_price": entry,
             "exit_price": exit_p,
             "exit_date": t.get("exit_date"),
@@ -927,143 +797,78 @@ def get_exec_stats():
     }
 
 
+def _walkforward_unavailable(reason, message, *, error=False):
+    from taiwan_strategy.backtest.walkforward import WalkForwardResult, walkforward_summary_to_dict
+
+    data = walkforward_summary_to_dict(WalkForwardResult(recommendation="ERROR" if error else "DATA_UNAVAILABLE"))
+    data.update(source="error" if error else "empty", reason=reason)
+    return {"status": "error" if error else "unavailable", "message": message, "data": data}
+
+
+def _walkforward_files(folder: Path):
+    inputs = folder / "signals.parquet"
+    prices = folder / "prices"
+    if not inputs.is_file() or not prices.is_dir():
+        return ()
+    files = [inputs, *sorted(prices.glob("*.parquet"))]
+    signatures = []
+    for path in files:
+        stat = path.stat()
+        signatures.append((path, stat.st_mtime_ns, stat.st_size, stat.st_ino))
+    return tuple(signatures)
+
+
 @router.get("/api/walkforward")
 def get_walkforward():
+    """Share an expensive fit only while the exact underlying dataset still exists."""
     import pandas as pd
+    from taiwan_strategy.backtest.engine import BacktestConfig
+    from taiwan_strategy.backtest.walkforward import (
+        DEFAULT_TRAIN_DAYS, DEFAULT_TEST_DAYS, MIN_WINDOWS, run_walk_forward, walkforward_summary_to_dict,
+    )
 
-    wf_dir = Path("data") / "results" / "walkforward"
-    signals_path = wf_dir / "signals.parquet"
-    prices_dir = wf_dir / "prices"
-
-    _now = time.time()
-    if _WALKWOFOR_CACHE["result"] is not None and (_now - _WALKWOFOR_CACHE["ts"]) < _WALKWOFOR_TTL:
-        return _WALKWOFOR_CACHE["result"]
-
-    if not (signals_path.exists() and prices_dir.is_dir()):
-        return {
-            "status": "unavailable",
-            "message": "Walk-Forward cache not populated (expected data/results/walkforward/signals.parquet and prices/).",
-            "data": {
-                "total_windows": 0,
-                "oos_avg_return": None,
-                "oos_std_return": None,
-                "oos_positive_ratio": None,
-                "oos_avg_sharpe": None,
-                "avg_overfit_ratio": None,
-                "is_overfitted": None,
-                "consistency_score": None,
-                "recommendation": "DATA_UNAVAILABLE",
-                "windows": [],
-                "source": "empty",
-                "reason": "WALKFORWARD_CACHE_MISSING",
-            }
-        }
-
+    folder = Path("data/results/walkforward").resolve()
     try:
-        signals_df = pd.read_parquet(signals_path)
-        price_data = {}
-        for pq in sorted(prices_dir.glob("*.parquet")):
-            price_data[pq.stem] = pd.read_parquet(pq)
+        with _WALKFORWARD_LOCK:
+            key = _walkforward_files(folder)
+            if not key:
+                return _walkforward_unavailable(
+                    "WALKFORWARD_CACHE_MISSING", "Missing walk-forward signals.parquet or prices/.",
+                )
+            cache = _WALKFORWARD_CACHE
+            if key == cache["key"] and time.monotonic() - cache["ts"] < _WALKFORWARD_TTL:
+                return cache["result"]
 
-        if signals_df.empty or not price_data:
-            return {
-                "status": "unavailable",
-                "message": "Walk-Forward parquet inputs are empty.",
-                "data": {
-                    "total_windows": 0,
-                    "oos_avg_return": None,
-                    "oos_std_return": None,
-                    "oos_positive_ratio": None,
-                    "oos_avg_sharpe": None,
-                    "avg_overfit_ratio": None,
-                    "is_overfitted": None,
-                    "consistency_score": None,
-                    "recommendation": "DATA_UNAVAILABLE",
-                    "windows": [],
-                    "source": "empty",
-                    "reason": "WALKFORWARD_INPUT_EMPTY",
-                }
+            signals = pd.read_parquet(key[0][0])
+            prices = {p.stem: pd.read_parquet(p) for p, *_ in key[1:]}
+            if signals.empty or not prices or not any(len(frame) for frame in prices.values()):
+                return _walkforward_unavailable("WALKFORWARD_INPUT_EMPTY", "Walk-forward inputs are empty.")
+
+            # Exclude the indicator warm-up, but keep all sessions after the last signal.
+            start = pd.to_datetime(signals.signal_date).min().date().isoformat()
+            sessions = {
+                day for frame in prices.values()
+                for day in pd.to_datetime(frame.date).dt.strftime("%Y-%m-%d") if day >= start
             }
-
-        all_dates = sorted(
-            str(d) for pdf in price_data.values() if "date" in pdf.columns for d in pdf["date"].dropna().unique()
-        )
-        start_d = all_dates[0] if all_dates else "2024-01-01"
-        end_d = all_dates[-1] if all_dates else "2026-12-31"
-
-        from taiwan_strategy.backtest.engine import BacktestConfig
-        from taiwan_strategy.backtest.walkforward import run_walk_forward
-
-        base_cfg = BacktestConfig(start_date=start_d, end_date=end_d)
-        wf_kwargs = {}
-        if len(all_dates) < 440 and len(all_dates) >= 150:
-            wf_kwargs = {"train_days": 80, "test_days": 30, "step_days": 30}
-        wf = run_walk_forward(
-            signals_df=signals_df,
-            price_data=price_data,
-            base_config=base_cfg,
-            **wf_kwargs,
-        )
-
-        windows_data = [
-            {
-                "window_id": int(w.window_id),
-                "is_start": str(w.is_start),
-                "is_end": str(w.is_end),
-                "oos_start": str(w.oos_start),
-                "oos_end": str(w.oos_end),
-                "is_period": f"{w.is_start} ~ {w.is_end}",
-                "oos_period": f"{w.oos_start} ~ {w.oos_end}",
-                "is_return": round(float(w.is_return), 4),
-                "oos_return": round(float(w.oos_return), 4),
-                "overfit_ratio": round(float(w.overfit_ratio), 4),
-                "status": "OK" if float(w.overfit_ratio) >= 0.5 else "OVERFIT",
-                "oos_trades": int(w.oos_trades),
-                "best_stop_mult": float(w.best_stop_mult),
-                "best_max_hold": int(w.best_max_hold),
-            }
-            for w in wf.windows
-        ]
-
-        resp = {
-            "status": "success" if windows_data else "unavailable",
-            "data": {
-                "total_windows": int(wf.total_windows),
-                "oos_avg_return": round(float(wf.oos_avg_return), 4) if windows_data else None,
-                "oos_std_return": round(float(wf.oos_std_return), 4) if windows_data else None,
-                "oos_positive_ratio": round(float(wf.oos_positive_ratio), 4) if windows_data else None,
-                "oos_avg_sharpe": round(float(wf.oos_avg_sharpe), 4) if windows_data else None,
-                "avg_overfit_ratio": round(float(wf.avg_overfit_ratio), 4) if windows_data else None,
-                "is_overfitted": bool(wf.is_overfitted) if windows_data else None,
-                "consistency_score": round(float(wf.consistency_score), 4) if windows_data else None,
-                "recommendation": str(wf.recommendation or ""),
-                "windows": windows_data,
-                "source": "real_backfill" if windows_data else "insufficient",
-            }
-        }
-        _WALKWOFOR_CACHE["ts"] = time.time()
-        _WALKWOFOR_CACHE["result"] = resp
-        return resp
-    except Exception as e:
+            if not sessions:
+                return _walkforward_unavailable("WALKFORWARD_INPUT_EMPTY", "No sessions in the scan interval.")
+            cfg = BacktestConfig(start_date=start, end_date=max(sessions))
+            options = {}
+            if len(sessions) < DEFAULT_TRAIN_DAYS + MIN_WINDOWS * DEFAULT_TEST_DAYS:
+                options = {"train_days": 80, "test_days": 30, "step_days": 30}
+            wf = run_walk_forward(signals, prices, cfg, **options)
+            if key != _walkforward_files(folder):
+                return _walkforward_unavailable("WALKFORWARD_INPUT_CHANGED", "Inputs changed during validation.")
+            data = walkforward_summary_to_dict(wf)
+            data["source"] = "real_backfill" if wf.windows else "insufficient"
+            response = {"status": "success" if wf.windows else "unavailable", "data": data}
+            cache.update(key=key, ts=time.monotonic(), result=response)
+            return response
+    except Exception as exc:
         from api.middleware.security import sanitize_error_detail
-        return {
-            "status": "error",
-            "message": sanitize_error_detail(logger, "api/walkforward", e),
-            "data": {
-                "total_windows": 0,
-                "oos_avg_return": None,
-                "oos_std_return": None,
-                "oos_positive_ratio": None,
-                "oos_avg_sharpe": None,
-                "avg_overfit_ratio": None,
-                "is_overfitted": None,
-                "consistency_score": None,
-                "recommendation": "ERROR",
-                "windows": [],
-                "source": "error",
-                "reason": "WALKFORWARD_INTERNAL_ERROR",
-            }
-        }
+        return _walkforward_unavailable(
+            "WALKFORWARD_INTERNAL_ERROR", sanitize_error_detail(logger, "api/walkforward", exc), error=True,
+        )
 
 
 def _load_factor_snapshots_frame():
@@ -1269,7 +1074,8 @@ def get_factors():
     dm = DecayMonitor(min_win_rate=0.35, min_sharpe=0.0, rolling_window=20)
 
     db_trades = db_query(
-        "SELECT pnl_pct FROM trade_records WHERE pnl_pct IS NOT NULL ORDER BY id DESC LIMIT 20"
+        "SELECT pnl_pct FROM trade_records WHERE pnl_pct IS NOT NULL AND exit_date IS NOT NULL "
+        "ORDER BY exit_date DESC, id DESC LIMIT 20"
     )
     db_trades = db_trades[::-1]
     dm_eval = dm.evaluate_circuit_breaker(db_trades)

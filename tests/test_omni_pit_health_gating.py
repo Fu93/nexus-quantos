@@ -11,8 +11,8 @@ from core.omni_feature_bus import OmniFeatureBus
 from core.omni_intelligence_brain import OmniIntelligenceCIOBrain
 
 
-@pytest.fixture(scope="module")
-def pit_pair():
+@pytest.fixture
+def pit_pair(frozen_omni_market):
     early, px_early = OmniFeatureBus().harvest_symbol_features("2330", as_of_date="2026-09-15")
     late, px_late = OmniFeatureBus().harvest_symbol_features("2330", as_of_date="2026-10-05")
     return (early, px_early), (late, px_late)
@@ -28,14 +28,14 @@ class TestPointInTimeAsOf:
         assert early["_pit"]["latest_bar"] != late["_pit"]["latest_bar"]
         assert early["_pit"]["bars_used"] < late["_pit"]["bars_used"]
         assert early["_closes"][-1] != late["_closes"][-1]
-        assert px_early != px_late
+        assert (px_early, px_late) == (2385.0, 2575.0)
 
     def test_latest_only_engines_are_excluded_with_reason(self, pit_pair):
         early, _ = pit_pair[0]
         excluded = early["_pit"]["excluded_engines"]
         for engine in (
             "revenue_engine", "analyst_consensus_engine", "tdcc_shareholder_engine",
-            "margin_chip_engine", "cb_arbitrage_engine", "valuation_engine",
+            "cb_arbitrage_engine", "valuation_engine",
         ):
             assert engine in excluded
             assert "PIT_HISTORICAL_AS_OF" in excluded[engine]
@@ -43,14 +43,14 @@ class TestPointInTimeAsOf:
         assert early["revenue_mom_yoy_high"] is None
         assert early["analyst_surprise"] is None
         assert early["tdcc_whale_change_pct"] is None
-        assert early["mmr_status"] is None
+        assert "margin_chip_engine" not in excluded
+        assert early["margin_date"] is None and early["mmr_status"] is None
         assert early["pe_band_position"] is None
 
-    @pytest.mark.live_data
     def test_two_as_of_values_produce_different_scores(self, pit_pair):
         (early, px_early), (late, px_late) = pit_pair
-        r_early = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("2330", px_early, early)
-        r_late = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("2330", px_late, late)
+        r_early = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("2330", px_early, early, "RANGE_CHOP")
+        r_late = OmniIntelligenceCIOBrain.evaluate_omni_intelligence("2330", px_late, late, "RANGE_CHOP")
         assert r_early.perfect_storm_score != r_late.perfect_storm_score
         assert r_early.pit_context["latest_bar"] != r_late.pit_context["latest_bar"]
         # PIT 排除的維度（latest-only 籌碼/槓桿）必須被標為不可用。
@@ -128,6 +128,7 @@ class TestEngineHealthGate:
         assert unhealthy.strategic_action == "AVOID_HOLD"
         assert unhealthy.target_position_pct == 0.0
 
+    @pytest.mark.usefixtures("frozen_omni_market", "unavailable_realtime_feeds")
     def test_real_margin_engine_failure_excludes_dim4_and_is_visible(self, monkeypatch):
         import core.margin_chip_engine as mce
 

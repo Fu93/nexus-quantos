@@ -336,14 +336,16 @@ def compute_scores(rows: List[Dict[str, Any]], regime: str = '盤整') -> List[D
 
         if sz and sz.get('entry_high') and (can_short or bearish):
             _emid = (sz.get('entry_low', 0) + sz.get('entry_high', 0)) / 2 if (sz.get('entry_high') or 0) > (sz.get('entry_low') or 0) else sz.get('entry_low', 0)
-            _net, _c = net_rr(_emid, sz.get('stop'), sz.get('target1'), 'short', f)
+            _net, _c = net_rr(_emid, sz.get('stop'), sz.get('target1'), 'short', f,
+                              hold_days=2.5 if regime == '盤整' else 1.)
             if _net is None:
                 zone_invalid = True
                 zone_narrow = False
         zz = r.get('zone4') or r.get('zone')
         if zz and zz.get('entry_high') and not struct_block_long:
             _emid2 = (zz.get('entry_low', 0) + zz.get('entry_high', 0)) / 2 if (zz.get('entry_high') or 0) > (zz.get('entry_low') or 0) else zz.get('entry_low', 0)
-            _net, _c = net_rr(_emid2, zz.get('stop'), zz.get('target1'), 'long', f)
+            _net, _c = net_rr(_emid2, zz.get('stop'), zz.get('target1'), 'long', f,
+                              hold_days=2.5 if regime == '盤整' else 1.)
             if _net is None:
                 zone_invalid = True
                 zone_narrow = False

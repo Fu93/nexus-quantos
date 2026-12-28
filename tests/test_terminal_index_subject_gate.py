@@ -124,7 +124,7 @@ def test_other_equity_panels_refuse_index_too(symbol):
 
 
 @pytest.mark.parametrize("symbol", ["TWII", "TAIEX", "^TWII"])
-def test_index_chart_routes_still_work(symbol):
+def test_index_chart_routes_still_work(symbol, observed_terminal_prices):
     """Index-bearing chart panels keep working, and aliases canonicalize to TWII."""
     r = client.get(f"/api/terminal/chart_data/{symbol}?days=30")
     assert r.status_code == 200, r.text
@@ -132,6 +132,10 @@ def test_index_chart_routes_still_work(symbol):
     assert body.get("code") == "TWII"
     candles = (body.get("daily") or {}).get("candles") or []
     assert len(candles) > 0, "index chart returned no candles"
+    assert candles[-1]["close"] == 39520.69
+    assert body["price_unit"] == "points" and body["volume_unit"] is None
+    assert candles[-1]["volume"] is None and body["daily"]["cvd"] == []
+    assert body["trade_plan"] is None and not body["anchors"] and not body["smc"]["profile"]
 
     assert client.get(f"/api/terminal/chart/{symbol}").status_code == 200
 
@@ -162,7 +166,7 @@ def test_resolve_and_search_agree_with_the_gate_alias_set():
     assert r.json()["reason"] == "SYMBOL_NOT_IDENTIFIED"
 
 
-def test_equities_still_pass_the_same_routes():
+def test_equities_still_pass_the_same_routes(observed_terminal_prices):
     """The index refusal must not become an all-symbol refusal."""
     for path in (
         "/api/terminal/analyst_consensus/2330",
@@ -181,3 +185,41 @@ def test_alias_map_has_one_canonical_code():
     assert NON_EQUITY_ALIASES["TWII"][2] == "TWII"
     assert NON_EQUITY_ALIASES["TAIEX"][2] == "TWII"
     assert NON_EQUITY_ALIASES["^TWII"][2] == "TWII"
+
+
+@pytest.mark.parametrize("symbol", ["^TWII", "TAIEX", "TWII", "TWOII"])
+def test_index_never_requests_company_financials(monkeypatch, symbol):
+    from pipelines import fetch_piotroski as fscore
+
+    monkeypatch.delenv("QUANTOS_OFFLINE", raising=False)
+    monkeypatch.setattr(fscore, "_finmind", lambda *a: pytest.fail("index has no company statements"))
+    assert fscore.get_fscore(symbol, use_cache=False) == []
+
+
+def test_offline_financials_skip_credentials_and_remote_requests(monkeypatch):
+    from pipelines import fetch_piotroski as fscore
+
+    monkeypatch.setenv("QUANTOS_OFFLINE", "1")
+    monkeypatch.setattr(fscore, "_token", lambda: pytest.fail("offline token lookup"))
+    monkeypatch.setattr(fscore.urllib.request, "urlopen", lambda *a, **k: pytest.fail("offline access"))
+    assert fscore._finmind("TaiwanStockFinancialStatements", "2330") == []
+    assert fscore.get_fscore("2330", use_cache=False) == []
+
+
+def test_index_export_uses_observed_points_without_an_equity_signal(observed_terminal_prices, monkeypatch):
+    from core.chart_engine import UnifiedAssetEngine
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("No equity decision is required to chart TAIEX")
+
+    monkeypatch.setattr(UnifiedAssetEngine, "analyze", unexpected)
+    response = client.get("/api/terminal/chart/TAIEX?format=meta&days=60&lang=en")
+    assert response.status_code == 200
+    fields = response.json()
+    assert fields["subject"] == "^TWII" and fields["unit"] == "points"
+    assert fields["bars"] == 60 and fields["data_date"] == "2026-12-21"
+    assert all(fields[key] is None for key in ("trade_plan", "comparison", "volume_profile", "investor_flows", "anchor"))
+    assert client.get(fields["png_url"]).content.startswith(b"\x89PNG")
+    page = client.get(fields["html_url"])
+    assert page.status_code == 200 and "39,520.69 points" in page.text
+    assert "$39520.69" not in page.text and "P/E model" not in page.text

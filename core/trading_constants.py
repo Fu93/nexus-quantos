@@ -18,6 +18,7 @@ core.institutional_friction_engine 反向 import 本模組的法定費率，因�
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:  # pragma: no cover - 僅型別檢查期
@@ -28,11 +29,15 @@ STATUTORY_COMMISSION_RATE = 0.001425   # 法定券商手續費 0.1425%
 SWING_TAX_RATE = 0.0030                # 一般個股賣出證交稅 (0.3%)
 DAY_TRADE_TAX_RATE = 0.0015            # 個股當沖賣出證交稅 (0.15%)
 ETF_TAX_RATE = 0.0010                  # ETF 賣出證交稅 (0.1%)
+CONVERTIBLE_BOND_FEE_RATE = 0.001      # 轉債試算每邊手續費假設，另列證交稅
 CONVERTIBLE_BOND_TAX_RATE = 0.0        # 可轉債停徵至 2036-12-31
 INDEX_FUTURES_TAX_RATE = 0.00002       # 期貨交易稅 (0.002%)
 
 # 券商折讓（預設活躍戶 6 折，與 PaperBrokerClient 預設 broker_discount 對齊）
 DEFAULT_BROKER_DISCOUNT = 0.60
+# Regular TWSE / TPEx cash shares. Adjusted or exempt sessions must supply
+# their official reference or use an instrument-specific matching policy.
+TW_EQUITY_DAILY_LIMIT = 0.10
 # 單筆手續費低消 20 元（權威定義處；TaiwanFrictionEngine 反向引用本常數）
 MIN_COMMISSION_TWD = 20.0
 BROKER_MIN_COMMISSION_TWD = MIN_COMMISSION_TWD
@@ -77,6 +82,17 @@ FUTURES_INITIAL_MARGIN_MTX = 75_000.0      # 小台 (MTX/MXF) 原始保證金 / 
 FUTURES_MAINTENANCE_MARGIN_RATIO = 0.75    # 維持保證金 = 原始保證金 × 75% (TAIFEX 慣例)
 FUTURES_MARGIN_CALL_RATIO = 1.00           # 帳戶維持率 < 100% → 追繳（禁止新增期貨曝險）
 FUTURES_FORCED_LIQUIDATION_RATIO = 0.25    # 維持率 < 25%   → 強制平倉（斷頭代沖銷）
+
+
+def is_foreign_currency_etf(symbol: str) -> bool:
+    """TWSE and TPEx ETFs with sixth character K or C trade in foreign currency.
+
+    The TPEx tradingStock unit note specifies 100 units per lot for these
+    lines. Both the settlement currency and lot size differ from our TWD desk.
+    """
+    return isinstance(symbol, str) and re.fullmatch(
+        r"00[0-9]{3}[KC](?:\.TWO?)?", symbol.strip().upper()
+    ) is not None
 
 
 def futures_initial_margin(symbol: str) -> float:

@@ -13,6 +13,9 @@ tests/test_module_manifest_invariants.py
 
 import os
 import unittest
+from unittest.mock import patch
+
+import pytest
 from core.module_manifest import (
     ModuleTier,
     MODULE_TIER_MAPPING,
@@ -52,15 +55,25 @@ class TestModuleManifestInvariants(unittest.TestCase):
             except Exception as e:
                 self.fail(f"Tier 1 核心模組 core.{mod_name} 導入失敗: {e}")
 
+    @pytest.mark.usefixtures("frozen_omni_market", "unavailable_realtime_feeds")
     def test_tier1_coverage_in_omni_feature_bus(self):
         """驗證 Tier 1 中宣告的 22 個底層量化引擎在 OmniFeatureBus 內部皆有註冊紀錄"""
         from core.omni_feature_bus import OmniFeatureBus
         from core.omni_intelligence_brain import OmniIntelligenceCIOBrain
 
+        from core import data_router
+        # Check both modes without opening sockets. A replay omits providers
+        # that only describe today. A current request must attempt all of them.
+        bars = data_router.DataRouter().get_ohlcv("2330.TW")
+        historical, _ = OmniFeatureBus().harvest_symbol_features("2330", as_of_date="2026-09-15")
+        self.assertIn("broker_chip_engine", historical["_pit_excluded_engines"])
+        self.assertNotIn("broker_chip_engine", historical["_engine_health"]["succeeded_engines"])
         bus = OmniFeatureBus()
-        # 測試單一標的採集時，健康追蹤器包含所有註冊的底層引擎
-        # 傳入已知真實價格 600.0 模擬正常環境
-        feat, px = bus.harvest_symbol_features("2330", current_price=600.0)
+        with (patch.object(data_router, "_offline", return_value=False),
+              patch.object(data_router.DataRouter, "get_ohlcv", return_value=bars)):
+            feat, px = bus.harvest_symbol_features("2330", current_price=600.0)
+        self.assertEqual(px, 600.0)
+        self.assertFalse(feat["_pit_excluded_engines"])
 
         # 檢驗維度映射中宣告的所有底層引擎皆被健康追蹤器記錄
         recorded = set(bus.health.succeeded_engines()) | set(bus.health.failed_engines())

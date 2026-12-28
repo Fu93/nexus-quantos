@@ -181,10 +181,9 @@ class OMSEventJournal:
         reason: str = "",
     ) -> OMSJournalEntry:
         with self._lock:
-            self._seq += 1
             ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
             body = {
-                "seq": self._seq,
+                "seq": self._seq + 1,
                 "timestamp_utc": ts,
                 "event_type": str(event_type),
                 "order_id": str(order_id),
@@ -200,14 +199,16 @@ class OMSEventJournal:
             prev = self._last_hash
             eh = _canonical_digest(prev, body)
             entry = OMSJournalEntry(prev_hash=prev, entry_hash=eh, **body)
-            self._last_hash = eh
-            self._entries.append(entry)
-            if len(self._entries) > self._max_entries:
-                self._entries.pop(0)
             if self._persist_path is not None:
                 self._persist_path.parent.mkdir(parents=True, exist_ok=True)
                 with open(self._persist_path, "a", encoding="utf-8") as fh:
                     fh.write(json.dumps(entry.to_dict(), ensure_ascii=True, allow_nan=False) + "\n")
+            # A failed append must leave the last published event intact.
+            self._seq = entry.seq
+            self._last_hash = eh
+            self._entries.append(entry)
+            if len(self._entries) > self._max_entries:
+                self._entries.pop(0)
             return entry
 
     def verify_chain(self) -> Tuple[bool, str]:

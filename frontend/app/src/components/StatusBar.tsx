@@ -23,19 +23,21 @@ function routeTitle(pathname: string, t: (zh: string, en: string) => string): st
 }
 
 function regimeBadge(
-  regime: string,
+  regime: string | undefined,
+  exposure: number | null | undefined,
+  symbol: string | null | undefined,
   t: (zh: string, en: string) => string,
 ): { cls: string; dot: string; label: string; isDefense?: boolean } {
-  if (regime === 'bull') return { cls: 'is-gain', dot: 'on-gain', label: t('多頭格局 · 100%', 'Bull Regime · 100%') };
-  if (regime === 'bear') {
-    return {
-      cls: 'is-defense',
-      dot: 'on-defense',
-      label: t('空頭防禦 CB · 0% 上限', 'Bear Defense CB · 0% Cap'),
-      isDefense: true,
-    };
+  if (exposure == null || !Number.isFinite(exposure) || exposure < 0 || exposure > 100 ||
+      !regime || !['bull', 'bear', 'caution'].includes(regime)) {
+    return { cls: 'is-info', dot: 'on-info', label: t('大盤資料不足', 'Regime unavailable') };
   }
-  return { cls: 'is-warn', dot: 'on-warn', label: t('中性整理 · 50%', 'Neutral Regime · 50%') };
+  const proxy = symbol === '0050' ? t('0050 代理 · ', '0050 proxy · ') : '';
+  const label = `${proxy}${regime === 'bull' ? t('多頭', 'Bull') :
+    regime === 'bear' ? t('空頭防禦', 'Bear') : t('減碼警戒', 'Caution')} · ${exposure}%`;
+  if (regime === 'bull') return { cls: 'is-gain', dot: 'on-gain', label };
+  if (regime === 'bear') return { cls: 'is-defense', dot: 'on-defense', label, isDefense: true };
+  return { cls: 'is-warn', dot: 'on-warn', label };
 }
 
 /**
@@ -70,11 +72,11 @@ export default function StatusBar() {
     }
   };
 
-  const regime = data.overview?.regime?.regime ?? 'loading';
+  const pending = !data.overview && !data.failedEndpoints.includes('overview') && !data.lastUpdated;
   const rm =
-    regime === 'loading'
+    pending
       ? { cls: 'is-warn', dot: 'on-warn', label: t('載入中', 'Loading'), isDefense: false }
-      : regimeBadge(regime, t);
+      : regimeBadge(data.overview?.regime?.regime, data.overview?.exposure, data.overview?.regime_symbol, t);
 
   const hasUpdate = data.lastUpdated != null;
   const attempted = data.succeededCount > 0 || data.failedEndpoints.length > 0;
@@ -100,7 +102,9 @@ export default function StatusBar() {
             )}
           >
             <span className="dot on-info" aria-hidden="true" />
-            {t(`示範快照 · ${demoMode.asOfDate ?? 'FROZEN'}`, `Snapshot · ${demoMode.asOfDate ?? 'FROZEN'}`)}
+            <span className="demo-label-wide">{t('示範快照', 'Snapshot')}</span>
+            <span className="demo-label-short">{t('示範', 'Demo')}</span>
+            {demoMode.asOfDate && <time dateTime={demoMode.asOfDate}>{demoMode.asOfDate}</time>}
           </span>
         )}
       </div>

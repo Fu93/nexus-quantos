@@ -97,6 +97,11 @@ class TestOverlayUnavailableIsExplicit:
 
 
 class TestLiveTaiexFailureIsVisible:
+    @pytest.fixture(autouse=True)
+    def isolate_market_inputs(self, monkeypatch):
+        monkeypatch.setattr("taiwan_strategy.facade.get_market_regime_info", lambda: ("unknown", {}))
+        monkeypatch.setattr("api.services.report_health_service.build_report_health", lambda: {})
+
     def test_failed_quote_is_unavailable_not_zero_percent(self, monkeypatch, caplog):
         from api.routers import market
 
@@ -152,6 +157,7 @@ class TestChartValidation:
             lambda self, *a, **k: None,
         )
         with caplog.at_level(logging.WARNING, logger="twquant.api"):
+            assert charts._chart_is_valid(corrupt, False) is False
             out = charts._find_or_generate_chart("2330", False)
 
         assert out is None, "a file PIL cannot decode must not be returned as a chart"

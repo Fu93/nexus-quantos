@@ -1,0 +1,127 @@
+{
+  "source": "https://www.twse.com.tw/rwd/zh/exRight/TWT49U",
+  "windows": [
+    {
+      "start": "20150101",
+      "end": "20151231",
+      "ordinary_rows": 718,
+      "member_rows": 97,
+      "outside_clock": 0,
+      "normalized_sha256": "5a867048edc27fc15a1cc1b6dccf8458cbddd5a730bb26db33b9b11e69cb5bf7"
+    },
+    {
+      "start": "20160101",
+      "end": "20161231",
+      "ordinary_rows": 711,
+      "member_rows": 94,
+      "outside_clock": 1,
+      "normalized_sha256": "e0e15df5772c195ee7810dbb36a6eda6980f7c9327a8564802eb6e78fc94e6dc"
+    },
+    {
+      "start": "20170101",
+      "end": "20171231",
+      "ordinary_rows": 744,
+      "member_rows": 95,
+      "outside_clock": 0,
+      "normalized_sha256": "e6e8a80b055effb0364000b5fd3b6156a7825bcf2cd3d0fea7b6d0059420d42e"
+    },
+    {
+      "start": "20180101",
+      "end": "20181231",
+      "ordinary_rows": 764,
+      "member_rows": 100,
+      "outside_clock": 0,
+      "normalized_sha256": "e4948b70631d214d9bfb7dbfe8aaf8f0479393995997ab081c2b527523e6f634"
+    },
+    {
+      "start": "20190101",
+      "end": "20191231",
+      "ordinary_rows": 793,
+      "member_rows": 105,
+      "outside_clock": 4,
+      "normalized_sha256": "9acdd2aed849c470243283b37b0fade4c52014a678f3cc4e170d21a27d8aac66"
+    },
+    {
+      "start": "20200101",
+      "end": "20201231",
+      "ordinary_rows": 791,
+      "member_rows": 104,
+      "outside_clock": 0,
+      "normalized_sha256": "9440b9ec2438892b920c41981d11de02958dc60cfedfc877acefd3d7b4439919"
+    },
+    {
+      "start": "20210101",
+      "end": "20211231",
+      "ordinary_rows": 859,
+      "member_rows": 102,
+      "outside_clock": 0,
+      "normalized_sha256": "ff21c6328dddaa2e405e98d2f37dc2beff4ced36986f4a1cab9429c328b155ab"
+    },
+    {
+      "start": "20220101",
+      "end": "20221231",
+      "ordinary_rows": 891,
+      "member_rows": 101,
+      "outside_clock": 0,
+      "normalized_sha256": "998684afd1fccd6bd3849433c6b49267caa5f33d0a825784c0a392a70b1e5a4a"
+    },
+    {
+      "start": "20230101",
+      "end": "20231231",
+      "ordinary_rows": 899,
+      "member_rows": 110,
+      "outside_clock": 4,
+      "normalized_sha256": "1b67e091737c7ae7b581373e0e820c4ff2d6596aeef5faf8fdd6a91bf2d6755d"
+    },
+    {
+      "start": "20240101",
+      "end": "20241231",
+      "ordinary_rows": 907,
+      "member_rows": 108,
+      "outside_clock": 4,
+      "normalized_sha256": "d923c3d22cf355bb1a137b038fed080dc5954d1f8dd1fd43ed4037c9c46ae84b"
+    },
+    {
+      "start": "20250101",
+      "end": "20251128",
+      "ordinary_rows": 921,
+      "member_rows": 110,
+      "outside_clock": 0,
+      "normalized_sha256": "c7c88b7e144088d1da4d3f9f85d47bd35f7d77584de6e0d45f610171306f629f"
+    }
+  ],
+  "holdout_fills_sha256": "e2ea753f22fd6d211fc43983fc2e15f5d0d3687168ed80e8f2acd993bdb57583",
+  "events_sha256": "99cc8be8c46503207a49a073743436ca6e0c7a60e504af4065e744c69e987de0",
+  "counts": {
+    "primary": {
+      "before_or_at_entry": 9,
+      "held": 27,
+      "held_by_kind": {
+        "cash": 21,
+        "mixed": 5,
+        "rights": 1
+      },
+      "gross_cash_only_twd": "489197.195680"
+    },
+    "double_slip": {
+      "before_or_at_entry": 10,
+      "held": 27,
+      "held_by_kind": {
+        "cash": 20,
+        "rights": 2,
+        "mixed": 5
+      },
+      "gross_cash_only_twd": "458457.748952"
+    },
+    "rolling": {
+      "before_or_at_entry": 5,
+      "held": 34,
+      "held_by_kind": {
+        "cash": 29,
+        "rights": 2,
+        "mixed": 3
+      },
+      "gross_cash_only_twd": "769613.510153"
+    }
+  }
+}

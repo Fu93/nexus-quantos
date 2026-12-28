@@ -344,48 +344,15 @@ def get_tracker() -> ValuationTracker:
 
 
 class PiotroskiFScoreCalculator:
-    """
-    皮氏 9 分會計品質原生計算器 (Piotroski F-Score 9-Point Engine)
-    ==============================================================
-    四大維度 9 項嚴格財務會計指標：
-    1. 獲利能力 (Profitability):
-       - ROA > 0 (當期淨利 > 0)
-       - CFO > 0 (當期營業活動現金流 > 0)
-       - Delta_ROA > 0 (當期 ROA > 前期 ROA)
-       - Accrual CFO > ROA (營業現金流 > 稅後淨利，防虛假應計盈餘)
-    2. 財務結構與槓桿 (Leverage & Capital Structure):
-       - Delta_Leverage < 0 (長期借款/總資產下降，降低破產風險)
-       - Delta_Liquidity > 0 (流動比率提升)
-       - No Dilution (普通股股本未增發稀釋)
-    3. 營運效率 (Operating Efficiency):
-       - Delta_Margin > 0 (毛利率提升)
-       - Delta_Turnover > 0 (總資產周轉率提升)
-    """
+    """台股季度財務指標。比較相鄰兩季，採用長期借款餘額及普通股股本。"""
 
     @staticmethod
     def available_month(report_date: str) -> str:
-        """
-        財報期轉可用月（法定公告申報期限，嚴格防前視偏差）：
-        Q1 (03-31) -> 05月 (5/15 屆期)
-        Q2 (06-30) -> 08月 (8/14 屆期)
-        Q3 (09-30) -> 11月 (11/14 屆期)
-        Q4 (12-31) -> 次年03月 (3/31 屆期)
-        """
-        try:
-            y = int(report_date[:4])
-            m = int(report_date[5:7])
-            q = (m - 1) // 3 + 1
-            if q == 4:
-                return f"{y + 1:04d}-03"
-            nm = q * 3 + 2
-            ny = y + nm // 12
-            nm = nm % 12
-            if nm == 0:
-                ny += 1
-                nm = 12
-            return f"{ny:04d}-{nm:02d}"
-        except Exception:
-            return report_date[:7]
+        from core.quarterly_quality import filing_month, period
+        key = period(report_date)
+        if key is None:
+            raise ValueError("財報日期必須是季末")
+        return filing_month(*key)
 
     @classmethod
     def calculate_from_statements(
@@ -394,164 +361,20 @@ class PiotroskiFScoreCalculator:
         balance_sheet: List[Dict[str, Any]],
         cash_flows: List[Dict[str, Any]]
     ) -> List[Tuple[str, int, Dict[str, bool]]]:
-        """
-        從三張財務報表數據計算皮氏 9 分季序列。
-        回傳: [(可用月 YYYY-MM, fscore, 9項明細dict), ...]
-        """
-        def _map_records(records, type_mapping):
-            out = {}
-            for r in records or []:
-                t = r.get('type')
-                d = r.get('date')
-                if t in type_mapping and d:
-                    out.setdefault(d, {})[type_mapping[t]] = r.get('value')
-            return out
-
-        fin_k = _map_records(financial_statements, {
-            'IncomeAfterTaxes': 'ni',
-            'Revenue': 'rev',
-            'GrossProfit': 'gp'
-        })
-        bal_k = _map_records(balance_sheet, {
-            'TotalAssets': 'ta',
-            'CurrentAssets': 'ca',
-            'CurrentLiabilities': 'cl',
-            'LongtermBorrowings': 'lb',
-            'OrdinaryShare': 'sh'
-        })
-
-        cf_ocf = {}
-        for x in (cash_flows or []):
-            if x.get('type') in ('CashFlowsFromOperatingActivities', 'NetCashInflowFromOperatingActivities') and x.get('date'):
-                cf_ocf[x['date']] = x.get('value')
-
-        periods = sorted(set(fin_k) & set(bal_k))
-        results = []
-
-        for i, p in enumerate(periods):
-            if i == 0:
-                continue
-            prev_p = periods[i - 1]
-            f_cur = fin_k.get(p, {})
-            b_cur = bal_k.get(p, {})
-            f_prev = fin_k.get(prev_p, {})
-            b_prev = bal_k.get(prev_p, {})
-
-            ni, rev, gp = f_cur.get('ni'), f_cur.get('rev'), f_cur.get('gp')
-            ta, ca, cl, lb, sh = b_cur.get('ta'), b_cur.get('ca'), b_cur.get('cl'), b_cur.get('lb'), b_cur.get('sh')
-
-            ta_p = b_prev.get('ta')
-            cl_p = b_prev.get('cl')
-            lb_p = b_prev.get('lb')
-            sh_p = b_prev.get('sh')
-            gp_p = f_prev.get('gp')
-            ocf = cf_ocf.get(p)
-
-            if not all(x is not None for x in [ni, rev, ta, ta_p]) or ta <= 0 or ta_p <= 0:
-                continue
-
-            breakdown = {
-                'positive_roa': False,
-                'positive_ocf': False,
-                'roa_improving': False,
-                'accruals_quality': False,
-                'lower_leverage': False,
-                'higher_liquidity': False,
-                'no_dilution': False,
-                'higher_gross_margin': False,
-                'higher_asset_turnover': False,
-            }
-
-            score = 0
-            # 1. ROA > 0
-            if ni > 0:
-                score += 1
-                breakdown['positive_roa'] = True
-            # 2. OCF > 0
-            if ocf is not None and ocf > 0:
-                score += 1
-                breakdown['positive_ocf'] = True
-            # 3. ROA 改善
-            roa = ni / ta
-            roa_p = (f_prev.get('ni') or 0.0) / ta_p if ta_p > 0 else 0.0
-            if roa > roa_p:
-                score += 1
-                breakdown['roa_improving'] = True
-            # 4. 應計項品質 OCF > NI
-            if ocf is not None and ni is not None and ocf > ni:
-                score += 1
-                breakdown['accruals_quality'] = True
-            # 5. 降低負債槓桿
-            if lb is not None and lb_p is not None and lb < lb_p:
-                score += 1
-                breakdown['lower_leverage'] = True
-            # 6. 流動比率上升
-            if ca is not None and cl is not None and ta_p > 0:
-                cur_ratio = ca / cl if cl else 0.0
-                prev_ratio = (b_prev.get('ca') or 0.0) / (cl_p or 1.0) if cl_p else 0.0
-                if cur_ratio > prev_ratio:
-                    score += 1
-                    breakdown['higher_liquidity'] = True
-            # 7. 普通股未增發稀釋
-            if sh is not None and sh_p is not None and sh <= sh_p:
-                score += 1
-                breakdown['no_dilution'] = True
-            # 8. 毛利率改善
-            if gp is not None and gp_p is not None:
-                rev_p = f_prev.get('rev')
-                if rev_p and rev:
-                    if (gp / rev) > (gp_p / rev_p):
-                        score += 1
-                        breakdown['higher_gross_margin'] = True
-                elif rev and gp > gp_p:
-                    score += 1
-                    breakdown['higher_gross_margin'] = True
-            # 9. 資產週轉率提升
-            if rev is not None and (rev / ta) > ((f_prev.get('rev') or 0.0) / ta_p):
-                score += 1
-                breakdown['higher_asset_turnover'] = True
-
-            avail_m = cls.available_month(p)
-            results.append((avail_m, score, breakdown))
-
-        return results
+        """回傳可用月份、分數與九項明細。現金流量先從累計值還原至單季。"""
+        from core.quarterly_quality import from_finmind, metrics
+        rows = from_finmind(financial_statements, balance_sheet, cash_flows)
+        return [(r.month, r.fscore, r.checks) for r in metrics(rows) if r.checks is not None]
 
     @classmethod
     def get_fscore_history(cls, code: str, use_cache: bool = True) -> List[Tuple[str, int]]:
-        """
-        取得指定代碼之歷史皮氏 9 分序列。
-        優先讀取本地 data/piotroski_monthly.json 快取。
-        """
-        clean_code = str(code).replace('.TWO', '').replace('.TW', '').strip()
-        cache_path = os.path.join(DATA_DIR, "piotroski_monthly.json")
-
-        if use_cache and os.path.exists(cache_path):
-            try:
-                with open(cache_path, "r", encoding="utf-8") as f:
-                    c_data = json.load(f)
-                    if clean_code in c_data and c_data[clean_code]:
-                        return [(x[0], int(x[1])) for x in c_data[clean_code]]
-            except Exception:
-                pass
-
-        # 若無快取或需重算，嘗試以 fetch_piotroski 動態拉取計算
-        try:
-            import fetch_piotroski as fp
-            res = fp.get_fscore(clean_code, use_cache=use_cache)
-            if res:
-                return res
-        except Exception:
-            pass
-
-        return []
+        from pipelines.fetch_piotroski import get_fscore
+        return get_fscore(code, use_cache, cache_path=os.path.join(DATA_DIR, "piotroski_monthly.json"))
 
     @classmethod
-    def get_latest_fscore(cls, code: str, default: int = 5) -> int:
-        """取得單一股票最新一期 Piotroski F-Score (0~9 分)"""
-        hist = cls.get_fscore_history(code, use_cache=True)
-        if hist and len(hist) > 0:
-            try:
-                return int(hist[-1][1])
-            except Exception:
-                return default
-        return default
+    def get_latest_fscore(cls, code: str, default: Optional[int] = None) -> Optional[int]:
+        """只接受截至台灣今日已到申報期限且屬於當期的資料。"""
+        from core.decision_policy import dated_quarter_series
+        from core.market_time import market_today
+        hist = dated_quarter_series(cls.get_fscore_history(code), market_today().isoformat(), fscore=True)
+        return hist[-1][1] if hist else default

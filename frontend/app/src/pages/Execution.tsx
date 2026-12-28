@@ -1,21 +1,19 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import type * as echarts from 'echarts';
-import { useData } from '../store/DataProvider';
+import { useData, useTrustState } from '../store/DataProvider';
 import { useLocale } from '../i18n/useLocale';
-import { formatTickerDisplay, localizeExitReason, localizeSector } from '../i18n/localizeData';
+import { formatTickerDisplay, localizeExitReason } from '../i18n/localizeData';
 import { api } from '../api/client';
-import { Card, Kpi, SectionHead } from '../components/primitives';
-import EChart from '../components/EChart';
+import { Card, SectionHead } from '../components/primitives';
+import AllocationStudy, { SignalArchive } from '../components/AllocationStudy';
 import type {
-  CryptoSignalsResponse,
   ExecutionRecord,
   FrictionQuoteData,
   MarketSpecItem,
   OmsAuditJournalData,
-  PortfolioOptimizeResponse,
-  UnifiedPortfolioResponse,
 } from '../api/types';
+import OptimizerLab from '../components/OptimizerLab';
+import { downloadCsv, executionCsv } from '../api/ledger';
 import EmptyState from '../components/EmptyState';
 
 function ExecutionRow({
@@ -66,7 +64,7 @@ function ExecutionRow({
           className="row-ghost-btn"
           onClick={() => onOpenChart(disp.code)}
         >
-          {tr('2K ↗', '2K ↗')}
+          {tr('看圖 ↗', 'Chart ↗')}
         </button>
       </td>
       <td>
@@ -75,11 +73,19 @@ function ExecutionRow({
           {periodLabel ? `·${periodLabel}` : ''}
         </span>
       </td>
-      <td className="mono">{rec.date}</td>
-      <td className="mono price">{rec.price != null ? rec.price.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : '—'}</td>
-      <td className="mono price">{rec.exec_price != null ? rec.exec_price.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : '—'}</td>
+      <td className="mono" data-label={tr('訊號', 'Signal')}>{rec.signal_date ?? '—'}</td>
+      <td className="mono" data-label={tr('進場', 'Entered')}>{rec.date}</td>
+      <td className="mono" data-label={tr('出場', 'Exited')}>{rec.exit_date ?? '—'}</td>
+      <td className="mono" data-label={tr('股數', 'Shares')}>{rec.quantity?.toLocaleString('en-US') ?? '—'}</td>
+      <td className="mono price" data-label={tr('進場價', 'Entry')}>{rec.price != null ? rec.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 }) : '—'}</td>
+      <td className="mono price" data-label={tr('出場價', 'Exit')}>{rec.exec_price != null ? rec.exec_price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 }) : '—'}</td>
       <td className="mono" style={{ color: colorClass, fontWeight: 600 }}>
-        {slipDisplay}
+        {rec.pnl_net != null
+          ? `${rec.pnl_net.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${slipDisplay})`
+          : slipDisplay}
+        {rec.costs != null && (
+          <small className="trade-charges">{tr('已扣費用', 'Charges included')} {rec.costs.toFixed(2)}</small>
+        )}
       </td>
       <td className="section-sub">{localizeExitReason(rec.reason, isEn)}</td>
     </tr>
@@ -88,6 +94,7 @@ function ExecutionRow({
 
 export default function Execution() {
   const { data } = useData();
+  const { demoMode, unknown } = useTrustState();
   const { isEn, t } = useLocale();
   const navigate = useNavigate();
 
@@ -98,43 +105,30 @@ export default function Execution() {
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [countText, setCountText] = useState('');
-  const [unified, setUnified] = useState<UnifiedPortfolioResponse | null>(null);
-  const [cryptoSig, setCryptoSig] = useState<CryptoSignalsResponse | null>(null);
-  const [crossLoading, setCrossLoading] = useState(true);
-
-  // v1.2.0 Pillar 6C: Interactive BL / SLSQP vs HRP Portfolio Allocator Lab
-  const [optSymbols, setOptSymbols] = useState('2330, 2454, 2317, 2382, 2603');
-  const [optObjective, setOptObjective] = useState<'MAX_SHARPE' | 'MIN_VARIANCE' | 'RISK_PARITY' | 'HRP'>('MAX_SHARPE');
-  const [optMaxSingle, setOptMaxSingle] = useState(0.40);
-  const [optResult, setOptResult] = useState<PortfolioOptimizeResponse | null>(null);
-  const [optError, setOptError] = useState<string | null>(null);
-  const [optLoading, setOptLoading] = useState(false);
+  const [rangeError, setRangeError] = useState(false);
+  const [loadingRange, setLoadingRange] = useState(false);
+  const invalidRange = !!startDate && !!endDate && startDate > endDate;
 
   // v1.2.0 Pillar 6A: Global MarketSpec Statutory Friction Calculator
   const [marketSpecs, setMarketSpecs] = useState<MarketSpecItem[]>([]);
-  const [frMarket, setFrMarket] = useState('LSE');
+  const [frMarket, setFrMarket] = useState('TWSE');
   const [frSide, setFrSide] = useState<'BUY' | 'SELL'>('BUY');
-  const [frPrice, setFrPrice] = useState('25');
-  const [frShares, setFrShares] = useState('4000');
+  const [frPrice, setFrPrice] = useState('262');
+  const [frShares, setFrShares] = useState('1000');
   const [frIsEtf, setFrIsEtf] = useState(false);
   const [frIsMaker, setFrIsMaker] = useState(false);
   const [frQuote, setFrQuote] = useState<FrictionQuoteData | null>(null);
   const [frLoading, setFrLoading] = useState(false);
+  const quoteRequest = useRef(0);
+  const resetQuote = () => {
+    quoteRequest.current++;
+    setFrLoading(false);
+    setFrQuote(null);
+  };
 
   // v1.2.0 Pillar 6B: SHA-256 Hash-Chained OMS Audit Journal
   const [auditJournal, setAuditJournal] = useState<OmsAuditJournalData | null>(null);
   const [auditLoading, setAuditLoading] = useState(true);
-
-  const loadCrossAsset = useCallback(async () => {
-    setCrossLoading(true);
-    const [uRes, cRes] = await Promise.all([
-      api.unifiedPortfolio(),
-      api.cryptoSignals(),
-    ]);
-    setUnified(uRes);
-    setCryptoSig(cRes);
-    setCrossLoading(false);
-  }, []);
 
   const loadAuditJournal = useCallback(async () => {
     setAuditLoading(true);
@@ -151,6 +145,8 @@ export default function Execution() {
     isEtf: boolean,
     isMaker: boolean,
   ) => {
+    const request = ++quoteRequest.current;
+    setFrQuote(null);
     const px = Number(pxStr);
     const sh = Number(shStr);
     if (!Number.isFinite(px) || px <= 0 || !Number.isFinite(sh) || sh <= 0) return;
@@ -160,65 +156,27 @@ export default function Execution() {
       side,
       price: px,
       shares: sh,
-      is_etf: isEtf,
-      is_maker: isMaker,
+      is_etf: mkt === 'TWSE' && isEtf,
+      is_maker: mkt === 'BINANCE_PERP' && isMaker,
     });
-    setFrQuote(q);
-    setFrLoading(false);
+    if (request === quoteRequest.current) {
+      setFrQuote(q);
+      setFrLoading(false);
+    }
   }, []);
 
-  const runOptimizer = useCallback(async () => {
-    const syms = optSymbols
-      .split(/[,\s]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (syms.length < 2) {
-      setOptError(t('請至少輸入 2 檔標的代號', 'Enter at least 2 symbols'));
-      return;
-    }
-    setOptLoading(true);
-    setOptError(null);
-    const res = await api.optimizePortfolio({
-      symbols: syms,
-      objective: optObjective,
-      max_single_weight: optMaxSingle,
-      max_sector_weight: 0.45,
-    });
-    setOptResult(res.data);
-    setOptError(res.error ?? null);
-    setOptLoading(false);
-  }, [optSymbols, optObjective, optMaxSingle, t]);
-
   useEffect(() => {
-    void loadCrossAsset();
     void loadAuditJournal();
     void (async () => {
       const specs = await api.marketSpecs();
       if (specs) setMarketSpecs(specs);
     })();
-    void runFrictionQuote('LSE', 'BUY', '25', '4000', false, false);
-  }, [loadCrossAsset, loadAuditJournal, runFrictionQuote]);
-
-  const donutOption = useMemo<echarts.EChartsOption>(() => {
-    const allocs = unified?.status === 'success' ? (unified.allocations ?? []) : [];
-    return {
-      backgroundColor: 'transparent',
-      tooltip: { trigger: 'item', formatter: '{b}: {c}%' },
-      legend: { show: false },
-      series: [
-        {
-          type: 'pie',
-          radius: ['48%', '78%'],
-          avoidLabelOverlap: true,
-          itemStyle: { borderRadius: 5, borderWidth: 2 },
-          label: { show: false },
-          data: allocs.map((a) => ({ name: a.name, value: a.weight_pct ?? 0 })),
-        },
-      ],
-    };
-  }, [unified]);
+    void runFrictionQuote('TWSE', 'BUY', '262', '1000', false, false);
+  }, [loadAuditJournal, runFrictionQuote]);
 
   const exec = records ?? data.execution;
+  const netPnl = exec?.length && exec.every(r => r.pnl_net != null)
+    ? exec.reduce((sum, r) => sum + (r.pnl_net ?? 0), 0) : null;
   const totalExecCount = exec?.length ?? 0;
   const totalPages = Math.max(1, Math.ceil(totalExecCount / PAGE_SIZE));
   const safePage = Math.min(execPage, totalPages - 1);
@@ -230,7 +188,11 @@ export default function Execution() {
   }, [exec, showAllExec, safePage]);
 
   const loadFiltered = useCallback(async () => {
+    setLoadingRange(true);
     const result = await api.execution(startDate || undefined, endDate || undefined);
+    setLoadingRange(false);
+    setRangeError(!result);
+    if (!result) return;
     setRecords(result);
     setExecPage(0);
     const n = result?.length ?? 0;
@@ -248,6 +210,7 @@ export default function Execution() {
   const handleClear = useCallback(() => {
     setStartDate('');
     setEndDate('');
+    setRangeError(false);
     setRecords(null);
     setExecPage(0);
     setCountText('');
@@ -262,10 +225,10 @@ export default function Execution() {
   const handleMarketPreset = (code: string) => {
     setFrMarket(code);
     if (code === 'TWSE') {
-      setFrSide('SELL');
-      setFrPrice('1000');
+      setFrSide('BUY');
+      setFrPrice('262');
       setFrShares('1000');
-      void runFrictionQuote('TWSE', 'SELL', '1000', '1000', frIsEtf, false);
+      void runFrictionQuote('TWSE', 'BUY', '262', '1000', frIsEtf, false);
     } else if (code === 'LSE') {
       setFrSide('BUY');
       setFrPrice('25');
@@ -285,13 +248,13 @@ export default function Execution() {
   };
 
   return (
-    <div className="view">
+    <div className="view execution-view">
       <SectionHead
-        title={t('實單執行追蹤', 'Execution & Fill Tracker')}
-        sub={t(
-          'Paper Trade 模擬下單：訊號隔日 T+1 進場，自動記錄策略進出場與損益',
-          'Paper-trade T+1 open execution tracker with statutory fees and realized PnL',
-        )}
+        title={demoMode.isDemo ? t('歷史回測明細', 'Backtest ledger') : t('交易紀錄', 'Execution tracker')}
+        sub={demoMode.isDemo ? t(
+          '按進場日篩選。每列代表一筆平倉，含部分出場。淨損益已扣交易成本，與下方獨立的模擬帳戶分開計算。',
+          'Filter by entry date. Each row is an exit, including partial closes. Net P&L includes costs. The paper account below is separate.',
+        ) : t('依進場日查詢策略交易紀錄。', 'Review strategy trades by entry date.')}
       />
 
       <div className="card exec-filter-row">
@@ -301,7 +264,7 @@ export default function Execution() {
         <label>
           {t('從', 'From')}
           <input
-            type="date"
+            type="date" disabled={loadingRange}
             value={startDate}
             onChange={(e) => setStartDate(e.target.value)}
           />
@@ -309,30 +272,45 @@ export default function Execution() {
         <label>
           {t('到', 'To')}
           <input
-            type="date"
+            type="date" disabled={loadingRange}
             value={endDate}
             onChange={(e) => setEndDate(e.target.value)}
           />
         </label>
-        <button className="btn-primary" style={{ padding: '6px 14px', fontSize: 12 }} onClick={loadFiltered}>
+        <button className="btn-primary" style={{ padding: '6px 14px', fontSize: 12 }} disabled={invalidRange || loadingRange} onClick={loadFiltered}>
           {t('套用', 'Apply')}
         </button>
-        <button className="btn-secondary" style={{ padding: '6px 14px', fontSize: 12 }} onClick={handleClear}>
+        <button className="btn-secondary" style={{ padding: '6px 14px', fontSize: 12 }} disabled={loadingRange} onClick={handleClear}>
           {t('清除', 'Clear')}
         </button>
+        {exec && exec.length > 0 && (
+          <button type="button" className="btn-secondary" onClick={() => downloadCsv('quantos-trades.csv', executionCsv(exec))}>
+            {t('下載明細 CSV', 'Export trades CSV')}
+          </button>
+        )}
+        {(invalidRange || rangeError) && <span role="alert" className="allocation-error">
+          {invalidRange ? t('起日不可晚於迄日。', 'Start must precede or equal end.')
+            : t('查詢失敗，仍顯示上次結果。', 'Filter failed. Still showing the previous results.')}
+        </span>}
         <span className="exec-filter-count">{totalCount}</span>
+        {netPnl != null && (
+          <span className="mono exec-net">{t('所選淨損益', 'Selected net P&L')} NT$ {netPnl.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+        )}
       </div>
 
-      <div className="table-card">
+      <div className="table-card trade-ledger" role="region" aria-label={t('交易明細', 'Trade records')} tabIndex={0}>
         <table>
           <thead>
             <tr>
               <th>{t('股號', 'Symbol')}</th>
               <th>{t('方向 / 週期', 'Side / Horizon')}</th>
-              <th>{t('進場日', 'Entry Date')}</th>
+              <th>{t('訊號日', 'Signal')}</th>
+              <th>{t('進場日', 'Entered')}</th>
+              <th>{t('出場日', 'Exited')}</th>
+              <th>{t('股數', 'Shares')}</th>
               <th>{t('進場價', 'Entry')}</th>
               <th>{t('出場價', 'Exit')}</th>
-              <th>{t('狀態 / 損益', 'Status / PnL')}</th>
+              <th>{t('狀態 / 淨損益', 'Status / Net P&L')}</th>
               <th>{t('說明', 'Note')}</th>
             </tr>
           </thead>
@@ -349,7 +327,7 @@ export default function Execution() {
               ))
             ) : (
               <tr>
-                <td colSpan={7}>
+                <td colSpan={10}>
                   {exec ? (
                     <EmptyState
                       icon="[EMPTY]"
@@ -436,146 +414,10 @@ export default function Execution() {
         </p>
       </details>
 
-      {/* v1.2.0 Pillar 6C: Black-Litterman / SLSQP vs Hierarchical Risk Parity (HRP) Lab */}
-      <div style={{ marginTop: 28 }}>
-        <SectionHead
-          title={t('組合優化實驗室：BL / SLSQP vs 階層風險平價 (HRP)', 'Portfolio Optimizer Lab: BL / SLSQP vs HRP')}
-          sub={t(
-            '串接 /api/terminal/optimize_portfolio，即時對照凸優化與 López de Prado (2016) HRP 權重、多元化比率與集中度 (HHI)',
-            'Live /api/terminal/optimize_portfolio comparing convex allocation against Lopez de Prado (2016) HRP side-by-side',
-          )}
-        />
-        <Card style={{ marginBottom: 16 }}>
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-            <label style={{ fontSize: 12, color: 'var(--text-mid)' }}>
-              {t('標的清單', 'Symbols')}
-              <input
-                type="text"
-                value={optSymbols}
-                onChange={(e) => setOptSymbols(e.target.value)}
-                style={{ marginLeft: 6, width: 220 }}
-                aria-label="Optimizer symbols"
-              />
-            </label>
-            <label style={{ fontSize: 12, color: 'var(--text-mid)' }}>
-              {t('目標函數', 'Objective')}
-              <select
-                value={optObjective}
-                onChange={(e) =>
-                  setOptObjective(e.target.value as 'MAX_SHARPE' | 'MIN_VARIANCE' | 'RISK_PARITY' | 'HRP')
-                }
-                style={{ marginLeft: 6 }}
-                aria-label="Optimizer objective"
-              >
-                <option value="MAX_SHARPE">MAX_SHARPE (BL + SLSQP)</option>
-                <option value="HRP">HRP (Hierarchical Risk Parity)</option>
-                <option value="MIN_VARIANCE">MIN_VARIANCE</option>
-                <option value="RISK_PARITY">RISK_PARITY (ERC)</option>
-              </select>
-            </label>
-            <label style={{ fontSize: 12, color: 'var(--text-mid)' }}>
-              {t('單檔上限', 'Max Weight')}
-              <input
-                type="number"
-                min={0.1}
-                max={1.0}
-                step={0.05}
-                value={optMaxSingle}
-                onChange={(e) => setOptMaxSingle(Number(e.target.value) || 0.4)}
-                style={{ marginLeft: 6, width: 72 }}
-                aria-label="Max single weight"
-              />
-            </label>
-            <button
-              type="button"
-              className="btn-primary"
-              style={{ padding: '6px 14px', fontSize: 12 }}
-              onClick={() => void runOptimizer()}
-              disabled={optLoading}
-            >
-              {optLoading ? t('運算中...', 'Solving...') : t('執行 BL / HRP 對照', 'Run BL vs HRP')}
-            </button>
-          </div>
-
-          {optError && (
-            <div style={{ marginTop: 10, color: 'var(--crit)', fontSize: 12, fontFamily: 'var(--mono)' }}>
-              [FAIL-CLOSED] {optError}
-            </div>
-          )}
-
-          {optResult && (
-            <div style={{ marginTop: 14 }}>
-              <div className="grid grid-4" style={{ marginBottom: 12 }}>
-                <div className="fresh-row">
-                  <span className="tbl">{t('主求解器', 'Primary Solver')}</span>
-                  <span className="date mono">{optResult.objective} ({optResult.solver ?? '--'})</span>
-                </div>
-                <div className="fresh-row">
-                  <span className="tbl">{t('主組合波動 / 夏普', 'Primary Vol / Sharpe')}</span>
-                  <span className="date mono">
-                    {optResult.annual_volatility_pct ?? '--'}% / {optResult.sharpe_ratio ?? '--'}
-                  </span>
-                </div>
-                <div className="fresh-row">
-                  <span className="tbl">{t('HRP 波動 / 多元化比率', 'HRP Vol / Div Ratio')}</span>
-                  <span className="date mono">
-                    {optResult.hrp_comparison?.annual_volatility_pct ?? '--'}% /{' '}
-                    {optResult.hrp_comparison?.diversification_ratio ?? '--'}x
-                  </span>
-                </div>
-                <div className="fresh-row">
-                  <span className="tbl">{t('HRP HHI / 有效檔數', 'HRP HHI / Eff. N')}</span>
-                  <span className="date mono">
-                    {optResult.hrp_comparison?.herfindahl_index ?? '--'} /{' '}
-                    {optResult.hrp_comparison?.effective_n ?? '--'}
-                  </span>
-                </div>
-              </div>
-              <div className="table-card">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>{t('標的', 'Symbol')}</th>
-                      <th>{t('產業', 'Sector')}</th>
-                      <th>{optResult.objective} (%)</th>
-                      <th>HRP (%)</th>
-                      <th>{t('權重差 (HRP - 主)', 'Delta (HRP - Primary)')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {Object.entries(optResult.weights).map(([sym, w]) => {
-                      const hrpW = optResult.hrp_comparison?.weights?.[sym] ?? null;
-                      const delta = hrpW != null ? (hrpW - w) * 100 : null;
-                      return (
-                        <tr key={sym}>
-                          <td className="ticker">{sym}</td>
-                          <td className="section-sub">{localizeSector(optResult.sector_map?.[sym], isEn)}</td>
-                          <td className="mono">{(w * 100).toFixed(2)}%</td>
-                          <td className="mono" style={{ fontWeight: 700 }}>
-                            {hrpW != null ? `${(hrpW * 100).toFixed(2)}%` : '--'}
-                          </td>
-                          <td className="mono" style={{ color: delta != null && delta > 0 ? 'var(--ok)' : 'var(--text-mid)' }}>
-                            {delta != null ? `${delta >= 0 ? '+' : ''}${delta.toFixed(2)}%` : '--'}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-              {optResult.hrp_comparison?.ordered_symbols && (
-                <div className="kpi-note mono" style={{ marginTop: 8 }}>
-                  {t('HRP 準對角化分群順序', 'HRP Quasi-Diagonal Cluster Order')}:{' '}
-                  {optResult.hrp_comparison.ordered_symbols.join(' -> ')}
-                  {(optResult.cash_weight ?? 0) > 0
-                    ? ` | ${t('現金緩衝', 'Cash Buffer')}: ${((optResult.cash_weight ?? 0) * 100).toFixed(2)}%`
-                    : ''}
-                </div>
-              )}
-            </div>
-          )}
-        </Card>
-      </div>
+      <OptimizerLab />
+      {unknown ? <p className="kpi-note" role="status">
+        {t('尚未確認行情來源，暫不計算配置。', 'Waiting for a verified data source before calculating weights.')}
+      </p> : <AllocationStudy key={String(demoMode.isDemo)} demo={demoMode.isDemo} />}
 
       {/* v1.2.0 Pillars 6A & 6B: Global MarketSpec Friction + SHA-256 OMS Audit Journal */}
       <div className="grid grid-2" style={{ marginTop: 20, alignItems: 'start' }}>
@@ -596,7 +438,7 @@ export default function Execution() {
               </button>
             ))}
           </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
+          <div onChange={resetQuote} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
             <select
               value={frSide}
               onChange={(e) => setFrSide(e.target.value as 'BUY' | 'SELL')}
@@ -665,21 +507,27 @@ export default function Execution() {
                 </span>
               </div>
               <div className="fresh-row">
-                <span className="tbl">{t('含市場衝擊總摩擦', 'Total All-In Friction')}</span>
+                <span className="tbl">{t('含假設衝擊的總成本', 'Cost with modeled impact')}</span>
                 <span className="date mono">
                   {frQuote.friction_bps != null ? `${frQuote.friction_bps.toFixed(2)} bps` : '--'}
                 </span>
               </div>
+              {frQuote.impact_assumptions && (
+                <div className="kpi-note">
+                  {t('市場衝擊試算假設日均量', 'Impact model assumes daily volume of')} {frQuote.impact_assumptions.adv_shares.toLocaleString()}
+                  {t('，日波動率', ' and daily volatility of ')} {(100 * frQuote.impact_assumptions.daily_vol).toFixed(2)}%.
+                </div>
+              )}
             </div>
           ) : (
-            <div className="kpi-note">{t('點擊市場按鈕試算法定稅費', 'Select a venue to quote statutory friction')}</div>
+            <div className="kpi-note">{frLoading ? t('計算中…', 'Quoting…') : t('確認價格與數量後按試算。', 'Check the price and size, then request a quote.')}</div>
           )}
         </Card>
 
         <Card>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
             <div className="card-title" style={{ marginBottom: 0 }}>
-              {t('OMS SHA-256 不可竄改審計日誌', 'OMS SHA-256 Hash-Chained Audit Journal')}
+              {t('OMS SHA-256 稽核紀錄', 'OMS SHA-256 audit journal')}
             </div>
             <button
               type="button"
@@ -749,231 +597,7 @@ export default function Execution() {
         </Card>
       </div>
 
-      {/* 跨資產 Black-Litterman 最佳配置 & 加密對沖訊號 */}
-      <div style={{ marginTop: 28 }}>
-        <SectionHead
-          title={t('跨資產 Black-Litterman 配置 & 加密對沖訊號', 'Cross-Asset Black-Litterman & Crypto Hedge Signals')}
-          sub={t(
-            '台股多因子現貨與加密永續合約之貝葉斯最優權重邊界（Fail-Closed：未載入真實候選池前不顯示模擬權重）',
-            'Bayesian optimal weights across TWSE equities and crypto perpetuals (Fail-Closed)',
-          )}
-          right={
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ padding: '5px 12px', fontSize: 12 }}
-              onClick={() => void loadCrossAsset()}
-              disabled={crossLoading}
-            >
-              {crossLoading ? t('更新中...', 'Updating...') : t('重新整理配置', 'Refresh Allocation')}
-            </button>
-          }
-        />
-
-        {(() => {
-          const isOk = unified?.status === 'success';
-          const s = isOk ? unified?.summary : null;
-          const allocs = isOk ? (unified?.allocations ?? []) : [];
-          const sigs = cryptoSig?.signals ?? [];
-          const sigUnavailable =
-            !cryptoSig ||
-            (cryptoSig.status != null && cryptoSig.status !== 'success') ||
-            !!cryptoSig.error;
-          const sigReason =
-            cryptoSig?.reason || cryptoSig?.error || t('端點無回應或資料不可用', 'Endpoint unavailable');
-
-          return (
-            <>
-              <div className="grid grid-4" style={{ marginBottom: 18 }}>
-                <Card title={t('跨資產投組夏普值 (Sharpe)', 'Cross-Asset Sharpe')}>
-                  <Kpi
-                    value={crossLoading ? '...' : s?.sharpe_ratio != null ? String(s.sharpe_ratio) : 'N/A'}
-                    note={`${t('多元化比率', 'Div. Ratio')}: ${s?.diversification_ratio != null ? `${s.diversification_ratio}x` : '--'}`}
-                  />
-                </Card>
-                <Card title={t('台股 Alpha 權重 (TWSE)', 'TWSE Alpha Weight')}>
-                  <Kpi
-                    value={
-                      crossLoading
-                        ? '...'
-                        : s?.tw_equity_allocation_pct != null
-                          ? `${s.tw_equity_allocation_pct}%`
-                          : '--'
-                    }
-                    note={t('多因子漏斗精選標的', 'Multi-factor funnel picks')}
-                  />
-                </Card>
-                <Card title={t('加密合約避險權重 (Crypto)', 'Crypto Hedge Weight')}>
-                  <Kpi
-                    value={
-                      crossLoading
-                        ? '...'
-                        : s?.crypto_perp_allocation_pct != null
-                          ? `${s.crypto_perp_allocation_pct}%`
-                          : '--'
-                    }
-                    note={t('SMC 聰明錢結構對沖', 'SMC structural hedge')}
-                  />
-                </Card>
-                <Card title={t('單日 95% CVaR 風控', 'Daily 95% CVaR')}>
-                  <Kpi
-                    value={
-                      crossLoading
-                        ? '...'
-                        : s?.cvar_95_daily_pct != null
-                          ? `${s.cvar_95_daily_pct}%`
-                          : '--'
-                    }
-                    note={
-                      isOk
-                        ? t(`已配置 ${allocs.length} 檔標的`, `${allocs.length} assets allocated`)
-                        : t('候選池未就緒 (Fail-Closed)', 'Candidate pool unavailable (Fail-Closed)')
-                    }
-                  />
-                </Card>
-              </div>
-
-              <div className="grid grid-2" style={{ alignItems: 'start' }}>
-                <div className="table-card">
-                  <div className="card-title" style={{ padding: '16px 20px 12px', marginBottom: 0 }}>
-                    {t('Black-Litterman 動態配置權重表', 'Black-Litterman Dynamic Allocation Table')}
-                  </div>
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>{t('類別', 'Class')}</th>
-                        <th>{t('標的', 'Asset')}</th>
-                        <th>{t('現價', 'Price')}</th>
-                        <th>{t('量化評分', 'Score')}</th>
-                        <th>{t('波動率', 'Vol')}</th>
-                        <th>{t('最佳權重', 'Weight')}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {crossLoading ? (
-                        <tr>
-                          <td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-dim)', padding: 20 }}>
-                            {t('載入 Black-Litterman 配置中...', 'Loading Black-Litterman allocation...')}
-                          </td>
-                        </tr>
-                      ) : isOk && allocs.length > 0 ? (
-                        allocs.map((a, idx) => (
-                          <tr key={`${a.asset_id}-${idx}`}>
-                            <td>
-                              <span className={`badge ${a.asset_class === 'TW_EQUITY' ? 'long' : 'short'}`}>
-                                {a.asset_class === 'TW_EQUITY' ? t('台股現貨', 'TW Equity') : t('加密合約', 'Crypto Perp')}
-                              </span>
-                            </td>
-                            <td className="ticker">
-                              {a.name}{' '}
-                              <span className="section-sub" style={{ fontWeight: 400 }}>
-                                {a.asset_id}
-                              </span>
-                            </td>
-                            <td className="mono price">
-                              {a.close_price != null && a.close_price > 0
-                                ? a.close_price.toLocaleString()
-                                : '--'}
-                            </td>
-                            <td className="mono">{a.score != null ? a.score : '--'}</td>
-                            <td className="mono">
-                              {a.volatility_pct != null ? `${a.volatility_pct}%` : '--'}
-                            </td>
-                            <td className="mono" style={{ fontWeight: 700 }}>
-                              {a.weight_pct != null ? `${a.weight_pct}%` : '--'}
-                            </td>
-                          </tr>
-                        ))
-                      ) : (
-                        <tr>
-                          <td colSpan={6} style={{ padding: 16 }}>
-                            <EmptyState
-                              icon="[FAIL-CLOSED]"
-                              title={t('尚無有效跨資產候選池', 'No Live Cross-Asset Candidate Pool')}
-                              description={
-                                unified?.message ||
-                                t(
-                                  '目前未取得真實跨資產候選池（DATA_UNAVAILABLE），不顯示模擬或等權重假配置。',
-                                  'Live cross-asset pool unavailable (DATA_UNAVAILABLE); synthetic weights suppressed.',
-                                )
-                              }
-                            />
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                  {isOk && allocs.length > 0 && (
-                    <Card title={t('投組權重分佈 (Weight Distribution)', 'Portfolio Weight Distribution')}>
-                      <EChart option={donutOption} height={220} />
-                    </Card>
-                  )}
-
-                  <div className="table-card">
-                    <div className="card-title" style={{ padding: '16px 20px 12px', marginBottom: 0 }}>
-                      {t('即時加密合約訊號', 'Live Crypto Perp Signals')} (
-                      {sigUnavailable ? t('不可用', 'Unavailable') : `${sigs.length}`})
-                    </div>
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>{t('標的', 'Symbol')}</th>
-                          <th>{t('方向', 'Side')}</th>
-                          <th>{t('價格', 'Price')}</th>
-                          <th>{t('停損 / 停利', 'SL / TP')}</th>
-                          <th>{t('資金費率', 'Funding')}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {crossLoading ? (
-                          <tr>
-                            <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-dim)', padding: 16 }}>
-                              {t('載入加密即時訊號中...', 'Loading live crypto signals...')}
-                            </td>
-                          </tr>
-                        ) : sigUnavailable ? (
-                          <tr>
-                            <td colSpan={5} style={{ textAlign: 'center', color: 'var(--loss)', padding: 16, fontSize: 12 }}>
-                              {t('加密訊號讀取失敗', 'Crypto signals unavailable')} — {sigReason}
-                            </td>
-                          </tr>
-                        ) : sigs.length === 0 ? (
-                          <tr>
-                            <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-dim)', padding: 16, fontSize: 12 }}>
-                              {t('目前無觸發中之加密合約訊號', 'No active crypto perp signals')}
-                            </td>
-                          </tr>
-                        ) : (
-                          sigs.slice(0, 8).map((cs, i) => (
-                            <tr key={`${cs.symbol}-${i}`}>
-                              <td className="ticker">{cs.symbol}</td>
-                              <td>
-                                <span className={`badge ${cs.side === 'LONG' ? 'long' : 'short'}`}>
-                                  {cs.side}
-                                </span>
-                              </td>
-                              <td className="mono price">{cs.price != null ? cs.price : '--'}</td>
-                              <td className="mono" style={{ fontSize: 11 }}>
-                                {cs.sl != null ? cs.sl : '--'} / {cs.tp != null ? cs.tp : '--'}
-                              </td>
-                              <td className="mono">
-                                {cs.funding != null ? `${(Number(cs.funding) * 100).toFixed(4)}%` : '--'}
-                              </td>
-                            </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </div>
-            </>
-          );
-        })()}
-      </div>
+      {!unknown && !demoMode.isDemo && <SignalArchive />}
     </div>
   );
 }

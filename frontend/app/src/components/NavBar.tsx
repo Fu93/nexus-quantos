@@ -162,8 +162,28 @@ export default function NavBar() {
 
           <div className="sidebar-group">
             <div className="sidebar-group-title">{t('獨立終端', 'Workstation')}</div>
+            <a href={`/market?lang=${isEn ? 'en' : 'zh-TW'}`} className="sidebar-link sidebar-link-ext">
+              <IconActivity size={15} />
+              <span>{t('全台股行情', 'Taiwan market')}</span>
+              <IconArrowUpRight size={13} style={{ marginLeft: 'auto', opacity: 0.6 }} />
+            </a>
+            <a href={`/market?lang=${isEn ? 'en' : 'zh-TW'}#data`} className="sidebar-link sidebar-link-ext">
+              <IconActivity size={15} />
+              <span>{t('資料中心', 'Data Center')}</span>
+              <IconArrowUpRight size={13} style={{ marginLeft: 'auto', opacity: 0.6 }} />
+            </a>
             <a
-              href="/terminal"
+              href={`/decision?lang=${isEn ? 'en' : 'zh-TW'}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="sidebar-link sidebar-link-ext"
+            >
+              <IconCandles size={15} />
+              <span>{t('收盤研究報告', 'Closing report')}</span>
+              <IconArrowUpRight size={13} style={{ marginLeft: 'auto', opacity: 0.6 }} />
+            </a>
+            <a
+              href={`/terminal?lang=${isEn ? 'en' : 'zh-TW'}`}
               target="_blank"
               rel="noopener noreferrer"
               className="sidebar-link sidebar-link-ext"

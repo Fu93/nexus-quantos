@@ -243,6 +243,47 @@ TABLE_SCHEMAS = {
         )
     """,
 
+    "paper_card_orders": """
+        CREATE TABLE IF NOT EXISTS paper_card_orders (
+            id INTEGER PRIMARY KEY,
+            session TEXT NOT NULL,
+            entry_day TEXT NOT NULL,
+            stock_id TEXT NOT NULL,
+            card_json TEXT NOT NULL,
+            state TEXT NOT NULL CHECK(state IN ('PENDING','CANCELLED','NOT_FILLED','FILLED')),
+            reason TEXT,
+            quantity INTEGER NOT NULL CHECK(quantity > 0),
+            reserved_value REAL NOT NULL CHECK(reserved_value > 0),
+            reserved_cash REAL NOT NULL CHECK(reserved_cash >= reserved_value),
+            risk_at_stop REAL NOT NULL CHECK(risk_at_stop > 0),
+            stop REAL NOT NULL CHECK(stop > 0),
+            target REAL NOT NULL CHECK(target > stop),
+            regime TEXT NOT NULL,
+            max_sessions INTEGER NOT NULL CHECK(max_sessions > 0),
+            trade_id INTEGER UNIQUE REFERENCES trade_records(id)
+        )
+    """,
+
+    "paper_exit_legs": """
+        CREATE TABLE IF NOT EXISTS paper_exit_legs (
+            trade_id INTEGER NOT NULL REFERENCES trade_records(id),
+            sequence INTEGER NOT NULL CHECK(sequence > 0),
+            date TEXT NOT NULL,
+            quantity INTEGER NOT NULL CHECK(quantity > 0),
+            price REAL NOT NULL CHECK(price > 0),
+            reason TEXT NOT NULL,
+            PRIMARY KEY (trade_id, sequence)
+        )
+    """,
+
+    "paper_account": """
+        CREATE TABLE IF NOT EXISTS paper_account (
+            id INTEGER PRIMARY KEY CHECK(id = 1),
+            opened TEXT NOT NULL,
+            initial_cash REAL NOT NULL CHECK(initial_cash > 0)
+        )
+    """,
+
     "portfolio_equity": """
         CREATE TABLE IF NOT EXISTS portfolio_equity (
             date TEXT PRIMARY KEY,

@@ -18,6 +18,7 @@ class SignalDirection(str, Enum):
     NEUTRAL = "NEUTRAL"
 
 class MarketRegime(str, Enum):
+    UNKNOWN = "UNKNOWN"
     BULL = "BULL"          # 多頭趨勢盤
     BEAR = "BEAR"          # 空頭趨勢盤
     RANGE = "RANGE"        # 區間震盪盤

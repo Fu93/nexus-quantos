@@ -321,8 +321,7 @@ def test_alpha_model_predict_handles_none_without_value_error():
     from taiwan_strategy.ml.alpha_model import XGBoostAlphaModel
 
     m = XGBoostAlphaModel()
-    if not m.load():
-        pytest.skip("model file unavailable")
+    assert m.load(), "The bundled model must load when XGBoost is installed"
     score = m.predict({"ret_5d": 0.02, "ret_20d": 0.05, "fin_score": None, "pe_ratio": None})
     assert isinstance(score, float)
     assert 0.0 <= score <= 100.0

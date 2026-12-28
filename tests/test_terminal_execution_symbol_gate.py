@@ -137,17 +137,22 @@ def test_order_without_code_is_refused_before_broker(broker_spy, client):
     assert broker_spy == [], "缺代號的委託不得呼叫 broker.submit_order"
 
 
-def test_valid_order_still_reaches_the_broker(broker_spy, client):
-    """Happy path: a real security is forwarded exactly once with its clean code."""
+def test_valid_order_still_reaches_the_broker(broker_spy, client, observed_terminal_prices, monkeypatch):
+    """Forward the identified security once, with its observed close."""
+    from datetime import date
+
+    monkeypatch.setattr("core.forming_bar_fix.settled_session", lambda: date(2026, 12, 21))
     r = client.post(
         "/api/terminal/order",
-        json={"code": "2330", "action": "BUY", "price": 2000.0, "lots": 1},
+        json={"code": "2330", "action": "BUY", "price": 2200.0, "lots": 1},
     )
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "FILLED"
     assert len(broker_spy) == 1
     assert broker_spy[0]["code"] == "2330"
     assert broker_spy[0]["action"] == "BUY"
+    assert broker_spy[0]["snapshot_close"] == 2195.0
+    assert r.json()["quote_date"] == "2026-12-21"
 
 
 # ─────────────────────────────────────────────

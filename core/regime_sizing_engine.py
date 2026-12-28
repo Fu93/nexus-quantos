@@ -3,9 +3,8 @@
 core/regime_sizing_engine.py
 Taiwan Stock Market Regime Detection & Volatility-Adaptive Sizing Engine
 
-Solves Microstructure Gap 4:
-Prevents severe portfolio drawdowns during systemic market crashes (e.g. 2026-06)
-by dynamically scaling per-trade risk budget from 1.0% down to 0.33% or 0% (Circuit Breaker).
+Apply a market-dependent risk ceiling to new simulated positions.
+A zero ceiling is a strategy rule. It says nothing about exchange trading hours.
 """
 
 import json
@@ -15,9 +14,11 @@ import os
 import time
 from typing import Dict, Any, List, Optional, Tuple
 from dataclasses import dataclass
+from datetime import date
 #: 單一標的名目部位上限（佔帳戶權益比例）。
 #: 2026-10-12 SSOT: 改由單一事實來源取用 (與 risk_control.py 同一常數), 不再本地硬編 0.20
 #:   —— 兩處漂移時, 風險預算反推的股數會產生超出上限的單一名目曝險。
+from core.market_beta import directional_beta, finite, fit_returns, paired_closes
 from core.trading_constants import MAX_SINGLE_POSITION_PCT
 
 logger = logging.getLogger("regime_sizing_engine")
@@ -55,15 +56,16 @@ _TWII_HEAL_STATE = {"ts": 0.0}
 @dataclass
 class MarketRegimeState:
     as_of_date: str
-    twii_close: float
-    twii_ma20: float
-    twii_ma60: float
-    twii_atr20: float
-    atr_percentile: float
+    twii_close: Optional[float]
+    twii_ma20: Optional[float]
+    twii_ma60: Optional[float]
+    twii_atr20: Optional[float]
+    atr_percentile: Optional[float]
     regime_name: str          # "BULL_EXPANSION", "BULL_NORMAL", "RANGE_CHOP", "DEFENSIVE_CORRECTION", "PANIC_MELTDOWN"
     risk_multiplier: float    # 1.0 (Full), 0.66 (Moderate), 0.33 (Defensive), 0.0 (Circuit Breaker)
     is_circuit_breaker: bool
     rationale: str
+    pause: Optional[dict] = None
 
 @dataclass
 class PositionSizeResult:
@@ -84,19 +86,96 @@ class PositionSizeResult:
     cvar_multiplier: float = 1.0
     event_risk_multiplier: float = 1.0
 
+def _positive(value):
+    return type(value) in (int, float) and math.isfinite(value) and value > 0
+
+
+def _pause(as_of, close, ma20, ma60, rank):
+    """Retain pre-rounding inputs. Either threshold can pause a below-MA20 session."""
+    if not (all(_positive(x) for x in (close, ma20, ma60))
+            and type(rank) in (int, float) and 0 <= rank <= 100 and close < ma20):
+        return None
+    deep, volatile = close < ma60 * .96, rank > 92.
+    if not (deep or volatile) or not math.isfinite((close / ma60 - 1) * 100.):
+        return None
+    return {
+        "as_of": as_of, "close": close, "ma20": ma20, "ma60": ma60, "atr_percentile": rank,
+        "distance_pct": (close / ma60 - 1) * 100., "deep": deep, "volatile": volatile,
+    }
+
+
+def verified_pause(raw):
+    """Expose only a dated, reproducible explanation of an actual paper veto."""
+    from core.decision_policy import MARKET_PAUSE
+
+    info = raw.get("market_pause")
+    day, plan = raw.get("data_date"), raw.get("plan")
+    if (not isinstance(info, dict) or not isinstance(plan, dict)
+            or plan.get("entry_allowed") is not False or not isinstance(plan.get("reasons"), list)
+            or MARKET_PAUSE not in plan["reasons"] or not isinstance(day, str)
+            or info.get("as_of") != day or plan.get("as_of") != day):
+        return None
+    try:
+        if date.fromisoformat(day).isoformat() != day:
+            return None
+        return _pause(day, info.get("close"), info.get("ma20"), info.get("ma60"), info.get("atr_percentile"))
+    except (ValueError, OverflowError):
+        return None
+
+
+def pause_explanation(pause):
+    if not pause:
+        return ""
+    triggers = []
+    if pause["deep"]:
+        gap = abs(pause["distance_pct"])
+        text = f"{gap:.2f}%（門檻 > 4%）" if round(gap, 2) > 4 else "超過 4%"
+        triggers.append(f"較 60 日均線 {pause['ma60']:,.2f} 低 {text}")
+    if pause["volatile"]:
+        rank = pause["atr_percentile"]
+        text = f"{rank:.2f}（門檻 > 92）" if round(rank, 2) > 92 else "高於 92"
+        triggers.append(f"20 日 ATR 百分位 {text}")
+    return (f"加權指數 {pause['close']:,.2f} 低於 20 日均線 {pause['ma20']:,.2f}，"
+            + "，".join(triggers) + "。")
+
+
+def _unknown_state(as_of_date, reason):
+    return MarketRegimeState(
+        as_of_date=as_of_date or "UNKNOWN", twii_close=None, twii_ma20=None, twii_ma60=None,
+        twii_atr20=None, atr_percentile=None, regime_name="UNKNOWN_REGIME",
+        risk_multiplier=UNKNOWN_REGIME_RISK_MULTIPLIER,
+        is_circuit_breaker=False, rationale=reason,
+    )
+
+
+def _index_path(path=None):
+    """The seeder can run from a checkout while its private workspace lives elsewhere."""
+    if path is not None:
+        return os.fspath(path)
+    if os.getenv("QUANTOS_FROZEN_DEMO") == "1":
+        root = os.environ.get("QUANT_HOME", "")
+        if not root or not os.path.isdir(root):
+            raise SizingInputUnavailable("INVALID_DEMO_WORKSPACE")
+        return os.path.join(os.path.abspath(root), "data", "tw_cache", "TWII_index.json")
+    return DEFAULT_TWII_PATH
+
+
 class RegimeSizingEngine:
     """Market Regime & Volatility-Adaptive Capital Allocator"""
 
     def __init__(self, twii_path: Optional[str] = None, allow_network_heal: bool = True):
-        self.twii_path = twii_path or DEFAULT_TWII_PATH
-        self.allow_network_heal = allow_network_heal
+        self.twii_path = _index_path(twii_path)
+        self._demo_index = twii_path is None and os.getenv("QUANTOS_FROZEN_DEMO") == "1"
+        self.allow_network_heal = (allow_network_heal and os.getenv("QUANTOS_FROZEN_DEMO") != "1"
+                                   and os.getenv("QUANTOS_OFFLINE") != "1")
         self._twii_data = None
 
     def load_twii(self):
         try:
             if os.path.exists(self.twii_path):
                 with open(self.twii_path, "r", encoding="utf-8") as f:
-                    self._twii_data = json.load(f)
+                    data = json.load(f)
+                    self._twii_data = data if isinstance(data, dict) else {}
             else:
                 self._twii_data = {}
         except Exception as e:
@@ -106,10 +185,10 @@ class RegimeSizingEngine:
 
     def _twii_bar_count(self) -> int:
         c = (self._twii_data or {}).get("c") or []
-        return sum(1 for x in c if x is not None and x > 0)
+        return sum(1 for x in c if _positive(x)) if isinstance(c, list) else 0
 
     def ensure_twii_history(self) -> bool:
-        """自癒: 序列不足時線上重抓 ^TWII 歷史 (5y) 並落地, 成功則重新載入。
+        """序列不足時核對五個月證交所指數四價與全市場成交股數，成功則重新載入。
 
         重用 core.market_data_sync.MarketDataSync._heal_twii_index() —— 同一份權威抓取
         與原子寫入, 不另寫第二套抓取邏輯。回傳是否已具備可用序列。
@@ -145,62 +224,38 @@ class RegimeSizingEngine:
 
         # 2026-10-12 修復(P0, 深度審計): 序列不足時先「自癒」(線上重抓 ^TWII 歷史),
         #   補到才照常判定; 真的補不到才降級 —— 且降級必須是縮手, 不是滿倉。
+        if self._demo_index and not self._twii_data and not os.path.exists(self.twii_path):
+            return _unknown_state(as_of_date, "歷史示範缺少加權指數每日高低價，無法計算 ATR 與市場體制")
         if self._twii_bar_count() < MIN_TWII_BARS:
             self.ensure_twii_history()
 
-        dates = self._twii_data.get("dates", [])
-        c_raw = self._twii_data.get("c", [])
-        h_raw = self._twii_data.get("h", [])
-        l_raw = self._twii_data.get("l", [])
+        # Filter on the requested date *before* the minimum history test. A
+        # later observation cannot complete an earlier 60-day moving average.
+        try:
+            cutoff = date.fromisoformat(str(as_of_date)).isoformat() if as_of_date is not None else None
+        except ValueError:
+            return _unknown_state(None, "TWII 評估日期無效")
+        series = [self._twii_data.get(k) for k in ("dates", "c", "h", "l")]
+        if not all(isinstance(s, list) for s in series) or len({len(s) for s in series}) != 1:
+            return _unknown_state(cutoff, "TWII 日期與收高低價缺失或長度不符")
+        dates, c, h, l = series
+        try:
+            dates = [date.fromisoformat(str(day)).isoformat() for day in dates]
+        except ValueError:
+            return _unknown_state(cutoff, "TWII 日期格式錯誤")
+        if any(a >= b for a, b in zip(dates, dates[1:])):
+            return _unknown_state(cutoff, "TWII 日期重複或不遞增")
+        end = len(dates) if cutoff is None else sum(day <= cutoff for day in dates)
+        if end < MIN_TWII_BARS:
+            return _unknown_state(cutoff, f"TWII 評估日以前的歷史不足 ({end} < {MIN_TWII_BARS})")
 
-        # Filter valid price points
-        valid_indices = [i for i, c in enumerate(c_raw) if c is not None and c > 0]
-        dates = [dates[i] for i in valid_indices]
-        c = [c_raw[i] for i in valid_indices]
-        h = [h_raw[i] for i in valid_indices]
-        l = [l_raw[i] for i in valid_indices]
-
-        if len(dates) < MIN_TWII_BARS:
-            # 2026-10-12 修復(P0, 深度審計): 舊碼回 regime_name="BULL_NORMAL" 且
-            #   risk_multiplier=1.0 —— 把「不知道大盤怎麼了」謊報成「多頭常態」並照滿倉下單,
-            #   是整個系統唯一的 fail-open 市場閘門。改為誠實承認未知並縮手。
-            return MarketRegimeState(
-                as_of_date=as_of_date or "UNKNOWN",
-                twii_close=0.0,
-                twii_ma20=0.0,
-                twii_ma60=0.0,
-                twii_atr20=0.0,
-                atr_percentile=50.0,
-                regime_name="UNKNOWN_REGIME",
-                risk_multiplier=UNKNOWN_REGIME_RISK_MULTIPLIER,
-                is_circuit_breaker=False,
-                rationale=(f"TWII 歷史不足 ({len(dates)} < {MIN_TWII_BARS}) 且線上自癒不可得 → "
-                           f"誠實承認未知, 縮手至 {UNKNOWN_REGIME_RISK_MULTIPLIER}x")
-            )
-
+        # Only the last 250 true ranges and the first preceding close are used.
+        start = max(0, end - 251)
+        dates, c, h, l = (s[start:end] for s in (dates, c, h, l))
+        if not all(_positive(close) and _positive(high) and _positive(low) and low <= close <= high
+                   for close, high, low in zip(c, h, l)):
+            return _unknown_state(cutoff, "TWII 收高低價無效")
         target_idx = len(dates) - 1
-        if as_of_date:
-            as_of_str = str(as_of_date)[:10]
-            if as_of_str in dates:
-                target_idx = dates.index(as_of_str)
-            else:
-                # 嚴格 PIT：非交易日不得回退至未來最新一日，必須截斷至 <= as_of_date 之最近交易日
-                prior_indices = [i for i, d in enumerate(dates) if str(d)[:10] <= as_of_str]
-                if not prior_indices:
-                    return MarketRegimeState(
-                        as_of_date=as_of_str,
-                        twii_close=0.0,
-                        twii_ma20=0.0,
-                        twii_ma60=0.0,
-                        twii_atr20=0.0,
-                        atr_percentile=50.0,
-                        regime_name="UNKNOWN_REGIME",
-                        risk_multiplier=UNKNOWN_REGIME_RISK_MULTIPLIER,
-                        is_circuit_breaker=False,
-                        rationale=f"TWII 無 <= {as_of_str} 之歷史資料 → fail-closed 縮手至 {UNKNOWN_REGIME_RISK_MULTIPLIER}x",
-                    )
-                target_idx = prior_indices[-1]
-
         curr_c = c[target_idx]
         eval_d = dates[target_idx]
 
@@ -230,6 +285,7 @@ class RegimeSizingEngine:
         else:
             atr_pctile = 50.0
 
+        pause = _pause(eval_d, curr_c, ma20, ma60, atr_pctile)
         # Regime Decision Logic
         if curr_c > ma20 and ma20 > ma60 and atr_pctile < 70.0:
             regime = "BULL_EXPANSION"
@@ -242,11 +298,11 @@ class RegimeSizingEngine:
             cb = False
             desc = f"大盤守於 20MA 之上，維持標準 1.0% 風險部位。"
         elif curr_c < ma20 and (curr_c < ma60 or atr_pctile > 80.0):
-            if curr_c < ma60 * 0.96 or atr_pctile > 92.0:
+            if pause:
                 regime = "PANIC_MELTDOWN"
                 mult = 0.0
                 cb = True
-                desc = f"大盤恐慌崩跌破季線 (C={curr_c:.0f} < 60MA={ma60:.0f}) 伴隨極端波動 (ATR {atr_pctile:.1f}%)，觸發全域熔斷，暫停開倉。"
+                desc = pause_explanation(pause) + "策略暫停新增模擬部位。"
             else:
                 regime = "DEFENSIVE_CORRECTION"
                 mult = 0.33
@@ -268,7 +324,7 @@ class RegimeSizingEngine:
             regime_name=regime,
             risk_multiplier=mult,
             is_circuit_breaker=cb,
-            rationale=desc
+            rationale=desc, pause=pause,
         )
 
     def calculate_position_size(
@@ -287,6 +343,15 @@ class RegimeSizingEngine:
         Dynamically calculates legal discrete share quantity based on regime multiplier,
         CVaR tail risk, and binary event risk.
         """
+        if not all(_positive(x) for x in (account_equity, entry_price, stop_loss_price)) or (
+            type(base_risk_pct) not in (int, float) or not math.isfinite(base_risk_pct)
+            or not 0 <= base_risk_pct <= 100
+        ):
+            raise SizingInputUnavailable("INVALID_SIZING_INPUT")
+        if asset_returns is not None and not all(
+            type(r) in (int, float) and math.isfinite(r) and r >= -1 for r in asset_returns
+        ):
+            raise SizingInputUnavailable("INVALID_RETURN_HISTORY")
         regime_state = self.detect_regime(as_of_date)
 
         # Tail risk evaluation via CVaR
@@ -311,7 +376,8 @@ class RegimeSizingEngine:
 
         eff_risk_pct = base_risk_pct * regime_state.risk_multiplier * cvar_mult * event_mult
 
-        if stop_loss_price >= entry_price:  # B-27 fix: 止損在進場價之上，數據錯誤，拒絕建倉
+        if (stop_loss_price >= entry_price or regime_state.regime_name == "UNKNOWN_REGIME"
+                or regime_state.is_circuit_breaker):
             return PositionSizeResult(
                 symbol=symbol,
                 regime_name=regime_state.regime_name,
@@ -379,23 +445,24 @@ class RegimeSizingEngine:
         empirical_rr: Optional[float] = None,
         fraction: float = 0.5
     ) -> Dict[str, Any]:
-        """
-        Calculate fractional Kelly criterion multiplier based on confidence bucket or empirical stats.
-        Kelly formula: f* = (p * b - (1 - p)) / b
-        """
-        if empirical_win_rate is not None and empirical_rr is not None and empirical_rr > 0:
-            p = max(0.01, min(0.99, empirical_win_rate / 100.0 if empirical_win_rate > 1.0 else empirical_win_rate))
-            b = empirical_rr
-        else:
-            if confidence_score >= 75.0:
-                p, b = 0.58, 2.0
-            elif confidence_score >= 60.0:
-                p, b = 0.52, 1.8
-            elif confidence_score >= 50.0:
-                p, b = 0.46, 1.5
-            else:
-                p, b = 0.35, 1.2
+        """Return a fractional Kelly scenario only for supplied outcome statistics.
 
+        Keep the score parameter for callers on earlier versions. A score carries
+        no probability calibration. A missing observation cannot imply an edge.
+        Win rates may be supplied as fractions in [0, 1] or percentages in (1, 100].
+        """
+        if empirical_win_rate is None or empirical_rr is None:
+            return {
+                "status": "DATA_UNAVAILABLE", "win_rate_prior": None, "payoff_ratio_prior": None,
+                "edge": None, "full_kelly": None, "half_kelly": None,
+                "kelly_risk_multiplier": None, "label": "缺少實測勝率或盈虧比，未套用 Kelly",
+            }
+        if (any(type(x) not in (int, float) or not math.isfinite(x)
+                for x in (empirical_win_rate, empirical_rr, fraction))
+                or not 0 <= empirical_win_rate <= 100 or empirical_rr <= 0 or not 0 <= fraction <= 1):
+            raise ValueError("Kelly requires a valid win rate, positive payoff and fraction in [0, 1]")
+        p = empirical_win_rate / 100.0 if empirical_win_rate > 1.0 else empirical_win_rate
+        b = empirical_rr
         edge = p * b - (1.0 - p)
         if edge <= 0:
             full_kelly = 0.0
@@ -407,6 +474,8 @@ class RegimeSizingEngine:
         # Standardize multiplier: 0.15 half-kelly maps to 1.0x baseline
         norm_mult = max(0.0, min(1.5, round(kelly_mult / 0.15, 2)))
         return {
+            'status': 'MEASURED',
+            'fraction': fraction,
             'win_rate_prior': p,
             'payoff_ratio_prior': b,
             'edge': round(edge, 3),
@@ -421,9 +490,11 @@ class RegimeSizingEngine:
         stock_closes: List[float],
         twii_closes: Optional[List[float]] = None,
         position_value_twd: float = 1_000_000.0,
-        twii_path: str = DEFAULT_TWII_PATH,   # 2026-10-12 修復(P0): 錨定 repo 根, 不再 cwd 相對
+        twii_path: Optional[str] = None,
         regime_name: str = "BULL_NORMAL",
-        stock_dates: Optional[List[str]] = None
+        stock_dates: Optional[List[str]] = None,
+        twii_dates: Optional[List[str]] = None,
+        as_of_date: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         資深操盤手/自營部專用：個股 Beta 係數拆解、純 Alpha 提取與台指期動態宏觀避險口數精算
@@ -436,138 +507,44 @@ class RegimeSizingEngine:
         SizingInputUnavailable，不再回傳 beta=1.0 / r_squared=0.5。舊行為讓一張
         「Beta 1.00、期指對沖 0 口」的卡看起來像量測結果，實際上是資料缺口。
         """
-        twii_dates = []
-        c_raw = []
-        if twii_closes is None or len(twii_closes) < 20:
+        if not finite(position_value_twd) or position_value_twd < 0:
+            raise SizingInputUnavailable("INVALID_POSITION_VALUE")
+        if twii_closes is None:
+            twii_path = _index_path(twii_path)
             if not os.path.isabs(twii_path):
-                repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-                cand_path = os.path.join(repo_root, twii_path)
-                if os.path.exists(cand_path):
-                    twii_path = cand_path
-            if os.path.exists(twii_path):
-                try:
-                    with open(twii_path, "r", encoding="utf-8") as f:
-                        data = json.load(f)
-                    c_raw = data.get("c", [])
-                    twii_dates = data.get("dates", [])
-                except Exception:
-                    c_raw = []
-            
-            # 對大盤偶發假期/未收盤之 None 進行前向填充 (Forward Fill)，確保序列嚴格對齊。
-            # 2026-10-21: 舊碼以 last_c = 20000.0 起算，等於在檔案沒有前導值時
-            #   「發明」一個 20000 點的大盤水位，再拿它算 beta 與期指口數。
-            #   現在只以前一個真實收盤價填充；序列開頭的 None 直接丟棄，
-            #   連一個真實值都沒有就是資料不可用（下方 n_sample 守門會擋）。
-            filled_c = []
-            last_c = None
-            for x in c_raw:
-                if x is not None and x > 0:
-                    last_c = float(x)
-                if last_c is not None:
-                    filled_c.append(last_c)
-            twii_closes = filled_c
-
-        # 若提供交易日序列，以真實交易日交集精確匹配 (Date-Aligned Matching)
-        matched_s = []
-        matched_m = []
-        if stock_dates and twii_dates and len(stock_dates) == len(stock_closes):
-            tw_map = dict(zip(twii_dates, twii_closes))
-            for dt, s_px in zip(stock_dates, stock_closes):
-                if dt in tw_map and s_px is not None and s_px > 0:
-                    matched_s.append(float(s_px))
-                    matched_m.append(float(tw_map[dt]))
-
-        if len(matched_s) >= 10:
-            s_sub = matched_s[-60:]
-            m_sub = matched_m[-60:]
-        else:
-            valid_stock = [float(x) for x in stock_closes if x is not None and x > 0]
-            valid_twii = [float(x) for x in (twii_closes or []) if x is not None and x > 0]
-            n_sample = min(60, len(valid_stock), len(valid_twii))
-            if n_sample < 10:
-                # 舊碼在此回傳 beta=1.0 / r²=0.5 / 「維持中性無避險」。那是三層憑空值：
-                #   beta 造出來的、擬合度造出來的、連「無須避險」的結論都是造出來的。
-                raise SizingInputUnavailable(
-                    "INSUFFICIENT_ALIGNED_OBSERVATIONS",
-                    f"need>=10 aligned closes, got stock={len(valid_stock)} "
-                    f"twii={len(valid_twii)} sample={n_sample}",
-                )
-            s_sub = valid_stock[-n_sample:]
-            m_sub = valid_twii[-n_sample:]
-
-        n_sub = len(s_sub)
-        r_s = [(s_sub[i] - s_sub[i-1]) / s_sub[i-1] for i in range(1, n_sub)]
-        r_m = [(m_sub[i] - m_sub[i-1]) / m_sub[i-1] for i in range(1, n_sub)]
-        m_len = len(r_s)
-
-        mean_s = sum(r_s) / m_len
-        mean_m = sum(r_m) / m_len
-
-        cov_sm = sum((r_s[i] - mean_s) * (r_m[i] - mean_m) for i in range(m_len)) / max(1, m_len - 1)
-        var_m = sum((r_m[i] - mean_m) ** 2 for i in range(m_len)) / max(1, m_len - 1)
-        var_s = sum((r_s[i] - mean_s) ** 2 for i in range(m_len)) / max(1, m_len - 1)
-
-        if var_m <= 1e-9:
-            # 大盤零變異 → beta 在數學上不存在（分母為零），不是「1.0」。
-            raise SizingInputUnavailable(
-                "BENCHMARK_VARIANCE_ZERO",
-                f"benchmark returns are constant over {m_len} aligned observations",
+                twii_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), twii_path)
+            try:
+                with open(twii_path, "r", encoding="utf-8") as stream:
+                    data = json.load(stream)
+                twii_closes = data.get("c")
+                twii_dates = data.get("dates")
+            except (OSError, ValueError, AttributeError) as exc:
+                raise SizingInputUnavailable("INSUFFICIENT_ALIGNED_OBSERVATIONS", "Missing index history") from exc
+        try:
+            s_sub, m_sub, dates = paired_closes(
+                stock_closes, twii_closes, asset_dates=stock_dates, benchmark_dates=twii_dates, through=as_of_date,
             )
-        beta_raw = cov_sm / var_m
-        # 鉗位是風險政策（避險名額上限），不是量測；原值一併回傳讓讀者分得出來。
-        beta = max(0.05, min(3.50, round(beta_raw, 2)))
+            r_s = [b / a - 1. for a, b in zip(s_sub, s_sub[1:])]
+            r_m = [b / a - 1. for a, b in zip(m_sub, m_sub[1:])]
+            fit = fit_returns(r_s, r_m, require_variance=True)
+            beta_down_raw, beta_down_status, down_n = directional_beta(r_s, r_m, downside=True)
+            beta_up_raw, beta_up_status, up_n = directional_beta(r_s, r_m, downside=False)
+        except (ValueError, TypeError, OverflowError) as exc:
+            reason = str(exc) if isinstance(exc, ValueError) and str(exc).isupper() else "INVALID_BETA_HISTORY"
+            raise SizingInputUnavailable(reason, "Require paired asset and market closes") from exc
 
-        if var_s <= 1e-9:
-            # 個股零變異 → 相關性與 R² 無定義（舊碼寫死 0.50）。
-            raise SizingInputUnavailable(
-                "ASSET_VARIANCE_ZERO",
-                f"stock returns are constant over {m_len} aligned observations",
-            )
-        corr = cov_sm / (math.sqrt(var_s) * math.sqrt(var_m))
-        r2 = max(0.0, min(1.0, round(corr ** 2, 2)))
+        # The sizing cap is a policy, independent of the measured slope and intercept.
+        def sizing_beta(raw, cap):
+            if raw is None:
+                return None
+            return round(raw, 2) if raw <= 0 else max(0.05, min(cap, round(raw, 2)))
 
-        # 下行雙邊半變異數貝塔 (Asymmetric Downside Beta) 精算
-        down_indices = [i for i in range(m_len) if r_m[i] < 0]
-        up_indices = [i for i in range(m_len) if r_m[i] >= 0]
-        
-        # 下行/上行 Beta 是分開的量測。舊碼在樣本不足時用整體 beta 冒充：
-        #   那也是一個「未經量測的 beta」——此處改為 None + 明確狀態，不冒充。
-        beta_down_raw, beta_down_status = None, "INSUFFICIENT_DOWNSIDE_OBSERVATIONS"
-        if len(down_indices) >= 5:
-            cov_down = sum((r_s[i] - mean_s) * (r_m[i] - mean_m) for i in down_indices) / max(1, len(down_indices) - 1)
-            var_m_down = sum((r_m[i] - mean_m) ** 2 for i in down_indices) / max(1, len(down_indices) - 1)
-            if var_m_down > 1e-9:
-                beta_down_raw = cov_down / var_m_down
-                beta_down_status = "MEASURED"
-            else:
-                beta_down_status = "DOWNSIDE_VARIANCE_ZERO"
-
-        beta_up_raw, beta_up_status = None, "INSUFFICIENT_UPSIDE_OBSERVATIONS"
-        if len(up_indices) >= 5:
-            cov_up = sum((r_s[i] - mean_s) * (r_m[i] - mean_m) for i in up_indices) / max(1, len(up_indices) - 1)
-            var_m_up = sum((r_m[i] - mean_m) ** 2 for i in up_indices) / max(1, len(up_indices) - 1)
-            if var_m_up > 1e-9:
-                beta_up_raw = cov_up / var_m_up
-                beta_up_status = "MEASURED"
-            else:
-                beta_up_status = "UPSIDE_VARIANCE_ZERO"
-
-        beta_down = (max(0.05, min(4.00, round(beta_down_raw, 2)))
-                     if beta_down_raw is not None else None)
-        beta_up = (max(0.05, min(4.00, round(beta_up_raw, 2)))
-                   if beta_up_raw is not None else None)
-
-        # 年化 Alpha = (個股日均收益 - Beta * 大盤日均收益) * 252 * 100
-        alpha_daily = mean_s - beta * mean_m
-        alpha_ann = round(alpha_daily * 252.0 * 100.0, 1)
-
-        # 宏觀體制動態避險比率與非對稱下行貝塔切換
-        # 2026-10-11 修復(合成值剔除 / 不變量 4):
-        #   舊碼在無大盤序列時以合成指數 23000.0 換算期指避險口數 (捏造交易指令)。
-        #   惟上方已有「n_sample >= 10 否則早退」的守門，走到此處 m_sub 必非空，
-        #   故直接取真實序列末端；若真為空則明確失敗，絕不以合成指數估算口數。
-        if not m_sub:
-            raise ValueError("大盤序列為空，無法計算期指避險口數（拒絕以合成指數估算）")
+        beta_raw = fit.beta
+        beta = sizing_beta(beta_raw, 3.50)
+        beta_down = sizing_beta(beta_down_raw, 4.00)
+        beta_up = sizing_beta(beta_up_raw, 4.00)
+        r2 = round(fit.r_squared, 4)
+        alpha_ann = round(fit.intercept * 252.0 * 100.0, 1)
         twii_curr = m_sub[-1]
         if "PANIC" in regime_name:
             hedge_ratio = 1.00  # 100% 全面避險
@@ -609,7 +586,14 @@ class RegimeSizingEngine:
                 regime_desc = "多頭擴張順風"
 
         # 針對當前 position_value_twd 計算 (以 effective_beta 計算真實避險曝險)
-        hedge_exp = position_value_twd * effective_beta * hedge_ratio
+        hedge_available = regime_name in {
+            "PANIC_MELTDOWN", "DEFENSIVE_CORRECTION", "RANGE_CHOP", "BULL_NORMAL", "BULL_EXPANSION",
+        }
+        if not hedge_available or effective_beta <= 0:
+            hedge_ratio = 0.
+        hedge_exp = position_value_twd * max(0., effective_beta) * hedge_ratio
+        if not finite(hedge_exp):
+            raise SizingInputUnavailable("INVALID_HEDGE_EXPOSURE")
         txf_val = twii_curr * 200.0
         mtx_val = twii_curr * 50.0
         micro_val = twii_curr * 10.0
@@ -626,8 +610,13 @@ class RegimeSizingEngine:
         m200 = int(round(exp_200w / mtx_val))
         u200 = int(round(exp_200w / micro_val))
 
-        if hedge_ratio <= 0.0:
-            h100_desc = f"當前處於【{regime_desc}】，系統性風險低，純享個股 Alpha，無須期指空單避險。"
+        if not hedge_available:
+            regime_desc = "市場狀態不可得"
+            h100_desc = "市場狀態不可得，未估算期貨口數。"
+        elif effective_beta <= 0:
+            h100_desc = "有效 Beta 非正，本模型不增加空頭曝險。"
+        elif hedge_ratio <= 0.0:
+            h100_desc = f"【{regime_desc}】按目前政策，模擬避險比率為零。"
         else:
             h100_desc = f"【{regime_desc}】避險率 {hedge_ratio*100:.0f}%：每 100萬 部位建議放空 {u100} 口微台 (或 {m100} 口小台)；每 200萬 建議放空 {u200} 口微台 (或 {m200} 口小台)。"
 
@@ -637,9 +626,16 @@ class RegimeSizingEngine:
             "status": "success",
             "reason": None,
             "beta": beta,
-            "beta_raw": round(beta_raw, 4),
+            "beta_raw": beta_raw,
+            "beta_se": fit.beta_se,
+            "beta_up_raw": beta_up_raw,
+            "down_observations": down_n,
+            "up_observations": up_n,
+            "first_close_date": dates[0] if dates else None,
+            "last_close_date": dates[-1] if dates else None,
+            "hedge_size_available": hedge_available,
             "beta_down": beta_down,
-            "beta_down_raw": round(beta_down_raw, 4) if beta_down_raw is not None else None,
+            "beta_down_raw": beta_down_raw,
             "beta_down_status": beta_down_status,
             "beta_up": beta_up,
             "beta_up_status": beta_up_status,
@@ -647,7 +643,8 @@ class RegimeSizingEngine:
             "effective_beta_source": effective_beta_source,
             "alpha_ann_pct": alpha_ann,
             "r_squared": r2,
-            "observations": m_len + 1,
+            "observations": len(s_sub),
+            "return_count": fit.observations,
             "regime_name": regime_name,
             "regime_desc": regime_desc,
             "hedge_ratio_pct": round(hedge_ratio * 100.0, 1),
@@ -668,7 +665,7 @@ class RegimeSizingEngine:
         cls,
         positions: List[Dict[str, Any]],
         total_equity: float,
-        twii_path: str = DEFAULT_TWII_PATH,   # 2026-10-12 修復(P0): 錨定 repo 根, 不再 cwd 相對
+        twii_path: Optional[str] = None,
         as_of_date: Optional[str] = None
     ) -> Dict[str, Any]:
         """
@@ -680,7 +677,11 @@ class RegimeSizingEngine:
         :param as_of_date: 指定結算日期
         :return: 包含組合加權Beta、體制避險比率、台指期貨(大台/小台/微台)空單口數與對沖指引字典
         """
-        engine = cls(twii_path=twii_path)
+        if not isinstance(positions, list) or not finite(total_equity) or total_equity <= 0:
+            raise SizingInputUnavailable("INVALID_PORTFOLIO")
+        can_fetch = (as_of_date is None and twii_path in (None, DEFAULT_TWII_PATH)
+                     and os.getenv("QUANTOS_FROZEN_DEMO") != "1" and os.getenv("QUANTOS_OFFLINE") != "1")
+        engine = cls(twii_path=twii_path, allow_network_heal=can_fetch)
         regime_state = engine.detect_regime(as_of_date)
         
         # 2026-10-11 修復(合成值剔除 / 不變量 4):
@@ -688,15 +689,15 @@ class RegimeSizingEngine:
         #   (實測: 若實際加權為 27000，建議空單口數將被高估約 17%；20000 則低估約 13%)。
         #   改為: 取不到真實指數 → twii_curr=None，口數回 0 並標記 hedge_size_available=False。
         twii_curr: Optional[float] = None
-        if regime_state.twii_close and regime_state.twii_close > 0:
+        if _positive(regime_state.twii_close):
             twii_curr = float(regime_state.twii_close)
-        else:
+        elif can_fetch:
             try:
                 from core.data_provider import UnifiedDataProvider
                 kline = UnifiedDataProvider.get_kline('^TWII')
                 if kline and kline.closes:
                     _last = float(kline.closes[-1])
-                    if _last > 0:
+                    if _positive(_last) and regime_state.regime_name != "UNKNOWN_REGIME":
                         twii_curr = _last
             except Exception as exc:
                 logger.warning(
@@ -707,14 +708,20 @@ class RegimeSizingEngine:
         enriched_positions = []
         
         for p in positions:
-            sym = str(p.get("symbol", "")).strip().split()[0].upper()
-            if not sym:
+            if not isinstance(p, dict) or not isinstance(p.get("symbol"), str) or not p["symbol"].strip():
+                raise SizingInputUnavailable("INVALID_POSITION_SYMBOL")
+            sym = p["symbol"].split()[0].upper()
+            cap = p.get("capital")
+            if "capital" not in p and _positive(p.get("shares")) and _positive(p.get("price")):
+                cap = p["shares"] * p["price"]
+            if not finite(cap) or cap < 0:
+                raise SizingInputUnavailable("INVALID_POSITION_VALUE", sym)
+            if cap == 0:
                 continue
-            cap = float(p.get("capital", 0.0))
-            if cap <= 0 and "shares" in p and "price" in p:
-                cap = float(p.get("shares", 0.0)) * float(p.get("price", 0.0))
-            cap = max(0.0, cap)
+            cap = float(cap)
             total_invested += cap
+            if not finite(total_invested):
+                raise SizingInputUnavailable("INVALID_POSITION_VALUE", sym)
             
             # 若傳入已有 beta 則直接採用（呼叫端聲稱那是量測值），否則嘗試線上提取。
             # 2026-10-21 (靜默失效 BUILD): 舊碼在取不到時一律 beta=1.0 / beta_down=1.0，
@@ -722,6 +729,8 @@ class RegimeSizingEngine:
             #   現在取不到就是 None + beta_status，下面的 unavailable 分支會拒絕出單。
             beta = p.get("beta")
             beta_down = p.get("beta_down")
+            if any(v is not None and not finite(v) for v in (beta, beta_down)):
+                raise SizingInputUnavailable("INVALID_SUPPLIED_BETA", sym)
             beta_status = "CALLER_SUPPLIED" if beta is not None else None
             if beta is None:
                 try:
@@ -754,10 +763,11 @@ class RegimeSizingEngine:
                             stock_closes=s_c,
                             stock_dates=s_dt,
                             twii_path=twii_path,
-                            regime_name=regime_state.regime_name
+                            regime_name=regime_state.regime_name,
+                            as_of_date=regime_state.as_of_date,
                         )
-                        beta = beta_res["beta"]          # 成功路徑必有量測值
-                        beta_down = beta_res["beta_down"]  # 可能為 None（樣本不足）
+                        beta = beta_res["beta_raw"]
+                        beta_down = beta_res["beta_down_raw"]
                         beta_status = "MEASURED"
                     else:
                         beta = None
@@ -846,6 +856,7 @@ class RegimeSizingEngine:
                 "mtx_contracts": 0,
                 "micro_contracts": 0,
                 "positions": [],
+                "hedge_size_available": True,
                 "summary": "組合目前無多頭持倉，無須建立期貨對沖。"
             }
             
@@ -863,9 +874,8 @@ class RegimeSizingEngine:
             else:
                 weighted_beta_down += w * ep["beta_down"]
             
-        weighted_beta = round(weighted_beta, 2)
         # 任一檔缺下行 beta → 加權下行 beta 不可得（不以整體 beta 充數）
-        weighted_beta_down = None if down_missing else round(weighted_beta_down, 2)
+        weighted_beta_down = None if down_missing else weighted_beta_down
         
         # 依宏觀體制動態設定避險比率與極端非對稱下行貝塔
         regime_name = regime_state.regime_name
@@ -908,8 +918,12 @@ class RegimeSizingEngine:
                 hedge_ratio = 0.00
                 regime_desc = "多頭順風無須避險"
                 
-        # 避險曝險金額
-        hedge_exp = total_invested * effective_beta * hedge_ratio
+        if effective_beta <= 0:
+            hedge_ratio = 0.
+            regime_desc = "組合有效 Beta 非正"
+        hedge_exp = total_invested * max(0., effective_beta) * hedge_ratio
+        if not finite(hedge_exp):
+            raise SizingInputUnavailable("INVALID_HEDGE_EXPOSURE")
         
         # 合約規格 (僅在取得真實大盤指數時換算；否則口數不可得，不以合成指數捏造)
         hedge_size_available = bool(twii_curr and twii_curr > 0)
@@ -924,7 +938,7 @@ class RegimeSizingEngine:
             txf_cnt = mtx_cnt = micro_cnt = 0
 
         if hedge_ratio <= 0.0:
-            guide = f"【{regime_desc}】系統性風險低，組合加權 Beta 為 {weighted_beta:.2f}，多頭部位充分享受個股 Alpha，暫無須期指對沖。"
+            guide = f"【{regime_desc}】組合加權 Beta 為 {weighted_beta:.2f}，本情境不新增空頭避險。"
         elif not hedge_size_available:
             guide = (
                 f"【{regime_desc}】避險比率 {hedge_ratio*100:.0f}%：組合多頭曝險 ${total_invested:,.0f} "

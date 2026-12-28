@@ -10,6 +10,7 @@ import asyncio
 import logging
 from datetime import datetime
 from urllib.parse import urlparse
+import anyio
 from fastapi import APIRouter, Request, Depends, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 
@@ -99,51 +100,38 @@ async def stream_logs(request: Request, tm: ProcessTaskManager = Depends(get_tas
     )
 
 
+def _market_snapshot(code: str) -> dict:
+    """The public channel never consumes a client-supplied order book."""
+    from core.market_streamer import get_order_book, snapshot_provenance, PROVENANCE_SIMULATED
+    from core.paths import FROZEN_DEMO
+
+    unavailable = {
+        "code": code, "is_live": False, "is_simulated": False, "status": "DATA_UNAVAILABLE",
+        "source": "UNAVAILABLE", "data_quality": "UNAVAILABLE",
+        "bids": [], "asks": [], "recent_trades": [], "mbo_available": False,
+    }
+    if FROZEN_DEMO:
+        return {**unavailable, "frozen": True, "reason": "NO_SNAPSHOT_DEPTH"}
+    tick = get_order_book(code).next_tick()
+    if (not isinstance(tick, dict) or tick.get("code") != code
+            or snapshot_provenance(tick) == PROVENANCE_SIMULATED):
+        return {**unavailable, "reason": "INVALID_PUBLIC_QUOTE"}
+    return {**tick, "mbo_available": False}
+
+
 @router.get("/api/terminal/stream/l2/{code}")
 async def stream_terminal_l2_route(code: str, request: Request):
-    """
-    [T-Terminal <L2 STREAM>]
-    Server-Sent Events (SSE) 即時推送最佳五檔與逐筆撮合成交數據，整合 MBO 訂單流失衡與微觀價格。
-    """
-    clean_code = code.replace(".TWO", "").replace(".TW", "").strip()
-    from core.market_streamer import get_order_book
-    from api.routers.terminal import _get_mbo_reconstructor
-    ob = await asyncio.to_thread(get_order_book, clean_code)
-    recon = await asyncio.to_thread(_get_mbo_reconstructor, clean_code)
+    """Stream the same public, dated book as the REST depth endpoint."""
+    from api.services.terminal_symbol_guard import require_equity_symbol
+
+    clean_code = require_equity_symbol(code, context="l2.stream").code
 
     async def l2_generator():
-        try:
-            yield f"event: connected\ndata: {json.dumps({'status': 'connected', 'code': clean_code})}\n\n"
-            while True:
-                if await request.is_disconnected():
-                    break
-                tick_data = await asyncio.to_thread(ob.next_tick)
-                n_mbo = len(recon.orders)
-                tick_data["mbo_available"] = n_mbo > 0
-                tick_data["mbo_orders_in_book"] = n_mbo
-                if n_mbo > 0:
-                    try:
-                        mbo_snap = recon.get_l2_snapshot().to_dict()
-                        tick_data["microprice"] = mbo_snap.get("microprice", tick_data.get("current_price", 0.0))
-                        tick_data["ofi"] = mbo_snap.get("ofi", 0.0)
-                        tick_data["book_imbalance"] = mbo_snap.get("book_imbalance", 0.0)
-                        tick_data["spread_ticks"] = mbo_snap.get("spread_ticks", 0.0)
-                        tick_data["spread_bps"] = mbo_snap.get("spread_bps", 0.0)
-                        tick_data["mid_price"] = mbo_snap.get("mid_price", tick_data.get("current_price", 0.0))
-                        if "bids" in mbo_snap and mbo_snap["bids"]:
-                            tick_data["mbo_depth_bids"] = mbo_snap["bids"]
-                        if "asks" in mbo_snap and mbo_snap["asks"]:
-                            tick_data["mbo_depth_asks"] = mbo_snap["asks"]
-                    except Exception as exc:
-                        logger.debug("[stream/l2] MBO snapshot merge error for %s: %s", clean_code, exc)
-
-                payload = f"event: l2_update\ndata: {json.dumps(tick_data, ensure_ascii=False)}\n\n"
-                yield payload
-                await asyncio.sleep(0.5)
-        except asyncio.CancelledError:
-            pass
-        except Exception as exc:
-            logger.debug("[stream/l2] L2 stream terminated for %s: %s", clean_code, exc)
+        yield f"event: connected\ndata: {json.dumps({'status': 'connected', 'code': clean_code})}\n\n"
+        while not await request.is_disconnected():
+            tick = await asyncio.to_thread(_market_snapshot, clean_code)
+            yield f"event: l2_update\ndata: {json.dumps(tick, ensure_ascii=False, allow_nan=False)}\n\n"
+            await asyncio.sleep(1)
 
     return StreamingResponse(
         l2_generator(),
@@ -175,171 +163,114 @@ def _is_ws_origin_allowed(websocket: WebSocket) -> bool:
 
 @router.websocket("/ws/terminal/stream/mbo/{symbol}")
 async def websocket_mbo_stream(websocket: WebSocket, symbol: str):
-    """
-    [T-Terminal WebSocket]
-    雙向全雙工 WebSocket 串流閘道：直連 MBOOrderBookReconstructor 與 SharedMemoryRingBuffer。
-    支援：
-    1. 即時推送微秒級 MBO 重建之五檔深度、Microprice 與 OFI。
-    2. 心跳 Ping-Pong 與雙向事件指令 (subscribe, order_event, ping)。
-    3. 超低延遲異步非阻塞分發。
-    """
+    """Public data plus optional, explicitly marked connection-local order replay."""
+    from api.routers.terminal import MBOOrderEventRequest
+    from api.services.terminal_symbol_guard import SymbolNotIdentified, SymbolRegistryUnavailable, require_equity_symbol
+    from core.mbo_orderbook_engine import MBOOrderBookReconstructor
+
     if not _is_ws_origin_allowed(websocket):
         await websocket.close(code=1008)
         return
+    current_sym = require_equity_symbol(symbol, context="ws.stream").code
     await websocket.accept()
-    current_sym = symbol.replace(".TWO", "").replace(".TW", "").strip()
-    from api.routers.terminal import _get_mbo_reconstructor
-    recon = _get_mbo_reconstructor(current_sym)
+    revision = 0
+    replay = MBOOrderBookReconstructor(current_sym, enforce_tw_ticks=True)
+    send_lock = asyncio.Lock()
 
-    ws_lock = asyncio.Lock()
-    async def safe_send_json(payload: dict):
-        async with ws_lock:
-            await websocket.send_json(payload)
+    async def send(payload: dict, *, expected_revision=None):
+        async with send_lock:
+            if expected_revision is None or expected_revision == revision:
+                await websocket.send_json(payload)
 
-    try:
-        init_snap = recon.get_l2_snapshot().to_dict()
-        await safe_send_json({
-            "type": "snapshot",
-            "symbol": current_sym,
-            "timestamp_ns": time.time_ns(),
-            "data": init_snap
+    async def subscribe_ack():
+        await send({
+            "type": "snapshot", "symbol": current_sym, "timestamp_ns": time.time_ns(),
+            "data": {"code": current_sym, "symbol": current_sym, "status": "PENDING",
+                     "is_live": False, "source": "UNAVAILABLE", "bids": [], "asks": []},
         })
-    except Exception:
-        return
+
+    async def error(code):
+        await send({"type": "error", "code": code, "symbol": current_sym})
 
     async def receive_loop():
-        nonlocal current_sym, recon
-        try:
-            while True:
-                msg_text = await websocket.receive_text()
-                if len(msg_text) > 8192:
-                    await safe_send_json({"type": "error", "code": "PAYLOAD_TOO_LARGE"})
-                    continue
+        nonlocal current_sym, revision, replay
+        while True:
+            text = await websocket.receive_text()
+            if len(text) > 8192:
+                await error("PAYLOAD_TOO_LARGE")
+                continue
+            try:
+                msg = json.loads(text)
+                if not isinstance(msg, dict):
+                    raise ValueError("Expected an object")
+            except (ValueError, RecursionError):
+                await error("INVALID_MESSAGE")
+                continue
+            action = msg.get("action")
+            if action == "ping":
+                client_time = msg.get("time")
+                if type(client_time) is not int:
+                    client_time = None
+                await send({"type": "pong", "timestamp_ns": time.time_ns(), "client_time": client_time})
+            elif action == "subscribe":
                 try:
-                    msg = json.loads(msg_text)
-                    action = msg.get("action", "")
-                    if action == "ping":
-                        await safe_send_json({
-                            "type": "pong",
-                            "timestamp_ns": time.time_ns(),
-                            "client_time": msg.get("time")
-                        })
-                    elif action == "subscribe":
-                        new_sym = str(msg.get("symbol", "")).replace(".TWO", "").replace(".TW", "").strip()
-                        if new_sym:
-                            try:
-                                from api.services.terminal_symbol_guard import require_equity_symbol
-                                new_sym = require_equity_symbol(new_sym, context="ws.subscribe").code
-                            except Exception as sym_err:
-                                await safe_send_json({
-                                    "type": "error",
-                                    "code": "SYMBOL_NOT_IDENTIFIED",
-                                    "symbol": new_sym,
-                                    "detail": str(sym_err),
-                                })
-                                continue
-                            current_sym = new_sym
-                            recon = _get_mbo_reconstructor(current_sym)
-                            snap = recon.get_l2_snapshot().to_dict()
-                            await safe_send_json({
-                                "type": "snapshot",
-                                "symbol": current_sym,
-                                "timestamp_ns": time.time_ns(),
-                                "data": snap
-                            })
-                    elif action == "order_event":
-                        act = int(msg.get("action_type", 1))
-                        oid = int(msg.get("order_id", 0))
-                        side = int(msg.get("side", 1))
-                        px = float(msg.get("price", 0.0))
-                        vol = int(msg.get("volume", 0))
-                        otype = int(msg.get("order_type", 1))
-                        import math as _math
-                        if (
-                            not _math.isfinite(px)
-                            or px < 0
-                            or vol < 0
-                            or vol > 1_000_000_000
-                            or (act == 1 and len(recon.orders) >= 5000)
-                        ):
-                            await safe_send_json({"type": "error", "code": "INVALID_OR_CAPPED_ORDER_EVENT"})
-                            continue
-                        snap = recon.process_order_event(
-                            action=act,
-                            order_id=oid,
-                            side=side,
-                            price=px,
-                            volume=vol,
-                            order_type=otype
-                        )
-                        await safe_send_json({
-                            "type": "l2_update",
-                            "symbol": current_sym,
-                            "trigger": "order_event",
-                            "timestamp_ns": time.time_ns(),
-                            "data": snap.to_dict()
-                        })
-                except json.JSONDecodeError:
-                    pass
-        except WebSocketDisconnect:
-            pass
-        except asyncio.CancelledError:
-            pass
-        except Exception:
-            pass
+                    target = require_equity_symbol(msg.get("symbol"), context="ws.subscribe").code
+                except SymbolRegistryUnavailable:
+                    await error("SYMBOL_REGISTRY_UNAVAILABLE")
+                    continue
+                except SymbolNotIdentified:
+                    await error("SYMBOL_NOT_IDENTIFIED")
+                    continue
+                revision += 1
+                current_sym = target
+                replay = MBOOrderBookReconstructor(current_sym, enforce_tw_ticks=True)
+                await subscribe_ack()
+            elif action == "order_event":
+                try:
+                    if "symbol" in msg and msg["symbol"] != current_sym:
+                        raise ValueError("Wrong subscription")
+                    event = MBOOrderEventRequest.model_validate(
+                        {**msg, "action": msg.get("action_type", 1), "symbol": current_sym}, strict=True,
+                    )
+                    snap = replay.process_order_event(
+                        action=event.action, order_id=event.order_id, side=event.side, price=event.price,
+                        volume=event.volume, order_type=event.order_type,
+                    )
+                except (TypeError, ValueError, OverflowError):
+                    await error("INVALID_OR_CAPPED_ORDER_EVENT")
+                    continue
+                await send({
+                    "type": "l2_update", "symbol": current_sym, "trigger": "order_event",
+                    "timestamp_ns": time.time_ns(),
+                    "data": {**snap.to_dict(), "code": current_sym, "source": "CLIENT_REPLAY",
+                             "is_live": False, "is_simulated": True, "data_quality": "SIMULATED",
+                             "orders_in_book": snap.orders_in_book},
+                })
+            else:
+                await error("UNKNOWN_ACTION")
 
     async def send_loop():
-        from core.market_streamer import get_order_book
-        try:
-            while True:
-                await asyncio.sleep(0.1)
-                ob = await asyncio.to_thread(get_order_book, current_sym)
-                live_tick = await asyncio.to_thread(ob.next_tick)
-                n_mbo = len(recon.orders)
-                snap = recon.get_l2_snapshot().to_dict()
-                snap["mbo_available"] = n_mbo > 0
-                snap["orders_in_book"] = n_mbo
-                snap["current_price"] = live_tick.get("current_price") or (snap.get("mid_price", 0.0) if n_mbo > 0 else 0.0)
-                snap["prev_close"] = live_tick.get("prev_close", 0.0)
-                snap["change_twd"] = live_tick.get("change_twd", 0.0)
-                snap["change_pct"] = live_tick.get("change_pct", 0.0)
-                snap["total_volume_lots"] = live_tick.get("total_volume_lots", 0)
-                snap["cumulative_cvd_lots"] = live_tick.get("cumulative_cvd_lots", 0)
-                snap["recent_trades"] = live_tick.get("recent_trades", [])
-                snap["last_tick"] = live_tick.get("last_tick")
-                snap["is_live"] = live_tick.get("is_live", False)
-                # 2026-10-17: 盤口來源必須隨串流轉發，前端/預演路徑才知道是否為模擬或 EOD 快照。
-                snap["data_quality"] = live_tick.get("data_quality", "UNAVAILABLE")
-                snap["source"] = live_tick.get("source", "UNAVAILABLE")
-                snap["is_simulated"] = bool(live_tick.get("is_simulated", False))
-                snap["buy_pressure_pct"] = live_tick.get("buy_pressure_pct", 50.0)
-                snap["sell_pressure_pct"] = live_tick.get("sell_pressure_pct", 50.0)
+        while True:
+            await asyncio.sleep(0.5)
+            watched, pending = current_sym, revision
+            snap = await asyncio.to_thread(_market_snapshot, watched)
+            await send({"type": "l2_update", "symbol": watched, "timestamp_ns": time.time_ns(), "data": snap},
+                       expected_revision=pending)
 
-                await safe_send_json({
-                    "type": "l2_update",
-                    "symbol": current_sym,
-                    "timestamp_ns": time.time_ns(),
-                    "data": snap
-                })
-        except WebSocketDisconnect:
-            pass
-        except asyncio.CancelledError:
-            pass
-        except Exception:
-            pass
+    await subscribe_ack()
+    # Match Starlette's cancellation scope. Both loops must finish before
+    # the connection is released, even on a simultaneous client disconnect.
+    async with anyio.create_task_group() as workers:
+        async def run(loop):
+            try:
+                await loop()
+            except (WebSocketDisconnect, ConnectionError):
+                pass
+            finally:
+                workers.cancel_scope.cancel()
 
-    rx_task = asyncio.create_task(receive_loop())
-    tx_task = asyncio.create_task(send_loop())
-    try:
-        done, pending = await asyncio.wait(
-            [rx_task, tx_task],
-            return_when=asyncio.FIRST_COMPLETED
-        )
-        for p in pending:
-            p.cancel()
-    finally:
-        rx_task.cancel()
-        tx_task.cancel()
+        workers.start_soon(run, send_loop)
+        await run(receive_loop)
 
 
 @router.websocket("/ws/terminal/stream/ticks/{symbol}")

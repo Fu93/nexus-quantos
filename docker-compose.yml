@@ -45,7 +45,7 @@ services:
       - PYTHONUNBUFFERED=1
       - QUANTOS_STRATEGY_DB_PATH=/app/data/strategy.db
       - QUANTOS_API_TOKEN=${QUANTOS_API_TOKEN:?Set QUANTOS_API_TOKEN before starting}
-    command: sh -c "python scripts/seed_demo_snapshot.py && exec python main.py serve --host 0.0.0.0 --port 8501"
+    command: python main.py demo --host 0.0.0.0 --port 8501
     profiles:
       - demo
     healthcheck:

@@ -4,9 +4,12 @@ api/routers/views.py
 HTML dashboards, frontend workspaces, and static built asset handlers.
 Zero-emoji compliant.
 """
+from functools import lru_cache
+import logging
 from pathlib import Path, PurePosixPath
+from threading import Lock
 from fastapi import APIRouter
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 router = APIRouter(tags=["views"])
 
@@ -27,12 +30,16 @@ _ASSET_MIME = {
 }
 
 
-_STATIC_ALLOWLIST_FILES = frozenset({"shared.css", "terminal_fdc3.js"})
+_STATIC_ALLOWLIST_FILES = frozenset({"shared.css", "terminal_fdc3.js", "terminal_locale.js", "terminal_volume.js", "terminal_depth.js", "terminal_execution.js", "terminal_receipts.js", "terminal_options.js", "terminal_options.css",
+                                      "terminal_macro.js", "terminal_macro.css",
+                                      "terminal_cb.js", "terminal_cb.css",
+                                      "terminal_attribution.js", "terminal_attribution.css",
+                                      "terminal_quality.js", "terminal_risk.js", "terminal_risk.css"})
 
 
 @router.get("/static/{file_path:path}")
 def serve_static_asset(file_path: str):
-    """白名單靜態資源服務：僅開放終端所需資產 (shared.css, terminal_fdc3.js, vendor/*)，嚴格防止路徑遍歷。"""
+    """僅開放白名單中的終端靜態資源，限制在前端目錄內。"""
     clean_rel = file_path.lstrip("/").replace("\\", "/")
     rel_parts = PurePosixPath(clean_rel).parts
     if not rel_parts or any(part in ("..", ".", "") or ":" in part for part in rel_parts):
@@ -75,32 +82,49 @@ def serve_asset(file_path: str):
     return Response(content=content, media_type=media_type)
 
 
+_review_lock = Lock()
+
+
+@lru_cache(maxsize=1)
+def _demo_review(session):
+    from tools.build_decision_dashboard import historical_review
+
+    return historical_review(session)
+
+
 @router.get("/decision")
-def serve_decision_dashboard():
-    """服務 2K 機構級決策大屏 (reports/decision_dashboard.html)。"""
-    dashboard_file = reports_dir / "decision_dashboard.html"
-    if dashboard_file.exists():
-        content = dashboard_file.read_text(encoding="utf-8")
-        return HTMLResponse(content=content)
+def serve_decision_dashboard(lang: str = "zh-TW", summary: bool = False):
+    """Use an HTML report only when it corresponds to the current scan."""
+    from core.card_publication import CardSnapshot, DASHBOARD, SOURCE, scan_summary
+    from core.paths import FROZEN_DEMO
 
+    headers = {"Cache-Control": "no-store"}
+    lang = "en" if lang == "en" else "zh-TW"
+    if FROZEN_DEMO and not (reports_dir / SOURCE).exists():
+        from core.decision_policy import last_closed_session
+        try:
+            with _review_lock:
+                review = _demo_review(last_closed_session())
+            return HTMLResponse(review, headers=headers)
+        except (ValueError, OSError, RuntimeError, TypeError, LookupError) as exc:
+            logging.getLogger(__name__).warning("DEMO_REVIEW_UNAVAILABLE %s", type(exc).__name__)
+            return HTMLResponse(scan_summary([], lang=lang, missing=True), headers=headers)
     try:
-        from tools.build_decision_dashboard import main as build_main
-        build_main()
-        if dashboard_file.exists():
-            content = dashboard_file.read_text(encoding="utf-8")
-            return HTMLResponse(content=content)
-    except Exception:
-        pass
+        snapshot = CardSnapshot.read(reports_dir)
+        cards = snapshot.cards
+        page = snapshot.derived(DASHBOARD) if cards else None
+        if page and not summary:
+            return HTMLResponse(page, headers=headers)
+    except (ValueError, OSError):
+        return HTMLResponse(scan_summary([], lang=lang, missing=True), headers=headers)
+    return HTMLResponse(scan_summary(cards, lang=lang, review=snapshot.review(),
+                                     chart_available=bool(page)), headers=headers)
 
-    return HTMLResponse(
-        "<!DOCTYPE html><html><head><meta charset='utf-8'><title>決策終端</title></head>"
-        "<body style='background:#0d1117;color:#c9d1d9;font-family:sans-serif;padding:50px;text-align:center;'>"
-        "<h2>[系統通知] 決策終端尚未編譯</h2>"
-        "<p style='color:#8b949e;'>目前尚未產出 reports/decision_dashboard.html。<br>請先執行市場掃描 (python main.py scan) 或執行 python tools/build_decision_dashboard.py。</p>"
-        "<p style='margin-top:24px;'><a href='/' style='color:#58a6ff;text-decoration:none;'>[台股中控台]</a> &nbsp;|&nbsp; "
-        "<a href='/terminal' style='color:#bc8cff;text-decoration:none;'>[四象限彭博終端]</a></p>"
-        "</body></html>"
-    )
+
+@router.get("/market")
+def serve_market_board():
+    return HTMLResponse((frontend_dir / "market.html").read_text(encoding="utf-8"),
+                        headers={"Cache-Control": "no-store"})
 
 
 @router.get("/terminal")
@@ -124,12 +148,22 @@ def serve_terminal_popout():
 
 
 @router.get("/")
-def serve_index():
-    for candidate in (dist_dir / "index.html", frontend_dir / "index.html"):
-        if candidate.exists():
-            content = candidate.read_text(encoding="utf-8")
-            return HTMLResponse(content=content)
-    return {"message": "Frontend not found."}
+def serve_index(lang: str = "zh-TW", symbol: str | None = None):
+    from core.paths import FROZEN_DEMO
+
+    candidate = dist_dir / "index.html"
+    if not candidate.is_file():
+        if FROZEN_DEMO:
+            # The chart, historical review and paper ticket need no Node.js build.
+            from urllib.parse import urlencode
+            params = {"lang": "en" if lang == "en" else "zh-TW"}
+            if symbol is not None:
+                params["symbol"] = symbol
+            return RedirectResponse(f"/decision?{urlencode(params)}", headers={"Cache-Control": "no-store"})
+        candidate = frontend_dir / "index.html"
+    if candidate.is_file():
+        return HTMLResponse(content=candidate.read_text(encoding="utf-8"))
+    return HTMLResponse("Frontend not found.", status_code=503)
 
 
 # HTML5 History API: 支援 React 前端客戶端子路由，防止 F5 重新整理或書籤 404

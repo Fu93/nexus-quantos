@@ -1,0 +1,114 @@
+{
+  "sources": {
+    "taiex": "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=20261221&type=ALL&response=json",
+    "tpex": "https://www.tpex.org.tw/www/zh-tw/indexInfo/inx?date=2026/12/01&response=json",
+    "tx_last": "https://www.taifex.com.tw/cht/3/futDailyMarketReport?queryType=2&marketCode=0&commodity_id=TX&queryDate=2026%2F12%2F21",
+    "tsm_usd": "https://query1.finance.yahoo.com/v8/finance/chart/TSM?range=2y&interval=1d",
+    "usdtwd": "https://query1.finance.yahoo.com/v8/finance/chart/TWD=X?range=2y&interval=1d",
+    "2026-10-22": "https://www.twse.com.tw/rwd/zh/afterTrading/BWIBBU_d?date=20261022&selectType=ALL&response=json",
+    "2026-12-21": "https://www.twse.com.tw/rwd/zh/afterTrading/BWIBBU_d?date=20261221&selectType=ALL&response=json",
+    "twse_counts": "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?response=json&type=ALLBUT0999&date=20261221",
+    "tpex_counts": "https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes?response=json&date=2026/12/21"
+  },
+  "tape": {
+    "date": "2026-12-21",
+    "taiex": 39520.69,
+    "tpex": 304.8,
+    "tx_month": "202701",
+    "tx_last": 39873.0,
+    "tsm_usd": 358.04,
+    "usdtwd": 33.103802
+  },
+  "valuations": {
+    "2317": {
+      "date": "2026-10-22",
+      "close": 245.0,
+      "pe": 16.15,
+      "pb": 1.8,
+      "yield_pct": 2.93
+    },
+    "1104": {
+      "date": "2026-10-22",
+      "close": 27.0,
+      "pe": 10.0,
+      "pb": 0.75,
+      "yield_pct": 6.85
+    },
+    "2308": {
+      "date": "2026-12-21",
+      "close": 1110.0,
+      "pe": 33.33,
+      "pb": 9.06,
+      "yield_pct": 1.05
+    },
+    "2330": {
+      "date": "2026-12-21",
+      "close": 2195.0,
+      "pe": 22.34,
+      "pb": 8.13,
+      "yield_pct": 1.0
+    },
+    "2382": {
+      "date": "2026-12-21",
+      "close": 285.5,
+      "pe": 11.65,
+      "pb": 3.4,
+      "yield_pct": 5.46
+    },
+    "2412": {
+      "date": "2026-12-21",
+      "close": 172.5,
+      "pe": 31.65,
+      "pb": 3.54,
+      "yield_pct": 3.01
+    },
+    "2454": {
+      "date": "2026-12-21",
+      "close": 3830.0,
+      "pe": 61.61,
+      "pb": 13.14,
+      "yield_pct": 1.4
+    },
+    "2603": {
+      "date": "2026-12-21",
+      "close": 262.0,
+      "pe": 7.14,
+      "pb": 0.93,
+      "yield_pct": 6.11
+    },
+    "2881": {
+      "date": "2026-12-21",
+      "close": 129.5,
+      "pe": 12.85,
+      "pb": 1.51,
+      "yield_pct": 3.28
+    }
+  },
+  "breadth": {
+    "date": "2026-12-21",
+    "twse": {
+      "advance": 868,
+      "decline": 157
+    },
+    "tpex": {
+      "advance": 591,
+      "decline": 223
+    }
+  },
+  "closing_20261221": {
+    "1104": {
+      "date": "2026-12-21",
+      "close": 25.95,
+      "pe": 10.26,
+      "pb": 0.73,
+      "yield_pct": 7.13
+    },
+    "2317": {
+      "date": "2026-12-21",
+      "close": 228.0,
+      "pe": 13.79,
+      "pb": 1.62,
+      "yield_pct": 3.14
+    }
+  }
+}

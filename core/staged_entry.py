@@ -1,262 +1,269 @@
-# -*- coding: utf-8 -*-
-"""
-core/staged_entry.py
-================================================================================
-進場規劃後處理 (Staged Entry Post-Processing)
-================================================================================
-為 DecisionCard 補上兩項引擎尚未原生輸出的進場規劃:
+"""Supplement legacy Taiwan research cards with costed, paper-only scenarios.
 
-1. 主升段順勢突破試探 (Breakout Scout)
-   高信心度 (>= 75) 且現價已站上買區上緣時, 依 Wyckoff 階段 / TTM 通道擠壓 /
-   委託簿毒性挑選突破追隨單, 與既有回踩買區組成金字塔加碼模型。
-2. SMC 價值失衡區 3 階梯動態限價掛單 (3-Tier Limit Ladder)
-   依買區寬度切出 20/50/30 三階限價探針, 附綜合成本與保本 pivot。
-
-歷史沿革: 上述邏輯原先以 sys.meta_path monkey-patch 形式塞在 core/__init__.py,
-連同 per-ticker 估值硬編碼 (2330/2426/3008/3406) 一起注入 UnifiedAssetEngine.analyze。
-本模組將進場規劃獨立成單一職責模組; 估值一律回歸 core/valuation.py 計算, 不在此覆寫。
-================================================================================
+The unified engine signs its own plan. It must not receive a second exposure
+budget from this post-processor. Older research cards may carry a pullback
+range and explicit exits. A breakout additionally requires contemporaneous
+technical, volatility and quote evidence already attached to the same card.
 """
+from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
+from core.signals import MarketType, SignalDirection
+from core.tick_mesh import ceil_to_tick, floor_to_tick, round_to_tick, tick_step, tw_tick_flags
+from core.trading_friction import TradingFrictionEngine as Costs
 
-def _card_atr(card: Any) -> Any:
-    """讀取決策卡持有的真實 ATR；沒有就回 None（不得以進場區寬度冒充波動度）。"""
+
+def _number(value: Any) -> bool:
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _positive(value: Any) -> bool:
+    return _number(value) and value > 0
+
+
+def _card_atr(card: Any) -> float | None:
     raw = getattr(card, "raw_data", None) or {}
     for key in ("atr", "atr_at_entry", "atr14"):
-        val = raw.get(key) if isinstance(raw, dict) else None
-        if val is None:
-            continue
-        try:
-            f = float(val)
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(f) and f > 0:
-            return f
+        if key in raw:
+            value = raw[key]
+            return float(value) if _positive(value) else None
     return None
 
 
-def apply_staged_entry(card: Any, engine: Any = None) -> Any:
-    """
-    就地補上 card.staged_entry / card.staged_ladder 後回傳同一張卡。
+def _break_even(code, short, entries, flags):
+    """First profitable legal tick under the stated per-tier exit scenario."""
+    direction = -1 if short else 1
+    total = sum(q for _, q in entries)
+    basis = math.fsum(q * (p + direction * Costs.leg_cost_per_share(
+        p, q, is_sell=short, code=code
+    )) for p, q in entries) / total
 
-    - 冪等: 已有 enabled 的 staged_entry 時, 3 階梯改掛 staged_ladder, 不覆寫。
-    - 靜默失敗: 任一子步驟資料不足或例外時保留原卡, 不中斷決策卡產出。
-    - 2026-09-29 (debug-deep8): engine 參數 — 突破試探的 OHLCV 優先取自引擎已抓的
-      行情(engine._tw_fetch_market_data), 沒有才退回 tw_technical.fetch_ohlcv 網路抓取。
-    """
+    def required(price):
+        exit_cost = math.fsum(q * Costs.leg_cost_per_share(
+            price, q, is_sell=not short, code=code
+        ) for _, q in entries) / total
+        return basis + direction * exit_cost
+
+    snap = floor_to_tick if short else ceil_to_tick
+    price = snap(basis, **flags)
+    seen = set()
+    # The fee depends on the exit itself. Account for each tick-band and
+    # commission-floor transition. Verify both this tick and its neighbour.
+    for _ in range(32):
+        if price <= 0 or price in seen:
+            return None
+        seen.add(price)
+        threshold = required(price)
+        if direction * (price - threshold) >= -1e-10:
+            prior = tick_step(price, -direction, **flags)
+            if prior <= 0 or direction * (prior - required(prior)) < -1e-10:
+                return price
+            price = prior
+        else:
+            price = snap(threshold, **flags)
+    return None
+
+
+def _build(code, short, levels, flags, atr, *, breakout=False):
+    """Each sample tier is costed as a separate entry and a separate exit."""
+    sign = -1 if short else 1
+    shares = Costs.DEFAULT_SAMPLE_SHARES
+    order = []
+    net_rewards, net_risks = [], []
+    scenario = {
+        "scenario_only": True, "is_breakout_scout": breakout, "is_3tier_ladder": not breakout,
+        "atr": atr, "atr_source": "card.raw_data" if atr is not None else "UNAVAILABLE",
+        "sample_shares": shares, "broker_discount": Costs.DEFAULT_DISCOUNT, "slippage_ticks_per_side": 0.5,
+        "exit_assumption": "SEPARATE_PER_TIER", "direction": "SHORT" if short else "LONG",
+    }
+    for i, (weight, entry, stop, target) in enumerate(levels, start=1):
+        if min(entry, stop, target) <= 0 or min(sign * (entry - stop), sign * (target - entry)) <= 0:
+            return None
+        quantity = shares * weight // 100
+        order.append((entry, quantity))
+        entry_cost = Costs.leg_cost_per_share(entry, quantity, is_sell=short, code=code)
+        risk = sign * (entry - stop) + entry_cost + Costs.leg_cost_per_share(
+            stop, quantity, is_sell=not short, code=code
+        )
+        reward = sign * (target - entry) - entry_cost - Costs.leg_cost_per_share(
+            target, quantity, is_sell=not short, code=code
+        )
+        net_rewards.append(quantity * reward)
+        net_risks.append(quantity * risk)
+        scenario[f"tier{i}"] = {
+            "label": f"第 {i} 段（{weight}%）", "weight_pct": weight, "sample_shares": quantity,
+            "target_price": entry, "stop_loss": stop, "take_profit": target,
+            "rr": round(reward / risk, 2), "mode": "突破試算" if breakout and i == 1 else "限價試算",
+        }
+    if sum(q for _, q in order) != shares:
+        return None
+    avg = math.fsum(p * q for p, q in order) / shares
+    combined = math.fsum(net_rewards) / math.fsum(net_risks)
+    pivot = _break_even(code, short, order, flags)
+    # The unified engine uses the same 1.8 floor for a higher breakout price.
+    floor = 1.8 if breakout else Costs.MIN_VIABLE_NET_RR
+    minimum = min(reward / risk for reward, risk in zip(net_rewards, net_risks, strict=True))
+    scenario["enabled"] = pivot is not None and minimum >= floor
+    if not scenario["enabled"]:
+        scenario["reason"] = ("無法核對損益兩平價" if pivot is None else
+                              f"分段稅費及滑價計入後，最低報酬風險比 {minimum:.2f} 低於 {floor:g}")
+    scenario["pyramiding"] = {
+        "combined_avg_cost": round(avg, 6), "break_even_pivot": pivot, "combined_rr": round(combined, 2),
+        "net_reward_twd": round(math.fsum(net_rewards), 2), "net_risk_twd": round(math.fsum(net_risks), 2),
+        "ev_r": None, "risk_of_ruin_pct": None,
+        "rule": f"假設共 {shares:,} 股、每段分別進出，單邊滑價半檔。未估計勝率、借券成本與成交機率。",
+    }
+    return scenario
+
+
+def _session(raw) -> str | None:
+    from core.forming_bar_fix import settled_session
+    from core.market_time import parse_as_of_date
+    from core.trading_calendar import has_calendar_coverage, is_trading_day
+
+    try:
+        day = parse_as_of_date(raw.get("data_date"))
+        if day <= settled_session() and has_calendar_coverage(day) and is_trading_day(day):
+            return day.isoformat()
+    except ValueError:
+        pass
+    return None
+
+
+def _breakout_evidence(card, code, raw):
+    """Read only the card's current symbol and date. No subsequent market fetch."""
+    day = _session(raw)
+    if day is None:
+        return False
+
+    def matching(source):
+        return isinstance(source, dict) and source.get("symbol") == code and source.get("as_of") == day
+
+    wyckoff = getattr(card, "wyckoff", None)
+    squeeze = getattr(card, "ttm_squeeze", None)
+    return ((matching(wyckoff) and wyckoff.get("current_phase") in ("PHASE_D_SOS", "PHASE_E_MARKUP"))
+            or (matching(squeeze) and squeeze.get("squeeze_status") == "FIRED_BULL"))
+
+
+def _flow_veto(code, raw):
+    from core.order_flow_toxicity_engine import OrderFlowToxicityEngine
+
+    inputs = raw.get("order_flow_inputs")
+    if not isinstance(inputs, dict) or inputs.get("symbol") != code:
+        return None
+    day = _session(raw)
+    if not day or inputs.get("as_of") != day:
+        return None
+    fields = ("bids_curr", "asks_curr", "bids_prev", "asks_prev", "historical_ofi_series")
+    assessment = OrderFlowToxicityEngine.evaluate_microstructure_toxicity(
+        code, **{key: inputs.get(key) for key in fields}
+    )
+    return assessment.is_flow_veto_triggered
+
+
+def apply_staged_entry(card: Any, engine: Any = None) -> Any:
+    """Attach a paper scenario to an eligible legacy card at most once."""
+    from core.decision_policy import entry_blocked, mask_execution
+
     if card is None:
+        return None
+    raw = getattr(card, "raw_data", {})
+    if not isinstance(raw, dict):
+        return card
+    if entry_blocked(card):
+        return mask_execution(card)
+    # Native cards already have an audited risk budget and their own tiers.
+    if getattr(card, "market", None) != MarketType.TW_STOCK:
+        return card
+    # A recycled card can now be on hold or have new exits. Never carry
+    # this helper's previous scenario forward into a fresh evaluation.
+    for field in ("staged_entry", "staged_ladder"):
+        saved = getattr(card, field, None)
+        if isinstance(saved, dict) and saved.get("scenario_only") is True:
+            setattr(card, field, None)
+    if raw.get("plan") is not None:
+        return card
+    prior = getattr(card, "staged_entry", None)
+    action = str(getattr(card, "action", "")).upper().strip()
+    direction = getattr(card, "direction", SignalDirection.NEUTRAL)
+    flow = getattr(card, "order_flow_toxicity", None) or raw.get("order_flow_toxicity")
+    if (not action or any(word in action for word in (
+        "觀望", "暫緩", "不進場", "避開", "退出", "減碼", "不追", "賣出", "平倉",
+        "HOLD", "AVOID", "BLOCKED", "EXIT", "WATCH", "NEUTRAL", "NO_TRADE",
+        "作廢", "EXPIRED", "BROKEN", "破位", "失效", "VOID", "不買", "勿買", "禁止",
+    )) or (isinstance(flow, dict) and flow.get("is_flow_veto_triggered") is True)):
+        return mask_execution(card)
+    if prior is not None and (not isinstance(prior, dict) or prior.get("enabled") is not True):
+        return card
+    if getattr(card, "staged_ladder", None) is not None:
+        return card
+    short = any(marker in action for marker in ("SHORT", "做空", "空頭"))
+    long = any(marker in action for marker in ("LONG", "BUY", "做多", "買進", "買入", "回踩進場", "多頭"))
+    if (long == short or direction not in (SignalDirection.NEUTRAL,
+            SignalDirection.SHORT if short else SignalDirection.LONG)):
         return card
 
-    direction_value = getattr(getattr(card, "direction", None), "value", getattr(card, "direction", ""))
-    action_text = str(getattr(card, "action", "")).upper()
-    is_short = str(direction_value).upper() == "SHORT" or any(
-        marker in action_text for marker in ("SHORT", "做空", "空頭", "避險做空")
-    )
+    name = str(getattr(card, "symbol", "") or "").strip().partition(" ")[0]
+    code = str(getattr(card, "code", None) or name)
+    if (not re.fullmatch(r"[0-9]{4,6}[A-Z]?", code) or (name and code != name)
+            or ("data_date" in raw and _session(raw) is None)):
+        return card
+    veto = _flow_veto(code, raw)
+    if veto is True:
+        return mask_execution(card)
+    zone = getattr(card, "entry_range", None)
+    if not isinstance(zone, (tuple, list)) or len(zone) != 2:
+        return card
+    price = getattr(card, "price", None)
+    stop, target = getattr(card, "stop_loss", None), getattr(card, "take_profit", None)
+    score = getattr(card, "confidence", None)
+    if not all(_positive(x) for x in (*zone, price, stop, target, score)) or score > 100:
+        return mask_execution(card)
+    low, high = zone
+    if not (low < high and (target < min(low, price) <= max(high, price) < stop if short
+                            else stop < min(low, price) <= max(high, price) < target)):
+        return mask_execution(card)
+    flags = tw_tick_flags(code)
+    low = ceil_to_tick(low, **flags)
+    high = floor_to_tick(high, **flags)
+    if high <= low:
+        return card
+    stop = (ceil_to_tick if short else floor_to_tick)(stop, **flags)
+    target = (ceil_to_tick if short else floor_to_tick)(target, **flags)
+    atr = _card_atr(card)
+    middle = round_to_tick((low + high) / 2, **flags)
+    if (prior is None and not short and veto is False and direction == SignalDirection.LONG and score >= 75
+            and price > high and atr is not None and _breakout_evidence(card, code, raw)):
+        first = ceil_to_tick(price, **flags)
+        scout_stop = floor_to_tick(max(stop, first - 1.2 * atr), **flags)
+        scout_target = floor_to_tick(min(target, first + 2.5 * atr), **flags)
+        split = _build(code, False, [(25, first, scout_stop, scout_target), (75, middle, stop, target)],
+                       flags, atr, breakout=True)
+        if split and split["enabled"]:
+            split["tier2"]["range"] = (low, high)
+            card.staged_entry = split
+            return card
 
-    # 2026-09-29 修復(debug-deep8): DecisionCard 沒有 code 欄位(只有 symbol="2449 京元電子")
-    #   → 舊碼 code="" — 網路補抓路徑會拿空代碼。從 symbol 切出代碼。
-    code = getattr(card, "code", None) or (str(getattr(card, "symbol", "")).split()[0] if getattr(card, "symbol", "") else "")
-
-    try:
-        staged = getattr(card, "staged_entry", None)
-        # 2026-09-29 修復(debug-deep8): 只在 staged_entry「不存在」時才做突破試探 —
-        #   引擎輸出 {"enabled": False, "rejected_tier1":...} 是風控否決, 不得被覆寫。
-        if staged is None and card.confidence >= 75.0 and not is_short:
-            price = card.price
-            entry_low, entry_high = card.entry_range if card.entry_range else (0.0, 0.0)
-            if price > entry_high:
-                from core.wyckoff_fsm import WyckoffFSM
-                from core.channel_squeeze import detect_ttm_squeeze
-                from core.order_flow_toxicity_engine import OrderFlowToxicityEngine
-                from core.tick_mesh import ceil_to_tick, floor_to_tick, round_to_tick, get_tick_size
-                import tw_technical as _ta
-
-                # 2026-09-29 修復(debug-deep8): 舊碼把 code 字串直接丟給需要 OHLCV 序列的
-                #   引擎(WyckoffFSM.analyze 需 6 參、detect_ttm_squeeze 需 h/l/c)→ 第一行
-                #   就 TypeError, 整段被 except: pass 吞掉 — 突破試探功能自上線以來
-                #   100% 靜默死亡。改為: 優先複用引擎已抓行情, 無則網路補抓。
-                dates = o = h = l = c = v = None
-                try:
-                    _md = engine._tw_fetch_market_data() if (engine is not None and hasattr(engine, "_tw_fetch_market_data")) else None
-                except Exception:
-                    _md = None
-                if isinstance(_md, dict) and _md.get("closes") and len(_md["closes"]) >= 60:
-                    dates = _md.get("dates") or []
-                    o = _md.get("opens") or []
-                    h = _md.get("highs") or []
-                    l = _md.get("lows") or []
-                    c = _md.get("closes") or []
-                    v = _md.get("volumes") or []
-                if not (c and len(c) >= 60):
-                    try:
-                        import scanner as sc
-                        pref_sfx = sc.board_of(code)
-                    except Exception:
-                        from core.board_registry import guess_board
-                        pref_sfx = guess_board(code)
-                    other_sfx = ".TW" if pref_sfx == ".TWO" else ".TWO"
-                    for _sfx in (pref_sfx, other_sfx):
-                        try:
-                            dates, o, h, l, c, v = _ta.fetch_ohlcv(code + _sfx)
-                            if c and len(c) >= 60:
-                                break
-                        except Exception:
-                            continue
-                if not (c and len(c) >= 60):
-                    return card   # 無足夠K線, 不做突破試探(誠實跳過)
-
-                wy_res = WyckoffFSM.analyze(dates, o, h, l, c, v)
-                wy_d = wy_res.to_dict() if hasattr(wy_res, "to_dict") else (wy_res if isinstance(wy_res, dict) else {})
-                wy_phase = wy_d.get("current_phase", "")
-
-                sq_res = detect_ttm_squeeze(h, l, c)
-                sq_d = sq_res if isinstance(sq_res, dict) else (sq_res.to_dict() if hasattr(sq_res, "to_dict") else {})
-                sq_stat = sq_d.get("squeeze_status", "")
-
-                tox_res = OrderFlowToxicityEngine.evaluate_microstructure_toxicity(code, closes=c, volumes=v)
-                tox_d = tox_res.to_dict() if hasattr(tox_res, "to_dict") else (tox_res if isinstance(tox_res, dict) else {})
-                is_tox_veto = tox_d.get("is_flow_veto_triggered", False)
-
-                if (wy_phase in ('PHASE_D_SOS', 'PHASE_E_MARKUP') or sq_stat in ('FIRED_BULL', 'SQUEEZE_ON')) and not is_tox_veto:
-                    t_unit = get_tick_size(price)
-                    bo_entry = round_to_tick(price)
-                    # 2026-09-29 修復(debug-deep8): ATR 下限 1.0(絕對值)對低價股是 20%+ 假波動,
-                    #   對 0.5 元級標的止損直接為負。改純比例(2% of price)。
-                    atr_val = price * 0.02
-                    bo_sl = floor_to_tick(max(bo_entry - 1.2 * atr_val, 0.01))
-                    bo_tp = round_to_tick(bo_entry + 2.5 * atr_val)
-                    bo_rr = round((bo_tp - bo_entry) / max(0.1, bo_entry - bo_sl), 2)
-
-                    entry_mid = (entry_low + entry_high) / 2.0
-                    p_avg_bo = round(0.25 * bo_entry + 0.75 * entry_mid, 2)
-                    p_be_bo = ceil_to_tick(p_avg_bo * 1.006)
-                    sl = card.stop_loss or (entry_low * 0.95)
-                    tp = getattr(card, "take_profit", None) or (bo_entry * 1.15)
-                    # AUDIT A-11: 缺 RR 時不得假設 2.0，保留 None 讓上層看到未取得。
-                    rr_lim = card.rr_ratio
-                    comb_rr_bo = round(((tp or bo_tp) - p_avg_bo) / max(0.1, p_avg_bo - sl), 2)
-                    ev_r_bo = round(0.58 * comb_rr_bo - 0.42 * 1.0 - 0.05, 2)
-
-                    card.staged_entry = {
-                        "enabled": True,
-                        "is_breakout_scout": True,
-                        "tier1": {
-                            "label": "【主升段順勢突破試探 (Breakout Scout)】",
-                            "weight_pct": 25,
-                            "target_price": bo_entry,
-                            "stop_loss": bo_sl,
-                            "take_profit": bo_tp,
-                            "rr": bo_rr,
-                            "mode": "掛突破追隨單 (突破關鍵阻力進場，嚴守緊湊 1.2 ATR 止損)"
-                        },
-                        "tier2": {
-                            "label": "第二階梯核心買區 (回踩加碼)",
-                            "weight_pct": 75,
-                            "range": (floor_to_tick(entry_low), round_to_tick(entry_high)),
-                            "stop_loss": floor_to_tick(sl),
-                            "take_profit": round_to_tick(tp) if tp else None,
-                            "rr": round(rr_lim, 2) if rr_lim else None,
-                            "mode": "若未突破或衝高回踩，於買區限價加碼承接"
-                        },
-                        "pyramiding": {
-                            "combined_avg_cost": p_avg_bo,
-                            "break_even_pivot": p_be_bo,
-                            "combined_rr": comb_rr_bo,
-                            "ev_r": ev_r_bo,
-                            "risk_of_ruin_pct": 0.01,
-                            "rule": f"順勢突破倉成交後，若拉回第二階梯加碼，全倉停損推升至法定保本點 ${p_be_bo:.2f} (期望值 +{ev_r_bo:.2f}R)。"
-                        }
-                    }
-    except Exception:
-        pass
-
-    # 3. SMC 價值失衡區 3 階梯動態限價掛單 (3-Tier Limit Ladder)
-    try:
-        staged = getattr(card, "staged_entry", None)
-        if card.entry_range and len(card.entry_range) >= 2:
-            entry_low, entry_high = float(card.entry_range[0]), float(card.entry_range[1])
-            if entry_high > entry_low > 0:
-                from core.tick_mesh import ceil_to_tick, floor_to_tick, round_to_tick
-                # AUDIT A-11: 舊碼以「進場區寬度 × 1.2」冒充 ATR，直接改變第一階梯
-                #   價格。改用卡片持有的真實 ATR；沒有 ATR 時不偏移，並在輸出標記
-                #   atr_source=UNAVAILABLE，供上層看見波動度其實未知。
-                atr_real = _card_atr(card)
-                atr_source = "card.raw_data" if atr_real is not None else "UNAVAILABLE"
-                p_tier1 = round_to_tick(entry_high - 0.05 * atr_real) if atr_real else round_to_tick(entry_high)
-                p_tier2 = round_to_tick((entry_low + entry_high) / 2.0)
-                p_tier3 = round_to_tick(entry_low + 0.15 * (entry_high - entry_low))
-                if is_short:
-                    p_tier1 = round_to_tick(entry_low + 0.85 * (entry_high - entry_low))
-                    p_tier2 = round_to_tick((entry_low + entry_high) / 2.0)
-                    p_tier3 = round_to_tick(entry_low + 0.15 * (entry_high - entry_low))
-                    sl_def = card.stop_loss or ceil_to_tick(entry_high * 1.04)
-                    tp_def = getattr(card, "take_profit", None) or floor_to_tick(entry_low * 0.85)
-                else:
-                    sl_def = card.stop_loss or floor_to_tick(entry_low * 0.96)
-                    tp_def = getattr(card, "take_profit", None) or round_to_tick(entry_high * 1.15)
-
-                avg_ladder_cost = round(0.20 * p_tier1 + 0.50 * p_tier2 + 0.30 * p_tier3, 2)
-                be_pivot = floor_to_tick(avg_ladder_cost * 0.994) if is_short else ceil_to_tick(avg_ladder_cost * 1.006)
-                rr_numerator = avg_ladder_cost - tp_def if is_short else tp_def - avg_ladder_cost
-                rr_denominator = sl_def - avg_ladder_cost if is_short else avg_ladder_cost - sl_def
-                rr_comb = round(rr_numerator / max(0.1, rr_denominator), 2)
-                ev_comb = round(0.55 * rr_comb - 0.45 * 1.0 - 0.05, 2)
-
-                ladder_obj = {
-                    "enabled": True,
-                    "is_3tier_ladder": True,
-                    "atr": atr_real,
-                    "atr_source": atr_source,
-                    "tier1": {
-                        "label": "第一階梯：輕倉探針 (20%)",
-                        "weight_pct": 20,
-                        "target_price": p_tier1,
-                        "stop_loss": sl_def,
-                        "take_profit": tp_def,
-                        "rr": round((p_tier1 - tp_def) / max(0.1, sl_def - p_tier1), 2) if is_short else round((tp_def - p_tier1) / max(0.1, p_tier1 - sl_def), 2),
-                        "mode": "回踩失衡區上沿限價試探"
-                    },
-                    "tier2": {
-                        "label": "第二階梯：主力核心 (50%)",
-                        "weight_pct": 50,
-                        "target_price": p_tier2,
-                        "stop_loss": sl_def,
-                        "take_profit": tp_def,
-                        "rr": round((p_tier2 - tp_def) / max(0.1, sl_def - p_tier2), 2) if is_short else round((tp_def - p_tier2) / max(0.1, p_tier2 - sl_def), 2),
-                        "mode": "失衡區中軸(50%均衡價)核心承接"
-                    },
-                    "tier3": {
-                        "label": "第三階梯：防守底倉 (30%)",
-                        "weight_pct": 30,
-                        "target_price": p_tier3,
-                        "stop_loss": sl_def,
-                        "take_profit": tp_def,
-                        "rr": round((p_tier3 - tp_def) / max(0.1, sl_def - p_tier3), 2) if is_short else round((tp_def - p_tier3) / max(0.1, p_tier3 - sl_def), 2),
-                        "mode": "失衡區下沿極限防守掛單"
-                    },
-                    "pyramiding": {
-                        "combined_avg_cost": avg_ladder_cost,
-                        "break_even_pivot": be_pivot,
-                        "combined_rr": rr_comb,
-                        "ev_r": ev_comb,
-                        "risk_of_ruin_pct": 0.01,
-                        "rule": f"階梯分批建倉，若拉回全數成交，綜合持倉成本約 ${avg_ladder_cost:.2f}，保本臨界點 ${be_pivot:.2f}。"
-                    }
-                }
-                if not staged:
-                    # 2026-09-29 修復(debug-deep8, 重要): 舊條件 `not staged or not
-                    #   staged.get("enabled")` 會把引擎的風控否決輸出 {"enabled": False,
-                    #   "rejected_tier1": {...}}(語意=嚴禁高位追價)整個覆寫成 enabled=True
-                    #   的三階梯「已批准」掛單計畫 — 風控否決被反轉成進場計畫。改為只在
-                    #   引擎「完全沒寫」staged_entry 時才補掛梯子; 有否決一律尊重。
-                    card.staged_entry = ladder_obj
-                elif staged.get("enabled"):
-                    card.staged_ladder = ladder_obj
-                # staged 存在且 enabled=False(含 rejected_tier1) → 不覆寫、不掛梯
-    except Exception:
-        pass
-
+    # A long ladder buys successively lower. A short ladder enters higher.
+    offset = 0.05 * atr if atr else 0
+    edge = low + offset if short else high - offset
+    outer = high - 0.15 * (high - low) if short else low + 0.15 * (high - low)
+    first, last = (round_to_tick(value, **flags) for value in (edge, outer))
+    if not (low <= first < middle < last <= high if short else low <= last < middle < first <= high):
+        return card
+    ladder = _build(code, short, [(20, first, stop, target), (50, middle, stop, target), (30, last, stop, target)],
+                    flags, atr)
+    if ladder:
+        if direction == SignalDirection.NEUTRAL:
+            ladder.update(enabled=False, reason="卡片沒有方向，僅保留成本試算")
+        if prior is None:
+            card.staged_entry = ladder
+        else:
+            card.staged_ladder = ladder
     return card

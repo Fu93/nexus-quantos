@@ -322,59 +322,48 @@ def run_twse(force=False):
     #   或 auto_sync 才會動；且 sync_log 容易把「有寫」誤當「新鮮」。
     #   鏈本身會逐 domain 回報 latest/expected/coverage/source/last_sync/error，
     #   任何來源失敗或缺憑證都會留在 data/daily_chain_report.json，不以舊值冒充成功。
-    chain_report = None
+    chain_failed = False
+    paper_ready = False
+    failure = 0
     try:
         from core.daily_data_chain import run_daily_chain, format_report
         chain_report = run_daily_chain(log_fn=lambda msg: log("twse", msg))
         log("twse", "資料鏈摘要: " + format_report(chain_report).replace("\n", " | "))
-    except Exception as e:
-        log("twse", f"[警告] 每日資料鏈異常: {e}")
+        chain_failed = bool(chain_report["summary"]["error"])
+    except Exception as exc:
+        chain_failed = True
+        log("twse", f"[警告] 每日資料鏈異常: {exc}")
+
+    # Settle yesterday's reservations and today's exits before sizing today's
+    # proposals. The scheduler must not assume a starting account balance.
+    try:
+        from taiwan_strategy.live.paper_ledger import settle
+        account = settle()
+        paper_ready = account["status"] == "current"
+        log("twse", f"紙上帳戶 {account['status']}，待成交 {account['pending']}，持倉 {account['open_positions']}")
+        if account["status"] == "needs_settlement":
+            failure = 1
+    except Exception as exc:
+        failure = 1
+        log("twse", f"紙上帳戶結算異常: {exc}")
 
     cmd = ["pipelines/dashboard.py", "--top", "3", "--push"]
+    if chain_failed or not paper_ready:
+        cmd.append("--no-paper")
     if force:
         cmd.append("--force")
-    rc = run_target("twse", cmd)
+    rc = run_target("twse", cmd, heartbeat=False)
+    if rc or chain_failed:
+        result = rc or 1
+        _write_heartbeat("twse", result)
+        return result
     try:
         from core.empirical_tracker import EmpiricalTracker
         settle_res = EmpiricalTracker().auto_settle_ledger(persist=True)
         log("twse", f"預測帳本自動結案: 新增結算 {settle_res['newly_settled']} 筆 (累計結算 {settle_res['total_settled']}/{settle_res['total_records']} 筆)")
     except Exception as e:
         log("twse", f"預測帳本自動結案異常: {e}")
-    # 台股紙上交易出場結算：補 T+1 進場價並模擬停利/停損/時間出場
-    try:
-        from taiwan_strategy.live.paper_trading import update_paper_trade_exits
-        n_ex = update_paper_trade_exits()
-        if n_ex:
-            log("twse", f"台股紙上交易出場結算: {n_ex} 筆更新")
-    except Exception as e:
-        log("twse", f"台股紙上交易出場結算異常: {e}")
-
-    # 2026-09-30 新增: 重建投資組合帳務帳本 (閉環關鍵)
-    #   為何需要: portfolio_accounting.reconstruct_portfolio_ledger() 是
-    #   portfolio_equity 表**唯一的寫入端**, 但從未被任何排程呼叫。
-    #   實測該表 0 筆 —— 導致:
-    #     1. 總權益 / 現金 / 曝險無從得知
-    #     2. calc_portfolio_var / calc_cvar / check_sector_concentration 等
-    #        需要部位市值的風控函式無法接線 (它們本體已完整實作)
-    #     3. trade_records 的 quantity/position_value/risk_budget 一直是 NULL
-    #
-    #   放在出場結算之後: 此時 trade_records 已有今日平倉, 帳本才正確。
-    #   純本地運算 (讀 trade_records + price_cache), 無網路請求。
-    try:
-        from taiwan_strategy.risk.portfolio_accounting import (
-            reconstruct_portfolio_ledger)
-        _led = reconstruct_portfolio_ledger(initial_capital=1_000_000)
-        if _led.get("status") == "success" and _led.get("total_records"):
-            log("twse", f"投資組合帳本重建: {_led['total_records']} 筆交易 / "
-                        f"{_led['days_processed']} 個交易日, 總權益 "
-                        f"{_led['final_equity']:,.0f}, 最大回撤 "
-                        f"{_led['max_drawdown']:.2f}%")
-        elif _led.get("status") == "success":
-            log("twse", "投資組合帳本重建: 無交易紀錄")
-        else:
-            log("twse", f"投資組合帳本重建異常: {_led.get('message', _led)}")
-    except Exception as e:
-        log("twse", f"投資組合帳本重建失敗: {e}")
+        failure = 1
 
     # 2026-10-14 新增: 全模組六維情報大腦與機構級再平衡拆單閉環作戰
     try:
@@ -386,21 +375,19 @@ def run_twse(force=False):
         log("twse", f"全維情報大腦閉環: 標的 {omni_res.get('total_candidates')} 檔, "
                     f"通過 {omni_res.get('approved_signals')} 檔, "
                     f"執行狀態 {omni_res.get('execution_status')}")
+        if (omni_res.get("execution_status") in {None, "DATA_UNAVAILABLE", "LEDGER_SAVE_FAILED"}
+                or omni_res.get("report_saved") is False):
+            log("twse", "再平衡未完成，請檢查資料覆蓋、模擬帳本與報告")
+            failure = 1
     except Exception as e:
         log("twse", f"全維情報大腦閉環異常: {e}")
 
-    # 只有「硬失敗」(來源失敗/缺資料/覆蓋不足) 才讓排程心跳轉紅；
-    # `stale` 已在 report 與 log 誠實列出，但官方月營收/EPS 落後 expected 時
-    # 不應讓 dashboard 的成功被掩蓋，也不應把整個排程誤判成 crash。
-    if chain_report and chain_report.get("summary", {}).get("error"):
-        log("twse", "[警告] 資料鏈有硬失敗 domain: "
-                    + ", ".join(chain_report["summary"].get("hard_error_domains", [])))
-        return rc or 1
-    return rc
+        failure = 1
+    _write_heartbeat("twse", failure)
+    return failure
 
 
-
-def run_target(name, cmd):
+def run_target(name, cmd, *, heartbeat=True):
     log(name, "cron_runner 啟動")
     full_cmd = [sys.executable] + cmd
     log(name, "命令: " + " ".join(full_cmd))
@@ -435,7 +422,8 @@ def run_target(name, cmd):
         log(name, "例外: " + traceback.format_exc())
         rc = 1
     finally:
-        _write_heartbeat(name, rc)   # 2026-09-29: 成功/失敗都記, doctor 據此判停擺
+        if heartbeat:
+            _write_heartbeat(name, rc)
     return rc
 
 

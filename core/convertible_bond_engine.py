@@ -1,251 +1,245 @@
-# -*- coding: utf-8 -*-
-"""
-core/convertible_bond_engine.py
-================================================================================
-台灣可轉換公司債 (Taiwan Convertible Bond, CB) 追蹤與評價套利引擎
-================================================================================
-量化原理與法人評價體系：
-1. 轉換價值 (Parity):
-   Parity = (100.0 / 轉換價格) * 標的現價
-2. 轉換溢價率 (Conversion Premium %):
-   Premium % = [(CB市價 - Parity) / Parity] * 100%
-   - 折價 (Premium % < 0%): 存在可轉債折價套利空間 (買進CB + 融券鎖定放空現股)。
-   - 溢價 (Premium % > 0%): 支付期權時間價值與下檔債底保護。
-3. 純債價值底價 (Bond Floor):
-   以賣回價格 (Put Price) 與賣回日 (Put Date) 為基準，依據發行公司信用評等之折現率折現。
-4. 可轉債類型歸屬：
-   - 股性型 (Equity-like / High Delta): 標的強勢大漲，Parity >> 100，CB 貼近股價波動。
-   - 債性型 (Bond-like / Floor Protected): 標的深跌，Parity << 100，CB 緊貼票面與債底。
-   - 平衡型 (Hybrid / Convexity): 攻守兼備，具備最佳非對稱凸性 (Convexity)。
-5. 輸出符合機構級終端規範，零 Emoji 裝飾。
-"""
+"""Local, dated convertible quotations. Parity is quoted per TWD 100 face."""
+from __future__ import annotations
 
-import os
-import sys
+from datetime import date
 import json
-from typing import Dict, Any, List, Optional
-from datetime import datetime, date
+import math
+from pathlib import Path
+import re
+import sqlite3
 
-if sys.platform == "win32":
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-        sys.stderr.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
+from core.cb_arbitrage_advanced import BORROW_RATE, FACE
+from core.db_helper import db_session
+from core.trading_constants import is_foreign_currency_etf
+from core.institutional_flows import reporting_day
+from core.paths import DATA_DIR
+from core.revenue_history import report_date
+from core.trading_calendar import is_trading_day
+from core.trading_constants import (
+    CONVERTIBLE_BOND_FEE_RATE as CB_FEE,
+    CONVERTIBLE_BOND_TAX_RATE, SWING_TAX_RATE, commission_rate,
+)
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA_DIR = os.path.join(BASE_DIR, "data")
-CB_FILE = os.path.join(DATA_DIR, "taiwan_convertible_bonds.json")
+CB_FILE = DATA_DIR / "taiwan_convertible_bonds.json"
+INST_DB_PATH = DATA_DIR / "institutional.db"
+CODE = re.compile(r"[0-9]{2}[0-9A-Z]{2,6}")
 
-# 台灣信用評等對應之基本無風險利率 + 信用利差 (基點 bps)
-CREDIT_SPREAD_MAP = {
-    "twAAA": 0.0170,  # 1.70%
-    "twAA+": 0.0185,
-    "twAA": 0.0195,
-    "twAA-": 0.0210,
-    "twA+": 0.0235,
-    "twA": 0.0255,
-    "twA-": 0.0280,
-    "twBBB+": 0.0330,
-    "twBBB": 0.0380,
-    "無擔保": 0.0300
-}
+
+def symbol(value):
+    code = re.sub(r"\.TWO?$", "", str(value).strip().upper())
+    if not CODE.fullmatch(code):
+        raise ValueError("Invalid stock symbol")
+    return code
+
+
+def _number(value):
+    if type(value) in (int, float) and 0.0001 <= value <= 1e7:
+        return float(value)
+    return None
+
+
+def _day(value):
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            pass
+    return None
+
+
+def _term(row, cutoff):
+    day = _day(row.get("quote_date"))
+    maturity = _day(row.get("maturity_date"))
+    return bool(
+        day and day.isoformat() <= cutoff and is_trading_day(day)
+        and maturity and 1 <= (maturity - day).days <= 365 * 50
+        and _number(row.get("conversion_price")) and _number(row.get("cb_market_price"))
+        and not is_foreign_currency_etf(row.get("underlying_code"))
+        and all(isinstance(row.get(k), str) and CODE.fullmatch(row[k]) for k in ("cb_code", "underlying_code"))
+    )
+
+
+def read_registry(path, cutoff):
+    """A file is one snapshot per issue. Ambiguous identities invalidate the file."""
+    excluded = 0
+    managed = None
+    if not path.exists() and path.name == "taiwan_convertible_bonds.json":
+        # An explicit user file takes precedence. Never fall through a malformed
+        # file to silently serve an older observation.
+        options = [p for p in (path.parent / "convertible_quotes").glob("*.json")
+                   if _day(p.stem) and p.stem <= cutoff]
+        if options:
+            managed = path = max(options, key=lambda p: p.stem)
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    if managed:
+        from core.convertible_quotes import SCHEMA
+        if (not isinstance(rows, dict) or rows.get("format") != SCHEMA or rows.get("quote_date") != path.stem
+                or not isinstance(rows.get("bonds"), list) or rows.get("paired_count") != len(rows["bonds"])
+                or type(rows.get("board_count")) is not int or rows["board_count"] < len(rows["bonds"])):
+            raise ValueError("Inconsistent managed convertible report")
+        excluded = rows["board_count"] - len(rows["bonds"])
+        for row in rows["bonds"]:
+            if (not isinstance(row, dict) or row.get("source") != SCHEMA or row.get("quote_date") != path.stem
+                    or row.get("registry_date") != rows.get("registry_date")
+                    or not _day(row.get("registry_date")) or row["registry_date"] < path.stem
+                    or not _number(row.get("reported_spot")) or not _day(row.get("effective_date"))
+                    or row["effective_date"] > path.stem or not _day(row.get("conversion_start"))
+                    or row.get("conversion_end") != row.get("maturity_date")
+                    or not _term(row, cutoff) or row["conversion_start"] > row["conversion_end"]):
+                raise ValueError("Inconsistent managed convertible terms")
+        rows = rows["bonds"]
+    if not isinstance(rows, list):
+        raise ValueError("Invalid convertible registry")
+    good = {}
+    for row in rows:
+        if not isinstance(row, dict) or not _term(row, cutoff):
+            continue
+        key = row["cb_code"]
+        if key in good:
+            raise ValueError("Duplicate bond quotation")
+        good[key] = row
+    return list(good.values()), excluded + len(rows) - len(good)
+
+
+def _label(row, key):
+    value = row.get(key)
+    return value.strip()[:100] if isinstance(value, str) else ""
+
+
+def _observed(day, close, cutoff):
+    when = _day(day)
+    if when and day <= cutoff and is_trading_day(when) and _number(close):
+        return {"date": day, "close": float(close)}
+    return None
 
 
 class ConvertibleBondEngine:
-    """台灣可轉換公司債 (CB) 機構級量化追蹤與套利評價引擎"""
-
-    def __init__(self, data_file: Optional[str] = None):
-        self.data_file = data_file or CB_FILE
-        self._cb_registry: List[Dict[str, Any]] = []
-        self._load_registry()
-
-    def _load_registry(self):
-        if os.path.exists(self.data_file):
-            try:
-                with open(self.data_file, "r", encoding="utf-8") as f:
-                    self._cb_registry = json.load(f)
-            except Exception:
-                self._cb_registry = []
-        else:
-            self._cb_registry = []
-
-    def get_all_bonds(self) -> List[Dict[str, Any]]:
-        return self._cb_registry
-
-    def _get_underlying_spot_price(self, underlying_code: str) -> float:
-        """動態讀取標的現貨即時或最新收盤價"""
-        clean_code = str(underlying_code).replace(".TWO", "").replace(".TW", "").strip()
+    def __init__(self, data_file=None, inst_db_path=None):
+        self.path = Path(data_file or CB_FILE)
+        self.database = Path(inst_db_path or INST_DB_PATH)
+        self.cutoff = report_date(self.database.parent, reporting_day())
+        self.reason = None
+        self.rejected = 0
+        self._cb_registry = []
         try:
-            from core.data_provider import DataProvider
-            kline = DataProvider.get_kline(clean_code, days=5)
-            if kline and len(kline.closes) > 0:
-                return float(kline.closes[-1])
-        except Exception:
-            pass
-        return 0.0
+            self._cb_registry, self.rejected = read_registry(self.path, self.cutoff)
+            if not self._cb_registry:
+                self.reason = "NEED_DATED_QUOTES"
+        except FileNotFoundError:
+            self.reason = "NO_REGISTRY"
+        except (OSError, TypeError, ValueError, RecursionError):
+            self.reason = "INVALID_REPORT"
 
-    def _resolve_cb_market_price(self, cb_code: str, parity: float, bond_floor: float, recorded_price: float) -> Optional[float]:
-        """
-        若已有記錄的真實 CB 市價則優先使用；若無記錄或為零，則返回 None（絕不以 max(Parity, Bond Floor) 假造市價導致折溢價率人為歸零）。
-        """
-        if recorded_price and recorded_price > 0:
-            return round(recorded_price, 2)
+    def get_all_bonds(self):
+        return [dict(row) for row in self._cb_registry]
+
+    def latest_spot(self, code):
+        """Only the manual calculator can use the latest dated underlying close."""
+        code = symbol(code)
+        if is_foreign_currency_etf(code):
+            return None
+        if self.database.is_file():
+            try:
+                with db_session(self.database, readonly=True) as db:
+                    rows = db.execute(
+                        "SELECT date,close FROM daily_quotes WHERE code=? AND date<=? ORDER BY date DESC LIMIT 2",
+                        (code, self.cutoff),
+                    ).fetchall()
+                if rows:
+                    if len(rows) == 2 and rows[0][0] == rows[1][0]:
+                        return None
+                    return _observed(*rows[0], self.cutoff)
+            except (OSError, sqlite3.Error):
+                return None
+        if self.database == DATA_DIR / "institutional.db":
+            from core.data_provider import DataProvider
+            bars = DataProvider.get_cached_close_series(code, days=512)
+            if bars:
+                for day, close in reversed(list(zip(*bars, strict=True))):
+                    if day <= self.cutoff:
+                        return _observed(day, close, self.cutoff)
         return None
 
-    def evaluate_bond(self, cb_item: Dict[str, Any], spot_price: Optional[float] = None) -> Dict[str, Any]:
-        """
-        對單一可轉換公司債進行機構級評價、轉換價值、溢價率與套利指標計算
-        """
-        cb_code = str(cb_item.get("cb_code", "")).strip()
-        cb_name = str(cb_item.get("cb_name", "")).strip()
-        underlying_code = str(cb_item.get("underlying_code", "")).strip()
-        underlying_name = str(cb_item.get("underlying_name", "")).strip()
-        conv_price = float(cb_item.get("conversion_price") or 0.0)
-        raw_cb_px = cb_item.get("cb_market_price")
-        cb_mkt_price = float(raw_cb_px) if (raw_cb_px is not None and float(raw_cb_px) > 0) else 0.0
-        put_price = float(cb_item.get("put_price", 100.0))
-        next_put_date_str = str(cb_item.get("next_put_date", ""))
-        maturity_date_str = str(cb_item.get("maturity_date", ""))
-        credit_rating = str(cb_item.get("credit_rating", "twA"))
-        is_secured = bool(cb_item.get("is_secured", False))
-        issue_size_m = float(cb_item.get("total_issue_size_m", 0.0))
-
-        # 1. 取得現貨價格
-        if spot_price is None or spot_price <= 0:
-            spot_price = self._get_underlying_spot_price(underlying_code)
-            if spot_price <= 0:
-                spot_price = 0.0
-
-        # 2. 轉換價值 (Parity)
-        parity = round((100.0 / conv_price) * spot_price, 2) if conv_price > 0 else 0.0
-
-        # 3. 到期與賣回天數
-        today = date.today()
-        days_to_put = 365
-        days_to_maturity = 1000
-        if next_put_date_str:
-            try:
-                p_date = datetime.strptime(next_put_date_str, "%Y-%m-%d").date()
-                days_to_put = max(1, (p_date - today).days)
-            except Exception:
-                pass
-        if maturity_date_str:
-            try:
-                m_date = datetime.strptime(maturity_date_str, "%Y-%m-%d").date()
-                days_to_maturity = max(1, (m_date - today).days)
-            except Exception:
-                pass
-
-        # 4. 純債價值底價 (Bond Floor) 折現
-        discount_rate = CREDIT_SPREAD_MAP.get(credit_rating, 0.0250)
-        years_to_put = days_to_put / 365.25
-        bond_floor = round(put_price / ((1.0 + discount_rate) ** years_to_put), 2)
-
-        # 5. 市場報價校準與溢價率 (Premium %)
-        resolved_cb_px = self._resolve_cb_market_price(cb_code, parity, bond_floor, cb_mkt_price)
-        if resolved_cb_px is not None and parity > 0:
-            cb_mkt_price = resolved_cb_px
-            premium_pct = round(((cb_mkt_price - parity) / parity) * 100.0, 2)
-            premium_diff = round(cb_mkt_price - parity, 2)
-        else:
-            cb_mkt_price = resolved_cb_px
-            premium_pct = None
-            premium_diff = None
-
-        # 6. 每張可換現股數 (Conversion Ratio)
-        shares_per_bond = round(100_000.0 / conv_price, 0) if conv_price > 0 else 0
-
-        # 7. 屬性判定與套利機會評等
-        if premium_pct is None or cb_mkt_price is None:
-            category = "NO_MARKET_PRICE"
-            category_label = "無即時市價"
-            arbitrage_flag = False
-            net_arb_pct = 0.0
-        elif premium_pct <= -0.50:
-            category = "DISCOUNT_ARBITRAGE"
-            category_label = "折價套利機會"
-            arbitrage_flag = True
-            # 法人扣除摩擦成本 (借券+手續費+稅約 0.40%) 之淨套利利潤
-            net_arb_pct = round(abs(premium_pct) - 0.40, 2)
-        elif parity >= 130.0 and premium_pct <= 6.0:
-            category = "HIGH_DELTA_EQUITY"
-            category_label = "強勢股性追漲"
-            arbitrage_flag = False
-            net_arb_pct = 0.0
-        elif parity <= 90.0 and cb_mkt_price <= 108.0:
-            category = "BOND_FLOOR_DEFENSE"
-            category_label = "債底防禦保本"
-            arbitrage_flag = False
-            net_arb_pct = 0.0
-        else:
-            category = "HYBRID_CONVEXITY"
-            category_label = "非對稱凸性平衡"
-            arbitrage_flag = False
-            net_arb_pct = 0.0
-
-        # 8. 賣回年化收益率 (Put YTM %)
-        if cb_mkt_price and cb_mkt_price > 0 and years_to_put > 0:
-            put_ytm = round((((put_price / cb_mkt_price) ** (1.0 / years_to_put)) - 1.0) * 100.0, 2)
-        else:
-            put_ytm = 0.0
-
+    def evaluate_bond(self, cb_item, spot_price=None):
+        """Direct inputs support arithmetic only. Registry joins are performed in _pairs."""
+        spot = _number(spot_price)
+        k = _number(cb_item.get("conversion_price"))
+        price = _number(cb_item.get("cb_market_price"))
+        day, maturity = _day(cb_item.get("quote_date")), _day(cb_item.get("maturity_date"))
+        put_day, put_price = _day(cb_item.get("next_put_date")), _number(cb_item.get("put_price"))
+        term = (maturity - day).days if day and maturity and maturity > day else None
+        to_put = (put_day - day).days if term and put_day and day < put_day <= maturity else None
+        parity = 100 * spot / k if spot and k else None
+        premium = 100 * (price / parity - 1) if price and parity else None
+        # Indicative round-trip allowance in percentage points of conversion value.
+        # No borrow inventory, settlement timing or actual fills can be inferred.
+        cost = None
+        if premium is not None:
+            cost = 100 * (SWING_TAX_RATE + 2 * commission_rate() + BORROW_RATE * 5 / 365
+                          + (2 * CB_FEE + CONVERTIBLE_BOND_TAX_RATE) * price / parity)
+        category, label = ("NO_MARKET_PRICE", "未取得可轉債報價")
+        if price and premium is None:
+            category, label = "MISSING_PARITY", "缺少同日股價或轉換價"
+        elif premium is not None:
+            category, label = ("DISCOUNT", "折價") if premium < 0 else (
+                ("PREMIUM", "溢價") if premium > 0 else ("AT_PARITY", "平價"))
+        put_yield = None
+        if to_put and price and put_price:
+            growth = math.log(put_price / price) * 365 / to_put
+            if growth < 12:
+                put_yield = round(math.expm1(growth) * 100, 4)
         return {
-            "cb_code": cb_code,
-            "cb_name": cb_name,
-            "underlying_code": underlying_code,
-            "underlying_name": underlying_name,
-            "conversion_price": conv_price,
-            "cb_market_price": cb_mkt_price,
-            "spot_price": round(spot_price, 2),
-            "parity": parity,
-            "premium_pct": premium_pct,
-            "premium_diff": premium_diff,
-            "bond_floor": bond_floor,
-            "shares_per_bond": int(shares_per_bond),
-            "next_put_date": next_put_date_str,
-            "days_to_put": days_to_put,
-            "maturity_date": maturity_date_str,
-            "days_to_maturity": days_to_maturity,
-            "credit_rating": credit_rating,
-            "is_secured": is_secured,
-            "category": category,
-            "category_label": category_label,
-            "arbitrage_flag": arbitrage_flag,
-            "net_arbitrage_yield_pct": net_arb_pct,
-            "put_ytm_pct": put_ytm,
-            "total_issue_size_m": issue_size_m
+            "cb_code": _label(cb_item, "cb_code"), "cb_name": _label(cb_item, "cb_name"),
+            "underlying_code": _label(cb_item, "underlying_code"),
+            "underlying_name": _label(cb_item, "underlying_name"),
+            "quote_date": day.isoformat() if day else None,
+            "conversion_price": k, "cb_market_price": price, "spot_price": spot,
+            "parity": round(parity, 6) if parity else None,
+            "premium_pct": round(premium, 6) if premium is not None else None,
+            "premium_diff": round(price - parity, 6) if premium is not None else None,
+            "bond_floor": None, "shares_per_bond": FACE / k if k else None,
+            "put_price": put_price, "next_put_date": put_day.isoformat() if to_put else None,
+            "days_to_put": to_put, "maturity_date": maturity.isoformat() if term else None,
+            "days_to_maturity": term, "credit_rating": _label(cb_item, "credit_rating") or None,
+            "is_secured": cb_item.get("is_secured") if type(cb_item.get("is_secured")) is bool else None,
+            "category": category, "category_label": label, "arbitrage_flag": False,
+            "arbitrage_friction_pct": round(cost, 6) if cost is not None else None,
+            "net_arbitrage_yield_pct": round(-premium - cost, 6) if cost is not None else None,
+            "put_ytm_pct": put_yield, "total_issue_size_m": _number(cb_item.get("total_issue_size_m")),
         }
 
-    def get_cbs_for_underlying(self, code: str) -> List[Dict[str, Any]]:
-        """取得特定標的現股之所有關聯可轉換公司債評價"""
-        clean_code = str(code).replace(".TWO", "").replace(".TW", "").strip()
-        matched = [b for b in self._cb_registry if str(b.get("underlying_code")).strip() == clean_code]
-        spot = self._get_underlying_spot_price(clean_code)
-        return [self.evaluate_bond(b, spot) for b in matched]
+    def _pairs(self, rows):
+        from core.whales_screener import same_day_closes
 
-    def get_market_cb_dashboard(self) -> Dict[str, Any]:
-        """產生全市場可轉換公司債全景監控看板與套利雷達"""
-        evaluated = []
-        for b in self._cb_registry:
-            u_code = str(b.get("underlying_code")).strip()
-            spot = self._get_underlying_spot_price(u_code)
-            evaluated.append(self.evaluate_bond(b, spot))
+        pairs = {(r["underlying_code"], r["quote_date"]) for r in rows}
+        closes = same_day_closes(pairs, self.database)
+        matched = []
+        for row in rows:
+            spot = _number(closes.get((row["underlying_code"], row["quote_date"])))
+            if spot and row.get("reported_spot", spot) == spot:
+                item = self.evaluate_bond(row, spot)
+                from core.convertible_quotes import SCHEMA
+                if row.get("source") == SCHEMA:
+                    for field in ("source", "registry_date", "effective_date", "conversion_start", "conversion_end",
+                                  "put_start", "put_end", "call_start", "call_end", "delist_date"):
+                        item[field] = _label(row, field) or None
+                    item["call_price"] = _number(row.get("call_price"))
+                    item["coupon_pct"] = row.get("coupon_pct") if type(row.get("coupon_pct")) in (int, float) else None
+                matched.append(item)
+        return sorted(matched, key=lambda r: (-_day(r["quote_date"]).toordinal(), r["cb_code"]))
 
-        # 排序：優先呈現有折價套利空間者，次之依流動性與凸性排序
-        evaluated.sort(key=lambda x: (not x["arbitrage_flag"], x["premium_pct"]))
+    def get_cbs_for_underlying(self, code):
+        ticker = symbol(code)
+        return self._pairs([r for r in self._cb_registry if r["underlying_code"] == ticker])
 
-        arb_opportunities = [x for x in evaluated if x["arbitrage_flag"]]
-        equity_like = [x for x in evaluated if x["category"] == "HIGH_DELTA_EQUITY"]
-        floor_defense = [x for x in evaluated if x["category"] == "BOND_FLOOR_DEFENSE"]
-
+    def get_market_cb_dashboard(self):
+        pairs = self._pairs(self._cb_registry)
         return {
-            "status": "success",
-            "as_of_date": datetime.now().strftime("%Y-%m-%d"),
-            "total_tracked_cbs": len(evaluated),
-            "arbitrage_count": len(arb_opportunities),
-            "equity_like_count": len(equity_like),
-            "floor_defense_count": len(floor_defense),
-            "bonds": evaluated,
-            "arbitrage_opportunities": arb_opportunities
+            "status": "success" if pairs else "DATA_UNAVAILABLE",
+            "reason": None if pairs else self.reason or "NO_MATCHING_CLOSE",
+            "as_of_date": pairs[0]["quote_date"] if pairs else None, "cutoff": self.cutoff,
+            "total_tracked_cbs": len(pairs), "rejected": self.rejected + len(self._cb_registry) - len(pairs),
+            "discount_count": sum(p["category"] == "DISCOUNT" for p in pairs) if pairs else None,
+            "arbitrage_count": None, "equity_like_count": None, "floor_defense_count": None,
+            "bonds": pairs, "arbitrage_opportunities": [],
         }

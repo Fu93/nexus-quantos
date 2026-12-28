@@ -8,6 +8,7 @@ These tests pin the 2026-10-18 contract:
 - The daily refresh report reads the same status instead of printing
   "資料庫完整" after only covering universe_100.
 """
+from datetime import date
 import json
 import sys
 from types import SimpleNamespace
@@ -15,6 +16,11 @@ from types import SimpleNamespace
 import pytest
 
 from core import fundamental_coverage as fc
+
+
+@pytest.fixture(autouse=True)
+def fixed_filing_calendar(monkeypatch):
+    monkeypatch.setattr("core.market_time.market_today", lambda: date(2026, 11, 13))
 
 
 def _write_json(path, payload):
@@ -47,9 +53,9 @@ def test_full_scope_uses_name_map_not_universe_100(tmp_path, monkeypatch):
 
 
 def test_partial_coverage_has_missing_counts_and_reason(tmp_path):
-    roe = _write_json(tmp_path / "roe.json", {"2330": [["2026-06", 25.0]],
-                                               "2454": [["2026-06", 20.0]]})
-    fs = _write_json(tmp_path / "fs.json", {"2330": [["2026-06", 8]]})
+    roe = _write_json(tmp_path / "roe.json", {"2330": [["2026-08", 25.0]],
+                                               "2454": [["2026-08", 20.0]]})
+    fs = _write_json(tmp_path / "fs.json", {"2330": [["2026-08", 8]]})
 
     st = fc.compute_status(["2330", "2454", "2317"], roe_path=roe, fs_path=fs,
                            sources=_sources(), run_scope="full",
@@ -72,8 +78,8 @@ def test_partial_coverage_has_missing_counts_and_reason(tmp_path):
 
 
 def test_complete_requires_every_tracked_code_to_have_both_series(tmp_path):
-    roe = _write_json(tmp_path / "roe.json", {"2330": [["2026-06", 25.0]]})
-    fs = _write_json(tmp_path / "fs.json", {"2330": [["2026-06", 8]]})
+    roe = _write_json(tmp_path / "roe.json", {"2330": [["2026-08", 25.0]]})
+    fs = _write_json(tmp_path / "fs.json", {"2330": [["2026-08", 8]]})
 
     st = fc.compute_status(["2330"], roe_path=roe, fs_path=fs,
                            sources=_sources(finmind=True), run_scope="full")
@@ -103,8 +109,8 @@ def test_no_fundamentals_is_unavailable_not_complete(tmp_path):
 
 
 def test_empty_universe_is_unavailable(tmp_path):
-    roe = _write_json(tmp_path / "roe.json", {"2330": [["2026-06", 25.0]]})
-    fs = _write_json(tmp_path / "fs.json", {"2330": [["2026-06", 8]]})
+    roe = _write_json(tmp_path / "roe.json", {"2330": [["2026-08", 25.0]]})
+    fs = _write_json(tmp_path / "fs.json", {"2330": [["2026-08", 8]]})
     st = fc.compute_status([], roe_path=roe, fs_path=fs,
                            sources=_sources(), run_scope="full")
     assert st["status"] == "unavailable"
@@ -139,6 +145,9 @@ def test_yfinance_payload_is_field_to_date_not_date_to_field(monkeypatch):
         },
         "cf": {"Operating Cash Flow": {"2025-12-31": 120.0, "2026-03-31": 150.0}},
     }
+    # Exercise the mocked online importer. The suite itself runs offline.
+    monkeypatch.delenv("QUANTOS_OFFLINE", raising=False)
+    monkeypatch.delenv("QUANTOS_FROZEN_DEMO", raising=False)
     monkeypatch.setattr(drf, "_YF_MODULE", True)
     monkeypatch.setattr(drf.subprocess, "run", lambda *a, **k: SimpleNamespace(
         returncode=0, stdout=json.dumps(payload), stderr=""))
@@ -148,8 +157,15 @@ def test_yfinance_payload_is_field_to_date_not_date_to_field(monkeypatch):
     assert fin["inc"]["Net Income"]["2026-03-31"] == 120.0
     roe, fs = drf._compute(fin)
     assert roe and roe[-1][0] == "2026-05"
-    assert fs and fs[-1][0] == "2026-05"
-    assert 0 <= fs[-1][1] <= 9
+    assert roe == [("2026-05", 50.526)]
+    # The legacy seven-item sum lacked borrowing and liquidity data.
+    assert fs == []
+    dates = ("2025-12-31", "2026-03-31")
+    fin["inc"]["Net Income Including Noncontrolling Interests"] = dict(zip(dates, [110, 130]))
+    for field, values in (("Current Assets", [400, 500]), ("Current Liabilities", [100, 100]),
+                          ("Long Term Borrowings", [100, 90]), ("Common Stock", [50, 50])):
+        fin["bal"][field] = dict(zip(dates, values))
+    assert drf._compute(fin) == (roe, [("2026-05", 9)])
 
 
 def test_daily_refresh_without_sources_passes_full_scope(monkeypatch, capsys):
@@ -204,3 +220,40 @@ def test_refresh_report_never_claims_complete_on_partial(monkeypatch, capsys):
     assert "資料庫完整" not in out
     assert "0缺檔" not in out
     assert "所有股票可估值" not in out
+
+
+def test_filing_cutoff_changes_coverage_even_with_unchanged_files(tmp_path):
+    roe = _write_json(tmp_path / "roe.json", {
+        "2330": [["2026-08", 3]], "2454": [["2026-11", 12]], "2603": [["2027-03", 34]],
+        "2317": [["2026-11", 0]], "1101": [["2026-11", 6], ["2026-11", 8]],
+    })
+    fs = _write_json(tmp_path / "fs.json", {
+        "2330": [["2026-08", 4]], "2454": [["2026-11", 10]], "2603": [["2027-03", 5]],
+        "2317": [["2026-11", 0]], "1101": [["2026-11", 3]],
+    })
+    path = tmp_path / "status.json"
+    args = dict(universe_codes=["2330", "2454", "2603", "2317", "1101"],
+                roe_path=roe, fs_path=fs, path=path, sources=_sources())
+    before = fc.get_status(**args, as_of="2026-11-13")
+    after = fc.get_status(**args, as_of="2026-11-14")
+    assert before["required_filing_month"] == "2026-08" and "2330" not in before["missing_codes"]
+    assert after["required_filing_month"] == "2026-11"
+    assert after["missing_codes"] == ["2330", "2454", "2603", "1101"]
+    assert after["coverage_pct"] == 20 and after["both_covered"] == 1
+    assert after["roe_covered"] == after["fscore_covered"] == 2
+    assert "2026-11" in fc.format_status(after)
+    assert json.loads(path.read_text()) == after
+
+
+@pytest.mark.parametrize("value", [False, None, -1, 10, 4.5, "3", float("inf")])
+def test_bad_scores_do_not_count_toward_filing_coverage(value):
+    assert fc.coverage_flags({"2317": [["2026-11", 0]]}, {"2317": [["2026-11", value]]},
+                             "2317", "2026-11") == (True, False)
+
+
+@pytest.mark.parametrize("flag", ["QUANTOS_OFFLINE", "QUANTOS_FROZEN_DEMO"])
+def test_coverage_does_not_open_credentials_while_offline(flag, monkeypatch, tmp_path):
+    monkeypatch.setenv(flag, "1")
+    monkeypatch.setattr(fc, "_read_env_token", lambda: pytest.fail("credential lookup"))
+    status = fc.compute_status(["2317"], roe_path=tmp_path / "missing", fs_path=tmp_path / "missing2")
+    assert status["status"] == "unavailable" and "OFFLINE" in status["reason"]

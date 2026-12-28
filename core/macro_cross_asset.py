@@ -1,306 +1,225 @@
-# -*- coding: utf-8 -*-
-"""
-core/macro_cross_asset.py
-================================================================================
-台版彭博終端：跨市場全球宏觀傳導與盤前跳空預警引擎 (Global Macro Spillover Engine)
-================================================================================
-本模組為 Nexus QuantOS 注入彭博終端級的全球宏觀洞察：
-1. 全球資產雷達 (Global Cross-Asset Radar):
-   - 費城半導體 (SOXX / ^SOX) 隔夜動能
-   - 那斯達克 (QQQ) 科技股風險偏好
-   - 美元指數 (DXY) 與 美元兌台幣 (USDTWD=X) 匯率資金流
-   - 恐慌指數 (^VIX) 與 美債10年期殖利率 (^TNX)
-2. 台積電 ADR 折溢價率 (TSM ADR Arbitrage Premium):
-   - 公式: (TSM_USD * USDTWD / 5) vs 2330_TWD
-   - 精確衡量外資隔夜定價態度與台股權王溢價空間
-3. 台股早盤開盤跳空預估 (TWSE Pre-market Gap Forecast):
-   - 結合台積電權重貢獻與半導體隔夜傳導，預估加權指數開盤點位與波動區間
-4. 宏觀風險偏好乘數 (Global Risk-On / Risk-Off Multiplier):
-   - 供部位管理與防禦閘門動態調整總資金曝險
-================================================================================
-"""
+"""Dated US closes, matched TSM parity and a walk-forward TAIEX opening-gap audit."""
+from __future__ import annotations
 
-import os
-import sys
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass
+from datetime import date, datetime
+import hashlib
 import json
-import time
-import urllib.request
-from dataclasses import dataclass, field
-from typing import Dict, Any, List, Optional, Tuple
-from datetime import datetime, timezone, timedelta
+from pathlib import Path
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA_DIR = os.path.join(BASE_DIR, "data")
-CACHE_FILE = os.path.join(DATA_DIR, "macro_cross_asset.json")
+from core import macro_data_fetcher as feed, taiex_gap
+from core.atomic_storage import exclusive_lock
+from core.data_router import _offline
+from core.forming_bar_fix import settled_session
+from core.market_time import market_now
+from core.paths import DATA_DIR, FROZEN_DEMO
 
-UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-
-
-@dataclass
-class MacroAssetQuote:
-    symbol: str
-    name: str
-    latest_close: float
-    prev_close: float
-    change_pct: float
-    updated_at: str
+CACHE_FILE = DATA_DIR / "macro_cross_asset.json"
+TTL = 1800
+SYMBOLS = {
+    "TSM": "台積電 ADR", "SOXX": "半導體 ETF", "QQQ": "那斯達克 100 ETF",
+    "SPY": "標普 500 ETF", "TWD=X": "美元兌台幣", "^VIX": "VIX 波動率",
+    "^TNX": "美債十年殖利率 (%)", "DX-Y.NYB": "美元指數",
+}
 
 
-@dataclass
+@dataclass(frozen=True)
 class MacroRadarResult:
     timestamp: str
-    risk_regime: str                     # "RISK_ON", "NEUTRAL", "RISK_OFF"
-    risk_multiplier: float               # 0.5 ~ 1.25 (部位調節乘數)
-    tsm_adr_price: float                 # 美元 (e.g. 175.5)
-    tw_2330_price: float                 # 台幣 (e.g. 985.0)
-    usdtwd_rate: float                   # 匯率 (e.g. 32.15)
-    adr_equivalent_twd: float            # ADR換算台幣價
-    adr_premium_pct: float               # 溢價率 % (正為溢價，負為折價)
-    twse_gap_point_est: float            # 預估加權指數開盤跳空點數 (e.g. +145.0)
-    twse_gap_range: Tuple[float, float]  # 預估點位區間 (low, high)
-    quotes: Dict[str, Dict[str, Any]]
-    commentary: List[str]
+    source: str
+    status: str
+    missing: list[str]
+    risk_regime: str
+    risk_multiplier: float | None
+    risk_date: str | None
+    tsm_adr_price: float | None
+    tw_2330_price: float | None
+    tw_date: str | None
+    usdtwd_rate: float | None
+    adr_equivalent_twd: float | None
+    adr_premium_pct: float | None
+    adr_date: str | None
+    adr_basis: str
+    twse_gap_point_est: float | None
+    twse_gap_range: tuple[float, float] | None
+    gap_audit: dict
+    quotes: dict
+    commentary: list[str]
 
-    def to_dict(self) -> Dict[str, Any]:
-        return {
-            "timestamp": self.timestamp,
-            "risk_regime": self.risk_regime,
-            "risk_multiplier": self.risk_multiplier,
-            "tsm_adr_price": round(self.tsm_adr_price, 2),
-            "tw_2330_price": round(self.tw_2330_price, 2),
-            "usdtwd_rate": round(self.usdtwd_rate, 4),
-            "adr_equivalent_twd": round(self.adr_equivalent_twd, 2),
-            "adr_premium_pct": round(self.adr_premium_pct, 2),
-            "twse_gap_point_est": round(self.twse_gap_point_est, 1),
-            "twse_gap_range": [round(self.twse_gap_range[0], 1), round(self.twse_gap_range[1], 1)],
-            "quotes": self.quotes,
-            "commentary": self.commentary
+    def to_dict(self):
+        data = asdict(self)
+        if self.twse_gap_range is not None:
+            data["twse_gap_range"] = list(self.twse_gap_range)
+        return data
+
+
+def _stamp(now):
+    return now.timestamp() if now.tzinfo else now.replace(tzinfo=taiex_gap.TAIPEI).timestamp()
+
+
+def _history(symbol, raw, stamp):
+    # Conservative close buffers by venue. Do not assume that a daily
+    # timestamp (often the opening time) certifies a completed bar.
+    hour = 23 if symbol == "TWD=X" else 18
+    return feed._daily(raw, symbol, stamp, close_hour=hour)
+
+
+def _digest(payload):
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def _cached(path, now):
+    """Only reuse the original observations. Never trust cached analytics or substituted spot inputs."""
+    try:
+        payload = feed._read(path)
+        if payload.get("version") != 2 or payload.pop("digest", None) != _digest(payload):
+            return {}, None
+        stamp, source = payload["fetched_at"], payload["observations"]
+        if (not feed._positive(stamp) or stamp > now or not isinstance(source, dict)
+                or set(source) != set(SYMBOLS)):
+            return {}, None
+        prices = {key: _history(key, source[key], stamp) for key in SYMBOLS}
+        if not all(len(series) >= 2 for series in prices.values()):
+            return {}, None
+        return prices, stamp
+    except (ValueError, TypeError, KeyError, OverflowError):
+        return {}, None
+
+
+def _persist(path, observations, prices, stamp):
+    try:
+        payload = {"version": 2, "fetched_at": stamp, "observations": observations}
+        payload["digest"] = _digest(payload)
+        with exclusive_lock(path.with_suffix(".lock")):
+            current, saved = _cached(path, _stamp(market_now()))
+            if current and (saved > stamp or any(max(prices[k]) < max(current[k]) for k in SYMBOLS)):
+                return False
+            return feed._publish(path, payload)
+    except (ValueError, TypeError, OSError):
+        return False
+
+
+def _quotes(prices):
+    result = {}
+    for symbol, series in prices.items():
+        if len(series) < 2:
+            continue
+        ordered = list(series)
+        day, prior = ordered[-1], ordered[-2]
+        close, base = series[day], series[prior]
+        result[symbol] = {
+            "name": SYMBOLS[symbol], "close": close, "prev": base, "date": day,
+            "prev_date": prior, "change_pct": (close / base - 1) * 100,
         }
+    return result
+
+
+def _regime(quotes, last):
+    """Retrospective heuristic. Require a single return window and never increase exposure."""
+    required = ("SOXX", "QQQ", "^VIX")
+    if not all(symbol in quotes for symbol in required):
+        return "DATA_UNAVAILABLE", None, None
+    dates = {(quotes[k]["prev_date"], quotes[k]["date"]) for k in required}
+    if len(dates) != 1:
+        return "DATA_UNAVAILABLE", None, None
+    prior, day = dates.pop()
+    if (date.fromisoformat(day) - date.fromisoformat(prior)).days > 5:
+        return "DATA_UNAVAILABLE", None, None
+    vix = quotes["^VIX"]["close"]
+    score = 50 + 6 * quotes["SOXX"]["change_pct"] + 4 * quotes["QQQ"]["change_pct"]
+    score += -30 if vix > 28 else -15 if vix > 22 else 10 if vix < 15 else 0
+    label = "RISK_OFF" if score <= 40 else "RISK_ON" if score >= 60 else "NEUTRAL"
+    return label, (0.7 if label == "RISK_OFF" else 1.) if day == last else None, day
 
 
 class MacroCrossAssetEngine:
-    """全球跨市場宏觀傳導與盤前預測引擎"""
+    """A partial refresh can be shown, but may never replace the last complete cache."""
 
-    TRACKED_SYMBOLS = {
-        "TSM": "台積電 ADR",
-        "SOXX": "費城半導體 ETF",
-        "QQQ": "那斯達克 100 ETF",
-        "SPY": "標普 500 ETF",
-        "USDTWD=X": "美元/台幣匯率",
-        "^VIX": "CBOE 恐慌指數",
-        "^TNX": "美債 10年期殖利率",
-        "DX-Y.NYB": "美元指數 DXY"
-    }
+    TRACKED_SYMBOLS = SYMBOLS
 
     def __init__(self, timeout: float = 6.0):
+        if not feed._positive(timeout) or timeout > 60:
+            raise ValueError("INVALID_TIMEOUT")
         self.timeout = timeout
 
-    def _fetch_quote(self, symbol: str) -> Optional[MacroAssetQuote]:
-        """抓取單一美股/宏觀資產最新兩日收盤"""
-        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1d&range=5d"
-        try:
-            req = urllib.request.Request(url, headers=UA)
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
-                d = json.load(r)
-            res = d["chart"]["result"][0]
-            ts = res.get("timestamp", [])
-            q = res["indicators"]["quote"][0]
-            closes = [x for x in q.get("close", []) if x is not None]
-            if len(closes) < 2:
-                return None
-            c_latest = float(closes[-1])
-            c_prev = float(closes[-2])
-            chg = ((c_latest - c_prev) / c_prev) * 100.0 if c_prev > 0 else 0.0
-            dt_str = datetime.fromtimestamp(ts[-1], timezone.utc).strftime("%Y-%m-%d")
-            return MacroAssetQuote(
-                symbol=symbol,
-                name=self.TRACKED_SYMBOLS.get(symbol, symbol),
-                latest_close=round(c_latest, 4),
-                prev_close=round(c_prev, 4),
-                change_pct=round(chg, 2),
-                updated_at=dt_str
-            )
-        except Exception:
-            return None
+    def _fetch(self, key):
+        return feed.MacroDataFetcher._fetch_yahoo_chart_data(key, range_str="2y", timeout=self.timeout)
 
-    def analyze(self, tw_2330_price: Optional[float] = None, force_refresh: bool = False) -> MacroRadarResult:
-        """
-        執行全球宏觀跨資產綜合診斷
-        """
-        # 優先檢查既有新鮮快取 (30 分鐘內有效)，避免每次重複打 8 個外部 HTTP 請求
-        if not force_refresh and os.path.exists(CACHE_FILE):
-            try:
-                mtime = os.path.getmtime(CACHE_FILE)
-                if (time.time() - mtime) < 1800:
-                    with open(CACHE_FILE, "r", encoding="utf-8") as f:
-                        cdata = json.load(f)
-                    if cdata and cdata.get("quotes") and len(cdata["quotes"]) >= 4:
-                        return MacroRadarResult(
-                            timestamp=cdata.get("timestamp", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
-                            risk_regime=cdata.get("risk_regime", "NEUTRAL"),
-                            risk_multiplier=cdata.get("risk_multiplier", 1.0),
-                            tsm_adr_price=cdata.get("tsm_adr_price", 0.0),
-                            tw_2330_price=tw_2330_price or cdata.get("tw_2330_price", 0.0),
-                            usdtwd_rate=cdata.get("usdtwd_rate", 0.0),
-                            adr_equivalent_twd=cdata.get("adr_equivalent_twd", 0.0),
-                            adr_premium_pct=cdata.get("adr_premium_pct", 0.0),
-                            twse_gap_point_est=cdata.get("twse_gap_point_est", 0.0),
-                            twse_gap_range=tuple(cdata.get("twse_gap_range", [-35.0, 35.0])),
-                            quotes=cdata.get("quotes", {}),
-                            commentary=cdata.get("commentary", [])
-                        )
-            except Exception:
-                pass
+    def _prices(self, refresh, local_only):
+        path = Path(CACHE_FILE)
+        stamp = _stamp(market_now())
+        if FROZEN_DEMO:
+            return {}, None, "OFFLINE"
+        cached, at = _cached(path, stamp)
+        if local_only or _offline():
+            if refresh:
+                return {}, None, "OFFLINE"
+            return (cached, at, "OFFLINE_CACHE") if cached else ({}, None, "OFFLINE")
+        if cached and not refresh and stamp - at < TTL:
+            return cached, at, "CACHE"
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            raw = dict(zip(SYMBOLS, workers.map(self._fetch, SYMBOLS)))
+        stamp = _stamp(market_now())
+        values = {key: _history(key, raw[key], stamp) for key in SYMBOLS}
+        fresh = {key: series for key, series in values.items()
+                 if len(series) >= 2 and (not cached or max(series) >= max(cached[key]))}
+        if not fresh and cached and not refresh:
+            return cached, at, "CACHE_AFTER_ERROR"
+        if len(fresh) == len(SYMBOLS):
+            if _persist(path, raw, fresh, stamp):
+                return fresh, stamp, "YAHOO_FINANCE"
+            return fresh, stamp, "UNSAVED"
+        return fresh, stamp, "PARTIAL_REFRESH"
 
-        quotes_dict: Dict[str, Dict[str, Any]] = {}
-        for sym, name in self.TRACKED_SYMBOLS.items():
-            q = self._fetch_quote(sym)
-            if q:
-                quotes_dict[sym] = {
-                    "name": q.name,
-                    "close": q.latest_close,
-                    "prev": q.prev_close,
-                    "change_pct": q.change_pct,
-                    "date": q.updated_at
-                }
+    def analyze(self, tw_2330_price=None, force_refresh=False, *, local_only=False) -> MacroRadarResult:
+        from core.data_provider import DataProvider
 
-        # 網路離線或外部服務受阻時之安全兜底
-        if not quotes_dict and os.path.exists(CACHE_FILE):
-            try:
-                with open(CACHE_FILE, "r", encoding="utf-8") as f:
-                    cdata = json.load(f)
-                if cdata and cdata.get("quotes"):
-                    return MacroRadarResult(
-                        timestamp=cdata.get("timestamp", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
-                        risk_regime=cdata.get("risk_regime", "NEUTRAL"),
-                        risk_multiplier=cdata.get("risk_multiplier", 1.0),
-                        tsm_adr_price=cdata.get("tsm_adr_price", 0.0),
-                        tw_2330_price=tw_2330_price or cdata.get("tw_2330_price", 0.0),
-                        usdtwd_rate=cdata.get("usdtwd_rate", 0.0),
-                        adr_equivalent_twd=cdata.get("adr_equivalent_twd", 0.0),
-                        adr_premium_pct=cdata.get("adr_premium_pct", 0.0),
-                        twse_gap_point_est=cdata.get("twse_gap_point_est", 0.0),
-                        twse_gap_range=tuple(cdata.get("twse_gap_range", [-35.0, 35.0])),
-                        quotes=cdata.get("quotes", {}),
-                        commentary=cdata.get("commentary", [])
-                    )
-            except Exception:
-                pass
+        scenario = tw_2330_price is not None
+        if scenario and not feed._positive(tw_2330_price):
+            raise ValueError("INVALID_TSMC_PRICE")
+        prices, stamp, source = self._prices(force_refresh, local_only)
+        now = market_now()
+        quotes = _quotes(prices)
+        last = settled_session(now).isoformat()
+        missing = [k for k in SYMBOLS if k not in quotes]
+        tsm, fx = quotes.get("TSM", {}), quotes.get("TWD=X", {})
+        adr_day = tsm.get("date") if tsm.get("date") == fx.get("date") else None
+        tw, tw_day = tw_2330_price, None
+        if not scenario:
+            series = DataProvider.get_cached_close_series("2330", days=250)
+            if series:
+                tw_day = adr_day if adr_day in series[0] else series[0][-1]
+                tw = series[1][series[0].index(tw_day)]
+                if not feed._positive(tw) or tw_day > last:
+                    tw, tw_day = None, None
+        equivalent = tsm["close"] * fx["close"] / 5 if adr_day else None
+        premium = None
+        if equivalent is not None and tw is not None and (scenario or tw_day == adr_day):
+            premium = (equivalent / tw - 1) * 100
+        basis = ("SCENARIO" if scenario else "DAILY_CLOSES") if premium is not None else "DATA_UNAVAILABLE"
 
-        # 1. 取得台積電台股現價 (若未提供則從本地快取或 DataProvider 取得)
-        if tw_2330_price is None or tw_2330_price <= 0:
-            try:
-                from core.data_provider import DataProvider
-                k = DataProvider.get_kline("2330", days=5)
-                tw_2330_price = float(k.latest_close) if k and k.latest_close else 0.0
-            except Exception:
-                tw_2330_price = 0.0
-
-        # 2. 計算台積電 ADR 溢價率 (1 TSM ADR = 5 股 2330)
-        tsm_q = quotes_dict.get("TSM")
-        fx_q = quotes_dict.get("USDTWD=X")
-        tsm_price = float(tsm_q["close"]) if tsm_q and tsm_q.get("close") else 0.0
-        fx_rate = float(fx_q["close"]) if fx_q and fx_q.get("close") else 0.0
-
-        if tsm_price > 0 and fx_rate > 0 and tw_2330_price and tw_2330_price > 0:
-            adr_equiv_twd = round((tsm_price * fx_rate) / 5.0, 2)
-            adr_premium_pct = round(((adr_equiv_twd - tw_2330_price) / tw_2330_price) * 100.0, 2)
-        else:
-            adr_equiv_twd = 0.0
-            adr_premium_pct = 0.0
-
-        # 3. 評估全市場風險偏好 (Risk Regime)
-        sox_chg = quotes_dict.get("SOXX", {}).get("change_pct", 0.0)
-        qqq_chg = quotes_dict.get("QQQ", {}).get("change_pct", 0.0)
-        vix_lvl = quotes_dict.get("^VIX", {}).get("close", 0.0)
-
-        # 評分體系: 半導體權重高
-        macro_score = 50.0 + (sox_chg * 6.0) + (qqq_chg * 4.0)
-        if vix_lvl > 0:
-            if vix_lvl < 15.0:
-                macro_score += 10.0
-            elif vix_lvl > 22.0:
-                macro_score -= 15.0
-            elif vix_lvl > 28.0:
-                macro_score -= 30.0
-
-        if macro_score >= 60.0:
-            risk_regime = "RISK_ON"
-            risk_multiplier = 1.15
-        elif macro_score <= 40.0:
-            risk_regime = "RISK_OFF"
-            risk_multiplier = 0.70
-        else:
-            risk_regime = "NEUTRAL"
-            risk_multiplier = 1.00
-
-        # 4. 預估台股加權指數早盤開盤跳空點數
-        # 台積電權重約佔加權指數 36% (每漲跌 1 元約影響大盤 8.2 點)
-        # 台積電隔夜傳導預估漲跌點數
-        tsm_chg_pct = tsm_q.get("change_pct", 0.0) if tsm_q else 0.0
-        exp_2330_delta_twd = tw_2330_price * (tsm_chg_pct / 100.0) * 0.75  # 考量折溢價吸收折減
-        twse_point_from_tsmc = exp_2330_delta_twd * 8.2
-
-        # 非台積電大盤成分股傳導 (由 QQQ / SPY 驅動)
-        other_market_driver = (qqq_chg * 0.5 + sox_chg * 0.5) * 45.0
-        twse_gap_est = twse_point_from_tsmc + other_market_driver
-
-        bound1 = twse_gap_est * 0.75 - 35.0
-        bound2 = twse_gap_est * 1.25 + 35.0
-        gap_low = min(bound1, bound2)
-        gap_high = max(bound1, bound2)
-
-        # 5. 生成專業機構操盤手解碼
-        commentary = []
-        if adr_premium_pct > 15.0:
-            commentary.append(f"[極強溢價] 台積電 ADR 溢價率達 +{adr_premium_pct:.1f}% (折合台幣 ${adr_equiv_twd:.1f})，外資隔夜定價極度強勢，具備顯著套利推升動能。")
-        elif adr_premium_pct < 0.0:
-            commentary.append(f"[警示折價] 台積電 ADR 出現折價 ({adr_premium_pct:.1f}%)，國際資金對半導體定價偏保守，早盤防開高受阻。")
-        else:
-            commentary.append(f"[常態溢價] 台積電 ADR 處於健康溢價區間 (+{adr_premium_pct:.1f}%)，折合台幣約 ${adr_equiv_twd:.1f} 元。")
-
-        if sox_chg >= 1.5:
-            commentary.append(f"[半導體多動能] 費半隔夜大漲 +{sox_chg:.2f}%，主流電子半導體族群盤前具備強烈群聚吸金效應。")
-        elif sox_chg <= -1.5:
-            commentary.append(f"[半導體承壓] 費半重挫 {sox_chg:.2f}%，科技電子鏈早盤預期面臨承壓回踩，嚴禁早盤盲目追高。")
-
-        if vix_lvl > 22.0:
-            commentary.append(f"[波動率警戒] 美股恐慌指數 VIX 升至 {vix_lvl:.1f} (高於 20 警戒線)，全球宏觀避險情緒升溫，部位建議調降至 {risk_multiplier:.2f}x。")
-        else:
-            commentary.append(f"[波動平穩] 恐慌指數 VIX 保持在 {vix_lvl:.1f} 低波動安康區，宏觀流動性平穩。")
-
-        result = MacroRadarResult(
-            timestamp=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            risk_regime=risk_regime,
-            risk_multiplier=risk_multiplier,
-            tsm_adr_price=tsm_price,
-            tw_2330_price=tw_2330_price,
-            usdtwd_rate=fx_rate,
-            adr_equivalent_twd=adr_equiv_twd,
-            adr_premium_pct=adr_premium_pct,
-            twse_gap_point_est=twse_gap_est,
-            twse_gap_range=(gap_low, gap_high),
-            quotes=quotes_dict,
-            commentary=commentary
+        regime, multiplier, day = _regime(quotes, last)
+        audit = taiex_gap.review(prices, now)
+        if source == "CACHE_AFTER_ERROR":
+            multiplier = None
+            audit.update(status="REFRESH_FAILED", estimate_points=None, range_points=None)
+        status = "DATA_UNAVAILABLE" if not quotes else "PARTIAL" if missing else "OK"
+        remarks = ["各市場依當地收盤日期對齊，收盤時間不同。風險標籤只描述歷史行情。"]
+        if premium is None:
+            remarks.append("缺少同日的台積電、TSM 或匯率，無法比較溢價。")
+        if source == "CACHE_AFTER_ERROR":
+            remarks.append("更新失敗，僅顯示上一次完整匯入的觀測值。")
+        return MacroRadarResult(
+            timestamp=datetime.fromtimestamp(stamp, taiex_gap.TAIPEI).isoformat(timespec="seconds") if stamp else "",
+            source=source, status=status, missing=missing, risk_regime=regime, risk_multiplier=multiplier,
+            risk_date=day, tsm_adr_price=tsm.get("close"), tw_2330_price=tw, tw_date=tw_day,
+            usdtwd_rate=fx.get("close"), adr_equivalent_twd=equivalent, adr_premium_pct=premium,
+            adr_date=adr_day, adr_basis=basis, twse_gap_point_est=audit["estimate_points"],
+            twse_gap_range=tuple(audit["range_points"]) if audit["range_points"] else None,
+            gap_audit=audit, quotes=quotes, commentary=remarks,
         )
 
-        # 持久化快取
-        try:
-            os.makedirs(DATA_DIR, exist_ok=True)
-            with open(CACHE_FILE, "w", encoding="utf-8") as f:
-                json.dump(result.to_dict(), f, ensure_ascii=False, indent=2)
-        except Exception:
-            pass
-        return result
 
-
-# 全域單例與快捷入口
-_MACRO_ENGINE: Optional[MacroCrossAssetEngine] = None
-
-def get_macro_cross_asset_summary(force_refresh: bool = False) -> Dict[str, Any]:
-    """快捷入口：取得全球跨市場宏觀雷達摘要資料字典"""
-    global _MACRO_ENGINE
-    if _MACRO_ENGINE is None:
-        _MACRO_ENGINE = MacroCrossAssetEngine()
-    res = _MACRO_ENGINE.analyze(force_refresh=force_refresh)
-    return res.to_dict()
+def get_macro_cross_asset_summary(force_refresh: bool = False):
+    return MacroCrossAssetEngine().analyze(force_refresh=force_refresh).to_dict()

@@ -1,322 +1,267 @@
-"""
-core/cross_asset_orchestrator.py
-Cross-Asset Unified Portfolio Allocation & Risk Arbitration Engine
-================================================================================
-Deeply unifies:
-1. Taiwan Equities Alpha Funnel (core/funnel_screener.py & taiwan_strategy)
-2. Crypto Futures SMC Signals (crypto_futures.py & modules/crypto-quantum-trading)
-3. Black-Litterman Bayesian Portfolio Optimizer (core/portfolio_optimizer.py)
-4. Dynamic CVaR & Regime Sizing (core/regime_sizing_engine.py)
-5. Sentinel AI Signal Verification (modules/sentinel-ai-detector)
-"""
+"""Dated TWD risk allocation. No quote poller, placeholder market caps or implicit hedges."""
+from __future__ import annotations
 
-import os
-import json
-import hashlib
-import time
-import threading
-import sqlite3
+import csv
+from datetime import date
 import math
-from typing import Dict, Any, List, Optional
-from datetime import datetime
+import re
+from statistics import covariance, stdev, variance
 
-from core.portfolio_optimizer import BlackLittermanOptimizer, PortfolioOptimizationResult
-from core.db_helper import get_db_connection
+from core import paths
+from core.card_publication import CardSnapshot, restore_scan_card
+from core.decision_policy import last_closed_session, scan_rejection
+from core.hrp_optimizer import HierarchicalRiskParityOptimizer
+from core.replay_attribution import tail_risk
+from core.risk_inputs import INDEX, panel
+from core.trading_calendar import has_calendar_coverage, is_trading_day
+from core.trading_constants import TRADING_DAYS_PER_YEAR
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA_DIR = os.path.join(BASE_DIR, "data")
-REPORTS_DIR = os.path.join(BASE_DIR, "reports")
+DEMO_BASKET = "2330,2603,2881,2412"
+HOLD_SESSIONS = 20
+MAX_ASSETS = 24
+
+
+def _require(valid, reason):
+    if not valid:
+        raise ValueError(reason)
+
+
+def _number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _unavailable(reason):
+    return {
+        "status": "DATA_UNAVAILABLE", "available": False, "reason": reason,
+        "optimizer_ok": False, "weights_source": None, "allocations": [], "summary": None,
+        "risk_metrics": None, "evaluation": None, "total_market_value_twd": None,
+    }
+
+
+def _basket(symbols):
+    _require(isinstance(symbols, str) and len(symbols) <= 600, "INVALID_BASKET")
+    assets = []
+    tickers = set()
+    for field in symbols.split(","):
+        token = field.strip().upper()
+        if re.fullmatch(r"(?:TW:)?[0-9]{4,6}[A-Z]?", token):
+            code = token.removeprefix("TW:")
+            key, kind, side = "TW:" + code, "TW_EQUITY", "LONG"
+        else:
+            match = re.fullmatch(r"CRYPTO:([A-Z0-9]{2,16}USDT):(LONG|SHORT)", token)
+            _require(match, "INVALID_BASKET")
+            code, side = match.groups()
+            key, kind = token, "CRYPTO_PERP"
+        _require(code not in tickers, "DUPLICATE_ASSET")
+        tickers.add(code)
+        assets.append({"asset_id": key, "code": code, "name": code, "asset_class": kind,
+                       "side": side, "score": None, "close_price": None})
+    _require(2 <= len(assets) <= MAX_ASSETS, "NEED_2_TO_24_ASSETS")
+    _require(any(x["asset_class"] == "TW_EQUITY" for x in assets), "TW_ASSET_REQUIRED")
+    return assets
+
+
+def _scan(session):
+    """Never promote a stale, denied, corrupted or superseded card into a weight."""
+    directory = paths.RUNTIME_ROOT / "reports"
+    try:
+        snapshot = CardSnapshot.read(directory)
+        rows = snapshot.cards
+    except FileNotFoundError as exc:
+        raise ValueError("NO_SCAN") from exc
+    accepted = {}
+    for row in rows:
+        if row.get("track_type") != "ACTIVE" or row.get("degraded") is not False:
+            continue
+        if row.get("data_date") != session:
+            continue
+        code = row["code"]
+        card = restore_scan_card(row, session)
+        _require(not scan_rejection(card, session, code=code), "INVALID_SCAN_PLAN")
+        limit = card.raw_data["plan"]["max_allocation_pct"]
+        _require(_number(limit) and 0 < limit <= 100, "INVALID_SCAN_LIMIT")
+        _require(code not in accepted, "DUPLICATE_ASSET")
+        accepted[code] = row, limit
+    _require(len(accepted) >= 2, "NOT_ENOUGH_ACTIVE_CARDS")
+    assets = _basket(",".join(accepted))
+    for asset in assets:
+        row, limit = accepted[asset["code"]]
+        asset.update(name=row["name"] or asset["code"], score=row["alpha_score"],
+                     scan_close=row["close"], scan_limit_pct=limit)
+    return assets, snapshot
+
+
+def _perpetual(asset, dates):
+    """Explicit fully collateralized sleeve values. A directional signal is not a NAV."""
+    code, side = asset["code"], asset["side"]
+    path = paths.PRICE_CACHE_DIR / f"{code}_{side}_TWD.csv"
+    _require(path.is_file() and not path.is_symlink(), "MISSING_TWD_SLEEVE")
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream, strict=True)
+        _require(reader.fieldnames == ["close_time", "symbol", "side", "nav_twd"], "INVALID_TWD_SLEEVE")
+        closes = {}
+        prior = ""
+        for row in reader:
+            _require(None not in row and row["symbol"] == code and row["side"] == side,
+                     "WRONG_TWD_SLEEVE")
+            stamp = row["close_time"]
+            _require(isinstance(stamp, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T13:30:00\+08:00", stamp),
+                     "UNSYNCHRONIZED_SLEEVE")
+            key = stamp[:10]
+            day = date.fromisoformat(key)
+            _require(key > prior and has_calendar_coverage(day) and is_trading_day(day), "INVALID_SLEEVE_DATE")
+            _require(key <= dates[-1], "FUTURE_SLEEVE_MARK")
+            prior = key
+            value = float(row["nav_twd"])
+            _require(math.isfinite(value) and value > 0, "INVALID_SLEEVE_MARK")
+            closes[key] = value
+    _require(all(day in closes for day in dates), "INCOMPLETE_TWD_SLEEVE")
+    asset["sleeve_nav_twd"] = closes[dates[-1]]
+    return [closes[b] / closes[a] - 1 for a, b in zip(dates, dates[1:])]
+
+
+def _fit(assets, matrix, cap_pct):
+    _require(len(matrix) == len(assets) and len({len(series) for series in matrix}) == 1,
+             "UNALIGNED_HISTORY")
+    _require(all(all(_number(v) and v > -1 for v in series) and variance(series) > 1e-12
+                 for series in matrix), "DEGENERATE_HISTORY")
+    ids = [a["asset_id"] for a in assets]
+    caps = [min(a.get("scan_limit_pct", cap_pct), cap_pct) / 100 for a in assets]
+    # The optimizer sees only selected training intervals, never holdout marks or scan scores.
+    model = HierarchicalRiskParityOptimizer.from_returns(ids, matrix)
+    solution = model.optimize(max_single_weight=cap_pct / 100, asset_bounds=[(0., c) for c in caps])
+    w, cash = solution.weights, solution.cash_weight
+    _require(solution.symbols == ids and len(w) == len(ids)
+             and _number(cash) and 0 <= cash <= 1
+             and all(_number(x) and 0 <= x <= c + 1e-10 for x, c in zip(w, caps))
+             and math.isclose(math.fsum(w), min(1., math.fsum(caps)), abs_tol=1e-9)
+             and math.isclose(math.fsum(w) + cash, 1., abs_tol=1e-9), "INVALID_OPTIMIZER_WEIGHTS")
+    return w, cash, solution.solver_name
+
+
+def _evaluation(assets, history, index, dates, window, cap_pct):
+    """Fit once, wait for the next close, then hold both baskets with identical starting cash."""
+    w, cash, solver = _fit(assets, [x[:window] for x in history], cap_pct)
+    equal = (1 - cash) / len(w)
+    anchor = window + 1
+    growth = [1.] * len(assets)
+    market = 1.
+    curve = []
+    for i in range(anchor, len(dates)):
+        if i > anchor:
+            growth = [g * (1 + x[i-1]) for g, x in zip(growth, history, strict=True)]
+            market *= 1 + index[i-1]
+        hrp = cash + math.fsum(x * g for x, g in zip(w, growth, strict=True))
+        control = cash + equal * math.fsum(growth)
+        _require(all(_number(x) and x > 0 for x in (hrp, control, market)), "INVALID_HOLDOUT")
+        curve.append({"date": dates[i], "hrp_pct": 100 * (hrp - 1) if i > anchor else 0.,
+                      "equal_pct": 100 * (control - 1) if i > anchor else 0.,
+                      "taiex_pct": 100 * (market - 1)})
+    return {
+        "fit_from": dates[0], "fit_through": dates[window], "start_date": dates[anchor],
+        "end_date": dates[-1], "sessions": len(curve) - 1, "method": "HOLD_FROM_NEXT_CLOSE",
+        "solver": solver, "cash_pct": cash * 100, "equal_weight_pct": equal * 100,
+        "weights_pct": {a["asset_id"]: x * 100 for a, x in zip(assets, w, strict=True)},
+        "curve": curve, "active_pp": curve[-1]["hrp_pct"] - curve[-1]["equal_pct"],
+    }
+
+
+def _risk(assets, matrix, weights, cash):
+    # Recompute risk using observed sample returns rather than covariance regularization
+    # used inside the optimizer. This is an in-sample, constant-weight loss distribution.
+    portfolio = [math.fsum(w * v for w, v in zip(weights, row, strict=True))
+                 for row in zip(*matrix, strict=True)]
+    var = variance(portfolio)
+    _require(_number(var) and var > 1e-14, "DEGENERATE_PORTFOLIO")
+    sigma = math.sqrt(var * TRADING_DAYS_PER_YEAR)
+    risk = tail_risk([100 * v for v in portfolio])
+    for a, w, series in zip(assets, weights, matrix, strict=True):
+        contribution = w * covariance(series, portfolio) / var
+        a.update(weight_pct=100 * w, volatility_pct=100 * stdev(series) * math.sqrt(TRADING_DAYS_PER_YEAR),
+                 variance_share_pct=100 * contribution)
+    _require(math.isclose(math.fsum(x["variance_share_pct"] for x in assets), 100., abs_tol=1e-7),
+             "UNRECONCILED_VARIANCE")
+    tw = math.fsum(x["weight_pct"] for x in assets if x["asset_class"] == "TW_EQUITY")
+    perp = math.fsum(x["weight_pct"] for x in assets if x["asset_class"] == "CRYPTO_PERP")
+    _require(math.isclose(tw + perp + cash * 100, 100., abs_tol=1e-7), "UNRECONCILED_ALLOCATION")
+    diversification = math.fsum(w * a["volatility_pct"] for w, a in zip(weights, assets)) / (100 * sigma)
+    summary = {
+        "expected_annual_return_pct": None, "sharpe_ratio": None, "diversification_ratio": diversification,
+        "portfolio_annual_vol_pct": 100 * sigma, "cvar_95_daily_pct": risk["cvar_95_pct"],
+        "tail_count": risk["tail_count"], "tw_equity_allocation_pct": tw, "crypto_perp_allocation_pct": perp,
+        "cash_pct": cash * 100, "total_assets_count": len(assets),
+    }
+    return summary, {
+        "annual_volatility": sigma, "cvar_95_daily": risk["cvar_95_pct"] / 100,
+        "diversification_ratio": diversification, "sharpe_ratio": None,
+    }
 
 
 class CrossAssetOrchestrator:
-    """
-    Central Multi-Asset Allocator & Quantitative Orchestrator
-    """
+    """One research request at a time. No orders, persisted weights or hidden quote substitution."""
 
-    def __init__(self):
-        pass
-
-    def load_tw_stock_candidates(self) -> List[Dict[str, Any]]:
-        """Load latest top Taiwan equity candidates from reports/latest_cards.json."""
-        cards_file = os.path.join(REPORTS_DIR, "latest_cards.json")
-        if os.path.exists(cards_file):
-            try:
-                with open(cards_file, "r", encoding="utf-8") as f:
-                    cards = json.load(f)
-                res = []
-                for c in cards:
-                    res.append({
-                        "asset_id": f"TW:{c.get('code') or c.get('stock_id')}",
-                        "name": c.get("name", "台股"),
-                        "asset_class": "TW_EQUITY",
-                        "close": float(c.get("close", 0.0) or 0.0),
-                        "score": float(c.get("alpha_score", 0.0) or 0.0),
-                        "track_type": c.get("track_type", "ALPHA_MOMENTUM"),
-                        "market_cap": float(c.get("market_cap", 0.0) or 0.0),
-                        "volatility": float(c.get("volatility", 0.0) or 0.0)
-                    })
-                return res
-            except Exception:
-                pass
-        return []
-
-    def load_crypto_candidates(self, limit: int = 5) -> List[Dict[str, Any]]:
-        """Load latest top Crypto futures signals from data/crypto_signals.db."""
-        db_path = os.path.join(DATA_DIR, "crypto_signals.db")
-        if os.path.exists(db_path):
-            try:
-                conn = get_db_connection(db_path, readonly=True)
-                conn.row_factory = sqlite3.Row
-                cur = conn.cursor()
-                cur.execute("""
-                    SELECT symbol, direction, price, score, struct, stop, target, funding, ts 
-                    FROM crypto_sig 
-                    ORDER BY rowid DESC LIMIT ?
-                """, (limit,))
-                rows = [dict(r) for r in cur.fetchall()]
-                conn.close()
-
-                res = []
-                for r in rows:
-                    score = float(r.get("score") or 60)
-                    dir_str = (r.get("direction") or "long").upper()
-                    track = "HEDGE_SHORT" if dir_str == "SHORT" else "ALPHA_MOMENTUM"
-                    res.append({
-                        "asset_id": f"CRYPTO:{r.get('symbol')}",
-                        "name": r.get("symbol"),
-                        "asset_class": "CRYPTO_PERP",
-                        "close": float(r.get("price") or 0),
-                        "score": score,
-                        "direction": dir_str,
-                        "track_type": track,
-                        "market_cap": 500_000_000 * 32.0,  # 換算為新台幣計價基準 (USD/TWD = 32.0)
-                        "volatility": 0.55,
-                        "funding": r.get("funding"),
-                        "stop": r.get("stop"),
-                        "target": r.get("target")
-                    })
-                return res
-            except Exception:
-                pass
-        return []
-
-    def compute_unified_portfolio(self) -> Dict[str, Any]:
-        """
-        Execute Black-Litterman Bayesian Portfolio Optimization across
-        Taiwan Equities and Crypto Futures to generate optimal risk-adjusted weights.
-        """
-        tw_stocks = self.load_tw_stock_candidates()
-        crypto_pairs = self.load_crypto_candidates(limit=4)
-
-        all_assets = tw_stocks + crypto_pairs
-        if not all_assets:
-            return {"status": "empty", "message": "No active candidates found."}
-
-        symbols = [a["asset_id"] for a in all_assets]
-        confidence_scores = [a["score"] for a in all_assets]
-        market_caps = [a["market_cap"] for a in all_assets]
-        track_types = [a["track_type"] for a in all_assets]
-
-        # 提取真實 60 日歷史收益率序列構建協方差矩陣；嚴禁為缺乏歷史行情的資產捏造 [0.0]*60
-        # （零變異數會令 Black-Litterman 將高波動加密資產誤判為無風險資產並扭曲配置）。
-        n_days = 60
-        tw_cache_dir = os.path.join(DATA_DIR, "tw_cache")
-        price_cache_dir = os.path.join(BASE_DIR, "price_cache")
-        valid_assets = []
-        excluded_assets = []
-        historical_returns = []
-
-        for a in all_assets:
-            rets = []
-            if a["asset_class"] == "TW_EQUITY":
-                raw_code = str(a["asset_id"]).replace("TW:", "").strip()
-                for suffix in ["_TW.json", "_TWO.json"]:
-                    cpath = os.path.join(tw_cache_dir, f"{raw_code}{suffix}")
-                    if os.path.exists(cpath):
-                        try:
-                            with open(cpath, "r", encoding="utf-8") as cf:
-                                cdata = json.load(cf)
-                            closes = [float(x) for x in cdata.get("c", []) if x is not None and float(x) > 0]
-                            if len(closes) >= 21:
-                                slice_c = closes[-(n_days + 1):]
-                                rets = [(slice_c[t] - slice_c[t - 1]) / slice_c[t - 1] for t in range(1, len(slice_c))]
-                                break
-                        except Exception:
-                            pass
-                if not rets:
-                    csv_p = os.path.join(price_cache_dir, f"{raw_code}.csv")
-                    if os.path.exists(csv_p):
-                        try:
-                            import pandas as _pd
-                            _df = _pd.read_csv(csv_p)
-                            if "close" in _df.columns:
-                                closes = [float(x) for x in _df["close"].dropna().tolist() if float(x) > 0]
-                                if len(closes) >= 21:
-                                    slice_c = closes[-(n_days + 1):]
-                                    rets = [(slice_c[t] - slice_c[t - 1]) / slice_c[t - 1] for t in range(1, len(slice_c))]
-                        except Exception:
-                            pass
-
-            # 嚴禁捏造全零或零變異數序列：缺乏真實歷史波動率之資產誠實排除於共變異數矩陣外
-            if len(rets) >= 20:
-                mean_r = sum(rets) / len(rets)
-                var_r = sum((r - mean_r) ** 2 for r in rets) / len(rets)
-                if var_r > 1e-12:
-                    valid_assets.append(a)
-                    historical_returns.append(rets)
-                    continue
-            excluded_assets.append(a["asset_id"])
-
-        if len(valid_assets) < 2:
-            # 不足 2 檔具備真實歷史序列之標的 → 誠實拒絕捏造共變異數矩陣，以等權重降級
-            valid_assets = all_assets
-            historical_returns = []
-        else:
-            min_len = min(len(r) for r in historical_returns)
-            historical_returns = [r[-min_len:] for r in historical_returns]
-            all_assets = valid_assets
-
-        symbols = [a["asset_id"] for a in all_assets]
-        confidence_scores = [a["score"] for a in all_assets]
-        market_caps = [max(float(a["market_cap"] or 0.0), 1e8) for a in all_assets]
-        track_types = [a["track_type"] for a in all_assets]
-
-        optimizer_error: Optional[str] = None
-        weights_source = "black_litterman_optimizer"
-
+    def compute_unified_portfolio(self, symbols=None, *, days=60, cap_pct=40):
         try:
-            if not historical_returns:
-                raise ValueError("INSUFFICIENT_REAL_RETURN_HISTORY_FOR_COVARIANCE")
-            optimizer = BlackLittermanOptimizer(
-                symbols=symbols,
-                historical_returns=historical_returns,
-                market_caps=market_caps,
-                confidence_scores=confidence_scores,
-                tau=0.05,
-                # 2026-10-12 SSOT: 不再硬編 0.02 —— 省略即由 BlackLittermanOptimizer
-                # 向 core.macro_params 取權威 Rf (支援 MACRO_RF 覆寫)。
-                track_types=track_types
-            )
-            result: PortfolioOptimizationResult = optimizer.optimize(objective='MAX_SHARPE')
+            return self._compute(symbols, days, cap_pct)
+        except (ValueError, KeyError, TypeError, OSError, csv.Error, ArithmeticError, RuntimeError) as exc:
+            key = str(exc).split(":", 1)[0] if isinstance(exc, ValueError) else ""
+            return _unavailable(key if re.fullmatch("[A-Z][A-Z_0-9]{2,63}", key) else "UNVERIFIED_HISTORY")
 
-            weights_list = result.weights
-            expected_ret = result.expected_portfolio_return
-            volatility = result.expected_portfolio_volatility
-            sharpe = result.expected_sharpe_ratio
-            diversification_ratio = result.diversification_ratio
-
-        except Exception as e:
-            # 最佳化失敗：誠實回傳等權重，風險指標標記為 None（無法計算），
-            # 前端以 '--' 呈現；不回傳捏造的 sharpe/報酬率。
-            n = len(all_assets)
-            weights_list = [1.0 / n] * n
-            expected_ret = None
-            volatility = None
-            sharpe = None
-            diversification_ratio = None
-            optimizer_error = str(e)
-            weights_source = "equal_weight_fallback"
-
-        # Format allocation output table
-        breakdown = []
-        tw_total_pct = 0.0
-        crypto_total_pct = 0.0
-
-        for i, a in enumerate(all_assets):
-            w_pct = round(weights_list[i] * 100.0, 1)
-            if a["asset_class"] == "TW_EQUITY":
-                tw_total_pct += w_pct
-            else:
-                crypto_total_pct += w_pct
-
-            breakdown.append({
-                "asset_id": a["asset_id"],
-                "name": a["name"],
-                "asset_class": a["asset_class"],
-                "weight_pct": w_pct,
-                "score": a["score"],
-                "close_price": a["close"],
-                "volatility_pct": round(a["volatility"] * 100.0, 1)
-            })
-
-        cvar_95 = round(volatility * 2.063 / math.sqrt(252), 2) if volatility is not None else None  # 真實 Expected Shortfall (CVaR-95, 2.063*sigma)
-
-        is_degraded = optimizer_error is not None
-
+    def _compute(self, symbols, days, cap_pct):
+        _require(type(days) is int and 20 <= days <= 252, "INVALID_WINDOW")
+        _require(_number(cap_pct) and 1 <= cap_pct <= 100, "INVALID_ALLOCATION_CAP")
+        demo = paths.FROZEN_DEMO
+        session = None if demo else last_closed_session()
+        snapshot = None
+        if symbols is None and not demo:
+            _require(session, "NO_CLOSED_SESSION")
+            assets, snapshot = _scan(session)
+        else:
+            assets = _basket(DEMO_BASKET if symbols is None else symbols)
+        # A scan picked at the end of the window cannot serve as an ex ante universe.
+        count = days if snapshot else days + 1 + HOLD_SESSIONS
+        codes = [a["code"] for a in assets if a["asset_class"] == "TW_EQUITY"]
+        _require(not demo or len(codes) == len(assets), "NO_DEMO_PERPETUALS")
+        _require(demo or session, "NO_CLOSED_SESSION")
+        # The isolated demo contains the staged CSVs, including a once-only 0052
+        # split adjustment. Never reopen the original archive or splice in a live cache.
+        history = panel(codes, source="local", days=count, as_of=session,
+                        prices_dir=paths.PRICE_CACHE_DIR if demo else None)
+        dates = history.dates
+        _require(len(dates) == count + 1 and (demo or dates[-1] == session), "INCOMPLETE_PANEL")
+        matrix = []
+        for a in assets:
+            code = a["code"]
+            if a["asset_class"] == "CRYPTO_PERP":
+                matrix.append(_perpetual(a, dates))
+                continue
+            price = history.instruments[code]["close_twd"]
+            _require(_number(price) and price > 0, "INVALID_CLOSE")
+            if snapshot:
+                _require(_number(a["scan_close"]) and math.isclose(price, a["scan_close"], abs_tol=1e-8),
+                         "SCAN_CLOSE_MISMATCH")
+            a["close_price"] = price
+            matrix.append(history.returns[code])
+        _require(all(len(row) == count and all(_number(v) and v > -1 for v in row)
+                     for row in [*matrix, history.returns[INDEX]]), "INCOMPLETE_PANEL")
+        selected = [x[-days:] for x in matrix]
+        w, cash, solver = _fit(assets, selected, cap_pct)
+        summary, risk = _risk(assets, selected, w, cash)
+        evaluation = None
+        if snapshot:
+            snapshot.require_current()
+        else:
+            evaluation = _evaluation(assets, matrix, history.returns[INDEX], dates, days, cap_pct)
         return {
-            # 降級時不得再宣稱 "success"：等權重 ≠ 最佳化結果
-            "status": "degraded" if is_degraded else "success",
-            "optimizer_ok": not is_degraded,
-            "weights_source": weights_source,
-            "optimizer_error": optimizer_error,
-            "timestamp": datetime.now().isoformat(),
-            "total_market_value_twd": None,  # 本系統無真實持倉部位，不捏造組合市值 (2026-10-02)
-            "risk_metrics": {
-                "cvar_95_daily": (cvar_95 / 100.0) if cvar_95 is not None else None,
-                "diversification_ratio": round(diversification_ratio, 2) if diversification_ratio is not None else None,
-                "annual_volatility": round(volatility / 100.0, 4) if volatility is not None else None,
-                "sharpe_ratio": round(sharpe, 2) if sharpe is not None else None
-            },
-            "summary": {
-                "expected_annual_return_pct": round(expected_ret, 2) if expected_ret is not None else None,
-                "portfolio_annual_vol_pct": round(volatility, 2) if volatility is not None else None,
-                "sharpe_ratio": round(sharpe, 2) if sharpe is not None else None,
-                "diversification_ratio": round(diversification_ratio, 2) if diversification_ratio is not None else None,
-                "cvar_95_daily_pct": cvar_95,
-                "tw_equity_allocation_pct": round(tw_total_pct, 1),
-                "crypto_perp_allocation_pct": round(crypto_total_pct, 1),
-                "total_assets_count": len(all_assets),
-                "diversification_benefit": (
-                    "最佳化失敗，已降級為等權重 (1/N) — 本次權重並非 Black-Litterman 結果，"
-                    "不可作為最佳化績效引用"
-                    if is_degraded else
-                    "Black-Litterman 貝葉斯混合最佳化 (台股 Alpha + 加密合約對沖)"
-                )
-            },
-            "allocations": sorted(breakdown, key=lambda x: x["weight_pct"], reverse=True)
+            "status": "success", "available": True, "optimizer_ok": True,
+            "weights_source": "hierarchical_risk_parity", "solver": solver,
+            "universe": "CURRENT_SCAN" if snapshot else "FIXED_BASKET", "source": "demo_csv" if demo else history.source,
+            "currency": "TWD", "start_date": dates[-days - 1], "end_date": dates[-1],
+            "observations": days, "cap_pct": cap_pct, "total_market_value_twd": None,
+            "allocations": assets, "summary": summary, "risk_metrics": risk, "evaluation": evaluation,
+            "evaluation_reason": "UNIVERSE_SELECTED_AT_END" if snapshot else None,
         }
 
 
-_orchestrator = CrossAssetOrchestrator()
-
-# 記憶體 TTL 快取 + 背景預熱 (2026-10-02):
-#   - unified 求解約 590ms（純 Python 投影梯度），短時間內結果穩定；
-#   - API 層：回傳上限 _CACHE_TTL(300s) 內一律秒回；背景執行緒每 60s 重算一次，
-#     確保權重約 60s 新鮮且請求永不阻塞。
-_CACHE: dict = {"ts": 0.0, "data": None}
-_CACHE_LOCK = threading.Lock()
-_BG_STARTED = threading.Event()
-_CACHE_TTL = 300      # 回傳資料允許的最大年齡（背景刷新維持約 60s 新鮮）
-_BG_REFRESH_SEC = 60  # 背景重算間隔
-
-def _refresh_cache() -> None:
-    """背景執行緒主體：啟動立即重算一次（預熱），其後每 _BG_REFRESH_SEC 重算。"""
-    while True:
-        try:
-            result = _orchestrator.compute_unified_portfolio()
-            with _CACHE_LOCK:
-                _CACHE["ts"] = time.time()
-                _CACHE["data"] = result
-        except Exception:
-            pass  # 重算失敗保留舊快取，下輪再試
-        time.sleep(_BG_REFRESH_SEC)
-
-def get_unified_portfolio_allocation() -> Dict[str, Any]:
-    now = time.time()
-    # 快取新鮮：秒回，不觸發計算
-    if _CACHE["data"] is not None and (now - _CACHE["ts"]) < _CACHE_TTL:
-        return _CACHE["data"]
-    # 過期/首次：雙重檢查鎖內同步計算（避免並發重算）
-    with _CACHE_LOCK:
-        if _CACHE["data"] is not None and (time.time() - _CACHE["ts"]) < _CACHE_TTL:
-            return _CACHE["data"]
-        result = _orchestrator.compute_unified_portfolio()
-        _CACHE["ts"] = time.time()
-        _CACHE["data"] = result
-    return result
-
-
-# 啟動背景預熱執行緒（daemon：主程序退出自動終止；單例防重複啟動）
-if not _BG_STARTED.is_set():
-    _BG_STARTED.set()
-    threading.Thread(target=_refresh_cache, daemon=True, name="portfolio-refresh").start()
+def get_unified_portfolio_allocation(symbols=None, *, days=60, cap_pct=40):
+    return CrossAssetOrchestrator().compute_unified_portfolio(symbols, days=days, cap_pct=cap_pct)

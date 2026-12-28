@@ -19,16 +19,14 @@ core/oms/algo_executor.py - 智慧演算法執行調度器 (Execution Management
 """
 
 import logging
-import uuid
 from typing import List, Dict, Any, Optional
-from datetime import datetime
 from dataclasses import dataclass, field
 
 logger = logging.getLogger(__name__)
 
 from core.oms.order import Order, OrderStatus, OrderAction, OrderPriceType, ExecutionAlgoType
-from core.optimal_execution_trajectory import OptimalExecutionTrajectoryEngine, ExecutionTrajectoryResult
-from core.tick_mesh import round_to_tick, floor_to_tick, ceil_to_tick, tick_step
+from core.optimal_execution_trajectory import OptimalExecutionTrajectoryEngine
+from core.tick_mesh import round_to_tick, tick_step, tw_tick_flags
 from core.mbo_orderbook_engine import L2Snapshot
 # 2026-10-12 SSOT: 券商折讓自單一事實來源取用 (0.60)。舊碼本地硬編 0.30,
 #   使 Almgren-Chriss 的執行成本/滑價/VaR 系統性低估約 50%。
@@ -73,7 +71,7 @@ class AdaptiveMicrostructurePegger:
         asks = l2_snapshot.asks
 
         # 邊界保護：若盤口為空，降級為安全基準價
-        if not bids or not asks:
+        if not bids or not asks or l2_snapshot.ofi is None:
             return MicrostructureTacticalAdvice(
                 target_price=order.price,
                 tactical_action="PASSIVE_PEG",
@@ -82,12 +80,11 @@ class AdaptiveMicrostructurePegger:
                 toxicity_score=0.0,
                 queue_depth_ahead=0,
                 price_drift_ticks=0,
-                rationale="L2 盤口深度不足，維持原委託價與屬性。"
+                rationale="缺少雙邊深度或相鄰報價，維持原委託價與屬性。"
             )
 
         best_bid = bids[0].price
         best_ask = asks[0].price
-        mid_price = l2_snapshot.mid_price
         microprice = l2_snapshot.microprice
         book_imbalance = l2_snapshot.book_imbalance  # (BidVol - AskVol) / (BidVol + AskVol)
 
@@ -111,10 +108,10 @@ class AdaptiveMicrostructurePegger:
         if toxicity_score >= toxicity_threshold and urgency_factor < 1.5:
             # 戰術：退居深層被動防守掛單 (例如 Best Bid 向下退 1~2 檔)
             if is_buy_side:
-                safe_price = tick_step(best_bid, -2)
+                safe_price = tick_step(best_bid, -2, **tw_tick_flags(order.stock_id))
                 queue_depth = sum(b.total_volume for b in bids[:2])
             else:
-                safe_price = tick_step(best_ask, 2)
+                safe_price = tick_step(best_ask, 2, **tw_tick_flags(order.stock_id))
                 queue_depth = sum(a.total_volume for a in asks[:2])
 
             return MicrostructureTacticalAdvice(
@@ -265,7 +262,10 @@ class AlgoExecutor:
         num_slices: int = 12,
         execution_mode: str = "SWING",
         risk_aversion: float = 1e-7,
-        broker_discount: float = DEFAULT_BROKER_DISCOUNT
+        broker_discount: float = DEFAULT_BROKER_DISCOUNT,
+        *,
+        adv_override: Optional[float] = None,
+        vol_override: Optional[float] = None,
     ) -> List[Order]:
         """
         將母單依據 Almgren-Chriss 模型分解為 N 筆子單切片。
@@ -282,7 +282,9 @@ class AlgoExecutor:
             num_slices=num_slices,
             risk_aversion=risk_aversion,
             broker_discount=broker_discount,
-            price_override=parent_order.price
+            price_override=parent_order.price,
+            adv_override=adv_override,
+            vol_override=vol_override,
         )
 
         # 2026-10-10 修復(核心孤兒模組研究 O-1): 切片量改由最大餘數法統一分配，
@@ -311,7 +313,7 @@ class AlgoExecutor:
                 stock_id=parent_order.stock_id,
                 action=parent_order.action,
                 quantity=child_qty,
-                price=round_to_tick(s.discrete_tick_price),
+                price=round_to_tick(s.discrete_tick_price, **tw_tick_flags(parent_order.stock_id)),
                 status=OrderStatus.PENDING,
                 order_type=parent_order.order_type,
                 algo_type=ExecutionAlgoType.ALMGREN_CHRISS,
@@ -386,7 +388,7 @@ class AlgoExecutor:
             urgency_factor=urgency_factor
         )
 
-        child_order.price = round_to_tick(advice.target_price)
+        child_order.price = round_to_tick(advice.target_price, **tw_tick_flags(child_order.stock_id))
         child_order.order_type = advice.suggested_order_type
         child_order.details["tactical_advice"] = {
             "action": advice.tactical_action,

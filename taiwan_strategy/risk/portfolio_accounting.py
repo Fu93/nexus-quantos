@@ -7,18 +7,20 @@ taiwan_strategy/risk/portfolio_accounting.py
 結合 price_cache 的每日價格與 TAIEX 交易日曆，重建每日資金帳目。
 """
 
+from collections import defaultdict
+import math
+import re
 import logging
 import sqlite3
 import pandas as pd
-import numpy as np
 from pathlib import Path
-from typing import Dict, Any, List, Optional, Tuple
-from datetime import datetime
+from typing import Dict, Any, List, Optional
+from datetime import date
 
 from taiwan_strategy.db.store import get_connection
 
 logger = logging.getLogger("twquant.risk.portfolio_accounting")
-from taiwan_strategy.risk.position_sizing import calc_portfolio_risk_budget_sizing
+from core.trading_calendar import is_trading_day, next_trading_day
 from core.trading_constants import (
     STATUTORY_COMMISSION_RATE,
     SWING_TAX_RATE,
@@ -32,12 +34,6 @@ from core.trading_constants import (
 BUY_FEE = STATUTORY_COMMISSION_RATE * DEFAULT_BROKER_DISCOUNT
 SELL_FEE = STATUTORY_COMMISSION_RATE * DEFAULT_BROKER_DISCOUNT
 SELL_TAX = SWING_TAX_RATE
-
-DEFAULT_RISK_PER_TRADE = 0.008
-DEFAULT_ATR_FALLBACK_PCT = 0.02
-DEFAULT_STOP_MULTIPLIER = 2.0
-DEFAULT_STOCK_FALLBACK_PRICE = 100.0
-
 
 def _calculate_trade_cost(sid: str, price: float, qty: int, is_sell: bool, is_day_trade: bool = False) -> float:
     """計算真實摩擦成本（含券商折讓、單筆低消 20 元與 ETF 0.1% 優惠證交稅，單一事實來源）"""
@@ -57,7 +53,7 @@ def _get_trading_dates(price_cache_dir: Path) -> List[str]:
         all_dates = set()
         # 2026-10-20: Path.glob 回傳的是迭帶器，舊碼對它切[:5] 直接 TypeError，
         #   於是「找不到 TAIEX.csv」的備援路徑根本不是備援而是硬崩。
-        for f in sorted(price_cache_dir.glob("*.csv"))[:5]:
+        for f in sorted(price_cache_dir.glob("*.csv")):
             try:
                 df = pd.read_csv(f)
                 if "date" in df.columns:
@@ -83,241 +79,218 @@ def _get_trading_dates(price_cache_dir: Path) -> List[str]:
     return []
 
 
-def _fmt_fallback(default_price: Optional[float]) -> str:
-    """替代價的文字形式。None 代表呼叫端明說「沒有價就不要假裝有」。"""
-    return "None" if default_price is None else f"{float(default_price):.2f}"
+def _cash_amount(value):
+    return type(value) in (int, float) and math.isfinite(value) and value > 0
 
 
-def _get_stock_price(stock_id: str, date_str: str, price_cache_dir: Path, default_price: Optional[float] = None) -> Optional[float]:
-    """查詢個股在指定日期的收盤價，無資料則回傳預設值（預設值由呼叫端提供）。"""
-    f = price_cache_dir / f"{stock_id}.csv"
-    if not f.exists():
-        logger.warning("[ledger] %s 無價格檔，以 default_price=%s 估值 (date=%s)",
-                       stock_id, _fmt_fallback(default_price), date_str)
-        return default_price
+def _session(day):
+    result = date.fromisoformat(str(day))
+    if str(day) != result.isoformat() or not is_trading_day(result):
+        raise ValueError(f"INVALID_TRADING_SESSION {day}")
+    return result
+
+
+def open_paper_account(initial_cash, *, day=None, db_file=None):
+    """Explicit, one-time opening balance. Never reset a pre-existing ledger."""
+    from core.decision_policy import last_closed_session
+    from taiwan_strategy.db.store import init_database
+
+    cutoff = last_closed_session()
+    day = _session(day or cutoff).isoformat()
+    if day > cutoff or not _cash_amount(initial_cash) or round(initial_cash, 2) != initial_cash:
+        raise ValueError("INVALID_OPENING_BALANCE")
+    init_database(db_file)
+    with get_connection(db_file) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if any(conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
+               for table in ("paper_account", "trade_records", "portfolio_equity")):
+            raise ValueError("EXISTING_PAPER_LEDGER")
+        conn.execute("INSERT INTO paper_account(id,opened,initial_cash) VALUES(1,?,?)", (day, initial_cash))
+        conn.execute("""INSERT INTO portfolio_equity(date,cash,market_value,total_equity,drawdown_pct)
+                        VALUES(?,?,0,?,0)""", (day, initial_cash, initial_cash))
+    return {"opened": day, "initial_cash": initial_cash}
+
+
+def _marks(code, directory, cutoff):
+    """Read once per symbol. Withhold marks from mismatched or repeated observations."""
+    if not re.fullmatch(r"[A-Za-z0-9]{1,16}", code):
+        raise ValueError("INVALID_PAPER_SYMBOL")
+    path = directory / f"{code}.csv"
+    if path.exists():
+        prices = pd.read_csv(path, dtype={"stock_id": str})
+    else:
+        from core.data_loader import get_price_cached
+        prices = get_price_cached(code, offline=True)
+    if prices is None or not {"date", "close"} <= set(prices):
+        return {}
+    result = {}
+    for row in prices.to_dict("records"):
+        day = str(row["date"])[:10]
+        if day > cutoff:
+            continue
+        price = row["close"]
+        if (day in result or str(row.get("stock_id", code)) != code or not _cash_amount(price)):
+            result[day] = None
+        else:
+            result[day] = float(price)
+    return result
+
+
+def _events(trades, legs_by_trade, cutoff):
+    """Construct events from recorded fills only. Do not create or resize a trade during replay."""
+    entries = defaultdict(list)
+    exits = defaultdict(list)
+    pending = 0
+    unresolved = []
+    for record in trades:
+        tid, day = record["id"], record["date"]
+        if not day or day > cutoff:
+            continue
+        if record["entry_price"] is None:
+            if record["exit_price"] is not None or legs_by_trade.get(tid):
+                raise ValueError(f"EXIT_WITHOUT_ENTRY {tid}")
+            pending += 1
+            continue
+        qty = record.get("quantity")
+        if not _cash_amount(qty) or int(qty) != qty:
+            unresolved.append(tid)
+            continue
+        _session(day)
+        if not _cash_amount(record["entry_price"]):
+            raise ValueError(f"INVALID_ENTRY_PRICE {tid}")
+        entries[day].append(record)
+        legs = legs_by_trade.get(tid) or []
+        final = record.get("exit_date")
+        if bool(final) != (record.get("exit_price") is not None):
+            raise ValueError(f"INCOMPLETE_EXIT {tid}")
+        if not legs and final:
+            legs = [dict(date=final, quantity=qty, price=record["exit_price"])]
+        sold, proceeds, previous = 0, 0., day
+        for leg in legs:
+            if leg["date"] > cutoff:
+                break
+            _session(leg["date"])
+            shares, price = leg["quantity"], leg["price"]
+            if (leg["date"] < previous or not _cash_amount(shares) or int(shares) != shares
+                    or sold + shares > qty or not _cash_amount(price)):
+                raise ValueError(f"INVALID_EXIT_LEG {tid}")
+            sold += shares
+            proceeds += shares * price
+            previous = leg["date"]
+            exits[previous].append((tid, int(shares), price))
+        if final and final <= cutoff:
+            if (sold != qty or previous != final or not _cash_amount(record["exit_price"])
+                    or not math.isclose(proceeds / qty, record["exit_price"], abs_tol=1e-7)):
+                raise ValueError(f"INCONSISTENT_EXIT {tid}")
+        elif sold == qty:
+            raise ValueError(f"UNRECONCILED_EXIT {tid}")
+    return entries, exits, pending, unresolved
+
+
+def _replay(initial, start, cutoff, entries, exits, directory):
+    """Reserve entries before releasing the proceeds of same-day exits."""
+    cash = peak = float(initial)
+    positions = {}
+    marks = {}
+    history = []
+    current = _session(start)
+    while current.isoformat() <= cutoff:
+        day = current.isoformat()
+        for row in entries[day]:
+            sid = row["stock_id"]
+            direction = -1 if any((row[key] or 0) < 0 for key in ("short", "mid", "long")) else 1
+            qty, price = int(row["quantity"]), row["entry_price"]
+            if any(x[0] == sid for x in positions.values()):
+                raise ValueError(f"OVERLAPPING_POSITIONS {sid} {day}")
+            cash -= qty * price + _calculate_trade_cost(sid, price, qty, is_sell=direction == -1)
+            if cash < -1e-7:
+                raise ValueError(f"NEGATIVE_CASH {day}")
+            positions[row["id"]] = (sid, qty, price, direction)
+
+        for tid, sold, price in exits[day]:
+            sid, qty, entry, direction = positions[tid]
+            cash += sold * (entry + direction * (price - entry))
+            cash -= _calculate_trade_cost(sid, price, sold, is_sell=direction == 1)
+            if sold == qty:
+                del positions[tid]
+            else:
+                positions[tid] = (sid, qty - sold, entry, direction)
+
+        mv = 0.
+        for sid, qty, entry, direction in positions.values():
+            if sid not in marks:
+                marks[sid] = _marks(sid, directory, cutoff)
+            close = marks[sid].get(day)
+            if close is None:
+                raise ValueError(f"MISSING_CLOSE {sid} {day}")
+            mv += qty * (entry + direction * (close - entry))
+        equity = cash + mv
+        if not math.isfinite(equity):
+            raise ValueError(f"INVALID_EQUITY {day}")
+        peak = max(peak, equity)
+        drawdown = 100 * (peak - equity) / peak
+        history.append((day, round(cash, 2), round(mv, 2), round(round(cash, 2) + round(mv, 2), 2), round(drawdown, 4)))
+        current = next_trading_day(current)
+    return history
+def reconstruct_portfolio_ledger(initial_capital: Optional[float] = None, db_file=None, *,
+                                 as_of_date=None, price_cache_dir=None) -> Dict[str, Any]:
+    """Rebuild only the requested range from fills and dated closes.
+
+    An explicit initial_capital is for replaying an older ledger without
+    opening metadata. A scheduled account must have been funded explicitly.
+    """
+    from core.decision_policy import last_closed_session
+
+    directory = Path(price_cache_dir or "price_cache")
+    latest = last_closed_session()
+    if initial_capital is not None and not _cash_amount(initial_capital):
+        raise ValueError("INVALID_OPENING_BALANCE")
     try:
-        df = pd.read_csv(f)
-        df["date_str"] = df["date"].astype(str).str[:10]
-        row = df[df["date_str"] == date_str]
-        if not row.empty:
-            return float(row.iloc[-1]["close"])
-        logger.warning("[ledger] %s 在 %s 無收盤價，以 default_price=%s 估值",
-                       stock_id, date_str, _fmt_fallback(default_price))
-    except Exception as exc:
-        # 2026-10-20 (靜默失效 BUILD): 舊碼裸 pass，解析失敗與「該日休市」對呼叫端
-        # 完全一樣，而且仍以 default_price 估值 —— 一個未經標記的估算值會進入
-        # 每日市值與回檔曲線。現至少把檔名、日期、原因與替代價留在日誌。
-        logger.warning("[ledger] 讀取 %s 價格失敗 (%s)，以 default_price=%s 估值: %s",
-                       f.name, date_str, _fmt_fallback(default_price), exc)
-    return default_price
-
-
-def reconstruct_portfolio_ledger(initial_capital: float = 1_000_000.0, db_file: str = None) -> Dict[str, Any]:
-    """
-    從資料庫中載入所有交易紀錄，依時間軸重建每日 Cash, Market Value 與 Total Equity。
-    
-    1. 載入 trade_records。
-    2. 依 entry_date 與 exit_date 排定每日資金事件。
-    3. 對於未計算部位大小的進場交易，依當前 Equity / Cash 重建部位規模 (Quantity)。
-    4. 計算每日收盤市值與 Drawdown，更新 portfolio_equity。
-    """
-    price_cache_dir = Path("price_cache")
-    trading_dates = _get_trading_dates(price_cache_dir)
-    if not trading_dates:
-        return {"status": "error", "message": "無可用交易日曆資料"}
-
-    # 2026-09-30 修復(閉環缺口): 交易日曆原本只取自 price_cache/TAIEX.csv,
-    #   而該檔最後一根是 2026-10-07, 導致 2026-10-08 之後的進場紀錄永遠被忽略。
-    #   實測: 2360 於 10/08 進場, 但 quantity/position_value 一直是 NULL,
-    #   因為 10/08 不在交易日清單內, 迴圈從未走到那一天。
-    #   修正: 把 trade_records 中出現的日期也納入交易日曆 (交易事件必然是交易日)。
-    #   這讓帳務重建能涵蓋「行情檔尚未更新」的期間。
-    with get_connection(db_file) as _cal_conn:
-        _trade_dates = [str(r[0])[:10] for r in _cal_conn.execute(
-            "SELECT date FROM trade_records WHERE date IS NOT NULL AND date != ''"
-        ).fetchall()]
-        _exit_dates = [str(r[0])[:10] for r in _cal_conn.execute(
-            "SELECT exit_date FROM trade_records "
-            "WHERE exit_date IS NOT NULL AND exit_date != ''").fetchall()]
-    _extra = sorted({d for d in (_trade_dates + _exit_dates)
-                     if d and d not in set(trading_dates)})
-    if _extra:
-        trading_dates = sorted(set(trading_dates) | set(_extra))
-
-    # 1. 取得所有交易紀錄
-    with get_connection(db_file) as conn:
-        conn.row_factory = sqlite3.Row
-        trades = conn.execute("SELECT * FROM trade_records ORDER BY date, id").fetchall()
-        trades = [dict(t) for t in trades]
-
-    if not trades:
-        return {"status": "success", "message": "無任何交易紀錄需要重構", "total_records": 0}
-
-    first_trade_date = min(t["date"] for t in trades)
-    # 限縮交易日曆，從第一個交易日開始計算
-    trading_dates = [d for d in trading_dates if d >= first_trade_date]
-
-    # 初始化部位狀態
-    cash = initial_capital
-    open_positions: Dict[str, Dict[str, Any]] = {}  # {stock_id: {quantity, entry_price, direction}}
-    rolling_peak = initial_capital
-    portfolio_history: List[Dict[str, Any]] = []
-
-    # 用來更新 trade_records 新部位欄位 (quantity, position_value, risk_budget)
-    records_to_update: List[Tuple[int, float, float, int]] = []
-
-    for d in trading_dates:
-        # Step A: 處理今日出場 (平倉) 的交易
-        exits_today = [t for t in trades if t["exit_date"] == d]
-        for t in exits_today:
-            sid = t["stock_id"]
-            if sid in open_positions:
-                pos = open_positions[sid]
-                qty = pos["quantity"]
-                ent_pr = pos["entry_price"]
-                ex_pr = float(t["exit_price"] or ent_pr)
-                dirn = pos["direction"]
-                
-                # 計算損益與退回資金
-                pnl = qty * (ex_pr - ent_pr) * dirn
-                refund = qty * ent_pr + pnl
-                # [P0-002修復 & 摩擦 SSOT] 扣除出場費與交易稅（方向感知）：
-                #   做多（賣出）：手續費 + 證券交易稅 (股票 0.3% / ETF 0.1% + 低消 20 元)
-                #   做空（買回）：僅手續費 (低消 20 元)；證交稅僅於現貨賣出時課徵。
-                if dirn == 1:
-                    sell_cost = _calculate_trade_cost(sid, ex_pr, qty, is_sell=True)
-                else:
-                    sell_cost = _calculate_trade_cost(sid, ex_pr, qty, is_sell=False)
-                cash += refund - sell_cost
-                
-                # 移出持倉
-                del open_positions[sid]
-
-        # 計算今日進場前總權益
-        open_mv_before = 0.0
-        for sid, pos in open_positions.items():
-            close_pr = _get_stock_price(sid, d, price_cache_dir, default_price=pos["entry_price"])
-            if pos.get("direction", 1) == -1:
-                unrealized_pnl = pos["quantity"] * (pos["entry_price"] - close_pr)
-                open_mv_before += (pos["quantity"] * pos["entry_price"] + unrealized_pnl)
-            else:
-                open_mv_before += pos["quantity"] * close_pr
-        equity_before = cash + open_mv_before
-
-        # Step B: 處理今日進場 (開倉) 的交易
-        entries_today = [t for t in trades if t["date"] == d]
-        for t in entries_today:
-            sid = t["stock_id"]
-            if sid in open_positions:
-                # 避免重複開倉（防重入）
-                continue
-
-            # 進場價處理（若為空，取當日 Close）
-            # 2026-10-10 (bugfix): 舊碼缺價時以 100.0 幻想價格建倉並把數量寫回 DB
-            # （實證：無快取的 3491 被寫入 799 股 @100 元幻想部位，污染帳本權益）。
-            # 無真實進場價就不建倉，數量保持 NULL。
-            ent_pr = t["entry_price"]
-            if ent_pr is None or pd.isna(ent_pr) or ent_pr <= 0:
-                ent_pr = _get_stock_price(sid, d, price_cache_dir, default_price=None)
-            if ent_pr is None or pd.isna(ent_pr) or ent_pr <= 0:
-                continue
-
-            # 信心值與風控參數
-            conf = float(t["confidence_effective"] or t["confidence"] or 50.0)
-            atr = float(t["atr_at_entry"] or ent_pr * DEFAULT_ATR_FALLBACK_PCT)
-            stop_mult = float(t["stop_multiplier"] or DEFAULT_STOP_MULTIPLIER)
-            # 2026-10-10 (bugfix): DB NULL 方向欄 `< 0` 直接 TypeError，中斷整輪
-            # 帳本重建（實證）。NULL 視為 0（無方向）。
-            dirn = -1 if ((t["short"] or 0) < 0 or (t["mid"] or 0) < 0 or (t["long"] or 0) < 0) else 1
-
-            # 若原紀錄已存在數量，則保留（回退支援）；否則重新計算部位大小
-            qty = t["quantity"]
-            if qty is None or pd.isna(qty) or qty <= 0:
-                # 動態計算部位大小
-                qty, _ = calc_portfolio_risk_budget_sizing(
-                    total_equity=equity_before,
-                    current_cash=cash,
-                    entry_price=ent_pr,
-                    atr=atr,
-                    confidence_score=conf,
-                    stop_multiplier=stop_mult,
-                )
-
-            if qty > 0:
-                pos_val = qty * ent_pr
-                # 2026-10-10 修復: 工作區的未提交改動刪除了本行定義, 導致下方
-                #   records_to_update 引用未定義的 risk_budget -> NameError 被
-                #   cron_runner 外層 except 吞掉, reconstruct_portfolio_ledger
-                #   全段失效、portfolio_equity 永遠 0 筆。還原原本語意。
-                # 優先使用開倉時記錄的精確風險預算，缺省時採用標準 0.5%
-                orig_rb = t.get("risk_budget") if hasattr(t, "get") else None
-                risk_budget = float(orig_rb) if (orig_rb is not None and not pd.isna(orig_rb) and float(orig_rb) > 0) else (equity_before * 0.005)
-                                # 扣除進場本金與手續費/證交稅 (方向感知與摩擦 SSOT)：
-                # 做多進場為買入，扣手續費 (低消 20 元)；做空進場為融券賣出，依稅法扣證交稅 (股票 0.3% / ETF 0.1%) + 手續費
-                if dirn == 1:
-                    entry_cost = _calculate_trade_cost(sid, ent_pr, qty, is_sell=False)
-                else:
-                    entry_cost = _calculate_trade_cost(sid, ent_pr, qty, is_sell=True)
-                cash -= (pos_val + entry_cost)
-                
-                # 寫入目前持倉
-                open_positions[sid] = {
-                    "quantity": qty,
-                    "entry_price": ent_pr,
-                    "direction": dirn
-                }
-                # 儲存更新資料 (quantity, position_value, risk_budget, trade_id)
-                records_to_update.append((qty, pos_val, risk_budget, t["id"]))
-
-        # Step C: 計算今日收盤總權益
-        market_value = 0.0
-        for sid, pos in open_positions.items():
-            close_pr = _get_stock_price(sid, d, price_cache_dir, default_price=pos["entry_price"])
-            if pos.get("direction", 1) == -1:
-                # 做空部位盯市價值 = 進場保證金/本金 + 未實現損益 (entry_price - close_price)
-                unrealized_pnl = pos["quantity"] * (pos["entry_price"] - close_pr)
-                market_value += (pos["quantity"] * pos["entry_price"] + unrealized_pnl)
-            else:
-                market_value += pos["quantity"] * close_pr
-
-        total_equity = cash + market_value
-        rolling_peak = max(rolling_peak, total_equity)
-        drawdown = (rolling_peak - total_equity) / rolling_peak * 100.0
-
-        portfolio_history.append({
-            "date": d,
-            "cash": round(cash, 2),
-            "market_value": round(market_value, 2),
-            "total_equity": round(total_equity, 2),
-            "drawdown_pct": round(drawdown, 2)
-        })
-
-    # Step D: 資料落盤
-    with get_connection(db_file) as conn:
-        # 1. 更新 trade_records 中的部位大小欄位
-        if records_to_update:
+        with get_connection(db_file) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN IMMEDIATE")
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            account = (conn.execute("SELECT opened,initial_cash FROM paper_account WHERE id=1").fetchone()
+                       if "paper_account" in tables else None)
+            if account and initial_capital is not None and initial_capital != account["initial_cash"]:
+                raise ValueError("OPENING_BALANCE_MISMATCH")
+            if not account and initial_capital is None:
+                return {"status": "unfunded", "account_ready": False, "message": "未設定紙上帳戶的起始本金"}
+            if as_of_date is None and not account:
+                dates = [day for day in _get_trading_dates(directory) if day <= latest]
+                if not dates:
+                    raise ValueError("MISSING_LEDGER_CALENDAR")
+                as_of_date = max(dates)
+            cutoff = _session(as_of_date or latest).isoformat()
+            if cutoff > latest:
+                raise ValueError("UNSETTLED_SESSION")
+            trades = [dict(r) for r in conn.execute("SELECT * FROM trade_records ORDER BY date,id")]
+            legs = defaultdict(list)
+            if "paper_exit_legs" in tables:
+                for leg in conn.execute("SELECT * FROM paper_exit_legs ORDER BY trade_id, sequence"):
+                    legs[leg["trade_id"]].append(dict(leg))
+            entries, exits, pending, unresolved = _events(trades, legs, cutoff)
+            summary = {"total_records": sum(map(len, entries.values())), "pending": pending, "unresolved": unresolved}
+            if unresolved or (not account and not entries):
+                return {"status": "success" if not entries else "error", "account_ready": False, **summary,
+                        "message": "沒有完整的已成交紀錄" if not entries else "缺少實際成交股數，未更新帳本"}
+            start = account["opened"] if account else min(entries)
+            capital = account["initial_cash"] if account else initial_capital
+            if not _cash_amount(capital) or start > cutoff or (entries and min(entries) < start):
+                raise ValueError("INVALID_ACCOUNT_PERIOD")
+            history = _replay(capital, start, cutoff, entries, exits, directory)
+            if not history or history[-1][0] != cutoff:
+                raise ValueError("MISSING_SETTLED_MARK")
             conn.executemany(
-                """UPDATE trade_records 
-                   SET quantity = ?, position_value = ?, risk_budget = ? 
-                   WHERE id = ?""",
-                records_to_update
+                """INSERT INTO portfolio_equity (date,cash,market_value,total_equity,drawdown_pct)
+                   VALUES (?,?,?,?,?) ON CONFLICT(date) DO UPDATE SET
+                   cash=excluded.cash, market_value=excluded.market_value,
+                   total_equity=excluded.total_equity, drawdown_pct=excluded.drawdown_pct""",
+                history,
             )
-        
-        # 2. 更新 portfolio_equity
-        conn.execute("DELETE FROM portfolio_equity")
-        if portfolio_history:
-            conn.executemany(
-                """INSERT OR REPLACE INTO portfolio_equity (date, cash, market_value, total_equity, drawdown_pct) 
-                   VALUES (:date, :cash, :market_value, :total_equity, :drawdown_pct)""",
-                portfolio_history
-            )
-        conn.commit()
-
-    return {
-        "status": "success",
-        "total_records": len(trades),
-        "days_processed": len(trading_dates),
-        "final_cash": cash,
-        "final_equity": total_equity,
-        "max_drawdown": max(h["drawdown_pct"] for h in portfolio_history) if portfolio_history else 0.0
-    }
+        return {"status": "success", "account_ready": True, "as_of_date": cutoff,
+                "days_processed": len(history), "final_cash": history[-1][1], "final_equity": history[-1][3],
+                "max_drawdown": max(row[4] for row in history), **summary}
+    except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
+        logger.warning("Ledger replay stopped: %s", exc)
+        return {"status": "error", "account_ready": False, "message": str(exc)}

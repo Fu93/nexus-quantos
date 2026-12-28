@@ -5,18 +5,22 @@ api/services/terminal_portfolio_service.py
 T-Terminal 投資組合最佳化與風險計算服務 (Portfolio Optimization Service)
 ================================================================================
 """
-from typing import Dict, Any, List, Set, Optional
-from pathlib import Path
+from typing import Dict, Any, List, Optional
+from copy import deepcopy
+import json
 import logging
 import math
+import time
 
 from core.data_provider import DataProvider
 from core.securities_master import SecuritiesMaster
-from core.db_helper import get_db_connection
+from core.paths import DATA_DIR
+from core.model_cache import ModelCacheRegistry, generate_cache_key
+from core.portfolio_history import aligned_returns
 from core.portfolio_optimizer import InstitutionalPortfolioOptimizer
+from core.trading_constants import DEFAULT_BROKER_DISCOUNT
 
 logger = logging.getLogger("twquant.api.terminal.portfolio")
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 class TerminalPortfolioService:
@@ -30,92 +34,41 @@ class TerminalPortfolioService:
         linkage_method: str = "single",
     ) -> Dict[str, Any]:
         """SciPy SLSQP 現代投資組合凸優化計算 (支援產業中性化上限約束)"""
-        clean_symbols = list(dict.fromkeys([s.replace('.TWO', '').replace('.TW', '').strip() for s in symbols if s.strip()]))
-        if len(clean_symbols) < 2:
-            raise ValueError("Portfolio optimization requires at least 2 symbols")
+        valid_symbols = [s.strip().upper().removesuffix(".TWO").removesuffix(".TW") for s in symbols]
+        if not all(valid_symbols) or len(set(valid_symbols)) != len(valid_symbols):
+            raise ValueError("Each symbol must be non-empty and unique")
+        if not 0 < max_single_weight <= 1 or not 0 < max_sector_weight <= 1:
+            raise ValueError("Single-name and sector limits must be in (0, 1]")
+        # The provider already reads the local daily_quotes fallback. Never
+        # silently optimise a smaller universe when one history is missing.
+        histories = {s: DataProvider.get_cached_close_series(s, days=250) for s in valid_symbols}
+        indexed_sectors = {}
+        use_index = all(series is None for series in histories.values())
+        if use_index:
+            # Use one basis for the entire allocation. Do not mix or splice tracks.
+            from core.taiwan_history import indexed_kline, indexed_sector
 
+            for symbol in valid_symbols:
+                prices = indexed_kline(symbol)
+                if prices:
+                    histories[symbol] = (prices.dates, prices.closes)
+                    indexed_sectors[symbol] = indexed_sector(prices)
+        dates, hist_returns = aligned_returns(histories, min_returns=29)
         sec_master = SecuritiesMaster.get()
-        hist_by_symbol = {}
-        for sym in clean_symbols:
-            series = DataProvider.get_cached_close_series(sym, days=250)
-            if series and len(series[0]) >= 30:
-                dates, closes = series
-                hist_by_symbol[sym] = dict(zip(dates, closes))
-
-        common_dates = None
-        for sym, dmap in hist_by_symbol.items():
-            if common_dates is None:
-                common_dates = set(dmap.keys())
-            else:
-                common_dates &= set(dmap.keys())
-
-        valid_symbols = []
-        hist_returns = []
-        if common_dates and len(common_dates) >= 30:
-            sorted_dates = sorted(common_dates)
-            for sym in clean_symbols:
-                if sym in hist_by_symbol:
-                    closes = [hist_by_symbol[sym][d] for d in sorted_dates]
-                    rets = [(closes[i] - closes[i-1]) / closes[i-1] for i in range(1, len(closes))]
-                    hist_returns.append(rets)
-                    valid_symbols.append(sym)
-
-        if len(valid_symbols) < 2:
-            db_path = REPO_ROOT / "data" / "institutional.db"
-            if db_path.exists():
-                valid_symbols = []
-                hist_returns = []
-                db_hist = {}
-                conn = get_db_connection(str(db_path))
-                try:
-                    for sym in clean_symbols:
-                        rows = conn.execute(
-                            "SELECT date, close FROM daily_quotes WHERE code = ? ORDER BY date ASC",
-                            (sym,)
-                        ).fetchall()
-                        if len(rows) >= 30:
-                            db_hist[sym] = {str(r[0]): float(r[1]) for r in rows}
-                finally:
-                    conn.close()
-
-                db_common = None
-                for sym, dmap in db_hist.items():
-                    if db_common is None:
-                        db_common = set(dmap.keys())
-                    else:
-                        db_common &= set(dmap.keys())
-
-                if db_common and len(db_common) >= 30:
-                    sorted_db_dates = sorted(db_common)
-                    for sym in clean_symbols:
-                        if sym in db_hist:
-                            closes = [db_hist[sym][d] for d in sorted_db_dates]
-                            rets = [(closes[i] - closes[i-1]) / closes[i-1] for i in range(1, len(closes))]
-                            hist_returns.append(rets)
-                            valid_symbols.append(sym)
-
-        if len(valid_symbols) < 2:
-            raise ValueError(
-                f"Insufficient historical price data for provided symbols (found {len(valid_symbols)} valid symbols, requires >= 2 with >= 30 common trading days)"
-            )
-
-        min_len = min(len(r) for r in hist_returns)
-        hist_returns = [r[-min_len:] for r in hist_returns]
 
         # Resolve authentic TWSE/TPEx industry classification via market_data.db + OFFICIAL_SECTOR_NAMES
         from core.sector_engine import OFFICIAL_SECTOR_NAMES
 
         market_industries: Dict[str, str] = {}
-        clean_lookup_codes = [s.replace(".TWO", "").replace(".TW", "").strip() for s in valid_symbols]
-        market_db_path = Path(__file__).resolve().parent.parent.parent / "data" / "market_data.db"
-        if market_db_path.exists() and clean_lookup_codes:
+        market_db_path = DATA_DIR / "market_data.db"
+        if market_db_path.exists() and valid_symbols:
             try:
                 from core.db_helper import db_session
                 with db_session(market_db_path) as mconn:
-                    placeholders = ",".join("?" for _ in clean_lookup_codes)
+                    placeholders = ",".join("?" for _ in valid_symbols)
                     for r_code, r_ind in mconn.execute(
                         f"SELECT code, industry FROM market WHERE code IN ({placeholders})",
-                        tuple(clean_lookup_codes),
+                        tuple(valid_symbols),
                     ).fetchall():
                         raw_ind = str(r_ind or "").strip()
                         if raw_ind:
@@ -126,15 +79,14 @@ class TerminalPortfolioService:
 
         sector_map = {}
         for s in valid_symbols:
-            clean_s = s.replace(".TWO", "").replace(".TW", "").strip()
-            sec = sec_master.lookup(clean_s)
+            sec = sec_master.lookup(s)
             sec_name = ""
             if sec and sec.sector:
                 raw_sec = str(sec.sector).strip()
                 sec_name = OFFICIAL_SECTOR_NAMES.get(raw_sec.zfill(2), raw_sec) if raw_sec.isdigit() else raw_sec
-            sector_map[s] = sec_name or market_industries.get(clean_s) or "其他產業"
+            sector_map[s] = indexed_sectors.get(s) or market_industries.get(s) or sec_name or "未分類"
 
-        eff_single_cap = max(0.05, min(1.0, float(max_single_weight)))
+        eff_single_cap = float(max_single_weight)
         obj_upper = objective.upper()
         if "HRP" in obj_upper or "HIERARCHICAL" in obj_upper:
             obj_code = "HRP"
@@ -145,7 +97,18 @@ class TerminalPortfolioService:
         elif "PARITY" in obj_upper:
             obj_code = "RISK_PARITY"
         else:
-            obj_code = "MAX_SHARPE"
+            raise ValueError(f"Unsupported portfolio objective {objective}")
+
+        # Check coverage and classify sectors on every request. A refresh,
+        # correction or removal must invalidate the solve even within the TTL.
+        cache = ModelCacheRegistry.get().get_or_create("portfolio_optimization", ttl_seconds=300.0, maxsize=64)
+        inputs = [use_index, valid_symbols, dates, hist_returns, sector_map, max_sector_weight,
+                  eff_single_cap, obj_code, linkage_method, risk_free_rate]
+        cache_key = generate_cache_key("port_opt", json.dumps(inputs, allow_nan=False, separators=(",", ":")))
+        hit, cached = cache.get(cache_key)
+        if hit:
+            return deepcopy(cached)
+        started = time.perf_counter()
 
         opt = InstitutionalPortfolioOptimizer(
             symbols=valid_symbols,
@@ -153,7 +116,7 @@ class TerminalPortfolioService:
             sector_map=sector_map,
             max_sector_weight=max_sector_weight,
             risk_free_rate=risk_free_rate,
-            asset_bounds=[(0.0, eff_single_cap) for _ in valid_symbols] if obj_code == "HRP" else None,
+            asset_bounds=[(0.0, eff_single_cap) for _ in valid_symbols],
         )
 
         result = opt.optimize(
@@ -161,10 +124,10 @@ class TerminalPortfolioService:
             max_single_weight=eff_single_cap,
             linkage_method=linkage_method,
         )
-        weights_dict = {sym: round(float(w), 4) for sym, w in zip(result.symbols, result.weights)}
+        weights_dict = {sym: float(w) for sym, w in zip(result.symbols, result.weights)}
 
         # Side-by-side Hierarchical Risk Parity (Lopez de Prado 2016) benchmark allocation
-        # Uses identical max_single_weight & linkage_method so HRP primary and comparison never diverge.
+        # The reference has the same single-name limit, without the sector overlay.
         hrp_comparison: Optional[Dict[str, Any]] = None
         if len(valid_symbols) >= 2:
             try:
@@ -176,14 +139,15 @@ class TerminalPortfolioService:
                     linkage_method=linkage_method,
                 ).optimize(max_single_weight=eff_single_cap)
                 hrp_comparison = {
+                    "max_sector_weight_limit": None,
                     "solver": hrp_res.solver_name,
                     "linkage": hrp_res.linkage_method,
                     "ordered_symbols": hrp_res.ordered_symbols,
                     "weights": {
-                        sym: round(float(w), 4)
+                        sym: float(w)
                         for sym, w in zip(hrp_res.symbols, hrp_res.weights)
                     },
-                    "cash_weight": round(float(hrp_res.cash_weight), 4),
+                    "cash_weight": float(hrp_res.cash_weight),
                     "annual_volatility_pct": round(float(hrp_res.expected_annual_volatility_pct), 2),
                     "diversification_ratio": round(float(hrp_res.diversification_ratio), 3),
                     "herfindahl_index": round(float(hrp_res.herfindahl_index), 4),
@@ -192,12 +156,21 @@ class TerminalPortfolioService:
             except (ValueError, TypeError) as exc:
                 logger.warning("[portfolio] HRP side-by-side comparison skipped: %s", exc)
 
-        return {
+        if "未分類" in sector_map.values():
+            result.diagnostics.append("Unknown industries share one conservative sector limit")
+        hhi = sum(w * w for w in result.weights) + result.cash_weight ** 2
+        response = {
             "status": "success",
             "objective": obj_code,
+            **({"basis": "MARKET_REPORTS"} if use_index else {}),
+            "sample_start": dates[0],
+            "sample_end": dates[-1],
+            "overlapping_bars": len(dates) - 1,
+            "herfindahl_index": result.herfindahl_index,
+            "effective_n": round(1 / hhi, 3) if hhi > 0 else None,
             "solver": result.solver_name,
             "weights": weights_dict,
-            "cash_weight": round(float(result.cash_weight), 4),
+            "cash_weight": float(result.cash_weight),
             "expected_annual_return_pct": round(float(result.expected_portfolio_return), 2),
             "annual_volatility_pct": round(float(result.expected_portfolio_volatility), 2),
             "sharpe_ratio": round(float(result.expected_sharpe_ratio), 3),
@@ -209,6 +182,8 @@ class TerminalPortfolioService:
             "hrp_comparison": hrp_comparison,
             "diagnostics": result.diagnostics
         }
+        cache.set(cache_key, deepcopy(response), cost_ms=(time.perf_counter() - started) * 1000.0)
+        return response
 
     @classmethod
     def generate_rebalance_plan(
@@ -318,36 +293,14 @@ class TerminalPortfolioService:
         duration_minutes: float = 240.0,
         num_slices: int = 12,
         risk_aversion: float = 1e-7,
-        broker_discount: float = 0.30,
+        broker_discount: float = DEFAULT_BROKER_DISCOUNT,
         price_override: Optional[float] = None,
         adv_override: Optional[float] = None,
         vol_override: Optional[float] = None
     ) -> Dict[str, Any]:
-        """求解 Almgren-Chriss 最優執行軌跡排程 (附 300s 模型快取)"""
-        import time
-        from core.model_cache import ModelCacheRegistry, generate_cache_key
+        """Read the current profile before each estimate, including after snapshot changes."""
         from core.optimal_execution_trajectory import OptimalExecutionTrajectoryEngine
 
-        cache = ModelCacheRegistry.get().get_or_create("almgren_chriss", ttl_seconds=300.0, maxsize=128)
-        cache_key = generate_cache_key(
-            "almgren",
-            symbol=symbol,
-            total_shares=total_shares,
-            side=side,
-            execution_mode=execution_mode,
-            duration_minutes=duration_minutes,
-            num_slices=num_slices,
-            risk_aversion=risk_aversion,
-            broker_discount=broker_discount,
-            price_override=price_override,
-            adv_override=adv_override,
-            vol_override=vol_override
-        )
-        hit, cached_val = cache.get(cache_key)
-        if hit:
-            return cached_val
-
-        t0 = time.perf_counter()
         res = OptimalExecutionTrajectoryEngine.solve_trajectory(
             symbol=symbol,
             total_shares=total_shares,
@@ -361,9 +314,6 @@ class TerminalPortfolioService:
             adv_override=adv_override,
             vol_override=vol_override
         )
-        content = {"status": "success", "data": res.to_dict()}
-        cost_ms = (time.perf_counter() - t0) * 1000.0
-        cache.set(cache_key, content, cost_ms=cost_ms)
-        return content
+        return {"status": "success", "data": res.to_dict()}
 
 

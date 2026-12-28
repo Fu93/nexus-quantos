@@ -3,30 +3,21 @@
 core/lakehouse_manager.py
 Time-Series Columnar Lakehouse Engine (DuckDB + Parquet)
 ================================================================================
-Institutional High-Performance Time-Series Storage & Vectorized Analytics.
-
-Architecture:
-1. Columnar Parquet Lakehouse:
-   - data/lakehouse/bars/daily_bars.parquet: Full-market daily OHLCV bars (Snappy compressed).
-   - data/lakehouse/institutional/institutional_daily.parquet: Institutional flow (TWSE + TPEx).
-2. Embedded In-Process Analytics:
-   - DuckDB vectorized execution engine with zero-copy Arrow / Polars memory interchange.
-   - High-throughput cross-sectional aggregation (<10ms across 600+ symbols).
-3. Dual-Track Coexistence:
-   - Transparently acts as fast-path query accelerator for DataProvider.
-   - Automatic fallback to JSON / SQLite cache when Lakehouse is cold or updating.
-4. Institutional Compliance: Zero decorative emojis.
+Optional, rebuildable index over the workspace's local cache.
+Missing or unreadable views do not disable independent views or JSON reads.
 """
 
 import os
-import sys
+import re
+from datetime import date
 import glob
 import json
-import time
 import threading
 from pathlib import Path
-from typing import Dict, Any, List, Optional, Tuple, Union
+from typing import Dict, Any, List, Optional, Tuple
 from core.db_helper import get_db_connection
+from core.paths import DATA_DIR
+from core.forming_bar_fix import settled_session
 
 try:
     import duckdb
@@ -38,8 +29,6 @@ try:
 except ImportError:
     pl = None
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
 LAKEHOUSE_DIR = DATA_DIR / "lakehouse"
 BARS_PARQUET_PATH = LAKEHOUSE_DIR / "bars" / "daily_bars.parquet"
 INST_PARQUET_PATH = LAKEHOUSE_DIR / "institutional" / "institutional_daily.parquet"
@@ -49,10 +38,50 @@ TW_CACHE_DIR = DATA_DIR / "tw_cache"
 INSTITUTIONAL_DB_PATH = DATA_DIR / "institutional.db"
 
 
+def _observed_daily_bars(table):
+    """Validate even legacy indexes before applying dates, limits or aggregates."""
+    numeric = {"open", "high", "low", "close", "volume"}
+    fields = dict(zip(table.columns, table.types, strict=True))
+    if not {"code", "board", "date", *numeric}.issubset(fields):
+        return None
+    if any(str(fields[k]) == "BOOLEAN" for k in numeric):
+        return None
+    # Optional provenance fields were absent on earlier cache generations.
+    if "price_basis" in fields:
+        table = table.filter("price_basis = 'raw'")
+    if "adjusted" in fields:
+        table = table.filter("adjusted = false")
+    if "volume_unit" in fields:
+        table = table.filter("volume_unit = 'shares'")
+    source = "volume_basis::VARCHAR" if "volume_basis" in fields else "NULL::VARCHAR"
+    table = table.project(f"""
+        code::VARCHAR AS code, board::VARCHAR AS board, date::VARCHAR AS date,
+        try_cast(open AS DOUBLE) AS open, try_cast(high AS DOUBLE) AS high,
+        try_cast(low AS DOUBLE) AS low, try_cast(close AS DOUBLE) AS close,
+        try_cast(volume AS DOUBLE) AS volume, {source} AS volume_basis
+    """)
+    # An ambiguous key invalidates the series. For an unambiguous but
+    # incomplete observation skip just that day, leaving a visible gap.
+    table = table.filter("""
+        regexp_full_match(code, '[A-Z0-9]{4,8}')
+        AND board IN ('.TW', '.TWO', '.index')
+        AND regexp_full_match(date, '[0-9]{4}-[0-9]{2}-[0-9]{2}')
+        AND try_cast(date AS DATE)::VARCHAR = date
+        AND isfinite(open) AND isfinite(high) AND isfinite(low) AND isfinite(close)
+        AND low > 0 AND low <= open AND open <= high AND low <= close AND close <= high
+        AND (volume > 0 OR (volume = 0 AND board = '.index'))
+        AND volume < 9007199254740992 AND volume = floor(volume)
+    """)
+    return table.query("observations", """
+        SELECT * FROM observations
+        WINDOW series AS (PARTITION BY code, board)
+        QUALIFY count(*) OVER series = count(DISTINCT date) OVER series
+    """)
+
+
 class LakehouseManager:
     """
     Thread-safe DuckDB + Parquet Time-Series Lakehouse Manager.
-    Provides sub-millisecond single-asset queries and ultra-fast cross-sectional OLAP.
     """
     _instance: Optional["LakehouseManager"] = None
     _lock = threading.Lock()
@@ -60,6 +89,7 @@ class LakehouseManager:
     def __init__(self):
         self._duckdb_conn = None
         self._conn_lock = threading.Lock()
+        self._ready_views = frozenset()
         self._init_duckdb()
 
     @classmethod
@@ -74,40 +104,53 @@ class LakehouseManager:
             return
         with self._conn_lock:
             try:
-                self._duckdb_conn = duckdb.connect(database=":memory:", read_only=False)
-                # Register views if parquet files exist
-                if BARS_PARQUET_PATH.exists():
-                    p_str = str(BARS_PARQUET_PATH).replace("\\", "/")
-                    self._duckdb_conn.execute(f"CREATE OR REPLACE VIEW daily_bars AS SELECT * FROM '{p_str}'")
-                if INST_PARQUET_PATH.exists():
-                    p_str = str(INST_PARQUET_PATH).replace("\\", "/")
-                    self._duckdb_conn.execute(f"CREATE OR REPLACE VIEW institutional_daily AS SELECT * FROM '{p_str}'")
-                if OPTIONS_PARQUET_PATH.exists():
-                    p_str = str(OPTIONS_PARQUET_PATH).replace("\\", "/")
-                    self._duckdb_conn.execute(f"CREATE OR REPLACE VIEW taifex_options_daily AS SELECT * FROM '{p_str}'")
-                if REGULATORY_PARQUET_PATH.exists():
-                    p_str = str(REGULATORY_PARQUET_PATH).replace("\\", "/")
-                    self._duckdb_conn.execute(f"CREATE OR REPLACE VIEW regulatory_status AS SELECT * FROM '{p_str}'")
-            except Exception:
+                conn = duckdb.connect(database=":memory:", read_only=False)
+            except (OSError, duckdb.Error):
+                return
+            ready = set()
+            for name, path in (
+                ("daily_bars", BARS_PARQUET_PATH),
+                ("institutional_daily", INST_PARQUET_PATH),
+                ("taifex_options_daily", OPTIONS_PARQUET_PATH),
+                ("regulatory_status", REGULATORY_PARQUET_PATH),
+            ):
+                if not path.is_file():
+                    continue
+                try:
+                    table = conn.read_parquet(str(path))
+                    if name == "daily_bars":
+                        table = _observed_daily_bars(table)
+                        if table is None:
+                            continue
+                    table.create_view(name)
+                    ready.add(name)
+                except (OSError, duckdb.Error):
+                    # One unreadable optional table must not hide the others.
+                    continue
+            old = self._duckdb_conn
+            self._duckdb_conn, self._ready_views = conn, frozenset(ready)
+            if old is not None:
+                old.close()
+
+    def close(self) -> None:
+        """Release an embedded catalog. A subsequent refresh may reopen it."""
+        with self._conn_lock:
+            if self._duckdb_conn is not None:
+                self._duckdb_conn.close()
                 self._duckdb_conn = None
+            self._ready_views = frozenset()
 
     def refresh_views(self) -> None:
-        """Refresh DuckDB views after parquet updates."""
         self._init_duckdb()
 
     def is_options_ready(self) -> bool:
-        """Check if options parquet is present and DuckDB view is ready."""
-        return bool(duckdb is not None and self._duckdb_conn is not None and OPTIONS_PARQUET_PATH.exists())
+        return "taifex_options_daily" in self._ready_views and OPTIONS_PARQUET_PATH.is_file()
 
     def is_regulatory_ready(self) -> bool:
-        """Check if regulatory parquet is present and DuckDB view is ready."""
-        return bool(duckdb is not None and self._duckdb_conn is not None and REGULATORY_PARQUET_PATH.exists())
+        return "regulatory_status" in self._ready_views and REGULATORY_PARQUET_PATH.is_file()
 
     def is_healthy(self) -> bool:
-        """Check if DuckDB is available and daily_bars parquet is present and readable."""
-        if duckdb is None or self._duckdb_conn is None:
-            return False
-        return BARS_PARQUET_PATH.exists()
+        return "daily_bars" in self._ready_views and BARS_PARQUET_PATH.is_file()
 
     def get_status(self) -> Dict[str, Any]:
         """Return columnar lakehouse status and summary statistics."""
@@ -115,7 +158,7 @@ class LakehouseManager:
         views = []
         bars_count = 0
         inst_count = 0
-        if is_ok and self._duckdb_conn:
+        if self._duckdb_conn:
             with self._conn_lock:
                 try:
                     tables = self._duckdb_conn.execute("SHOW TABLES").fetchall()
@@ -146,36 +189,35 @@ class LakehouseManager:
         if not self.is_healthy():
             return None
 
-        clean_code = code.split(".")[0].strip()
+        if type(days) is not int or days < 1 or not isinstance(code, str):
+            return None
+        match = re.fullmatch(r"([A-Z0-9]{4,8})(\.TWO?|\.INDEX)?", code.strip().upper())
+        if not match:
+            return None
+        cutoff = settled_session().isoformat()
+        clean_code, chosen_board = match.groups()
+        if chosen_board == ".INDEX":
+            chosen_board = ".index"
         with self._conn_lock:
             try:
-                # 2026-10-09 修復(deep-audit C2): 同一 code 可橫跨 .TW/.TWO/.index 多個 board
-                #   (已實測 11 支同時存在兩板塊), 舊碼 WHERE code=? 不帶 board 會把不同公司的
-                #   K 線依日期交錯回傳 → ATR/RSI/風控喝到一條地球上不存在的序列。
-                #   先擇一 board(歷史最完整 COUNT DESC, 同量則取資料較新 MAX(date) DESC), 再單獨取該證券。
-                row_meta = None
-                try:
+                if chosen_board is None:
                     row_meta = self._duckdb_conn.execute(
-                        "SELECT board FROM daily_bars WHERE code = ? "
-                        "GROUP BY board ORDER BY COUNT(*) DESC, MAX(date) DESC LIMIT 1",
-                        (clean_code,),
+                        "SELECT board FROM daily_bars WHERE code = ? AND date <= ? "
+                        "GROUP BY board ORDER BY MAX(date) DESC, COUNT(*) DESC, board LIMIT 1",
+                        (clean_code, cutoff),
                     ).fetchone()
-                except Exception:
-                    row_meta = None
-
-                if not row_meta:
-                    # 無法判定 board(缺少 board 欄位的舊 parquet)→ fail-honest, 不猜
-                    return None
-                chosen_board = row_meta[0]
+                    if not row_meta:
+                        return None
+                    chosen_board = row_meta[0]
                 rows = self._duckdb_conn.execute(
                     """
-                    SELECT date, open, high, low, close, volume, board
+                    SELECT date, open, high, low, close, volume, volume_basis
                     FROM daily_bars
-                    WHERE code = ? AND board = ?
+                    WHERE code = ? AND board = ? AND date <= ?
                     ORDER BY date DESC
                     LIMIT ?
                     """,
-                    (clean_code, chosen_board, days),
+                    (clean_code, chosen_board, cutoff, days),
                 ).fetchall()
                 if not rows:
                     return None
@@ -187,8 +229,8 @@ class LakehouseManager:
                 h = [float(r[2]) for r in rows]
                 l = [float(r[3]) for r in rows]
                 c = [float(r[4]) for r in rows]
-                v = [float(r[5]) for r in rows]
-                board = chosen_board
+                v = [int(r[5]) for r in rows]
+                sources = {r[6] for r in rows}
 
                 return {
                     "dates": dates,
@@ -197,7 +239,8 @@ class LakehouseManager:
                     "l": l,
                     "c": c,
                     "v": v,
-                    "board": board,
+                    "board": chosen_board,
+                    "volume_basis": sources.pop() if len(sources) == 1 else "mixed",
                 }
             except Exception:
                 return None
@@ -212,8 +255,15 @@ class LakehouseManager:
 
         with self._conn_lock:
             try:
-                if not trade_date:
-                    date_row = self._duckdb_conn.execute("SELECT MAX(date) FROM daily_bars").fetchone()
+                cutoff = settled_session().isoformat()
+                if trade_date is not None:
+                    if (not isinstance(trade_date, str) or trade_date > cutoff
+                            or date.fromisoformat(trade_date).isoformat() != trade_date):
+                        return []
+                else:
+                    date_row = self._duckdb_conn.execute(
+                        "SELECT MAX(date) FROM daily_bars WHERE date <= ?", (cutoff,)
+                    ).fetchone()
                     trade_date = date_row[0] if date_row and date_row[0] else ""
 
                 if not trade_date:
@@ -223,7 +273,7 @@ class LakehouseManager:
                     SELECT code, board, date, open, high, low, close, volume
                     FROM daily_bars
                     WHERE date = ?
-                    ORDER BY volume DESC
+                    ORDER BY volume DESC, code, board
                 """
                 rows = self._duckdb_conn.execute(sql, (trade_date,)).fetchall()
                 return [
@@ -235,7 +285,7 @@ class LakehouseManager:
                         "high": float(r[4]),
                         "low": float(r[5]),
                         "close": float(r[6]),
-                        "volume": float(r[7]),
+                        "volume": int(r[7]),
                     }
                     for r in rows
                 ]
@@ -298,34 +348,25 @@ class LakehouseManager:
         if not cache_files:
             return 0
 
+        from core.data_provider import DataProvider
         records = []
-        for cf in cache_files:
-            base = os.path.basename(cf)
-            parts = base[:-5].split("_")
-            code = parts[0]
-            board = "." + parts[1] if len(parts) > 1 else ".TW"
+        for cf in sorted(cache_files):
+            code, _, venue = Path(cf).stem.partition("_")
+            board = "." + (venue or "TW")
+            if not re.fullmatch(r"[A-Z0-9]{4,8}", code) or board not in (".TW", ".TWO", ".index"):
+                continue
             try:
-                with open(cf, "r", encoding="utf-8") as fp:
-                    data = json.load(fp)
-                dates = data.get("dates", [])
-                o = data.get("o", [])
-                h = data.get("h", [])
-                l = data.get("l", [])
-                c = data.get("c", [])
-                v = data.get("v", [])
-                n = min(len(dates), len(o), len(h), len(l), len(c), len(v))
-                for i in range(n):
-                    records.append({
-                        "code": code,
-                        "board": board,
-                        "date": str(dates[i]),
-                        "open": float(o[i]),
-                        "high": float(h[i]),
-                        "low": float(l[i]),
-                        "close": float(c[i]),
-                        "volume": float(v[i]) if v[i] is not None else 0.0,
-                    })
-            except Exception:
+                with open(cf, "r", encoding="utf-8-sig") as fp:
+                    data = DataProvider._validated_history(json.load(fp), code, board)
+                if not data or data["price_basis"] != "raw":
+                    continue
+                for day, o, h, low, close, volume in zip(
+                    data["dates"], data["o"], data["h"], data["l"], data["c"], data["v"], strict=True
+                ):
+                    records.append({"code": code, "board": board, "date": day, "open": o,
+                                    "high": h, "low": low, "close": close, "volume": volume,
+                                    "volume_basis": data["volume_basis"]})
+            except (OSError, ValueError, TypeError):
                 continue
 
         if not records:
@@ -334,9 +375,14 @@ class LakehouseManager:
         df = pl.DataFrame(records)
         BARS_PARQUET_PATH.parent.mkdir(parents=True, exist_ok=True)
         # Atomic write to prevent reading half-written parquet
-        tmp_parquet = BARS_PARQUET_PATH.parent / f"daily_bars.{os.getpid()}.tmp.parquet"
-        df.write_parquet(tmp_parquet, compression="snappy")
-        os.replace(tmp_parquet, BARS_PARQUET_PATH)
+        if df.select(pl.struct("code", "board", "date").is_duplicated().any()).item():
+            raise ValueError("DUPLICATE_DAILY_BARS")
+        tmp_parquet = BARS_PARQUET_PATH.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp.parquet")
+        try:
+            df.write_parquet(tmp_parquet, compression="snappy")
+            os.replace(tmp_parquet, BARS_PARQUET_PATH)
+        finally:
+            tmp_parquet.unlink(missing_ok=True)
 
         self.refresh_views()
         return len(df)

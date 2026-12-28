@@ -1,0 +1,18 @@
+{
+  "source": "https://www.twse.com.tw/rwd/zh/TAIEX/MI_5MINS_HIST?date=20261201&response=json",
+  "report_sha256": "59e443be55e5dde4f28551d4fb5fbfba869dc6931d571ae3c279a31dd3f62c84",
+  "fields": [
+    "日期",
+    "開盤指數",
+    "最高指數",
+    "最低指數",
+    "收盤指數"
+  ],
+  "row": [
+    "115/12/22",
+    "39,224.14",
+    "39,538.62",
+    "38,549.58",
+    "38,667.49"
+  ]
+}

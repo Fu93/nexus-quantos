@@ -49,15 +49,32 @@ export default function Health() {
   };
 
   const pulseToken = (h?: HealthData | null): { cls: string; label: string } => {
-    if (!h?.pytest) return { cls: 'var(--text-mid)', label: t('載入中', 'Loading') };
+    if (!h?.pytest) return { cls: 'var(--text-mid)', label: h ? t('未回報', 'Unavailable') : t('載入中', 'Loading') };
     const p = h.pytest;
     if (p.running) return { cls: 'var(--warn)', label: t('執行中', 'Running') };
+    if (p.ok == null) return { cls: 'var(--text-mid)', label: t('未執行', 'Not run') };
     if (p.ok) return { cls: 'var(--ok)', label: t(`通過 ${p.passed}/${p.total}`, `Pass ${p.passed}/${p.total}`) };
+    if (!p.total) return { cls: 'var(--crit)', label: t('執行錯誤', 'Check error') };
     return { cls: 'var(--crit)', label: t(`失敗 ${p.failed}/${p.total}`, `Fail ${p.failed}/${p.total}`) };
   };
 
   const h = data.health;
   const pt = pulseToken(h);
+  const probe = h?.pytest;
+  const probeDetail = () => {
+    if (!probe) return h ? t('尚無回報', 'No result') : t('載入中…', 'Loading…');
+    if (probe.running) return t('正在檢查本機核心功能。', 'Running local checks.');
+    if (probe.ok == null) {
+      if (probe.reason === 'DEMO_MODE') return t('歷史示範不執行測試。', 'Historical demos skip local tests.');
+      if (probe.reason === 'OFFLINE_MODE') return t('離線模式不自動執行測試。', 'Offline mode skips automatic tests.');
+      if (probe.reason === 'TEST_SUITE_NOT_INSTALLED') {
+        return t('這份安裝未含完整測試環境。可在專案原始碼目錄執行 pytest。', 'Local tests require the source checkout and pytest.');
+      }
+      return t('尚無測試結果。', 'No test results yet.');
+    }
+    if (probe.ok) return probe.last_run ? t(`最近執行於 ${probe.last_run}`, `Last run ${probe.last_run}`) : '';
+    return [probe.last_run, probe.detail].filter(Boolean).join(' · ');
+  };
 
   const dh = h?.data_health;
   const chain = dh?.daily_chain;
@@ -71,13 +88,32 @@ export default function Health() {
       : (dh.status ?? 'unknown');
   const overallTone = toneFor(overallStatus);
   const overallReason = h && !dh
-    ? t('後端未提供 data_health；不得視為正常', 'Backend omitted data_health; fail-closed unknown')
+    ? t('尚未收到資料健康報告，請重新整理。', 'Data health report pending. Refresh to check again.')
     : null;
   const chainReason = visibleReason(chain, chainStatus);
-  const fundReason = visibleReason(fund, fundStatus);
-  const fundCoverage = fund?.both_covered != null && fund?.universe_size != null
+  const detailReason = visibleReason(fund, fundStatus)?.split('; FILING_COVERAGE:')[0];
+  const fundReason = detailReason?.startsWith('FILING_COVERAGE:') ? null
+    : detailReason === 'REPORT_MISSING' ? t('缺少每日覆蓋報告。', 'Daily coverage report missing.') : detailReason;
+  const scopeName = fund?.universe === 'demo_equities' ? t('範例普通股', 'Demo equities')
+    : fund?.universe === 'local_equities' ? t('本機普通股', 'Local equities')
+    : fund?.universe === 'tracked_equities' ? t('追蹤普通股', 'Tracked equities') : t('基本面', 'Fundamentals');
+  const separateHolding = fund?.universe === 'demo_equities' && fund.missing_fscore_codes?.length === 1 &&
+    fund.missing_fscore_codes[0] === '2881' && fund.missing_fscore === 1;
+  const missing = (codes?: string[] | null, total?: number | null) => {
+    if (!codes?.length) return null;
+    const more = (total ?? 0) - codes.length;
+    return codes.join(', ') + (more > 0 ? t(`，另有 ${more} 檔`, ` and ${more} more`) : '');
+  };
+  const fundCoverage = fund?.both_covered != null && fund?.universe_size != null && fund.universe_size > 0
     ? `${fund.both_covered}/${fund.universe_size} (${fund.coverage_pct != null ? fund.coverage_pct : '?'}%)`
     : null;
+
+  useEffect(() => {
+    if (window.location.hash !== '#filing-coverage' || !fundCoverage) return;
+    const panel = document.getElementById('health-data-fundamentals-reason');
+    panel?.focus({ preventScroll: true });
+    panel?.scrollIntoView?.({ block: 'center' });
+  }, [Boolean(fundCoverage)]);
 
   const prov = h?.ml_model_provenance;
   const schedules = data.schedules ?? [];
@@ -90,7 +126,7 @@ export default function Health() {
       />
 
       <Card style={{ marginBottom: 18 }}>
-        <div className="card-title">{t('CI/CD Pipeline (pytest 真實執行)', 'CI/CD Pipeline (Live Pytest Probe)')}</div>
+        <div className="card-title">{t('本機核心測試 · pytest', 'Local checks · pytest')}</div>
         <div
           id="health-pytest-pulses"
           role="status"
@@ -123,13 +159,7 @@ export default function Health() {
             {pt.label}
           </span>
           <span className="kpi-note" style={{ marginTop: 0 }}>
-            {h?.pytest
-              ? h.pytest.running
-                ? (h.pytest.detail ?? t('pytest 執行中...', 'pytest running...'))
-                : h.pytest.ok
-                  ? t(`最近執行：${h.pytest.last_run}`, `Last run: ${h.pytest.last_run}`)
-                  : `${h.pytest.failed} ${t('失敗', 'failed')} / ${h.pytest.passed} ${t('通過', 'passed')} (${h.pytest.last_run}) — ${h.pytest.detail ?? ''}`
-              : t('載入中...', 'Loading...')}
+            {probeDetail()}
           </span>
         </div>
       </Card>
@@ -234,8 +264,27 @@ export default function Health() {
           </span>
         </div>
         {(fundCoverage || fundReason) && (
-          <div id="health-data-fundamentals-reason" className="kpi-note" style={{ fontFamily: 'var(--mono)', lineHeight: 1.6 }}>
-            {fundCoverage && <div>{t(`覆蓋 ${fundCoverage}`, `Coverage: ${fundCoverage}`)}</div>}
+          <div id="health-data-fundamentals-reason" className="kpi-note" tabIndex={-1}
+            style={{ color: 'var(--text-mid)', fontFamily: 'var(--mono)', fontSize: '.8rem', lineHeight: 1.6 }}>
+            {fundCoverage && <div style={{ color: 'var(--text)' }}>{scopeName} · {t('兩項齊備', 'Both measures')} {fundCoverage}</div>}
+            {fundCoverage && fund?.local_coverage_status && (
+              <div id="filing-coverage" style={{ overflowWrap: 'anywhere', lineHeight: 1.75 }}>
+                <div>{t('申報月份', 'Filing month')} {fund.required_filing_month}</div>
+                {[
+                  { label: 'ROE', n: fund.roe_covered, missing: missing(fund.missing_roe_codes, fund.missing_roe) },
+                  { label: t('九項財務分數', 'Quarterly score'), n: fund.fscore_covered, separateHolding,
+                    missing: missing(fund.missing_fscore_codes, fund.missing_fscore) },
+                ].map(row => <div key={row.label}>
+                  {row.label} {row.n}/{row.separateHolding && fund.universe_size ? fund.universe_size - 1 : fund.universe_size}
+                  {row.separateHolding && t(' · 2881 富邦金採金控報表，不適用一般企業九項檢查。見收盤研究的權益占資產比。', ' · 2881 files as a financial holding. See equity / assets in the closing report instead of industrial checks.')}
+                  {!row.separateHolding && row.missing && <span style={{ color: 'var(--warn)' }}> · {t('缺少', 'Missing')} {row.missing}</span>}
+                </div>)}
+                {fund.universe === 'demo_equities' && <div>{t(
+                  '範圍涵蓋回放中的普通股，排除 ETF。以申報期限估算可用日期。',
+                  'Counts include the replay equities and exclude ETFs. Filing deadlines approximate availability.'
+                )}</div>}
+              </div>
+            )}
             {fundReason && <div>{fundReason}</div>}
           </div>
         )}

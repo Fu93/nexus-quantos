@@ -72,7 +72,7 @@ function assert(cond, msg) {
   elem("marginMmrBadge").textContent = "MMR: 196.7%";
   elem("marginCurrentPrice").textContent = "$2405.00";
   elem("marginAvgCost").textContent = "$2037.28";
-  elem("marginVacuumZone").textContent = "$999.9 ~ $1000.1";
+  elem("marginPrincipal").textContent = "$999.9";
   let painted = false;
   await loadSymbolPanel("margin", "2330", () => panelJson("/x"), () => { painted = true; });
 
@@ -80,7 +80,7 @@ function assert(cond, msg) {
   assert(elem("marginMmrBadge").textContent === "--", "failed load clears MMR");
   assert(elem("marginCurrentPrice").textContent === "--", "failed load clears price");
   assert(elem("marginAvgCost").textContent === "--", "failed load clears cost");
-  assert(elem("marginVacuumZone").textContent === "--", "failed load clears vacuum zone");
+  assert(elem("marginPrincipal").textContent === "--", "failed load clears principal");
   const view = elem("panelMarginView");
   const overlay = view.children.find(c => c.className === "panel-unavailable");
   assert(!!overlay, "failed load marks the pane unavailable");
@@ -93,11 +93,11 @@ function assert(cond, msg) {
   global.fetch = async () => ({
     ok: true, status: 200, json: async () => ({ status: "success", ladder: {}, profile: {} })
   });
-  elem("marginVacuumZone").textContent = "$999.9 ~ $1000.1";
+  elem("marginPrincipal").textContent = "$999.9";
   await loadSymbolPanel("margin", "2330", () => panelJson("/x"), () => {
     elem("marginMmrBadge").textContent = "MMR: 123.4%";
   });
-  assert(elem("marginVacuumZone").textContent === "--",
+  assert(elem("marginPrincipal").textContent === "--",
     "omitted field is reset, not inherited from the previous payload");
   assert(elem("marginMmrBadge").textContent === "MMR: 123.4%", "painted field survives");
   assert(view.children.every(c => c.className !== "panel-unavailable"),
@@ -125,7 +125,11 @@ def test_failed_load_clears_previous_symbol_values(tmp_path):
     assert "loadSymbolPanel" in primitive and "panelJson" in primitive
 
     harness = tmp_path / "panel_contract.js"
-    harness.write_text(primitive + "\n" + JS_HARNESS, encoding="utf-8")
+    locale = TERMINAL_HTML.with_name("terminal_locale.js").read_text(encoding="utf-8")
+    harness.write_text(
+        locale + "\nconst deskText = QuantosLocale.translator('zh-TW');\n" + primitive + "\n" + JS_HARNESS,
+        encoding="utf-8",
+    )
 
     result = subprocess.run(
         ["node", str(harness)],

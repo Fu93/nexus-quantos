@@ -13,6 +13,7 @@ import asyncio
 import importlib.util
 import logging
 import subprocess
+import sqlite3
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -24,7 +25,7 @@ from fastapi.responses import JSONResponse
 logger = logging.getLogger("twquant.api.health")
 
 from api.database import db_query
-from core.paths import PRICE_CACHE_DIR
+from core.paths import PRICE_CACHE_DIR, FROZEN_DEMO
 
 router = APIRouter(tags=["health"])
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -101,7 +102,7 @@ _TEST_CACHE = {"ts": 0.0, "result": None}
 _TEST_TTL = 1800  # 30 mins
 _TEST_RUNNING = {"flag": False}
 _TEST_LOCK = threading.Lock()
-_PYTEST_HISTORY_FILE = Path(__file__).resolve().parent.parent.parent / "data" / "pytest_history.json"
+_PYTEST_HISTORY_FILE = REPO_ROOT / "data" / "pytest_history.json"
 _PYTEST_HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
 
 
@@ -139,18 +140,19 @@ def _is_running_inside_pytest() -> bool:
     return ("pytest" in argv) or ("py.test" in argv)
 
 
+FAST_TESTS = (
+    "tests/test_core_invariants.py",
+    "tests/test_oms_cash_conservation.py",
+    "tests/test_db_helper.py",
+)
+
+
 def _run_pytest(env: dict) -> None:
-    FAST_TESTS = [
-        "tests/test_core_invariants.py",
-        "tests/test_oms_cash_conservation.py",
-        "tests/test_db_helper.py",
-    ]
-    repo_root = Path(__file__).resolve().parent.parent.parent
     try:
         out = subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "-m", "not live_data", *FAST_TESTS],
             capture_output=True, text=True, timeout=300,
-            cwd=str(repo_root),
+            cwd=str(REPO_ROOT),
             env=env,
         )
         text = (out.stdout or "") + (out.stderr or "")
@@ -192,6 +194,16 @@ def _running_placeholder(detail: str) -> dict:
 
 
 def _run_pytest_cached() -> dict:
+    reason = None
+    if FROZEN_DEMO:
+        reason = "DEMO_MODE"
+    elif not all((REPO_ROOT / name).is_file() for name in FAST_TESTS) or importlib.util.find_spec("pytest") is None:
+        reason = "TEST_SUITE_NOT_INSTALLED"
+    elif os.getenv("QUANTOS_OFFLINE") == "1":
+        reason = "OFFLINE_MODE"
+    if reason:
+        return {"running": False, "ok": None, "passed": 0, "failed": 0,
+                "total": 0, "last_run": None, "reason": reason, "detail": "Local tests not run"}
     now = time.time()
     cached = _TEST_CACHE.get("result")
     if cached is not None and now - _TEST_CACHE.get("ts", 0) < _TEST_TTL:
@@ -231,6 +243,51 @@ async def get_schedules():
         content={"status": "success", "data": await asyncio.to_thread(_query_registered_schedules)},
         headers={"Cache-Control": "private, max-age=300"},
     )
+
+
+@router.get("/api/local/history")
+def local_history(symbol: str | None = None):
+    """Small read-only sample for installations without the Command Center."""
+    from api.services.local_history import imported_securities
+    from core.stock_history import resolve_codes
+
+    headers = {"Cache-Control": "no-store"}
+    if FROZEN_DEMO:
+        return JSONResponse({"status": "unavailable", "data": None}, status_code=409, headers=headers)
+    preferred = None
+    if symbol is not None:
+        try:
+            if not re.fullmatch(r"[0-9]{4,6}[A-Z]?(?:\.TWO?)?", symbol):
+                raise ValueError("INVALID_HISTORY_SYMBOL")
+            preferred = next(iter(resolve_codes(symbol)))
+        except ValueError:
+            return JSONResponse({"status": "invalid", "data": None}, status_code=400, headers=headers)
+    result = imported_securities(preferred=preferred)
+    result["preferred"] = preferred
+    return JSONResponse({"status": "success", "data": result}, headers=headers)
+
+
+@router.get("/api/screen/inputs")
+def screen_inputs(code: str):
+    """Read only. Never use this endpoint to populate a cache or initiate a scan."""
+    from core.scan_inputs import examine, symbols
+    headers = {"Cache-Control": "no-store"}
+    if FROZEN_DEMO:
+        return JSONResponse({"status": "unavailable", "data": None, "reason": "FROZEN_DEMO"},
+                            status_code=409, headers=headers)
+    try:
+        if not re.fullmatch(r"[1-8][0-9]{3}", code):
+            raise ValueError("BAD_SYMBOL")
+        symbols(code)
+    except ValueError:
+        return JSONResponse({"status": "invalid", "data": None, "reason": "INVALID_SCREEN_SYMBOL"},
+                            status_code=400, headers=headers)
+    try:
+        return JSONResponse({"status": "success", "data": examine(code)}, headers=headers)
+    except (LookupError, TypeError, ValueError, RuntimeError, OSError, sqlite3.Error) as exc:
+        logger.warning("SCREEN_READ_FAILED %s", type(exc).__name__)
+        return JSONResponse({"status": "unavailable", "data": None, "reason": "SCREEN_READ_FAILED"},
+                            status_code=503, headers=headers)
 
 
 @router.get("/api/health")
@@ -294,11 +351,15 @@ async def get_health():
 
     from api.middleware.security import APP_VERSION
     pytest_hist = await asyncio.to_thread(_load_pytest_history)
+    from api.services.local_history import imported_securities
+    local_history = None if FROZEN_DEMO else await asyncio.to_thread(imported_securities)
 
     return {
         "status": "success",
         "data": {
             "version": APP_VERSION,
+            "offline": FROZEN_DEMO or os.getenv("QUANTOS_OFFLINE") == "1",
+            "local_history": local_history,
             "price_cache_time": cache_mtime,
             "price_cache_count": cache_count,
             "db_status": "connected" if db_ok else "error",
@@ -331,7 +392,8 @@ async def get_strategy_health():
 
     rows = await asyncio.to_thread(
         db_query,
-        "SELECT date, exit_date, pnl_pct, confidence_effective, confidence, regime_at_entry, short, mid, long FROM trade_records WHERE pnl_pct IS NOT NULL ORDER BY date ASC"
+        "SELECT date, exit_date, pnl_pct, confidence_effective, confidence, regime_at_entry, short, mid, long "
+        "FROM trade_records WHERE pnl_pct IS NOT NULL AND exit_date IS NOT NULL ORDER BY exit_date, id"
     )
     closed_trades = pd.DataFrame(rows) if rows else pd.DataFrame()
 
@@ -355,62 +417,13 @@ async def get_strategy_health():
             closed_trades = closed_trades.copy()
             closed_trades["pnl_pct"] = pd.to_numeric(closed_trades["pnl_pct"], errors="coerce")
             closed_trades = closed_trades.dropna(subset=["pnl_pct"])
+            if "exit_date" in closed_trades.columns:
+                closed_trades = closed_trades.sort_values("exit_date", kind="stable")
             closed_count = len(closed_trades)
         except Exception:
             closed_count = 0
 
-    # 依交易紀錄真實「倉位權重」計算歷史峰值與當前淨值（缺 position_value 時採保守 10% 單倉權重）
-    start_capital = 1_000_000.0
-    cum_equity = start_capital
-    peak_eq = start_capital
-    has_pos_val = (not closed_trades.empty) and ("position_value" in closed_trades.columns)
-    if not closed_trades.empty and "pnl_pct" in closed_trades.columns:
-        for idx in range(len(closed_trades)):
-            row = closed_trades.iloc[idx]
-            pnl_p = float(row["pnl_pct"])
-            pos_v = float(row["position_value"]) if (has_pos_val and pd.notna(row["position_value"]) and float(row["position_value"]) > 0) else (cum_equity * 0.10)
-            cum_equity = max(1.0, cum_equity + pos_v * (pnl_p / 100.0))
-            if cum_equity > peak_eq:
-                peak_eq = cum_equity
-
-    dd_guard = DrawdownGuard(peak_equity=peak_eq, current_equity=cum_equity)
-    monitor = HealthMonitor(drawdown_guard=dd_guard)
-    if not closed_trades.empty:
-        monitor.record_trades_from_df(closed_trades)
-
-    health_status = monitor.evaluate(equity=cum_equity)
-    status_dict = health_status.to_dict()
-    sizing_mult = status_dict["position_size_factor"]
-    dd_status = dd_guard.get_status() if hasattr(dd_guard, "get_status") else {}
-    dd_pct = status_dict.get("drawdown_pct", dd_status.get("drawdown_pct", 0.0))
-    dd_state = status_dict.get("drawdown_state", dd_status.get("state", "NORMAL"))
-    can_open = status_dict.get("can_open_new", sizing_mult > 0)
     has_closed = closed_count > 0
-
-    # Build rolling_history from closed trades if available (position-weighted + per-trade Sharpe scaling)
-    rolling_history = []
-    if not closed_trades.empty and "pnl_pct" in closed_trades.columns:
-        w_size = 20
-        cum_eq = start_capital
-        # 依平均每筆持有天數推估年化交易頻率 (預設 5 日持倉 => 50 筆/年，而非錯誤套用日頻 252)
-        est_trades_per_year = 50.0
-        for idx in range(len(closed_trades)):
-            row = closed_trades.iloc[idx]
-            pnl_p = float(row["pnl_pct"])
-            pos_v = float(row["position_value"]) if (has_pos_val and pd.notna(row["position_value"]) and float(row["position_value"]) > 0) else (cum_eq * 0.10)
-            cum_eq = max(1.0, cum_eq + pos_v * (pnl_p / 100.0))
-            window = closed_trades.iloc[max(0, idx - w_size + 1):idx + 1]
-            pnls = window["pnl_pct"].values
-            w_rate = float((pnls > 0).mean() * 100.0)
-            std_pnl = float(pnls.std(ddof=1)) if len(pnls) > 1 else 0.0
-            sh_val = float(pnls.mean() / std_pnl * (est_trades_per_year ** 0.5)) if std_pnl > 0 else 0.0
-            d_val = str(row.get("exit_date") or row.get("date") or f"T+{idx}")[:10]
-            rolling_history.append({
-                "date": d_val,
-                "win_rate_20t": round(w_rate, 1),
-                "sharpe_20t": round(sh_val, 2),
-                "equity": round(cum_eq, 2)
-            })
 
     if not has_closed:
         no_data_reasons = ["尚無已平倉交易紀錄，無法評估策略健康度 (INSUFFICIENT_DATA)"]
@@ -449,6 +462,31 @@ async def get_strategy_health():
             },
         }
 
+    from api.services.equity_service import health_history
+    nav_query = ("SELECT date, total_equity FROM demo_equity ORDER BY date" if FROZEN_DEMO
+                 else "SELECT date, total_equity FROM portfolio_equity ORDER BY date")
+    observations = await asyncio.to_thread(db_query, nav_query, strict=FROZEN_DEMO)
+    daily, rolling_history = health_history(observations, closed_trades)
+    cum_equity = daily[-1]["total_equity"] if daily else 0.0
+    peak_eq = max((row["total_equity"] for row in daily), default=0.0)
+    dd_guard = DrawdownGuard(peak_equity=peak_eq, current_equity=cum_equity)
+    monitor = HealthMonitor(drawdown_guard=dd_guard)
+    if not closed_trades.empty:
+        monitor.record_trades_from_df(closed_trades)
+
+    health_status = monitor.evaluate(equity=cum_equity)
+    status_dict = health_status.to_dict()
+    sizing_mult = status_dict["position_size_factor"]
+    dd_pct = dd_guard.drawdown_pct if daily else None
+    dd_state = dd_guard.state if daily else "UNAVAILABLE"
+    can_open = status_dict.get("can_open_new") if daily else None
+    if FROZEN_DEMO and daily:
+        regime = await asyncio.to_thread(
+            db_query, "SELECT regime FROM pipeline_runs ORDER BY run_date DESC LIMIT 1", strict=True,
+        )
+        if not regime or regime[0]["regime"] == "bear":
+            can_open = False
+
     return {
         "status": "success",
         "data": {
@@ -476,12 +514,13 @@ async def get_strategy_health():
             "win_rate_long": status_dict["win_rate_long"],
             "position_size_factor": sizing_mult,
             "can_open_new": can_open,
-            "drawdown_pct": round(float(dd_pct), 2),
+            "drawdown_pct": round(float(dd_pct), 2) if dd_pct is not None else None,
             "drawdown_state": dd_state,
             "avg_pnl_short": status_dict["avg_pnl_short"],
             "profit_factor": status_dict.get("profit_factor_short", 1.0),
             "consecutive_losses": status_dict["consecutive_losses"],
             "reasons": status_dict["reasons"],
-            "rolling_history": rolling_history[-60:],
+            "rolling_history": rolling_history,
+            "daily_equity": daily[-120:],
         }
     }

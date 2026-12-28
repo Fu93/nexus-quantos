@@ -11,11 +11,19 @@ core/circuit_breaker.py
 import os
 import math
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from core.db_helper import db_session
+from core import market_time
 
 logger = logging.getLogger('CircuitBreaker')
+
+
+def _finite(value):
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 class CircuitBreakerQueryError(RuntimeError):
@@ -45,6 +53,7 @@ class CircuitBreaker:
         try:
             with db_session(self.db_path) as conn:
                 conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("BEGIN IMMEDIATE")
                 cursor = conn.cursor()
                 cursor.execute('''
                     CREATE TABLE IF NOT EXISTS trade_pnl (
@@ -59,7 +68,6 @@ class CircuitBreaker:
                     )
                 ''')
                 cursor.execute('CREATE INDEX IF NOT EXISTS idx_trade_pnl_ts ON trade_pnl (timestamp)')
-                cursor.execute('CREATE INDEX IF NOT EXISTS idx_trade_pnl_dedup ON trade_pnl (dedup_key)')
                 cursor.execute('''
                     CREATE TABLE IF NOT EXISTS breaker_events (
                         id INTEGER PRIMARY KEY,
@@ -80,6 +88,7 @@ class CircuitBreaker:
                 cols = {r[1] for r in cursor.execute("PRAGMA table_info(trade_pnl)").fetchall()}
                 if "dedup_key" not in cols:
                     cursor.execute("ALTER TABLE trade_pnl ADD COLUMN dedup_key TEXT")
+                cursor.execute('CREATE INDEX IF NOT EXISTS idx_trade_pnl_dedup ON trade_pnl (dedup_key)')
                 conn.commit()
         except Exception as e:
             logger.error("初始化斷路器資料庫失敗: %s", e)
@@ -90,8 +99,10 @@ class CircuitBreaker:
           - trade_type: 隔離資產幣別 (如 'crypto' 與 'tw_stock' 互不污染)
           - unrealized_pnl: 計入當前持倉未實現浮動虧損 (修復未平倉巨虧仍盲目開新倉之盲區)
         """
-        if not isinstance(equity, (int, float)) or not math.isfinite(equity) or equity <= 0:
+        if not _finite(equity) or equity <= 0:
             return False, "帳戶權益為零、負數或非有限值 (NaN/Inf)"
+        if not _finite(unrealized_pnl):
+            return False, "未實現浮虧數值異常 (NaN/Inf)"
 
         # 2026-12-25 (Wave 4): 按層級查詢手動靜音，避免重置 L2_DAILY 順帶靜音 L3_WEEKLY。
         mute_l2 = self._active_mute("L2_DAILY")
@@ -100,10 +111,7 @@ class CircuitBreaker:
             return True, f"熔斷手動靜音中(至 {mute_l2[1]}, {mute_l2[2] or '無備註'}) — 請留意風險"
 
         currency_unit = "TWD" if trade_type in ("tw_stock", "twse", "tpex") else "USDT"
-        _u = float(unrealized_pnl or 0.0)
-        if not math.isfinite(_u):
-            return False, "未實現浮虧數值異常 (NaN/Inf)"
-        floating_loss = min(0.0, _u)
+        floating_loss = min(0.0, unrealized_pnl)
 
         # L2: 日損檢查 (已實現虧損 + 當前持倉浮動虧損) — 以區域例外隔離並發狀態，徹底根除 fail-open 競態
         if not mute_l2:
@@ -143,11 +151,7 @@ class CircuitBreaker:
     def check_position(self, unrealized_pnl: float, equity: float) -> tuple:
         """持倉中檢查 — 返回 (should_force_close: bool, reason: str)"""
         if (
-            not isinstance(equity, (int, float))
-            or not math.isfinite(equity)
-            or equity <= 0
-            or not isinstance(unrealized_pnl, (int, float))
-            or not math.isfinite(unrealized_pnl)
+            not _finite(equity) or equity <= 0 or not _finite(unrealized_pnl)
         ):
             return True, "帳戶權益或浮虧數值異常 (NaN/Inf)"
         if unrealized_pnl >= 0:
@@ -164,38 +168,49 @@ class CircuitBreaker:
         return False, "正常"
 
     def record_trade(self, symbol: str, pnl_usdt: float, equity: float,
-                     trade_type: str = 'crypto', dedup_key: Optional[str] = None) -> bool:
-        """記錄已結算交易的 P&L。
-        2026-09-29 修復(debug-deep8): (a) 新增 dedup_key 冪等鍵 — 紙上帳本「先記 breaker
-        後寫 CSV」兩段非原子寫入之間崩潰時, 重跑會把同一筆結算再記一次(日/週損虛增,
-        假觸發熔斷); 帶鍵重錄一律跳過。(b) 回傳 True/False — 舊碼吞例外後呼叫端無從
-       得知落庫失敗, 該筆被 CSV 標記結算後 PnL 永久缺席熔斷統計(fail-open)。"""
+                     trade_type: str = 'crypto', dedup_key: Optional[str] = None, *,
+                     settled_at_ms: Optional[int] = None) -> bool:
+        """Book a known outcome once, on its Taiwan settlement date.
+
+        A repeated key is a successful retry only for the same facts. The write
+        transaction serializes the read and insert even for pre-migration files.
+        """
+        if (not _finite(pnl_usdt) or not _finite(equity) or equity <= 0
+                or not isinstance(symbol, str) or not symbol.strip()
+                or not isinstance(trade_type, str) or not trade_type.strip()
+                or (dedup_key is not None and (not isinstance(dedup_key, str) or not dedup_key.strip()))):
+            return False
         try:
-            pnl_pct = pnl_usdt / equity if equity > 0 else 0.0
+            now = self._market_now()
+            settled = now
+            if settled_at_ms is not None:
+                if type(settled_at_ms) is not int or settled_at_ms <= 0:
+                    return False
+                stamp = datetime.fromtimestamp(settled_at_ms / 1000, tz=timezone.utc)
+                settled = stamp.astimezone(market_time._market_zone()).replace(tzinfo=None)
+                if settled > now:
+                    return False
+            pnl_pct = pnl_usdt / equity
+            if not math.isfinite(pnl_pct):
+                return False
             with db_session(self.db_path) as conn:
-                if dedup_key:
-                    row = conn.execute(
-                        "SELECT 1 FROM trade_pnl WHERE dedup_key = ? LIMIT 1", (dedup_key,)
-                    ).fetchone()
-                    if row:
-                        logger.info("交易P&L已記錄過(冪等跳過): %s", dedup_key)
-                        return True
-                    conn.execute(
-                        "INSERT INTO trade_pnl (timestamp, symbol, pnl_usdt, pnl_pct, equity, trade_type, dedup_key) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        (datetime.now().isoformat(), symbol, pnl_usdt, pnl_pct, equity, trade_type, dedup_key)
-                    )
-                else:
-                    conn.execute(
-                        "INSERT INTO trade_pnl (timestamp, symbol, pnl_usdt, pnl_pct, equity, trade_type) "
-                        "VALUES (?, ?, ?, ?, ?, ?)",
-                        (datetime.now().isoformat(), symbol, pnl_usdt, pnl_pct, equity, trade_type)
-                    )
-                conn.commit()
-            logger.info("記錄交易: %s P&L=%.2f USDT (%.2f%%)", symbol, pnl_usdt, pnl_pct * 100)
+                if dedup_key is not None:
+                    conn.execute("BEGIN IMMEDIATE")
+                    found = conn.execute(
+                        "SELECT symbol,pnl_usdt,equity,trade_type,timestamp FROM trade_pnl "
+                        "WHERE dedup_key = ? LIMIT 2", (dedup_key,),
+                    ).fetchall()
+                    if found:
+                        return (len(found) == 1 and found[0][:4] == (symbol, pnl_usdt, equity, trade_type)
+                                and (settled_at_ms is None or found[0][4] == settled.isoformat()))
+                conn.execute(
+                    "INSERT INTO trade_pnl (timestamp, symbol, pnl_usdt, pnl_pct, equity, trade_type, dedup_key) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (settled.isoformat(), symbol, pnl_usdt, pnl_pct, equity, trade_type, dedup_key),
+                )
             return True
         except Exception as e:
-            logger.error("記錄交易P&L失敗: %s", e)
+            logger.error("記錄交易P&L失敗 %s", e)
             return False
 
     def _trade_type_sql_clause(self, trade_type: Optional[str]) -> tuple:
@@ -209,48 +224,37 @@ class CircuitBreaker:
         return " AND trade_type = ?", [trade_type]
 
     def _market_now(self) -> datetime:
-        try:
-            from core.market_time import market_now
-            return market_now().replace(tzinfo=None)
-        except Exception:
-            return datetime.now()
+        return market_time.market_now().replace(tzinfo=None)
 
-    def _get_daily_pnl(self, trade_type: Optional[str] = None, _raise_on_error: bool = False) -> float:
-        """查詢今日累計已實現 P&L (支援 trade_type 隔離)"""
-        try:
-            today = self._market_now().strftime('%Y-%m-%d')
-            clause, params = self._trade_type_sql_clause(trade_type)
-            with db_session(self.db_path) as conn:
-                row = conn.execute(
-                    f"SELECT COALESCE(SUM(pnl_usdt), 0) FROM trade_pnl WHERE timestamp >= ?{clause}",
-                    [today] + params
-                ).fetchone()
-                return row[0] if row else 0.0
-        except Exception as e:
-            logger.error("查詢日PnL失敗: %s", e)
-            self._alert_pnl_query_failopen("daily", e)
-            if _raise_on_error:
-                raise CircuitBreakerQueryError(f"daily PnL query failed: {e}") from e
-            return 0.0
-
-    def _get_weekly_pnl(self, trade_type: Optional[str] = None, _raise_on_error: bool = False) -> float:
-        """查詢本週累計已實現 P&L (支援 trade_type 隔離)"""
+    def _period_pnl(self, weekly, trade_type, raise_on_error):
+        """Clip both ends, including during an intraday historical replay."""
         try:
             now = self._market_now()
-            week_start = (now - timedelta(days=now.weekday())).strftime('%Y-%m-%d')
+            start = now.date() - timedelta(days=now.weekday() if weekly else 0)
             clause, params = self._trade_type_sql_clause(trade_type)
-            with db_session(self.db_path) as conn:
-                row = conn.execute(
-                    f"SELECT COALESCE(SUM(pnl_usdt), 0) FROM trade_pnl WHERE timestamp >= ?{clause}",
-                    [week_start] + params
+            with db_session(self.db_path, readonly=True) as conn:
+                total, invalid = conn.execute(
+                    "SELECT COALESCE(SUM(pnl_usdt), 0), "
+                    "COUNT(CASE WHEN typeof(pnl_usdt) NOT IN ('integer','real') THEN 1 END) "
+                    "FROM trade_pnl WHERE timestamp >= ? AND replace(timestamp,' ','T') <= ?" + clause,
+                    [start.isoformat(), now.isoformat()] + params
                 ).fetchone()
-                return row[0] if row else 0.0
-        except Exception as e:
-            logger.error("查詢週PnL失敗: %s", e)
-            self._alert_pnl_query_failopen("weekly", e)
-            if _raise_on_error:
-                raise CircuitBreakerQueryError(f"weekly PnL query failed: {e}") from e
+            if invalid or not _finite(total):
+                raise ValueError("Invalid settlement in the selected window")
+            return total
+        except Exception as exc:
+            period = "weekly" if weekly else "daily"
+            logger.error("查詢 %s PnL 失敗 %s", period, exc)
+            self._alert_pnl_query_failopen(period, exc)
+            if raise_on_error:
+                raise CircuitBreakerQueryError(f"{period} PnL query failed") from exc
             return 0.0
+
+    def _get_daily_pnl(self, trade_type: Optional[str] = None, _raise_on_error: bool = False) -> float:
+        return self._period_pnl(False, trade_type, _raise_on_error)
+
+    def _get_weekly_pnl(self, trade_type: Optional[str] = None, _raise_on_error: bool = False) -> float:
+        return self._period_pnl(True, trade_type, _raise_on_error)
 
     def _alert_pnl_query_failopen(self, ctx: str, e: Exception):
         """Alert when PnL queries fail; check_pre_trade fails closed for new entries."""
@@ -355,8 +359,10 @@ class CircuitBreaker:
 
     def status(self, trade_type: Optional[str] = None, unrealized_pnl: Optional[float] = None) -> dict:
         """查詢當前斷路器狀態 (支援計入盤中未實現浮動虧損)"""
-        daily_pnl = self._get_daily_pnl(trade_type) if trade_type is not None else self._get_daily_pnl()
-        weekly_pnl = self._get_weekly_pnl(trade_type) if trade_type is not None else self._get_weekly_pnl()
+        if unrealized_pnl is not None and not _finite(unrealized_pnl):
+            raise ValueError("Invalid unrealized P&L")
+        daily_pnl = self._get_daily_pnl(trade_type, _raise_on_error=True)
+        weekly_pnl = self._get_weekly_pnl(trade_type, _raise_on_error=True)
         floating_loss = min(0.0, float(unrealized_pnl or 0.0))
         return {
             'daily_pnl': daily_pnl,

@@ -7,10 +7,10 @@ core/data_router.py
 
 架構設計：
 1. 三級數據來源梯隊 (Triple-Tier Routing Priority):
-   - Tier 1 (Primary 一級主線): TWSE / TPEx 官方直連端點與 MIS 盤口快照。
+   - Tier 1 (Primary 一級主線): 核對交易日的本機日線快取。
    - Tier 2 (Secondary 二級備援): Yahoo Finance Chart API + 限流信號量 + yfinance 備援。
    - Tier 3 (Tertiary 三級防禦): 本地持久化結構化快取池 (data/tw_cache/*.json)，
-     保證在外部所有 API 斷線、限流、超時或離線環境下提供 100% 完整行情。
+     離線時只讀取本機資料，缺少完整觀測時回報不可用。
 2. 來源熔斷器模式 (Circuit Breaker Pattern):
    - 狀態機：CLOSED (正常) -> OPEN (熔斷隔離) -> HALF_OPEN (冷卻後心跳探針)。
    - 連續失敗達到門檻 (預設 3 次) 自動熔斷，降級至下一級來源，防範雪崩與線程超時阻塞。
@@ -32,18 +32,15 @@ import logging
 import threading
 import urllib.request
 import urllib.error
-from datetime import datetime, timezone, timedelta
-from typing import List, Dict, Any, Optional, Tuple, Union
-from dataclasses import dataclass, field
+from datetime import date, datetime, timezone, timedelta
+from typing import List, Dict, Any, Optional, Tuple
 
-# 2026-09-30 (debug-deep12): 盤後未結算的最後一根 K 棒 volume 為 null 的降級補值。
-try:
-    from core.forming_bar_fix import repair_forming_bar_volume
-except Exception:  # pragma: no cover - 匯入失敗時不影響主流程
-    repair_forming_bar_volume = None
+from core.forming_bar_fix import last_bar_is_forming as _last_bar_is_forming
+from core.forming_bar_fix import settled_session as _expected_latest_tw_bar_day
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA_DIR = os.path.join(_ROOT, "data")
+from core.paths import DATA_DIR as _DATA_DIR, FROZEN_DEMO
+DATA_DIR = str(_DATA_DIR)
 TW_CACHE_DIR = os.path.join(DATA_DIR, "tw_cache")
 _DEFAULT_PROD_CACHE_DIR = os.path.abspath(TW_CACHE_DIR)
 
@@ -73,40 +70,14 @@ def _running_under_test() -> bool:
     return False
 
 
-def _expected_latest_tw_bar_day():
-    """台股日線「應有的最新一根」所屬交易日。
-    2026-09-29 新增(debug-deep7): 以台北時間(固定UTC+8, 無DST)判定 — 14:00 前(收盤13:30
-    留半小時結算緩衝)應為前一交易日; 之後若當日為交易日則為當日。假日/週末自動回溯。
-    取代舊碼引用的不存在函式 prev_trading_day(永遠 ImportError)。"""
-    from core.trading_calendar import is_trading_day
-    tp = datetime.now(timezone(timedelta(hours=8)))
-    d = tp.date()
-    if tp.hour < 14 or not is_trading_day(d):
-        d -= timedelta(days=1)
-        while not is_trading_day(d):
-            d -= timedelta(days=1)
-    return d
+def _settled_series(columns, is_tw):
+    """Apply the provider cut-off equally to network, local, raw and adjusted tracks."""
+    if columns and is_tw and _last_bar_is_forming(columns[0]):
+        from bisect import bisect_right
 
-
-def _last_bar_is_forming(dates, settle_hour: int = 14) -> bool:
-    """日線最後一根是否尚未收盤 (2026-09-30 debug-deep11)。
-
-    台股 13:30 收盤, 這裡用 14:00 作為定案門檻。回傳 True 才允許把
-    meta['regularMarketPrice'] (盤中即時價) 寫進最後一根 K 棒;
-    已收盤的日線一律採用 Yahoo 官方收盤價, 不得覆寫。
-    """
-    try:
-        if not dates:
-            return False
-        last = str(dates[-1])[:10]
-        tp = datetime.now(timezone(timedelta(hours=8)))
-        if tp.hour < 9:      # 09:00 前尚未開盤, 不存在 forming 棒
-            return False
-        if tp.hour < settle_hour:
-            return last == tp.strftime("%Y-%m-%d")
-        return False
-    except Exception:
-        return False
+        end = bisect_right(columns[0], _expected_latest_tw_bar_day().isoformat(), hi=len(columns[0]) - 1)
+        return tuple(col[:end] for col in columns)
+    return columns
 
 
 class CircuitState:
@@ -170,108 +141,143 @@ class SourceCircuitBreaker:
             }
 
 
+def _offline() -> bool:
+    return FROZEN_DEMO or os.getenv("QUANTOS_OFFLINE") == "1" or os.getenv("QUANTOS_FROZEN_DEMO") == "1"
+
+
+def _positive(value) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) and number > 0 else None
+
+
+def _checked_dates(values):
+    """The feed must supply one ordered ISO session key per observation."""
+    if isinstance(values, (str, bytes, dict)):
+        raise ValueError("INVALID_DATES")
+    days = []
+    for value in values:
+        day = value.date().isoformat() if isinstance(value, datetime) else str(value)
+        if date.fromisoformat(day).isoformat() != day or (days and day <= days[-1]):
+            raise ValueError("UNORDERED_DATES")
+        days.append(day)
+    return days
+
+
+def _adjusted_series(dates, closes):
+    days = _checked_dates(dates)
+    if not days or isinstance(closes, (str, bytes, dict)) or len(days) != len(closes):
+        raise ValueError("MISALIGNED_ADJUSTMENT")
+    values = [_positive(v) for v in closes]
+    if None in values:
+        raise ValueError("MISSING_ADJUSTMENT")
+    return days, values
+
+
+def _route(symbol: str):
+    """Use the same exchange and symbol for both raw and adjusted history."""
+    if not isinstance(symbol, str) or not re.fullmatch(r"\^?[A-Z0-9][A-Z0-9.=_-]{0,30}", symbol.strip().upper()):
+        raise ValueError("Invalid market symbol")
+    name = symbol.strip().upper()
+    from core.trading_constants import is_foreign_currency_etf
+    if is_foreign_currency_etf(name):
+        raise RuntimeError("UNSUPPORTED_QUOTE_CURRENCY")
+    if name.startswith("^") or name in ("TWII", "TWOII"):
+        index = name.lstrip("^")
+        return name, "", "^"+index, index in ("TWII", "TWOII")
+    if name.endswith((".TWO", ".TW")):
+        code, board = name.rsplit(".", 1)
+        return code, "."+board, name, True
+    if re.fullmatch(r"[0-9]{4,5}O", name):
+        return name[:-1], ".TWO", name[:-1]+".TWO", True
+    if re.fullmatch(r"[0-9]{4,6}[A-Z]?", name):
+        from core.board_registry import guess_board
+        board = guess_board(name)
+        return name, board, name + board, True
+    return name, "", name, False
+
+
+def _cache_name(code, board_ext):
+    if code.lstrip("^") in ("TWII", "TWOII"):
+        return code.lstrip("^") + "_index.json"
+    return f"{code}_{'TWO' if board_ext == '.TWO' else 'TW'}.json"
+
+
+def validate_cache_identity(entry, code, board_ext):
+    """An explicit identity must agree with the requested symbol and filename.
+
+    Older files often have only a filename. Keep reading those but never
+    ignore conflicting metadata when it is present.
+    """
+    index = code.startswith("^") or code in ("TWII", "TWOII")
+    if index:
+        symbol = "^" + code.lstrip("^")
+        names = {symbol, symbol[1:]}
+    else:
+        symbol = code + board_ext
+        names = {code, symbol}
+    for field in ("code", "symbol", "sym"):
+        if field in entry and str(entry[field]).strip().upper() not in names:
+            raise ValueError("SYMBOL_MISMATCH")
+    if "board" in entry:
+        board = str(entry["board"]).strip().upper()
+        venue = {"TW": ".TW", "TWSE": ".TW", "TWO": ".TWO", "TPEX": ".TWO"}.get(board, board)
+        expected = (".TWO" if symbol == "^TWOII" else ".TW") if index else board_ext
+        if venue != expected and not (index and venue == ".INDEX"):
+            raise ValueError("BOARD_MISMATCH")
+    return symbol
+
+
+def _match_closes(expected, days, closes):
+    """Reject an adjustment for a different revision of the same session."""
+    reference = dict(zip(*_adjusted_series(days, closes), strict=True))
+    if any(d not in reference or not math.isclose(reference[d], v, rel_tol=1e-7, abs_tol=1e-8)
+           for d, v in zip(*expected, strict=True)):
+        raise ValueError("RAW_TRACK_REVISED")
+
+
+def _chart_dates(result, symbol):
+    meta = result.get("meta") or {}
+    if meta.get("symbol") and str(meta["symbol"]).upper() != symbol.upper():
+        raise ValueError("MISMATCHED_SYMBOL")
+    offset = meta.get("gmtoffset", 0)
+    if symbol.endswith((".TW", ".TWO")) or symbol in ("^TWII", "^TWOII"):
+        offset = 8 * 3600
+    tz = timezone(timedelta(seconds=offset))
+    return [datetime.fromtimestamp(t, tz).date().isoformat() for t in result["timestamp"]]
+
+
 class DataSanitizer:
-    """數據拓撲交叉驗證與衛生清洗器"""
+    """Reject ambiguous series, and omit individual bars with insufficient evidence."""
 
     @staticmethod
-    def sanitize_ohlcv(
-        dates: List[str],
-        opens: List[Optional[float]],
-        highs: List[Optional[float]],
-        lows: List[Optional[float]],
-        closes: List[Optional[float]],
-        volumes: List[Optional[float]]
-    ) -> Tuple[List[str], List[float], List[float], List[float], List[float], List[float]]:
-        """
-        全量清洗 OHLCV：
-        1. 移除無效或非數字項目。
-        2. 2026-10-11 修復(P2-4, 深度審計 / 不變量 5)：缺漏收盤一律剔除該列，
-           不再以前值 Forward Fill 再以收盤偽造 O/H/L —— 清洗器不得在序列中發明從未成交的價點。
-        3. 嚴格校準幾何拓撲：High = max(O,H,L,C), Low = min(O,H,L,C)；O/H/L 缺失時退化為當根真實收盤。
-        4. 成交量非負保證。
-        """
-        n = min(len(dates), len(opens), len(highs), len(lows), len(closes), len(volumes))
-        if n == 0:
-            return [], [], [], [], [], []
-
-        clean_dates = []
-        clean_o = []
-        clean_h = []
-        clean_l = []
-        clean_c = []
-        clean_v = []
-
-        def _finite_positive(value: Any) -> Optional[float]:
-            """Coerce API scalars safely before applying numeric predicates."""
-            try:
-                number = float(value)
-            except (TypeError, ValueError):
-                return None
-            if not math.isfinite(number) or number <= 0:
-                return None
-            return number
-
-        def _finite_number(value: Any) -> Optional[float]:
-            try:
-                number = float(value)
-            except (TypeError, ValueError):
-                return None
-            return number if math.isfinite(number) else None
-
-        def _is_corrupt_price(value: Any) -> bool:
-            """非 None 但非「有限正數」→ 來源該格損毀 (NaN/inf/0/負價)，不是單純缺值。"""
-            if value is None:
-                return False
-            try:
-                number = float(value)
-            except (TypeError, ValueError):
-                return True
-            return (not math.isfinite(number)) or number <= 0
-
-        for i in range(n):
-            d = str(dates[i])
-            oi = opens[i]
-            hi = highs[i]
-            li = lows[i]
-            ci = closes[i]
-            vi = volumes[i]
-
-            # 2026-10-11 修復(P2-4, 深度審計): 僅接受真實可用的收盤價；缺漏即剔除該列。
-            #   嚴禁以前一根收盤前向填補後再輸出一個「新價點」（下游會據此計算均線/報酬/訊號）。
-            #   注意：O/H/L 缺失時退化為當根真實收盤（不發明區間範圍），但收盤本身必須為真。
-            close_value = _finite_positive(ci)
-            if close_value is None:
+    def sanitize_ohlcv(dates, opens, highs, lows, closes, volumes):
+        result = ([], [], [], [], [], [])
+        columns = (opens, highs, lows, closes, volumes)
+        try:
+            days = _checked_dates(dates)
+            if any(isinstance(col, (str, bytes, dict)) or len(col) != len(days) for col in columns):
+                return result
+        except (TypeError, ValueError, OverflowError):
+            return result
+        for day, raw_o, raw_h, raw_l, raw_c, size in zip(days, *columns, strict=True):
+            o, h, low, c = map(_positive, (raw_o, raw_h, raw_l, raw_c))
+            if (None in (o, h, low, c) or not low <= min(o, c) <= max(o, c) <= h
+                    or isinstance(size, bool)):
                 continue
-            p_c = close_value
-
-            # 2026-10-17 修復(獨立探針 probe_failclosed): 區分「缺值 (None)」與「損毀值
-            #   (NaN/inf/0/負價)」。缺值的 O/H/L 退化為當根真實收盤（不發明區間）；
-            #   損毀值代表該根 bar 的來源資料本身不可信 —— 剔除該列，不得先「修好」再輸出
-            #   （把 -10 的開盤改成收盤價，等於在序列裡發明一個從未成交的價點）。
-            if _is_corrupt_price(oi) or _is_corrupt_price(hi) or _is_corrupt_price(li):
+            try:
+                volume = float(size)
+            except (TypeError, ValueError, OverflowError):
                 continue
-
-            open_value = _finite_positive(oi)
-            high_value = _finite_positive(hi)
-            low_value = _finite_positive(li)
-            volume_value = _finite_number(vi)
-            p_o = open_value if open_value is not None else p_c
-            p_h = high_value if high_value is not None else max(p_o, p_c)
-            p_l = low_value if low_value is not None else min(p_o, p_c)
-            p_v = max(0.0, volume_value) if volume_value is not None else 0.0
-
-            # 嚴格幾何拓撲修正
-            p_h = max(p_h, p_o, p_c, p_l)
-            p_l = min(p_l, p_o, p_c, p_h)
-
-            clean_dates.append(d)
-            clean_o.append(round(p_o, 2))
-            clean_h.append(round(p_h, 2))
-            clean_l.append(round(p_l, 2))
-            clean_c.append(round(p_c, 2))
-            clean_v.append(round(p_v, 0))
-
-        return clean_dates, clean_o, clean_h, clean_l, clean_c, clean_v
+            if not (0 <= volume < 2**53 and volume.is_integer()):
+                continue
+            for column, value in zip(result, (day, o, h, low, c, int(volume)), strict=True):
+                column.append(value)
+        return result
 
 
 class DataRouter:
@@ -289,7 +295,7 @@ class DataRouter:
         return cls._instance
 
     def _init_router(self):
-        self.breaker_primary = SourceCircuitBreaker("TWSE_OFFICIAL", failure_threshold=3, recovery_timeout=45.0)
+        self.breaker_primary = SourceCircuitBreaker("RECENT_LOCAL_HISTORY", failure_threshold=3, recovery_timeout=45.0)
         self.breaker_secondary = SourceCircuitBreaker("YAHOO_FINANCE", failure_threshold=3, recovery_timeout=30.0)
         self.breaker_tertiary = SourceCircuitBreaker("LOCAL_CACHE", failure_threshold=5, recovery_timeout=10.0)
 
@@ -313,61 +319,23 @@ class DataRouter:
     ) -> Tuple[List[str], List[float], List[float], List[float], List[float], List[float]]:
         """
         智慧三級路由獲取 OHLCV 序列：
-        1. 優先 Primary (官方直連/即時)
+        1. 優先 Primary (交易日期相符的本機歷史資料)
         2. 降級 Secondary (Yahoo Finance API)
         3. 兜底 Tertiary (本地持久化快取)
         """
-        clean_code = symbol.upper().replace(".TWO", "").replace(".TW", "").strip()
-        is_index = clean_code.startswith("^") or clean_code in ("TWII", "TWOII")
-        is_tw_equity = (
-            clean_code.isdigit()
-            or symbol.upper().endswith((".TW", ".TWO"))
-            or (clean_code.endswith("O") and clean_code[:-1].isdigit() and len(clean_code[:-1]) in (4, 5))
-        )
-        if is_index:
-            is_two = (clean_code in ("^TWOII", "TWOII"))
-            board_ext = ""
-            full_symbol = clean_code if clean_code.startswith("^") else f"^{clean_code}"
-            is_tw = clean_code in ("^TWII", "TWII", "^TWOII", "TWOII")
-        elif is_tw_equity:
-            is_tw = True
-            if clean_code.endswith("O") and clean_code[:-1].isdigit() and len(clean_code[:-1]) in (4, 5):
-                clean_code = clean_code[:-1]
-                is_two = True
-                board_ext = ".TWO"
-                full_symbol = f"{clean_code}{board_ext}"
-            elif symbol.upper().endswith(".TWO"):
-                is_two = True
-                board_ext = ".TWO"
-                full_symbol = f"{clean_code}{board_ext}"
-            elif symbol.upper().endswith(".TW"):
-                # 2026-09-29 修復(debug-deep9): 呼叫端明確給 .TW 時不得被 ≥6000 啟發式覆蓋 —
-                #   TWSE 上市 6xxx 實際存在多檔(白名單只列 3 碼), 舊碼把 6116.TW 強判 .TWO →
-                #   Tier1/Tier2 全 404 熔斷計數灌爆。顯式後綴即為事實。
-                is_two = False
-                board_ext = ".TW"
-                full_symbol = f"{clean_code}{board_ext}"
-            else:
-                from core.board_registry import guess_board
-                board_ext = guess_board(clean_code)
-                is_two = (board_ext == ".TWO")
-                full_symbol = f"{clean_code}{board_ext}"
-        else:
-            # 海外/美股 ADR/跨市場指數 (如 TSM, AAPL, 000001.SS 等)
-            is_tw = False
-            is_two = False
-            board_ext = ""
-            full_symbol = symbol
-            clean_code = symbol
+        clean_code, board_ext, full_symbol, is_tw = _route(symbol)
+        is_two = board_ext == ".TWO" or full_symbol == "^TWOII"
 
         with self._lock:
             self._stats["total_requests"] += 1
 
+        if _offline():
+            force_source = "TERTIARY"
         # 1. 嘗試 Primary (若允許且為台股標的)
         if is_tw and force_source in (None, "PRIMARY") and self.breaker_primary.can_execute():
             try:
                 res = self._fetch_primary(clean_code, is_two)
-                cleaned = DataSanitizer.sanitize_ohlcv(*res) if res else None
+                cleaned = _settled_series(DataSanitizer.sanitize_ohlcv(*res), is_tw) if res else None
                 # 2026-10-17 修復(獨立探針 probe_failclosed): 舊碼只檢查 `len(res[0]) >= 1`
                 #   就算命中 —— 來源回傳「全 NaN/全無效」payload 時，清洗後一根有效 bar 都
                 #   沒有，primary_hits 卻上升（把「無可用資料」記成健康命中），再回傳空序列給
@@ -387,7 +355,7 @@ class DataRouter:
         if force_source in (None, "SECONDARY") and self.breaker_secondary.can_execute():
             try:
                 res = self._fetch_secondary_with_backoff(full_symbol, range_)
-                cleaned = DataSanitizer.sanitize_ohlcv(*res) if res else None
+                cleaned = _settled_series(DataSanitizer.sanitize_ohlcv(*res), is_tw) if res else None
                 # 2026-10-17 修復(獨立探針 probe_failclosed): 同上，且必須避免把全 NaN
                 #   payload 寫進本地三級快取（舊碼在判定有效前就 _update_local_cache_async，
                 #   等於用垃圾 payload 污染自愈快取）。
@@ -397,7 +365,7 @@ class DataRouter:
                 with self._lock:
                     self._stats["secondary_hits"] += 1
                 # 抓取成功同步更新本地三級快取 (Self-Healing 持久化)
-                self._update_local_cache_async(clean_code, board_ext, *res)
+                self._update_local_cache_async(clean_code, board_ext, *cleaned)
                 return cleaned
             except Exception:
                 self.breaker_secondary.record_failure()
@@ -406,7 +374,7 @@ class DataRouter:
 
         # 3. 嘗試 Tertiary (本地持久化快取兜底)
         res_tertiary = self._fetch_tertiary(clean_code, board_ext)
-        cleaned_tertiary = DataSanitizer.sanitize_ohlcv(*res_tertiary) if res_tertiary else None
+        cleaned_tertiary = _settled_series(DataSanitizer.sanitize_ohlcv(*res_tertiary), is_tw) if res_tertiary else None
         if cleaned_tertiary and len(cleaned_tertiary[0]) >= 1:
             self.breaker_tertiary.record_success()
             with self._lock:
@@ -423,219 +391,134 @@ class DataRouter:
     # ----------------------------------------------------------------------
     # 核心 API：取得除權息復權收盤價
     # ----------------------------------------------------------------------
-    def get_ohlcv_dual(
-        self,
-        symbol: str,
-        range_: str = "1y"
-    ) -> Dict[str, Any]:
-        """
-        雙軌行情 API：同步生成前復權 (Smoothed) 與未還原 (Raw) 雙軌數據。
-        """
+    def get_ohlcv_dual(self, symbol: str, range_: str = "1y") -> Dict[str, Any]:
+        """Join by date. Keep the raw track usable if adjustment coverage is incomplete."""
         dates, raw_o, raw_h, raw_l, raw_c, v = self.get_ohlcv(symbol, range_=range_)
-        # 2026-10-11 修復(P2-3, 深度審計): 復權因子取得失敗時，舊碼吞掉例外 → adj_map={}
-        #   → adj_c 退成 raw_c → adj_factors 全填 1.0，讓「未還原價」靜默等於「還原價」。
-        #   改為誠實標記 adj_available=False / data_quality=DATA_UNAVAILABLE_ADJ_FACTORS，
-        #   消費端據此得知「此序列非還原序列」，而不是被一個看起來成功的 1.0 欺騙。
-        adj_available = False
+        raw = {"dates": dates, "raw_o": raw_o, "raw_h": raw_h, "raw_l": raw_l, "raw_c": raw_c,
+               "v": v, "price": raw_c[-1] if raw_c else None}
         try:
-            adj_dates, adj_closes = self.get_ohlcv_adj(symbol, range_=range_)
-            adj_map = dict(zip(adj_dates, adj_closes))
-            adj_available = True
-        except Exception:
-            adj_map = {}
+            days, closing = _adjusted_series(dates, raw_c)
+            adj_dates, adjusted = _adjusted_series(*self.get_ohlcv_adj(
+                symbol, range_=range_, expected_raw=(days, closing),
+            ))
+            adj_map = dict(zip(adj_dates, adjusted, strict=True))
+            adj_close = [adj_map[d] for d in days]
+            ratios = [a / c for a, c in zip(adj_close, closing, strict=True)]
+            if any(_positive(ratio) is None for ratio in ratios):
+                raise ValueError("INVALID_ADJUSTMENT")
+            tracks = {
+                name: [value * factor for value, factor in zip(prices, ratios, strict=True)]
+                for name, prices in (("o", raw_o), ("h", raw_h), ("l", raw_l))
+            }
+            if any(_positive(v) is None for series in tracks.values() for v in series):
+                raise ValueError("INVALID_ADJUSTED_SERIES")
+        except (OSError, RuntimeError, TypeError, LookupError, ArithmeticError, ValueError) as exc:
+            logger.info("ADJUSTMENT_UNAVAILABLE symbol=%s kind=%s", symbol, type(exc).__name__)
+            return {**raw, **{k: [None] * len(dates) for k in ("o", "h", "l", "c", "adj_factors")},
+                    "adj_available": False, "data_quality": "DATA_UNAVAILABLE_ADJ_FACTORS"}
+        return {**raw, **tracks, "c": adj_close, "adj_factors": ratios, "adj_available": True, "data_quality": "OK"}
 
-        adj_c = [adj_map.get(d, c) for d, c in zip(dates, raw_c)]
-        adj_factors = []
-        for a, c in zip(adj_c, raw_c):
-            if c and c > 0 and a and a > 0:
-                adj_factors.append(a / c)
-            else:
-                adj_factors.append(adj_factors[-1] if adj_factors else 1.0)
-
-        smooth_o = [round(x * k, 3) for x, k in zip(raw_o, adj_factors)]
-        smooth_h = [round(x * k, 3) for x, k in zip(raw_h, adj_factors)]
-        smooth_l = [round(x * k, 3) for x, k in zip(raw_l, adj_factors)]
-        smooth_c = [round(x * k, 3) for x, k in zip(raw_c, adj_factors)]
-
-        return {
-            "dates": dates,
-            "o": smooth_o,
-            "h": smooth_h,
-            "l": smooth_l,
-            "c": smooth_c,
-            "raw_o": raw_o,
-            "raw_h": raw_h,
-            "raw_l": raw_l,
-            "raw_c": raw_c,
-            "v": v,
-            "adj_factors": adj_factors,
-            "adj_available": adj_available,
-            "data_quality": "OK" if adj_available else "DATA_UNAVAILABLE_ADJ_FACTORS",
-            "price": raw_c[-1] if raw_c else 0.0
-        }
-
-    def get_ohlcv_adj(
-        self,
-        symbol: str,
-        range_: str = "5y"
-    ) -> Tuple[List[str], List[float]]:
-        """取得精準除權息復權收盤價 (含多級備援與指數退避)"""
-        clean_code = symbol.upper().replace(".TWO", "").replace(".TW", "").strip()
-        is_index = clean_code.startswith("^") or clean_code in ("TWII", "TWOII")
-        is_tw_equity = (
-            clean_code.isdigit()
-            or symbol.upper().endswith((".TW", ".TWO"))
-            or (clean_code.endswith("O") and clean_code[:-1].isdigit() and len(clean_code[:-1]) in (4, 5))
-        )
-        if is_index:
-            is_two = (clean_code in ("^TWOII", "TWOII"))
-            board_ext = ""
-            full_symbol = clean_code if clean_code.startswith("^") else f"^{clean_code}"
-        elif is_tw_equity:
-            if clean_code.endswith("O") and clean_code[:-1].isdigit() and len(clean_code[:-1]) in (4, 5):
-                clean_code = clean_code[:-1]
-                is_two = True
-                board_ext = ".TWO"
-                full_symbol = f"{clean_code}{board_ext}"
-            elif symbol.upper().endswith(".TWO"):
-                is_two = True
-                board_ext = ".TWO"
-                full_symbol = f"{clean_code}{board_ext}"
-            elif symbol.upper().endswith(".TW"):
-                is_two = False
-                board_ext = ".TW"
-                full_symbol = f"{clean_code}{board_ext}"
-            else:
-                from core.board_registry import guess_board
-                board_ext = guess_board(clean_code)
-                is_two = (board_ext == ".TWO")
-                full_symbol = f"{clean_code}{board_ext}"
-        else:
-            is_two = False
-            board_ext = ""
-            full_symbol = symbol
-            clean_code = symbol
-
-        # 1. 優先嘗試 Yahoo 復權 API
-        if self.breaker_secondary.can_execute():
+    def get_ohlcv_adj(self, symbol: str, range_: str = "5y", *, expected_raw=None, local_only=False) -> Tuple[List[str], List[float]]:
+        """Never backfill a missing adjusted observation or infer the factor from a raw close."""
+        code, board, full_symbol, is_tw = _route(symbol)
+        if not local_only and not _offline() and self.breaker_secondary.can_execute():
             try:
-                url = f"https://query1.finance.yahoo.com/v8/finance/chart/{full_symbol}?interval=1d&range={range_}&events=div,splits"
-                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
-                with urllib.request.urlopen(req, timeout=15) as r:
-                    d = json.load(r)
-                res = d["chart"]["result"][0]
-                ts = res.get("timestamp", [])
-                adj_src = res["indicators"].get("adjclose")
-                if adj_src and adj_src[0].get("adjclose"):
-                    adj = adj_src[0]["adjclose"]
-                    dates = [datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d") for t in ts]
-                    # 補缺值 (前向填補，若前端有 null 則以首筆有效值回填，嚴禁注入 0.0 假數據)
-                    first_valid = next((float(v) for v in adj if v is not None and not math.isnan(v) and float(v) > 0), None)
-                    if first_valid is None:
-                        raise ValueError(f"查無標的 {symbol} 之有效復權價格 (DATA_UNAVAILABLE)")
-                    last_v = first_valid
-                    clean_adj = []
-                    for v in adj:
-                        if v is not None and not math.isnan(v) and float(v) > 0:
-                            clean_adj.append(float(v))
-                            last_v = float(v)
-                        else:
-                            clean_adj.append(last_v)
-                    self.breaker_secondary.record_success()
-                    return dates, clean_adj
-            except Exception:
+                url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{full_symbol}"
+                       f"?interval=1d&range={range_}&events=div,splits")
+                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=15) as response:
+                    result = json.load(response)["chart"]["result"][0]
+                dates = _chart_dates(result, full_symbol)
+                if expected_raw is not None:
+                    _match_closes(expected_raw, dates, result["indicators"]["quote"][0]["close"])
+                series = _settled_series(_adjusted_series(dates, result["indicators"]["adjclose"][0]["adjclose"]), is_tw)
+                if not series[0]:
+                    raise ValueError("NO_SETTLED_ADJUSTMENTS")
+                self.breaker_secondary.record_success()
+                return series
+            except (OSError, TypeError, ValueError, LookupError, ArithmeticError, AttributeError, RuntimeError):
                 self.breaker_secondary.record_failure()
-
-        # 2. 備援：本地三級快取。2026-10-11 修復(P2-3, 深度審計 / 不變量 5)：
-        #   舊碼 `return dates, c` 直接把「未還原收盤價」當成「前復權收盤價」回傳，
-        #   使「復權抓取失敗」被靜默偽裝成「復權成功(係數=1)」→ 分析軌吃到斷層價。
-        #   改為讀取快取內的 adj_factors 真正還原；若快取無 adj_factors 可還原，
-        #   一律 raise DATA_UNAVAILABLE，由呼叫端誠實降級，絕不以原始價冒充復權價。
         try:
-            t_res = self._fetch_tertiary(clean_code, board_ext)
-            if t_res and len(t_res[0]) > 0:
-                t_dates, _, _, _, t_close, _ = t_res
-                if clean_code in ("TWII", "TWOII"):
-                    cache_file = os.path.join(TW_CACHE_DIR, "TWII_index.json")
-                else:
-                    cache_file = os.path.join(
-                        TW_CACHE_DIR, f"{clean_code}_{'TWO' if board_ext == '.TWO' else 'TW'}.json"
-                    )
-                factors: List[float] = []
-                try:
-                    with open(cache_file, "r", encoding="utf-8") as fh:
-                        factors = list(json.load(fh).get("adj_factors") or [])
-                except Exception:
-                    factors = []
-                if factors:
-                    n_adj = min(len(t_dates), len(t_close), len(factors))
-                    restored = [
-                        round(float(c) * float(k), 6)
-                        for c, k in zip(t_close[-n_adj:], factors[-n_adj:])
-                    ]
-                    return list(t_dates[-n_adj:]), restored
-        except Exception as e:
-            # 2026-10-18 (靜默失敗可觀測化): 舊碼吞掉原因後只拋泛用 DATA_UNAVAILABLE，
-            #   讓「還原因子檔損壞」與「快取完全不存在」無法區分。保留 fail-closed，
-            #   但先把真實原因寫入 log 再拋。
-            logger.warning(
-                "get_ohlcv_adj ADJUSTMENT_UNAVAILABLE symbol=%s error=%s: %s",
-                full_symbol, type(e).__name__, e
-            )
+            # A single read keeps the dates, closes and factors in the same file generation.
+            entry = self._read_cache(code, board)
+            if entry.get("price_basis", "raw") != "raw":
+                raise ValueError("UNVERIFIED_ADJUSTMENT_BASIS")
+            days, closes = _adjusted_series(entry["dates"], entry["c"])
+            if expected_raw is not None:
+                _match_closes(expected_raw, days, closes)
+            _, factors = _adjusted_series(days, entry["adj_factors"])
+            series = _settled_series(_adjusted_series(days, [c * k for c, k in zip(closes, factors, strict=True)]), is_tw)
+            if not series[0]:
+                raise ValueError("NO_SETTLED_ADJUSTMENTS")
+            return series
+        except (OSError, TypeError, ValueError, LookupError, ArithmeticError, AttributeError) as exc:
+            raise RuntimeError(f"DATA_UNAVAILABLE_ADJ_FACTORS ({full_symbol})") from exc
 
-        raise RuntimeError(f"DATA_UNAVAILABLE: 無法獲取復權收盤價 ({full_symbol})")
-
-    # ----------------------------------------------------------------------
-    # 內部實作：Primary (官方直連 / 即時快照)
-    # ----------------------------------------------------------------------
-    def _fetch_primary(self, code: str, is_two: bool) -> Optional[Tuple]:
-        """
-        一級主線：從官方 OpenAPI 或本機預載之官方日線數據獲取。
-        支援 TWSE/TPEx OpenAPI 官方數據解析。
-        """
-        # 若已有本地快取，結合台股交易時段與日曆智慧判定新鮮度，杜絕假性過期引發 429
-        # 2026-09-29 修復(debug-deep7): 舊邏輯三重失效 — (a)「機器本地 13:45 前任意舊快取
-        #   一律新鮮」涵蓋台北整個交易日與盤後; (b)週末任意放行; (c)嚴格分支引用了
-        #   trading_calendar 不存在的 prev_trading_day → 永遠 ImportError 落到 len>=60
-        #   就放行。淨效果: 次級源斷網 N 天, N 天前的 OHLCV 仍被當一級新鮮資料餵給訊號。
-        #   改為單一判準: 快取最後一日 >= 台北時區語義下「應有的最新交易日」。
-        now = datetime.now()
+    @staticmethod
+    def _read_cache(code, board_ext, *, primary=False, directory=None):
+        candidates = [_cache_name(code, board_ext)]
         if code in ("^TWII", "TWII"):
-            cache_file = os.path.join(TW_CACHE_DIR, "TWII_index.json")
-        else:
-            cache_file = os.path.join(TW_CACHE_DIR, f"{code}_{'TWO' if is_two else 'TW'}.json")
-        if os.path.exists(cache_file):
-            try:
-                with open(cache_file, "r", encoding="utf-8") as f:
-                    d = json.load(f)
-                dates = d.get("dates", [])
-                if dates:
-                    try:
-                        is_fresh = (dates[-1] >= _expected_latest_tw_bar_day().strftime("%Y-%m-%d"))
-                    except Exception:
-                        # 2026-10-11 修復(P2-2, 深度審計): 曆法層不可用時，舊碼僅以「週末」回退
-                        #   (忽略國定假日) → 2026-10-09(真假日)全宇宙被誤判過期，觸發全面重抓重擊網路。
-                        #   改為「日期未知」= 一律視為新鮮(保守不動)，與 data_provider._expected_latest_bar_date
-                        #   回傳 "" 的語義一致；嚴禁在未知時猜測日期(猜錯的代價是全宇宙錯誤)。
-                        is_fresh = True
+            candidates.extend((f"{code}_TW.json", f"{code}.json"))
+        for filename in candidates:
+            path = os.path.join(TW_CACHE_DIR if directory is None else directory, filename)
+            if not os.path.isfile(path):
+                continue
+            if os.path.islink(path):
+                raise ValueError("SYMLINK_CACHE")
+            with open(path, "r", encoding="utf-8-sig") as f:
+                entry = json.load(f)
+            if not isinstance(entry, dict) or not isinstance(entry.get("dates"), list) or not entry["dates"]:
+                raise ValueError("INVALID_LOCAL_HISTORY")
+            validate_cache_identity(entry, code, board_ext)
+            if any("raw_" + key in entry and entry["raw_" + key] != entry.get(key) for key in "ohlc"):
+                if not all(isinstance(entry.get("raw_" + k), list)
+                           and len(entry["raw_" + k]) == len(entry["dates"]) for k in "ohlc"):
+                    raise ValueError("AMBIGUOUS_RAW_HISTORY")
+                entry = {**entry, **{k: entry["raw_" + k] for k in "ohlc"}}
+            split = entry.get("split") or {}
+            split_replay = (
+                FROZEN_DEMO and entry.get("price_basis") == "post_split_units"
+                and isinstance(split, dict) and split.get("symbol") == code
+                and type(split.get("new_per_old")) is int and split["new_per_old"] > 1
+            )
+            if (entry.get("adjusted") or entry.get("adj_factor") not in (None, 1.0)
+                    or (entry.get("price_basis", "raw") != "raw" and not split_replay)
+                    or entry.get("volume_unit", "shares") != "shares"):
+                raise ValueError("INCOMPATIBLE_LOCAL_HISTORY")
+            if not primary and entry.get("updated_at") and not _offline():
+                age = datetime.now() - datetime.strptime(entry["updated_at"], "%Y-%m-%d %H:%M:%S")
+                if age > timedelta(days=30):
+                    raise ValueError("STALE_LOCAL_HISTORY")
+            return entry
+        raise FileNotFoundError("Local history unavailable")
 
-                    if is_fresh:
-                        return (
-                            dates,
-                            d.get("o", d.get("c", [])),
-                            d.get("h", d.get("c", [])),
-                            d.get("l", d.get("c", [])),
-                            d.get("c", []),
-                            d.get("v", [0.0] * len(dates))
-                        )
+    @staticmethod
+    def _bars(entry):
+        columns = tuple(entry[name] for name in ("dates", "o", "h", "l", "c", "v"))
+        if not all(isinstance(col, list) for col in columns):
+            raise ValueError("INVALID_LOCAL_HISTORY")
+        return columns
+
+    def _fetch_primary(self, code: str, is_two: bool) -> Optional[Tuple]:
+        """A recent local bar is only a cache hit. It is not a new exchange observation."""
+        try:
+            entry = self._read_cache(code, ".TWO" if is_two else ".TW", primary=True)
+            bars = self._bars(entry)
+            try:
+                expected = _expected_latest_tw_bar_day().isoformat()
             except Exception:
-                pass
+                # Preserve a readable cache when the calendar is unavailable.
+                return bars
+            clean = DataSanitizer.sanitize_ohlcv(*bars)
+            if clean[0] and clean[0][-1] == expected:
+                return clean
+        except (OSError, TypeError, ValueError, LookupError):
+            return None
         return None
 
-    # ----------------------------------------------------------------------
-    # 內部實作：Secondary (Yahoo Finance + 指數退避)
-    # ----------------------------------------------------------------------
     def _fetch_secondary_with_backoff(self, symbol: str, range_: str) -> Tuple:
+        if _offline():
+            raise RuntimeError("OFFLINE_MARKET_DATA")
         max_retries = 2
         base_delay = 0.4
 
@@ -647,45 +530,11 @@ class DataRouter:
                     with urllib.request.urlopen(req, timeout=12) as r:
                         d = json.load(r)
                     res = d["chart"]["result"][0]
-                    ts = res.get("timestamp", [])
-                    q = res["indicators"]["quote"][0]
-                    meta = res.get("meta", {})
-                    dates = [datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d") for t in ts]
-                    o, h, l, c, v = q["open"], q["high"], q["low"], q["close"], q["volume"]
-
-# 即時收盤價校準
-                    # 2026-09-30 修復(debug-deep11): 與 tw_technical.fetch_ohlcv 同一缺陷 —
-                    #   原碼無條件把 meta['regularMarketPrice'] (盤中即時價) 覆寫進最後一根
-                    #   日線棒的收盤價 → 盤中執行時生產訊號建立在一根還會變動的 K 棒上。
-                    #   改為僅在該根尚未收盤時才寫入。
-                    reg_price = meta.get("regularMarketPrice")
-                    if reg_price is not None and len(c) > 0:
-                        try:
-                            rp = float(reg_price)
-                            if rp > 0 and _last_bar_is_forming(dates):
-                                if c[-1] is None or c[-1] != rp:
-                                    c[-1] = rp
-                                if h and (h[-1] is None or rp > h[-1]):
-                                    h[-1] = max(h[-1] if h[-1] is not None else rp, rp)
-                                if l and (l[-1] is None or rp < l[-1]):
-                                    l[-1] = min(l[-1] if l[-1] is not None else rp, rp)
-                                if o and o[-1] is None:
-                                    o[-1] = rp
-                        except (ValueError, TypeError):
-                            pass
-
-                    # 2026-09-30 修復(debug-deep12): 盤後結算未完成時, Yahoo 最後一根
-                    #   日線的 volume 會是 null (O=H=L=C=regularMarketPrice)。
-                    #   實測 2601_TW / 3064_TWO 於 09-30 皆出現 → 量比/均量/OBV 缺值。
-                    #   以「前一根成交量暫代」降級處理。
-                    if v and repair_forming_bar_volume is not None:
-                        try:
-                            repair_forming_bar_volume(dates, v)
-                        except Exception:
-                            pass
-
-                    return dates, o, h, l, c, v
-
+                    dates = _chart_dates(res, symbol)
+                    quote = res["indicators"]["quote"][0]
+                    # Quote metadata and rough projections are not daily executions.
+                    columns = (dates, *(quote[k] for k in ("open", "high", "low", "close", "volume")))
+                    return columns
                 except urllib.error.HTTPError as he:
                     if he.code == 429:  # 限流退避
                         jitter = random.uniform(0.1, 0.5)
@@ -702,7 +551,7 @@ class DataRouter:
 
         # 嘗試 yfinance 子進程備援
         try:
-            from tw_technical import _yf_fallback
+            from pipelines.tw_technical import _yf_fallback
             return _yf_fallback(symbol, range_)
         except Exception as e:
             raise RuntimeError(f"Yahoo 與 yfinance 備援皆失敗: {e}")
@@ -711,47 +560,13 @@ class DataRouter:
     # 內部實作：Tertiary (本地持久化快取兜底)
     # ----------------------------------------------------------------------
     def _fetch_tertiary(self, code: str, board_ext: str) -> Optional[Tuple]:
-        # 2026-09-29 修復(debug-deep9): (a) 只讀請求板 — 舊碼依序回退另一板, TWSE/TPEx
-        #   同號不同公司時靜默回傳錯誤標的的資料; (b) 加 30 天過期門 — 舊碼 updated_at
-        #   寫了卻從不檢查, 數月前快取被當現值回傳且無任何標記。
-        if code in ("^TWII", "TWII"):
-            candidates = ["TWII_index.json", f"{code}_TW.json", f"{code}.json"]
-        else:
-            _b = board_ext.lstrip(".")
-            candidates = [f"{code}_{_b}.json"]
-        p = None
-        for cand in candidates:
-            cand_p = os.path.join(TW_CACHE_DIR, cand)
-            if os.path.exists(cand_p):
-                p = cand_p
-                break
-        if p and os.path.exists(p):
-            try:
-                from datetime import timedelta as _td
-                with open(p, "r", encoding="utf-8") as f:
-                    d = json.load(f)
-                _upd = d.get("updated_at")
-                if _upd:
-                    _age = datetime.now() - datetime.strptime(_upd, "%Y-%m-%d %H:%M:%S")
-                    if _age > _td(days=30):
-                        return None   # 快取過舊, 視同無三級資料
-                dates = d.get("dates", [])
-                c = d.get("c", [])
-                if dates and c and len(c) > 0:
-                    o = d.get("o", c[:])
-                    h = d.get("h", c[:])
-                    l = d.get("l", c[:])
-                    v = d.get("v", [0.0] * len(c))
-                    return dates, o, h, l, c, v
-            except Exception:
-                pass
-        return None
+        try:
+            return self._bars(self._read_cache(code, board_ext))
+        except (OSError, TypeError, ValueError, LookupError):
+            return None
 
-    #: 2026-10-11 新增（深度審計 P1-4）：可寫入 tw_cache 的合法代號格式白名單。
-    #: 台股個股 4 位數字（可帶 1 碼字母，如 2330A）、ETF/ETN 同為 4~6 位數字；
-    #: 指數以明確清單放行（^TWII / TWII / ^GSPC 等），其餘一律拒絕。
     _ALLOWED_INDEX_CODES = frozenset((
-        "^TWII", "TWII", "^GSPC", "^HSI", "^IXIC", "^KS11", "^N225", "^SOX", "^DJI", "^FTSE",
+        "^TWII", "TWII", "^TWOII", "TWOII", "^GSPC", "^HSI", "^IXIC", "^KS11", "^N225", "^SOX", "^DJI", "^FTSE",
     ))
     _EQUITY_CODE_RE = re.compile(r"^\d{4,6}[A-Z]?$")
 
@@ -791,29 +606,32 @@ class DataRouter:
                 f"[TEST POLLUTION GUARD] 測試行程禁止寫入正式快取: {code!r} -> {TW_CACHE_DIR}。"
                 f"請使用 tmp_path fixture 或 monkeypatch TW_CACHE_DIR。"
             )
+        if board_ext not in (".TW", ".TWO") and not (board_ext == "" and code in self._ALLOWED_INDEX_CODES):
+            raise ValueError("Invalid cache exchange")
+        checked = DataSanitizer.sanitize_ohlcv(dates, o, h, l, c, v)
+        if not checked[0] or len(checked[0]) != len(dates):
+            return False
+        with self._cache_lock:
+            return self._store_checked(code, board_ext, checked)
+
+    _cache_lock = threading.Lock()
+
+    def _store_checked(self, code, board_ext, checked) -> bool:
         try:
-            if code in ("^TWII", "TWII"):
-                p = os.path.join(TW_CACHE_DIR, "TWII_index.json")
-            else:
-                b_name = "TWO" if "TWO" in board_ext else "TW"
-                p = os.path.join(TW_CACHE_DIR, f"{code}_{b_name}.json")
+            p = os.path.join(TW_CACHE_DIR, _cache_name(code, board_ext))
             os.makedirs(TW_CACHE_DIR, exist_ok=True)
-            payload = {
-                "dates": dates,
-                "o": o,
-                "h": h,
-                "l": l,
-                "c": c,
-                "v": v,
-                "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            }
-            # 2026-09-29 修復(debug-deep9): 原子寫 — dump 中途被殺留下截斷 JSON,
-            #   _fetch_tertiary 讀取失敗被吞、該快取檔在下次成功抓取前是死的。
-            # 2026-09-30 修復(debug-deep10): tmp 檔名必須唯一 — 舊碼固定用 "<p>.tmp",
-            #   同時多執行緒/多程序寫同一檔 (自動保鮮補抓 + 非同步回寫 + 儀表板並行注水)
-            #   會共用同一個 tmp, 互相覆寫/交錯 → 落地 JSON 變成
-            #   「Extra data」或陣列長度不一致 (實測 1727_TW.json h=245 vs c=243、
-            #   6147_TWO.json 尾端殘留)。os.replace 本身原子, 唯一 tmp 即保證落地檔完整。
+            if os.path.isfile(p):
+                old = self._read_cache(code, board_ext, primary=True)
+                # A short provider response must not erase earlier sessions,
+                # corporate action factors or an official exchange history.
+                if (old.get("volume_basis", "provider") != "provider" or old.get("price_basis", "raw") != "raw"
+                        or any(k in old for k in ("adj_factors", "adj_factor"))
+                        or not set(old.get("dates", [])).issubset(checked[0])):
+                    return False
+            payload = dict(zip(("dates", "o", "h", "l", "c", "v"), checked, strict=True))
+            payload.update(sym=validate_cache_identity({}, code, board_ext),
+                           updated_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                           price_basis="raw", volume_basis="provider", volume_unit="shares")
             tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
             try:
                 with open(tmp, "w", encoding="utf-8") as f:

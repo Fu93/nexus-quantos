@@ -11,11 +11,17 @@ core/unified_engine.py
 統合 SMC, 估值, 法人籌碼, 諧波形態, 基本面與風控
 """
 
+import json
+import math
 import os
 import sys
 from typing import Dict, Any, List, Optional
 from .signals import DecisionCard, MarketType, MarketRegime, SignalDirection
 from .engine_health import EngineHealthTracker
+from .signal_lifecycle import SignalLifecycleEngine
+from .decision_policy import (
+    card_plan, dated_quarter_series, fundamental_score, mask_execution, observed_score, roe_points, valid_regime_weights,
+)
 
 #: 已接受健康度追蹤的子引擎階段。
 #: 2026-10-10 接線(核心孤兒模組研究 O-5): engine_health.py 完整可用卻零呼叫，
@@ -36,6 +42,7 @@ _INSTRUMENTED_STAGES = (
     "anchored_vwap",
     "market_microstructure",
     "advanced_indicators",
+    "atr",
     # 台股五大支柱
     "revenue_engine",
     "fscore_engine",
@@ -81,40 +88,45 @@ _INSTRUMENTED_STAGES = (
 UNKNOWN_RISK_MULTIPLIER = 0.33
 
 
-def evaluate_regime_sizing(confidence_score: float) -> Dict[str, Any]:
-    """解析大盤體制 × 半凱利調節。
-
-    2026-10-21 (靜默失效 BUILD): 抽成純函式以便驗證「讀取失敗 ⇒ 0.33x」的契約。
-    舊碼把 exception 吞掉，`regime_mult` 停在 1.0，卡片回報「大盤常態多頭、全額定倉」
-    —— 一則由失敗讀取產生的風控判決。此處的回傳值具備唯一來源：
-      ok=False  ⇒ risk_multiplier 必為 UNKNOWN_RISK_MULTIPLIER，且 label 含有原因。
-    """
+def evaluate_regime_sizing(
+    confidence_score: float, *, as_of_date: Optional[str] = None,
+    empirical_win_rate: Optional[float] = None, empirical_rr: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Separate a descriptive score, a dated market state and measured outcomes."""
     try:
         from .regime_sizing_engine import RegimeSizingEngine
-        reg_state = RegimeSizingEngine().detect_regime()
-        risk_mult = reg_state.risk_multiplier
-        label = f"{reg_state.regime_name} ({reg_state.risk_multiplier}x)"
-        is_cb = bool(reg_state.is_circuit_breaker)
-        kelly_info = RegimeSizingEngine.calculate_fractional_kelly_multiplier(confidence_score=confidence_score)
-        k_mul = kelly_info["kelly_risk_multiplier"]
-        if k_mul > 0 and not is_cb:
-            risk_mult = round(risk_mult * k_mul, 2)
-            label += f" [{kelly_info['label']}]"
+
+        engine = RegimeSizingEngine(allow_network_heal=as_of_date is None)
+        state = engine.detect_regime(as_of_date) if as_of_date is not None else engine.detect_regime()
+        observed = getattr(state, "as_of_date", None)
+        if state.regime_name == "UNKNOWN_REGIME":
+            raise ValueError(state.rationale)
+        if as_of_date is not None and observed != as_of_date:
+            raise ValueError(f"大盤日期 {observed} 與分析日 {as_of_date} 不符")
+        mult = state.risk_multiplier
+        if not math.isfinite(mult) or mult < 0 or mult > 1:
+            raise ValueError("大盤倍率無效")
+        label = f"{state.regime_name} ({mult}x)"
+        kelly = engine.calculate_fractional_kelly_multiplier(
+            confidence_score=confidence_score, empirical_win_rate=empirical_win_rate, empirical_rr=empirical_rr,
+        )
+        if state.is_circuit_breaker:
+            mult = 0.0
+        elif kelly["kelly_risk_multiplier"] is not None:
+            mult = round(mult * kelly["kelly_risk_multiplier"], 2)
+            label += f" [{kelly['label']}]"
         return {
-            "risk_multiplier": risk_mult,
-            "label": label,
-            "is_circuit_breaker": is_cb,
-            "ok": True,
-            "reason": None,
+            "risk_multiplier": mult, "label": label, "as_of_date": observed,
+            "regime_name": state.regime_name, "is_circuit_breaker": bool(state.is_circuit_breaker),
+            "kelly": kelly, "ok": True, "reason": None,
+            "market_pause": getattr(state, "pause", None) if state.is_circuit_breaker else None,
         }
     except Exception as exc:
         reason = f"{type(exc).__name__}: {exc}"
         return {
-            "risk_multiplier": UNKNOWN_RISK_MULTIPLIER,
-            "label": f"大盤體制不可用（{reason}）→ 未知視同風險 {UNKNOWN_RISK_MULTIPLIER}x",
-            "is_circuit_breaker": False,
-            "ok": False,
-            "reason": reason,
+            "risk_multiplier": UNKNOWN_RISK_MULTIPLIER, "label": f"大盤體制不可用（{reason}）",
+            "regime_name": "UNKNOWN_REGIME", "as_of_date": None, "is_circuit_breaker": False,
+            "kelly": None, "ok": False, "reason": reason,
         }
 
 
@@ -129,7 +141,7 @@ def classify_regulatory_risk(check_result=None, error: Optional[BaseException] =
         reason = f"{type(error).__name__}: {error}"
         return {"status": "DATA_UNAVAILABLE", "block_new_entries": True, "cap": 0.0,
                 "is_disposition": False, "reason": reason}
-    if check_result is None:
+    if not isinstance(check_result, dict):
         return {"status": "DATA_UNAVAILABLE", "block_new_entries": True, "cap": 0.0,
                 "is_disposition": False, "reason": "check_regulatory_risk() 無回傳值"}
     status = check_result.get("status")
@@ -139,8 +151,11 @@ def classify_regulatory_risk(check_result=None, error: Optional[BaseException] =
     if status == "WARNING":
         return {"status": "WARNING", "block_new_entries": False, "cap": 0.5,
                 "is_disposition": False, "reason": None}
-    return {"status": "UNRESTRICTED", "block_new_entries": False, "cap": None,
-            "is_disposition": False, "reason": None}
+    if status in ("OK", "NORMAL", "UNRESTRICTED") and not check_result.get("is_disqualified"):
+        return {"status": "UNRESTRICTED", "block_new_entries": False, "cap": None,
+                "is_disposition": False, "reason": None}
+    return {"status": "DATA_UNAVAILABLE", "block_new_entries": True, "cap": 0.0,
+            "is_disposition": False, "reason": check_result.get("reason") or f"無法確認法規狀態 ({status!r})"}
 
 
 def _taipei_now():
@@ -181,6 +196,31 @@ def tw_session_tag(now_tpe=None):
     return f"盤後籌碼完整審計 [{hour_min}]", " (T日 最新主力鎖碼)"
 
 
+def _observed_industry_breadth(profile, detail, as_of):
+    from core.sector_engine import observed_industry_breadth
+    return observed_industry_breadth(profile, detail, as_of)
+
+
+def _screen_adjustment_gaps(zones, dates, closes, adjusted_days, adjusted, *, lookback):
+    """A three-bar gap must not straddle a change in the adjustment basis."""
+    from core.data_router import _adjusted_series
+
+    reference = dict(zip(*_adjusted_series(adjusted_days, adjusted), strict=True))
+    keys, values = _adjusted_series(dates, closes)
+    ratios = [reference[day] / close for day, close in zip(keys[-lookback:], values[-lookback:], strict=True)]
+    # Small quoting and floating-point differences are not corporate events.
+    changes = {i for i in range(1, len(ratios)) if abs(ratios[i] / ratios[i-1] - 1) > .0025}
+    retained = []
+    for zone in zones:
+        i = zone["formed_idx"]  # relative to the input lookback window
+        if not 2 <= i < len(ratios):
+            raise ValueError("Invalid gap offset")
+        if i not in changes and i - 1 not in changes:
+            retained.append(zone)
+    return retained, {"status": "CHECKED", "excluded_gaps": len(zones) - len(retained),
+                      "factor_changes": [keys[-len(ratios):][i] for i in sorted(changes)]}
+
+
 class UnifiedAssetEngine:
     def __init__(self, code: str, market: Optional[MarketType] = None):
         clean = code.strip()
@@ -190,8 +230,12 @@ class UnifiedAssetEngine:
                 market = MarketType.CRYPTO_FUTURES
             else:
                 market = MarketType.TW_STOCK
+        self.requested_board = None
         if market == MarketType.TW_STOCK:
-            clean = clean.upper().replace(".TWO", "").replace(".TW", "").strip()
+            clean = clean.upper()
+            if clean.endswith((".TW", ".TWO")):
+                clean, suffix = clean.rsplit(".", 1)
+                self.requested_board = "." + suffix
         self.code = clean
         self.market = market
         # 引擎健康度追蹤器（單次決策生命週期內有效；不變更決策結果）
@@ -211,9 +255,25 @@ class UnifiedAssetEngine:
     def _health_snapshot(self) -> Dict[str, Any]:
         """回傳健康度快照（供 DecisionCard.raw_data 序列化）。"""
         tracker = getattr(self, "_health", None)
-        return tracker.to_dict() if tracker is not None else {}
+        if tracker is None:
+            return {}
+        snapshot = tracker.to_dict()
+        crypto = self.market == MarketType.CRYPTO_FUTURES
+        applicable = [
+            stage for stage in _INSTRUMENTED_STAGES if stage != "inst_flow_plugin"
+            and (stage.startswith("crypto_") or stage.endswith("_crypto")) == crypto
+        ]
+        good = [s for s in applicable if s in snapshot["succeeded_engines"]]
+        snapshot["market_scope"] = {
+            "market": self.market.value, "applicable": len(applicable), "succeeded": len(good),
+            "unrecorded": [s for s in applicable if s not in snapshot["details"]],
+            "failed": [s for s in applicable if s in snapshot["failed_engines"]],
+            "ratio": len(good) / len(applicable) if applicable else None,
+        }
+        return snapshot
 
     def analyze(self) -> Optional[DecisionCard]:
+        self._health = EngineHealthTracker(total_engines=len(_INSTRUMENTED_STAGES))
         if self.market == MarketType.TW_STOCK:
             return self._analyze_tw_stock()
         else:
@@ -230,13 +290,15 @@ class UnifiedAssetEngine:
         import trailing_stop as ts
         import synth_decision as sd
 
-        # 1. 取得歷史資料與股票名稱 (支援 .TW / .TWO 智能容錯)
+        import re
+        from core.board_registry import guess_board
+        if not re.fullmatch(r"[0-9]{4,6}[A-Z]?", self.code):
+            return None
         name_map_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "name_map.json")
         stock_name = ""
         board = None
         if os.path.exists(name_map_path):
             try:
-                import json
                 with open(name_map_path, "r", encoding="utf-8") as nf:
                     nmap = json.load(nf)
                 if self.code in nmap:
@@ -247,8 +309,12 @@ class UnifiedAssetEngine:
                 self._record_stage("symbol_master", False, e_symbol_master)
 
         c, o, h, l, v, dates = None, None, None, None, None, None
-        is_twse_num = (self.code.isdigit() and int(self.code) < 6000) or self.code in ("6415", "6669", "6533")
-        boards_to_try = [board] if board else [".TW", ".TWO"] if is_twse_num else [".TWO", ".TW"]
+        if board and board not in (".TW", ".TWO"):
+            return None
+        if self.requested_board and board and self.requested_board != board:
+            return None
+        board = self.requested_board or board
+        boards_to_try = [board] if board else sorted((".TW", ".TWO"), key=lambda b: b != guess_board(self.code))
         for b_try in boards_to_try:
             try:
                 sym = self.code + b_try
@@ -262,150 +328,59 @@ class UnifiedAssetEngine:
         if not c or len(c) < 30:
             return None
 
-        c = ta.clean(c); o = ta.clean(o); h = ta.clean(h); l = ta.clean(l)
-        v = [x or 0 for x in v]
-        # 2026-10-10 (bugfix): clean 只做向前填充；若整串全是 None（長期停牌/
-        # Yahoo 全空報價），c[-1] 為 None 會污染下游全部計算。無價=無訊號。
-        if c[-1] is None:
+        from datetime import date
+        from .tick_mesh import tw_tick_flags
+        if not dates or any(series is None or len(series) != len(c) for series in (dates, o, h, l, v)):
             return None
+        try:
+            dates = [date.fromisoformat(str(day)).isoformat() for day in dates]
+        except ValueError:
+            return None
+        if any(a >= b for a, b in zip(dates, dates[1:])):
+            return None
+        for opening, high, low, close, shares in zip(o, h, l, c, v, strict=True):
+            if (not all(type(x) in (float, int) and math.isfinite(x) and x > 0
+                        for x in (opening, high, low, close, shares))
+                    or not low <= min(close, opening) <= max(close, opening) <= high
+                    or int(shares) != shares or shares >= 2**53):
+                return None
+        is_etf = tw_tick_flags(self.code)["is_etf"]
+        observed_bars = (h, l, c, v)
         price = c[-1]
         n = len(c)
-
-        # 取得未還原收盤價 (用於除權息事件與斷層免疫分析)
-        raw_c = c
-        try:
-            cache_file = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "tw_cache", f"{self.code}_TW.json")
-            if not os.path.exists(cache_file):
-                cache_file = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "tw_cache", f"{self.code}_TWO.json")
-            if os.path.exists(cache_file):
-                import json
-                with open(cache_file, "r", encoding="utf-8") as cf:
-                    c_data = json.load(cf)
-                    if c_data.get("raw_c") and len(c_data["raw_c"]) == len(c):
-                        raw_c = c_data["raw_c"]
-        except Exception:
-            raw_c = c
 
         dimensions = []
 
         # ── A. 產業族群與三級供應鏈圖譜 (3-Tier Supply Chain & Sector Matrix) ──
         from .sector_engine import SectorEngine
-        sec_engine = SectorEngine()
-        prof = sec_engine.get_stock_profile(self.code)
-        sec_detail = sec_engine.analyze_sector(self.code) or sec_engine.analyze_sector(prof["sector_id"])
-
-        regime_str = sec_detail.get('sector_regime', '【多空均衡】') if sec_detail else ""
-        turnover_share = sec_detail.get('turnover_share_pct', 0.0) if sec_detail else 0.0
-        turnover_lvl = sec_detail.get('turnover_level', '常態輪動') if sec_detail else ""
-        rs_5d = sec_detail.get('rs_5d', 0.0) if sec_detail else 0.0
-        ma20_b = sec_detail.get('ma20_breadth_pct', 0.0) if sec_detail else 0.0
-        rank_str = f"全市場第 {sec_detail.get('rank')}/{sec_detail.get('total_sectors')} 名" if sec_detail else "族群排名前列"
-        leader_str = f"領頭羊: {sec_detail['leader']['name']} ({sec_detail['leader']['pct']:+.1f}%)" if (sec_detail and sec_detail.get("leader")) else ""
-
-        stock_role = sec_detail.get('stock_role', '') if sec_detail else ""
-        role_desc = sec_detail.get('role_desc', '') if sec_detail else ""
-        tactics_str = sec_detail.get('tactics', '') if sec_detail else ""
-
-        # 若具備細分領域護城河龍頭地位，校正戰略定位標籤
-        moat_title = prof.get("moat_leader_title", "")
-        if moat_title and ("Follower" in stock_role or "跟隨" in stock_role):
-            stock_role = "【細分領域指標龍頭 (Sub-Sector Benchmark)】"
-            role_desc = f"{prof.get('sub_niche', '關鍵高階材料')}指標龍頭，受大板塊整理拖累，靜待下游傳導放量"
-
-        tags_str = " ".join([f"[{t}]" for t in prof.get("thematic_tags", [])])
-        peers_list = prof.get("peers_matrix", [])
-        peers_str = "、".join([f"{p['name']} ({p['pct']:>+5.1f}%)" for p in peers_list[:4]]) if peers_list else ""
-        chain_str = prof.get("supply_chain_chain", "")
-
-        sec_desc_lines = [
-            f"{regime_str} 【{prof['sector_name']}】[{prof.get('tier', '供應鏈核心')}] ({rank_str} | {turnover_lvl} 佔比 {turnover_share}%)",
-            f"    ↳ 板塊動態: 5日相對大盤 RS: {rs_5d:+.1f}pp | 月線多頭佔比: {ma20_b:.1f}% | {leader_str}",
-            f"    ↳ 個股戰略定位: {stock_role} — {role_desc}" if stock_role else "",
-            f"    ↳ 利基護城河: {moat_title}" if moat_title else "",
-            f"    ↳ 產品節點: {prof.get('node_detail', '')}",
-            f"    ↳ 核心題材: {tags_str}" if tags_str else "",
-        ]
-
-        # 深入解析物理微觀規格、客戶配額與利差敏感度
-        micro_specs = prof.get('micro_specs', {})
-        if micro_specs:
-            spec_strs = [f"{k}: {v}" for k, v in micro_specs.items()]
-            sec_desc_lines.append(f"    ↳  物理微觀規格與認證: {' | '.join(spec_strs[:2])}")
-            if len(spec_strs) > 2:
-                sec_desc_lines.append(f"       {' | '.join(spec_strs[2:])}")
-
-        client_alloc = prof.get('client_allocation', {})
-        if client_alloc:
-            alloc_strs = [f"{k}: {v}" for k, v in client_alloc.items()]
-            sec_desc_lines.append(f"    ↳  客戶配額與滲透: {' | '.join(alloc_strs)}")
-
-        margin_sens = prof.get('margin_sensitivity', {})
-        if margin_sens:
-            sens_strs = [f"{k}: {v}" for k, v in margin_sens.items()]
-            sec_desc_lines.append(f"    ↳  利差成本與毛利彈性: {' | '.join(sens_strs)}")
-
-        comp_matrix = prof.get('global_competitive_matrix', [])
-        if comp_matrix:
-            sec_desc_lines.append("    ↳  全球寡占競局:")
-            for comp in comp_matrix:
-                sec_desc_lines.append(f"       • {comp}")
-
-        lead_lag = prof.get('lead_lag_cycle', '')
-        if lead_lag:
-            sec_desc_lines.append(f"    ↳ 產業鏈營收傳導時序: {lead_lag}")
-
-        if chain_str:
-            sec_desc_lines.append(f"    ↳ 供應鏈傳導路徑: {chain_str}")
-        if peers_str:
-            sec_desc_lines.append(f"    ↳ 同業即時連動: {peers_str}")
-
-        intra_diag = sec_detail.get('intra_flow_diagnosis', '') if sec_detail else ""
-        if intra_diag:
-            sec_desc_lines.append(f"    ↳ 族群內部資金診斷: {intra_diag}")
-
-        if tactics_str:
-            sec_desc_lines.append(f"    ↳ 板塊戰術指南: {tactics_str}")
-
-        sec_desc = "\n".join([l for l in sec_desc_lines if l])
-
-        # 精算族群總評分 (連續定量模型：排名百分位 + 即時 RS 動態調節 + 族群內部分流 + 生態位加成)
-        sec_score = 70.0
-        sec_sub_formula = ""
-        if sec_detail:
-            rank = sec_detail.get('rank', 10)
-            total_secs = max(19, sec_detail.get('total_sectors', 19))
-            # 1. 全市場排名百分位基準分 (第1名92分，最後一名50分)
-            s_rank_base = round(92.0 - ((rank - 1) / max(1, total_secs - 1)) * 42.0, 1)
-            # 2. 5日相對大盤 RS 連續動態調節 (每 1pp 調節 1.5分，範圍 -8.0 ~ +8.0)
-            s_rs_adj = round(max(-8.0, min(8.0, rs_5d * 1.5)), 1)
-            # 3. 族群內部分流被抽血調節 (落後領頭羊幅度)
-            diff_l = abs(sec_detail.get('diff_vs_leader', 0.0))
-            s_disp_adj = round(-min(6.0, diff_l * 0.2), 1) if sec_detail.get('is_intra_divergence') else 0.0
-            # 4. 個股生態位戰略加成
-            if stock_role == "【族群領頭羊 (Sector Leader)】":
-                s_role_adj = 6.0
-            elif "龍頭" in stock_role or stock_role == "【中軍核心權重 (Core Pillar)】":
-                s_role_adj = 3.0
-            elif stock_role == "【族群拖累者 (Sector Drag)】":
-                s_role_adj = -10.0
-            else:
-                s_role_adj = 0.0
-
-            sec_score = round(max(40.0, min(100.0, s_rank_base + s_rs_adj + s_disp_adj + s_role_adj)), 1)
-            sec_sub_formula = f"排名基準({s_rank_base:.1f}，全市場第{rank}/{total_secs}名) + RS動態調節({s_rs_adj:+.1f}) + 族群內部分流({s_disp_adj:+.1f}) + 生態位加成({s_role_adj:+.1f}) = {sec_score:.1f}"
-            sec_desc_lines.append(f"    ↳ 產業評分推導: {sec_sub_formula}")
-        else:
-            sec_sub_formula = "族群常態基準分 = 70.0"
-
-        sec_desc = "\n".join([l for l in sec_desc_lines if l])
-
+        signal_date = str(dates[-1])[:10]
+        sec_engine = SectorEngine(as_of=signal_date)
+        prof = sec_engine.get_stock_profile(self.code, include_peers=False)
+        if not stock_name and prof.get("name") and prof["name"] != self.code:
+            stock_name = prof["name"]
+        self._record_stage("symbol_master", bool(stock_name))
+        sec_detail = sec_engine.analyze_sector(self.code)
+        if sec_detail and sec_detail.get("date") != signal_date:
+            sec_detail = None
+        sec_score, sec_sub_formula = _observed_industry_breadth(prof, sec_detail, signal_date)
+        industry = prof.get("sector_name") or "分類未收錄"
+        recorded = prof.get("classification_date")
+        stamp = (f"{prof['classification_period']} 月報，依 {recorded} 申報期限，可能含後續更正"
+                 if prof.get("classification_period") else f"分類日期 {recorded}")
+        sec_lines = [f"{industry}（{stamp}）" if recorded else industry, sec_sub_formula]
+        if prof.get("node_detail"):
+            sec_lines.append(prof["node_detail"])
+        if prof.get("supply_chain_chain"):
+            sec_lines.append(prof["supply_chain_chain"])
         dimensions.append({
-            "name": "產業族群 (Sector)",
-            "score": sec_score,
-            "desc": sec_desc
+            "name": "產業族群 (Sector)", "score": sec_score if sec_score is not None else "N/A",
+            "desc": "\n    ↳ ".join(sec_lines),
         })
-
-
+        # A later classification can describe the security but is unavailable
+        # for historical sector-sensitive calculations.
+        if recorded and recorded > signal_date:
+            prof = {}
+            sec_detail = None
 
         ts_res = {}
         try:
@@ -424,24 +399,20 @@ class UnifiedAssetEngine:
 
         active_fvgs = sf.fvg_zone(h, l, c, lookback=120, need_active=True)
 
-        nearby_div_note = None
+        # A factor change can indicate a split or distribution. Without
+        # issuer records it cannot establish the amount of a cash dividend.
+        gap_check = {"status": "UNAVAILABLE", "excluded_gaps": None}
         try:
-            from .dividend_calendar import DividendCalendar
-            div_events = DividendCalendar.detect_dividend_events(dates, raw_c, c, o)
-            valid_fvgs, neutralized_fvgs = DividendCalendar.sanitize_fvgs_for_dividends(active_fvgs, div_events)
-            active_fvgs = valid_fvgs
-            if div_events and len(dates) > 0:
-                last_div = div_events[-1]
-                if last_div.ex_date in dates and (len(dates) - 1 - dates.index(last_div.ex_date)) <= 25:
-                    neut_tag = f" ｜ 已免疫 {len(neutralized_fvgs)} 個除息斷層假缺口" if neutralized_fvgs else ""
-                    nearby_div_note = f"近期除息: {last_div.ex_date} 每股配息 {last_div.dividend_per_share} 元 (除息缺口已免疫{neut_tag})"
+            from core.data_router import DataRouter
+            adjusted_days, adjusted = DataRouter().get_ohlcv_adj(
+                self.code + board, range_="1y", expected_raw=(dates, c), local_only=True,
+            )
+            active_fvgs, gap_check = _screen_adjustment_gaps(
+                active_fvgs, dates, c, adjusted_days, adjusted, lookback=120,
+            )
             self._record_stage("dividend_calendar", True)
-        except Exception as e_div:
-            # 除息缺口未免疫：FVG 清單可能含假缺口（技術面評分會因此偏高），必須現形。
-            nearby_div_note = (
-                (nearby_div_note + " ｜ ") if nearby_div_note else ""
-            ) + f"除息斷層免疫不可用（{type(e_div).__name__}: {e_div}）；FVG 未經除息校正"
-            self._record_stage("dividend_calendar", False, e_div)
+        except (OSError, RuntimeError, ValueError, TypeError, LookupError, ArithmeticError) as exc:
+            self._record_stage("dividend_calendar", False, exc)
         bull_fvgs = [g for g in active_fvgs if g['side'] == 'bull']
         top_fvg = bull_fvgs[0] if bull_fvgs else None
 
@@ -484,11 +455,14 @@ class UnifiedAssetEngine:
             self._record_stage("volume_profile", False, e_volume_profile)
 
         # ── 企業重大事件與法說會日曆 (Corporate Action & Conference Calendar) ──
+        now = _taipei_now()
+        closed = SignalLifecycleEngine.last_closed_session(now)
         event_summary = None
         try:
             from .corporate_event_calendar import CorporateEventCalendar
-            event_summary = CorporateEventCalendar().get_summary(self.code)
-            if event_summary:
+            if os.getenv("QUANTOS_FROZEN_DEMO") != "1" and signal_date == closed:
+                event_summary = CorporateEventCalendar().get_summary(self.code)
+            if event_summary and (event_summary.upcoming_events or event_summary.recent_past_events):
                 ev_lines = [f"{event_summary.banner}"]
                 if event_summary.tactical_guide:
                     ev_lines.append(f"    ↳ 操盤指引: {event_summary.tactical_guide}")
@@ -507,60 +481,49 @@ class UnifiedAssetEngine:
                         past_strs.append(f"[{e.event_date}{t_str}] {e.event_name}{inf_str}")
                     ev_lines.append(f"    ↳ 近期歷史: {' | '.join(past_strs)}")
                 
-                ev_score = 60 if event_summary.status == "IMMINENT_RISK" else (88 if event_summary.status == "PRE_EVENT_DRIFT" else 75)
                 dimensions.append({
                     "name": "重大事件與法說會 (Corporate Events)",
-                    "score": ev_score,
+                    "score": "N/A",
                     "desc": "\n".join(ev_lines)
                 })
-            self._record_stage("corporate_events", True)
+            else:
+                event_summary = None
+            self._record_stage("corporate_events", event_summary is not None)
         except Exception as e_corporate_events:
             self._record_stage("corporate_events", False, e_corporate_events)
 
         # ── C. 券商分點主力籌碼 (Broker Chips & Concentration with Session Sensing) ──
         # 2026-10-17 修復(獨立探針 probe_failclosed): 時態標籤一律由台北時間 + 交易日曆
         #   判定，不得用機器本地時鐘或只看星期幾（詳見 tw_session_tag 的說明）。
-        session_tag, chips_time_tag = tw_session_tag()
+        session_tag = f"日線收盤 {signal_date}"
+        chips_time_tag = "（各來源日期另列）"
 
         from .broker_chip import BrokerChipEngine
         chip_engine = BrokerChipEngine()
-        chip_res = chip_engine.analyze_chips(self.code, o, h, l, c, v)
+        chip_res = chip_engine.analyze_chips(self.code, o, h, l, c, v, dates=dates)
         inst_cost = chip_res.anchor_cost
 
-        # 官方三大法人動態 (交易所即時與歷史發布 - 含自營商避險解耦與20d波段)
-        if chip_res.total_inst_lots != 0 or chip_res.trust_net_lots != 0 or chip_res.foreign_net_lots != 0 or chip_res.dealer_net_lots != 0:
-            ratio_str = f" | 法人佔比: {chip_res.inst_volume_ratio:.1f}%" if chip_res.inst_volume_ratio > 0 else ""
-            date_tag = f" [{chip_res.inst_date}]" if chip_res.inst_date else ""
-            dealer_split = f"自營合計: {chip_res.dealer_net_lots:+.1f}張 (自行: {chip_res.dealer_prop_lots:+.1f}張 ｜ 避險: {chip_res.dealer_hedge_lots:+.1f}張)"
-            inst_line = f"\n    ↳ 官方三大法人{date_tag}: 合計 {chip_res.total_inst_lots:+.1f}張 (外資: {chip_res.foreign_net_lots:+.1f}張 ｜ 投信: {chip_res.trust_net_lots:+.1f}張 ｜ {dealer_split}){ratio_str}"
-            if chip_res.dealer_tactics:
-                inst_line += f"\n    ↳  自營商真假買盤穿透: {chip_res.dealer_tactics}"
-            
-            streak_parts = []
-            if chip_res.inst_streak_foreign != 0 or chip_res.foreign_5d_lots != 0:
-                s_f = f"連買{chip_res.inst_streak_foreign}日" if chip_res.inst_streak_foreign > 0 else f"連賣{abs(chip_res.inst_streak_foreign)}日"
-                streak_parts.append(f"外資5日 {chip_res.foreign_5d_lots:+.1f}張 / 20日 {chip_res.foreign_20d_lots:+.1f}張 ({s_f})")
-            if chip_res.trust_net_lots != 0 or chip_res.trust_5d_lots != 0 or chip_res.trust_20d_lots != 0:
-                s_t = f"連買{chip_res.inst_streak_trust}日" if chip_res.inst_streak_trust > 0 else f"連賣{abs(chip_res.inst_streak_trust)}日"
-                streak_parts.append(f"投信5日 {chip_res.trust_5d_lots:+.1f}張 / 20日 {chip_res.trust_20d_lots:+.1f}張 ({s_t})")
-            elif chip_res.trust_net_lots == 0:
-                streak_parts.append("投信未顯著著墨")
-            streak_str = " ｜ ".join(streak_parts)
-            inst_multi_line = f"\n    ↳ 法人多週期波段水位: {streak_str} ｜ 格局: {chip_res.inst_conviction_tag}"
-        else:
-            inst_line = "\n    ↳ 官方三大法人: 本標的無顯著法人進駐 (純內資主力/散戶游資盤)"
-            inst_multi_line = ""
+        # Keep each publication date beside its observation. Branch counts
+        # and future trades cannot be reconstructed from the two top-15 lists.
+        inst_line, inst_multi_line = "", ""
+        if chip_res.inst_date:
+            inst_line = (
+                f"\n    ↳ 法人日報 {chip_res.inst_date} 合計 {chip_res.total_inst_lots:+.1f} 張"
+                f"（外資 {chip_res.foreign_net_lots:+.1f}、投信 {chip_res.trust_net_lots:+.1f}、"
+                f"自營 {chip_res.dealer_net_lots:+.1f} 張）"
+            )
+            for width in (5, 20):
+                if chip_res.matched_inst_sessions >= width:
+                    foreign = getattr(chip_res, f"foreign_{width}d_lots")
+                    trust = getattr(chip_res, f"trust_{width}d_lots")
+                    inst_multi_line += f"\n    ↳ {width} 日淨額（張） 外資 {foreign:+.1f}、投信 {trust:+.1f}"
+        spike_line = f"\n    ↳ {chip_res.price_volume_note}" if chip_res.price_volume_note else ""
+        chip_cost_str = "、".join(
+            f"{width} 日 {getattr(chip_res, field):.2f}"
+            for width, field in ((20, "anchor_cost"), (60, "anchor_cost_60d"))
+            if chip_res.vwap_sessions >= width
+        ) or "資料不足"
 
-        # 短線急拉爆量沖銷風險評估
-        if chip_res.scalper_penetration_pct >= 28.0:
-            scalper_line = f"\n    ↳ {chip_res.scalper_warning}"
-        elif chip_res.scalper_penetration_pct >= 15.0:
-            scalper_line = f"\n    ↳ {chip_res.scalper_warning}"
-        else:
-            scalper_line = f"\n    ↳ 短線急拉爆量沖銷風險: {chip_res.scalper_penetration_pct:.1f}% (比例極低，未見急拉倒貨隱患)"
-
-        chip_cost_str = f"20日短波段 VWAP: {chip_res.anchor_cost:.2f} (偏離 {chip_res.deviation_pct:+.1f}%, Z: {chip_res.dev_z_20d:+.2f}σ) | 60日季線 VWAP: {chip_res.anchor_cost_60d:.2f} (偏離 {chip_res.deviation_60d_pct:+.1f}%)"
-        
         # ── 事件錨定 VWAP (Anchored VWAP: 法人轉折/法說會/突破錨點) ──
         avwap_line = ""
         avwap_prof = None
@@ -568,52 +531,30 @@ class UnifiedAssetEngine:
             from .anchored_vwap_engine import calc_anchored_vwap_profile
             avwap_prof = calc_anchored_vwap_profile(self.code, dates, h, l, c, v)
             if avwap_prof and avwap_prof.get('status') == 'OK':
-                anchors_desc = " ｜ ".join([f"{a['name']}[{a['anchor_date']}]: ${a['avwap']:.2f} ({a['deviation_pct']:+.1f}%, Z: {a.get('z_score', 0):+.2f}σ, 1σ通道: [{a.get('bands',{}).get('lower_1s','--')}~{a.get('bands',{}).get('upper_1s','--')}])" for a in avwap_prof['anchors'][:2]])
-                avwap_line = f"\n    ↳  事件錨定主力成本 (AVWAP): {anchors_desc} ｜ {avwap_prof['regime_label']}"
-                if avwap_prof.get('primary_vp'):
-                    vp = avwap_prof['primary_vp']
-                    avwap_line += f"\n    ↳  籌碼價值區量能剖面 (AVP): POC核心控盤線: ${vp['poc']:.2f} ｜ 70%價值區: [${vp['val']:.2f}~${vp['vah']:.2f}] ｜ {vp['node_desc']}"
+                anchors_desc = " ｜ ".join(
+                    f"{a['name']}[{a['anchor_date']}] {a['avwap']:.2f}（偏離 {a['deviation_pct']:+.1f}%，"
+                    f"1σ 區間 {a['bands']['lower_1s']:.2f}–{a['bands']['upper_1s']:.2f}）"
+                    for a in avwap_prof['anchors'][:2]
+                )
+                avwap_line = f"\n    ↳ 錨定加權典型價 (AVWAP) {anchors_desc} ｜ {avwap_prof['regime_label']}"
+                vp = avwap_prof['primary_vp']
+                if vp.get('poc') is not None:
+                    avwap_line += (f"\n    ↳ 日線估算量峰 {vp['poc']:.2f} ｜ 70% 價值區 "
+                                   f"[{vp['val']:.2f}–{vp['vah']:.2f}] ｜ {vp['node_desc']}")
+                else:
+                    avwap_line += f"\n    ↳ {vp['node_desc']}"
             self._record_stage("anchored_vwap", True)
         except Exception as e_anchored_vwap:
             self._record_stage("anchored_vwap", False, e_anchored_vwap)
 
         obv_line = f"\n    ↳ 量能結構 (OBV): {chip_res.obv_status} — {chip_res.volume_structure_desc}"
-        if chip_res.is_inst_backed:
-            conc_str = f"官方三大法人集中度 {chip_res.concentration_5d:+.1f}% (5日K棒量能偏向 {chip_res.kline_vol_skew_5d:+.1f}%)"
-        else:
-            conc_str = f"5日K棒量能偏向 {chip_res.kline_vol_skew_5d:+.1f}% (無官方法人著墨)"
-
-
-        branch_lines = []
+        conc_str = chip_res.summary
+        branch_str = ""
         if chip_res.has_branch_data:
-            d_tag = f" [{chip_res.branch_date}]" if chip_res.branch_date else ""
-            if chip_res.top_foreign_sellers:
-                f_sellers = [f"{x['name']}: 賣超 {abs(x['net_lots'])}張 ({x['ratio_pct']}%)" for x in chip_res.top_foreign_sellers[:5]]
-                branch_lines.append(f"\n    ↳  外資賣超分點穿透{d_tag}: " + " | ".join(f_sellers))
-            if chip_res.top_foreign_buyers:
-                f_buyers = [f"{x['name']}: 買超 {x['net_lots']}張 ({x['ratio_pct']}%)" for x in chip_res.top_foreign_buyers[:3]]
-                branch_lines.append(f"\n    ↳  外資買超分點穿透: " + " | ".join(f_buyers))
-            if chip_res.foreign_custody_divergence:
-                branch_lines.append(f"\n    ↳ {chip_res.foreign_divergence_note}")
-            if getattr(chip_res, 'swing_whales', None):
-                sw_items = [f"{x['name']}(+{x['net_lots']}張, 鎖碼純度{x.get('lock_purity_pct', 100.0):.0f}%)" for x in chip_res.swing_whales[:3]]
-                branch_lines.append(f"\n    ↳  實質波段莊家鎖碼: " + " | ".join(sw_items))
-            if chip_res.scalper_actions:
-                sc_items = [f"{x['name']}({x.get('scalper_tag', '隔日沖')}) {'賣超' if x['net_lots'] < 0 else '買超'} {abs(x['net_lots'])}張" for x in chip_res.scalper_actions[:3]]
-                branch_lines.append(f"\n    ↳  隔日沖分點警戒: " + " | ".join(sc_items))
-            if getattr(chip_res, 'quant_foreign_actions', None):
-                qf_items = [f"{x['name']}({x.get('scalper_tag', '量化席位')}) {'賣超' if x['net_lots'] < 0 else '買超'} {abs(x['net_lots'])}張" for x in chip_res.quant_foreign_actions[:3]]
-                branch_lines.append(f"\n    ↳  外商量化高頻動態: " + " | ".join(qf_items))
-            if getattr(chip_res, 'inst_hq_actions', None):
-                hq_items = [f"{x['name']} {'賣超' if x['net_lots'] < 0 else '買超'} {abs(x['net_lots'])}張" for x in chip_res.inst_hq_actions[:2]]
-                branch_lines.append(f"\n    ↳ 券商總部/自營避險: " + " | ".join(hq_items))
-            top_b = f"{chip_res.top_buyers[0]['name']} (+{chip_res.top_buyers[0]['net_lots']}張)" if chip_res.top_buyers else "無"
-            top_s = f"{chip_res.top_sellers[0]['name']} (-{abs(chip_res.top_sellers[0]['net_lots'])}張)" if chip_res.top_sellers else "無"
-            net_15_label = f"淨差 {chip_res.net_top15_diff:+}張 (集中度 {chip_res.concentration_top15_pct:+.1f}%)"
-            branch_lines.append(f"\n    ↳ 盤後前15大分點: {net_15_label} | 買一: {top_b} | 賣一: {top_s}")
-            if getattr(chip_res, 'faction_purity', None) is not None:
-                branch_lines.append(f"\n    ↳ 分點陣營血統: 純度 {chip_res.faction_purity:.1f}% ｜ 隔日沖鎖單: {chip_res.scalper_dump_lots}張 (早盤衝擊係數 {chip_res.dump_impact_pct:.1f}%)\n    ↳ 早盤戰術: {chip_res.early_morning_tactics}")
-        branch_str = "".join(branch_lines)
+            branch_str = (
+                f"\n    ↳ 分點排行 {chip_res.branch_date}，榜內淨額 {chip_res.net_top15_diff:+,} 張"
+                f"（買超 {len(chip_res.top_buyers)} 家，賣超 {len(chip_res.top_sellers)} 家）"
+            )
 
         # 信用交易與借券賣出分析 (Margin & SBL Intelligence)
         margin_line = ""
@@ -622,75 +563,42 @@ class UnifiedAssetEngine:
         sq_prof = None
         try:
             from .margin_chip_engine import get_stock_margin_profile, calc_margin_stress_model, calc_short_squeeze_model
-            m_prof = get_stock_margin_profile(self.code)
+            m_prof = get_stock_margin_profile(self.code, as_of_date=signal_date)
+            if m_prof and m_prof.get("date") != signal_date:
+                m_prof = None
             if m_prof:
-                m_diff_str = f"+{m_prof['margin_diff']:,}張" if m_prof['margin_diff'] >= 0 else f"{m_prof['margin_diff']:,}張"
-                s_diff_str = f"+{m_prof['short_diff']:,}張" if m_prof['short_diff'] >= 0 else f"{m_prof['short_diff']:,}張"
-                
-                # 停券/停資狀態與原因穿透
-                susp_detail = ""
-                if m_prof.get('is_short_suspended'):
-                    reason = f"[{m_prof['suspension_reason']}]" if m_prof.get('suspension_reason') else ""
-                    susp_detail = f" (停券中{reason})"
-                elif m_prof.get('is_margin_suspended'):
-                    susp_detail = " (停資中)"
-                
-                # 券資比鈍化識別
-                if m_prof.get('is_short_suspended'):
-                    ratio_str = f"{m_prof['short_margin_ratio']:.1f}% (停券回補鈍化)"
-                else:
-                    ratio_str = f"{m_prof['short_margin_ratio']:.1f}%"
+                def lots(value):
+                    return f"{value:,} 張" if value is not None else "未取得"
 
-                squeeze_str = ""
-                if m_prof.get('is_short_squeeze') and not m_prof.get('is_short_suspended'):
-                    squeeze_str = f" ｜ 【高券資比軋空潛力 ({m_prof['squeeze_intensity']})】券資比高達 {m_prof['short_margin_ratio']:.1f}%！"
-                elif m_prof.get('retail_overhang'):
-                    squeeze_str = " ｜ 【散戶浮額沈重】融資大幅攀升，籌碼趨於凌亂"
-
-
-                sbl_parts = []
-                if m_prof.get('sbl_balance') is not None:
-                    sbl_diff_str = f"{m_prof['sbl_diff']:+,}張"
-                    sbl_parts.append(f"借券賣出: {m_prof['sbl_balance']:,}張 ({sbl_diff_str})")
-                    if m_prof.get('sbl_limit'):
-                        sbl_parts.append(f"可用放空限額: {m_prof['sbl_limit']:,}張 (額度使用率 {m_prof.get('sbl_utilization', 0):.1f}%)")
-                sbl_str = f" ｜ {' | '.join(sbl_parts)}" if sbl_parts else ""
-                
-                margin_line = f"\n    ↳ 信用交易與資券籌碼: 融資 {m_prof['margin_balance']:,}張 ({m_diff_str}, 使用率 {m_prof['margin_utilization']:.2f}%) | 融券 {m_prof['short_balance']:,}張 ({s_diff_str}{susp_detail}) | 券資比: {ratio_str}{squeeze_str}{sbl_str}"
-
-                # ── 融資維持率與 130% 斷頭壓力模型 (含三階清算階梯與真空反彈區) ──
+                ratio = m_prof.get("short_margin_ratio")
+                ratio_label = f"{ratio:.2f}%" if ratio is not None else "未取得"
+                margin_line = (
+                    f"\n    ↳ {signal_date} 信用交易，融資 {lots(m_prof.get('margin_balance'))}，"
+                    f"融券 {lots(m_prof.get('short_balance'))}，券資比 {ratio_label}，"
+                    f"借券賣出餘額 {lots(m_prof.get('sbl_balance'))}。"
+                )
                 try:
-                    # 2026-10-21 修復(靜默失效 BUILD): 舊碼多傳了 volumes（函式只收 4 個位置參數），
-                    #   TypeError 被 `except: pass` 吞掉 → margin_stress_prof 永遠是 None，
-                    #   LIQUIDATION_CASCADE 的 0.0x 風控與 MARGIN_CALL_WARNING 的 0.5x 從未生效。
-                    margin_stress_prof = calc_margin_stress_model(self.code, c[-1], dates, c)
-                    if margin_stress_prof:
-                        ladder_desc = f"140%警戒: ${margin_stress_prof.get('price_140_watch', 0):.2f}  130%追繳: ${margin_stress_prof['trigger_price_130']:.2f}  120%斷頭出清: ${margin_stress_prof.get('price_120_dump', 0):.2f}"
-                        stress_info = f"維持率 {margin_stress_prof['mmr_pct']:.1f}% ｜ 融資均價: ${margin_stress_prof['margin_cost']:.2f} ｜ 距130%追繳: {margin_stress_prof['distance_to_call_pct']:+.1f}% ｜ {margin_stress_prof['status_label']}\n    ↳  融資三階清算階梯: {ladder_desc} ｜ 斷頭超跌真空區: [${margin_stress_prof.get('vacuum_zone', (0, 0))[0]}~${margin_stress_prof.get('vacuum_zone', (0, 0))[1]}]"
-                        margin_line += f"\n    ↳  融資維持率與斷頭防守: {stress_info}"
-                    self._record_stage("chip_margin_stress", True)
-                except Exception as e_chip_margin_stress:
-                    self._record_stage("chip_margin_stress", False, e_chip_margin_stress)
-
-                # ── 雙軌空頭擠壓與回補天數模型 (Dual-Track Short Squeeze & Days-to-Cover Model) ──
+                    if m_prof.get("margin_balance"):
+                        margin_stress_prof = calc_margin_stress_model(self.code, c[-1], dates, c)
+                    measured = bool(margin_stress_prof and margin_stress_prof.get("mmr_pct") is not None)
+                    if measured:
+                        margin_line += f"\n    ↳  融資情境，{margin_stress_prof['desc']}"
+                    self._record_stage("chip_margin_stress", measured)
+                except Exception as exc:
+                    self._record_stage("chip_margin_stress", False, exc)
                 try:
                     sq_prof = calc_short_squeeze_model(self.code, c[-1], dates, c, v)
-                    if sq_prof:
-                        margin_line += f"\n    ↳  雙軌軋空動能模型: 軋空指數 SSI {sq_prof['ssi']}/100 ｜ 回補天數: {sq_prof['days_to_cover']:.1f}天 ｜ 總放空部位: {sq_prof['total_short_lots']:,}張 (融券: {sq_prof['short_balance']:,}張 + 借券賣: {sq_prof['sbl_balance']:,}張) ｜ {sq_prof['label']}"
-                    self._record_stage("chip_short_squeeze", True)
-                except Exception as e_chip_short_squeeze:
-                    self._record_stage("chip_short_squeeze", False, e_chip_short_squeeze)
-                
-                # 資券多空性格與土洋共振穿透
-                regime_line = ""
-                if chip_res.foreign_net_lots < -1000 and m_prof['margin_diff'] > 200:
-                    regime_line = f"\n    ↳ 跨維度籌碼共振: 【土洋對作/散戶接刀】外資大賣 {chip_res.foreign_net_lots:+.1f}張，散戶融資逆勢承接 {m_diff_str}，高檔套牢警戒！"
-                elif chip_res.foreign_net_lots < -1000 and m_prof.get('sbl_diff', 0) > 100:
-                    regime_line = f"\n    ↳ 跨維度籌碼共振: 【外資現期雙殺壓制】外資現貨調節 {chip_res.foreign_net_lots:+.1f}張 且 借券賣出加空 {m_prof['sbl_diff']:+}張，空方高壓控盤！"
-                elif chip_res.foreign_net_lots > 1000 and m_prof['margin_diff'] < -200:
-                    regime_line = f"\n    ↳ 跨維度籌碼共振: 【法人洗盤收籌】外資大買 {chip_res.foreign_net_lots:+.1f}張 且 散戶融資大減 {m_diff_str}，籌碼迅速沉澱，主力鎖碼完成！"
-                margin_line += regime_line
-            self._record_stage("chip_resonance", True)
+                    measured = bool(sq_prof and sq_prof.get("ssi") is not None)
+                    if measured:
+                        margin_line += (
+                            f"\n    ↳  情境分數 SSI {sq_prof['ssi']}/100。融券與借券賣出餘額合計為"
+                            f"近 20 日均量的 {sq_prof['days_to_cover']:.2f} 倍，無法據此預測回補時間。"
+                        )
+                    self._record_stage("chip_short_squeeze", measured)
+                except Exception as exc:
+                    self._record_stage("chip_short_squeeze", False, exc)
+
+            self._record_stage("chip_resonance", m_prof is not None)
         except Exception as e_chip_resonance:
             self._record_stage("chip_resonance", False, e_chip_resonance)
 
@@ -699,38 +607,16 @@ class UnifiedAssetEngine:
         tdcc_prof = None
         try:
             from .tdcc_shareholder_engine import get_stock_tdcc_profile
-            tdcc_prof = get_stock_tdcc_profile(self.code)
+            tdcc_prof = get_stock_tdcc_profile(self.code, as_of_date=signal_date)
+            if tdcc_prof and not (tdcc_prof.get("date") and tdcc_prof["date"] <= signal_date):
+                tdcc_prof = None
             if tdcc_prof:
-                diff_p_str = f"{tdcc_prof['diff_1w_people']:+,}人" if tdcc_prof.get('history_count', 0) > 1 else "基準週"
-                diff_l_str = f"{tdcc_prof['diff_1w_l1000']:+.2f}%" if tdcc_prof.get('history_count', 0) > 1 else ""
-                diff_str = f" (週變動: {diff_p_str}{', 大戶' + diff_l_str if diff_l_str else ''})" if tdcc_prof.get('history_count', 0) > 1 else ""
-                
-                tdcc_line = f"\n    ↳  集保股權分散 [{tdcc_prof['date']}]: 總股東 {tdcc_prof['total_shareholders']:,}人{diff_str} ｜ 千張大戶: {tdcc_prof['large_1000_ratio']:.2f}% ({tdcc_prof['large_1000_people']:,}人) ｜ 400張大戶: {tdcc_prof['large_400_ratio']:.2f}% ｜ 散戶(<=10張): {tdcc_prof['retail_10_ratio']:.2f}% (人均 {tdcc_prof['avg_shares_per_person']:.1f}張)"
-                if tdcc_prof.get('regime_desc'):
-                    tdcc_line += f"\n    ↳ 集保籌碼結構: {tdcc_prof['regime_label']} {tdcc_prof['regime_desc']}"
-                # ── 動態大戶定價權門檻量化 (Dynamic Pricing Power Threshold) ──
-                tot_sh = tdcc_prof.get('total_shares', 0)
-                if tot_sh > 0 and price > 0:
-                    val_300_lots = 300 * price * 1000 / 100000000.0
-                    pct_300_lots = 300.0 / tot_sh * 100.0
-                    threshold_tag = "中小型主力定價門檻: 200~400張" if tot_sh <= 80000 else ("超大權值定價門檻: 1000張以上" if tot_sh >= 1000000 else "中大型定價門檻: 400~1000張")
-                    tdcc_line += f"\n    ↳  動態大戶定價權門檻: {threshold_tag} ｜ 300張市值: {val_300_lots:.2f}億 (佔股本 {pct_300_lots:.4f}%)"
-                if 'gini' in tdcc_prof and 'hhi' in tdcc_prof:
-                    streak_parts = []
-                    if tdcc_prof.get('whale_streak', 0) > 1:
-                        streak_parts.append(f"千張大戶連增 {tdcc_prof['whale_streak']}週")
-                    if tdcc_prof.get('retail_exit_streak', 0) > 1:
-                        streak_parts.append(f"散戶連退 {tdcc_prof['retail_exit_streak']}週")
-                    streak_desc = f" ｜ {' ｜ '.join(streak_parts)}" if streak_parts else ""
-                    tdcc_line += f"\n    ↳  股權集中度量化: Gini基尼係數 {tdcc_prof['gini']:.3f} ｜ HHI寡占指數: {tdcc_prof['hhi']:.0f}{streak_desc}"
-                
-                # ── 分點-集保指紋勾稽穿透 (Branch-to-TDCC Cross Matching) ──
-                if chip_res.has_branch_data and chip_res.top_buyers:
-                    top3_buy_sum = sum(b.get('net_lots', 0) for b in chip_res.top_buyers[:3] if b.get('net_lots', 0) > 0)
-                    if top3_buy_sum > 0:
-                        top_names = "、".join([b.get('name', '') for b in chip_res.top_buyers[:2]])
-                        tdcc_line += f"\n    ↳  分點-集保指紋勾稽: 前三大買超分點單日吸籌 {top3_buy_sum:,}張 ({top_names})，持續滲透大戶庫存底牌。"
-            self._record_stage("chip_tdcc_crosscheck", True)
+                tdcc_line = (
+                    f"\n    ↳ 集保 {tdcc_prof['date']}，股東 {tdcc_prof['total_shareholders']:,} 人，"
+                    f"超過千張級距占 {tdcc_prof['large_1000_ratio']:.2f}%。"
+                    "持股分級無法識別特定分點或交易人。"
+                )
+            self._record_stage("chip_tdcc_crosscheck", tdcc_prof is not None)
         except Exception as e_chip_tdcc_crosscheck:
             self._record_stage("chip_tdcc_crosscheck", False, e_chip_tdcc_crosscheck)
 
@@ -747,42 +633,42 @@ class UnifiedAssetEngine:
                 avwap_cost=av_c, poc_cost=poc_c, margin_cost=mg_c
             )
             if cost_prof:
-                # 獲利盤與套牢盤勝率（無有效量能時為 None，不得格式化為 50%）
-                wt = cost_prof.get('winner_trapped') or {}
-                if wt.get('winner_ratio_pct') is None:
-                    cost_lines.append(f"\n    ↳ 全市場持倉勝率: -- ({wt.get('status_label') or 'DATA_UNAVAILABLE'})")
-                else:
-                    cost_lines.append(f"\n    ↳ 全市場持倉勝率: 獲利籌碼比 {wt['winner_ratio_pct']:.1f}% ｜ 套牢浮額比 {wt['trapped_ratio_pct']:.1f}% ｜ 持倉平均盈虧 {wt['avg_unrealized_pnl_pct']:+.1f}% ｜ {wt['status_label']}")
-                # 換手率衰減真持倉成本
-                dc = cost_prof['decay_cost']
-                cost_lines.append(f"\n    ↳ 換手衰減真成本: ${dc['decayed_vwap']:.2f} (累計換手 {dc['cumulative_turnover_pct']:.1f}%, 偏離 {dc['deviation_pct']:+.1f}%) ｜ 濾除歷史沉澱量能之活躍持有人均價")
-                # 法人分層動態持倉成本 (投信/外資/自營自行)
-                seg = cost_prof['segmented_costs']
-                seg_parts = []
-                if seg.get('has_trust_cost'):
-                    act_it = f" (在倉~{seg['trust_active_lots']:,.0f}張)" if seg.get('trust_active_lots', 0) > 0 else ""
-                    seg_parts.append(f"投信動態成本: ${seg['trust_cost']:.2f}{act_it} ({seg['trust_pnl_pct']:+.1f}%)")
-                if seg.get('has_foreign_cost'):
-                    act_fn = f" (在倉~{seg['foreign_active_lots']:,.0f}張)" if seg.get('foreign_active_lots', 0) > 0 else ""
-                    seg_parts.append(f"外資動態成本: ${seg['foreign_cost']:.2f}{act_fn} ({seg['foreign_pnl_pct']:+.1f}%)")
-                if seg.get('has_dealer_prop_cost'):
-                    seg_parts.append(f"自營操盤手成本: ${seg['dealer_prop_cost']:.2f} ({seg['dealer_prop_pnl_pct']:+.1f}%)")
-                if seg_parts:
-                    radar_tag = f" ｜ {seg['trust_radar']}" if seg.get('has_trust_cost') else ""
-                    cost_lines.append(f"\n    ↳  法人動態在倉成本流: {' ｜ '.join(seg_parts)}{radar_tag}")
-                # 鈦金級成本共振帶
-                rb = cost_prof['resonance_band']
-                if rb.get('resonance_level') in ('TITANIUM_RESONANCE', 'STRONG_RESONANCE'):
-                    cost_lines.append(f"\n    ↳  多機構成本共振帶: {rb['label']} [${rb['cluster_range'][0]:.2f} ~ ${rb['cluster_range'][1]:.2f}] ｜ 距共振中心: {rb['magnet_pull_pct']:+.1f}%")
+                wt = cost_prof.get("winner_trapped") or {}
+                if wt.get("winner_ratio_pct") is not None:
+                    cost_lines.append(
+                        f"\n    ↳ 近期 {wt['observations']} 筆日線，估計現價以下或相等的成交量占比 "
+                        f"{wt['winner_ratio_pct']:.1f}%（假設每日成交量均勻分布）"
+                    )
+                dc = cost_prof["decay_cost"]
+                if dc["decayed_vwap"] is not None:
+                    cost_lines.append(
+                        f"\n    ↳ 換手衰減均價 {dc['decayed_vwap']:.2f}，集保基準日 {dc['tdcc_date']}"
+                    )
+                seg = cost_prof["segmented_costs"]
+                refs = [
+                    f"{label} {seg[key + '_cost']:.2f}"
+                    for key, label in (("trust", "投信"), ("foreign", "外資"), ("dealer_prop", "自營"))
+                    if seg.get("has_" + key + "_cost")
+                ]
+                if refs:
+                    cost_lines.append(f"\n    ↳ 淨買超加權典型價 {'、'.join(refs)}")
+                rb = cost_prof["resonance_band"]
+                if rb.get("cluster_range"):
+                    low, high = rb["cluster_range"]
+                    cost_lines.append(f"\n    ↳ {rb['density_count']} 項參考價位於 {low:.2f} 至 {high:.2f}")
             self._record_stage("cost_resonance", True)
         except Exception as e_cost_resonance:
             self._record_stage("cost_resonance", False, e_cost_resonance)
         cost_str = "".join(cost_lines)
 
         dimensions.append({
-            "name": f"主力分點籌碼 (Chips){chips_time_tag}",
-            "score": chip_res.chip_score,
-            "desc": f"{chip_res.dominant_faction} {chip_res.safety_grade} | {conc_str}{inst_line}{inst_multi_line}{branch_str}{margin_line}{tdcc_line}{cost_str}\n    ↳ 主力成本錨定: {chip_cost_str}{avwap_line}\n    ↳ 主力防守共振區間: {chip_res.defense_zone}{obv_line}{scalper_line}\n    ↳ 操盤手起手式: {chip_res.tactics_playbook}\n    ↳ 盤中消化導引: {chip_res.digestion_guide}"
+            "name": f"籌碼與成交結構 (Chips){chips_time_tag}",
+            "score": chip_res.chip_score if chip_res.score_coverage_pct == 100 else "N/A",
+            "coverage_pct": chip_res.score_coverage_pct,
+            "desc": (
+                f"{conc_str}{inst_line}{inst_multi_line}{branch_str}{margin_line}{tdcc_line}{cost_str}"
+                f"\n    ↳ 成交量加權典型價 {chip_cost_str}{avwap_line}{obv_line}{spike_line}"
+            )
         })
 
         # ── C2. 市場微觀結構與訂單流 (Market Microstructure & Order Flow Engine) ──
@@ -791,99 +677,40 @@ class UnifiedAssetEngine:
         playbook_warnings = []
         try:
             from .market_microstructure_engine import analyze_market_microstructure
-            c_dict = {
-                'foreign_net_lots': getattr(chip_res, 'foreign_net_lots', 0.0),
-                'trust_net_lots': getattr(chip_res, 'trust_net_lots', 0.0),
-                'dealer_net_lots': getattr(chip_res, 'dealer_net_lots', 0.0),
-                'total_inst_lots': getattr(chip_res, 'total_inst_lots', 0.0),
-                'scalper_dump_lots': getattr(chip_res, 'scalper_dump_lots', 0),
-                'dump_impact_pct': getattr(chip_res, 'dump_impact_pct', 0.0),
-                'faction_purity': getattr(chip_res, 'faction_purity', 100.0),
-                'anchor_cost': getattr(chip_res, 'anchor_cost', 0.0),
-                'anchor_cost_60d': getattr(chip_res, 'anchor_cost_60d', 0.0),
-                'defense_zone': getattr(chip_res, 'defense_zone', ''),
-                'has_branch_data': getattr(chip_res, 'has_branch_data', False),
-                'top_buyers': getattr(chip_res, 'top_buyers', []),
-                'top_sellers': getattr(chip_res, 'top_sellers', []),
-                'top_foreign_buyers': getattr(chip_res, 'top_foreign_buyers', []),
-                'top_foreign_sellers': getattr(chip_res, 'top_foreign_sellers', []),
-                'scalper_actions': getattr(chip_res, 'scalper_actions', []),
-                'concentration_top15_pct': getattr(chip_res, 'concentration_top15_pct', 0.0),
-                'net_top15_diff': getattr(chip_res, 'net_top15_diff', 0),
-                'dominant_faction': getattr(chip_res, 'dominant_faction', '')
-            }
-            m_dict = {
-                'margin_diff': m_prof.get('margin_diff', 0) if m_prof else 0,
-                'short_diff': m_prof.get('short_diff', 0) if m_prof else 0,
-                'sbl_diff': m_prof.get('sbl_diff', 0) if m_prof else 0,
-                'sbl_utilization': m_prof.get('sbl_utilization', 0.0) if m_prof else 0.0,
-                'ssi': sq_prof.get('ssi', 0.0) if sq_prof else 0.0,
-                'days_to_cover': sq_prof.get('days_to_cover', 0.0) if sq_prof else 0.0
-            }
-            t_dict = {
-                'whale_streak': tdcc_prof.get('whale_streak', 0) if tdcc_prof else 0,
-                'retail_exit_streak': tdcc_prof.get('retail_exit_streak', 0) if tdcc_prof else 0
-            }
-            micro_prof = analyze_market_microstructure(
-                symbol=self.code,
-                highs=h, lows=l, closes=c, volumes=v,
-                chip_data=c_dict,
-                margin_data=m_dict,
-                tdcc_data=t_dict,
-                cost_data=cost_prof
-            )
-            if micro_prof:
-                cs = micro_prof['corwin_schultz']
-                illiq = micro_prof['amihud_illiquidity']
-                cvd = micro_prof['order_flow_cvd']
-                exec_m = micro_prof['execution']
-                spoof = micro_prof.get('spoofing', {})
-                pb = micro_prof.get('institutional_playbook', {})
-                
-                m_score = 70.0
-                if "吸收底背離" in cvd['divergence_tag'] or cvd['aggressor_buy_ratio_pct'] >= 55.0:
-                    m_score += 10.0
-                elif "派發頂背離" in cvd['divergence_tag'] or cvd['aggressor_buy_ratio_pct'] <= 45.0:
-                    m_score -= 10.0
-                if illiq['liquidity_tier'] in ('ULTRA_DEEP', 'HIGH_LIQUIDITY'):
-                    m_score += 5.0
-                elif illiq['liquidity_tier'] == 'ILLIQUID_DESERT':
-                    m_score -= 15.0
-
-                # 假掛單與劇本修正權重 (含真實機構冰山與散戶接刀陷阱)
-                if spoof.get('spoofing_pattern') in ('ASK_SPOOFING_ACCUMULATION', 'GENUINE_INSTITUTIONAL_ICEBERG', 'ICEBERG_PASSIVE_ABSORPTION'):
-                    m_score += 10.0
-                elif spoof.get('spoofing_pattern') in ('BID_SPOOFING_DISTRIBUTION', 'RETAIL_ABSORPTION_TRAP'):
-                    m_score -= 15.0
-
-                if pb.get('playbook_id') in ('SHORT_SQUEEZE_IGNITION', 'WINDOW_DRESSING_RAMP', 'ACCUMULATION_ICEBERG'):
-                    m_score += 10.0
-                elif pb.get('playbook_id') in ('SCALPER_NEXT_DAY_DUMP', 'DIVERGENT_BAIT', 'RETAIL_FALLING_KNIFE'):
-                    m_score -= 15.0
-
-                m_score = round(max(20.0, min(98.0, m_score)), 0)
-                
+            micro_prof = analyze_market_microstructure(self.code, *observed_bars, cost_data=cost_prof)
+            if micro_prof["status"] == "SUCCESS":
+                cs = micro_prof["corwin_schultz"]
+                illiq = micro_prof["amihud_illiquidity"]
+                cvd = micro_prof["order_flow_cvd"]
+                exec_m = micro_prof["execution"]
+                pb = micro_prof["institutional_playbook"]
+                location = cvd["clv_location_pct"]
+                m_score = 70 + (10 if location >= 55 else -10 if location <= 45 else 0)
+                if illiq["liquidity_tier"] in ("ULTRA_DEEP", "HIGH_LIQUIDITY"):
+                    m_score += 5
+                elif illiq["liquidity_tier"] == "ILLIQUID_DESERT":
+                    m_score -= 15
+                liquidity_cap_str = (
+                    f"單筆情境量 {exec_m['scenario_lots']:,} 張，"
+                    f"滑價假設 {exec_m['expected_slippage_ticks']:.2f} 檔"
+                )
                 micro_lines = [
-                    f"造市商有效價差 (Corwin-Schultz): {cs['spread_pct']:.3f}% (${cs['spread_dollars']:.2f}) ｜ 狀態: {cs['efficiency_desc']}",
-                    f"Amihud 缺乏流動性指標: {illiq['tier_label']} (每1億元衝擊: {illiq['price_impact_100m_pct']:.3f}%)",
-                    f"訂單流 CVD 動能: {cvd['divergence_tag']} ｜ 主動買盤比: {cvd['aggressor_buy_ratio_pct']:.1f}% ｜ 5日 Delta 淨量: {cvd['net_delta_5d']:+,.0f}張",
-                    f"演算法執行建議: 單筆安全容量 ≤ {exec_m['safe_single_order_lots']}張 ｜ 預期滑價: {exec_m['expected_slippage_ticks']} 檔 ｜ {exec_m['algo_guide']}"
+                    f"Corwin–Schultz 日線估計價差 {cs['spread_pct']:.3f}%（NT$ {cs['spread_dollars']:.3f}），"
+                    f"{cs['samples']} 組相鄰日，未校正隔夜跳空。",
+                    f"Amihud 非流動性比率 {illiq['illiq_ratio']:.4f}%／億元，{illiq['samples']} 筆。",
+                    f"量加權收盤位置 {location:.1f}%，五日 CLV 加權量 {cvd['net_delta_5d']:+,.1f} 張。",
+                    f"{liquidity_cap_str}。{exec_m['algo_guide']}",
+                    micro_prof["spoofing"]["desc"],
                 ]
-
-                if spoof:
-                    micro_lines.append(f"假掛單穿透識別: {spoof['pattern_label']} (信賴度 {spoof['confidence_pct']}%)\n    ↳ 盤口穿透: {spoof['desc']}\n    ↳ {spoof['tactical_warning']}")
-                if pb:
-                    micro_lines.append(f"法人操盤手劇本解碼: {pb['playbook_title']} ｜ 操盤勢力: {pb['actor']}\n    ↳ 劇本解析: {pb['blueprint']}\n    ↳ 實戰反制: {pb['tactical_action']}")
-                    if pb.get('playbook_id'):
-                        playbook_warnings.append(f"{pb['playbook_title']} -> {pb['tactical_action']}")
-                # [注意] 僅保留以當下資料計算之排隊撮合機率 (book_depth)；
-                liquidity_cap_str = f"單筆安全容量 ≤ {exec_m['safe_single_order_lots']}張 (預期滑價 {exec_m['expected_slippage_ticks']} 檔)"
-
+                if pb["references"]:
+                    micro_lines.append(f"{pb['playbook_title']} {pb['blueprint']}")
                 dimensions.append({
-                    "name": "市場微觀結構與訂單流 (Microstructure & Order Flow)",
+                    "name": "日線價差與流動性 (Daily spread and liquidity)",
                     "score": int(m_score),
-                    "desc": "\n    ↳ ".join([""] + micro_lines).strip()
+                    "desc": "\n    ↳ ".join([""] + micro_lines).strip(),
                 })
+            else:
+                liquidity_cap_str = micro_prof["execution"]["algo_guide"]
             self._record_stage("market_microstructure", True)
         except Exception as e_micro:
             self._record_stage("market_microstructure", False, e_micro)
@@ -893,21 +720,35 @@ class UnifiedAssetEngine:
         try:
             from .revenue_engine import RevenueEngine
             rev_engine = RevenueEngine()
-            price_chg_10d = ((c[-1] - c[-10]) / c[-10] * 100.0) if n >= 10 else 0.0
-            rev_res = rev_engine.analyze_revenue(self.code, price_change_10d=price_chg_10d)
-            ath_tag = " 創歷史新高" if rev_res.is_ath else f" (創{rev_res.n_month_high}月新高)" if rev_res.n_month_high >= 6 else ""
-            decomp_line = f"\n    ↳ 營收量價拆解: {rev_res.decomposition_summary}" if rev_res.is_commodity_sensitive else ""
+            price_chg_10d = ((c[-1] / c[-11] - 1) * 100) if n >= 11 and c[-11] > 0 else None
+            if is_etf:
+                raise ValueError("ETF 不適用個股營收")
+            from .pit_engine import PointInTimeCalendar
+            report = rev_engine.analyze_revenue(
+                self.code, name=stock_name, price_change_10d=price_chg_10d, as_of_date=signal_date,
+            )
+            if report.score is None or report.latest_month != PointInTimeCalendar.get_available_revenue_month(signal_date):
+                raise ValueError("Insufficient comparable monthly revenue")
+            rev_res = report
+            ath_tag = " 觀測期新高" if rev_res.is_ath else f" (創{rev_res.n_month_high}月新高)" if rev_res.n_month_high >= 6 else ""
+            z_text = f"{rev_res.z_score:+.2f}" if rev_res.z_score is not None else "N/A"
             if rev_res.projected_annual_eps is not None and rev_res.projected_annual_eps > 0:
-                eps_proj_str = f"前瞻年化 EPS: ${rev_res.projected_annual_eps:.2f} (預估單季約 ${rev_res.projected_q_eps:.2f} | 年增 {rev_res.projected_q_eps_growth:+.1f}%) | PEAD: {rev_res.pead_status}"
+                eps_proj_str = f"年化 EPS 情境 {rev_res.projected_annual_eps:.2f}（假設成長 {rev_res.projected_q_eps_growth:+.1f}%）"
             else:
-                eps_proj_str = f"前瞻獲利狀態: 處於虧損/轉機期 (不適用前瞻PE) | PEAD: {rev_res.pead_status}"
+                eps_proj_str = "前瞻 EPS 資料不足"
             dimensions.append({
                 "name": "月營收動能 (Revenue)",
                 "score": int(rev_res.score),
-                "desc": f"【{rev_res.rating}】{rev_res.latest_month} 營收 {rev_res.revenue:,.1f}M{ath_tag}\n    ↳ MoM: {rev_res.mom_pct:+.1f}% | YoY: {rev_res.yoy_pct:+.1f}% (加速度 {rev_res.alpha_rev:+.1f}pp | Z-Score: {rev_res.z_score:+.2f}){decomp_line}\n    ↳ {eps_proj_str}"
+                "desc": (
+                    f"【{rev_res.rating}】{rev_res.latest_month} 營收 {rev_res.revenue:,.1f}M{ath_tag}"
+                    f"\n    ↳ MoM: {rev_res.mom_pct:+.1f}% | YoY: {rev_res.yoy_pct:+.1f}% "
+                    f"(加速度 {rev_res.alpha_rev:+.1f}pp | Z-Score: {z_text})"
+                    f"\n    ↳ {eps_proj_str} | PEAD: {rev_res.pead_status or 'N/A'}"
+                ),
             })
             self._record_stage("revenue_engine", True)
         except Exception as e_rev:
+            rev_res = None
             self._record_stage("revenue_engine", False, e_rev)
 
         # ── E. 產業自適應估值與基本面品質 (F-Score & Adaptive Valuation) ──
@@ -918,196 +759,98 @@ class UnifiedAssetEngine:
             adv_ind = {}
             self._record_stage("advanced_indicators", False, e_adv)
 
-        # 2026-10-21 修復(靜默失效 BUILD): 舊碼把「讀取失敗」與「F-Score 真的等於 5」
-        #   寫成同一個 curr_fs=5，卡片因此印出「Piotroski F-Score: 5/9 (門檻>=4)」——
-        #   一則由失敗讀取產生的品質判決。改為可量測才給值；缺值時僅在加權上以中性
-        #   5/9 計入（與營收支柱缺資料以中性 50 分計入同一政策），且維度說明必須標示。
-        curr_fs_measured = None
-        fscore_status = "UNAVAILABLE"
-        fscore_reason = None
+        # A missing observation earns no weight. A measured zero stays in the denominator.
+        fres = []
+        curr_fs_measured = s_fscore = None
+        fscore_reason = "ETF 不適用" if is_etf else "當期財報不足"
         try:
-            fres = fp.get_fscore(self.code)
-            if fres and isinstance(fres, list) and isinstance(fres[-1], (tuple, list)):
-                curr_fs_measured = fres[-1][1]
-                fscore_status = "MEASURED"
-            else:
-                fscore_reason = "F-Score 序列為空（無可用財報季度）"
-            self._record_stage("fscore_engine", True)
-        except Exception as e_fs:
-            fscore_reason = f"{type(e_fs).__name__}: {e_fs}"
-            self._record_stage("fscore_engine", False, e_fs)
-        curr_fs = curr_fs_measured if curr_fs_measured is not None else 5
-
-        # ROE 成長因子 (實證 Rank IC 正顯著)
-        curr_roe = 0.0
-        diff_roe = 0.0
-        s_roe = 60.0
-        roe_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "roe_monthly.json")
-        if os.path.exists(roe_path):
-            try:
-                import json
-                with open(roe_path, "r", encoding="utf-8") as rf:
-                    roe_db = json.load(rf)
-                r_series = roe_db.get(self.code, [])
-                if r_series and len(r_series) >= 2:
-                    curr_roe = r_series[-1][1]
-                    prev_roe = r_series[-2][1]
-                    diff_roe = curr_roe - prev_roe
-                    roe_status = f"季增 {diff_roe:+.2f}%" if diff_roe != 0 else "持平"
-                    s_roe = 85.0 if (curr_roe > 15 and diff_roe > 0) else (70.0 if curr_roe > 10 else 50.0)
-                    dimensions.append({
-                        "name": "基本面成長 (ROE)",
-                        "score": int(s_roe),
-                        "desc": f"最新 ROE: {curr_roe:.2f}% ({roe_status} | 體質{'優良' if curr_roe>15 else '一般'})"
-                    })
-                self._record_stage("roe_series", True)
-            except Exception as e_roe_series:
-                self._record_stage("roe_series", False, e_roe_series)
-
-        # 基本面品質與成長矛盾交叉檢驗 (ROE vs F-Score Contradiction)
-        fund_contradiction_desc = ""
-        if curr_fs_measured is not None and curr_fs_measured < 4 and curr_roe > 15.0:
-            fund_contradiction_desc = f"\n    ↳  基本面品質矛盾警示: 最新 ROE 高達 {curr_roe:.2f}% (體質優良)，但 Piotroski F-Score 僅 {curr_fs_measured}/9 (低於門檻4)。顯示高獲利表面下，伴隨營業現金流低於淨利或存貨/應收帳款週轉惡化，需嚴防原料轉嫁之帳面虛胖！"
-
-        s_fscore = round(min(100.0, (curr_fs / 9.0) * 100.0), 1)
-        if curr_fs_measured is not None:
-            fscore_desc = f"Piotroski F-Score: {curr_fs_measured}/9 (門檻>=4){fund_contradiction_desc}"
-        else:
-            fscore_desc = (
-                f"Piotroski F-Score 不可用（{fscore_reason}）：不以 5/9 冒充量測值，"
-                f"本支柱僅以中性 5/9 計入加權（政策值，非讀數）"
-            )
+            fres = dated_quarter_series(fp.get_fscore(self.code), signal_date, fscore=True) if not is_etf else []
+            if fres:
+                curr_fs_measured = int(fres[-1][1])
+                s_fscore = round(curr_fs_measured / 9 * 100, 1)
+                fscore_reason = None
+        except Exception as exc:
+            fscore_reason = f"無法讀取財報 ({type(exc).__name__})"
+        fscore_status = "MEASURED" if curr_fs_measured is not None else "UNAVAILABLE"
+        self._record_stage("fscore_engine", curr_fs_measured is not None, fscore_reason)
         dimensions.append({
             "name": "基本面品質 (F-Score)",
-            "score": int(s_fscore),
-            "desc": fscore_desc
+            "score": s_fscore if s_fscore is not None else "N/A",
+            "desc": f"季度財務檢查 {curr_fs_measured}/9" if curr_fs_measured is not None else fscore_reason,
         })
 
-        # 依產業三級圖譜與週期特性自適應選擇估值模型 (整合 cyclical_detection 防止頂峰價值陷阱)
-        sec_name = prof.get("sector_name", "") if prof else ""
-        is_cyc = False
-        cyc_reasons = []
+        curr_roe = s_roe = None
+        r_series = []
+        roe_desc = "ETF 不適用" if is_etf else "缺少連續兩期的 ROE"
+        roe_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "roe_monthly.json")
         try:
-            import cyclical_detection as cyc
-            cyc_tag = cyc.CYCLICAL_CODES.get(self.code) or sec_name
-            roe_hist = [r[1] for r in r_series] if 'r_series' in locals() and r_series else None
-            is_cyc, cyc_conf, cyc_reasons = cyc.is_cyclical(
-                roe_history=roe_hist,
-                industry_tag=cyc_tag
-            )
-            self._record_stage("cyclical_detection", True)
-        except Exception as e_cyclical_detection:
-            self._record_stage("cyclical_detection", False, e_cyclical_detection)
+            if not is_etf and os.path.isfile(roe_path):
+                with open(roe_path, encoding="utf-8") as rf:
+                    r_series = dated_quarter_series(json.load(rf).get(self.code, []), signal_date)
+            if len(r_series) >= 2:
+                curr_roe = r_series[-1][1]
+                change = curr_roe - r_series[-2][1]
+                roe_desc = f"最近一期 ROE {curr_roe:.2f}%，較上期 {change:+.2f} 個百分點"
+                s_roe = roe_points(curr_roe, r_series[-2][1])
+            self._record_stage("roe_series", s_roe is not None, roe_desc if s_roe is None else None)
+        except Exception as exc:
+            self._record_stage("roe_series", False, exc)
+        dimensions.append({
+            "name": "基本面成長 (ROE)", "score": s_roe if s_roe is not None else "N/A", "desc": roe_desc,
+        })
 
-        sec_code = prof.get("sector_code", "") if prof else ""
-        thematic_tags = prof.get("thematic_tags", []) if prof else []
+        # Keep cyclical classification descriptive. A present-day model, a guessed
+        # growth rate or the current price cannot substitute for historical inputs.
+        cyclical = None
+        try:
+            if not is_etf and (r_series or prof.get("sector_name")):
+                from cyclical_detection import is_cyclical
+                cyclical, _, _ = is_cyclical(roe_history=[item[1] for item in r_series] or None,
+                                             industry_tag=prof.get("sector_name") or "")
+            self._record_stage("cyclical_detection", cyclical is not None)
+        except Exception as exc:
+            self._record_stage("cyclical_detection", False, exc)
 
-        if is_cyc or sec_code in ('15', '10', '03', '01', '09', '11'):
-            val_type = 'cyclical'
-            val_label = "Damodaran 獲利正常化模型 (景氣循環股)"
-        elif "晶圓代工" in sec_name and (
-            '先進' in sec_name or '龍頭' in sec_name or
-            (sec_detail and sec_detail.get('leader', {}).get('code') == self.code) or
-            self.code == '2330'
-        ):
-            val_type = 'foundry_leader'
-            val_label = "全球晶圓代工與先進製程龍頭 PE 模型"
-        elif (sec_code == '24' or "半導體" in sec_name) and any(k in " ".join(thematic_tags) or k in sec_name for k in ["IC 設計", "ASIC", "矽智財", "AI", "CoWoS", "矽光子", "GPU"]):
-            val_type = 'ai_premium'
-            val_label = "前瞻 AI/ASIC 溢價模型"
-        elif sec_code in ('30', '36') or any(k in sec_name for k in ["資訊服務", "軟體", "系統整合", "資安", "SaaS"]):
-            val_type = 'it_service'
-            val_label = "資訊軟體與系統整合 PE 模型"
-        elif sec_code in ('17', '23', '02', '27') or any(k in sec_name for k in ["金融", "電信", "食品", "傳產", "公用"]):
-            val_type = 'stable'
-            val_label = "DDM/穩定配息模型"
-        elif sec_code in ('31', '25') or any(k in sec_name for k in ["代工", "EMS", "電腦週邊", "組裝"]):
-            val_type = 'transforming'
-            val_label = "代工轉型 PE 模型"
-        else:
-            val_type = 'market_median'
-            val_label = "市場中位數標準 PE 模型"
+        from .pit_engine import PITFinancialService
+        fair_price = fair_bear = fair_bull = bands = margin_pct = s_val = None
+        scenario = {}
+        valuation_inputs = None
+        valuation_reason = "ETF 不適用個股盈餘模型" if is_etf else "缺少合時的財報、月營收或同日收盤價"
+        valuation_desc = valuation_reason
+        try:
+            profile = PITFinancialService.get_pit_valuation_profile(self.code, signal_date) if not is_etf else {}
+            latest = profile.get("latest_pit_quarter")
+            self._record_stage("eps_history", bool(latest and latest.get("eps_annualized") is not None))
+            scenario = profile.get("valuation") or {}
+            if (profile.get("status") == "OK" and profile.get("as_of_date") == signal_date
+                    and profile.get("price_date") == signal_date and profile.get("current_price") == round(price, 2)):
+                fair_price, fair_bear, fair_bull = (scenario[key] for key in ("fair_base", "fair_bear", "fair_bull"))
+                margin_pct = scenario["margin_of_safety_pct"]
+                bands = profile.get("pe_pb_bands")
+                s_val = val.calc_valuation_score(margin_pct)
+                valuation_desc = (
+                    f"採用已到申報期限的年化 EPS，假設本益比 {scenario['pe_range'][0]:g} 至 "
+                    f"{scenario['pe_range'][1]:g} 倍。估值區間 {fair_bear:.2f} 至 {fair_bull:.2f}，"
+                    f"基準 {fair_price:.2f}，安全邊際 {margin_pct:+.1f}%。未驗證實際公告或更正時點。"
+                )
+                valuation_inputs = {
+                    "annualized_eps": latest["eps_annualized"],
+                    "quarter": latest["quarter_str"],
+                    "earnings_deadline": latest["filing_deadline"],
+                    "revenue_month": profile["latest_pit_revenue"]["year_month"],
+                    "revenue_deadline": profile["latest_pit_revenue"]["filing_deadline"],
+                    "revenue_yoy_pct": scenario["revenue_yoy_pct"],
+                    "assumed_pe": scenario["scenario_pe"],
+                    "pe_range": scenario["pe_range"],
+                }
+                valuation_reason = None
+        except Exception as exc:
+            self._record_stage("eps_history", False, exc)
+        dimensions.append({
+            "name": "本益比情境 (Valuation)", "score": s_val if s_val is not None else "N/A",
+            "desc": valuation_desc,
+        })
 
-        # 估值使用前瞻全年度年化 EPS，成長率合理封頂於 40% 以符 Damodaran 前瞻估值實務
-        # [WARN] 嚴格杜絕循環論證 (Circular Tautology): 嚴禁以 price * 0.05 偽造 EPS 或以 price * 0.5 偽造 BVPS！
-        eps_calc = rev_res.projected_annual_eps if (rev_res and rev_res.projected_annual_eps is not None and rev_res.projected_annual_eps > 0) else None
-        growth_calc = max(10, min(40, rev_res.projected_q_eps_growth)) if (rev_res and rev_res.projected_q_eps_growth > 0) else 15
-        
-        # 景氣循環股正常化參數準備 (依杜邦會計等式: BVPS = EPS / ROE，杜絕盲猜 PB=2.0)
-        bvps_est = round(eps_calc / (curr_roe / 100.0), 2) if (eps_calc and curr_roe > 0) else None
-        avg_roe_est = round((curr_roe / 100.0), 3) if curr_roe > 0 else 0.12
-        
-        # 歷史真實 EPS 序列 (自資料庫讀取真實歷史，嚴禁以 [eps*0.85, eps, eps*1.15] 捏造歷史數據)
-        eps_hist_est = None
-        eps_cache_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "eps_monthly.json")
-        if os.path.exists(eps_cache_path):
-            try:
-                import json
-                with open(eps_cache_path, "r", encoding="utf-8") as ef:
-                    eps_db = json.load(ef)
-                    if self.code in eps_db and eps_db[self.code]:
-                        eps_hist_est = [float(x[1]) for x in eps_db[self.code] if float(x[1]) > 0]
-                self._record_stage("eps_history", True)
-            except Exception as e_eps_history:
-                self._record_stage("eps_history", False, e_eps_history)
-        if not eps_hist_est and eps_calc:
-            eps_hist_est = [eps_calc]
-
-        fv_obj = None
-        if eps_calc is not None or val_type in ('stable', 'cyclical'):
-            fv_obj = val.fair_value(
-                val_type, 
-                code=self.code,
-                eps=eps_calc, 
-                growth=growth_calc, 
-                insti_cost=inst_cost,
-                eps_history=eps_hist_est,
-                bvps=bvps_est,
-                avg_roe=avg_roe_est,
-                prices=c,
-                roe=curr_roe,
-                current_price=price
-            )
-        fair_price = fv_obj.get('fair') if isinstance(fv_obj, dict) else None
-        fair_bear = fv_obj.get('fair_bear', fair_price) if isinstance(fv_obj, dict) else fair_price
-        fair_bull = fv_obj.get('fair_bull', fair_price) if isinstance(fv_obj, dict) else fair_price
-        bands = fv_obj.get('bands') if isinstance(fv_obj, dict) else None
-        rel_val = fv_obj.get('reliable') if isinstance(fv_obj, dict) else None
-        
-        # 安全邊際 (採用現價分母法: (合理價 - 現價) / 現價 * 100.0)
-        # 理由: 1. 衡量當前市價買進相對於內在價值的折溢價緩衝空間; 2. 與上檔預期報酬率維持同量綱對稱性
-        if fair_price and fair_price > 0:
-            margin_pct = round((fair_price - price) / price * 100.0, 1) if price > 0 else 0.0
-            # [瞬態] 機構級連續平滑評分：中樞 70 分，隨折價溢價連續過渡於 [40, 95]，消滅二元斷崖
-            s_val = val.calc_valuation_score(margin_pct)
-            cyc_warn = "\n    ↳  景氣循環股防禦機制: 依 Damodaran 正常化平滑歷史獲利波動，防止景氣頂峰低PE之誘多價值陷阱" if is_cyc else ""
-            
-            desc_lines = [
-                f"採用【{val_label}】基準合理價: {fair_price:.2f} (悲觀防守 Bear: {fair_bear:.2f} ｜ 樂觀天花板 Bull: {fair_bull:.2f})"
-            ]
-            if bands:
-                desc_lines.append(f"    ↳  動態PE河流圖: 目前分位 {bands['pe_percentile']:.1f}% (軌道: -1σ {bands['price_bands']['-1sigma']} ~ +1σ {bands['price_bands']['+1sigma']})")
-            if fv_obj.get('clamp_note'):
-                desc_lines.append(f"    ↳  {fv_obj['clamp_note']}")
-            if fv_obj.get('chip_note'):
-                desc_lines.append(f"    ↳  {fv_obj['chip_note']}")
-            desc_lines.append(f"    ↳  安全邊際: {margin_pct:+.1f}% | 估值可靠度: {val._fmt_reliability(rel_val)}{cyc_warn}")
-            
-            dimensions.append({
-                "name": "產業自適應估值 (Valuation)",
-                "score": int(s_val),
-                "desc": "\n".join(desc_lines)
-            })
-        else:
-            margin_pct = 0.0
-            s_val = 50.0
-            dimensions.append({
-                "name": "產業自適應估值 (Valuation)",
-                "score": int(s_val),
-                "desc": f"採用【{val_label}】\n    ↳  前瞻獲利檢驗: 公司當前處於虧損/轉機階段 (無正向前瞻 EPS)\n    ↳ 傳統本益比 (PE) 與股利折現模型 (DDM) 不適用，無法計算正向安全邊際\n    ↳ 風險提示: 轉機期個股高度依賴營收動能與主力籌碼驅動，建議以技術位階嚴格控管防守"
-            })
-
-        # ── F. CVD 訂單流背離 (Order Flow) ──
         if n >= 20:
             try:
                 import volume_momentum as vm
@@ -1120,9 +863,9 @@ class UnifiedAssetEngine:
                 cvd_min_idx = min(range(n-10, n), key=lambda i: cvd[i])
                 if p_min_idx > n-5 and cvd_min_idx < p_min_idx and cvd[-1] > cvd[p_min_idx]:
                     dimensions.append({
-                        'name': 'CVD 訂單流背離',
-                        'score': 85,
-                        'desc': '偵測到底背離 (價格回測但主力主動買盤暗中累積)',
+                        'name': '日線量價背離（CVD 代理值）',
+                        'score': "N/A",
+                        'desc': '近十日價格低點晚於累積量價指標低點。日線無法辨認主動買賣或帳戶身分。',
                     })
                 self._record_stage("backtest_divergence", True)
             except Exception as e_backtest_divergence:
@@ -1210,11 +953,11 @@ class UnifiedAssetEngine:
         #   使用者看不到任何「體制未知」的痕跡。改為：缺值/失敗 → 採盤整（防禦）權重
         #   並在權重標籤中直接揭露原因。
         market_reg_str = "未知"
-        market_reg_enum = MarketRegime.RANGE
+        market_reg_enum = MarketRegime.UNKNOWN
         market_reg_reason = None
         try:
             import market_regime as _mr
-            _mr_info = _mr.market_regime()
+            _mr_info = _mr.market_regime(as_of_date=signal_date)
             _m_stat = _mr_info.get("regime")
             if _m_stat == "空頭":
                 market_reg_str = "空頭"
@@ -1226,7 +969,7 @@ class UnifiedAssetEngine:
                 market_reg_str = "多頭"
                 market_reg_enum = MarketRegime.BULL
             else:
-                market_reg_reason = f"market_regime() 回傳無法辨識的體制 {_m_stat!r}"
+                market_reg_reason = _mr_info.get("error") or f"無法辨識的體制 {_m_stat!r}"
             self._record_stage("market_regime", market_reg_str != "未知", None)
         except Exception as e_mreg:
             market_reg_reason = f"{type(e_mreg).__name__}: {e_mreg}"
@@ -1250,13 +993,15 @@ class UnifiedAssetEngine:
                 )
 
         # 讀取實證滾動 Rank IC 產出之動態因子權重 (若存在則進行 50% 貝葉斯收縮調和)
-        dyn_weight_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "dynamic_factor_weights.json")
+        from core.paths import DATA_DIR as runtime_data
+        dyn_weight_path = runtime_data / "dynamic_factor_weights.json"
         if os.path.exists(dyn_weight_path):
             try:
                 with open(dyn_weight_path, "r", encoding="utf-8") as f:
                     _dyn_json = json.load(f)
-                    if _dyn_json.get("status") == "success" and "factor_weights" in _dyn_json:
-                        dyn_weights = _dyn_json["factor_weights"]
+                    if (_dyn_json.get("status") == "success" and _dyn_json.get("basis") == "recorded_pillars_v1"
+                            and _dyn_json.get("as_of") == signal_date):
+                        dyn_weights = valid_regime_weights(_dyn_json, signal_date)
                         w_chip_dyn = dyn_weights.get("institutional_chip", w_chip)
                         w_sec_dyn = dyn_weights.get("sector_industry", w_sec)
                         w_tech_dyn = dyn_weights.get("smc_structure", w_tech)
@@ -1288,141 +1033,91 @@ class UnifiedAssetEngine:
                 # 動態權重（實證 Rank IC）讀不到時仍用體制靜態權重，但必須說明這次沒有調和。
                 regime_weight_tag += f"（動態實證權重不可用: {type(e_dynw).__name__}；採體制靜態權重）"
 
-        # 支柱 1: 產業族群 (Sector)
-        s_sec = float(sec_score)
+        # The effective denominator includes only measured subcomponents. In
+        # particular, one observed subcomponent cannot claim the entire 20%.
+        previous_roe = r_series[-2][1] if curr_roe is not None else None
+        fundamental = fundamental_score(curr_roe, previous_roe, curr_fs_measured, s_val)
+        s_fund = fundamental["adjusted"]
 
-        # 支柱 2: 主力籌碼 (Chips) (內部已納入 OBV 量能結構與主力成本)
-        s_chip = float(chip_res.chip_score)
+        def terms(result, labels):
+            return " + ".join(
+                f"{label} {result['weights'][k]*100:.1f}%×[{value:.1f}]" if value is not None
+                else f"{label} N/A"
+                for k, label in labels.items() for value in (result["scores"][k],)
+            )
 
-        # 支柱 3: 月營收動能 (Revenue) (內部已完成量價去通膨拆解)
-        if rev_res:
-            s_rev = float(rev_res.score)
-        else:
-            # 資料缺失：給予真正中性 50 分（非偏多的 65），並插入明確警示
-            s_rev = 50.0
+        fund_sub_formula = terms(fundamental, {"roe": "ROE", "fscore": "F-Score", "valuation": "估值"})
+        if fundamental.get("discount"):
+            fund_sub_formula += "（高 ROE 與低 F-Score 並存，乘以 0.85）"
+        if not rev_res:
             dimensions.append({
-                'name': '月營收動能 (Revenue) ',
-                'score': 'N/A',
-                'desc': ' 月營收歷史資料不足或抓取失敗，本支柱以中性 50 分計入加權（原始公式保守處理，非偏多假設）。',
+                "name": "月營收動能 (Revenue)", "score": "N/A",
+                "desc": "ETF 不適用" if is_etf else "缺少合時的連續月營收或同比資料。",
             })
-        # 支柱 4: 估值與品質 (Fund & Valuation)
-
-        s_fund_raw = round(s_roe * 0.25 + s_fscore * 0.40 + s_val * 0.35, 1)
-        fund_discount = 1.0
-        fund_discount_str = ""
-        if curr_roe >= 18.0 and curr_fs_measured is not None and curr_fs_measured < 4:
-            fund_discount = 0.85
-            fund_discount_str = "  [內部矛盾折價×0.85 (存貨/現金流品質弱)]"
-        s_fund = round(s_fund_raw * fund_discount, 1)
-        fund_sub_formula = (
-            f"ROE({s_roe:.1f})×25% + F-Score({s_fscore:.1f})×40% + 估值({s_val:.1f})×35% = {s_fund_raw:.1f}"
-            + (f"{fund_discount_str}  {s_fund:.1f}" if fund_discount < 1.0 else "")
-        )
-
-        # 支柱 5: 技術結構與形態 (Technicals & SMC)
         s_tech = tech_res.score
         tech_sub_formula = tech_res.formula_detail
-
-        base_score = round(
-            s_sec * w_sec +
-            s_chip * w_chip +
-            s_rev * w_rev +
-            s_fund * w_fund +
-            s_tech * w_tech,
-            1
+        complete_chips = chip_res.score_coverage_pct == 100
+        weights = dict(sector=w_sec, chips=w_chip, revenue=w_rev, fundamental=w_fund, technicals=w_tech)
+        measured = dict(weights, fundamental=w_fund * fundamental["observed_weight"])
+        usable = sum(measured.values())
+        if usable <= 0:
+            return None
+        evidence = observed_score(
+            dict(sector=sec_score, chips=chip_res.chip_score if complete_chips else None,
+                 revenue=rev_res.score if rev_res else None, fundamental=s_fund, technicals=s_tech),
+            {k: w / usable for k, w in measured.items()},
         )
-
-        base_breakdown_str = (
-            f"[{regime_weight_tag}]  "
-            f"產業 {w_sec*100:.0f}%×[{s_sec:.1f}] + 籌碼 {w_chip*100:.0f}%×[{s_chip:.1f}] + "
-            f"營收 {w_rev*100:.0f}%×[{s_rev:.1f}] + 基本 {w_fund*100:.0f}%×[{s_fund:.1f}] + 技術 {w_tech*100:.0f}%×[{s_tech:.1f}] = {base_score:.1f}"
+        if evidence["score"] is None:
+            return None
+        evidence.update(
+            observed_weight=round(evidence["observed_weight"] * usable, 6), original_weights=weights,
+            fundamental_inputs=fundamental, chip_coverage_pct=chip_res.score_coverage_pct,
+            as_of=signal_date, kind="DESCRIPTIVE_INDEX", win_probability=None,
         )
+        evidence["issuer"] = self.code
+        if curr_roe is not None or curr_fs_measured is not None:
+            from core.mops_fundamentals import quarterly_inputs
+            year, season = r_series[-1][0] if curr_roe is not None else fres[-1][0]
+            evidence["quarter"] = {
+                "period": f"{year}Q{season}", "roe": curr_roe,
+                "previous_roe": previous_roe,
+                "statements": (quarterly_inputs(os.path.dirname(roe_path), self.code, signal_date)
+                               if curr_roe is not None and curr_fs_measured is not None else None),
+            }
+        if sec_score is not None:
+            evidence["industry"] = {
+                "date": sec_detail["date"], "above": sec_detail.get("ma20_above_count"),
+                "sample": sec_detail["ma20_samples"], "period": prof.get("classification_period"),
+                "classified": prof.get("classification_date"), "sector_code": prof.get("sector_code"),
+            }
+        if rev_res is not None:
+            evidence["monthly"] = {
+                "period": rev_res.latest_month, "yoy": rev_res.yoy_pct, "mom": rev_res.mom_pct,
+                "delta_yoy": rev_res.alpha_rev,
+            }
+        base_score = evidence["score"]
+        base_breakdown_str = terms(evidence, dict(sector="產業", chips="籌碼", revenue="營收",
+                                                    fundamental="基本", technicals="技術"))
+        base_breakdown_str += f" = {base_score:.1f}（原始權重覆蓋 {evidence['observed_weight']:.1%}）"
 
-        # 2. 跨維度矛盾懲罰項明細帳 (Cross-Dimensional Divergence Penalties)
-        # [WARN] 嚴格杜絕單一維度內部重複扣分，僅針對跨維度相互矛盾之系統性陷阱扣分！
         penalties = []
-
-        # 跨維度矛盾 1: 營收表面雙增創高 (S級) vs 主力高檔派發出貨 (頂背離) [營收維度 vs 籌碼維度]
-        if (rev_res and rev_res.score >= 85.0) and chip_res.is_distributing:
-            penalties.append(("【跨維度矛盾: 營收創高vs主力派發】營收利多但籌碼頂背離暗中出貨", 5.0))
-
-        # 跨維度矛盾 2: 個股高檔偏離 vs 族群板塊失血輪動 [個股籌碼維度 vs 產業族群維度]
-        if chip_res.deviation_60d_pct >= 10.0 and (sec_detail and sec_detail.get('is_intra_divergence')):
-            diff_l = abs(sec_detail.get('diff_vs_leader', 0.0))
-            penalties.append((f"【跨維度矛盾: 個股高檔vs族群抽血】個股高檔孤立，資金被領頭羊抽走({diff_l:.1f}pp)易遭補跌", 4.0))
-
-        # 跨維度矛盾 3: 估值極端過熱 (PE河流圖分位 >= 95% 且安全邊際為負) [估值維度 vs 技術/動能維度]
-        if bands and bands.get('pe_percentile', 0) >= 95.0 and margin_pct < 0:
-            penalties.append((f"【跨維度矛盾: 估值極端過熱】現價處歷史PE河流圖 {bands['pe_percentile']:.1f}% 極端高位且安全邊際為負({margin_pct:+.1f}%)", 5.0))
-
-        # 跨維度矛盾 4: 實證空心動能熔斷 [營收基本面 vs 技術動能維度]
-        # 依據 Protocol v2.1 全市場實證：當營收衰退 (YoY < 0%) 時追高動能，期望報酬邊際貢獻僅 +0.04%，純動能實質 Alpha 歸零
-        if (rev_res and rev_res.yoy_pct < -5.0) and s_tech >= 70.0:
-            penalties.append((f"【實證空心動能熔斷】最新月營收衰退 (YoY {rev_res.yoy_pct:+.1f}%) 但技術偏熱，實證顯示純動能缺乏基本面燃料極易回轉", 6.0))
-
-        # 跨維度矛盾 5: Q5 極端營收爆發股高檔透支陷阱 [營收維度 vs 價格位階/籌碼維度]
-        # 預防轉機妖股年增率暴衝但股價已先行大漲、主力藉利多出貨
-        price_chg_60d = ((c[-1] - c[-60]) / c[-60] * 100.0) if n >= 60 else 0.0
-        is_q5_exhaustion = False
-        if rev_res and rev_res.yoy_pct >= 80.0 and price_chg_60d >= 50.0:
-            is_q5_exhaustion = True
-            penalties.append((f"【跨維度矛盾: Q5營收透支出貨】營收YoY高達{rev_res.yoy_pct:+.1f}%但近60日股價已累計大漲{price_chg_60d:+.1f}%，利多已完全反映，嚴防主力藉機倒貨", 4.0))
-
-        # 實證雙因子強共振檢驗 (PEAD Top 30% ∩ 20日/60日均線多頭)
-        is_pead_mom_confluence = False
-        ma20_val = ta.sma(c, 20)[-1] if n >= 20 else None
-        ma60_val = ta.sma(c, 60)[-1] if n >= 60 else None
-        if rev_res and rev_res.yoy_pct >= 15.0 and ma20_val and c[-1] > ma20_val and ma60_val and c[-1] > ma60_val:
-            is_pead_mom_confluence = True
+        if rev_res and rev_res.score >= 85.0 and complete_chips and chip_res.is_distributing:
+            penalties.append(("高營收分數與籌碼指標背離", 5.0))
+        if (complete_chips and chip_res.deviation_60d_pct >= 10.0 and sec_detail
+                and sec_detail.get("is_intra_divergence")):
+            penalties.append(("股價偏離均價且落後族群", 4.0))
+        if bands and (bands.get("pe_percentile") or 0) >= 95.0 and margin_pct is not None and margin_pct < 0:
+            penalties.append(("固定年化 EPS 情境下價格分位偏高且安全邊際為負", 5.0))
+        if rev_res and rev_res.yoy_pct < -5.0 and s_tech >= 70.0:
+            penalties.append((f"月營收年減 {abs(rev_res.yoy_pct):.1f}%，技術分數偏高", 6.0))
+        if (rev_res and rev_res.yoy_pct >= 80 and n >= 61 and c[-61] and c[-61] > 0
+                and c[-1] / c[-61] >= 1.5):
+            penalties.append(("營收年增至少 80%，近 60 個交易日股價漲幅已達 50%", 4.0))
 
         total_penalties = round(sum(p[1] for p in penalties), 1)
-        confidence = round(max(10.0, min(95.0, base_score - total_penalties)), 1)
-
-        formula_str = f"五大支柱加權 [{base_score}] - 跨維度矛盾懲罰 [-{total_penalties}] = {confidence}"
-        penalty_details = " | ".join([f"[{p[0]}: -{p[1]}]" for p in penalties]) if penalties else "無跨維度矛盾懲罰 (五大支柱良性共振)"
-
-        # 3. 建議動作與計畫狀態判定 (Action & Plan Status)
-        # 包含硬性安全防空門檻 (Hard Anti-Trap Circuit Breaker)：
-        # 若存在任一跨維度背離陷阱 (total_penalties > 0)，嚴禁發布 ACTIVE 激進追價指令，強制降級防禦！
-        is_q5_insider_dump = is_q5_exhaustion and (chip_res.net_top15_diff < -500 or chip_res.is_distributing)
-        is_margin_cascade = margin_stress_prof and margin_stress_prof.get('stress_status') == 'LIQUIDATION_CASCADE'
-        is_margin_warning = margin_stress_prof and margin_stress_prof.get('stress_status') == 'MARGIN_CALL_WARNING'
-        
-        if is_margin_cascade:
-            action = "融資全面斷頭警戒 / 嚴禁摸底接刀"
-            plan_status = "【暫緩掛單 (ON-HOLD)】 (融資維持率跌破 130% 斷頭線，券商早盤市價強制多殺多斷頭，禁止掛單！)"
-            verdict = "融資維持率跌破 130% 斷頭追繳線，即將引爆券商連鎖斷頭踩踏賣壓，嚴禁逆勢接刀"
-        elif chip_res.is_scalper_dominant:
-            action = "防開高倒貨 (嚴禁早盤追高)"
-            plan_status = "【暫緩掛單 (ON-HOLD)】 (隔日沖游資重度插旗，明日早盤開高嚴防倒貨，禁止提前掛單！)"
-            verdict = f"隔日沖大戶插旗(滲透率{chip_res.scalper_penetration_pct:.1f}%)，明日早盤防開高倒貨"
-        elif is_q5_insider_dump:
-            action = "利多出盡防倒貨 / 嚴禁接盤"
-            plan_status = "【暫緩掛單 (ON-HOLD)】 (Q5轉機營收極端爆發但主力分點顯著出貨，觸發接盤俠防禦熔斷，禁止掛單！)"
-            verdict = "Q5極端營收暴衝但主力前15大分點大額派發，判定為利多出盡主力下車，嚴防接最後一棒"
-        elif is_margin_warning:
-            action = "逼近融資斷頭警戒 / 嚴禁追價"
-            plan_status = "【逢低防禦 (DEFENSIVE)】 (融資維持率逼近 130% 斷頭警戒，禁止追價，需待回踩支撐確認企穩)"
-            verdict = f"融資維持率降至 {margin_stress_prof['mmr_pct']:.1f}% (距斷頭價僅 {margin_stress_prof['distance_to_call_pct']:+.1f}%)，散戶浮額承壓，僅能逢低防禦"
-        elif confidence >= 75.0 and total_penalties == 0:
-            action = "強勢共振買進 / 回踩積極做多"
-            plan_status = "【現效可執行 (ACTIVE)】 (五大維度高度良性共振，無跨維度陷阱，進場區間可掛單佈局)"
-            if is_pead_mom_confluence:
-                verdict = f"觸發【實證雙因子強共振 (PEAD ∩ Mom)】：月營收 YoY {rev_res.yoy_pct:+.1f}% 且站上波段均線，符合全市場 Top 100 實證最佳期望報酬配置 (+4.58%/20日)"
-            else:
-                verdict = "五大維度高度共振，主力鎖碼與實質需求推進，突破與回踩皆為優質買點"
-        elif confidence >= 60.0 or (confidence >= 75.0 and total_penalties > 0):
-            action = "等回撤至支撐區或突破壓力後回踩確認再進; 不宜追高"
-            if total_penalties > 0:
-                plan_status = " 【逢低防禦 (DEFENSIVE)】 (觸發跨維度背離防空熔斷，禁止 ACTIVE 追價，需待回踩支撐確認企穩)"
-                verdict = "多方動能表面強但觸發跨維度背離防空熔斷，嚴禁追高，僅能逢低防禦"
-            else:
-                plan_status = " 【逢低防禦 (DEFENSIVE)】 (多方結構但未達共振，需待盤中回踩確認企穩再手動介入)"
-                verdict = "多方格局但存在結構矛盾，未達強共振，需嚴格等待回踩點位"
-        else:
-            action = "觀望防守 / 嚴防補跌"
-            plan_status = " 【暫緩掛單 (ON-HOLD)】 (信心分未達 60 門檻且存在跨維度背離，進場區間僅作防禦觀察線，嚴禁提前掛單！)"
-            verdict = "存在跨維度背離懲罰，信號偏弱，耐心等待結構轉強"
+        confidence = round(max(0.0, min(100.0, base_score - total_penalties)), 1)
+        formula_str = f"觀測加權分 {base_score} − 指標背離扣分 {total_penalties} = {confidence}（研究分數，未估計勝率）"
+        penalty_details = " | ".join(f"{p[0]} −{p[1]}" for p in penalties) or "已觀測項目無額外扣分"
 
         # ── F. 進場計畫與雙軌盈虧比 (Confluence Zone, Dynamic ATR & Direction Logic) ──
         z_v4 = None
@@ -1513,7 +1208,14 @@ class UnifiedAssetEngine:
 
 
 
-        atr_val = adv.ATR(h, l, c, 14)[-1] if adv and len(c) >= 15 else price * 0.03
+        try:
+            atr_val = adv.ATR(h, l, c, 14)[-1]
+            if type(atr_val) not in (int, float) or not math.isfinite(atr_val) or atr_val <= 0:
+                raise ValueError("無可用的 14 日 ATR")
+        except (ArithmeticError, IndexError, TypeError, ValueError) as exc:
+            self._record_stage("atr", False, exc)
+            return None
+        self._record_stage("atr", True)
         sl_basis = ""
         struct_candidates = []
         if top_fvg and top_fvg.get('bottom') and top_fvg['bottom'] < entry_low:
@@ -1586,8 +1288,8 @@ class UnifiedAssetEngine:
         tick_aligned = False
         try:
             from .tick_mesh import align_trade_plan_ticks, round_to_tick
-            (entry_low, entry_high), sl, tp = align_trade_plan_ticks(entry_low, entry_high, sl, tp)
-            entry_mid = round_to_tick((entry_low + entry_high) / 2.0)
+            (entry_low, entry_high), sl, tp = align_trade_plan_ticks(entry_low, entry_high, sl, tp, is_etf=is_etf)
+            entry_mid = round_to_tick((entry_low + entry_high) / 2.0, is_etf=is_etf)
             tick_aligned = True
             self._record_stage("tick_alignment", True)
         except Exception as e_tick_alignment:
@@ -1596,17 +1298,7 @@ class UnifiedAssetEngine:
 
         lifecycle_info = {}
         try:
-            from .signal_lifecycle import SignalLifecycleEngine, SignalLifeState
-            lifecycle_res = SignalLifecycleEngine.audit_lifecycle(
-                entry_low, entry_high, sl, tp,
-                bars_high=[], bars_low=[], bars_close=[]
-            )
-            lifecycle_info = {
-                "state": lifecycle_res.state.value,
-                "label": lifecycle_res.status_label,
-                "half_life_ratio": lifecycle_res.half_life_ratio,
-                "directive": lifecycle_res.action_directive
-            }
+            lifecycle_info = SignalLifecycleEngine.audit_publication(signal_date, now)
             self._record_stage("lifecycle", True)
         except Exception as e_lifecycle:
             self._record_stage("lifecycle", False, e_lifecycle)
@@ -1621,7 +1313,7 @@ class UnifiedAssetEngine:
         r_unit = max(0.5, round(entry_mid - sl, 2)) if (entry_mid > sl) else max(0.5, round(atr_val, 2))
         try:
             from .tick_mesh import round_to_tick as _r_tick
-            target_1r = _r_tick(entry_mid + r_unit)
+            target_1r = _r_tick(entry_mid + r_unit, is_etf=is_etf)
         except Exception:
             target_1r = round(entry_mid + r_unit, 2)
         gain_1r_pct = round((target_1r - entry_mid) / entry_mid * 100.0, 2) if entry_mid > 0 else 0.0
@@ -1672,16 +1364,19 @@ class UnifiedAssetEngine:
         from .trading_friction import TradingFrictionEngine
         slip_entry = 0.5
         slip_exit = 0.5
-        if micro_prof and micro_prof.get('execution'):
-            slip_entry = micro_prof['execution'].get('expected_slippage_ticks', 0.5)
-            slip_exit = slip_entry
+        # Only a complete daily spread estimate can replace the half-tick scenario.
+        daily_execution = (micro_prof or {}).get("execution") or {}
+        estimate = daily_execution.get("expected_slippage_ticks")
+        if estimate is not None:
+            slip_entry = slip_exit = estimate
 
         net_res_mkt = TradingFrictionEngine.calculate_net_rr(
             entry_price=price,
             stop_loss=sl,
             take_profit=tp,
             slippage_ticks_entry=slip_entry,
-            slippage_ticks_exit=slip_exit
+            slippage_ticks_exit=slip_exit,
+            code=self.code,
         )
         rr_mkt = net_res_mkt.net_rr
 
@@ -1690,39 +1385,44 @@ class UnifiedAssetEngine:
             stop_loss=sl,
             take_profit=tp,
             slippage_ticks_entry=0.5,
-            slippage_ticks_exit=slip_exit
+            slippage_ticks_exit=slip_exit,
+            code=self.code,
         )
         rr_lim = net_res_lim.net_rr
 
         # 3. 訊號失效條件 (Invalidation Rules)
-        leader_name = sec_detail.get("leader", {}).get("name", "族群領頭羊") if sec_detail else "族群領頭羊"
-        from .tick_mesh import get_tick_size
-        tick_unit = get_tick_size(entry_high)
+        from .tick_mesh import tick_step
+        one_tick_below = tick_step(entry_high, -1, is_etf=is_etf)
         invalidation_rules = [
             f"價格破位失效: 盤中若實質跌破關鍵防守線 {sl:.2f}{sl_basis}  訊號即刻作廢，嚴禁逆勢摸底接刀",
             f"未踩先噴提前作廢 (Premature Surge): 盤中若未回踩進場區間即提前噴過第一目標價 {tp:.2f}  判定多頭動能提前釋放，後續拉回視為主動出貨，掛單強制熔斷撤單！",
             f"發條動力半衰期 (Time Decay): 日線信號有效窗口為 5 交易日 (Day 1~2: FRESH滿格  Day 3~4: DECAYING半衰  Day 5+: 自動作廢封存)",
             f"回踩品質與逆向選擇熔斷: 回踩進場區間需滿足量縮萎縮特徵 (盤中預估量或5分K均量 <= 5日均量 0.7倍)；若下殺爆量超過 5日均量 1.5 倍  判定為特定主力派發倒貨 (逆向選擇警報)，掛單即刻撤單熔斷，嚴禁接刀！",
-            f"微觀撮合穿價深度 (LimitFill 1-Tick): 委託簿排隊撮合必須實質穿透進場上緣至少 1 個法定 Tick (<= {entry_high - tick_unit:.2f}) 方成立成交，杜絕浮貼碰價排隊踏空幻覺",
-            f"板塊共振失效: 族群領頭羊 [{leader_name}] 盤中若重挫翻黑逾 -3.0%  族群支撐結構瓦解，進場計畫即刻撤銷"
+            f"微觀撮合穿價深度 (LimitFill 1-Tick): 委託簿排隊撮合必須實質穿透進場上緣至少 1 個法定 Tick (<= {one_tick_below:.2f}) 方成立成交，杜絕浮貼碰價排隊踏空幻覺",
         ]
-        if micro_prof:
-            ex_m = micro_prof['execution']
-            invalidation_rules.append(f"微觀衝擊與單筆委託上限: 單筆不可超過 {ex_m['safe_single_order_lots']}張 (超過易引發 ≥ {ex_m['expected_slippage_ticks']} 檔滑價衝擊) ｜ {ex_m['algo_guide']}")
+        if daily_execution.get("available"):
+            invalidation_rules.append(f"{liquidity_cap_str}。{daily_execution['algo_guide']}")
+        elif estimate is None:
+            invalidation_rules.append(f"{liquidity_cap_str or '日線資料不足。'}市價情境採每邊半檔滑價假設。")
+        elif liquidity_cap_str:
+            invalidation_rules.append(liquidity_cap_str)
         if event_summary and event_summary.has_imminent_conference:
-            invalidation_rules.append(f"法說會二元暴雷熔斷: 預計於 {event_summary.imminent_conference_desc} 召開法說會，若開盤跳空跌破關鍵防守線，進場計畫即刻作廢！")
+            invalidation_rules.append(f"法說會預定於 {event_summary.imminent_conference_desc} 召開。若開盤跌破計畫停損價，取消模擬進場。")
         elif event_summary and event_summary.status == "POST_EVENT_DIGESTION":
-            invalidation_rules.append(f"法說會利多出盡熔斷: 官方最新法說會剛召開，若盤中跌破主力成本防線 ({chip_res.anchor_cost:.2f})，判定為主力藉利多出脫派發，計畫即刻作廢！")
+            if chip_res.vwap_sessions >= 20:
+                invalidation_rules.append(
+                    f"法說會後若跌破 20 日成交量加權典型價（{chip_res.anchor_cost:.2f}），取消模擬進場。"
+                )
 
         # 融資斷頭壓力與事件錨定失效
         if margin_stress_prof and margin_stress_prof.get('stress_status') == 'LIQUIDATION_CASCADE':
-            invalidation_rules.append(f"融資全面斷頭熔斷: 現價已跌破 130% 融資斷頭線 (${margin_stress_prof['trigger_price_130']:.2f})，券商全面啟動市價斷頭拋售，嚴禁逆勢摸底接刀！")
+            invalidation_rules.append(f"融資情境低於 130% 門檻（${margin_stress_prof['trigger_price_130']:.2f}），暫停新增模擬部位。")
         elif margin_stress_prof and margin_stress_prof.get('stress_status') == 'MARGIN_CALL_WARNING':
-            invalidation_rules.append(f"融資斷頭多殺多預警: 現價已逼近 130% 融資追繳線 (${margin_stress_prof['trigger_price_130']:.2f})，若盤中跌破該線引爆斷頭賣壓，計畫即刻作廢！")
+            invalidation_rules.append(f"融資情境介於 130% 與 140% 之間，130% 對應價格為 ${margin_stress_prof['trigger_price_130']:.2f}。")
 
         if avwap_prof and avwap_prof.get('primary_anchor'):
             p_anc = avwap_prof['primary_anchor']
-            invalidation_rules.append(f"主力事件成本跌破熔斷: 若盤中實質跌破{p_anc['name']} (${p_anc['avwap']:.2f}) 逾 1.5%，判定主力放棄事件防守，計畫即刻作廢！")
+            invalidation_rules.append(f"若價格低於{p_anc['name']}起算的 AVWAP（{p_anc['avwap']:.2f}）逾 1.5%，依研究規則取消計畫。")
 
         # 4. 動態追蹤止損 (Chandelier Exit + SuperTrend)
         trailing_stop_str = None
@@ -1743,13 +1443,14 @@ class UnifiedAssetEngine:
             self._record_stage("trailing_stop_display_tw", False, e_trailing_stop_display_tw)
 
         # 5. 大盤體制動態定倉體系 (TWII Regime-Adaptive Position Sizing)
-        risk_dist = abs(entry_mid - sl)
-        risk_dist_pct = (risk_dist / entry_mid * 100.0) if entry_mid > 0 else 5.0
+        # Apply the limit-zone gate and risk cap at its most expensive entry.
+        limit_upper = TradingFrictionEngine.calculate_net_rr(
+            entry_price=entry_high, stop_loss=sl, take_profit=tp,
+            slippage_ticks_entry=.5, slippage_ticks_exit=slip_exit, code=self.code,
+        )
+        risk_dist_pct = limit_upper.net_risk / entry_high * 100 if entry_high > 0 else None
 
-        # 2026-10-21 修復(靜默失效 BUILD): 舊碼 `pass` 保留 regime_mult=1.0 與
-        #   「大盤常態多頭」標籤 → 一次失敗的體制讀取變成「全額定倉」。決策邏輯已抽到
-        #   evaluate_regime_sizing()，失敗必定回 0.33x 並带原因。
-        _regime = evaluate_regime_sizing(confidence)
+        _regime = evaluate_regime_sizing(confidence, as_of_date=signal_date)
         regime_mult = _regime["risk_multiplier"]
         regime_label = _regime["label"]
         is_cb = _regime["is_circuit_breaker"]
@@ -1763,28 +1464,23 @@ class UnifiedAssetEngine:
         # 融資斷頭風控調校
         if margin_stress_prof and margin_stress_prof.get('stress_status') == 'LIQUIDATION_CASCADE':
             regime_mult = 0.0
-            regime_label += " [融資跌破130%斷頭線 風控歸零 0.0x]"
+            regime_label += " [融資情境低於 130%，風險預算 0.0x]"
         elif margin_stress_prof and margin_stress_prof.get('stress_status') == 'MARGIN_CALL_WARNING':
             regime_mult = min(regime_mult, 0.5)
-            regime_label += " [逼近130%融資斷頭警戒 0.5x]"
+            regime_label += " [融資壓力情境達警戒值，風險上限 0.5x]"
 
 
         if avwap_prof and avwap_prof.get('primary_vp', {}).get('node_type') == 'VA_BREAKDOWN_BEAR':
             regime_mult = min(regime_mult, 0.7)
-            regime_label += " [跌破籌碼價值區下界 0.7x]"
-
-        # 軋空噴出動能標註
-        if sq_prof and sq_prof.get('regime') == 'ACUTE_SQUEEZE':
-            regime_label += " [急性軋空動能增益]"
-
+            regime_label += " [低於估算價值區下緣，風險上限 0.7x]"
 
         reg_risk = None
         reg_guard = None
         try:
             from .regulatory_guardrail import check_regulatory_risk
-            reg_risk = check_regulatory_risk(self.code)
+            reg_risk = check_regulatory_risk(self.code, as_of_date=signal_date)
             reg_guard = classify_regulatory_risk(reg_risk)
-            self._record_stage("regulatory_guardrail", True)
+            self._record_stage("regulatory_guardrail", reg_guard["status"] != "DATA_UNAVAILABLE", reg_guard["reason"])
         except Exception as e_reg:
             # 2026-10-21 修復(靜默失效 BUILD): 舊碼 `pass` 使處置股清單讀取失敗
             #   與「沒有任何法規限制」完全同形 → 卡片照樣用 ACTIVE 建議開倉。
@@ -1795,41 +1491,41 @@ class UnifiedAssetEngine:
         reg_guard_reason = reg_guard["reason"]
         if reg_guard["status"] == "DISPOSITION":
             regime_mult = 0.0
-            regime_label = f"處置股票排雷 ({reg_risk.get('disposition_type')}) 風控歸零 0.0x"
+            regime_label = "當日處置，新增部位預算 0%"
         elif reg_guard["status"] == "WARNING":
             regime_mult = min(regime_mult, 0.5)
-            regime_label += " [列為注意股票 風控減半 0.5x]"
+            regime_label += " [列為注意股票，僅供觀察]"
         elif reg_guard_unavailable:
             regime_mult = 0.0
             regime_label += f" [法規狀態不可用 風控歸零 0.0x: {reg_guard_reason}]"
-            # 卡片上看得見的判斷也必須轉向：舊碼即使風控歸零，action 仍是「可回踩做多」。
-            action = "觀望防守 / 法規狀態不可用"
-            plan_status = (
-                " 【暫緩掛單 (ON-HOLD)】 (處置/注意股票清單讀取失敗，無法確認法規狀態；"
-                "依保守原則開倉預算歸零，不以「查無限制」代替未完成的查詢)"
-            )
-            verdict = "法規狀態不可用：無法確認是否處置/注意股票，本卡不提供進場建議"
 
-        # ── 2. 市場內部寬度與「拉積盤」掩護出貨偵測 (Market Breadth) ──
         breadth_info = None
         try:
             from .market_breadth_engine import get_latest_market_breadth
-            breadth_info = get_latest_market_breadth()
-            if breadth_info:
-                b_mul = breadth_info.get('risk_multiplier', 1.0)
-                regime_mult = regime_mult * b_mul
+            breadth_info = get_latest_market_breadth(target_date=signal_date)
+            if breadth_info and breadth_info.get("date") == signal_date:
+                b_mul = breadth_info["risk_multiplier"]
+                if type(b_mul) not in (int, float) or not (0 <= b_mul <= 1 or b_mul == 1.1):
+                    raise ValueError("市場寬度倍率無效")
+                # These indicators can trim the existing budget, never expand it.
+                breadth_info = dict(breadth_info, applied_risk_multiplier=min(1., b_mul))
+                regime_mult *= breadth_info["applied_risk_multiplier"]
+                if b_mul > 1:
+                    regime_label += " [市場寬度偏強，維持原風險上限]"
                 # AUDIT A-13: 不再用寫死清單當備援；市值排名不可用時回空集合，
                 #   本次不給予任何個股「權值股豁免」，而不是暗中假設前五檔。
                 mega_caps = breadth_info.get('mega_cap_symbols') or []
                 if breadth_info.get('is_tsmc_camouflage') and self.code not in mega_caps:
                     regime_mult = min(regime_mult, 0.5)
-                    regime_label += " [拉積盤/掩護出貨防禦 0.5x]"
+                    regime_label += " [權值股走強但市場寬度偏弱，倍率上限 0.5x]"
                 elif b_mul < 1.0:
                     regime_label += f" [寬度偏弱 {b_mul}x]"
             else:
-                regime_label += " [市場寬度不可用: 無回傳值]"
-            self._record_stage("market_breadth", True)
+                breadth_info = None
+                regime_label += " [缺少同日市場寬度]"
+            self._record_stage("market_breadth", bool(breadth_info))
         except Exception as e_breadth:
+            breadth_info = None
             # 寬度是「額外壓低風險」的訊號；讀不到時不適用任何乘數，但必須揭露它沒被套用。
             regime_label += f" [市場寬度不可用: {type(e_breadth).__name__}]"
             self._record_stage("market_breadth", False, e_breadth)
@@ -1838,46 +1534,60 @@ class UnifiedAssetEngine:
         macro_info = None
         try:
             from .taifex_macro_engine import get_latest_taifex_macro
-            macro_info = get_latest_taifex_macro()
-            if macro_info:
-                m_mul = macro_info.get('macro_risk_multiplier', 1.0)
-                regime_mult = regime_mult * m_mul
+            macro_info = get_latest_taifex_macro(target_date=signal_date)
+            if macro_info and macro_info.get("date") == signal_date:
+                m_mul = macro_info["macro_risk_multiplier"]
+                if type(m_mul) not in (int, float) or not (0 <= m_mul <= 1 or m_mul in (1.05, 1.15)):
+                    raise ValueError("期交所風險倍率無效")
+                macro_info = dict(macro_info, applied_risk_multiplier=min(1., m_mul))
+                regime_mult *= macro_info["applied_risk_multiplier"]
+                if m_mul > 1:
+                    regime_label += " [期交所部位偏多，維持原風險上限]"
                 if m_mul < 1.0:
                     regime_label += f" [期交所宏觀避險 {m_mul}x]"
             else:
-                regime_label += " [期交所宏觀天平不可用: 無回傳值]"
-            self._record_stage("taifex_macro", True)
+                macro_info = None
+                regime_label += " [缺少同日期交所資料]"
+            self._record_stage("taifex_macro", bool(macro_info))
         except Exception as e_macro:
+            macro_info = None
             regime_label += f" [期交所宏觀天平不可用: {type(e_macro).__name__}]"
             self._record_stage("taifex_macro", False, e_macro)
 
-        if reg_guard_unavailable:
+        risk_flags = []
+        if margin_stress_prof and margin_stress_prof.get("stress_status") in (
+            "LIQUIDATION_CASCADE", "MARGIN_CALL_WARNING"
+        ):
+            risk_flags.append("融資壓力情境超過警戒值")
+        if not daily_execution.get("available"):
+            risk_flags.append("缺少完整的流動性估計")
+        if not lifecycle_info:
+            risk_flags.append("缺少訊號日期檢查")
+        plan = card_plan(
+            score=confidence, penalties=total_penalties, evidence=evidence, as_of=signal_date,
+            last_closed=closed, is_etf=is_etf, regime_ok=_regime["ok"] and market_reg_enum != MarketRegime.UNKNOWN,
+            regulatory=reg_guard["status"], circuit_breaker=is_cb, risk_multiplier=regime_mult,
+            entry_measured=not entry_zone_fallback_reason and tick_aligned,
+            valid_prices=bool(tp and 0 < sl < entry_low <= entry_high < tp and sl < price < tp),
+            net_rr=limit_upper.net_rr, net_risk_pct=risk_dist_pct, risk_flags=risk_flags,
+        )
+        if plan["entry_allowed"]:
+            # Preserve the inputs used by the gate for downstream revalidation.
+            plan["exit_slippage_ticks"] = slip_exit
+            plan["net_rr_at_limit"] = limit_upper.net_rr
+        plan_status = plan["status"]
+        if plan["entry_allowed"]:
+            action = "模擬做多觀察"
+            verdict = "符合模型的模擬進場條件。分數僅描述當期指標，沒有經驗證的獲利機率。"
             position_sizing_str = (
-                " 【法規狀態不可用 (DATA_UNAVAILABLE)】證交所/櫃買處置與注意股票清單讀取失敗"
-                f"（{reg_guard_reason}），無法確認本標的是否處於處置管制期；依保守原則將開倉預算歸零 "
-                "(0.0%) 直至法規狀態可讀，不以「查無限制」代替未完成的查詢。"
-            )
-        elif is_disqualified_reg and reg_risk:
-            d_type = "20分盤撮合(預收全部款券)" if reg_risk.get('disposition_type') == '20_MIN' else "5分盤撮合"
-            position_sizing_str = f" 【證交所/櫃買處置股票排雷 (DISPOSITION)】該標的處於處置管制期 ({reg_risk.get('period', '')})，撮合間隔: {d_type}，流動性凍結且無即時市價停損，強制將開倉預算歸零 (0.0%) 嚴禁開倉！"
-        elif is_cb:
-            position_sizing_str = " 【大盤全域熔斷 (CIRCUIT BREAKER)】加權指數極端暴跌破季線，全系統禁止任何新開倉 (持倉 0.0%)！"
-        elif "ACTIVE" in plan_status or "現效可執行" in plan_status:
-            eff_risk = round(1.0 * regime_mult, 2)
-            pos_limit_pct = 0.0 if eff_risk <= 0.0 else min(20.0, max(3.0, round(100.0 * (eff_risk / 100.0) / (risk_dist_pct / 100.0), 1)))
-            position_sizing_str = (
-                f"【主攻部位 (Standard ACTIVE)】大盤體制動態 {eff_risk:.2f}% 帳戶風險定倉 ({regime_label})  建議配置上限: {pos_limit_pct:.1f}% 資金 (承擔止損距離: "
-                f"{risk_dist_pct:.1f}%，觸發止損時帳戶回撤鎖死於 {eff_risk:.2f}%)"
-            )
-        elif "DEFENSIVE" in plan_status or "逢低防禦" in plan_status:
-            eff_risk = round(0.33 * regime_mult, 2)
-            pos_limit_pct = 0.0 if eff_risk <= 0.0 else min(7.0, max(1.5, round(100.0 * (eff_risk / 100.0) / (risk_dist_pct / 100.0), 1)))
-            position_sizing_str = (
-                f"【先遣偵察倉 (Scout DEFENSIVE)】大盤體制動態 {eff_risk:.2f}% 帳戶風險定倉 ({regime_label})  建議配置上限: {pos_limit_pct:.1f}% 資金 (限定於進場區下半部 "
-                f"{entry_low:.2f}~{entry_mid:.2f} 限價掛單)"
+                f"模擬情境風險預算 {plan['account_risk_pct']:.2f}%，"
+                f"以區間上緣及稅費滑價推算，資金比重上限 {plan['max_allocation_pct']:.2f}%。"
+                "跳空或成交不足可能擴大損失。"
             )
         else:
-            position_sizing_str = "【空倉防守 (ON-HOLD)】建議持倉 0.0% 資金，禁止任何預約掛單或市價委託。"
+            action = "觀望"
+            verdict = "、".join(plan["reasons"]) + "。僅保留研究觀察。"
+            position_sizing_str = "只供觀察，新增部位預算 0%。"
 
         # ── 雙階梯動態進場與嚴格風報比 (RR) 審計 (Dual-Bracket Staged Entry with Hard RR Gate) ──
         staged_entry = None
@@ -1889,10 +1599,10 @@ class UnifiedAssetEngine:
             and (not is_cb)
             and (regime_mult > 0)
             and confidence >= 70.0
-            and ("ACTIVE" in plan_status or "現效可執行" in plan_status)
+            and plan["entry_allowed"]
         ):
 
-            t1_cand_price = round(price if price <= entry_high * 1.02 else price * 0.99, 2)
+            t1_cand_price = round_to_tick(price if price <= entry_high * 1.02 else price * .99, is_etf=is_etf)
 
 
             recent_5_low = min(l[-5:]) if len(l) >= 5 else (t1_cand_price - 1.5 * atr_val)
@@ -1903,7 +1613,8 @@ class UnifiedAssetEngine:
                 t1_sl = round(t1_sl, 2)
 
 
-            t1_tp = tp if (tp and tp > t1_cand_price) else (t1_cand_price + 2.0 * atr_val)
+            t1_sl = round_to_tick(t1_sl, is_etf=is_etf)
+            t1_tp = tp
 
 
             from .trading_friction import TradingFrictionEngine
@@ -1912,12 +1623,22 @@ class UnifiedAssetEngine:
                 stop_loss=t1_sl,
                 take_profit=t1_tp,
                 slippage_ticks_entry=slip_entry,
-                slippage_ticks_exit=slip_exit
+                slippage_ticks_exit=slip_exit,
+                code=self.code,
             )
             t1_rr = t1_friction.net_rr or 0.0
 
 
-            if t1_rr >= 1.80:
+            if t1_rr >= 1.80 and 0 < t1_sl < t1_cand_price < t1_tp:
+                tier1_risk = t1_friction.net_risk / t1_cand_price * 100
+                if tier1_risk > risk_dist_pct:
+                    cap = math.floor(10000 * plan["account_risk_pct"] / tier1_risk) / 100
+                    plan["max_allocation_pct"] = min(plan["max_allocation_pct"], cap)
+                    position_sizing_str = (
+                        f"兩階梯合計風險預算 {plan['account_risk_pct']:.2f}%，"
+                        f"按較高風險估計資金比重上限 {plan['max_allocation_pct']:.2f}%。"
+                        "跳空或成交不足可能擴大損失。"
+                    )
                 staged_entry = {
                     "enabled": True,
                     "tier1": {
@@ -1969,9 +1690,10 @@ class UnifiedAssetEngine:
 
         display_symbol = f"{self.code} {stock_name}".strip() if stock_name else self.code
 
-        return DecisionCard(
+        card = DecisionCard(
             symbol=display_symbol,
             market=MarketType.TW_STOCK,
+            direction=SignalDirection.LONG if plan["entry_allowed"] else SignalDirection.NEUTRAL,
             regime=market_reg_enum,
             action=action,
             confidence=confidence,
@@ -1990,6 +1712,8 @@ class UnifiedAssetEngine:
             verdict=verdict,
             dimensions=dimensions,
             raw_data={
+                "data_date": signal_date, "board": board, "stock_name": stock_name,
+                "chart_pattern": m_patterns_list[0] if m_patterns_list else None,
                 "engine_health": self._health_snapshot(),
                 # AUDIT A-11: 供 core.staged_entry 用真實 ATR 計算階梯，
                 #   而不是以進場區寬度近似波動度。
@@ -1998,7 +1722,9 @@ class UnifiedAssetEngine:
                 "staged_exit": staged_exit,
                 "staged_exit_str": staged_exit_str,
                 "playbook_warnings": playbook_warnings,
-                "inst_cost": inst_cost,
+                "inst_cost": None,  # Actual investor holdings and execution prices are unknown.
+                "volume_weighted_typical_20": inst_cost if chip_res.vwap_sessions >= 20 else None,
+                "valuation_inputs": valuation_inputs,
                 "decayed_vwap": cost_prof['decay_cost']['decayed_vwap'] if (cost_prof and 'decay_cost' in cost_prof) else None,
                 "decay_turnover_pct": cost_prof['decay_cost']['cumulative_turnover_pct'] if (cost_prof and 'decay_cost' in cost_prof) else None,
                 "decay_cycles": cost_prof['decay_cost']['turnover_cycles'] if (cost_prof and 'decay_cost' in cost_prof) else None,
@@ -2006,7 +1732,10 @@ class UnifiedAssetEngine:
                 "fair_bear": fair_bear,
                 "fair_bull": fair_bull,
                 "pe_bands": bands,
-                "valuation_reliability": rel_val,
+                "valuation_reliability": None,
+                "valuation_reason": valuation_reason,
+                "pe_range": scenario.get("pe_range") if fair_price else None,
+                "cyclical": cyclical,
                 "margin_pct": margin_pct,
                 "take_profit_1": round(tp1, 2) if tp1 else None,
                 "take_profit_2": tp2,
@@ -2016,18 +1745,23 @@ class UnifiedAssetEngine:
                 "fscore_reason": fscore_reason,
                 "market_regime": market_reg_str,
                 "market_regime_reason": market_reg_reason,
+                "market_pause": _regime.get("market_pause"),
                 "regime_multiplier": regime_mult,
                 "regime_label": regime_label,
                 "data_status": {
                     "entry_zone": "MEASURED" if not entry_zone_fallback_reason else "SYNTHESIZED_FALLBACK",
                     "entry_zone_reason": entry_zone_fallback_reason,
                     "tick_alignment": "ALIGNED" if tick_aligned else "UNAVAILABLE",
-                    "regulatory_guardrail": "DATA_UNAVAILABLE" if reg_guard_unavailable else "OK",
+                    "regulatory_guardrail": reg_guard["status"],
+                    "regime_sizing": _regime["regime_name"],
+                    "current_session": signal_date == closed,
+                    "adjustment_gap_check": gap_check,
                 },
                 "base_score": base_score,
                 "base_breakdown": base_breakdown_str,
-                "pillar_weights": {"sector": w_sec, "chips": w_chip, "revenue": w_rev,
-                                    "fundamental": w_fund, "technicals": w_tech},
+                "weight_policy": regime_weight_tag,
+                "pillar_weights": evidence["weights"],
+                "evidence": evidence, "plan": plan, "kelly": _regime["kelly"],
                 "sub_pillar_formulas": {
                     "sector": sec_sub_formula,
                     "chips": chip_res.formula_detail,
@@ -2055,9 +1789,12 @@ class UnifiedAssetEngine:
                 "regulatory_risk": reg_risk,
                 "market_breadth": breadth_info,
                 "taifex_macro": macro_info,
+                "short_interest": sq_prof,
                 "margin_chip": m_prof
             }
         )
+
+        return card if plan["entry_allowed"] else mask_execution(card)
 
     def _analyze_crypto(self) -> Optional[DecisionCard]:
         import crypto_futures as cf

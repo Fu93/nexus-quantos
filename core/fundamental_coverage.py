@@ -4,30 +4,16 @@ core/fundamental_coverage.py
 ===========================
 基本面（ROE / Piotroski F-Score）覆蓋率的單一事實來源。
 
-背景
-----
-`daily_refresh_fund.py` 預設快速模式僅掃描 `data/universe_100.json`（100 檔代表股）
-加環境變數 `QUANTOS_EXTRA_UNIVERSE_CODES` 指定之觀察股，
-但消費端/報告不得把「100 檔都補齊」說成「全市場資料庫完整」。全市場 `name_map.json`
-有 1,997 檔，實際只有 108 檔有基本面，約 1,889 檔完全沒有。
-
-本模組只做三件事：
-1. 定義「全市場 tracked universe」＝ `data/name_map.json` 的 keys。
-2. 從 `data/roe_monthly.json` / `data/piotroski_monthly.json` 實際計算覆蓋，
-   不把「檔案存在」或「universe_100 補齊」當成完整。
-3. 產生/讀取 `data/fundamentals_status.json`，讓所有報告共用同一個
-   status / reason / counts，而不是各自用 1,800 或 100 當分母。
-
-Status 值：
-- `complete`    : 全市場每一檔都有非空 ROE 與 F-Score。
-- `partial`     : 有部分資料（含只有 ROE 或只有 F-Score），但未達全市場；
-                 reason 會列出原因與 missing 數。
-- `unavailable` : 全市場完全沒有 ROE/F-Score，或 universe 無法載入。
+以追蹤清單為分母。快速補抓的股票只是本次範圍。只有同一檔股票在
+截至查詢日應有的申報月份，同時具備有效 ROE 與九項財務分數，才算齊備。
+申報期限採用交易曆的代理日期。原始財報的實際公布與更正時間可能不同。
 """
 from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
+import re
 import shutil
 from datetime import datetime
 from importlib.util import find_spec
@@ -41,7 +27,7 @@ ROE_PATH = os.path.join(DATA_DIR, "roe_monthly.json")
 FS_PATH = os.path.join(DATA_DIR, "piotroski_monthly.json")
 STATUS_PATH = os.path.join(DATA_DIR, "fundamentals_status.json")
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def _extra_codes() -> Tuple[str, ...]:
@@ -53,13 +39,27 @@ def _read_json(path: str, default: Any) -> Any:
     try:
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
-    except Exception:
+    except (OSError, ValueError):
         return default
 
 
-def _non_empty_series(mapping: Dict[str, Any], code: str) -> bool:
-    value = mapping.get(code)
-    return isinstance(value, (list, tuple)) and len(value) > 0
+def required_month(as_of=None):
+    """Return the filing month of the latest quarter available by this date."""
+    from core.market_time import market_today, parse_as_of_date
+    from core.pit_engine import PointInTimeCalendar
+    from core.quarterly_quality import filing_month
+    from core.revenue_history import report_date
+
+    cutoff = parse_as_of_date(as_of) if as_of is not None else market_today()
+    day = report_date(DATA_DIR, cutoff.isoformat())
+    return filing_month(*PointInTimeCalendar.get_available_quarter(day))
+
+
+def coverage_flags(roe, scores, code, month):
+    """A missing month, a conflict or a noninteger score is never coverage."""
+    from core.quarterly_quality import cache_rows
+    return (month in dict(cache_rows(roe.get(code))),
+            month in dict(cache_rows(scores.get(code), fscore=True)))
 
 
 def full_universe(path: str = NAME_MAP_PATH) -> List[str]:
@@ -68,6 +68,27 @@ def full_universe(path: str = NAME_MAP_PATH) -> List[str]:
     if not isinstance(data, dict):
         return []
     return [str(c) for c in data.keys() if str(c).strip()]
+
+
+def tracked_issuers(folder):
+    """Only price files and the directory define the universe. Never infer it from successful filings."""
+    from core.quarterly_storage import read_object
+    root = Path(folder)
+    marker, directory = root / "DEMO_SNAPSHOT.json", root / "name_map.json"
+    if marker.is_file():
+        snapshot = read_object(marker)
+        if snapshot.get("mode") == "FROZEN_HISTORICAL_DEMO_SNAPSHOT" and "files" in snapshot:
+            paths = snapshot["files"]
+            if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+                raise ValueError("INVALID_DEMO_PRICE_LIST")
+            codes = {m[1] for p in paths
+                     if (m := re.fullmatch(r"data/tw_cache/([1-9][0-9]{3})_(?:TW|TWO)\.json", p))}
+            return "demo_equities", sorted(codes)
+    if directory.exists():
+        return "tracked_equities", [code for code in read_object(directory) if re.fullmatch(r"[1-9][0-9]{3}", code)]
+    codes = {m[1] for path in (root / "tw_cache").glob("*.json")
+             if (m := re.fullmatch(r"([1-9][0-9]{3})_(?:TW|TWO)\.json", path.name))}
+    return "local_equities", sorted(codes)
 
 
 def universe_100(path: str = UNIVERSE_100_PATH) -> List[str]:
@@ -109,6 +130,9 @@ def _read_env_token() -> str:
 
 def source_capabilities() -> Dict[str, Any]:
     """回報本機實際可用的基本面來源，不假設任何憑證存在。"""
+    if any(os.getenv(key) == "1" for key in ("QUANTOS_OFFLINE", "QUANTOS_FROZEN_DEMO")):
+        return {"offline": True, "yfinance": False, "yfinance_module": False,
+                "uv": False, "finmind_token": False, "mops": False}
     has_yf_module = find_spec("yfinance") is not None
     uv_path = shutil.which("uv")
     token = _read_env_token()
@@ -125,6 +149,8 @@ def source_capabilities() -> Dict[str, Any]:
 
 
 def _source_reasons(sources: Dict[str, Any]) -> List[str]:
+    if sources.get("offline"):
+        return ["OFFLINE"]
     reasons: List[str] = []
     if not sources.get("yfinance"):
         reasons.append("YFINANCE_UNAVAILABLE(no yfinance module and no uv)")
@@ -159,18 +185,29 @@ def compute_status(
     attempted: int = 0,
     fetched: int = 0,
     errors: int = 0,
+    as_of: Optional[str] = None,
 ) -> Dict[str, Any]:
     """從資料檔實際計算全市場覆蓋；缺資料就是 partial/unavailable。"""
-    codes = list(dict.fromkeys(universe_codes)) if universe_codes is not None else full_universe()
-    roe = _read_json(roe_path, {})
-    fs = _read_json(fs_path, {})
-    if not isinstance(roe, dict):
-        roe = {}
-    if not isinstance(fs, dict):
-        fs = {}
+    if universe_codes is None:
+        universe, codes = tracked_issuers(Path(roe_path).parent)
+    else:
+        universe, codes = "selected_equities", list(dict.fromkeys(universe_codes))
+    from core.quarterly_storage import read_object
+    issues = []
 
-    roe_ok = [c for c in codes if _non_empty_series(roe, c)]
-    fs_ok = [c for c in codes if _non_empty_series(fs, c)]
+    def series(path, label):
+        try:
+            return read_object(path)
+        except (OSError, ValueError):
+            issues.append(label + "_UNREADABLE")
+            return {}
+
+    roe, fs = series(roe_path, "ROE"), series(fs_path, "FSCORE")
+
+    month = required_month(as_of)
+    matched = {c: coverage_flags(roe, fs, c, month) for c in codes}
+    roe_ok = [c for c in codes if matched[c][0]]
+    fs_ok = [c for c in codes if matched[c][1]]
     roe_set, fs_set = set(roe_ok), set(fs_ok)
     both_ok = [c for c in codes if c in roe_set and c in fs_set]
     size = len(codes)
@@ -178,7 +215,7 @@ def compute_status(
     pct = round(both / size * 100.0, 2) if size else 0.0
 
     sources = sources if sources is not None else source_capabilities()
-    reasons = _source_reasons(sources)
+    reasons = issues + _source_reasons(sources)
     if size == 0:
         status = "unavailable"
         reasons.append("UNIVERSE_EMPTY")
@@ -201,10 +238,11 @@ def compute_status(
 
     return {
         "schema_version": SCHEMA_VERSION,
+        "required_filing_month": month,
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "status": status,
         "reason": "; ".join(reasons) if reasons else "COMPLETE",
-        "universe": os.path.relpath(NAME_MAP_PATH, BASE_DIR).replace("\\", "/"),
+        "universe": universe,
         "universe_size": size,
         "roe_covered": len(roe_ok),
         "fscore_covered": len(fs_ok),
@@ -214,6 +252,8 @@ def compute_status(
         "missing_roe": len(missing_roe),
         "missing_fscore": len(missing_fs),
         "missing_codes": missing_both,
+        "missing_roe_codes": missing_roe,
+        "missing_fscore_codes": missing_fs,
         "run_scope": run_scope,
         "run_scope_size": (len(scope) if scope is not None else
                            (scanned if scanned is not None else size)),
@@ -229,13 +269,8 @@ def compute_status(
 
 
 def write_status(status: Dict[str, Any], path: str = STATUS_PATH) -> str:
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(status, f, ensure_ascii=False, indent=2)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    from core.atomic_storage import atomic_write
+    atomic_write(Path(path), json.dumps(status, ensure_ascii=False, allow_nan=False, indent=2).encode("utf-8"))
     return path
 
 
@@ -253,24 +288,28 @@ def read_status(path: str = STATUS_PATH) -> Optional[Dict[str, Any]]:
 def get_status(*, refresh: bool = False, path: str = STATUS_PATH,
                **kwargs: Any) -> Dict[str, Any]:
     """讀取共用 status；檔案不存在、universe 變動或資料檔更新時重算。"""
-    current = read_status(path)
-    fresh = (
-        current
-        and current.get("schema_version") == SCHEMA_VERSION
-        and current.get("universe_size") == len(full_universe())
-        and current.get("last_refresh") == _last_refresh([ROE_PATH, FS_PATH])
-    )
-    if current and fresh and not refresh:
-        return current
-    return compute_and_write_status(**kwargs)
+    # A same-sized replacement of name_map, or a filing deadline reached
+    # without any writes, can change the result. Refresh the input counts.
+    status = compute_status(**kwargs)
+    if not refresh:
+        current = read_status(path)
+        if current and {k: v for k, v in current.items() if k != "generated_at"} == {
+                k: v for k, v in status.items() if k != "generated_at"}:
+            return current
+    write_status(status, path)
+    return status
 
 
 def format_status(status: Dict[str, Any], *, full_label: bool = True) -> str:
-    label = "全市場基本面" if full_label else "本輪基本面"
+    names = {"demo_equities": "範例普通股", "local_equities": "本機普通股",
+             "selected_equities": "指定清單", "tracked_equities": "追蹤普通股"}
+    label = names.get(status.get("universe"), "全市場基本面") if full_label else "本輪基本面"
     size = status.get("universe_size", 0)
     both = status.get("both_covered", 0)
     pct = status.get("coverage_pct", 0.0)
     head = f"[{str(status.get('status', 'unknown')).upper()}] {label} {both}/{size} ({pct}%)"
+    if status.get("required_filing_month"):
+        head += f" | 申報月份 {status['required_filing_month']}"
     detail = (
         f"ROE {status.get('roe_covered', 0)}/{size}, "
         f"F-Score {status.get('fscore_covered', 0)}/{size}"

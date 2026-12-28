@@ -1,0 +1,566 @@
+<!doctype html>
+<!-- QuantOS portfolio review 1 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>QuantOS · Portfolio risk</title>
+<style>:root {
+  --bg:#f4f5ef;--paper:#fffefa;--ink:#14282a;--rule:#d6ddd5;--muted:#526766;--green:#096454;
+  --amber:#ffcc78;--teal:#85d7ca;--grid:#375457;--dark:#11292e;--mono:ui-monospace,Consolas,monospace;
+  font:16px/1.52 Inter,"Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif;
+  font-variant-numeric:tabular-nums;color:var(--ink);background:var(--bg);-webkit-font-smoothing:antialiased;
+}
+* { box-sizing:border-box }
+body,h1,h2,h3,p { margin:0 }
+button,summary { cursor:pointer }
+button { font:inherit;font-size:13px;font-weight:650;color:var(--ink);background:var(--paper);padding:8px 13px;border:1px solid #c7d2cb;border-radius:6px }
+button:hover { background:#e8f0e8 }
+:focus-visible { outline:3px solid #2598b8;outline-offset:4px }
+.wrap { width:min(1192px,92%);margin:auto }
+header { background:var(--paper);border-bottom:1px solid var(--rule) }
+.top,.brand,.actions,.intro,.sub,.source,.sec-head,.chart-head,.impact-total,.chart-end,footer,.slider,.delta,.legend,.legend>span { display:flex;align-items:center }
+.top { min-height:66px;gap:20px }
+.brand { font-size:22px;letter-spacing:-.9px;font-weight:780;gap:8px }
+.brand svg { color:var(--green) }
+.mast { color:var(--muted);font-size:14px;border-left:1px solid var(--rule);padding-left:20px }
+.actions { gap:9px;margin-left:auto }
+#csv { background:var(--green);color:#fff;border-color:var(--green);display:flex;align-items:center;gap:8px }
+#csv:hover { background:#114b41 }
+.intro,.sec-head,.chart-head,.impact-total,.chart-end,footer { justify-content:space-between;gap:12px }
+.intro { padding:36px 0 26px;align-items:flex-end }
+.source,.kicker,.capital>span,.sub,.help { color:var(--muted);font-size:14px }
+.source { gap:12px;font-weight:600;font-size:13px;color:var(--green) }
+.tag { color:#764609;background:#ffedcf;padding:2px 8px;border-radius:4px;font-size:12px }
+h1 { font-size:clamp(32px,3.1vw,46px);line-height:1.25;margin:8px 0 10px;letter-spacing:-.045em }
+h2 { font-size:20px;letter-spacing:-.02em;line-height:1.3;font-weight:680 }
+h3 { font-size:16px;font-weight:650 }
+.sub { gap:12px;flex-wrap:wrap }
+#window { border-left:1px solid #b8c6c5;padding-left:12px }
+.capital { display:grid;gap:3px;text-align:right }
+.capital strong { font-size:27px;font-weight:630;letter-spacing:-.035em }
+.metrics,.main-grid,.scenarios { display:grid }
+.metrics { grid-template-columns:repeat(4,minmax(0,1fr));padding:20px 0;border-block:1px solid #bdc9c1 }
+.metric { padding-inline:8%;border-left:1px solid var(--rule) }
+.metric:first-child { border:0;padding-left:0 }
+.metric:last-child { padding-right:0 }
+.metric span,.metric small { font-size:14px;color:var(--muted);display:block }
+.metric strong { display:block;font-weight:640;font-size:clamp(27px,2.6vw,36px);letter-spacing:-.045em;line-height:1.38;margin:3px 0 }
+.metric small { font-size:13px }
+.main-grid { grid-template-columns:minmax(0,1.95fr) minmax(315px,1fr);gap:20px;margin-top:24px }
+.panel,.chart-block,.scenarios,.table { border:1px solid var(--rule);background:var(--paper);border-radius:12px;min-width:0 }
+.chart-block { color:#f7fbf7;border-color:var(--dark);background:var(--dark);padding:20px 25px }
+.seg { display:flex;border-radius:7px;background:#203e43;padding:3px }
+.seg button { background:transparent;color:#d0e3e1;border:none;font-size:13px;padding:5px 12px;border-radius:5px;font-weight:560 }
+.seg button:hover { background:#39545a }
+.seg button[aria-pressed=true] { background:#e6f3ed;color:var(--ink) }
+.legend { font-size:13px;gap:20px;flex-wrap:wrap;min-height:30px;margin-top:12px;line-height:1.35 }
+.legend>span { gap:6px }
+.legend i { width:14px;height:3px;border-radius:3px;background:currentColor }
+.legend b { font-weight:680 }
+.ours { color:var(--amber) }
+.bench { color:var(--teal) }
+#point-date { font:13px var(--mono);color:#e0eeef }
+#plot { height:243px;touch-action:pan-y;cursor:crosshair;position:relative;margin-top:6px;outline-offset:0 }
+#svg { width:100%;height:100%;display:block;overflow:visible;font-family:var(--mono) }
+.chart-end { border-top:1px solid var(--grid);padding-top:12px;font-size:12.5px;color:#c0d4d7;line-height:1.5 }
+#trough { padding:6px 10px;color:var(--amber);background:transparent;border:1px solid #547171;flex-shrink:0 }
+#trough:hover { background:#28494c }
+.impact { display:flex;flex-direction:column;padding:26px;gap:14px }
+#risk-list { margin:5px 0;display:grid;gap:20px;max-height:204px;overflow-y:auto;scrollbar-width:thin }
+.risk-label { display:flex;gap:10px;align-items:baseline;line-height:1.4 }
+.risk-label strong,.impact-total b { margin-left:auto;font-size:17px;font-weight:650 }
+.risk-label b { font:600 15px var(--mono) }
+.risk-label span { color:var(--muted);font-size:13px }
+.bar { height:8px;background:#e5eae4;border-radius:4px;margin-top:7px }
+.bar i { background:#157361;display:block;height:100%;border-radius:inherit }
+.bar i[data-sign=negative] { background:#bb712f }
+.impact-total { margin-top:auto;padding-top:15px;border-top:1px solid var(--rule);font-size:15px }
+.link { color:var(--green);font-size:14px;text-decoration:none;font-weight:640;width:fit-content;padding:4px 0 }
+.link:hover { text-decoration:underline;text-underline-offset:4px }
+.section { margin-top:34px;scroll-margin-top:22px }
+.sec-head { margin-bottom:16px;align-items:baseline;flex-wrap:wrap }
+.table { overflow:hidden }
+table { width:100%;border-collapse:collapse;text-align:right;font-size:14px;white-space:nowrap }
+th { font-size:13px;font-weight:570;color:var(--muted);background:#e9ede6 }
+th,td { padding:13px 16px;border-bottom:1px solid var(--rule) }
+th:first-child,td:first-child { text-align:left }
+tr:last-child td { border:0 }
+td:first-child { font-weight:650 }
+#classification { margin-top:10px }
+.scenarios { grid-template-columns:4fr 5fr;overflow:hidden }
+.shock,.hedge { padding:24px 28px;min-width:0 }
+.shock { border-right:1px solid var(--rule) }
+.shock label { font-weight:630 }
+.slider { margin:18px 0 20px;gap:16px }
+#shock { margin:0;width:100%;min-width:65px;accent-color:var(--green);cursor:pointer }
+#move { font:600 17px var(--mono);min-width:76px;text-align:right }
+.delta { gap:14px;flex-wrap:wrap;line-height:1.25;margin:6px 0 10px }
+.delta strong { font-size:27px;letter-spacing:-.04em;font-weight:640 }
+#pct { font-size:17px }
+#alternatives { margin:11px 0 }
+#alternatives th,#alternatives td { font-size:14px;padding:8px 0;background:none }
+.details { border-top:1px solid #c7d1c9 }
+details { border-bottom:1px solid #c7d1c9 }
+details[open] { padding-bottom:24px }
+summary { font-weight:640;padding-block:17px }
+details p { font-size:14px;line-height:1.8;color:#354c4d;margin-bottom:12px;max-width:90ch }
+.scroll { max-height:330px;overflow:auto;overscroll-behavior:contain;background:var(--paper) }
+.scroll th { position:sticky;top:0 }
+.scroll tbody tr:hover { background:#e4f0ea }
+footer { font-size:13px;color:var(--muted);padding:28px 0 44px;flex-wrap:wrap }
+footer b { color:var(--green);font-size:16px }
+@media(max-width:1000px) {
+  .wrap { width:94% }
+  .main-grid { gap:14px;grid-template-columns:minmax(0,1.7fr) minmax(265px,1fr) }
+  .impact,.chart-block,.shock,.hedge { padding:20px }
+  th,td { padding:11px 10px }
+  .legend { column-gap:12px }
+  .metric { padding-inline:6% }
+  .metric small { font-size:12px }
+}
+@media(max-width:815px) {
+  .main-grid,.scenarios { grid-template-columns:1fr }
+  .metrics { grid-template-columns:1fr 1fr;row-gap:18px }
+  .metric:nth-child(odd) { border:0;padding-left:0 }
+  .metric:nth-child(even) { padding-right:0 }
+  .shock { border:0;border-bottom:1px solid var(--rule) }
+  .impact { gap:10px }
+  #risk-list { max-height:none }
+  .intro { padding-top:24px }
+  .capital strong { font-size:22px }
+  #holdings table,#holdings tbody { display:block;white-space:normal }
+  #holdings thead { position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden }
+  #holdings tr { display:grid;grid-template-columns:1fr 1fr 1fr;gap:14px 8px;padding:18px }
+  #holdings tr + tr { border-top:1px solid var(--rule) }
+  #holdings td { text-align:left;overflow-wrap:anywhere;border:0;padding:0;font-size:15px }
+  #holdings td:first-child { font-size:18px;line-height:1.2;align-self:center;color:var(--green) }
+  #holdings td:last-child { grid-column:span 2 }
+  #holdings td:not(:first-child)::before { content:attr(data-label);display:block;color:var(--muted);font-size:12px;margin-bottom:1px }
+}
+@media(max-width:610px) {
+  .wrap { width:92% }
+  .top { min-height:58px;gap:6px }
+  .brand { font-size:19px;gap:4px }
+  .brand svg { width:26px;height:26px }
+  .mast { display:none }
+  .actions { gap:6px }
+  .actions button { font-size:12px;padding:8px 10px }
+  .intro { display:block;padding:20px 0 16px }
+  .capital { display:flex;align-items:baseline;gap:6px 10px;flex-wrap:wrap;text-align:left;margin-top:10px }
+  .capital strong { font-size:16px;font-weight:650;letter-spacing:-.01em }
+  .capital>span { font-size:13px }
+  .capital>span:first-child { display:none }
+  h1 { font-size:30px;margin:5px 0 6px }
+  h2 { font-size:18px }
+  .sub { gap:6px;font-size:13px }
+  #window { padding-left:7px }
+  .metrics { padding:16px 0;row-gap:14px;grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .metric strong { font-size:26px;margin:1px 0;line-height:1.35 }
+  .metric span { font-size:13px }
+  .metric small { line-height:1.4 }
+  .main-grid { margin-top:16px }
+  .chart-block { padding:15px }
+  .legend { font-size:12px;gap:7px 16px }
+  #point-date { flex-basis:100% }
+  #plot { height:205px }
+  .chart-end { align-items:center;font-size:12px }
+  .seg button { padding:6px 10px }
+  .sec-head { gap:6px }
+  .section { margin-top:25px }
+  .help,.kicker { font-size:13px }
+  .impact,.shock,.hedge { padding:17px }
+  .delta strong { font-size:24px }
+  #alternatives th,#alternatives td { font-size:13px }
+  .scroll table { font-size:13px }
+  #trough { font-size:12px }
+}
+@media(max-width:370px) {
+  #csv svg { display:none }
+  .actions button { padding:8px }
+  .intro #window { padding:0;border:0;flex-basis:100% }
+  .chart-block { padding:12px }
+  .seg button { font-size:12px;padding:6px 7px }
+  .legend { column-gap:12px }
+  .metric small { font-size:11px }
+  .metric strong { font-size:24px }
+  #holdings tr { padding:14px 12px }
+  #alternatives th,#alternatives td { font-size:12px }
+  .delta { gap:8px }
+}
+@media print {
+  @page { margin:12mm }
+  * { print-color-adjust:exact;-webkit-print-color-adjust:exact }
+  body { background:white }
+  .wrap { width:100% }
+  .actions,.link,.seg,#trough,#shock,.details,footer { display:none }
+  .intro { padding-block:12px }
+  .metrics { grid-template-columns:repeat(4,minmax(0,1fr)) }
+  .main-grid { grid-template-columns:1.6fr 1fr }
+  #risk-list { max-height:none;overflow:visible }
+  .metric strong { font-size:22px }
+  #plot { height:185px }
+  .main-grid,.scenarios,#positions tr { break-inside:avoid }
+  h2,.sec-head { break-after:avoid }
+  .scenarios { grid-template-columns:1fr 1.2fr }
+  .capital strong { font-size:18px }
+  th,td { font-size:12px }
+}
+</style>
+</head>
+<body>
+<header><div class="wrap top">
+  <div class="brand"><svg viewBox="0 0 34 34" width="33" height="33" fill="none" aria-hidden="true"><circle cx="16" cy="16" r="13" stroke="currentColor" stroke-width="4"/><path d="M7 19l6-7 5 5 8-10M21 21l10 10" stroke="currentColor" stroke-width="3"/></svg>QuantOS</div>
+  <span class="mast" data-t="投資組合研究|Portfolio research"></span>
+  <div class="actions">
+    <button id="locale">EN</button>
+    <button id="csv"><span data-t="匯出每日 CSV|Daily CSV"></span> <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10 2v12m-5-5 5 5 5-5M3 14v4h14v-4"/></svg></button>
+  </div>
+</div></header>
+<main class="wrap">
+  <noscript>請開啟 JavaScript 查看這份離線報告。 Enable JavaScript for the offline chart and tables.</noscript>
+  <section class="intro">
+    <div><div class="source"><span id="source"></span><span class="tag" data-t="歷史模擬|Historical simulation"></span></div>
+      <h1 data-t="持倉風險分析|Portfolio risk"></h1>
+      <div class="sub"><span id="period"></span><span id="window"></span></div>
+    </div>
+    <div class="capital"><span data-t="試算本金|Scenario capital"></span><strong id="capital"></strong><span id="mix"></span></div>
+  </section>
+  <section id="stats" class="metrics"></section>
+  <div class="main-grid">
+    <section class="chart-block">
+      <div class="chart-head">
+        <h2 data-t="走勢比較|Performance"></h2>
+        <div class="seg" role="group" id="modes">
+          <button id="growth" data-t="淨值|Growth" aria-pressed="true"></button>
+          <button id="drawdown" data-t="回撤|Drawdown" aria-pressed="false"></button>
+        </div>
+      </div>
+      <div class="legend"><span id="point-date"></span><span class="ours"><i></i><span data-t="組合|Portfolio"></span> <b id="pv"></b></span><span class="bench"><i></i>TAIEX <b id="iv"></b></span></div>
+      <div id="plot" role="slider" tabindex="0" aria-valuemin="0" aria-describedby="chart-note"><svg id="svg" aria-hidden="true"></svg></div>
+      <div class="chart-end"><span id="chart-note"></span><button id="trough" data-t="查看最大回撤日|Go to trough"></button></div>
+    </section>
+    <section class="impact panel">
+      <h2 data-t="風險來自哪裡|Sources of risk"></h2>
+      <p class="help" data-t="各檔對組合年化波動率的貢獻，單位為百分點。|Contribution to annual volatility, in percentage points."></p>
+      <div id="risk-list"></div>
+      <div class="impact-total"><span data-t="年化波動率|Annual volatility"></span><b id="total"></b></div>
+      <a class="link" href="#positions" data-t="查看持倉與資料日期 ↓|Holdings and data dates ↓"></a>
+    </section>
+  </div>
+  <section id="positions" class="section">
+    <div class="sec-head"><h2 data-t="持倉明細|Holdings"></h2><span class="help" id="last"></span></div>
+    <div id="holdings"></div>
+    <p class="help" id="classification"></p>
+  </section>
+  <section class="section" id="exposure">
+    <div class="sec-head"><h2 data-t="指數變動情境|Index scenarios"></h2><span class="help" id="index"></span></div>
+    <div class="scenarios">
+      <div class="shock">
+        <label for="shock" data-t="假設 TAIEX 變動|Assumed TAIEX move"></label>
+        <div class="slider"><input type="range" id="shock" min="-10" max="10" value="-5" step="0.5"><output id="move" for="shock"></output></div>
+        <p class="kicker" data-t="以整體 Beta 推估的組合變動|Estimated portfolio move using overall beta"></p>
+        <div class="delta"><strong id="delta"></strong><span id="pct"></span></div>
+        <p class="help" id="shock-note"></p>
+      </div>
+      <div class="hedge">
+        <h3 data-t="空頭避險規模試算|Short hedge sizing"></h3>
+        <div id="alternatives"></div>
+        <p class="help" data-t="各列獨立估算。用指數現貨點位換算，向下取整，未考慮基差、保證金、費稅與成交條件。|Read each row separately. Counts use the spot index and round down. Basis, margin, costs, tax and execution are excluded."></p>
+      </div>
+    </div>
+  </section>
+  <section class="section details">
+    <details><summary data-t="計算方法與資料限制|Methods and limitations"></summary>
+      <p id="method"></p><p id="fit"></p><p id="style"></p>
+      <button id="json" data-t="下載完整 JSON|Download full JSON"></button>
+    </details>
+    <details><summary data-t="逐日淨值與報酬|Daily values and returns"></summary>
+      <div class="scroll" tabindex="0" id="ledger"></div>
+    </details>
+  </section>
+  <footer><b>QuantOS</b><span data-t="離線報告 · 不連接帳戶 · 僅供研究|Offline report · No account connection · Research only"></span></footer>
+</main>
+<script type="application/json" id="review-data">{"status":"OK","source":"demo_csv","start":"2026-09-21","end":"2026-12-21","sessions":60,"requested_as_of":null,"last_observations":{"2330":"2026-12-21","2603":"2026-12-21","TAIEX":"2026-12-21"},"capital_twd":1000000,"cash_weight":0.4,"basis":"RAW_CLOSE_FIXED_DAILY_WEIGHTS_ZERO_CASH_RETURN_BEFORE_COSTS","benchmark":"TAIEX","index_points":39520.69,"holdings":[{"code":"2330","close_twd":2195.0,"adv20_shares":34328988.7,"momentum20_pct":8.128078817733986,"sector":"半導體業","classification_date":"2026-12-22","roe_pct":45.453,"roe_month":"2026-11","annual_volatility_pct":42.39087769995549,"beta":0.8854644526726576,"r_squared":0.8839618901621092,"beta_se":0.04212507491020126,"down_beta":0.8494540567303063,"down_status":"MEASURED","down_count":29,"up_beta":1.0568169689392664,"up_status":"MEASURED","up_count":31,"daily_intercept_pct":0.07423842866586061,"daily_residual_variance":8.274560249075018e-05,"weight":0.3,"capital_twd":300000.0,"return_pct":-11.491935483871007,"risk_contribution_pp":11.021335953696344,"variance_share_pct":48.18579617774942},{"code":"2603","close_twd":262.0,"adv20_shares":18013236.7,"momentum20_pct":11.727078891257992,"sector":"航運業","classification_date":"2026-12-22","roe_pct":31.883,"roe_month":"2026-11","annual_volatility_pct":44.80959509104273,"beta":0.5942693982384784,"r_squared":0.3563368956326842,"beta_se":0.10487410844595753,"down_beta":0.9019037334041317,"down_status":"MEASURED","down_count":29,"up_beta":0.7739882362410654,"up_status":"MEASURED","up_count":31,"daily_intercept_pct":0.3336764120307839,"daily_residual_variance":0.0005128615184103713,"weight":0.3,"capital_twd":300000.0,"return_pct":8.264462809917351,"risk_contribution_pp":11.851246483336476,"variance_share_pct":51.814203822250605}],"sectors":[{"sector":"半導體業","codes":["2330"],"weight":0.3},{"sector":"航運業","codes":["2603"],"weight":0.3}],"unclassified_weight":0.0,"style_scenario":{"status":"SCENARIO","covariance":"DEFAULT_FACTOR_COV","specific_variance":"SINGLE_INDEX_RESIDUAL","portfolio_exposures":{"BETA":-0.446,"MOMENTUM":0.416,"VOLATILITY":1.62,"LIQUIDITY":1.047,"QUALITY":1.645},"annual_volatility_pct":48.83,"style_share_pct":94.3,"specific_share_pct":5.7},"metrics":{"annual_volatility_pct":22.87258243703282,"beta":0.4439201552733407,"r_squared":0.7631596878625153,"beta_se":0.03247214431736585,"down_beta":0.5254073370403314,"down_status":"MEASURED","down_count":29,"up_beta":0.5492415615540995,"up_status":"MEASURED","up_count":31,"daily_intercept_pct":0.12237445220899337,"daily_residual_variance":4.9168333321916835e-05,"daily_volatility_pct":1.4408372611955358,"return_pct":-0.5657791181445049,"index_return_pct":-17.180111670778274,"index_annual_volatility_pct":45.01093646893228,"tracking_error_pct":27.393225598369533,"drawdown_pct":-9.556600142076377,"trough_date":"2026-11-20","worst_session":"2026-11-20","worst_return_pct":-3.128976286871024,"tail_mean_pct":-2.77658639131475,"tail_count":3,"beta_exposure_twd":443920.1552733407},"short_scenarios":[{"contract":"TXF","twd_per_point":200,"unit_notional_twd":7904138.0,"short_contracts":0,"remaining_exposure_twd":443920.1552733407},{"contract":"MTX","twd_per_point":50,"unit_notional_twd":1976034.5,"short_contracts":0,"remaining_exposure_twd":443920.1552733407},{"contract":"TMF","twd_per_point":10,"unit_notional_twd":395206.9,"short_contracts":1,"remaining_exposure_twd":48713.2552733407}],"series":[{"date":"2026-09-21","portfolio":100.0,"taiex":100.0,"drawdown_pct":0.0,"portfolio_return_pct":null,"taiex_return_pct":null,"returns_pct":{}},{"date":"2026-09-22","portfolio":99.82004798720341,"taiex":100.17043582786171,"drawdown_pct":-0.17995201279659145,"portfolio_return_pct":-0.17995201279658923,"taiex_return_pct":0.17043582786171463,"returns_pct":{"2330":-0.8064516129032251,"2603":0.20661157024792765}},{"date":"2026-09-23","portfolio":100.36871941013533,"taiex":100.9188194851342,"drawdown_pct":0.0,"portfolio_return_pct":0.5496605481518756,"taiex_return_pct":0.7471103136244217,"returns_pct":{"2330":1.6260162601626105,"2603":0.20618556701030855}},{"date":"2026-09-24","portfolio":100.06761325190492,"taiex":100.64075321193894,"drawdown_pct":-0.30000000000000027,"portfolio_return_pct":-0.30000000000000027,"taiex_return_pct":-0.2755346075329457,"returns_pct":{"2330":-1.0000000000000009,"2603":0.0}},{"date":"2026-09-29","portfolio":99.44991193553513,"taiex":99.8179335457442,"drawdown_pct":-0.9154320987654452,"portfolio_return_pct":-0.6172839506172845,"taiex_return_pct":-0.817580989742761,"returns_pct":{"2330":0.0,"2603":-2.0576131687242816}},{"date":"2026-09-30","portfolio":99.69822015721272,"taiex":100.46373717382903,"drawdown_pct":-0.6680360742501446,"portfolio_return_pct":0.24968169085816116,"taiex_return_pct":0.6469815644789767,"returns_pct":{"2330":0.20202020202020332,"2603":0.6302521008403339}},{"date":"2026-10-01","portfolio":99.87270379222757,"taiex":101.32997784522843,"drawdown_pct":-0.49419343080476796,"portfolio_return_pct":0.17501178530541228,"taiex_return_pct":0.8622421340951814,"returns_pct":{"2330":1.2096774193548487,"2603":-0.6263048016701411}},{"date":"2026-10-02","portfolio":100.00511395226546,"taiex":101.58616596715261,"drawdown_pct":-0.3622696991719798,"portfolio_return_pct":0.13257892798553605,"taiex_return_pct":0.2528255974904914,"returns_pct":{"2330":-0.3984063745019917,"2603":0.8403361344537785}},{"date":"2026-10-05","portfolio":100.21762481941401,"taiex":104.17696658175264,"drawdown_pct":-0.15053952228273326,"portfolio_return_pct":0.21249999999999994,"taiex_return_pct":2.550347864725744,"returns_pct":{"2330":3.0000000000000027,"2603":-2.2916666666666696}},{"date":"2026-10-06","portfolio":100.59080357927317,"taiex":104.40855226153865,"drawdown_pct":0.0,"portfolio_return_pct":0.37236839381455944,"taiex_return_pct":0.22230027172491784,"returns_pct":{"2330":0.3883495145631022,"2603":0.8528784648187626}},{"date":"2026-10-07","portfolio":100.08040626724303,"taiex":104.3746453182852,"drawdown_pct":-0.5073995771670115,"portfolio_return_pct":-0.5073995771670181,"taiex_return_pct":-0.03247525467885426,"returns_pct":{"2330":0.0,"2603":-1.6913319238900604}},{"date":"2026-10-08","portfolio":99.6738901102581,"taiex":103.34165708973649,"drawdown_pct":-0.9115281282075394,"portfolio_return_pct":-0.4061895551257244,"taiex_return_pct":-0.9896926838876219,"returns_pct":{"2330":-1.3539651837524147,"2603":0.0}},{"date":"2026-10-12","portfolio":102.51469054565862,"taiex":103.31759950577174,"drawdown_pct":0.0,"portfolio_return_pct":2.8500948766603407,"taiex_return_pct":-0.023279657634922568,"returns_pct":{"2330":-0.39215686274509665,"2603":9.892473118279565}},{"date":"2026-10-13","portfolio":102.93242957696668,"taiex":101.30445333541218,"drawdown_pct":0.0,"portfolio_return_pct":0.4074918717352105,"taiex_return_pct":-1.9485026558781926,"returns_pct":{"2330":-1.9685039370078705,"2603":3.326810176125239}},{"date":"2026-10-14","portfolio":102.81546090699285,"taiex":101.90069582579963,"drawdown_pct":-0.11363636363637131,"portfolio_return_pct":-0.11363636363636352,"taiex_return_pct":0.5885649354558264,"returns_pct":{"2330":0.0,"2603":-0.37878787878787845}},{"date":"2026-10-15","portfolio":101.49241069998502,"taiex":98.43045220713665,"drawdown_pct":-1.3989943528000648,"portfolio_return_pct":-1.2868202849420494,"taiex_return_pct":-3.405515134651682,"returns_pct":{"2330":-2.008032128514059,"2603":-2.281368821292773}},{"date":"2026-10-16","portfolio":102.24986506318577,"taiex":98.72675027305777,"drawdown_pct":-0.6631190156359157,"portfolio_return_pct":0.7463162594884254,"taiex_return_pct":0.30102276203871625,"returns_pct":{"2330":-0.8196721311475419,"2603":3.30739299610896}},{"date":"2026-10-19","portfolio":101.84548706576074,"taiex":98.12074224771601,"drawdown_pct":-1.0559767370430073,"portfolio_return_pct":-0.3954802259887013,"taiex_return_pct":-0.613823531784119,"returns_pct":{"2330":0.0,"2603":-1.3182674199623379}},{"date":"2026-10-20","portfolio":101.36456253690628,"taiex":97.01185108439351,"drawdown_pct":-1.5232002649738785,"portfolio_return_pct":-0.472209955207874,"taiex_return_pct":-1.130129203999486,"returns_pct":{"2330":-0.6198347107438051,"2603":-0.9541984732824416}},{"date":"2026-10-21","portfolio":101.31985702881133,"taiex":98.25840276083828,"drawdown_pct":-1.5666321632382796,"portfolio_return_pct":-0.04410368572217993,"taiex_return_pct":1.2849478311266926,"returns_pct":{"2330":0.6237006237006293,"2603":-0.770712909441229}},{"date":"2026-10-22","portfolio":101.1753524585885,"taiex":96.48480558203009,"drawdown_pct":-1.7070199601810998,"portfolio_return_pct":-0.14262216159833135,"taiex_return_pct":-1.8050335940480777,"returns_pct":{"2330":-1.446280991735538,"2603":0.9708737864077666}},{"date":"2026-10-27","portfolio":101.54136053696736,"taiex":96.59964492011963,"drawdown_pct":-1.3514390418222555,"portfolio_return_pct":0.3617561683599413,"taiex_return_pct":0.11902323624615185,"returns_pct":{"2330":0.6289308176100628,"2603":0.5769230769230749}},{"date":"2026-10-28","portfolio":102.03341385553502,"taiex":98.56815463242611,"drawdown_pct":-0.8734037709266729,"portfolio_return_pct":0.48458413001912115,"taiex_return_pct":2.0378022237393267,"returns_pct":{"2330":1.041666666666674,"2603":0.5736137667303964}},{"date":"2026-10-29","portfolio":101.67441110269613,"taiex":97.16985995468458,"drawdown_pct":-1.2221789376203218,"portfolio_return_pct":-0.3518482223354613,"taiex_return_pct":-1.4186069354305775,"returns_pct":{"2330":-0.4123711340206171,"2603":-0.760456273764254}},{"date":"2026-10-30","portfolio":102.3331497910355,"taiex":94.74628888715654,"drawdown_pct":-0.5822069763573245,"portfolio_return_pct":0.6478903405440095,"taiex_return_pct":-2.494159267758833,"returns_pct":{"2330":-1.8633540372670843,"2603":4.022988505747116}},{"date":"2026-11-02","portfolio":102.15423317135749,"taiex":94.13502088483293,"drawdown_pct":-0.7560264620270152,"portfolio_return_pct":-0.1748374012168696,"taiex_return_pct":-0.6451630026919952,"returns_pct":{"2330":-1.6877637130801704,"2603":1.104972375690605}},{"date":"2026-11-03","portfolio":100.80072971137582,"taiex":90.75564284462911,"drawdown_pct":-2.0709701251119372,"portfolio_return_pct":-1.3249607167147426,"taiex_return_pct":-3.589926478412575,"returns_pct":{"2330":-1.5021459227467782,"2603":-2.914389799635697}},{"date":"2026-11-04","portfolio":100.50975751338372,"taiex":90.0040948187341,"drawdown_pct":-2.353652851234256,"portfolio_return_pct":-0.2886608051600892,"taiex_return_pct":-0.8281006032667682,"returns_pct":{"2330":-1.525054466230935,"2603":0.5628517823639712}},{"date":"2026-11-05","portfolio":99.23031914588242,"taiex":87.1243307674705,"drawdown_pct":-3.5966414533293856,"portfolio_return_pct":-1.2729494122308826,"taiex_return_pct":-3.199592259733719,"returns_pct":{"2330":-0.8849557522123908,"2603":-3.3582089552238847}},{"date":"2026-11-06","portfolio":96.39816036282758,"taiex":83.19908866183674,"drawdown_pct":-6.34811520625107,"portfolio_return_pct":-2.8541264478764483,"taiex_return_pct":-4.505334010668028,"returns_pct":{"2330":-4.6875,"2603":-4.826254826254828}},{"date":"2026-11-09","portfolio":97.63538098155196,"taiex":87.30660678256223,"drawdown_pct":-5.146141616577604,"portfolio_return_pct":1.2834483708689814,"taiex_return_pct":4.936974895747381,"returns_pct":{"2330":4.683840749414525,"2603":-0.40567951318458695}},{"date":"2026-11-10","portfolio":99.48375237344428,"taiex":89.50745659366409,"drawdown_pct":-3.3504282544343233,"portfolio_return_pct":1.893136866277556,"taiex_return_pct":2.520828482755144,"returns_pct":{"2330":2.237136465324374,"2603":4.073319755600813}},{"date":"2026-11-11","portfolio":101.15411936765169,"taiex":92.74565349870201,"drawdown_pct":-1.727648144150029,"portfolio_return_pct":1.6790349724014764,"taiex_return_pct":3.6177956879484663,"returns_pct":{"2330":4.814004376367609,"2603":0.7827788649706457}},{"date":"2026-11-12","portfolio":99.75013619355151,"taiex":90.30368298977933,"drawdown_pct":-3.0916334108636256,"portfolio_return_pct":-1.3879644080507525,"taiex_return_pct":-2.632975688674033,"returns_pct":{"2330":-2.2964509394572064,"2603":-2.3300970873786353}},{"date":"2026-11-13","portfolio":100.59193845928239,"taiex":91.52594656533984,"drawdown_pct":-2.2738131483957758,"portfolio_return_pct":0.8439108936126849,"taiex_return_pct":1.3535035727156863,"returns_pct":{"2330":0.42735042735042583,"2603":2.385685884691857}},{"date":"2026-11-16","portfolio":98.79973546566265,"taiex":86.00393471425544,"drawdown_pct":-4.014958286993364,"portfolio_return_pct":-1.7816566825036149,"taiex_return_pct":-6.033274779783094,"returns_pct":{"2330":-5.7446808510638325,"2603":-0.1941747572815511}},{"date":"2026-11-17","portfolio":98.13990481980696,"taiex":84.01736085789177,"drawdown_pct":-4.655991097126644,"portfolio_return_pct":-0.667846571395948,"taiex_return_pct":-2.3098639183939285,"returns_pct":{"2330":-2.031602708803615,"2603":-0.1945525291828787}},{"date":"2026-11-18","portfolio":98.32252697810074,"taiex":84.23278939722762,"drawdown_pct":-4.478571639484075,"portfolio_return_pct":0.18608348829062038,"taiex_return_pct":0.25640955290207046,"returns_pct":{"2330":0.23041474654377225,"2603":0.3898635477582957}},{"date":"2026-11-19","portfolio":96.10261696156137,"taiex":80.5277119058217,"drawdown_pct":-6.635238907188523,"portfolio_return_pct":-2.2577837294944736,"taiex_return_pct":-4.398616640763731,"returns_pct":{"2330":-3.4482758620689613,"2603":-4.077669902912618}},{"date":"2026-11-20","portfolio":93.09558886577162,"taiex":75.5116637370062,"drawdown_pct":-9.556600142076377,"portfolio_return_pct":-3.128976286871024,"taiex_return_pct":-6.228971431203512,"returns_pct":{"2330":-4.761904761904767,"2603":-5.668016194331981}},{"date":"2026-11-23","portfolio":93.69431736326241,"taiex":77.14330440555555,"drawdown_pct":-8.974928748569532,"portfolio_return_pct":0.643133047210298,"taiex_return_pct":2.1607796568117843,"returns_pct":{"2330":1.4999999999999902,"2603":0.6437768240343367}},{"date":"2026-11-24","portfolio":99.16056549411667,"taiex":84.08073205467694,"drawdown_pct":-3.664407901719291,"portfolio_return_pct":5.834129843393873,"taiex_return_pct":8.99290962784034,"returns_pct":{"2330":9.852216748768484,"2603":9.594882729211097}},{"date":"2026-11-25","portfolio":97.57248423504294,"taiex":80.04266239497859,"drawdown_pct":-5.207246505258,"portfolio_return_pct":-1.6015250126502776,"taiex_return_pct":-4.802610016611686,"returns_pct":{"2330":-3.58744394618834,"2603":-1.7509727626459193}},{"date":"2026-11-26","portfolio":97.67830196489489,"taiex":82.04686031764392,"drawdown_pct":-5.104443403954706,"portfolio_return_pct":0.10845037992171179,"taiex_return_pct":2.503912117234952,"returns_pct":{"2330":-0.23255813953488857,"2603":0.5940594059405946}},{"date":"2026-11-27","portfolio":97.57960713305437,"taiex":82.37434103595142,"drawdown_pct":-5.200326530629296,"portfolio_return_pct":-0.1010406915918716,"taiex_return_pct":0.39913863496989777,"returns_pct":{"2330":1.631701631701632,"2603":-1.9685039370078705}},{"date":"2026-11-30","portfolio":99.56905761782191,"taiex":86.17047271056883,"drawdown_pct":-3.2675532608795965,"portfolio_return_pct":2.038797391400464,"taiex_return_pct":4.608390946594199,"returns_pct":{"2330":4.587155963302747,"2603":2.208835341365467}},{"date":"2026-12-01","portfolio":99.51037251510022,"taiex":87.05165506957,"drawdown_pct":-3.324566490784775,"portfolio_return_pct":-0.05893909626718984,"taiex_return_pct":1.0226036033954555,"returns_pct":{"2330":0.0,"2603":-0.19646365422396617}},{"date":"2026-12-02","portfolio":100.13824048921641,"taiex":86.44805699384142,"drawdown_pct":-2.7145857716891264,"portfolio_return_pct":0.6309573145462054,"taiex_return_pct":-0.6933792071456835,"returns_pct":{"2330":1.3157894736842035,"2603":0.7874015748031482}},{"date":"2026-12-03","portfolio":101.78748357844248,"taiex":88.1058508547148,"drawdown_pct":-1.112327770003807,"portfolio_return_pct":1.6469663149350677,"taiex_return_pct":1.9176762538358538,"returns_pct":{"2330":0.21645021645022577,"2603":5.2734375}},{"date":"2026-12-04","portfolio":100.72207933870867,"taiex":85.843369201766,"drawdown_pct":-2.14737983679405,"portfolio_return_pct":-1.0466947430847462,"taiex_return_pct":-2.5679130625270385,"returns_pct":{"2330":-2.3758099352051865,"2603":-1.1131725417439675}},{"date":"2026-12-07","portfolio":98.38066601153861,"taiex":81.49041342999955,"drawdown_pct":-4.422088921960732,"portfolio_return_pct":-2.324627671055471,"taiex_return_pct":-5.070811889425353,"returns_pct":{"2330":-5.309734513274334,"2603":-2.4390243902439046}},{"date":"2026-12-08","portfolio":98.18599111348199,"taiex":81.68012885476678,"drawdown_pct":-4.611217750316088,"portfolio_return_pct":-0.19787922358015628,"taiex_return_pct":0.23280704659842666,"returns_pct":{"2330":-0.4672897196261627,"2603":-0.19230769230769162}},{"date":"2026-12-09","portfolio":98.44498534225971,"taiex":80.96024547118076,"drawdown_pct":-4.359601976898375,"portfolio_return_pct":0.2637792070341105,"taiex_return_pct":-0.8813445738632741,"returns_pct":{"2330":-0.46948356807511304,"2603":1.348747591522148}},{"date":"2026-12-10","portfolio":97.91264509043584,"taiex":81.47750448250626,"drawdown_pct":-4.876776451465514,"portfolio_return_pct":-0.5407489776884998,"taiex_return_pct":0.6389049444145201,"returns_pct":{"2330":-0.4716981132075526,"2603":-1.3307984790874472}},{"date":"2026-12-11","portfolio":95.61497169963324,"taiex":77.14854342645376,"drawdown_pct":-7.108991702038747,"portfolio_return_pct":-2.346656439196778,"taiex_return_pct":-5.313075165405879,"returns_pct":{"2330":-4.739336492891,"2603":-3.0828516377649273}},{"date":"2026-12-14","portfolio":96.18580735157136,"taiex":77.59654258150447,"drawdown_pct":-6.5544185181703245,"portfolio_return_pct":0.5970149253731316,"taiex_return_pct":0.5806968416426361,"returns_pct":{"2330":1.990049751243772,"2603":0.0}},{"date":"2026-12-15","portfolio":94.96570323465475,"taiex":75.65577872387507,"drawdown_pct":-7.739763235992491,"portfolio_return_pct":-1.2684866411288374,"taiex_return_pct":-2.5010957873424444,"returns_pct":{"2330":-2.4390243902439046,"2603":-1.7892644135188873}},{"date":"2026-12-16","portfolio":94.8468999864786,"taiex":77.25778749022396,"drawdown_pct":-7.855181912753951,"portfolio_return_pct":-0.12510121457489756,"taiex_return_pct":2.117496896298987,"returns_pct":{"2330":1.0000000000000009,"2603":-1.4170040485829927}},{"date":"2026-12-17","portfolio":96.82619533872861,"taiex":80.19312707517616,"drawdown_pct":-5.932274467175769,"portfolio_return_pct":2.08683188647407,"taiex_return_pct":3.7994093285723896,"returns_pct":{"2330":3.4653465346534684,"2603":3.490759753593431}},{"date":"2026-12-18","portfolio":97.25500809149611,"taiex":80.54969483751069,"drawdown_pct":-5.515678109225375,"portfolio_return_pct":0.4428685349737993,"taiex_return_pct":0.4446363115385932,"returns_pct":{"2330":1.674641148325362,"2603":-0.1984126984126977}},{"date":"2026-12-21","portfolio":99.4342208818555,"taiex":82.81988832922173,"drawdown_pct":-3.3985486493306127,"portfolio_return_pct":2.2407203835808676,"taiex_return_pct":2.8183762785080724,"returns_pct":{"2330":3.294117647058825,"2603":4.174950298210733}}]}</script>
+<script>(() => {
+  "use strict";
+  const byId = id => document.getElementById(id);
+  const data = JSON.parse(byId("review-data").textContent);
+  const {holdings, series, metrics: stats} = data;
+  let en = new URLSearchParams(location.search || location.hash.slice(1)).get("lang") === "en";
+  const t = (zh, english) => en ? english : zh;
+  const set = (id, val) => { byId(id).textContent = val; };
+  const element = (tag, val, cls) => {
+    const node = document.createElement(tag);
+    if (val != null) node.textContent = val;
+    if (cls) node.className = cls;
+    return node;
+  };
+  const num = (x, dec = 2, sign = false) => Number.isFinite(x)
+    ? x.toLocaleString("en-US", {minimumFractionDigits:dec, maximumFractionDigits:dec, signDisplay:sign ? "exceptZero" : "auto"})
+    : "—";
+  const pct = (x, d = 2, signed = false) => Number.isFinite(x) ? num(x, d, signed) + "%" : "—";
+  const money = (x, dec = 0) => (x < 0 ? "−" : "") + "NT$" + num(Math.abs(x), dec);
+  const share = w => pct(w * 100, Math.abs(w * 100 - Math.round(w * 100)) < 1e-8 ? 0 : 2);
+  const pp = x => Number.isFinite(x) ? num(x) + " pp" : "—";
+  const at = series.length - 1;
+  let high = 100;
+  const indexDrawdown = series.map(r => { high = Math.max(high, r.taiex); return (r.taiex / high - 1) * 100; });
+  let isDrawdown = false, cursor = at;
+  const plot = byId("plot"), svg = byId("svg");
+  let geometry;
+  const points = i => isDrawdown ? [series[i].drawdown_pct, indexDrawdown[i]] : [series[i].portfolio, series[i].taiex];
+  function shape(tag, attrs, parent = svg, content = null) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+    if (content !== null) node.textContent = content;
+    parent.append(node);
+    return node;
+  }
+  function select(i) {
+    if (!geometry) return;
+    const {x,y,top,bottom} = geometry;
+    cursor = Math.min(at, Math.max(0, i));
+    const values = points(cursor);
+    const label = values.map(v => isDrawdown ? pct(v) : num(v));
+    set("point-date", series[cursor].date);
+    set("pv", label[0]);
+    set("iv", label[1]);
+    plot.setAttribute("aria-valuenow", cursor);
+    plot.setAttribute("aria-valuetext", series[cursor].date + t(" 組合 ", " Portfolio ") + label[0] + " TAIEX " + label[1]);
+    const focus = byId("plot-focus");
+    focus.replaceChildren();
+    shape("line", {x1:x(cursor),x2:x(cursor),y1:top,y2:bottom,stroke:"#aec0be","stroke-dasharray":"2 4"}, focus);
+    [1,0].forEach(k => shape("circle", {cx:x(cursor),cy:y(values[k]),r:4.3,stroke:"#132a2f","stroke-width":1.6,
+      fill:k ? "var(--teal)" : "var(--amber)"}, focus));
+  }
+  function draw() {
+    const w = plot.clientWidth, h = plot.clientHeight;
+    if (!w || !h) return;
+    const left = isDrawdown ? 42 : 34, right = w - 8, top = 14, bottom = h - 32;
+    const all = series.map((_, i) => points(i));
+    const max = Math.max(...all.flat()), min = Math.min(...all.flat());
+    const unit = Math.max((max - min) / 4, .01);
+    const power = 10 ** Math.floor(Math.log10(unit));
+    const step = [1,2,2.5,5,10].map(v => v * power).find(v => v >= unit) || power * 10;
+    const lo = Math.floor(min / step) * step;
+    const hi = Math.max(Math.ceil(max / step) * step, lo + step);
+    const x = i => left + i * (right - left) / at;
+    const y = v => top + (hi - v) * (bottom - top) / (hi - lo);
+    geometry = {left,right,top,bottom,x,y};
+    svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    svg.replaceChildren();
+    const font = {"font-size":11,fill:"#b2c9c8"};
+    const digits = step < 1 ? 2 : step % 1 ? 1 : 0;
+    for (let k = 0; k <= Math.round((hi - lo) / step); k++) {
+      const level = lo + k * step;
+      const base = level === (isDrawdown ? 0 : 100);
+      shape("line", {x1:left,x2:right,y1:y(level),y2:y(level),stroke:base?"#628084":"var(--grid)",
+        "stroke-dasharray":base ? "5 3" : "none"});
+      shape("text",{...font,x:left-7,y:y(level)+4,"text-anchor":"end"},svg,num(level,digits)+(isDrawdown?"%":""));
+    }
+    const count = Math.min(6, Math.max(2, Math.floor((right-left)/87)));
+    for (let i = 0; i <= count; i++) {
+      const j = Math.round(at*i/count);
+      const day = series[j].date;
+      const label = data.sessions > 200 ? day.slice(0,7) : day.slice(5).replace("-","/");
+      shape("text",{...font,x:x(j),y:h-8,"text-anchor":i===0?"start":i===count?"end":"middle"},svg,label);
+    }
+    [1,0].forEach(k => {
+      const line = all.map((v,i) => (i ? "L" : "M") + x(i).toFixed(2) + "," + y(v[k]).toFixed(2)).join(" ");
+      const color = k ? "var(--teal)" : "var(--amber)";
+      if (!k) {
+        const base = isDrawdown ? y(0) : bottom;
+        shape("path",{d:line+` L${right},${base} L${left},${base} Z`,fill:color,opacity:.058});
+      }
+      shape("path",{d:line,stroke:color,fill:"none","stroke-width":k?1.8:2.5,
+        "stroke-linecap":"round","stroke-linejoin":"round","stroke-dasharray":k?"5 3":"none"});
+    });
+    shape("g",{id:"plot-focus"});
+    select(cursor);
+  }
+  function mode(down) {
+    isDrawdown = down;
+    byId("growth").setAttribute("aria-pressed", !down);
+    byId("drawdown").setAttribute("aria-pressed", down);
+    plot.setAttribute("aria-label", down ? t("比較回撤","Compare drawdowns") : t("比較淨值","Compare growth"));
+    set("chart-note", down ? t("相對各自的前期高點。左右鍵可逐日查看。","From each peak. Use arrow keys to inspect days.")
+      : t("期初設為 100。左右鍵可逐日查看。","Starts at 100. Use arrow keys to inspect days."));
+    draw();
+  }
+  byId("growth").onclick = () => mode(false);
+  byId("drawdown").onclick = () => mode(true);
+  byId("trough").onclick = () => {
+    cursor = series.findIndex(day => day.date === stats.trough_date);
+    mode(true);
+    plot.focus({preventScroll:true});
+  };
+  plot.setAttribute("aria-valuemax", at);
+  plot.onkeydown = e => {
+    const options = {Home:0, End:at, ArrowLeft:cursor-1, ArrowRight:cursor+1, ArrowDown:cursor-1, ArrowUp:cursor+1};
+    if (Object.hasOwn(options,e.key)) {e.preventDefault();select(options[e.key]);}
+  };
+  plot.onpointermove = plot.onpointerdown = e => {
+    if (!geometry) return;
+    const {left,right} = geometry;
+    select(Math.round((e.clientX - plot.getBoundingClientRect().left - left) / (right - left) * at));
+  };
+  new ResizeObserver(draw).observe(plot);
+  window.addEventListener("beforeprint", draw);
+  window.addEventListener("afterprint", draw);
+
+  function table(id, headers, rows, label) {
+    const tbl = element("table");
+    tbl.setAttribute("aria-label", label);
+    const head = tbl.createTHead().insertRow();
+    for (const h of headers) {
+      const col = element("th", h);
+      col.scope = "col";
+      head.append(col);
+    }
+    const body = tbl.createTBody();
+    for (const values of rows) {
+      const row = body.insertRow();
+      values.forEach((value, i) => {
+        const cell = row.insertCell();
+        cell.dataset.label = headers[i];
+        cell.textContent = value;
+      });
+    }
+    byId(id).replaceChildren(tbl);
+  }
+  function metrics() {
+    const group = byId("stats");
+    group.replaceChildren();
+    for (const [label, value, detail] of [
+      [t("期間價格報酬","Price return"),pct(stats.return_pct,2,true),"TAIEX  "+pct(stats.index_return_pct,2,true)],
+      [t("年化波動率","Annual volatility"),pct(stats.annual_volatility_pct),t("每日波動 ","Daily volatility ")+pct(stats.daily_volatility_pct)],
+      [t("最大回撤","Max drawdown"),pct(stats.drawdown_pct),stats.trough_date],
+      [t("市場敏感度 β","Market beta"),num(stats.beta,3),t("下跌日 β ","Down beta ")+num(stats.down_beta,3)+
+        t(" · "+stats.down_count+" 日"," · "+stats.down_count+" days")],
+    ]) {
+      const cell = element("div",null,"metric");
+      cell.append(element("span",label),element("strong",value),element("small",detail));
+      group.append(cell);
+    }
+    const list = byId("risk-list");
+    list.replaceChildren();
+    const denom = holdings.reduce((total,row) => total+Math.abs(row.risk_contribution_pp || 0),0);
+    const ranked = [...holdings].sort((a,b) => Math.abs(b.risk_contribution_pp) - Math.abs(a.risk_contribution_pp));
+    for (const row of ranked) {
+      const item = element("div"), desc = element("div",null,"risk-label"), bar = element("div",null,"bar");
+      desc.append(element("b",row.code),element("span",t("權重 ","Weight ")+share(row.weight)),
+        element("strong",pp(row.risk_contribution_pp)));
+      const fill = element("i");
+      fill.dataset.sign = row.risk_contribution_pp < 0 ? "negative" : "positive";
+      fill.style.width = (denom ? Math.abs(row.risk_contribution_pp)/denom * 100 : 0) + "%";
+      bar.append(fill);
+      item.append(desc,bar);
+      list.append(item);
+    }
+    if (data.cash_weight > 0) {
+      const row = element("div",null,"risk-label");
+      row.append(element("b",t("現金","Cash")),element("span",t("權重 ","Weight ")+share(data.cash_weight)),
+        element("strong","0.00 pp"));
+      list.append(row);
+    }
+    set("total", pct(stats.annual_volatility_pct));
+  }
+  const sectors = {"半導體業":"Semiconductors","航運業":"Shipping","其他電子業":"Other electronics",
+      "電腦及週邊設備業":"Computers","電子零組件業":"Components","水泥工業":"Cement","金融保險業":"Finance",
+      "通信網路業":"Communications","電子通路業":"Distribution"};
+  function tables() {
+    const stock = t("代號","Symbol"), weight = t("權重","Weight"), close = t("期末收盤","Close");
+    const beta = t("整體 β","Beta"), down = t("下跌日 β","Down β");
+    const date = t("資料截止日","Latest data");
+    const industry = name => name ? (en ? sectors[name] || name : name) : "—";
+    table("holdings",[stock,t("產業","Industry"),weight,close,t("價格報酬","Return"),beta,down,date], holdings.map(h => [
+      h.code, industry(h.sector), share(h.weight), num(h.close_twd), pct(h.return_pct,2,true), num(h.beta,3), num(h.down_beta,3),
+      data.last_observations[h.code],
+    ]), t("持倉明細","Portfolio holdings"));
+    byId("holdings").classList.add("table");
+    set("last",t("期末價採用共同收盤日 ","All positions priced on ")+data.end);
+    const dates = Array.from(new Set(holdings.map(h => h.classification_date).filter(Boolean))).sort();
+    const sectorNote = data.sectors.map(g => industry(g.sector)+" "+share(g.weight));
+    if (data.unclassified_weight > 0) sectorNote.push(t("未分類 ","Unclassified ")+share(data.unclassified_weight));
+    if (dates.length) sectorNote.push(t("分類快照僅供參考 ","Classification snapshot for reference ")+dates.join(", "));
+    set("classification", sectorNote.join("   ·   "));
+    table("alternatives",[t("合約","Contract"),t("口數","Count"),t("剩餘曝險","Exposure left")],
+      data.short_scenarios.map(h => [h.contract,num(h.short_contracts,0),money(h.remaining_exposure_twd)]),
+      t("三種獨立試算","Separate short scenarios"));
+    table("ledger",[t("交易日","Date"), t("組合淨值","Portfolio"), "TAIEX", t("組合日報酬","Portfolio day"),
+      t("指數日報酬","TAIEX day"), t("組合回撤","Drawdown")],
+      series.map(day => [day.date,num(day.portfolio),num(day.taiex),pct(day.portfolio_return_pct,2,true),
+        pct(day.taiex_return_pct,2,true),pct(day.drawdown_pct)]), t("每日明細","Daily values"));
+  }
+  function shock() {
+    const change = Number(byId("shock").value);
+    const effect = change * stats.beta;
+    set("move", pct(change,1,true));
+    set("delta", money(data.capital_twd * effect / 100));
+    set("pct", pct(effect,2,true));
+    byId("shock").setAttribute("aria-valuetext", pct(change,1,true));
+  }
+  byId("shock").oninput = shock;
+  function context() {
+    const sample = data.source === "demo_csv";
+    set("source", sample ? t("內附範例","Demo sample") : t("本機行情","Local prices"));
+    set("period", data.start+"  –  "+data.end);
+    set("window", t(data.sessions+" 個交易日",data.sessions+" sessions"));
+    set("capital", money(data.capital_twd, data.capital_twd % 1 ? 2 : 0));
+    set("mix", t("持倉 ","Invested ")+share(1-data.cash_weight)+"   ·   "+t("現金 ","Cash ")+share(data.cash_weight));
+    set("index", data.end+"   ·   TAIEX  "+num(data.index_points));
+    set("shock-note", t("市場曝險 ","Beta exposure ")+money(stats.beta_exposure_twd)+t(
+      "。這是線性估算，未包含個股事件。",". Linear sensitivity excludes company-specific moves."));
+    set("method", t(
+      "每個交易日收盤後假設回復相同權重，現金報酬為零。以原始收盤計算價格報酬，不含股息、費稅或交易衝擊。除權息與分割會影響結果。年化波動率採樣本標準差乘以 √252，回撤包含期初淨值。",
+      "The portfolio resets to fixed weights each day. Cash earns zero. Raw closing prices exclude dividends, fees, taxes and impact. Corporate actions can distort returns. Annual volatility uses the sample standard deviation times √252. Drawdown includes the starting value."));
+    set("fit",t("以相同交易日的組合與指數報酬做含截距線性迴歸，上下跌日分開估計，各需至少 5 筆且指數報酬有變異。波動貢獻按各檔權重及與組合的共變異數計算，可為負值。缺資料以破折號顯示。",
+      "Beta comes from a regression on matched TAIEX returns with an intercept. Up and down fits each require five or more days and variation in index returns. Risk contributions use weights and covariance with the portfolio. They can be negative. A dash marks an unavailable value.")+
+      "   R² "+num(stats.r_squared,3)+"   ·   "+t("上漲日 β ","Up beta ")+num(stats.up_beta,3)+"   ·   "+t("年化追蹤誤差 ","Annual tracking error ")+pct(stats.tracking_error_pct));
+    const style = data.style_scenario;
+    set("style",style.status === "SCENARIO" ? t(
+      "五因子情境使用固定共變異數與單指數殘差估計，模型假設下的年化波動率為 ",
+      "The five-factor scenario assumes fixed factor covariance and single-index residual risk. Its modeled annual volatility is ")+pct(style.annual_volatility_pct)+"."
+      : t("五因子試算缺少輸入資料。","Five-factor scenario unavailable. ")+
+        Object.entries(style.missing).map(([k,fields]) => k+" "+fields.join(", ")).join(" · "));
+  }
+
+  function download(ext, content, type) {
+    const link = element("a");
+    link.href = URL.createObjectURL(new Blob([content], {type:type+";charset=utf-8"}));
+    link.download = "QuantOS-risk-"+data.end+"."+ext;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+  byId("csv").onclick = () => {
+    const columns = ["date","portfolio_base_100","taiex_base_100","portfolio_return_pct","taiex_return_pct",
+      "portfolio_drawdown_pct","taiex_drawdown_pct",...holdings.map(h => "return_"+h.code+"_pct")];
+    const lines = series.map((s,i) => [s.date,s.portfolio,s.taiex,s.portfolio_return_pct,s.taiex_return_pct,
+      s.drawdown_pct,indexDrawdown[i],...holdings.map(h => s.returns_pct[h.code])]);
+    download("csv","\ufeff"+[columns,...lines,[]].map(values => values.join(",")).join("\r\n"),"text/csv");
+  };
+  byId("json").onclick = () => download("json",JSON.stringify(data,null,2),"application/json");
+  function render() {
+    document.documentElement.lang = en ? "en" : "zh-Hant";
+    document.title = t("持倉風險分析","Portfolio risk")+" · "+data.end+" · QuantOS";
+    document.querySelectorAll("[data-t]").forEach(node => {
+      const [zh, english] = node.dataset.t.split("|");
+      node.textContent = t(zh,english);
+    });
+    set("locale",en ? "中文" : "EN");
+    byId("locale").setAttribute("aria-label",en?"切換為繁體中文":"Switch to English");
+    byId("modes").setAttribute("aria-label",t("圖表類別","Chart mode"));
+    context();
+    metrics();
+    tables();
+    shock();
+    mode(isDrawdown);
+  }
+  byId("locale").onclick = () => {en = !en;render();};
+  render();
+})();
+</script>
+</body></html>

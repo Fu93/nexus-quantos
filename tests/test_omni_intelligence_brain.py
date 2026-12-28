@@ -75,7 +75,6 @@ class TestOmniIntelligenceCIOBrain:
         assert reg["risk_multiplier"] == 0.0  # 硬性熔斷歸零
         assert reg["weights"]["dim4_credit_margin_squeeze"] == 0.45
 
-    @pytest.mark.live_data
     def test_perfect_storm_triple_resonance(self):
         # 完美風暴情境：月營收新高 + 地緣分點吃貨 + 融券軋空 + 00878換股買盤 + OFI大單
         raw_data = {
@@ -86,7 +85,7 @@ class TestOmniIntelligenceCIOBrain:
             "is_geo_accumulating": True,
             "is_syndicate_pumping": True,
             "tdcc_whale_change_pct": 0.85,
-            "mmr_status": "LIQUIDATION_CASCADE",
+            "mmr_status": "MMR_HEALTHY",
             "true_squeeze_index": 85.0,
             "cb_near_130_target": True,
             "etf_passive_flow_days": 4.5,
@@ -98,16 +97,26 @@ class TestOmniIntelligenceCIOBrain:
         report = OmniIntelligenceCIOBrain.evaluate_omni_intelligence(
             symbol="2330",
             current_price=1050.0,
-            raw_dim_data=raw_data
+            raw_dim_data=raw_data, market_regime_override="BULL_EXPANSION"
         )
 
         assert report.perfect_storm_score >= 85.0
         assert report.strategic_action == "ALPHA_CONVICTION_BUY"
         assert report.carrier_recommendation == "SSF"  # 享有 0.002% 稅率
         assert not report.is_hard_veto_triggered
+        assert report.dimension_scores["dim4_credit_margin_squeeze"] == 90.0
         # 驗證共振乘數已啟動
         assert len(report.resonance_boosters) >= 2
         assert report.target_position_pct > 0.10
+        for band in ("LIQUIDATION_CASCADE", "MARGIN_CALL_WARNING", "INVALID"):
+            blocked = OmniIntelligenceCIOBrain.evaluate_omni_intelligence(
+                "2330", 1050., {**raw_data, "mmr_status": band}, "BULL_EXPANSION",
+            )
+            assert blocked.strategic_action == "AVOID_HOLD"
+            assert blocked.is_hard_veto_triggered and blocked.target_position_pct == 0
+            assert blocked.tactical_operations["direct_attack"]["target_position_pct"] == 0
+            assert "GEO_SQUEEZE_RESONANCE_BOOST" not in blocked.resonance_boosters
+            assert "pairs_arbitrage" not in blocked.tactical_operations
 
     def test_hard_veto_vpin_toxic_flow(self):
         # 就算其他指標良好，但若 VPIN 毒性高達 0.45 -> 一票否決禁止做多！
@@ -126,7 +135,7 @@ class TestOmniIntelligenceCIOBrain:
         assert report.is_hard_veto_triggered is True
         assert report.strategic_action == "AVOID_HOLD"
         assert report.target_position_pct == 0.0
-        assert any("VPIN 毒性" in r for r in report.veto_reasons)
+        assert any("VPIN 風險門檻" in r and "0.45" in r for r in report.veto_reasons)
 
     def test_hard_veto_disposal_tier_2_liquidity_freeze(self):
         # 二次處置 20 分盤撮合 -> 一票否決
@@ -178,9 +187,8 @@ class TestOmniIntelligenceCIOBrain:
         )
         assert "TECHNICAL_TRIFECTA_BOOST" in report.resonance_boosters
         assert report.resonance_boosters["TECHNICAL_TRIFECTA_BOOST"] == 1.20
-        assert any("形態X拍賣X動能三位一體爆發" in v for v in report.key_verdicts)
+        assert any("形態、Spring 與 MACD" in v for v in report.key_verdicts)
 
-    @pytest.mark.live_data
     def test_institutional_alpha_convexity_booster(self):
         # 測試法人全景共振 (AVWAP主力成本突破 + 預期差 BIG_BEAT + 營收新高)
         # 2026-10-19: 共振乘數只放大「高於中性 50 的信念邊際」，不再放大 5 個
@@ -196,21 +204,29 @@ class TestOmniIntelligenceCIOBrain:
             "peer_code": "2330",
             "has_ssf": True,
             "is_geo_accumulating": True,
-            "mmr_status": "LIQUIDATION_CASCADE",
+            "mmr_status": "MMR_HEALTHY",
             "cb_near_130_target": True,
         }
         report = OmniIntelligenceCIOBrain.evaluate_omni_intelligence(
             symbol="3661",
             current_price=2850.0,
-            raw_dim_data=raw_data
+            raw_dim_data=raw_data, market_regime_override="BULL_EXPANSION"
         )
         assert "INSTITUTIONAL_ALPHA_CONVEXITY_BOOST" in report.resonance_boosters
         assert report.resonance_boosters["INSTITUTIONAL_ALPHA_CONVEXITY_BOOST"] == 1.25
         assert any("AVWAP" in v for v in report.key_verdicts)
         assert any("BIG_BEAT" in v for v in report.key_verdicts)
         assert any("CoWoS 先進封裝" in v for v in report.key_verdicts)
-        assert "pairs_arbitrage" in report.tactical_operations
-        assert report.tactical_operations["pairs_arbitrage"]["short_hedge_leg"] == "2330"
+        # The original incomplete inputs score below the entry threshold.
+        assert report.target_position_pct == 0
+        assert "pairs_arbitrage" not in report.tactical_operations
+        observed = dict(raw_data, ofi_normalized=.62, vpin_toxicity=.18, disposition_tier=0,
+                        regulatory_status="NORMAL")
+        eligible = OmniIntelligenceCIOBrain.evaluate_omni_intelligence(
+            "3661", 2850., observed, "BULL_EXPANSION",
+        )
+        assert eligible.target_position_pct > 0
+        assert eligible.tactical_operations["pairs_arbitrage"]["short_hedge_leg"] == "2330"
 
     def test_tactical_operations_macro_hedging_overlay(self):
         # 測試在系統性崩盤體制下，大腦自動輸出宏觀期貨對沖規劃
@@ -234,6 +250,7 @@ class TestOmniIntelligenceCIOBrain:
             "pattern_quality": 85.0,
             "pattern_confirmed": True,
             "ofi_normalized": 0.45,
+            "vpin_toxicity": 0.23,
             "volume_anchor_hold": True
         }
         report = OmniIntelligenceCIOBrain.evaluate_omni_intelligence(
@@ -243,8 +260,8 @@ class TestOmniIntelligenceCIOBrain:
         )
         assert "DARKHORSE_VOLUME_BREAKOUT_BOOST" in report.resonance_boosters
         assert report.resonance_boosters["DARKHORSE_VOLUME_BREAKOUT_BOOST"] == 1.20
-        assert any("黑馬起漲動能爆發" in v for v in report.key_verdicts)
-        assert any("成交量密集換手籌碼牆" in v for v in report.key_verdicts)
+        assert any("動能篩選評級為 S" in v for v in report.key_verdicts)
+        assert any("成交量密集區參考價" in v for v in report.key_verdicts)
 
     def test_event_calendar_and_pe_band_valuation(self):
         # 測試法說會主力提前卡位 (PRE_EVENT_DRIFT) 與 PE 河流圖低估帶
@@ -260,9 +277,9 @@ class TestOmniIntelligenceCIOBrain:
             raw_dim_data=raw_data
         )
         assert report.dimension_scores["dim6_fundamental_auction"] >= 75.0
-        assert any("法說會重大事件日曆窗口" in v for v in report.key_verdicts)
-        assert any("歷史本益比河流圖低估帶" in v for v in report.key_verdicts)
-        assert any("高股息買盤強力護城河" in v for v in report.key_verdicts)
+        assert any("法說會前觀察期" in v for v in report.key_verdicts)
+        assert any("本益比落在歷史第 18 百分位" in v for v in report.key_verdicts)
+        assert any("現金殖利率為 6.8%" in v for v in report.key_verdicts)
 
     def test_taifex_macro_oi_suppression(self):
         # 測試外資期交所大額淨空單超過 35,000 口時的 Dim 5 壓制

@@ -12,7 +12,8 @@ def _rows():
         {"date": "2026-03-31", "type": "IncomeAfterTaxes", "value": 100.0},
         {"date": "2026-03-31", "type": "Revenue", "value": 1000.0},
         {"date": "2026-03-31", "type": "GrossProfit", "value": 400.0},
-        {"date": "2026-06-30", "type": "IncomeAfterTaxes", "value": 120.0},
+        {"date": "2026-06-30", "type": "IncomeAfterTaxes", "value": 140.0},
+        {"date": "2026-06-30", "type": "EquityAttributableToOwnersOfParent", "value": 120.0},
         {"date": "2026-06-30", "type": "Revenue", "value": 1100.0},
         {"date": "2026-06-30", "type": "GrossProfit", "value": 450.0},
     ]
@@ -37,6 +38,12 @@ def _rows():
         {"date": "2026-06-30", "type": "CashFlowsFromOperatingActivities", "value": 260.0},
     ]
     return fin, bal, cf
+
+
+@pytest.fixture(autouse=True)
+def _as_of(monkeypatch):
+    from datetime import date
+    monkeypatch.setattr("core.market_time.market_today", lambda: date(2026, 12, 24))
 
 
 def test_build_series_uses_single_quarter_ocf_and_parent_equity():
@@ -65,6 +72,12 @@ def test_merge_series_never_overwrites_existing_period():
 
 
 def test_bulk_backfill_resumes_and_writes_only_new_periods(tmp_path, monkeypatch):
+    from datetime import date
+    # The simulated source covers through the Q2 deadline. This test resumes
+    # in that quarter. Crossing another deadline requires a fresh download.
+    monkeypatch.setattr("core.market_time.market_today", lambda: date(2026, 8, 14))
+    monkeypatch.delenv("QUANTOS_OFFLINE", raising=False)
+    monkeypatch.delenv("QUANTOS_FROZEN_DEMO", raising=False)
     roe_path = tmp_path / "roe.json"
     fs_path = tmp_path / "fs.json"
     state_path = tmp_path / "state.json"
@@ -84,6 +97,7 @@ def test_bulk_backfill_resumes_and_writes_only_new_periods(tmp_path, monkeypatch
     stats = fb.bulk_backfill(["1101", "1102"], start_date="2024-01-01",
                              workers=1, pause=0, resume_path=str(state_path))
     assert stats["with_data"] == 2
+    assert stats["kept_existing"] == 2
     assert calls == ["1101", "1102"]
     roe = json.loads(roe_path.read_text(encoding="utf-8"))
     fs = json.loads(fs_path.read_text(encoding="utf-8"))

@@ -88,7 +88,6 @@ NON_PANEL_SILENT_RETURNS = {
     "loadWhalesScreenerData": "modal screener table; opens with its own loading state",
     "terminalSymbolKnown": "auxiliary identity probe; null means 'cannot confirm, backend decides'",
     "panelJson": "the shared primitive itself; it throws a reason instead of returning",
-    "runAlmgrenChrissSchedule": "user action; renders its own DATA_UNAVAILABLE row via setAcUnavailable",
     "submitTerminalOrder": "user order POST action; surfaces HTTP/OMS rejection explicitly in emsFeedback",
 }
 
@@ -159,7 +158,7 @@ def test_margin_reset_list_covers_the_audit_fields():
     assert "margin: [" in body
     for field in ("marginMmrBadge", "marginCurrentPrice", "marginAvgCost",
                   "marginPrice140", "marginPrice130", "marginPrice120",
-                  "marginVacuumZone", "marginNoteBox"):
+                  "marginPrincipal", "marginNoteBox"):
         assert f'"{field}"' in body, f"{field} missing from PANEL_RESET_FIELDS.margin"
 
 
@@ -176,6 +175,17 @@ def test_primitive_discards_stale_responses_and_resets_before_paint():
     assert "loadSymbolPanel(" in chart
     assert "silentOverlay: true" in chart
     assert "onFailure" in chart
+
+
+def test_account_journal_clears_stale_totals_and_ignores_superseded_responses():
+    # This is account-wide, so a newer refresh supersedes the previous one
+    # even if the selected stock hasn't changed.
+    body = _function_body(_html(), "loadTerminalAuditJournal")
+    assert '++auditRequest' in body
+    assert body.index('metaEl.textContent = ""') < body.index('await panelJson(')
+    assert body.count('request !== auditRequest') == 2  # success and failure
+    assert 'typeof d.chain_valid !== "boolean"' in body
+    assert 'AUDIT_UNAVAILABLE' in body
 
 
 def test_every_registered_panel_maps_to_a_real_view():

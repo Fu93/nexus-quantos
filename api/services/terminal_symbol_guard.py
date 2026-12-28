@@ -29,7 +29,7 @@ Zero-emoji compliant.
 import json
 from typing import Any, Dict, Optional
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 from starlette.requests import HTTPConnection
 
 from core.securities_master import SecuritiesMaster, Security, normalize_token
@@ -217,6 +217,9 @@ def require_tradable_symbol(code: Any, *, context: str = "") -> Security:
     sec = require_terminal_symbol(code, context=context)
     if sec.kind in TRADABLE_EXCLUDED_KINDS:
         raise SymbolNotIdentified(code, context, reason=SYMBOL_NOT_TRADABLE)
+    from core.trading_constants import is_foreign_currency_etf
+    if is_foreign_currency_etf(sec.code):
+        raise HTTPException(status_code=409, detail="UNSUPPORTED_QUOTE_CURRENCY")
     return sec
 
 

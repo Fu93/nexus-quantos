@@ -24,8 +24,13 @@ const NumOrStr = z.union([z.number(), z.string()]).nullish();
 // ── /api/overview ──
 export const OverviewSchema = z.object({
   regime: z.object({ regime: z.string().nullish() }).nullish(),
+  regime_symbol: S,
+  regime_date: S,
+  regime_sessions: N,
   exposure: N,
   twse_close: N,
+  twse_source: S,
+  twse_date: S,
   twse_change: N,
   twse_status: S,
   twse_reason: S,
@@ -45,6 +50,13 @@ export const ScheduleSchema = z.object({
 
 // ── /api/terminal/chart/{code}?format=meta ──
 export const ChartMetaSchema = z.object({
+  generation: z.string().regex(/^[a-f0-9]{32}$/).nullish(),
+  data_date: S,
+  bars: N,
+  comparison: z.object({
+    start: z.string(), end: z.string(), observations: z.number(),
+    stock_pct: z.number(), taiex_pct: z.number(), excess_pp: z.number(),
+  }).nullish(),
   status: z.string(),
   available: z.boolean(),
   code: z.string(),
@@ -63,6 +75,11 @@ export const ChartMetaSchema = z.object({
 });
 export const SignalSchema = z.object({
   stock_id: z.string(),
+  stock_name: S,
+  as_of_date: S,
+  score_basis: S,
+  avg_turnover: N,
+  turnover_basis: S,
   confidence: N,
   confidence_effective: N,
   direction: S,      // 權威方向：'LONG' | 'SHORT' | 'NEUTRAL' | null
@@ -83,18 +100,22 @@ export const SignalSchema = z.object({
 
 export const MACDCandidateSchema = z.object({
   symbol: z.string(),
-  code: S,
+  code: z.string().regex(/^[0-9][A-Z0-9]{3,7}$/),
+  as_of_date: z.iso.date(),
+  key_date: z.iso.date(),
+  volume_ratio: z.number().positive(),
   name: S,
-  current_close: z.number(),
-  entry_trigger: z.number(),
-  key_high: N,
-  key_low: z.number(),
-  stop_price: z.number(),
-  atr: N,
-  active_strategies: z.array(z.string()),
-  symbol_status: z.string(),
-  age: z.number().nullish(),
-  max_age: N,
+  current_close: z.number().positive(),
+  entry_trigger: z.number().positive(),
+  key_high: z.number().positive(),
+  key_low: z.number().positive(),
+  stop_price: z.number().positive(),
+  atr: z.number().positive(),
+  key_atr: z.number().positive(),
+  active_strategies: z.array(z.string().trim().min(1)).min(1),
+  symbol_status: z.enum(['SIGNAL_PENDING', 'LONG']),
+  age: z.number().int().nonnegative(),
+  max_age: z.literal(5),
   tp1_1_5r: N,
   tp2_2_5r: N,
   invalidation_condition: S,
@@ -103,7 +124,28 @@ export const MACDCandidateSchema = z.object({
   histogram: N,
   ema50: N,
   confirmation_hint: S,
-});
+}).refine((row) => (
+  row.key_date <= row.as_of_date && (row.age === 0) === (row.key_date === row.as_of_date) && row.age <= row.max_age &&
+  Math.abs(row.key_low - row.key_atr - row.stop_price) <= 0.010001 &&
+  row.key_low <= row.key_high && row.stop_price < row.key_low && row.key_high === row.entry_trigger &&
+  (row.symbol_status === 'LONG'
+    ? row.age > 0 && row.current_close > row.key_high && row.volume_ratio >= 1.2
+    : row.age < row.max_age && row.current_close <= row.key_high && row.current_close >= row.key_low)
+));
+
+export const MACDCoverageSchema = z.object({
+  as_of_date: z.iso.date(),
+  is_stale: z.literal(false),
+  scanned_universe: z.number().int().positive(),
+  completed_symbols: z.number().int().positive(),
+  available_universe: z.number().int().positive().optional(),
+  total_pending: z.number().int().nonnegative(),
+  total_confirmed: z.number().int().nonnegative(),
+}).refine(meta => (
+  meta.scanned_universe >= meta.completed_symbols &&
+  (meta.available_universe === undefined || meta.available_universe >= meta.scanned_universe) &&
+  meta.total_pending + meta.total_confirmed <= meta.completed_symbols
+));
 
 export const SignalsMetaSchema = z.object({
   source: S,
@@ -111,6 +153,8 @@ export const SignalsMetaSchema = z.object({
   is_stale: B,
   timed_out: B,
   scan_failed: B,
+  scan_skipped: B,
+  has_screen: B,
   reason: S,
   error: S,
   live_timeout: B,
@@ -119,6 +163,7 @@ export const SignalsMetaSchema = z.object({
 // ── /api/health ──
 export const PytestInfoSchema = z.object({
   ok: B,
+  reason: S,
   running: B,
   detail: S,
   passed: N,
@@ -154,6 +199,10 @@ const DataHealthComponentSchema = z.object({
   domains: z.array(DataHealthDomainSchema).nullish(),
   universe: S,
   universe_size: N,
+  required_filing_month: S,
+  local_coverage_status: S,
+  missing_roe_codes: z.array(z.string().regex(/^[1-9][0-9]{3}$/)).max(12).nullish(),
+  missing_fscore_codes: z.array(z.string().regex(/^[1-9][0-9]{3}$/)).max(12).nullish(),
   coverage_pct: N,
   roe_covered: N,
   fscore_covered: N,
@@ -165,6 +214,8 @@ const DataHealthComponentSchema = z.object({
 
 const SnapshotModeSchema = z.object({
   is_demo: B,
+  scan_date: S,
+  run_id: S,
   mode: S,
   as_of_date: S,
   live_expected_tw_date: S,
@@ -203,8 +254,51 @@ export const MlProvenanceSchema = z.object({
   warning: S,
 }).passthrough().nullish();
 
+export const ScreenInputsSchema = z.object({
+  as_of: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  eps_period: z.string().regex(/^\d{4}Q[1-4]$/),
+  items: z.array(z.object({
+    code: z.string().regex(/^[1-8][0-9]{3}$/),
+    sessions: z.number().int().nonnegative(),
+    last: z.string().nullable(),
+    required: z.object({ history: z.boolean(), quote: z.boolean(), match: z.boolean(), eps: z.boolean() }),
+    optional: z.object({ index: z.boolean(), revenue: z.boolean(), flow: z.boolean() }),
+    risk: z.object({ benchmark: z.boolean(), regulatory: z.boolean() }),
+    research: z.object({
+      quarter: z.object({
+        roe: z.number().finite(),
+        checks: z.number().int().min(0).max(9),
+      }).nullable(),
+      industry: z.object({
+        above: z.number().int().nonnegative(),
+        total: z.number().int().min(2),
+      }).refine(value => value.above <= value.total).nullable(),
+    }).optional(),
+    ready: z.boolean(),
+    complete: z.boolean(),
+  })).length(1),
+});
+
+export const LocalHistorySchema = z.object({
+  source: z.literal('MARKET_REPORTS').optional(),
+  checked: z.number().int().min(0),
+  rejected: z.number().int().min(0),
+  partial: z.boolean(),
+  items: z.array(z.object({
+    code: z.string().regex(/^\d{4,6}[A-Z]?$/),
+    name: z.string(),
+    market: z.enum(['TWSE', 'TPEx']),
+    sessions: z.number().int().positive(),
+    as_of: z.string(),
+    first: z.string(),
+    closes: z.array(z.number().finite().positive()).min(1).max(24),
+  })).max(4),
+});
+
 export const HealthSchema = z.object({
+  local_history: LocalHistorySchema.nullish().catch(null),
   status: S,
+  offline: B,
   data_health_status: S,
   data_health: DataHealthSchema,
   price_cache_time: S,
@@ -224,13 +318,18 @@ export const HealthSchema = z.object({
 
 // ── /api/performance ──
 export const EquityPointSchema = z.object({
+  open_positions: N,
+  total_equity: N,
+  cash: N,
+  market_value: N,
+  benchmark_close: N,
   date: z.string(),
   benchmark: N,
   strategy: N,
   benchmark_return: N,
   strategy_return: N,
 }).transform((val) => ({
-  date: val.date,
+  ...val,
   benchmark: val.benchmark ?? val.benchmark_return ?? null,
   strategy: val.strategy ?? val.strategy_return ?? null,
   benchmark_return: val.benchmark_return ?? val.benchmark ?? null,
@@ -243,13 +342,40 @@ export const PerfMetricsSchema = z.object({
   note: S,
 }).nullish();
 
+export const HistoricalReviewSchema = z.object({
+  universe_size: z.number().int().positive(),
+  net_pnl: z.number(),
+  costs: z.number().nonnegative(),
+  decisions: z.array(z.object({
+    signal_date: z.string(), stock_id: z.string(), name: z.string(), direction: z.number(),
+    period: z.string(), close: z.number().positive(), regime: z.string(), reason: z.string(),
+    entry_date: z.string().nullable(), breaker_active: z.union([z.literal(0), z.literal(1)]),
+    sample_size: z.number().nullable(), win_rate: z.number().nullable(), trade_sharpe: z.number().nullable(),
+  })),
+  sessions: z.array(z.object({
+    date: z.string(), scanned_symbols: z.number().nullable(), candidates: z.number().nullable(),
+    risk_blocked: z.number().nullable(), borrow_blocked: z.number().nullable(), duplicates: z.number().nullable(),
+    entries: z.number(), exits: z.number(),
+    open_positions: z.number(), cash: z.number(), market_value: z.number(), total_equity: z.number(),
+  })).min(1),
+});
+
 export const PerformanceSchema = z.object({
+  review: HistoricalReviewSchema.optional(),
+  basis: z.enum(['backtest_mtm', 'portfolio_mtm', 'benchmark_only']).optional(),
+  run_id: S,
+  benchmark_valid: B,
   equity_curve: z.array(EquityPointSchema).nullish(),
   metrics: PerfMetricsSchema,
 }).nullish();
 
 // ── /api/execution ──
 export const ExecutionRecordSchema = z.object({
+  signal_date: S,
+  costs: N,
+  quantity: N,
+  pnl_net: N,
+  run_id: S,
   stock_id: z.string(),
   date: z.string(),
   exit_date: S,
@@ -266,6 +392,11 @@ export const ExecutionRecordSchema = z.object({
   status: S,
 }).transform((val) => ({
   stock_id: val.stock_id,
+  signal_date: val.signal_date,
+  costs: val.costs,
+  quantity: val.quantity,
+  pnl_net: val.pnl_net,
+  run_id: val.run_id,
   date: val.date,
   exit_date: val.exit_date ?? null,
   direction: val.direction ?? 1,
@@ -298,24 +429,35 @@ export const PipelineRunSchema = z.object({
 
 // ── /api/walkforward ──
 export const WfWindowSchema = z.object({
-  window_id: N,
-  is_period: S,
-  oos_period: S,
-  is_return: NumOrStr,
-  oos_return: NumOrStr,
-  overfit_ratio: NumOrStr,
-  status: S,
+  window_id: z.number().int().nonnegative(),
+  is_period: z.string(),
+  oos_period: z.string(),
+  is_return: z.number().nullable(),
+  oos_return: z.number(),
+  is_trades: z.number().int().nonnegative(),
+  oos_trades: z.number().int().nonnegative(),
+  best_stop_mult: z.number().positive().nullable(),
+  best_max_hold: z.number().int().positive().nullable(),
+  overfit_ratio: z.number().nullable(),
+  status: z.enum(['OK', 'OVERFIT', 'NO_FIT', 'FLAT', 'NONPOSITIVE_IS']),
 });
 
 export const WalkforwardSchema = z.object({
-  oos_avg_return: NumOrStr,
-  oos_positive_ratio: NumOrStr,
-  avg_overfit_ratio: N,
-  is_overfitted: B,
-  consistency_score: NumOrStr,
-  recommendation: S,
-  windows: z.array(WfWindowSchema).nullish(),
-}).nullish();
+  train_days: z.number().int().positive(),
+  test_days: z.number().int().positive(),
+  step_days: z.number().int().positive(),
+  cash_windows: z.number().int().nonnegative(),
+  comparable_windows: z.number().int().nonnegative(),
+  unused_sessions: z.number().int().nonnegative(),
+  oos_avg_return: z.number().nullable(),
+  oos_positive_ratio: z.number().min(0).max(1).nullable(),
+  avg_overfit_ratio: z.number().nullable(),
+  is_overfitted: z.boolean().nullable(),
+  consistency_score: z.number().min(0).max(100).nullable(),
+  recommendation: z.string(),
+  windows: z.array(WfWindowSchema),
+  reason: S,
+});
 
 // ── /api/factors ──
 export const FeatureImportanceSchema = z.object({
@@ -360,6 +502,7 @@ export const RollingPointSchema = z.object({
 });
 
 export const StratHealthSchema = z.object({
+  daily_equity: z.array(z.object({ date: z.string(), total_equity: z.number().positive() })).nullish(),
   has_closed_data: B,
   closed_trade_count: N,
   score: N,
@@ -404,7 +547,7 @@ export const StratHealthSchema = z.object({
     win_rate_short: val.win_rate_short ?? m.win_rate_short ?? null,
     win_rate_long: val.win_rate_long ?? m.win_rate_long ?? null,
     position_size_factor: factor ?? null,
-    can_open_new: val.can_open_new ?? (factor != null ? factor > 0 : null),
+    can_open_new: val.can_open_new ?? null,
     drawdown_pct: val.drawdown_pct ?? null,
     drawdown_state: val.drawdown_state ?? null,
     avg_pnl_short: val.avg_pnl_short ?? m.avg_pnl_short ?? null,
@@ -412,6 +555,7 @@ export const StratHealthSchema = z.object({
     consecutive_losses: val.consecutive_losses ?? m.consecutive_losses ?? null,
     reasons: val.reasons ?? val.warnings ?? [],
     rolling_history: val.rolling_history ?? [],
+    daily_equity: val.daily_equity ?? [],
   };
 }).nullish();
 
@@ -433,6 +577,8 @@ export const RealtimeMarketSchema = z.object({
   index: N,
   change_pct: N,
   volume_100m: N,
+  quote_date: S,
+  stale: B,
 }).nullish();
 
 // ── /api/task/status ──
@@ -458,50 +604,75 @@ export const TriggerResponseSchema = z.object({
 }).nullish();
 
 // ── GET /api/portfolio/unified ──
-export const UnifiedPortfolioSchema = z.object({
-  status: z.string(),
-  message: S,
+const tradingDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const weightPct = z.number().min(0).max(100.000001);
+const assetRisk = z.object({
+  asset_id: z.string(), code: z.string(), name: z.string(),
+  asset_class: z.enum(['TW_EQUITY','CRYPTO_PERP']), side: z.enum(['LONG','SHORT']),
+  close_price: z.number().positive().nullable(), sleeve_nav_twd: z.number().positive().optional(),
+  score: N, volatility_pct: z.number().positive(), variance_share_pct: z.number(), weight_pct: weightPct,
+}).refine(a => a.asset_class === 'TW_EQUITY'
+  ? a.side === 'LONG' && a.close_price != null && a.asset_id === `TW:${a.code}`
+  : a.sleeve_nav_twd != null && a.asset_id === `CRYPTO:${a.code}:${a.side}`);
+const allocationEvaluation = z.object({
+  fit_from: tradingDay, fit_through: tradingDay, start_date: tradingDay, end_date: tradingDay,
+  method: z.literal('HOLD_FROM_NEXT_CLOSE'), sessions: z.literal(20),
+  cash_pct: weightPct, equal_weight_pct: weightPct, active_pp: z.number(),
+  weights_pct: z.record(z.string(), weightPct),
+  curve: z.array(z.object({
+    date: tradingDay, hrp_pct: z.number(), equal_pct: z.number(), taiex_pct: z.number(),
+  })).length(21),
+});
+const closeEnough = (x: number, y: number) => Math.abs(x - y) < 0.00001;
+const unifiedReady = z.object({
+  status: z.literal('success'), weights_source: z.literal('hierarchical_risk_parity'),
+  currency: z.literal('TWD'), universe: z.enum(['CURRENT_SCAN','FIXED_BASKET']),
+  source: z.enum(['demo_csv','local_csv','local_cache']), start_date: tradingDay, end_date: tradingDay,
+  observations: z.number().int().min(20).max(252), cap_pct: weightPct,
   summary: z.object({
-    sharpe_ratio: N,
-    diversification_ratio: N,
-    tw_equity_allocation_pct: N,
-    crypto_perp_allocation_pct: N,
-    cvar_95_daily_pct: N,
-    expected_annual_return_pct: N,
-  }).passthrough().nullish(),
-  allocations: z.array(
-    z.object({
-      asset_class: z.string(),
-      asset_id: z.string(),
-      name: z.string(),
-      close_price: N,
-      score: N,
-      volatility_pct: N,
-      weight_pct: N,
-    }).passthrough(),
-  ).nullish(),
-  nav_history: z.object({
-    dates: z.array(z.string()).nullish(),
-    values: z.array(z.number()).nullish(),
-  }).nullish(),
-}).passthrough();
+    diversification_ratio: z.number().positive(), tw_equity_allocation_pct: weightPct,
+    crypto_perp_allocation_pct: weightPct, cash_pct: weightPct, portfolio_annual_vol_pct: z.number().positive(),
+    cvar_95_daily_pct: z.number().nonnegative(), tail_count: z.number().int().positive(),
+  }),
+  allocations: z.array(assetRisk).min(2).max(24), evaluation: allocationEvaluation.nullable(),
+}).refine(d => {
+  const { allocations: rows, summary: s, evaluation: e } = d;
+  const sum = (kind: 'TW_EQUITY' | 'CRYPTO_PERP') => rows.reduce(
+    (total, a) => total + (kind === a.asset_class ? a.weight_pct : 0), 0);
+  if (d.start_date >= d.end_date || new Set(rows.map(a => a.code)).size !== rows.length ||
+      !closeEnough(sum('TW_EQUITY'), s.tw_equity_allocation_pct) ||
+      !closeEnough(sum('CRYPTO_PERP'), s.crypto_perp_allocation_pct) ||
+      !closeEnough(sum('TW_EQUITY') + sum('CRYPTO_PERP') + s.cash_pct, 100) ||
+      !closeEnough(rows.reduce((n, a) => n + a.variance_share_pct, 0), 100) ||
+      rows.some(a => a.weight_pct > d.cap_pct + 1e-6)) return false;
+  if (d.universe === 'CURRENT_SCAN') return e === null;
+  if (!e || e.fit_from >= e.fit_through || e.fit_through >= e.start_date || e.end_date !== d.end_date ||
+      Object.keys(e.weights_pct).length !== rows.length ||
+      !rows.every(a => e.weights_pct[a.asset_id] <= d.cap_pct + 1e-6)) return false;
+  const first = e.curve[0], last = e.curve[e.curve.length - 1];
+  return first.date === e.start_date && last.date === e.end_date &&
+    first.hrp_pct === 0 && first.equal_pct === 0 && first.taiex_pct === 0 &&
+    e.curve.every((p, i) => !i || p.date > e.curve[i-1].date) &&
+    closeEnough(last.hrp_pct - last.equal_pct, e.active_pp) &&
+    closeEnough(rows.reduce((n, a) => n + e.weights_pct[a.asset_id], e.cash_pct), 100) &&
+    closeEnough(rows.length * e.equal_weight_pct + e.cash_pct, 100);
+});
+export const UnifiedPortfolioSchema = z.union([unifiedReady, z.object({
+  status: z.enum(['error','DATA_UNAVAILABLE']), reason: S, message: S,
+})]);
 
 // ── GET /api/crypto/signals ──
-export const CryptoSignalsSchema = z.object({
-  status: S,
-  reason: S,
-  error: S,
-  signals: z.array(
-    z.object({
-      symbol: z.string(),
-      side: z.string(),
-      price: z.union([z.number(), z.string()]).nullish(),
-      sl: z.union([z.number(), z.string()]).nullish(),
-      tp: z.union([z.number(), z.string()]).nullish(),
-      funding: N,
-    }).passthrough(),
-  ).nullish(),
-}).passthrough();
+export const CryptoSignalsSchema = z.union([
+  z.object({
+    status: z.literal('success'), basis: z.literal('RECORDED_HISTORY'), timezone: z.literal('Asia/Taipei'),
+    total_recorded: z.number().int().nonnegative(),
+    signals: z.array(z.object({
+      symbol: z.string(), side: z.enum(['LONG','SHORT']), price: z.number().positive(),
+      sl: N, tp: N, funding_pct: N, timestamp: z.string(), degraded: z.boolean(), score: N,
+    })),
+  }),
+  z.object({status: z.enum(['error','DATA_UNAVAILABLE']), reason: S, error: S}),
+]);
 
 // ── GET /api/market/specs (v1.2.0 Global MarketSpec Registry) ──
 export const MarketSpecItemSchema = z.object({
@@ -528,6 +699,7 @@ export const MarketSpecsResponseSchema = z.object({
 
 // ── GET /api/market/friction_quote ──
 export const FrictionQuoteSchema = z.object({
+  impact_assumptions: z.object({ adv_shares: z.number(), daily_vol: z.number() }).nullish(),
   market: z.string(),
   currency: z.string(),
   notional: z.number(),
@@ -588,7 +760,21 @@ export const HrpComparisonSchema = z.object({
   effective_n: N,
 }).passthrough().nullish();
 
+export const PortfolioCoverageSchema = z.object({
+  status: z.literal('DATA_UNAVAILABLE'),
+  reason: z.literal('INSUFFICIENT_SHARED_CLOSES'),
+  per_symbol: z.record(z.string(), z.number().int().nonnegative()),
+  common_closes: z.number().int().nonnegative(),
+  required_closes: z.number().int().positive(),
+});
+export type PortfolioCoverage = z.infer<typeof PortfolioCoverageSchema>;
+
 export const PortfolioOptimizeResponseSchema = z.object({
+  herfindahl_index: N,
+  effective_n: N,
+  sample_start: S,
+  sample_end: S,
+  overlapping_bars: N,
   status: z.string(),
   objective: z.string(),
   solver: S,

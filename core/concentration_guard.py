@@ -46,7 +46,7 @@ def get_stock_sector(code: str) -> str:
     clean = str(code).upper().replace(".TWO", "").replace(".TW", "").strip()
     try:
         from core.sector_engine import SectorEngine
-        prof = SectorEngine().get_stock_profile(clean)
+        prof = SectorEngine().get_stock_profile(clean, include_peers=False)
         if prof and prof.get("sector_name"):
             return prof["sector_name"]
     except Exception:

@@ -33,6 +33,8 @@ import sys
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Optional
 
+from core.market_data_sync import source_error as _source_error
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 INSTITUTIONAL_DB = os.path.join(DATA_DIR, "institutional.db")
@@ -75,24 +77,16 @@ def expected_tw_date(today: Optional[date] = None) -> str:
 
 
 def expected_revenue_month(today: Optional[date] = None) -> str:
-    """依法應已公告的月營收（每月 10 日前公告上月；11 日起要求上月）。"""
-    d = today or _today_taipei()
-    first = d.replace(day=1)
-    prev_month_end = first - timedelta(days=1)
-    if d.day >= 11:
-        return prev_month_end.strftime("%Y-%m")
-    return (prev_month_end.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+    """Use the same conservative availability calendar as the research engine."""
+    from core.pit_engine import PointInTimeCalendar
+    return PointInTimeCalendar.get_available_revenue_month((today or _today_taipei()).isoformat())
 
 
 def expected_eps_period(today: Optional[date] = None) -> str:
-    """依法應已公告的季報（季末後 45 天內公告）。"""
-    d = today or _today_taipei()
-    for year in (d.year, d.year - 1):
-        for month, day in ((12, 31), (9, 30), (6, 30), (3, 31)):
-            end = date(year, month, day)
-            if (d - end).days >= 45:
-                return f"{year}Q{month // 3}"
-    return f"{d.year - 1}Q4"
+    """The previous annual report becomes eligible on March 31."""
+    from core.pit_engine import PointInTimeCalendar
+    year, quarter = PointInTimeCalendar.get_available_quarter((today or _today_taipei()).isoformat())
+    return f"{year}Q{quarter}"
 
 
 def _eps_label(row: Any) -> Optional[str]:
@@ -241,22 +235,6 @@ def _record_sync(db_path: str, task: str, when: Optional[str] = None) -> None:
         pass
 
 
-def _source_error(stats: Dict[str, Any], twse_key: str = "twse_count",
-                  tpex_key: str = "tpex_count") -> Optional[str]:
-    """雙邊官方源必須都有資料；單邊 0 列 = 半套資料，不可視為成功。"""
-    twse = int(stats.get(twse_key, 0) or 0)
-    tpex = int(stats.get(tpex_key, 0) or 0)
-    if twse <= 0 and tpex <= 0:
-        return "BOTH_SOURCES_EMPTY"
-    if twse <= 0:
-        return "TWSE_EMPTY"
-    if tpex <= 0:
-        return "TPEX_EMPTY"
-    if int(stats.get("total_updated", 0) or 0) <= 0:
-        return "NO_ROWS_WRITTEN"
-    return None
-
-
 # ---------------------------------------------------------------------------
 # 各 domain
 # ---------------------------------------------------------------------------
@@ -278,6 +256,8 @@ def _sync_calendar(log_fn: LogFn = None) -> Dict[str, Any]:
         rep = backfill_calendar_from_market_data(min_coverage=50)
         details["backfill_added"] = len(rep.get("added") or [])
         details["backfill_no_coverage"] = len(rep.get("no_coverage") or [])
+        details["missing_sessions"] = rep.get("missing_sessions", [])
+        details["unexpected_sessions"] = rep.get("unexpected_sessions", [])
     except Exception as exc:
         details["backfill_error"] = f"{type(exc).__name__}:{exc}"
 
@@ -296,7 +276,8 @@ def _sync_calendar(log_fn: LogFn = None) -> Dict[str, Any]:
 
     if log_fn:
         log_fn(f"日曆: 官方校正={'OK' if updated else '沿用既有檔'}, "
-               f"市場回填新增 {details.get('backfill_added', 0)} 個休市日")
+               f"本地日線缺少 {len(details.get('missing_sessions', []))} 個交易日，"
+               f"非交易日紀錄 {len(details.get('unexpected_sessions', []))} 天")
     return _report(
         "calendar", "TWSE holidaySchedule + config/trading_calendar.json",
         expected_tw_date(), expected_tw_date(),
@@ -315,6 +296,10 @@ def _sync_daily_quotes(syncer: Any, target: str, expected: str) -> Dict[str, Any
                        error=f"SYNC_EXCEPTION:{type(exc).__name__}:{exc}")
 
     err = _source_error(stats)
+    if not err and stats.get("cache_issues"):
+        err = "QUOTE_CACHE_INCOMPLETE"
+    if not err and stats.get("index_issue"):
+        err = "INDEX_UPDATE_FAILED"
 
     # 官方回傳的成功日期若落後 expected，DB 的 latest 會讓狀態變成 stale；
     # 這裡不另外把它升級成 error，因為來源確實有回應，只是還沒更新。
@@ -329,7 +314,10 @@ def _sync_daily_quotes(syncer: Any, target: str, expected: str) -> Dict[str, Any
         details={"twse_count": stats.get("twse_count"), "tpex_count": stats.get("tpex_count"),
                  "total_updated": stats.get("total_updated"),
                  "trade_date": stats.get("trade_date"),
-                 "cache_files": stats.get("updated_cache_files")},
+                 "cache_files": stats.get("updated_cache_files"),
+                 "cache_issues": stats.get("cache_issues", {}),
+                 "volume_unit": stats.get("volume_unit"),
+                 "index_updated": stats.get("index_updated"), "index_issue": stats.get("index_issue")},
     )
 
 
@@ -415,7 +403,7 @@ def _sync_monthly_revenue(syncer: Any, expected: str) -> Dict[str, Any]:
     return _report(
         "monthly_revenue", "TWSE t187ap05_L + TPEx t187ap05_O", latest, expected,
         _tracked_coverage(syncer, syncer.db_path, "monthly_revenue", "year_month", latest),
-        _last_sync(syncer.db_path, "monthly_revenue") or now,
+        _last_sync(syncer.db_path, "monthly_revenue"),
         error=err,
         details={"twse_count": stats.get("twse_count"), "tpex_count": stats.get("tpex_count"),
                  "total_updated": stats.get("total_updated"), "latest_ym": stats.get("latest_ym")},
@@ -462,7 +450,7 @@ def _sync_eps(syncer: Any, expected: str) -> Dict[str, Any]:
         _record_sync(syncer.db_path, "official_eps", now)
     return _report(
         "eps", "TWSE t187ap06_L_ci + TPEx t187ap14_O", latest, expected,
-        coverage, _last_sync(syncer.db_path, "official_eps") or now,
+        coverage, _last_sync(syncer.db_path, "official_eps"),
         error=err,
         details={"twse_count": stats.get("twse_count"), "tpex_count": stats.get("tpex_count"),
                  "total_updated": stats.get("total_updated"),
@@ -475,40 +463,33 @@ def _sync_breadth(db_path: str, expected: str) -> Dict[str, Any]:
     now = _now_iso()
     try:
         from core.market_breadth_engine import (
-            sync_market_breadth_range, get_market_breadth_unavailable,
+            sync_market_breadth_range, get_market_breadth_unavailable, get_latest_market_breadth,
         )
         stats = sync_market_breadth_range(db_path, end_date=expected)
         unavailable_all = get_market_breadth_unavailable(db_path)
+        reading = get_latest_market_breadth(db_path, target_date=expected)
     except Exception as exc:
-        return _report("market_breadth", "TWSE MI_INDEX + TPEx daily close", None, expected,
+        return _report("market_breadth", "TWSE MI_INDEX + TPEx dailyQuotes", None, expected,
                        _coverage(0, 1), _last_sync(db_path, "market_breadth"),
                        error=f"SYNC_EXCEPTION:{type(exc).__name__}:{exc}")
 
-    latest_row = _row(
-        db_path,
-        "SELECT date, twse_advance, twse_decline, tpex_advance, tpex_decline, "
-        "total_advance, total_decline, adr_pct FROM market_breadth_daily "
-        "ORDER BY date DESC LIMIT 1",
-    )
-    latest = latest_row[0] if latest_row else None
+    latest = reading["date"] if reading else None
     err = None
     if expected in (stats.get("unavailable") or {}):
         err = f"BREADTH_UNAVAILABLE:{stats['unavailable'][expected]}"
-    elif not latest_row:
+    elif not reading:
         err = "BREADTH_NO_DATA"
-    elif int(latest_row[1] or 0) <= 0 or int(latest_row[2] or 0) <= 0:
-        err = "BREADTH_TWSE_EMPTY_ROW"
-    elif int(latest_row[3] or 0) <= 0 or int(latest_row[4] or 0) <= 0:
-        err = "BREADTH_TPEX_EMPTY_ROW"
+    elif latest != expected:
+        err = f"BREADTH_DATE_MISMATCH:{latest}!={expected}"
     elif stats.get("status") != "OK" and not stats.get("synced"):
         reasons = ";".join(f"{k}={v}" for k, v in (stats.get("unavailable") or {}).items())
         err = f"BREADTH_SYNC_FAILED:{reasons[:300]}"
 
-    complete = bool(latest_row and not err)
+    complete = bool(reading and not err)
     if not err:
         _record_sync(db_path, "market_breadth", now)
     return _report(
-        "market_breadth", "TWSE MI_INDEX + TPEx daily close", latest, expected,
+        "market_breadth", "TWSE MI_INDEX + TPEx dailyQuotes", latest, expected,
         _coverage(1 if complete else 0, 1),
         _last_sync(db_path, "market_breadth") or now,
         error=err,
@@ -519,10 +500,10 @@ def _sync_breadth(db_path: str, expected: str) -> Dict[str, Any]:
             "unavailable": stats.get("unavailable") or {},
             "removed_non_trading": stats.get("removed_non_trading") or [],
             "unavailable_history_count": len(unavailable_all),
-            "twse": {"advance": latest_row[1], "decline": latest_row[2]} if latest_row else None,
-            "tpex": {"advance": latest_row[3], "decline": latest_row[4]} if latest_row else None,
-            "totals": ({"advance": latest_row[5], "decline": latest_row[6],
-                        "adr_pct": latest_row[7]} if latest_row else None),
+            "twse": dict(advance=reading["twse_advance"], decline=reading["twse_decline"]) if complete else None,
+            "tpex": dict(advance=reading["tpex_advance"], decline=reading["tpex_decline"]) if complete else None,
+            "totals": (dict(advance=reading["total_advance"], decline=reading["total_decline"],
+                            adr_pct=reading["adr_pct"]) if complete else None),
         },
     )
 

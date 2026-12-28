@@ -47,8 +47,10 @@ class NightSessionArbitrageEngine:
 
     # TSMC TAIEX Index Multiplier (Points per 1 TWD change)
     TSMC_PTS_PER_TWD = 8.35
+    TECH_EXPOSURE = 0.65
+    TECH_BETA = 0.60
     ADR_CONVERSION_RATIO = 5.0
-    DEFAULT_STRUCTURAL_PREMIUM = 0.08  # 8% baseline historical ADR premium
+    DEFAULT_STRUCTURAL_PREMIUM = 0.08  # scenario assumption, not a measured premium
 
     # 2026-10-04 新增。ADR 隱含價與台股現貨價的合理落差帶。
     #
@@ -119,19 +121,17 @@ class NightSessionArbitrageEngine:
         """
         Computes synthetic fair value of night TX futures and arbitrage spread.
         """
-        if fx_usdtwd is None or fx_usdtwd <= 0:
-            try:
-                from core.macro_data_fetcher import MacroDataFetcher
-                live_macro = MacroDataFetcher.get_live_adr_and_fx() or {}
-                fx_raw = live_macro.get("usdtwd_rate") or live_macro.get("usdtwd")
-                fx_usdtwd = float(fx_raw) if fx_raw and float(fx_raw) > 0 else 0.0
-            except Exception:
-                fx_usdtwd = 0.0
-            if fx_usdtwd <= 0:
-                raise ValueError("USD/TWD 匯率不可用，拒絕以預設常數 32.0 計算夜盤理論價")
-
+        if fx_usdtwd is None:
+            from core.macro_data_fetcher import MacroDataFetcher
+            fx_usdtwd = MacroDataFetcher.get_live_adr_and_fx().get("usdtwd_rate")
         prem = structural_premium if structural_premium is not None else self.DEFAULT_STRUCTURAL_PREMIUM
-        ref_tx = base_tx_ref_price or market_tx_price
+        ref_tx = base_tx_ref_price
+        if not all(type(v) in (float, int) and 0 < v < 1e12
+                   for v in (tsmc_close_twd, tsm_adr_usd, market_tx_price, fx_usdtwd, ref_tx)):
+            raise ValueError("INVALID_NIGHT_QUOTE")
+        if (type(prem) not in (float, int) or not -1 < prem < 1e6
+                or type(nasdaq100_change_pct) not in (float, int) or not -100 <= nasdaq100_change_pct < 1e8):
+            raise ValueError("INVALID_NIGHT_ASSUMPTION")
 
         # 1. Calculate Implied TSMC price from ADR
         # TSM_ADR = (5 * P_2330 * (1 + prem)) / FX  =>  P_2330 = (TSM_ADR * FX) / (5 * (1 + prem))
@@ -142,7 +142,7 @@ class NightSessionArbitrageEngine:
         tsmc_impact_pts = tsmc_delta * self.TSMC_PTS_PER_TWD
 
         # 3. Non-TSMC Tech Beta spillover (65% of TAIEX correlated with US Tech at beta ~0.6)
-        us_beta_pts = (nasdaq100_change_pct / 100.0) * ref_tx * 0.65 * 0.60
+        us_beta_pts = (nasdaq100_change_pct / 100.0) * ref_tx * self.TECH_EXPOSURE * self.TECH_BETA
 
         # 4. Synthetic Night TX Fair Value
         synthetic_tx = round(ref_tx + tsmc_impact_pts + us_beta_pts, 1)
@@ -168,21 +168,21 @@ class NightSessionArbitrageEngine:
         elif spread > net_trigger:
             signal = "SELL_TX_BUY_ADR"
             conf = self._calculate_confidence_score(abs(spread), net_trigger)
-            note = f"TX Night overvalued by {spread:+.1f} pts relative to ADR parity. Sell TX, Buy ADR."
+            note = f"TX Night overvalued by {spread:+.1f} pts relative to ADR parity. Scenario difference before execution costs."
         elif spread < -net_trigger:
             signal = "BUY_TX_SELL_ADR"
             conf = self._calculate_confidence_score(abs(spread), net_trigger)
-            note = f"TX Night undervalued by {spread:+.1f} pts relative to ADR parity. Buy TX, Short ADR."
+            note = f"TX Night undervalued by {spread:+.1f} pts relative to ADR parity. Scenario difference before execution costs."
         else:
             signal = "NEUTRAL"
             conf = 0.50
-            note = f"Spread {spread:+.1f} pts within institutional no-arbitrage band (+/-{net_trigger} pts)."
+            note = f"Spread {spread:+.1f} pts within the scenario threshold (+/-{net_trigger} pts)."
 
         return NightSessionArbSignal(
             tsmc_close_twd=round(tsmc_close_twd, 2),
             tsm_adr_usd=round(tsm_adr_usd, 2),
-            fx_usdtwd=round(fx_usdtwd, 2),
-            structural_premium_pct=round(prem * 100.0, 1),
+            fx_usdtwd=round(fx_usdtwd, 6),
+            structural_premium_pct=round(prem * 100.0, 6),
             implied_tsmc_twd=round(implied_tsmc, 2),
             tsmc_delta_twd=round(tsmc_delta, 2),
             tsmc_index_impact_pts=round(tsmc_impact_pts, 1),

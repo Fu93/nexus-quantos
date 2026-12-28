@@ -16,7 +16,7 @@ from core.model_cache import ModelCacheRegistry, generate_cache_key
 from core.pairs_arbitrage_engine import PairsArbitrageEngine
 from core.etf_basket_arbitrage import ETFBasketArbitrageEngine
 from core.data_provider import DataProvider
-from core.derivatives_engine import DerivativesEngine
+from core.paths import FROZEN_DEMO
 
 
 class TerminalArbitrageService:
@@ -59,11 +59,10 @@ class TerminalArbitrageService:
         }
     }
 
-    ETF_CONFIGS = [
-        {"code": "0050", "name": "元大台灣50", "te_bps": 8.5, "div_pts": 35.0, "scale": 216.8},
-        {"code": "0056", "name": "元大高股息", "te_bps": 14.0, "div_pts": 70.0, "scale": 429.0},
-        {"code": "00878", "name": "國泰永續高股息", "te_bps": 16.5, "div_pts": 60.0, "scale": 702.0},
-    ]
+    ETF_CONFIGS = (
+        ("0050", "元大台灣50"), ("0051", "元大中型100"), ("0052", "富邦科技"),
+        ("0056", "元大高股息"), ("00878", "國泰永續高股息"),
+    )
 
     @classmethod
     def get_prices(cls, sym: str) -> Optional[Tuple[List[str], List[float]]]:
@@ -169,50 +168,27 @@ class TerminalArbitrageService:
 
     @classmethod
     def monitor_etf_arbitrage(cls) -> Dict[str, Any]:
-        """即時監控 0050/0056/00878 現貨合成籃子與台指期貨無套利通道"""
-        from datetime import date, timedelta
-        engine = ETFBasketArbitrageEngine()
-        deriv_engine = DerivativesEngine()
-        txf_ref = deriv_engine.get_latest_index_price()
-
-        today = date.today()
-        first_day = date(today.year, today.month, 1)
-        first_wed_offset = (2 - first_day.weekday()) % 7
-        third_wed = first_day + timedelta(days=first_wed_offset + 14)
-        if today >= third_wed:
-            next_m = 1 if today.month == 12 else today.month + 1
-            next_y = today.year + 1 if today.month == 12 else today.year
-            first_day_next = date(next_y, next_m, 1)
-            first_wed_offset_next = (2 - first_day_next.weekday()) % 7
-            third_wed = first_day_next + timedelta(days=first_wed_offset_next + 14)
-        days_to_expiry = max(1, (third_wed - today).days)
-
-        monitored_results = []
-        for cfg in cls.ETF_CONFIGS:
-            series = DataProvider.get_cached_close_series(cfg["code"], days=5)
-            if not series or len(series[1]) == 0:
-                continue
-            spot_px = float(series[1][-1])
-            synth_basket = round(spot_px * cfg["scale"], 1)
-
-            res = engine.compute_arbitrage_bands(
-                basket_spot=synth_basket,
-                futures_price=txf_ref,
-                days_to_expiry=days_to_expiry,
-                tracking_error_bps=cfg["te_bps"],
-                expected_dividend_points=cfg["div_pts"]
-            )
-            res["etf_code"] = cfg["code"]
-            res["etf_name"] = cfg["name"]
-            res["etf_market_price"] = spot_px
-            monitored_results.append(res)
-
+        """Return dated ETF closes only. ETFs and TXF have different underlyings."""
+        quotes = []
+        for code, name in cls.ETF_CONFIGS:
+            series = DataProvider.get_cached_close_series(code, days=2)
+            item = {"etf_code": code, "etf_name": name, "as_of": None, "etf_market_price": None,
+                    "prior_date": None, "prior_close": None, "change_pct": None}
+            if series and series[0] and len(series[0]) == len(series[1]):
+                dates, prices = series
+                last = prices[-1]
+                if dates[-1] and math.isfinite(last) and last > 0:
+                    item.update(as_of=dates[-1], etf_market_price=last)
+                    if (len(prices) >= 2 and dates[-2] and dates[-2] < dates[-1]
+                            and math.isfinite(prices[-2]) and prices[-2] > 0):
+                        item.update(prior_date=dates[-2], prior_close=prices[-2],
+                                    change_pct=round((last / prices[-2] - 1) * 100, 4))
+            quotes.append(item)
         return {
-            "status": "success",
-            "as_of_time": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "txf_reference_price": txf_ref,
-            "days_to_expiry": days_to_expiry,
-            "etf_monitors": monitored_results
+            "status": "quotes_only", "basis_available": False,
+            "reason": "COMPARABLE_BASKET_AND_FUTURES_REQUIRED",
+            "txf_reference_price": None, "days_to_expiry": None,
+            "etf_monitors": [], "etf_quotes": quotes,
         }
 
     @classmethod
@@ -221,75 +197,101 @@ class TerminalArbitrageService:
         tsm_adr: Optional[float] = None,
         night_tx: Optional[float] = None,
         fx: Optional[float] = None,
-        nasdaq_pct: float = 0.5,
-        structural_premium_pct: Optional[float] = None
+        nasdaq_pct: Optional[float] = None,
+        structural_premium_pct: Optional[float] = None,
+        reference_tx: Optional[float] = None,
+        tsmc_close_twd: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """TAIFEX 夜盤台指期 vs 台積電 ADR 跨市場無風險套利監控"""
+        """Model a TX night scenario using a reference for that same contract."""
         from dataclasses import asdict
         from fastapi import HTTPException
         from core.night_session_arbitrage import NightSessionArbitrageEngine
-        from core.macro_data_fetcher import MacroDataFetcher
+        from core.macro_data_fetcher import MacroDataFetcher, same_adr_session
+        from core.taifex_fetcher import matching_night_session
 
-        live_macro = MacroDataFetcher.get_live_adr_and_fx()
-        live_adr = tsm_adr if (tsm_adr and tsm_adr > 0) else live_macro.get("tsm_adr_usd")
-        if not live_adr or live_adr <= 0:
-            raise HTTPException(status_code=503, detail="即時台積電 ADR 行情不可用")
+        def unavailable(*missing, reason="MISSING_NIGHT_INPUTS"):
+            return {"status": "DATA_UNAVAILABLE", "available": False, "missing": list(missing), "reason": reason}
 
-        live_fx = fx if (fx and fx > 0) else live_macro.get("usdtwd_rate")
-        if not live_fx or live_fx <= 0:
-            raise HTTPException(status_code=503, detail="即時 USD/TWD 匯率不可用")
+        def valid(value):
+            return type(value) in (int, float) and 0 < value < 1e12
 
-        tx_source = "caller"
-        night_meta: dict = {}
-        if night_tx is not None and float(night_tx) > 0:
-            tx_price = float(night_tx)
-        else:
+        if any(value is not None and not valid(value) for value in (tsm_adr, night_tx, fx, reference_tx, tsmc_close_twd)):
+            raise HTTPException(status_code=422, detail="INVALID_NIGHT_QUOTE")
+        if ((nasdaq_pct is not None and not -100 <= nasdaq_pct < 1e8) or
+                (structural_premium_pct is not None and not -100 < structural_premium_pct < 1e8)):
+            raise HTTPException(status_code=422, detail="INVALID_NIGHT_ASSUMPTION")
+        if tsmc_close_twd is not None and any(v is None for v in (tsm_adr, night_tx, fx, reference_tx, nasdaq_pct, structural_premium_pct)):
+            return unavailable(reason="INCOMPLETE_NIGHT_SCENARIO")
+        if FROZEN_DEMO and any(v is None for v in (tsm_adr, night_tx, fx, reference_tx, nasdaq_pct)):
+            return unavailable(reason="NO_SNAPSHOT_NIGHT_SESSION")
+        if (tsm_adr is None) != (fx is None):
+            return unavailable("tsm_adr" if tsm_adr is None else "fx")
+        live = MacroDataFetcher.get_live_adr_and_fx() if tsm_adr is None else {}
+        live_adr = tsm_adr if tsm_adr is not None else live.get("tsm_adr_usd")
+        live_fx = fx if fx is not None else live.get("usdtwd_rate")
+        if not (valid(live_adr) and valid(live_fx)):
+            return unavailable("tsm_adr", "fx")
+
+        ref_source = "caller" if reference_tx is not None else None
+        tx_source, tx_price, night_meta = "caller", night_tx, {}
+        if night_tx is None:
             from core.taifex_fetcher import get_tx_night_session
-            _night = get_tx_night_session()
-            if _night.get("status") != "OK":
-                raise HTTPException(
-                    status_code=503,
-                    detail=f"期交所夜盤台指期行情不可用，不以現貨指數冒充: {_night.get('error', '未知原因')}"
-                )
-            tx_price = float(_night.get("close") or 0)
-            if not tx_price or tx_price <= 0:
-                raise HTTPException(
-                    status_code=503,
-                    detail="期交所夜盤台指期行情回傳無效價格 (close<=0)"
-                )
-            tx_source = "TAIFEX_NIGHT"
+            night = get_tx_night_session() or {}
+            if night.get("status") != "OK" or not valid(night.get("close")):
+                return unavailable("night_tx")
+            tx_source, tx_price = "TAIFEX_NIGHT", night["close"]
+            if reference_tx is None:
+                reference_tx, ref_source = night.get("reference_price"), "TAIFEX_NIGHT"
             night_meta = {
-                "close_time": _night.get("close_time"),
-                "close_date": _night.get("close_date"),
-                "feed": _night.get("source"),
-                "fallback_reason": _night.get("fallback_reason")
+                "close_time": night.get("close_time"), "close_date": night.get("close_date"),
+                "contract": night.get("symbol"), "feed": night.get("source"), "source": night.get("source"),
             }
-
+        if not valid(reference_tx):
+            return unavailable("reference_tx")
         engine = NightSessionArbitrageEngine(threshold_pts=30.0, slippage_margin_pts=8.0)
-        kline = DataProvider.get_kline("2330", days=1)
-        if not kline or not kline.closes:
-            raise HTTPException(status_code=404, detail="查無台積電 (2330) 歷史收盤價，無法計算 ADR 夜盤套利")
-        tsmc_px = float(kline.closes[-1])
-
+        tsmc_px, tw_day = tsmc_close_twd, None
+        if tsmc_px is None:
+            kline = DataProvider.get_kline("2330", days=1)
+            if not kline or not kline.closes or not valid(kline.closes[-1]):
+                return unavailable("tsmc_close_twd")
+            tsmc_px = float(kline.closes[-1])
+            dates = getattr(kline, "dates", None)
+            tw_day = str(dates[-1])[:10] if dates else None
+        if night_meta and not matching_night_session(tw_day, night_meta):
+            return unavailable("night_tx", reason="UNMATCHED_NIGHT_SESSION")
+        if live and not same_adr_session(live, tw_day):
+            return unavailable("tsm_adr", reason="UNMATCHED_ADR_SESSION")
         struct_prem = (float(structural_premium_pct) / 100.0) if structural_premium_pct is not None else None
-
-        # 基準價必須取日盤收盤參考價（而非夜盤現價 tx_price，否則 market_tx_price 會在 spread 中完全相消）
-        _taiex_kl = DataProvider.get_kline("TAIEX", days=1)
-        base_ref_tx = float(_taiex_kl.closes[-1]) if (_taiex_kl and _taiex_kl.closes and float(_taiex_kl.closes[-1]) > 0) else tx_price
 
         signal = engine.compute_arbitrage(
             tsmc_close_twd=tsmc_px,
             tsm_adr_usd=float(live_adr),
             market_tx_price=tx_price,
             fx_usdtwd=float(live_fx),
-            nasdaq100_change_pct=nasdaq_pct,
-            base_tx_ref_price=base_ref_tx,
+            nasdaq100_change_pct=nasdaq_pct if nasdaq_pct is not None else 0.0,
+            base_tx_ref_price=reference_tx,
             structural_premium=struct_prem
         )
         return {
             "status": "success",
             "arbitrage": asdict(signal),
             "tx_price_source": tx_source,
+            "reference_tx": reference_tx, "reference_tx_source": ref_source,
+            "basis": "SCENARIO", "stock_date": tw_day,
+            "stock_source": "caller" if tsmc_close_twd is not None else "2330",
+            "adr_source": "caller" if tsm_adr is not None else "YAHOO_FINANCE",
+            "adr_timestamp": live.get("adr_timestamp"), "fx_timestamp": live.get("fx_timestamp"),
+            "assumptions": {
+                "nasdaq_pct": {"value": nasdaq_pct if nasdaq_pct is not None else 0.0,
+                               "source": "caller" if nasdaq_pct is not None else "flat_scenario"},
+                "structural_premium_pct": {
+                    "value": signal.structural_premium_pct,
+                    "source": "caller" if structural_premium_pct is not None else "scenario_default",
+                },
+                "points_per_twd": engine.TSMC_PTS_PER_TWD, "tech_exposure": engine.TECH_EXPOSURE,
+                "tech_beta": engine.TECH_BETA, "threshold_points": engine.threshold_pts,
+                "slippage_points": engine.slippage_margin_pts,
+            },
             "tx_price": round(float(tx_price), 1),
             "night_session": night_meta,
         }
@@ -424,42 +426,19 @@ class TerminalArbitrageService:
         tracking_error_bps: float = 12.0,
         expected_dividend_points: float = 0.0
     ) -> Dict[str, Any]:
-        """計算 0050/0056/00878 現貨合成籃子與期貨無套利上下邊界 (自動連接即時行情)"""
-        from core.etf_basket_arbitrage import ETFBasketArbitrageEngine
-        from core.derivatives_engine import DerivativesEngine
-
-        if futures_price is None or futures_price <= 0:
-            deriv_engine = DerivativesEngine()
-            futures_price = deriv_engine.get_latest_index_price()
-
-        if basket_spot is None or basket_spot <= 0:
-            series = DataProvider.get_cached_close_series("0050", days=5)
-            if series and len(series[1]) > 0:
-                basket_spot = round(float(series[1][-1]) * 100.0, 2)
-            else:
-                basket_spot = futures_price
-
-        if days_to_expiry is None or days_to_expiry <= 0:
-            from datetime import date, timedelta
-            today = date.today()
-            first_day = date(today.year, today.month, 1)
-            third_wed = first_day + timedelta(days=((2 - first_day.weekday()) % 7) + 14)
-            if today >= third_wed:
-                next_m = 1 if today.month == 12 else today.month + 1
-                next_y = today.year + 1 if today.month == 12 else today.year
-                first_day_next = date(next_y, next_m, 1)
-                third_wed = first_day_next + timedelta(days=((2 - first_day_next.weekday()) % 7) + 14)
-            days_to_expiry = max(1, (third_wed - today).days)
-
+        """A scenario needs two explicitly comparable inputs in index points."""
+        required = {"basket_spot": basket_spot, "futures_price": futures_price}
+        missing = [key for key, value in required.items()
+                   if value is None or not math.isfinite(value) or value <= 0]
+        if missing:
+            return {"status": "DATA_UNAVAILABLE", "available": False, "missing": missing}
         engine = ETFBasketArbitrageEngine()
-        res = engine.compute_arbitrage_bands(
-            basket_spot=basket_spot,
-            futures_price=futures_price,
-            days_to_expiry=days_to_expiry,
-            tracking_error_bps=tracking_error_bps,
-            expected_dividend_points=expected_dividend_points
+        bands = engine.compute_arbitrage_bands(
+            basket_spot=basket_spot, futures_price=futures_price,
+            days_to_expiry=15 if days_to_expiry is None else days_to_expiry,
+            tracking_error_bps=tracking_error_bps, expected_dividend_points=expected_dividend_points,
         )
-        return {"status": "success", "arbitrage": res}
+        return {"status": "success", "available": True, "scenario_only": True, "arbitrage": bands}
 
     @classmethod
     def get_cross_market_arbitrage(
@@ -486,33 +465,24 @@ class TerminalArbitrageService:
 
         if laggard_price is not None and laggard_price > 0:
             sources["laggard_price"] = "caller"
-        else:
-            try:
-                from core.taifex_fetcher import get_tx_night_session
-                _night = get_tx_night_session()
-                if _night.get("status") == "OK" and float(_night.get("close") or 0) > 0:
-                    laggard_price = float(_night["close"])
-                    sources["laggard_price"] = "TAIFEX_NIGHT"
-            except Exception as e:
-                resolution_errors["laggard_price_night_feed"] = str(e)
-            if laggard_price is None or laggard_price <= 0:
-                try:
-                    laggard_price = DerivativesEngine().get_latest_index_price()
-                    sources["laggard_price"] = "TAIEX_INDEX"
-                except Exception as e:
-                    resolution_errors["laggard_price_index_feed"] = str(e)
-
         if laggard_ref_price is not None and laggard_ref_price > 0:
             sources["laggard_ref_price"] = "caller"
-        else:
+        if (not FROZEN_DEMO and laggard_price is None and laggard_ref_price is None
+                and laggard_name.upper() == "TXF_NIGHT"):
             try:
-                laggard_ref_price = DerivativesEngine().get_latest_index_price()
-                sources["laggard_ref_price"] = "TAIEX_INDEX"
-            except Exception as e:
-                resolution_errors["laggard_ref_price_index_feed"] = str(e)
+                from core.taifex_fetcher import get_tx_night_session
+                night = get_tx_night_session()
+                if night.get("status") == "OK" and float(night.get("close") or 0) > 0:
+                    laggard_price = float(night["close"])
+                    sources["laggard_price"] = "TAIFEX_NIGHT"
+                    if float(night.get("reference_price") or 0) > 0:
+                        laggard_ref_price = float(night["reference_price"])
+                        sources["laggard_ref_price"] = "TAIFEX_NIGHT"
+            except (OSError, ValueError, TypeError) as exc:
+                resolution_errors["laggard_price_night_feed"] = type(exc).__name__
 
         leader_spot_price = None
-        if "BTC" in str(leader_name).upper():
+        if not FROZEN_DEMO and leader_change_pct is None and str(leader_name).upper() in ("BTCUSDT", "BTC-USD"):
             # 優先嘗試自 Yahoo Finance 獲取真實即時 BTC-USD 現貨報價與動態漲跌幅
             try:
                 import urllib.request
@@ -523,21 +493,21 @@ class TerminalArbitrageService:
                 with urllib.request.urlopen(req, timeout=5) as resp:
                     yd = json.loads(resp.read().decode("utf-8"))["chart"]["result"][0]["meta"]
                     p = float(yd.get("regularMarketPrice") or 0.0)
-                    prev = float(yd.get("chartPreviousClose") or yd.get("previousClose") or p)
+                    prev = float(yd.get("chartPreviousClose") or yd.get("previousClose") or 0)
                     if p > 0:
                         leader_spot_price = p
-                    if (leader_change_pct is None or leader_change_pct == 0.0) and prev > 0 and p > 0:
+                    if prev > 0 and p > 0:
                         leader_change_pct = round(((p - prev) / prev) * 100.0, 2)
                         sources["leader_change_pct"] = "BTC_YAHOO"
             except Exception as e:
                 resolution_errors["leader_change_pct_feed"] = str(e)
 
         missing: List[str] = []
-        if leader_change_pct is None:
+        if leader_change_pct is None or not math.isfinite(leader_change_pct):
             missing.append("leader_change_pct")
-        if laggard_price is None or float(laggard_price) <= 0:
+        if laggard_price is None or not math.isfinite(laggard_price) or laggard_price <= 0:
             missing.append("laggard_price")
-        if laggard_ref_price is None or float(laggard_ref_price) <= 0:
+        if laggard_ref_price is None or not math.isfinite(laggard_ref_price) or laggard_ref_price <= 0:
             missing.append("laggard_ref_price")
         if missing:
             return {

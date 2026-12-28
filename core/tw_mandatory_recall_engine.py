@@ -1,190 +1,214 @@
-# -*- coding: utf-8 -*-
+"""Scenario dates for a Taiwan credit short, distinct from securities lending.
+
+Company Act Art. 165 counts the AGM date. TWSE margin rules Art. 76 count
+scheduled sessions, with exceptions for settlement around Lunar New Year.
+Exchange notices take precedence over a calculation. A suspension specific
+to one security and a market-wide emergency closure are different events.
 """
-core/tw_mandatory_recall_engine.py
-Taiwan Equity Mandatory Short Recall & True Squeeze Engine (台股融券強制回補與逼空引擎)
-========================================================================================
-嚴格依據台灣證券法規與交易制度：
-1. 《公司法》第165條第3項：股東常會開會前 60 日內，停止股票過戶 (Book Closure Period)。
-2. 《證券商辦理有價證券買賣融資融券業務操作辦法》第76條：融券人應於停止過戶日前第六個營業日前，還券了結。
-3. 融券停賣期間：融券最後回補日前 5 個營業日起暫停融券賣出。
-4. 除權除息停止過戶：融券最後回補日同樣為停止過戶日前第六個營業日。
-5. 信用融券 (Margin Short) vs 借券賣出 (SBL Short) 之制度非對稱性：
-   - 融券有法規強制回補義務，時間到期引發剛性軋空買盤 (Squeeze)；
-   - 借券賣出多為外資法人，無股東會/除權息法規回補義務 (以權益補償 Manufactured Dividends 代替)。
-"""
+from __future__ import annotations
 
-from datetime import date, datetime, timedelta
-from typing import Dict, Any, List, Optional, Tuple
+from datetime import date, timedelta
+import math
+
+from core.market_time import market_today
+from core.trading_calendar import (
+    has_calendar_coverage, is_extraordinary_closure, is_trading_day, next_trading_day,
+    settlement_only_days,
+)
+
+_ISO = date.fromisoformat
+_ONE = timedelta(days=1)
 
 
-def _is_trading_day(d: date) -> bool:
-    """判斷是否為交易日 (調用 trading_calendar 完整日曆，支援補班與國定假日)"""
+def _require_coverage(day):
+    if not has_calendar_coverage(day):
+        raise ValueError("CALENDAR_UNAVAILABLE")
+    return day
+
+
+def checked_date(raw: str) -> date:
+    """Reject dates with trailing time, bad months or unverified years."""
     try:
-        from core.trading_calendar import is_trading_day
-        return is_trading_day(d)
-    except Exception:
-        return d.weekday() < 5
+        day = _ISO(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("INVALID_DATE") from exc
+    if day.isoformat() != raw:
+        raise ValueError("INVALID_DATE")
+    return _require_coverage(day)
+
+
+def _is_trading_day(day: date) -> bool:
+    return is_trading_day(_require_coverage(day))
 
 
 def add_trading_days(start_date: date, n: int) -> date:
-    """
-    向前或向後偏移 n 個營業日 (Trading Days Offset)
-    若 n > 0 往後算，n < 0 往前算
-    """
-    curr = start_date
-    step = 1 if n >= 0 else -1
-    remaining = abs(n)
-    while remaining > 0:
-        curr += timedelta(days=step)
-        if _is_trading_day(curr):
-            remaining -= 1
-    return curr
+    """Move by actual stock sessions, excluding the starting day."""
+    _require_coverage(start_date)
+    if type(n) is not int:
+        raise ValueError("INVALID_SESSION_COUNT")
+    day = start_date
+    step = _ONE if n > 0 else -_ONE
+    for _ in range(abs(n)):
+        day += step
+        while not _is_trading_day(day):
+            day += step
+    return day
+
+
+def scheduled_session(day: date) -> bool:
+    """Return the ex ante exchange schedule before extraordinary closures."""
+    return _is_trading_day(day) or is_extraordinary_closure(day)
+
+
+def effective_recall_date(scheduled: date) -> date:
+    """TWSE disaster FAQ, Q4. Only an affected repayment date moves."""
+    if _is_trading_day(scheduled):
+        return scheduled
+    if is_extraordinary_closure(scheduled):
+        return add_trading_days(scheduled, 1)
+    raise ValueError("RECALL_OUTSIDE_SESSION")
+
+
+def _lunar_exception(closure: date) -> tuple[date, ...]:
+    """Extra dates counted as business days under Art. 76 paragraph 2."""
+    if closure.month > 3:
+        return ()
+    pair = settlement_only_days(closure.year)
+    if not pair:
+        raise ValueError("SETTLEMENT_CALENDAR_UNAVAILABLE")
+    first, second = pair
+    reopen = next_trading_day(second)
+    if closure == second:
+        return (first,)
+    if second < closure <= reopen:
+        return pair
+    if reopen < closure <= next_trading_day(reopen):
+        return (first,)
+    return ()
+
+
+def _last_voting_purchase(closure: date) -> date:
+    # A T+2 settlement must finish BEFORE the book closes. The first two
+    # settlement dates prior to closure can settle an earlier purchase.
+    day = closure
+    count = 0
+    while True:
+        day -= _ONE
+        trade = _is_trading_day(day)
+        pair = settlement_only_days(day.year) if day.month in (1, 2) else ()
+        if day.month in (1, 2) and not pair:
+            raise ValueError("SETTLEMENT_CALENDAR_UNAVAILABLE")
+        if count >= 2 and trade:
+            return day
+        if trade or day in pair:
+            count += 1
+
+
+def _schedule(closure: date, event: str) -> dict:
+    # Confirm which *published* trading calendar applies. The history of
+    # actual trades alone cannot distinguish a planned holiday from a storm.
+    if not settlement_only_days(closure.year):
+        raise ValueError("SETTLEMENT_CALENDAR_UNAVAILABLE")
+    special = _lunar_exception(closure)
+    preceding = []
+    day = closure
+    while len(preceding) < 7:
+        day -= _ONE
+        if day.year != closure.year and not settlement_only_days(day.year):
+            raise ValueError("SETTLEMENT_CALENDAR_UNAVAILABLE")
+        if scheduled_session(day) or day in special:
+            preceding.append(day)
+    start, end = preceding[5], preceding[2]
+    effective = effective_recall_date(start)
+    return {
+        "basis": "USER_SCENARIO", "event_type": event,
+        "book_closure_start_date": closure.isoformat(),
+        "scheduled_recall_date": start.isoformat(),
+        "last_recall_date": effective.isoformat(),
+        "emergency_deferral": start != effective,
+        "halt_short_selling_date": start.isoformat(),
+        "halt_short_selling_end_date": end.isoformat(),
+        "counted_settlement_dates": [d.isoformat() for d in special],
+        "regulatory_basis": "TWSE_MARGIN_ART_76",
+    }
+
+
+def remaining_sessions(as_of: date, deadline: date) -> tuple[str, int | None]:
+    """At the supplied close. A due date is distinct from a past deadline."""
+    _require_coverage(as_of)
+    if not _is_trading_day(deadline):
+        raise ValueError("RECALL_OUTSIDE_SESSION")
+    if deadline < as_of:
+        return "PAST", None
+    if deadline == as_of:
+        return "DUE_DATE", 0
+    day = as_of
+    count = 0
+    while day < deadline:
+        day += _ONE
+        count += int(_is_trading_day(day))
+    return "UPCOMING", count
+
+
+def _shares(value, *, positive=False, whole=False):
+    if value is None:
+        return None
+    if (type(value) not in (int, float) or not 0 <= value <= 10**16
+            or not math.isfinite(value) or (positive and value < 1)
+            or (whole and int(value) != value)):
+        raise ValueError("INVALID_SHARE_QUANTITY")
+    return value
 
 
 class TaiwanMandatoryRecallEngine:
-    """
-    台股股東會與除權息融券最後回補日曆推導與逼空量化引擎
-    """
+    """Applies to eligible credit shorts under the stated event assumptions."""
 
     @classmethod
-    def derive_agm_recall_schedule(cls, agm_date_str: str) -> Dict[str, Any]:
-        """
-        推導股東常會之關鍵融券回補日曆：
-        - agm_date: 股東常會開會日 (D_AGM)
-        - book_closure_start: 停止過戶起始日 (D_BOS = D_AGM - 60 calendar days)
-        - last_recall_date: 融券最後回補日 (D_cover = D_BOS - 6 trading days)
-        - halt_short_selling_date: 暫停融券賣出起始日 (D_halt = D_cover - 5 trading days)
-        """
-        try:
-            agm_dt = datetime.strptime(str(agm_date_str).strip()[:10], "%Y-%m-%d").date()
-        except Exception as e:
-            raise ValueError(f"無效的股東常會日期格式: {agm_date_str} (預期 YYYY-MM-DD)") from e
-
-        # 1. 依公司法第165條：開會前60日停止過戶 (日曆天)
-        bos_dt = agm_dt - timedelta(days=60)
-
-        # 2. 依操作辦法第76條：停止過戶日前第六個營業日前還券了結
-        # 融券最後回補日 D_cover
-        last_recall_dt = add_trading_days(bos_dt, -6)
-
-        # 3. 暫停融券賣出起始日 (最後回補日前5個營業日)
-        halt_short_dt = add_trading_days(last_recall_dt, -5)
-
-        # 4. 現貨股東常會最後買進日 (過戶基準 T+2: bos_dt 往前推 2 個交易日)
-        last_spot_buy_for_agm = add_trading_days(bos_dt, -2)
-
+    def derive_agm_recall_schedule(cls, agm_date_str: str) -> dict:
+        """Public company AGM only. Excludes extraordinary meetings."""
+        agm = checked_date(agm_date_str)
+        closure = _require_coverage(agm - timedelta(days=59))
         return {
-            "agm_date": agm_dt.strftime("%Y-%m-%d"),
-            "event_type": "ANNUAL_GENERAL_MEETING",
-            "book_closure_start_date": bos_dt.strftime("%Y-%m-%d"),
-            "last_recall_date": last_recall_dt.strftime("%Y-%m-%d"),
-            "halt_short_selling_date": halt_short_dt.strftime("%Y-%m-%d"),
-            "last_spot_buy_for_voting": last_spot_buy_for_agm.strftime("%Y-%m-%d"),
-            "regulatory_basis": "公司法第165條(停過60日歷天)及證券商辦理融資融券操作辦法第76條(停過前6營業日回補)"
+            **_schedule(closure, "ANNUAL_GENERAL_MEETING"),
+            "agm_date": agm.isoformat(),
+            "last_spot_buy_for_voting": _last_voting_purchase(closure).isoformat(),
+            "book_closure_basis": "COMPANY_ACT_ART_165_INCLUSIVE",
         }
 
     @classmethod
-    def derive_ex_dividend_recall_schedule(cls, ex_dividend_record_date_str: str) -> Dict[str, Any]:
-        """
-        推導除權息之關鍵融券回補日曆：
-        - ex_dividend_record_date: 除權息停止過戶起始日 (D_BOS_div)
-        - last_recall_date: 融券最後回補日 (D_cover = D_BOS_div - 6 trading days)
-        - halt_short_selling_date: 暫停融券賣出起始日 (D_halt = D_cover - 5 trading days)
-        """
-        try:
-            bos_dt = datetime.strptime(str(ex_dividend_record_date_str).strip()[:10], "%Y-%m-%d").date()
-        except Exception as e:
-            raise ValueError(f"無效的除權息停止過戶日格式: {ex_dividend_record_date_str} (預期 YYYY-MM-DD)") from e
-
-        last_recall_dt = add_trading_days(bos_dt, -6)
-        halt_short_dt = add_trading_days(last_recall_dt, -5)
-
-        return {
-            "book_closure_start_date": bos_dt.strftime("%Y-%m-%d"),
-            "event_type": "EX_DIVIDEND_OR_RIGHTS",
-            "last_recall_date": last_recall_dt.strftime("%Y-%m-%d"),
-            "halt_short_selling_date": halt_short_dt.strftime("%Y-%m-%d"),
-            "regulatory_basis": "證券商辦理融資融券操作辦法第76條(除權息停止過戶前6營業日回補)"
-        }
+    def derive_ex_dividend_recall_schedule(cls, ex_dividend_record_date_str: str) -> dict:
+        """Input is the FIRST day of book closure, never the ex-date or record date."""
+        return _schedule(checked_date(ex_dividend_record_date_str), "EX_DIVIDEND_OR_RIGHTS")
 
     @classmethod
     def calculate_true_squeeze_index(
-        cls,
-        symbol: str,
-        margin_short_balance_shares: float,
-        sbl_short_balance_shares: float,
-        free_float_shares: float,
-        adv_20d_shares: float,
-        last_recall_date_str: str,
-        as_of_date_str: Optional[str] = None
-    ) -> Dict[str, Any]:
+        cls, symbol: str, margin_short_balance_shares: int | None,
+        sbl_short_balance_shares: int | None, free_float_shares: int | None,
+        adv_20d_shares: float | None, last_recall_date_str: str, as_of_date_str: str | None = None,
+    ) -> dict:
+        """Legacy API. Expose quantities and ratios without an uncalibrated score.
+
+        The ratio is an illustration assuming the whole reported credit short
+        were to close through purchases over the remaining sessions. SBL
+        balances, lending arrangements and private repayments are separate.
         """
-        計算真實逼空指數 (True Squeeze Index) 與軋空脆弱性：
-        拆解融券 (Margin Short) 與借券 (SBL) 的非對稱性，僅融券受強制回補剛性約束。
-        """
-        ref_dt = datetime.strptime(as_of_date_str[:10], "%Y-%m-%d").date() if as_of_date_str else date.today()
-        recall_dt = datetime.strptime(last_recall_date_str[:10], "%Y-%m-%d").date()
-
-        # 計算剩餘交易日 (Days To Cover)
-        curr = ref_dt
-        days_to_cover = 0
-        if recall_dt >= ref_dt:
-            while curr < recall_dt:
-                curr += timedelta(days=1)
-                if _is_trading_day(curr):
-                    days_to_cover += 1
-        else:
-            days_to_cover = 0
-
-        margin_short = max(0.0, float(margin_short_balance_shares))
-        sbl_short = max(0.0, float(sbl_short_balance_shares))
-        float_shares = max(1000.0, float(free_float_shares))
-        adv = max(100.0, float(adv_20d_shares))
-
-        # 融券佔自由流通盤比例 (%)
-        margin_short_float_pct = (margin_short / float_shares) * 100.0
-        # 融券需幾日 ADV 消化 (Days to Liquidate)
-        margin_short_coverage_days = margin_short / adv
-
-        # 借券賣出佔流通盤比例 (無強制回補義務)
-        sbl_float_pct = (sbl_short / float_shares) * 100.0
-
-        # 真實逼空指數 (True Squeeze Index, TSI)
-        # TSI = (融券佔流通盤比率 / 每日換手率) * (1 / max(1, 剩餘回補日))
-        daily_turnover_rate = adv / float_shares
-        effective_days = max(1, days_to_cover)
-        tsi = (margin_short / (float_shares * daily_turnover_rate)) * (10.0 / effective_days)
-        tsi_score = round(min(100.0, max(0.0, tsi * 10.0)), 2)
-
-        # 軋空階段判定
-        if days_to_cover == 0:
-            regime = "EXPIRED"
-            desc = "已過最後回補日或已完成回補"
-        elif days_to_cover <= 3 and margin_short_coverage_days >= 1.5:
-            regime = "IMMINENT_SHORT_COVER_CASCADE"
-            desc = f"距離最後回補僅剩 {days_to_cover} 個營業日，融券餘額高達 {margin_short_coverage_days:.1f} 日成交量，面臨極限無差別市價軋空踩踏！"
-        elif days_to_cover <= 10 and margin_short_float_pct >= 5.0:
-            regime = "HIGH_SQUEEZE_RISK"
-            desc = f"倒數 {days_to_cover} 營業日，融券佔流通盤 {margin_short_float_pct:.1f}%，主力極易發動嘎空攻擊"
-        elif days_to_cover <= 20 and margin_short_coverage_days >= 2.0:
-            regime = "ACCUMULATING_SQUEEZE"
-            desc = f"回補窗口倒數 {days_to_cover} 日，空單部位擁擠，逼空能量累積中"
-        else:
-            regime = "NORMAL"
-            desc = "融券水位健康或距回補日尚遠，無逼空風險"
-
+        as_of = checked_date(as_of_date_str if as_of_date_str is not None else market_today().isoformat())
+        deadline = checked_date(last_recall_date_str)
+        state, days = remaining_sessions(as_of, deadline)
+        short = _shares(margin_short_balance_shares, whole=True)
+        sbl = _shares(sbl_short_balance_shares, whole=True)
+        free = _shares(free_float_shares, positive=True, whole=True)
+        adv = _shares(adv_20d_shares, positive=True)
+        coverage = short / adv if short is not None and adv is not None else None
+        pace = 100 * coverage / days if coverage is not None and days else None
         return {
-            "symbol": str(symbol),
-            "as_of_date": ref_dt.strftime("%Y-%m-%d"),
-            "last_recall_date": recall_dt.strftime("%Y-%m-%d"),
-            "days_to_cover_trading_days": days_to_cover,
-            "margin_short_balance_shares": margin_short,
-            "sbl_short_balance_shares": sbl_short,
-            "margin_short_float_pct": round(margin_short_float_pct, 2),
-            "sbl_float_pct": round(sbl_float_pct, 2),
-            "margin_short_coverage_days": round(margin_short_coverage_days, 2),
-            "true_squeeze_index": tsi_score,
-            "squeeze_regime": regime,
-            "comment": desc,
-            "institutional_note": "借券賣出(SBL)無股東會/除權息法規回補義務，逼空剛性買盤100%源自信用交易融券(Margin Short)"
+            "symbol": str(symbol), "as_of_date": as_of.isoformat(),
+            "last_recall_date": deadline.isoformat(), "deadline_status": state,
+            "days_to_cover_trading_days": days,
+            "margin_short_balance_shares": short, "sbl_short_balance_shares": sbl,
+            "adv_20d_shares": adv, "free_float_shares": free,
+            "margin_short_float_pct": 100 * short / free if short is not None and free else None,
+            "sbl_float_pct": 100 * sbl / free if sbl is not None and free else None,
+            "margin_short_coverage_days": coverage, "hypothetical_daily_adv_pct": pace,
+            "true_squeeze_index": None, "squeeze_regime": None, "basis": "CREDIT_ONLY_SCENARIO",
         }

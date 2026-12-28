@@ -92,6 +92,8 @@ def test_daily_refresh_mops_prefers_symbols_missing_both(monkeypatch, capsys):
 
     seen = {}
 
+    monkeypatch.setattr(drf, "required_month", lambda: "2026-08")
+
     def fake_load(path):
         if str(path).endswith("roe_monthly.json"):
             return {"1101": [["2026-08", 1.0]]}

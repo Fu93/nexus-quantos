@@ -36,9 +36,6 @@ if sys.platform == "win32":
         pass
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from core.unified_engine import UnifiedAssetEngine
-from core.hedge_engine import PaperV2HedgeManager
-from core.signals import MarketType
 
 PWD = os.path.dirname(os.path.abspath(__file__))
 
@@ -55,159 +52,60 @@ def safe_print(*args, **kwargs):
     clean_args = [strip_emoji(str(a)) if isinstance(a, str) else a for a in args]
     print(*clean_args, **kwargs)
 
-def _filter_fresh_cards(enriched):
-    """過濾 K線資料滯後於最新市況日的卡片 (僅供儀表板渲染，不動 gatekeeper 嚴格防線)"""
-    from core.data_provider import DataProvider
-    market_d = DataProvider.get_latest_market_date()
-    fresh = []
-    for c in enriched:
-        cs = (c.get("chart_data") or {}).get("candlesticks") or []
-        last_d = cs[-1].get("date") if cs else ""
-        if last_d and market_d and last_d >= market_d:
-            fresh.append(c)
-        else:
-            safe_print(f"  • [WARN] 跳過資料滯後標的: {c.get('code')} {c.get('name')} (K線最後 {last_d or '無'} < 最新市況 {market_d})")
-    return fresh
+def _validate_scan(args):
+    import re
+    from core.card_publication import check_export
+    from core.funnel_screener import ordinary_share
+
+    top = getattr(args, "top", 5)
+    if type(top) is not int or top < 1:
+        raise ValueError("--top 必須為正整數")
+    args.top = top
+    args.export = getattr(args, "export", "")
+    if args.export:
+        check_export(os.path.join(PWD, "reports"), args.export)
+    args.view = getattr(args, "view", "both")
+    if getattr(args, "codes", None) is not None:
+        codes = list(dict.fromkeys(s.strip().upper() for s in args.codes.split(",")))
+        if not all(re.fullmatch(r"[0-9]{4,6}[A-Z]?", code) for code in codes):
+            raise ValueError("--codes 須提供以逗號分隔的台股代號")
+        if getattr(args, "mode", "funnel") == "funnel" and not all(ordinary_share(c) for c in codes):
+            raise ValueError("漏斗模式限四位普通股代號（1 至 8 開頭），ETF 請用 analyze")
+        args.codes = ",".join(codes)
+
 
 def cmd_scan(args):
-    mode = getattr(args, "mode", "funnel")
-    if mode == "legacy":
-        print("=" * 65)
-        print("  [執行] [台股] 舊版五階段全自動決策流水線 (Scanner -> 共振 -> 結構 -> 深度 -> 報告)")
-        print("=" * 65)
-        cmd = [sys.executable, os.path.join(PWD, "pipelines", "pipeline.py")]
-        if args.top:
-            cmd.extend(["--top", str(args.top)])
-        if args.codes:
-            cmd.extend(["--codes", args.codes])
-        if args.force:
-            cmd.append("--force")
-        print(run_sub(cmd, timeout=900))
-        return
-
-    # 預設: 機構級四階全市場漏斗篩選系統 (core/funnel_screener.py)
     try:
-        # 2026-09-30 修復(debug-deep11): 盤後時間閘。舊碼漏斗分支完全沒有這道閘 (legacy 分支
-        #   委派給 pipeline.py, 那邊有), 且 tw_technical 會把 Yahoo 盤中即時價覆寫進最後一根
-        #   K棒收盤 → 13:30 前跑會產出「盤中版」卡片: ma20/ma60/vol_ratio/突破判定/現價
-        #   全部建立在一根還會變動的 K 棒上。--force 已在 subparser 定義但一直沒被接上, 現在接上。
-        import ops
-        ops.check_time(14, 30, getattr(args, 'force', False))
-    except SystemExit:
-        raise
-    except Exception as e:
-        safe_print(f"  • [WARN] 盤後時間檢查無法執行 ({e}) — 繼續執行, 請自行確認資料時效")
-    try:
-        from core.funnel_screener import InstitutionalFunnelScreener
-        from pipelines.funnel_cli import print_decision_report
-        top_k = args.top if args.top else 5
-        screener = InstitutionalFunnelScreener()
-        res = screener.run_funnel(top_k=top_k)
-        top_picks = res.get("top_picks", [])
-        print_decision_report(top_picks)
+        _validate_scan(args)
+        if getattr(args, "check", False):
+            from core.scan_inputs import describe, examine
+            report = examine(args.codes)
+            if not describe(report):
+                print(f"若要連網補檔，請執行 quantos sync --type screen --codes {args.codes}", file=sys.stderr)
+                raise SystemExit(1)
+            return report
+        if getattr(args, "mode", "funnel") == "legacy":
+            cmd = [sys.executable, os.path.join(PWD, "pipelines", "pipeline.py"),
+                   "--top", str(args.top), "--view", args.view]
+            if getattr(args, "codes", None):
+                cmd.extend(["--codes", args.codes])
+            if getattr(args, "force", False):
+                cmd.append("--force")
+            if args.export:
+                cmd.extend(["--export", os.path.abspath(args.export)])
+            return _run_scan_command(cmd, timeout=900)
+        from pipelines.funnel_cli import execute
+        return execute(args, os.path.join(PWD, "reports"))
+    except Exception as exc:
+        print(f"掃描未完成 • {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
 
-        # 無論是否指定 --export，一律自動同步更新 reports/latest_cards.json 與互動式看盤儀表板
-        export_data = []
-        for item in top_picks:
-            export_data.append({
-                "code": item.code,
-                "name": item.name,
-                "board": item.board,
-                "close": item.close,
-                "alpha_score": item.alpha_score,
-                "track_type": getattr(item, "track_type", "ACTIVE"),
-                "portfolio_weight_pct": getattr(item, "portfolio_weight_pct", None),
-                "data_date": getattr(item, "data_date", ""),
-                "decision_card": item.decision_card.to_dict() if item.decision_card else None
-            })
-        
-        default_exp = os.path.join(PWD, "reports", "latest_cards.json")
-        os.makedirs(os.path.dirname(default_exp), exist_ok=True)
-        try:
-            # 2026-09-29 修復(debug-deep8): 原子寫 — 中途被殺的截斷 JSON 會讓下游
-            #   (watchdog watchlist/儀表板)讀取全滅。
-            with open(default_exp + ".tmp", "w", encoding="utf-8") as f:
-                json.dump(export_data, f, ensure_ascii=False, indent=2)
-            os.replace(default_exp + ".tmp", default_exp)
-        except Exception as e_json:
-            print(f"[WARN] 儲存最新決策卡 JSON 異常: {e_json}")
 
-        if getattr(args, "export", ""):
-            exp_path = args.export
-            try:
-                with open(exp_path, "w", encoding="utf-8") as f:
-                    json.dump(export_data, f, ensure_ascii=False, indent=2)
-                print(f"\n[匯出] 決策結果已成功匯出至: {exp_path}")
-            except Exception as e_exp:
-                print(f"[WARN] 匯出至指定路徑異常: {e_exp}")
-
-        try:
-            from tools.build_decision_dashboard import generate_html, enrich_cards_with_kline
-            enriched = _filter_fresh_cards(enrich_cards_with_kline(export_data))
-            if not enriched:
-                print("[WARN] 無資料新鮮之標的，儀表板維持原樣 (K線資料均過舊)")
-            else:
-                dashboard_html = generate_html(enriched)
-                html_path = os.path.join(PWD, "reports", "decision_dashboard.html")
-                with open(html_path, "w", encoding="utf-8") as hf:
-                    hf.write(dashboard_html)
-                print(f"[統計] 傅氏台股指標終端已自動同步更新: {html_path}")
-        except Exception as e_dash:
-            print(f"[WARN] 決策終端 HTML 同步產出異常: {e_dash}")
-
-    except Exception as e:
-        print(f"[注意] 機構級全市場漏斗執行異常: {e}，自動切換至備援流水線...")
-        cmd = [sys.executable, os.path.join(PWD, "pipelines", "pipeline.py")]
-        if args.top:
-            cmd.extend(["--top", str(args.top)])
-        if args.codes:
-            cmd.extend(["--codes", args.codes])
-        # 2026-09-29 修復(debug-deep8): 備援呼叫補 --force — 舊碼丟掉它, gate 前被呼叫時
-        #   pipeline 會 ops.check_time 靜默 exit 0(什麼都沒跑卻 rc=0)。
-        if getattr(args, 'force', False):
-            cmd.append("--force")
-        print(run_sub(cmd, timeout=900))
-
-def cmd_analyze(args):
-    code = getattr(args, "code", "") or getattr(args, "code_opt", "")
-    if not code:
-        print("[注意] 請指定股票代碼 (例: python main.py analyze 2330 或 --code 2330)")
-        return
-    print("=" * 65)
-    print(f"  [查詢] [全資產分析] {code} 多維整合決策卡片")
-    print("=" * 65)
-    
-    # 智能判斷資產類別 (加密期貨 vs 台股)
-    upper_c = code.upper().strip()
-    is_crypto = (
-        upper_c.endswith("USDT") or 
-        upper_c.endswith("BUSD") or 
-        upper_c.endswith("USDC") or 
-        "-USD" in upper_c or 
-        upper_c in ["BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "AVAX", "LINK", "SUI", "APT", "NEAR", "AAVE", "MATIC", "OP", "ARB"]
-    )
-    market = MarketType.CRYPTO_FUTURES if is_crypto else MarketType.TW_STOCK
-    
-    engine = UnifiedAssetEngine(code=code, market=market)
-    card = engine.analyze()
-    
-    if not card:
-        print(f"[注意] 無法取得 {code} 足夠之市場資料或計算失敗。")
-        return
-    
-    view_mode = getattr(args, "view", "both")
-    if view_mode in ("novice", "both"):
-        from core.novice_formatter import NoviceViewFormatter
-        print(NoviceViewFormatter.format_cli_novice_card(card))
-        if view_mode == "novice":
-            return
-        print("\n" + "=" * 65)
-        print("  【機構專業深度審計 (Professional Quantitative Audit)】")
-        print("=" * 65)
-
+def _print_analysis_details(card):
+    from core.signals import MarketType
     session_header = f" | {card.session_tag}" if card.session_tag else ""
     safe_print(f"標的: {card.symbol} | 現價: {card.price:.2f}{session_header} | 市場狀態: {card.regime.value}")
-    safe_print(f"綜合結構分: {card.confidence:.1f}/100 [結構審計參考值] | 建議動作: 【{card.action}】")
+    safe_print(f"研究分數 {card.confidence:.1f}/100  |  狀態【{card.action}】")
     safe_print("  [注意] 系統定位宣告: 本指標為多維結構完整度與背離風險審計，未經統計勝率實證，非漲跌保證，僅供決策排雷參考。")
 
     # 宏觀天平與管制風控橫幅 (Macro Balance & Regulatory Guardrail Status)
@@ -215,21 +113,23 @@ def cmd_analyze(args):
         rd = card.raw_data
         reg = rd.get('regulatory_risk')
         if reg and reg.get('status') == 'DISPOSITION':
-            disp_mode = "20分盤撮合(預收全部款券)" if reg.get('disposition_type') == '20_MIN' else "5分盤撮合"
-            safe_print(f"  [警報] 【證交所/櫃買處置管制警報】目前處於每【{disp_mode}】管制中 (期間: {reg.get('period', '')})！系統強制開倉預算歸零 0.0x！")
+            minutes = reg.get("interval_minutes")
+            mode = f"約每 {minutes} 分鐘撮合" if minutes else "撮合頻率未核實"
+            safe_print(f"  [處置] {reg.get('period', '')}，{mode}，新增部位預算 0%。")
         elif reg and reg.get('status') == 'WARNING':
-            safe_print(f"  [注意] 【注意股票警示】該股近期遭主管機關列入注意交易資訊，風控預算強制減半 0.5x！")
+            safe_print("  [注意] 列入注意股票，僅供觀察。")
+        elif reg and reg.get("status") == "DATA_UNAVAILABLE":
+            safe_print("  [資料不足] 無法確認當日注意與處置狀態。")
 
         breadth = rd.get('market_breadth')
         macro = rd.get('taifex_macro')
         status_parts = []
-        if breadth:
-            status_parts.append(f"全市場騰落: {breadth.get('adr_pct', 50):.1f}% ({breadth.get('breadth_regime')})")
-            if breadth.get('is_tsmc_camouflage'):
-                status_parts.append("[警報]拉積盤掩護出貨警報")
-        if macro:
-            status_parts.append(f"外資台指期淨未平倉: {macro.get('foreign_tx_net_oi', 0):+}口")
-            status_parts.append(f"選擇權P/C: {macro.get('pc_ratio', 100):.1f}%")
+        if breadth and breadth.get("adr_pct") is not None:
+            status_parts.append(f"{breadth.get('date')} 上漲占比 {breadth['adr_pct']:.1f}%")
+        if macro and macro.get("foreign_tx_net_oi") is not None:
+            status_parts.append(f"{macro.get('date')} 外資台指期淨未平倉 {macro['foreign_tx_net_oi']:+} 口")
+        if macro and macro.get("pc_ratio") is not None:
+            status_parts.append(f"選擇權 P/C {macro['pc_ratio']:.1f}%")
         if status_parts:
             safe_print(f"  [宏觀] 【大盤寬度與期權宏觀】" + " ｜ ".join(status_parts))
 
@@ -262,7 +162,8 @@ def cmd_analyze(args):
     safe_print("-" * 65)
     safe_print("【多維度分析報告】")
     for dim in card.dimensions:
-        safe_print(f"  • {dim['name']} [{dim['score']}分]: {dim['desc']}")
+        score_label = f"{dim['score']} 分" if isinstance(dim["score"], (float, int)) else "未計分"
+        safe_print(f"  • {dim['name']} [{score_label}] {dim['desc']}")
     safe_print("-" * 65)
     safe_print("【實戰交易計畫與風控管理】")
     if card.raw_data and card.raw_data.get('plan_status'):
@@ -277,7 +178,7 @@ def cmd_analyze(args):
         if sg and sg.get('desc'):
             safe_print(f"    ↳ 微觀防守特性: {sg['desc']}")
     else:
-        safe_print(f"  • 交易執行指示 : [信號作廢/結構破位] 交易點位已安全遮蔽 (禁止開倉掛單)")
+        safe_print("  • 未提供可執行的模擬交易計畫。")
 
     if card.staged_entry and "作廢" not in getattr(card, 'action', ''):
         if card.staged_entry.get('enabled'):
@@ -312,12 +213,8 @@ def cmd_analyze(args):
         rr_lim_str = f"{card.rr_limit:.2f} : 1" if card.rr_limit else "N/A"
         rr_mkt_str = f"{card.rr_market:.2f} : 1" if card.rr_market else "N/A"
         safe_print(f"  • 雙軌真實淨盈虧比 : 回踩限價淨 RR [{rr_lim_str}] vs 現價市價淨 RR [{rr_mkt_str}] (已扣除雙向手續費+證交稅+滑價)")
-        if card.rr_market and card.rr_market < 1.0:
-            safe_print(f"    ↳ 戰術指引: [警示] 現價市價淨盈虧比已被摩擦成本吞噬 ({rr_mkt_str})，期望值為負，嚴禁現價市價開倉！請於回踩防守區分筆掛單 (淨 RR 升至 {rr_lim_str})。")
-        elif card.rr_market and card.rr_market < 1.3:
-            safe_print(f"    ↳ 戰術指引: [注意] 現價追高淨盈虧比狹窄 ({rr_mkt_str})，請耐心掛單於回踩區間，回踩後淨 RR 大幅升至 {rr_lim_str}")
+        safe_print("    ↳ 比率按假設成交價計算，未估計勝率與期望報酬。")
 
-    # 雙軌階梯出場與時間停損引擎 (Scaling Out & Time Stop)
     if card.raw_data and card.raw_data.get('staged_exit_str'):
         safe_print(f"  • 雙軌階梯出場指引 : {card.raw_data['staged_exit_str']}")
 
@@ -330,103 +227,117 @@ def cmd_analyze(args):
         safe_print("  • 訊號失效條件 (Invalidation Rules):")
         for rule in card.raw_data['invalidation_rules']:
             safe_print(f"    ↳ {rule}")
-    safe_print("  • 事後走勢審計 : 已自動存證至預測帳本 | 支援隨時執行 'python main.py audit' 檢驗歷史預測真實後續走勢")
 
     safe_print("=" * 65)
 
-    # ── 自動登錄事後回饋帳本 (Empirical Ledger: 建立預測與結果之閉環) ──
-    try:
-        from core.empirical_tracker import EmpiricalTracker
-        tracker = EmpiricalTracker()
-        tracker.record_prediction(
-            symbol=card.symbol,
-            price=card.price,
-            confidence=card.confidence,
-            action=card.action,
-            base_score=card.raw_data.get('base_score', card.confidence) if card.raw_data else card.confidence,
-            penalties=card.raw_data.get('penalties', []) if card.raw_data else [],
-            plan_status=card.raw_data.get('plan_status', '') if card.raw_data else '',
-            entry_range=card.entry_range,
-            stop_loss=card.stop_loss,
-            take_profit=card.take_profit,
-            rr_ratio=card.rr_ratio
-        )
-    except Exception as e:
-        # 回饋帳本登錄失敗不中斷主流程，但必須留下線索 (預測閉環斷鏈將影響後續校準)
-        print(f"[注意] 事後回饋帳本登錄失敗: {e}")
 
-    # ── 診斷結果匯出與儀表板隔離機制 ──
+def cmd_analyze(args):
+    from core.signals import MarketType
+    from core.unified_engine import UnifiedAssetEngine
+
+    code = getattr(args, "code", "") or getattr(args, "code_opt", "")
+    if not code:
+        print("請指定股票代碼，例如 quantos analyze 2330", file=sys.stderr)
+        raise SystemExit(2)
+    print("=" * 65)
+    print(f"  [查詢] [全資產分析] {code} 多維整合決策卡片")
+    print("=" * 65)
+
+    # 智能判斷資產類別 (加密期貨 vs 台股)
+    upper_c = code.upper().strip()
+    is_crypto = (
+        upper_c.endswith("USDT") or
+        upper_c.endswith("BUSD") or
+        upper_c.endswith("USDC") or
+        "-USD" in upper_c or
+        upper_c in ["BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "AVAX", "LINK", "SUI", "APT", "NEAR", "AAVE", "MATIC", "OP", "ARB"]
+    )
+    market = MarketType.CRYPTO_FUTURES if is_crypto else MarketType.TW_STOCK
+
+    engine = UnifiedAssetEngine(code=code, market=market)
+    card = engine.analyze()
+
+    if not card:
+        print(f"DATA_UNAVAILABLE • 無法取得 {code} 的有效行情或分析結果", file=sys.stderr)
+        raise SystemExit(1)
+
+    if market == MarketType.TW_STOCK:
+        from core.decision_policy import last_closed_session, scan_rejection, withhold_scan_entry
+        from pipelines.pipeline import _arbitrate_card
+        card = _arbitrate_card(card)
+        code = engine.code
+        refusal = scan_rejection(card, last_closed_session(), code=code)
+        if refusal:
+            withhold_scan_entry(card, refusal)
+    view_mode = getattr(args, "view", "both")
+    if view_mode in ("novice", "both"):
+        from core.novice_formatter import NoviceViewFormatter
+        print(NoviceViewFormatter.format_cli_novice_card(card))
+    if view_mode in ("pro", "both"):
+        _print_analysis_details(card)
+
+    # ── 自動登錄事後回饋帳本 (Empirical Ledger: 建立預測與結果之閉環) ──
+    from core.decision_policy import entry_blocked
+    blocked = entry_blocked(card)
+    if not blocked and os.getenv("QUANTOS_FROZEN_DEMO") != "1":
+        try:
+            from core.empirical_tracker import EmpiricalTracker
+            tracker = EmpiricalTracker()
+            tracker.record_prediction(
+                symbol=card.symbol,
+                price=card.price,
+                confidence=card.confidence,
+                action=card.action,
+                base_score=card.raw_data.get('base_score', card.confidence) if card.raw_data else card.confidence,
+                penalties=card.raw_data.get('penalties', []) if card.raw_data else [],
+                plan_status=card.raw_data.get('plan_status', '') if card.raw_data else '',
+                entry_range=card.entry_range,
+                stop_loss=card.stop_loss,
+                take_profit=card.take_profit,
+                rr_ratio=card.rr_ratio,
+                observation_date=(card.raw_data or {}).get("data_date"),
+                board=(card.raw_data or {}).get("board") if card.market == MarketType.TW_STOCK else None,
+                evidence=(card.raw_data or {}).get("evidence"),
+            )
+        except Exception as e:
+            # 回饋帳本登錄失敗不中斷主流程，但必須留下線索 (預測閉環斷鏈將影響後續校準)
+            print(f"[注意] 事後回饋帳本登錄失敗: {e}")
+
+    # 單股檔案預設獨立，只有明確指定才合併至決策清單。
     if market == MarketType.TW_STOCK:
         try:
-            from core.data_provider import DataProvider
-            kline = DataProvider.get_kline(code, days=10)
-            stk_name = kline.name if (kline and getattr(kline, 'name', '')) else code
-            if kline and getattr(kline, 'board', ''):
-                stk_board = kline.board
-            else:
-                # 2026-09-29 修復(debug-deep9): 板別猜測統一走權威 registry(舊硬編清單
-                #   漏 6415/6409/6669/6533, 且把 2317(實為上市)誤列為需特判)
-                from core.board_registry import guess_board
-                stk_board = guess_board(code)
+            raw = card.raw_data or {}
+            plan = raw.get("plan") or {}
+            name = raw.get("stock_name") or card.symbol.partition(" ")[2]
             single_export = [{
-                "code": code,
-                "name": stk_name,
-                "symbol": f"{code} {stk_name}".strip(),
-                "board": stk_board,
-                "close": card.price,
-                "alpha_score": card.confidence,
-                "track_type": "ACTIVE" if "ON-HOLD" not in (card.raw_data.get('plan_status', '') if card.raw_data else '') else "DEFENSIVE",
-                "portfolio_weight_pct": 100.0,
-                "data_date": card.raw_data.get('latest_date', '') if card.raw_data else '',
-                "decision_card": card.to_dict()
+                "code": code, "name": name, "symbol": card.symbol, "board": raw.get("board"),
+                "close": card.price, "alpha_score": card.confidence,
+                "track_type": plan.get("status") or ("ON-HOLD" if blocked else "RESEARCH"),
+                "portfolio_weight_pct": 0.0 if blocked else None,
+                "max_allocation_pct": plan.get("max_allocation_pct"),
+                "data_date": raw.get("data_date") or raw.get("latest_date"),
+                "decision_card": card.to_dict(),
             }]
-            
-            # 單檔診斷專屬檔案 (始終輸出，不污染全市場掃描清單)
-            inspect_out_p = os.path.join(PWD, "reports", f"inspected_{code}.json")
-            os.makedirs(os.path.dirname(inspect_out_p), exist_ok=True)
-            with open(inspect_out_p, "w", encoding="utf-8") as f:
-                json.dump(single_export, f, ensure_ascii=False, indent=2)
 
-            # 只有明確帶入 --add-to-dashboard 時，才增量合併至全市場自選池 latest_cards.json
+            from core.card_publication import CardSnapshot, export_json
+            folder = os.path.join(PWD, "reports")
+            export_json(os.path.join(folder, f"inspected_{code}.json"), single_export)
+            safe_print(f"已保存 reports/inspected_{code}.json")
             if getattr(args, "add_to_dashboard", False):
-                latest_cards_p = os.path.join(PWD, "reports", "latest_cards.json")
-                existing_cards = []
-                _read_failed = False
-                if os.path.exists(latest_cards_p):
-                    try:
-                        with open(latest_cards_p, "r", encoding="utf-8") as f:
-                            loaded = json.load(f)
-                            if isinstance(loaded, list):
-                                existing_cards = [item for item in loaded if str(item.get("code", "")).strip() != str(code).strip()]
-                    except Exception:
-                        existing_cards = []
-                        _read_failed = True
-                combined_export = single_export + existing_cards
-                # 2026-09-29 修復(debug-deep8): 原子寫 + 讀取失敗不覆寫 — 舊碼在 latest_cards
-                #   損毀/讀取例外時 existing_cards=[] 照樣整檔覆寫, 全自選池被單檔靜默清空。
-                if _read_failed:
-                    print(f"  • [WARN] latest_cards.json 讀取失敗(可能損毀), 拒絕以單檔覆寫全市場自選池")
+                snapshot = CardSnapshot.publish(folder, single_export, merge=True)
+                if snapshot.refresh_views():
+                    safe_print("決策清單與圖表已更新。")
                 else:
-                    with open(latest_cards_p + ".tmp", "w", encoding="utf-8") as f:
-                        json.dump(combined_export, f, ensure_ascii=False, indent=2)
-                    os.replace(latest_cards_p + ".tmp", latest_cards_p)
-                
-                from tools.build_decision_dashboard import generate_html, enrich_cards_with_kline
-                enriched = _filter_fresh_cards(enrich_cards_with_kline(combined_export))
-                if not enriched:
-                    safe_print(f"  • [WARN] {code} K線資料過舊，儀表板維持原樣")
-                else:
-                    dashboard_html = generate_html(enriched)
-                    html_path = os.path.join(PWD, "reports", "decision_dashboard.html")
-                    with open(html_path, "w", encoding="utf-8") as hf:
-                        hf.write(dashboard_html)
-                    safe_print(f"  • [看盤終端] 決策儀表板已增量同步: {html_path}")
-            else:
-                safe_print(f"  • [診斷存檔] 單檔診斷報告已保存至: reports/inspected_{code}.json (未更動全市場掃描候選池)")
-        except Exception as e_dash:
-            safe_print(f"  • [WARN] 診斷結果存檔異常: {e_dash}")
+                    safe_print("決策清單已更新，可在 /decision 查看摘要。")
+        except Exception as exc:
+            safe_print(f"診斷報告未完成 • {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
 
-    if args.notify:
+    from core.data_router import _offline
+    if getattr(args, "notify", False) and _offline():
+        print("離線模式無法傳送通知。", file=sys.stderr)
+        raise SystemExit(1)
+    if getattr(args, "notify", False):
         try:
             import crypto_futures as cf
             extra_notes = []
@@ -468,15 +379,22 @@ def cmd_analyze(args):
             print("=" * 65)
             print(f"  [統計] 正在為 {code} 渲染全維度機構級雙主題量化交易圖 (淺色白底 + 深色夜黑)...")
             engine = InstitutionalChartEngine()
-            out_img = engine.generate_chart(code, dark=False)
-            out_img_dark = engine.generate_chart(code, dark=True)
+            instrument = code + card.raw_data["board"] if market == MarketType.TW_STOCK else code
+            days = getattr(args, "days", 90)
+            out_img = engine.generate_chart(instrument, days=days, dark=False)
+            out_img_dark = engine.generate_chart(instrument, days=days, dark=True)
+            if not out_img or not out_img_dark:
+                raise RuntimeError("無法完成兩種主題的行情圖")
             if out_img:
                 print(f"  [通過] [完成] 淺色機構級交易圖: {out_img}")
             if out_img_dark:
                 print(f"  [通過] [完成] 深色機構級交易圖: {out_img_dark}")
         except Exception as e:
-            print(f"  [注意] 交易圖產出失敗: {e}")
+            print(f"交易圖產出失敗 • {e}", file=sys.stderr)
+            raise SystemExit(1) from e
 
+    if _offline():
+        return
     # 估值帳本結算 (ValuationTracker: 對已達 T+20/T+60/T+120 的舊記錄以實際股價結算)
     try:
         from core.valuation_tracker import get_tracker
@@ -492,6 +410,7 @@ def cmd_crypto(args):
     print("  [信號] [加密貨幣] 4h/1h 交易策略與 Paper V2 避險對沖掃描")
     print("=" * 65)
     if args.report:
+        from core.hedge_engine import PaperV2HedgeManager
         mgr = PaperV2HedgeManager()
         summary = mgr.get_summary_report()
         print(f"Paper V2 避險複驗狀態: {summary.get('status')}")
@@ -512,122 +431,123 @@ def cmd_crypto(args):
 # 已刪除死碼; 逾時已在現行版對齊 1200s。黑馬/營收附掛如需恢復請另案接回現行定義。
 
 
+def _sector_comparisons(report):
+    if not report:
+        return
+    print(f"{report['date']} · {report['name']} · 收盤價未還原權息")
+    if report.get("classification_period"):
+        print(f"公開資訊觀測站 {report['classification_period']} 月報分類，依申報期限篩選，可能含後續修訂。")
+    print(f"高於 20 日均線的比率 {_observation(report['ma20_breadth_pct'], '.1f', '%')} "
+          f"（{report['ma20_samples']} 檔）")
+    for n in (5, 20):
+        key = f"rs_{n}d"
+        print(f"{n} 日等權平均相對加權指數 {_observation(report[key], '+.3f', ' 個百分點')} "
+              f"（{report[key + '_samples']} 檔）")
+    if not report["rs_20d_samples"]:
+        print("完整比較需要連續 21 個交易日。可執行 quantos sync --type sectors。")
+
+
 def cmd_sector(args):
+    """Report only dated sector samples and supplied industry relationships."""
     from core.sector_engine import SectorEngine
     engine = SectorEngine()
-    
-    if args.name:
-        # 1. 檢查是否為股票代碼，若是則輸出該股的專屬三級供應鏈圖譜
-        if args.name.isdigit():
-            prof = engine.get_stock_profile(args.name)
-            sec_detail = engine.analyze_sector(prof["sector_id"])
-            print("=" * 72)
-            print(f"  [產業] [供應鏈圖譜深度剖析] {args.name} {prof.get('name', args.name)}")
-            print("=" * 72)
-            print(f"所屬產業: 【{prof['sector_name']}】({prof.get('category','')})")
-            print(f"供應鏈位階: {prof.get('tier', '核心模組')}")
-            print(f"產品業務節點: {prof.get('node_detail', '')}")
-            tags_str = " ".join([f"[{t}]" for t in prof.get("thematic_tags", [])])
-            print(f"核心題材標籤: {tags_str}")
-            print(f"供應鏈上下游: {prof.get('supply_chain_chain', '')}")
-            print("-" * 72)
-            if sec_detail:
-                print(f"族群全市場動能排名: 第 {sec_detail.get('rank')}/{sec_detail.get('total_sectors')} 名 | 族群平均漲幅: {sec_detail.get('avg_pct'):+.2f}%")
-                print(f"族群多頭擴散度: {sec_detail.get('breadth_pct')}% | 總成交金額: {sec_detail.get('total_val_億')} 億元")
-                if sec_detail.get("leader"):
-                    print(f"[執行] 族群領頭羊: {sec_detail['leader']['code']} {sec_detail['leader']['name']} ({sec_detail['leader']['pct']:+.2f}%)")
-            print("-" * 72)
-            print("【核心同業與即時連動矩陣】")
-            for p in prof.get("peers_matrix", []):
-                print(f"  • {p['code']:<5} {p['name']:<8} | 現價: {p['close']:>7.2f} | 漲跌: {p['pct']:>+6.2f}%")
-            print("=" * 72)
-            return
+    query = str(getattr(args, "name", "") or "").strip()
+    if query and (query[:4].isdigit() and len(query) >= 4):
+        profile = engine.get_stock_profile(query)
+        print(f"{profile['symbol']} {profile['name']} · {profile['sector_name'] or '分類未收錄'}")
+        if profile.get("classification_period"):
+            print(f"申報期限 {profile['classification_date']} · 匯出日期 {profile['classification_exported']}")
+        elif profile.get("classification_date"):
+            print(f"產業分類日期 {profile['classification_date']}")
+        _sector_comparisons(engine.analyze_sector(query))
+        if profile.get("tier") or profile.get("node_detail"):
+            print(" · ".join(x for x in (profile.get("tier"), profile.get("node_detail")) if x))
+        if profile.get("thematic_tags"):
+            print("、".join(profile["thematic_tags"]))
+        print(profile.get("supply_chain_chain") or "未收錄供應鏈關係。")
+        peers = profile["peers_matrix"]
+        if peers:
+            basis = "直接同業" if profile["peer_basis"] == "DECLARED" else "同產業比較"
+            print(f"{basis} · {profile['peer_date']} · 顯示 {len(peers)}/{profile['peer_candidates']} 檔")
+            for row in peers:
+                print(f"  {row['code']} {row['name']}  {row['close']:,.2f}  {_observation(row['pct'], '+.2f', '%')}")
+        return
 
-        sec = engine.analyze_sector(args.name)
-        if not sec:
-            print(f"[注意] 找不到與「{args.name}」相關的產業族群。")
-            return
-        print("=" * 65)
-        print(f"  [產業] [產業深度] {sec['name']} ({sec.get('category','')})")
-        print(f"  說明: {sec.get('description','')}")
-        print("=" * 65)
-        print(f"全市場動能排名: 第 {sec.get('rank')}/{sec.get('total_sectors')} 名 | 族群平均漲幅: {sec.get('avg_pct'):+.2f}%")
-        print(f"族群多頭擴散度: {sec.get('breadth_pct')}% | 總成交金額: {sec.get('total_val_億')} 億元")
-        if sec.get("leader"):
-            print(f"[執行] 族群領頭羊: {sec['leader']['code']} {sec['leader']['name']} ({sec['leader']['pct']:+.2f}%)")
-        if sec.get("laggard"):
-            print(f"[目標] 低檔潛力黑馬: {sec['laggard']['code']} {sec['laggard']['name']} ({sec['laggard']['pct']:+.2f}%)")
-        print("-" * 65)
-        print("【族群成分股列表】")
-        for s in sec.get("stocks", []):
-            print(f"  • {s['code']:<5} {s['name']:<8} | 現價: {s['close']:>7.2f} | 漲跌: {s['pct']:>+6.2f}%")
-        print("=" * 65)
-
+    if query:
+        match = engine.analyze_sector(query)
+        rows = [match] if match else []
     else:
-        rankings = engine.rank_sectors()
-        top_n = getattr(args, "top", 15) or 15
-        print("=" * 65)
-        print(f"  [評等] [產業族群動能排行榜 (Top {top_n})] 全市場主流概念鏈強弱總覽")
-        print("=" * 65)
-        print(f"{'排名':<4} {'族群名稱':<18} {'類別':<10} {'平均漲跌':<8} {'上漲佔比':<8} {'領頭羊'}")
-        print("-" * 65)
-        for idx, r in enumerate(rankings[:top_n], 1):
-            leader_str = f"{r['leader']['name']} ({r['leader']['pct']:+.1f}%)" if r.get('leader') else "N/A"
-            print(f"#{idx:<3} {r['name']:<18} {r['category']:<10} {r['avg_pct']:>+6.2f}%  {r['breadth_pct']:>5.1f}%   {leader_str}")
-        print("=" * 65)
-        print("[提示] 提示: 輸入 `python main.py sector <族群名稱或代碼>` 即可深度剖析成分股與黑馬！")
+        rows = engine.rank_sectors()[:max(1, int(getattr(args, "top", 15) or 15))]
+    if not rows:
+        print("找不到相符產業或缺少同日報價。")
+        return
+    basis = "收盤價 × 成交股數估算" if engine.turnover_basis == "CLOSE_TIMES_SHARES" else "申報成交額"
+    print(f"{engine.quote_date} · 產業成交額排序 · {basis} · 共 {rows[0]['covered_universe_count']:,} 檔")
+    print("產業  涵蓋檔數  金額（億元）  占比  可比漲跌樣本  平均漲跌  上漲占比")
+    for row in rows:
+        print(f"{row['name']}  {row['observed']}/{row['members']}  {_observation(row['total_val_億'])}  "
+              f"{_observation(row['turnover_share_pct'], '.2f', '%')}  {row['return_samples']}  "
+              f"{_observation(row['avg_pct'], '+.2f', '%')}  {_observation(row['breadth_pct'], '.1f', '%')}")
+        if query:
+            _sector_comparisons(row)
+            for stock in row["stocks"]:
+                print(f"  {stock['code']} {stock['name']}  {stock['close']:,.2f}  "
+                      f"{_observation(stock['pct'], '+.2f', '%')}")
+    print("— 表示缺少可比報價。")
+
+
+def _observation(value, fmt=".2f", unit=""):
+    """A measured zero is different from a missing market observation."""
+    return "—" if value is None else f"{value:{fmt}}{unit}"
+
 
 def cmd_revenue(args):
     from core.revenue_engine import RevenueEngine
     engine = RevenueEngine()
 
     if args.code:
-        res = engine.analyze_revenue(args.code)
-        print("=" * 70)
-        print(f"  [成長] [月營收動能 & EPS 預估鎖定] {res.code} {res.symbol_name}")
-        print("=" * 70)
-        print(f"綜合評級: {res.rating} (評分: {res.score:.1f}/100)")
-        print(f"診斷結論: {res.comment}")
-        print("-" * 70)
-        print("【關鍵量化指標】")
-        ath_desc = f"* 創歷史新高 (+{res.ath_intensity_pct:.1f}%)" if res.is_ath else f"創 {res.n_month_high} 個月新高"
-        print(f"  • 最新月份: {res.latest_month} | 月營收: {res.revenue:,.2f} 百萬元 ({ath_desc})")
-        print(f"  • 雙增動能: MoM {res.mom_pct:>+6.2f}% | YoY {res.yoy_pct:>+6.2f}%")
-        print(f"  • 營收加速度 (alpha_rev): {res.alpha_rev:>+6.2f} pp (YoY 擴張速度)")
-        print(f"  • 季節標準化 Z-Score: {res.z_score:>+6.2f} (大於 +1.5 代表異常爆發)")
-        if res.projected_annual_eps is not None and res.projected_q_eps is not None:
-            print(f"  • 前瞻年化 EPS: ${res.projected_annual_eps:.2f} | 預估單季 EPS: ${res.projected_q_eps:.2f} (預估年增 {res.projected_q_eps_growth:>+6.2f}%)")
-        else:
-            print(f"  • 前瞻獲利狀態: 處於虧損/轉機期 (不適用前瞻本益比) | 預估年化成長率: 0.0%")
-        print(f"  • PEAD 盈餘公告漂移定價: {res.pead_status}")
-        print("-" * 70)
-        print("【近 6 個月營收明細】")
-        print(f"  {'月份':<10} {'營收 (百萬)':<15} {'MoM 月增':<12} {'YoY 年增'}")
-        for h in res.history:
-            print(f"  {h['ym']:<10} {h['revenue']:>12,.2f}  {h['mom']:>+10.2f}%  {h['yoy']:>+10.2f}%")
-        print("=" * 70)
-    else:
-        top_n = getattr(args, "top", 15) or 15
-        print("=" * 70)
-        print(f"  [評等] [全市場月營收雙增動能排行榜 (Top {top_n})] (Top Monthly Revenue Momentum)")
-        print("=" * 70)
-        # 掃描 universe 代表性核心清單
-        universe_codes = ["2330", "2454", "2317", "2382", "3035", "3661", "3443", "6669", "3008", "2379", "3374", "6415", "6907", "2603", "2002", "3081", "4979", "6290", "1727", "2615", "6426"]
-        results = []
-        for c in universe_codes:
-            try:
-                r = engine.analyze_revenue(c)
-                results.append(r)
-            except Exception:
-                pass
-        results.sort(key=lambda x: (1 if x.is_ath else 0, x.yoy_pct or 0, x.alpha_rev or 0), reverse=True)
-        print(f"{'代碼':<6} {'名稱':<8} {'評級':<12} {'最新營收(M)':<12} {'MoM%':<8} {'YoY%':<8} {'加速度':<8} {'PEAD狀態'}")
-        print("-" * 70)
-        for r in results[:top_n]:
-            ath_star = "*" if r.is_ath else " "
-            print(f"{ath_star}{r.code:<5} {r.symbol_name:<8} {r.rating.split(' ')[0]:<12} {r.revenue:>10,.1f}  {r.mom_pct:>+6.1f}%  {r.yoy_pct:>+6.1f}%  {r.alpha_rev:>+6.1f}pp  {r.pead_status.split(' ')[0]}")
-        print("=" * 70)
-        print("[提示] 提示: 輸入 `python main.py revenue <股票代碼>` 即可查看該檔營收前瞻明細！")
+        report = engine.analyze_revenue(args.code)
+        print(f"\n[月營收] {report.code} {report.symbol_name}  |  基準日 {report.as_of_date}")
+        if not report.history:
+            print("DATA_UNAVAILABLE  沒有可用的月營收資料。")
+            return
+        print("月份         營收 (百萬元)        月增        年增")
+        for row in report.history[-6:]:
+            print(
+                f"{row['ym']}  {row['revenue']:>17,.2f}  "
+                f"{_observation(row['mom'], '+.2f', '%'):>10}  {_observation(row['yoy'], '+.2f', '%'):>10}"
+            )
+        if report.score is None:
+            print("已有公告數字，缺少計算動能所需的連續月份或同比資料。")
+            return
+        print(f"{report.rating} ({report.score:.1f}/100)  {report.comment}")
+        if report.is_ath:
+            print("觀測期間營收新高")
+        print(f"年增率變化 {report.alpha_rev:+.2f} pp  |  Z-Score {_observation(report.z_score, '+.2f')}")
+        print(f"前瞻年化 EPS {_observation(report.projected_annual_eps)}  |  單季估計 {_observation(report.projected_q_eps)}")
+        print(f"價格反應  {report.pead_status or '資料不足'}")
+        return
+
+    top_n = getattr(args, "top", 15) or 15
+    codes = ["2330", "2454", "2317", "2382", "3035", "3661", "3443", "6669", "3008", "2379", "3374", "6415", "6907", "2603", "2002", "3081", "4979", "6290", "1727", "2615", "6426"]
+    ranked = []
+    for code in codes:
+        try:
+            row = engine.analyze_revenue(code)
+            if row.score is not None:
+                ranked.append(row)
+        except (OSError, ValueError) as exc:
+            print(f"[{code}] 資料讀取失敗 ({type(exc).__name__})")
+    ranked.sort(key=lambda r: (r.is_ath, r.yoy_pct, r.alpha_rev), reverse=True)
+    print(f"\n[月營收動能] 追蹤清單可評分 {len(ranked)}/{len(codes)}  |  前 {top_n} 名")
+    print("代碼    公司        評級      營收 (百萬元)       月增       年增     加速度")
+    for row in ranked[:top_n]:
+        print(
+            f"{row.code:<6} {row.symbol_name:<8} {row.rating.split()[0]:<5}"
+            f"{row.revenue:>16,.2f} {row.mom_pct:>+8.1f}% {row.yoy_pct:>+8.1f}% {row.alpha_rev:>+8.1f} pp"
+        )
+    print("輸入 quantos revenue <股票代碼> 查看單一標的。")
+
 
 def cmd_darkhorse(args):
     from core.darkhorse_engine import DarkHorseEngine
@@ -675,7 +595,268 @@ def cmd_darkhorse(args):
 
 def cmd_sync(args):
     """全市場數據官方 Bulk 自動補檔 (MI_INDEX / T86 / 月營收)"""
-    from core.market_data_sync import MarketDataSync
+    months = getattr(args, "months", None)
+    reuse_reports = getattr(args, "reuse_reports", False)
+    if reuse_reports and args.type != "history":
+        print("--reuse-reports 只適用於個股 history。", file=sys.stderr)
+        raise SystemExit(2)
+    if months is not None and args.type not in ("history", "index", "revenue"):
+        print("--months 只適用於個股 history、加權指數 index 和月營收 revenue。", file=sys.stderr)
+        raise SystemExit(2)
+    if args.type in ("valuation", "breadth") and (getattr(args, "codes", None) is not None
+                                                  or getattr(args, "limit", None) is not None):
+        print("估值與市場寬度需核對上市、上櫃整份報表，請移除 --codes 與 --limit。", file=sys.stderr)
+        raise SystemExit(2)
+    branch_file = getattr(args, "branch_file", None)
+    if args.type == "branch-archive":
+        from core.taiwan_branch_archive import import_archive
+        from core.taiwan_board import BAD_REPORT
+        import csv
+        import zipfile
+
+        if args.codes or args.date or args.limit is not None:
+            print("分點封存檔按固定交易日匯入，請省略 --codes、--date、--limit。", file=sys.stderr)
+            raise SystemExit(2)
+        try:
+            result = import_archive(branch_file, progress=lambda i, d, n: print(i, d, n, flush=True) if i % 25 == 0 else None)
+        except BAD_REPORT + (zipfile.BadZipFile, csv.Error) as exc:
+            print("分點封存檔匯入失敗，請檢查發行版本與本機日報。", type(exc).__name__, file=sys.stderr)
+            raise SystemExit(1) from exc
+        print("封存檔可用組數", result["saved"], "日報無對應價格", result.get("noPrice", 0), "未通過", result.get("rejected", 0))
+        return
+    if branch_file is not None and args.type != "branch-shares":
+        print("--branch-file 需搭配 --type branch-shares 或 branch-archive。", file=sys.stderr)
+        raise SystemExit(2)
+    if args.type in ("branches", "branch-gaps", "branch-esb", "branch-shares"):
+        import sqlite3
+
+        from core.exchange_quotes import quote_day
+        from core.taiwan_board import BAD_REPORT
+        from core.taiwan_branches import import_shares, sync_market
+
+        day = args.date or quote_day()
+        if args.type == "branch-shares" and (args.codes or args.limit is not None):
+            print("逐股明細檔一次只匯入一日，請省略 --codes 與 --limit。", file=sys.stderr)
+            raise SystemExit(2)
+
+        def display(state):
+            if not state["done"] or state["done"] % 25 == 0:
+                print(state["current"], state["done"], "/", state["total"], flush=True)
+
+        try:
+            if args.type == "branch-shares":
+                result = import_shares(day, branch_file)
+                print("匯入檔數", result["saved"], "分點筆數", result["rows"],
+                      "未通過核對", result["rejected"], "報表未列", result["absent"])
+                if result["rejected"] or result["absent"]:
+                    raise SystemExit(1)
+            else:
+                codes = args.codes.split(",") if args.codes is not None else None
+                result = sync_market(day, args.limit if args.limit is not None else 1,
+                                     symbols=codes, progress=display, emerging_only=args.type == "branch-esb",
+                                     gaps_only=args.type == "branch-gaps")
+                print("新增", result["saved"], "沿用", result["reused"], "封存檔", result.get("archived",0), "無成交價", result["noPrice"],
+                      "未列名", result["notListed"], "待補", result["failed"])
+                if result["failed"]:
+                    raise SystemExit(1)
+        except BAD_REPORT + (sqlite3.Error,) as exc:
+            print("分點作業未完成，請核對日期、市場日報或資料權限。", type(exc).__name__, file=sys.stderr)
+            raise SystemExit(1) from exc
+        return
+    if args.type == "statements":
+        from core.taiwan_board import BAD_REPORT
+        from core.taiwan_statements import sync
+        if args.codes or args.date:
+            print("statements 依全市場季別下載，請省略 --codes、--date。", file=sys.stderr)
+            raise SystemExit(2)
+        try:
+            sync(8 if args.limit is None else args.limit)
+        except BAD_REPORT as exc:
+            print(f"財報未全部完成，保留已核對資料。{type(exc).__name__}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        return
+    if args.type == "market":
+        from core.taiwan_board import BAD_REPORT, backfill
+        if args.codes or args.date:
+            print("market 取最近交易日的全市場資料，請省略 --codes、--date。", file=sys.stderr)
+            raise SystemExit(2)
+        try:
+            backfill(21 if args.limit is None else args.limit)
+        except BAD_REPORT as exc:
+            print(f"市場報表未完成，已核對的日期可續用。{type(exc).__name__}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        return
+    if args.type == "sectors":
+        import sqlite3
+        from core.exchange_quotes import quote_day
+        from core.market_data_sync import MarketDataSync
+        from core.sector_sessions import sync
+        try:
+            if args.limit is not None or args.codes:
+                raise ValueError("產業比較使用整體市場，請省略 --codes 與 --limit。")
+            day = quote_day(args.date)
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            raise SystemExit(2) from exc
+        print(f"核對截至 {day} 的 21 個交易日。月報依申報期限篩選，可能含後續修訂。", flush=True)
+        try:
+            result = sync(MarketDataSync(), day, progress=lambda line: print(line, flush=True))
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            print(f"產業比較未完成。{exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        print(f"[OK] 產業名單 {result['period']} · {result['members']:,} 檔 · "
+              f"核對 {result['sessions']} 個交易日，本次下載 {result['downloaded']} 日。")
+        return
+    if args.type == "quality":
+        from core.mops_fundamentals import sync_quality
+        from core.exchange_quotes import quote_day
+        from core.scan_inputs import symbols
+        try:
+            if args.limit is not None or not args.codes:
+                raise ValueError("請以 --codes 指定普通股，例如 quantos sync --type quality --codes 2317。")
+            symbols(args.codes)
+            day = quote_day(args.date)
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            raise SystemExit(2) from exc
+        print(f"依 {day} 的申報期限核對財報。每檔需 9 至 12 份報表，可能含後續修訂。", flush=True)
+        try:
+            sync_quality(args.codes, day, progress=lambda line: print(line, flush=True))
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"財報核對未完成。{exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        return
+    if args.type == "screen":
+        if args.date or args.limit is not None or not args.codes:
+            print("請指定 --codes，例如 quantos sync --type screen --codes 2330。僅支援最近收盤日。", file=sys.stderr)
+            raise SystemExit(2)
+        from core.scan_inputs import describe, prepare, symbols
+        try:
+            selected = symbols(args.codes)
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            raise SystemExit(2) from exc
+        try:
+            report = prepare(args.codes, output=lambda line: print(line, flush=True))
+            if not describe(report):
+                raise ValueError("仍有必要資料未通過核對。")
+            if not all(all(item["risk"].values()) for item in report["items"]):
+                raise ValueError("風控資料未通過核對，請先確認大盤與法規清單。")
+        except Exception as exc:
+            print(f"選股補檔未完成。個別來源已寫入的資料會保留。{exc}", file=sys.stderr)
+            print(f"檢查本機資料可用 quantos scan --check --codes {','.join(selected)}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        print(f"執行以下指令將更新本機研究清單。\nquantos scan --offline --codes {','.join(selected)}")
+        return
+    if args.type == "history":
+        from core.stock_history import update
+
+        if not args.codes or args.limit is not None:
+            print("請指定 --codes，例如 quantos sync --type history --codes 2330,6488。無須 --limit。", file=sys.stderr)
+            raise SystemExit(2)
+
+        def progress(i, count, label):
+            print(f"  [{i}/{count}] {label}", flush=True)
+
+        try:
+            from core.market_data_sync import DB_PATH
+            results = update(args.codes, args.date, months=3 if months is None else months,
+                             progress=progress, screen_database=DB_PATH if reuse_reports else None)
+        except (OSError, ValueError) as exc:
+            print(f"個股日線未全部更新。{exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        for record in results:
+            print(f"{record['symbol']} · {record['start']} 至 {record['end']} · {record['sessions']} 日"
+                  f" · 末日收盤 NT${record['last_close']:,.2f} · {record['last_shares']:,} 股"
+                  f" · 本機共 {record['total']} 日，截至 {record['latest']}")
+        print("台幣原始成交價，未還原除權息與分割。跨公司行動日期時，請先核對價格基準。")
+        if any(record["total"] < 20 for record in results):
+            print("不足 20 個成交日的標的尚無法繪製日線，請增加 --months。")
+        return
+    if args.type == "adr":
+        from core.macro_arbitrage import MacroArbitrageEngine
+        from core.macro_data_fetcher import MacroDataFetcher
+        if args.date or args.codes or args.limit is not None:
+            print("ADR 匯入固定讀取最近兩年的 TSM 和 USD/TWD，不接受日期、代號或數量。", file=sys.stderr)
+            raise SystemExit(2)
+        rows = MacroDataFetcher.get_adr_history(days=500, force_refresh=True)
+        if not rows:
+            print("TSM 及 USD/TWD 配對日線未更新。請確認網路、離線設定和快取寫入權限。", file=sys.stderr)
+            raise SystemExit(1)
+        matched = MacroArbitrageEngine().get_adr_history(days=250)
+        print(f"Yahoo Finance · TSM × USD/TWD 最近 {len(rows)} 筆 · {rows[0]['date']} 至 {rows[-1]['date']}")
+        if matched:
+            latest = matched[-1]
+            print(f"與 2330 收盤價同日的最近 {len(matched)} 筆 · {latest['date']} 溢價 {latest['premium_pct']:+.2f}%")
+        else:
+            print("本機還沒有同日的 2330 收盤價。可使用 quantos sync --type quote 匯入台股日報。")
+        print("各市場收盤時間不同。僅供收盤後回顧。")
+        return
+    if args.type in ("tx", "futures"):
+        from core.taifex_futures import sync
+        if args.codes or args.limit is not None:
+            print("台指期匯入涵蓋所有交割月份，不能指定代號或筆數。", file=sys.stderr)
+            raise SystemExit(2)
+        try:
+            report = sync(args.date)
+        except Exception as exc:
+            print(f"台指期日報未更新，保留原本資料。{exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        print(f"{report['date']} · 台指期 TX · 期交所日報")
+        for row in report["contracts"]:
+            print(f"  {row['month']} · 日盤末筆 {_observation(row['last'], ',.0f')} 點"
+                  f" · 結算 {row['settlement']:,.2f} 點 · 未平倉 {row['open_interest']:,} 口")
+        return
+    if args.type in ("options", "txo"):
+        from core.taifex_options_sync import fetch_and_store_taifex_options
+        if args.codes or args.limit is not None:
+            print("TXO 按完整交易日核對，不能指定部分代碼或筆數。", file=sys.stderr)
+            raise SystemExit(2)
+        try:
+            fetch_and_store_taifex_options(query_date=args.date)
+        except Exception as exc:
+            print(f"TXO 日報未更新，保留原本資料。{exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        return
+    if args.type == "cb":
+        from core.convertible_quotes import sync
+        try:
+            report = sync(args.date)
+        except Exception as exc:
+            print(f"轉債日報未更新，保留原本資料。{exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        print(f"{report['quote_date']} 股債同日配對 {report['paired_count']}/{report['board_count']} 檔"
+              f" · 債券發行資料日 {report['registry_date']}")
+        for reason, count in report["rejected"].items():
+            print(f"略過 {count} 檔 · {reason}")
+        print("僅使用達生效日的看板價格。轉換、贖回與停止交易期間仍須查閱發行公告。")
+        return
+    from core.market_data_sync import MarketDataSync, dividend_error, source_error
+    if args.type == "revenue" and months is not None:
+        from core.exchange_quotes import quote_day
+        from core.revenue_archive import MAX_MONTHS
+        if (getattr(args, "codes", None) is not None or getattr(args, "limit", None) is not None
+                or type(months) is not int or not 1 <= months <= MAX_MONTHS):
+            print(f"月營收按兩市場整批核對，請指定 --months 1 至 {MAX_MONTHS}。", file=sys.stderr)
+            raise SystemExit(2)
+        try:
+            through = quote_day(args.date)
+        except ValueError as exc:
+            print(f"請指定已收盤的交易日。{exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
+    elif args.type in ("revenue", "eps", "dividend") and args.date:
+        print("申報與股利來源只提供目前可下載的資料，不能指定歷史基準日。", file=sys.stderr)
+        raise SystemExit(2)
+
+    def _filings(stats, period):
+        counts = f"上市 {stats['twse_count']:,} 筆、上櫃 {stats['tpex_count']:,} 筆"
+        error = source_error(stats)
+        if error == "PROJECTION_WRITE_FAILED":
+            raise RuntimeError(f"{error} · 資料庫已寫入，研究用 JSON 未更新，請核對檔案後重試。")
+        if error:
+            raise RuntimeError(f"{error} · {counts}。請核對網路與兩市場的回應。")
+        print(f"  [OK] 最新申報期 {stats[period]} · {counts} · 入庫 {stats['total_updated']:,} 筆")
+
     # 收集失敗步驟，避免結尾一律報「全流程完成」而掩蓋中斷/失敗的事實。
     _sync_failures = []
 
@@ -685,66 +866,99 @@ def cmd_sync(args):
 
     syncer = MarketDataSync()
     print("=" * 65)
-    print("  [執行] [官方 Bulk 打包數據保鮮引擎] 開始執行全市場數據補檔...")
+    print("  [執行] 下載與核對公開市場資料")
     print("=" * 65)
     t0 = time.time()
-    # 2026-09-30 新增(debug-deep11): 交易日曆先行校正。
-    #   本項必須排在最前 —— 「應有的最新交易日」(_expected_latest_tw_bar_day) 決定
-    #   K 線快取的新鮮度門檻與「盤中價是否可覆寫最後一根」, 日曆錯一格就全盤連鎖失準。
-    #   實測 2026-09-28 (孔子誕辰/教師節, 官方有列) 曾被誤判為交易日, 而全市場 494 檔
-    #   都沒有那根 K 棒。update_calendar_from_twse 過去因民國日期長度檢查寫錯而從未成功過。
     if args.type in ("all", "calendar"):
-        print("▶ 正在執行官方交易日曆同步 (TWSE holidaySchedule)...")
+        from datetime import date as calendar_date
+        from core.trading_calendar import update_calendar_from_twse, backfill_calendar_from_market_data
         try:
-            from core.trading_calendar import update_calendar_from_twse
-            if update_calendar_from_twse():
-                print("  [OK] 完成: 交易日曆已自 TWSE 校正")
+            year = calendar_date.fromisoformat(args.date).year if args.date else None
+            if update_calendar_from_twse(year):
+                print(f"  [OK] 已核對證交所{year or '最新'}年表，區分交易日、僅交割日及休市日。")
             else:
-                _fail("  [失敗] 交易日曆同步未成功 (端點不可用或回傳空集合), 沿用既有設定檔")
-        except Exception as e:
-            _fail(f"  [失敗] 交易日曆同步失敗: {e}")
-
-        # 2026-09-30 新增: 從全市場 K 線反推歷史休市日。
-        #   TWSE holidaySchedule 只回當期年度 (實測 27 筆全是 115 年=2026),
-        #   故 2016~2025 的休市日官方永遠不給。但 K 線快取有 10 年資料,
-        #   實測 2025-10-24 有 491/496 檔缺 K 線、2025-12-25 缺 493 檔,
-        #   is_trading_day() 卻都回 True → 回測憑空多出交易日, 排程整天偏移。
-        #   純本地掃描, 無網路請求。
-        print("▶ 正在從全市場 K 線反推歷史休市日...")
-        try:
-            from core.trading_calendar import backfill_calendar_from_market_data
-            _rep = backfill_calendar_from_market_data(min_coverage=50)
-            if _rep["added"]:
-                print(f"  [OK] 回填 {len(_rep['added'])} 個休市日: "
-                      f"{_rep['added'][:8]}"
-                      f"{' ...' if len(_rep['added']) > 8 else ''}")
-            else:
-                print("  [OK] 無需回填 (休市日已完整)")
-            if _rep["no_coverage"]:
-                print(f"  [注意] 有 {len(_rep['no_coverage'])} 天因涵蓋檔數不足 "
-                      f"而無法判定 (保守略過, 非錯誤)")
-        except Exception as e:
-            _fail(f"  [失敗] 歷史休市日回填失敗: {e}")
+                _fail("  [失敗] 證交所年表無法核對，保留原設定。")
+            check = backfill_calendar_from_market_data()
+            print(f"  [檢查] {check['total_files']} 檔本地日線，缺少 {len(check['missing_sessions'])} 個交易日，"
+                  f"另有 {len(check['unexpected_sessions'])} 個非交易日出現成交紀錄。")
+            for key in ("missing_sessions", "unexpected_sessions"):
+                if check[key]:
+                    print(f"  [待核對] {key} {check[key][:8]}")
+        except (OSError, ValueError) as exc:
+            _fail(f"  [失敗] 交易日曆檢查失敗 {exc}")
     if args.type in ("all", "quote"):
         print("▶ 正在執行全市場每日收盤行情同步 (TWSE MI_INDEX + TPEx Quotes)...")
-        res_q = syncer.sync_daily_quotes(args.date)
-        print(f"  [OK] 完成: TWSE {res_q['twse_count']} 檔, TPEx {res_q['tpex_count']} 檔 | 更新快取檔: {res_q['updated_cache_files']} 個 | 交易日: {res_q['trade_date']}")
+        try:
+            res_q = syncer.sync_daily_quotes(args.date)
+            print(f"  [OK] {res_q['trade_date']} · 上市 {res_q['twse_count']:,} 筆、上櫃 {res_q['tpex_count']:,} 筆"
+                  f" · 成交股數 · 已更新 {res_q['updated_cache_files']} 個快取")
+            if res_q.get("cache_issues"):
+                issues = list(res_q['cache_issues'].items())
+                _fail(f"  [部分失敗] {len(issues)} 個快取未寫入，請核對交易日與原始資料。{issues[:5]}")
+            if res_q.get("index_issue"):
+                _fail(f"  [部分失敗] 個股已寫入，指數未更新。{res_q['index_issue']}")
+        except Exception as exc:
+            _fail(f"  [失敗] 無法完成兩市場行情核對與寫入。{exc}")
+    if args.type == "index":
+        try:
+            index = syncer.sync_index_history(args.date, months=14 if months is None else months,
+                                              progress=lambda line: print(line, flush=True))
+            print(f"  [OK] 加權指數 {index['start']} 至 {index['end']}，完成 {index['sessions']} 日四價與全市場成交股數核對。")
+        except Exception as exc:
+            _fail(f"  [失敗] 加權指數資料未更新。{exc}")
     if args.type in ("all", "chip"):
         print("▶ 正在執行全市場每日三大法人買賣超同步 (TWSE T86 + TPEx 3-Inst)...")
-        res_c = syncer.sync_institutional_chips(args.date)
-        print(f"  [OK] 完成: TWSE {res_c['twse_count']} 檔, TPEx {res_c['tpex_count']} 檔 | 交易日: {res_c['trade_date']}")
+        try:
+            res_c = syncer.sync_institutional_chips(args.date)
+            print(f"  [OK] 完成: TWSE {res_c['twse_count']} 檔, TPEx {res_c['tpex_count']} 檔 | 交易日: {res_c['trade_date']}")
+        except Exception as exc:
+            _fail(f"  [失敗] 法人日報核對或寫入失敗，保留既有紀錄。{exc}")
+    if args.type in ("all", "valuation"):
+        print("▶ 核對兩市場最新估值日報與產業分類")
+        try:
+            valuations = syncer.sync_market_snapshot(args.date)
+            issue = source_error(valuations)
+            if issue:
+                raise ValueError(issue)
+            print(f"  [OK] {valuations['snapshot_date']} 上市 {valuations['twse_count']:,} 檔"
+                  f"、上櫃 {valuations['tpex_count']:,} 檔，合計 {valuations['total_updated']:,} 檔。")
+            print(f"  有本益比 {valuations['pe_count']:,} 檔、股價淨值比 {valuations['pb_count']:,} 檔"
+                  f"、殖利率 {valuations['yield_count']:,} 檔。")
+            print(f"  產業分類出表日為上市 {valuations['twse_industry_date']}、上櫃 {valuations['tpex_industry_date']}。"
+                  "晚於研究日的分類不回填。")
+            print(f"  同日法人資料核對 {valuations['institutional_matches']:,} 檔，其餘留空。")
+        except Exception as exc:
+            _fail(f"  [失敗] 官方估值僅提供最新一期，未更新估值。{exc}")
     if args.type in ("all", "revenue"):
-        print("▶ 正在執行全市場最新官方公開申報月營收同步 (TWSE t187ap05_L + TPEx mopsfin)...")
-        res_r = syncer.sync_monthly_revenue()
-        print(f"  [OK] 完成: TWSE {res_r['twse_count']} 檔, TPEx {res_r['tpex_count']} 檔 | 累計入庫: {res_r['total_updated']} 檔 | 最新申報月: {res_r['latest_ym']}")
+        try:
+            if months is not None:
+                print(f"核對 {through} 前已到申報期限的 {months} 個月。歷史檔可能含事後修訂。")
+                report = syncer.sync_revenue_history(through, months, progress=lambda line: print(line, flush=True))
+            else:
+                print("下載兩市場最新月營收申報（TWSE 與 TPEx OpenAPI）")
+                report = syncer.sync_monthly_revenue()
+            _filings(report, "latest_ym")
+        except Exception as exc:
+            _fail(f"  [失敗] 月營收同步失敗。{exc}")
     if args.type in ("all", "margin"):
         print("▶ 正在執行全市場信用交易與借券賣出同步 (TWSE MI_MARGN + TPEx Margin + SBL)...")
         try:
             from core.margin_chip_engine import sync_margin_data
-            m_cnt = sync_margin_data()
-            print(f"  [OK] 完成: 信用交易與借券賣出入庫 {m_cnt} 檔")
+            m_cnt = sync_margin_data(trade_date=args.date)
+            scope = args.date or "最近五個交易日"
+            print(f"  [OK] {scope}，完成信用交易與借券餘額核對，共 {m_cnt:,} 筆資券紀錄")
         except Exception as e:
             _fail(f"  [失敗] 信用交易同步失敗: {e}")
+    if args.type == "recall" or (args.type == "all" and not args.date):
+        print("▶ 正在核對上市及上櫃停券預告表...")
+        try:
+            from core.recall_notices import sync_notices
+            if args.date:
+                raise ValueError("預告表僅提供最新一期，不接受指定歷史日期。")
+            for market, notice in sync_notices().items():
+                print(f"  [OK] {market} 更新日 {notice['date']}，{notice['count']} 筆預告。")
+        except Exception as exc:
+            _fail(f"  [失敗] 停券預告無法核對，保留既有紀錄。{exc}")
     if args.type in ("all", "regulatory"):
         print("▶ 正在執行證交所/櫃買處置股票與注意股票同步 (TWSE Punish/Notice + TPEx Warning)...")
         try:
@@ -761,43 +975,73 @@ def cmd_sync(args):
             else:
                 _fail(f"  [失敗] 處置/注意股票同步失敗: {e}")
     if args.type in ("all", "breadth"):
-        print("▶ 正在執行全市場內部騰落寬度與拉積盤診斷 (ADR + TSMC Camouflage)...")
+        print("▶ 核對上市、上櫃漲跌家數與交易日期")
         try:
-            from core.market_breadth_engine import sync_market_breadth
-            b_res = sync_market_breadth()
-            print(f"  [OK] 完成: 上漲 {b_res['total_advance']} 檔, 下跌 {b_res['total_decline']} 檔 | 騰落率: {b_res['adr_pct']:.1f}% | 體制: {b_res['breadth_regime']}")
+            from core.market_breadth_engine import sync_market_breadth, get_latest_market_breadth
+            result = sync_market_breadth(trade_date=args.date)
+            if result.get("status") != "OK":
+                raise RuntimeError(result.get("error") or "BREADTH_NO_DATA")
+            day = result["date"]
+            reading = get_latest_market_breadth(target_date=day)
+            if not reading or dict(reading, status="OK") != result:
+                raise RuntimeError("BREADTH_READBACK_MISMATCH")
+            print(f"  [OK] {day} 共上漲 {reading['total_advance']:,} 檔，下跌 {reading['total_decline']:,} 檔"
+                  f"。上漲占漲跌家數 {reading['adr_pct']:.2f}%，分母排除平盤與無法比價。")
+            for board, title in (("twse", "上市"), ("tpex", "上櫃")):
+                print(f"  {title} 上漲 {reading[board + '_advance']:,}，下跌 {reading[board + '_decline']:,}"
+                      f"，平盤 {reading[board + '_flat']:,}。")
         except Exception as e:
-            _fail(f"  [失敗] 市場內部寬度同步失敗: {e}")
+            _fail(f"  [失敗] 市場寬度同步失敗 {e}")
     if args.type in ("all", "macro"):
         print("▶ 正在執行期交所外資台指期未平倉與選擇權 Put/Call Ratio 宏觀同步...")
         try:
-            from core.taifex_macro_engine import sync_taifex_macro
-            taifex_cnt = sync_taifex_macro()
-            print(f"  [OK] 完成: 期交所宏觀紀錄入庫 {taifex_cnt} 筆")
+            from core.taifex_macro_engine import sync_taifex_macro_report, get_latest_taifex_macro
+            macro = sync_taifex_macro_report(target_date=args.date)
+            if macro["error"] or not macro["written"]:
+                raise RuntimeError(macro["error"] or "TAIFEX_NO_ROWS_WRITTEN")
+            day = macro["dates"][-1]
+            row = get_latest_taifex_macro(target_date=day)
+            if not row or row["date"] != day:
+                raise RuntimeError("TAIFEX_READBACK_MISMATCH")
+            print(f"  [OK] {day} 台指期外資成交淨額 {row['foreign_tx_net_volume']:+,} 口"
+                  f" · 淨未平倉 {row['foreign_tx_net_oi']:+,} 口 · 買賣權未平倉比 {row['pc_ratio']:.2f}%")
+            if row.get("volume_ratio") is not None:
+                print(f"  買賣權成交量比 {row['volume_ratio']:.2f}%")
         except Exception as e:
             _fail(f"  [失敗] 期交所宏觀數據同步失敗: {e}")
     if args.type in ("all", "tdcc"):
         print("▶ 正在執行臺灣集中保管結算所 (TDCC) 集保戶股權分散表同步...")
         try:
-            from core.tdcc_shareholder_engine import sync_tdcc_data
-            t_cnt = sync_tdcc_data()
-            print(f"  [OK] 完成: 集保戶股權分散與散戶/大戶動向入庫 {t_cnt} 檔")
+            from core.tdcc_shareholder_engine import import_week
+            weekly = import_week(expected_date=args.date if args.type == "tdcc" else None)
+            print(f"  [OK] 集保資料日 {weekly['date']}，完成 {weekly['count']:,} 檔、{weekly['band_count']:,} 筆分級與總數核對")
         except Exception as e:
             _fail(f"  [失敗] 集保股權分散同步失敗: {e}")
     if args.type in ("all", "eps"):
-        print("▶ 正在執行官方去虛胖常態年化 EPS 同步 (TWSE + TPEx OpenAPI)...")
+        print("▶ 下載上市與上櫃公司累計 EPS，另存年化估算值。")
         try:
-            res_e = syncer.sync_official_eps()
-            print(f"  [OK] 完成: 上市 {res_e['twse_count']} 檔, 上櫃 {res_e['tpex_count']} 檔 | 去虛胖校正: {res_e['debiased_count']} 檔 | 累計入庫: {res_e['total_updated']} 檔")
+            _filings(syncer.sync_official_eps(), "latest_period")
         except Exception as e:
             _fail(f"  [失敗] 官方 EPS 同步失敗: {e}")
     if args.type in ("all", "dividend"):
-        print("▶ 正在執行全市場歷史現金股利與年均殖利率同步 (Yahoo Events)...")
+        print("▶ 查詢 Yahoo 股利事件，僅彙整完整年度。殖利率另需全年未調整收盤價。")
         try:
-            codes = [c.strip() for c in args.codes.split(',')] if getattr(args, 'codes', None) else None
-            limit = getattr(args, 'limit', None) or (5 if args.type == "all" else None)
+            codes = args.codes.split(",") if getattr(args, "codes", None) is not None else None
+            limit = getattr(args, "limit", None)
+            if args.type == "all" and limit is None:
+                limit = 5
             res_d = syncer.sync_dividends(codes=codes, limit=limit)
-            print(f"  [OK] 完成: 現金股利入庫 {res_d['total_updated']} 檔 | 殖利率計算: {res_d['yield_updated']} 檔")
+            issue = dividend_error(res_d)
+            if issue == "NO_DIVIDEND_TARGETS":
+                raise ValueError("沒有可用的追蹤清單。請指定 --codes，例如 2330,6488。")
+            if issue == "PROJECTION_WRITE_FAILED":
+                raise RuntimeError(f"{issue} · 股利或殖利率檔案未更新，請核對後重試。")
+            if issue:
+                failed = ", ".join(res_d.get("failed_codes", [])[:10])
+                raise RuntimeError(f"{issue} · {res_d['processed']}/{res_d['attempted']} 檔已查詢，"
+                                   f"{res_d['errors']} 檔未通過核對。{failed}")
+            print(f"  [OK] 核對 {res_d['processed']} 檔 · 完整年度現金股利入庫 {res_d['total_updated']} 檔"
+                  f" · 年均價殖利率 {res_d['yield_updated']} 檔")
         except Exception as e:
             _fail(f"  [失敗] 現金股利同步失敗: {e}")
     elapsed = time.time() - t0
@@ -808,7 +1052,7 @@ def cmd_sync(args):
         for _m in _sync_failures:
             print(f"  - {_m.strip()}")
     else:
-        print(f"[完成] 全流程完成！總耗時: {elapsed:.2f} 秒 (官方 OpenAPI Bulk 直連，零限流風險)")
+        print(f"[完成] 全流程完成！總耗時: {elapsed:.2f} 秒 (公開資料)")
     print("=" * 65)
     if _sync_failures:
         raise SystemExit(1)
@@ -831,7 +1075,10 @@ def cmd_event(args):
     regime_engine = RegimeSizingEngine()
     regime = regime_engine.detect_regime()
     print(f"\n【大盤體制檢定 (TWII Regime)】: {regime.as_of_date}")
-    print(f"  • 加權收盤: {regime.twii_close:,.0f} | 20MA: {regime.twii_ma20:,.0f} | 60MA: {regime.twii_ma60:,.0f}")
+    if regime.twii_close is None:
+        print("  • 大盤資料不足，無法計算進場部位")
+    else:
+        print(f"  • 加權收盤: {regime.twii_close:,.0f} | 20MA: {regime.twii_ma20:,.0f} | 60MA: {regime.twii_ma60:,.0f}")
     print(f"  • 體制狀態: {regime.regime_name} (風險乘數: {regime.risk_multiplier}x)")
     print(f"  • 體制說明: {regime.rationale}")
     if regime.is_circuit_breaker:
@@ -939,8 +1186,8 @@ def cmd_inspect(args):
     """一鍵全鏈路深度診斷 (月營收與估值 -> 分點主力籌碼 -> 形態測幅 -> 2K量化圖與互動HTML)"""
     code = getattr(args, "code", "") or getattr(args, "code_opt", "")
     if not code:
-        print("[注意] 請指定股票代碼 (例: python main.py inspect 2330)")
-        return
+        print("請指定股票代碼，例如 quantos inspect 2330", file=sys.stderr)
+        raise SystemExit(2)
 
     clean_code = code.upper().replace(".TWO", "").replace(".TW", "").strip()
     print("=" * 72)
@@ -960,7 +1207,8 @@ def cmd_inspect(args):
             print("-" * 72)
             print(f"【所屬產業與供應鏈生態鏈】")
             print(f"  • 產業名稱: 【{prof['sector_name']}】({prof.get('category','')})")
-            print(f"  • 供應鏈位階: {prof.get('tier', '關鍵成分股')} ｜ 業務: {prof.get('node_detail', '主營業務')}")
+            if prof.get("tier") or prof.get("node_detail"):
+                print("  • " + " ｜ ".join(s for s in (prof.get("tier"), prof.get("node_detail")) if s))
             tags_str = " ".join([f"[{t}]" for t in prof.get("thematic_tags", [])])
             if tags_str:
                 print(f"  • 核心題材標籤: {tags_str}")
@@ -1133,85 +1381,130 @@ def cmd_workflow(args):
 
 
 def cmd_macro(args):
-    """全球跨市場宏觀傳導與盤前跳空預測引擎 (Bloomberg-style Cross-Asset Spillover)"""
+    """Show a dated, auditable cross-market report. Missing quotes cannot create a signal."""
+    import json
     from core.macro_cross_asset import MacroCrossAssetEngine
-    print("=" * 72)
-    print("  [台版彭博] 全球跨市場宏觀雷達與盤前跳空預估 (Cross-Asset Spillover)")
-    print("=" * 72)
-    engine = MacroCrossAssetEngine()
-    res = engine.analyze()
-    print(f"【宏觀風險體制】: {res.risk_regime}  ｜  部位調節乘數: {res.risk_multiplier:.2f}x")
-    print(f"【台積電 ADR 溢價審計】:")
-    print(f"  • 台股 2330 基準價: {res.tw_2330_price:.1f} 元  ｜  美股 TSM ADR: ${res.tsm_adr_price:.2f}")
-    print(f"  • 美元兌台幣匯率  : {res.usdtwd_rate:.4f}  ｜  ADR 折合台幣: ${res.adr_equivalent_twd:.1f} 元")
-    print(f"  • ADR 隔夜折溢價率: {res.adr_premium_pct:+.2f}%")
-    print("-" * 72)
-    print(f"【加權指數開盤跳空點數預估】:")
-    print(f"  • 基準點位預估    : {res.twse_gap_point_est:>+6.1f} 點")
-    print(f"  • 機構博弈預估區間: [{res.twse_gap_range[0]:>+6.1f} ~ {res.twse_gap_range[1]:>+6.1f}] 點")
-    print("-" * 72)
-    print("【全球關鍵資產隔夜報價】:")
-    for sym, q in res.quotes.items():
-        chg_str = f"{q['change_pct']:>+6.2f}%"
-        print(f"  • {q['name']:<18} ({sym:<9}): 收 {q['close']:>10.2f}  漲跌 {chg_str}")
-    print("-" * 72)
-    print("【機構操盤手總體解碼】:")
-    for comm in res.commentary:
-        print(f"  {comm}")
-    print("=" * 72)
+
+    refresh = getattr(args, "refresh", False)
+    result = MacroCrossAssetEngine().analyze(force_refresh=refresh, local_only=getattr(args, "offline", False))
+    path = getattr(args, "html", None)
+    if path is not None:
+        from tools.build_gap_report import export
+        try:
+            if result.source in ("CACHE_AFTER_ERROR", "UNSAVED") or refresh and result.status != "OK":
+                raise ValueError("INCOMPLETE_REFRESH")
+            export(result.gap_audit, path)
+        except (OSError, ValueError) as exc:
+            if getattr(args, "json", False):
+                print(json.dumps({"status": "EXPORT_FAILED", "error": str(exc)}))
+            else:
+                print(f"無法匯出開盤缺口報告。{exc}", file=sys.stderr)
+                print("需要完整的 60 次驗證紀錄及可寫入的 .html 檔案。既有檔案必須是同類報告。", file=sys.stderr)
+            raise SystemExit(1) from exc
+    if getattr(args, "json", False):
+        print(json.dumps(result.to_dict(), allow_nan=False, ensure_ascii=False, indent=2))
+    else:
+        print(f"跨市場收盤回顧 · {result.source} · {result.timestamp or '無匯入時間'}")
+        if result.quotes:
+            print("標的           收盤日        前次收盤日       收盤值         變動")
+            for key, row in result.quotes.items():
+                print(f"{key:<12} {row['date']}    {row['prev_date']}    "
+                      f"{row['close']:>11,.4f}    {row['change_pct']:>+7.2f}%  {row['name']}")
+        if result.missing:
+            print("缺少可核對的報價 · " + "、".join(result.missing))
+        print(f"風險觀察 · {result.risk_date or '—'} · {result.risk_regime}")
+        print(f"台積電 2330 · {result.tw_date or '—'} · {_observation(result.tw_2330_price, ',.2f', ' 元')}")
+        if result.adr_equivalent_twd is not None:
+            print(f"TSM 換算 · {result.adr_date} · 每股 {result.adr_equivalent_twd:,.2f} 元"
+                  f" · 同日溢價 {_observation(result.adr_premium_pct, '+.2f', '%')}")
+        for note in result.commentary:
+            print(note)
+        audit = result.gap_audit
+        print(f"\n台股開盤缺口檢驗 · {audit['status']}")
+        if audit["holdouts"]:
+            print(f"{audit['first_open']} 至 {audit['last_open']} · 逐日驗證 {audit['holdouts']} 筆"
+                  f" · 每次用當時已知的 {audit['training']} 筆估計")
+            print(f"平均絕對誤差 · 模型 {audit['mae_bps']:.2f} 基點 · 沿用昨收 {audit['unchanged_mae_bps']:.2f} 基點")
+            print(f"模型誤差較小 {audit['better_count']} 次 · 最大誤差 {audit['worst_error_bps']:.2f} 基點"
+                  f" · 發生於 {audit['worst_open']}")
+        if result.twse_gap_point_est is not None:
+            low, high = result.twse_gap_range
+            print(f"研究情境 · {audit['feature_date']} 指數收盤 {audit['index_close']:,.2f} 點"
+                  f" · {audit['target_date']} 開盤變動估計 {result.twse_gap_point_est:+,.1f} 點")
+            print(f"按歷史絕對誤差第 80 百分位上下偏移 · {low:+,.1f} 到 {high:+,.1f} 點。未來涵蓋率未知。")
+        elif audit["status"] in ("MISSING_EXCHANGE_INDEX", "INSUFFICIENT_HISTORY"):
+            print("需要完整的加權指數開盤與收盤紀錄。請執行 quantos sync --type index。")
+        elif not result.quotes:
+            print("目前沒有可用的跨市場日線。連線後可執行 quantos macro --refresh。")
+        else:
+            print("本次不提供開盤點數估計。")
+        if path is not None:
+            print(f"已匯出開盤缺口檢驗 · {path}")
+    if (result.status == "DATA_UNAVAILABLE"
+            or result.source in ("CACHE_AFTER_ERROR", "UNSAVED")
+            or refresh and result.status != "OK"):
+        raise SystemExit(1)
 
 
 def cmd_consensus(args):
-    """彭博級分析師共識與預期差模型 (SURP / Expectation Gap)"""
+    """Compare reported revenue with the estimate formed from earlier months."""
     from core.analyst_consensus_engine import get_consensus_card
-    from core.data_provider import DataProvider
 
+    print("[SURP] 月營收模型預期差  |  未接入分析師研報")
     code = getattr(args, "code", "") or getattr(args, "code_opt", "")
     if code:
-        k = DataProvider.get_kline(code, days=5)
-        cur_px = float(k.latest_close) if k and k.latest_close else 0.0
-        card = get_consensus_card(code, current_price=cur_px)
-        print("=" * 72)
-        print(f"  [台版彭博] 分析師共識與預期差評估: {card['symbol']} {card.get('name', '')}")
-        print("=" * 72)
-        print(f"【最新營收期別】: {card['period']}")
-        print(f"  • 實際公告營收: {card['actual_revenue_display']} (YoY: {card.get('yoy_reported', 0):+.2f}%)")
-        print(f"  • 市場共識預期: {card['expected_revenue_display']}")
-        print(f"  • 預期差驚喜度: {card['surprise_pct']:+.2f}%  [{card['surprise_label']}]")
-        print("-" * 72)
-        print("【基本面估值與前瞻目標價】:")
-        print(f"  • 前瞻目標中位數: {card['target_median']} 元 (區間: {card['target_low']} ~ {card['target_high']} 元)")
-        if card['current_price'] > 0:
-            print(f"  • 最新收盤與空間: {card['current_price']} 元 -> 潛在空間 {card['upside_pct']:+.2f}%")
-        print(f"  • 機構評等共識  : {card['rating_consensus']}")
-        if card.get('expected_eps_fy'):
-            print(f"  • 預估前瞻 EPS  : {card['expected_eps_fy']} 元")
-        print("-" * 72)
-        print(f"【量化基本面解碼】: {card['comment']}")
-        print("=" * 72)
-    else:
-        print("=" * 78)
-        print("  [台版彭博] 核心標的分析師預期差與營收驚喜度榜單 (SURP Radar)")
-        print("=" * 78)
-        header = f"{'代碼':<6} {'名稱':<8} {'實際營收':>12} {'共識預期':>12} {'預期差 SURP':>12} {'目標價':>8} {'評等':<8}"
-        print(header)
-        print("-" * 78)
-        for sym in ["2330", "2454", "2317", "2382", "3231", "3490", "2603", "3037", "2308", "2345"]:
-            k = DataProvider.get_kline(sym, days=5)
-            px = float(k.latest_close) if k and k.latest_close else 0.0
-            c = get_consensus_card(sym, current_price=px)
-            row = (
-                f"{c['symbol']:<6} {c.get('name',''):<8} {c['actual_revenue_display']:>12} "
-                f"{c['expected_revenue_display']:>12} {c['surprise_pct']:>+10.2f}% {c['target_median']:>8.1f} {c['rating_consensus']:<8}"
-            )
-            print(row)
-        print("=" * 78)
+        card = get_consensus_card(code)
+        print(f"{card['symbol']} {card.get('name', '')}  |  營收期別 {card['period'] or '—'}")
+        print(f"公告營收  {card['actual_revenue_display']}  |  年增 {_observation(card['yoy_reported'], '+.2f', '%')}")
+        print(f"模型預期  {card['expected_revenue_display']}  |  預期差 {_observation(card['surprise_pct'], '+.2f', '%')}")
+        print(f"基準估值  {_observation(card['target_median'])}  |  範圍 {_observation(card['target_low'])} ~ {_observation(card['target_high'])}")
+        print(f"收盤價  {_observation(card['current_price'])}  |  估值差距 {_observation(card['upside_pct'], '+.2f', '%')}")
+        print(f"前瞻 EPS  {_observation(card['expected_eps_fy'])}")
+        print(card["comment"])
+        return
+    print("代碼    名稱           公告營收         模型預期       預期差     基準估值")
+    for sym in ["2330", "2454", "2317", "2382", "3231", "3490", "2603", "3037", "2308", "2345"]:
+        card = get_consensus_card(sym)
+        print(
+            f"{sym:<6} {card.get('name', ''):<8} {card['actual_revenue_display']:>15} "
+            f"{card['expected_revenue_display']:>15} {_observation(card['surprise_pct'], '+.2f', '%'):>10} "
+            f"{_observation(card['target_median']):>10}"
+        )
 
 
 def cmd_attribution(args):
-    """彭博級 B-PORT 主動多因子績效與風險歸因 (Brinson-Fachler Model)"""
-    from core.portfolio_attribution import print_portfolio_attribution_report
-    print_portfolio_attribution_report()
+    """Use one identified source. Never join forecast returns into an account balance."""
+    import csv
+    from pathlib import Path
+    import tempfile
+
+    from core.portfolio_attribution import PortfolioAttributionEngine, describe, from_sector_file
+
+    try:
+        if args.source == "demo":
+            # Initialize paths in a fresh offline process before importing any engine.
+            with tempfile.TemporaryDirectory(prefix="quantos-attribution-") as directory:
+                session = Path(directory) / "replay"
+                subprocess.run(
+                    [sys.executable, "-c",
+                     "from pathlib import Path; import sys; "
+                     "from scripts.demo_runtime import offline_only; offline_only(); "
+                     "from scripts.seed_demo_snapshot import _prepare; _prepare(Path(sys.argv[1]), False)",
+                     str(session)],
+                    cwd=directory, env={**os.environ, "PYTHONPATH": PWD, "PYTHONDONTWRITEBYTECODE": "1"},
+                    stdout=sys.stderr, check=True,
+                )
+                data = PortfolioAttributionEngine(replay_path=session / "strategy.db").run_attribution()
+        elif args.sectors is not None:
+            data = from_sector_file(args.sectors)
+        else:
+            data = PortfolioAttributionEngine(args.ledger).run_attribution()
+    except (OSError, ValueError, csv.Error, subprocess.CalledProcessError, ArithmeticError) as exc:
+        reason = str(exc) if isinstance(exc, ValueError) and str(exc).isidentifier() else "ATTRIBUTION_INPUT_UNAVAILABLE"
+        data = {"status": "DATA_UNAVAILABLE", "available": False, "reason": reason}
+    print(json.dumps(data, ensure_ascii=False, allow_nan=False) if args.json else describe(data))
+    if data["status"] != "success":
+        raise SystemExit(1)
 
 
 def cmd_dashboard(args):
@@ -1226,10 +1519,19 @@ def cmd_dashboard(args):
         cmd.extend(["--codes", args.codes])
     if getattr(args, "force", False):
         cmd.append("--force")
-    # 2026-09-29 修復(debug-deep8): 900→1200 — dashboard 內部 pipeline 預算 700s,
-    #   吃滿後深度分析與推播只剩 <200s, 外層 900s 會中途砍掉整條鏈(死碼版註解本就
-    #   寫明外層需 1200s 對應)。
-    print(run_sub(cmd, timeout=1200))
+    if getattr(args, "no_paper", False):
+        cmd.append("--no-paper")
+    _run_scan_command(cmd, 1200)
+
+
+def _run_scan_command(cmd, timeout):
+    try:
+        child = subprocess.run(cmd, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print("掃描逾時，未完成。", file=sys.stderr)
+        raise SystemExit(124)
+    if child.returncode:
+        raise SystemExit(child.returncode)
 
 
 def cmd_watch(args):
@@ -1542,10 +1844,10 @@ def cmd_oms(args):
 
 
 def cmd_serve(args):
-    """啟動生產環境 FastAPI 戰情室後端伺服器"""
+    """Serve the local research workspace and paper account."""
     import uvicorn
     from api.auth import ApiBindRefused, assert_bind_is_safe
-    host = getattr(args, "host", "0.0.0.0")
+    host = getattr(args, "host", "127.0.0.1")
     port = getattr(args, "port", 8501)
     reload = getattr(args, "reload", False)
     try:
@@ -1553,10 +1855,29 @@ def cmd_serve(args):
     except ApiBindRefused as exc:
         print(f"[SECURITY FAIL-CLOSED] {exc}", file=sys.stderr)
         sys.exit(2)
+    from pathlib import Path
+    from core.paths import FROZEN_DEMO, STRATEGY_DB_PATH
+
+    # A fresh local workspace needs tables, not seed positions or sample trades.
+    # Never migrate an existing file or recreate a missing mounted account here.
+    home = Path(os.environ.get("QUANT_HOME") or PWD).resolve()
+    default_path = home / "strategy.db"
+    if (not FROZEN_DEMO and STRATEGY_DB_PATH == default_path
+            and not default_path.is_symlink() and not default_path.exists()):
+        from taiwan_strategy.db import init_database
+        init_database(default_path)
+    offline = FROZEN_DEMO or os.getenv("QUANTOS_OFFLINE") == "1"
     print("=" * 72)
-    print(f"  [生產] [Web 服務] 啟動 FastAPI 戰情室服務於 http://{host}:{port}")
+    label = "DEMO · PAPER" if FROZEN_DEMO else ("OFFLINE · PAPER" if offline else "PAPER")
+    print(f"  [{label}] [Web 服務] 啟動 FastAPI 戰情室服務於 http://{host}:{port}")
     print("=" * 72)
-    uvicorn.run("app:app", host=host, port=port, reload=reload)
+    if not FROZEN_DEMO:
+        print(f"  台股全市場  http://{host}:{port}/market")
+    if offline and reload:
+        # Spawned reload workers do not inherit Python audit hooks.
+        uvicorn.run("scripts.demo_runtime:offline_app", factory=True, host=host, port=port, reload=True)
+    else:
+        uvicorn.run("app:app", host=host, port=port, reload=reload)
 
 
 def cmd_friction(args):
@@ -1577,52 +1898,112 @@ def cmd_friction(args):
     print(json.dumps(quote, indent=2, ensure_ascii=False))
 
 
+def cmd_crossover(args):
+    """One dated 5/20 study with a recorded next open and separate realized P&L."""
+    import csv
+    from core.technical_replay import describe, study
+
+    try:
+        result = study(args.symbol, source=args.source, lookback=args.days, hold=args.hold,
+                       signal=args.average + "_cross", capital=args.capital)
+    except (ValueError, TypeError, KeyError, OSError, csv.Error, ArithmeticError, RuntimeError) as exc:
+        reason = str(exc) if isinstance(exc, ValueError) and str(exc).isidentifier() else "UNVERIFIED_HISTORY"
+        if args.json:
+            print(json.dumps({"status": "DATA_UNAVAILABLE", "reason": reason, "closed": []}))
+        else:
+            print(f"無法核對回測資料（{reason}）。可用 quantos crossover 2603 --source demo 試跑。", file=sys.stderr)
+        raise SystemExit(1) from None
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False) if args.json else describe(result))
+
+
+def cmd_macd(args):
+    """Read one symbol and produce a historical ledger without using the paper account."""
+    import csv
+    from core.technical_replay import describe_macd, macd_study
+
+    try:
+        result = macd_study(args.symbol, source=args.source, rule=args.rule,
+                            capital=args.capital, as_of=args.as_of)
+    except (ValueError, TypeError, KeyError, OSError, csv.Error, ArithmeticError, RuntimeError) as exc:
+        reason = str(exc) if isinstance(exc, ValueError) and str(exc).isidentifier() else "UNVERIFIED_HISTORY"
+        if args.json:
+            print(json.dumps({"status": "DATA_UNAVAILABLE", "reason": reason}))
+        else:
+            print(f"無法核對 MACD 資料（{reason}）。可用 quantos macd 2603 --source demo 試跑。", file=sys.stderr)
+        raise SystemExit(1) from None
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False) if args.json else describe_macd(result))
+
+
 def cmd_hrp(args):
     """階層風險平價 (HRP) 組合配置計算 (Lopez de Prado 2016)"""
-    import numpy as np
-    import pandas as pd
+    import csv
+    import re
+    from pathlib import Path
+
+    from core.frozen_prices import DEMO_SPLIT, completed_rows
     from core.hrp_optimizer import HierarchicalRiskParityOptimizer
+    from core.portfolio_history import aligned_returns
 
-    symbols = [s.strip().upper() for s in str(args.symbols).split(",") if s.strip()]
-    if len(symbols) < 2:
-        print("[ERROR] HRP requires at least 2 comma-separated symbols (e.g. --symbols 2330,2454,2317)", file=sys.stderr)
+    symbols = [s.strip().upper() for s in str(args.symbols).split(",")]
+    if (len(symbols) < 2 or len(set(symbols)) != len(symbols) or
+            not all(re.fullmatch(r"[A-Z0-9^][A-Z0-9.^_-]{0,24}", s) for s in symbols)):
+        print("[ERROR] HRP requires at least 2 distinct comma-separated symbols", file=sys.stderr)
         sys.exit(2)
 
-    cache_dirs = [
-        os.path.join(PWD, "price_cache"),
-        os.path.join(PWD, "examples", "demo_snapshot", "price_cache"),
-    ]
-    series_map = {}
-    for sym in symbols:
-        for d in cache_dirs:
-            p = os.path.join(d, f"{sym}.csv")
-            if os.path.exists(p):
-                df = pd.read_csv(p)
-                if "date" in df.columns and "close" in df.columns:
-                    s = df.set_index(df["date"].astype(str).str[:10])["close"].astype(float).pct_change().dropna()
-                    if len(s) >= 20:
-                        series_map[sym] = s
-                        break
-    missing = [s for s in symbols if s not in series_map]
-    if missing:
-        print(f"[FAIL-CLOSED] Missing local OHLCV bars for symbols: {missing}", file=sys.stderr)
-        sys.exit(2)
+    source = args.source
+    if source != "demo":
+        from core.paths import PRICE_CACHE_DIR
+    if source == "auto":
+        # Refuse a partial local panel. Never splice sample history into a
+        # user's cached prices just because a symbol has no local file.
+        source = "local" if any((PRICE_CACHE_DIR / f"{s}.csv").exists() for s in symbols) else "demo"
+    folder = PRICE_CACHE_DIR if source == "local" else Path(PWD) / "examples" / "demo_snapshot" / "price_cache"
 
-    aligned = pd.concat([series_map[s].rename(s) for s in symbols], axis=1).dropna()
-    if len(aligned) < 10:
-        print(f"[FAIL-CLOSED] Insufficient overlapping return bars ({len(aligned)} < 10)", file=sys.stderr)
-        sys.exit(2)
+    def load_closes(symbol):
+        path = folder / f"{symbol}.csv"
+        if not path.is_file():
+            return None
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            rows = csv.DictReader(stream)
+            if not {"date", "close"} <= set(rows.fieldnames or ()):
+                raise ValueError(f"Missing date or close column for {symbol}")
+            if source == "demo":
+                rows = completed_rows(path, list(rows))
+            dates, prices = [], []
+            for row in rows:
+                if source == "demo" and row.get("volume") and float(row["volume"]) == 0:
+                    continue
+                dates.append(row["date"])
+                prices.append(row["close"])
+        return dates, prices
 
-    hist = [aligned[s].tolist() for s in symbols]
-    hrp = HierarchicalRiskParityOptimizer.from_returns(symbols=symbols, historical_returns=hist, linkage_method=args.linkage)
-    res = hrp.optimize(max_single_weight=float(args.max_weight))
+    try:
+        dates, hist = aligned_returns(
+            {s: load_closes(s) for s in symbols}, min_returns=10, window=args.days,
+        )
+        hrp = HierarchicalRiskParityOptimizer.from_returns(
+            symbols=symbols, historical_returns=hist, linkage_method=args.linkage,
+        )
+        res = hrp.optimize(max_single_weight=args.max_weight)
+    except (ValueError, OSError, csv.Error) as exc:
+        print(f"[ERROR] HRP ({source}) {exc}", file=sys.stderr)
+        sys.exit(2)
     print(json.dumps({
+        "source": source,
+        "sample_start": dates[0],
+        "sample_end": dates[-1],
+        "overlapping_bars": len(dates) - 1,
+        "split_adjustments": [DEMO_SPLIT] if (
+            source == "demo" and DEMO_SPLIT["symbol"] in symbols
+            and dates[0] < DEMO_SPLIT["archive_in_new_units_from"]
+        ) else [],
         "symbols": res.symbols,
         "ordered_symbols": res.ordered_symbols,
-        "weights": dict(zip(res.symbols, [round(w, 4) for w in res.weights])),
-        "diversification_ratio": round(res.diversification_ratio, 4),
-        "effective_n": round(res.effective_n, 4),
-        "overlapping_bars": int(len(aligned)),
+        "weights": dict(zip(res.symbols, res.weights)),
+        "cash_weight": res.cash_weight,
+        "diversification_ratio": res.diversification_ratio,
+        "herfindahl_index": res.herfindahl_index,
+        "effective_n": res.effective_n,
     }, indent=2, ensure_ascii=False))
 
 
@@ -1655,7 +2036,9 @@ def main():
     p_scan = subparsers.add_parser("scan", help="執行台股全自動選股流水線 (機構級漏斗 / 舊版管線)")
     p_scan.add_argument("--mode", choices=["funnel", "legacy"], default="funnel", help="選股模式: funnel(機構級四階漏斗, 預設) 或 legacy(舊版五階段流水線)")
     p_scan.add_argument("--top", type=int, default=5, help="取前 N 名標的 (預設 5)")
-    p_scan.add_argument("--codes", type=str, help="指定股票代碼 (逗號分隔)")
+    p_scan.add_argument("--offline", action="store_true", help="只使用本機資料，按最近收盤日篩選並更新研究清單")
+    p_scan.add_argument("--check", action="store_true", help="只核對指定普通股的本機資料，不連網、不更新研究清單")
+    p_scan.add_argument("--codes", type=str, help="逗號分隔的股票代號。漏斗模式限四位普通股代號（1 至 8 開頭）")
     p_scan.add_argument("--force", action="store_true", help="強制執行跳過盤後時間檢查")
     p_scan.add_argument("--export", type=str, default="", help="匯出結果至 JSON 檔案路徑")
     p_scan.add_argument("--view", choices=["novice", "pro", "both"], default="both", help="視角模式: novice(大眾簡明速讀), pro(機構專業審計), both(兩者兼備, 預設)")
@@ -1665,6 +2048,7 @@ def main():
     p_ana.add_argument("code", nargs="?", default="", help="股票代碼 (例: 2330)")
     p_ana.add_argument("--code", type=str, dest="code_opt", help="股票代碼 (例: 2330)")
     p_ana.add_argument("--view", choices=["novice", "pro", "both"], default="both", help="視角模式: novice(大眾簡明速讀), pro(機構專業審計), both(兩者兼備, 預設)")
+    p_ana.add_argument("--add-to-dashboard", action="store_true", help="加入決策儀表板自選池")
     p_ana.add_argument("--notify", action="store_true", help="將決策卡推播至 LINE")
     p_ana.add_argument("--plot", action="store_true", help="分析完成後同步產出機構級量化交易圖")
 
@@ -1695,6 +2079,7 @@ def main():
     # sector
     p_sec = subparsers.add_parser("sector", help="產業族群動能排行與深度分析")
     p_sec.add_argument("name", nargs="?", type=str, help="族群名稱或股票代碼 (例: CPO, 散熱, 3035)")
+    p_sec.add_argument("--offline", action="store_true", help="只讀本機資料，停用行情更新")
     p_sec.add_argument("--top", "-n", type=int, default=15, help="顯示排行榜數量 (預設 15)")
 
     # crypto
@@ -1706,12 +2091,23 @@ def main():
     p_dash.add_argument("--top", type=int, default=3, help="深度分析前 N 檔")
     p_dash.add_argument("--codes", type=str, help="指定股票代碼 (逗號分隔)")
     p_dash.add_argument("--force", action="store_true", help="強制執行跳過盤後時間檢查")
+    p_dash.add_argument("--no-paper", action="store_true", help="只產出研究報告，不預留紙上委託")
+    p_book = subparsers.add_parser("paper-ledger", help="台股排程模擬帳戶，獨立於網頁示範")
+    account_commands = p_book.add_subparsers(dest="ledger_action", required=True)
+    account_commands.add_parser("status", help="只讀帳戶與委託摘要")
+    account_commands.add_parser("settle", help="核對已收盤的委託並重建模擬帳戶餘額")
+    create = account_commands.add_parser("open", help="在空白帳本指定一次模擬本金")
+    create.add_argument("--cash", type=float, required=True, help="新台幣模擬本金")
     # sync
-    p_sync = subparsers.add_parser("sync", help="全市場數據官方 Bulk 自動補檔 (MI_INDEX / T86 / 月營收 / 資券 / 處置 / 寬度 / TAIFEX / TDCC / EPS / 股利)")
-    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "chip", "revenue", "margin", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend"], default="all", help="補檔資料類型")
-    p_sync.add_argument("--date", type=str, help="指定補檔日期 (YYYY-MM-DD)")
-    p_sync.add_argument("--codes", type=str, help="指定補檔股票代碼 (逗號分隔)")
-    p_sync.add_argument("--limit", type=int, default=None, help="指定股利補檔數量上限")
+    p_sync = subparsers.add_parser("sync", help="匯入台灣公開市場資料，或單獨取用 TX、TXO、可轉債、TSM 和匯率日線")
+    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "market", "statements", "branches", "branch-gaps", "branch-esb", "branch-shares", "branch-archive", "history", "screen", "quality", "sectors", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend", "valuation"], default="all", help="補檔資料類型")
+    p_sync.add_argument("--date", type=str, help="指定補檔日期 (YYYY-MM-DD)。breadth 可指定已收盤日，valuation 只接受最近一期。")
+    p_sync.add_argument("--codes", type=str, help="指定補檔股票代碼 (逗號分隔)。screen 會下載最近收盤日所需的公開選股資料，quality 另核對季度財報。")
+    p_sync.add_argument("--branch-file", help="匯入分點封存 ZIP 或指定日期的 FinMind TaiwanStockTradingDailyReport Parquet")
+    p_sync.add_argument("--reuse-reports", action="store_true",
+                        help="個股 history 可沿用核對無誤的本機兩市場日報，只補缺少的上櫃交易日。")
+    p_sync.add_argument("--months", type=int, help="個股 history 為 1 至 14 個月（預設 3），指數 index 為 1 至 60 個月（預設 14）。月營收 revenue 指定 1 至 24 個月時依申報期限核對兩市場歷史檔。")
+    p_sync.add_argument("--limit", type=int, default=None, help="股利補檔上限，statements 財報季數（1–8，預設 8），或 market 全市場收盤日數（1–250，預設 21）")
 
     # watch
     p_watch = subparsers.add_parser("watch", help="啟動台股盤中微觀五檔與守護巡檢器 (09:00~13:30 即時微觀狀態監控)")
@@ -1726,13 +2122,24 @@ def main():
     p_watch.add_argument("--notify", action="store_true", help="若觸發熔斷或就位警報，自動發送通知")
 
     # audit
-    p_audit = subparsers.add_parser("audit", help="審計歷史決策卡之實際後續績效與分箱統計 (外部有效性審計)")
+    p_audit = subparsers.add_parser("audit", help="唯讀檢視歷史決策卡績效與樣本外校準")
+    audit_mode = p_audit.add_mutually_exclusive_group()
+    audit_mode.add_argument("--preview", action="store_true", help="試算並顯示預計結算的項目，不寫入預測帳本")
+    audit_mode.add_argument("--settle", action="store_true", help="先結算並寫入預測帳本，可能存取市場資料")
+    p_audit.add_argument("--ledger", help="指定既有的預測帳本 JSON 檔")
+    p_audit.add_argument("--json", action="store_true", help="輸出機器可讀的 JSON")
 
     # risk
-    p_risk = subparsers.add_parser("risk", help="機構級投資組合風險拆解與宏觀對沖審計 (Barra 5-Factor + 產業集中度 + 台指期宏觀避險)")
-    p_risk.add_argument("portfolio_pos", nargs="?", default="", help="投資組合代碼 (例: 2330,2454 或 2330:0.5,2454:0.5)")
-    p_risk.add_argument("--portfolio", type=str, default="", help="投資組合代碼 (例: 2330:0.5,2454:0.5)")
-    p_risk.add_argument("--capital", type=float, default=1_000_000.0, help="投資組合總資產 (TWD, 預設 1,000,000)")
+    p_risk = subparsers.add_parser("risk", help="以共同收盤日分析指定持倉的波動、回撤與市場曝險")
+    p_risk.add_argument("portfolio_pos", nargs="?", default=None, help="等權清單或資金比例，如 2330:0.3,2603:0.3")
+    p_risk.add_argument("--portfolio", help="同上，未配置的比例保留為現金")
+    p_risk.add_argument("--capital", type=float, default=1_000_000.0, help="試算本金（新台幣，預設 1,000,000）")
+    p_risk.add_argument("--source", choices=["local", "demo"], default="local", help="本機價格或獨立的內附歷史資料")
+    p_risk.add_argument("--prices-dir", help="自訂本機 CSV 目錄，須含各標的及 TAIEX.csv")
+    p_risk.add_argument("--days", type=int, default=60, help="連續共同交易日報酬筆數（20 到 1250）")
+    p_risk.add_argument("--as-of", help="指定已結算交易日 YYYY-MM-DD，缺該日收盤就停止")
+    p_risk.add_argument("--json", action="store_true", help="輸出評估與每日報酬 JSON")
+    p_risk.add_argument("--html", help="匯出單檔、可離線開啟的中英互動報告")
 
     # validate
     p_val = subparsers.add_parser("validate", help="執行驗證與回測複驗")
@@ -1750,17 +2157,26 @@ def main():
     p_refresh.add_argument("--skip-pe", action="store_true", dest="skip_pe",
                            help="不重算全市場 PE，只檢視 data/market_pe.json 既有值 (不寫任何檔)")
 
-    # macro (台版彭博全球宏觀傳導)
-    p_macro = subparsers.add_parser("macro", help="全球跨市場宏觀傳導與盤前跳空預估 (美股/ADR/匯率/VIX, 台版彭博)")
+    p_macro = subparsers.add_parser("macro", help="跨市場收盤價、同日 ADR 溢價與開盤缺口歷史檢驗")
+    read_mode = p_macro.add_mutually_exclusive_group()
+    read_mode.add_argument("--offline", action="store_true", help="只讀本機已核對的日線")
+    read_mode.add_argument("--refresh", action="store_true", help="重新匯入八個市場指標，缺少任一項時回報失敗")
+    p_macro.add_argument("--html", help="匯出中英雙語離線開盤缺口檢驗報告")
+    p_macro.add_argument("--json", action="store_true", help="輸出各標的的日期、計算基礎和檢驗結果")
 
     # consensus (台版彭博分析師預期差)
     p_cons = subparsers.add_parser("consensus", help="分析師共識與預期差模型 (SURP / 盈餘意外, 台版彭博)")
     p_cons.add_argument("code", nargs="?", default="", help="股票代碼 (例: 2330, 不填則顯示重點池榜單)")
     p_cons.add_argument("--code", type=str, dest="code_opt", help="股票代碼")
 
-    # bport / attribution (台版彭博主動績效歸因)
-    p_port = subparsers.add_parser("bport", help="彭博級主動風險與績效歸因矩陣 (B-PORT Brinson-Fachler, 台版彭博)")
-    p_attr = subparsers.add_parser("attribution", help="彭博級主動風險與績效歸因矩陣 (B-PORT 同義指令)")
+    for name in ("bport", "attribution"):
+        command = subparsers.add_parser(name, help="回測損益、預測統計或單期產業歸因")
+        source = command.add_mutually_exclusive_group()
+        source.add_argument("--source", choices=("demo", "local"), default="local",
+                            help="demo 在獨立目錄離線重算示範回測，local 讀取本機預測帳本")
+        source.add_argument("--ledger", help="指定台股預測帳本 JSON")
+        source.add_argument("--sectors", help="載入單期產業權重與報酬 CSV，計算 Brinson–Fachler 歸因")
+        command.add_argument("--json", action="store_true", help="附上全部明細與計算基礎的 JSON")
 
     # ui (整合原 run.py)
     p_ui = subparsers.add_parser("ui", help="啟動全資產視覺化總控台與 FastAPI 服務 (Cockpit & API Server, 整合原 run.py)")
@@ -1812,9 +2228,30 @@ def main():
     p_fric.add_argument("--futures", action="store_true", help="指數期貨 (TWSE TAIFEX)")
     p_fric.add_argument("--maker", action="store_true", help="Maker 掛單費率")
 
+    p_cross = subparsers.add_parser("crossover", help="台股 5/20 均線交叉研究，次日開盤買入並計入費稅及滑價")
+    p_cross.add_argument("symbol", help="台股普通股或 ETF 代號")
+    p_cross.add_argument("--source", choices=("local", "demo"), default="local", help="本機快取或內附快照")
+    p_cross.add_argument("--days", type=int, default=60, help="訊號觀察交易日數")
+    p_cross.add_argument("--hold", type=int, default=5, help="預定持有交易日數，含進場日，至少 2 天")
+    p_cross.add_argument("--capital", type=float, default=10_000_000, help="模擬本金（新台幣），每次買入一張")
+    p_cross.add_argument("--average", choices=("sma", "ema"), default="sma", help="均線種類")
+    p_cross.add_argument("--json", action="store_true", help="輸出完整交易及每日淨值")
+
+    p_macd = subparsers.add_parser("macd", help="台股 MACD 關鍵 K 線回放，核對確認、次日進場和分批結算")
+    p_macd.add_argument("symbol", help="台股普通股或新台幣 ETF 代號")
+    p_macd.add_argument("--source", choices=("local", "demo"), default="local", help="本機快取或內附快照")
+    p_macd.add_argument("--rule", choices=tuple("abcde"), default="a",
+                        help="a 順勢回檔（預設）、b 零軸突破、c 底背離、d KD 反彈、e 布林通道")
+    p_macd.add_argument("--capital", type=float, default=1_000_000, help="模擬本金（新台幣，預設 100 萬）")
+    p_macd.add_argument("--as-of", help="指定最後一個已收盤交易日 YYYY-MM-DD")
+    p_macd.add_argument("--json", action="store_true", help="輸出關鍵 K 線、進出場、費稅和逐日帳本")
+
     # hrp (v2.1 Hierarchical Risk Parity CLI)
     p_hrp = subparsers.add_parser("hrp", help="階層風險平價 (HRP) 組合配置計算 (Lopez de Prado 2016)")
     p_hrp.add_argument("--symbols", type=str, default="2330,2454,2317,2382,0050", help="逗號分隔標的清單")
+    p_hrp.add_argument("--days", type=int, help="採用最後 N 個共同報酬區間，至少 10 個，預設採用全部")
+    p_hrp.add_argument("--source", choices=["auto", "local", "demo"], default="auto",
+                       help="整組使用單一資料來源。auto 在指定代號全無本機檔案時使用示範快照")
     p_hrp.add_argument("--max-weight", type=float, default=0.40, help="單一資產最大權重上限 (預設 0.40)")
     p_hrp.add_argument("--linkage", type=str, default="single", choices=["single", "complete", "average", "ward"], help="階層分群連結演算法")
 
@@ -1822,9 +2259,17 @@ def main():
     p_omsa = subparsers.add_parser("oms-audit", help="檢驗 SHA-256 雜湊鏈 OMS 審計日誌完整性")
     p_omsa.add_argument("--limit", type=int, default=25, help="顯示最近 N 筆審計事件")
 
+    p_tour = subparsers.add_parser("tour", help="離線執行七項研究檢查，匯出圖表與壓力測試結果")
+    p_tour.add_argument("--output-dir", default="reports", help="圖表輸出路徑（預設為目前目錄下的 reports）")
+
+    p_demo = subparsers.add_parser("demo", help="啟動隔離的歷史行情與模擬交易示範")
+    p_demo.add_argument("--host", default="127.0.0.1")
+    p_demo.add_argument("--port", type=int, default=8501)
+
     # serve
-    p_serve = subparsers.add_parser("serve", help="啟動生產環境 FastAPI 戰情室後端服務")
-    p_serve.add_argument("--host", type=str, default="0.0.0.0", help="監聽主機 (預設 0.0.0.0)")
+    p_serve = subparsers.add_parser("serve", help="啟動本機研究與模擬交易服務")
+    p_serve.add_argument("--host", type=str, default="127.0.0.1", help="監聽主機 (預設 127.0.0.1)")
+    p_serve.add_argument("--offline", action="store_true", help="只讀取本機行情，停用線上更新與排程任務")
     p_serve.add_argument("--port", type=int, default=8501, help="服務端口 (預設 8501)")
     p_serve.add_argument("--reload", action="store_true", help="啟用熱重載模式 (開發除錯用)")
 
@@ -1839,6 +2284,32 @@ def main():
     # 寫好了卻從未被呼叫 —— 一個永遠 False 的欄位不是門禁，是裝飾品。
     # 現在分成 operational (能不能跑) 與 ready (能不能上線) 兩層，
     # 前者可以安全地接進每一個啟動路徑。
+    if args.command == "paper-ledger":
+        from taiwan_strategy.live.paper_ledger import command
+        raise SystemExit(command(args))
+    if args.command == "tour":
+        entry = os.path.join(PWD, "examples", "quickstart_flagship_tour.py")
+        if not os.path.isfile(entry):
+            parser.error("找不到離線導覽。請從同一版本的完整專案或安裝套件重新安裝。")
+        raise SystemExit(subprocess.run([sys.executable, entry, "--output-dir", args.output_dir]).returncode)
+    if args.command == "demo":
+        # Keep the temporary workspace owner as the CLI process. An extra
+        # subprocess.call kills that owner on Ctrl+C before it can clean up.
+        from scripts.seed_demo_snapshot import main as demo_main
+        raise SystemExit(demo_main(["--serve", "--host", args.host, "--port", str(args.port)]))
+    if args.command == "scan" and (args.offline or args.check):
+        if args.mode != "funnel":
+            parser.error("--offline 與 --check 僅適用於 funnel 模式。")
+        if args.check and (not args.codes or args.export or args.force):
+            parser.error("--check 需要 --codes，不接受 --export 或 --force。")
+        os.environ["QUANTOS_OFFLINE"] = "1"
+        from scripts.demo_runtime import offline_only
+        offline_only()
+    if args.command in ("serve", "sector") and (args.offline or os.getenv("QUANTOS_OFFLINE") == "1"
+                                               or os.getenv("QUANTOS_FROZEN_DEMO") == "1"):
+        os.environ["QUANTOS_OFFLINE"] = "1"
+        from scripts.demo_runtime import offline_only
+        offline_only()
     if args.command == "readiness":
         cmd_readiness(args)
         return
@@ -1853,7 +2324,7 @@ def main():
         # 軟警告：可執行但有降級。預設只顯示，不擋任何指令。
         _report = check_product_readiness()
         if not _report["ready"]:
-            print(format_readiness_banner(_report))
+            print(format_readiness_banner(_report), file=sys.stderr if getattr(args, "json", False) else sys.stdout)
             if getattr(args, "strict", False):
                 print("[FATAL] --strict 已啟用：產品就緒降級視為致命錯誤。")
                 sys.exit(2)
@@ -1861,13 +2332,20 @@ def main():
         # product_readiness 本身出問題不得讓整個 CLI 癱瘓，但必須說話
         print(f"[WARN] 無法執行產品就緒預檢: {e}", file=sys.stderr)
 
+    if args.command == "scan":
+        try:
+            _validate_scan(args)
+        except ValueError as exc:
+            parser.error(str(exc))
+
     # 全域數據自動保鮮感應 (Auto-Heal Sync: 盤後自動極速補齊三大法人與當日行情)
-    if args.command in ("event", "scan", "dashboard", "darkhorse", "revenue", "sector", "risk", "workflow"):
+    offline = any(os.environ.get(key) == "1" for key in ("QUANTOS_FROZEN_DEMO", "QUANTOS_OFFLINE"))
+    if not offline and args.command in ("event", "scan", "dashboard", "darkhorse", "revenue", "sector", "workflow"):
         try:
             from core.market_data_sync import MarketDataSync
             MarketDataSync().auto_sync_if_needed()
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"行情同步未完成，將檢查現有資料 • {exc}", file=sys.stderr)
 
     if args.command == "sync":
         cmd_sync(args)
@@ -1925,6 +2403,10 @@ def main():
         cmd_oms(args)
     elif args.command == "friction":
         cmd_friction(args)
+    elif args.command == "crossover":
+        cmd_crossover(args)
+    elif args.command == "macd":
+        cmd_macd(args)
     elif args.command == "hrp":
         cmd_hrp(args)
     elif args.command == "oms-audit":
@@ -1933,201 +2415,125 @@ def main():
         cmd_serve(args)
 
 def cmd_risk(args):
-    """機構級多資產投資組合風險拆解與宏觀對沖審計 (Barra 5-Factor + 產業集中度 + 台指期宏觀避險)"""
-    from core.factor_risk_model import FactorRiskEngine
-    from core.concentration_guard import enforce_twse_sector_limit
-    from core.unified_engine import UnifiedAssetEngine
+    """Review an explicit research portfolio using one consistent set of local observations."""
+    from core.portfolio_review import describe, review
 
-    port_arg = getattr(args, "portfolio", "") or getattr(args, "portfolio_pos", "")
-    capital = getattr(args, "capital", 1_000_000.0)
-
-    # 解析標的與權重
-    holdings = []
-    if port_arg:
-        for item in port_arg.split(","):
-            if not item.strip(): continue
-            if ":" in item:
-                c, w = item.split(":", 1)
-                holdings.append((c.strip(), float(w.strip())))
-            else:
-                holdings.append((item.strip(), 1.0))
-    else:
-        latest_cards_p = os.path.join(PWD, "reports", "latest_cards.json")
-        if os.path.exists(latest_cards_p):
-            try:
-                with open(latest_cards_p, "r", encoding="utf-8") as f:
-                    cards = json.load(f)
-                for item in cards[:5]:
-                    holdings.append((item["code"], 1.0))
-            except Exception:
-                pass
-        if not holdings:
-            holdings = [("2330", 0.4), ("2454", 0.3), ("6415", 0.3)]
-
-    tot_w = sum(w for _, w in holdings)
-    # 2026-09-29 修復(debug-deep8): 全零權重(如 risk "2330:0,2454:0") → ZeroDivisionError
-    if tot_w <= 0:
-        print("[FAIL] 持倉權重總和為 0, 無法正規化 — 請給至少一檔正權重")
-        return
-    norm_holdings = [(c, w / tot_w) for c, w in holdings]
-
-    print("=" * 75)
-    print("  [機構級多資產投資組合風險拆解與宏觀對沖審計 (Barra 5-Factor)]")
-    print(f"  總資產規模: ${capital:,.0f} TWD ｜ 標的數量: {len(norm_holdings)} 檔")
-    print("=" * 75)
-
-    asset_models = []
-    portfolio_beta = 0.0
-    for code, weight in norm_holdings:
-        try:
-            eng = UnifiedAssetEngine(code)
-            card = eng.analyze()
-            from core.data_provider import UnifiedDataProvider
-            kline = UnifiedDataProvider.get_kline(code)
-            if kline and kline.closes:
-                closes = kline.closes
-                volumes = kline.volumes
-                n = len(closes)
-                mom = ((closes[-1] - closes[-20]) / closes[-20] * 100.0) if n >= 20 else 5.0
-                adv = sum(volumes[-20:]) / 20.0 if n >= 20 else 5_000_000.0
-                if n >= 20:
-                    import statistics, math
-                    rets = [(closes[i] - closes[i-1]) / (closes[i-1] + 1e-9) for i in range(n-20, n)]
-                    vol_ann = (statistics.stdev(rets) * math.sqrt(252) * 100.0) if len(rets) > 1 else 25.0
-                else:
-                    vol_ann = 25.0
-            else:
-                mom, adv, vol_ann = 5.0, 5_000_000.0, 25.0
-
-            # 動態抽取真實財務 ROE
-            from core.data_provider import UnifiedDataProvider
-            fin_info = UnifiedDataProvider.get_financials(code)
-            real_roe = fin_info.roe_pct if (fin_info and fin_info.roe_pct > 0) else 18.0
-
-            exposures = FactorRiskEngine.compute_asset_factor_exposures(
-                beta=1.0,
-                momentum_return_pct=mom,
-                volatility_ann_pct=vol_ann,
-                adv_shares=adv,
-                roe_pct=real_roe
-            )
-            name_val = getattr(card, "stock_name", "") or getattr(card, "symbol", code)
-            asset_models.append({
-                "code": code,
-                "name": name_val,
-                "weight": weight,
-                "price": card.price,
-                "exposures": exposures,
-                "card": card
-            })
-            portfolio_beta += weight * 1.0
-        except Exception as e:
-            print(f"  [WARN] 標的 {code} 載入異常: {e}")
-
-    # 1. 族群集中度檢驗
-    allowed, blocked, sector_stats = enforce_twse_sector_limit([a["code"] for a in asset_models], max_per_sector=2)
-    print("【1. 產業族群集中度審計 (Sector Concentration Guard)】:")
-    for sec, cnt in sector_stats.items():
-        warn = " ([注意] 超限已觸發熔斷)" if cnt > 2 else " (常態合格)"
-        print(f"  • {sec:<14}: {cnt} 檔{warn}")
-    if blocked:
-        print(f"  [警報] 集中度超限警示: 建議剔除或降權過度集中標的: {[b['code'] for b in blocked]}")
-    print("-" * 75)
-
-    # 2. Barra 5-Factor 風險方差拆解
-    decomp = FactorRiskEngine.decompose_portfolio_risk(asset_models)
-    print("【2. Barra 5-Factor 投資組合風險拆解 (Portfolio Variance Decomposition)】:")
-    # 2026-10-12 (U2 配套): 無效權重時 decompose_portfolio_risk 改為誠實拒答
-    #   （數值欄位為 None）—— 此處 f-string 需 None-safe，否則 :.2f 會 TypeError。
-    ann_vol = decomp.get('total_portfolio_vol_ann_pct', decomp.get('portfolio_volatility_annual', 0.0)) or 0.0
-    daily_vol = decomp.get('total_portfolio_vol_daily_pct', decomp.get('portfolio_volatility_daily', 0.0)) or 0.0
-    f_risk = decomp.get('factor_risk_pct', 0.0) or 0.0
-    s_risk = decomp.get('specific_risk_pct', 0.0) or 0.0
-    if decomp.get('data_ok') is False:
-        print(f"  [WARN] 風險拆解未成立: {decomp.get('error') or decomp.get('summary')}")
-    print(f"  • 年化總波動率 (Total Risk): {ann_vol:.2f}% (日化 {daily_vol:.2f}%)")
-    print(f"  • 結構性因子風險佔比: {f_risk:.1f}% ｜ 個股特異 Alpha 風險佔比: {s_risk:.1f}%")
-    print("  • 投資組合風格因子淨曝險 (Net Portfolio Exposures):")
-    for f_name, exp_val in decomp.get("portfolio_factor_exposures", {}).items():
-        bias = "高曝險" if exp_val > 0.5 else ("負曝險" if exp_val < -0.5 else "中性")
-        print(f"      ↳ {f_name:<12}: {exp_val:+.2f} ({bias})")
-    print("-" * 75)
-
-    # 3. 台指期宏觀避險口數精算
-    # 2026-09-29 修復(debug-deep8): ^TWII 抓取例外會讓指令在段落3中途 traceback —
-    #   包住改走 23000.0 保守預設(避險口數仍可輸出)。
+    named = getattr(args, "portfolio", None)
+    positional = getattr(args, "portfolio_pos", None)
+    machine = getattr(args, "json", False)
     try:
-        twii_kline = UnifiedDataProvider.get_kline('^TWII')
-        txf_price = twii_kline.closes[-1] if (twii_kline and twii_kline.closes) else 23000.0
-    except Exception as _twii_e:
-        print(f"  [WARN] ^TWII 抓取失敗({_twii_e}), 以預設 23000.0 估算避險口數")
-        txf_price = 23000.0
-    hedge_capital = capital * portfolio_beta
-    mtx_pt = txf_price * 50.0   # 小台單口名義價值 (50元/點)
-    micro_pt = txf_price * 10.0 # 微台單口名義價值 (10元/點)
-    mtx_cnt = max(1, round(hedge_capital / mtx_pt)) if hedge_capital > 0 else 0
-    micro_cnt = max(1, round(hedge_capital / micro_pt)) if hedge_capital > 0 else 0
-    print(f"【3. 台指期貨宏觀避險配置指引 (Taifex Macro Hedge ｜ 指數基準: {txf_price:,.1f}點)】:")
-    print(f"  • 組合加權系統性 Beta: {portfolio_beta:.2f} ｜ 系統性市場曝險總額: ${hedge_capital:,.0f} TWD")
-    print(f"  • 宏觀避險合約建議 (空方對沖):")
-    print(f"      ↳ 小台指 (MTX, 50元/點): 建議放空 {mtx_cnt} 口 (對沖價值 ${mtx_cnt * mtx_pt:,.0f} TWD)")
-    print(f"      ↳ 微台指 (Micro, 10元/點): 建議放空 {micro_cnt} 口 (精確覆蓋 ${micro_cnt * micro_pt:,.0f} TWD)")
-    print("=" * 75)
+        if named and positional:
+            raise ValueError("DUPLICATE_PORTFOLIO")
+        data = review(
+            named or positional, capital=getattr(args, "capital", 1_000_000.),
+            source=getattr(args, "source", "local"), days=getattr(args, "days", 60),
+            as_of=getattr(args, "as_of", None), prices_dir=getattr(args, "prices_dir", None),
+        )
+    except (ValueError, OSError, ArithmeticError) as exc:
+        reason = str(exc)
+        usage = reason.startswith(("INVALID_WEIGHT", "WEIGHTS_", "MIXED_PORTFOLIO", "PORTFOLIO_REQUIRED",
+                                   "INVALID_CAPITAL", "INVALID_WINDOW", "INVALID_OR_DUPLICATE_ASSET",
+                                   "DUPLICATE_PORTFOLIO", "INVALID_PRICE_SOURCE", "INVALID_AS_OF_DATE"))
+        status = "INVALID_INPUT" if usage else "DATA_UNAVAILABLE"
+        if machine:
+            print(json.dumps({"status": status, "error": reason}, ensure_ascii=False))
+        else:
+            print(f"[{status}] {reason}", file=sys.stderr)
+            print("離線範例  quantos risk 2330:0.3,2603:0.3 --source demo", file=sys.stderr)
+            if not usage:
+                print("請核對每檔持倉和 TAIEX 的共同交易日與收盤價。未輸出風險數字或避險口數。", file=sys.stderr)
+        raise SystemExit(2 if usage else 1) from exc
+
+    destination = getattr(args, "html", None)
+    if destination is not None:
+        from tools.build_portfolio_report import export
+        try:
+            export(data, destination)
+        except (ValueError, OSError) as exc:
+            if machine:
+                print(json.dumps({"status": "EXPORT_FAILED", "error": str(exc)}, ensure_ascii=False))
+            else:
+                print(f"[EXPORT_FAILED] {exc}", file=sys.stderr)
+                print("請指定可寫入的 .html 檔案。程式只會覆寫先前匯出的持倉報告。", file=sys.stderr)
+            raise SystemExit(1) from exc
+    print(json.dumps(data, ensure_ascii=False, allow_nan=False) if machine else describe(data))
+    if destination is not None and not machine:
+        print(f"\n已匯出互動報告  {destination}")
+
 
 def cmd_audit_performance(args):
-    """審計歷史預測表現與分箱統計 (外部有效性審計)"""
+    """Read the ledger without making market requests unless explicitly settling."""
     from core.empirical_tracker import EmpiricalTracker
-    tracker = EmpiricalTracker()
-    res = tracker.audit_predictions()
-    if res.get("status") == "empty":
-        print("[統計] [歷史回測審計] 尚無歷史預測記錄。請先執行 'python main.py analyze <代碼>' 累積預測日誌。")
-        return
+    from core.position_advice import describe_calibration, symbol_token
 
-    print("=" * 70)
-    print("  [統計] [外部有效性審計] 歷史決策卡分箱績效與預測回饋報告")
-    print("=" * 70)
-    print(f"累計原始評估日誌: {res['total_raw_records']} 筆 -> 去除同日重複後獨立樣本: {res['dedup_total']} 筆")
-    print("-" * 70)
-
-    pools = res.get("pools", {})
-    for p_name, p_data in pools.items():
-        title = "[台股] 台股現貨樣本池 (TW Stock)" if p_name == "tw_stock" else "[加密] 加密期貨樣本池 (Crypto Futures)"
-        req_horizon = "至少 T+5 交易日" if p_name == "tw_stock" else "至少 30 根 4h K線 (120 小時)"
-        print(f"【{title}】")
-        print(f"  • 獨立評估樣本: {p_data['total_samples']} 檔次 | 已結算樣本: {p_data['matured_count']} 筆 | 觀察中(未滿T+5): {p_data['pending_count']} 筆")
-        _nt = p_data.get('not_touched_count', 0)
-        _zt = p_data.get('zone_touch_count', 0)
-        _sd = p_data.get('signal_day_count', 0)
-        if _nt or _zt or _sd:
-            print(f"  • 進場模式: 等回踩進區間 {_zt} 筆 | 訊號日現價 {_sd} 筆 | 未觸及區間未成交 {_nt} 筆"
-                  f"{'  (已結算績效僅含「等回踩進區間 + 訊號日」, 排除未成交)' if _nt else ''}")
-
-        if p_data['matured_count'] == 0:
-            print(f"  [注意] [嚴格統計門檻警告] 本池所有樣本距評估日均未滿 {req_horizon}，目前全數處於觀察期，無已結算樣本。")
-            print("     在樣本未走完足夠交易週期前，嚴禁計算表面勝率與平均報酬率，目前數據不具備任何預測能力之證明！")
+    preview = getattr(args, "preview", False)
+    settle = getattr(args, "settle", False)
+    machine = getattr(args, "json", False)
+    path = getattr(args, "ledger", None)
+    try:
+        if path is not None and not os.path.isfile(path):
+            raise ValueError("PREDICTION_LEDGER_NOT_FOUND")
+        tracker = EmpiricalTracker(path) if path is not None else EmpiricalTracker()
+        changes = tracker.auto_settle_ledger(persist=settle) if preview or settle else None
+        report = tracker.audit_predictions()
+    except (ValueError, OSError, RuntimeError) as exc:
+        if machine:
+            print(json.dumps({"status": "DATA_UNAVAILABLE", "reason": str(exc)}, ensure_ascii=False))
         else:
-            ic_val = p_data.get("spearman_rank_ic", 0.0)
-            print(f"  • 預測能力檢定: Spearman Rank IC = {ic_val:+.3f} ({'顯著正相關 (具排序預測力)' if ic_val > 0.05 else '弱相關或樣本累積中'})")
-            dsr = p_data.get("dsr_info")
-            if dsr:
-                print(f"  • 防過度擬合檢定: DSR = {dsr['deflated_sharpe_ratio']*100:.1f}% (觀測夏普 {dsr['sharpe_ratio']:.2f} | 試驗校正 N={dsr['n_trials']} | 偏態 {dsr['skewness']:.2f} | 峰態 {dsr['kurtosis']:.2f})")
-                print(f"    ↳ 判定: {dsr['verdict']}")
-            print(f"{'分箱區間':<24} | {'已結算':<6} | {'T+5 報酬':<10} | {'勝率 (%)':<8} | {'最大浮盈 MFE':<12} | {'最大浮虧 MAE':<12} | {'TP/SL 觸及'}")
-            print("-" * 94)
-            for b in p_data["bucket_stats"]:
-                tp_sl_str = f"TP:{b.get('tp_hits',0)} / SL:{b.get('sl_hits',0)}"
-                print(f"{b['label']:<22} | {b['sample_size']:<6} | {b['avg_return_pct']:>+8.2f}% | {b['win_rate_pct']:>6.1f}% | {b.get('avg_mfe_pct', 0.0):>+10.2f}% | {b.get('avg_mae_pct', 0.0):>+10.2f}% | {tp_sl_str}")
-        print("-" * 94)
-
-    print("【近期評估樣本走勢與時間窗對照 (Feedback Ledger)】")
-    for r in res.get("recent_predictions", []):
-        curr_p = r.get("current_price", r['price'])
-        stat_lbl = r.get("status_label", "")
-        ret_val = r.get("t5_return_pct") if r.get("is_matured") else r.get("interim_ret_pct", 0.0)
-        ret_str = f"{ret_val:>+5.2f}%" if ret_val is not None else "N/A"
-        pens_str = f" | 懲罰: {len(r.get('penalties', []))}項" if r.get('penalties') else ""
-        print(f"  • [{r['date']}] {r['symbol']} | 評估價: {r['price']:.2f} -> 現價: {curr_p:.2f} ({ret_str}) | 信心分: {r['confidence']:.1f}{pens_str}\n    ↳ 結算狀態: {stat_lbl}")
-    print("=" * 70)
+            print(f"無法完成預測審計 • {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    if machine:
+        if changes is not None:
+            report["preview" if preview else "settlement"] = changes
+        print(json.dumps(report, ensure_ascii=False, allow_nan=False))
+        return
+    if changes is not None:
+        header = "結算試算 • 未寫入" if preview else "結算完成"
+        print(f"{header} • 新結案 {changes['newly_settled']} 筆")
+        for sample in changes["results"]:
+            net = sample.get("t5_net_return_pct")
+            result = "未觸及進場區間" if net is None else (
+                f"{sample['fill_date']} 模擬進場 {sample['entry_ref']:g} • "
+                f"{sample['exit_date']} 固定持有期淨報酬 {net:+.2f}%"
+            )
+            touch = {"SL_HIT": "先觸及停損", "TP_HIT": "先觸及停利"}.get(sample["outcome"])
+            if touch:
+                result += f" • {touch}，未提前出場"
+            print(f"  {sample['date']} {sample['symbol']} • {result}")
+        for reason, count in changes["pending_reasons"].items():
+            print(f"  保留待審 {count} 筆 • {reason}")
+        if changes.get("weights_persisted") is False:
+            print("預測帳本已儲存。因子權重更新失敗。", file=sys.stderr)
+        if preview:
+            print("以下統計採用目前已儲存的帳本，未納入試算。")
+    if report["status"] == "empty":
+        print("尚無歷史預測。通過風控的研究計畫才會納入追蹤。")
+        return
+    print(f"預測審計 • 最近台股收盤 {report['as_of']} • 帳本共 {report['total_raw_records']} 筆")
+    print("同日同代碼重複整組排除。僅統計已結算的固定持有期淨報酬，含成本，未模擬提前停損或停利。")
+    print("不同樣本的持有期可能重疊，相關性只用於描述歷史。")
+    for market, pool in report["pools"].items():
+        if not pool["total_samples"]:
+            continue
+        tw = market == "tw_stock"
+        label = "台股 • 成交後五個交易日" if tw else f"加密資產 • 30 根四小時線 • 截至 {pool['as_of']}"
+        print(f"\n{label} • 納入 {pool['matured_count']} 筆，待結算 {pool['pending_count']} 筆，"
+              f"未成交 {pool['not_touched_count']} 筆，排除 {pool['excluded_count']} 筆")
+        if tw:
+            print(describe_calibration(pool["calibration"]))
+        ic = pool["spearman_rank_ic"]
+        print(f"分數與淨報酬的 Spearman 相關 {ic:+.3f}" if ic is not None
+              else "無法計算 Spearman 相關，至少需要五筆且兩組數值均有變化。")
+        for bucket in pool["bucket_stats"]:
+            if bucket["sample_size"]:
+                print(f"  {bucket['label']} 分 • {bucket['sample_size']} 筆 • "
+                      f"平均淨報酬 {bucket['avg_net_return_pct']:+.2f}% • "
+                      f"淨報酬為正 {bucket['net_win_rate_pct']:.1f}%")
+    if report["recent_predictions"]:
+        print("\n最近納入的預測")
+        for row in report["recent_predictions"]:
+            print(f"  {row['date']} • {symbol_token(row)} • {row['confidence']:.1f} 分 • "
+                  f"結算 {row['exit_date']} • 淨報酬 {row['t5_net_return_pct']:+.2f}%")
 
 if __name__ == "__main__":
     main()

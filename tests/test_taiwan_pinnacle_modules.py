@@ -134,18 +134,21 @@ class TestTWSEMicrostructureModels:
         assert hidden_vol == 40.0
         assert detector.hidden_volume_tracker[200.0] == 40.0
 
-    def test_opening_auction_fake_pump_filter(self):
+    def test_opening_auction_scenario_does_not_impute_cancellation_intent(self):
         auction_filter = TWSEOpeningAuctionFilter(stock_beta=1.2, prev_close=100.0)
 
-        # 案例 1：台指期平盤，但試撮急拉至 109 元 (+9% 漲停)，撤單比率 25% -> 識別為幌騙
-        res_fake = auction_filter.estimate_fair_opening_price(
+        # A model can exclude an outlying indicative price without inferring intent.
+        outlier = auction_filter.estimate_fair_opening_price(
             txf_current_return=0.002,       # TXF 僅漲 0.2%
             adr_overnight_return=0.001,     # ADR 漲 0.1%
-            simulated_match_price=109.0,    # 試撮拉漲停
+            simulated_match_price=109.0,    # Indicative move of 9%
             simulated_cancel_ratio_last_min=0.25
         )
-        assert res_fake["is_fake_pump_detected"] is True
-        assert res_fake["estimated_fair_open"] < 103.0
+        assert outlier["is_fake_pump_detected"] is None
+        assert outlier["indicative_price_excluded"] is True
+        assert len(outlier["reasons"]) == 2
+        assert outlier["estimated_fair_open"] == outlier["macro_fair_anchor"]
+        assert outlier["estimated_fair_open"] < 103.0
 
         # 案例 2：台指期大漲 4%，試撮 105 元 -> 合理正常開盤
         res_valid = auction_filter.estimate_fair_opening_price(
@@ -154,7 +157,9 @@ class TestTWSEMicrostructureModels:
             simulated_match_price=105.0,
             simulated_cancel_ratio_last_min=0.05
         )
-        assert res_valid["is_fake_pump_detected"] is False
+        assert res_valid["is_fake_pump_detected"] is None
+        assert res_valid["indicative_price_excluded"] is False
+        assert res_valid["estimated_fair_open"] == pytest.approx(104.93)
 
     def test_volatility_interruption_guard_3_5_pct(self):
         auction_filter = TWSEOpeningAuctionFilter(stock_beta=1.0, prev_close=100.0)
@@ -199,7 +204,7 @@ class TestDisposalStockPinnacle:
         assert any("週轉率過高" in r for r in res["attention_reasons"])
 
     def test_disposal_escalation_triggers(self):
-        # 連續 5 日注意 -> 晉級第 1 次處置 (5 分盤)
+        # A count threshold cannot establish the actual auction terms.
         esc1 = DisposalWarningStateMachine.evaluate_disposal_escalation_risk(
             consecutive_warning_days=5,
             warning_days_in_last_10=5,
@@ -208,10 +213,11 @@ class TestDisposalStockPinnacle:
         )
         assert esc1["is_escalation_likely"] is True
         assert esc1["predicted_next_level"] == 1
-        assert esc1["matching_cycle_minutes"] == 5
-        assert "10 張" in esc1["pre_collection_requirement"]
+        assert esc1["status"] == "SCENARIO"
+        assert esc1["matching_cycle_minutes"] is esc1["pre_collection_requirement"] is None
+        assert esc1["disposal_probability_pct"] is None
 
-        # 處置期再注意 -> 晉級第 2 次處置 (20 分盤，100% 圈存)
+        # The next level remains a scenario until the exchange posts a notice.
         esc2 = DisposalWarningStateMachine.evaluate_disposal_escalation_risk(
             consecutive_warning_days=5,
             warning_days_in_last_10=6,
@@ -219,8 +225,9 @@ class TestDisposalStockPinnacle:
             current_disposal_level=1
         )
         assert esc2["predicted_next_level"] == 2
-        assert esc2["matching_cycle_minutes"] == 20
-        assert "100%" in esc2["pre_collection_requirement"]
+        assert esc2["status"] == "SCENARIO"
+        assert esc2["matching_cycle_minutes"] is esc2["pre_collection_requirement"] is None
+        assert esc2["disposal_probability_pct"] is None
 
     def test_unfreeze_dump_index(self):
         # 模擬開盤 30 分鐘大舉出貨：賣壓 80%，VWAP 接近當日最低
@@ -244,26 +251,27 @@ class TestDisposalStockPinnacle:
 
 
 class TestTaiwanMandatoryRecallEngine:
-    """融券強制回補日曆與真實逼空引擎測試"""
+    """公開發行公司常會及除權息的信用融券情境。"""
 
     def test_agm_recall_schedule_derivation(self):
         # 股東常會 2026-06-15
         sched = TaiwanMandatoryRecallEngine.derive_agm_recall_schedule("2026-06-15")
-        # 往前 60 日曆天停止過戶：2026-04-16
-        assert sched["book_closure_start_date"] == "2026-04-16"
-        # 停止過戶前 6 個營業日：2026-04-08
-        assert sched["last_recall_date"] == "2026-04-08"
-        # 暫停融券賣出：2026-04-08 往前 5 個「營業日」。config/trading_calendar.json
-        #   已列 2026-04-03/04-06 為休市 (清明節與兒童節補假)，故依序為
-        #   04-07(1), 04-02(2), 04-01(3), 03-31(4), 03-30(5)，而非只跳週末的 04-01。
-        assert sched["halt_short_selling_date"] == "2026-03-30"
+        # 公司法第165條，自開會日起算（含當日）60 日。
+        assert sched["book_closure_start_date"] == "2026-04-17"
+        # 停止過戶前 6 個營業日：2026-04-09
+        assert sched["last_recall_date"] == "2026-04-09"
+        # 操作辦法第76條，自第六個營業日起停券四日。
+        assert sched["halt_short_selling_date"] == "2026-04-09"
+        assert sched["halt_short_selling_end_date"] == "2026-04-14"
 
     def test_ex_dividend_recall_schedule(self):
         sched = TaiwanMandatoryRecallEngine.derive_ex_dividend_recall_schedule("2026-07-20")
         assert sched["book_closure_start_date"] == "2026-07-20"
         # 2026-07-20 為週一，往前推 6 個營業日
-        # 1: 07-17(五), 2: 07-16(四), 3: 07-15(三), 4: 07-14(二), 5: 07-13(一), 6: 07-10(五)
-        assert sched["last_recall_date"] == "2026-07-10"
+        # 第六個原訂營業日 7/10 因颱風全市場休市。停券期間不變，回補順延。
+        assert sched["halt_short_selling_date"] == "2026-07-10"
+        assert sched["halt_short_selling_end_date"] == "2026-07-15"
+        assert sched["last_recall_date"] == "2026-07-13"
 
     def test_true_squeeze_index_calculation(self):
         # 距離回補僅剩 2 營業日，融券餘額高達 50,000 張 (日均量 10,000 張) -> 5 天成交量
@@ -278,8 +286,9 @@ class TestTaiwanMandatoryRecallEngine:
         )
         assert res["days_to_cover_trading_days"] == 2
         assert res["margin_short_coverage_days"] == 5.0
-        assert res["squeeze_regime"] == "IMMINENT_SHORT_COVER_CASCADE"
-        assert res["true_squeeze_index"] > 50.0
+        assert res["hypothetical_daily_adv_pct"] == 250.0
+        assert res["squeeze_regime"] is None
+        assert res["true_squeeze_index"] is None
 
 
 class TestOddLotArbitragePinnacle:
