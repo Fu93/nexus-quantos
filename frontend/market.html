@@ -1203,7 +1203,15 @@
               html += '<span title="' + esc(day) + '">' + esc(day.slice(5)) + '</span>';
               for (const name of ["TSE","OTC","ESB"]) {
                 const v = venues[name];
-                html += '<span>' + (v ? v.covered + "/" + v.priced : t("待核對","Pending")) + '</span>';
+                const detail = v ? [
+                  day + " · " + name,
+                  t("有成交價 ", "Priced ") + v.priced,
+                  t("分點排行 ", "Ranked ") + v.ranked,
+                  t("雙站核對原表 ", "Cross-checked in published order ") + v.disclosed,
+                  t("股數核對 ", "Share volumes checked ") + v.shares,
+                ].join(" · ") : "";
+                html += '<span title="' + esc(detail) + '">' +
+                  (v ? v.covered + "/" + v.priced : t("待核對","Pending")) + '</span>';
               }
             }
             html += '</div><small>' + t(
@@ -1626,6 +1634,7 @@
             : "",
           tape.priorityFailures ? t("優先查詢重試中", "Retrying priority quotes") : "",
           tape.failures ? t("輪詢連續失敗 ", "Sweep failures ") + tape.failures + t(" 次", "") : "",
+          ...tape.errors.filter(error => error.startsWith("MIS_")).map(error => messages[error] || error),
         ]
           .filter(Boolean)
           .join("　·　");
@@ -1647,8 +1656,10 @@
           ),
           tape.fallback ? t("部分行情改由 MIS 分批取樣", "MIS covering some symbols") : "",
           tape.cnYES?.failures ? t("鉅亨網等待近期報價", "cnYES awaiting a recent quote") : "",
-          ...tape.errors,
-          tape.failures
+          ...tape.errors.map(error => sourceCounts.cnYES && error.startsWith("MIS_")
+            ? t("鉅亨網持續報價，MIS 正在重試", "cnYES quotes available while MIS retries")
+            : error),
+          tape.failures && !sourceCounts.cnYES
             ? tape.sampling
               ? t("正在重新連線", "Reconnecting")
               : t("約 ", "Retry in ") + (tape.sweepRetryIn || tape.retryIn) + t(" 秒後重試", "s")
@@ -1809,7 +1820,7 @@
             if (!days.length) return "";
             const label = previousVenue ? t("轉板前興櫃分點 · 股","Previous ESB branches · shares") : shares ? t("分點明細 · 股", "Branch data · shares") : t("分點排行 · 張", "Rankings · lots");
             return '<details id="' + (previousVenue ? "priorRanks" : shares ? "shareRanks" : "ranked") + '"><summary>' + label + ' · ' +
-              days.length + t(" 日", " days") + ' · ' + esc(days[0].date) + '</summary>' +
+              days.length + t(" 日", days.length === 1 ? " day" : " days") + ' · ' + esc(days[0].date) + '</summary>' +
               '<small>' + (shares
                 ? t("逐分點股數核對日報，列淨額前 15 家。", "Share totals match the daily report. Top 15 by net shares.")
                 : t("每側最多 15 家，依公布家數列示。", "Up to 15 published branches per side.")) + '</small>' +
