@@ -67,6 +67,13 @@ def test_strict_trade_identity_and_time():
     ):
         assert stream.parse_trade(data, VENUES, NOW) is None
     assert stream.parse_trade(tick(market="TIB"), VENUES, NOW)["price"] == 900.5
+    close = NOW.replace(hour=13, minute=30)
+    auction = tick(time=int(close.timestamp() * 1e6), isClose=True)
+    assert stream.parse_trade(auction, VENUES, close.replace(second=3))
+    assert not stream.parse_trade(
+        {**auction, "time": auction["time"] + 1}, VENUES, close.replace(second=3)
+    )
+    assert not stream.parse_trade(auction, VENUES, close.replace(second=31))
     late = NOW.replace(hour=14)
     assert (
         stream.parse_trade(tick(time=int(late.timestamp() * 1e6)), VENUES, late) is None

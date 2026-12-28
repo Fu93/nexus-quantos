@@ -244,12 +244,68 @@ def parse_esb_shares(raw, day, instruments, labels):
     return data
 
 
-def _fetch_esb(day):
+ESB_TABLE = "https://www.tpex.org.tw/www/zh-tw/emerging/dss004?date={}&response=json"
+
+
+def _esb_table(raw, day):
+    """Normalize the TPEx JSON edition for the same per-branch and volume checks."""
+    import csv
+    import io
+    import json
+
+    doc = json.loads(raw)
+    dt = date.fromisoformat(day)
+    header = ["證券代號", "證券名稱", "證券商代號", "成交價", "買進股數", "賣出股數"]
+    first, second = doc["tables"]
+    if (
+        doc["stat"] != "ok"
+        or doc["date"] != dt.strftime("%Y%m%d")
+        or first["title"] != "日統計"
+        or first["title2"] != "買賣日報表"
+        or first["subtitle"] != "興櫃股票電腦議價點選系統交易"
+        or second["subtitle"] != "興櫃股票系統外議價交易"
+        or any(
+            table["date"] != f"{dt.year - 1911}/{dt:%m/%d}"
+            or table["fields"] != header
+            or not isinstance(table["data"], list)
+            or len(table["data"]) != table["totalCount"]
+            for table in (first, second)
+        )
+    ):
+        raise ValueError("WRONG_ESB_REPORT")
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerows(
+        [
+            ["TITLE", first["title2"]],
+            ["DATADATE", f"日期:{dt.year - 1911}年{dt:%m月%d日}"],
+            ["SUBTITLE", first["subtitle"]],
+            ["ALIGN", "C", "L", "C", "R", "R", "R"],
+            ["HEADER", *header],
+        ]
+    )
+    for row in first["data"]:
+        if (
+            not isinstance(row, list)
+            or len(row) != 6
+            or not all(isinstance(v, str) for v in row)
+        ):
+            raise ValueError("BAD_ESB_BRANCH")
+        writer.writerow(["BODY", *row])
+    writer.writerow(["SUBTITLE", second["subtitle"]])
+    return buf.getvalue().encode("cp950")
+
+
+def _fetch_esb(day, *, table=False):
     import requests
 
     if offline():
         raise ValueError("OFFLINE")
-    url = ESB_DAILY + day.replace("-", "") + "-C.csv"
+    url = (
+        ESB_TABLE.format(day.replace("-", "/"))
+        if table
+        else ESB_DAILY + day.replace("-", "") + "-C.csv"
+    )
     with requests.get(
         url, timeout=(8, 60), stream=True, allow_redirects=False
     ) as response:
@@ -264,7 +320,7 @@ def _fetch_esb(day):
             raw.extend(chunk)
             if len(raw) > 32 * 1024**2:
                 raise ValueError("ESB_REPORT_TOO_LARGE")
-        return raw
+        return _esb_table(raw, day) if table else raw
 
 
 def sync_market(
@@ -365,7 +421,7 @@ def sync_market(
                     for attempt in range(3):
                         wait()
                         try:
-                            raw = _fetch_esb(stamp)
+                            raw = _fetch_esb(stamp, table=attempt == 1)
                             break
                         except (RankingRateLimit, InterruptedError):
                             raise

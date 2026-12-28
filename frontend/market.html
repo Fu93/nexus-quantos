@@ -692,6 +692,21 @@
       [hidden] {
         display: none !important;
       }
+      #streamState {
+        display:block;
+        margin:0 0 8px;
+        padding:8px 10px;
+        border-left:3px solid var(--mint);
+        background:#123239;
+        color:var(--mint);
+      }
+      #jobs .line { margin-bottom:10px; }
+      #jobs .jobGroup {
+        display:block;
+        margin:14px 0 6px;
+        color:var(--soft);
+        letter-spacing:.03em;
+      }
       #jobs button {
         font-size: 13px;
         padding: 8px;
@@ -945,12 +960,18 @@
         <div class="line">
           <button data-job="recent" data-en="Load 21 days">補最近 21 日</button
           ><button data-job="history" data-en="Load 250 days">補 250 日行情</button
-          ><button data-job="statements" data-en="Update filings & sales">更新八季財報與月營收</button
-          ><button data-job="branches" id="branchJob" data-en="Load five days of branch rankings">補所選股五日分點</button
+          ><button data-job="statements" data-en="Update filings & sales">更新八季財報與月營收</button>
+        </div>
+        <small class="jobGroup" data-en="Branch reports">分點排行與明細</small>
+        <div class="line">
+          <button data-job="branches" id="branchJob" data-en="Load five days of branch rankings">補所選股五日分點</button
           ><button data-job="branch-day" data-en="All markets · Latest day">全市場分點 · 最近一日</button
           ><button data-job="branch-week" data-en="All markets · Five days">全市場分點 · 最近五日</button
-          ><button data-job="branch-esb" data-en="ESB · Five days">興櫃分點 · 最近五日</button
-          ><button data-job="branch-symbol-year" id="branchSymbolYear" data-en="Selected · 250 sessions">所選股分點 · 250 日</button
+          ><button data-job="branch-esb" data-en="ESB · Five days">興櫃分點 · 最近五日</button>
+        </div>
+        <small class="jobGroup" data-en="250-session branch history">分點年度補檔</small>
+        <div class="line">
+          <button data-job="branch-symbol-year" id="branchSymbolYear" data-en="Selected · 250 sessions">所選股分點 · 250 日</button
           ><button data-job="branch-esb-year" data-en="ESB · 250 sessions">興櫃分點 · 250 日</button
           ><button data-job="branch-year" data-en="All markets · 250 sessions">全市場分點 · 250 日</button
           ><button id="stopJob" data-job="stop" hidden data-en="Stop">停止</button>
@@ -1945,7 +1966,8 @@
           const expected = dated.filter(row=>row.expected).length;
           const branchTrace = dated.length ? '<section id="branchTrace"><div class="split"><b>' +
             t("分點日曆", "Branch calendar") + '</b><small>' + checked + ' / ' + expected + t(" 有價日", " priced days") +
-            '</small></div><div class="sessionMap" aria-hidden="true">' +
+            '</small></div><small>' + esc(dated[0].date) + ' — ' + esc(dated.at(-1).date) +
+            '</small><div class="sessionMap" aria-hidden="true">' +
             dated.map(({date,available,expected,name})=>'<span class="' + (available ? "checked" : expected ? "missing" : "quiet") +
               '" title="' + esc(date + " · " + name) + '"></span>').join("") +
             '</div><small>' + t("綠色已核對 · 橘色待補 · 灰色未列價", "Green verified · Amber pending · Gray no price") +
@@ -2101,7 +2123,7 @@
               panel.open = true;
               const day = [...panel.querySelectorAll("[data-branch-date]")].find(node=>node.dataset.branchDate===date);
               if (!day) return;
-              for (const row of panel.querySelectorAll("[data-branch-date]")) row.open = row === day;
+              for (const row of target.querySelectorAll("[data-branch-date]")) row.open = row === day;
               day.scrollIntoView({block:"center"});
             };
             target.querySelectorAll("[data-days]").forEach(

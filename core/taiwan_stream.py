@@ -29,7 +29,7 @@ def session_active(now):
         not offline()
         and not frozen()
         and now.tzinfo is not None
-        and _open(now, "ESB")
+        and clock(9) <= now.time() <= clock(15, 0, 30)
         and has_calendar_coverage(now.date())
         and is_trading_day(now.date())
     )
@@ -86,7 +86,9 @@ def parse_trade(row, venues, now):
     when = datetime.fromtimestamp(stamp // 1_000_000, now.tzinfo).replace(
         microsecond=stamp % 1_000_000
     )
-    if when.date() != now.date() or not _open(when, venue) or not _open(now, venue):
+    # A print stamped at the auction can arrive after the bell. The 30 s
+    # transport check above applies, but only the exchange stamp sets eligibility.
+    if when.date() != now.date() or not _open(when, venue):
         return None
     return {
         "symbol": code,

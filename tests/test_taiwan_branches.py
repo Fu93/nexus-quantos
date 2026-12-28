@@ -278,7 +278,8 @@ BODY,1260,公司,456M,21,-,10
     monkeypatch.setattr(archive, "_directory", lambda d: {"456M": "台北"})
     calls = []
 
-    def fetch(stamp):
+    def fetch(stamp, *, table):
+        assert table == bool(calls)
         calls.append(stamp)
         if len(calls) == 1:
             raise OSError("interrupted download")
@@ -387,3 +388,49 @@ def test_inverted_lots_require_exact_dual_confirmation_and_stay_display_only(
     with db_session(workspace) as db:
         db.execute("UPDATE branch_disclosures SET yuanta='[]'")
     assert not pipeline.ranking_history("2330", DAY, workspace)
+
+
+def test_esb_json_fallback_reconciles_date_schema_depth_and_share_volume(workspace):
+    import json
+
+    sheet = {
+        "date": "115/12/24",
+        "fields": [
+            "證券代號",
+            "證券名稱",
+            "證券商代號",
+            "成交價",
+            "買進股數",
+            "賣出股數",
+        ],
+        "title": "日統計",
+        "title2": "買賣日報表",
+        "subtitle": "興櫃股票電腦議價點選系統交易",
+        "totalCount": 2,
+        "data": [
+            ["1260  ", "公司 ", "456m", "20 ", "1,000", "-"],
+            ["1260", "公司", "456M", "20", "-", "1,000"],
+        ],
+    }
+    outside = {**sheet, "subtitle": "興櫃股票系統外議價交易"}
+    doc = {"date": "20261224", "stat": "ok", "tables": [sheet, outside]}
+    raw = json.dumps(doc).encode()
+    csv = archive._esb_table(raw, DAY)
+    stocks = {"1260": {"name": "公司", "volume": 1000, "low": 19, "high": 20}}
+    result = archive.parse_esb_shares(csv, DAY, stocks, {})
+    assert result["1260"]["456m"][1:] == [1000, 0]
+    assert result["1260"]["456M"][1:] == [0, 1000]
+    with pytest.raises(ValueError):
+        archive._esb_table(raw, PREV)
+    for changes in [
+        {"totalCount": 1},
+        {"date": "115/12/23"},
+        {"fields": sheet["fields"][::-1]},
+        {"data": [None, None]},
+    ]:
+        bad = {**doc, "tables": [{**sheet, **changes}, outside]}
+        with pytest.raises(ValueError):
+            archive._esb_table(json.dumps(bad).encode(), DAY)
+    stocks["1260"]["volume"] += 1
+    with pytest.raises(ValueError, match="VOLUME_MISMATCH"):
+        archive.parse_esb_shares(csv, DAY, stocks, {})
