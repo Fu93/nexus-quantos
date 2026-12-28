@@ -169,7 +169,7 @@ export default function NavBar() {
               className="sidebar-link sidebar-link-ext"
             >
               <IconTerminal size={15} />
-              <span>{t('四象限彭博終端', '4-Tile Terminal')}</span>
+              <span>{t('台股四分割終端', 'Trading Terminal')}</span>
               <IconArrowUpRight size={13} style={{ marginLeft: 'auto', opacity: 0.6 }} />
             </a>
           </div>

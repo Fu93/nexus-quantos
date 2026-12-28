@@ -21,6 +21,14 @@ function PageLoader() {
   return <div className="loading-placeholder">{t('載入工作區...', 'Loading workspace...')}</div>;
 }
 
+function ProductFooter() {
+  const { t } = useLocale();
+  return <footer className="footer-note">
+    <span>Nexus QuantOS v2.2.0 · {t('台股行情、量化研究與模擬交易', 'Taiwan markets, research and paper trading')}</span>
+    <span className="mono">FastAPI · DuckDB · SQLite</span>
+  </footer>;
+}
+
 export default function App() {
   return (
     <ThemeProvider>
@@ -56,10 +64,7 @@ export default function App() {
                   </Suspense>
                 </ErrorBoundary>
               </main>
-              <footer className="footer-note">
-                <span>Nexus QuantOS v2.2.0 · Fail-Closed Quantitative Research, Multi-Asset OMS &amp; Terminal</span>
-                <span className="mono">FastAPI · DuckDB · SQLite WAL · Zero-CDN</span>
-              </footer>
+              <ProductFooter />
             </div>
           </div>
         </ToastProvider>

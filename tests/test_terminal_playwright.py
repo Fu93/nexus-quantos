@@ -90,7 +90,8 @@ def run_e2e_tests():
             print(f"    [PASS] Compact Header Height: {box['height']}px (target <= 120px)")
 
             brand = page.locator(".brand-title")
-            assert "BLOOMBERG TERMINAL" in brand.inner_text(), "Brand title must contain BLOOMBERG TERMINAL"
+            assert "NEXUS TRADING TERMINAL" in brand.inner_text()
+            assert "BLOOMBERG" not in brand.inner_text()
             print("    [PASS] Brand Title confirmed: BLOOMBERG TERMINAL")
 
             # Verify Yellow Keys ribbon

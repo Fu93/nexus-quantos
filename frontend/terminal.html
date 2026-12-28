@@ -2,7 +2,7 @@
 <html lang="zh-TW">
 <head>
   <meta charset="utf-8">
-  <title>TAIWAN BLOOMBERG TERMINAL | 台灣彭博終端</title>
+  <title>Nexus Trading Terminal · 台股四分割終端</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="stylesheet" href="/static/shared.css">
   <script src="/static/terminal_fdc3.js"></script>
@@ -1029,7 +1029,7 @@
     <!-- Row 1: Brand & Exchange Status Strip -->
     <div class="header-top">
       <div class="brand-title">
-        BLOOMBERG TERMINAL | TWSE / TPEx / TAIFEX | NEXUS QUANTOS v2.2
+        NEXUS TRADING TERMINAL | TWSE / TPEx / TAIFEX | v2.2
       </div>
       <div class="header-status-box">
         <span id="bbgLinkStatus" class="status-online-dot">--</span>
@@ -1084,7 +1084,7 @@
 
       <div class="cmd-bar-container">
         <div class="cmd-bar-wrapper">
-          <div class="cmd-prompt">BLOOMBERG &gt;</div>
+          <div class="cmd-prompt">NEXUS &gt;</div>
           <!-- 2026-10-20: 佔位文字縮短，使 1280 寬的 214px 輸入框不再把提示句截一半 -->
           <input type="text" id="cmdInput" class="cmd-input" placeholder="CMD: 2330 GP / 2454 CHIP / PORT / HELP" autocomplete="off" spellcheck="false">
           <div class="cmd-hints">
@@ -3595,13 +3595,13 @@
           </tr>
           <tr>
             <td style="color:var(--amber-terminal); font-weight:700;">&lt;TICKER&gt; [TT] EQUITY &lt;FUNC&gt; &lt;GO&gt;</td>
-            <td>標準彭博終端指令 (如 2330 TT EQUITY GP &lt;GO&gt;、2454 EQUITY CHIP &lt;GO&gt;)</td>
-            <td>Bloomberg Mnemonic Parser</td>
+            <td>終端指令 (如 2330 TT EQUITY GP &lt;GO&gt;、2454 EQUITY CHIP &lt;GO&gt;)</td>
+            <td>Terminal commands</td>
           </tr>
           <tr>
             <td style="color:var(--amber-terminal); font-weight:700;">&lt;YELLOW KEYS&gt; (F1~F8)</td>
-            <td>彭博實體/虛擬黃鍵: F1=HELP, F2=CMDTY, F3=INDEX, F4=CRNCY, F5=GOVT, F6=CORP, F8=EQUITY</td>
-            <td>Bloomberg Yellow Keys Ribbon</td>
+            <td>快捷鍵與畫面按鍵　 F1=HELP, F2=CMDTY, F3=INDEX, F4=CRNCY, F5=GOVT, F6=CORP, F8=EQUITY</td>
+            <td>Keyboard shortcuts</td>
           </tr>
           <tr>
             <td style="color:var(--amber-terminal); font-weight:700;">&lt;代碼&gt; MOPS / NEWS</td>
@@ -3620,7 +3620,7 @@
           </tr>
           <tr>
             <td style="color:var(--cyan-terminal); font-weight:700;">滑鼠右鍵點擊 (Right-Click)</td>
-            <td>召喚彭博上下文選單，一鍵跨視窗穿梭、複製標的代碼或匯出 =BDP() / =BDH() Excel 公式</td>
+            <td>開啟快捷選單，切換視窗、複製代號或匯出 =BDP() / =BDH() Excel 公式</td>
             <td>Contextual Right-Click Desk</td>
           </tr>
         </tbody>
@@ -3724,7 +3724,7 @@
   <div id="bbgContextMenu" style="display:none; position:fixed; z-index:9999; background:#040912; border:1.5px solid var(--amber-terminal); box-shadow:0 6px 20px rgba(0,0,0,0.9); min-width:230px; font-family:'JetBrains Mono', Consolas, monospace; font-size:10.5px; border-radius:0;">
     <div style="background:#091220; padding:5px 8px; border-bottom:1px solid #1a2f4a; color:var(--amber-terminal); font-weight:700; display:flex; justify-content:space-between; align-items:center;">
       <span id="ctxMenuSymbolBadge">2330.TW</span>
-      <span style="font-size:9px; color:#64748b;">[BLOOMBERG DESK]</span>
+      <span style="font-size:9px; color:#64748b;">[NEXUS DESK]</span>
     </div>
     <div class="ctx-item" onclick="onCtxAction('GP')">
       <span>&lt;GP&gt; 圖表分析</span><span style="color:#64748b;">[F1]</span>
@@ -4186,10 +4186,10 @@
           popEl.classList.add("popout-target");
           maximizeTile(popoutTileId);
         }
-        document.title = `BLOOMBERG SATELLITE [${popoutTileId.toUpperCase()}] - ${initSymbol}`;
+        document.title = `NEXUS TRADING TERMINAL [${popoutTileId.toUpperCase()}] - ${initSymbol}`;
         const brand = document.querySelector(".brand-title");
         if (brand) {
-          brand.textContent = `BLOOMBERG SATELLITE WINDOW [${popoutTileId.toUpperCase()}] | FDC3 CHANNEL: ${initChannel}`;
+          brand.textContent = `NEXUS TRADING TERMINAL [${popoutTileId.toUpperCase()}] | FDC3 CHANNEL: ${initChannel}`;
           brand.style.color = "var(--cyan-terminal)";
         }
         if (popoutTileId === "tile2") {
@@ -10691,7 +10691,7 @@
       ctx.fillRect(0, 0, 1920, 60);
       ctx.fillStyle = "#ffb000";
       ctx.font = "bold 20px Consolas, monospace";
-      ctx.fillText("TAIWAN BLOOMBERG TERMINAL (T-TERMINAL) [INSTITUTIONAL QUANT SUITE]", 30, 38);
+      ctx.fillText("NEXUS TRADING TERMINAL | TWSE / TPEx / TAIFEX", 30, 38);
 
       const nowStr = new Date().toISOString().replace("T", " ").substring(0, 19);
       ctx.fillStyle = "#64748b";
