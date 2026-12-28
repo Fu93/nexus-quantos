@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1136 164" width="1136" height="164" role="img" aria-labelledby="name desc">
+  <title id="name">Nexus QuantOS</title>
+  <desc id="desc">2330 on the Taiwan Stock Exchange. Last 60 closes of the bundled sample, 2026-09-22 to 2026-12-21.</desc>
+  <defs>
+    <linearGradient id="sky"><stop stop-color="#091728"/><stop offset="1" stop-color="#0e2935"/></linearGradient>
+    <linearGradient id="mint" x2="1" y2="1"><stop stop-color="#afffe4"/><stop offset="1" stop-color="#34d6c1"/></linearGradient>
+    <linearGradient id="fill" x2="0" y2="1"><stop stop-color="#43f1c6" stop-opacity=".27"/><stop offset="1" stop-color="#43f1c6" stop-opacity="0"/></linearGradient>
+    <pattern id="grid" width="32" height="24" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.2" fill="#507386" opacity=".54"/></pattern>
+  </defs>
+  <rect width="1136" height="164" rx="16" fill="url(#sky)"/>
+  <rect x="570" y="8" width="548" height="148" fill="url(#grid)"/>
+  <g transform="translate(38 37)">
+    <rect width="90" height="90" rx="24" fill="url(#mint)"/>
+    <g fill="none" stroke="#0c2433">
+      <circle cx="43" cy="43" r="25" stroke-width="8"/>
+      <path d="M58 60L71 73" stroke-width="8" stroke-linecap="round"/>
+      <path d="M34 50V40M43 55V31M52 47V36" stroke-width="5"/>
+    </g>
+  </g>
+  <text x="155" y="103" font-family="Arial,Helvetica,sans-serif" font-size="59" font-weight="700" letter-spacing="-2.4" fill="#f0f7fc">Nexus Quant<tspan fill="#66efd3">OS</tspan></text>
+  <path d="M610,59.8 618,54.8 626,57.9 634,57.9 642,57.3 650,53.5 658,54.8 666,45.3 674,44.0 682,44.0 690,48.4 698,49.7 706,56.0 714,56.0 722,62.3 730,64.9 738,64.9 746,66.8 754,64.9 762,69.3 770,67.4 778,64.2 786,65.5 794,71.2 802,76.3 810,80.7 818,85.1 826,87.6 834,100.9 842,88.3 850,81.9 858,68.0 866,75.0 874,73.7 882,90.8 890,96.5 898,95.9 906,105.4 914,118.0 922,114.2 930,88.9 938,99.0 946,99.7 954,95.2 962,82.6 970,82.6 978,78.8 986,78.2 994,85.1 1002,100.3 1010,101.6 1018,102.8 1026,104.1 1034,116.7 1042,111.7 1050,118.0 1058,115.5 1066,106.6 1074,102.2 1082,93.3 L1082 150H610Z" fill="url(#fill)"/>
+  <path d="M610,59.8 618,54.8 626,57.9 634,57.9 642,57.3 650,53.5 658,54.8 666,45.3 674,44.0 682,44.0 690,48.4 698,49.7 706,56.0 714,56.0 722,62.3 730,64.9 738,64.9 746,66.8 754,64.9 762,69.3 770,67.4 778,64.2 786,65.5 794,71.2 802,76.3 810,80.7 818,85.1 826,87.6 834,100.9 842,88.3 850,81.9 858,68.0 866,75.0 874,73.7 882,90.8 890,96.5 898,95.9 906,105.4 914,118.0 922,114.2 930,88.9 938,99.0 946,99.7 954,95.2 962,82.6 970,82.6 978,78.8 986,78.2 994,85.1 1002,100.3 1010,101.6 1018,102.8 1026,104.1 1034,116.7 1042,111.7 1050,118.0 1058,115.5 1066,106.6 1074,102.2 1082,93.3" fill="none" stroke="#61edcc" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="1082" cy="93.3" r="12" fill="#6ffad6" opacity=".19"/>
+  <circle cx="1082" cy="93.3" r="5" fill="#9bffe0"/>
+  <text x="610" y="35" font-family="monospace" font-weight="bold" font-size="16" letter-spacing="1.2" fill="#bdd3df">TWSE  2330  ·  60D</text>
+</svg>
