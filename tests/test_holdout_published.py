@@ -176,23 +176,23 @@ def test_opening_assumption_is_separate_and_matches_all_original_primary_blocks(
         assert float(row["no_priority_return_pct"]) == pytest.approx(
             int(row["no_priority_net_cents"]) / published["initial_twd"]
         )
-    assert [(r["year"], r["delta_cents"]) for r in comparisons if int(r["delta_cents"])] == [("2021", "7671686")]
+    assert [(r["year"], r["delta_cents"]) for r in comparisons if int(r["delta_cents"])] == [("2021", "7680394")]
     assert sum(int(r["queue_rejections"]) for r in comparisons) == 27
     assert sum(int(r["day_order_queue_rejections"]) for r in comparisons) == 26
     assert sum(int(r["day_order_expired"]) for r in comparisons) == 6
     assert sum(int(r["day_order_entries"]) for r in comparisons) == 1167
     assert sum(int(r["original_delayed_entries"]) for r in comparisons) == 3
     assert [(r["year"], r["day_order_delta_cents"]) for r in comparisons if int(r["day_order_delta_cents"])] == [
-        ("2022", "-2929427"), ("2025", "-3324442"),
+        ("2022", "-2946197"), ("2025", "-3327050"),
     ]
 
 
 def test_2025_correction_keeps_preselected_parameters_and_excludes_the_nonpositive_stop():
     data = verify(SITE)
     last = data["blocks"][-1]
-    assert (last["year"], last["fit"]["stop"], last["fit"]["hold"]) == (2025, 3., 20)
+    assert (last["year"], last["fit"]["stop"], last["fit"]["hold"]) == (2025, 3., 10)
     assert last["rolling"]["entry_decisions"]["bad_stop"] == 1
-    assert last["rolling"]["net_cents"] == -35_833_590
+    assert last["rolling"]["net_cents"] == -67_282_587
     with (SITE / "holdout_fills.csv").open(encoding="utf-8") as f:
         delayed = [r for r in csv.DictReader(f) if r["symbol"] == "6919" and r["signal_date"] == "2025-07-11"]
     # The unadjusted historical protocol retains the two-ATR sensitivity.
@@ -211,7 +211,7 @@ def test_opening_comparison_rejects_modified_cents_and_retries_without_replacing
     try:
         url = f"{pages_origin}/holdout_opening.csv"
         original = (SITE / "holdout_opening.csv").read_text(encoding="utf-8")
-        changed = original.replace("-3324442", "-3324441")
+        changed = original.replace("-3327050", "-3327049")
         assert changed != original
         page.route(url, lambda route: route.fulfill(status=200, body=changed, content_type="text/csv"))
         page.goto(f"{pages_origin}/?lang=en#study")
@@ -220,20 +220,20 @@ def test_opening_comparison_rejects_modified_cents_and_retries_without_replacing
         impact = page.locator("#order-impact")
         expect(impact).to_contain_text("unavailable")
         expect(impact.locator("dd")).to_have_count(0)
-        expect(page.locator("#study-summary")).to_contain_text("-15.30%")
+        expect(page.locator("#study-summary")).to_contain_text("-15.21%")
 
         page.unroute(url)
         toggle.click()
         toggle.click()
-        expect(impact).to_contain_text("33,244.42")
+        expect(impact).to_contain_text("33,270.50")
         page.locator("#years button").nth(7).click()
         expect(page.locator("#order-year")).to_have_value("2022")
-        expect(impact).to_contain_text("29,294.27")
+        expect(impact).to_contain_text("29,461.97")
         page.locator("#rules button[data-rule=rolling]").click()
         expect(impact).to_be_hidden()
         page.locator("#years button").last.click()
         expect(page.locator("#year-result")).to_contain_text("6919")
-        expect(page.locator("#study-summary")).to_contain_text("-6.16%")
+        expect(page.locator("#study-summary")).to_contain_text("-7.19%")
     finally:
         context.close()
 
@@ -257,7 +257,7 @@ def test_first_expansion_after_disconnect_keeps_integrity(chromium_browser, page
         page.on("request", lambda req: attempted.append(req.url) if req.url.startswith("http") else None)
         if changed:
             page.locator("#opening-data").evaluate(
-                "node => node.textContent = node.textContent.replace('-3324442', '-3324441')"
+                "node => node.textContent = node.textContent.replace('-3327050', '-3327049')"
             )
         page.locator("#order-assumptions summary").click()
         impact = page.locator("#order-impact")
@@ -265,9 +265,9 @@ def test_first_expansion_after_disconnect_keeps_integrity(chromium_browser, page
             expect(impact).to_contain_text("unavailable")
             expect(impact.locator("dd")).to_have_count(0)
         else:
-            expect(impact).to_contain_text("33,244.42")
+            expect(impact).to_contain_text("33,270.50")
             page.locator("#order-year").select_option("2022")
-            expect(impact).to_contain_text("29,294.27")
+            expect(impact).to_contain_text("29,461.97")
             with page.expect_download() as download:
                 page.locator('a[download="holdout_opening.csv"]').click()
             assert download.value.path().read_bytes() == (SITE / "holdout_opening.csv").read_bytes()

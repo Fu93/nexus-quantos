@@ -1432,7 +1432,15 @@
   .heat-cell { aspect-ratio: 1.2; border-radius: var(--radius-sm); display: flex; flex-direction: column; align-items: center; justify-content: center; font-family: var(--mono); gap: 3px; cursor: pointer; }
   .heat-cell .m { font-size: 0.625rem; opacity: 0.72; }
   .heat-cell .p { font-size: 0.75rem; font-weight: 600; }
-  .metric-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .metric-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 158px), 1fr)); gap: 12px; }
+  .metric-grid .metric-cell { min-width: 0; overflow-wrap: anywhere; }
+  @media (max-width: 600px) {
+    .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .metric-grid .metric-cell { padding: 10px; }
+    .metric-grid .metric-cell .val { font-size: 1rem; }
+    .pipeline-list-item { flex-wrap: wrap; gap: 6px; }
+  }
+  @media (max-width: 359px) { .metric-grid { grid-template-columns: minmax(0, 1fr); } }
   .metric-cell { border: 1px solid var(--line); background: var(--bg-panel); border-radius: var(--radius-lg); padding: 14px 16px; }
   .metric-cell .lbl { font-family: var(--mono); font-size: 0.7rem; color: var(--text-dim); margin-bottom: 6px; font-weight: 600; text-transform: uppercase; }
   .metric-cell .val { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 1.35rem; color: var(--text-bright); font-weight: 600; }

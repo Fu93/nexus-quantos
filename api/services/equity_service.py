@@ -10,6 +10,33 @@ import pandas as pd
 from core.trading_constants import TRADING_DAYS_PER_YEAR
 
 
+def _decision_history(ordered, exits):
+    """Demo T+1 decisions precede the current day's exits. Never use a later leg."""
+    from bisect import bisect_left
+    from collections import defaultdict
+
+    periods = {(d["stock_id"], d["signal_date"]): d.get("period") for d in ordered}
+    samples = defaultdict(list)
+    for leg in exits:
+        samples[periods[leg["stock_id"], leg["signal_date"]]].append(leg["exit_date"])
+    for dates in samples.values():
+        dates.sort()
+    paused, result = {}, []
+    for d in reversed(ordered):
+        period, day = d.get("period"), d["signal_date"]
+        if d.get("breaker_active"):
+            paused.setdefault(period, day)
+        else:
+            paused.pop(period, None)
+        dates = samples[period]
+        n = bisect_left(dates, day)
+        result.append(dict((k, v) for k, v in d.items() if k != "run_id") | {
+            "sample_end": dates[n - 1] if n else None,
+            "paused_since": paused.get(period),
+        })
+    return result[::-1]
+
+
 def historical_review(observations: list[dict], decisions: list[dict], exits: list[dict]) -> dict:
     """Account for each candidate and each exit in a single, closed T+1 run."""
     if not observations:
@@ -70,7 +97,7 @@ def historical_review(observations: list[dict], decisions: list[dict], exits: li
     return {
         "universe_size": daily[-1]["universe_size"],
         "net_pnl": net / 100, "costs": sum(round(t["costs"] * 100) for t in exits) / 100,
-        "sessions": sessions, "decisions": [{k: v for k, v in d.items() if k != "run_id"} for d in ordered],
+        "sessions": sessions, "decisions": _decision_history(ordered, exits),
     }
 
 

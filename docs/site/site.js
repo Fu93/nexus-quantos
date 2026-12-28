@@ -532,14 +532,14 @@
     ]);
     const rate = num(decision.win_rate * 100, 0);
     text('replay-lead', t(
-      `On ${decision.signal_date}, Evergreen Marine (2603) triggered a buy signal. The last ${decision.sample_size} exits had a ${rate}% win rate. See how the 35% threshold shaped the decision.`,
-      `${decision.signal_date}，長榮（2603）出現買訊。中期策略前 ${decision.sample_size} 筆平倉的勝率為 ${rate}%。回看 35% 的進場門檻如何影響決策。`));
+      `On ${decision.signal_date}, Evergreen Marine (2603) triggered a buy signal. The last ${decision.sample_size} exits had a ${rate}% win rate. See why the strategy stayed paused.`,
+      `${decision.signal_date}，長榮（2603）出現買訊。中期策略前 ${decision.sample_size} 筆平倉的勝率為 ${rate}%。查看策略暫停的原因。`));
     text('signal-text',t(
       `On ${decision.signal_date}, Evergreen (2603) closed at ${cash(decision.close)} and generated a medium-term long signal.`,
       `${decision.signal_date}，長榮（2603）收在 ${cash(decision.close)}，出現中期做多訊號。`));
     text('gate-text',t(
-      `The last ${decision.sample_size} medium-term exits had a ${num(decision.win_rate*100,0)}% win rate and a trade Sharpe of ${num(decision.trade_sharpe)}. Both fell below their thresholds of 35% and zero. Either breach pauses new longs.`,
-      `中期策略最近 ${decision.sample_size} 筆平倉的勝率為 ${num(decision.win_rate*100,0)}%，交易夏普值為 ${num(decision.trade_sharpe)}。勝率低於 35% 或夏普值低於 0 都會暫停做多，當天兩項都觸發了。`));
+      `The last ${decision.sample_size} medium-term exits had a ${num(decision.win_rate*100,0)}% win rate and a trade Sharpe of ${num(decision.trade_sharpe)}. Win rate met the 35% threshold. Negative Sharpe kept longs paused. First observed pause ${decision.paused_since}. Last exit ${decision.sample_end}. Both tests must pass after new exits. Without new exits, a separate review is required.`,
+      `中期策略最近 ${decision.sample_size} 筆出場（含分批出場）的勝率為 ${num(decision.win_rate*100,0)}%，交易夏普值為 ${num(decision.trade_sharpe)}。勝率達到 35% 門檻，交易夏普值仍低於零。本輪暫停始於 ${decision.paused_since}，最後出場日 ${decision.sample_end}。新增出場後兩項都達標才恢復，沒有新樣本時須另行複核。`));
     text('quote-description',t(
       `On ${run.end}, the previous close was ${cash(paper.reference)}. Evergreen closed at ${cash(paper.close)}. The ordinary-stock price band was ${paper.low}–${paper.high}.`,
       `${run.end} 長榮收在 ${cash(paper.close)}。以前收 ${cash(paper.reference)} 計算，一般股票當日價格範圍為 ${paper.low} 至 ${paper.high} 元。`));

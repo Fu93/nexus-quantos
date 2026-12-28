@@ -40,12 +40,12 @@ def test_report_uses_completed_positions_and_exposes_the_auction_assumption(pric
     report = (Path(__file__).resolve().parents[1] / "docs/BENCHMARK_REPORT.md").read_text(encoding="utf-8")
     assert stress.metrics["exit_count"] == 80 and stress.metrics["total_trades"] == 65
     assert stress.metrics["win_count"] == 25 and stress.metrics["loss_count"] == 40
-    assert stress.metrics["win_rate_pct"] == 38.5 and stress.metrics["profit_factor"] == .83
-    assert stress.metrics["total_pnl"] == -200603.58 and priority.metrics["total_pnl"] == -146213.11
+    assert stress.metrics["win_rate_pct"] == 38.5 and stress.metrics["profit_factor"] == .84
+    assert stress.metrics["total_pnl"] == -198352.33 and priority.metrics["total_pnl"] == -143549.73
     assert [(d["stock_id"], d["signal_date"]) for d in stress.decisions
             if d["reason"] == "opening_queue_unknown"] == [("2454", "2026-05-04")]
     assert "| Completed positions | 65 | 25 wins, 40 losses, 0 flat |" in report
-    assert "| Win rate / profit factor | 38.5% / 0.83 |" in report
+    assert "| Win rate / profit factor | 38.5% / 0.84 |" in report
     for result in (stress, priority):
         assert f"TWD {result.metrics['total_pnl']:+,.2f}" in report
         for doc in ("README.md", "README.zh-TW.md"):

@@ -118,10 +118,7 @@ function assert(cond, msg) {
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is required for the JS harness")
 def test_failed_load_clears_previous_symbol_values(tmp_path):
-    src = TERMINAL_HTML.read_text(encoding="utf-8")
-    start = src.index("const PANEL_VIEWS = {")
-    end = src.index("// Load All Tiles Data for a Symbol")
-    primitive = src[start:end]
+    primitive = TERMINAL_HTML.with_name("terminal_panels.js").read_text(encoding="utf-8")
     assert "loadSymbolPanel" in primitive and "panelJson" in primitive
 
     harness = tmp_path / "panel_contract.js"

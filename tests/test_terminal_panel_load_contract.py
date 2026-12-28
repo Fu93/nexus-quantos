@@ -30,7 +30,9 @@ TERMINAL_HTML = WORKSPACE / "frontend" / "terminal.html"
 
 
 def _html() -> str:
-    return TERMINAL_HTML.read_text(encoding="utf-8")
+    page = TERMINAL_HTML.read_text(encoding="utf-8")
+    assert '/static/terminal_panels.js' in page
+    return page + "\n" + TERMINAL_HTML.with_name("terminal_panels.js").read_text(encoding="utf-8")
 
 
 def _function_body(src: str, name: str) -> str:

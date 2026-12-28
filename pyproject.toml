@@ -194,7 +194,7 @@ examples = [
 frontend = [
     "index.html", "market.html", "shared.css", "terminal.html", "terminal_depth.js",
     "terminal_execution.js", "terminal_fdc3.js", "terminal_locale.js",
-    "terminal_receipts.js", "terminal_volume.js", "terminal_options.js", "terminal_options.css",
+    "terminal_receipts.js", "terminal_panels.js", "terminal_volume.js", "terminal_options.js", "terminal_options.css",
     "terminal_macro.js", "terminal_macro.css",
     "terminal_desk.js", "terminal_desk.css",
     "vendor/ibm-plex-mono-latin-*-normal.woff2", "vendor/OFL-IBM-PLEX-LICENSE.txt",

@@ -4,6 +4,8 @@
 
 Run `quantos serve` in your own workspace. The market board reads local daily reports and subscribes to public quote snapshots.
 
+If you started with `quantos demo`, Data Center lists the 12 replay symbols, their latest closes and the number of traded sessions. Each row links to the terminal and a 2K technical chart. Stop the demo with Ctrl+C before starting the market workspace.
+
 ## First visit to Taiwan market
 
 1. Open [Data Center](http://127.0.0.1:8501/market?lang=en#data). Choose **Load 21 days** for a quick start or **Load 250 days** for a full trading year. Initial downloads can take over an hour. Keep the server running when closing the panel. Restarting a stopped download reuses verified daily reports.

@@ -22,9 +22,36 @@ JOBS = {"recent": 21, "history": 250, "statements": 8, "branches": 5, "branch-da
         "branch-archive": 250, "branch-gaps": 250, "branch-year": 250, "branch-esb-year": 250, "branch-symbol-year": 250}
 
 
+def replay_coverage():
+    """Only the isolated demo can supply historical rows. Never probe user caches."""
+    from core.paths import FROZEN_DEMO, PRICE_CACHE_DIR
+    import math
+    from datetime import date
+
+    if not FROZEN_DEMO:
+        return []
+    samples = []
+    for path in sorted(PRICE_CACHE_DIR.glob("[0-9][0-9][0-9][0-9].csv")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            with path.open(encoding="utf-8-sig", newline="") as stream:
+                bars = [(date.fromisoformat(row["date"]), float(row["close"]))
+                        for row in csv.DictReader(stream) if float(row["volume"]) > 0]
+            if (not bars or any(not math.isfinite(price) or price <= 0 for _, price in bars)
+                    or any(a[0] >= b[0] for a, b in zip(bars, bars[1:]))):
+                continue
+            samples.append({"code": path.stem, "sessions": len(bars), "last": bars[-1][0].isoformat(),
+                            "close": bars[-1][1]})
+        except (OSError, KeyError, ValueError, TypeError, csv.Error):
+            continue
+    return samples
+
+
 def coverage():
     if frozen():
-        return {"locked": True}
+        samples = replay_coverage()
+        return {"locked": True, "replay": samples} if samples else {"locked": True}
     today = market_now().date()
     target = quote_day()
     days = list(dates(target, 250))

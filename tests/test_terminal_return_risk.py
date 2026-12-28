@@ -166,4 +166,4 @@ def test_absent_module_is_explained_without_submitting_a_request(desk):
     assert REPORT not in seen and CHECK not in seen
     field.fill("ATTR")
     field.press("Enter")
-    expect(desk.locator("#attrBoard")).to_contain_text("+1,999.63", timeout=15000)
+    expect(desk.locator("#attrBoard")).to_contain_text("+7,544.44", timeout=15000)

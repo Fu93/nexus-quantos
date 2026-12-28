@@ -111,9 +111,15 @@ function DecisionCard({ decision: d }: { decision: HistoricalDecision }) {
       <p>{outcome}</p>
       <small>{d.trade_sharpe == null
         ? t('當時同週期平倉樣本不足，未估算交易夏普值。', 'Too few exits in this horizon to estimate a trade Sharpe.')
-        : t(`依當時${period}策略最近 ${d.sample_size} 筆平倉報酬計算。交易夏普值按平均持有 7 日折算年化。勝率低於 35% 或交易夏普值低於 0 會暫停該週期做多。`,
-          `Based on the last ${d.sample_size} exits for this horizon. Trade Sharpe assumes a seven-session holding period. A win rate below 35% or trade Sharpe below zero suspends longs for this horizon.`)}
+        : t(`依當時${period}策略最近 ${d.sample_size} 筆出場報酬（含分批出場）計算。交易夏普值按平均持有 7 日折算年化。勝率低於 35% 或交易夏普值低於 0 會暫停該週期做多。`,
+          `Based on the last ${d.sample_size} exits for this horizon, including partial exits. Trade Sharpe assumes a seven-session holding period. A win rate below 35% or trade Sharpe below zero suspends longs for this horizon.`)}
       </small>
+      {d.breaker_active === 1 && d.sample_end && d.paused_since && (
+        <p>{t(
+          `本輪暫停自 ${d.paused_since} 起，最後出場日 ${d.sample_end}。新出場更新後兩項指標都達標才恢復。沒有新樣本時須另行複核。`,
+          `Paused since ${d.paused_since}. Last exit on ${d.sample_end}. Both tests must pass after new exits. Without new observations a separate review is required.`
+        )}</p>
+      )}
     </article>
   );
 }

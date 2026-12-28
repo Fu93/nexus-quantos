@@ -185,8 +185,8 @@
     host.append(node('p', text + fit + delayed));
     if (b.year === 2025) {
       host.append(node('p', rule === 'rolling' ? t(
-        'After the 10-for-1 split in 6919 the three-ATR stop was negative. Rejecting that order changed the 2025 result from −4.33% to −3.58%.',
-        '康霈 6919 一拆十後，原三倍 ATR 停損價為負。拒絕這筆委託後，2025 年報酬由 −4.33% 修正為 −3.58%。',
+        'After the 10-for-1 split in 6919 the three-ATR stop was negative. The rolling model rejected that order.',
+        '康霈 6919 一拆十後，原三倍 ATR 停損價為負。滾動策略拒絕這筆委託。',
       ) : t(
         'This unadjusted study carried a buy order for 6919 across a 10-for-1 split. A day order would have expired.',
         '本研究未還原股價。康霈 6919 的買單跨過一拆十才成交。若限次一交易日有效，這筆委託會到期。',

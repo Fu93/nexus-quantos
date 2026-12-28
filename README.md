@@ -62,6 +62,8 @@ In the [Evergreen 2603 chart](https://fu93.github.io/nexus-quantos/?lang=en&symb
 
 ## Quick start
 
+The offline demo includes a read-only Data Center with 12 symbols. Select a ticker to open the terminal or follow its 2K link. For exchange-wide history, [set up a market workspace](docs/MARKET_WORKSPACE.md).
+
 Use Python 3.12 or 3.13. The full dashboard also uses Node.js 22.12+ with npm. Installation downloads dependencies. The historical demo can then run offline with the [bundled data](examples/demo_snapshot/).
 
 ```bash
@@ -113,7 +115,7 @@ For your own market data, start `quantos serve` and open [Data Center](http://12
 
 ## Evergreen Marine · Signal and risk review
 
-On December 14, 2026, Evergreen Marine (`2603`) closed at NT$251.50 and triggered a medium-term buy signal. The risk engine paused long entries after a 20% win rate and a trade Sharpe of −3.52 over the last 20 exits. [Inspect the decision](https://fu93.github.io/nexus-quantos/?lang=en#decision) before revealing subsequent prices.
+On December 14, 2026, Evergreen Marine (`2603`) closed at NT$251.50 and triggered a medium-term buy signal. The risk engine paused long entries after a negative trade Sharpe of −3.36 over the last 20 medium-term exits, including partial sales. The 35% win rate met its threshold. [Inspect the decision](https://fu93.github.io/nexus-quantos/?lang=en#decision) before revealing subsequent prices.
 
 [Paper order](https://fu93.github.io/nexus-quantos/?lang=en#paper) · [Replay preview](docs/showcase/replay-en.png) · [Three timed tasks](https://fu93.github.io/nexus-quantos/?lang=en#trial)
 
@@ -136,17 +138,19 @@ On December 14, 2026, Evergreen Marine (`2603`) closed at NT$251.50 and triggere
 
 ## Replay results
 
-The 12-symbol scanner evaluated **330 candidates in 74 scans**. Risk controls blocked 149, the account already held 98, and four short signals lacked confirmed borrow quantities. The other 79 became positions. Partial exits produced 132 fills.
+[Execution audit and changes to the results](docs/EXECUTION_REVIEW.md)
+
+The 12-symbol scanner evaluated **330 candidates in 74 scans**. Risk controls blocked 149, the account already held 98, and four short signals lacked confirmed borrow quantities. The other 79 became positions. Partial exits produced 131 fills.
 
 | Period | Strategy | TAIEX | Maximum strategy drawdown |
 |---|---:|---:|---:|
 | 120 shared closes · 2026-06-29 to 2026-12-21 | −1.64% | −12.18% | −4.21% |
 
-Stock holdings averaged **5.30%** of equity over this window. The portfolio was entirely in cash on 88 closes. Compounding each TAIEX move at the previous close’s invested weight gives **−0.46%**. The strategy finished **10.54 pp ahead** of fully invested TAIEX and **1.18 pp behind** the exposure-matched index. The comparison assumes zero cash yield and zero index costs. Selection, execution timing and trading costs all affect the gap.
+Stock holdings averaged **5.30%** of equity over this window. The portfolio was entirely in cash on 88 closes. Compounding each TAIEX move at the previous close’s invested weight gives **−0.46%**. The strategy finished **10.54 pp ahead** of fully invested TAIEX and **1.17 pp behind** the exposure-matched index. The comparison assumes zero cash yield and zero index costs. Selection, execution timing and trading costs all affect the gap.
 
-Across **219 sessions** from January 23 to December 21, 2026, the account earned **NT$1,999.63** on NT$1 million after NT$32,858.76 in charges. The replay uses closing market values and excludes dividends.
+Across **219 sessions** from January 23 to December 21, 2026, the account earned **NT$7,544.44** on NT$1 million after NT$32,855.14 in charges. The replay uses closing market values and excludes dividends.
 
-[330 decisions](docs/site/case-decisions.csv) · [132 exits](docs/site/case-exits.csv) · [219 daily balances](docs/site/case-daily.csv) · [12 stock exclusions](docs/site/case-universe.csv)
+[330 decisions](docs/site/case-decisions.csv) · [131 exits](docs/site/case-exits.csv) · [219 daily balances](docs/site/case-daily.csv) · [12 stock exclusions](docs/site/case-universe.csv)
 
 [Trace the signal count and order retries](docs/REPLAY_CHECKS.md)
 
@@ -156,16 +160,16 @@ A separate EMA study reselected 100 stocks each year across 11 periods from 2015
 
 | Mean return per period | Original series | Split-adjusted series | TAIEX |
 |---|---:|---:|---:|
-| 11 periods · dividends excluded | −15.30% | −15.14% | +11.78% |
+| 11 periods · dividends excluded | −15.21% | −15.05% | +11.78% |
 
 [Compare rules and benchmarks](https://fu93.github.io/nexus-quantos/?lang=en#study) · [Methods and results](docs/VALIDATION_RESULTS.md) · [Audit the daily accounts](docs/site/split/holdout_daily.csv)
 
 <details>
 <summary>Trade execution, costs and sensitivity tests</summary>
 
-- **Concentration** · TSMC contributed NT$13,778.02. Removing its trades leaves −NT$11,778.39. [Rescanning the other 11 symbols](docs/DEMO_DATA.md#what-if-one-symbol-is-left-out) gives −NT$5,581.46 as the shortlist and sizing change.
-- **Prices and fills** · The archived inputs give NT$1,007.90. Adjusting 0052 for its split gives NT$1,999.63. Using exchange volumes on the archive gives NT$2,762.97. Valuing favorable gaps at the open in the published run gives NT$15,135.29. [Compare inputs](docs/DEMO_DATA.md).
-- **Opening priority** · The separate [five-stock stress test](docs/BENCHMARK_REPORT.md) returns −NT$200,603.58 under day-order assumptions and −NT$146,213.11 with priority at the opening limit.
+- **Concentration** · TSMC contributed NT$13,778.02. Removing its trades leaves −NT$6,233.58. [Rescanning the other 11 symbols](docs/DEMO_DATA.md#what-if-one-symbol-is-left-out) gives −NT$4,956.61 as the shortlist and sizing change.
+- **Prices and fills** · The archived inputs give NT$7,152.54. Adjusting 0052 for its split gives NT$8,100.08. Adding the extended history and filings gives NT$7,544.44. Using exchange volumes on the archive gives NT$8,909.42. Valuing favorable gaps at the open in the published run gives NT$20,746.53. [Compare inputs](docs/DEMO_DATA.md).
+- **Opening priority** · The separate [five-stock stress test](docs/BENCHMARK_REPORT.md) returns −NT$198,352.33 under day-order assumptions and −NT$143,549.73 with priority at the opening limit.
 - **Execution** · The research backtest enters at the next open and prioritizes the stop when both thresholds are hit. The [paper ticket](docs/assets/replay_ticket_en.png) matches at a single close.
 
 </details>

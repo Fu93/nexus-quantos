@@ -31,7 +31,7 @@ def stage_runtime(root: Path, *, web: bool) -> None:
                        "tools/decision_dashboard/document.html", "tools/decision_dashboard/review.css",
                        "tools/decision_dashboard/plot.js", "tools/decision_dashboard/review.js",
                        "frontend/market.html", "frontend/terminal.html", "frontend/terminal_fdc3.js",
-                       "frontend/terminal_locale.js", "frontend/terminal_volume.js", "frontend/terminal_depth.js",
+                       "frontend/terminal_locale.js", "frontend/terminal_panels.js", "frontend/terminal_volume.js", "frontend/terminal_depth.js",
                        "frontend/terminal_options.js", "frontend/terminal_options.css",
                        "frontend/terminal_macro.js", "frontend/terminal_macro.css",
                        "frontend/terminal_desk.js", "frontend/terminal_desk.css",

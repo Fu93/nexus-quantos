@@ -62,7 +62,7 @@ def test_publication_distinguishes_the_signal_day_from_the_later_close():
         window = curve[-size:]
         assert sum(r[3] == 0 for r in window) == empty
         assert 100 * sum(r[5] / r[1] for r in window) / size == pytest.approx(mean_weight, abs=.005)
-    for size, strategy, taiex in ((30, 0, -7.4715), (60, .9184, -17.3210), (120, -1.6366, -12.1760)):
+    for size, strategy, taiex in ((30, 0, -7.4715), (60, .9173, -17.3210), (120, -1.6369, -12.1760)):
         for column, expected in ((1, strategy), (2, taiex)):
             actual = 100 * (curve[-1][column] / curve[-size][column] - 1)
             assert actual == pytest.approx(expected, abs=.0001)
@@ -113,7 +113,7 @@ def test_public_files_alone_reproduce_daily_cash_and_the_entire_decision_funnel(
             return list(csv.DictReader(f))
 
     orders, exits, daily = map(read, ("decisions", "exits", "daily"))
-    assert (len(orders), len(exits), len(daily)) == (330, 132, 219)
+    assert (len(orders), len(exits), len(daily)) == (330, 131, 219)
     assert Counter(d["reason"] for d in orders) == {
         "entered": 79, "circuit_breaker_long": 147, "bear_long": 2,
         "dup_stock": 98, "short_inventory_unavailable": 4,
@@ -139,7 +139,7 @@ def test_public_files_alone_reproduce_daily_cash_and_the_entire_decision_funnel(
         cash += flow[row["date"]]
         assert cash == Decimal(row["cash_twd"])
         assert cash + Decimal(row["market_value_twd"]) == Decimal(row["equity_twd"])
-    assert cash == Decimal("1001999.63")
+    assert cash == Decimal("1007544.44")
     assert sum(int(r["borrow_blocked"] or 0) for r in daily) == 4
 
     run = _published()["run"]

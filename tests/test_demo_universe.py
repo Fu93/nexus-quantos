@@ -82,7 +82,7 @@ def test_published_comparison_reconciles_with_original_fills_and_every_changed_p
         code = row["omitted_symbol"]
         rest = [leg for leg in fills if leg["stock_id"] != code]
         assert Decimal(row["static_remainder_twd"]) == audit._sum(rest, "net_twd")
-        assert Decimal(row["contribution_twd"]) + Decimal(row["static_remainder_twd"]) == Decimal("1999.63")
+        assert Decimal(row["contribution_twd"]) + Decimal(row["static_remainder_twd"]) == Decimal("7544.44")
         net = Decimal(row["rerun_net_twd"])
         assert Decimal(row["gross_twd"]) - Decimal(row["costs_twd"]) == net
         assert net - Decimal(row["static_remainder_twd"]) == Decimal(row["rerun_minus_static_twd"])
@@ -94,7 +94,7 @@ def test_published_comparison_reconciles_with_original_fills_and_every_changed_p
         assert Decimal(-100) < Decimal(row["max_drawdown_pct"]) <= 0
     assert [r["omitted_symbol"] for r in rows if Decimal(r["rerun_net_twd"]) < 0] == ["0050", "2330"]
     assert [r["omitted_symbol"] for r in rows
-            if Decimal(r["rerun_net_twd"]) * Decimal(r["static_remainder_twd"]) < 0] == ["2454", "2881"]
+            if Decimal(r["rerun_net_twd"]) * Decimal(r["static_remainder_twd"]) < 0] == ["2454"]
 
 
 def test_cli_never_replaces_existing_files_or_accepts_unknown_names(tmp_path, monkeypatch):
