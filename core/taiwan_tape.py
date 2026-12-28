@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 import time
@@ -20,11 +21,24 @@ from core.trading_calendar import has_calendar_coverage, is_trading_day
 MIS = "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch="
 FUGLE = "https://api.fugle.tw/marketdata/v1.0/stock/snapshot/quotes/"
 VENUES = {"TSE": "tse", "OTC": "otc"}
+LOG = logging.getLogger(__name__)
 BATCH = 120
 PRIORITY = 20
+RECENT_SEC = 300
 
 
-def parse_mis(doc, requested, now):
+def _recent_trade(snap, code, now):
+    if not snap or not market_open(now) or snap.symbol != code or snap.data_date != now.date().isoformat():
+        return False
+    match = datetime.combine(now.date(), clock.fromisoformat(snap.match_time), tzinfo=now.tzinfo)
+    return (
+        0 <= now.timestamp() - snap.timestamp <= RECENT_SEC
+        and (snap.update_ms is None or snap.update_ms <= now.timestamp() * 1000)
+        and MAX_AGE_SEC < (now - match).total_seconds() <= RECENT_SEC
+    )
+
+
+def parse_mis(doc, requested, now, *, include_recent=False):
     if doc["rtcode"] != "0000" or not isinstance(doc["msgArray"], list) or not doc["msgArray"]:
         raise ValueError("MIS_UNAVAILABLE")
     rows = [x for x in doc["msgArray"] if isinstance(x, dict) and x.get("c") in requested]
@@ -36,7 +50,7 @@ def parse_mis(doc, requested, now):
         if counts[c] != 1 or r.get("ex") != VENUES[requested[c]["board"]]:
             continue
         snap = parser.parse_mis_data(r)
-        if not fresh(snap, c, now):
+        if not fresh(snap, c, now) and not (include_recent and _recent_trade(snap, c, now)):
             continue
         quotes[c] = {
             "price": snap.match_price,
@@ -122,6 +136,7 @@ class Tape:
         self.quotes = {}
         self.errors = []
         self.checked = set()
+        self.batch_size = BATCH
 
     def _mis(self, items, selected):
         regular = {c: row for c, row in items.items() if row["board"] in VENUES}
@@ -131,12 +146,21 @@ class Tape:
         if not self.pending:
             self.pending = list(reversed(regular))
             self.checked.clear()
-        while self.pending and len(batch) < BATCH:
+        popped = []
+        while self.pending and len(batch) < self.batch_size:
             c = self.pending.pop()
+            popped.append(c)
             batch[c] = regular[c]
         channels = "%7C".join(f"{VENUES[r['board']]}_{c}.tw" for c, r in batch.items())
-        data = download(MIS + channels, timeout=4)
-        updates = parse_mis(data, batch, market_now())
+        try:
+            data = download(MIS + channels, timeout=12)
+            updates = parse_mis(data, batch, market_now(), include_recent=True)
+        except BAD_REPORT:
+            # A slow or refused batch must not silently skip the unobserved symbols.
+            self.pending.extend(reversed(popped))
+            self.batch_size = max(32, self.batch_size // 2)
+            raise
+        self.batch_size = min(BATCH, self.batch_size + 16)
         self.checked.update(batch)
         return updates
 
@@ -178,6 +202,7 @@ class Tape:
             if self.context != context:
                 self.context = context
                 self.next = 0
+                self.batch_size = BATCH
                 self.pending.clear()
                 self.checked.clear()
                 self.quotes.clear()
@@ -192,7 +217,8 @@ class Tape:
                 else:
                     try:
                         updates = self._mis(items, selected)
-                    except BAD_REPORT:
+                    except BAD_REPORT as exc:
+                        LOG.warning("MIS unavailable (%s)", type(exc).__name__)
                         updates = {}
                         self.errors.append("MIS_UNAVAILABLE")
                 if self.errors and not updates:
@@ -204,17 +230,24 @@ class Tape:
             now = market_now()
             seconds = now.hour * 3600 + now.minute * 60 + now.second
 
-            def current(c, q):
+            def current(c, q, limit):
                 h, m, s = map(int, q["time"].split(":"))
                 end = 15 * 3600 if items[c]["board"] == "ESB" else 13 * 3600 + 1800
                 return (
                     now.date() == context[0]
                     and seconds <= end
                     and active
-                    and 0 <= seconds - h * 3600 - m * 60 - s <= MAX_AGE_SEC
+                    and 0 <= seconds - h * 3600 - m * 60 - s + now.microsecond / 1e6 <= limit
                 )
 
-            self.quotes = {c: q for c, q in self.quotes.items() if c in items and current(c, q)}
+            self.quotes = {c: q for c, q in self.quotes.items() if c in items and current(c, q, RECENT_SEC)}
+            live = {c: q for c, q in self.quotes.items() if current(c, q, MAX_AGE_SEC)}
+            # A recent match is useful context, but cannot supply a current book or enter live rankings.
+            earlier = {
+                c: {k: v for k, v in q.items() if k not in ("bid", "ask")}
+                for c, q in self.quotes.items()
+                if c not in live
+            }
             return {
                 "at": now.isoformat(timespec="seconds"),
                 "source": mode,
@@ -223,7 +256,9 @@ class Tape:
                 "maxAge": MAX_AGE_SEC,
                 "checked": len(self.checked),
                 "errors": list(self.errors),
-                "quotes": dict(self.quotes),
+                "quotes": live,
+                "earlier": earlier,
+                "recentAge": RECENT_SEC,
             }
 
 

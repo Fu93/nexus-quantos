@@ -68,7 +68,7 @@ npm --prefix frontend/app run build
 
 **全台股行情**　執行 `quantos serve`，開啟[全台股行情](http://127.0.0.1:8501/market)。可搜尋上市、上櫃新台幣證券與興櫃、儲存自選及匯出帶日期的行情。用 `quantos sync --type market --limit 21` 補入雙市場最近 21 個交易日。快取預設位於 `~/.quantos/market-v1`，可用 `QUANTOS_MARKET_DIR` 指定。離線使用 `quantos serve --offline`。隔離示範不讀取這些資料。
 
-盤中開著網頁時，每個服務程序每 5 秒向 MIS 輪詢一批，最多 120 檔，優先處理選取與自選標的。超過 30 秒回到具日期的收盤資料，請逐檔核對時間。興櫃另列櫃買統計。若已訂閱 [Fugle 行情快照](https://developer.fugle.tw/docs/data/http-api/snapshot/quotes/)，確認方案配額後，在伺服器設定 `QUANTOS_FUGLE_API_KEY`，即可整批查詢 TSE、OTC、TIB、ESB。全程不需串接券商。
+盤中開著網頁時，每個服務程序每 5 秒向 MIS 輪詢一批，最多 120 檔，優先處理選取與自選標的。超過 30 秒標示較早觀測，超過 5 分鐘回到具日期的收盤資料，請逐檔核對時間。興櫃另列櫃買統計。若已訂閱 [Fugle 行情快照](https://developer.fugle.tw/docs/data/http-api/snapshot/quotes/)，確認方案配額後，在伺服器設定 `QUANTOS_FUGLE_API_KEY`，即可整批查詢 TSE、OTC、TIB、ESB。全程不需串接券商。
 
 **第一次使用自己的工作區**，可先執行 `quantos sync --type history --codes 2330,0050`，再執行 `quantos serve --offline`，只使用已下載的資料。若需要請求網路行情，使用 `quantos serve`。兩者預設只在本機監聽。在[研究終端](http://127.0.0.1:8501/terminal?symbol=2330&lang=zh-TW)核對日期、收盤價和股數。[日線匯入說明](docs/OPERATIONS.md#load-chart-history)涵蓋上櫃股票、加權指數及歷史截止日。
 

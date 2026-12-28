@@ -60,7 +60,7 @@ def download(url, *, key=None, timeout=12):
         raise ValueError("OFFLINE")
     # Never forward an opt-in data key via a redirect. No brokerage SDK or account.
     headers = {"X-API-KEY": key} if key else {}
-    response = requests.get(url, headers=headers, timeout=(4, timeout), allow_redirects=False)
+    response = requests.get(url, headers=headers, timeout=(7, timeout), allow_redirects=False)
     if response.status_code != 200:
         raise ValueError("SOURCE_UNAVAILABLE")
     return json.loads(response.content)

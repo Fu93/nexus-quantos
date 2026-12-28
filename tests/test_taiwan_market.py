@@ -260,3 +260,46 @@ def test_persisted_valuations_are_not_strategy_inputs(monkeypatch):
     rows = json.loads(market.taiwan_market().body)["items"]
     assert next(r for r in rows if r["code"] == "6488")["valuation"]["pb"] == 1.9
     assert "valuation" not in market.taiwan_history("6488")["bars"][-1]
+
+
+def test_delayed_trade_is_separate_from_fresh_quotes_and_carries_no_book(monkeypatch):
+    items = {"2330": {"board": "TSE"}}
+    doc = {"rtcode": "0000", "msgArray": [item(NOW - timedelta(seconds=50))]}
+    monkeypatch.setattr(feed, "download", lambda *args, **kwargs: doc)
+    tape = feed.Tape()
+    result = tape.read(items, [], DAY)
+    assert result["quotes"] == {}
+    prior = result["earlier"]["2330"]
+    assert prior["time"] == "11:09:15" and prior["price"] == 2120
+    assert not {"bid", "ask"}.intersection(prior)
+    monkeypatch.setattr(feed, "market_now", lambda: NOW + timedelta(seconds=251))
+    assert tape.read(items, [], DAY)["earlier"] == {}
+    for tick in (
+        item(NOW + timedelta(seconds=1)),
+        item(NOW - timedelta(days=1)),
+        item(z="-"),
+        item(NOW - timedelta(seconds=301)),
+    ):
+        assert not feed.parse_mis({"rtcode": "0000", "msgArray": [tick]}, items, NOW, include_recent=True)
+
+
+def test_failed_batch_retries_same_queue_in_smaller_page(monkeypatch):
+    items = {str(c): {"board": "TSE"} for c in range(2300, 2520)}
+    tape = feed.Tape()
+    requests = []
+
+    def fetch(url, timeout):
+        assert timeout == 12
+        requests.append(url.removeprefix(feed.MIS).split("%7C"))
+        if len(requests) == 1:
+            raise TimeoutError()
+        return {"rtcode": "0000", "msgArray": [item()]}
+
+    monkeypatch.setattr(feed, "download", fetch)
+    assert tape.read(items, ["2330"], DAY)["errors"] == ["MIS_UNAVAILABLE"]
+    assert not tape.checked
+    tape.next = 0
+    second = tape.read(items, ["2330"], DAY)
+    assert second["quotes"]["2330"]["price"] == 2120
+    assert len(requests[0]) == 120 and requests[1] == requests[0][:60]
+    assert second["checked"] == 60 and not second["errors"]

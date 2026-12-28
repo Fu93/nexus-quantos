@@ -717,7 +717,7 @@
           token = localStorage.getItem("QUANTOS_API_TOKEN");
         } catch {}
         if (token) headers["X-API-Token"] = token;
-        const res = await fetch(api + path, { headers, cache: "no-store", signal: AbortSignal.timeout(15000) });
+        const res = await fetch(api + path, { headers, cache: "no-store", signal: AbortSignal.timeout(23000) });
         if (!res.ok)
           throw Error(
             res.status === 401 || res.status === 403
@@ -800,12 +800,14 @@
           "　漲跌以昨日均價為基準，統計時間不代表成交時間。";
       }
       function effective(r) {
-        const q = tape.quotes[r.code],
+        const q = tape.quotes[r.code] || tape.earlier?.[r.code],
           age = q
             ? timeCode(tape.at.slice(11, 19)) - timeCode(q.time) + (performance.now() - lastQuote) / 1000
             : Infinity;
-        if (q && age >= 0 && age <= tape.maxAge)
+        if (tape.quotes[r.code] && age >= 0 && age <= tape.maxAge)
           return { ...r, ...q, live: true, stamp: q.time, day: tape.at.slice(0, 10) };
+        if (q && age >= 0 && age <= tape.recentAge)
+          return { ...r, ...q, live: false, earlier: true, stamp: "較早 " + q.time, day: tape.at.slice(0, 10) };
         const day = r.board === "ESB" ? market.esb.slice(0, 10) : market.date;
         return {
           ...r,
@@ -902,7 +904,7 @@
               "</td><td>" +
               (multiple ? fmt(value(r)) + (rank === "yield" ? "%" : "") : volume(r)) +
               '</td><td class="' +
-              (r.live ? "live" : "muted") +
+              (r.live ? "live" : r.earlier ? "warn" : "muted") +
               '">' +
               r.stamp +
               "</td></tr>",
@@ -952,8 +954,8 @@
           .join(" · ");
         $("explain").textContent =
           tape.source === "Fugle"
-            ? "Fugle 授權快照每 5 秒查詢，採有成交量的成交價，排除試撮價。"
-            : "MIS 每 5 秒最多查詢 120 檔，優先處理選取、自選及畫面內標的，其他分批輪詢。逾 30 秒回到有日期的收盤資料。";
+            ? "Fugle 授權快照每 5 秒查詢，採有成交量的成交價，排除試撮價。逾 30 秒標示「較早」，逾 5 分鐘回到具日期的收盤資料。"
+            : "MIS 每 5 秒最多查詢 120 檔，優先處理選取、自選及畫面內標的，其他分批輪詢。逾 30 秒標示「較早」，逾 5 分鐘回到具日期的收盤資料。";
         if (pick) details(pick);
       }
       function details(r) {
@@ -984,8 +986,8 @@
           "</span>　" +
           change(r) +
           "</div><small>" +
-          (r.live
-            ? r.source + " · " + r.day + " " + r.time
+          (r.live || r.earlier
+            ? r.source + (r.earlier ? " · 較早觀測" : "") + " · " + r.day + " " + r.time
             : r.board === "ESB"
               ? "櫃買統計 · " + market.esb.replace("T", " ")
               : "收盤 · " + r.day) +
@@ -1204,7 +1206,7 @@
             pct(r) == null ? null : Number(pct(r).toFixed(3)),
             r.volume,
             r.unit,
-            r.live ? r.source : r.board,
+            r.live || r.earlier ? r.source : r.board,
             r.valuation?.sector,
             r.valuation?.classified,
             r.valuation && "pe" in r.valuation ? r.valuation.date : "",
@@ -1245,9 +1247,9 @@
           const priority = [...new Set([selected, ...watch, ...view.map((r) => r.code)])]
             .filter((c) => ids.has(c))
             .slice(0, 20);
-          const requested = performance.now();
+          if (!tape.at) render();
           tape = await get("/tape?symbols=" + priority.join(","));
-          lastQuote = requested;
+          lastQuote = performance.now();
           failed = "";
         } catch (e) {
           failed = String(e.message).startsWith("請先") ? e.message : "資料連線中斷，稍後自動重試。";
@@ -1272,14 +1274,24 @@
         }
       });
       setInterval(() => {
-        if (
-          !document.hidden &&
-          Object.keys(tape.quotes).length &&
-          market.items.some((r) => tape.quotes[r.code] && !effective(r).live)
-        ) {
-          for (const r of market.items) if (tape.quotes[r.code] && !effective(r).live) delete tape.quotes[r.code];
-          render();
+        if (document.hidden || !tape.at) return;
+        let expired = false;
+        tape.earlier ||= {};
+        for (const r of market.items) {
+          const c = r.code;
+          if (!tape.quotes[c] && !tape.earlier[c]) continue;
+          const state = effective(r);
+          if (tape.quotes[c] && !state.live) {
+            tape.earlier[c] = tape.quotes[c];
+            delete tape.quotes[c];
+            expired = true;
+          }
+          if (tape.earlier[c] && !state.earlier) {
+            delete tape.earlier[c];
+            expired = true;
+          }
         }
+        if (expired) render();
       }, 1000);
       refresh();
     </script>
