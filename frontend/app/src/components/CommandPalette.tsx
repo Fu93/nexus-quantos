@@ -172,9 +172,9 @@ export default function CommandPalette() {
       {
         id: 'act-terminal',
         group: 'action',
-        label: t('開啟四象限彭博工作台', 'Launch 4-Tile Institutional Terminal'),
+        label: t('開啟台股四分割終端', 'Open Nexus Trading Terminal'),
         hint: '/terminal',
-        keywords: 'bloomberg terminal 4-tile workspace 彭博 終端',
+        keywords: 'nexus trading terminal 4-tile workspace bloomberg 四分割 彭博 終端',
         run: () => { window.open(`/terminal?lang=${isEn ? 'en' : 'zh-TW'}`, '_blank', 'noopener,noreferrer'); },
       },
     ];

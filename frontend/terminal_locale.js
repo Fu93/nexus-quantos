@@ -458,7 +458,7 @@ globalThis.QuantosLocale = (() => {
     "本地缺少可轉債報價": "No local convertible bond quotes",
     "轉換價 {0} · 溢價率 {1}": "Conversion price {0} · Premium {1}",
     "無法判定是否有流通中的可轉債": "Outstanding issues cannot be determined",
-    "Nexus QuantOS | 台股研究與模擬交易": "Nexus QuantOS | Taiwan equities and paper trading",
+    "Nexus Trading Terminal | 台股研究與模擬交易": "Nexus Trading Terminal | Taiwan equities and paper trading",
     "模擬練習": "Paper trading",
     "← 返回戰情總覽": "← Overview",
     "開啟完整終端 →": "Full terminal →",

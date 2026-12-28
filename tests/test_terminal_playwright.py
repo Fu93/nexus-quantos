@@ -69,6 +69,7 @@ def test_language_switch_restores_active_symbol_and_panels(desk, width):
     desk.set_viewport_size({"width": width, "height": 850})
     desk.goto("/terminal?lang=en&symbol=2454")
     expect(desk.locator("html")).to_have_attribute("lang", "en")
+    expect(desk).to_have_title("Nexus Trading Terminal | Taiwan equities and paper trading")
     expect(desk.locator("#terminalMode")).to_have_text("DEMO · PAPER")
     if width < 1000:
         desk.locator('.desk-nav [data-tile="tile3"]').click()
@@ -77,6 +78,7 @@ def test_language_switch_restores_active_symbol_and_panels(desk, width):
     assert desk.locator("#deskLanguage").bounding_box()["x"] < width - 25
     desk.locator("#deskLanguage").click()
     expect(desk.locator("html")).to_have_attribute("lang", "zh-TW")
+    expect(desk).to_have_title("Nexus Trading Terminal | 台股研究與模擬交易")
     expect(desk.locator("#pitSymbolBadge")).to_have_text("2454.TW")
     expect(desk.locator("#panelMopsView")).to_be_visible()
     expect(desk.locator("#btnTabMops")).to_contain_text("重大訊息")
