@@ -501,7 +501,7 @@ def build_report_markdown(render_plots: bool = True) -> str:
         "# Nexus QuantOS — Reproducible Quantitative Benchmark Report",
         "",
         f"> **Generated**: `{gen_ts}` via `python scripts/generate_benchmark_report.py`  ",
-        "> **Data Basis**: 100% real frozen historical TWSE daily bars bundled in `examples/demo_snapshot/price_cache/` (`2330`, `2454`, `2317`, `2382`, `2603`, `0050`). Zero synthetic market series.",
+        "> **Historical TWSE daily prices** · The sample in `examples/demo_snapshot/price_cache/` covers `2330`, `2454`, `2317`, `2382`, `2603` and `0050`.",
         "",
         "---",
         "",

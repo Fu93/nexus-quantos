@@ -4,12 +4,12 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light dark" />
-  <title>Nexus QuantOS v2.2.0 — Deterministic Quantitative Research, Multi-Asset OMS &amp; Terminal</title>
-  <meta name="description" content="Market-agnostic, fail-closed quantitative research platform, multi-asset OMS with SHA-256 cryptographic audit journal, Black-Litterman vs HRP optimizer, Almgren-Chriss execution, and dual zero-CDN institutional interfaces." />
+  <title>Nexus QuantOS · Taiwan market research and paper trading</title>
+  <meta name="description" content="An integrated platform for market intelligence, quantitative research, portfolio optimization and paper trading." />
   <style>
     /* ========================================================================
        Nexus QuantOS Showcase — Swiss Quant Ledger x Graphite Instrument v2.2.0
-       100% Zero-CDN Offline IBM Plex Sans + Mono · Zero Fake Browser Chrome
+       Local IBM Plex Sans and Mono fonts
        Warm Archival Paper (Light) & Precision Graphite (Dark) Parity
        ======================================================================== */
     @font-face {
@@ -140,6 +140,8 @@
       background: var(--glass);
       border-bottom: 1px solid var(--line);
     }
+    main section[id] { scroll-margin-top: 60px; }
+    @media (max-width: 900px) { main section[id] { scroll-margin-top: 132px; } }
     .nav {
       display: flex;
       align-items: center;
@@ -213,7 +215,7 @@
     }
     .icon-btn:hover { border-color: var(--line-strong); color: var(--text-bright); }
 
-    /* ── Swiss Editorial Asymmetric Hero (Zero Gradients · Zero Fake Browser Dots) ── */
+    /* ── Hero layout ── */
     .hero-band {
       padding: 44px 0 42px;
     }
@@ -267,7 +269,7 @@
     .btn-primary { background: var(--btn-bg); border-color: var(--btn-bg); color: var(--btn-ink); }
     .btn-primary:hover { background: var(--btn-hover); border-color: var(--btn-hover); color: var(--btn-ink); }
 
-    /* Crisp 1px Architectural Instrument Plate (Zero Fake macOS Dots / URL Bar) */
+    /* Workspace preview */
     .plate-stage {
       border: 1px solid var(--line-strong);
       border-radius: 8px;
@@ -400,7 +402,7 @@
       color: var(--muted);
     }
 
-    /* Live Chart Frame */
+    /* Historical Chart Frame */
     .chart-frame { width: 100%; height: 640px; border: 0; display: block; background: #0f131a; }
     @media (max-width: 760px) { .chart-frame { height: 480px; } }
 
@@ -488,9 +490,9 @@
       </div>
       <nav class="nav-links" aria-label="Primary">
         <a href="#surfaces" data-i18n="nav_ui">Workspaces</a>
-        <a href="#live-chart" data-i18n="nav_chart">Live Chart</a>
+        <a href="#live-chart" data-i18n="nav_chart">TSMC chart</a>
         <a href="#benchmarks" data-i18n="nav_bench">Benchmarks</a>
-        <a href="#pillars" data-i18n="nav_pillars">Architecture</a>
+        <a href="#pillars" data-i18n="nav_pillars">Methods</a>
         <a href="https://github.com/Fu93/nexus-quantos" target="_blank" rel="noopener">GitHub</a>
         <div class="segmented" role="group" aria-label="Language">
           <button id="btnEn" class="seg-btn active" type="button">EN</button>
@@ -510,18 +512,13 @@
     <div class="hero-band">
       <div class="container hero-split">
         <div>
-          <div class="hero-kicker" data-i18n="hero_eyebrow">FAIL-CLOSED QUANT RESEARCH · MULTI-ASSET OMS · TERMINAL</div>
-          <h1 data-i18n="hero_title">Deterministic quantitative infrastructure. Zero synthetic bars.</h1>
-          <p class="hero-copy" data-i18n="hero_sub">
-            Built for fail-closed auditability across research and execution. Nexus QuantOS combines T+1 microstructure
-            backtesting, Black-Litterman &amp; Hierarchical Risk Parity (HRP), pluggable global statutory friction
-            (TWSE · LSE SDRT · US RegNMS · Binance Perp), Almgren-Chriss HJB slicing, a SHA-256 hash-chained OMS,
-            and dual zero-CDN interfaces.
-          </p>
+          <div class="hero-kicker" data-i18n="hero_eyebrow">NEXUS QUANTOS · TAIWAN EQUITIES</div>
+          <h1 data-i18n="hero_title">From market data to a paper trade</h1>
+          <p class="hero-copy" data-i18n="hero_sub">Explore Taiwan stocks, test a strategy against TAIEX and compare portfolio weights. Follow a paper order from position sizing through risk checks to the trade ledger.</p>
           <div class="cta-row">
-            <a class="btn btn-primary" href="https://github.com/Fu93/nexus-quantos" target="_blank" rel="noopener" data-i18n="cta_github">Repository on GitHub</a>
-            <a class="btn" href="https://colab.research.google.com/github/Fu93/nexus-quantos/blob/main/examples/nexus_quantos_tour.ipynb" target="_blank" rel="noopener" data-i18n="cta_colab">7-Pillar Colab</a>
-            <a class="btn" href="2330_interactive.html" target="_blank" rel="noopener" data-i18n="cta_fullchart">2330 Live Chart</a>
+            <a class="btn btn-primary" href="https://github.com/Fu93/nexus-quantos" target="_blank" rel="noopener" data-i18n="cta_github">View on GitHub</a>
+            <a class="btn" href="https://colab.research.google.com/github/Fu93/nexus-quantos/blob/main/examples/nexus_quantos_tour.ipynb" target="_blank" rel="noopener" data-i18n="cta_colab">Run in Colab</a>
+            <a class="btn" href="2330_interactive.html" target="_blank" rel="noopener" data-i18n="cta_fullchart">Explore TSMC</a>
           </div>
         </div>
 
@@ -529,13 +526,13 @@
           <div class="plate-bar">
             <span id="heroPlateId" class="plate-id">PLATE 01 · 2K STUDIO (2330)</span>
             <div class="segmented" role="group" aria-label="Select Hero Artifact">
-              <button class="seg-btn active" type="button" data-hero="studio">2K Chart</button>
-              <button class="seg-btn" type="button" data-hero="light">Light</button>
-              <button class="seg-btn" type="button" data-hero="dark">Dark</button>
-              <button class="seg-btn" type="button" data-hero="terminal">4-Tile</button>
+              <button class="seg-btn active" type="button" data-hero="studio" data-i18n="hero_studio">2K Chart</button>
+              <button class="seg-btn" type="button" data-hero="light" data-i18n="hero_light">Light</button>
+              <button class="seg-btn" type="button" data-hero="dark" data-i18n="hero_dark">Dark</button>
+              <button class="seg-btn" type="button" data-hero="terminal" data-i18n="hero_terminal">Terminal</button>
             </div>
           </div>
-          <img id="heroStageImg" src="assets/chart_studio_preview.png" alt="Nexus QuantOS 2K Institutional Chart Studio" />
+          <img id="heroStageImg" src="assets/chart_studio_preview.png" alt="Nexus QuantOS Chart Studio" />
         </div>
       </div>
     </div>
@@ -545,28 +542,28 @@
       <div class="container">
         <div class="metric-rail">
           <div class="metric-col">
-            <div class="metric-idx">01 / INVARIANTS</div>
-            <div class="metric-num">1,196+</div>
-            <div class="metric-label" data-i18n="kpi1_l">Offline Automated Tests</div>
-            <div class="metric-sub" data-i18n="kpi1_s">Py 3.12 &amp; 3.13 · 2,000-step OMS Fuzz</div>
+            <div class="metric-idx">01 / BACKTEST</div>
+            <div class="metric-num">84</div>
+            <div class="metric-label" data-i18n="kpi1_l">Closed trades</div>
+            <div class="metric-sub" data-i18n="kpi1_s">Six securities · T+1 backtest</div>
           </div>
           <div class="metric-col">
             <div class="metric-idx">02 / ACCOUNTING</div>
             <div class="metric-num">0.01 TWD</div>
-            <div class="metric-label" data-i18n="kpi2_l">PnL == dEquity Conservation</div>
-            <div class="metric-sub" data-i18n="kpi2_s">|sum(pnl_net) - dEquity| &lt; 1.0</div>
+            <div class="metric-label" data-i18n="kpi2_l">Reconciliation difference</div>
+            <div class="metric-sub" data-i18n="kpi2_s">Realized profit vs. change in equity</div>
           </div>
           <div class="metric-col">
             <div class="metric-idx">03 / EXECUTION</div>
-            <div class="metric-num">~18 us</div>
-            <div class="metric-label" data-i18n="kpi3_l">Pre-Trade Risk Gate p50</div>
-            <div class="metric-sub" data-i18n="kpi3_s">SHA-256 Chain · 0.01 TWD Tamper Guard</div>
+            <div class="metric-num">17.60 µs</div>
+            <div class="metric-label" data-i18n="kpi3_l">Median pre-trade check</div>
+            <div class="metric-sub" data-i18n="kpi3_s">500 checks in the published benchmark</div>
           </div>
           <div class="metric-col">
             <div class="metric-idx">04 / ALLOCATION</div>
             <div class="metric-num">28.93%</div>
-            <div class="metric-label" data-i18n="kpi4_l">HRP Annualized Volatility</div>
-            <div class="metric-sub" data-i18n="kpi4_s">HRP &lt; BL (29.58%) &lt; 1/N (32.38%)</div>
+            <div class="metric-label" data-i18n="kpi4_l">HRP annualized volatility</div>
+            <div class="metric-sub" data-i18n="kpi4_s">Black–Litterman 29.58% · Equal weight 32.38%</div>
           </div>
         </div>
       </div>
@@ -578,19 +575,16 @@
         <div class="sec-head">
           <div>
             <div class="sec-num">01 / WORKSPACES</div>
-            <h2 data-i18n="ui_h2">Zero-CDN execution workspaces &amp; bilingual 2K charting.</h2>
-            <p class="sec-desc" data-i18n="ui_desc">
-              A Swiss Quant Ledger × Graphite Instrument React 19 Command Center with isolated market vs risk semantics,
-              native Ctrl+K / ⌘K Spotlight palette, cardless 2K Chart Studio, and a 4-Tile FDC3 terminal.
-            </p>
+            <h2 data-i18n="ui_h2">Choose a workspace</h2>
+            <p class="sec-desc" data-i18n="ui_desc">Compare portfolio performance in Command Center, inspect an individual stock in Chart Studio or review a paper order in Nexus Trading Terminal.</p>
           </div>
         </div>
 
         <div class="surface-tabs" role="tablist">
           <button class="s-tab active" type="button" data-surface="cockpitLight" data-i18n="tab_light">Command Center · Light</button>
           <button class="s-tab" type="button" data-surface="cockpitDark" data-i18n="tab_dark">Command Center · Dark</button>
-          <button class="s-tab" type="button" data-surface="studio" data-i18n="tab_studio">2K Quant Chart Studio</button>
-          <button class="s-tab" type="button" data-surface="terminal" data-i18n="tab_terminal">4-Tile Bloomberg Terminal</button>
+          <button class="s-tab" type="button" data-surface="studio" data-i18n="tab_studio">Chart Studio</button>
+          <button class="s-tab" type="button" data-surface="terminal" data-i18n="tab_terminal">Nexus Trading Terminal</button>
         </div>
 
         <div class="plate-stage">
@@ -607,19 +601,17 @@
       <div class="container">
         <div class="sec-head">
           <div>
-            <div class="sec-num">02 / LIVE INTERACTIVE INSTRUMENT</div>
-            <h2 data-i18n="chart_h2">2330 TSMC — 100% offline TradingView v5.2.</h2>
-            <p class="sec-desc" data-i18n="chart_desc">
-              Rendered directly by <code>core/chart_engine.py</code> on frozen authentic TWSE historical bars. Zoom, pan, re-anchor AVWAP on any candle, and inspect FVG zones with zero external CDN calls.
-            </p>
+            <div class="sec-num">02 / TWSE · 2330</div>
+            <h2 data-i18n="chart_h2">TSMC · Daily price and volume</h2>
+            <p class="sec-desc" data-i18n="chart_desc">Zoom in on a trading session or drag to another date. Select a candle to recalculate the volume-weighted average price from that day using historical TWSE data.</p>
           </div>
-          <a class="btn" href="2330_interactive.html" target="_blank" rel="noopener" data-i18n="btn_standalone">Open Fullscreen HTML5</a>
+          <a class="btn" href="2330_interactive.html" target="_blank" rel="noopener" data-i18n="btn_standalone">Open chart in a new tab</a>
         </div>
 
         <div class="plate-stage">
           <div class="plate-bar">
-            <span class="plate-id">INSTITUTIONALCHARTENGINE · TRACK 2 · 2330.TW FROZEN BARS</span>
-            <span class="plate-id">OFFLINE BUNDLE · ZERO CDN</span>
+            <span class="plate-id">2330 · TWSE · DAILY</span>
+            <span class="plate-id">HISTORICAL DATA</span>
           </div>
           <iframe class="chart-frame" src="2330_interactive.html" title="Nexus QuantOS 2330 Interactive Quant Chart" sandbox="allow-scripts allow-same-origin allow-downloads" loading="lazy"></iframe>
         </div>
@@ -631,38 +623,36 @@
       <div class="container">
         <div class="sec-head">
           <div>
-            <div class="sec-num">03 / EMPIRICAL VERIFICATION</div>
-            <h2 data-i18n="bench_h2">Reproducible quantitative benchmarks.</h2>
-            <p class="sec-desc" data-i18n="bench_desc">
-              Generated deterministically by <code>python scripts/generate_benchmark_report.py</code> directly from bundled real TWSE daily bars — zero synthetic data.
-            </p>
+            <div class="sec-num">03 / BENCHMARKS</div>
+            <h2 data-i18n="bench_h2">Reproducible research benchmarks</h2>
+            <p class="sec-desc" data-i18n="bench_desc">The backtest uses historical TWSE prices bundled with the project. Follow the report to reproduce the charts and compare costs, risk and execution times.</p>
           </div>
-          <a class="btn" href="https://github.com/Fu93/nexus-quantos/blob/main/docs/BENCHMARK_REPORT.md" target="_blank" rel="noopener" data-i18n="cta_bench">Full Benchmark Report</a>
+          <a class="btn" href="https://github.com/Fu93/nexus-quantos/blob/main/docs/BENCHMARK_REPORT.md" target="_blank" rel="noopener" data-i18n="cta_bench">Read the report</a>
         </div>
 
         <div class="bench-grid">
           <div class="plate">
             <figure>
               <img src="assets/benchmark_equity_drawdown.png" alt="T+1 Backtest Equity and Drawdown" loading="lazy" />
-              <figcaption data-i18n="bench1"><strong>T+1 Open, SL-First Backtest:</strong> Exact cash reconciliation (|sum(pnl_net) - dEquity| = 0.0100 TWD &lt; 1.0).</figcaption>
+              <figcaption data-i18n="bench1">The strategy enters at the next open and gives the stop priority when both exits trigger. Realized net profit and the change in equity differ by NT$0.01.</figcaption>
             </figure>
           </div>
           <div class="plate">
             <figure>
               <img src="assets/benchmark_almgren_chriss.png" alt="Almgren-Chriss HJB Execution Sweep" loading="lazy" />
-              <figcaption data-i18n="bench2"><strong>Almgren-Chriss HJB Execution Sweep:</strong> 2330 TSMC (0.5%–10% ADV) with Hamilton exact integer share conservation.</figcaption>
+              <figcaption data-i18n="bench2">The TSMC execution study models orders from 0.5% to 10% of average daily volume. Compare price impact and timing risk across order sizes.</figcaption>
             </figure>
           </div>
           <div class="plate">
             <figure>
               <img src="assets/benchmark_bl_vs_hrp.png" alt="Black-Litterman vs HRP vs 1/N" loading="lazy" />
-              <figcaption data-i18n="bench3"><strong>Black-Litterman vs HRP vs 1/N:</strong> Date-aligned comparison under Condat (2016) KKT 30% single-asset cap.</figcaption>
+              <figcaption data-i18n="bench3">Compare Black–Litterman, hierarchical risk parity and equal weights over the same dates with a 30% limit per security.</figcaption>
             </figure>
           </div>
           <div class="plate">
             <figure>
               <img src="assets/benchmark_oms_latency.png" alt="OMS Risk Gate Latency and Global MarketSpec Friction" loading="lazy" />
-              <figcaption data-i18n="bench4"><strong>Risk Gate Latency &amp; Global Friction:</strong> Microsecond p50 gate paired with LSE 0.50% SDRT, TWSE, US RegNMS, and Binance Perp drag.</figcaption>
+              <figcaption data-i18n="bench4">Review the distribution of pre-trade check times and compare transaction costs across Taiwan, London, US equities and perpetual futures.</figcaption>
             </figure>
           </div>
         </div>
@@ -674,29 +664,27 @@
       <div class="container">
         <div class="sec-head">
           <div>
-            <div class="sec-num">04 / SEVEN VERIFIED PILLARS</div>
-            <h2 data-i18n="pillars_h2">Verify every invariant locally in 15 seconds.</h2>
-            <p class="sec-desc" data-i18n="pillars_desc">
-              No server, no database setup, and zero mock data required to run the full end-to-end 7-pillar audit script.
-            </p>
+            <div class="sec-num">04 / METHODS</div>
+            <h2 data-i18n="pillars_h2">Research methods and local setup</h2>
+            <p class="sec-desc" data-i18n="pillars_desc">Explore the methods behind the results. The local walkthrough uses the historical data included in the repository.</p>
           </div>
         </div>
 
         <div class="pillar-ledger">
-          <div class="pillar-row"><div class="pillar-idx">01</div><div><h3 data-i18n="p1_h">T+1 Microstructure Backtest</h3><p data-i18n="p1_p">T+1 open entry, TWSE discrete tick alignment before 20% cap checks, conservative sl_first collision, and exact PnL == dEquity conservation.</p></div></div>
-          <div class="pillar-row"><div class="pillar-idx">02</div><div><h3 data-i18n="p2_h">Deflated Sharpe Ratio (DSR)</h3><p data-i18n="p2_p">Scale-invariant Bailey &amp; Lopez de Prado (2014) non-normal PSR/DSR correcting skewness, excess kurtosis, and trial count K.</p></div></div>
-          <div class="pillar-row"><div class="pillar-idx">03</div><div><h3 data-i18n="p3_h">Black-Litterman vs HRP</h3><p data-i18n="p3_p">Bayesian view blending with Ledoit-Wolf shrinkage alongside Lopez de Prado (2016) HRP and exact Condat KKT bounded simplex projection.</p></div></div>
-          <div class="pillar-row"><div class="pillar-idx">04</div><div><h3 data-i18n="p4_h">Global MarketSpec Registry</h3><p data-i18n="p4_p">Decoupled statutory tax, levy, and tick rules across TWSE, LSE (0.50% SDRT + £1 PTM), US RegNMS, and Binance USDT-M Perpetuals.</p></div></div>
-          <div class="pillar-row"><div class="pillar-idx">05</div><div><h3 data-i18n="p5_h">Almgren-Chriss &amp; RLock OMS</h3><p data-i18n="p5_p">HJB optimal execution slicing with Hamilton conservation, thread-safe unidirectional FSM, deficit solvency guard, and TAIFEX margin liquidation.</p></div></div>
-          <div class="pillar-row"><div class="pillar-idx">06</div><div><h3 data-i18n="p6_h">SHA-256 Cryptographic Audit</h3><p data-i18n="p6_p">Restart-safe append-only SHA-256 hash-chained OMS ledger catching any 0.01 TWD historical mutation via HASH_MISMATCH.</p></div></div>
-          <div class="pillar-row"><div class="pillar-idx">07</div><div><h3 data-i18n="p7_h">Purged-CV ML &amp; Bilingual 2K Charts</h3><p data-i18n="p7_p">Date-grouped CombinatorialPurgedCV XGBoost trainer with live SHA-256 provenance plus bilingual 2K PNG &amp; offline TradingView v5.2 HTML5.</p></div></div>
+          <div class="pillar-row"><div class="pillar-idx">01</div><div><h3 data-i18n="p1_h">T+1 backtesting</h3><p data-i18n="p1_p">Model entry at the next open, apply Taiwan’s price increments and reconcile each trade with the equity curve.</p></div></div>
+          <div class="pillar-row"><div class="pillar-idx">02</div><div><h3 data-i18n="p2_h">Deflated Sharpe ratio</h3><p data-i18n="p2_p">Assess how skewness, kurtosis and the number of strategies tested affect the interpretation of a Sharpe ratio.</p></div></div>
+          <div class="pillar-row"><div class="pillar-idx">03</div><div><h3 data-i18n="p3_h">Portfolio allocation</h3><p data-i18n="p3_p">Compare weights based on market views in Black–Litterman with weights based on asset clusters in hierarchical risk parity.</p></div></div>
+          <div class="pillar-row"><div class="pillar-idx">04</div><div><h3 data-i18n="p4_h">Trading rules by market</h3><p data-i18n="p4_p">Estimate order costs using each market’s tax rates, fees and price increments.</p></div></div>
+          <div class="pillar-row"><div class="pillar-idx">05</div><div><h3 data-i18n="p5_h">Order sizing and execution</h3><p data-i18n="p5_p">Use the Almgren–Chriss model to split a large order into smaller trades and compare execution schedules.</p></div></div>
+          <div class="pillar-row"><div class="pillar-idx">06</div><div><h3 data-i18n="p6_h">Order history and audit</h3><p data-i18n="p6_p">Trace order events in sequence and verify the SHA-256 links between consecutive ledger entries.</p></div></div>
+          <div class="pillar-row"><div class="pillar-idx">07</div><div><h3 data-i18n="p7_h">Model validation and charting</h3><p data-i18n="p7_p">Group observations by trading day for cross-validation and review price and volume on bilingual charts.</p></div></div>
         </div>
 
         <pre><code>git clone https://github.com/Fu93/nexus-quantos.git
 cd nexus-quantos
 pip install -e ".[web,dev]"
 
-# Verify all 7 institutional pillars offline in ~15 seconds
+# Run the historical research walkthrough
 python examples/quickstart_flagship_tour.py
 
 # Or build the React 19 SPA and launch the full interactive Workspace &amp; Terminal
@@ -709,7 +697,7 @@ quantos serve --host 127.0.0.1 --port 8501</code></pre>
 
   <footer>
     <div class="container footer-flex">
-      <div class="mono">Nexus QuantOS v2.2.0 · MIT License · Deterministic Quantitative Research &amp; OMS</div>
+      <div class="mono">Nexus QuantOS v2.2.0 · MIT License · Quantitative research and paper trading</div>
       <div class="footer-links">
         <a href="https://github.com/Fu93/nexus-quantos" target="_blank" rel="noopener">Repository</a>
         <a href="https://github.com/Fu93/nexus-quantos/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a>
@@ -723,23 +711,23 @@ quantos serve --host 127.0.0.1 --port 8501</code></pre>
     const HERO_PLATES = {
       studio: {
         src: "assets/chart_studio_preview.png",
-        id: "PLATE 01 · 2K STUDIO (2330)",
+        id: "PLATE 01 · 2K STUDIO (2330)", zh: "01 · 圖表工作坊 · 2330",
         alt: "Nexus QuantOS Cardless 2K Institutional Chart Studio"
       },
       light: {
         src: "assets/command_center_preview.png",
-        id: "PLATE 02 · LEDGER (LIGHT)",
+        id: "PLATE 02 · LEDGER (LIGHT)", zh: "02 · 控制中心 · 淺色",
         alt: "Nexus QuantOS Swiss Quant Ledger Command Center Light"
       },
       dark: {
         src: "assets/command_center_dark_preview.png",
-        id: "PLATE 03 · GRAPHITE (DARK)",
+        id: "PLATE 03 · GRAPHITE (DARK)", zh: "03 · 控制中心 · 深色",
         alt: "Nexus QuantOS Graphite Instrument Command Center Dark"
       },
       terminal: {
         src: "assets/terminal_4tile_preview.png",
-        id: "PLATE 04 · 4-TILE TERMINAL",
-        alt: "Nexus QuantOS 4-Tile Institutional Bloomberg Terminal"
+        id: "PLATE 04 · TERMINAL", zh: "04 · 台股四分割終端",
+        alt: "Nexus Trading Terminal"
       }
     };
 
@@ -747,93 +735,95 @@ quantos serve --host 127.0.0.1 --port 8501</code></pre>
       cockpitLight: {
         src: "assets/command_center_preview.png",
         alt: "Nexus QuantOS Swiss Quant Ledger Command Center (Light)",
-        en: "Command Center · Light (Warm Archival Paper): Self-hosted IBM Plex typography, isolated market vs risk semantics, re-based 30D/60D/120D NAV chart with Defense Cap shading, split T+1 ledger, Risk Gate equation matrix, and live OMS SHA-256 chain status.",
-        zh: "戰情室 · 淺色紙本模式（Swiss Quant Ledger）：內建零 CDN IBM Plex 字體、市場紅綠與風控琥珀／鋼藍嚴格隔離、區間歸零淨值與防禦保護帶、完整 T+1 帳本與即時 OMS SHA-256 驗鏈。"
+        en: "Compare portfolio returns with TAIEX over 30, 60 or 120 sessions. Use the trade ledger to trace changes in equity.",
+        zh: "選擇 30、60 或 120 個交易日，對照策略淨值與加權指數，再從交易帳本追溯淨值變化。"
       },
       cockpitDark: {
         src: "assets/command_center_dark_preview.png",
         alt: "Nexus QuantOS Graphite Instrument Command Center (Dark)",
-        en: "Command Center · Dark (Precision Graphite): Neutral obsidian stage paired with Tungsten Amber accent, hairline editorial rhythm, Risk Gate multiplication matrix, native Spotlight command palette, and live SHA-256 audit telemetry.",
-        zh: "戰情室 · 深色石墨儀表（Precision Graphite）：低疲勞石墨黑搭配鎢金強調色、無重框微細線節奏、動態曝險乘算矩陣、原生快速指令面板與即時 SHA-256 審計完整性監控。"
+        en: "Review signals alongside exposure limits and recent fills. Press Ctrl+K or ⌘K to find a symbol.",
+        zh: "在同一個畫面查看訊號、曝險上限與近期成交。按 Ctrl+K 或 ⌘K 快速搜尋代號。"
       },
       studio: {
         src: "assets/chart_studio_preview.png",
         alt: "Nexus QuantOS Cardless 2K Quantitative Chart Studio",
-        en: "Cardless 2K Quant Chart Studio (/charts): Single-row 46px studio toolbar, unified preset bar, and full-bleed 3-panel ~2K Matplotlib PNG (Candles + MA + SMC FVG + PE River + Volume Profile POC + MACD/RSI) paired with offline TradingView v5.2 HTML5.",
-        zh: "無框滿版 2K 量化生圖工作坊 (/charts)：單列 46px 專業工具列與無內框滿版三面板 2K 實體圖（完整呈現 K 線、SMC 缺口、PE 河流、量價分布與 MACD/RSI），並可一鍵切換離線 TradingView v5.2。"
+        en: "Inspect moving averages, volume and momentum together. Switch between the exported chart and an interactive view.",
+        zh: "同步查看均線、成交量與動能指標，可在輸出圖表和互動模式之間切換。"
       },
       terminal: {
         src: "assets/terminal_4tile_preview.png",
-        alt: "Nexus QuantOS 4-Tile Institutional Bloomberg-Style Terminal",
-        en: "4-Tile Bloomberg Terminal (/terminal): FDC3 cross-tile linking, pinned [POP]/[MAX] workspace controls, candlestick/AVWAP, institutional chip penetration, TWSE Art. 36 PIT radar, BL vs HRP optimizer, and SHA-256 audit strip.",
-        zh: "四象限彭博終端 (/terminal)：FDC3 跨象限連動、固定釘選 [POP]/[MAX] 控制、K 線／AVWAP、主力籌碼穿透、證交法第 36 條 PIT 雷達與 SHA-256 稽核帶。"
+        alt: "Nexus Trading Terminal",
+        en: "Nexus Trading Terminal links price charts, trading flows, financials and order sizing for the selected symbol.",
+        zh: "Nexus Trading Terminal 的四個面板連動顯示所選個股的走勢、籌碼、財務與委託試算。"
       }
     };
 
     const I18N = {
       en: {
-        nav_ui: "Workspaces", nav_chart: "Live Chart", nav_bench: "Benchmarks", nav_pillars: "Architecture",
-        hero_eyebrow: "FAIL-CLOSED QUANT RESEARCH · MULTI-ASSET OMS · TERMINAL",
-        hero_title: "Deterministic quantitative infrastructure. Zero synthetic bars.",
-        hero_sub: "Built for fail-closed auditability across research and execution. Nexus QuantOS combines T+1 microstructure backtesting, Black-Litterman & Hierarchical Risk Parity (HRP), pluggable global statutory friction (TWSE · LSE SDRT · US RegNMS · Binance Perp), Almgren-Chriss HJB slicing, a SHA-256 hash-chained OMS, and dual zero-CDN interfaces.",
-        cta_github: "Repository on GitHub", cta_colab: "7-Pillar Colab", cta_fullchart: "2330 Live Chart", cta_bench: "Full Benchmark Report",
-        kpi1_l: "Offline Automated Tests", kpi1_s: "Py 3.12 & 3.13 · 2,000-step OMS Fuzz",
-        kpi2_l: "PnL == dEquity Conservation", kpi2_s: "|sum(pnl_net) - dEquity| < 1.0",
-        kpi3_l: "Pre-Trade Risk Gate p50", kpi3_s: "SHA-256 Chain · 0.01 TWD Tamper Guard",
-        kpi4_l: "HRP Annualized Volatility", kpi4_s: "HRP < BL (29.58%) < 1/N (32.38%)",
-        ui_h2: "Zero-CDN execution workspaces & bilingual 2K charting.",
-        ui_desc: "A Swiss Quant Ledger × Graphite Instrument React 19 Command Center with isolated market vs risk semantics, native Ctrl+K / ⌘K Spotlight palette, cardless 2K Chart Studio, and a 4-Tile FDC3 terminal.",
-        tab_light: "Command Center · Light", tab_dark: "Command Center · Dark", tab_studio: "2K Quant Chart Studio", tab_terminal: "4-Tile Bloomberg Terminal",
-        chart_h2: "2330 TSMC — 100% offline TradingView v5.2.",
-        chart_desc: "Rendered directly by core/chart_engine.py on frozen authentic TWSE historical bars. Zoom, pan, re-anchor AVWAP on any candle, and inspect FVG zones with zero external CDN calls.",
-        btn_standalone: "Open Fullscreen HTML5",
-        bench_h2: "Reproducible quantitative benchmarks.",
-        bench_desc: "Generated deterministically by python scripts/generate_benchmark_report.py directly from bundled real TWSE daily bars — zero synthetic data.",
-        bench1: "T+1 Open, SL-First Backtest: Exact cash reconciliation (|sum(pnl_net) - dEquity| = 0.0100 TWD < 1.0).",
-        bench2: "Almgren-Chriss HJB Execution Sweep: 2330 TSMC (0.5%–10% ADV) with Hamilton exact integer share conservation.",
-        bench3: "Black-Litterman vs HRP vs 1/N: Date-aligned comparison under Condat (2016) KKT 30% single-asset cap.",
-        bench4: "Risk Gate Latency & Global Friction: Microsecond p50 gate paired with LSE 0.50% SDRT, TWSE, US RegNMS, and Binance Perp drag.",
-        pillars_h2: "Verify every invariant locally in 15 seconds.",
-        pillars_desc: "No server, no database setup, and zero mock data required to run the full end-to-end 7-pillar audit script.",
-        p1_h: "T+1 Microstructure Backtest", p1_p: "T+1 open entry, TWSE discrete tick alignment before 20% cap checks, conservative sl_first collision, and exact PnL == dEquity conservation.",
-        p2_h: "Deflated Sharpe Ratio (DSR)", p2_p: "Scale-invariant Bailey & Lopez de Prado (2014) non-normal PSR/DSR correcting skewness, excess kurtosis, and trial count K.",
-        p3_h: "Black-Litterman vs HRP", p3_p: "Bayesian view blending with Ledoit-Wolf shrinkage alongside Lopez de Prado (2016) HRP and exact Condat KKT bounded simplex projection.",
-        p4_h: "Global MarketSpec Registry", p4_p: "Decoupled statutory tax, levy, and tick rules across TWSE, LSE (0.50% SDRT + £1 PTM), US RegNMS, and Binance USDT-M Perpetuals.",
-        p5_h: "Almgren-Chriss & RLock OMS", p5_p: "HJB optimal execution slicing with Hamilton conservation, thread-safe unidirectional FSM, deficit solvency guard, and TAIFEX margin liquidation.",
-        p6_h: "SHA-256 Cryptographic Audit", p6_p: "Restart-safe append-only SHA-256 hash-chained OMS ledger catching any 0.01 TWD historical mutation via HASH_MISMATCH.",
-        p7_h: "Purged-CV ML & Bilingual 2K Charts", p7_p: "Date-grouped CombinatorialPurgedCV XGBoost trainer with live SHA-256 provenance plus bilingual 2K PNG & offline TradingView v5.2 HTML5."
+        hero_studio: "2K Chart", hero_light: "Light", hero_dark: "Dark", hero_terminal: "Terminal",
+        nav_ui: "Workspaces", nav_chart: "TSMC chart", nav_bench: "Benchmarks", nav_pillars: "Methods",
+        hero_eyebrow: "NEXUS QUANTOS · TAIWAN EQUITIES",
+        hero_title: "From market data to a paper trade",
+        hero_sub: "Explore Taiwan stocks, test a strategy against TAIEX and compare portfolio weights. Follow a paper order from position sizing through risk checks to the trade ledger.",
+        cta_github: "View on GitHub", cta_colab: "Run in Colab", cta_fullchart: "Explore TSMC", cta_bench: "Read the report",
+        kpi1_l: "Closed trades", kpi1_s: "Six securities · T+1 backtest",
+        kpi2_l: "Reconciliation difference", kpi2_s: "Realized profit vs. change in equity",
+        kpi3_l: "Median pre-trade check", kpi3_s: "500 checks in the published benchmark",
+        kpi4_l: "HRP annualized volatility", kpi4_s: "Black–Litterman 29.58% · Equal weight 32.38%",
+        ui_h2: "Choose a workspace",
+        ui_desc: "Compare portfolio performance in Command Center, inspect an individual stock in Chart Studio or review a paper order in Nexus Trading Terminal.",
+        tab_light: "Command Center · Light", tab_dark: "Command Center · Dark", tab_studio: "Chart Studio", tab_terminal: "Nexus Trading Terminal",
+        chart_h2: "TSMC · Daily price and volume",
+        chart_desc: "Zoom in on a trading session or drag to another date. Select a candle to recalculate the volume-weighted average price from that day using historical TWSE data.",
+        btn_standalone: "Open chart in a new tab",
+        bench_h2: "Reproducible research benchmarks",
+        bench_desc: "The backtest uses historical TWSE prices bundled with the project. Follow the report to reproduce the charts and compare costs, risk and execution times.",
+        bench1: "The strategy enters at the next open and gives the stop priority when both exits trigger. Realized net profit and the change in equity differ by NT$0.01.",
+        bench2: "The TSMC execution study models orders from 0.5% to 10% of average daily volume. Compare price impact and timing risk across order sizes.",
+        bench3: "Compare Black–Litterman, hierarchical risk parity and equal weights over the same dates with a 30% limit per security.",
+        bench4: "Review the distribution of pre-trade check times and compare transaction costs across Taiwan, London, US equities and perpetual futures.",
+        pillars_h2: "Research methods and local setup",
+        pillars_desc: "Explore the methods behind the results. The local walkthrough uses the historical data included in the repository.",
+        p1_h: "T+1 backtesting", p1_p: "Model entry at the next open, apply Taiwan’s price increments and reconcile each trade with the equity curve.",
+        p2_h: "Deflated Sharpe ratio", p2_p: "Assess how skewness, kurtosis and the number of strategies tested affect the interpretation of a Sharpe ratio.",
+        p3_h: "Portfolio allocation", p3_p: "Compare weights based on market views in Black–Litterman with weights based on asset clusters in hierarchical risk parity.",
+        p4_h: "Trading rules by market", p4_p: "Estimate order costs using each market’s tax rates, fees and price increments.",
+        p5_h: "Order sizing and execution", p5_p: "Use the Almgren–Chriss model to split a large order into smaller trades and compare execution schedules.",
+        p6_h: "Order history and audit", p6_p: "Trace order events in sequence and verify the SHA-256 links between consecutive ledger entries.",
+        p7_h: "Model validation and charting", p7_p: "Group observations by trading day for cross-validation and review price and volume on bilingual charts."
       },
       zh: {
-        nav_ui: "工作區介面", nav_chart: "互動圖表", nav_bench: "實證基準", nav_pillars: "七大支柱",
-        hero_eyebrow: "FAIL-CLOSED 機構量化研究 · 多資產 OMS · 彭博終端",
-        hero_title: "零合成行情與可重現驗證的機構量化基礎設施。",
-        hero_sub: "專為研究到執行的 Fail-Closed 可審計性打造。Nexus QuantOS 整合 T+1 微觀結構回測、Black-Litterman 與 HRP 階層風險平價、可插拔全球法規費率（TWSE · LSE SDRT · US RegNMS · 幣安永續）、Almgren-Chriss HJB 最佳切單、SHA-256 不可竄改稽核 OMS 與雙零 CDN 機構介面。",
-        cta_github: "前往 GitHub 專案", cta_colab: "Colab 七大支柱實測", cta_fullchart: "2330 互動圖表", cta_bench: "完整量化基準報告",
-        kpi1_l: "離線不變量驗證通過", kpi1_s: "Py 3.12 & 3.13 · 2,000 步 OMS 模糊測試",
-        kpi2_l: "會計帳目精確守恆", kpi2_s: "|sum(pnl_net) - dEquity| < 1.0",
-        kpi3_l: "盤前風控閘門 p50 延遲", kpi3_s: "SHA-256 雜湊鏈 · 0.01 元竄改攔截",
-        kpi4_l: "HRP 年化波動率實證", kpi4_s: "HRP < BL (29.58%) < 1/N (32.38%)",
-        ui_h2: "零 CDN 機構執行工作台與雙語 2K 量化生圖。",
-        ui_desc: "採 Swiss Quant Ledger × Graphite Instrument 設計之 React 19 戰情室，嚴格隔離市場漲跌與風控語義，內建快速指令面板、無框滿版 2K 生圖工作坊與四象限 FDC3 彭博終端。",
-        tab_light: "戰情室 · 淺色紙本", tab_dark: "戰情室 · 深色石墨", tab_studio: "2K 量化生圖工作坊", tab_terminal: "四象限彭博終端",
-        chart_h2: "2330 台積電 — 100% 離線 TradingView v5.2。",
-        chart_desc: "由 core/chart_engine.py 基於真實凍結 TWSE 歷史日線直接產出。支援滾輪縮放、拖曳平移、點擊任意 K 棒動態重錨定 AVWAP 與 FVG 檢視。",
-        btn_standalone: "全螢幕開啟 HTML5",
-        bench_h2: "100% 可重現視覺化量化基準。",
-        bench_desc: "以下四張實證圖表皆由 python scripts/generate_benchmark_report.py 直接在真實凍結台股歷史日線上重算產出，零假數據。",
-        bench1: "T+1 開盤、SL 優先回測：精確現金對帳（|sum(pnl_net) - dEquity| = 0.0100 TWD < 1.0）。",
-        bench2: "Almgren-Chriss HJB 最佳切單掃描：2330 台積電（0.5%–10% ADV），嚴格滿足 Hamilton 整數守恆。",
-        bench3: "Black-Litterman vs HRP vs 1/N：日期對齊於 Condat KKT 30% 單一上限下的實證對照。",
-        bench4: "盤前風控延遲與全球法規摩擦：微秒級風控閘門搭配 LSE 0.50% SDRT、台股、美股與幣安永續成本對比。",
-        pillars_h2: "15 秒本機驗證全部七大金融工程支柱。",
-        pillars_desc: "免架設資料庫、免開伺服器、零假數據，一行指令完整驗證回測對帳、DSR、BL/HRP、全球費率、OMS 與 SHA-256 竄改偵測。",
-        p1_h: "T+1 微觀結構回測引擎", p1_p: "強制 T+1 開盤成交、20% 漲跌停前離散跳動對齊、保守 sl_first 同根碰撞順序與精確 PnL == dEquity 守恆。",
-        p2_h: "去膨脹夏普比率 (DSR)", p2_p: "實作 Bailey & Lopez de Prado (2014) 尺度不變非正態 PSR/DSR，校正偏態、超額峰態與多重檢定次數 K。",
-        p3_h: "Black-Litterman vs HRP", p3_p: "結合 Ledoit-Wolf 收縮貝氏觀點融合與 Lopez de Prado (2016) HRP 階層風險平價，搭配 Condat KKT 有界投影。",
-        p4_h: "全球 MarketSpec 微結構註冊表", p4_p: "將 TWSE、LSE（0.50% 買方 SDRT + £1 PTM）、美股 RegNMS 與幣安 USDT-M 永續合約法規費率完全解耦。",
-        p5_h: "Almgren-Chriss 與 RLock OMS", p5_p: "HJB 最佳切單搭配 Hamilton 股數守恆、執行緒安全單向 FSM、負債償付保護與期交所保證金追繳斷頭。",
-        p6_h: "SHA-256 密碼學不可竄改稽核", p6_p: "支援重啟續鏈的附加式 SHA-256 稽核帳本，即時偵測任何 0.01 元歷史竄改，並通過 2,000 步模糊測試。",
-        p7_h: "Purged-CV ML 與雙語 2K 生圖", p7_p: "依交易日分群之 CombinatorialPurgedCV XGBoost 訓練與即時 SHA-256 血統監控，結合雙語 2K PNG 與離線 TradingView。"
+        hero_studio: "2K 圖表", hero_light: "淺色", hero_dark: "深色", hero_terminal: "終端",
+        nav_ui: "工作台", nav_chart: "台積電日線", nav_bench: "回測報告", nav_pillars: "研究方法",
+        hero_eyebrow: "NEXUS QUANTOS · 台股研究工作站",
+        hero_title: "從台股行情到模擬下單",
+        hero_sub: "從台積電日線開始，回測策略、對照加權指數，並比較不同的投資組合配置。送出一筆模擬委託，追蹤部位試算、風控檢查與成交紀錄。",
+        cta_github: "前往 GitHub", cta_colab: "在 Colab 執行", cta_fullchart: "台積電互動圖", cta_bench: "查看完整報告",
+        kpi1_l: "已平倉交易", kpi1_s: "六檔證券 · 次日開盤進場",
+        kpi2_l: "損益對帳差額", kpi2_s: "已實現損益與帳戶淨值變動",
+        kpi3_l: "委託前風控耗時中位數", kpi3_s: "本次測試連續執行 500 次",
+        kpi4_l: "階層風險平價年化波動率", kpi4_s: "Black–Litterman 29.58% · 等權重 32.38%",
+        ui_h2: "選擇你的工作台",
+        ui_desc: "在控制中心比較投資組合績效，切換到圖表工作坊研究個股，再到 Nexus Trading Terminal 檢查模擬委託。",
+        tab_light: "控制中心 · 淺色", tab_dark: "控制中心 · 深色", tab_studio: "圖表工作坊", tab_terminal: "Nexus Trading Terminal",
+        chart_h2: "台積電 · 日線與成交量",
+        chart_desc: "縮放或拖曳圖表，查看證交所歷史日線。點選一根 K 棒，即可從當日重新計算成交量加權平均價。",
+        btn_standalone: "另開圖表",
+        bench_h2: "可重現的量化研究",
+        bench_desc: "回測採用專案隨附的證交所歷史日線。依照報告中的步驟重算圖表，即可比較交易成本、組合風險與執行時間。",
+        bench1: "策略在次日開盤進場，同時觸及停損與停利時先計停損。已實現淨利與帳戶淨值變動相差 0.01 元。",
+        bench2: "台積電的模擬委託量介於日均量的 0.5% 至 10%。比較不同委託規模對成交成本與時間風險的影響。",
+        bench3: "使用相同期間與單一標的 30% 的權重上限，比較 Black–Litterman、階層風險平價及等權配置。",
+        bench4: "查看委託前風控的耗時分布，並比較台股、英股、美股與永續合約的交易成本。",
+        pillars_h2: "研究方法與本機安裝",
+        pillars_desc: "從成交規則到績效評估，逐項查看計算方式。依下方指令安裝後，即可使用隨附的歷史資料重跑研究流程。",
+        p1_h: "次日開盤回測", p1_p: "以次一交易日開盤價模擬進場，套用台股升降單位，逐筆核對交易與淨值變動。",
+        p2_h: "調整後夏普比率", p2_p: "將報酬的偏態、峰度與策略測試次數納入評估，解讀多次測試後的夏普比率。",
+        p3_h: "投資組合配置", p3_p: "比較 Black–Litterman 如何納入市場觀點，以及階層風險平價如何依資產分群配置權重。",
+        p4_h: "各市場交易規則", p4_p: "依各市場的稅率、費用及價格升降單位，估計一筆委託的交易成本。",
+        p5_h: "委託規模與分批執行", p5_p: "使用 Almgren–Chriss 模型將大額委託拆成多筆交易，比較不同執行時程的成本。",
+        p6_h: "委託歷程與稽核", p6_p: "依序查看委託狀態變化，並透過 SHA-256 核對帳本相鄰紀錄的連結。",
+        p7_h: "模型驗證與圖表", p7_p: "按交易日分組進行交叉驗證，並使用中英文圖表查看歷史價格與成交量。"
       }
     };
 
@@ -849,7 +839,7 @@ quantos serve --host 127.0.0.1 --port 8501</code></pre>
       const img = document.getElementById("heroStageImg");
       img.src = plate.src;
       img.alt = plate.alt;
-      document.getElementById("heroPlateId").textContent = plate.id;
+      document.getElementById("heroPlateId").textContent = currentLang === "zh" ? plate.zh : plate.id;
       document.querySelectorAll("[data-hero]").forEach((btn) => {
         btn.classList.toggle("active", btn.getAttribute("data-hero") === key);
       });
@@ -877,6 +867,9 @@ quantos serve --host 127.0.0.1 --port 8501</code></pre>
 
     function applyLocale() {
       const dict = I18N[currentLang];
+      document.title = currentLang === "zh"
+        ? "Nexus QuantOS · 台股研究與模擬交易"
+        : "Nexus QuantOS · Taiwan market research and paper trading";
       document.documentElement.lang = currentLang === "zh" ? "zh-Hant" : "en";
       document.querySelectorAll("[data-i18n]").forEach((el) => {
         const key = el.getAttribute("data-i18n");
@@ -884,6 +877,7 @@ quantos serve --host 127.0.0.1 --port 8501</code></pre>
       });
       document.getElementById("btnEn").classList.toggle("active", currentLang === "en");
       document.getElementById("btnZh").classList.toggle("active", currentLang === "zh");
+      selectHeroPlate(currentHero);
       renderSurface();
     }
 
@@ -903,7 +897,6 @@ quantos serve --host 127.0.0.1 --port 8501</code></pre>
     });
 
     applyTheme(currentTheme);
-    selectHeroPlate(currentHero);
     applyLocale();
   </script>
 </body>
