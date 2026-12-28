@@ -277,7 +277,7 @@
 
   function gallery() {
     const captions = {
-      terminal:t('The desktop terminal puts TSMC’s chart, market flows, financials and paper orders side by side.', '桌面終端並列台積電走勢、籌碼、財報與模擬委託。'),
+      terminal:t('Enter 2330 FA in the desktop terminal to see TSMC’s financials alongside its chart, market flows and portfolio weights.', '在桌面終端輸入 2330 FA，並排查看台積電走勢、籌碼、財報與投資組合權重。'),
       phone:t('The mobile terminal shows TSMC’s daily candles and volume.', '手機終端顯示台積電日 K 線與成交量。'),
       center:t('The control center combines portfolio returns, recent trades and the risk budget.', '控制中心彙整組合報酬、近期交易與風險預算。'),
       overview:t('Compare the same closing dates and export the underlying account values.', '用相同的收盤日比較績效，再匯出逐日淨值。'),

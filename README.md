@@ -14,7 +14,7 @@ The December 24, 2026 snapshot covers 2,800 TWSE, TPEx and emerging securities. 
 
 ### Nexus Trading Terminal
 
-![TSMC price chart, market flows, financials and paper trading in the desktop terminal](docs/showcase/terminal-en.png)
+![TSMC price chart, market flows, financials and portfolio weights in the desktop terminal](docs/showcase/terminal-en.png)
 
 <details>
 <summary>Direct links for a running local server</summary>

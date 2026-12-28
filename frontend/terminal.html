@@ -105,19 +105,21 @@
   </script>
   <style>
     :root {
-      --bg-terminal: #090e14;
-      --bg-panel: #0d141c;
-      --bg-panel-header: #151f2a;
-      --border-terminal: #2b3846;
-      --border-subtle: #091322;
-      --text-terminal: #d1dbe5;
-      --text-muted: #a3b3c5;
-      --text-dim: #899db4;
-      --amber-terminal: #ffbd54;
-      --amber-bright: #ffda91;
-      --cyan-terminal: #85cced;
-      --tw-bull-red: #ff726c;
-      --tw-bear-green: #47d9a1;
+      --bg-terminal: #000;
+      --bg-panel: #020406;
+      --bg-panel-header: #101820;
+      --border-terminal: #293542;
+      --border-subtle: #121b23;
+      --text-terminal: #eaedf1;
+      --text-muted: #afbdcb;
+      --text-dim: #90a3b6;
+      --amber-terminal: #ffae00;
+      --amber-bright: #ffd048;
+      --cyan-terminal: #37dffb;
+      --tw-bull-red: #ff5347;
+      --tw-bear-green: #00e390;
+      --function-bar: #751718;
+      --command-ink: #100c03;
       --accent-blue: #38bdf8;
       --split-col: 50%;
       --split-row: 50%;
@@ -177,7 +179,7 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
-      height: 36px;
+      height: 30px;
       padding: 0 8px;
       background: #02060c;
       border-bottom: 1px solid #0a1322;
@@ -283,7 +285,7 @@
     .bbg-keys-cmd-row {
       display: flex;
       align-items: center;
-      height: 34px;
+      height: 30px;
       background: var(--bg-terminal);
       border-bottom: 1px solid #0e1b2c;
     }
@@ -300,22 +302,27 @@
       border-right: 1px solid #101d2e;
     }
     .bloomberg-yellow-keys::-webkit-scrollbar { display: none; }
+    /* Dedicated key groups stay legible alongside the quote tape. */
     .bbg-key {
-      background: transparent;
-      color: var(--text-muted);
-      font: 600 10.5px/1 var(--mono);
-      height: 26px;
+      color: var(--command-ink);
+      font: 700 10.5px/1 var(--mono);
+      height: 24px;
       padding: 0 4px;
-      border: none;
-      border-radius: 4px;
+      border: 0;
       white-space: nowrap;
       cursor: pointer;
     }
-    .bbg-key-yellow { color: var(--text-terminal); }
-    .bbg-key-red { color: #ff958c; }
-    .bbg-key-green { color: var(--cyan-terminal); }
-    .bbg-key:hover { background: #253446; color: white; }
-    #btnBbgGo { color: var(--bg-terminal); background: var(--amber-terminal); }
+    .bbg-key-yellow { background: #ffc21c; }
+    .bbg-key-amber { background: #ef851e; }
+    .bbg-key-red { background: #bc2424; color: white; }
+    .bbg-key-green { background: #058348; color: white; }
+    .bbg-key:hover { filter: brightness(1.16); }
+    .bbg-key:active { box-shadow: inset 0 0 0 2px white; }
+    .terminal-header .bbg-key:focus-visible {
+      outline: 2px solid white;
+      outline-offset: -2px;
+      box-shadow: inset 0 0 0 3px black;
+    }
     .terminal-header :focus-visible, .tile-header :focus-visible, .desk-nav :focus-visible {
       outline: 2px solid var(--cyan-terminal);
       outline-offset: -2px;
@@ -324,15 +331,16 @@
       color: #bdcddd;
       background: transparent;
       border: 1px solid var(--border-terminal);
-      border-radius: 4px;
+      border-radius: 0;
       text-decoration: none;
-      font: 500 11px/1.3 system-ui,sans-serif;
-      padding: 4px 6px;
+      font: 600 10.5px/1.3 var(--mono);
+      padding: 3px 5px;
       white-space: nowrap;
     }
     .header-status-box :is(.btn-tab, .locale-switch):hover { background: #243448; color: white; }
+    .header-status-box :is(#deskLanguage, #deskMarket) { color: var(--cyan-terminal); }
     .header-status-box #deskHome { color: var(--amber-terminal); }
-    .brand-title svg { width: 24px; height: 24px; flex: none; }
+    .brand-title svg { width: 21px; height: 21px; flex: none; }
     @media (min-width:1024px) and (max-width:1240px) {
       .desk-markets, .cmd-bar-wrapper .cmd-hints { display: none; }
       .header-status-box .btn-tab { padding-inline: 4px; }
@@ -365,7 +373,7 @@
       /* 2026-10-20 (1280 fit): 原本 min-width:60px 會被右側快捷 chip 壓到 60px，
          輸入中的指令幾乎不可見。保留最小可讀寬度，chip 列讓位。 */
       flex: 1 1 220px;
-      background: transparent;
+      background: var(--bg-terminal);
       border: none;
       outline: none;
       color: #ffffff;
@@ -374,8 +382,10 @@
       font-weight: 700;
       text-transform: uppercase;
       min-width: 160px;
-      min-height: 28px;
+      min-height: 24px;
       padding-inline: 6px;
+      border-bottom: 1px solid var(--amber-terminal);
+      caret-color: var(--amber-terminal);
     }
     .cmd-input:focus-visible { outline: 2px solid var(--cyan-terminal); outline-offset: -2px; }
     .cmd-input::placeholder {
@@ -467,7 +477,7 @@
       background: #000205;
       padding: 0 8px;
       font-size: 9px;
-      color: #5f748d;
+      color: var(--text-muted);
       border-bottom: 1px solid #0a1322;
       overflow: hidden;
       white-space: nowrap;
@@ -593,23 +603,23 @@
       height: 100%;
     }
 
-    /* Tile Header: Compact Bloomberg Tab Bar */
+    /* Each function strip keeps the security visible while its actions scroll. */
     .tile-header {
-      background: var(--bg-panel-header);
+      background: var(--function-bar);
       padding: 0 6px;
       border-bottom: 1px solid var(--border-terminal);
       display: flex;
       justify-content: space-between;
       align-items: center;
-      height: 36px;
+      height: 30px;
       gap: 6px;
       flex-shrink: 0;
       overflow: hidden;
     }
     .tile-title {
       font-size: 11px;
-      font-weight: 600;
-      color: var(--text-terminal);
+      font-weight: 700;
+      color: #fff;
       display: flex;
       align-items: center;
       gap: 6px;
@@ -705,14 +715,27 @@
       border-color: var(--amber-terminal) !important;
     }
     .tile-header .btn-tab, .tile-header .btn-max, .tile-header .tab-scroll-btn {
-      min-height: 24px;
+      min-height: 22px;
       font-size: 11px;
-      border-radius: 4px;
+      border-radius: 0;
     }
-    .tile-controls .btn-tab:not(.active) { background: transparent; border-color: transparent; }
-    .tile-controls .btn-tab:not(.active):hover { background: #28384a; color: white; }
+    .tile-controls .btn-tab:not(.active) {
+      background: transparent;
+      color: #fff;
+      border-color: transparent;
+    }
+    .tile-controls .btn-tab.active { background: var(--amber-bright) !important; border-color: var(--amber-bright) !important; }
+    .tile-header .btn-tab:not(.active):hover, .tile-header .btn-max:hover { background: #310303; color: white; }
     .tile-header .tab-scroll-btn { min-width: 22px; font-size: 16px; }
-    .tile-header .tile-badge { color: var(--cyan-terminal); background: none; border: 0; font-size: 11px; }
+    .tile-header .tile-badge {
+      color: var(--cyan-terminal);
+      background: var(--bg-terminal);
+      border: 0;
+      font-size: 11px;
+      padding: 2px 5px;
+    }
+    .tile-header .tile-actions-pin { border-color: #bb5c56; }
+    .tile-header .tile-actions-pin button { background: #400a0a; border-color: #b85a57; color: white; }
     .btn-max {
       background: transparent;
       border: 1px solid #1a2f4a;
@@ -1012,11 +1035,11 @@
       letter-spacing: 0.2px;
     }
     .quant-table th {
-      background: var(--bg-panel-header);
-      color: var(--text-muted);
+      background: #0a1015;
+      color: var(--amber-terminal);
       font-weight: 700;
       padding: 3px 5px;
-      border-bottom: 1px solid var(--border-terminal);
+      border-bottom: 1px solid #ac7000;
       white-space: nowrap;
       text-transform: uppercase;
       font-size: 10.5px;
@@ -1026,7 +1049,7 @@
       z-index: 2;
     }
     .quant-table td {
-      padding: 5px 6px;
+      padding: 3px 5px;
       border-bottom: 1px solid #1c2a37;
       white-space: nowrap;
     }
@@ -1043,17 +1066,17 @@
     .flows-head b { color: var(--amber-terminal); }
     #whalesMetricsGrid {
       display: grid; grid-template-columns: repeat(3,minmax(0,1fr));
-      gap: 1px; background: #22334b; border: 1px solid #22334b;
+      gap: 1px; background: var(--border-terminal); border-block: 1px solid var(--border-terminal);
     }
-    #whalesMetricsGrid > div { min-width: 0; background: #0e1726; padding: 5px 8px; }
+    #whalesMetricsGrid > div { min-width: 0; background: var(--bg-panel); padding: 4px 8px; }
     #whalesMetricsGrid strong { display: block; font-size: 15px; color: #e6f0ff; }
-    #whalesMetricsGrid strong.accent { color: #54cff7; }
+    #whalesMetricsGrid strong.accent { color: var(--cyan-terminal); }
     #whalesMetricsGrid small, .flows-note { display: block; color: #9dadc5; font-size: 10.5px; }
     .flows-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 7px 0 5px; }
     .flows-tabs button.btn-tab { font-size: 11px; padding: 3px 8px; }
     .flows-tabs button[aria-pressed="true"] { color: var(--amber-terminal); border-color: var(--amber-terminal); }
     .flows-row { border-bottom: 1px solid #1a283c; padding: 3px 0; }
-    .flows-row b { color: #d8e7fb; }
+    .flows-row b { color: var(--amber-terminal); }
     .flows-row span:last-child { color: #a7c1da; text-align: right; }
     #panelWhalesView .flows-note { margin: 4px 0; }
     #whalesPairStatus { color: #a4d5ed; margin: 4px 0; }
@@ -1242,12 +1265,23 @@
     .fa-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; font-size: 11px; }
     .fa-tools input { color-scheme: dark; min-height: 28px; }
     .fa-tools button { min-height: 28px; }
-    .fa-cards { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(196px,100%),1fr)); gap:8px; margin-bottom:8px; }
-    .fa-cards > div { background:#162032; padding:8px; border-radius:3px; font-size: 11px; line-height: 1.65; }
+    .fa-cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(196px,100%),1fr));
+      gap: 1px;
+      margin-bottom: 8px;
+      border-block: 1px solid var(--border-terminal);
+      background: var(--border-terminal);
+    }
+    .fa-cards > div { background: var(--bg-panel); padding: 6px; font-size: 11px; line-height: 1.65; }
     .fa-cards strong { display:block; color:var(--cyan-terminal); font-size:12px; }
     .fa-cards span { color:white; font-weight: 600; }
     .fa-cards #faFairValue { color:var(--amber-terminal); }
     #panelFaView .quant-table { width:100%; table-layout:fixed; }
+    #panelFaView .quant-table :is(th,td):not(:first-child),
+    #panelRevView .quant-table :is(th,td):not(:first-child),
+    #panelPortView .quant-table :is(th,td):is(:nth-child(2),:nth-child(3)) { text-align: right; }
+    #panelPortView .quant-table :is(th,td):nth-child(4) { padding-left: 12px; }
     #panelFaView .quant-table th, #panelFaView .quant-table td { white-space:normal; overflow-wrap:anywhere; padding:6px 3px; }
     .panel-unavailable .pu-detail {
       color: #cbd5e1;
@@ -1299,8 +1333,38 @@
       padding: 2px 5px;
       outline: none;
     }
-    .form-input:focus, .form-select:focus {
-      border-color: var(--amber-terminal);
+    /* Only editable fields take the amber fill. Keep locked market prices distinct. */
+    .terminal-grid :is(input.form-input, select.form-select):enabled:not([readonly]) {
+      background: #ffb320;
+      color: var(--command-ink);
+      border-color: #ffb320;
+      font-weight: 600;
+      color-scheme: light;
+    }
+    .terminal-grid input.form-input:enabled:not([readonly])::placeholder { color: #604200; }
+    .terminal-grid :is(.form-input, .form-select):focus-visible {
+      outline: 2px solid var(--cyan-terminal);
+      outline-offset: 1px;
+    }
+    .port-metrics {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0,1fr));
+      margin-bottom: 8px;
+      border-block: 1px solid var(--border-terminal);
+    }
+    .port-metrics > div {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 4px;
+      text-align: right;
+      overflow-wrap: anywhere;
+    }
+    .port-metrics > div > :first-child { text-wrap: balance; }
+    .port-metrics > div + div { border-left: 1px solid var(--border-terminal); }
+    @media (max-width: 560px) {
+      .port-metrics { grid-template-columns: repeat(2, minmax(0,1fr)); }
+      .port-metrics > div:nth-child(odd) { border-left: 0; }
     }
     .btn-action {
       background: var(--amber-terminal);
@@ -1502,7 +1566,7 @@
       background: rgba(255, 176, 0, 0.18) !important;
       color: #ffffff !important;
     }
-    .desk-nav, #compactScreen { display: none; }
+    .desk-nav, #compactScreen, #compactGo { display: none; }
     #terminalMode { color: #72d6fb; letter-spacing: .06em; padding-left: 10px; }
     .paper-payoff { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 6px; line-height: 1.5; margin: 6px 0; }
     .paper-payoff[hidden] { display: none }
@@ -1598,14 +1662,19 @@
       .cmd-bar-container { flex-basis: auto; }
       .bbg-keys-cmd-row, .cmd-bar-container, .cmd-bar-wrapper { min-width: 0 !important; width: 100%; height: 38px; }
       input.cmd-input { width: 100%; min-width: 0; height: 34px; padding: 0 10px; font-size: 16px; }
-      #compactScreen {
-        display:block; min-height:32px; padding:2px 8px; font:600 12px system-ui,sans-serif;
-        color:var(--amber-terminal); background:#201a10; border:1px solid #69481e; cursor:pointer;
+      #compactGo, #compactScreen {
+        display: block;
+        min-height: 36px;
+        padding: 2px 9px;
+        font: 700 12px var(--mono);
+        border: 0;
+        cursor: pointer;
       }
-      .cmd-input::placeholder { color:#94aabb; }
-      .desk-nav { display: flex; gap: 1px; background: #172137; }
-      .desk-nav button { flex: 1; height: 40px; font: 600 13px system-ui, sans-serif; color: #b1c9df; border: 0; background: #09111d; }
-      .desk-nav button[aria-pressed="true"] { background: #282012; color: #ffbf48; box-shadow: inset 0 -2px #ffbf48; }
+      #compactScreen { background: var(--amber-bright); color: var(--command-ink); }
+      .cmd-input::placeholder { color: var(--text-muted); }
+      .desk-nav { display: flex; gap: 1px; background: var(--border-terminal); }
+      .desk-nav button { flex: 1; height: 40px; font: 600 13px system-ui,sans-serif; color: #fff; border: 0; background: #101820; }
+      .desk-nav button[aria-pressed="true"] { background: var(--amber-terminal); color: #000; font-weight: 800; }
       .terminal-grid { display: flex; min-width: 0; width: 100%; }
       .terminal-grid .tile { display: none; min-width: 0; flex: 1; }
       body[data-mobile-tile="tile1"] #tile1, body[data-mobile-tile="tile2"] #tile2,
@@ -1984,7 +2053,8 @@
       <div class="cmd-bar-container">
         <div class="cmd-bar-wrapper">
           <div class="cmd-prompt">QUANTOS &gt;</div>
-          <input type="text" id="cmdInput" class="cmd-input" placeholder="2330 GP / HELP" aria-label="終端指令" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-haspopup="grid" aria-controls="cmdSuggestionsDropdown" aria-expanded="false">
+          <input type="text" id="cmdInput" class="cmd-input" enterkeyhint="go" placeholder="2330 GP / HELP" aria-label="終端指令" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-haspopup="grid" aria-controls="cmdSuggestionsDropdown" aria-expanded="false">
+          <button type="button" id="compactGo" class="bbg-key bbg-key-green" onclick="submitCurrentCmd()">&lt;GO&gt;</button>
           <button id="compactScreen" aria-haspopup="dialog" aria-controls="whalesScreenerModal" onclick="openWhalesScreenerModal()">SCREEN</button>
           <div class="cmd-hints">
             <span class="cmd-chip" style="color:#f97316; font-weight:bold;" onclick="executeCmd('SCREEN')">SCREEN</span>
@@ -2017,8 +2087,8 @@
         <span style="display:inline-flex; align-items:center; gap:4px;">
           <span class="hotkey-tag" id="crumbSecBadge" style="background:#0b192c; color:var(--amber-terminal); font-weight:700; padding:1px 4px; border:1px solid #1a2f4a;">2330.TW</span>
           <span class="hotkey-tag" id="crumbFuncCode" style="background:#081424; color:#38bdf8; font-weight:700; padding:1px 4px; border:1px solid #10263f;">GP</span>
-          <span id="crumbFuncDesc" style="color:#728aa3; font-size:9px;">CANDLESTICK &amp; ANCHORED VWAP</span>
-          <span id="crumbSecMeta" style="color:#4a627a; font-size:9px;"></span>
+          <span id="crumbFuncDesc" style="color:var(--text-muted); font-size:10px;">CANDLESTICK &amp; ANCHORED VWAP</span>
+          <span id="crumbSecMeta" style="color:var(--text-dim); font-size:10px;"></span>
         </span>
       </div>
       <div class="hotkey-banner-right">
@@ -2060,7 +2130,7 @@
           <button class="btn-tab" id="btnTabChart2k" onclick="switchTile1Mode('CHART2K')" style="border-color:var(--amber-terminal); color:var(--amber-terminal); font-weight:700;" title="InstitutionalChartEngine 2K PNG &amp; Interactive HTML5">2K 生圖</button>
         </div>
         <div class="tile-actions-pin">
-          <button class="btn-tab" style="border-color:#38bdf8; color:#38bdf8;" onclick="popoutCurrentTile('tile1')" title="FDC3 Pop-out Satellite Window">[POP]</button>
+          <button class="btn-tab" onclick="popoutCurrentTile('tile1')" title="FDC3 Pop-out Satellite Window">[POP]</button>
           <button class="btn-max" onclick="toggleMaximize('tile1', 'F1')">[MAX]</button>
         </div>
       </div>
@@ -2176,7 +2246,7 @@
           <button class="btn-tab" id="btnTabOdd" onclick="switchTile2Tab('ODD')">&lt;ODD&gt; 盤中零股</button>
         </div>
         <div class="tile-actions-pin">
-          <button class="btn-tab" style="border-color:#38bdf8; color:#38bdf8;" onclick="popoutCurrentTile('tile2')" title="FDC3 Pop-out Satellite Window">[POP]</button>
+          <button class="btn-tab" onclick="popoutCurrentTile('tile2')" title="FDC3 Pop-out Satellite Window">[POP]</button>
           <button class="btn-max" onclick="toggleMaximize('tile2', 'F2')">[MAX]</button>
         </div>
       </div>
@@ -2716,7 +2786,7 @@
           <button class="btn-tab" id="btnTabMops" onclick="switchTile3Tab('MOPS')">&lt;MOPS&gt; 重大訊息</button>
         </div>
         <div class="tile-actions-pin">
-          <button class="btn-tab" style="border-color:#38bdf8; color:#38bdf8;" onclick="popoutCurrentTile('tile3')" title="FDC3 Pop-out Satellite Window">[POP]</button>
+          <button class="btn-tab" onclick="popoutCurrentTile('tile3')" title="FDC3 Pop-out Satellite Window">[POP]</button>
           <button class="btn-max" onclick="toggleMaximize('tile3', 'F3')">[MAX]</button>
         </div>
       </div>
@@ -3077,7 +3147,7 @@
           <button class="btn-tab" id="btnTabEtfArb" onclick="switchTile4Tab('ETFARB')">&lt;ETFARB&gt; ETF基差</button>
         </div>
         <div class="tile-actions-pin">
-          <button class="btn-tab" style="border-color:#38bdf8; color:#38bdf8;" onclick="popoutCurrentTile('tile4')" title="FDC3 Pop-out Satellite Window">[POP]</button>
+          <button class="btn-tab" onclick="popoutCurrentTile('tile4')" title="FDC3 Pop-out Satellite Window">[POP]</button>
           <button class="btn-max" onclick="toggleMaximize('tile4', 'F4')">[MAX]</button>
         </div>
       </div>
@@ -3087,7 +3157,7 @@
           <div style="display:flex; gap:6px; margin-bottom:8px; align-items:center; flex-wrap:wrap;">
             <span class="form-label" style="width:58px;">標的組合:</span>
             <input type="text" id="portSymbolsInput" class="form-input" style="flex:1; min-width:130px;" value="2330, 2454, 2317, 2382, 2603">
-            <select id="portObjectiveSelect" class="form-select" style="width:118px;" title="Optimization Objective">
+            <select id="portObjectiveSelect" class="form-select" title="Optimization Objective">
               <option value="max_sharpe" selected>MAX_SHARPE (BL)</option>
               <option value="hrp">HRP (Lopez de Prado)</option>
               <option value="min_variance">MIN_VARIANCE</option>
@@ -3102,20 +3172,20 @@
             <span class="tile-badge" id="portSolverBadge">BL / HRP</span>
           </div>
 
-          <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin-bottom:8px;">
-            <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
+          <div class="port-metrics">
+            <div>
               <div style="color:var(--text-muted); font-size:10px;">預期年化回報</div>
               <div id="portExpRet" style="font-size:13px; font-weight:700; color:var(--tw-bull-red);">--%</div>
             </div>
-            <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
+            <div>
               <div style="color:var(--text-muted); font-size:10px;">主組合 / HRP 波動</div>
               <div id="portExpVol" style="font-size:13px; font-weight:700; color:var(--cyan-terminal);">--%</div>
             </div>
-            <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
+            <div>
               <div style="color:var(--text-muted); font-size:10px;">夏普比率</div>
               <div id="portSharpe" style="font-size:13px; font-weight:700; color:var(--amber-terminal);">--</div>
             </div>
-            <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
+            <div>
               <div style="color:var(--text-muted); font-size:10px;">HRP 多元化 / 有效部位數 (含現金)</div>
               <div id="portHrpDiv" style="font-size:12px; font-weight:700; color:#4ade80;">--</div>
             </div>
@@ -4150,7 +4220,7 @@
     }
 
     function flashBloombergGoKey() {
-      const btn = document.getElementById("btnBbgGo");
+      const btn = document.getElementById(compactDesk.matches ? "compactGo" : "btnBbgGo");
       if (btn) {
         btn.style.filter = "brightness(2.0)";
         btn.style.boxShadow = "0 0 12px #22c55e";
@@ -4863,8 +4933,6 @@
 
     function submitCurrentCmd() {
       const input = document.getElementById("cmdInput");
-      flashBloombergGoKey();
-      playBloombergBeep();
       executeCmd(input.value);
     }
 

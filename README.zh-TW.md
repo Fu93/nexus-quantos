@@ -14,7 +14,7 @@
 
 ### Nexus Trading Terminal · 台股四分割終端
 
-![台股終端同時顯示台積電走勢、籌碼、財務與模擬委託](docs/showcase/terminal-zh.png)
+![台股終端同時顯示台積電走勢、籌碼、財報與投資組合權重](docs/showcase/terminal-zh.png)
 
 <details>
 <summary>啟動本機服務後，直接前往指定功能</summary>

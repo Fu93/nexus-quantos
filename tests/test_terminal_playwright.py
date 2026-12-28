@@ -99,6 +99,27 @@ def test_language_switch_restores_active_symbol_and_panels(desk, width):
     expect(desk.locator("#orderBand")).to_contain_text("276.50")
 
 
+@pytest.mark.parametrize("width,lang", [(320, "en"), (390, "zh-TW"), (1024, "en"), (1440, "zh-TW")])
+def test_terminal_command_keys_share_the_financials_route(desk, width, lang):
+    desk.set_viewport_size({"width": width, "height": 900})
+    desk.goto(f"/terminal?symbol=2330&lang={lang}")
+    expect(desk.locator("#terminalMode")).to_have_text("DEMO · PAPER")
+    compact = width < 1024
+    key = desk.locator("#compactGo" if compact else "#btnBbgGo")
+    expect(desk.locator("#btnBbgGo" if compact else "#compactGo")).to_be_hidden()
+    assert desk.locator(".cmd-bar-wrapper").evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert desk.locator(".header-top").evaluate("el => el.scrollWidth <= el.clientWidth")
+    if not compact:
+        assert desk.locator(".bloomberg-yellow-keys").evaluate("el => el.scrollWidth <= el.clientWidth")
+    desk.locator("#cmdInput").fill("2330 FA")
+    key.click()
+    expect(desk.locator("#panelFaView")).to_be_visible()
+    expect(desk.locator("#btnTabFa")).to_have_attribute("aria-pressed", "true")
+    expect(desk.locator("#faQuarterBadge")).to_contain_text("2026Q3")
+    expect(desk.locator("#pitSymbolBadge")).to_have_text("2330.TW")
+    assert desk.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 def test_ticket_respects_price_band_capacity_and_missing_quote(desk, expected_http_errors):
     desk.goto("/terminal?lang=en&view=ems&symbol=2603")
     expect(desk.locator("#orderBand")).to_contain_text("276.50")
