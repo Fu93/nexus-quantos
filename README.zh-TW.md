@@ -16,6 +16,10 @@
 | 策略在哪段期間落後大盤？ | [控制中心](docs/showcase/command-zh.png)　比較策略淨值與加權指數，再查看個別交易。 |
 | 送出模擬委託前要檢查什麼？ | [四分割終端](docs/assets/terminal_4tile_preview.png)　同時核對價格、籌碼、財務和部位。 |
 
+### 台股四分割終端
+
+![台股終端同時顯示台積電日線、籌碼、公司財務與部位試算](docs/assets/terminal_4tile_preview.png)
+
 ### 開發中 · 全台股行情
 
 [預覽版 #15](https://github.com/Fu93/nexus-quantos/pull/15) 加入上市、上櫃與興櫃行情，可按成交額排序，查看個股財報與分點日曆。下圖是 2026 年 12 月 24 日的歷史收盤快照。下方安裝步驟使用目前的主分支。

@@ -16,6 +16,10 @@
 | When did the strategy fall behind the index? | [Command Center](docs/showcase/command-en.png) compares the strategy with TAIEX and lists individual trades. |
 | What should I check before a paper order? | [Four-panel terminal](docs/assets/terminal_4tile_preview.png) keeps price, flows, financials and position sizing together. |
 
+### Four-panel terminal
+
+![TSMC daily chart, market flows, company financials and position sizing in the four-panel terminal](docs/assets/terminal_4tile_preview.png)
+
 ### In development · Taiwan market
 
 [Preview #15](https://github.com/Fu93/nexus-quantos/pull/15) adds a market board for TWSE, TPEx and emerging stocks. Rank securities by turnover, inspect filings and browse branch activity by date. This preview shows the December 24, 2026 close. The instructions below install the current main branch.
