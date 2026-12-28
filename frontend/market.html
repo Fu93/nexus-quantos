@@ -1007,7 +1007,7 @@
         <div id="summary" data-en="Select a symbol">請從清單選取標的</div>
         <div id="panels" hidden>
           <button id="prices" aria-pressed="true" data-en="Prices">行情與日線</button>
-          <button id="goBranches" data-en="Branches">分點日曆</button>
+          <button id="goBranches" aria-pressed="false" data-en="Branches">分點日曆</button>
           <button id="finance" aria-pressed="false" data-en="Financials">財報與營收</button>
         </div>
         <details id="prints" hidden>
@@ -1953,18 +1953,24 @@
         if (pick) details(pick);
         drawTrades();
       }
-      function panel(finance) {
+      function panel(finance, branches = false) {
+        $("goBranches").setAttribute("aria-pressed", String(branches));
         $("finance").setAttribute("aria-pressed", String(finance));
-        $("prices").setAttribute("aria-pressed", String(!finance));
+        $("prices").setAttribute("aria-pressed", String(!finance && !branches));
         $("ratios").hidden = $("chart").hidden = $("depth").hidden = finance;
         $("statements").hidden = !finance;
       }
       if (location.hash === "#financials") panel(true);
-      $("finance").onclick = () => { panel(true); $("detail").scrollTop = 0; };
-      $("prices").onclick = () => { panel(false); $("detail").scrollTop = 0; };
+      function openPanel(finance) {
+        panel(finance);
+        $("detail").scrollTop = 0;
+        if (innerWidth < 1011) $("detail").scrollIntoView({block:"start"});
+      }
+      $("finance").onclick = () => openPanel(true);
+      $("prices").onclick = () => openPanel(false);
       function details(r) {
         $("finance").disabled = r.kind !== "STOCK";
-        if ($("finance").disabled) panel(false);
+        if ($("finance").disabled && $("finance").getAttribute("aria-pressed") === "true") panel(false);
         const fields = [
           [t("最高", "High"), fmt(r.high)],
           [t("最低", "Low"), fmt(r.low)],
@@ -2055,6 +2061,7 @@
               "</tbody></table>"
             : "";
         if (historyCode !== r.code) {
+          if ($("goBranches").getAttribute("aria-pressed") === "true") panel(false);
           historyCode = r.code;
           const id = ++version;
           $("detail").scrollTop=0;
@@ -2541,9 +2548,9 @@
         $("search").focus();
       };
       $("goBranches").onclick=()=>{
-        panel(false);
+        panel(false, true);
         $("branchDate")?.focus({preventScroll:true});
-        $("branchTrace")?.scrollIntoView({block:"center"});
+        $("branchTrace")?.scrollIntoView({block:"start"});
       };
       $("backBoard").onclick=()=>{
         const btn=[...$("rows").querySelectorAll("[data-code]")].find(b=>b.dataset.code===selected);
