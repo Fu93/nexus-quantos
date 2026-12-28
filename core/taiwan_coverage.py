@@ -9,6 +9,7 @@ import threading
 import time
 import zipfile
 
+from core import taiwan_branches as branches
 from core import taiwan_statements as filings
 from core.exchange_quotes import quote_day
 from core.market_time import market_now
@@ -16,7 +17,7 @@ from core.taiwan_board import BAD_REPORT, dates, frozen, offline, root
 from core.taiwan_history import sync_days
 
 LOG = logging.getLogger(__name__)
-JOBS = {"recent": 21, "history": 250, "statements": 8, "branches": 5}
+JOBS = {"recent": 21, "history": 250, "statements": 8, "branches": 5, "branch-day": 1, "branch-week": 5, "branch-esb": 5}
 
 
 def coverage():
@@ -81,6 +82,7 @@ def coverage():
         "history": summary,
         "quarters": quarters,
         "months": months,
+        "branchHistory": branches.coverage(target),
     }
 
 
@@ -112,7 +114,7 @@ class Downloads:
             total = (
                 1 + len(filings.MONTHLY) + count * len(filings.BOARDS) * len(filings.FORMS)
                 if kind == "statements"
-                else count if kind == "branches" else count * 2 + 1
+                else count if kind == "branches" else 0 if kind.startswith("branch-") else count * 2 + 1
             )
             self.state = {"kind": kind, "status": "running", "done": 0, "total": total, "failed": 0}
             if symbol:
@@ -144,7 +146,20 @@ class Downloads:
 
         status = "partial"
         try:
-            if kind == "branches":
+            if kind.startswith("branch-"):
+                def update(info):
+                    if self.cancel.is_set() or root() != directory:
+                        raise Stopped
+                    with self.lock:
+                        self.state.update(info)
+
+                info = branches.sync_market(
+                    quote_day(), JOBS[kind], progress=update, stop=self.cancel, emerging_only=kind == "branch-esb"
+                )
+                update(info)
+                if info["failed"]:
+                    raise ValueError("PARTIAL_BRANCH_HISTORY")
+            elif kind == "branches":
                 from core.broker_branch_pipeline import BrokerBranchPipeline
 
                 pipeline = BrokerBranchPipeline()
@@ -158,6 +173,10 @@ class Downloads:
                     progress(day, len(pending))
                     try:
                         pipeline.sync_ranking(symbol, day)
+                    except branches.RankingRateLimit:
+                        with self.lock:
+                            self.state.update(rateLimited=True)
+                        raise
                     except BAD_REPORT + (sqlite3.Error,):
                         pending.append(day)
                     with self.lock:
@@ -174,9 +193,9 @@ class Downloads:
                     raise ValueError("CALENDAR_UNAVAILABLE")
                 sync_days(days, progress=progress)
             status = "stopped" if self.cancel.is_set() else "complete"
-        except Stopped:
+        except (Stopped, InterruptedError):
             status = "stopped"
-        except BAD_REPORT as exc:
+        except BAD_REPORT + (sqlite3.Error,) as exc:
             LOG.warning("Market download incomplete (%s)", type(exc).__name__)
         finally:
             with self.lock:

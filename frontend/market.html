@@ -821,9 +821,9 @@
         <small id="flat"></small>
       </article>
       <article>
-        <span id="feedTitle" data-en="Trades within 30s">近 30 秒成交</span
+        <span id="feedTitle" data-en="Quotes within 30s">近 30 秒行情</span
         ><strong id="fresh" data-en="Waiting">等待回報</strong
-        ><small id="policy" data-en="By trade time">依成交時間更新</small>
+        ><small id="policy" data-en="By source time">依來源時間更新</small>
       </article>
     </div>
     <div id="groups" class="groups" hidden></div>
@@ -835,7 +835,7 @@
           ><button data-tab="OTC" data-en="TPEx">上櫃</button
           ><button data-tab="ESB" data-en="ESB">興櫃</button
           ><button data-tab="watch" data-en="★ Watchlist">★ 自選</button
-          ><button data-tab="fresh" data-en="Recent trades">近期成交</button>
+          ><button data-tab="fresh" data-en="Recent quotes">近期行情</button>
         </nav>
         <div class="tools">
           <input
@@ -933,11 +933,14 @@
           ><button data-job="history" data-en="Load 250 days">補 250 日行情</button
           ><button data-job="statements" data-en="Update filings & sales">更新八季財報與月營收</button
           ><button data-job="branches" id="branchJob" data-en="Load five days of branch rankings">補所選股五日分點</button
+          ><button data-job="branch-day" data-en="All markets · Latest day">全市場分點 · 最近一日</button
+          ><button data-job="branch-week" data-en="All markets · Five days">全市場分點 · 最近五日</button
+          ><button data-job="branch-esb" data-en="ESB · Five days">興櫃分點 · 最近五日</button
           ><button id="stopJob" data-job="stop" hidden data-en="Stop">停止</button>
         </div>
         <small
-          data-en="Initial sync can take over an hour. Keep the local server running after closing this panel."
-          >首次下載可能超過一小時。可關閉此視窗，請保持本機服務運作。</small
+          data-en="A full branch sweep can take several hours. Close this panel and keep the server running. Resume skips verified dates."
+          >全市場分點可能耗時數小時。可關閉視窗，請保持本機服務運作。停止後再執行，會沿用已核對的日期與代號。</small
         >
       </div>
       <div role="status" id="jobLabel"></div>
@@ -953,9 +956,9 @@
           DES010。收錄新台幣計價證券及興櫃一般板，排除權證與外幣 ETF。成交額排名採上市、上櫃收盤日報。
         </p>
         <p
-          data-en="Trades stay in the recent list for 30 seconds. After five minutes the board returns to dated closes or ESB reports."
+          data-en="The board checks each quote against its own timestamp. Recent quotes are at most 30 seconds old. After five minutes the board returns to dated closes or ESB reports."
         >
-          盤中成交保留 30 秒，較早成交顯示至 5 分鐘，其後顯示附日期的收盤或統計。盤中清單依成交時間篩選。
+          依各來源時間核對，30 秒內標為近期行情，最長保留 5 分鐘。鉅亨網提供成交價快照，MIS 提供撮合時間與五檔。逾時回到有日期的收盤或興櫃統計。
         </p>
         <p
           data-en="MOPS reports income and cash flow year to date. Monthly sales have a separate reporting month."
@@ -1101,7 +1104,7 @@
         ESB_UNAVAILABLE: t("興櫃更新延遲，顯示最近統計", "ESB update delayed. Showing the latest report."),
         CALENDAR_UNAVAILABLE: t("缺少交易日曆，已停止更新", "Trading calendar unavailable. Updates paused."),
         MIS_PROXY_ERROR: t("工作站代理無法連到 MIS，請檢查網路或代理設定", "Proxy connection to MIS failed. Check network and proxy settings."),
-        MIS_UNAVAILABLE: t("盤中行情延遲，請核對各檔成交時間", "Check trade times while the feed recovers."),
+        MIS_UNAVAILABLE: t("MIS 輪詢延遲", "MIS polling delayed."),
       };
       async function get(path, method = "GET") {
         const headers = {};
@@ -1137,6 +1140,9 @@
       const jobLabels = {
         recent: t("最近 21 日", "Recent 21 days"),
         history: t("250 日行情", "250 trading days"),
+        "branch-esb": t("興櫃五日分點", "ESB branch reports · 5 days"),
+        "branch-day": t("全市場一日分點", "Market rankings · 1 day"),
+        "branch-week": t("全市場五日分點", "Market rankings · 5 days"),
         branches: t("五日分點", "Branch rankings"),
         statements: t("八季財報與月營收", "Eight quarters & sales"),
       };
@@ -1188,6 +1194,22 @@
                 "</summary><small>" +
                 esc(group.missing.join(" · ")) +
                 "</small></details>";
+          }
+          if (data.branchHistory?.length) {
+            html += '<h3 id="branchCoverage">' + t("分點資料涵蓋率", "Branch coverage") + '</h3>' +
+              '<small>' + t("已核對檔數／當日有成交價檔數 · 依交易日名單", "Verified / priced symbols on each session") + '</small>' +
+              '<div class="quarterGrid"><b>' + t("日期", "Date") + '</b><b>TWSE</b><b>TPEx</b><b>ESB</b>';
+            for (const {day, venues} of data.branchHistory) {
+              html += '<span title="' + esc(day) + '">' + esc(day.slice(5)) + '</span>';
+              for (const name of ["TSE","OTC","ESB"]) {
+                const v = venues[name];
+                html += '<span>' + (v ? v.covered + "/" + v.priced : t("待核對","Pending")) + '</span>';
+              }
+            }
+            html += '</div><small>' + t(
+              "上市櫃按公開排行列示，每側最多 15 家。興櫃採櫃買中心買賣日報表，逐檔核對點選成交股數。",
+              "TWSE and TPEx lists show up to 15 branches per side. ESB share totals match on-system volumes in TPEx daily reports."
+            ) + '</small>';
           }
           html +=
             "<h3>" +
@@ -1251,7 +1273,12 @@
           $("jobLabel").textContent = [
             jobLabels[state.kind], state.symbol,
             labels[state.status],
-            running ? state.done + " / " + state.total : "",
+            state.dayNumber ? t("交易日 ", "Session ") + state.dayNumber + " / " + state.days : "",
+            running && state.total ? state.done + " / " + state.total : "",
+            state.saved != null ? t("新增 ", "Saved ") + state.saved + t(" · 沿用 ", " · Reused ") + state.reused : "",
+            state.noPrice ? t("無成交價 ", "No price ") + state.noPrice : "",
+            state.rateLimited ? t("來源限流，請稍後續抓", "Source rate limit. Resume later.") : "",
+            state.paused ? t("連續未取得排行，已暫停", "Paused after repeated unavailable reports") : "",
             state.current === "INDEX" ? t("建立索引", "Indexing") : state.current,
             state.failed ? t("待補 ", "Pending ") + state.failed : "",
             state.pending?.join(" / "),
@@ -1260,7 +1287,8 @@
             .join(" · ");
           $("jobMeter").hidden = !running;
           $("jobMeter").max = state.total || 1;
-          $("jobMeter").value = state.done || 0;
+          if (!state.total) $("jobMeter").removeAttribute("value");
+          else $("jobMeter").value = state.done || 0;
           $("stopJob").hidden = !running;
           buttons.forEach(
             (el) => (el.disabled = el.dataset.job === "stop" ? state.status !== "running" : running),
@@ -1513,7 +1541,7 @@
               (r.live ? "live" : r.earlier ? "warn" : "muted") +
               '">' +
               (r.live || r.earlier
-                ? '<span data-age="' + r.code + '">' + r.age + t(" 秒前", "s ago") + "</span>"
+                ? '<span title="' + esc(r.source) + '" data-age="' + r.code + '">' + r.age + t(" 秒前", "s ago") + "</span>"
                 : r.stamp) +
               "</td></tr>",
           )
@@ -1523,7 +1551,7 @@
           tab === "watch"
             ? t("點選星號加入自選，清單儲存在此瀏覽器。", "Select a star to add a symbol to this browser.")
             : tab === "fresh"
-              ? t("近 30 秒尚未收到成交。", "No trades received in the last 30 seconds.")
+              ? t("近 30 秒尚未收到行情。", "No quotes received in the last 30 seconds.")
               : market.items.length
                 ? t("沒有符合的證券。", "No matching securities.")
                 : t("暫無可顯示的行情，請查看上方來源狀態。", "Waiting for prices. Check Data Center.");
@@ -1534,8 +1562,13 @@
         $("prev").disabled = !page;
         $("next").disabled = start + pageSize >= shown.length;
         $("show").disabled = !pick;
+        const sourceCounts = {};
+        for (const r of all) if (r.live) sourceCounts[r.source] = (sourceCounts[r.source] || 0) + 1;
+        const sources = Object.entries(sourceCounts)
+          .map(([source, count]) => source + " " + fmt(count,0)).join(" · ");
+        const mode = tape.source + (tape.cnYES?.enabled ? " + cnYES" : "");
         $("feedTitle").textContent = tape.active
-          ? t("近 30 秒成交", "Trades within 30s")
+          ? t("近 30 秒行情", "Quotes within 30s")
           : t("盤中行情", "Intraday quotes");
         $("fresh").textContent = tape.active
           ? fmt(n, 0) + t(" 檔", " symbols")
@@ -1545,7 +1578,7 @@
               ? t("連線中斷", "Disconnected")
               : t("輪詢暫停", "Paused");
         $("policy").textContent = tape.active
-          ? t("本輪查詢 ", "Queried ") + fmt(tape.checked, 0) + t(" 檔 · ", " symbols · ") + tape.source
+          ? sources || mode
           : market.offline
             ? t("瀏覽本機日報與財報", "Saved prices & financials")
             : t("依台北交易日曆更新", "Taipei trading calendar");
@@ -1556,6 +1589,10 @@
           .sort()
           .at(-1);
         $("health").textContent = [
+          tape.cnYES?.enabled && tape.cnYES.lastSuccess
+            ? t("鉅亨網回覆 ", "cnYES response ") + tape.cnYES.lastSuccess.slice(11,19) +
+              (tape.cnYES.failures ? "" : " · " + tape.cnYES.latencyMs + " ms")
+            : "",
           tape.sampling
             ? tape.priorityPending
               ? t("背景更新中 · 優先查詢自選", "Updating watchlist first")
@@ -1564,10 +1601,10 @@
               ? t("重試間隔剩約 ", "Retry in ") + (tape.sweepRetryIn || tape.retryIn) + t(" 秒", "s")
               : t("等待下次取樣", "Awaiting next poll"),
           tape.lastSuccess
-            ? t("最近成功回覆 ", "Last response ") + tape.lastSuccess.slice(11, 19)
-            : t("尚未取得有效回覆", "Waiting for the first response"),
+            ? tape.source + t(" 回覆 ", " response ") + tape.lastSuccess.slice(11, 19)
+            : tape.source + t(" 等待回覆", " awaiting response"),
           newest
-            ? t("最近成交 ", "Last trade ") +
+            ? t("最新行情 ", "Latest quote ") +
               newest +
               t("（約 ", " (about ") +
               Math.max(
@@ -1579,8 +1616,8 @@
                 ),
               ) +
               t(" 秒前）", "s ago)")
-            : t("近 5 分鐘無成交紀錄", "No trades in the last five minutes"),
-          t("較早成交 ", "Earlier trades ") + all.filter((x) => x.earlier).length + t(" 檔", " symbols"),
+            : t("近 5 分鐘無行情", "No quotes in the last five minutes"),
+          t("較早行情 ", "Earlier quotes ") + all.filter((x) => x.earlier).length + t(" 檔", " symbols"),
           tape.latencyMs != null
             ? t("市場輪詢 ", "Market sweep ") + fmt(tape.latencyMs / 1000, 1) + t(" 秒", "s")
             : "",
@@ -1596,10 +1633,10 @@
           ? t("重新連線中", "Reconnecting")
           : market.offline
             ? t("離線快取", "Offline")
-            : tape.active && tape.failures
-              ? tape.source + t(" 延遲", " delayed")
+            : tape.active && !n && tape.failures
+              ? mode + t(" 延遲", " delayed")
               : tape.active
-                ? tape.source + t(" 盤中輪詢", " polling")
+                ? mode + t(" 盤中輪詢", " polling")
                 : t("收盤與興櫃統計", "Closing prices & ESB");
         $("stamp").textContent =
           (tape.at || market.at || "").slice(0, 19).replace("T", " ") + t(" 台北", " Taipei");
@@ -1609,6 +1646,7 @@
             (s) => s !== "ESB_PENDING" && !(s === "NO_CLOSE" && market.errors.includes("CLOSE_PENDING")),
           ),
           tape.fallback ? t("部分行情改由 MIS 分批取樣", "MIS covering some symbols") : "",
+          tape.cnYES?.failures ? t("鉅亨網等待近期報價", "cnYES awaiting a recent quote") : "",
           ...tape.errors,
           tape.failures
             ? tape.sampling
@@ -1632,9 +1670,19 @@
                 "Fugle snapshots use trades with reported volume. Indicative prices are excluded.",
               )
             : t(
-                "MIS 每批最多輪詢 48 檔，交替查詢最多 8 檔優先標的，間隔至少 5 秒。逾 30 秒標示「較早」，逾 5 分鐘回到具日期的收盤資料。",
+                "MIS 每批輪詢最多 48 檔，優先查詢最多 8 檔。逾 30 秒標示「較早」，逾 5 分鐘回到具日期的收盤資料。",
                 "MIS alternates sweeps of up to 48 symbols and priority checks of up to eight, at least five seconds apart.",
               );
+        if (market.offline)
+          $("explain").textContent = t(
+            "離線瀏覽已儲存的收盤、財報與分點資料。日期依各來源的交易日或申報期列示。",
+            "Viewing saved closes, filings and branch reports. Each panel shows its trading date or reporting period."
+          );
+        if (tape.cnYES?.enabled)
+          $("explain").textContent += t(
+            " 鉅亨網另行輪詢，每批最多 120 檔。每檔保留時間較新且成交量未倒退的報價。點選個股查看來源。",
+            " cnYES checks up to 120 symbols independently. Each row keeps the newer quote with non-decreasing volume. Select a symbol for its source."
+          );
         if (pick) details(pick);
       }
       function panel(finance) {
@@ -1680,8 +1728,8 @@
           change(r) +
           "</div><small>" +
           (r.live || r.earlier
-            ? r.source +
-              (r.earlier ? t(" · 較早成交", " · Earlier trade") : "") +
+            ? (r.source === "cnYES" ? t("鉅亨網 · 報價時間","cnYES · Quote time") : r.source) +
+              (r.earlier ? t(" · 較早行情", " · Earlier quote") : "") +
               " · " +
               r.day +
               " " +
@@ -1752,18 +1800,37 @@
           esb = r.board === "ESB";
         if (!retry) target.textContent = t("讀取交易日報…", "Loading daily reports…");
         try {
-          const { bars, verified, previous = [], rankings = [], rebuilding } = await get(
+          const { bars, verified, previous = [], rankings = [], shareReports = [], previousShareReports = [], rebuilding } = await get(
             "/history?symbol=" + encodeURIComponent(r.code) + "&limit=250",
           );
           if (version !== id || historyCode !== r.code) return;
           const detail = (key, value) => '<div class="metricRow"><span>' + esc(key) + '</span><b>' + esc(value) + '</b></div>';
-          const ranked = rankings.length
-            ? '<details id="ranked"><summary>' + t("分點買賣超前 15 名", "Top 15 branch flows") + " · " + esc(rankings[0].date) + '</summary>' +
-              rankings.map(day => '<details><summary>' + esc(day.date) + t(" · 張", " · lots") + '</summary>' +
-                [day.buyers,day.sellers].map((group, i) => '<small>' + (i ? t("賣超","Net sellers") : t("買超","Net buyers")) + '</small>' +
-                   group.map(([name, net], j) => detail((j+1) + " · " + name,fmt(net,0))).join("")).join("") + '</details>').join("") + '</details>'
-            : "";
-          const branchButton = !esb && !market.offline && localHost ? '<button id="branchOpen">' + t("補五日分點", "Load branch rankings") + '</button>' : "";
+          function branchDays(days, shares, previousVenue = false) {
+            if (!days.length) return "";
+            const label = previousVenue ? t("轉板前興櫃分點 · 股","Previous ESB branches · shares") : shares ? t("分點明細 · 股", "Branch data · shares") : t("分點排行 · 張", "Rankings · lots");
+            return '<details id="' + (previousVenue ? "priorRanks" : shares ? "shareRanks" : "ranked") + '"><summary>' + label + ' · ' +
+              days.length + t(" 日", " days") + ' · ' + esc(days[0].date) + '</summary>' +
+              '<small>' + (shares
+                ? t("逐分點股數核對日報，列淨額前 15 家。", "Share totals match the daily report. Top 15 by net shares.")
+                : t("每側最多 15 家，依公布家數列示。", "Up to 15 published branches per side.")) + '</small>' +
+              days.map(day => {
+                if (day.offset?.length) return '<details><summary>' + esc(day.date) + t(" · 買賣相抵", " · Net zero") +
+                  '</summary><small>' + t("各分點買進與賣出張數相同", "Equal lots bought and sold per branch") + '</small>' +
+                  day.offset.map(([name, lots]) => detail(name,fmt(lots,0))).join("") + '</details>';
+                const note = day.publicationOrder ? '<small>' +
+                  t("兩站逐列相符，依原表順序列示。淨張數與名次最多相差一張。",
+                    "Both sources match row by row. Published order differs from sorting net lots by up to one lot.") + '</small>' : "";
+                const subtitle = shares
+                  ? t("分點數 ", "Branches ") + day.count
+                  : t("買 ", "Buy ") + day.buyers.length + t(" · 賣 ", " · Sell ") + day.sellers.length;
+                return '<details><summary>' + esc(day.date) + ' · ' + subtitle + '</summary>' + note +
+                  [day.buyers,day.sellers].map((group, i) => '<small>' +
+                    (i ? t("賣超","Net sellers") : t("買超","Net buyers")) + '</small>' +
+                    (group.length ? group.map(([name, net], j) => detail((j+1) + " · " + name,fmt(net,0))).join("") : t("無淨額","Net zero"))).join("") + '</details>';
+              }).join("") + '</details>';
+          }
+          const ranked = branchDays(rankings,false) + branchDays(shareReports,true) + branchDays(previousShareReports,true,true);
+          const branchButton = !market.offline && localHost ? '<button id="branchOpen">' + (esb ? t("補興櫃五日分點", "Load ESB branch reports") : t("補五日分點", "Load branch rankings")) + '</button>' : "";
           const prior = new Map(previous.map(b => [b.date,b]));
           const gapText = b => {
             const old = prior.get(b.date);
@@ -2064,7 +2131,7 @@
                 .map(([key, title]) => {
                   const doc = f[key];
                   if (!doc)
-                    return '<p class="warn">' + title + t(" · 當期尚無已核對資料</p>", " · · Pending</p>");
+                    return '<p class="warn">' + title + t(" · 當期尚無已核對資料</p>", " · Pending</p>");
                   const link =
                     doc.url?.startsWith("https://mopsov.twse.com.tw/") ||
                     doc.url?.startsWith("https://doc.twse.com.tw/")

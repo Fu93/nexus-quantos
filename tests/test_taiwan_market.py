@@ -950,3 +950,154 @@ def test_interrupted_cache_rebuilds_once_without_blocking_tabs(monkeypatch):
     page = h.history("2330", "TSE", DAY, 6, background=True)
     assert page["verified"] == 6 and not page["rebuilding"]
     assert calls == [1]
+
+
+def cn_record(code="2330", age=3, **values):
+    symbol = f"TWS:{code}:STOCK"
+    return {
+        "200010": code, "0": symbol, "800013": symbol,
+        "200007": int(NOW.timestamp()) - age,
+        "6": 2120, "12": 2140, "13": 2095, "19": 2100, "21": 2110,
+        "11": 10, "200013": 75, "200067": 158_000_000, **values,
+    }
+
+
+def test_cn_quote_validates_market_units_timestamp_and_ambiguity():
+    requested = {"2330": {"board": "TSE"}, "6488": {"board": "OTC"}, "1260": {"board": "ESB"}}
+
+    def parse(*rows):
+        return feed.parse_cnyes({"statusCode": 200, "data": list(rows)}, requested, NOW)
+
+    observed = parse(cn_record(), cn_record("6488", age=31), cn_record("1260"))
+    assert set(observed) == {"2330", "6488"}
+    assert observed["2330"]["volume"] == 75 and observed["2330"]["time"] == "11:10:02"
+    assert "bid" not in observed["2330"] and observed["2330"]["timeBasis"] == "quote"
+    for bad in (cn_record(age=-1), cn_record(age=301), cn_record("9999"), cn_record("1260"),
+                cn_record(**{"800013": "TWS:2317:STOCK"}), cn_record(**{"0": "TWS:1234:STOCK"}),
+                cn_record(**{"200013": 75000}), cn_record(**{"200067": float("nan")}),
+                cn_record(**{"11": 5}), cn_record(**{"19": False}), cn_record(**{"12": 2000})):
+        with pytest.raises(ValueError):
+            parse(bad)
+    assert set(parse(cn_record(), cn_record(), cn_record("6488"))) == {"6488"}
+
+
+def test_independent_public_feed_recovers_and_rejects_old_books(monkeypatch):
+    from types import SimpleNamespace
+
+    tape = feed.Tape(multisource=True)
+    rows = {str(c): {"board": "TSE"} for c in range(2300, 2550)}
+    calls = []
+
+    def request(url, **kwargs):
+        calls.append(url)
+        if url.startswith(feed.CNYES):
+            assert "key" not in kwargs
+            assert url.count("TWS:") == 120 and url.startswith(feed.CNYES + "TWS:2330:STOCK")
+            return {"statusCode": 200, "data": [cn_record()]}
+        raise TimeoutError()
+
+    monkeypatch.setattr(feed, "download", request)
+    monkeypatch.setattr(feed, "Thread", lambda target, args, daemon: SimpleNamespace(start=lambda: target(*args)))
+    monkeypatch.setenv("QUANTOS_CNYES", "1")
+    first = tape.read(rows, ["2330"], DAY, background=True)
+    assert first["failures"] == 1 and first["liveBySource"] == {"cnYES": 1}
+    quote = first["quotes"]["2330"]
+    assert quote["source"] == "cnYES"
+    tape._merge({"2330": {**quote, "source": "MIS", "time": "11:10:01", "bid": [[2115, 1]]}})
+    tape._merge({"2330": {**quote, "time": "11:10:04"}})
+    assert tape.quotes["2330"] == quote
+    assert tape.read(rows, ["2330"], DAY, background=True)["quotes"] and len(calls) == 2
+    tape.public.next = 0
+    tape.read(rows, ["2330"], DAY, background=True)
+    assert len(calls) == 3 and calls[0] != calls[2]
+    monkeypatch.setenv("QUANTOS_OFFLINE", "1")
+    assert not tape.read(rows, ["2330"], DAY, background=True)["quotes"] and len(calls) == 3
+
+
+def test_public_feed_failure_cannot_break_mis_or_cross_offline_boundary(monkeypatch):
+    from threading import Event
+
+    tape = feed.Tape(multisource=True)
+    rows = {"2330": {"board": "TSE"}}
+    started, release, done = Event(), Event(), Event()
+    monkeypatch.setenv("QUANTOS_CNYES", "1")
+
+    def request(url, **kwargs):
+        if url.startswith(feed.CNYES):
+            started.set()
+            assert release.wait(5)
+            return {"statusCode": 200, "data": [cn_record()]}
+        return {"rtcode": "0000", "msgArray": [item()]}
+
+    monkeypatch.setattr(feed, "download", request)
+    original = feed.PublicQuotes._run
+
+    def run(*args):
+        try:
+            original(*args)
+        finally:
+            done.set()
+
+    monkeypatch.setattr(feed.PublicQuotes, "_run", run)
+    try:
+        tape.read(rows, ["2330"], DAY, background=True)
+        assert started.wait(2)
+        monkeypatch.setenv("QUANTOS_OFFLINE", "1")
+        assert not tape.read(rows, [], DAY, background=True)["active"]
+    finally:
+        release.set()
+    assert done.wait(2)
+    assert not tape.quotes and not tape.public.success
+
+
+def test_branch_share_reports_local_only_and_previous_issuer_dates(monkeypatch):
+    from core import taiwan_branches, taiwan_history
+
+    day = "2026-12-24"
+    rows = {"4565": {"name": "Issuer", "board": "OTC"}}
+    monkeypatch.setattr(market, "_taiwan_universe", lambda: ({"date": day}, None, [], rows))
+    monkeypatch.setattr(taiwan_history, "history", lambda *a, **kw: {
+        "previous": [{"board": "ESB", "date": "2026-12-16"}]
+    })
+    calls = []
+
+    def shares(code, venue, through):
+        calls.append(venue)
+        return [{"date": "2026-12-16"}, {"date": "2026-12-17"}] if venue == "ESB" else []
+
+    monkeypatch.setattr(taiwan_branches, "share_history", shares)
+    for request in [None, local_request(client="192.0.2.10"), local_request(host="example.org")]:
+        data = market.taiwan_history("4565", request=request)
+        assert not {"shareReports", "previousShareReports"} & data.keys()
+    assert not calls
+    local = market.taiwan_history("4565", request=local_request())
+    assert calls == ["OTC", "ESB"]
+    assert local["previousShareReports"] == [{"date": "2026-12-16"}]
+
+
+def test_snapshot_retries_shrink_and_prioritize_across_tabs(monkeypatch):
+    from types import SimpleNamespace
+
+    tape = feed.Tape(multisource=True)
+    rows = {str(code): {"board": "TSE"} for code in range(2300, 2600)}
+    batches = []
+
+    def request(url, **kwargs):
+        batch = url.removeprefix(feed.CNYES).split(",")
+        batches.append(batch)
+        if len(batches) <= 2:
+            raise TimeoutError()
+        return {"statusCode": 200, "data": [cn_record()]}
+
+    monkeypatch.setattr(feed, "download", request)
+    monkeypatch.setattr(feed, "Thread", lambda target, args, daemon: SimpleNamespace(start=lambda: target(*args)))
+    now = feed.time.monotonic()
+    tape.public.start(tape, rows, ["2330"], now)
+    tape.public.start(tape, rows, ["2599"], now + 1)
+    assert len(batches) == 1
+    for step in (6, 12, 18):
+        tape.public.start(tape, rows, ["2330"], now + step)
+    assert [len(b) for b in batches] == [120, 60, 30, 120]
+    assert all("TWS:2599:STOCK" in b for b in batches[1:])
+    assert all(b[0] == "TWS:2330:STOCK" for b in batches)
+    assert tape.public.failures == 0 and "2330" in tape.quotes

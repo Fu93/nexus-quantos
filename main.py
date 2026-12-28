@@ -607,6 +607,45 @@ def cmd_sync(args):
                                                   or getattr(args, "limit", None) is not None):
         print("估值與市場寬度需核對上市、上櫃整份報表，請移除 --codes 與 --limit。", file=sys.stderr)
         raise SystemExit(2)
+    branch_file = getattr(args, "branch_file", None)
+    if branch_file is not None and args.type != "branch-shares":
+        print("--branch-file 需搭配 --type branch-shares。", file=sys.stderr)
+        raise SystemExit(2)
+    if args.type in ("branches", "branch-shares"):
+        import sqlite3
+
+        from core.exchange_quotes import quote_day
+        from core.taiwan_board import BAD_REPORT
+        from core.taiwan_branches import import_shares, sync_market
+
+        day = args.date or quote_day()
+        if args.type == "branch-shares" and (args.codes or args.limit is not None):
+            print("逐股明細檔一次只匯入一日，請省略 --codes 與 --limit。", file=sys.stderr)
+            raise SystemExit(2)
+
+        def display(state):
+            if not state["done"] or state["done"] % 25 == 0:
+                print(state["current"], state["done"], "/", state["total"], flush=True)
+
+        try:
+            if args.type == "branch-shares":
+                result = import_shares(day, branch_file)
+                print("匯入檔數", result["saved"], "分點筆數", result["rows"],
+                      "未通過核對", result["rejected"], "報表未列", result["absent"])
+                if result["rejected"] or result["absent"]:
+                    raise SystemExit(1)
+            else:
+                codes = args.codes.split(",") if args.codes is not None else None
+                result = sync_market(day, args.limit if args.limit is not None else 1,
+                                     symbols=codes, progress=display)
+                print("新增", result["saved"], "沿用", result["reused"], "無成交價", result["noPrice"],
+                      "待補", result["failed"])
+                if result["failed"]:
+                    raise SystemExit(1)
+        except BAD_REPORT + (sqlite3.Error,) as exc:
+            print("分點作業未完成，請核對日期、市場日報或資料權限。", type(exc).__name__, file=sys.stderr)
+            raise SystemExit(1) from exc
+        return
     if args.type == "statements":
         from core.taiwan_board import BAD_REPORT
         from core.taiwan_statements import sync
@@ -2044,9 +2083,10 @@ def main():
     create.add_argument("--cash", type=float, required=True, help="新台幣模擬本金")
     # sync
     p_sync = subparsers.add_parser("sync", help="匯入台灣公開市場資料，或單獨取用 TX、TXO、可轉債、TSM 和匯率日線")
-    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "market", "statements", "history", "screen", "quality", "sectors", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend", "valuation"], default="all", help="補檔資料類型")
+    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "market", "statements", "branches", "branch-shares", "history", "screen", "quality", "sectors", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend", "valuation"], default="all", help="補檔資料類型")
     p_sync.add_argument("--date", type=str, help="指定補檔日期 (YYYY-MM-DD)。breadth 可指定已收盤日，valuation 只接受最近一期。")
     p_sync.add_argument("--codes", type=str, help="指定補檔股票代碼 (逗號分隔)。screen 會下載最近收盤日所需的公開選股資料，quality 另核對季度財報。")
+    p_sync.add_argument("--branch-file", help="匯入指定日期的 FinMind TaiwanStockTradingDailyReport Parquet")
     p_sync.add_argument("--reuse-reports", action="store_true",
                         help="個股 history 可沿用核對無誤的本機兩市場日報，只補缺少的上櫃交易日。")
     p_sync.add_argument("--months", type=int, help="個股 history 為 1 至 14 個月（預設 3），指數 index 為 1 至 60 個月（預設 14）。月營收 revenue 指定 1 至 24 個月時依申報期限核對兩市場歷史檔。")

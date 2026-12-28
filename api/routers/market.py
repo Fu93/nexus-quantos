@@ -371,7 +371,7 @@ def taiwan_quotes(symbols: str = ""):
 
 
 @router.get("/api/market/taiwan/history")
-def taiwan_history(symbol: str, limit: int = 21):
+def taiwan_history(symbol: str, limit: int = 21, request: Request = None):
     from fastapi import HTTPException
     from core.taiwan_history import history
 
@@ -387,7 +387,18 @@ def taiwan_history(symbol: str, limit: int = 21):
     row = items[symbol]
     result = history(symbol, row["board"], pair["date"], limit, name=row["name"], background=True)
     if row["board"] != "ESB":
-        result["rankings"] = ranking_history(symbol, pair["date"])
+        result["rankings"] = ranking_history(symbol, pair["date"], limit=20)
+    if request is not None and request.client:
+        from api.auth import is_loopback_host
+        from core.taiwan_branches import share_history
+
+        if is_loopback_host(request.client.host) and is_loopback_host(request.url.hostname):
+            result["shareReports"] = share_history(symbol, row["board"], pair["date"])
+            prior = {b["date"] for b in result.get("previous", []) if b["board"] == "ESB"}
+            if prior and row["board"] != "ESB":
+                result["previousShareReports"] = [
+                    entry for entry in share_history(symbol, "ESB", pair["date"]) if entry["date"] in prior
+                ]
     return result
 
 

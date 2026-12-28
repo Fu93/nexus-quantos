@@ -5,17 +5,18 @@ trading strategies. Historical reads never request today's ranking.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import date
-from html import unescape
+import json
 import logging
 import math
 import os
-from pathlib import Path
 import re
 import sqlite3
-from typing import Optional
 import urllib.request
+from dataclasses import dataclass, field
+from datetime import date
+from html import unescape
+from pathlib import Path
+from typing import Optional
 
 import requests
 
@@ -72,7 +73,7 @@ def _empty(code, reason="NO_RANKINGS"):
     return BrokerBranchAnalysisResult(code, "", False, reason=reason)
 
 
-def _ranking(code, session, rows):
+def _ranking(code, session, rows, *, published=False):
     """Require paired positive/negative lists and check each signed share difference."""
     day = date.fromisoformat(session)
     if day.isoformat() != session or not is_trading_day(day):
@@ -97,7 +98,13 @@ def _ranking(code, session, rows):
         directions[side][rank] = BrokerTradeItem(
             broker.strip(), name.strip(), bought, sold, net, float(percent), rank,
         )
-    if not all(directions.values()):
+    # A fully offset report can have every row on one side and an explicit
+    # blank opposite column. It is neutral and never a trading signal.
+    neutral = published and any(directions.values()) and all(
+        item.net_lots == 0 and item.ratio_pct == 0 and item.buy_lots > 0
+        for group in directions.values() for item in group.values()
+    )
+    if not neutral and not all(directions.values()):
         raise ValueError("Incomplete buyer and seller lists")
     buyers, sellers = ([items[i] for i in sorted(items)] for items in directions.values())
     bought, sold = sum(r.net_lots for r in buyers), -sum(r.net_lots for r in sellers)
@@ -131,7 +138,7 @@ def _parse_html(code, page, cutoff):
         r'<TD class="t3n1(?:_rev)?">([\d,]+)</TD>\s*'
         r'<TD class="t3n1(?:_rev)?">([\d,]+)</TD>\s*'
         r'<TD class="t3n1(?:_rev)?">([\d,]+)</TD>\s*'
-        r'<TD class="t3n1(?:_rev)?">([\d.]+)%</TD>', re.I,
+        r'<TD class="t3n1(?:_rev)?">([\d.]+)%</TD>', re.IGNORECASE,
     )
     matches = pattern.findall(page)
     if len(matches) != 30:
@@ -144,6 +151,88 @@ def _parse_html(code, page, cutoff):
     return _ranking(code, day, rows)
 
 
+def _short_ranking(code, page, day):
+    """A thin market may publish different depths on the two sides.
+
+    Only an explicit blank five-cell group at the tail of one side is valid.
+    A missing row, a malformed cell or a partial HTML document is not a zero.
+    """
+    start = page.find("買超券商")
+    end = page.find("合計買超張數")
+    if start < 0 or end <= start or "合計賣超張數" not in page[end:]:
+        raise ValueError("Missing ranking boundary")
+    block = page[start:end]
+    pairs = re.findall(r"<tr\s*>(.*?)</tr\s*>", block, re.IGNORECASE | re.DOTALL)
+    if not 1 <= len(pairs) <= 15 or len(pairs) != len(re.findall(r"<tr\s*>", block, re.IGNORECASE)):
+        raise ValueError("Missing ranking row")
+    stopped = set()
+    rows = []
+    for rank, pair in enumerate(pairs, 1):
+        cells = re.findall(r"<td\b[^>]*>(.*?)</td\s*>", pair, re.IGNORECASE | re.DOTALL)
+        if len(cells) != 10:
+            raise ValueError("Missing ranking cell")
+        for i, side in enumerate(("BUY", "SELL")):
+            group = [c.strip() for c in cells[i * 5:i * 5 + 5]]
+            if group == ["&nbsp;"] * 5:
+                stopped.add(side)
+                if len(stopped) == 2:
+                    raise ValueError("Empty row")
+                continue
+            link, buy, sell, net, percent = group
+            match = re.fullmatch(
+                r'<a href="[^"<>]*\?a=([A-Z0-9]+)&b=[a-zA-Z0-9]+&BHID=([a-zA-Z0-9]+)">([^<>]+)</a>',
+                link, re.IGNORECASE,
+            )
+            if (not match or match[1] != code or side in stopped
+                    or not re.fullmatch(r"\d+(?:\.\d+)?%", percent)):
+                raise ValueError("Inconsistent ranking depth")
+            rows.append((side, rank, match[2], unescape(match[3]), _quantity(buy), _quantity(sell),
+                         _quantity(net) * (-1 if i else 1), float(percent[:-1])))
+    if len(rows) != len(re.findall(r"&BHID=\w+\">", page)):
+        raise ValueError("Unmatched branch")
+    report = _ranking(code, day, rows, published=True)
+    # Published row quantities are integer lots. The footer is independently
+    # rounded. Never distribute a discrepancy back into individual branches.
+    totals = re.findall(r'合計[買賣]超張數</td>\s*<td [^>]+>([\d,]+)</td>', page[end:], re.IGNORECASE)
+    if len(totals) != 2:
+        raise ValueError("Missing ranking totals")
+    if not (report.top_buyers and report.top_sellers) and any(map(_quantity, totals)):
+        raise ValueError("Missing opposing list")
+    for group, total in zip((report.top_buyers, report.top_sellers), totals, strict=True):
+        if abs(sum(abs(b.net_lots) for b in group) - _quantity(total)) > len(group):
+            raise ValueError("Inconsistent published total")
+    return report
+
+
+def _depth(report):
+    return (len(report.top_buyers), len(report.top_sellers), report.buy_top15_sum, report.sell_top15_sum)
+
+
+def _published(db, code, cutoff):
+    exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='broker_branch_publications'").fetchone()
+    if not exists:
+        return {}
+    return {r[0]: tuple(r[1:]) for r in db.execute(
+        "SELECT trade_date, buyers, sellers, bought, sold FROM broker_branch_publications WHERE code=? AND trade_date<=?",
+        (code, cutoff),
+    )}
+
+
+def _accepted(report, publications):
+    expected = publications.get(report.update_date)
+    if expected is None and not report.full_lists:
+        return False
+    if expected is not None and _depth(report) != expected:
+        return False
+    for group in (report.top_buyers, report.top_sellers):
+        if [x.rank for x in group] != list(range(1, len(group) + 1)):
+            return False
+        amounts = [abs(x.net_lots) for x in group]
+        if amounts != sorted(amounts, reverse=True):
+            return False
+    return True
+
+
 def _dated_ranking(code, page, day):
     """Bind the entire pair to one symbol, one session and a board-lot unit."""
     stamp = day.replace("-", "/")
@@ -152,28 +241,97 @@ def _dated_ranking(code, page, day):
             raise ValueError("Not a single-session ranking")
     if "單位：張" not in page:
         raise ValueError("Unknown ranking unit")
-    links = re.findall(r'\?a=([A-Za-z0-9]+)&b=[A-Za-z0-9]+&BHID=', page, re.I)
-    if links != [code] * 30:
+    links = re.findall(r'\?a=([A-Za-z0-9]+)&b=[A-Za-z0-9]+&BHID=', page, re.IGNORECASE)
+    if not links or any(link != code for link in links):
         raise ValueError("Mismatched ranking instrument")
-    pairs = [r for r in re.split(r"</tr\s*>", page, flags=re.I) if re.search(r'&BHID=\w+">', r)]
-    if len(pairs) != 15 or any(len(re.findall(r'&BHID=\w+">', r)) != 2 for r in pairs):
-        raise ValueError("Misaligned branch pairs")
-    report = _parse_html(code, page, day)
-    if report.update_date != day or not report.full_lists:
+    if len(links) < 30:
+        if re.findall(r"最後更新日?\s*[：:]\s*([\d/]+)", page) != [stamp]:
+            raise ValueError("Wrong publication date")
+        report = _short_ranking(code, page, day)
+    else:
+        pairs = [r for r in re.split(r"</tr\s*>", page, flags=re.IGNORECASE) if re.search(r'&BHID=\w+">', r)]
+        if len(pairs) != 15 or any(len(re.findall(r'&BHID=\w+">', r)) != 2 for r in pairs):
+            raise ValueError("Misaligned branch pairs")
+        report = _parse_html(code, page, day)
+    if report.update_date != day:
         raise ValueError("Wrong session")
     for group in (report.top_buyers, report.top_sellers):
         amounts = [abs(x.net_lots) for x in group]
         if amounts != sorted(amounts, reverse=True):
-            raise ValueError("Misordered ranking")
+            raise PublicationOrder("Misordered ranking")
     return report
 
 
-def ranking_history(symbol, through, db_path=None):
-    """Read up to five complete published pairs without creating a database."""
+class PublicationOrder(ValueError):
+    """A published sequence is not necessarily a descending ranking of integer lots."""
+
+
+def _publication_rows(code, day, page):
+    # All the normal day, symbol, structure and net checks must have passed.
+    try:
+        _dated_ranking(code, page, day)
+    except PublicationOrder:
+        report = _short_ranking(code, page, day)
+        return [
+            [side, b.rank, b.bhid, b.name, b.buy_lots, b.sell_lots, b.net_lots, b.ratio_pct]
+            for side, group in (("BUY", report.top_buyers), ("SELL", report.top_sellers))
+            for b in group
+        ]
+    raise ValueError("Use the regular ordered report")
+
+
+def _cross_check(code, day, first, second):
+    if first != second or not first:
+        raise ValueError("Different branch publications")
+    report = _ranking(code, day, first)
+    inversion = 0
+    for group in (report.top_buyers, report.top_sellers):
+        floor = float("inf")
+        for i, item in enumerate(group, 1):
+            if item.rank != i:
+                raise ValueError("Non-contiguous branch sequence")
+            amount = abs(item.net_lots)
+            inversion = max(inversion, amount - floor)
+            floor = min(floor, amount)
+    if inversion != 1:
+        raise ValueError("Unverified publication order")
+    return report
+
+
+def _disclosures(db, cutoff, code=None):
+    """Read display-only observations. Never expose them to the ranked strategy data."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='branch_disclosures'").fetchone():
+        return
+    clause, args = ("trade_date=?", (cutoff,)) if code is None else ("code=? AND trade_date<=?", (code,cutoff))
+    for symbol, day, first, second in db.execute(
+        "SELECT code,trade_date,sinopac,yuanta FROM branch_disclosures WHERE " + clause, args,
+    ):
+        try:
+            yield _cross_check(symbol, day, json.loads(first), json.loads(second))
+        except (TypeError, ValueError, OverflowError):
+            continue
+
+
+def _history_record(report):
+    if not (report.top_buyers and report.top_sellers):
+        return {
+            "date": report.update_date, "buyers": [], "sellers": [],
+            "offset": [[b.name, b.buy_lots] for b in report.top_buyers + report.top_sellers],
+        }
+    return {
+        "date": report.update_date,
+        "buyers": [[b.name, b.net_lots] for b in report.top_buyers],
+        "sellers": [[b.name, b.net_lots] for b in report.top_sellers],
+    }
+
+def ranking_history(symbol, through, db_path=None, *, limit=5):
+    """Read checked published pairs, including shorter lists with explicit report boundaries."""
     path = Path(db_path or DATA_DIR / "market_data.db")
     if (FROZEN_DEMO or os.getenv("QUANTOS_FROZEN_DEMO") == "1"
             or path.is_symlink() or not path.is_file()):
         return []
+    if type(limit) is not int or not 1 <= limit <= 250:
+        raise ValueError("Invalid branch history limit")
     output = []
     try:
         code = clean_symbol(symbol)
@@ -182,25 +340,33 @@ def ranking_history(symbol, through, db_path=None):
             rows = db.execute("""
                 SELECT trade_date,direction,rank,broker_id,broker_name,buy_lots,sell_lots,net_lots,ratio_pct
                 FROM broker_branch_daily WHERE code=? AND trade_date<=?
-                ORDER BY trade_date DESC,direction,rank LIMIT 300
-            """, (code, cutoff)).fetchall()
+                ORDER BY trade_date DESC,direction,rank LIMIT ?
+            """, (code, cutoff, (limit + 5) * 30)).fetchall()
+            publications = _published(db, code, cutoff)
+            records = {
+                r.update_date: {**_history_record(r), "publicationOrder": True}
+                for r in _disclosures(db, cutoff, code)
+            }
         for day in dict.fromkeys(r[0] for r in rows):
             try:
-                report = _ranking(code, day, [r[1:] for r in rows if r[0] == day])
+                report = _ranking(code, day, [r[1:] for r in rows if r[0] == day], published=day in publications)
             except (TypeError, ValueError, OverflowError):
                 continue
-            if not report.full_lists:
+            if not _accepted(report, publications):
                 continue
-            output.append({
-                "date": day,
-                "buyers": [[b.name, b.net_lots] for b in report.top_buyers],
-                "sellers": [[b.name, b.net_lots] for b in report.top_sellers],
-            })
-            if len(output) == 5:
-                break
+            records[day] = _history_record(report)
+        output = [records[day] for day in sorted(records, reverse=True)[:limit]]
     except (ValueError, OSError, sqlite3.Error):
         return []
     return output
+
+
+class RankingNotPublished(ValueError):
+    """Source responded, but it did not have a matching, verifiable ranking."""
+
+
+class RankingRateLimit(ValueError):
+    """The publisher has asked clients to stop requesting pages."""
 
 
 class BrokerBranchPipeline:
@@ -217,6 +383,9 @@ class BrokerBranchPipeline:
                     broker_id TEXT, broker_name TEXT, buy_lots INTEGER, sell_lots INTEGER,
                     net_lots INTEGER, ratio_pct REAL, fetched_at TEXT,
                     PRIMARY KEY (trade_date, code, direction, rank))""")
+                db.execute("""CREATE TABLE IF NOT EXISTS broker_branch_publications (
+                    trade_date TEXT, code TEXT, buyers INTEGER, sellers INTEGER, bought INTEGER, sold INTEGER,
+                    source TEXT, PRIMARY KEY (code, trade_date))""")
                 db.execute("CREATE INDEX IF NOT EXISTS idx_branch_code_date "
                            "ON broker_branch_daily (code, trade_date DESC)")
         except (sqlite3.Error, OSError) as exc:
@@ -248,7 +417,7 @@ class BrokerBranchPipeline:
             log.debug("Cannot reconcile branch reports for %s (%s)", code, type(exc).__name__)
             return _empty(code, "UNVERIFIED_RANKINGS")
 
-    def _save_to_db(self, code, trade_date, buyers, sellers):
+    def _save_to_db(self, code, trade_date, buyers, sellers, *, source=None):
         code = clean_symbol(code)
         if trade_date > self._cutoff(None):
             raise ValueError("Cannot save a future ranking")
@@ -256,16 +425,31 @@ class BrokerBranchPipeline:
                  item.net_lots, item.ratio_pct)
                 for direction, group in (("BUY", buyers), ("SELL", sellers))
                 for i, item in enumerate(group, start=1)]
-        _ranking(code, trade_date, rows)
+        checked = _ranking(code, trade_date, rows, published=bool(source))
         stamp = market_now().isoformat(timespec="seconds")
         with db_session(self.db_path) as db:
             db.execute("BEGIN IMMEDIATE")
+            db.execute("DELETE FROM broker_branch_publications WHERE code=? AND trade_date=?", (code, trade_date))
+            if source:
+                db.execute("INSERT INTO broker_branch_publications VALUES (?,?,?,?,?,?,?)",
+                           (trade_date, code, *_depth(checked), source))
             db.execute("DELETE FROM broker_branch_daily WHERE code=? AND trade_date=?", (code, trade_date))
             db.executemany("""
                 INSERT INTO broker_branch_daily (
                     trade_date,code,direction,rank,broker_id,broker_name,buy_lots,sell_lots,net_lots,ratio_pct,fetched_at)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?)
             """, [(trade_date, code, *row, stamp) for row in rows])
+
+    def _save_disclosure(self, code, day, first, second):
+        report = _cross_check(code, day, first, second)
+        if day > self._cutoff(None):
+            raise ValueError("Future branch publication")
+        with db_session(self.db_path) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS branch_disclosures (
+                trade_date TEXT, code TEXT, sinopac TEXT, yuanta TEXT, PRIMARY KEY (trade_date,code))""")
+            db.execute("INSERT OR REPLACE INTO branch_disclosures VALUES (?,?,?,?)",
+                       (day, code, json.dumps(first), json.dumps(second)))
+        return report
 
     def sync_ranking(self, symbol, day):
         """Load one complete pair from the public market pages, with no broker account."""
@@ -277,24 +461,44 @@ class BrokerBranchPipeline:
                 or day != when.isoformat() or day > self._cutoff(None)):
             raise ValueError("Unavailable ranking session")
         prior = self._load_from_db(code, as_of_date=day)
-        if prior.update_date == day and prior.full_lists:
-            return prior
+        if prior.update_date == day:
+            with db_session(self.db_path, readonly=True) as db:
+                if _accepted(prior, _published(db, code, day)):
+                    return prior
+        with db_session(self.db_path, readonly=True) as db:
+            for report in _disclosures(db, day, code):
+                if report.update_date == day:
+                    return report
+        received = False
+        pages = []
         for host in ("stockchannelnew.sinotrade.com.tw", "jdata.yuanta.com.tw"):
             if offline():
                 raise ValueError("OFFLINE")
             url = f"https://{host}/z/zc/zco/zco.djhtm?a={code}&e={day}&f={day}"
             try:
                 response = requests.get(url, timeout=(5, 12), allow_redirects=False)
-                if response.status_code == 429:
-                    break
+                if response.status_code in (403, 429):
+                    raise RankingRateLimit("BRANCH_RATE_LIMIT")
                 if response.status_code != 200 or len(response.content) > 2_000_000:
                     continue
-                report = _dated_ranking(code, response.content.decode("cp950"), day)
+                received = received or b"BHID=" in response.content
+                page = response.content.decode("cp950")
+                try:
+                    report = _dated_ranking(code, page, day)
+                except PublicationOrder:
+                    pages.append(_publication_rows(code, day, page))
+                    if len(pages) == 2:
+                        return self._save_disclosure(code, day, *pages)
+                    continue
+            except RankingRateLimit:
+                raise
             except (requests.RequestException, ValueError, OverflowError):
                 continue
-            self._save_to_db(code, day, report.top_buyers, report.top_sellers)
+            self._save_to_db(code, day, report.top_buyers, report.top_sellers, source=host)
             return report
-        raise ValueError("No matching complete ranking")
+        if received:
+            raise RankingNotPublished("Unverified or unavailable ranking")
+        raise ValueError("Ranking publisher unavailable")
 
     def fetch_branch_details(self, code, scalper_map=None, force_live=False, *, as_of_date=None):
         """Read the local dated archive. Only an explicit refresh may contact a public ranking feed."""
