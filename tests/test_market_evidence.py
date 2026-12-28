@@ -1,4 +1,5 @@
 """Offline evidence must agree across the publication, trading day and issuer."""
+from contextlib import closing
 import csv
 import json
 from pathlib import Path
@@ -15,7 +16,7 @@ def test_publication_must_match_the_daily_report(tmp_path, monkeypatch, venue, s
     monkeypatch.setattr(audit.board, "root", lambda: tmp_path)
     db = tmp_path / "audit.db"
     day = "2026-12-24"
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("CREATE TABLE branch_share_publications(trade_date,code,venue,volume)")
         conn.execute("INSERT INTO branch_share_publications VALUES (?, '1260', ?, ?)", (day, venue, shares))
     with ZipFile(tmp_path / "history-v1.zip", "w") as out:

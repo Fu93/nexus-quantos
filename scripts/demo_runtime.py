@@ -19,6 +19,7 @@ def stage_runtime(root: Path, *, web: bool) -> None:
         "config/security_master_instruments.json",
         "config/trading_calendar.json",
         "scripts/demo_runtime.py",
+        "examples/demo_twse_shares.csv",
         "frontend/vendor/lightweight-charts.standalone.production.js",
     ]
     for package in ("core", "taiwan_strategy", "pipelines", "api"):
@@ -26,7 +27,7 @@ def stage_runtime(root: Path, *, web: bool) -> None:
     if web:
         inputs.extend(("main.py", "app.py", "examples/txo_index_reference.json",
                        "examples/tx_session_reference.json", "examples/terminal_close_reference.json",
-                       "examples/demo_completion.json", "examples/demo_twse_shares.csv",
+                       "examples/demo_completion.json",
                        "tools/build_decision_dashboard.py",
                        "tools/decision_dashboard/document.html", "tools/decision_dashboard/review.css",
                        "tools/decision_dashboard/plot.js", "tools/decision_dashboard/review.js",

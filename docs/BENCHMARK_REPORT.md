@@ -30,17 +30,17 @@ The default skips buys at the estimated upper limit because an opening print can
 
 ## 2. Estimated cost of selling 2330
 
-TSMC closed at TWD 2,195.0. The last 20 sessions averaged 34,328,989 shares, and 60-session daily volatility was 2.67%. Market impact excludes the separately listed sell tax and commission.
+TSMC closed at TWD 2,195.0. TWSE full-day volume over the last 20 sessions averaged 38,707,317 shares, and 60-session daily volatility was 2.67%. Market impact excludes the separately listed sell tax and commission.
 
 ![Almgren-Chriss HJB Execution Sweep](assets/benchmark_almgren_chriss.png)
 
 | Order Size (% ADV) | Shares | Optimal Slices | Est. Market impact (bps) | Statutory Sell Tax (TWD) | Commission (TWD) | Hamilton Sum Conserved |
 |---:|---:|---:|---:|---:|---:|---|
-| 0.5% | 172,000 | 12 | 13.80 bps | 1,130,040 | 322,061 | PASS |
-| 1.0% | 343,000 | 12 | 22.70 bps | 2,250,685 | 641,445 | PASS |
-| 2.5% | 858,000 | 12 | 43.51 bps | 5,620,905 | 1,601,958 | PASS |
-| 5.0% | 1,716,000 | 12 | 70.38 bps | 11,197,971 | 3,191,433 | PASS |
-| 10.0% | 3,433,000 | 12 | 112.64 bps | 22,316,059 | 6,360,108 | PASS |
+| 0.5% | 194,000 | 12 | 14.55 bps | 1,274,580 | 363,255 | PASS |
+| 1.0% | 387,000 | 12 | 23.89 bps | 2,539,283 | 723,696 | PASS |
+| 2.5% | 968,000 | 12 | 45.59 bps | 6,340,941 | 1,807,171 | PASS |
+| 5.0% | 1,935,000 | 12 | 73.43 bps | 12,625,042 | 3,598,158 | PASS |
+| 10.0% | 3,871,000 | 12 | 116.98 bps | 25,157,505 | 7,169,928 | PASS |
 
 ---
 

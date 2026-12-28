@@ -58,7 +58,7 @@ def test_offline_weekly_keyboard_reanchor_and_export(chromium_browser, tmp_path,
         page.locator("#btnDetails").click()
         dialog = page.locator("#chartDetails")
         expect(dialog).to_be_visible()
-        for token in ("Butterfly", "2026-10-27", "2026Q3", "43.69", "18.0", "14–18", "2026-11", "253.51"):
+        for token in ("Butterfly", "2026-10-27", "2026Q3", "43.69", "18.0", "14–18", "2026-11", "253.53"):
             expect(dialog).to_contain_text(token)
         page.keyboard.press("Escape")
         expect(dialog).not_to_be_visible()
@@ -87,7 +87,7 @@ def test_offline_weekly_keyboard_reanchor_and_export(chromium_browser, tmp_path,
         expect(page.locator("#btnCvd")).to_be_disabled()
         assert page.evaluate("dailySeries.every(s => !s.data().length)")
         assert page.evaluate("candleSeries.data().at(-1).time") == "2026-12-21"
-        assert page.evaluate("volumeSeries.data().at(-1).value") == 10891691
+        assert page.evaluate("volumeSeries.data().at(-1).value") == 10920057
         page.locator("#tfDaily").click()
         expect(page.locator("#btnCvd")).to_be_enabled()
         assert page.evaluate("avwapSeries.data().length") == 2

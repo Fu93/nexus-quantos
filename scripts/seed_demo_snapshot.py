@@ -127,7 +127,7 @@ def _split_history(file: Path, rows: list[dict]) -> list[dict]:
         raise DemoError(str(exc)) from exc
 
 
-def stage_inputs(root: Path, *, bars_only: bool, complete: bool = False) -> list[str]:
+def stage_inputs(root: Path, *, bars_only: bool, complete: bool = False, exchange_volume: bool = False) -> list[str]:
     """Build the two cache formats from the same frozen OHLCV observations.
 
     The source JSON has holiday placeholders missing in most of the CSVs.
@@ -168,6 +168,11 @@ def stage_inputs(root: Path, *, bars_only: bool, complete: bool = False) -> list
             rows = completed_rows(file, rows)
         elif split:
             rows = _split_history(file, rows)
+        if exchange_volume and not complete:
+            from core.frozen_prices import exchange_rows
+
+            # The five-stock stress test retains the shorter original calendar.
+            rows = exchange_rows(symbol, [r for r in rows if float(r["volume"]) != 0], allow_subset=True)
         values = {"dates": [], "o": [], "h": [], "l": [], "c": [], "v": []}
         retained = []
         for row in rows:
@@ -184,7 +189,7 @@ def stage_inputs(root: Path, *, bars_only: bool, complete: bool = False) -> list
                 values[key].append(value)
         if not retained:
             raise DemoError(f"No traded sessions for {symbol}")
-        if complete or split or len(rows) != len(retained) or original_end != retained[-1]["date"]:
+        if complete or exchange_volume or split or len(rows) != len(retained) or original_end != retained[-1]["date"]:
             with file.open("w", encoding="utf-8", newline="") as stream:
                 writer = csv.DictWriter(stream, fieldnames=retained[0], lineterminator="\n")
                 writer.writeheader()
@@ -192,7 +197,7 @@ def stage_inputs(root: Path, *, bars_only: bool, complete: bool = False) -> list
         cache = json.loads(source.read_text(encoding="utf-8"))
         cache.update(values)
         cache["volume_basis"] = "archived_provider"
-        if complete:
+        if complete or exchange_volume:
             cache.update(volume_basis="exchange", volume_source="TWSE STOCK_DAY", volume_unit="shares")
         if split:
             cache["price_basis"] = "post_split_units"

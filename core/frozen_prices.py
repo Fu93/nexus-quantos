@@ -85,13 +85,18 @@ _SHARES = _SUPPLEMENT.with_name("demo_twse_shares.csv")
 _SHARES_SHA = "723afff63e17ae022ec1bc2d87068665f0f8efbee77459ce2de952f7a803bd2e"
 
 
-def exchange_rows(code, rows):
-    """Use STOCK_DAY traded shares. Rebase only 0052 pre-split indicator units."""
+def exchange_shares(code):
+    """Raw share counts in the units traded on each date."""
     raw = _SHARES.read_bytes().replace(b"\r\n", b"\n")
     if _SHARES.is_symlink() or hashlib.sha256(raw).hexdigest() != _SHARES_SHA:
         raise ValueError("Unverified STOCK_DAY share counts")
-    shares = {r["date"]: int(r["shares"]) for r in csv.DictReader(io.StringIO(raw.decode()))
-              if r["symbol"] == code}
+    return {r["date"]: int(r["shares"]) for r in csv.DictReader(io.StringIO(raw.decode()))
+            if r["symbol"] == code}
+
+
+def exchange_rows(code, rows, *, allow_subset=False):
+    """Use STOCK_DAY traded shares. Rebase only 0052 pre-split indicator units."""
+    shares = exchange_shares(code)
     result = []
     for row in rows:
         day = row["date"]
@@ -100,7 +105,7 @@ def exchange_rows(code, rows):
         factor = (DEMO_SPLIT["new_per_old"] if code == DEMO_SPLIT["symbol"]
                   and day <= DEMO_SPLIT["last_old_unit_session"] else 1)
         result.append({**row, "volume": str(shares.pop(day) * factor)})
-    if shares:
+    if shares and not allow_subset:
         raise ValueError(f"Incomplete price calendar for {code}")
     return result
 

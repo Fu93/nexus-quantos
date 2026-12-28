@@ -497,7 +497,7 @@ def build_report_markdown(render_plots: bool = True) -> str:
         "",
         "## 2. Estimated cost of selling 2330",
         "",
-        f"TSMC closed at TWD {ref_px:,.1f}. The last 20 sessions averaged {adv_shares:,.0f} shares, and "
+        f"TSMC closed at TWD {ref_px:,.1f}. TWSE full-day volume over the last 20 sessions averaged {adv_shares:,.0f} shares, and "
         f"60-session daily volatility was {daily_vol*100:.2f}%. Market impact excludes the separately listed sell tax and commission.",
         "",
         "![Almgren-Chriss HJB Execution Sweep](assets/benchmark_almgren_chriss.png)",
