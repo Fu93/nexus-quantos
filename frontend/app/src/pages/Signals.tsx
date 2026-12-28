@@ -247,7 +247,7 @@ export default function Signals() {
         : meta?.reason === 'NO_SAVED_SCAN'
           ? t('請到控制中心執行選股流程，完成後重新讀取。', 'Run the pipeline in System Ops, then refresh this page.')
           : t('離線模式只讀取已存的掃描。回到總覽可查看日線或開啟歷史示範。', 'Offline mode reads saved scans. Go to Overview to inspect prices or start a historical demo.'))
-    : `${scanReason || (scanTimedOut ? t('掃描超過時限未完成', 'Scan timed out') : t('掃描過程發生錯誤', 'Scan error'))}. ${t('這不是「今日無訊號」。', 'This does not mean zero signals.')}`;
+    : `${scanReason || (scanTimedOut ? t('掃描超過時限未完成', 'Scan timed out') : t('掃描過程發生錯誤', 'Scan error'))}. ${t('請重新執行掃描。', 'Run the scan again.')}`;
   const hasSignals = !!signals && signals.length > 0;
   const signalsUnavailable = signals === null && (signalsFailed || scanUnavailable);
   const srcLabel = scanLabel
@@ -365,7 +365,7 @@ export default function Signals() {
         <div className="stale-banner" role="alert" style={{ borderColor: 'var(--loss)' }}>
           <div>
             <strong>{scanTitle}</strong> — {scanReason || t('本次掃描未完成', 'Scan incomplete')}.{' '}
-            {t('目前顯示的是上一次成功取得的訊號，不代表本次掃描結果。', 'Showing last successful scan cache.')}
+            {t('目前顯示上次成功掃描的結果。', 'Showing results from the last successful scan.')}
           </div>
         </div>
       )}
@@ -419,8 +419,8 @@ export default function Signals() {
                       icon="[NODATA]"
                       title={t('資料不可用', 'Data Unavailable')}
                       description={t(
-                        '無法取得訊號資料（後端未回應或回應格式不符）。這不是「今日無訊號」。',
-                        'Failed to retrieve signals from backend. This does not mean zero signals.',
+                        '訊號載入失敗。請檢查工作站連線後重新整理。',
+                        'Could not load signals. Check the workspace connection and refresh.',
                       )}
                     />
                   </td>

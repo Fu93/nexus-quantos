@@ -1,11 +1,86 @@
 # Nexus QuantOS
 
-**從一筆台股訊號追到最後的交易決策，核對每日淨值，再用獨立模擬帳戶試下一張單。**
+**從全台股行情找到一家公司，查日線與財報，在同一個工作站驗證策略、檢查風險並練習下單。**
 
-[免安裝互動展示](https://fu93.github.io/nexus-quantos/?lang=zh) · [在本機執行](#在本機執行) · [跨年驗證](#換一批股票均線規則還管用嗎) · [量化測試報告](docs/BENCHMARK_REPORT.md) · [English](README.md)
+[免安裝歷史案例](https://fu93.github.io/nexus-quantos/?lang=zh) · [在本機執行](#在本機執行) · [跨年驗證](#換一批股票均線規則還管用嗎) · [量化測試報告](docs/BENCHMARK_REPORT.md) · [English](README.md)
 
 [![持續整合](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml/badge.svg)](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml)
 [![MIT 授權](https://img.shields.io/badge/license-MIT-366055)](LICENSE)
+
+![全台股行情，收盤成交額排行、產業漲跌與個股日線](docs/assets/market_zh.png)
+
+圖中為 2026 年 12 月 24 日收盤資料，涵蓋 2,800 檔上市、上櫃與興櫃證券。下方連結在啟動本機工作站後可用。
+
+| 想做什麼 | 從這裡開始 |
+|---|---|
+| 找出今天值得追蹤的股票 | [全台股行情](http://127.0.0.1:8501/market?lang=zh-TW)　比較產業漲跌、成交額和估值，收藏自選股或匯出 CSV。 |
+| 核對個股與申報資料 | [台積電 2330](http://127.0.0.1:8501/market?symbol=2330&lang=zh-TW)　切換日線和財報，追到月營收、三大報表與原始出處。 |
+| 比較策略與資金配置 | [控制中心](http://127.0.0.1:8501/?lang=zh-TW)　掃描訊號，比較風險平價與等權配置，檢視回測和模擬帳本。 |
+| 檢查一筆交易 | [台股終端](http://127.0.0.1:8501/terminal?lang=zh-TW)　查圖表、試算部位、檢查風控與模擬委託。 |
+| 查行情狀態或補資料 | [資料中心](http://127.0.0.1:8501/market?lang=zh-TW#data)　查看來源延遲、缺少日期、各季申報家數與同步進度。 |
+
+## 在本機執行
+
+請先安裝 Python 3.12 或 3.13。完整工作台另需附帶 npm 的 Node.js 22.12 以上版本。首次安裝需要連網，之後可用[內附資料](examples/demo_snapshot/)離線示範。
+
+**macOS / Linux**
+
+```bash
+git clone https://github.com/Fu93/nexus-quantos.git
+cd nexus-quantos
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[web]"
+(cd frontend/app && npm ci && npm run build)
+quantos serve
+```
+
+<details>
+<summary>Windows PowerShell</summary>
+
+```powershell
+git clone https://github.com/Fu93/nexus-quantos.git
+Set-Location nexus-quantos
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[web]"
+npm --prefix frontend/app ci
+npm --prefix frontend/app run build
+.\.venv\Scripts\quantos.exe serve
+```
+
+</details>
+
+### 第一次開啟全台股行情
+
+1. 開啟[資料中心](http://127.0.0.1:8501/market?lang=zh-TW#data)，選「補最近 21 日」快速開始，或選「補 250 日行情」建立完整年度索引。首次下載可能超過一小時，關閉面板後請讓伺服器繼續執行。停止後重跑會沿用已驗證的日報。
+2. 完成後選「更新八季財報與月營收」。按季核對同一家公司在同一市場的損益、資產負債和現金流量三表。興櫃多採半年報和年報。月營收各自標示月份，損益與現金流量採年初至今累計值。
+3. 回到行情頁搜尋 2330，切換 21、60、120 或 250 日，拖曳圖表核對成交日期。上市櫃使用未還原日線，興櫃列最後成交與日均價。交易日報齊全時，新掛牌、轉板或當日未成交的個股仍可能少於 250 筆。
+
+也可在同一個工作區依序執行下列指令。下載完成後用 `quantos serve --offline` 瀏覽已存資料。
+
+```bash
+quantos sync --type market --limit 250
+quantos sync --type statements --limit 8
+```
+
+**盤中怎麼讀**　行情頁開啟時，公開 MIS 每批最多 120 檔，兩次發送至少間隔 5 秒，優先查詢選取、自選和畫面內的證券。近 30 秒成交、較早成交和收盤價分開標示。超過 5 分鐘即回到有日期的日報或興櫃統計。資料中心分列請求耗時和成交時間。已有 [Fugle 行情訂閱](https://developer.fugle.tw/docs/data/http-api/snapshot/quotes/) 可在伺服器設定 `QUANTOS_FUGLE_API_KEY` 並重新啟動，依方案額度查詢批次快照。
+
+### 建立研究工作區
+
+行情索引供市場瀏覽，研究圖表與選股使用個股歷史資料。以下指令在同一個虛擬環境執行。
+
+**第一次使用自己的工作區**，可先執行 `quantos sync --type history --codes 2330,0050`，再執行 `quantos serve --offline`，只使用已下載的資料。若需要請求網路行情，使用 `quantos serve`。兩者預設只在本機監聽。在[研究終端](http://127.0.0.1:8501/terminal?symbol=2330&lang=zh-TW)核對日期、收盤價和股數。[日線匯入說明](docs/OPERATIONS.md#load-chart-history)涵蓋上櫃股票、加權指數及歷史截止日。
+
+**第一次選股**，在一般工作區執行以下兩步。第一步連網下載交易所公開資料，第二步在本機核對九個項目。兩步都會保留現有研究清單。
+
+```bash
+quantos sync --type screen --codes 2317
+quantos scan --check --codes 2317
+```
+
+通過必要檢查後，執行 `quantos scan --offline --codes 2317` 更新清單。在首頁開啟「選股前檢查資料」可查看必要資料、加分項目和風控資料。在[掃描結果](http://127.0.0.1:8501/decision?summary=1&lang=zh-TW)可查落選原因。即使九項都已核對，策略仍可能將新增模擬部位上限設為 0%。[多檔選股與補檔說明](docs/OPERATIONS.md#screen-ordinary-shares)
+
+想追查分數，可在掃描前執行 `quantos sync --type quality --codes 2317` 和 `quantos sync --type sectors`。前者核對三季財報，後者下載兩市場 21 個交易日的行情。入選後到「評分依據」的「分數怎麼來」展開財務檢查，確認哪些項目通過，以及產業有幾家公司站上 20 日均線。[計算方法與資料限制](docs/OPERATIONS.md#check-quarterly-results-and-industry-breadth)
 
 ## 長榮出現買進訊號，為什麼沒開倉？
 
@@ -25,36 +100,9 @@
 
 **打包成單一離線檔**。在專案根目錄執行 `python -I -S scripts/build_offline_case.py`，再用瀏覽器開啟 `reports/QuantOS-demo.html`。檔案包含中英文展示、九份可下載的 CSV、個股互動圖與持倉風險報告。只需要 Python 標準函式庫。[本機開啟方式](docs/OPERATIONS.md#share-the-interactive-case)
 
-## 在本機執行
+### 在本機重播歷史案例
 
-請先安裝 Python 3.12 或 3.13。完整工作台另需附帶 npm 的 Node.js 22.12 以上版本。首次安裝需要連網，之後可用[內附資料](examples/demo_snapshot/)離線示範。
-
-**macOS / Linux**
-
-```bash
-git clone https://github.com/Fu93/nexus-quantos.git
-cd nexus-quantos
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e ".[web]"
-(cd frontend/app && npm ci && npm run build)
-quantos demo
-```
-
-<details>
-<summary>Windows PowerShell</summary>
-
-```powershell
-git clone https://github.com/Fu93/nexus-quantos.git
-Set-Location nexus-quantos
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[web]"
-npm --prefix frontend/app ci
-npm --prefix frontend/app run build
-.\.venv\Scripts\quantos.exe demo
-```
-
-</details>
+停止工作站後執行 `quantos demo`，即可載入內附案例。
 
 **只有 Python 也能試用**。略過 npm 指令，執行 `quantos demo` 後開啟[收盤研究](http://127.0.0.1:8501/)。可以看圖、匯出 CSV 和試下模擬單。偏好命令列可直接執行 `quantos tour`。在自己的工作區執行 `quantos serve --offline` 會開啟精簡首頁，匯入後按「讀取本機資料」可查看最多四檔的收盤價與日期。
 
@@ -65,23 +113,6 @@ npm --prefix frontend/app run build
 在終端輸入 [`2603 CB`](docs/OPERATIONS.md#compare-convertible-exposures)，按 **試算平價 · 365 天**。將持有張數從十張改為一張，觀察整張限制會留下多少曝險。此例使用有日期的股價，自訂轉債條款只供試算。
 
 `quantos demo` 會建立獨立暫存目錄和本金 1,000 萬元的模擬帳戶。按 Ctrl+C 正常關閉後，這次的模擬委託會清除。若要使用自己的工作目錄，請改用 `quantos serve`。[操作指南](docs/OPERATIONS.md)另有 Docker 啟動方式、加速重跑和資料路徑說明。
-
-**全台股行情**　執行 `quantos serve`，開啟[全台股行情](http://127.0.0.1:8501/market)。可搜尋上市、上櫃新台幣證券與興櫃、儲存自選及匯出帶日期的行情。用 `quantos sync --type market --limit 21` 補入雙市場最近 21 個交易日。快取預設位於 `~/.quantos/market-v1`，可用 `QUANTOS_MARKET_DIR` 指定。離線使用 `quantos serve --offline`。隔離示範不讀取這些資料。
-
-盤中開著網頁時，每個服務程序每 5 秒向 MIS 輪詢一批，最多 120 檔，優先處理選取與自選標的。超過 30 秒標示較早觀測，超過 5 分鐘回到具日期的收盤資料，請逐檔核對時間。興櫃另列櫃買統計。若已訂閱 [Fugle 行情快照](https://developer.fugle.tw/docs/data/http-api/snapshot/quotes/)，確認方案配額後，在伺服器設定 `QUANTOS_FUGLE_API_KEY`，即可整批查詢 TSE、OTC、TIB、ESB。全程不需串接券商。
-
-**第一次使用自己的工作區**，可先執行 `quantos sync --type history --codes 2330,0050`，再執行 `quantos serve --offline`，只使用已下載的資料。若需要請求網路行情，使用 `quantos serve`。兩者預設只在本機監聽。在[研究終端](http://127.0.0.1:8501/terminal?symbol=2330&lang=zh-TW)核對日期、收盤價和股數。[日線匯入說明](docs/OPERATIONS.md#load-chart-history)涵蓋上櫃股票、加權指數及歷史截止日。
-
-**第一次選股**，在一般工作區執行以下兩步。第一步連網下載交易所公開資料，第二步在本機核對九個項目。兩步都會保留現有研究清單。
-
-```bash
-quantos sync --type screen --codes 2317
-quantos scan --check --codes 2317
-```
-
-通過必要檢查後，執行 `quantos scan --offline --codes 2317` 更新清單。在首頁開啟「選股前檢查資料」可查看必要資料、加分項目和風控資料。在[掃描結果](http://127.0.0.1:8501/decision?summary=1&lang=zh-TW)可查落選原因。即使九項都已核對，策略仍可能將新增模擬部位上限設為 0%。[多檔選股與補檔說明](docs/OPERATIONS.md#screen-ordinary-shares)
-
-想追查分數，可在掃描前執行 `quantos sync --type quality --codes 2317` 和 `quantos sync --type sectors`。前者核對三季財報，後者下載兩市場 21 個交易日的行情。入選後到「評分依據」的「分數怎麼來」展開財務檢查，確認哪些項目通過，以及產業有幾家公司站上 20 日均線。[計算方法與資料限制](docs/OPERATIONS.md#check-quarterly-results-and-industry-breadth)
 
 ## 如何解讀績效
 
@@ -157,4 +188,4 @@ npm --prefix frontend/app test
 | 交易與對帳 | [委託管理](core/oms/) · [交易費率](core/trading_constants.py) · [交易規則](docs/INVARIANTS.md) |
 | 參與專案 | [架構](docs/ARCHITECTURE.md) · [貢獻指南](CONTRIBUTING.md) · [安全通報](SECURITY.md) · [引用與文獻](CITATION.cff) |
 
-採用 [MIT 授權](LICENSE)。僅供研究與教學使用。投資有風險。
+採用 [MIT 授權](LICENSE)。

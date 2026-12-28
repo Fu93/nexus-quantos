@@ -160,6 +160,7 @@ def history(code, venue, last, limit):
     verified = 0
     for day in dates(last, limit):
         row = None
+        gap = "NO_TRADE_RECORD"
         if day in indexed:
             verified += 1
             row = rows.get(day)
@@ -168,11 +169,11 @@ def history(code, venue, last, limit):
                 row = (esb_day(day) if esb else session(day)["items"]).get(code)
                 verified += 1
             except BAD_REPORT:
-                pass
+                gap = "MISSING_REPORT"
         if row and row["board"] == venue and row["price"] is not None:
             bars.append({"date": day, **row})
         else:
-            bars.append({"date": day, "price": None})
+            bars.append({"date": day, "price": None, "gap": "OTHER_VENUE" if row and row["board"] != venue else gap})
     return {
         "bars": bars[::-1],
         "verified": verified,
@@ -180,11 +181,13 @@ def history(code, venue, last, limit):
     }
 
 
-def sync_days(days):
+def sync_days(days, *, progress=None):
     missing = []
     last_request = -100
     for day in days:
         for label, read in (("TWSE+TPEx", session), ("DES010", esb_day)):
+            if progress:
+                progress(day + " · " + label, len(missing))
             try:
                 try:
                     read(day)
@@ -196,6 +199,8 @@ def sync_days(days):
             except BAD_REPORT as exc:
                 missing.append((day, label))
                 print(day, label, type(exc).__name__, flush=True)
+    if progress:
+        progress("INDEX", len(missing))
     print("Indexed", build_index(days[0]), flush=True)
     if missing:
         raise ValueError("INCOMPLETE_MARKET_HISTORY")

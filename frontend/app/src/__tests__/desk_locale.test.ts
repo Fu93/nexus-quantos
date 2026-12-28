@@ -31,8 +31,8 @@ describe('standalone desk language contract', () => {
     expect(en('  走勢\n')).toBe('  Chart\n');
     expect(en('constructor')).toBe('constructor');
     const value = '原文 {1} <a> $&';
-    expect(en(['[', '] ', ' 的 ', ' 面板未載入'], 'ERR', value, 'FA')).toBe(`[ERR] FA failed to load for ${value}`);
-    expect(zh(['[', '] ', ' 的 ', ' 面板未載入'], 'ERR', value, 'FA')).toBe(`[ERR] ${value} 的 FA 面板未載入`);
+    expect(en(['', ' 的 ', ' 面板未載入'], value, 'FA')).toBe(`FA unavailable for ${value}`);
+    expect(zh(['', ' 的 ', ' 面板未載入'], value, 'FA')).toBe(`${value} 的 FA 面板未載入`);
     expect(en(value)).toBe(value);
   });
 

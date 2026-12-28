@@ -1,0 +1,164 @@
+"""Local market downloads and indexed data coverage, separate from account state."""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+import zipfile
+
+from core import taiwan_statements as filings
+from core.exchange_quotes import quote_day
+from core.market_time import market_now
+from core.taiwan_board import BAD_REPORT, dates, frozen, offline, root
+from core.taiwan_history import sync_days
+
+LOG = logging.getLogger(__name__)
+JOBS = {"recent": 21, "history": 250, "statements": 8}
+
+
+def coverage():
+    if frozen():
+        return {"locked": True}
+    today = market_now().date()
+    target = quote_day()
+    days = list(dates(target, 250))
+    path = root() / "history-v1.zip"
+    indexed = {}
+    try:
+        if not path.is_symlink():
+            with zipfile.ZipFile(path) as archive:
+                indexed = json.loads(archive.read("days"))
+    except BAD_REPORT + (zipfile.BadZipFile,):
+        indexed = {}
+    summary = {}
+    for group in ("regular", "ESB"):
+        known = indexed.get(group, []) if isinstance(indexed, dict) else []
+        accepted = {d for d in known if isinstance(d, str)} if isinstance(known, list) else set()
+        matches = [d for d in days if d in accepted]
+        summary[group] = {
+            "count": len(matches),
+            "through": matches[0] if matches else None,
+            "missing": [d for d in days if d not in accepted],
+        }
+    quarters = []
+    for period in filings.periods(today):
+        counts = {}
+        for venue in filings.BOARDS:
+            sets = []
+            for form in filings.FORMS:
+                doc = filings._get(f"{venue}-{period}-{form}")
+                if (
+                    isinstance(doc, dict)
+                    and doc.get("venue") == venue
+                    and doc.get("period") == period
+                    and doc.get("form") == form
+                    and isinstance(doc.get("rows"), dict)
+                ):
+                    sets.append(set(doc["rows"]))
+            counts[venue] = len(set.intersection(*sets)) if len(sets) == 3 else None
+        quarters.append({"period": period, **counts})
+    months = {}
+    for venue in filings.MONTHLY:
+        report = filings._get(venue + "-monthly")
+        if isinstance(report, dict):
+            valid = [
+                r["month"]
+                for r in report.values()
+                if isinstance(r, dict)
+                and isinstance(r.get("month"), str)
+                and r["month"] <= today.isoformat()[:7]
+            ]
+            if valid:
+                latest = max(valid)
+                months[venue] = {"month": latest, "count": valid.count(latest)}
+    return {
+        "locked": offline(),
+        "target": target,
+        "days": len(days),
+        "history": summary,
+        "quarters": quarters,
+        "months": months,
+    }
+
+
+class Stopped(Exception):
+    """Stop at a report boundary, preserving all validated files."""
+
+
+class Downloads:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.cancel = threading.Event()
+        self.state = {"status": "idle"}
+        self.next = 0
+
+    def read(self):
+        with self.lock:
+            return dict(self.state)
+
+    def start(self, kind):
+        if offline() or kind not in JOBS:
+            raise ValueError("UNAVAILABLE")
+        with self.lock:
+            if self.state["status"] in ("running", "stopping") or time.monotonic() < self.next:
+                raise RuntimeError("BUSY")
+            count = JOBS[kind]
+            total = (
+                1 + len(filings.MONTHLY) + count * len(filings.BOARDS) * len(filings.FORMS)
+                if kind == "statements"
+                else count * 2 + 1
+            )
+            self.state = {"kind": kind, "status": "running", "done": 0, "total": total, "failed": 0}
+            self.cancel.clear()
+            worker = threading.Thread(target=self._run, args=(kind, root()), daemon=True)
+            try:
+                worker.start()
+            except RuntimeError:
+                self.state = {"status": "idle"}
+                raise
+            return dict(self.state)
+
+    def stop(self):
+        with self.lock:
+            if self.state["status"] == "running":
+                self.state["status"] = "stopping"
+                self.cancel.set()
+            return dict(self.state)
+
+    def _run(self, kind, directory):
+        def progress(label, errors):
+            if self.cancel.is_set() or offline() or root() != directory:
+                raise Stopped
+            with self.lock:
+                self.state.update(
+                    done=self.state["done"] + int("current" in self.state), failed=errors, current=label
+                )
+
+        status = "partial"
+        try:
+            if kind == "statements":
+                filings.sync(JOBS[kind], progress=progress)
+            else:
+                days = list(dates(quote_day(), JOBS[kind]))
+                if len(days) != JOBS[kind]:
+                    raise ValueError("CALENDAR_UNAVAILABLE")
+                sync_days(days, progress=progress)
+            status = "stopped" if self.cancel.is_set() else "complete"
+        except Stopped:
+            status = "stopped"
+        except BAD_REPORT as exc:
+            LOG.warning("Market download incomplete (%s)", type(exc).__name__)
+        finally:
+            with self.lock:
+                if status == "complete":
+                    self.state["done"] = self.state["total"]
+                if status == "partial":
+                    self.state["failed"] = max(1, self.state["failed"])
+                self.state.pop("current", None)
+                self.state["status"] = status
+                self.next = time.monotonic() + 5
+
+
+downloads = Downloads()

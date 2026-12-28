@@ -162,9 +162,14 @@ export default function NavBar() {
 
           <div className="sidebar-group">
             <div className="sidebar-group-title">{t('獨立終端', 'Workstation')}</div>
-            <a href="/market" className="sidebar-link sidebar-link-ext">
+            <a href={`/market?lang=${isEn ? 'en' : 'zh-TW'}`} className="sidebar-link sidebar-link-ext">
               <IconActivity size={15} />
               <span>{t('全台股行情', 'Taiwan market')}</span>
+              <IconArrowUpRight size={13} style={{ marginLeft: 'auto', opacity: 0.6 }} />
+            </a>
+            <a href={`/market?lang=${isEn ? 'en' : 'zh-TW'}#data`} className="sidebar-link sidebar-link-ext">
+              <IconActivity size={15} />
+              <span>{t('資料中心', 'Data Center')}</span>
               <IconArrowUpRight size={13} style={{ marginLeft: 'auto', opacity: 0.6 }} />
             </a>
             <a

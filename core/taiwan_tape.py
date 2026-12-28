@@ -157,7 +157,7 @@ class Tape:
         regular = {c: row for c, row in items.items() if row["board"] in VENUES}
         if not regular:
             return {}
-        batch = {c: regular[c] for c in selected[:PRIORITY] if c in regular}
+        batch = {c: regular[c] for c in selected[: min(PRIORITY, self.batch_size)] if c in regular}
         if not self.pending:
             self.pending = list(reversed(regular))
             self.checked.clear()
@@ -170,10 +170,21 @@ class Tape:
         try:
             data = download(MIS + channels, timeout=self.timeout)
             updates = parse_mis(data, batch, market_now(), include_recent=True)
+            # A successful HTTP response can belong to another session or channel.
+            # A quiet symbol with today's date is valid even without a recent trade.
+            today = market_now().strftime("%Y%m%d")
+            if not any(
+                isinstance(row, dict)
+                and row.get("c") in batch
+                and row.get("ex") == VENUES[batch[row["c"]]["board"]]
+                and row.get("d") == today
+                for row in data["msgArray"]
+            ):
+                raise ValueError("MIS_UNMATCHED_BATCH")
         except BAD_REPORT:
             # A slow or refused batch must not silently skip the unobserved symbols.
             self.pending.extend(reversed(popped))
-            self.batch_size = max(32, self.batch_size // 2)
+            self.batch_size = max(8, self.batch_size // 2)
             raise
         self.batch_size = min(BATCH, self.batch_size + 16)
         self.checked.update(batch)

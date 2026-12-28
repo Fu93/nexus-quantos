@@ -10,7 +10,7 @@ import threading
 import weakref
 import logging
 import math
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
 logger = logging.getLogger("twquant.api.market")
 router = APIRouter(tags=["market"])
@@ -397,3 +397,43 @@ def taiwan_statements(symbol: str):
     if row["kind"] != "STOCK":
         return {"code": symbol, "status": "NOT_APPLICABLE", "reports": [], "monthly": None}
     return issuer(symbol, row["board"], row["name"])
+
+
+@router.get("/api/market/taiwan/coverage")
+def taiwan_coverage():
+    from fastapi.responses import JSONResponse
+    from core.taiwan_coverage import coverage
+
+    return JSONResponse(coverage(), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/market/taiwan/downloads")
+def taiwan_downloads():
+    from fastapi.responses import JSONResponse
+    from core.taiwan_board import frozen
+    from core.taiwan_coverage import downloads
+
+    return JSONResponse({"status": "idle"} if frozen() else downloads.read(), headers={"Cache-Control": "no-store"})
+
+
+@router.post("/api/market/taiwan/downloads/{action}", status_code=202)
+def taiwan_download(action: str, request: Request):
+    from fastapi import HTTPException
+    from api.auth import is_loopback_host
+    from core.taiwan_board import offline
+    from core.taiwan_coverage import JOBS, downloads
+
+    # Fixed, local jobs only. Browser requests must originate from this very workspace.
+    if (offline() or not request.client or not is_loopback_host(request.client.host)
+            or not is_loopback_host(request.url.hostname)
+            or request.headers.get("origin") != f"{request.url.scheme}://{request.url.netloc}"
+            or request.headers.get("x-requested-with") != "QuantOS"):
+        raise HTTPException(403, "LOCAL_ONLINE_ONLY")
+    if action == "stop":
+        return downloads.stop()
+    if action not in JOBS:
+        raise HTTPException(422, "UNKNOWN_JOB")
+    try:
+        return downloads.start(action)
+    except RuntimeError as exc:
+        raise HTTPException(409, "BUSY") from exc

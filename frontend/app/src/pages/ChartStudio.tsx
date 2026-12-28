@@ -108,8 +108,8 @@ export default function ChartStudio() {
           setMeta(null);
           setErrorMsg(
             t(
-              '後端 2K 圖表引擎連線逾時或未回應，請確認 API 服務狀態。',
-              'Chart rendering timed out or failed. Check the FastAPI server.',
+              '圖表服務逾時，請檢查工作站連線。',
+              'Check the connection to your workspace.',
             ),
           );
           return;
@@ -344,15 +344,15 @@ export default function ChartStudio() {
         ) : errorMsg ? (
           <div style={{ padding: '40px 24px' }}>
             <EmptyState
-              icon="[ERROR]"
-              title={t('2K 生圖服務通訊異常', '2K Chart Service Communication Error')}
+              icon="◇"
+              title={t('圖表載入失敗，請重新整理', 'Could not load the chart. Refresh to retry.')}
               description={errorMsg}
             />
           </div>
         ) : meta && !meta.available ? (
           <div style={{ padding: '40px 24px' }}>
             <EmptyState
-              icon="[FAIL-CLOSED]"
+              icon="◇"
               title={
                 meta.reason === 'SYMBOL_NOT_IDENTIFIED'
                   ? t(`查無證券代碼「${activeCode}」`, `Unrecognized Symbol "${activeCode}"`)
@@ -361,15 +361,22 @@ export default function ChartStudio() {
               description={
                 meta.reason === 'SYMBOL_NOT_IDENTIFIED'
                   ? t(
-                      '該代碼不在台灣上市櫃證券主檔 (SecuritiesMaster) 或核准指數別名內，系統拒絕捏造圖表。',
-                      'This symbol is absent from SecuritiesMaster and approved index aliases; chart generation refused (fail-closed).',
+                      '請輸入上市、上櫃證券代號或支援的指數名稱。',
+                      'Enter a TWSE or TPEx symbol or a supported index name.',
                     )
                   : t(
-                      `原因代碼：${meta.reason || 'NO_MARKET_DATA_FOR_CHART'}。系統嚴格恪守 Zero-Fake 原則，未載入真實 OHLCV 行情前絕不生成模擬或佔位假圖。`,
-                      `Reason: ${meta.reason || 'NO_MARKET_DATA_FOR_CHART'}. Zero-Fake policy active: no synthetic or placeholder chart will be rendered without real OHLCV bars.`,
+                      '請先同步研究工作區的個股歷史，再重新整理圖表。全台股行情可另查交易所日線。',
+                      'Sync price history in the research workspace and refresh the chart. Exchange reports are available in Taiwan market.',
                     )
               }
             />
+            {meta.reason !== 'SYMBOL_NOT_IDENTIFIED' && /^[0-9]{4}$/.test(activeCode) && (
+              <p><code>quantos sync --type history --codes {activeCode}</code></p>
+            )}
+            <a href={`/market?lang=${lang}&symbol=${encodeURIComponent(activeCode)}`}>
+              {t('查詢全台股行情', 'Open Taiwan market')}
+            </a>
+            {meta.reason && <details><summary>{t('技術詳情', 'Technical details')}</summary>{meta.reason}</details>}
           </div>
         ) : track === 'HTML' && htmlUrl ? (
           <iframe

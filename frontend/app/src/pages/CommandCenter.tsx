@@ -127,7 +127,7 @@ export default function CommandCenter() {
     <div className="view">
       <SectionHead
         title={t('控制中心', 'Task Command Center')}
-        sub={t('後端任務觸發與即時日誌', 'Backend pipeline triggers & real-time SSE log stream')}
+        sub={t('執行工作站任務並追蹤進度', 'Run workspace tasks and follow their progress')}
       />
 
       <div className="card" style={{ marginBottom: 18 }}>

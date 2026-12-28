@@ -1,11 +1,84 @@
 # Nexus QuantOS
 
-**Replay a Taiwan equity strategy, inspect each decision and try an order with a paper account.**
+**Explore Taiwan’s equity markets, read company filings, test a strategy and trace a paper order through risk checks and settlement.**
 
-[Open the interactive case](https://fu93.github.io/nexus-quantos/?lang=en) · [Run locally](#quick-start) · [11-period test](docs/VALIDATION_RESULTS.md) · [Benchmarks](docs/BENCHMARK_REPORT.md) · [繁體中文](README.zh-TW.md)
+[Open the historical case](https://fu93.github.io/nexus-quantos/?lang=en) · [Run locally](#quick-start) · [11-period test](docs/VALIDATION_RESULTS.md) · [Benchmarks](docs/BENCHMARK_REPORT.md) · [繁體中文](README.zh-TW.md)
 
 [![CI](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml/badge.svg)](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml)
 [![MIT license](https://img.shields.io/badge/license-MIT-366055)](LICENSE)
+
+![Taiwan market board with sector moves, turnover ranking and price history](docs/assets/market_en.png)
+
+The December 24, 2026 close shown here covers 2,800 TWSE, TPEx and Emerging Stock Board securities. Start the local server to use these links.
+
+| Task | Open |
+|---|---|
+| Build a watchlist | [Taiwan market](http://127.0.0.1:8501/market?lang=en) · Compare sectors, trading value and valuations. Star symbols or export a CSV. |
+| Check a company | [TSMC 2330](http://127.0.0.1:8501/market?symbol=2330&lang=en) · Switch between daily prices and financials. Inspect monthly sales, all three statements and filing sources. |
+| Compare strategies | [Command Center](http://127.0.0.1:8501/?lang=en) · Scan signals, compare risk parity with equal weights and inspect backtests and the paper ledger. |
+| Review a trade | [Terminal](http://127.0.0.1:8501/terminal?lang=en) · Inspect charts, size a position, review risk controls and enter a paper order. |
+| Check data coverage | [Data Center](http://127.0.0.1:8501/market?lang=en#data) · Inspect feed latency, missing dates, issuer counts by quarter and download progress. |
+
+## Quick start
+
+Use Python 3.12 or 3.13. The full dashboard also uses Node.js 22.12+ with npm. Installation downloads dependencies. The historical demo can then run offline with the [bundled data](examples/demo_snapshot/).
+
+```bash
+git clone https://github.com/Fu93/nexus-quantos.git
+cd nexus-quantos
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[web]"
+(cd frontend/app && npm ci && npm run build)
+quantos serve
+```
+
+<details>
+<summary>Windows PowerShell</summary>
+
+```powershell
+git clone https://github.com/Fu93/nexus-quantos.git
+Set-Location nexus-quantos
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[web]"
+npm --prefix frontend/app ci
+npm --prefix frontend/app run build
+.\.venv\Scripts\quantos.exe serve
+```
+
+</details>
+
+### First visit to Taiwan market
+
+1. Open [Data Center](http://127.0.0.1:8501/market?lang=en#data). Choose **Load 21 days** for a quick start or **Load 250 days** for a full trading year. Initial downloads can take over an hour. Keep the server running when closing the panel. Restarting a stopped download reuses verified daily reports.
+2. Choose **Update filings & sales** after the first job finishes. Counts include issuers with income, balance sheet and cash flow statements for the same venue and quarter. Emerging companies often report twice a year. Monthly sales have a separate date. Income and cash flows are year to date.
+3. Search for 2330 and move the chart cursor across 21, 60, 120 or 250 sessions. TWSE and TPEx prices are unadjusted. Emerging stocks show last trades and daily averages. Recent listings, venue transfers and sessions without trades can leave fewer than 250 prices even with every report indexed.
+
+The same jobs are available from the command line. Run them in sequence. Use `quantos serve --offline` to browse saved data.
+
+```bash
+quantos sync --type market --limit 250
+quantos sync --type statements --limit 8
+```
+
+**Reading intraday prices** · With the board visible, public MIS requests cover up to 120 symbols per batch, at least five seconds apart. Selected, watched and visible symbols get priority. Trades stay in the recent list for 30 seconds. Earlier trades remain labelled for up to five minutes before the board returns to dated closes or ESB statistics. Data Center separates response latency from trade time. For [Fugle snapshots](https://developer.fugle.tw/docs/data/http-api/snapshot/quotes/), set `QUANTOS_FUGLE_API_KEY` on the server, check plan quotas and restart.
+
+### Build a research workspace
+
+The market board reads exchange reports. Research charts and screens use a separate per-symbol history. Run these commands in the same virtual environment.
+
+**First run with public quotes** · Run `quantos sync --type history --codes 2330,0050` before `quantos serve --offline`. To allow online quote requests, use `quantos serve`. Both bind to the loopback interface by default. Compare the closing dates, prices and share counts with [the terminal](http://127.0.0.1:8501/terminal?symbol=2330&lang=en). See [Load chart history](docs/OPERATIONS.md#load-chart-history) for OTC stocks, TAIEX and historical cutoffs.
+
+**Screen a stock** in your own workspace. The first command downloads public data. The second checks nine inputs locally. Both preserve your saved list.
+
+```bash
+quantos sync --type screen --codes 2317
+quantos scan --check --codes 2317
+```
+
+After the required checks pass, run `quantos scan --offline --codes 2317` to replace the saved list. On Overview, choose **Check data before screening** to distinguish required inputs, optional points and risk checks. Read the [scan results](http://127.0.0.1:8501/decision?summary=1&lang=en) to see why a symbol dropped out. All nine checks can pass and the strategy can still set the paper allocation to 0%. [Multiple symbols and retries](docs/OPERATIONS.md#screen-ordinary-shares)
+
+For a closer look, run `quantos sync --type quality --codes 2317` and `quantos sync --type sectors` before the scan. For shortlisted stocks, open **Inputs** and expand the rows under **Score breakdown** to check the financial comparisons and count how many industry peers traded above their 20-day average. See [quarterly results and industry breadth](docs/OPERATIONS.md#check-quarterly-results-and-industry-breadth) for sources, timing and limits.
 
 ## Why did QuantOS skip Evergreen?
 
@@ -25,34 +98,9 @@ The [static case](docs/site/index.html) works offline from a checkout. It plays 
 
 **Take the case offline.** From the checkout, run `python -I -S scripts/build_offline_case.py`. Open `reports/QuantOS-demo.html` in a browser. This one file includes both languages, nine downloadable CSVs, the price charts and the portfolio risk report. No dependencies are needed. [Local viewing options](docs/OPERATIONS.md#share-the-interactive-case)
 
-## Quick start
+### Replay the historical case locally
 
-Use Python 3.12 or 3.13. The full dashboard also uses Node.js 22.12+ with npm. Installation downloads dependencies. The historical demo can then run offline with the [bundled data](examples/demo_snapshot/).
-
-```bash
-git clone https://github.com/Fu93/nexus-quantos.git
-cd nexus-quantos
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e ".[web]"
-(cd frontend/app && npm ci && npm run build)
-quantos demo
-```
-
-<details>
-<summary>Windows PowerShell</summary>
-
-```powershell
-git clone https://github.com/Fu93/nexus-quantos.git
-Set-Location nexus-quantos
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[web]"
-npm --prefix frontend/app ci
-npm --prefix frontend/app run build
-.\.venv\Scripts\quantos.exe demo
-```
-
-</details>
+Stop the server and run `quantos demo` to load the bundled case.
 
 **Python only** · Skip the npm lines. `quantos demo` opens the [closing report](http://127.0.0.1:8501/?lang=en) with charts, CSV export and an independent paper ticket. Run `quantos tour` for a command-line walkthrough. In your own workspace, `quantos serve --offline` opens a compact home page that reads up to four imported instruments. Use **Check local files** after an import.
 
@@ -63,27 +111,6 @@ Open the [closing report for 2603](http://127.0.0.1:8501/decision?lang=en#2603) 
 In the terminal, enter [`2603 CB`](docs/OPERATIONS.md#compare-convertible-exposures) and choose **Try at par · 365d**. Change the holding from ten bonds to one to see how board lots affect residual exposure. The example uses a dated stock close and hypothetical bond terms.
 
 `quantos demo` builds a private workspace and starts a separate NT$10 million paper account. Press Ctrl+C to end the session. A normal shutdown discards its orders. Use `quantos serve` for your own workspace. See [Docker, optional caching and data paths](docs/OPERATIONS.md) for details.
-
-**Taiwan market board** · Run `quantos serve` and open [全台股行情](http://127.0.0.1:8501/market). Search TWSE and TPEx TWD securities and emerging stocks, save a watchlist and export dated observations. Run `quantos sync --type market --limit 250` to cache up to 250 trading days under `~/.quantos/market-v1` (override with `QUANTOS_MARKET_DIR`). `quantos serve --offline` reads this cache. The isolated demo never reads it.
-
-The 21, 60, 120 and 250 day views use unadjusted observations. TWSE and TPEx reports must agree on the session date. Emerging board DES010 provides last trades and daily averages without opening prices. Blank trading days have no imputed price. Repeating a sync reuses verified daily files and rebuilds the symbol index. A full initial download can take an hour or longer.
-
-Run `quantos sync --type statements --limit 8` for eight calendar quarters of [MOPS](https://mopsov.twse.com.tw/mops/web/t163sb04) income, balance and cash flow reports plus the latest monthly revenue. Open **財報與營收** to inspect reporting periods, units and source links. Flows accumulate from January. Many emerging issuers file only half-year and annual accounts. A matching previous venue for monthly revenue requires the same code and name. An optional locally reviewed prospectus extract is labelled separately and only appears when no issuer filing is available. These are research snapshots. Publication time and revisions are unsuitable for point-in-time backtesting.
-
-While the page is visible during trading, the server starts at most one public MIS request every five seconds per process, in batches of up to 120. Tabs share a nonblocking cache. A slow batch allows one additional small priority request under the same rate limit. Repeated failures shrink the batch and delay retries up to 30 seconds. The board reports request latency, last successful response and trade age separately. Public quotes may be delayed or unavailable. Selected and watched symbols get priority. Quotes leave the fresh list after 30 seconds. Earlier trades remain separately labelled for up to five minutes without a book. Check each timestamp before comparing prices. Emerging stocks use separate TPEx statistics. With a [Fugle snapshot subscription](https://developer.fugle.tw/docs/data/http-api/snapshot/quotes/), set `QUANTOS_FUGLE_API_KEY` on the server for batched TSE, OTC, TIB and ESB requests. Check plan quotas first. If a regular venue fails, MIS samples uncovered symbols without receiving the subscription key. No brokerage connection or order routing is involved.
-
-**First run with public quotes** · Run `quantos sync --type history --codes 2330,0050` before `quantos serve --offline`. To allow online quote requests, use `quantos serve`. Both bind to the loopback interface by default. Compare the closing dates, prices and share counts with [the terminal](http://127.0.0.1:8501/terminal?symbol=2330&lang=en). See [Load chart history](docs/OPERATIONS.md#load-chart-history) for OTC stocks, TAIEX and historical cutoffs.
-
-**Screen a stock** in your own workspace. The first command downloads public data. The second checks nine inputs locally. Both preserve your saved list.
-
-```bash
-quantos sync --type screen --codes 2317
-quantos scan --check --codes 2317
-```
-
-After the required checks pass, run `quantos scan --offline --codes 2317` to replace the saved list. On Overview, choose **Check data before screening** to distinguish required inputs, optional points and risk checks. Read the [scan results](http://127.0.0.1:8501/decision?summary=1&lang=en) to see why a symbol dropped out. All nine checks can pass and the strategy can still set the paper allocation to 0%. [Multiple symbols and retries](docs/OPERATIONS.md#screen-ordinary-shares)
-
-For a closer look, run `quantos sync --type quality --codes 2317` and `quantos sync --type sectors` before the scan. For shortlisted stocks, open **Inputs** and expand the rows under **Score breakdown** to check the financial comparisons and count how many industry peers traded above their 20-day average. See [quarterly results and industry breadth](docs/OPERATIONS.md#check-quarterly-results-and-industry-breadth) for sources, timing and limits.
 
 ## Read the results
 
@@ -159,4 +186,4 @@ See the [CI workflow](.github/workflows/ci.yml) for the offline suite, browser b
 | Execution and accounting | [Order management](core/oms/) · [Fees](core/trading_constants.py) · [Invariants](docs/INVARIANTS.md) |
 | Project | [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [References](CITATION.cff) |
 
-[MIT license](LICENSE). For research and education only. Trading involves risk.
+[MIT license](LICENSE).

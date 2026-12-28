@@ -88,7 +88,7 @@ export default function Health() {
       : (dh.status ?? 'unknown');
   const overallTone = toneFor(overallStatus);
   const overallReason = h && !dh
-    ? t('後端未提供 data_health；不得視為正常', 'Backend omitted data_health; fail-closed unknown')
+    ? t('尚未收到資料健康報告，請重新整理。', 'Data health report pending. Refresh to check again.')
     : null;
   const chainReason = visibleReason(chain, chainStatus);
   const detailReason = visibleReason(fund, fundStatus)?.split('; FILING_COVERAGE:')[0];

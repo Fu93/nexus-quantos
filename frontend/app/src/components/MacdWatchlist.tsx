@@ -57,7 +57,7 @@ function RiskStudy({ row }: { row: MACDCandidate }) {
                 `Up to ${quantity.toLocaleString('en-US')} shares. Loss at the reference stop would be NT$${price(quantity * distance / 100)}.`)
             : t('填入三項假設，試算股數上限。', 'Enter all three assumptions to estimate a share limit.')}
       </output>
-      <p>{t('僅試算價差，未含費稅、滑價或跳空。實際損失可能超過預算。試算不會送單。', 'Price differences only. Fees, taxes, slippage and gaps can increase losses. No order is sent.')}</p>
+      <p>{t('以進場與停損價差估算部位。費稅、滑價與跳空可能使損失超過預算。', 'Sizing uses the entry and stop prices. Fees, taxes, slippage and gaps can push losses over budget.')}</p>
     </div>
   );
 }

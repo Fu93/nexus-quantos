@@ -322,16 +322,20 @@ def _fetch(venue, period, form):
     return not rejected
 
 
-def sync(count):
+def sync(count, *, progress=None):
     if offline() or not 1 <= count <= 8:
         raise ValueError("Requires online mode and 1–8 periods")
     today = market_now().date()
     failed = []
+    if progress:
+        progress("ESB", 0)
     try:
         save(root() / "ESB-listed.json.gz", registration(download(REGISTER, timeout=55), today))
     except BAD_REPORT:
         failed.append("ESB-listed")
     for venue, endpoint in MONTHLY.items():
+        if progress:
+            progress(venue + " · t187ap05", len(failed))
         try:
             monthly = parse_monthly(download(endpoint, timeout=45), today)
             name = venue + "-monthly"
@@ -347,7 +351,10 @@ def sync(count):
         for venue in BOARDS:
             for form in FORMS:
                 name = f"{venue}-{period}-{form}"
-                if i > 1 and _get(name).get("rows"):
+                if progress:
+                    progress(name, len(failed))
+                cached = _get(name) if i > 1 else {}
+                if cached.get("rows") and not cached.get("rejected"):
                     continue
                 time.sleep(max(0, 5 - (time.monotonic() - last)))
                 last = time.monotonic()

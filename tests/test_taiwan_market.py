@@ -384,12 +384,37 @@ def test_bulk_outage_falls_back_to_mis_without_forwarding_key(monkeypatch):
 def esb_daily():
     from core.taiwan_history import FIELDS
 
-    return {"stat": "ok", "date": DAY.replace("-", ""), "tables": [{
-        "date": "115/12/22", "fields": FIELDS, "subtitle": "日行情表(電腦議價點選成交)",
-        "data": [["1260", "富味鄉", "-", "-", "29.77", "29.58", "-", "-", "30.70", "29.50",
-                  "29.50", "17,003", "506,142", "9"]],
-        "totalCount": 1, "summary": [["合計"] + [""] * 10 + ["17003", "506142", "9"]]
-    }]}
+    return {
+        "stat": "ok",
+        "date": DAY.replace("-", ""),
+        "tables": [
+            {
+                "date": "115/12/22",
+                "fields": FIELDS,
+                "subtitle": "日行情表(電腦議價點選成交)",
+                "data": [
+                    [
+                        "1260",
+                        "富味鄉",
+                        "-",
+                        "-",
+                        "29.77",
+                        "29.58",
+                        "-",
+                        "-",
+                        "30.70",
+                        "29.50",
+                        "29.50",
+                        "17,003",
+                        "506,142",
+                        "9",
+                    ]
+                ],
+                "totalCount": 1,
+                "summary": [["合計"] + [""] * 10 + ["17003", "506142", "9"]],
+            }
+        ],
+    }
 
 
 def test_dated_index_and_esb_report_require_real_observations(monkeypatch):
@@ -402,13 +427,14 @@ def test_dated_index_and_esb_report_require_real_observations(monkeypatch):
     assert h.build_index(DAY) == {"regular": 1, "ESB": 1}
     result = market.taiwan_history("1260", 250)
     assert len(result["bars"]) == 250 and result["verified"] == 1
+    assert result["bars"][0]["gap"] == "MISSING_REPORT"
     bar = result["bars"][-1]
     assert bar["price"] == 29.50 and bar["average"] == 29.77 and bar.get("open") is None
     assert market.taiwan_history("6488", 120)["bars"][-1]["price"] == 550
     assert h.history("1260", "OTC", DAY, 1)["bars"][-1]["price"] is None
     with pytest.raises(HTTPException):
         market.taiwan_history("1260", 251)
-    for field, bad in (("date", "115/12/23"), ("totalCount", 3), ("summary", [["合計"]+["0"]*13])):
+    for field, bad in (("date", "115/12/23"), ("totalCount", 3), ("summary", [["合計"] + ["0"] * 13])):
         doc = esb_daily()
         doc["tables"][0][field] = bad
         with pytest.raises(ValueError):
@@ -432,11 +458,11 @@ def test_statements_validate_identity_venue_and_period(monkeypatch):
     for invalid in ("1,233", "1,234,0", "--", "NaN"):
         with pytest.raises(ValueError):
             f.parse_report(text.replace("1,234", invalid), "TSE", "2026Q3", "balance")
-    for invalid in (text.replace("上市","上櫃"), text.replace("第三季","第二季"), text+text):
+    for invalid in (text.replace("上市", "上櫃"), text.replace("第三季", "第二季"), text + text):
         with pytest.raises(ValueError):
             f.parse_report(invalid, "TSE", "2026Q3", "balance")
     report = {"rows": rows, "form": "balance", "period": "2026Q3", "venue": "TSE"}
-    for p in ("2026Q2","2026Q3"):
+    for p in ("2026Q2", "2026Q3"):
         board.save(board.root() / f"TSE-{p}-balance.json.gz", report)
     data = market.taiwan_statements("2330")
     assert [r["period"] for r in data["reports"]] == ["2026Q3"]
@@ -495,22 +521,34 @@ def test_cash_identity_and_disclosed_supplement_never_override_filing(monkeypatc
     from core import taiwan_statements as f
 
     monkeypatch.setattr(f, "market_now", lambda: NOW)
-    cash = {"期初現金及約當現金餘額": 50, "本期現金及約當現金增加（減少）數": -10, "期末現金及約當現金餘額": 39}
+    cash = {
+        "期初現金及約當現金餘額": 50,
+        "本期現金及約當現金增加（減少）數": -10,
+        "期末現金及約當現金餘額": 39,
+    }
     with pytest.raises(ValueError):
         f._check("cash", cash)
     cash["期末現金及約當現金餘額"] = 40
     doc = {
-        "name": "測試", "filename": "202611_1260_B031.pdf", "period": "2026Q2", "sha256": "f"*64,
+        "name": "測試",
+        "filename": "202611_1260_B031.pdf",
+        "period": "2026Q2",
+        "sha256": "f" * 64,
         "pages": {"income": 3, "cash": 4, "balance": 5},
-        "forms": {"cash": cash, "income": {"基本每股盈餘（元）": -0.2},
-                  "balance": {"資產總計": 100, "負債總計": 30, "權益總計": 70}}
+        "forms": {
+            "cash": cash,
+            "income": {"基本每股盈餘（元）": -0.2},
+            "balance": {"資產總計": 100, "負債總計": 30, "權益總計": 70},
+        },
     }
     board.save(board.root() / "ESB-prospectus.json.gz", {"1260": doc})
     assert f.issuer("1260", "ESB", "測試")["reports"][0]["source"] == "PROSPECTUS_DRAFT"
     assert not f.issuer("1260", "ESB", "不同公司")["reports"]
-    board.save(board.root() / "ESB-2026Q3-cash.json.gz",
-               {"venue": "ESB", "form": "cash", "period": "2026Q3", "rows": {"1260": {"fields": cash}}})
-    report, = f.issuer("1260", "ESB", "測試")["reports"]
+    board.save(
+        board.root() / "ESB-2026Q3-cash.json.gz",
+        {"venue": "ESB", "form": "cash", "period": "2026Q3", "rows": {"1260": {"fields": cash}}},
+    )
+    (report,) = f.issuer("1260", "ESB", "測試")["reports"]
     assert report["period"] == "2026Q3" and "source" not in report
 
 
@@ -518,8 +556,14 @@ def test_monthly_transfer_requires_unique_name_and_code(monkeypatch):
     from core import taiwan_statements as f
 
     monkeypatch.setattr(f, "market_now", lambda: NOW)
-    row = {"公司代號": "2330", "公司名稱": "測試", "出表日期": "1151217", "資料年月": "11511",
-           "營業收入-當月營收": "1,234", "營業收入-去年當月營收": "--"}
+    row = {
+        "公司代號": "2330",
+        "公司名稱": "測試",
+        "出表日期": "1151217",
+        "資料年月": "11511",
+        "營業收入-當月營收": "1,234",
+        "營業收入-去年當月營收": "--",
+    }
     data = f.parse_monthly([row], NOW.date())
     assert data["2330"]["prior"] is None
     board.save(board.root() / "ESB-monthly.json.gz", data)
@@ -531,3 +575,177 @@ def test_monthly_transfer_requires_unique_name_and_code(monkeypatch):
         f.parse_monthly([row, row], NOW.date())
     with pytest.raises(ValueError):
         f.parse_monthly([{**row, "出表日期": "1151231"}], NOW.date())
+
+
+def test_coverage_counts_indexed_days_and_complete_issuer_intersections(monkeypatch):
+    from core import taiwan_coverage as dc
+    from core import taiwan_history as history
+
+    monkeypatch.setattr(dc, "market_now", lambda: NOW)
+    board.save(board.root() / (DAY + ".json.gz"), pair())
+    board.save(board.root() / (DAY + "-des010.json.gz"), esb_daily())
+    history.build_index(DAY)
+    for form in dc.filings.FORMS:
+        doc = {"venue": "TSE", "period": "2026Q3", "form": form, "rows": {"2330": {}, form: {}}}
+        board.save(board.root() / f"TSE-2026Q3-{form}.json.gz", doc)
+        board.save(board.root() / f"TSE-2026Q2-{form}.json.gz", doc)
+    board.save(
+        board.root() / "TSE-monthly.json.gz", {"2330": {"month": "2026-11"}, "old": {"month": "2026-10"}}
+    )
+    monkeypatch.setenv("QUANTOS_OFFLINE", "1")
+    data = json.loads(market.taiwan_coverage().body)
+    assert data["locked"] and data["days"] == 250
+    for venue in ("regular", "ESB"):
+        assert data["history"][venue]["through"] == DAY
+        assert len(data["history"][venue]["missing"]) == 249
+    assert data["quarters"][0]["TSE"] == 1
+    assert data["quarters"][1]["TSE"] is None
+    assert data["months"]["TSE"] == {"month": "2026-11", "count": 1}
+    (board.root() / "history-v1.zip").write_bytes(b"broken")
+    assert dc.coverage()["history"]["ESB"]["count"] == 0
+    monkeypatch.setenv("QUANTOS_FROZEN_DEMO", "1")
+    assert dc.coverage() == {"locked": True}
+
+
+def local_request(
+    client="127.0.0.1", host="127.0.0.1:8501", origin="http://127.0.0.1:8501", header="QuantOS"
+):
+    from starlette.requests import Request
+
+    return Request(
+        {
+            "type": "http",
+            "scheme": "http",
+            "server": ("127.0.0.1", 8501),
+            "client": (client, 12345),
+            "path": "/",
+            "query_string": b"",
+            "headers": [
+                (b"host", host.encode()),
+                (b"origin", origin.encode()),
+                (b"x-requested-with", header.encode()),
+            ],
+        }
+    )
+
+
+def test_downloads_local_only(monkeypatch):
+    for request in (
+        local_request(client="192.0.2.1"),
+        local_request(origin="null"),
+        local_request(host="example.org", origin="http://example.org"),
+        local_request(header=""),
+    ):
+        with pytest.raises(HTTPException) as err:
+            market.taiwan_download("history", request)
+        assert err.value.status_code == 403
+    with pytest.raises(HTTPException) as err:
+        market.taiwan_download("bad", local_request())
+    assert err.value.status_code == 422
+    for flag in ("QUANTOS_OFFLINE", "QUANTOS_FROZEN_DEMO"):
+        monkeypatch.setenv(flag, "1")
+        with pytest.raises(HTTPException) as err:
+            market.taiwan_download("recent", local_request())
+        assert err.value.status_code == 403
+        monkeypatch.delenv(flag)
+
+
+def test_download_single_worker_and_stop(monkeypatch):
+    import threading
+
+    from core import taiwan_coverage as dc
+
+    entered, release = threading.Event(), threading.Event()
+    threads = []
+
+    def sync(days, progress):
+        threads.append(threading.current_thread())
+        assert len(days) == 21
+        progress(days[0], 0)
+        entered.set()
+        release.wait(4)
+        progress(days[1], 0)
+        pytest.fail("stop must be observed before the next report")
+
+    monkeypatch.setattr(dc, "downloads", dc.Downloads())
+    monkeypatch.setattr(dc, "sync_days", sync)
+    assert market.taiwan_download("recent", local_request())["total"] == 43
+    try:
+        assert entered.wait(3)
+        with pytest.raises(HTTPException) as err:
+            market.taiwan_download("statements", local_request())
+        assert err.value.status_code == 409
+        assert market.taiwan_download("stop", local_request())["status"] == "stopping"
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join(3)
+    assert json.loads(market.taiwan_downloads().body)["status"] == "stopped"
+
+
+@pytest.mark.parametrize("failure", [True, False])
+def test_statement_job_completion_and_cooldown(monkeypatch, failure):
+    import threading
+
+    from core import taiwan_coverage as dc
+
+    entered = threading.Event()
+    threads = []
+
+    def sync(count, progress):
+        threads.append(threading.current_thread())
+        entered.set()
+        assert count == 8
+        progress("ESB", 0)
+        if failure:
+            raise ValueError("INCOMPLETE_STATEMENTS")
+
+    jobs = dc.Downloads()
+    monkeypatch.setattr(dc.filings, "sync", sync)
+    jobs.start("statements")
+    assert entered.wait(3)
+    with pytest.raises(RuntimeError):
+        jobs.start("recent")
+    for thread in threads:
+        thread.join(3)
+    result = jobs.read()
+    assert result["status"] == ("partial" if failure else "complete")
+    assert result["failed"] == int(failure)
+    if not failure:
+        assert result["done"] == result["total"]
+
+
+@pytest.mark.parametrize("wrong", [{"d": "20261223"}, {"c": "1101"}, {"ex": "otc"}])
+def test_mis_wrong_session_or_channel_retries_without_marking_success(monkeypatch, wrong):
+    tape = feed.Tape()
+    doc = {"rtcode": "0000", "msgArray": [item(**wrong)]}
+    monkeypatch.setattr(feed, "download", lambda *a, **k: doc)
+    instruments = {"2330": {"board": "TSE"}}
+    result = tape.read(instruments, ["2330"], DAY)
+    assert result["errors"] == ["MIS_UNAVAILABLE"]
+    assert not result["lastSuccess"] and result["checked"] == 0
+    doc["msgArray"] = [item(NOW - timedelta(minutes=10))]
+    tape.next = 0
+    quiet = tape.read(instruments, [], DAY)
+    assert quiet["lastSuccess"] and not quiet["quotes"] and quiet["checked"] == 1
+
+
+def test_repeated_timeouts_reduce_priority_batch_and_recover(monkeypatch):
+    tape = feed.Tape()
+    codes = [str(n) for n in range(2330, 2530)]
+    items = {code: {"board": "TSE"} for code in codes}
+    sizes = []
+
+    def fetch(url, timeout):
+        sizes.append(url.count(".tw%7C") + 1)
+        if len(sizes) < 5:
+            raise TimeoutError
+        return {"rtcode": "0000", "msgArray": [item()]}
+
+    monkeypatch.setattr(feed, "download", fetch)
+    for _ in range(5):
+        tape.next = 0
+        result = tape.read(items, codes[:20], DAY)
+    assert sizes == [120, 60, 30, 15, 8]
+    assert not result["errors"] and tape.batch_size == 24
+    assert result["quotes"]["2330"]["price"] == 2120

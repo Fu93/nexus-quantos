@@ -614,105 +614,293 @@
       #detail [hidden] {
         display: none;
       }
+      dialog {
+        color: inherit;
+        background: #101c2b;
+        border: 1px solid #33516b;
+        border-radius: 14px;
+        width: min(630px, 94vw);
+        max-height: 90dvh;
+        padding: 0 22px 22px;
+      }
+      dialog::backdrop {
+        background: #030a14b8;
+        backdrop-filter: blur(4px);
+      }
+      dialog h2 {
+        margin: 0;
+        font-size: 21px;
+      }
+      dialog h3 {
+        margin: 20px 0 9px;
+        font-size: 15px;
+      }
+      dialog .topline {
+        position: sticky;
+        top: 0;
+        background: #101c2b;
+        padding: 15px 0;
+        border-bottom: 1px solid var(--edge);
+        z-index: 1;
+      }
+      #health,
+      dialog small {
+        line-height: 1.7;
+      }
+      dialog details {
+        padding: 8px 0;
+      }
+      dialog summary {
+        cursor: pointer;
+        color: var(--mint);
+      }
+      dialog progress {
+        width: 100%;
+        accent-color: var(--mint);
+      }
+      #jobLabel {
+        padding-top: 6px;
+        font-size: 14px;
+        color: #85dfcc;
+      }
+      .quarterGrid {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        margin: 6px 0 10px;
+        font-size: 14px;
+        font-variant-numeric: tabular-nums;
+      }
+      .quarterGrid > * {
+        padding: 6px;
+        text-align: right;
+        border-bottom: 1px solid var(--edge);
+      }
+      .quarterGrid > :nth-child(4n + 1) {
+        text-align: left;
+      }
+      .quarterGrid b {
+        color: var(--soft);
+      }
+      #centerOpen {
+        background: #143c3c;
+        border-color: #27736d;
+        color: #83ebd4;
+      }
+      .line {
+        flex-wrap: wrap;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      #jobs button {
+        font-size: 13px;
+        padding: 8px;
+      }
+      #fresh {
+        font-variant-numeric: tabular-nums;
+      }
+      #mode {
+        font-family: inherit;
+      }
+      @media (max-width: 660px) {
+        header .line {
+          gap: 12px;
+        }
+        #centerOpen {
+          font-size: 13px;
+        }
+        #center {
+          padding: 0 14px 16px;
+        }
+        .tools {
+          flex-wrap: wrap;
+        }
+        .metrics article strong {
+          font-size: 19px;
+        }
+        .buttons {
+          flex-wrap: wrap;
+        }
+      }
+      @media (max-width: 660px) {
+        main,
+        main > * {
+          min-width: 0;
+        }
+        .metrics {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .metrics small {
+          overflow-wrap: anywhere;
+        }
+        table:not(.book) th,
+        table:not(.book) td:last-child {
+          white-space: normal;
+          line-height: 1.25;
+        }
+        table:not(.book) td:nth-child(2) span {
+          max-width: 20vw;
+        }
+        table:not(.book) td:last-child {
+          width: 16%;
+        }
+        table:not(.book) td:last-child span {
+          max-width: 100%;
+          white-space: normal;
+        }
+        th:first-child {
+          font-size: 0;
+        }
+        th:first-child:before {
+          content: "☆";
+          font-size: 14px;
+        }
+        #stamp {
+          white-space: normal;
+        }
+        #metric {
+          max-width: 18vw;
+          overflow-wrap: anywhere;
+        }
+        .line,
+        .split {
+          flex-wrap: wrap;
+        }
+      }
+      @media (max-width: 374px) {
+        table:not(.book) :is(th, td) {
+          font-size: 11px;
+          padding: 5px 2px;
+        }
+        table:not(.book) td:nth-child(2) span {
+          max-width: 17vw;
+        }
+        table:not(.book) th:first-child {
+          font-size: 0;
+        }
+      }
     </style>
   </head>
   <body>
     <header>
-      <div class="brand"><b>Q</b> Nexus QuantOS <small>台灣市場</small></div>
+      <div class="brand"><b>Q</b> Nexus QuantOS <small data-en="Taiwan">台灣市場</small></div>
       <div class="line">
-        <a href="/">控制中心</a><a href="/terminal">台股終端</a><a href="/decision">收盤研究</a>
+        <a href="/" data-en="Command Center">控制中心</a><a href="/terminal" data-en="Terminal">台股終端</a
+        ><a href="/decision" data-en="Closing report">收盤研究</a><button id="language">EN</button>
       </div>
     </header>
     <div class="split hero">
       <div class="line">
-        <h1>全台股行情</h1>
-        <span id="mode" class="chip">核對來源中</span>
+        <h1 data-en="Taiwan market">全台股行情</h1>
+        <span id="mode" class="chip" data-en="Loading">載入中</span>
       </div>
-      <div class="line"><small id="stamp">台北時間</small><button id="refresh">更新</button></div>
+      <div class="line">
+        <small id="stamp" data-en="Taipei time">台北時間</small
+        ><button id="refresh" data-en="Refresh">更新</button
+        ><button id="centerOpen" aria-haspopup="dialog" data-en="Data Center">資料中心</button>
+      </div>
     </div>
     <div id="warning" role="status"></div>
-    <div id="health" hidden></div>
+
     <div class="metrics">
       <article>
-        <span>加權指數 · 收盤</span><strong id="taiex">核對中</strong><small id="date">證交所</small>
+        <span data-en="TAIEX · Close">加權指數 · 收盤</span
+        ><strong id="taiex" data-en="Loading">核對中</strong><small id="date" data-en="TWSE">證交所</small>
       </article>
       <article>
-        <span>收錄證券</span><strong id="count">核對中</strong><small id="venues">上市 · 上櫃 · 興櫃</small>
+        <span data-en="Securities">收錄證券</span><strong id="count" data-en="Loading">核對中</strong
+        ><small id="venues" data-en="TWSE · TPEx · ESB">上市 · 上櫃 · 興櫃</small>
       </article>
       <article>
-        <span>普通股漲跌 · 上市及上櫃收盤</span><strong id="breadth">核對中</strong>
+        <span data-en="Market breadth · Close">普通股漲跌 · 上市及上櫃收盤</span
+        ><strong id="breadth" data-en="Loading">核對中</strong>
         <div id="breadthBar"></div>
         <small id="flat"></small>
       </article>
       <article>
-        <span>30 秒內的盤中觀測</span><strong id="fresh">等待回報</strong
-        ><small id="policy">逐檔核對成交時間</small>
+        <span id="feedTitle" data-en="Trades within 30s">近 30 秒成交</span
+        ><strong id="fresh" data-en="Waiting">等待回報</strong
+        ><small id="policy" data-en="By trade time">依成交時間更新</small>
       </article>
     </div>
     <div id="groups" class="groups" hidden></div>
     <main>
       <div class="board">
-        <nav aria-label="市場篩選" id="tabs">
-          <button data-tab="all" aria-pressed="true">全部</button><button data-tab="TSE">上市</button
-          ><button data-tab="OTC">上櫃</button><button data-tab="ESB">興櫃</button
-          ><button data-tab="watch">★ 自選</button><button data-tab="fresh">盤中觀測</button>
+        <nav aria-label="市場篩選" data-aria-label="Market filters" id="tabs">
+          <button data-tab="all" aria-pressed="true" data-en="All">全部</button
+          ><button data-tab="TSE" data-en="TWSE">上市</button
+          ><button data-tab="OTC" data-en="TPEx">上櫃</button
+          ><button data-tab="ESB" data-en="ESB">興櫃</button
+          ><button data-tab="watch" data-en="★ Watchlist">★ 自選</button
+          ><button data-tab="fresh" data-en="Recent trades">近期成交</button>
         </nav>
         <div class="tools">
-          <input id="search" type="search" placeholder="代號或名稱，例如 6488" aria-label="搜尋代號或名稱" />
-          <select id="kind" aria-label="商品種類">
-            <option value="">所有種類</option>
-            <option value="STOCK">普通股</option>
+          <input
+            id="search"
+            type="search"
+            placeholder="代號或名稱，例如 6488"
+            data-placeholder="Symbol or name"
+            aria-label="搜尋代號或名稱"
+            data-aria-label="Search by symbol or name"
+          />
+          <select id="kind" aria-label="商品種類" data-aria-label="Security type">
+            <option value="" data-en="All types">所有種類</option>
+            <option value="STOCK" data-en="Common shares">普通股</option>
             <option>ETF</option>
             <option>ETN</option>
-            <option value="PREFERRED">特別股</option>
+            <option value="PREFERRED" data-en="Preferred">特別股</option>
             <option>TDR</option>
             <option>REIT</option>
-            <option value="OTHER">其他</option>
+            <option value="OTHER" data-en="Other">其他</option>
           </select>
-          <select id="sector" aria-label="產業">
-            <option value="">全部產業</option>
+          <select id="sector" aria-label="產業" data-aria-label="Sector">
+            <option value="" data-en="All sectors">全部產業</option>
           </select>
-          <select id="rank" aria-label="排序">
-            <option value="amount">收盤成交額</option>
-            <option value="code">代號排序</option>
-            <option value="up">漲幅優先</option>
-            <option value="down">跌幅優先</option>
-            <option value="pe">低本益比</option>
-            <option value="yield">高殖利率</option>
-            <option value="pb">低股價淨值比</option>
-            <option value="price">價格最高</option>
+          <select id="rank" aria-label="排序" data-aria-label="Sort">
+            <option value="amount" data-en="Closing value">收盤成交額</option>
+            <option value="code" data-en="Symbol">代號排序</option>
+            <option value="up" data-en="Gainers">漲幅優先</option>
+            <option value="down" data-en="Losers">跌幅優先</option>
+            <option value="pe" data-en="Low P/E">低本益比</option>
+            <option value="yield" data-en="High yield">高殖利率</option>
+            <option value="pb" data-en="Low P/B">低股價淨值比</option>
+            <option value="price" data-en="High price">價格最高</option>
           </select>
-          <button id="csv">匯出 CSV</button>
+          <button id="csv" data-en="CSV">匯出 CSV</button>
         </div>
         <table>
           <thead>
             <tr>
-              <th>自選</th>
-              <th>代號 / 名稱</th>
-              <th>市場</th>
-              <th>價格</th>
-              <th>漲跌幅</th>
-              <th id="metric">成交量</th>
-              <th>資料時間</th>
+              <th data-en="Watch">自選</th>
+              <th data-en="Symbol / Name">代號 / 名稱</th>
+              <th data-en="Venue">市場</th>
+              <th data-en="Price">價格</th>
+              <th data-en="Change">漲跌幅</th>
+              <th id="metric" data-en="Volume">成交量</th>
+              <th data-en="As of">資料時間</th>
             </tr>
           </thead>
           <tbody id="rows"></tbody>
         </table>
-        <div id="empty">正在向證交所及櫃買中心核對報表…</div>
+        <div id="empty" data-en="Loading TWSE and TPEx reports…">正在向證交所及櫃買中心核對報表…</div>
         <div class="pager">
           <small id="range"></small>
           <div class="buttons">
-            <button id="prev">上一頁</button><button id="next">下一頁</button
-            ><button id="show">個股詳情 ↓</button>
+            <button id="prev" data-en="Previous">上一頁</button
+            ><button id="next" data-en="Next">下一頁</button
+            ><button id="show" data-en="Details ↓">個股詳情 ↓</button>
           </div>
         </div>
       </div>
       <aside id="detail" tabindex="-1">
-        <div class="split"><small>個股詳情</small><a id="research" hidden>研究終端 ↗</a></div>
-        <div id="summary">請從清單選取標的</div>
+        <div class="split">
+          <small data-en="Security details">個股詳情</small
+          ><a id="research" hidden data-en="Terminal">研究終端</a>
+        </div>
+        <div id="summary" data-en="Select a symbol">請從清單選取標的</div>
         <div id="panels" hidden>
-          <button id="prices" aria-pressed="true">行情與日線</button>
-          <button id="finance" aria-pressed="false">財報與營收</button>
+          <button id="prices" aria-pressed="true" data-en="Prices">行情與日線</button>
+          <button id="finance" aria-pressed="false" data-en="Financials">財報與營收</button>
         </div>
         <div id="ratios"></div>
         <div id="chart"></div>
@@ -721,46 +909,139 @@
       </aside>
     </main>
     <footer>
-      <div id="ratioSummary"></div>
       <div id="esb"></div>
-      <div id="explain"></div>
-      <div>
-        報價範圍含上市、上櫃新台幣證券與興櫃一般板，排除權證及外幣計價
-        ETF。成交量依來源標示股或張。收盤成交額排序只採上市、上櫃日報。盤中排序可能混合不同時間的價格，選「盤中觀測」可只比較最近
-        30 秒資料。
+    </footer>
+    <dialog id="center" aria-labelledby="centerTitle">
+      <div class="split topline">
+        <h2 id="centerTitle" data-en="Data Center">資料中心</h2>
+        <button id="centerClose" data-en="Close">關閉</button>
       </div>
-      <div>
-        使用證交所 MI_INDEX、櫃買中心
-        dailyQuotes、興櫃最新統計及盤中行情。僅供研究，行情不會寫入模擬委託或回測帳本。
+      <h3 data-en="Quote feed">行情連線</h3>
+      <div id="health" hidden></div>
+      <small id="explain"></small>
+      <div class="split">
+        <h3 data-en="Data updates">資料更新</h3>
+        <button id="readIndex" data-en="Reload index">重讀索引</button>
       </div>
+      <small id="access"></small>
+      <div id="jobs" hidden>
+        <div class="line">
+          <button data-job="recent" data-en="Load 21 days">補最近 21 日</button
+          ><button data-job="history" data-en="Load 250 days">補 250 日行情</button
+          ><button data-job="statements" data-en="Update filings & sales">更新八季財報與月營收</button
+          ><button id="stopJob" data-job="stop" hidden data-en="Stop">停止</button>
+        </div>
+        <small
+          data-en="Initial sync can take over an hour. Keep the local server running after closing this panel."
+          >首次下載可能超過一小時。可關閉此視窗，請保持本機服務運作。</small
+        >
+      </div>
+      <div role="status" id="jobLabel"></div>
+      <progress id="jobMeter" aria-label="同步進度" data-aria-label="Sync progress" hidden></progress>
+      <div id="overview"></div>
       <details>
-        <summary>資料設定與離線使用</summary>
-        <p>
-          用 <code>quantos sync --type market --limit 250</code> 下載三市場日報，<code
-            >quantos sync --type statements</code
-          >
-          核對近八季財報和最新月營收，再用 <code>quantos serve</code> 開啟 /market。<code
-            >quantos serve --offline</code
-          >
-          僅讀快取。歷史示範環境無法連線。
+        <summary data-en="Sources and methods">資料來源與計算方式</summary>
+        <p id="ratioSummary"></p>
+        <p
+          data-en="Daily reports come from TWSE MI_INDEX, TPEx dailyQuotes and DES010. The board covers TWD securities and emerging stocks, excluding warrants and foreign-currency ETFs. Closing value uses TWSE and TPEx reports."
+        >
+          上市與上櫃採 TWSE MI_INDEX、TPEx dailyQuotes，興櫃日報採
+          DES010。收錄新台幣計價證券及興櫃一般板，排除權證與外幣 ETF。成交額排名採上市、上櫃收盤日報。
         </p>
-        <p>
-          有 Fugle 行情快照權限時，可在伺服器環境設定
-          <code>QUANTOS_FUGLE_API_KEY</code>。金鑰只由本機服務讀取。更換來源後請重新啟動。
+        <p
+          data-en="Trades stay in the recent list for 30 seconds. After five minutes the board returns to dated closes or ESB reports."
+        >
+          盤中成交保留 30 秒，較早成交顯示至 5 分鐘，其後顯示附日期的收盤或統計。盤中清單依成交時間篩選。
+        </p>
+        <p
+          data-en="MOPS reports income and cash flow year to date. Monthly sales have a separate reporting month."
+        >
+          財報來自公開資訊觀測站。損益及現金流按年初至期末累計，月營收另列申報月份。
         </p>
       </details>
-    </footer>
+      <details>
+        <summary data-en="Local setup">本機設定</summary>
+        <p data-en="Download prices and financials">使用命令列同步三市場行情及財報</p>
+        <code>quantos sync --type market --limit 250<br />quantos sync --type statements --limit 8</code>
+        <p data-en="Online and offline modes">連線工作站與離線瀏覽</p>
+        <code>quantos serve<br />quantos serve --offline</code>
+        <p data-en="Set QUANTOS_FUGLE_API_KEY on the server and restart for Fugle snapshots.">
+          使用 Fugle 行情快照時，請在伺服器設定 QUANTOS_FUGLE_API_KEY 後重新啟動。
+        </p>
+      </details>
+    </dialog>
     <script>
       "use strict";
       const $ = (id) => document.getElementById(id),
         api = "/api/market/taiwan",
         pageSize = 14;
-      const boardName = { TSE: "上市", OTC: "上櫃", ESB: "興櫃" },
-        kinds = { STOCK: "普通股", PREFERRED: "特別股", OTHER: "其他" };
+      const sectorsEn = {
+        水泥工業: "Cement",
+        食品工業: "Food",
+        塑膠工業: "Plastics",
+        紡織纖維: "Textiles",
+        電機機械: "Machinery",
+        電器電纜: "Electrical & cable",
+        玻璃陶瓷: "Glass & ceramics",
+        造紙工業: "Paper",
+        鋼鐵工業: "Steel",
+        橡膠工業: "Rubber",
+        汽車工業: "Automotive",
+        建材營造: "Construction",
+        航運業: "Shipping",
+        觀光餐旅: "Tourism",
+        金融保險業: "Finance & insurance",
+        貿易百貨業: "Retail",
+        其他業: "Other",
+        化學工業: "Chemicals",
+        生技醫療業: "Biotech & healthcare",
+        油電燃氣業: "Oil, gas & power",
+        半導體業: "Semiconductors",
+        電腦及週邊設備業: "Computers",
+        光電業: "Optoelectronics",
+        通信網路業: "Communications",
+        電子零組件業: "Electronic parts",
+        電子通路業: "Electronics distribution",
+        資訊服務業: "IT services",
+        其他電子業: "Other electronics",
+        文化創意業: "Creative industries",
+        農業科技業: "Agritech",
+        綠能環保: "Green energy",
+        數位雲端: "Digital & cloud",
+        運動休閒: "Sports & leisure",
+        居家生活: "Home living",
+        存託憑證: "Depositary receipts",
+      };
+      const sectorName = (name) => (en ? sectorsEn[name] || name : name);
+      const en = new URLSearchParams(location.search).get("lang") === "en";
+      const t = (zh, english) => (en ? english : zh);
+      const locale = en ? "en" : "zh-TW";
+      document.documentElement.lang = locale;
+      $("language").textContent = en ? "繁中" : "EN";
+      $("language").onclick = () => {
+        const url = new URL(location.href);
+        url.searchParams.set("lang", en ? "zh-TW" : "en");
+        if (selected) url.searchParams.set("symbol", selected);
+        location.assign(url);
+      };
+      for (const link of document.querySelectorAll("header a")) link.href += "?lang=" + locale;
+      if (en) {
+        document.title = "Taiwan market · QuantOS";
+        for (const node of document.querySelectorAll("[data-en]")) node.textContent = node.dataset.en;
+        for (const key of ["aria-label", "placeholder"])
+          for (const node of document.querySelectorAll("[data-" + key + "]"))
+            node.setAttribute(key, node.getAttribute("data-" + key));
+      }
+      const boardName = { TSE: t("上市", "TWSE"), OTC: t("上櫃", "TPEx"), ESB: t("興櫃", "ESB") },
+        kinds = {
+          STOCK: t("普通股", "Common stock"),
+          PREFERRED: t("特別股", "Preferred"),
+          OTHER: t("其他", "Other"),
+        };
       const fmt = (n, d = 2) =>
         Number.isFinite(n)
           ? n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d })
-          : "無資料";
+          : t("無資料", "Unavailable");
       const esc = (v) =>
         String(v)
           .replaceAll("&", "&amp;")
@@ -770,7 +1051,8 @@
       const tone = (n) => (n > 0 ? "up" : n < 0 ? "down" : "");
       const pct = (r) =>
         Number.isFinite(r.delta) && r.price > r.delta ? (r.delta * 100) / (r.price - r.delta) : null;
-      const change = (r) => (pct(r) == null ? "無比較" : (r.delta > 0 ? "+" : "") + fmt(pct(r)) + "%");
+      const change = (r) =>
+        pct(r) == null ? t("無比較", "N/A") : (r.delta > 0 ? "+" : "") + fmt(pct(r)) + "%";
       const timeCode = (t) => t.split(":").reduce((a, b) => a * 60 + Number(b), 0);
       const watchKey = "quantos.tw.watch.v1";
       let watch = new Set();
@@ -792,39 +1074,213 @@
         lastWall = 0,
         refreshId = 0;
       const messages = {
-        FROZEN:
-          "目前是隔離的歷史示範。請另用 quantos serve --port 8502 啟動，開啟 http://127.0.0.1:8502/market 查看全市場。",
-        CLOSE_PENDING: "正在核對上市、上櫃收盤報表",
-        OLD_CLOSE: "最新交易日尚未核對完成，暫列較早收盤",
-        NO_CLOSE: "尚無已核對的雙市場收盤報表",
-        CLOSE_UNAVAILABLE: "收盤資料源暫時無法核對，稍後自動重試",
-        VENUE_CONFLICT: "興櫃轉板資料衝突，暫停顯示該批興櫃報表",
-        RATIOS_PENDING: "正在核對兩市場估值報表",
-        RATIOS_UNAVAILABLE: "估值表尚未通過同日核對，暫停顯示估值",
-        ESB_UNAVAILABLE: "興櫃來源未更新，請核對資料日期",
-        CALENDAR_UNAVAILABLE: "缺少交易日曆，已停止更新",
-        MIS_UNAVAILABLE: "MIS 取樣未完成，保留有時效標記的成交並自動重試",
+        FROZEN: t(
+          "歷史回放模式 · 開啟資料中心查看工作站啟動方式。",
+          "Replay mode · Open Data Center for workspace setup.",
+        ),
+        CLOSE_PENDING: t("正在核對上市、上櫃收盤報表", "Loading TWSE and TPEx closes"),
+        OLD_CLOSE: t(
+          "最新交易日尚未核對完成，暫列較早收盤",
+          "Showing the previous close while the latest reports arrive",
+        ),
+        NO_CLOSE: t("等待上市與上櫃收盤資料", "Waiting for both markets to close"),
+        CLOSE_UNAVAILABLE: t(
+          "收盤資料源暫時無法核對，稍後自動重試",
+          "Close delayed. Retrying automatically.",
+        ),
+        VENUE_CONFLICT: t(
+          "興櫃轉板資料衝突，暫停顯示該批興櫃報表",
+          "ESB listing change under review. ESB prices paused.",
+        ),
+        RATIOS_PENDING: t("正在核對兩市場估值報表", "Loading valuations"),
+        RATIOS_UNAVAILABLE: t("本日估值尚未更新", "Valuations pending"),
+        ESB_UNAVAILABLE: t("興櫃更新延遲，顯示最近統計", "ESB update delayed. Showing the latest report."),
+        CALENDAR_UNAVAILABLE: t("缺少交易日曆，已停止更新", "Trading calendar unavailable. Updates paused."),
+        MIS_UNAVAILABLE: t("盤中行情延遲，請核對各檔成交時間", "Check trade times while the feed recovers."),
       };
-      async function get(path) {
+      async function get(path, method = "GET") {
         const headers = {};
         let token;
         try {
           token = localStorage.getItem("QUANTOS_API_TOKEN");
         } catch {}
         if (token) headers["X-API-Token"] = token;
+        if (method === "POST") headers["X-Requested-With"] = "QuantOS";
         const res = await fetch(api + path, {
+          method,
           headers,
           cache: "no-store",
           signal: AbortSignal.timeout(path.startsWith("/tape") ? 6500 : 23000),
         });
+        if (res.status === 409)
+          throw Error(t("已有同步作業，請稍後再試。", "Sync already running or just completed."));
+        if (method === "POST" && res.status === 403)
+          throw Error(t("請使用本機連線工作站更新。", "Use the local online workspace to update data."));
         if (!res.ok)
           throw Error(
             res.status === 401 || res.status === 403
-              ? "請先在控制中心設定存取權杖。"
-              : "暫時無法取得報價，將自動重試。",
+              ? t("請先在控制中心設定存取權杖。", "Set your access token in Command Center.")
+              : t("暫時無法取得報價，將自動重試。", "Quotes unavailable. Retrying automatically."),
           );
         return res.json();
       }
+      let jobTimer,
+        lastJob = "",
+        coverageVersion = 0;
+      const dialog = $("center");
+      const localHost = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
+      const jobLabels = {
+        recent: t("最近 21 日", "Recent 21 days"),
+        history: t("250 日行情", "250 trading days"),
+        statements: t("八季財報與月營收", "Eight quarters & sales"),
+      };
+      function openCenter() {
+        if (!dialog.open) dialog.showModal();
+        loadCoverage();
+        monitor();
+      }
+      $("centerOpen").onclick = openCenter;
+      $("centerClose").onclick = () => dialog.close();
+      dialog.onclose = () => {
+        if (location.hash === "#data") history.replaceState(null, "", location.pathname + location.search);
+      };
+      window.addEventListener("hashchange", () => {
+        if (location.hash === "#data") openCenter();
+      });
+      function fact(label, value) {
+        return '<div class="metricRow"><span>' + esc(label) + "</span><b>" + esc(value) + "</b></div>";
+      }
+      async function loadCoverage() {
+        const serial = ++coverageVersion;
+        try {
+          const data = await get("/coverage");
+          if (serial !== coverageVersion) return;
+          $("jobs").hidden = data.locked || !localHost;
+          $("access").textContent = data.locked
+            ? t("離線瀏覽 · 開啟連線版即可更新資料。", "Offline · Start the online workspace to update data.")
+            : localHost
+              ? ""
+              : t("請在本機工作站更新資料。", "Run updates from the local workstation.");
+          if (!data.history) {
+            $("overview").textContent = t(
+              "歷史案例 · 全市場資料請開啟工作站。",
+              "Historical case · Open the workstation for market data.",
+            );
+            return;
+          }
+          let html = "<h3>" + t("已索引交易日", "Indexed sessions") + " · " + esc(data.target) + "</h3>";
+          for (const [key, title] of [
+            ["regular", t("上市與上櫃", "TWSE + TPEx")],
+            ["ESB", t("興櫃", "Emerging")],
+          ]) {
+            const group = data.history[key];
+            html += fact(title, group.count + " / " + data.days);
+            if (group.missing.length)
+              html +=
+                "<details><summary>" +
+                t("查看待索引日期", "Dates outside index") +
+                "</summary><small>" +
+                esc(group.missing.join(" · ")) +
+                "</small></details>";
+          }
+          html +=
+            "<h3>" +
+            t("三表齊備的申報公司", "Issuers with all three statements") +
+            '</h3><div class="quarterGrid"><b>' +
+            t("期間", "Period") +
+            "</b><b>TWSE</b><b>TPEx</b><b>ESB</b>";
+          for (const q of data.quarters) {
+            html +=
+              "<span>" +
+              esc(q.period) +
+              "</span>" +
+              ["TSE", "OTC", "ESB"]
+                .map((k) => "<span>" + (q[k] == null ? t("待補", "Pending") : fmt(q[k], 0)) + "</span>")
+                .join("");
+          }
+          html +=
+            "</div><small>" +
+            t(
+              "按當期市場統計公開資訊觀測站三表交集。興櫃多採半年報與年報。",
+              "MOPS issuers grouped by filing venue. Many emerging companies report twice a year.",
+            ) +
+            "</small><h3>" +
+            t("最近月營收", "Monthly revenue") +
+            "</h3>";
+          for (const k of ["TSE", "OTC", "ESB", "PUB"]) {
+            const m = data.months[k];
+            html += fact(
+              boardName[k] || t("其他公開發行", "Other public issuers"),
+              m ? m.month + " · " + fmt(m.count, 0) + t(" 家", " issuers") : t("待補", "Pending"),
+            );
+          }
+          $("overview").innerHTML = html;
+        } catch {
+          if (serial !== coverageVersion) return;
+          $("overview").textContent = t("暫時無法讀取索引，請重試。", "Index unavailable. Try again.");
+        }
+      }
+      let jobBusy = false;
+      async function monitor(action = "") {
+        if (jobBusy) return;
+        jobBusy = true;
+        clearTimeout(jobTimer);
+        const buttons = [...document.querySelectorAll("[data-job]")];
+        buttons.forEach((el) => (el.disabled = true));
+        try {
+          const state = await get("/downloads" + (action ? "/" + action : ""), action ? "POST" : "GET");
+          const running = ["running", "stopping"].includes(state.status);
+          const labels = {
+            idle: "",
+            running: t("同步中", "Syncing"),
+            stopping: t("完成本份後停止", "Stopping after this report"),
+            complete: t("已完成", "Complete"),
+            partial: t("部分資料待補，可重新執行", "Incomplete · retry to resume"),
+            stopped: t("已停止，已存報表可續用", "Stopped · saved reports retained"),
+          };
+          $("jobLabel").textContent = [
+            jobLabels[state.kind],
+            labels[state.status],
+            running ? state.done + " / " + state.total : "",
+            state.current === "INDEX" ? t("建立索引", "Indexing") : state.current,
+            state.failed ? t("待補 ", "Pending ") + state.failed : "",
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          $("jobMeter").hidden = !running;
+          $("jobMeter").max = state.total || 1;
+          $("jobMeter").value = state.done || 0;
+          $("stopJob").hidden = !running;
+          buttons.forEach(
+            (el) => (el.disabled = el.dataset.job === "stop" ? state.status !== "running" : running),
+          );
+          if (!running && ["running", "stopping"].includes(lastJob)) {
+            loadCoverage();
+            historyCode = "";
+            lastBase = -Infinity;
+            refresh(true);
+          }
+          lastJob = state.status;
+          if (running || (dialog.open && !market.offline))
+            jobTimer = setTimeout(() => monitor(), running ? 3000 : 12000);
+        } catch (e) {
+          $("jobLabel").textContent =
+            e instanceof TypeError || e.name === "TimeoutError"
+              ? t("工作站連線中斷，正在重新查詢進度。", "Reconnecting to check progress.")
+              : e.message;
+          if (dialog.open || ["running", "stopping"].includes(lastJob))
+            jobTimer = setTimeout(() => monitor(), 5000);
+        } finally {
+          jobBusy = false;
+        }
+      }
+      for (const el of document.querySelectorAll("[data-job]")) el.onclick = () => monitor(el.dataset.job);
+      $("readIndex").onclick = () => {
+        loadCoverage();
+        monitor();
+      };
+      if (location.hash === "#data") openCenter();
+
       function baseInfo() {
         const items = market.items,
           stocks = items.filter((r) => r.board !== "ESB" && r.kind === "STOCK" && Number.isFinite(r.delta));
@@ -833,12 +1289,12 @@
           .map((b) => boardName[b] + " " + items.filter((r) => r.board === b).length)
           .join(" · ");
         $("taiex").textContent = fmt(market.taiex);
-        $("date").textContent = market.date || "等待完整收盤報表";
+        $("date").textContent = market.date || t("等待完整收盤報表", "Waiting for closing reports");
         const up = stocks.filter((r) => r.delta > 0).length,
           down = stocks.filter((r) => r.delta < 0).length;
         $("breadth").innerHTML = stocks.length
           ? '<span class="up">↑ ' + up + '</span> <span class="down">↓ ' + down + "</span>"
-          : "無比較";
+          : t("無比較", "N/A");
         $("breadthBar").innerHTML = stocks.length
           ? '<i style="background:#ff8687;width:' +
             (up * 100) / stocks.length +
@@ -847,8 +1303,10 @@
             '%"></i>'
           : "";
         $("flat").textContent = stocks.length
-          ? "持平 " + (stocks.length - up - down) + " · 排除未成交及無比較者"
-          : "尚無收盤統計";
+          ? t("持平 ", "Unchanged ") +
+            (stocks.length - up - down) +
+            t(" · 排除未成交及無比較者", " · comparable stocks")
+          : t("尚無收盤統計", "Close pending");
         const sectors = new Map();
         for (const r of stocks) {
           const sector = r.valuation?.sector;
@@ -860,7 +1318,10 @@
           a.localeCompare(b, "zh-TW"),
         );
         const previous = $("sector").value;
-        $("sector").replaceChildren(new Option("全部產業", ""), ...names.map((n) => new Option(n, n)));
+        $("sector").replaceChildren(
+          new Option(t("全部產業", "All sectors"), ""),
+          ...names.map((n) => new Option(sectorName(n), n)),
+        );
         if (names.includes(previous)) $("sector").value = previous;
         $("sector").disabled = !names.length;
         const ranked = [...sectors.entries()]
@@ -868,7 +1329,7 @@
           .sort((a, b) => b[1] - a[1]);
         $("groups").hidden = !ranked.length;
         $("groups").innerHTML = ranked.length
-          ? "<small>產業收盤均幅</small>" +
+          ? t("<small>產業收盤均幅</small>", "<small>Sector change</small>") +
             ranked
               .map(
                 ([name, p, n]) =>
@@ -876,8 +1337,8 @@
                   esc(name) +
                   '" title="' +
                   n +
-                  ' 檔可比較普通股等權平均">' +
-                  esc(name) +
+                  t(' 檔可比較普通股等權平均">', ' equally weighted stocks">') +
+                  esc(sectorName(name)) +
                   '<b class="' +
                   tone(p) +
                   '">' +
@@ -889,14 +1350,17 @@
           : "";
         const valued = items.filter((r) => r.valuation && "pe" in r.valuation).length;
         $("ratioSummary").textContent = valued
-          ? "收盤估值表列入 " +
+          ? t("收盤估值表列入 ", "Valuations cover ") +
             fmt(valued, 0) +
-            " 檔。產業均幅為各產業有可比漲跌幅的上市、上櫃普通股等權平均，依公布的產業分類歸組。"
+            t(
+              " 檔。產業均幅為各產業有可比漲跌幅的上市、上櫃普通股等權平均，依公布的產業分類歸組。",
+              " symbols. Sector returns equally weight common stocks with comparable closes.",
+            )
           : "";
         $("esb").textContent =
-          "興櫃最新統計　" +
-          (market.esb?.replace("T", " ") || "未取得") +
-          "　漲跌以昨日均價為基準，統計時間不代表成交時間。";
+          t("興櫃最新統計　", "ESB report ") +
+          (market.esb?.replace("T", " ") || t("未取得", "Pending")) +
+          t("　漲跌基準為前日均價。", " · Change from previous daily average.");
       }
       function effective(r) {
         const q = tape.quotes[r.code] || tape.earlier?.[r.code],
@@ -913,27 +1377,28 @@
           age <= tape.maxAge &&
           timeCode(q.time) + age <= (r.board === "ESB" ? 54000 : 48600)
         )
-          return { ...r, ...q, live: true, stamp: q.time, day: tape.at.slice(0, 10) };
+          return { ...r, ...q, live: true, age: Math.ceil(age), stamp: q.time, day: tape.at.slice(0, 10) };
         if (q && age >= 0 && age <= tape.recentAge)
           return {
             ...r,
             ...q,
             live: false,
             earlier: true,
-            stamp: "較早 " + q.time,
+            age: Math.ceil(age),
+            stamp: t("較早 ", "Earlier ") + q.time,
             day: tape.at.slice(0, 10),
           };
         const day = r.board === "ESB" ? market.esb.slice(0, 10) : market.date;
         return {
           ...r,
           live: false,
-          stamp: day.slice(5) + (r.board === "ESB" ? " 統計" : " 收盤"),
+          stamp: day.slice(5) + (r.board === "ESB" ? t(" 統計", " report") : t(" 收盤", " close")),
           day,
           unit: "shares",
         };
       }
       function volume(r) {
-        return fmt(r.volume, 0) + (r.unit === "lots" ? " 張" : " 股");
+        return fmt(r.volume, 0) + (r.unit === "lots" ? t(" 張", " lots") : t(" 股", " shares"));
       }
       function render() {
         let all = market.items.map(effective),
@@ -955,8 +1420,13 @@
           if (["pe", "pb", "yield"].includes(rank)) return r.valuation?.[rank];
           return rank === "price" ? r.price : rank === "amount" ? r.amount : pct(r);
         }
-        const multiple = { pe: "收盤本益比", pb: "收盤淨值比", yield: "收盤殖利率" }[rank];
-        $("metric").textContent = multiple || "成交量";
+        const multiple = {
+          amount: t("成交額 · 億", "Value · NT$100m"),
+          pe: t("收盤本益比", "Close P/E"),
+          pb: t("收盤淨值比", "Close P/B"),
+          yield: t("收盤殖利率", "Yield"),
+        }[rank];
+        $("metric").textContent = multiple || t("成交量", "Volume");
         $("rows").closest("table").classList.toggle("ratio-sort", !!multiple);
         shown.sort((a, b) => {
           if (rank !== "code") {
@@ -980,10 +1450,10 @@
         const pick = all.find((r) => r.code === selected);
         $("panels").hidden = !pick;
         $("research").hidden = !pick || pick.board === "ESB";
-        if (pick) $("research").href = "/terminal?symbol=" + pick.code;
+        if (pick) $("research").href = "/terminal?symbol=" + pick.code + "&lang=" + locale;
         if (!pick) {
           historyCode = "";
-          $("summary").textContent = "請從清單選取標的";
+          $("summary").textContent = t("請從清單選取標的", "Select a symbol");
           $("chart").textContent = "";
           $("statements").textContent = "";
           $("ratios").textContent = "";
@@ -998,7 +1468,7 @@
               (watch.has(r.code) ? "fav" : "") +
               '" data-star="' +
               r.code +
-              '" aria-label="自選 ' +
+              t('" aria-label="自選 ', '" aria-label="Watch ') +
               r.code +
               '" aria-pressed="' +
               watch.has(r.code) +
@@ -1015,46 +1485,59 @@
               '</td><td class="' +
               tone(r.delta) +
               '">' +
-              (r.price ? fmt(r.price) : "無成交價") +
+              (r.price ? fmt(r.price) : t("無成交價", "No trade")) +
               '</td><td class="' +
               tone(r.delta) +
               '">' +
               change(r) +
               "</td><td>" +
-              (multiple ? fmt(value(r)) + (rank === "yield" ? "%" : "") : volume(r)) +
+              (multiple
+                ? (rank === "amount"
+                    ? r.amount == null
+                      ? t("無日報", "N/A")
+                      : fmt(r.amount / 1e8)
+                    : fmt(value(r))) + (rank === "yield" ? "%" : "")
+                : volume(r)) +
               '</td><td class="' +
               (r.live ? "live" : r.earlier ? "warn" : "muted") +
               '">' +
-              r.stamp +
+              (r.live || r.earlier
+                ? '<span data-age="' + r.code + '">' + r.age + t(" 秒前", "s ago") + "</span>"
+                : r.stamp) +
               "</td></tr>",
           )
           .join("");
         $("empty").hidden = !!view.length;
         $("empty").textContent =
           tab === "watch"
-            ? "點選星號加入自選，清單儲存在此瀏覽器。"
+            ? t("點選星號加入自選，清單儲存在此瀏覽器。", "Select a star to add a symbol to this browser.")
             : tab === "fresh"
-              ? "目前沒有 30 秒內的有效盤中觀測。"
+              ? t("近 30 秒尚未收到成交。", "No trades received in the last 30 seconds.")
               : market.items.length
-                ? "沒有符合的證券。"
-                : "暫無可顯示的行情，請查看上方來源狀態。";
+                ? t("沒有符合的證券。", "No matching securities.")
+                : t("暫無可顯示的行情，請查看上方來源狀態。", "Waiting for prices. Check Data Center.");
         $("range").textContent =
           (shown.length ? start + 1 + " – " + (start + view.length) + " / " : "") +
           fmt(shown.length, 0) +
-          " 檔";
+          t(" 檔", " symbols");
         $("prev").disabled = !page;
         $("next").disabled = start + pageSize >= shown.length;
         $("show").disabled = !pick;
+        $("feedTitle").textContent = tape.active
+          ? t("近 30 秒成交", "Trades within 30s")
+          : t("盤中行情", "Intraday quotes");
         $("fresh").textContent = tape.active
-          ? fmt(n, 0) + " 檔"
+          ? fmt(n, 0) + t(" 檔", " symbols")
           : market.offline
-            ? "離線"
+            ? t("離線", "Offline")
             : failed
-              ? "連線中斷"
-              : "非取樣時段";
+              ? t("連線中斷", "Disconnected")
+              : t("輪詢暫停", "Paused");
         $("policy").textContent = tape.active
-          ? "本輪已查詢 " + fmt(tape.checked, 0) + " 檔 · " + tape.source
-          : "依台北交易日曆及來源更新";
+          ? t("本輪查詢 ", "Queried ") + fmt(tape.checked, 0) + t(" 檔 · ", " symbols · ") + tape.source
+          : market.offline
+            ? t("瀏覽本機日報與財報", "Saved prices & financials")
+            : t("依台北交易日曆更新", "Taipei trading calendar");
         $("health").hidden = !tape.active;
         const newest = all
           .filter((x) => x.live || x.earlier)
@@ -1064,16 +1547,18 @@
         $("health").textContent = [
           tape.sampling
             ? tape.priorityPending
-              ? "背景更新中 · 優先查詢自選"
-              : "背景更新中"
+              ? t("背景更新中 · 優先查詢自選", "Updating watchlist first")
+              : t("背景更新中", "Updating")
             : tape.failures
-              ? "重試間隔剩約 " + tape.retryIn + " 秒"
-              : "等待下次取樣",
-          tape.lastSuccess ? "最近成功回覆 " + tape.lastSuccess.slice(11, 19) : "尚未取得有效回覆",
+              ? t("重試間隔剩約 ", "Retry in ") + tape.retryIn + t(" 秒", "s")
+              : t("等待下次取樣", "Awaiting next poll"),
+          tape.lastSuccess
+            ? t("最近成功回覆 ", "Last response ") + tape.lastSuccess.slice(11, 19)
+            : t("尚未取得有效回覆", "Waiting for the first response"),
           newest
-            ? "最近成交觀測 " +
+            ? t("最近成交 ", "Last trade ") +
               newest +
-              "（約 " +
+              t("（約 ", " (about ") +
               Math.max(
                 0,
                 Math.round(
@@ -1082,39 +1567,59 @@
                     Math.max(performance.now() - lastQuote, Date.now() - lastWall) / 1000,
                 ),
               ) +
-              " 秒前）"
-            : "近 5 分鐘尚無有效成交觀測",
-          "較早成交 " + all.filter((x) => x.earlier).length + " 檔",
-          tape.latencyMs != null ? "上次耗時 " + fmt(tape.latencyMs / 1000, 1) + " 秒" : "",
-          tape.failures ? "連續失敗 " + tape.failures + " 次" : "",
+              t(" 秒前）", "s ago)")
+            : t("近 5 分鐘無成交紀錄", "No trades in the last five minutes"),
+          t("較早成交 ", "Earlier trades ") + all.filter((x) => x.earlier).length + t(" 檔", " symbols"),
+          tape.latencyMs != null
+            ? t("上次耗時 ", "Last request ") + fmt(tape.latencyMs / 1000, 1) + t(" 秒", "s")
+            : "",
+          tape.failures ? t("連續失敗 ", "Consecutive failures ") + tape.failures + t(" 次", "") : "",
         ]
           .filter(Boolean)
           .join("　·　");
         $("mode").textContent = failed
-          ? "資料待更新"
+          ? t("重新連線中", "Reconnecting")
           : market.offline
-            ? "離線快取"
-            : tape.active
-              ? tape.source + " 盤中取樣"
-              : "收盤與興櫃統計";
-        $("stamp").textContent = (tape.at || market.at || "").slice(0, 19).replace("T", " ") + " 台北";
+            ? t("離線快取", "Offline")
+            : tape.active && tape.failures
+              ? tape.source + t(" 延遲", " delayed")
+              : tape.active
+                ? tape.source + t(" 盤中輪詢", " polling")
+                : t("收盤與興櫃統計", "Closing prices & ESB");
+        $("stamp").textContent =
+          (tape.at || market.at || "").slice(0, 19).replace("T", " ") + t(" 台北", " Taipei");
         $("warning").textContent = [
           failed,
           ...market.errors.filter(
             (s) => s !== "ESB_PENDING" && !(s === "NO_CLOSE" && market.errors.includes("CLOSE_PENDING")),
           ),
-          tape.fallback ? "部分行情改由 MIS 分批取樣" : "",
+          tape.fallback ? t("部分行情改由 MIS 分批取樣", "MIS covering some symbols") : "",
           ...tape.errors,
+          tape.failures
+            ? tape.sampling
+              ? t("正在重新連線", "Reconnecting")
+              : t("約 ", "Retry in ") + tape.retryIn + t(" 秒後重試", "s")
+            : "",
         ]
           .filter(Boolean)
           .map(
-            (s) => messages[s] || (s.startsWith("FUGLE_") ? s.slice(6) + " 快照未更新，請核對行情授權" : s),
+            (s) =>
+              messages[s] ||
+              (s.startsWith("FUGLE_")
+                ? s.slice(6) + t(" 快照未更新，請核對行情授權", " snapshot delayed. Check data access.")
+                : s),
           )
           .join(" · ");
         $("explain").textContent =
           tape.source === "Fugle"
-            ? "Fugle 授權快照每 5 秒查詢，採有成交量的成交價，排除試撮價。逾 30 秒標示「較早」，逾 5 分鐘回到具日期的收盤資料。"
-            : "MIS 按需取樣，每 5 秒最多查詢 120 檔，優先處理選取、自選及畫面內標的，其他分批輪詢。逾 30 秒標示「較早」，逾 5 分鐘回到具日期的收盤資料。";
+            ? t(
+                "Fugle 授權快照每 5 秒查詢，採有成交量的成交價，排除試撮價。逾 30 秒標示「較早」，逾 5 分鐘回到具日期的收盤資料。",
+                "Fugle snapshots use trades with reported volume. Indicative prices are excluded.",
+              )
+            : t(
+                "MIS 按需取樣，每 5 秒最多查詢 120 檔，優先處理選取、自選及畫面內標的，其他分批輪詢。逾 30 秒標示「較早」，逾 5 分鐘回到具日期的收盤資料。",
+                "MIS polls up to 120 symbols per request at least five seconds apart. Selected and watched symbols take priority.",
+              );
         if (pick) details(pick);
       }
       function panel(finance) {
@@ -1129,15 +1634,18 @@
         $("finance").disabled = r.kind !== "STOCK";
         if ($("finance").disabled) panel(false);
         const fields = [
-          ["最高", fmt(r.high)],
-          ["最低", fmt(r.low)],
-          ["成交量", volume(r)],
-          ["漲跌", fmt(r.delta)],
+          [t("最高", "High"), fmt(r.high)],
+          [t("最低", "Low"), fmt(r.low)],
+          [t("成交量", "Volume"), volume(r)],
+          [t("漲跌", "Change"), fmt(r.delta)],
         ];
         if (r.board !== "ESB")
           fields.push(
-            ["開盤", fmt(r.open)],
-            ["收盤成交額", r.amount == null ? "未提供" : fmt(r.amount / 1e8) + " 億"],
+            [t("開盤", "Open"), fmt(r.open)],
+            [
+              t("收盤成交額", "Closing value"),
+              r.amount == null ? t("未提供", "N/A") : fmt(r.amount / 1e8) + t(" 億", " × NT$100m"),
+            ],
           );
         $("summary").innerHTML =
           '<div class="split"><h2 id="detailName">' +
@@ -1151,43 +1659,54 @@
           '</small></div><div class="' +
           tone(r.delta) +
           '"><span class="big">' +
-          (r.price ? fmt(r.price) : "無成交價") +
+          (r.price ? fmt(r.price) : t("無成交價", "No trade")) +
           "</span>　" +
           change(r) +
           "</div><small>" +
           (r.live || r.earlier
-            ? r.source + (r.earlier ? " · 較早觀測" : "") + " · " + r.day + " " + r.time
+            ? r.source +
+              (r.earlier ? t(" · 較早成交", " · Earlier trade") : "") +
+              " · " +
+              r.day +
+              " " +
+              r.time
             : r.board === "ESB"
-              ? "櫃買統計 · " + market.esb.replace("T", " ")
-              : "收盤 · " + r.day) +
+              ? t("櫃買統計 · ", "TPEx report · ") + market.esb.replace("T", " ")
+              : t("收盤 · ", "Close · ") + r.day) +
           "</small><dl>" +
           fields.map(([k, v]) => "<div><dt>" + k + "</dt><dd>" + v + "</dd></div>").join("") +
           "</dl>";
         const v = r.valuation;
-        const label = (n) => (n == null ? "未提供" : fmt(n));
+        const label = (n) => (n == null ? t("未提供", "N/A") : fmt(n));
         $("ratios").innerHTML = v
           ? '<section><div class="split"><b>' +
-            esc(v.sector || "未分類") +
-            "</b><small>收盤估值 · " +
+            esc(sectorName(v.sector) || t("未分類", "Unclassified")) +
+            t("</b><small>收盤估值 · ", "</b><small>Valuation · ") +
             esc(v.date) +
             "</small></div>" +
             ("pe" in v
-              ? "<dl><div><dt>本益比</dt><dd>" +
+              ? t("<dl><div><dt>本益比</dt><dd>", "<dl><div><dt>P/E</dt><dd>") +
                 label(v.pe) +
-                "</dd></div><div><dt>股價淨值比</dt><dd>" +
+                t("</dd></div><div><dt>股價淨值比</dt><dd>", "</dd></div><div><dt>P/B</dt><dd>") +
                 label(v.pb) +
-                "</dd></div><div><dt>殖利率</dt><dd>" +
+                t("</dd></div><div><dt>殖利率</dt><dd>", "</dd></div><div><dt>Yield</dt><dd>") +
                 label(v.yield) +
                 (v.yield == null ? "" : "%") +
                 "</dd></div></dl>"
-              : "<p>當日交易所估值表未列入此檔。</p>") +
-            "<small>產業分類發布日 " +
-            esc(v.classified || "未提供") +
+              : t(
+                  "<p>當日交易所估值表未列入此檔。</p>",
+                  "<p>No entry in the exchange valuation report for this session.</p>",
+                )) +
+            t("<small>產業分類發布日 ", "<small>Sector effective ") +
+            esc(v.classified || t("未提供", "N/A")) +
             "</small></section>"
           : "";
         $("depth").innerHTML =
           r.live && (r.bid?.length || r.ask?.length)
-            ? '<h3>委買與委賣 · 張</h3><table class="book"><thead><tr><th>買量</th><th>買價</th><th>賣價</th><th>賣量</th></tr></thead><tbody>' +
+            ? t(
+                '<h3>委買與委賣 · 張</h3><table class="book"><thead><tr><th>買量</th><th>買價</th><th>賣價</th><th>賣量</th></tr></thead><tbody>',
+                '<h3>Order book · lots</h3><table class="book"><thead><tr><th>Bid size</th><th>Bid</th><th>Ask</th><th>Ask size</th></tr></thead><tbody>',
+              ) +
               Array.from(
                 { length: Math.max(r.bid.length, r.ask.length) },
                 (_, i) =>
@@ -1215,7 +1734,7 @@
       async function historyChart(r, id) {
         const target = $("chart"),
           esb = r.board === "ESB";
-        target.textContent = "讀取交易日報…";
+        target.textContent = t("讀取交易日報…", "Loading daily reports…");
         try {
           const { bars, verified } = await get(
             "/history?symbol=" + encodeURIComponent(r.code) + "&limit=250",
@@ -1276,10 +1795,13 @@
               }
             });
             const legend = esb
-              ? '<b class="live">最後成交</b> · <b class="warn">日均價</b>'
+              ? t(
+                  '<b class="live">最後成交</b> · <b class="warn">日均價</b>',
+                  '<b class="live">Last</b> · <b class="warn">Daily average</b>',
+                )
               : lookback > 60
-                ? "收盤走勢"
-                : "日 K";
+                ? t("收盤走勢", "Closing price")
+                : t("日 K", "Candles");
             target.innerHTML =
               '<section><div class="split"><b>' +
               legend +
@@ -1287,7 +1809,7 @@
               valid.length +
               " / " +
               lookback +
-              " 日</small></div>" +
+              t(" 日</small></div>", " days</small></div>") +
               '<div id="ranges">' +
               [21, 60, 120, 250]
                 .map(
@@ -1298,12 +1820,15 @@
                     (n === lookback) +
                     '">' +
                     n +
-                    " 日</button>",
+                    t(" 日</button>", "D</button>"),
                 )
                 .join("") +
               "</div>" +
               (svg
-                ? '<svg viewBox="0 0 296 128" role="img" aria-label="交易日行情">' +
+                ? t(
+                    '<svg viewBox="0 0 296 128" role="img" aria-label="交易日行情">',
+                    '<svg viewBox="0 0 296 128" role="img" aria-label="Daily prices">',
+                  ) +
                   svg +
                   '<path id="marker" stroke="#a6bbce" stroke-dasharray="2,3"/></svg>' +
                   '<div class="split"><small>' +
@@ -1311,18 +1836,28 @@
                   "</small><small>" +
                   esc(series.at(-1).date) +
                   "</small></div>" +
-                  '<input id="dayCursor" type="range" aria-label="逐日行情" min="0" max="' +
+                  t(
+                    '<input id="dayCursor" type="range" aria-label="逐日行情" min="0" max="',
+                    '<input id="dayCursor" type="range" aria-label="Inspect a trading day" min="0" max="',
+                  ) +
                   (series.length - 1) +
                   '"><small id="dayValue"></small>'
-                : "<p>區間內沒有已核對的成交價。</p>") +
-              "<small>未還原 · " +
-              (esb ? "興櫃點選成交 · 未提供開盤價" : "上市櫃日報") +
-              (valid.length < lookback ? " · 未交易、轉板或缺報日不補價" : "") +
+                : t("<p>區間內沒有已核對的成交價。</p>", "<p>No verified trade prices in this period.</p>")) +
+              t("<small>未還原 · ", "<small>Unadjusted · ") +
+              (esb
+                ? t("興櫃點選成交 · 未提供開盤價", "ESB last and average prices")
+                : t("上市櫃日報", "TWSE and TPEx closes")) +
+              (valid.length < lookback
+                ? t(" · 可拖曳查看缺口日期", " · Move the slider to inspect gaps")
+                : "") +
               "</small>" +
               (verified < 250
-                ? "<small>250 日內已核對 " +
+                ? t("<small>250 日內已核對 ", "<small>Reports indexed in 250 sessions · ") +
                   verified +
-                  " 份日報。補檔用 <code>quantos sync --type market --limit 250</code></small>"
+                  t(
+                    ' 份日報。</small><button id="fillHistory">查看缺少日期</button>',
+                    ' reports.</small><button id="fillHistory">View missing dates</button>',
+                  )
                 : "") +
               "</section>";
             target.querySelectorAll("[data-days]").forEach(
@@ -1332,6 +1867,7 @@
                   draw();
                 }),
             );
+            if ($("fillHistory")) $("fillHistory").onclick = openCenter;
             if (!svg) return;
             const slider = $("dayCursor");
             function select(index) {
@@ -1341,17 +1877,21 @@
               $("dayValue").textContent =
                 b.date +
                 (b.price == null
-                  ? " · 無有效成交價"
-                  : (esb ? "　均 " + fmt(b.average) : "　開 " + fmt(b.open)) +
-                    "　高 " +
+                  ? b.gap === "MISSING_REPORT"
+                    ? t(" · 日報待補", " · Report missing")
+                    : b.gap === "OTHER_VENUE"
+                      ? t(" · 當日屬其他市場", " · Different venue")
+                      : t(" · 當日該市場無成交紀錄", " · No trade on this venue")
+                  : (esb ? t("　均 ", " Avg ") + fmt(b.average) : t("　開 ", " O ") + fmt(b.open)) +
+                    t("　高 ", " H ") +
                     fmt(b.high) +
-                    "　低 " +
+                    t("　低 ", " L ") +
                     fmt(b.low) +
-                    (esb ? "　最後 " : "　收 ") +
+                    (esb ? t("　最後 ", " Last ") : t("　收 ", " C ")) +
                     fmt(b.price) +
                     "　" +
                     fmt(b.volume, 0) +
-                    " 股");
+                    t(" 股", " shares"));
             }
             slider.oninput = () => select(+slider.value);
             target.querySelector("svg").onpointermove = (e) => {
@@ -1367,49 +1907,62 @@
           }
           draw();
         } catch {
-          if (version === id && historyCode === r.code) target.textContent = "日線暫時無法讀取，按更新重試。";
+          if (version === id && historyCode === r.code)
+            target.textContent = t(
+              "日線暫時無法讀取，按更新重試。",
+              "Daily prices unavailable. Select Refresh to retry.",
+            );
         }
       }
       async function statements(r, id) {
         const target = $("statements");
         if (r.kind !== "STOCK") {
-          target.textContent = "公司財報僅適用普通股。";
+          target.textContent = t("公司財報僅適用普通股。", "Company filings cover common stocks.");
           return;
         }
-        target.textContent = "核對公開資訊觀測站報表…";
+        target.textContent = t("核對公開資訊觀測站報表…", "Loading MOPS statements…");
         try {
           const { reports, monthly, monthlyBoard, listed } = await get(
             "/statements?symbol=" + encodeURIComponent(r.code),
           );
           if (version !== id || historyCode !== r.code) return;
-          const money = (n) => (Number.isFinite(n) ? fmt(n, 0) : "未列報");
+          const money = (n) => (Number.isFinite(n) ? fmt(n, 0) : t("未列報", "Not reported"));
           const row = (label, value) =>
             '<div class="metricRow"><span>' + esc(label) + "</span><b>" + esc(value) + "</b></div>";
           target.innerHTML =
-            '<section><div class="split"><b>公司財報</b>' +
+            t(
+              '<section><div class="split"><b>公司財報</b>',
+              '<section><div class="split"><b>Financials</b>',
+            ) +
             (reports.length
-              ? '<select aria-label="財報期間" id="period">' +
+              ? t(
+                  '<select aria-label="財報期間" id="period">',
+                  '<select aria-label="Reporting period" id="period">',
+                ) +
                 reports.map((o, i) => '<option value="' + i + '">' + esc(o.period) + "</option>").join("") +
                 "</select>"
               : "") +
             "</div>" +
-            "<small>公開資訊觀測站 · 新台幣千元</small>" +
-            (listed ? "<small>興櫃登錄 " + esc(listed) + "</small>" : "") +
+            t("<small>公開資訊觀測站 · 新台幣千元</small>", "<small>MOPS · NT$ thousands</small>") +
+            (listed ? t("<small>興櫃登錄 ", "<small>ESB listing ") + esc(listed) + "</small>" : "") +
             '<div id="forms"></div>' +
             (monthly
-              ? row(monthly.month + " 月營收", money(monthly.revenue)) +
-                row("去年同月", money(monthly.prior)) +
-                "<small>月營收出表 " +
+              ? row(monthly.month + t(" 月營收", " sales"), money(monthly.revenue)) +
+                row(t("去年同月", "Prior year"), money(monthly.prior)) +
+                t("<small>月營收出表 ", "<small>Published ") +
                 esc(monthly.published) +
                 " · " +
-                (boardName[monthlyBoard] || "公開發行") +
-                "申報" +
+                (boardName[monthlyBoard] || t("公開發行", "Public issuer")) +
+                t("申報", " filing") +
                 "</small>"
-              : "<small>最新月營收尚無可核對資料</small>") +
+              : t("<small>本期月營收尚未取得</small>", "<small>Monthly revenue pending</small>")) +
             "</section>";
           if (!reports.length) {
-            $("forms").innerHTML =
-              "<p>未取得同市場的公司申報。可用 <code>quantos sync --type statements</code> 補檔。</p>";
+            $("forms").innerHTML = t(
+              '<p>目前沒有符合的申報資料。</p><button id="checkFilings">查看財報涵蓋期間</button>',
+              '<p>No matching filing on record.</p><button id="checkFilings">Check filing coverage</button>',
+            );
+            $("checkFilings").onclick = openCenter;
             return;
           }
           function switchReport() {
@@ -1421,33 +1974,52 @@
             let quick = "";
             if (inc)
               quick +=
-                row("累計基本 EPS（元）", fmt(inc["基本每股盈餘（元）"] ?? inc["基本每股盈餘"])) +
-                row("累計本期淨利", money(inc["本期淨利（淨損）"] ?? inc["本期稅後淨利（淨損）"]));
+                row(
+                  t("累計基本 EPS（元）", "YTD EPS (NT$)"),
+                  fmt(inc["基本每股盈餘（元）"] ?? inc["基本每股盈餘"]),
+                ) +
+                row(
+                  t("累計本期淨利", "YTD net income"),
+                  money(inc["本期淨利（淨損）"] ?? inc["本期稅後淨利（淨損）"]),
+                );
             if (bal)
               quick +=
-                row("資產總額", money(bal["資產總計"] ?? bal["資產總額"])) +
-                row("權益總額", money(bal["權益總計"] ?? bal["權益總額"]));
-            if (cash) quick += row("累計營業現金流", money(cash["營業活動之淨現金流入（流出）"]));
+                row(t("資產總額", "Total assets"), money(bal["資產總計"] ?? bal["資產總額"])) +
+                row(t("權益總額", "Equity"), money(bal["權益總計"] ?? bal["權益總額"]));
+            if (cash)
+              quick += row(
+                t("累計營業現金流", "YTD operating cash flow"),
+                money(cash["營業活動之淨現金流入（流出）"]),
+              );
             $("forms").innerHTML =
               (report.source === "PROSPECTUS_DRAFT"
-                ? '<p class="warn">公開說明書稿本摘錄 · 個別半年報<br>' + esc(report.filename) + "</p>"
+                ? t(
+                    '<p class="warn">公開說明書稿本摘錄 · 個別半年報<br>',
+                    '<p class="warn">Draft prospectus · Interim extracts<br>',
+                  ) +
+                  esc(report.filename) +
+                  "</p>"
                 : "") +
               quick +
-              "<small>損益與現金流為年初至期末累計。每股、股數依原表單位。</small>" +
+              t(
+                "<small>損益與現金流為年初至期末累計。每股、股數依原表單位。</small>",
+                "<small>Flows are year to date. Original line items and units are shown below.</small>",
+              ) +
               [
-                ["income", "綜合損益表"],
-                ["balance", "資產負債表"],
-                ["cash", "現金流量表"],
+                ["income", t("綜合損益表", "Income statement")],
+                ["balance", t("資產負債表", "Balance sheet")],
+                ["cash", t("現金流量表", "Cash flow")],
               ]
                 .map(([key, title]) => {
                   const doc = f[key];
-                  if (!doc) return '<p class="warn">' + title + " · 當期尚無已核對資料</p>";
+                  if (!doc)
+                    return '<p class="warn">' + title + t(" · 當期尚無已核對資料</p>", " · · Pending</p>");
                   const link =
                     doc.url?.startsWith("https://mopsov.twse.com.tw/") ||
                     doc.url?.startsWith("https://doc.twse.com.tw/")
                       ? '<a target="_blank" rel="noopener noreferrer" href="' +
                         esc(doc.url) +
-                        '">來源報表 ↗</a>'
+                        t('">來源報表</a>', '">Source report</a>')
                       : "";
                   return (
                     "<details><summary>" +
@@ -1456,7 +2028,7 @@
                     esc(report.period) +
                     " · " +
                     esc(doc.name) +
-                    (doc.page ? " · PDF 第 " + Number(doc.page) + " 頁" : "") +
+                    (doc.page ? t(" · PDF 第 ", " · PDF p. ") + Number(doc.page) + t(" 頁", "") : "") +
                     "</small>" +
                     Object.entries(doc.fields)
                       .map(([label, n]) => row(label, label.startsWith("基本每股") ? fmt(n) : money(n)))
@@ -1470,7 +2042,11 @@
           $("period").onchange = switchReport;
           switchReport();
         } catch {
-          if (version === id && historyCode === r.code) target.textContent = "無法讀取財報，按更新重試。";
+          if (version === id && historyCode === r.code)
+            target.textContent = t(
+              "無法讀取財報，按更新重試。",
+              "Financials unavailable. Select Refresh to retry.",
+            );
         }
       }
       function reset() {
@@ -1522,7 +2098,7 @@
         }
         if (code) {
           selected = code;
-          history.replaceState(null, "", "/market?symbol=" + code);
+          history.replaceState(null, "", "/market?symbol=" + code + "&lang=" + locale);
         }
         render();
         if (code && innerWidth <= 1010) $("detail").focus();
@@ -1537,22 +2113,22 @@
           '"';
         const lines = [
           [
-            "代號",
-            "名稱",
-            "市場",
-            "日期",
-            "類型或時間",
-            "價格",
-            "漲跌幅%",
-            "成交量",
-            "單位",
-            "來源",
-            "產業",
-            "分類日期",
-            "估值日期",
-            "本益比",
-            "股價淨值比",
-            "殖利率%",
+            t("代號", "Symbol"),
+            t("名稱", "Name"),
+            t("市場", "Venue"),
+            t("日期", "Date"),
+            t("類型或時間", "Status or time"),
+            t("價格", "Price"),
+            t("漲跌幅%", "Change %"),
+            t("成交量", "Volume"),
+            t("單位", "Unit"),
+            t("來源", "Source"),
+            t("產業", "Sector"),
+            t("分類日期", "Classification date"),
+            t("估值日期", "Valuation date"),
+            t("本益比", "P/E"),
+            t("股價淨值比", "P/B"),
+            t("殖利率%", "Yield %"),
           ],
           ...shown.map((r) => [
             r.code,
@@ -1615,8 +2191,11 @@
           lastWall = wall;
           failed = "";
         } catch (e) {
-          failed = String(e.message).startsWith("請先") ? e.message : "資料連線中斷，稍後自動重試。";
-          if (String(e.message).startsWith("請先")) tape = { quotes: {}, errors: [] };
+          failed = String(e.message).startsWith(t("請先", "Set your access token"))
+            ? e.message
+            : t("資料連線中斷，稍後自動重試。", "Connection interrupted. Retrying automatically.");
+          if (String(e.message).startsWith(t("請先", "Set your access token")))
+            tape = { quotes: {}, errors: [] };
           lastBase = -Infinity;
         } finally {
           busy = false;
@@ -1656,6 +2235,11 @@
           }
         }
         if (expired) render();
+        else
+          for (const node of document.querySelectorAll("[data-age]")) {
+            const row = view.find((x) => x.code === node.dataset.age);
+            if (row) node.textContent = effective(row).age + t(" 秒前", "s ago");
+          }
       }, 1000);
       refresh();
     </script>

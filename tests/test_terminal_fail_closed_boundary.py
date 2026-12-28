@@ -159,7 +159,7 @@ class TestTerminalFrontendUnavailableStates:
     def test_revenue_panel_has_unavailable_state(self):
         html = self._html()
         assert 'id="revStatusBanner"' in html
-        assert "營收資料不可用" in html
+        assert "尚無月營收紀錄" in html
         assert "DATA_UNAVAILABLE" in html
 
     def test_dsr_panel_collects_variance(self):
@@ -173,7 +173,7 @@ class TestTerminalFrontendUnavailableStates:
         assert 'id="desStatusBanner"' in html
         assert 'id="chipStatusBanner"' in html
         assert "無法識別" in html
-        assert "分點籌碼資料不可用" in html
+        assert "尚無分點買賣明細" in html
 
     def test_panels_precheck_identity_without_a_failing_request(self):
         """未知代號的面板不應先發一個必定 404 的請求 (主控台保持乾淨)。"""
@@ -188,7 +188,7 @@ class TestTerminalFrontendUnavailableStates:
         assert "function setTileUnknownOverlay" in html
         assert "function clearTileUnknownOverlay" in html
         assert ".symbol-unknown-overlay" in html
-        assert "已停止載入；不保留前一個標的的數據" in html
+        assert "請確認代號，或從全台股行情選取標的" in html
 
 
 #: 33 條帶 {code}/{symbol} 的終端路由 (排除 fdc3/channel 與 securities/resolve 本身)。
@@ -420,7 +420,7 @@ class TestNoRouteHardcodesADefaultTicker:
         assert 'orderCode") && document.getElementById("orderCode").value) || "2330"' not in html
         assert "2330" not in estimate
         assert 'symbol: get("orderCode").value.trim()' in estimate
-        assert "配對回測判定: DATA_UNAVAILABLE" in html
+        assert "配對回測未完成 · ${message}" in html
 
 
 class TestSecurityMasterCoverage:

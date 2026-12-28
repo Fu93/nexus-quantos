@@ -1919,7 +1919,7 @@
         <button class="btn-tab" style="border:1px solid var(--amber-terminal); color:var(--amber-terminal); font-weight:700; font-size:9.5px; padding:1px 6px;" onclick="exportTerminalSnapshot()" title="Export Institutional Snapshot (ALT+G)">[EXP / ALT+G]</button>
         <button class="locale-switch" type="button" id="deskLanguage">EN</button>
         <a id="deskHome" class="btn-tab" href="/" style="border:1px solid #64748b; color:#cbd5e1; font-weight:700; font-size:9.5px; padding:1px 6px; text-decoration:none;" title="Open React Command Center">[CMD CENTER]</a>
-        <a class="btn-tab" href="/market" style="color:#5eead4;text-decoration:none">全台股行情</a>
+        <a class="btn-tab" id="deskMarket" href="/market" style="color:#5eead4;text-decoration:none">全台股行情</a>
         <a class="btn-tab" href="/docs" style="border:1px solid #64748b; color:#cbd5e1; font-weight:700; font-size:9.5px; padding:1px 6px; text-decoration:none;" title="Open FastAPI OpenAPI Docs">[API DOCS]</a>
       </div>
     </div>
@@ -2878,7 +2878,7 @@
               <strong id="hedgeTitle">&lt;HEDGE&gt; 台指期避險試算</strong>
               <span id="hedgeRegimeBadge"></span>
             </div>
-            <p id="hedgeGuide">輸入總資金和含現金的組合 Beta。試算用加權指數收盤價估計期貨名目金額，不會送單。</p>
+            <p id="hedgeGuide">輸入總資金與含現金的組合 Beta，以加權指數收盤價估算期貨名目金額。</p>
             <form id="hedgeForm" aria-describedby="hedgeGuide">
               <label><span>組合總資金（元）</span>
                 <input type="number" min="0.01" step="0.01" id="hedgeCapital" required autocomplete="off">
@@ -3286,7 +3286,7 @@
               <span id="acSummary"></span>
             </summary>
             <div class="ac-frame">
-              <p>沿用上方代號和張數，按最近可用收盤價試算。此處不會下單或改變模擬餘額。</p>
+              <p>沿用上方代號和張數，以最近收盤價估算成本。模擬餘額維持原值。</p>
               <div class="ac-inputs">
                 <label>試算方向
                   <select id="orderAction"><option value="BUY">買進</option><option value="SELL">一般賣出</option></select>
@@ -3870,6 +3870,7 @@
     const ticketQuery = new URLSearchParams(location.search);
     const { lang: deskLang, text: deskText } = QuantosLocale.initialize();
     const englishTicket = deskLang === "en";
+    document.getElementById("deskMarket").href = "/market?lang=" + deskLang;
     for (const id of ["paperOverview", "deskHome"]) document.getElementById(id).href = "/?lang=" + deskLang;
     for (const button of document.querySelectorAll(".locale-switch")) {
       button.textContent = englishTicket ? "中文" : "EN";
@@ -5695,7 +5696,7 @@
           </div>
 
           <div style="background:#080c14; border:1px solid #1e293b; padding:8px; font-size:10px; color:#94a3b8; line-height:1.4;">
-            <span style="color:#22c55e; font-weight:bold;">[DATA PROVENANCE]:</span> ${deskText("各模組於回應中標示資料來源與缺值狀態；未取得之數值一律以 DATA_UNAVAILABLE / -- 呈現，不以中性值或常數代填。")}
+            <span style="color:#22c55e; font-weight:bold;">[DATA PROVENANCE]:</span> ${deskText("各面板列出資料來源，破折號表示該欄尚無數據。")}
           </div>
         `;
 
@@ -6162,7 +6163,7 @@
       await loadSymbolPanel("des", sym, async () => {
         const known = await terminalSymbolKnown(sym);
         if (known && known.known === false) {
-          const err = new Error(deskText`代號 '${sym}' 不在證券主檔內 (SYMBOL_NOT_IDENTIFIED)`);
+          const err = new Error(deskText`代號 '${sym}' 未列入證券主檔`);
           err.reason = "SYMBOL_NOT_IDENTIFIED";
           err.expected = true;
           throw err;
@@ -6423,7 +6424,7 @@
 
     // 後端拒絕 (未知/未提供代號) 時，回測卡不得保留任何看起來算過的數字。
     function setPairsBacktestUnavailable(message) {
-      document.getElementById("statarbBtTitle").textContent = deskText`配對回測判定: DATA_UNAVAILABLE。${message}`;
+      document.getElementById("statarbBtTitle").textContent = deskText`配對回測未完成 · ${message}`;
       ["statarbBtRet", "statarbBtSharpe", "statarbBtMdd", "statarbBtTrades", "statarbBtWinRate"].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.textContent = "--";
@@ -6480,14 +6481,14 @@
             const c = ouData.calibration;
             ouInfo = deskText` | OU 均值回歸 θ: ${c.theta.toFixed(2)}, 半衰期: ${c.half_life_days.toFixed(1)}天`;
           } else {
-            ouInfo = deskText(" | OU 校準判定: DATA_UNAVAILABLE");
+            ouInfo = deskText(" | OU 校準未完成");
           }
         } else if (ouRes.status === "fulfilled") {
-          ouInfo = deskText` | OU 校準判定: DATA_UNAVAILABLE (${await readRefusalReason(ouRes.value)})`;
+          ouInfo = deskText` | OU 校準未完成 (${await readRefusalReason(ouRes.value)})`;
         }
 
         if (btRes.status === "fulfilled" && !btRes.value.ok) {
-          setPairsBacktestUnavailable(deskText`後端拒絕計算 (${await readRefusalReason(btRes.value)})`);
+          setPairsBacktestUnavailable(deskText`計算未完成 (${await readRefusalReason(btRes.value)})`);
           return;
         }
         if (btRes.status === "rejected") {
@@ -6520,7 +6521,7 @@
       const price = parseFloat(document.getElementById("orderPrice").value);
       const box = document.getElementById("trailStopResults");
       if (!code || !Number.isFinite(price) || price <= 0) {
-        if (box) box.textContent = deskText("資料不可用: 缺少標的代碼或有效價格，不以預設 1000 元計算停損階梯。");
+        if (box) box.textContent = deskText("請先選取標的並取得有效報價，再計算停損階梯。");
         return;
       }
       // EMS is a user draft: never overlay the ticket; clear only the ladder.
@@ -6666,9 +6667,9 @@
           el.textContent = ticketText("無法核對證券主檔，請稍後重試。", "Could not check the instrument register. Try again.");
           return;
         }
-        el.innerHTML = `<div><div style="color:var(--amber-terminal);font-weight:700;margin-bottom:6px;">${deskText("[DATA_UNAVAILABLE] 未知標的")}</div>`
-          + `<div>${deskText`${escapeHtml(sym)} 不在證券主檔內 (SYMBOL_NOT_IDENTIFIED)`}</div>`
-          + `<div style="margin-top:6px;font-size:10px;">${deskText("已停止載入；不保留前一個標的的數據，也不以 0 或中性評等代替。")}</div></div>`;
+        el.innerHTML = `<div><div style="color:var(--amber-terminal);font-weight:700;margin-bottom:6px;">${deskText("查無標的")}</div>`
+          + `<div>${deskText`${escapeHtml(sym)} 未列入證券主檔`}</div>`
+          + `<div style="margin-top:6px;font-size:10px;">${deskText("請確認代號，或從全台股行情選取標的。")}</div></div>`;
       });
     }
     function clearTileUnknownOverlay() {
@@ -6776,8 +6777,8 @@
       port: { id: "portWeightsTableBody", colspan: 5, message: deskText("尚未完成配置試算") },
       disp: { id: "dispTableBody", colspan: 4, message: "—" },
       etfarb: { id: "etfTableBody", colspan: 6, message: "—" },
-      chip: { id: "chipTableBody", colspan: 5, message: deskText("-- 分點籌碼資料不可用 (不以 0 代替) --") },
-      rev: { id: "revTableBody", colspan: 6, message: deskText("-- 營收資料不可用 (不以 0 代替) --") },
+      chip: { id: "chipTableBody", colspan: 5, message: deskText("尚無分點買賣明細") },
+      rev: { id: "revTableBody", colspan: 6, message: deskText("尚無月營收紀錄") },
       fa: { id: "riverTableBody", colspan: 4, message: deskText("-- 無可用本益比區間 --") },
       tdcc: { id: "tdccTableBody", colspan: 6, message: deskText("-- TDCC 資料不可用 --") },
       map: { id: "sectorHeatmapTableBody", colspan: 7, message: deskText("產業分析暫無可用報價") },
@@ -6866,9 +6867,9 @@
       const _esc = (typeof escapeHtml === "function")
         ? escapeHtml
         : (v) => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-      box.innerHTML = `<div class="pu-title">${deskText`[${_esc(tag)}] ${_esc(sym)} 的 ${_esc(panel.toUpperCase())} 面板未載入`}</div>`
-        + `<div class="pu-detail">${_esc(tag)}: ${_esc(String(detail || ""))}</div>`
-        + `<div class="pu-foot">${deskText("已清除前一個標的的數值；不以 0、中性評等或舊資料代替。")}</div>`;
+      box.innerHTML = `<div class="pu-title">${deskText`${_esc(sym)} 的 ${_esc(panel.toUpperCase())} 面板未載入`}</div>`
+        + `<details class="pu-detail"><summary>${deskText("技術詳情")}</summary>${_esc(tag)} · ${_esc(String(detail || ""))}</details>`
+        + `<div class="pu-foot">${deskText("請確認代號與資料日期後重新載入。")}</div>`;
       view.appendChild(box);
       view.setAttribute("data-panel-state", "unavailable");
     }
@@ -6990,7 +6991,7 @@
       document.getElementById("orderPrice").value = "";
       document.getElementById("orderPrevClose").textContent = "--";
       document.getElementById("orderSource").textContent = index
-        ? ticketText("指數以點數計價，僅供研究。", "Index in points · research only")
+        ? ticketText("指數單位為點，請選擇證券進行模擬交易。", "Index in points · select a security for paper trading")
         : ticketText("等候標的報價", "Waiting for quote");
       document.getElementById("orderBand").hidden = true;
       document.getElementById("orderStatusBox").style.display = "none";
@@ -7264,7 +7265,7 @@
         if (d) {
           const data = d.data || {};
           const fric = data.friction_breakdown || {};
-          document.getElementById("oddSource").textContent = prices ? deskText("自行輸入，僅供試算") : (data.lot_price_source || "—");
+          document.getElementById("oddSource").textContent = prices ? deskText("手動輸入價格") : (data.lot_price_source || "—");
 
           document.getElementById("oddPricesVal").textContent = deskText`整股: ${data.lot_price || '--'} | 零股: ${data.odd_price || '--'}`;
           const grossSpread = (typeof data.spread_bps === "number" && Number.isFinite(data.spread_bps)) ? data.spread_bps : null;
@@ -7371,8 +7372,8 @@
       banner.style.background = "";
       banner.style.borderLeftColor = "var(--text-muted)";
       banner.style.color = "var(--text-muted)";
-      banner.textContent = deskText`[DSR 檢驗] 判定: DATA_UNAVAILABLE。${message}`;
-      document.getElementById("dsrCommentBox").textContent = deskText("無檢定結果：缺少必要輸入或後端拒絕計算，不以預設值代替。");
+      banner.textContent = deskText`DSR 檢定未完成 · ${message}`;
+      document.getElementById("dsrCommentBox").textContent = deskText("請檢查夏普率、試驗次數、觀測期數與試驗變異數後重試。");
     }
 
     async function runDsrTest() {
@@ -7394,7 +7395,7 @@
         return;
       }
       if (vText === "" || !Number.isFinite(vTrials) || vTrials <= 0) {
-        setDsrUnavailable(deskText("缺少必填的「試驗夏普變異數 V」。DSR 的基準門檻 SR* = sqrt(V)·c(K) 取決於本輪研究實際試過的策略夏普離散度，伺服器不得代填。"));
+        setDsrUnavailable(deskText("缺少必填的「試驗夏普變異數 V」。DSR 的基準門檻 SR* = sqrt(V)·c(K) 取決於本輪研究實際試過的策略夏普離散度。"));
         return;
       }
 
@@ -7431,21 +7432,21 @@
           banner.style.background = "";
           banner.style.borderLeftColor = "var(--text-muted)";
           banner.style.color = "var(--text-muted)";
-          banner.textContent = deskText(`[DSR 檢驗] 判定: DATA_UNAVAILABLE。後端未回傳顯著性判定，無法宣稱 Alpha 真偽。`);
+          banner.textContent = deskText(`DSR 尚無顯著性結果，請重新檢定。`);
         } else if (d.is_stat_significant) {
           banner.className = "alert-banner";
           banner.style.background = "rgba(0, 229, 255, 0.15)";
           banner.style.borderLeftColor = "var(--cyan-terminal)";
           banner.style.color = "var(--cyan-terminal)";
-          banner.textContent = deskText`[DSR 檢驗通過] 判定: PASS_TRUE_ALPHA。在 K=${trials} 次試錯 (V=${vTrials}) 下，觀察夏普率 ${sr.toFixed(2)} 超越最高期望基準 (PSR = ${psrPct === null ? '--' : psrPct + '%'})。檢定結果無法保證未來報酬。`;
+          banner.textContent = deskText`DSR 通過顯著性檢定。在 K=${trials} 次試錯 (V=${vTrials}) 下，觀察夏普率 ${sr.toFixed(2)} 超越最高期望基準 (PSR = ${psrPct === null ? '--' : psrPct + '%'})。檢定結果無法保證未來報酬。`;
         } else {
           banner.className = "alert-banner alert-danger";
-          banner.textContent = deskText`[DSR 檢驗拒絕] 判定: REJECT_P_HACKED_OVERFIT。在試錯 ${trials} 次 (V=${vTrials}) 後，夏普率 ${sr.toFixed(2)} 未達 95% 顯著性門檻，需檢查樣本選擇偏差。`;
+          banner.textContent = deskText`DSR 未通過顯著性檢定。在試錯 ${trials} 次 (V=${vTrials}) 後，夏普率 ${sr.toFixed(2)} 未達 95% 顯著性門檻，需檢查樣本選擇偏差。`;
         }
 
         document.getElementById("dsrCommentBox").textContent = d.comment || "";
       }, { global: true, silentOverlay: true, onFailure: (reason, detail) =>
-        setDsrUnavailable(deskText`後端拒絕計算 (${reason})${detail ? ": " + detail : ""}`) });
+        setDsrUnavailable(deskText`計算未完成 (${reason})${detail ? ": " + detail : ""}`) });
     }
 
     const macroBoard = window.QuantosMacro?.mount(document.getElementById("macroBoard"), ticketText, page => {
@@ -8827,10 +8828,16 @@
           } catch (_e) {}
           if (!current()) return;
           chart2kState.meta = null;
-          if (metaBadge) metaBadge.textContent = "UNAVAILABLE";
+          if (metaBadge) metaBadge.textContent = sym;
           if (statusBox) {
             statusBox.style.color = "#f87171";
-            statusBox.textContent = deskText`[FAIL-CLOSED] 無法生成 ${sym} 之 2K 量化圖 (${reason})。未備妥真實行情前絕不顯示假圖。`;
+            statusBox.textContent = deskText`${sym} · 圖表服務連線失敗，請重試。`;
+            statusBox.title = reason;
+            const link = document.createElement("a");
+            link.href = "/market?symbol=" + encodeURIComponent(sym) + "&lang=" + deskLang;
+            link.textContent = deskText("全台股行情");
+            link.style.color = "inherit";
+            statusBox.append(" ", link);
           }
           return;
         }
@@ -8839,14 +8846,21 @@
         if (!current()) return;
         chart2kState.meta = meta;
         if (!meta || !meta.available) {
-          if (metaBadge) metaBadge.textContent = "DATA_UNAVAILABLE";
+          if (metaBadge) metaBadge.textContent = sym;
           if (statusBox) {
             statusBox.style.color = "#f59e0b";
-            statusBox.textContent = deskText`[DATA_UNAVAILABLE] ${sym} 尚無足夠本地或即時歷史 K 線 (${meta && meta.reason ? meta.reason : "NO_MARKET_DATA"})。`;
+            statusBox.textContent = deskText`${sym} · 研究圖表缺少日線，請先同步個股歷史。`;
+            statusBox.title = meta?.reason || "NO_MARKET_DATA";
+            const link = document.createElement("a");
+            link.href = "/market?symbol=" + encodeURIComponent(sym) + "&lang=" + deskLang;
+            link.textContent = deskText("全台股行情");
+            link.style.color = "inherit";
+            statusBox.append(" ", link);
           }
           return;
         }
 
+        if (statusBox) statusBox.title = "";
         const dimTxt = (meta.width && meta.height) ? `${meta.width}x${meta.height}` : "2K";
         const kbTxt = meta.png_size_bytes ? `${Math.round(meta.png_size_bytes / 1024)}KB` : "";
         if (metaBadge) metaBadge.textContent = `${sym} | ${dimTxt} | ${days}D ${kbTxt}`;
@@ -9211,7 +9225,7 @@
           : stats.comparable_pairs > 0 ? deskText`已比較 ${stats.comparable_pairs} 組，無組合符合門檻`
           : deskText`無法比較相關性 · 至少需 ${stats.minimum_common_sessions} 個共同上榜日及非固定淨額`);
         put("PairMethod", !syn.available ? "" :
-          deskText`買超前 ${stats.max_candidates} 名兩兩比較，取同向買超至少 ${stats.minimum_both_buying} 日且 r ≥ ${stats.minimum_correlation} 的最高相關組。僅供描述。`);
+          deskText`買超前 ${stats.max_candidates} 名兩兩比較，取同向買超至少 ${stats.minimum_both_buying} 日且 r ≥ ${stats.minimum_correlation} 的最高相關組。`);
         paintFlowRows("whalesLeaders", (syn.leaders || []).map(row => [
           `${row.id}  ${row.name}`, deskText`${row.observations} 日 · ${lots(row.net_lots)} 張`
         ]), syn.available ? deskText("榜內無累計買超分點") : missing);
@@ -9528,7 +9542,7 @@
       await loadSymbolPanel("chip", sym, async () => {
         const known = await terminalSymbolKnown(sym);
         if (known && known.known === false) {
-          const err = new Error(deskText`代號 '${sym}' 不在證券主檔內 (SYMBOL_NOT_IDENTIFIED)`);
+          const err = new Error(deskText`代號 '${sym}' 未列入證券主檔`);
           err.reason = "SYMBOL_NOT_IDENTIFIED";
           err.expected = true;
           throw err;
@@ -9550,7 +9564,7 @@
         put("HudCost", deskNumber(data.anchor_cost?.cost_20d, 2));
         put("CoverageReason", data.chip_score == null
           ? deskText("指標輸入不完整，暫不評分。占比差為買超榜與賣超榜占成交量比重之差。")
-          : deskText("指標綜合法人流量、均價偏離及量價走勢，僅供研究。"));
+          : deskText("評分綜合法人流量、均價偏離及量價走勢。"));
         paintChipReports(data);
         const tbody = document.getElementById("chipTableBody");
         tbody.replaceChildren();
@@ -10138,7 +10152,7 @@
           !Number.isSafeInteger(lots) || lots <= 0 || lots > 1000) {
         const warning = document.getElementById("orderStatusBox");
         warning.style.display = "block";
-        warning.textContent = ticketText("[EMS 拒絕] 請確認模擬帳戶、標的報價、價格與整數張數。", "Check the paper account, symbol, price and whole lots.");
+        warning.textContent = ticketText("請確認模擬帳戶、標的報價、價格與整數張數。", "Check the paper account, symbol, price and whole lots.");
         return;
       }
       const quote = currentQuote;
@@ -10146,7 +10160,7 @@
       if (!prev_close || prev_close <= 0) {
         const statusBox = document.getElementById("orderStatusBox");
         statusBox.style.display = "block";
-        statusBox.textContent = ticketText("[EMS 拒絕] 缺少昨收價，無法驗證價格範圍。", "No prior close. Cannot verify the daily band.");
+        statusBox.textContent = ticketText("缺少昨收價，無法驗證價格範圍。", "No prior close. Cannot verify the daily band.");
         return;
       }
       const orderType = document.getElementById("orderTypeSelect") ? document.getElementById("orderTypeSelect").value : "LMT";

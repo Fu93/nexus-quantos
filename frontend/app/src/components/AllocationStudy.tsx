@@ -119,7 +119,7 @@ function AllocationResult({ study }: {study: Study}) {
         </button>
       </div>
       <p className="research-note">{study.start_date} – {study.end_date} · {study.observations} {t('筆日報酬', 'returns')} · TWD<br />
-        {t('僅套用單檔及訊號卡上限，不代表帳戶可交易部位。', 'Asset and signal caps only. These are research weights, independent of account limits.')}</p>
+        {t('權重已套用單檔及訊號卡上限，帳戶額度在模擬下單時檢查。', 'Weights include asset and signal caps. Paper orders use account limits.')}</p>
       <div className="study-values">
         <div><span>{t('年化波動', 'Ann. vol.')}</span><b className="mono">{pct(s.portfolio_annual_vol_pct)}</b></div>
         <div><span>CVaR 95%</span><b className="mono">{pct(s.cvar_95_daily_pct)}</b></div>
@@ -219,8 +219,8 @@ export default function AllocationStudy({ demo }: {demo: boolean}) {
   };
   return <section id="risk-study" className="allocation-study">
     <SectionHead title={t('風險平價能贏過等權嗎？', 'Does risk parity beat equal weight?')}
-      sub={t('用階層風險平價（HRP）分配資金，與同一組標的比較。僅供歷史研究。',
-        'Compare hierarchical risk parity (HRP) with the same basket at equal weights. Historical research only.')} />
+      sub={t('用階層風險平價（HRP）分配資金，與同一組標的的等權配置比較歷史表現。',
+        'Compare hierarchical risk parity (HRP) with the same basket at equal weights.')} />
     <div className="card">
       {demo && <div className="study-presets">
         <span>{t('歷史快照','Snapshot')}</span>
@@ -274,7 +274,7 @@ export function SignalArchive() {
   };
   return <section className="allocation-study" id="signal-archive">
     <SectionHead title={t('加密合約訊號紀錄', 'Perpetual signal archive')}
-      sub={t('本機歷史紀錄，時間為台北時間。訊號不會加入配置計算。',
+      sub={t('本機紀錄採台北時間。訊號與配置分開計算。',
         'Local historical records in Taipei time. These signals are excluded from the allocation.')}
       right={<button className="btn-secondary" disabled={busy} onClick={load}>
         {busy ? t('讀取中…', 'Reading…') : t('讀取紀錄', 'Read archive')}

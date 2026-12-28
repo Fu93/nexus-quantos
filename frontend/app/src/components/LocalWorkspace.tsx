@@ -123,7 +123,7 @@ function ScreenCheck({ initial }: { initial: string }) {
   return (
     <details className="local-more screen-check">
       <summary>{t('選股前檢查資料', 'Check data before screening')}</summary>
-      <p>{t('輸入四位普通股代號。檢查只讀取本機資料，不會更新研究清單。', 'Enter a four-digit common stock code. This local check leaves the saved screen unchanged.')}</p>
+      <p>{t('輸入四位普通股代號，查看本機歷史資料。', 'Enter a four-digit common stock code to check local history.')}</p>
       <form className="local-actions" onSubmit={event => { event.preventDefault(); void check(); }}>
         <input value={code} disabled={busy} inputMode="numeric" maxLength={4} aria-label={t('普通股代號', 'Stock code')}
           onChange={event => { setCode(event.target.value); setResult(null); setFailed(false); }} />
