@@ -803,8 +803,10 @@
       .sessionMap span {height:7px;background:#39485b;border-radius:1.5px}
       .sessionMap .checked {background:#56d5c8}
       .sessionMap .missing {background:#eab05a}
-      #prints {margin-block:10px;font-size:12px}
-      #prints summary {color:var(--mint);cursor:pointer}
+      #sales, #prints {margin-block:10px;font-size:12px}
+      #saleRows {max-height:250px;overflow:auto;font-variant-numeric:tabular-nums}
+      #sales small, #sales a {display:block;margin-block:5px;overflow-wrap:anywhere}
+      #sales summary, #prints summary {color:var(--mint);cursor:pointer}
       /* Keep the market and instrument in view together on wide displays. */
       body {background:radial-gradient(ellipse at 82% -20%,#12364088,transparent 52%),#08111d;}
       header {padding-block:14px}
@@ -1023,6 +1025,14 @@
           <button id="goBranches" aria-pressed="false" data-en="Branches">分點日曆</button>
           <button id="finance" aria-pressed="false" data-en="Financials">財報與營收</button>
         </div>
+        <details id="sales" hidden>
+          <summary data-en="Time &amp; sales · MIS / MoneyLink">成交明細 · MIS／富聯網</summary>
+          <small id="saleStatus" aria-live="polite"></small>
+          <small id="saleCompare"></small>
+          <div id="saleRows" tabindex="0"></div>
+          <a id="saleSource" target="_blank" rel="noopener noreferrer" data-en="View source ↗">富聯網原表 ↗</a>
+          <button id="saleReload" type="button" data-en="Refresh trades">更新明細</button>
+        </details>
         <details id="prints" hidden>
           <summary id="printTitle"></summary>
           <small id="printAudit"></small>
@@ -1068,6 +1078,7 @@
         <small class="jobGroup" data-en="250-session branch history">分點年度補檔</small>
         <div class="line">
           <button data-job="branch-archive" data-en="Import TWSE & TPEx archive · 544 MiB">匯入上市櫃分點封存檔 · 544 MiB</button>
+          <button data-job="branch-supplement" data-en="ETF &amp; ETN branch supplement">ETF 與 ETN 分點補充檔</button>
           <button data-job="branch-gaps" data-en="Fill missing sessions only · 250 days">只補有價日缺口 · 250 日</button>
           <button data-job="branch-symbol-year" id="branchSymbolYear" data-en="Selected · 250 sessions">所選股分點 · 250 日</button
           ><button data-job="branch-esb-year" data-en="ESB · 250 sessions">興櫃分點 · 250 日</button
@@ -1341,6 +1352,7 @@
         "branch-symbol-year": t("所選股 250 日分點", "Selected · 250 sessions"),
         "branch-esb-year": t("興櫃 250 日分點", "ESB · 250 sessions"),
         "branch-archive": t("上市櫃分點封存檔", "TWSE & TPEx archive"),
+        "branch-supplement": t("ETF 與 ETN 分點補充檔", "ETF & ETN branch supplement"),
         "branch-gaps": t("補有價日缺口", "Fill missing sessions"),
         "branch-year": t("全市場 250 日分點", "All markets · 250 sessions"),
         "branch-day": t("全市場一日分點", "Market rankings · 1 day"),
@@ -1985,6 +1997,7 @@
             " 鉅亨網另行輪詢，每批最多 300 檔。每檔保留時間較新且成交量未倒退的報價。點選個股查看來源。",
             " cnYES checks up to 300 symbols independently. Each row keeps the newer quote with non-decreasing volume. Select a symbol for its source."
           );
+        selectSales(pick);
         if (pick) details(pick);
         drawTrades();
       }
@@ -2003,6 +2016,63 @@
       }
       $("finance").onclick = () => openPanel(true);
       $("prices").onclick = () => openPanel(false);
+      let salesCode = "", salesVersion = 0, salesTimer;
+      function clearSales() {
+        ++salesVersion;
+        clearTimeout(salesTimer);
+        $("saleStatus").textContent = $("saleRows").textContent = $("saleCompare").textContent = "";
+        $("saleReload").disabled = false;
+      }
+      function selectSales(pick) {
+        const code = localHost && !market.offline && pick && pick.board !== "ESB" ? pick.code : "";
+        if (salesCode === code) return;
+        clearSales();
+        salesCode = code;
+        $("sales").open = false;
+        $("sales").hidden = !code;
+        $("saleSource").href = "https://ww2.money-link.com.tw/TWStock/StockTick.aspx?SymId=" + encodeURIComponent(code);
+      }
+      async function loadSales() {
+        const code = salesCode;
+        if (!code || !$("sales").open || document.hidden) return;
+        const version = ++salesVersion;
+        clearTimeout(salesTimer);
+        $("saleReload").disabled = true;
+        if (!$("saleRows").childElementCount) $("saleStatus").textContent = t("讀取成交明細…", "Loading trades…");
+        try {
+          const data = await get("/sales?symbol=" + encodeURIComponent(code));
+          if (version !== salesVersion || code !== selected || !$("sales").open) return;
+          if (data.symbol !== code || !Array.isArray(data.rows) ||
+              (!data.rows.length && !data.mis && !data.noRegularMatch)) throw Error();
+          const format = row => row.time + " · " + fmt(row.price) + " × " + fmt(row.lots, 0);
+          $("saleStatus").textContent = data.date + " · " + code + " · " +
+            (data.rows.length ? t("富聯網 ", "MoneyLink ") + data.rows.length +
+              t(" 筆一般交易 · 成交價 × 張數", " regular trades · price × lots") :
+              t("富聯網明細暫缺", "MoneyLink window unavailable")) +
+            (data.active ? t(" · 每 15 秒更新", " · 15s refresh") : "");
+          $("saleCompare").textContent = data.mis ?
+            "MIS " + format(data.mis) + (!data.rows.length ? t(" · 最近撮合（張）", " · Last match (lots)") :
+              data.comparison === "different" ?
+              t(" · 同秒價量有差異", " · Values differ in the same second") :
+              data.comparison === "same" ? t(" · 同秒價量相符", " · Same time, price and size") :
+                t(" · 時間不同", " · Different timestamps")) :
+              data.noRegularMatch ? t("MIS 一般交易累計 0 張", "MIS regular volume · 0 lots") :
+              t("MIS 尚無可比對成交", "MIS match unavailable");
+          $("saleRows").innerHTML = data.rows.map(row => '<div class="metricRow"><span>' +
+            esc(row.time) + '</span><b>' + esc(fmt(row.price)) + ' × ' + esc(fmt(row.lots,0)) + '</b></div>').join("");
+          if (data.active) salesTimer = setTimeout(loadSales, 15000);
+        } catch {
+          if (version !== salesVersion) return;
+          clearSales();
+          $("saleStatus").textContent = t("暫無可核對明細，稍後可重試或查看原表。", "No verified window. Retry shortly or open the source.");
+        } finally {
+          if (version === salesVersion) $("saleReload").disabled = false;
+        }
+      }
+      $("sales").ontoggle = () => $("sales").open ? loadSales() : clearSales();
+      $("saleReload").onclick = loadSales;
+      document.addEventListener("visibilitychange", () => document.hidden ? clearSales() : loadSales());
+
       function details(r) {
         $("finance").disabled = r.kind !== "STOCK";
         if ($("finance").disabled && $("finance").getAttribute("aria-pressed") === "true") panel(false);
@@ -2012,6 +2082,8 @@
           [t("成交量", "Volume"), volume(r)],
           [t("漲跌", "Change"), fmt(r.delta)],
         ];
+        if (r.source === "MIS" && Number.isInteger(r.lastMatchLots))
+          fields.push([t("最近撮合（張）", "Last match (lots)"), fmt(r.lastMatchLots, 0)]);
         if (r.board !== "ESB")
           fields.push(
             [t("開盤", "Open"), fmt(r.open)],
@@ -2320,7 +2392,7 @@
               if (!entry) {box.replaceChildren();return;}
               const lines = entry.rows.slice().sort((a,b)=>(b[1]-b[2])-(a[1]-a[2]));
               box.innerHTML = '<b>'+esc(date)+' · '+esc(boardName[entry.board])+t(' · 張',' · lots')+'</b><br><small>'+
-                t('srar01 公開封存 · 依淨張數排序','srar01 archive · Sorted by net lots')+
+                esc(entry.publisher || "srar01") + t(' · 依淨張數排序',' · Sorted by net lots')+
                 '</small><div class="lot">'+
                 t('<span>分點</span><span>買進</span><span>賣出</span><span>淨額</span>',
                   '<span>Branch</span><span>Buy</span><span>Sell</span><span>Net</span>')+'</div>'+

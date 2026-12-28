@@ -88,7 +88,11 @@ def parse_trade(row, venues, now):
     )
     # A print stamped at the auction can arrive after the bell. The 30 s
     # transport check above applies, but only the exchange stamp sets eligibility.
-    if when.date() != now.date() or not _open(when, venue):
+    # A deferred closing auction publishes a final isClose print at 13:33.
+    # An isDelayedClose notification alone is not a trade.
+    deferred = (venue in ("TSE", "OTC") and when.time() == clock(13, 33)
+                and row.get("isClose") is True)
+    if when.date() != now.date() or not (_open(when, venue) or deferred):
         return None
     return {
         "symbol": code,

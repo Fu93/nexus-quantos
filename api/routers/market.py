@@ -390,21 +390,48 @@ def taiwan_quotes(symbols: str = ""):
     return JSONResponse(tape.read(items, selected, revision, background=True), headers={"Cache-Control": "no-store"})
 
 
-@router.get("/api/market/taiwan/stream")
-def taiwan_stream(request: Request, symbols: str = "", focus: str = ""):
-    """Same-origin local stream. Public quotes and licensed trade prints use distinct events."""
+def _require_online_workspace(request):
     from fastapi import HTTPException
-    from fastapi.responses import StreamingResponse
     from api.auth import is_loopback_host
     from core.taiwan_board import frozen, offline
-    from core.taiwan_stream import events
-    from core.taiwan_tape import PRIORITY, tape
 
     if (offline() or frozen() or not request.client or not is_loopback_host(request.client.host)
             or not is_loopback_host(request.url.hostname)
             or request.headers.get("origin", str(request.base_url).rstrip("/")) != str(request.base_url).rstrip("/")
             or request.headers.get("sec-fetch-site") not in (None, "same-origin", "none")):
         raise HTTPException(403, "LOCAL_ONLINE_ONLY")
+
+
+@router.get("/api/market/taiwan/sales")
+def taiwan_sales(request: Request, symbol: str):
+    """Selected symbol's public sales window, separate from real-time stream counters."""
+    from fastapi import HTTPException
+    from fastapi.responses import JSONResponse
+    from core.taiwan_board import BAD_REPORT
+    from core.taiwan_sales import sales
+
+    _require_online_workspace(request)
+    _, _, _, items = _taiwan_universe()
+    if symbol not in items or items[symbol]["board"] not in ("TSE", "OTC"):
+        raise HTTPException(422, "UNKNOWN_OR_UNSUPPORTED_INSTRUMENT")
+    try:
+        result = sales.read(symbol, items[symbol]["board"])
+    except BAD_REPORT as exc:
+        if str(exc) == "SALES_COOLDOWN":
+            raise HTTPException(429, "SALES_COOLDOWN", headers={"Retry-After": "5"}) from exc
+        raise HTTPException(503, "SALES_UNAVAILABLE") from exc
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/market/taiwan/stream")
+def taiwan_stream(request: Request, symbols: str = "", focus: str = ""):
+    """Same-origin local stream. Public quotes and licensed trade prints use distinct events."""
+    from fastapi import HTTPException
+    from fastapi.responses import StreamingResponse
+    from core.taiwan_stream import events
+    from core.taiwan_tape import PRIORITY, tape
+
+    _require_online_workspace(request)
     priority = symbols.split(",") if symbols else []
     if len(priority) > PRIORITY or len(set(priority)) != len(priority):
         raise HTTPException(422, "INVALID_PRIORITY")

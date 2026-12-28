@@ -74,6 +74,12 @@ def test_strict_trade_identity_and_time():
         {**auction, "time": auction["time"] + 1}, VENUES, close.replace(second=3)
     )
     assert not stream.parse_trade(auction, VENUES, close.replace(second=31))
+    deferred = close.replace(minute=33)
+    final = tick(time=int(deferred.timestamp() * 1e6), isClose=True)
+    assert stream.parse_trade(final, VENUES, deferred)
+    for patch in (dict(isClose=False), dict(isTrial=True), dict(isDelayedClose=True),
+                  dict(time=final["time"] - 1)):
+        assert not stream.parse_trade({**final, **patch}, VENUES, deferred)
     late = NOW.replace(hour=14)
     assert (
         stream.parse_trade(tick(time=int(late.timestamp() * 1e6)), VENUES, late) is None

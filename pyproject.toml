@@ -175,7 +175,7 @@ include = [
 [tool.setuptools.package-data]
 # Only ship the public snapshot, reference tables, renderers and published UI assets.
 # Local caches, credentials, model experiments and the frontend development tree stay out.
-config = ["security_master_instruments.json", "trading_calendar.json"]
+config = ["branch_supplement.json", "security_master_instruments.json", "trading_calendar.json"]
 examples = [
     "txo_index_reference.json",
     "tx_session_reference.json",

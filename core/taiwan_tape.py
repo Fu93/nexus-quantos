@@ -67,6 +67,7 @@ def parse_mis(doc, requested, now, *, include_recent=False):
             "bid": snap.bids[:5],
             "ask": snap.asks[:5],
             "source": "MIS",
+            "lastMatchLots": snap.tick_volume,
         }
     return quotes
 

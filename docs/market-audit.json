@@ -100,37 +100,37 @@
       "symbols": 2800,
       "priced": 664759,
       "rankings": 8008,
-      "named": 478567,
+      "named": 479611,
       "shares": 84313,
-      "missing": 93871,
-      "complete": 2394
+      "missing": 92827,
+      "complete": 2406
     },
     "ETF": {
       "symbols": 370,
       "priced": 83243,
       "rankings": 2058,
-      "named": 0,
+      "named": 971,
       "shares": 0,
-      "missing": 81185,
-      "complete": 21
+      "missing": 80214,
+      "complete": 32
     },
     "TSE-ETF": {
       "symbols": 253,
       "priced": 55840,
       "rankings": 1818,
-      "named": 0,
+      "named": 760,
       "shares": 0,
-      "missing": 54022,
-      "complete": 20
+      "missing": 53262,
+      "complete": 28
     },
     "OTC-ETF": {
       "symbols": 117,
       "priced": 27403,
       "rankings": 240,
-      "named": 0,
+      "named": 211,
       "shares": 0,
-      "missing": 27163,
-      "complete": 1
+      "missing": 26952,
+      "complete": 4
     },
     "REIT": {
       "symbols": 6,
@@ -154,19 +154,19 @@
       "symbols": 19,
       "priced": 3338,
       "rankings": 87,
-      "named": 0,
+      "named": 73,
       "shares": 0,
-      "missing": 3251,
-      "complete": 2
+      "missing": 3178,
+      "complete": 3
     },
     "TSE-ETN": {
       "symbols": 14,
       "priced": 2482,
       "rankings": 38,
-      "named": 0,
+      "named": 73,
       "shares": 0,
-      "missing": 2444,
-      "complete": 1
+      "missing": 2371,
+      "complete": 2
     },
     "OTC-ETN": {
       "symbols": 5,
