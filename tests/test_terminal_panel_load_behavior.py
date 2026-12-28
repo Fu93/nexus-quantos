@@ -34,6 +34,7 @@ class FakeEl {
   setAttribute(k, v) { this.attrs[k] = String(v); }
   getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
   removeAttribute(k) { delete this.attrs[k]; }
+  replaceChildren(...children) { this.children = children; }
   appendChild(child) { this.children.push(child); child.parent = this; return child; }
   remove() {
     if (this.parent) this.parent.children = this.parent.children.filter(c => c !== this);
@@ -68,6 +69,17 @@ function assert(cond, msg) {
     ok: false, status: 500,
     json: async () => ({ reason: "MARGIN_DATA_UNAVAILABLE", detail: "no verifiable OHLCV" })
   });
+
+  for (const [key, table, message] of [
+    ["rev", "revTableBody", "尚無月營收紀錄"],
+    ["chip", "chipTableBody", "尚無分點買賣明細"]
+  ]) {
+    elem(table).innerHTML = "<tr><td>STALE</td></tr>";
+    resetPanelFields(key);
+    const rendered = elem(table).innerHTML;
+    assert(rendered.includes(message) && !rendered.includes("STALE"),
+      key + " replaces the previous symbol's rows with its own empty state");
+  }
 
   elem("marginMmrBadge").textContent = "MMR: 196.7%";
   elem("marginCurrentPrice").textContent = "$2405.00";

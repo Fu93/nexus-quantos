@@ -146,6 +146,14 @@ class TestTerminalFrontendUnavailableStates:
     def _html() -> str:
         return (WORKSPACE / "frontend" / "terminal.html").read_text(encoding="utf-8")
 
+    @staticmethod
+    def _assert_missing_row(html: str, table_id: str, message: str):
+        assert 'src="/static/terminal_panels.js"' in html
+        assert f'id="{table_id}"' in html
+        panels = (WORKSPACE / "frontend" / "terminal_panels.js").read_text(encoding="utf-8")
+        assert f'id: "{table_id}"' in panels
+        assert f'deskText("{message}")' in panels
+
     def test_order_sizing_never_assumes_100_twd(self):
         html = self._html()
         assert "|| 100.0" not in html, "委託張數計算仍以 NT$100 代打"
@@ -159,7 +167,7 @@ class TestTerminalFrontendUnavailableStates:
     def test_revenue_panel_has_unavailable_state(self):
         html = self._html()
         assert 'id="revStatusBanner"' in html
-        assert "尚無月營收紀錄" in html
+        self._assert_missing_row(html, "revTableBody", "尚無月營收紀錄")
         assert "DATA_UNAVAILABLE" in html
 
     def test_dsr_panel_collects_variance(self):
@@ -173,7 +181,7 @@ class TestTerminalFrontendUnavailableStates:
         assert 'id="desStatusBanner"' in html
         assert 'id="chipStatusBanner"' in html
         assert "無法識別" in html
-        assert "尚無分點買賣明細" in html
+        self._assert_missing_row(html, "chipTableBody", "尚無分點買賣明細")
 
     def test_panels_precheck_identity_without_a_failing_request(self):
         """未知代號的面板不應先發一個必定 404 的請求 (主控台保持乾淨)。"""
