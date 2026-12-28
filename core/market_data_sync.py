@@ -471,6 +471,10 @@ class MarketDataSync:
         return ""
 
     def _fetch_market_snapshot_rows(self, snapshot_date: str):
+        return self.read_market_snapshot(snapshot_date, _http_json)
+
+    @classmethod
+    def read_market_snapshot(cls, snapshot_date, fetch):
         """Reconcile each issuer's valuation day. Keep separate industry export dates."""
         counts = {}
 
@@ -499,7 +503,7 @@ class MarketDataSync:
             code_field = "SecuritiesCompanyCode" if otc else "Code"
             columns = (("PriceEarningRatio", "YieldRatio", "PriceBookRatio") if otc
                        else ("PEratio", "DividendYield", "PBratio"))
-            raw = _http_json(urls["valuation"], tpex=otc, timeout=60 if otc else 45)
+            raw = fetch(urls["valuation"], tpex=otc, timeout=60 if otc else 45)
             if not isinstance(raw, list) or not raw:
                 raise ValueError(f"{exchange}_VALUATION_EMPTY")
             rows = {}
@@ -522,7 +526,7 @@ class MarketDataSync:
             if not any(row[k] is not None for row in rows.values() for k in ("pe", "yield", "pb")):
                 raise ValueError(f"{exchange}_VALUATION_EMPTY")
             counts[prefix + "_valuation"] = len(rows)
-            industry = _http_json(urls["industry"], tpex=otc, timeout=45)
+            industry = fetch(urls["industry"], tpex=otc, timeout=45)
             if not isinstance(industry, list) or not industry:
                 raise ValueError(f"{exchange}_INDUSTRY_EMPTY")
             for item in industry:
@@ -531,7 +535,7 @@ class MarketDataSync:
                 code = str(item.get("SecuritiesCompanyCode" if otc else "公司代號", "")).strip()
                 if code not in rows:
                     continue
-                value = self._clean_industry(item.get("SecuritiesIndustryCode" if otc else "產業別"))
+                value = cls._clean_industry(item.get("SecuritiesIndustryCode" if otc else "產業別"))
                 exported = source_day(item, "Date" if otc else "出表日期")
                 if value and exported:
                     if rows[code]["industry"] is not None:

@@ -236,19 +236,92 @@ def backfill(count):
         print(day, len(data["items"]), "TWSE + TPEx", flush=True)
 
 
+def valuation_urls():
+    from core.market_data_sync import _TPEX_URLS, _TWSE_URLS
+
+    return [urls[field] for urls in (_TWSE_URLS, _TPEX_URLS) for field in ("valuation", "industry")]
+
+
+def project_reports(reports):
+    # Store only the published market fields. Issuer registers also contain unrelated contact data.
+    keep = (
+        ("Date", "Code", "PEratio", "DividendYield", "PBratio"),
+        ("出表日期", "公司代號", "產業別"),
+        ("Date", "SecuritiesCompanyCode", "PriceEarningRatio", "YieldRatio", "PriceBookRatio"),
+        ("Date", "SecuritiesCompanyCode", "SecuritiesIndustryCode"),
+    )
+    return [
+        [{key: row.get(key) for key in fields} for row in rows]
+        for fields, rows in zip(keep, reports, strict=True)
+    ]
+
+
+def valuations(day, reports):
+    from core.market_data_sync import MarketDataSync
+    from core.twse_industries import OFFICIAL_SECTOR_NAMES
+
+    docs = dict(zip(valuation_urls(), reports, strict=True))
+    listed, otc, counts = MarketDataSync.read_market_snapshot(day, lambda url, **_: docs[url])
+    result = {}
+    for code, item in (listed | otc).items():
+        published = item.get("industry_date")
+        if published and published > market_now().date().isoformat():
+            raise ValueError("FUTURE_INDUSTRY")
+        result[code] = {
+            "venue": "TSE" if item["board"] == ".TW" else "OTC",
+            "sector": OFFICIAL_SECTOR_NAMES.get(str(item["industry"]).zfill(2)),
+            "classified": published,
+            "date": day,
+            "pe": item["pe"],
+            "pb": item["pb"],
+            "yield": item["yield"],
+        }
+    # A new listing may have an industry classification before its first published multiple.
+    for venue, idx, key, sector, date_key, prefix in (
+        ("TSE", 1, "公司代號", "產業別", "出表日期", "twse"),
+        ("OTC", 3, "SecuritiesCompanyCode", "SecuritiesIndustryCode", "Date", "tpex"),
+    ):
+        published = counts[prefix + "_industry_date"]
+        iso = date.fromisoformat(published)
+        roc = f"{iso.year - 1911}{iso:%m%d}"
+        for r in reports[idx]:
+            code = str(r.get(key, "")).strip()
+            label = OFFICIAL_SECTOR_NAMES.get(str(r.get(sector, "")).zfill(2))
+            if (
+                code not in result
+                and label
+                and re.fullmatch("[1-9][0-9]{3}", code)
+                and str(r.get(date_key)) in (published, roc, iso.strftime("%Y%m%d"))
+            ):
+                result[code] = {"venue": venue, "date": day, "sector": label, "classified": published}
+    return result
+
+
+def enrich(pair, ratios):
+    if not pair or not ratios:
+        return pair
+    items = {}
+    for code, row in pair["items"].items():
+        v = ratios.get(code)
+        if v and v["venue"] == row["board"] and v["date"] == pair["date"] and row["kind"] == "STOCK":
+            row = {**row, "valuation": v}
+        items[code] = row
+    return {**pair, "items": items}
+
+
 class Board:
     """Read the last verified pair immediately, refresh each source independently."""
 
     def __init__(self):
         self.lock = Lock()
         self.context = None
-        self.pair = self.esb = None
+        self.pair = self.esb = self.ratios = None
         self.pending = set()
         self.errors = set()
         self.retry = {}
 
     def _load(self, target, now):
-        self.pair = self.esb = None
+        self.pair = self.esb = self.ratios = None
         self.pending.clear()
         self.errors.clear()
         self.retry.clear()
@@ -258,6 +331,13 @@ class Board:
                 break
             except BAD_REPORT:
                 continue
+        path = root() / (target + "-ratios.json.gz")
+        if path.is_file() and not path.is_symlink():
+            try:
+                with gzip.open(path, "rb") as f:
+                    self.ratios = valuations(target, json.load(f))
+            except BAD_REPORT:
+                self.errors.add("RATIOS_UNAVAILABLE")
         path = root() / "esb.json.gz"
         if path.is_file() and not path.is_symlink():
             try:
@@ -271,8 +351,14 @@ class Board:
         try:
             if source == "CLOSE":
                 result = session(context[1], fetch=True)
+            elif source == "RATIOS":
+                urls = valuation_urls()
+                with ThreadPoolExecutor(2) as pool:
+                    reports = project_reports(pool.map(lambda url: download(url, timeout=45), urls))
+                result = valuations(context[1], reports)
+                save(context[0] / (context[1] + "-ratios.json.gz"), reports)
             else:
-                rows = download(ESB)
+                rows = download(ESB, timeout=32)
                 result = emerging(rows, market_now())
                 save(context[0] / "esb.json.gz", rows)
         except BAD_REPORT as exc:
@@ -281,13 +367,15 @@ class Board:
             with self.lock:
                 if context == self.context:
                     self.pending.discard(source)
-                    self.retry[source] = time.monotonic() + 60
+                    self.retry[source] = time.monotonic() + (600 if source == "RATIOS" else 60)
                     if result is None:
                         self.errors.add(source + "_UNAVAILABLE")
                     else:
                         self.errors.discard(source + "_UNAVAILABLE")
                         if source == "CLOSE":
                             self.pair = result
+                        elif source == "RATIOS":
+                            self.ratios = result
                         else:
                             self.esb = result
 
@@ -305,7 +393,10 @@ class Board:
                 self._load(target, now)
             stale = not self.pair or self.pair["date"] != target
             if not offline():
-                for name in ["CLOSE", "ESB"] if stale else ["ESB"]:
+                sources = ["CLOSE", "ESB"] if stale else ["ESB"]
+                if not self.ratios:
+                    sources.append("RATIOS")
+                for name in sources:
                     if name not in self.pending and time.monotonic() >= self.retry.get(name, 0):
                         self.pending.add(name)
                         Thread(target=self._refresh, args=(name, context), daemon=True).start()
@@ -317,7 +408,7 @@ class Board:
                 # Securities can transfer boards. Never attach an old venue's price.
                 errors.add("VENUE_CONFLICT")
                 esb = None
-            return self.pair, esb, sorted(errors)
+            return enrich(self.pair, self.ratios), esb, sorted(errors)
 
 
 board = Board()

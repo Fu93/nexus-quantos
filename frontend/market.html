@@ -479,6 +479,58 @@
           font-size: 11px;
         }
       }
+      .groups:not([hidden]) {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        overflow: auto;
+        padding: 0 0 12px;
+      }
+      .groups button {
+        flex: none;
+        font-size: 13px;
+        background: #101d2e;
+        border-color: var(--edge);
+      }
+      .groups button:hover {
+        border-color: var(--mint);
+      }
+      .groups b {
+        margin-left: 6px;
+        font: 600 14px monospace;
+      }
+      .groups small {
+        flex: none;
+      }
+      #ratios dl {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 4px;
+      }
+      #ratios dd {
+        font-size: 14px;
+      }
+      #sector {
+        max-width: 150px;
+      }
+      #ratioSummary {
+        margin-bottom: 6px;
+      }
+      @media (max-width: 660px) {
+        #sector {
+          max-width: 125px;
+        }
+        .groups {
+          padding-bottom: 8px;
+        }
+      }
+      @media (max-width: 660px) {
+        table.ratio-sort :is(td, th):nth-child(5) {
+          display: none;
+        }
+        table.ratio-sort :is(td, th):nth-child(6) {
+          display: table-cell;
+        }
+      }
     </style>
   </head>
   <body>
@@ -513,6 +565,7 @@
         ><small id="policy">逐檔核對成交時間</small>
       </article>
     </div>
+    <div id="groups" class="groups" hidden></div>
     <main>
       <div class="board">
         <nav aria-label="市場篩選" id="tabs">
@@ -532,11 +585,17 @@
             <option>REIT</option>
             <option value="OTHER">其他</option>
           </select>
+          <select id="sector" aria-label="產業">
+            <option value="">全部產業</option>
+          </select>
           <select id="rank" aria-label="排序">
             <option value="amount">收盤成交額</option>
             <option value="code">代號排序</option>
             <option value="up">漲幅優先</option>
             <option value="down">跌幅優先</option>
+            <option value="pe">低本益比</option>
+            <option value="yield">高殖利率</option>
+            <option value="pb">低股價淨值比</option>
             <option value="price">價格最高</option>
           </select>
           <button id="csv">匯出 CSV</button>
@@ -549,7 +608,7 @@
               <th>市場</th>
               <th>價格</th>
               <th>漲跌幅</th>
-              <th>成交量</th>
+              <th id="metric">成交量</th>
               <th>資料時間</th>
             </tr>
           </thead>
@@ -566,11 +625,13 @@
       <aside id="detail" tabindex="-1">
         <small>個股詳情</small>
         <div id="summary">請從清單選取標的</div>
+        <div id="ratios"></div>
         <div id="chart"></div>
         <div id="depth"></div>
       </aside>
     </main>
     <footer>
+      <div id="ratioSummary"></div>
       <div id="esb"></div>
       <div id="explain"></div>
       <div>
@@ -643,6 +704,8 @@
         NO_CLOSE: "尚無已核對的雙市場收盤報表",
         CLOSE_UNAVAILABLE: "收盤資料源暫時無法核對，稍後自動重試",
         VENUE_CONFLICT: "興櫃轉板資料衝突，暫停顯示該批興櫃報表",
+        RATIOS_PENDING: "正在核對兩市場估值報表",
+        RATIOS_UNAVAILABLE: "估值表尚未通過同日核對，暫停顯示估值",
         ESB_UNAVAILABLE: "興櫃來源未更新，請核對資料日期",
         CALENDAR_UNAVAILABLE: "缺少交易日曆，已停止更新",
         MIS_UNAVAILABLE: "MIS 盤中取樣失敗，30 秒後重試",
@@ -687,6 +750,50 @@
         $("flat").textContent = stocks.length
           ? "持平 " + (stocks.length - up - down) + " · 排除未成交及無比較者"
           : "尚無收盤統計";
+        const sectors = new Map();
+        for (const r of stocks) {
+          const sector = r.valuation?.sector;
+          if (!sector || pct(r) == null) continue;
+          if (!sectors.has(sector)) sectors.set(sector, []);
+          sectors.get(sector).push(pct(r));
+        }
+        const names = [...new Set(items.map((r) => r.valuation?.sector).filter(Boolean))].sort((a, b) =>
+          a.localeCompare(b, "zh-TW"),
+        );
+        const previous = $("sector").value;
+        $("sector").replaceChildren(new Option("全部產業", ""), ...names.map((n) => new Option(n, n)));
+        if (names.includes(previous)) $("sector").value = previous;
+        $("sector").disabled = !names.length;
+        const ranked = [...sectors.entries()]
+          .map(([name, values]) => [name, values.reduce((a, b) => a + b, 0) / values.length, values.length])
+          .sort((a, b) => b[1] - a[1]);
+        $("groups").hidden = !ranked.length;
+        $("groups").innerHTML = ranked.length
+          ? "<small>產業收盤均幅</small>" +
+            ranked
+              .map(
+                ([name, p, n]) =>
+                  '<button data-sector="' +
+                  esc(name) +
+                  '" title="' +
+                  n +
+                  ' 檔可比較普通股等權平均">' +
+                  esc(name) +
+                  '<b class="' +
+                  tone(p) +
+                  '">' +
+                  (p > 0 ? "+" : "") +
+                  fmt(p) +
+                  "%</b></button>",
+              )
+              .join("")
+          : "";
+        const valued = items.filter((r) => r.valuation && "pe" in r.valuation).length;
+        $("ratioSummary").textContent = valued
+          ? "收盤估值表列入 " +
+            fmt(valued, 0) +
+            " 檔。產業均幅為各產業有可比漲跌幅的上市、上櫃普通股等權平均，依公布的產業分類歸組。"
+          : "";
         $("esb").textContent =
           "興櫃最新統計　" +
           (market.esb?.replace("T", " ") || "未取得") +
@@ -722,19 +829,25 @@
               tab === r.board ||
               (tab === "fresh" && r.live) ||
               (tab === "watch" && watch.has(r.code))) &&
+            (!$("sector").value || r.valuation?.sector === $("sector").value) &&
+            (!["pe", "yield", "pb"].includes(rank) || Number.isFinite(r.valuation?.[rank])) &&
             (!$("kind").value || r.kind === $("kind").value) &&
             (r.code.includes(filter) || r.name.toUpperCase().includes(filter)),
         );
         function value(r) {
+          if (["pe", "pb", "yield"].includes(rank)) return r.valuation?.[rank];
           return rank === "price" ? r.price : rank === "amount" ? r.amount : pct(r);
         }
+        const multiple = { pe: "收盤本益比", pb: "收盤淨值比", yield: "收盤殖利率" }[rank];
+        $("metric").textContent = multiple || "成交量";
+        $("rows").closest("table").classList.toggle("ratio-sort", !!multiple);
         shown.sort((a, b) => {
           if (rank !== "code") {
             const x = value(a),
               y = value(b);
             if (x == null && y != null) return 1;
             if (y == null && x != null) return -1;
-            if (x !== y && x != null && y != null) return rank === "down" ? x - y : y - x;
+            if (x !== y && x != null && y != null) return ["down", "pb", "pe"].includes(rank) ? x - y : y - x;
           }
           return a.code.localeCompare(b.code);
         });
@@ -752,6 +865,7 @@
           historyCode = "";
           $("summary").textContent = "請從清單選取標的";
           $("chart").textContent = "";
+          $("ratios").textContent = "";
           $("depth").textContent = "";
         }
         $("rows").innerHTML = view
@@ -786,7 +900,7 @@
               '">' +
               change(r) +
               "</td><td>" +
-              volume(r) +
+              (multiple ? fmt(value(r)) + (rank === "yield" ? "%" : "") : volume(r)) +
               '</td><td class="' +
               (r.live ? "live" : "muted") +
               '">' +
@@ -878,6 +992,28 @@
           "</small><dl>" +
           fields.map(([k, v]) => "<div><dt>" + k + "</dt><dd>" + v + "</dd></div>").join("") +
           "</dl>";
+        const v = r.valuation;
+        const label = (n) => (n == null ? "未提供" : fmt(n));
+        $("ratios").innerHTML = v
+          ? '<section><div class="split"><b>' +
+            esc(v.sector || "未分類") +
+            "</b><small>收盤估值 · " +
+            esc(v.date) +
+            "</small></div>" +
+            ("pe" in v
+              ? "<dl><div><dt>本益比</dt><dd>" +
+                label(v.pe) +
+                "</dd></div><div><dt>股價淨值比</dt><dd>" +
+                label(v.pb) +
+                "</dd></div><div><dt>殖利率</dt><dd>" +
+                label(v.yield) +
+                (v.yield == null ? "" : "%") +
+                "</dd></div></dl>"
+              : "<p>當日交易所估值表未列入此檔。</p>") +
+            "<small>產業分類發布日 " +
+            esc(v.classified || "未提供") +
+            "</small></section>"
+          : "";
         $("depth").innerHTML =
           r.live && (r.bid?.length || r.ask?.length)
             ? '<h3>委買與委賣 · 張</h3><table class="book"><thead><tr><th>買量</th><th>買價</th><th>賣價</th><th>賣量</th></tr></thead><tbody>' +
@@ -984,10 +1120,24 @@
       $("tabs").onclick = (e) => {
         if (!e.target.dataset.tab) return;
         tab = e.target.dataset.tab;
+        if (tab === "ESB") {
+          $("sector").value = "";
+          if (["pe", "yield", "pb"].includes($("rank").value)) $("rank").value = "code";
+        }
         for (const b of $("tabs").children) b.setAttribute("aria-pressed", b.dataset.tab === tab);
         reset();
       };
       $("search").oninput = reset;
+      $("groups").onclick = (e) => {
+        const button = e.target.closest("button");
+        if (!button) return;
+        $("sector").value = button.dataset.sector;
+        $("kind").value = "STOCK";
+        $("search").value = "";
+        $("rank").value = "amount";
+        $("tabs").firstElementChild.click();
+      };
+      $("sector").onchange = reset;
       $("kind").onchange = reset;
       $("rank").onchange = reset;
       $("prev").onclick = () => {
@@ -1026,7 +1176,24 @@
             .replaceAll('"', '""') +
           '"';
         const lines = [
-          ["代號", "名稱", "市場", "日期", "類型或時間", "價格", "漲跌幅%", "成交量", "單位", "來源"],
+          [
+            "代號",
+            "名稱",
+            "市場",
+            "日期",
+            "類型或時間",
+            "價格",
+            "漲跌幅%",
+            "成交量",
+            "單位",
+            "來源",
+            "產業",
+            "分類日期",
+            "估值日期",
+            "本益比",
+            "股價淨值比",
+            "殖利率%",
+          ],
           ...shown.map((r) => [
             r.code,
             r.name,
@@ -1038,6 +1205,12 @@
             r.volume,
             r.unit,
             r.live ? r.source : r.board,
+            r.valuation?.sector,
+            r.valuation?.classified,
+            r.valuation && "pe" in r.valuation ? r.valuation.date : "",
+            r.valuation?.pe,
+            r.valuation?.pb,
+            r.valuation?.yield,
           ]),
         ];
         const a = document.createElement("a");

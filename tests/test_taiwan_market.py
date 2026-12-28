@@ -202,3 +202,61 @@ def test_bulk_failure_is_visible_and_no_key_or_broker_material_returned(monkeypa
     result = feed.Tape().read({"2330": {"board": "TSE"}}, [], DAY)
     assert "fixture" not in json.dumps(result) and result["quotes"]["2330"]["price"] == 2120
     assert set(result["errors"]) == {"FUGLE_OTC", "FUGLE_TIB", "FUGLE_ESB"}
+
+
+def filings():
+    return board.project_reports(
+        [
+            [{"Date": "1151222", "Code": "2330", "PEratio": "20.5", "DividendYield": "2", "PBratio": "7.5"}],
+            [{"出表日期": "1151223", "公司代號": "2330", "產業別": "24", "地址": "omit"}],
+            [
+                {
+                    "Date": "1151222",
+                    "SecuritiesCompanyCode": "6488",
+                    "PriceEarningRatio": "N/A",
+                    "PriceBookRatio": "1.90",
+                    "YieldRatio": "0.00",
+                }
+            ],
+            [
+                {"Date": "1151223", "SecuritiesCompanyCode": "6488", "SecuritiesIndustryCode": "24"},
+                {"Date": "1151223", "SecuritiesCompanyCode": "3718", "SecuritiesIndustryCode": "05"},
+            ],
+        ]
+    )
+
+
+def test_display_classifications_keep_separate_dates_and_do_not_impute_missing_multiples():
+    docs = filings()
+    assert "omit" not in json.dumps(docs)
+    ratios = board.valuations(DAY, docs)
+    assert ratios["3718"]["sector"] == "電機機械" and "pe" not in ratios["3718"]
+    assert ratios["6488"]["pe"] is None and ratios["6488"]["yield"] == 0
+    assert ratios["2330"]["sector"] == "半導體業" and ratios["2330"]["classified"] == "2026-12-23"
+    original = board.parse_pair(*pair(), DAY)
+    assert board.enrich(original, ratios)["items"]["2330"]["valuation"]["pe"] == 20.5
+    assert "valuation" not in original["items"]["2330"]
+    ratios["2330"]["venue"] = "OTC"
+    ratios["6488"]["date"] = "2026-12-23"
+    assert not any("valuation" in r for r in board.enrich(original, ratios)["items"].values())
+
+
+@pytest.mark.parametrize(
+    "index,field,value",
+    [(0, "Date", "1151221"), (1, "出表日期", "1151225"), (2, "PriceBookRatio", "NaN"), (3, "Date", "bad")],
+)
+def test_reject_wrong_dates_or_malformed_valuation(index, field, value):
+    docs = filings()
+    docs[index][0][field] = value
+    with pytest.raises(ValueError):
+        board.valuations(DAY, docs)
+
+
+def test_persisted_valuations_are_not_strategy_inputs(monkeypatch):
+    monkeypatch.setenv("QUANTOS_OFFLINE", "1")
+    monkeypatch.setattr(board, "quote_day", lambda: DAY)
+    board.save(board.root() / (DAY + ".json.gz"), pair())
+    board.save(board.root() / (DAY + "-ratios.json.gz"), filings())
+    rows = json.loads(market.taiwan_market().body)["items"]
+    assert next(r for r in rows if r["code"] == "6488")["valuation"]["pb"] == 1.9
+    assert "valuation" not in market.taiwan_history("6488")["bars"][-1]
