@@ -198,6 +198,8 @@
     if (allowPractice) {
       get("ticket").href = "/terminal?" + new URLSearchParams({symbol:r.code, lang:t("zh-TW", "en"), view:"ems", from:"decision"});
     } else get("ticket").removeAttribute("href");
+    get("allMarket").hidden = !liveRoute;
+    if (liveRoute) get("allMarket").href = "/market?symbol=" + r.code;
     get("workspace").hidden = !liveRoute;
     if (liveRoute) {
       get("home").href = "/?lang=" + t("zh-TW", "en");

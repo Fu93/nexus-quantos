@@ -327,3 +327,67 @@ async def get_cross_market_friction_quote(
         return {"status": "success", "data": quote}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+def _taiwan_universe():
+    from core.taiwan_board import board
+
+    pair, esb, errors = board.read()
+    rows = dict(pair["items"]) if pair else {}
+    if esb:
+        rows.update(esb["items"])
+    return pair, esb, errors, rows
+
+
+@router.get("/api/market/taiwan")
+def taiwan_market():
+    """Dated close and emerging-market statistics. Never read the demo or a paper account."""
+    from fastapi.responses import JSONResponse
+    from core.market_time import market_now
+    from core.taiwan_board import offline
+
+    pair, esb, errors, items = _taiwan_universe()
+    return JSONResponse({
+        "at": market_now().isoformat(timespec="seconds"), "offline": offline(),
+        "date": pair and pair["date"], "taiex": pair and pair["taiex"],
+        "esb": esb and esb["asof"], "errors": errors, "items": list(items.values()),
+    }, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/market/taiwan/tape")
+def taiwan_quotes(symbols: str = ""):
+    from fastapi import HTTPException
+    from fastapi.responses import JSONResponse
+    from core.taiwan_tape import PRIORITY, tape
+
+    selected = symbols.split(",") if symbols else []
+    if len(selected) > PRIORITY or len(selected) != len(set(selected)):
+        raise HTTPException(422, "Invalid priority list")
+    pair, esb, _, items = _taiwan_universe()
+    if any(c not in items for c in selected):
+        raise HTTPException(422, "Unknown instrument")
+    revision = (pair and pair["date"], tuple(esb["items"]) if esb else ())
+    return JSONResponse(tape.read(items, selected, revision), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/market/taiwan/history")
+def taiwan_history(symbol: str):
+    from fastapi import HTTPException
+    from core.taiwan_board import BAD_REPORT, dates, session
+
+    pair, _, _, items = _taiwan_universe()
+    if symbol not in items:
+        raise HTTPException(404, "Unknown instrument")
+    if not pair or items[symbol]["board"] == "ESB":
+        return {"bars": [], "status": "NO_DAILY_PAIR"}
+    bars = []
+    for day in dates(pair["date"], 21):
+        try:
+            row = session(day)["items"].get(symbol)
+        except BAD_REPORT:
+            row = None
+        if row and row["board"] == items[symbol]["board"] and row["price"] is not None:
+            bars.append({"date": day, **row})
+        else:
+            bars.append({"date": day, "price": None})
+    return {"bars": bars[::-1], "status": "CACHED"}

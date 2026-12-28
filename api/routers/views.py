@@ -121,6 +121,12 @@ def serve_decision_dashboard(lang: str = "zh-TW", summary: bool = False):
                                      chart_available=bool(page)), headers=headers)
 
 
+@router.get("/market")
+def serve_market_board():
+    return HTMLResponse((frontend_dir / "market.html").read_text(encoding="utf-8"),
+                        headers={"Cache-Control": "no-store"})
+
+
 @router.get("/terminal")
 def serve_terminal_workspace():
     """服務台灣彭博終端工作台 (frontend/terminal.html)"""

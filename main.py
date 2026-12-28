@@ -607,6 +607,17 @@ def cmd_sync(args):
                                                   or getattr(args, "limit", None) is not None):
         print("估值與市場寬度需核對上市、上櫃整份報表，請移除 --codes 與 --limit。", file=sys.stderr)
         raise SystemExit(2)
+    if args.type == "market":
+        from core.taiwan_board import BAD_REPORT, backfill
+        if args.codes or args.date:
+            print("market 取最近交易日的全市場資料，請省略 --codes、--date。", file=sys.stderr)
+            raise SystemExit(2)
+        try:
+            backfill(21 if args.limit is None else args.limit)
+        except BAD_REPORT as exc:
+            print(f"市場報表未完成，已核對的日期可續用。{type(exc).__name__}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        return
     if args.type == "sectors":
         import sqlite3
         from core.exchange_quotes import quote_day
@@ -1792,6 +1803,8 @@ def cmd_serve(args):
     label = "DEMO · PAPER" if FROZEN_DEMO else ("OFFLINE · PAPER" if offline else "PAPER")
     print(f"  [{label}] [Web 服務] 啟動 FastAPI 戰情室服務於 http://{host}:{port}")
     print("=" * 72)
+    if not FROZEN_DEMO:
+        print(f"  台股全市場  http://{host}:{port}/market")
     if offline and reload:
         # Spawned reload workers do not inherit Python audit hooks.
         uvicorn.run("scripts.demo_runtime:offline_app", factory=True, host=host, port=port, reload=True)
@@ -2019,13 +2032,13 @@ def main():
     create.add_argument("--cash", type=float, required=True, help="新台幣模擬本金")
     # sync
     p_sync = subparsers.add_parser("sync", help="匯入台灣公開市場資料，或單獨取用 TX、TXO、可轉債、TSM 和匯率日線")
-    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "history", "screen", "quality", "sectors", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend", "valuation"], default="all", help="補檔資料類型")
+    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "market", "history", "screen", "quality", "sectors", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend", "valuation"], default="all", help="補檔資料類型")
     p_sync.add_argument("--date", type=str, help="指定補檔日期 (YYYY-MM-DD)。breadth 可指定已收盤日，valuation 只接受最近一期。")
     p_sync.add_argument("--codes", type=str, help="指定補檔股票代碼 (逗號分隔)。screen 會下載最近收盤日所需的公開選股資料，quality 另核對季度財報。")
     p_sync.add_argument("--reuse-reports", action="store_true",
                         help="個股 history 可沿用核對無誤的本機兩市場日報，只補缺少的上櫃交易日。")
     p_sync.add_argument("--months", type=int, help="個股 history 為 1 至 14 個月（預設 3），指數 index 為 1 至 60 個月（預設 14）。月營收 revenue 指定 1 至 24 個月時依申報期限核對兩市場歷史檔。")
-    p_sync.add_argument("--limit", type=int, default=None, help="指定股利補檔數量上限")
+    p_sync.add_argument("--limit", type=int, default=None, help="股利補檔上限，或 market 全市場收盤日數（1–250，預設 21）")
 
     # watch
     p_watch = subparsers.add_parser("watch", help="啟動台股盤中微觀五檔與守護巡檢器 (09:00~13:30 即時微觀狀態監控)")

@@ -191,7 +191,7 @@ examples = [
     "demo_snapshot/tw_cache/[0-9][0-9][0-9][0-9]_TW.json",
 ]
 frontend = [
-    "index.html", "shared.css", "terminal.html", "terminal_depth.js",
+    "index.html", "market.html", "shared.css", "terminal.html", "terminal_depth.js",
     "terminal_execution.js", "terminal_fdc3.js", "terminal_locale.js",
     "terminal_receipts.js", "terminal_volume.js", "terminal_options.js", "terminal_options.css",
     "terminal_macro.js", "terminal_macro.css",

@@ -8,6 +8,7 @@ globalThis.QuantosLocale = (() => {
   "use strict";
 
   const english = Object.freeze({
+    "全台股行情": "Taiwan market",
     "收盤金額": "At close",
     "買進含費支出": "Buy cost incl. fee",
     "賣出扣費稅實收": "Sale net of costs",

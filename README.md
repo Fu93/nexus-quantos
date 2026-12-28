@@ -58,11 +58,15 @@ npm --prefix frontend/app run build
 
 With the full build, open [the dashboard in English](http://127.0.0.1:8501/?lang=en). Follow **Why no entry? → Check prices → Open paper ticket**. The [four-panel terminal](http://127.0.0.1:8501/terminal?lang=en) also has an English / 繁體中文 switch. Issuer names, broker branches and source documents retain their original wording.
 
-Open the [closing report for 2603](http://127.0.0.1:8501/decision?lang=en#2603) to see the seven ordinary shares with matching closing dates. Compare daily and weekly bars, inspect missing inputs, or take the report offline with **Export**. The demo keeps every name on watch. Select **Terminal** to carry the symbol into the workspace.
+Open the [closing report for 2603](http://127.0.0.1:8501/decision?lang=en#2603) to see the nine ordinary shares with matching closing dates. Compare daily and weekly bars, inspect missing inputs, or take the report offline with **Export**. The demo keeps every name on watch. Select **Terminal** to carry the symbol into the workspace.
 
 In the terminal, enter [`2603 CB`](docs/OPERATIONS.md#compare-convertible-exposures) and choose **Try at par · 365d**. Change the holding from ten bonds to one to see how board lots affect residual exposure. The example uses a dated stock close and hypothetical bond terms.
 
 `quantos demo` builds a private workspace and starts a separate NT$10 million paper account. Press Ctrl+C to end the session. A normal shutdown discards its orders. Use `quantos serve` for your own workspace. See [Docker, optional caching and data paths](docs/OPERATIONS.md) for details.
+
+**Taiwan market board** · Run `quantos serve` and open [全台股行情](http://127.0.0.1:8501/market). Search TWSE and TPEx TWD securities and emerging stocks, save a watchlist and export dated observations. Run `quantos sync --type market --limit 21` to cache 21 paired daily reports under `~/.quantos/market-v1` (override with `QUANTOS_MARKET_DIR`). `quantos serve --offline` reads this cache. The isolated demo never reads it.
+
+While the page is visible during trading, the server samples public MIS in batches of up to 120 every five seconds per process. Selected and watched symbols get priority. Quotes expire after 30 seconds. Check each timestamp before comparing prices. Emerging stocks use separate TPEx statistics. With a [Fugle snapshot subscription](https://developer.fugle.tw/docs/data/http-api/snapshot/quotes/), set `QUANTOS_FUGLE_API_KEY` on the server for batched TSE, OTC, TIB and ESB requests. Check plan quotas first. No brokerage connection or order routing is involved.
 
 **First run with public quotes** · Run `quantos sync --type history --codes 2330,0050` before `quantos serve --offline`. To allow online quote requests, use `quantos serve`. Both bind to the loopback interface by default. Compare the closing dates, prices and share counts with [the terminal](http://127.0.0.1:8501/terminal?symbol=2330&lang=en). See [Load chart history](docs/OPERATIONS.md#load-chart-history) for OTC stocks, TAIEX and historical cutoffs.
 
@@ -106,7 +110,7 @@ Run `python -I -S scripts/verify_holdout.py` from a source checkout to audit the
 ### Verify a claim
 
 - **Trace the 329 decisions.** The [scanner](scripts/seed_demo_snapshot.py) ran 74 times. Risk checks blocked 148 candidates, 98 already had positions and 4 short signals lacked dated borrow quantities. The [backtest](taiwan_strategy/backtest/engine.py) opened 79 positions and recorded 132 exits, including partial sales. Export decisions, daily sessions and fills from the [local app](http://127.0.0.1:8501/signals?symbol=2603&lang=en) and check their run IDs. Match exits to decisions by symbol and signal date within the same run.
-- **Check the timeline.** The bundle is dated December 22. Only 7 of 12 symbols had eligible bars on December 21 and the final scan returned zero signals. TAIEX ends December 18. The index sample has closes only, so index ATR is unavailable. The [equity service](api/services/equity_service.py) compares only shared dates using cash plus marked holdings.
+- **Check the timeline.** The bundle is dated December 22. The original published case had 7 of 12 symbols on December 21 and TAIEX through December 18. The installed demo now includes all 12 closes and TAIEX through December 21. The final scan still returned zero signals. The index sample has closes only, so index ATR is unavailable. The [equity service](api/services/equity_service.py) compares only shared dates using cash plus marked holdings.
 - **Inspect a fill.** The research backtest enters at the next open with modeled impact. A same-bar stop takes priority over a target. The separate [paper ticket](docs/assets/replay_ticket_en.png) matches at one observed close. It models no intraday queue. The [risk gate](core/oms/risk_gate.py) and [broker](core/oms/router.py) recheck each submission.
 
 ## Reproduce it from the command line
