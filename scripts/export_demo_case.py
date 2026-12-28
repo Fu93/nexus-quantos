@@ -9,6 +9,8 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
+from datetime import date
 import os
 from pathlib import Path
 import shutil
@@ -184,6 +186,16 @@ def verify_window(case: dict) -> None:
     if (len(curve) != 120 or not bars or run["eligible"] != run["universe"]
             or not curve[-1][0] == bars[-1][0] == run["end"]):
         raise ValueError("Incomplete replay coverage or mismatched closing dates")
+    previous = date.min
+    for day, equity, index, held, cash, market in curve:
+        close = date.fromisoformat(day)
+        if (close <= previous or day != close.isoformat()
+                or any(type(v) not in (int, float) or not math.isfinite(v) for v in (equity, index, cash, market))
+                or min(equity, index) <= 0 or min(cash, market) < 0
+                or type(held) is not int or held < 0 or (held == 0) != (market == 0)
+                or abs(cash + market - equity) > 0.005):
+            raise ValueError(f"Invalid exposure observation on {day}")
+        previous = close
 
 
 def _render(check: bool) -> None:

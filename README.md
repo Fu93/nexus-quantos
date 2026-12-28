@@ -6,6 +6,8 @@
 
 **Interactive walkthrough** · [Review the risk decision](https://fu93.github.io/nexus-quantos/?lang=en#decision) → [Try a paper order](https://fu93.github.io/nexus-quantos/?lang=en#paper) → [Compare the research results](https://fu93.github.io/nexus-quantos/?lang=en#study) · [Preview the case](docs/showcase/replay-en.png)
 
+[Why did 329 signals become 330? Can a retry debit cash twice?](docs/REPLAY_CHECKS.md) · [Try three timed tasks](https://fu93.github.io/nexus-quantos/?lang=en#trial)
+
 ![Taiwan market with turnover rankings, 20-session trends and Delta Electronics daily prices](docs/showcase/market-en.png)
 
 The December 24, 2026 snapshot covers 2,800 TWSE, TPEx and emerging securities. Press `/` to find a symbol, press Enter, then choose **Branches** to inspect daily buying and selling.
@@ -106,7 +108,7 @@ The 12-symbol scanner evaluated **330 candidates in 74 scans**. Risk controls bl
 |---|---:|---:|---:|
 | 120 shared closes · 2026-06-29 to 2026-12-21 | −1.64% | −12.18% | −4.21% |
 
-Stock holdings averaged **5.30%** of equity over this window. The portfolio was entirely in cash on 88 closes. The return difference reflects both allocation and security selection.
+Stock holdings averaged **5.30%** of equity over this window. The portfolio was entirely in cash on 88 closes. Compounding each TAIEX move at the previous close’s invested weight gives **−0.46%**. The strategy finished **10.54 pp ahead** of fully invested TAIEX and **1.18 pp behind** the exposure-matched index. The comparison assumes zero cash yield and zero index costs. Selection, execution timing and trading costs all affect the gap.
 
 Across **219 sessions** from January 23 to December 21, 2026, the account earned **NT$1,999.63** on NT$1 million after NT$32,858.76 in charges. The replay uses closing market values and excludes dividends.
 

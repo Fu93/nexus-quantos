@@ -350,3 +350,14 @@ footer span { margin-right: auto; }
   .study-axis { margin-inline: 45px 59px; }
   .study-links { gap: 12px 18px; }
 }
+
+.plot .matched { margin-top: 8px; }
+.plot .matched summary { display: list-item; color: white; font-size: inherit; cursor: pointer; }
+.plot .matched summary::after { content: none; }
+.matched b { white-space: nowrap; }
+#task:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 18px; padding: 18px; border: 1px solid var(--accent); }
+#question { flex-basis: 100%; font-weight: 600; }
+#answer { width: 9em; font: inherit; padding: 8px; }
+#start { margin-top: 16px; }
+#start[hidden] { display: none; }
+#score { font-weight: 600; }

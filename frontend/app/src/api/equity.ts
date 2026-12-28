@@ -46,11 +46,36 @@ export function longOnlyAllocation(points: EquityPoint[]) {
   return { empty, weights, averagePct: weights.reduce((a, b) => a + b, 0) / points.length };
 }
 
-export function equityCsv(points: EquityPoint[], runId?: string | null) {
-  const header = 'date,total_equity_twd,cash_twd,market_value_twd,open_positions,taiex_close,strategy_pct,taiex_pct,run_id';
-  const rows = points.map((p) => [
+/** Compound the next close-to-close price move using only the prior close's
+ * invested fraction. Cash earns zero and the comparison incurs no costs. */
+export function matchedTaiex(points: EquityPoint[]) {
+  const allocation = longOnlyAllocation(points);
+  if (!allocation || points.length < 2) return null;
+  const returns = [0];
+  let wealth = 1;
+  let previous = 0;
+  for (const [i, { date, benchmark_close: close }] of points.entries()) {
+    if (close == null || !Number.isFinite(close) || close <= 0 ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||
+        new Date(date).toISOString().slice(0, 10) !== date ||
+        (i && date <= points[i - 1].date)) return null;
+    if (i) {
+      wealth *= 1 + allocation.weights[i - 1] / 100 * (close / previous - 1);
+      if (!Number.isFinite(wealth * 100) || wealth <= 0) return null;
+      returns.push((wealth - 1) * 100);
+    }
+    previous = close;
+  }
+  return returns;
+}
+
+export function equityCsv(points: EquityPoint[], runId?: string | null, matched?: number[] | null) {
+  const header = 'date,total_equity_twd,cash_twd,market_value_twd,open_positions,taiex_close,strategy_pct,taiex_pct,run_id' +
+    (matched ? ',matched_taiex_pct' : '');
+  const rows = points.map((p, i) => [
     ...[p.date, p.total_equity, p.cash, p.market_value, p.open_positions, p.benchmark_close].map(csvCell),
     p.strategy?.toFixed(8) ?? '', p.benchmark.toFixed(8), csvCell(runId),
+    ...(matched ? [matched[i].toFixed(8)] : []),
   ].join(','));
   return [header, ...rows].join('\r\n') + '\r\n';
 }

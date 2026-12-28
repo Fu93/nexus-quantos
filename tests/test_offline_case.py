@@ -1,4 +1,6 @@
 """Exercise the one-file release with no checkout, server or network."""
+import csv
+import json
 import subprocess
 import sys
 
@@ -43,9 +45,23 @@ def test_downloads_reports_and_tour_survive_offline_copy(chromium_browser, tmp_p
             page.locator(f'#window [data-n="{sessions}"]').click()
             expect(page.locator("#ret")).to_have_text(ret)
             expect(page.locator("#bm")).to_have_text(index)
+            matched, gap = {30: ("0.00%", "0.00"), 60: ("+0.45%", "+0.47"), 120: ("-0.46%", "-1.18")}[sessions]
+            expect(page.locator("#matched")).to_have_text(matched)
+            expect(page.locator("#gap")).to_contain_text(gap)
             expect(page.locator("#plot-range")).to_contain_text("2026-12-21")
         expect(page.locator("#plot-note")).to_contain_text("5.30%")
         expect(page.locator("#plot-note")).to_contain_text("88")
+        with page.expect_download() as data:
+            page.locator("#download").click()
+        rows = list(csv.DictReader(data.value.path().read_text().splitlines()))
+        assert len(rows) == 120
+        wealth = 1.0
+        for i, row in enumerate(rows):
+            if i:
+                prev = rows[i-1]
+                weight = float(prev["market_value_twd"]) / float(prev["total_equity_twd"])
+                wealth *= 1 + weight * (float(row["taiex_close"]) / float(prev["taiex_close"]) - 1)
+            assert float(row["matched_taiex_pct"]) == pytest.approx((wealth - 1)*100, abs=1e-8)
         expect(page.locator("#study-summary")).to_contain_text("11")
         expect(page.locator("#split-result")).to_contain_text("-15.14%")
         expect(page.locator("#split-result")).to_contain_text("6.137")
@@ -124,6 +140,60 @@ def test_downloads_reports_and_tour_survive_offline_copy(chromium_browser, tmp_p
         expect(page.locator("#full button")).to_contain_text("Close" if lang == "zh" else "關閉")
         page.locator("#full button").click()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert not errors
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("width,lang", [(320, "zh"), (1280, "en")])
+def test_opt_in_task_results_stay_local(chromium_browser, width, lang):
+    ctx = chromium_browser.new_context(offline=True, locale=lang, reduced_motion="reduce",
+                                       viewport={"width": width, "height": 900})
+    page = ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("request", lambda req: errors.append(req.url) if req.url.startswith("http") else None)
+
+    def answer(value):
+        page.fill("#answer", value)
+        page.click('#task [type="submit"]')
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+    def export():
+        with page.expect_download() as result:
+            page.click("#save-trial")
+        return json.loads(result.value.path().read_text())
+
+    try:
+        page.set_content(package.build())
+        expect(page.locator("#task")).to_be_hidden()
+        page.click("#start")
+        answer("not a number")
+        expect(page.locator("#question")).to_contain_text("1 / 3")
+        page.click("#end-task")
+        expect(page.locator("#finish")).to_be_hidden()
+        page.click("#start")
+        answer("35%")
+        page.click('#limits [data-value="270"]')
+        page.click("#submit")
+        page.click("#submit")
+        answer("1,234.02")
+        page.click("#lang")
+        page.click('#window [data-n="60"]')
+        answer("+0.45%")
+        trial = export()
+        assert set(trial) == {"version", "run", "results"}
+        assert [r["id"] for r in trial["results"]] == ["gate", "ticket", "exposure"]
+        for result in trial["results"]:
+            assert set(result) == {"id", "outcome", "seconds"}
+            assert result["outcome"] == "correct" and result["seconds"] >= 0
+        page.click("#start")
+        page.click("#skip-task")
+        answer("1234.02")
+        answer("0.45")
+        retry = export()
+        assert retry["run"] != trial["run"]
+        assert [r["outcome"] for r in retry["results"]] == ["skipped", "incorrect", "incorrect"]
         assert not errors
     finally:
         ctx.close()

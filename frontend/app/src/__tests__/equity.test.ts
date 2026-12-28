@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { equityCsv, equityWindow, flatSince, longOnlyAllocation } from '../api/equity';
+import { equityCsv, equityWindow, flatSince, longOnlyAllocation, matchedTaiex } from '../api/equity';
 import { PerformanceSchema } from '../api/schemas';
 
 const sample = [
@@ -39,6 +39,24 @@ describe('observed equity', () => {
     for (const bad of [{ total_equity: 0 }, { market_value: NaN }, { open_positions: 0 },
       { open_positions: null }, { cash: 39.99 }, { cash: 120, market_value: -20 }]) {
       expect(longOnlyAllocation([points[1], { ...points[0], ...bad }])).toBeNull();
+    }
+  });
+  it('weights each index move at the preceding close, compounds and resets on window changes', () => {
+    const points = sample.map((p, i) => ({
+      ...p, cash: [50, 0, 110][i], market_value: [50, 110, 0][i], open_positions: i === 2 ? 0 : 1,
+      benchmark_close: [100, 120, 108][i],
+    }));
+    const result = matchedTaiex(points);
+    expect(result?.[0]).toBe(0);
+    expect(result?.[1]).toBeCloseTo(10);
+    expect(result?.[2]).toBeCloseTo(-1);
+    expect(matchedTaiex(points.slice(1))?.[1]).toBeCloseTo(-10);
+    expect(matchedTaiex([{ ...points[2], date: points[0].date }, points[1]])).toEqual([0, 0]);
+    expect(equityCsv(points, 'demo', result)).toContain(',demo,-1.00000000');
+    expect(matchedTaiex(points.slice(0, 1))).toBeNull();
+    for (const invalid of [{ benchmark_close: 0 }, { benchmark_close: NaN }, { cash: 7 },
+      { date: '2026-02-30' }, { date: points[0].date }, { date: '2026-12-01' }]) {
+      expect(matchedTaiex([points[0], { ...points[1], ...invalid }])).toBeNull();
     }
   });
   it('keeps signed percentages numeric and escapes untrusted labels', () => {

@@ -1641,6 +1641,9 @@
   justify-content: space-between;
   flex-wrap: wrap;
 }
+.matched-summary { margin: 6px 0; color: var(--text-mid); font-size: .78rem; line-height: 1.6; }
+.matched-summary summary { cursor: pointer; }
+.matched-summary b { font-family: var(--mono); white-space: nowrap; }
 .curve-foot button { background: transparent; border: none; color: var(--brand); font-size: inherit; }
 @media (max-width: 780px) {
   .demo-path { padding: 11px 13px; align-items: flex-start; }

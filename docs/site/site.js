@@ -97,7 +97,17 @@
       return {date, equity, index, holdings, balance, market,
         strategy:(equity/rows[0][1]-1)*100, benchmark:(index/rows[0][2]-1)*100};
     });
+    let wealth = 1;
+    visible.forEach((row, i) => {
+      if (i) {
+        const prev = visible[i-1];
+        wealth *= 1 + prev.market / prev.equity * (row.index / prev.index - 1);
+      }
+      row.matched = (wealth - 1) * 100;
+    });
     const last = visible.at(-1);
+    text('matched', pct(last.matched));
+    text('gap', signed(last.strategy - last.matched) + t(' pp', ' 百分點'));
     const n = visible.length;
     const {w,h} = canvas(svg);
     const left = 39, right = w-8, bottom = h-23, top = 13;
@@ -160,9 +170,9 @@
     if (e.key === 'Escape') inspect(visible.length-1,false);
   };
   el('download').onclick = () => {
-    const csv = ['date,total_equity_twd,cash_twd,market_value_twd,open_positions,taiex_close,strategy_pct,taiex_pct',
+    const csv = ['date,total_equity_twd,cash_twd,market_value_twd,open_positions,taiex_close,strategy_pct,taiex_pct,matched_taiex_pct',
       ...visible.map(d => [d.date,d.equity,d.balance,d.market,d.holdings,d.index,
-        d.strategy.toFixed(8),d.benchmark.toFixed(8)].join(',')),
+        d.strategy.toFixed(8),d.benchmark.toFixed(8),d.matched.toFixed(8)].join(',')),
     ].join('\r\n')+'\r\n';
     const url = URL.createObjectURL(new Blob([csv], {type:'text/csv;charset=utf-8'}));
     const a = document.createElement('a');
@@ -332,7 +342,93 @@
   };
   if (location.hash === '#universe-audit') el('universe-audit').open = true;
 
+  // Opt-in, in-memory task timing. Never store answers or send results.
+  const tasks = [
+    { id: 'gate', target: el('decision'),
+      question: ['What was the win-rate threshold for new longs (%)?', '做多的勝率門檻是多少（%）？'],
+      correct: answer => answer === 35 },
+    { id: 'ticket', target: el('paper'),
+      question: ['Buy one lot at a limit of 270, then sell. What was the round trip cost (NT$)?',
+        '選限價 270 元買進一張，再賣出。來回成本是多少元？'],
+      correct: answer => phase === 'sold' && lots === 1 && limit === 270 &&
+        answer === Number((paper.cash - paper.orders.find(o => o.limit === limit && o.lots === lots).cash_after_sale).toFixed(2)) },
+    { id: 'exposure', target: el('benchmarks').closest('.hero'),
+      question: ['Select 60D. What was the exposure-matched TAIEX return (%)?', '切換到 60D。同曝險加權指數報酬是多少（%）？'],
+      correct: answer => windowSize === 60 && answer === Number(visible.at(-1).matched.toFixed(2)) },
+  ];
+  const form = el('task');
+  let trial = null;
+  let started;
+  function refreshTrial() {
+    if (!trial) return;
+    const i = trial.results.length;
+    if (i < tasks.length) {
+      text('question', (i+1) + ' / ' + tasks.length + ' · ' + t(...tasks[i].question));
+    } else {
+      const count = trial.results.filter(r => r.outcome === 'correct').length;
+      text('score', t(count + ' of 3 correct', '答對 ' + count + ' / 3 題'));
+    }
+  }
+  function nextTask() {
+    const task = tasks[trial.results.length];
+    refreshTrial();
+    form.hidden = !task;
+    el('finish').hidden = !!task;
+    el('start').hidden = !!task;
+    if (task) {
+      task.target.before(form);
+      el('answer').value = '';
+      el('question').focus({preventScroll:true});
+      form.scrollIntoView({behavior:'instant'});
+      started = performance.now();
+    } else {
+      el('score').focus();
+    }
+  }
+  el('start').onclick = () => {
+    trial = {version: 1, run: Array.from(crypto.getRandomValues(new Uint8Array(12)),
+      byte => byte.toString(16).padStart(2,'0')).join(''), results: []};
+    el('clear').click();
+    windowSize = 120;
+    plot();
+    nextTask();
+  };
+  function record(skip) {
+    const task = tasks[trial.results.length];
+    const value = el('answer').value.trim().replaceAll('−','-').replaceAll('，',',');
+    if (!skip && !/^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?%?$/.test(value)) {
+      el('answer').setCustomValidity(t('Enter a number.', '請填寫數字。'));
+      el('answer').reportValidity();
+      return;
+    }
+    const answer = Number(value.replace(/[,%]/g,''));
+    const outcome = skip ? 'skipped' : task.correct(answer) ? 'correct' : 'incorrect';
+    trial.results.push({id: task.id, outcome, seconds: Math.round((performance.now()-started)/100)/10});
+    el('answer').setCustomValidity('');
+    nextTask();
+  }
+  el('answer').oninput = () => el('answer').setCustomValidity('');
+  form.onsubmit = event => { event.preventDefault(); record(false); };
+  el('skip-task').onclick = () => record(true);
+  el('end-task').onclick = () => {
+    trial = null;
+    form.reset();
+    el('answer').setCustomValidity('');
+    form.hidden = true;
+    el('start').hidden = false;
+    el('start').focus();
+  };
+  el('save-trial').onclick = () => {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(trial)], {type:'application/json'}));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'quantos-trial-' + trial.run + '.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url),1000);
+  };
+
   function render() {
+    refreshTrial();
     document.documentElement.lang = zh ? 'zh-Hant' : 'en';
     document.title = t('Nexus QuantOS · Taiwan equity research and paper trading','Nexus QuantOS · 台股研究與模擬交易');
     for (const node of all('[data-zh]')) {

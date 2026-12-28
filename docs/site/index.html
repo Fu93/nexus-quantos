@@ -62,7 +62,13 @@
         <div id="tooltip" hidden></div>
       </div>
       <div class="plot-bottom"><span id="plot-range"></span><button class="text-button" id="download" type="button"><span data-zh="下載 CSV">CSV</span> ↓</button></div>
-      <figcaption id="plot-note"></figcaption>
+      <figcaption>
+        <p id="plot-note"></p>
+        <details class="matched">
+          <summary><span data-zh="同曝險加權指數">Exposure-matched TAIEX</span> <b id="matched"></b> · <span data-zh="策略差額">Strategy gap</span> <b id="gap"></b></summary>
+          <p data-zh="用前一日收盤持股比重乘上次日大盤報酬，逐日複利。現金利率為零，指數不計費用。差額包含交易成本與持倉時點的影響。">Compound each daily index return at the previous close’s invested weight. Cash earns zero and the index incurs no costs. The gap includes costs and timing effects.</p>
+        </details>
+      </figcaption>
     </figure>
   </section>
   <noscript>This interactive replay needs JavaScript. <a href="https://github.com/Fu93/nexus-quantos">Read the project documentation on GitHub.</a></noscript>
@@ -315,6 +321,24 @@ quantos demo</code></pre>
       <a class="minor" href="https://github.com/Fu93/nexus-quantos/blob/main/docs/BENCHMARK_REPORT.md"><span data-zh="閱讀基準報告">Benchmark report</span> ↗</a>
     </details>
   </section>
+  <section class="story" id="trial" aria-labelledby="trial-heading">
+    <h2 id="trial-heading" data-zh="三題操作測試">Try three tasks</h2>
+    <div class="story-copy">
+      <p data-zh="試試看能否讀懂風控、算出成本並找到比較基準。開始時會重設模擬單和圖表區間。每題記錄用時與對錯，結果只保留在本頁，完成後可自行下載分享。">Check a risk rule, measure trading costs and find a benchmark. Starting resets the paper ticket and chart window. Time and outcome per task stay in this tab. You choose whether to download and share the results.</p>
+      <div id="finish" hidden>
+        <p id="score" role="status" tabindex="-1"></p>
+        <button id="save-trial" type="button" class="minor" data-zh="下載測試結果 ↓ JSON">Download results ↓ JSON</button>
+      </div>
+      <button id="start" type="button" class="button primary" data-zh="開始計時">Start timed tasks</button>
+    </div>
+  </section>
+  <form id="task" hidden>
+    <label id="question" tabindex="-1" for="answer"></label>
+    <input id="answer" required inputmode="decimal" autocomplete="off" maxlength="24">
+    <button type="submit" class="button primary" data-zh="送出">Submit</button>
+    <button type="button" id="skip-task" data-zh="跳過">Skip</button>
+    <button type="button" id="end-task" data-zh="結束並清除">End and discard</button>
+  </form>
 </main>
 <footer class="wrap">
   <span>Nexus QuantOS · MIT</span>

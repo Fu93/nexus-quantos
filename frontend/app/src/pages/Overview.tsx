@@ -9,7 +9,7 @@ import DemoPath from '../components/DemoPath';
 import LocalWorkspace from '../components/LocalWorkspace';
 import { BacktestSummary, FlatPeriod } from '../components/DecisionReview';
 import { downloadCsv } from '../api/ledger';
-import { equityCsv, equityWindow, flatSince, longOnlyAllocation } from '../api/equity';
+import { equityCsv, equityWindow, flatSince, longOnlyAllocation, matchedTaiex } from '../api/equity';
 import CountUp from '../components/CountUp';
 import EChart from '../components/EChart';
 import { useTheme, getChartThemeColors } from '../theme/useTheme';
@@ -124,7 +124,7 @@ export default function Overview() {
 
   const exportCurve = () => {
     if (!curve.length) return;
-    downloadCsv(`quantos-${curve[0].date}-${curve[curve.length - 1].date}.csv`, equityCsv(curve, data.performance?.run_id));
+    downloadCsv(`quantos-${curve[0].date}-${curve[curve.length - 1].date}.csv`, equityCsv(curve, data.performance?.run_id, matched));
   };
 
   const latestPoint = curve.length > 0 ? curve[curve.length - 1] : null;
@@ -132,6 +132,8 @@ export default function Overview() {
   const benchmarkOnly = data.performance?.basis === 'benchmark_only';
   const allocation = useMemo(() => demoMode.isDemo && !benchmarkOnly ? longOnlyAllocation(curve) : null,
     [curve, demoMode.isDemo, benchmarkOnly]);
+  const matched = useMemo(() => allocation ? matchedTaiex(curve) : null, [allocation, curve]);
+  const matchedReturn = matched?.[matched.length - 1];
   const stratNavPct = latestPoint?.strategy != null ? latestPoint.strategy : null;
   const bmPct = latestPoint?.benchmark != null ? latestPoint.benchmark : null;
   const excessReturn =
@@ -350,7 +352,7 @@ export default function Overview() {
                 <span className="v mono">{bmPct != null ? `${bmPct >= 0 ? '+' : ''}${bmPct.toFixed(2)}%` : '—'}</span>
               </div>
               {excessReturn != null && <div className="inline-stat">
-                <span className="k">{t('超額報酬', 'Excess return')}</span>
+                <span className="k">{t('相對大盤', 'vs TAIEX')}</span>
                 <span className="v mono">
                   {excessReturn >= 0 ? '+' : ''}{excessReturn.toFixed(2)} <small>{t('百分點', 'pp')}</small>
                 </span>
@@ -402,6 +404,16 @@ export default function Overview() {
               )}
               <button type="button" onClick={exportCurve}>{t('匯出逐日 CSV', 'Export daily CSV')} ↓</button>
             </div>
+          )}
+          {matchedReturn != null && stratNavPct != null && (
+            <details className="matched-summary">
+              <summary>
+                {t('同曝險加權指數', 'Exposure-matched TAIEX')} <b>{matchedReturn.toFixed(2)}%</b>
+                {' · '}{t('策略差額', 'Strategy gap')} <b>{(stratNavPct - matchedReturn).toFixed(2)} {t('百分點', 'pp')}</b>
+              </summary>
+              {t('按前一日收盤持股比重配置加權指數，逐日複利。現金利率為零，指數不計交易成本。差額包含交易成本與持倉時點的影響。',
+                'Compound daily TAIEX returns at the previous close’s invested weight. Cash earns zero and the index incurs no costs. The gap includes trading costs and timing effects.')}
+            </details>
           )}
           {demoMode.isDemo && flatStart && latestPoint && data.performance?.review && (
             <FlatPeriod review={data.performance.review} start={flatStart} end={latestPoint.date} />

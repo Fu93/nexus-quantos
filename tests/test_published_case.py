@@ -153,6 +153,15 @@ def test_export_rejects_stale_benchmark_or_partial_universe():
         verify_window({**case, "bars": case["bars"][:-1]})
 
 
+@pytest.mark.parametrize("column,value", [(0, "2020-01-01"), (1, 0), (2, None), (2, float("nan")),
+                                           (3, -1), (4, -1), (5, 1.23)])
+def test_publication_requires_valid_daily_exposure(column, value):
+    case = _published()
+    case["curve"][1][column] = value
+    with pytest.raises(ValueError, match="exposure"):
+        verify_window(case)
+
+
 def test_command_center_and_downloads_share_the_same_replay(paper_origin):
     from urllib.request import urlopen
 
@@ -188,6 +197,12 @@ def test_readme_metrics_follow_the_public_chart_and_ledgers(lang):
     ]
     average = sum(row[5] / row[1] for row in curve) / len(curve)
     empty = sum(row[3] == 0 for row in curve)
+    wealth = 1.0
+    for prior, current in zip(curve, curve[1:]):
+        wealth *= 1 + (1 - prior[4] / prior[1]) * (current[2] / prior[2] - 1)
+    assert f"{wealth - 1:.2%}".replace("-", "−") in readme
+    assert f"{(returns[0] - returns[1])*100:.2f}" in readme
+    assert f"{(wealth - 1 - returns[0])*100:.2f}" in readme
     assert f"{average:.2%}" in readme
     assert (f"on {empty} closes" if lang == "en" else f"{empty} 天收盤") in readme
     for table, key in (("decisions", "candidates"), ("exits", "exits"), ("daily", "sessions")):
