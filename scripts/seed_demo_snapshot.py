@@ -570,7 +570,9 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str], *, target_ga
                 entry_reference REAL NOT NULL, exit_reference REAL NOT NULL,
                 entry_low REAL NOT NULL, entry_high REAL NOT NULL,
                 exit_open REAL NOT NULL, exit_low REAL NOT NULL, exit_high REAL NOT NULL,
-                entry_costs REAL NOT NULL
+                entry_costs REAL NOT NULL, entry_fill REAL NOT NULL, exit_fill REAL NOT NULL,
+                fixed_slippage_twd REAL NOT NULL, cash_slippage_twd REAL NOT NULL,
+                impact_ticks_twd REAL NOT NULL, commission_twd REAL NOT NULL, tax_twd REAL NOT NULL
             )
         """)
         n_trades = 0
@@ -630,10 +632,12 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str], *, target_ga
                 exit_bar = candles[t.stock_id].loc[t.exit_date]
                 if t.entry_reference != float(entry["open"]):
                     raise DemoError("Fill reference differs from the next opening price")
-                conn.execute("INSERT INTO demo_fills VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
+                conn.execute("INSERT INTO demo_fills VALUES (" + ",".join(["?"] * 20) + ")", (
                     saved.lastrowid, run_id, t.signal_date, t.pnl_net, t.costs,
                     t.entry_reference, t.exit_reference, float(entry["low"]), float(entry["high"]),
                     float(exit_bar["open"]), float(exit_bar["low"]), float(exit_bar["high"]), t.entry_costs,
+                    t.entry_fill, t.exit_fill, t.fixed_slippage_twd, t.cash_slippage_twd,
+                    t.impact_ticks_twd, t.commission_twd, t.tax_twd,
                 ))
                 n_trades += 1
 
@@ -695,12 +699,20 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str], *, target_ga
             "run_id": run_id, "initial_capital": cfg.initial_capital}
 
 
-def _prepare(root: Path, bars_only: bool, *, archive: bool = False) -> dict:
-    root.mkdir()  # Fresh staging only. Never open an existing account.
-    plan = stage_inputs(root, bars_only=bars_only, complete=not archive)
+def stage_replay_inputs(root: Path) -> list[str]:
+    """One market and filing vintage for the app, published ledgers and exclusion runs."""
+    from scripts.demo_filings import stage_filings
 
+    plan = stage_inputs(root, bars_only=False, complete=True)
+    return plan + stage_filings(root)
+
+
+def _prepare(root: Path, bars_only: bool) -> dict:
+    root.mkdir()  # Fresh staging only. Never open an existing account.
     computed = {"signals": 0, "trades": 0}
-    if not bars_only:
+    if bars_only:
+        plan = stage_inputs(root, bars_only=True, complete=True)
+    else:
         # The legacy scanner reads both QUANT_HOME and paths relative to cwd.
         # Initialize the modules in this fresh CLI process only after isolation.
         from scripts.demo_runtime import demo_environment
@@ -711,9 +723,7 @@ def _prepare(root: Path, bars_only: bool, *, archive: bool = False) -> dict:
         try:
             os.environ.update(env)
             os.chdir(root)
-            if not archive:
-                from scripts.demo_filings import stage_filings
-                plan.extend(stage_filings(root))
+            plan = stage_replay_inputs(root)
             symbols = [p.stem.split("_")[0] for p in sorted((root / "data/tw_cache").glob("*.json"))]
             from core.logger import logger
             previous_level = logger.level
@@ -733,7 +743,7 @@ def _prepare(root: Path, bars_only: bool, *, archive: bool = False) -> dict:
     report = root / "data/daily_chain_report.json"
     as_of = json.loads(report.read_text(encoding="utf-8")).get("target_date") if report.exists() else None
     meta = {
-        "format": 5 if archive else FORMAT_VERSION,
+        "format": FORMAT_VERSION,
         "mode": MODE,
         "bars_only": bars_only,
         "as_of_date": as_of,
@@ -744,7 +754,7 @@ def _prepare(root: Path, bars_only: bool, *, archive: bool = False) -> dict:
         "source": "examples/demo_snapshot/",
         "price_basis": "observed_traded_bars_0052_post_split_no_dividends",
         "split": _SPLIT,
-        "bar_volume_basis": "archived_provider" if archive else "archived_provider_plus_twse_tail",
+        "bar_volume_basis": "archived_provider_plus_twse_tail",
         "daily_quote_volume_unit": None if bars_only else "shares",
         "files": list(plan),
         "computed_backtest_signals": computed["signals"],

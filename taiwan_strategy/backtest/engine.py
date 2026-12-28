@@ -289,6 +289,7 @@ class Position:
     _open_fee: float = 0.0            # 建倉已扣之手續費與賣稅 (NTD，供 pnl_net 完整對帳)
     regime_at_entry: str = ""         # 進場時之大盤體制 (bull/sideway/bear)
     signal_date: str = ""
+    share_unit: int = 1
     entry_reference: Optional[float] = None  # Before impact and tick rounding
 
 
@@ -711,6 +712,53 @@ class Trade:
     entry_reference: Optional[float] = None
     exit_reference: Optional[float] = None
     entry_costs: Optional[float] = None  # Allocated opening charge for this leg.
+    # entry_price/exit_price remain the historical all-in valuation bases.
+    # Fills precede the gap haircut and price drag. Never clamp to future OHLC.
+    entry_fill: Optional[float] = None
+    exit_fill: Optional[float] = None
+    cash_slippage: bool = True
+    cash_slippage_twd: float = 0.0
+    fixed_slippage_twd: float = 0.0
+    impact_ticks_twd: float = 0.0
+    commission_twd: float = 0.0
+    tax_twd: float = 0.0
+    gap_haircut_twd: float = 0.0
+
+    def settle_execution(self, opening: float, cfg: BacktestConfig) -> None:
+        """Separate market fills from stress costs on the exact settled path.
+
+        All per-share values use exit-date units. Fees were posted jointly on
+        effective notionals. Allocate cents to tax and fixed slippage first,
+        then leave residual rounding with commission. No second cash debit.
+        """
+        from core.trading_constants import sell_tax_rate
+
+        if self.entry_reference is None or self.exit_reference is None or self.entry_costs is None:
+            raise ValueError("Missing execution reference")
+        side, qty = self.direction, self.shares
+        self.entry_fill = self.entry_reference
+        self.exit_fill = self.exit_reference
+        if (self.exit_date > self.entry_date and self.exit_reason.startswith(("TP1 ", "TP2 "))
+                and side * (opening - self.exit_reference) > 0):
+            self.exit_fill = opening
+        self.gap_haircut_twd = _cash_amount(side * (self.exit_fill - self.exit_reference) * qty)
+        entry_drag = _cash_amount(side * (self.entry_price - self.entry_fill) * qty)
+        exit_drag = _cash_amount(side * (self.exit_reference - self.exit_price) * qty)
+        exit_charge = _cash_amount(self.costs - self.entry_costs)
+        self.cash_slippage_twd = (min(exit_charge, _cash_amount(self.exit_price * qty, cfg.slippage))
+                                  if self.cash_slippage else 0.0)
+        tax_rate = sell_tax_rate(code=self.stock_id) if cfg.sell_tax == .003 else cfg.sell_tax
+        sell_price = self.exit_price if side == 1 else self.entry_price
+        sell_charge = exit_charge - self.cash_slippage_twd if side == 1 else self.entry_costs
+        self.tax_twd = _cash_amount(min(sell_charge, _cash_amount(sell_price * qty, tax_rate)))
+        self.commission_twd = _cash_amount(self.costs - self.cash_slippage_twd - self.tax_twd)
+        # A limit can absorb some or all of the base slip. Attribute no more
+        # than the actual adverse price change, including after tick rounding.
+        fixed_entry = min(entry_drag, _cash_amount(self.entry_fill * qty, cfg.slippage))
+        fixed_exit = min(exit_drag, _cash_amount(self.exit_reference * qty, cfg.slippage))
+        self.fixed_slippage_twd = _cash_amount(fixed_entry + fixed_exit + self.cash_slippage_twd)
+        self.impact_ticks_twd = _cash_amount(entry_drag + exit_drag - fixed_entry - fixed_exit)
+
 
 
 @dataclass
@@ -746,14 +794,39 @@ def _ordered_signals(signals: pd.DataFrame) -> pd.DataFrame:
     return rows.loc[order].reset_index(drop=True)
 
 
+def _rebase_position(pos: Position, unit: int) -> None:
+    """Convert remaining shares and per-share levels once, without a cash flow."""
+    if unit == pos.share_unit:
+        return
+    if unit < pos.share_unit or unit % pos.share_unit:
+        raise ValueError("Unsupported split ratio")
+    factor = unit // pos.share_unit
+    pos.shares *= factor
+    pos._orig_shares *= factor
+    for field in ("entry_price", "entry_reference", "peak_close", "atr", "_prev_close"):
+        value = getattr(pos, field, None)
+        if value is not None:
+            setattr(pos, field, value / factor)
+    for field in ("stop_price", "trailing_stop", "tp1_price", "tp2_price"):
+        value = getattr(pos, field)
+        if value:
+            align = _tick_align_tp if field.startswith("tp") else _tick_align_stop
+            setattr(pos, field, align(value / factor, pos.entry_price, pos.direction, pos.stock_id))
+    pos.share_unit = unit
+
+
 def _prior_liquidity(history: pd.DataFrame) -> tuple[float, bool]:
     """ADV and shock from completed bars only. The most recent bar is known."""
     bars = history.tail(20)
     if bars.empty:
         return 0.0, False
     volumes = _extract_volume(bars)
-    avg_volume = volumes.mean()
-    shock = avg_volume > 0 and volumes.iloc[-1] < LIQUIDITY_SHOCK_VOLUME_RATIO * avg_volume
+    if "share_unit" in bars:
+        comparable = volumes / bars.share_unit
+    else:
+        comparable = volumes
+    avg_volume = comparable.mean()
+    shock = avg_volume > 0 and comparable.iloc[-1] < LIQUIDITY_SHOCK_VOLUME_RATIO * avg_volume
     return float((bars["close"] * volumes).mean()), bool(shock)
 
 
@@ -781,7 +854,10 @@ def _at_band(series, row, side, symbol, price):
     previous = bisect_left(series.dates, row["date"]) - 1
     reference = row.get("reference_price")
     if reference is None and previous >= 0:
-        reference = series.rows[series.dates[previous]].get("close")
+        prior_day = series.dates[previous]
+        reference = series.rows[prior_day].get("close")
+        if reference is not None and "share_unit" in row:
+            reference /= series.factor(prior_day, row["date"])
     if (not isinstance(reference, (int, float)) or isinstance(reference, bool)
             or not np.isfinite(reference) or reference <= 0):
         return False
@@ -805,8 +881,17 @@ class _DailyBars:
         self.dates = self.frame["date"].tolist()
         cols = [c for c in ("date", "open", "high", "low", "max", "min", "close", "volume", "Volume", "Trading_Volume", "reference_price")
                 if c in self.frame]
+        if "share_unit" in self.frame:
+            units = self.frame["share_unit"]
+            if (not pd.api.types.is_integer_dtype(units) or units.isna().any()
+                    or (units < 1).any() or (units.iloc[1:] % units.shift(1).iloc[1:] != 0).any()):
+                raise ValueError("Invalid whole-share split units")
+            cols.append("share_unit")
         self.rows = dict(zip(self.dates, self.frame[cols].to_dict("records")))
         self._liquidity: dict[int, tuple[float, bool]] = {}
+
+    def factor(self, start: str, end: str) -> int:
+        return self.rows[end].get("share_unit", 1) // self.rows[start].get("share_unit", 1)
 
     def liquidity(self, day: str, *, include_close: bool) -> tuple[float, bool]:
         end = bisect_right(self.dates, day) if include_close else bisect_left(self.dates, day)
@@ -966,6 +1051,10 @@ def run_backtest(
     successors = dict(zip(sessions, sessions[1:]))
     for current_date in all_dates:
         daily_signals = by_day.get(current_date, ())
+        for pos in portfolio.positions:
+            quote = book.bars[pos.stock_id].rows.get(current_date)
+            if quote and "share_unit" in quote:
+                _rebase_position(pos, quote["share_unit"])
         # 1. 處理前一日掛單的 T+1 進場（僅使用截至 current_date 的報價，避免前視偏差）
         if config.entry_mode in ("T1_open", "T1_open_slippage", "T1_pullback_limit"):
             remaining_pending = []
@@ -999,6 +1088,13 @@ def run_backtest(
                            or not np.isfinite(opening) or opening <= 0)
                     _record_rejection(pending, "bad_entry_price" if bad else "invalid_or_untraded_bar")
                     continue
+                factor = series.factor(pending["signal_date"], current_date)
+                if factor != 1:
+                    pending["_decision"].update(split_factor=factor, adjustment_date=current_date,
+                                                atr_before=pending["atr"], atr_after=pending["atr"] / factor)
+                    for field in ("entry_price", "stop_price", "decision_close", "atr"):
+                        if field in pending:
+                            pending[field] /= factor
                 if config.entry_mode == "T1_pullback_limit":
                     direction = pending["direction"]
                     # Price and size the order before consulting its execution bar.
@@ -1008,13 +1104,17 @@ def run_backtest(
                             or not np.isfinite(prior) or prior <= 0):
                         _record_rejection(pending, "bad_pullback_reference")
                         continue
+                    prior /= factor
                     pending["decision_close"] = prior
                     raw_limit = prior * (1 - direction * .015)
                     entry_price = _tick_align_stop(raw_limit, prior, direction, stock_id)
                     end = bisect_right(series.dates, pending["signal_date"])
                     history = series.frame.iloc[max(0, end - 20):end]
                     pending["_limit_bar"] = next_row
-                    pending["_adv_shares"] = float(_extract_volume(history).mean())
+                    volumes = _extract_volume(history)
+                    if "share_unit" in history:
+                        volumes = volumes * next_row["share_unit"] / history.share_unit
+                    pending["_adv_shares"] = float(volumes.mean())
                 else:
                     entry_price = float(next_row["open"])
                     pending["_at_band"] = not config.assume_opening_priority and _at_band(
@@ -1029,8 +1129,10 @@ def run_backtest(
                     pending["signal_date"], include_close=True
                 )
 
+                pending["share_unit"] = next_row.get("share_unit", 1)
                 pending["entry_reference"] = entry_price
-                if config.entry_mode == "T1_open_slippage":
+                # The dynamic impact function already includes the base spread.
+                if config.entry_mode == "T1_open_slippage" and pending["avg_turnover_20d"] <= 0:
                     _dir_slip = 1 if int(pending.get("direction", 1)) >= 0 else -1
                     entry_price *= (1 + _dir_slip * config.slippage)
                 _before_n = len(portfolio.positions)
@@ -1179,6 +1281,7 @@ def run_backtest(
                 entry_info["avg_turnover_20d"], entry_info["is_liquidity_shock"] = series.liquidity(
                     current_date, include_close=True
                 )
+                entry_info["share_unit"] = row.get("share_unit", 1)
                 entry_price = row["close"]
                 _execute_entry(portfolio, entry_info, entry_price, current_date, trades)
             else:
@@ -1253,6 +1356,7 @@ def run_backtest(
                     signal_date=pos.signal_date,
                     regime_at_entry=pos.regime_at_entry,
                     costs=exit_fee,
+                    cash_slippage=slippage <= 0,
                     slippage_pct=round(pos.entry_slippage_pct + slippage, 4),
                     entry_reference=pos.entry_reference,
                     exit_reference=exit_reference,
@@ -1341,6 +1445,9 @@ def run_backtest(
         portfolio.equity_curve[-1]["daily_return"] = (
             (final_eq - prev_eq) / prev_eq if prev_eq > 0 else 0.0
         )
+
+    for trade in trades:
+        trade.settle_execution(book.bars[trade.stock_id].rows[trade.exit_date]["open"], config)
 
     # 6. 計算指標
     equity_df = pd.DataFrame(portfolio.equity_curve)
@@ -1721,6 +1828,7 @@ def _execute_entry(
             else (portfolio.config.sell_fee + portfolio.config.sell_tax + entry_slippage)
         ), 2),
         entry_slippage_pct=entry_slippage,
+        share_unit=entry_info.get("share_unit", 1),
         entry_reference=entry_reference,
         signal_date=str(entry_info.get("signal_date", "")),
         regime_at_entry=str(entry_info.get("regime", "") or ""),

@@ -15,11 +15,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "docs" / "site"
 TABLES = ("case-decisions.csv", "case-exits.csv", "case-daily.csv", "case-universe.csv", "holdout_daily.csv",
-          "holdout_fills.csv", "holdout_opening.csv", "holdout_inputs.csv", "holdout_exclusions.csv")
+          "holdout_fills.csv", "holdout_opening.csv", "holdout_inputs.csv", "holdout_exclusions.csv",
+          "split/holdout_daily.csv", "split/holdout_fills.csv")
 REPORTS = ("2330_interactive.html", "2603.zh.html", "2603.en.html", "portfolio.html")
 SCREENS = tuple(f"replay_{view}_{lang}.png"
                 for view in ("overview", "decisions", "ticket") for lang in ("en", "zh"))
-SCRIPTS = ("case.js", "holdout.js", "research.js", "site.js")
+WORKSPACES = tuple(f"{view}-{lang}.png" for view in ("terminal", "command", "phone") for lang in ("en", "zh"))
+SCRIPTS = ("case.js", "holdout.js", "split/holdout.js", "research.js", "site.js")
 MARKER = "<!-- QuantOS standalone research case -->"
 
 
@@ -50,6 +52,7 @@ def build():
     html = html.replace("mark.svg", "data:image/svg+xml;base64," + encode(SITE / "mark.svg"))
     files = {name: encode(SITE / name) for name in TABLES + REPORTS}
     files.update({name: encode(ROOT / "docs" / "assets" / name) for name in SCREENS})
+    files.update({name: encode(ROOT / "docs" / "showcase" / name) for name in WORKSPACES})
     setup = """(() => {
   const files = Object.create(null);
   for (const [name, source] of Object.entries(""" + json.dumps(files, separators=(",", ":")) + """)) {
@@ -62,7 +65,7 @@ def build():
   document.querySelectorAll("a[download]").forEach(link => {
     const name = link.getAttribute("href");
     if (files[name]) {
-      link.download = name;
+      link.download = name.replace("/", "-");
       link.href = files[name];
     }
   });
@@ -91,7 +94,7 @@ def main():
         publish(out, ("<!doctype html>\n" + MARKER + "\n").encode(), build())
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
-    print(f"{out} · {len(TABLES)} CSV · {len(REPORTS)} reports · {len(SCREENS)} screenshots")
+    print(f"{out} · {len(TABLES)} CSV · {len(REPORTS)} reports · {len(SCREENS) + len(WORKSPACES)} screenshots")
 
 
 if __name__ == "__main__":

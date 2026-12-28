@@ -38,8 +38,17 @@ def test_downloads_reports_and_tour_survive_offline_copy(chromium_browser, tmp_p
     try:
         # Use only the output bytes. There is no directory to resolve relative assets against.
         page.set_content(path.read_text(encoding="utf-8"))
-        expect(page.locator("#counts")).to_contain_text("329")
+        expect(page.locator("#counts")).to_contain_text("330")
+        for sessions, ret, index in [(30, "0.00%", "-7.47%"), (60, "+0.92%", "-17.32%"), (120, "-1.64%", "-12.18%")]:
+            page.locator(f'#window [data-n="{sessions}"]').click()
+            expect(page.locator("#ret")).to_have_text(ret)
+            expect(page.locator("#bm")).to_have_text(index)
+            expect(page.locator("#plot-range")).to_contain_text("2026-12-21")
+        expect(page.locator("#plot-note")).to_contain_text("5.30%")
+        expect(page.locator("#plot-note")).to_contain_text("88")
         expect(page.locator("#study-summary")).to_contain_text("11")
+        expect(page.locator("#split-result")).to_contain_text("-15.14%")
+        expect(page.locator("#split-result")).to_contain_text("6.137")
         page.locator("#order-assumptions summary").click()
         study = page.locator("#order-impact")
         expect(study).to_contain_text("33,244.42")
@@ -75,10 +84,14 @@ def test_downloads_reports_and_tour_survive_offline_copy(chromium_browser, tmp_p
         expect(page.locator(".tour-table")).to_contain_text("200,603.58")
         expect(page.locator(".tour-table")).to_contain_text("1,999.63")
         page.locator("details").filter(has=page.locator("#cost-note")).locator("summary").click()
-        for name in package.TABLES:
+        # Chromium throttles bursts above ten automatic downloads per second.
+        for index, name in enumerate(package.TABLES):
+            if index == 10:
+                page.wait_for_timeout(1100)
             with page.expect_download() as output:
-                page.locator(f'a[download="{name}"]').click()
-            assert output.value.suggested_filename == name
+                filename = name.replace("/", "-")
+                page.locator(f'a[download="{filename}"]').click()
+            assert output.value.suggested_filename == filename
             assert output.value.path().read_bytes() == (package.SITE / name).read_bytes()
         for selector in ("#chart-link", "#tsmc-chart", "#portfolio"):
             with page.expect_popup() as popup:
@@ -90,10 +103,26 @@ def test_downloads_reports_and_tour_survive_offline_copy(chromium_browser, tmp_p
             else:
                 expect(report.locator("canvas").first).to_be_visible()
             report.close()
-        for index in range(3):
+        expect(page.locator(".mast nav")).to_be_visible()
+        expect(page.locator("#replay-lead")).to_contain_text("20%")
+        expect(page.locator("#graph polyline").first).to_have_attribute("stroke-dasharray", "6 4")
+        page.locator("#terminal-link").click()
+        active = page.locator('#views [aria-pressed="true"]')
+        expect(active).to_have_attribute("data-src", "phone" if width < 556 else "terminal")
+        expect(page.locator("#views button")).to_have_count(6)
+        for index in range(6):
             page.locator("#views button").nth(index).click()
             page.locator("#screen").scroll_into_view_if_needed()
             page.locator("#screen").evaluate("img=>img.decode()")
+            page.locator("#screen-link").click()
+            expect(page.locator("#full")).to_be_visible()
+            expect(page.locator("#full-caption")).to_have_text(active.inner_text())
+            page.keyboard.press("Escape")
+            expect(page.locator("#full")).not_to_be_visible()
+        page.locator("#lang").click()
+        page.locator("#zoom").click()
+        expect(page.locator("#full button")).to_contain_text("Close" if lang == "zh" else "關閉")
+        page.locator("#full button").click()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert not errors
     finally:

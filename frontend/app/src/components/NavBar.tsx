@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import mark from '../assets/quantos.svg';
 import { NavLink, useLocation } from 'react-router-dom';
 import { useLocale } from '../i18n/useLocale';
 import { useTheme } from '../theme/useTheme';
@@ -36,9 +37,9 @@ const NAV_GROUPS: NavGroup[] = [
     zh: '量化工作台',
     en: 'Markets & Desk',
     items: [
-      { to: '/', zh: '戰情總覽', en: 'Overview', matchPaths: ['/'], icon: IconHome },
+      { to: '/', zh: '收盤檢視', en: 'Overview', matchPaths: ['/'], icon: IconHome },
       { to: '/signals', zh: '訊號中心', en: 'Signals', matchPaths: ['/signals'], icon: IconRadar },
-      { to: '/charts', zh: '2K 量化生圖', en: '2K Chart Studio', matchPaths: ['/charts'], icon: IconCandles },
+      { to: '/charts', zh: '2K 圖表', en: '2K Chart Studio', matchPaths: ['/charts'], icon: IconCandles },
     ],
   },
   {
@@ -58,7 +59,7 @@ const NAV_GROUPS: NavGroup[] = [
   },
   {
     id: 'infra',
-    zh: '維運基礎設施',
+    zh: '系統管理',
     en: 'Infrastructure',
     items: [
       {
@@ -72,15 +73,14 @@ const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
-/**
- * Stripe Dashboard x Apple macOS Sidebar Rail.
- * Persistent 232px workspace navigation on desktop; compact mobile drawer < 960px.
- */
 export default function NavBar() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const { pathname } = useLocation();
   const { isEn, setLang, t } = useLocale();
   const { theme, toggle } = useTheme();
+
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const terminal = `/terminal?lang=${isEn ? 'en' : 'zh-TW'}`;
 
   const isTabActive = (matchPaths: string[]) =>
     matchPaths.includes('/') ? pathname === '/' : matchPaths.includes(pathname);
@@ -94,27 +94,29 @@ export default function NavBar() {
   const kbdShortcut = isMac ? '⌘K' : 'Ctrl K';
 
   return (
-    <aside className="app-sidebar" aria-label={t('工作區側邊導覽', 'Workspace Sidebar')}>
+    <aside className="app-sidebar" onKeyDown={(event) => {
+      if (event.key === 'Escape' && mobileOpen) {
+        setMobileOpen(false);
+        menuButton.current?.focus();
+      }
+    }} aria-label={t('工作區側邊導覽', 'Workspace Sidebar')}>
       <div className="sidebar-brand-row">
         <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-              <rect x="2" y="2" width="20" height="20" rx="2.5" stroke="currentColor" strokeWidth="1.5" />
-              <path d="M2 15.5h20" stroke="currentColor" strokeWidth="1.1" strokeOpacity="0.35" />
-              <path d="M6.5 13.5 10 9.5l3.2 2.4L17.5 6.5" stroke="var(--brand)" strokeWidth="1.9" strokeLinecap="square" strokeLinejoin="miter" />
-              <rect x="6" y="18" width="12" height="1.5" fill="currentColor" fillOpacity="0.65" />
-            </svg>
-          </span>
+          <img className="brand-mark" src={mark} width="28" height="28" alt="" />
           <div className="brand-stack">
             <span className="brand-name">{t('Nexus QuantOS', 'Nexus QuantOS')}</span>
-            <span className="brand-sub">{t('機構量化戰情室', 'COMMAND CENTER')}</span>
+            <span className="brand-sub">{t('控制中心', 'COMMAND CENTER')}</span>
           </div>
         </div>
         <span className="brand-version">v2.2.0</span>
+        <a className="mobile-terminal" href={terminal}>
+          <IconTerminal size={16} />{t('交易終端', 'Terminal')}
+        </a>
 
         <button
           type="button"
           className="nav-burger"
+          ref={menuButton}
           aria-label={t('切換導覽選單', 'Toggle Navigation Menu')}
           aria-expanded={mobileOpen}
           aria-controls="sidebar-nav-body"
@@ -134,7 +136,7 @@ export default function NavBar() {
           aria-label={t('開啟快速指令與搜尋面板 (Ctrl+K)', 'Open Quick Command Palette (Ctrl+K)')}
         >
           <IconSearch size={13.5} />
-          <span>{t('快速搜尋標的...', 'Jump to ticker...')}</span>
+          <span>{t('搜尋與指令', 'Jump to ticker...')}</span>
           <span className="kbd-hint">{kbdShortcut}</span>
         </button>
 
@@ -162,6 +164,16 @@ export default function NavBar() {
 
           <div className="sidebar-group">
             <div className="sidebar-group-title">{t('獨立終端', 'Workstation')}</div>
+            <a
+              href={terminal}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="sidebar-link sidebar-link-ext"
+            >
+              <IconTerminal size={15} />
+              <span>{t('交易終端', 'Trading Terminal')}</span>
+              <IconArrowUpRight size={13} style={{ marginLeft: 'auto', opacity: 0.6 }} />
+            </a>
             <a href={`/market?lang=${isEn ? 'en' : 'zh-TW'}`} className="sidebar-link sidebar-link-ext">
               <IconActivity size={15} />
               <span>{t('全台股行情', 'Taiwan market')}</span>
@@ -180,16 +192,6 @@ export default function NavBar() {
             >
               <IconCandles size={15} />
               <span>{t('收盤研究報告', 'Closing report')}</span>
-              <IconArrowUpRight size={13} style={{ marginLeft: 'auto', opacity: 0.6 }} />
-            </a>
-            <a
-              href={`/terminal?lang=${isEn ? 'en' : 'zh-TW'}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="sidebar-link sidebar-link-ext"
-            >
-              <IconTerminal size={15} />
-              <span>{t('台股四分割終端', 'Trading Terminal')}</span>
               <IconArrowUpRight size={13} style={{ marginLeft: 'auto', opacity: 0.6 }} />
             </a>
           </div>

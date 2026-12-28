@@ -83,7 +83,14 @@ function ExecutionRow({
         {rec.pnl_net != null
           ? `${rec.pnl_net.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${slipDisplay})`
           : slipDisplay}
-        {rec.costs != null && (
+        {rec.fixed_slippage_twd != null && rec.impact_ticks_twd != null && rec.commission_twd != null &&
+          rec.tax_twd != null && rec.gap_haircut_twd != null ? (
+          <small className="trade-charges">
+            {tr('滑價', 'Slippage')} {rec.fixed_slippage_twd.toFixed(2)} · {tr('衝擊與檔位', 'Impact & ticks')} {rec.impact_ticks_twd.toFixed(2)}
+            <br />{tr('手續費', 'Fees')} {rec.commission_twd.toFixed(2)} · {tr('稅', 'Tax')} {rec.tax_twd.toFixed(2)}
+            {rec.gap_haircut_twd > 0 && <> · {tr('跳空折減', 'Gap haircut')} {rec.gap_haircut_twd.toFixed(2)}</>}
+          </small>
+        ) : rec.costs != null && (
           <small className="trade-charges">{tr('已扣費用', 'Charges included')} {rec.costs.toFixed(2)}</small>
         )}
       </td>

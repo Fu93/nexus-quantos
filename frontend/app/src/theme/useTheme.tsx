@@ -117,10 +117,10 @@ export function getChartThemeColors(theme: ThemeMode) {
     tooltipBg: isDark ? 'rgba(17, 20, 25, 0.96)' : 'rgba(255, 255, 255, 0.98)',
     tooltipBorder: isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(18, 19, 22, 0.14)',
     tooltipText: isDark ? '#f2f3f5' : '#121316',
-    primaryLine: isDark ? '#e5a93b' : '#14161a',
-    benchmarkLine: isDark ? '#f06a6a' : '#c43030',
+    primaryLine: isDark ? '#efb95f' : '#93420d',
+    benchmarkLine: isDark ? '#87b5cd' : '#12628a',
     amberLine: isDark ? '#e5a93b' : '#9a6510',
-    defenseArea: isDark ? 'rgba(245, 158, 11, 0.08)' : 'rgba(161, 82, 6, 0.075)',
+    defenseArea: isDark ? 'rgba(99, 154, 182, 0.055)' : 'rgba(161, 82, 6, 0.075)',
     defenseText: isDark ? '#f59e0b' : '#a15206',
   };
 }

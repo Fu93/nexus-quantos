@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="site.css">
   <script defer src="case.js"></script>
   <script defer src="holdout.js"></script>
+  <script defer src="split/holdout.js"></script>
   <script defer src="research.js"></script>
   <script defer src="site.js"></script>
 </head>
@@ -19,9 +20,9 @@
   <div class="wrap mast-grid">
     <a class="brand" href="#main"><img src="mark.svg" width="32" height="32" alt="">Nexus QuantOS</a>
     <nav aria-label="Sections" data-label="導覽">
-      <a href="#decision" data-zh="歷史決策">Decision</a>
-      <a href="#paper" data-zh="模擬委託">Paper order</a>
-      <a href="#study" data-zh="跨年驗證">Research</a>
+      <a href="#decision" data-zh="決策">Decision</a>
+      <a href="#paper" data-zh="模擬下單">Paper</a>
+      <a href="#study" data-zh="跨年回測">Research</a>
       <a href="#surfaces" data-zh="工作台">Workspace</a>
       <a href="#run" data-zh="安裝">Install</a>
     </nav>
@@ -34,18 +35,17 @@
 <main id="main" class="wrap">
   <section class="hero" aria-labelledby="title">
     <div class="intro">
-      <p class="kicker"><i></i> <span data-zh="台股研究與模擬交易">Taiwan equity research</span></p>
-      <h1 id="title"><span data-zh="長榮交易訊號">Evergreen Marine </span><span data-zh="與風控決策回放">signal replay</span></h1>
-      <p class="lead" data-zh="回到長榮進入候選名單的那一天。查看當時的交易訊號與風控規則，了解策略維持空倉的原因，再用獨立模擬帳戶試下一筆限價單。">Review the signal that put Evergreen on the shortlist and the risk rules that kept the strategy in cash. Then try a limit order in a separate paper account.</p>
+      <p class="kicker"><i></i><span data-zh="台股策略回放">Taiwan equities · Replay</span></p>
+      <h1 id="title"><span data-zh="長榮買訊">Evergreen </span><span data-zh="風控回放">risk review</span></h1>
+      <p class="lead" id="replay-lead"></p>
       <div class="actions">
-        <a class="button primary" href="#decision"><span data-zh="追蹤長榮 2603">Trace 2603</span><span aria-hidden="true">↓</span></a>
-        <a class="minor" href="#run"><span data-zh="在本機執行">Run locally</span> <span aria-hidden="true">↘</span></a>
+        <a class="button primary" href="#decision"><span data-zh="回放風控決策">Replay decision</span><span aria-hidden="true">↓</span></a>
+        <a class="minor" id="terminal-link" href="#surfaces"><span data-zh="看交易終端">View terminal</span> <span aria-hidden="true">↘</span></a>
       </div>
-      <p class="micro" data-zh="歷史快照 · 策略回放 · 模擬委託">Historical data · Strategy replay · Paper trading</p>
     </div>
     <figure class="plot" id="benchmarks">
       <div class="plot-top">
-        <h2 data-zh="收盤淨值與加權指數">NAV vs TAIEX</h2>
+        <h2 data-zh="策略組合與大盤">Portfolio vs TAIEX</h2>
         <div class="switch" id="window" role="group" aria-label="Shared sessions" data-label="共同交易日">
           <button type="button" data-n="30" aria-pressed="false">30D</button>
           <button type="button" data-n="60" aria-pressed="false">60D</button>
@@ -53,7 +53,7 @@
         </div>
       </div>
       <div class="plot-stats">
-        <div class="gold"><small><i></i><span data-zh="策略區間報酬">Strategy</span></small><b id="ret">—</b></div>
+        <div class="gold"><small><i></i><span data-zh="組合報酬">Portfolio</span></small><b id="ret">—</b></div>
         <div class="blue"><small><i></i>TAIEX</small><b id="bm">—</b></div>
         <div><small data-zh="最大回撤">Max drawdown</small><b id="dd">—</b></div>
       </div>
@@ -77,16 +77,16 @@
   <section id="decision" class="story" aria-labelledby="decision-title">
     <div class="story-copy">
       <p class="label" data-zh="01 / 訊號當天">01 / Signal day</p>
-      <h2 id="decision-title" data-zh="先看當天知道的事">What was known at the close?</h2>
+      <h2 id="decision-title" data-zh="收盤時的訊號與風控">Signal and risk checks</h2>
       <p id="signal-text"></p>
       <ol class="checks">
         <li>
-          <h3 data-zh="先觸發中期策略斷路器">The medium-term breaker tripped first.</h3>
+          <h3 data-zh="中期策略暫停做多">The circuit breaker paused long entries.</h3>
           <p id="gate-text"></p>
         </li>
         <li>
-          <h3 data-zh="當天也處於空頭">A bear market also ruled out new longs.</h3>
-          <p data-zh="策略沒有送出次日委託。切換右側日期可查看後續行情，這些價格沒有參與當天判斷。">No order was queued for the next open. Reveal later prices to see what happened after the decision.</p>
+          <h3 data-zh="空頭規則限制新多單">The market regime also restricted new longs.</h3>
+          <p data-zh="策略維持空倉。切換圖表日期，對照決策後的股價走勢。">The account stayed in cash. Advance the chart to compare the decision with subsequent closes.</p>
         </li>
       </ol>
     </div>
@@ -111,7 +111,7 @@
       <h2 id="ticket-title" data-zh="限價不同，結果怎麼變？">Would your order fill?</h2>
       <p id="quote-description"></p>
       <p data-zh="選擇限價與張數，回放模擬券商在固定收盤價下的結果。成交後可以同價賣出，看看一次來回的成本。">Choose a limit and quantity to replay the paper broker’s response at the frozen close. Sell at that same price to isolate the cost of a round trip.</p>
-      <p class="note" data-zh="每個情境都是獨立的紀錄，沒有連線下單。費率使用示範帳戶設定，賣出按一般股票稅率計算。">Each scenario is a separate recorded run. Orders stay on this page. The model uses the demo commission schedule and ordinary stock sell tax.</p>
+      <p class="note" data-zh="各情境獨立模擬，採示範帳戶費率與一般股票賣出稅率。">Each simulation starts from the same balance and applies the demo commission schedule and standard stock sale tax.</p>
     </div>
     <div class="ticket">
       <div class="plot-top"><h3 data-zh="2603 長榮">2603 Evergreen</h3><span class="tag" data-zh="歷史模擬">Paper replay</span></div>
@@ -125,7 +125,7 @@
   <section id="study" class="story" aria-labelledby="study-title">
     <div class="story-copy">
       <p class="label" data-zh="03 / 樣本外回測 · 2015 至 2025">03 / Out-of-sample replay · 2015–2025</p>
-      <h2 id="study-title" data-zh="換一批股票，結果如何？">Does momentum hold up?</h2>
+      <h2 id="study-title" data-zh="均線策略跨年驗證">EMA strategy across 11 periods</h2>
       <p id="study-method"></p>
       <div id="rules" class="switch" role="group" aria-label="Trading rule" data-label="策略設定">
         <button type="button" aria-pressed="true" data-rule="primary" data-zh="原始規則">Primary</button>
@@ -133,6 +133,12 @@
         <button type="button" aria-pressed="false" data-rule="rolling" data-zh="逐年選參">Rolling fit</button>
       </div>
       <div id="study-summary" aria-live="polite" aria-atomic="true"></div>
+      <div id="split-study" hidden>
+        <p class="label" data-zh="拆股校正 · 同一批行情">Split adjustment · same price histories</p>
+        <p id="split-result" aria-live="polite"></p>
+        <a href="split/holdout_daily.csv" download data-zh="校正後逐日帳本 ↓">Adjusted daily ledger ↓</a>
+        <a href="split/holdout_fills.csv" download data-zh="校正後逐筆成本 ↓">Adjusted exit costs ↓</a>
+      </div>
       <details id="friction">
         <summary data-zh="成交價與費用如何影響損益？">How much did execution cost?</summary>
         <dl id="cost-breakdown"></dl>
@@ -192,16 +198,27 @@
   <section id="surfaces" class="gallery" aria-labelledby="gallery-heading">
     <div class="gallery-head">
       <div><p class="label" data-zh="04 / 工作台">04 / Workspace</p>
-      <h2 id="gallery-heading" data-zh="從決策回到帳本">From decision to ledger</h2></div>
+      <h2 id="gallery-heading" data-zh="交易與研究工作台">Trading workspace</h2></div>
       <div id="views" class="switch" role="group" aria-label="Product screenshots" data-label="產品實際畫面">
-        <button type="button" aria-pressed="true" data-src="overview" data-zh="戰情總覽">Overview</button>
+        <button type="button" aria-pressed="true" data-src="terminal" data-zh="交易終端">Terminal</button>
+        <button type="button" aria-pressed="false" data-src="center" data-zh="控制中心">Control center</button>
+        <button type="button" aria-pressed="false" data-src="phone" data-zh="手機終端">Mobile</button>
+        <button type="button" aria-pressed="false" data-src="overview" data-zh="回放總覽">Replay</button>
         <button type="button" aria-pressed="false" data-src="decisions" data-zh="歷史決策">Decisions</button>
         <button type="button" aria-pressed="false" data-src="ticket" data-zh="模擬委託">Ticket</button>
       </div>
     </div>
-    <figure><a id="screen-link" target="_blank" rel="noopener"><img id="screen" width="1440" height="1000" alt="" loading="lazy"></a>
-      <figcaption id="screen-text"></figcaption>
+    <figure>
+      <button id="screen-link" type="button" aria-haspopup="dialog" data-label="放大工作台畫面" aria-label="Enlarge workspace image">
+        <img id="screen" width="1440" height="900" alt="" loading="lazy">
+      </button>
+      <figcaption id="screen-text" aria-live="polite"></figcaption>
+      <button id="zoom" type="button" aria-haspopup="dialog" data-zh="放大查看">View full size</button>
     </figure>
+    <dialog id="full" aria-labelledby="full-caption">
+      <div><span id="full-caption"></span><button type="button" data-zh="關閉 ×">Close ×</button></div>
+      <section tabindex="0"><img alt=""></section>
+    </dialog>
   </section>
 
   <section id="run" class="story" aria-labelledby="run-title">
@@ -227,10 +244,10 @@ quantos demo</code></pre>
     </div>
   </section>
   <section id="pillars" class="notes" aria-labelledby="notes-title">
-    <h2 id="notes-title" data-zh="資料與限制">Data and limits</h2>
-    <details open><summary data-zh="資料更新週期與時間對齊">Data updates and date alignment</summary><p id="dates-note"></p></details>
+    <h2 id="notes-title" data-zh="資料來源與計算方法">Data and methods</h2>
+    <details open><summary data-zh="收盤資料與比較區間">Closing dates and coverage</summary><p id="dates-note"></p></details>
     <details><summary data-zh="績效怎麼計算？">How are returns calculated?</summary>
-      <p data-zh="只比較策略淨值與加權指數都有收盤資料的日期，兩者的區間起點皆設為 0%。策略淨值包含現金與未實現損益。0052 的歷史價量已按 1 拆 7 換算，全期未計股利。12 檔固定樣本不足以推論全市場績效。">Both series start at zero on their first shared close. NAV includes cash and open positions marked to market. ETF 0052 uses consistent units after its 7-for-1 split. Dividends are excluded. A fixed 12-symbol sample cannot establish performance across the market.</p>
+      <p data-zh="策略淨值與加權指數在第一個共同收盤日歸零。淨值按現金與持股市值計算。12 檔固定樣本中，0052 按 1 拆 7 換算歷史價量，報酬未計股利。">The portfolio and TAIEX start at 0% on the first shared close. NAV combines cash and positions marked to market. The 12-symbol replay adjusts 0052 for its 7-for-1 split and excludes dividends.</p>
       <p id="run-note"></p>
       <p id="cost-note"></p>
       <p id="range-note"></p>
@@ -248,36 +265,36 @@ quantos demo</code></pre>
         <select id="omit">
           <option value="0050" data-fixed="-10374.98" data-net="-3729.40" data-changes="9" data-entries="71" data-added="3" data-removed="0" data-zh="0050 · 元大台灣50">0050 · Yuanta Taiwan 50</option>
           <option value="0051" data-fixed="6857.92" data-net="20731.74" data-changes="16" data-entries="70" data-added="3" data-removed="0" data-zh="0051 · 元大中型100">0051 · Yuanta Mid-Cap 100</option>
-          <option value="0052" data-fixed="1514.86" data-net="3487.89" data-changes="8" data-entries="70" data-added="3" data-removed="0" data-zh="0052 · 富邦科技">0052 · Fubon Technology</option>
+          <option value="0052" data-fixed="1514.86" data-net="3475.42" data-changes="8" data-entries="70" data-added="3" data-removed="0" data-zh="0052 · 富邦科技">0052 · Fubon Technology</option>
           <option value="1104" data-fixed="9438.37" data-net="15545.69" data-changes="10" data-entries="79" data-added="3" data-removed="0" data-zh="1104 · 環泥">1104 · Universal Cement</option>
-          <option value="2308" data-fixed="16037.74" data-net="9520.83" data-changes="16" data-entries="75" data-added="3" data-removed="0" data-zh="2308 · 台達電">2308 · Delta Electronics</option>
+          <option value="2308" data-fixed="16037.74" data-net="9521.38" data-changes="16" data-entries="75" data-added="3" data-removed="0" data-zh="2308 · 台達電">2308 · Delta Electronics</option>
           <option value="2317" data-fixed="1261.89" data-net="8083.65" data-changes="10" data-entries="75" data-added="3" data-removed="0" data-zh="2317 · 鴻海">2317 · Hon Hai</option>
           <option value="2330" selected data-fixed="-11778.39" data-net="-5581.46" data-changes="9" data-entries="73" data-added="3" data-removed="0" data-zh="2330 · 台積電">2330 · TSMC</option>
-          <option value="2382" data-fixed="8880.62" data-net="15009.50" data-changes="9" data-entries="74" data-added="3" data-removed="0" data-zh="2382 · 廣達">2382 · Quanta</option>
+          <option value="2382" data-fixed="8880.62" data-net="15016.82" data-changes="9" data-entries="74" data-added="3" data-removed="0" data-zh="2382 · 廣達">2382 · Quanta</option>
           <option value="2412" data-fixed="1999.63" data-net="1999.63" data-changes="0" data-entries="79" data-added="0" data-removed="0" data-zh="2412 · 中華電">2412 · Chunghwa Telecom</option>
-          <option value="2454" data-fixed="-11481.77" data-net="8839.10" data-changes="22" data-entries="70" data-added="3" data-removed="0" data-zh="2454 · 聯發科">2454 · MediaTek</option>
-          <option value="2603" data-fixed="12082.46" data-net="6326.78" data-changes="16" data-entries="77" data-added="3" data-removed="0" data-zh="2603 · 長榮">2603 · Evergreen Marine</option>
-          <option value="2881" data-fixed="-2442.42" data-net="43241.68" data-changes="21" data-entries="70" data-added="0" data-removed="0" data-zh="2881 · 富邦金">2881 · Fubon Financial</option>
+          <option value="2454" data-fixed="-11481.77" data-net="8844.48" data-changes="22" data-entries="70" data-added="3" data-removed="0" data-zh="2454 · 聯發科">2454 · MediaTek</option>
+          <option value="2603" data-fixed="12082.46" data-net="6330.49" data-changes="16" data-entries="77" data-added="2" data-removed="0" data-zh="2603 · 長榮">2603 · Evergreen Marine</option>
+          <option value="2881" data-fixed="-2442.42" data-net="43241.68" data-changes="21" data-entries="70" data-added="1" data-removed="0" data-zh="2881 · 富邦金">2881 · Fubon Financial</option>
         </select>
       </div>
       <div id="omission" aria-live="polite" aria-atomic="true">
         <dl id="omit-results"></dl>
         <p id="omit-note"></p>
       </div>
-      <p data-zh="每次都用相同本金、219 個交易日和 74 次掃描。重新選股會改變後續的資金和風控狀態。這是固定樣本的敏感度測試，無法據此判定未來該排除哪一檔。">All runs start with the same cash and use 219 sessions and 74 scans. Changing the shortlist can affect later sizing and risk checks. These historical comparisons cannot tell you which symbol to exclude in the future.</p>
+      <p data-zh="每次排除一檔，沿用相同本金與 219 個交易日，重跑 74 次掃描。比較原帳本扣除該股的損益與重新選股後的結果，觀察部位和風控決策如何改變。">Each run omits one symbol and repeats 74 scans over 219 sessions with the same starting cash. Compare simple subtraction with a full rerun to see how the remaining positions and risk decisions change.</p>
       <div class="study-links">
         <a href="case-universe.csv" download data-zh="12 組排除測試 CSV ↓">All 12 reruns CSV ↓</a>
         <a href="https://github.com/Fu93/nexus-quantos/blob/main/docs/DEMO_DATA.md#what-if-one-symbol-is-left-out" data-zh="核對每次重跑 ↗">Verify the reruns ↗</a>
       </div>
     </details>
     <details id="split-audit"><summary data-zh="ETF 分割與停利方式如何改變結果？">How much do the split and exit price matter?</summary>
-      <p data-zh="快照裡的 0052 提早切換單位，造成 2025 年 11 月 17 日開盤看似下跌 85.61%。分割後的新單位於 11 月 26 日上市。我們將分割前的歷史價格與股數換成同一基準，保留停牌空檔。">The archive switches units early for 0052. Its opening price on November 17, 2025 appears to have fallen 85.61%. Trading resumed in the new units on November 26. We converted the earlier history and left the suspension blank.</p>
+      <p data-zh="0052 在 2025 年 11 月 26 日以分割後單位恢復交易。回測按 1 拆 7 統一歷史價量，保留停牌區間。">Trading in 0052 resumed on November 26, 2025 after a 7-for-1 split. The replay converts pre-split prices and share counts to the new units and preserves the suspension.</p>
       <table class="audit-table">
         <thead><tr><th scope="col" data-zh="12 檔回測">12-symbol replay</th><th scope="col" data-zh="開倉">Entries</th><th scope="col" data-zh="淨利（元）">Net (NT$)</th></tr></thead>
         <tbody>
-          <tr><th scope="row" data-zh="原始快照，單位混用">Archive with mixed units</th><td>75</td><td>1,007.90</td></tr>
-          <tr class="published"><th scope="row" data-zh="本頁採用，統一分割基準">This page · split corrected</th><td>79</td><td>1,999.63</td></tr>
-          <tr><th scope="row" data-zh="同一資料，跳空停利按開盤價">Same data · better open at targets</th><td>79</td><td>15,139.88</td></tr>
+          <tr><th scope="row" data-zh="原始快照">Unadjusted archive</th><td>75</td><td>1,007.90</td></tr>
+          <tr class="published"><th scope="row" data-zh="本頁回放，統一分割基準">This page · split corrected</th><td>79</td><td>1,999.63</td></tr>
+          <tr><th scope="row" data-zh="同一資料，跳空停利按開盤價">Same data · gap fills at open</th><td>79</td><td>15,135.29</td></tr>
           <tr><th scope="row" data-zh="統一基準並採全日成交量">Split corrected + TWSE volume</th><td>79</td><td>2,762.97</td></tr>
           <tr><th scope="row" data-zh="採全日成交量，0052 從復牌重算">TWSE volume · 0052 starts at resumption</th><td>76</td><td>9,694.68</td></tr>
         </tbody>

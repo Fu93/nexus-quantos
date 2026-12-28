@@ -93,6 +93,14 @@ def check_fills(fills: list[dict], daily: list[dict], members: list[str], metric
         require(min(buy, sell, costs) >= 0 and int(leg["shares"]) > 0 and leg["exit_reason"],
                 "Invalid shares, exit or costs")
         require(before - buy - sell - costs == pnl, f"Unreconciled fill for {symbol} on {end}")
+        if "market_gross_cents" in leg:
+            gross, gap, fixed, impact, commission, tax, cash = (
+                int(leg[k]) for k in ("market_gross_cents", "gap_cents", "fixed_cents", "impact_ticks_cents",
+                                      "commission_cents", "tax_cents", "cash_slip_cents")
+            )
+            require(min(gap, fixed - cash, impact, commission, tax, cash) >= 0 and gross - gap == before
+                    and fixed - cash + impact == buy + sell and commission + tax + cash == costs,
+                    f"Invalid execution breakdown for {symbol} on {end}")
         exits[end] += 1
         charges[end] += costs
         net[end] += pnl
@@ -113,7 +121,10 @@ def check_fills(fills: list[dict], daily: list[dict], members: list[str], metric
 
 def verify(folder: Path) -> dict:
     payload = (folder / "holdout.js").read_text(encoding="utf-8")
-    report = json.loads(payload.removeprefix("window.QUANTOS_HOLDOUT = ").removesuffix(";\n"))
+    prefix = "window.QUANTOS_SPLIT = " if payload.startswith("window.QUANTOS_SPLIT = ") else "window.QUANTOS_HOLDOUT = "
+    report = json.loads(payload.removeprefix(prefix).removesuffix(";\n"))
+    adjusted = prefix == "window.QUANTOS_SPLIT = "
+    require(report["protocol"] == (2 if adjusted else 1), "Unsupported study version")
     protocol = (ROOT / "docs/VALIDATION_PROTOCOL.md").read_bytes()
     require(hashlib.sha256(protocol).hexdigest() == report["protocol_sha256"], "Protocol changed")
     for name in FILES:
@@ -141,9 +152,19 @@ def verify(folder: Path) -> dict:
     for row in ledger:
         grouped[int(row["year"]), row["rule"]].append(row)
     for leg in legs:
+        require(("market_gross_cents" in leg) == (report["protocol"] == 2), "Unexpected ledger format")
         fills[int(leg["year"]), leg["rule"]].append(leg)
     for b in blocks:
         year = b["year"]
+        if adjusted:
+            for rule in RULES:
+                for order in (b[rule] or {}).get("split_orders", []):
+                    changes = report["forward_splits"][order["stock_id"]]
+                    start, end = order["signal_date"], order["adjustment_date"]
+                    factor = math.prod(r for day, r in changes.items() if start < day <= end)
+                    require(factor > 1 and factor == order["split_factor"] and order["atr_before"] > 0,
+                            "Invalid split factor")
+                    _check_close(order["atr_before"] / factor, order["atr_after"], "adjusted ATR")
         members = [r["symbol"] for r in manifest if str(year) in r["years"].split("|")]
         require(len(members) == b["coverage"]["members"] == 100, "Wrong roster size")
         require(b["coverage"]["usable"] + b["coverage"]["missing_sessions"] == len(members) * b["sessions"],
@@ -192,5 +213,12 @@ def verify(folder: Path) -> dict:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", nargs="?", type=Path, default=ROOT / "docs/site")
-    result = verify(parser.parse_args().folder)
+    folder = parser.parse_args().folder
+    result = verify(folder)
+    if (folder / "split").is_dir():
+        adjusted = verify(folder / "split")
+        require(adjusted["protocol"] == 2 and all(
+            result["files"][key] == adjusted["files"][key] for key in FILES[:2]
+        ), "Split comparison has different source data")
+        print("Verified the split-adjusted replay against the same input manifest.")
     print(f"Verified {result['symbols']} stock input records and {result['test_sessions']} test sessions.")

@@ -293,6 +293,12 @@ export interface PerformanceData {
 
 // ── /api/execution ──
 export interface ExecutionRecord {
+  fixed_slippage_twd?: number | null;
+  impact_ticks_twd?: number | null;
+  commission_twd?: number | null;
+  tax_twd?: number | null;
+  gap_haircut_twd?: number | null;
+
   costs?: number | null;
   signal_date?: string | null;
   quantity?: number | null;

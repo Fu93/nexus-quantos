@@ -9,10 +9,11 @@ export function csvCell(value: string | number | null | undefined) {
 }
 
 export function executionCsv(records: ExecutionRecord[]) {
-  const header = 'run_id,symbol,signal_date,entry_date,exit_date,direction,quantity,entry_price,exit_price,pnl_net_twd,reason,charges_twd';
+  const header = 'run_id,symbol,signal_date,entry_date,exit_date,direction,quantity,entry_price,exit_price,pnl_net_twd,reason,charges_twd,fixed_slippage_twd,impact_ticks_twd,commission_twd,tax_twd,gap_haircut_twd';
   const rows = records.map(r => [
     r.run_id, r.stock_id, r.signal_date, r.date, r.exit_date, r.direction,
     r.quantity, r.price, r.exec_price, r.pnl_net, r.reason, r.costs,
+    r.fixed_slippage_twd, r.impact_ticks_twd, r.commission_twd, r.tax_twd, r.gap_haircut_twd,
   ].map(csvCell).join(','));
   return [header, ...rows].join('\r\n') + '\r\n';
 }

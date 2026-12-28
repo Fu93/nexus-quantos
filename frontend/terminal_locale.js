@@ -8,7 +8,13 @@ globalThis.QuantosLocale = (() => {
   "use strict";
 
   const english = Object.freeze({
+    "終端配色": "Terminal palette",
+    "柔和": "Soft",
+    "經典": "Classic",
+    "柔和 · 低飽和": "Soft · low saturation",
+    "經典 · 高飽和": "Classic · high saturation",
     "全台股行情": "Taiwan market",
+    "控制中心": "Control center",
     "收盤金額": "At close",
     "買進含費支出": "Buy cost incl. fee",
     "賣出扣費稅實收": "Sale net of costs",
@@ -460,7 +466,7 @@ globalThis.QuantosLocale = (() => {
     "無法判定是否有流通中的可轉債": "Outstanding issues cannot be determined",
     "Nexus Trading Terminal | 台股研究與模擬交易": "Nexus Trading Terminal | Taiwan equities and paper trading",
     "模擬練習": "Paper trading",
-    "← 返回戰情總覽": "← Overview",
+    "← 返回收盤檢視": "← Overview",
     "開啟完整終端 →": "Full terminal →",
     "全市場主力異動與大戶穿透雷達 (SCREEN)": "Market-wide flow and large-holder screener",
     "[WHALES SCREEN 主力雷達]": "[FLOW SCREEN]",
@@ -1107,7 +1113,7 @@ globalThis.QuantosLocale = (() => {
     "即可一鍵載入該股全維度 K 線與主力穿透面板。": "to view charts and order flow.",
     "[ESC / 關閉 CLOSE]": "[Esc / Close]",
     "<GP> 圖表分析": "<GP> Chart",
-    "<2K> 出版級 2K 量化生圖": "<2K> High-resolution chart",
+    "<2K> 2K 圖表": "<2K> High-resolution chart",
     "<CHIP> 分點大戶": "<CHIP> Broker flows",
     "<FA> 財務報表": "<FA> Financials",
     "<REV> 月營收": "<REV> Monthly revenue",

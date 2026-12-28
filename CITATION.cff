@@ -1,9 +1,11 @@
 cff-version: 1.2.0
-title: "Nexus QuantOS: Fail-Closed Quantitative Research, Multi-Asset OMS & Institutional Terminal Platform"
+title: "Nexus QuantOS: Taiwan Equity Research and Paper Trading"
 message: "If you use Nexus QuantOS or its quantitative implementations in academic research or financial engineering work, please cite this repository and the foundational papers below."
 type: software
+repository-code: "https://github.com/Fu93/nexus-quantos"
+url: "https://fu93.github.io/nexus-quantos/"
 authors:
-  - name: "Hon Fu"
+  - name: "Hao En Fu"
 version: 2.2.0
 date-released: "2026-12-26"
 license: MIT

@@ -16,7 +16,8 @@ export function useCountUp(value: number | null | undefined, duration = 600): nu
     if (value == null || Number.isNaN(value)) return;
     const from = fromRef.current;
     const to = value;
-    if (from === to) {
+    if (from === to || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      fromRef.current = to;
       setDisplay(to);
       return;
     }

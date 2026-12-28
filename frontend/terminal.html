@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <title>Nexus Trading Terminal | 台股研究與模擬交易</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230c1821' rx='7'/%3E%3Cpath d='M20 20l7 7M24 15a9 9 0 1 1-18 0 9 9 0 1 1 18 0' stroke='%2367dbc8' stroke-width='3' fill='none'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2040%2040%22%3E%0A%20%20%3Crect%20width%3D%2240%22%20height%3D%2240%22%20rx%3D%2210%22%20fill%3D%22%23142127%22/%3E%0A%20%20%3Cpath%20d%3D%22M8%2028h24M8%2023l8-8%205%204%2010-10%22%20fill%3D%22none%22%20stroke%3D%22%23ffbd54%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke-width%3D%223%22/%3E%0A%3C/svg%3E">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="stylesheet" href="/static/shared.css">
   <script src="/static/terminal_locale.js"></script>
@@ -105,19 +105,21 @@
   </script>
   <style>
     :root {
-      --bg-terminal: #000000;
-      --bg-panel: #030810;
-      --bg-panel-header: #081220;
-      --border-terminal: #101d2e;
-      --border-subtle: #091322;
-      --text-terminal: #d1dbe5;
-      --text-muted: #5f748d;
-      --text-dim: #3a4b60;
-      --amber-terminal: #ffb000;
-      --amber-bright: #ffd000;
-      --cyan-terminal: #00e5ff;
-      --tw-bull-red: #ff3b30;
-      --tw-bear-green: #00e676;
+      --bg-terminal: #000;
+      --bg-panel: #020406;
+      --bg-panel-header: #101820;
+      --border-terminal: #293542;
+      --border-subtle: #121b23;
+      --text-terminal: #eaedf1;
+      --text-muted: #afbdcb;
+      --text-dim: #90a3b6;
+      --amber-terminal: #ffae00;
+      --amber-bright: #ffd048;
+      --cyan-terminal: #37dffb;
+      --tw-bull-red: #ff5347;
+      --tw-bear-green: #00e390;
+      --function-bar: #751718;
+      --command-ink: #100c03;
       --accent-blue: #38bdf8;
       --split-col: 50%;
       --split-row: 50%;
@@ -126,9 +128,9 @@
       box-sizing: border-box;
       margin: 0;
       padding: 0;
-      border-radius: 0 !important;
+      border-radius: 0;
       scrollbar-width: thin;
-      scrollbar-color: #122238 #000000;
+      scrollbar-color: #43566c var(--bg-panel);
     }
     *::-webkit-scrollbar { width: 4px; height: 4px; }
     *::-webkit-scrollbar-track { background: #000000; }
@@ -161,17 +163,11 @@
       user-select: text;
     }
 
-    /* ================================================================
-       BLOOMBERG TERMINAL ULTRA-COMPACT HEADER (Total ~86px)
-       Row 1: Header Top Status & Brand (24px)
-       Row 2: Realtime Ticker Marquee Tape (18px)
-       Row 3: Yellow Keys Ribbon + Command Line (26px)
-       Row 4: Navigation Breadcrumbs & Hotkeys Strip (18px)
-    ================================================================ */
+    /* Market status, tape, command line and keyboard shortcuts. */
     header.terminal-header {
       flex: 0 0 auto;
       background: #000000;
-      border-bottom: 2px solid var(--amber-terminal);
+      border-bottom: 1px solid var(--border-terminal);
       display: flex;
       flex-direction: column;
       gap: 0;
@@ -183,7 +179,7 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
-      height: 24px;
+      height: 30px;
       padding: 0 8px;
       background: #02060c;
       border-bottom: 1px solid #0a1322;
@@ -200,7 +196,7 @@
       white-space: nowrap;
     }
     .brand-title span {
-      color: #3b506b;
+      color: var(--text-muted);
       font-weight: normal;
       font-size: 9px;
     }
@@ -289,8 +285,8 @@
     .bbg-keys-cmd-row {
       display: flex;
       align-items: center;
-      height: 26px;
-      background: #000000;
+      height: 30px;
+      background: var(--bg-terminal);
       border-bottom: 1px solid #0e1b2c;
     }
     .bloomberg-yellow-keys {
@@ -306,49 +302,56 @@
       border-right: 1px solid #101d2e;
     }
     .bloomberg-yellow-keys::-webkit-scrollbar { display: none; }
+    /* Dedicated key groups stay legible alongside the quote tape. */
     .bbg-key {
-      font-family: inherit;
-      font-size: 9px;
-      font-weight: 700;
-      padding: 2px 5px;
-      border: 1px solid #222;
-      cursor: pointer;
-      text-transform: uppercase;
+      color: var(--command-ink);
+      font: 700 10.5px/1 var(--mono);
+      height: 24px;
+      padding: 0 4px;
+      border: 0;
       white-space: nowrap;
-      transition: all 0.08s ease;
-      line-height: 1.1;
-      height: 20px;
+      cursor: pointer;
     }
-    .bbg-key:active { transform: translateY(1px); }
-    .bbg-key-yellow {
-      background: #b58900;
-      color: #000000;
-      border-color: #8f6c00;
+    .bbg-key-yellow { background: #ffc21c; }
+    .bbg-key-amber { background: #ef851e; }
+    .bbg-key-red { background: #bc2424; color: white; }
+    .bbg-key-green { background: #058348; color: white; }
+    .bbg-key:hover { filter: brightness(1.16); }
+    .bbg-key:active { box-shadow: inset 0 0 0 2px white; }
+    .terminal-header .bbg-key:focus-visible {
+      outline: 2px solid white;
+      outline-offset: -2px;
+      box-shadow: inset 0 0 0 3px black;
     }
-    .bbg-key-yellow:hover { background: #d39e00; color: #000; }
-    .bbg-key-amber {
-      background: #b25900;
-      color: #fff;
-      border-color: #7d3e00;
+    .terminal-header :focus-visible, .tile-header :focus-visible, .desk-nav :focus-visible {
+      outline: 2px solid var(--cyan-terminal);
+      outline-offset: -2px;
     }
-    .bbg-key-amber:hover { background: #cc6600; }
-    .bbg-key-green {
-      background: #008744;
-      color: #fff;
-      border-color: #005c2e;
+    .header-status-box :is(.btn-tab, .locale-switch), .tile-actions-pin button {
+      color: #bdcddd;
+      background: transparent;
+      border: 1px solid var(--border-terminal);
+      border-radius: 0;
+      text-decoration: none;
+      font: 600 10.5px/1.3 var(--mono);
+      padding: 3px 5px;
+      white-space: nowrap;
     }
-    .bbg-key-green:hover { background: #00a854; }
-    .bbg-key-red {
-      background: #b81414;
-      color: #fff;
-      border-color: #800e0e;
+    .header-status-box :is(.btn-tab, .locale-switch):hover { background: #243448; color: white; }
+    .header-status-box :is(#deskLanguage, #deskMarket) { color: var(--cyan-terminal); }
+    .header-status-box #deskHome { color: var(--amber-terminal); }
+    .brand-title svg { width: 21px; height: 21px; flex: none; }
+    @media (min-width:1024px) and (max-width:1240px) {
+      .desk-markets, .cmd-bar-wrapper .cmd-hints { display: none; }
+      .header-status-box .btn-tab { padding-inline: 4px; }
+      .header-status-box { gap: 4px; white-space: nowrap; }
+      .bbg-key { padding-inline: 2px; font-size: 10px; }
     }
-    .bbg-key-red:hover { background: #d61818; }
 
     /* Command Input Bar */
     .cmd-bar-container {
       position: relative;
-      flex: 1;
+      flex: 1 0 290px;
       height: 100%;
       min-width: 0;
     }
@@ -370,7 +373,7 @@
       /* 2026-10-20 (1280 fit): 原本 min-width:60px 會被右側快捷 chip 壓到 60px，
          輸入中的指令幾乎不可見。保留最小可讀寬度，chip 列讓位。 */
       flex: 1 1 220px;
-      background: transparent;
+      background: var(--bg-terminal);
       border: none;
       outline: none;
       color: #ffffff;
@@ -378,10 +381,15 @@
       font-size: 11px;
       font-weight: 700;
       text-transform: uppercase;
-      min-width: 200px;
+      min-width: 160px;
+      min-height: 24px;
+      padding-inline: 6px;
+      border-bottom: 1px solid var(--amber-terminal);
+      caret-color: var(--amber-terminal);
     }
+    .cmd-input:focus-visible { outline: 2px solid var(--cyan-terminal); outline-offset: -2px; }
     .cmd-input::placeholder {
-      color: #2a3d54;
+      color: var(--text-dim);
       font-weight: normal;
     }
     .cmd-hints {
@@ -469,7 +477,7 @@
       background: #000205;
       padding: 0 8px;
       font-size: 9px;
-      color: #5f748d;
+      color: var(--text-muted);
       border-bottom: 1px solid #0a1322;
       overflow: hidden;
       white-space: nowrap;
@@ -595,22 +603,23 @@
       height: 100%;
     }
 
-    /* Tile Header: Compact Bloomberg Tab Bar */
+    /* Each function strip keeps the security visible while its actions scroll. */
     .tile-header {
-      background: var(--bg-panel-header);
+      background: var(--function-bar);
       padding: 0 6px;
       border-bottom: 1px solid var(--border-terminal);
       display: flex;
       justify-content: space-between;
       align-items: center;
-      height: 24px;
+      height: 30px;
+      gap: 6px;
       flex-shrink: 0;
       overflow: hidden;
     }
     .tile-title {
-      font-size: 10.5px;
+      font-size: 11px;
       font-weight: 700;
-      color: var(--cyan-terminal);
+      color: #fff;
       display: flex;
       align-items: center;
       gap: 6px;
@@ -663,28 +672,9 @@
       border-left: 1px solid #1a2f4a;
     }
 
-    /* 分頁過多時的可見提示：兩側箭頭 (不依賴平台滾動條是否為 overlay) */
-    .tab-scroll-btn {
-      flex: 0 0 auto;
-      width: 14px;
-      height: 18px;
-      padding: 0;
-      display: none;
-      background: #081220;
-      color: var(--amber-terminal);
-      border: 1px solid #244369;
-      font-family: inherit;
-      font-size: 12px;
-      line-height: 1;
-      cursor: pointer;
-    }
-    .tab-scroll-btn.show { display: block; }
-    .tab-scroll-btn:hover { background: var(--amber-terminal); color: #000000; border-color: var(--amber-terminal); }
-    .tab-scroll-btn:active { background: var(--amber-bright); }
-
     .btn-tab {
       background: #081220;
-      color: #728aa3;
+      color: #adbed1;
       border: 1px solid #13243a;
       padding: 1px 6px;
       font-size: 9.5px;
@@ -705,6 +695,27 @@
       font-weight: 800 !important;
       border-color: var(--amber-terminal) !important;
     }
+    .tile-header .btn-tab, .tile-header .btn-max {
+      min-height: 22px;
+      font-size: 11px;
+      border-radius: 0;
+    }
+    .tile-controls .btn-tab:not(.active) {
+      background: transparent;
+      color: #fff;
+      border-color: transparent;
+    }
+    .tile-controls .btn-tab.active { background: var(--amber-bright) !important; border-color: var(--amber-bright) !important; }
+    .tile-header .btn-tab:not(.active):hover, .tile-header .btn-max:hover { background: #310303; color: white; }
+    .tile-header .tile-badge {
+      color: var(--cyan-terminal);
+      background: var(--bg-terminal);
+      border: 0;
+      font-size: 11px;
+      padding: 2px 5px;
+    }
+    .tile-header .tile-actions-pin { border-color: #bb5c56; }
+    .tile-header .tile-actions-pin button { background: #400a0a; border-color: #b85a57; color: white; }
     .btn-max {
       background: transparent;
       border: 1px solid #1a2f4a;
@@ -998,28 +1009,28 @@
     .quant-table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 10px;
+      font-size: 11.5px;
       text-align: left;
       font-variant-numeric: tabular-nums;
       letter-spacing: 0.2px;
     }
     .quant-table th {
-      background: #06101c;
+      background: #0a1015;
       color: var(--amber-terminal);
       font-weight: 700;
       padding: 3px 5px;
-      border-bottom: 1.5px solid var(--amber-terminal);
+      border-bottom: 1px solid #ac7000;
       white-space: nowrap;
       text-transform: uppercase;
-      font-size: 9px;
-      letter-spacing: 0.5px;
+      font-size: 10.5px;
+      letter-spacing: .02em;
       position: sticky;
       top: 0;
       z-index: 2;
     }
     .quant-table td {
       padding: 3px 5px;
-      border-bottom: 1px solid #0c1724;
+      border-bottom: 1px solid #1c2a37;
       white-space: nowrap;
     }
     .quant-table tr:hover { background: #0a1829; }
@@ -1035,17 +1046,17 @@
     .flows-head b { color: var(--amber-terminal); }
     #whalesMetricsGrid {
       display: grid; grid-template-columns: repeat(3,minmax(0,1fr));
-      gap: 1px; background: #22334b; border: 1px solid #22334b;
+      gap: 1px; background: var(--border-terminal); border-block: 1px solid var(--border-terminal);
     }
-    #whalesMetricsGrid > div { min-width: 0; background: #0e1726; padding: 5px 8px; }
+    #whalesMetricsGrid > div { min-width: 0; background: var(--bg-panel); padding: 4px 8px; }
     #whalesMetricsGrid strong { display: block; font-size: 15px; color: #e6f0ff; }
-    #whalesMetricsGrid strong.accent { color: #54cff7; }
+    #whalesMetricsGrid strong.accent { color: var(--cyan-terminal); }
     #whalesMetricsGrid small, .flows-note { display: block; color: #9dadc5; font-size: 10.5px; }
     .flows-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 7px 0 5px; }
     .flows-tabs button.btn-tab { font-size: 11px; padding: 3px 8px; }
     .flows-tabs button[aria-pressed="true"] { color: var(--amber-terminal); border-color: var(--amber-terminal); }
     .flows-row { border-bottom: 1px solid #1a283c; padding: 3px 0; }
-    .flows-row b { color: #d8e7fb; }
+    .flows-row b { color: var(--amber-terminal); }
     .flows-row span:last-child { color: #a7c1da; text-align: right; }
     #panelWhalesView .flows-note { margin: 4px 0; }
     #whalesPairStatus { color: #a4d5ed; margin: 4px 0; }
@@ -1234,12 +1245,23 @@
     .fa-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; font-size: 11px; }
     .fa-tools input { color-scheme: dark; min-height: 28px; }
     .fa-tools button { min-height: 28px; }
-    .fa-cards { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(196px,100%),1fr)); gap:8px; margin-bottom:8px; }
-    .fa-cards > div { background:#162032; padding:8px; border-radius:3px; font-size: 11px; line-height: 1.65; }
+    .fa-cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(196px,100%),1fr));
+      gap: 1px;
+      margin-bottom: 8px;
+      border-block: 1px solid var(--border-terminal);
+      background: var(--border-terminal);
+    }
+    .fa-cards > div { background: var(--bg-panel); padding: 6px; font-size: 11px; line-height: 1.65; }
     .fa-cards strong { display:block; color:var(--cyan-terminal); font-size:12px; }
     .fa-cards span { color:white; font-weight: 600; }
     .fa-cards #faFairValue { color:var(--amber-terminal); }
     #panelFaView .quant-table { width:100%; table-layout:fixed; }
+    #panelFaView .quant-table :is(th,td):not(:first-child),
+    #panelRevView .quant-table :is(th,td):not(:first-child),
+    #panelPortView .quant-table :is(th,td):is(:nth-child(2),:nth-child(3)) { text-align: right; }
+    #panelPortView .quant-table :is(th,td):nth-child(4) { padding-left: 12px; }
     #panelFaView .quant-table th, #panelFaView .quant-table td { white-space:normal; overflow-wrap:anywhere; padding:6px 3px; }
     .panel-unavailable .pu-detail {
       color: #cbd5e1;
@@ -1291,8 +1313,38 @@
       padding: 2px 5px;
       outline: none;
     }
-    .form-input:focus, .form-select:focus {
-      border-color: var(--amber-terminal);
+    /* Only editable fields take the amber fill. Keep locked market prices distinct. */
+    .terminal-grid :is(input.form-input, select.form-select):enabled:not([readonly]) {
+      background: #ffb320;
+      color: var(--command-ink);
+      border-color: #ffb320;
+      font-weight: 600;
+      color-scheme: light;
+    }
+    .terminal-grid input.form-input:enabled:not([readonly])::placeholder { color: #604200; }
+    .terminal-grid :is(.form-input, .form-select):focus-visible {
+      outline: 2px solid var(--cyan-terminal);
+      outline-offset: 1px;
+    }
+    .port-metrics {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0,1fr));
+      margin-bottom: 8px;
+      border-block: 1px solid var(--border-terminal);
+    }
+    .port-metrics > div {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 4px;
+      text-align: right;
+      overflow-wrap: anywhere;
+    }
+    .port-metrics > div > :first-child { text-wrap: balance; }
+    .port-metrics > div + div { border-left: 1px solid var(--border-terminal); }
+    @media (max-width: 560px) {
+      .port-metrics { grid-template-columns: repeat(2, minmax(0,1fr)); }
+      .port-metrics > div:nth-child(odd) { border-left: 0; }
     }
     .btn-action {
       background: var(--amber-terminal);
@@ -1494,7 +1546,7 @@
       background: rgba(255, 176, 0, 0.18) !important;
       color: #ffffff !important;
     }
-    .desk-nav, #compactScreen { display: none; }
+    .desk-nav, #compactScreen, #compactGo { display: none; }
     #terminalMode { color: #72d6fb; letter-spacing: .06em; padding-left: 10px; }
     .paper-payoff { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 6px; line-height: 1.5; margin: 6px 0; }
     .paper-payoff[hidden] { display: none }
@@ -1577,24 +1629,31 @@
       html, body { width: 100%; height: 100dvh; min-width: 0; min-height: 0; overflow: hidden; }
       .header-top { height: 38px; }
       .locale-switch { min-height: 30px; }
-      #terminalMode { padding-left: 0; letter-spacing: 0; }
-      #deskHome { font-size: 0 !important; padding: 6px !important; }
-      #deskHome::after { content: "HOME"; font-size: 10px; }
+      #terminalMode { padding-left: 0; letter-spacing: 0; font-size: 10px; }
+      .header-top { min-height: 44px; }
+      .header-status-box :is(#deskHome,#deskLanguage) { min-height: 34px; display: inline-grid; place-items: center; }
+      .brand-title { gap: 4px; letter-spacing: 0; }
       .brand-title { min-width: 0; overflow: hidden; }
       .header-status-box { flex-shrink: 0; }
       .brand-title { white-space: nowrap; font-size: 11px; }
       .header-status-box > :not(#deskHome, #deskLanguage), .desk-markets, .hotkey-banner, .macro-tape-wrapper,
       .bloomberg-yellow-keys, .cmd-hints, .cmd-prompt, .grid-splitter-v, .grid-splitter-h { display: none !important; }
+      .cmd-bar-container { flex-basis: auto; }
       .bbg-keys-cmd-row, .cmd-bar-container, .cmd-bar-wrapper { min-width: 0 !important; width: 100%; height: 38px; }
       input.cmd-input { width: 100%; min-width: 0; height: 34px; padding: 0 10px; font-size: 16px; }
-      #compactScreen {
-        display:block; min-height:32px; padding:2px 8px; font:600 12px system-ui,sans-serif;
-        color:var(--amber-terminal); background:#201a10; border:1px solid #69481e; cursor:pointer;
+      #compactGo, #compactScreen {
+        display: block;
+        min-height: 36px;
+        padding: 2px 9px;
+        font: 700 12px var(--mono);
+        border: 0;
+        cursor: pointer;
       }
-      .cmd-input::placeholder { color:#94aabb; }
-      .desk-nav { display: flex; gap: 1px; background: #172137; }
-      .desk-nav button { flex: 1; height: 40px; font: 600 13px system-ui, sans-serif; color: #b1c9df; border: 0; background: #09111d; }
-      .desk-nav button[aria-pressed="true"] { background: #282012; color: #ffbf48; box-shadow: inset 0 -2px #ffbf48; }
+      #compactScreen { background: var(--amber-bright); color: var(--command-ink); }
+      .cmd-input::placeholder { color: var(--text-muted); }
+      .desk-nav { display: flex; gap: 1px; background: var(--border-terminal); }
+      .desk-nav button { flex: 1; height: 40px; font: 600 13px system-ui,sans-serif; color: #fff; border: 0; background: #101820; }
+      .desk-nav button[aria-pressed="true"] { background: var(--amber-terminal); color: #000; font-weight: 800; }
       .terminal-grid { display: flex; min-width: 0; width: 100%; }
       .terminal-grid .tile { display: none; min-width: 0; flex: 1; }
       body[data-mobile-tile="tile1"] #tile1, body[data-mobile-tile="tile2"] #tile2,
@@ -1603,7 +1662,7 @@
       .tile-header .tile-title > :first-child, .tile-actions-pin, #tile4 .tile-title { display:none; }
       .tile-badge { font-size:11px; padding:5px 3px; max-width:28vw; overflow:hidden; text-overflow:ellipsis; }
       .tile-controls { gap:6px; }
-      .tile-controls .btn-tab { height: 30px; padding: 3px 9px; font-size: 11px; }
+      .tile-controls .btn-tab { height: 34px; padding: 3px 9px; font-size: 11px; }
       .tile-content { padding: 10px; min-width: 0; }
       #tile1 .chart-sub-toolbar .btn-tab, #avwapCustomDate {
         min-height: 29px;
@@ -1623,6 +1682,11 @@
       #panelEmsView #orderStatusBox { font-size: 12px !important; }
       #panelEmsView .quant-table { min-width: 560px; }
       .tile-content table { white-space: nowrap; }
+    }
+    @media (max-width: 420px), (min-width: 1024px) and (max-width: 1120px) {
+      .brand-title { display: grid; grid-template-columns: auto 1fr; row-gap: 0; line-height: 1.35; }
+      .brand-title svg { grid-row: span 2; }
+      #terminalMode { grid-column: 2; padding-left: 0; }
     }
     .paper-header { display: none; }
     .ac-planner {
@@ -1894,10 +1958,12 @@
       #panelMapView .quant-table td:first-child { max-width:94px; }
     }
   </style>
+  <link rel="stylesheet" href="/static/terminal_desk.css">
+  <script src="/static/terminal_desk.js"></script>
 </head>
 <body>
   <nav class="paper-header" aria-label="模擬練習">
-    <a id="paperOverview" href="/" data-ticket-en="← Overview">← 返回戰情總覽</a>
+    <a id="paperOverview" href="/" data-ticket-en="← Overview">← 返回收盤檢視</a>
     <strong>NEXUS QUANTOS · DEMO / PAPER</strong>
     <button class="locale-switch" type="button" id="paperLanguage">EN</button>
     <a id="fullDesk" href="/terminal" data-ticket-en="Full terminal →">開啟完整終端 →</a>
@@ -1908,19 +1974,24 @@
     <!-- Row 1: Brand & Exchange Status Strip -->
     <div class="header-top">
       <div class="brand-title">
+        <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">  <rect width="40" height="40" rx="10" fill="#142127"/>  <path d="M8 28h24M8 23l8-8 5 4 10-10" fill="none" stroke="#ffbd54" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/></svg>
         NEXUS QUANTOS <span class="desk-markets"> | TWSE / TPEx / TAIFEX</span> <span id="terminalMode" role="status"></span>
       </div>
       <div class="header-status-box">
         <span id="bbgLinkStatus" class="status-online-dot">--</span>
         <span id="bbgPingDot" class="status-ping-dot" title="Server Round-Trip Latency">RTT: --</span>
         <span id="bbgClock" class="clock-display">--:--:-- TST</span>
-        <button class="btn-tab" style="border:1px solid #f97316; color:#f97316; font-weight:700; font-size:9.5px; padding:1px 6px;" onclick="openWhalesScreenerModal()" title="市場日報與週報 (SCREEN)">[市場篩選]</button>
-        <button class="btn-tab" style="border:1px solid #38bdf8; color:#38bdf8; font-weight:700; font-size:9.5px; padding:1px 6px;" onclick="openSystemDiagnosticsModal()" title="System Diagnostics &amp; Scoped Data Telemetry">[SYS DIAGNOSTICS]</button>
-        <button class="btn-tab" style="border:1px solid var(--amber-terminal); color:var(--amber-terminal); font-weight:700; font-size:9.5px; padding:1px 6px;" onclick="exportTerminalSnapshot()" title="Export Institutional Snapshot (ALT+G)">[EXP / ALT+G]</button>
+        <button class="btn-tab" onclick="openWhalesScreenerModal()" title="市場日報與週報 (SCREEN)">[市場篩選]</button>
+        <button class="btn-tab" onclick="openSystemDiagnosticsModal()" title="System Diagnostics &amp; Scoped Data Telemetry">[SYS DIAGNOSTICS]</button>
+        <button class="btn-tab" onclick="exportTerminalSnapshot()" title="Export Institutional Snapshot (ALT+G)">[EXP / ALT+G]</button>
+        <div id="tones" role="group" aria-label="終端配色">
+          <button type="button" value="soft" title="柔和 · 低飽和">柔和</button>
+          <button type="button" value="classic" title="經典 · 高飽和">經典</button>
+        </div>
         <button class="locale-switch" type="button" id="deskLanguage">EN</button>
-        <a id="deskHome" class="btn-tab" href="/" style="border:1px solid #64748b; color:#cbd5e1; font-weight:700; font-size:9.5px; padding:1px 6px; text-decoration:none;" title="Open React Command Center">[CMD CENTER]</a>
-        <a class="btn-tab" id="deskMarket" href="/market" style="color:#5eead4;text-decoration:none">全台股行情</a>
-        <a class="btn-tab" href="/docs" style="border:1px solid #64748b; color:#cbd5e1; font-weight:700; font-size:9.5px; padding:1px 6px; text-decoration:none;" title="Open FastAPI OpenAPI Docs">[API DOCS]</a>
+        <a id="deskHome" class="btn-tab" href="/" title="Nexus QuantOS">控制中心</a>
+        <a class="btn-tab" id="deskMarket" href="/market">全台股行情</a>
+        <a class="btn-tab" href="/docs" title="Open FastAPI OpenAPI Docs">API</a>
       </div>
     </div>
 
@@ -1958,7 +2029,7 @@
         <button class="bbg-key bbg-key-amber" onclick="executeCmd('ETFARB')" title="ETF Cash-Futures Basis Monitor">&lt;ETFARB&gt;</button>
         <button class="bbg-key bbg-key-amber" onclick="executeCmd('BARRA')" title="Historical portfolio risk">&lt;BARRA&gt;</button>
         <button class="bbg-key bbg-key-amber" onclick="executeCmd('DSR')" title="Deflated Sharpe Ratio Test">&lt;DSR&gt;</button>
-        <button class="bbg-key bbg-key-amber" style="background:#b35309; border-color:#d97706; color:#fff;" onclick="executeCmd('SCREEN')" title="全市場主力大戶異動雷達">&lt;SCREEN&gt;</button>
+        <button class="bbg-key bbg-key-amber" onclick="executeCmd('SCREEN')" title="全市場主力大戶異動雷達">&lt;SCREEN&gt;</button>
         <button class="bbg-key bbg-key-red" onclick="pressCancelKey()" title="Clear Command Line">&lt;CANCEL&gt;</button>
         <button class="bbg-key bbg-key-green" onclick="executeCmd('HELP')" title="Terminal Help System">&lt;HELP&gt;</button>
         <button class="bbg-key bbg-key-green" id="btnBbgGo" onclick="submitCurrentCmd()" title="[Enter] Execute Command">&lt;GO&gt;</button>
@@ -1967,7 +2038,8 @@
       <div class="cmd-bar-container">
         <div class="cmd-bar-wrapper">
           <div class="cmd-prompt">QUANTOS &gt;</div>
-          <input type="text" id="cmdInput" class="cmd-input" placeholder="2330 GP / HELP" aria-label="終端指令" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-haspopup="grid" aria-controls="cmdSuggestionsDropdown" aria-expanded="false">
+          <input type="text" id="cmdInput" class="cmd-input" enterkeyhint="go" placeholder="2330 GP / HELP" aria-label="終端指令" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-haspopup="grid" aria-controls="cmdSuggestionsDropdown" aria-expanded="false">
+          <button type="button" id="compactGo" class="bbg-key bbg-key-green" onclick="submitCurrentCmd()">&lt;GO&gt;</button>
           <button id="compactScreen" aria-haspopup="dialog" aria-controls="whalesScreenerModal" onclick="openWhalesScreenerModal()">SCREEN</button>
           <div class="cmd-hints">
             <span class="cmd-chip" style="color:#f97316; font-weight:bold;" onclick="executeCmd('SCREEN')">SCREEN</span>
@@ -2000,8 +2072,8 @@
         <span style="display:inline-flex; align-items:center; gap:4px;">
           <span class="hotkey-tag" id="crumbSecBadge" style="background:#0b192c; color:var(--amber-terminal); font-weight:700; padding:1px 4px; border:1px solid #1a2f4a;">2330.TW</span>
           <span class="hotkey-tag" id="crumbFuncCode" style="background:#081424; color:#38bdf8; font-weight:700; padding:1px 4px; border:1px solid #10263f;">GP</span>
-          <span id="crumbFuncDesc" style="color:#728aa3; font-size:9px;">CANDLESTICK &amp; ANCHORED VWAP</span>
-          <span id="crumbSecMeta" style="color:#4a627a; font-size:9px;"></span>
+          <span id="crumbFuncDesc" style="color:var(--text-muted); font-size:10px;">CANDLESTICK &amp; ANCHORED VWAP</span>
+          <span id="crumbSecMeta" style="color:var(--text-dim); font-size:10px;"></span>
         </span>
       </div>
       <div class="hotkey-banner-right">
@@ -2043,7 +2115,7 @@
           <button class="btn-tab" id="btnTabChart2k" onclick="switchTile1Mode('CHART2K')" style="border-color:var(--amber-terminal); color:var(--amber-terminal); font-weight:700;" title="InstitutionalChartEngine 2K PNG &amp; Interactive HTML5">2K 生圖</button>
         </div>
         <div class="tile-actions-pin">
-          <button class="btn-tab" style="border-color:#38bdf8; color:#38bdf8;" onclick="popoutCurrentTile('tile1')" title="FDC3 Pop-out Satellite Window">[POP]</button>
+          <button class="btn-tab" onclick="popoutCurrentTile('tile1')" title="FDC3 Pop-out Satellite Window">[POP]</button>
           <button class="btn-max" onclick="toggleMaximize('tile1', 'F1')">[MAX]</button>
         </div>
       </div>
@@ -2159,7 +2231,7 @@
           <button class="btn-tab" id="btnTabOdd" onclick="switchTile2Tab('ODD')">&lt;ODD&gt; 盤中零股</button>
         </div>
         <div class="tile-actions-pin">
-          <button class="btn-tab" style="border-color:#38bdf8; color:#38bdf8;" onclick="popoutCurrentTile('tile2')" title="FDC3 Pop-out Satellite Window">[POP]</button>
+          <button class="btn-tab" onclick="popoutCurrentTile('tile2')" title="FDC3 Pop-out Satellite Window">[POP]</button>
           <button class="btn-max" onclick="toggleMaximize('tile2', 'F2')">[MAX]</button>
         </div>
       </div>
@@ -2699,7 +2771,7 @@
           <button class="btn-tab" id="btnTabMops" onclick="switchTile3Tab('MOPS')">&lt;MOPS&gt; 重大訊息</button>
         </div>
         <div class="tile-actions-pin">
-          <button class="btn-tab" style="border-color:#38bdf8; color:#38bdf8;" onclick="popoutCurrentTile('tile3')" title="FDC3 Pop-out Satellite Window">[POP]</button>
+          <button class="btn-tab" onclick="popoutCurrentTile('tile3')" title="FDC3 Pop-out Satellite Window">[POP]</button>
           <button class="btn-max" onclick="toggleMaximize('tile3', 'F3')">[MAX]</button>
         </div>
       </div>
@@ -3060,7 +3132,7 @@
           <button class="btn-tab" id="btnTabEtfArb" onclick="switchTile4Tab('ETFARB')">&lt;ETFARB&gt; ETF基差</button>
         </div>
         <div class="tile-actions-pin">
-          <button class="btn-tab" style="border-color:#38bdf8; color:#38bdf8;" onclick="popoutCurrentTile('tile4')" title="FDC3 Pop-out Satellite Window">[POP]</button>
+          <button class="btn-tab" onclick="popoutCurrentTile('tile4')" title="FDC3 Pop-out Satellite Window">[POP]</button>
           <button class="btn-max" onclick="toggleMaximize('tile4', 'F4')">[MAX]</button>
         </div>
       </div>
@@ -3070,7 +3142,7 @@
           <div style="display:flex; gap:6px; margin-bottom:8px; align-items:center; flex-wrap:wrap;">
             <span class="form-label" style="width:58px;">標的組合:</span>
             <input type="text" id="portSymbolsInput" class="form-input" style="flex:1; min-width:130px;" value="2330, 2454, 2317, 2382, 2603">
-            <select id="portObjectiveSelect" class="form-select" style="width:118px;" title="Optimization Objective">
+            <select id="portObjectiveSelect" class="form-select" title="Optimization Objective">
               <option value="max_sharpe" selected>MAX_SHARPE (BL)</option>
               <option value="hrp">HRP (Lopez de Prado)</option>
               <option value="min_variance">MIN_VARIANCE</option>
@@ -3085,20 +3157,20 @@
             <span class="tile-badge" id="portSolverBadge">BL / HRP</span>
           </div>
 
-          <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin-bottom:8px;">
-            <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
+          <div class="port-metrics">
+            <div>
               <div style="color:var(--text-muted); font-size:10px;">預期年化回報</div>
               <div id="portExpRet" style="font-size:13px; font-weight:700; color:var(--tw-bull-red);">--%</div>
             </div>
-            <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
+            <div>
               <div style="color:var(--text-muted); font-size:10px;">主組合 / HRP 波動</div>
               <div id="portExpVol" style="font-size:13px; font-weight:700; color:var(--cyan-terminal);">--%</div>
             </div>
-            <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
+            <div>
               <div style="color:var(--text-muted); font-size:10px;">夏普比率</div>
               <div id="portSharpe" style="font-size:13px; font-weight:700; color:var(--amber-terminal);">--</div>
             </div>
-            <div style="background:#162032; padding:6px; border-radius:2px; text-align:center;">
+            <div>
               <div style="color:var(--text-muted); font-size:10px;">HRP 多元化 / 有效部位數 (含現金)</div>
               <div id="portHrpDiv" style="font-size:12px; font-weight:700; color:#4ade80;">--</div>
             </div>
@@ -3811,7 +3883,7 @@
       <span>&lt;GP&gt; 圖表分析</span><span style="color:#64748b;">[F1]</span>
     </div>
     <div class="ctx-item" onclick="onCtxAction('2K')">
-      <span style="color:#38bdf8; font-weight:700;">&lt;2K&gt; 出版級 2K 量化生圖</span><span style="color:#64748b;">[PNG/HTML]</span>
+      <span style="color:#38bdf8; font-weight:700;">&lt;2K&gt; 2K 圖表</span><span style="color:#64748b;">[PNG/HTML]</span>
     </div>
     <div class="ctx-item" onclick="onCtxAction('EMS')">
       <span style="color:var(--amber-terminal); font-weight:700;">&lt;EMS&gt; 閃電下單</span><span style="color:#64748b;">[F4]</span>
@@ -4133,7 +4205,7 @@
     }
 
     function flashBloombergGoKey() {
-      const btn = document.getElementById("btnBbgGo");
+      const btn = document.getElementById(compactDesk.matches ? "compactGo" : "btnBbgGo");
       if (btn) {
         btn.style.filter = "brightness(2.0)";
         btn.style.boxShadow = "0 0 12px #22c55e";
@@ -4846,8 +4918,6 @@
 
     function submitCurrentCmd() {
       const input = document.getElementById("cmdInput");
-      flashBloombergGoKey();
-      playBloombergBeep();
       executeCmd(input.value);
     }
 
@@ -8138,7 +8208,7 @@
       const parent = canvas.parentElement;
       const rect = canvas.getBoundingClientRect();
       const width = Math.max(300, Math.floor(rect.width || (parent ? parent.clientWidth : 0) || 750));
-      const height = Math.max(200, Math.floor(rect.height || (parent ? parent.clientHeight : 0) || 380));
+      const height = Math.max(145, Math.floor(rect.height || (parent ? parent.clientHeight : 0) || 380));
       canvas.width = width * dpr;
       canvas.height = height * dpr;
       ctx.scale(dpr, dpr);
@@ -8432,10 +8502,16 @@
     // window, including the pre-window history used to warm up each indicator.
     const selectedOverlays = new Set(["MA5", "MA20", "MA60"]);
     const activeTaOverlays = new Set();
+    function chartPalette() {
+      const classic = document.documentElement.dataset.tone === "classic";
+      return classic
+        ? { up: "#ff3b30", down: "#00e676", ma5: "#38bdf8", ma20: "#ffb000", ma60: "#ec4899", volume: "5c" }
+        : { up: "#e16f69", down: "#55b491", ma5: "#7aafc6", ma20: "#d7a258", ma60: "#b87e9e", volume: "47" };
+    }
     const priceOverlays = {
-      MA5:  { key: "ma5", color: "#38bdf8" },
-      MA20: { key: "ma20", color: "#ffb000" },
-      MA60: { key: "ma60", color: "#ec4899" },
+      MA5:  { key: "ma5", get color() { return chartPalette().ma5; } },
+      MA20: { key: "ma20", get color() { return chartPalette().ma20; } },
+      MA60: { key: "ma60", get color() { return chartPalette().ma60; } },
       BOLL: { key: "bollinger", color: "#81c9ef" }
     };
     function overlayButton(id) {
@@ -8489,6 +8565,7 @@
     }
 
     function renderCanvasChart(candles, anchors) {
+      const ink = chartPalette();
       if (!isCandleView()) return;
       if (currentTile1Mode !== "CANDLE") anchors = selectedAnchor ? [selectedAnchor] : [];
       const canvas = document.getElementById("quantChartCanvas");
@@ -8498,7 +8575,7 @@
       const parent = canvas.parentElement;
       const rect = canvas.getBoundingClientRect();
       const width = Math.max(300, Math.floor(rect.width || (parent ? parent.clientWidth : 0) || 750));
-      const height = Math.max(200, Math.floor(rect.height || (parent ? parent.clientHeight : 0) || 380));
+      const height = Math.max(145, Math.floor(rect.height || (parent ? parent.clientHeight : 0) || 380));
       canvas.width = width * dpr;
       canvas.height = height * dpr;
       ctx.scale(dpr, dpr);
@@ -8582,12 +8659,12 @@
       candles.forEach((c, i) => {
         const x = i * step + step / 2;
         const isBull = c.close >= c.open;
-        const color = isBull ? "#ff3b30" : "#00e676";
+        const color = isBull ? ink.up : ink.down;
 
         // Volume Bar
         if (drawVolume && maxV > 0 && Number.isFinite(c.volume)) {
           const vH = (c.volume / maxV) * volHeight;
-          ctx.fillStyle = isBull ? "rgba(255,59,48,0.25)" : "rgba(0,230,118,0.25)";
+          ctx.fillStyle = color + ink.volume;
           ctx.fillRect(x - candleW / 2, (height - timeAxisHeight) - vH, candleW, vH);
         }
 
@@ -8683,12 +8760,16 @@
       ctx.fillStyle = "#64748b";
       ctx.font = "9px Consolas, monospace";
       ctx.textAlign = "center";
-      const dateStep = Math.max(1, Math.floor(n / 6));
+      const dateStep = Math.max(1, Math.ceil(n / Math.max(2, Math.min(6, Math.floor(plotW / 54)))));
+      let lastTick = -Infinity;
       for (let i = 0; i < n; i += dateStep) {
         const x = i * step + step / 2;
         const clampedX = Math.min(plotW - 18, Math.max(18, x));
         const dStr = (candles[i].time || "").slice(5); // MM-DD
-        ctx.fillText(dStr, clampedX, height - 6);
+        if (clampedX - lastTick > ctx.measureText(dStr).width + 8) {
+          ctx.fillText(dStr, clampedX, height - 6);
+          lastTick = clampedX;
+        }
       }
 
       // Draw Anchored VWAP lines
@@ -9068,7 +9149,10 @@
       });
     }
 
+    // Redraw only the currently resolved grid. A pending symbol change must not revive old bars.
+    const gridViews = new Map();
     async function loadGridCharts() {
+      gridViews.clear();
       const sym1 = currentSymbol || "2330";
       const name1 = `${displayCode(sym1)} ACTIVE`;
       const gridSymbols = [
@@ -9080,11 +9164,15 @@
 
       await loadSymbolPanel("grid", sym1, () => Promise.all(gridSymbols.map(item =>
         panelJson(`/api/terminal/chart_data/${item.code}?days=60&include_plan=false`))), (payloads) => {
-        gridSymbols.forEach((item, idx) => renderMiniGridChart(item.id, item.code, item.name, payloads[idx]));
+        for (const [i, item] of gridSymbols.entries()) {
+          gridViews.set(item.id, [item.code, item.name, payloads[i]]);
+          renderMiniGridChart(item.id, item.code, item.name, payloads[i]);
+        }
       }, { equity: false });
     }
 
     function renderMiniGridChart(canvasId, symbol, label, json) {
+      const ink = chartPalette();
       const canvas = document.getElementById(canvasId);
       if (!canvas) return;
       const sym = sanitizeSymbol(symbol);
@@ -9134,7 +9222,7 @@
         candles.forEach((c, idx) => {
           const x = 10 + idx * (candleW + 2);
           const isUp = c.close >= c.open;
-          const barColor = isUp ? "#ff3b30" : "#00e676";
+          const barColor = isUp ? ink.up : ink.down;
           ctx.strokeStyle = barColor;
           ctx.fillStyle = barColor;
 
@@ -10733,62 +10821,15 @@
         }, { passive: false });
       });
       wrapScrollableTables();
-      initTabStripOverflow();
-    });
-
-    // 2026-10-20 (1280 fit): 分頁列寬度不足時，在標題列兩側插入 ‹ › 箭頭。
-    //   平台滾動條可能是 overlay (不佔位也不總是可見)，箭頭則永遠可見且可點。
-    function initTabStripOverflow() {
-      document.querySelectorAll(".tile-header").forEach(header => {
-        const strip = header.querySelector(".tile-controls");
-        if (!strip || header.querySelector(".tab-scroll-btn")) return;
-        const mk = (dir) => {
-          const b = document.createElement("button");
-          b.type = "button";
-          b.className = `tab-scroll-btn ${dir}`;
-          b.textContent = dir === "left" ? "\u2039" : "\u203a";
-          b.title = dir === "left" ? deskText("上一頁分頁") : deskText("下一頁分頁");
-          b.setAttribute("aria-label", b.title);
-          b.addEventListener("click", () => {
-            const step = Math.max(120, Math.round(strip.clientWidth * 0.7));
-            strip.scrollBy({ left: dir === "left" ? -step : step, behavior: "smooth" });
-          });
-          return b;
-        };
-        const left = mk("left");
-        const right = mk("right");
-        header.insertBefore(left, strip);
-        header.appendChild(right);
-        const sync = () => {
-          const overflow = strip.scrollWidth > strip.clientWidth + 1;
-          left.classList.toggle("show", overflow && strip.scrollLeft > 1);
-          right.classList.toggle("show", overflow && strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1);
-        };
-        strip.addEventListener("scroll", sync, { passive: true });
-        // Command shortcuts can reach a tab that is offscreen, especially on phones.
-        // Only reveal newly selected tabs. Manual scrolling must remain possible.
-        const revealActive = () => {
-          const tab = strip.querySelector(".btn-tab.active");
-          if (!tab || !strip.clientWidth) return;
-          const bounds = strip.getBoundingClientRect(), box = tab.getBoundingClientRect();
-          // Leave room for the back arrow that appears on the first scroll.
-          if (box.left < bounds.left || box.right > bounds.right - (strip.scrollLeft > 1 ? 0 : 20)) {
-            strip.scrollLeft += (box.left + box.right - bounds.left - bounds.right) / 2;
-          }
-          sync();
-        };
-        const refresh = () => { sync(); revealActive(); };
-        new MutationObserver(events => {
-          if (events.some(ev => ev.target.classList.contains("active"))) revealActive();
-        }).observe(strip, {attributes:true, subtree:true, attributeFilter:["class"]});
-        window.addEventListener("resize", refresh);
-        if (window.ResizeObserver) {
-          new ResizeObserver(refresh).observe(header);
-          new ResizeObserver(sync).observe(strip);
+      window.QuantosDesk.install(() => {
+        if (currentChartData?.daily?.candles?.length && isCandleView()) {
+          renderCanvasChart(currentChartData.daily.candles, currentChartData.anchors || []);
         }
-        refresh();
+        if (currentTile1Mode === "GRID") {
+          for (const [id, payload] of gridViews) renderMiniGridChart(id, ...payload);
+        }
       });
-    }
+    });
 
     // 2026-10-20 (1280 fit): 資料表欄位多於面板寬度時，必須能在表格內橫向滾動，
     //   且滚动條本身就是「還有欄位」的可見提示。表格只建立一次，tbody 後續重填不影響包裹。

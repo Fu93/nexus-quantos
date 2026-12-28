@@ -451,7 +451,7 @@ export default function Signals() {
                 <td colSpan={5}>
                   <EmptyState
                     icon="[NODATA]"
-                    title={search ? t('找不到符合的股票', 'No Matching Symbols') : scanUnavailable ? scanTitle : t('本次掃描沒有候選標的', 'No candidates in this scan')}
+                    title={search ? t('找不到符合的股票', 'No Matching Symbols') : scanUnavailable ? scanTitle : t('本次入選 0 檔', '0 candidates selected')}
                     description={
                       search
                         ? t(`查無符合「${search}」的代碼，請嘗試其他代碼或清除搜尋。`, `No symbols match "${search}".`)

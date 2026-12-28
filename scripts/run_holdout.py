@@ -2,6 +2,7 @@
 
     python -m scripts.holdout_sources /path/to/private-cache
     python -m scripts.run_holdout /path/to/private-cache --check
+    python -m scripts.run_holdout /path/to/private-cache --frozen --check
 
 Only derived statistics, input fingerprints and a portfolio ledger are published.
 A changed upstream history will give a different digest. Do not automatically
@@ -69,6 +70,37 @@ def features(bars: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+# First session in new units, new shares per old share. See VALIDATION_RESULTS.md.
+# Only verified splits are mapped. Dividends and large opening gaps are not splits.
+SPLITS = {
+    "6531": {"2021-10-18": 2},
+    "6415": {"2022-07-13": 4},
+    "4763": {"2025-06-30": 10},
+    "6919": {"2025-07-21": 10},
+    "2327": {"2025-08-25": 4},
+}
+
+
+def split_features(bars: pd.DataFrame, events: dict[str, int]) -> pd.DataFrame:
+    """Indicators in each day's own units. Keep the original executable OHLCV."""
+    if not events or bars.empty:
+        return bars
+    if any(type(r) is not int or r < 2 for r in events.values()):
+        raise ValueError("Expected whole-share forward split ratios")
+    units = pd.Series(1, index=bars.index)
+    for day, ratio in events.items():
+        units.loc[bars.date >= day] *= ratio
+    # Calculate in original share units, then convert back on the observation day.
+    # No future action can change a prior observation, its tick or its order size.
+    scaled = bars[["open", "high", "low", "close"]].mul(units, axis=0)
+    indicators = features(scaled)
+    return bars.assign(
+        share_unit=units, ema21=indicators.ema21 / units, atr=indicators.atr / units,
+        large_gap=indicators.large_gap,
+        momentum_base=scaled.close.shift(20) / units,
+    )
+
+
 def prepare(rows: list[dict], sessions: set[str]) -> tuple[pd.DataFrame, dict[str, str], str]:
     """Exclude unusable OHLCV rows individually. Keep a dated reason for each."""
     valid, dropped, source = [], {}, []
@@ -106,13 +138,14 @@ class Panel:
     cutoffs: dict[int, str]
     fingerprints: list[dict]
     exclusions: list[dict]
+    adjusted: bool = False
 
     @property
     def clock(self) -> pd.DataFrame:
         return self.bars[CLOCK]
 
     @classmethod
-    def read(cls, cache: PublicCache) -> Panel:
+    def read(cls, cache: PublicCache, *, frozen: bool = False) -> Panel:
         index = cache.quotes(CLOCK)
         cutoffs = ranking_days(index)
         universes = cache.universes()
@@ -124,7 +157,7 @@ class Panel:
             frame, dropped, sha = prepare(rows, sessions)
             if not i and (dropped or frame.date.iloc[-1] != END):
                 raise ValueError("Incomplete trading clock")
-            bars[symbol] = frame
+            bars[symbol] = frame if frozen else split_features(frame, SPLITS.get(symbol, {}))
             fingerprints.append({
                 "symbol": symbol, "first": rows[0]["date"], "last": rows[-1]["date"],
                 "observations": len(rows), "eligible": len(frame),
@@ -134,7 +167,7 @@ class Panel:
             exclusions.extend({"symbol": symbol, "date": day, "reason": reason} for day, reason in dropped.items())
             if i % 50 == 0 or i == len(members):
                 print(f"Validated {i}/{len(members)} stocks", flush=True)
-        return cls(bars, universes, cutoffs, fingerprints, exclusions)
+        return cls(bars, universes, cutoffs, fingerprints, exclusions, adjusted=not frozen)
 
 
 def window(panel: Panel, year: int):
@@ -271,7 +304,7 @@ def ledger(result: BacktestResult, dates: list[str], index_returns: np.ndarray,
     }, observations
 
 
-def exit_legs(year: int, rule: str, result: BacktestResult, book: BacktestPrices) -> list[dict]:
+def exit_legs(year: int, rule: str, result: BacktestResult, book: BacktestPrices, *, detail=False) -> list[dict]:
     """Post-run attribution on the exact filled path, including partial exits.
 
     This is an accounting identity. Changing the prices in the simulation itself
@@ -281,7 +314,8 @@ def exit_legs(year: int, rule: str, result: BacktestResult, book: BacktestPrices
     for t in result.trades:
         if t.direction != 1 or t.entry_reference is None or t.exit_reference is None:
             raise ValueError("Missing long trade references")
-        opening = book.bars[t.stock_id].rows[t.entry_date]["open"]
+        series = book.bars[t.stock_id]
+        opening = series.rows[t.entry_date]["open"] / series.factor(t.entry_date, t.exit_date)
         if t.entry_reference != opening:
             raise ValueError("T+1 entry reference differs from the opening observation")
         before = money((t.exit_reference - t.entry_reference) * t.shares)
@@ -296,6 +330,18 @@ def exit_legs(year: int, rule: str, result: BacktestResult, book: BacktestPrices
             "shares": t.shares, "reference_cents": before, "entry_drag_cents": buy,
             "exit_drag_cents": sell, "closed_cost_cents": costs, "net_cents": net,
         })
+        if detail:
+            # Validate after execution. The final range may reject a report,
+            # never improve an order or change its size.
+            exit_bar = series.rows[t.exit_date]
+            if t.entry_fill != opening or not exit_bar["low"] <= t.exit_fill <= exit_bar["high"]:
+                raise ValueError(f"Unsupported market fill for {t.stock_id} on {t.exit_date}")
+            legs[-1].update(
+                market_gross_cents=money((t.exit_fill - t.entry_fill) * t.shares),
+                gap_cents=money(t.gap_haircut_twd), fixed_cents=money(t.fixed_slippage_twd),
+                impact_ticks_cents=money(t.impact_ticks_twd), commission_cents=money(t.commission_twd),
+                tax_cents=money(t.tax_twd), cash_slip_cents=money(t.cash_slippage_twd),
+            )
     return legs
 
 
@@ -377,7 +423,13 @@ def block(panel: Panel, year: int, *, fills: list[dict] | None = None) -> tuple[
             raise ValueError("Missing decision records")
         summary, rows = ledger(result, test, index_returns, gaps, set(panel.universes[year]))
         if fills is not None:
-            fills.extend(exit_legs(year, arm, result, book))
+            fills.extend(exit_legs(year, arm, result, book, detail=panel.adjusted))
+        if panel.adjusted:
+            summary["split_orders"] = [
+                {key: row[key] for key in ("stock_id", "signal_date", "adjustment_date", "split_factor",
+                                            "atr_before", "atr_after", "reason")}
+                for row in result.decisions if "split_factor" in row
+            ]
         stats[arm] = summary
         trace.extend({"year": year, "rule": arm, **row} for row in rows)
     return stats, trace
@@ -439,7 +491,7 @@ def run(panel: Panel) -> dict[str, str]:
         print(year, "primary net %", stats["primary"]["return_pct"], flush=True)
     csvs = {
         "holdout_daily.csv": csv_text(observations),
-        "holdout_fills.csv": csv_text(fills, (
+        "holdout_fills.csv": csv_text(fills, None if panel.adjusted else (
             "year", "rule", "symbol", "signal_date", "entry_date", "exit_date", "exit_reason", "shares",
             "reference_cents", "entry_drag_cents", "exit_drag_cents", "closed_cost_cents", "net_cents",
         )),
@@ -463,18 +515,27 @@ def run(panel: Panel) -> dict[str, str]:
         "files": {name: hashlib.sha256(content.encode()).hexdigest() for name, content in csvs.items()},
         "summary": summarize(blocks), "blocks": blocks,
     }
-    return {**csvs, "holdout.js": "window.QUANTOS_HOLDOUT = " + canonical(report) + ";\n"}
+    if panel.adjusted:
+        report.update(protocol=2, forward_splits=SPLITS)
+    variable = "QUANTOS_SPLIT" if panel.adjusted else "QUANTOS_HOLDOUT"
+    return {**csvs, "holdout.js": f"window.{variable} = " + canonical(report) + ";\n"}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="Private offline cache from scripts.holdout_sources")
-    parser.add_argument("--output", type=Path, default=ROOT / "docs/site")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--frozen", action="store_true", help="Reproduce the original unadjusted protocol")
     parser.add_argument("--check", action="store_true", help="Compare without overwriting")
     parser.add_argument("--opening-sensitivity", action="store_true",
                         help="Vary opening priority and day-order expiry outside the frozen study")
     args = parser.parse_args()
-    panel = Panel.read(PublicCache(args.folder))
+    site = ROOT / "docs/site"
+    if args.output is None:
+        args.output = site if args.frozen else site / "split"
+    if args.output.resolve() == (site / "split" if args.frozen else site).resolve():
+        parser.error("Use separate directories for the original and split-adjusted accounts")
+    panel = Panel.read(PublicCache(args.folder), frozen=args.frozen)
     if args.opening_sensitivity:
         changes = [opening_sensitivity(panel, year) for year in YEARS]
         files = {"holdout_opening.csv": csv_text(changes)}

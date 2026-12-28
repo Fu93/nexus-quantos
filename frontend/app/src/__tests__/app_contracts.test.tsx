@@ -285,6 +285,18 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
     expect(textWithoutToggle).not.toMatch(/[\u4e00-\u9fff]/);
   });
 
+  it('keeps a direct terminal route and restores focus when the mobile menu closes', () => {
+    const { container } = renderEn(<NavBar />);
+    const shortcut = container.querySelector('.mobile-terminal');
+    expect(shortcut?.getAttribute('href')).toBe('/terminal?lang=en');
+    const toggle = screen.getByRole('button', { name: 'Toggle Navigation Menu' });
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.keyDown(screen.getByText('Trading Terminal'), { key: 'Escape' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(toggle);
+  });
+
   it('opens native <dialog> CommandPalette and dismisses on first Escape even with input text', async () => {
     const { container } = renderEn(<CommandPalette />);
     const dlg = container.querySelector('dialog.quantos-dialog');
@@ -561,7 +573,7 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
       data.signalsMeta = { scan_skipped: true, scan_failed: false, reason: 'OFFLINE_NO_SCAN' };
       const home = renderEn(<Overview />);
       await waitFor(() => expect(home.container.textContent).toContain('No saved scan'));
-      expect(home.container.textContent).not.toContain('No candidates in this scan');
+      expect(home.container.textContent).not.toContain('0 candidates selected');
       home.unmount();
       const table = renderEn(<Signals />);
       await waitFor(() => expect(table.container.textContent).toContain('Offline mode reads saved scans'));
@@ -583,7 +595,7 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
       data.signalsMeta = { source: 'cache', scan_date: '2026-12-24', is_stale: false, has_screen: true };
       for (const page of [<Overview />, <Signals />]) {
         const view = renderEn(page);
-        await waitFor(() => expect(view.container.textContent).toContain('No candidates in this scan'));
+        await waitFor(() => expect(view.container.textContent).toContain('0 candidates selected'));
         expect(view.container.textContent).toContain('2026-12-24');
         expect(view.container.querySelector('a[href="/decision?summary=1&lang=en"]')).toBeTruthy();
         view.unmount();

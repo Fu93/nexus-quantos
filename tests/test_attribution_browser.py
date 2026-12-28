@@ -84,6 +84,10 @@ def test_partial_exits_daily_tail_and_command_shortcuts(desk, tmp_path, lang, wi
         assert gross - Decimal(x["entry_costs_twd"]) - Decimal(x["exit_costs_twd"]) == Decimal(x["net_twd"])
         assert Decimal(x["entry_low"]) <= Decimal(x["entry_reference"]) <= Decimal(x["entry_high"])
         assert Decimal(x["exit_low"]) <= Decimal(x["comparison_exit"]) <= Decimal(x["exit_high"])
+        assert x["entry_fill"] == x["entry_reference"] and x["exit_fill"] == x["comparison_exit"]
+        assert Decimal(x["reference_gross_twd"]) - sum(Decimal(x[k]) for k in (
+            "foregone_gap_twd", "fixed_slippage_twd", "impact_ticks_twd", "commission_twd", "tax_twd",
+        )) == Decimal(x["net_twd"])
     assert sum(x["exit_outside"] == "true" for x in fills) == 23
     assert len({(x["symbol"], x["entry_date"]) for x in fills if x["entry_outside"] == "true"}) == 15
     assert reports == [REPORT]

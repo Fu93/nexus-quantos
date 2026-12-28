@@ -121,9 +121,9 @@ export default function CommandPalette() {
 
   const allItems = useMemo<PaletteAction[]>(() => {
     const navItems: PaletteAction[] = [
-      { id: 'nav-overview', group: 'nav', label: t('戰情總覽', 'Overview'), hint: '/', keywords: 'overview home taiex dashboard 總覽', run: () => navigate('/') },
+      { id: 'nav-overview', group: 'nav', label: t('收盤檢視', 'Overview'), hint: '/', keywords: 'overview home taiex dashboard 總覽', run: () => navigate('/') },
       { id: 'nav-signals', group: 'nav', label: t('訊號中心', 'Signals'), hint: '/signals', keywords: 'signals macd breakout radar 訊號', run: () => navigate('/signals') },
-      { id: 'nav-charts', group: 'nav', label: t('2K 量化生圖工作坊', '2K Chart Studio'), hint: '/charts', keywords: 'chart 2k png html tradingview 生圖', run: () => navigate('/charts') },
+      { id: 'nav-charts', group: 'nav', label: t('2K 圖表', '2K Chart Studio'), hint: '/charts', keywords: 'chart 2k png html tradingview 生圖', run: () => navigate('/charts') },
       { id: 'nav-exec', group: 'nav', label: t('執行與配置 (BL / HRP / OMS)', 'Execution & Allocation'), hint: '/execution', keywords: 'execution hrp black-litterman oms friction audit 執行 配置', run: () => navigate('/execution') },
       { id: 'nav-research', group: 'nav', label: t('績效與研究 (WFO / 因子)', 'Research & Performance'), hint: '/research', keywords: 'research performance walkforward factors 績效 因子', run: () => navigate('/research') },
       { id: 'nav-ops', group: 'nav', label: t('系統維運與健康監控', 'System Ops & Health'), hint: '/ops', keywords: 'ops health ml provenance schedules 系統 維運', run: () => navigate('/ops') },

@@ -51,7 +51,7 @@ def _measure(omitted):
 def _run(destination, omitted):
     with tempfile.TemporaryDirectory(prefix="quantos-universe-") as work:
         root = Path(work).resolve()
-        demo.stage_inputs(root, bars_only=False)
+        demo.stage_replay_inputs(root)
         stage_runtime(root, web=False)
         for source in (Path(__file__), Path(demo.__file__), Path(export.__file__)):
             shutil.copyfile(source, root / "scripts" / source.name)

@@ -11,7 +11,7 @@ import sys
 
 import pytest
 
-from scripts.export_demo_case import PUBLISHED, SYMBOL, order_examples
+from scripts.export_demo_case import PUBLISHED, SYMBOL, order_examples, verify_window
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "docs" / "site"
@@ -45,23 +45,24 @@ def test_publication_distinguishes_the_signal_day_from_the_later_close():
     assert round(e["reference_gross_twd"] - e["foregone_gap_twd"] - e["entry_drag_twd"] - e["exit_drag_twd"]
                  - run["charges"], 2) == run["net"]
     assert round(e["entry_costs_twd"] + e["exit_costs_twd"], 2) == run["charges"]
-    assert run["latest"] == 0 and 0 < run["eligible"] < run["universe"]
+    assert run["latest"] == 0 and run["eligible"] == run["universe"] == 12
     assert all(b[-1] > 0 and 0 < b[3] <= b[4] <= b[2] for b in bars)
     assert [b[4] for b in bars if b[0] == decision["signal_date"]] == [decision["close"]]
     assert decision["signal_date"] < bars[-2][0] < bars[-1][0] == run["end"] < run["as_of"]
     curve = data["curve"]
     dates = [row[0] for row in curve]
     assert dates == sorted(set(dates)) and len(dates) == 120
-    assert dates[-1] < run["end"]
+    assert dates[-1] == run["end"] == "2026-12-21"
+    assert dates[0] == "2026-06-29"
     for _, equity, index, positions, cash, value in curve:
         assert equity > 0 and index > 0 and cash >= 0 and value >= 0
         assert equity == pytest.approx(cash + value, abs=.005)
         assert (positions == 0) == (value == 0)
-    for size, empty, mean_weight in ((30, 30, 0), (60, 52, 1.65), (120, 87, 5.65)):
+    for size, empty, mean_weight in ((30, 30, 0), (60, 52, 1.65), (120, 88, 5.30)):
         window = curve[-size:]
         assert sum(r[3] == 0 for r in window) == empty
         assert 100 * sum(r[5] / r[1] for r in window) / size == pytest.approx(mean_weight, abs=.005)
-    for size, strategy, taiex in ((30, 0, -7.7393), (60, .9184, -19.4503), (120, -1.4975, -13.7629)):
+    for size, strategy, taiex in ((30, 0, -7.4715), (60, .9184, -17.3210), (120, -1.6366, -12.1760)):
         for column, expected in ((1, strategy), (2, taiex)):
             actual = 100 * (curve[-1][column] / curve[-size][column] - 1)
             assert actual == pytest.approx(expected, abs=.0001)
@@ -103,9 +104,9 @@ def test_public_files_alone_reproduce_daily_cash_and_the_entire_decision_funnel(
             return list(csv.DictReader(f))
 
     orders, exits, daily = map(read, ("decisions", "exits", "daily"))
-    assert (len(orders), len(exits), len(daily)) == (329, 132, 219)
+    assert (len(orders), len(exits), len(daily)) == (330, 132, 219)
     assert Counter(d["reason"] for d in orders) == {
-        "entered": 79, "circuit_breaker_long": 146, "bear_long": 2,
+        "entered": 79, "circuit_breaker_long": 147, "bear_long": 2,
         "dup_stock": 98, "short_inventory_unavailable": 4,
     }
     keys = ("stock_id", "signal_date", "entry_date")
@@ -131,3 +132,64 @@ def test_public_files_alone_reproduce_daily_cash_and_the_entire_decision_funnel(
         assert cash + Decimal(row["market_value_twd"]) == Decimal(row["equity_twd"])
     assert cash == Decimal("1001999.63")
     assert sum(int(r["borrow_blocked"] or 0) for r in daily) == 4
+
+    run = _published()["run"]
+    assert run["candidates"] == len(orders) == sum(int(r["candidates"] or 0) for r in daily)
+    assert run["risk"] == 149 == sum(int(r["risk_blocked"] or 0) for r in daily)
+    assert daily[-1]["date"] == run["end"]
+    reasons = {(r["stock_id"], r["signal_date"]): r["reason"] for r in orders}
+    assert reasons["1104", "2026-10-28"] == "circuit_breaker_long"
+    assert reasons["2881", "2026-06-05"] == "dup_stock"
+
+
+def test_export_rejects_stale_benchmark_or_partial_universe():
+    case = _published()
+    verify_window(case)
+    with pytest.raises(ValueError, match="coverage"):
+        verify_window({**case, "run": {**case["run"], "eligible": 7}})
+    with pytest.raises(ValueError, match="closing dates"):
+        verify_window({**case, "curve": case["curve"][:-1] + [case["curve"][-2]]})
+    with pytest.raises(ValueError, match="closing dates"):
+        verify_window({**case, "bars": case["bars"][:-1]})
+
+
+def test_command_center_and_downloads_share_the_same_replay(paper_origin):
+    from urllib.request import urlopen
+
+    with urlopen(f"{paper_origin}/api/performance", timeout=30) as response:
+        report = json.load(response)["data"]
+    case = _published()
+    fields = ("date", "total_equity", "benchmark_close", "open_positions", "cash", "market_value")
+    assert [[p[k] for k in fields] for p in report["equity_curve"]] == case["curve"]
+    with (SITE / "case-decisions.csv").open(encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    keys = ("stock_id", "signal_date", "reason", "entry_date")
+    assert [tuple(d[k] or "" for k in keys) for d in report["review"]["decisions"]] == [
+        tuple(d[k] for k in keys) for d in reversed(rows)
+    ]
+    assert report["review"]["net_pnl"] == case["run"]["net"]
+
+
+@pytest.mark.parametrize("lang", ["en", "zh"])
+def test_readme_metrics_follow_the_public_chart_and_ledgers(lang):
+    readme = (ROOT / ("README.md" if lang == "en" else "README.zh-TW.md")).read_text(encoding="utf-8")
+    data = _published()
+    curve, run = data["curve"], data["run"]
+    peak = curve[0][1]
+    drawdown = 0.0
+    for row in curve:
+        peak = max(peak, row[1])
+        drawdown = min(drawdown, row[1] / peak - 1)
+    returns = [curve[-1][i] / curve[0][i] - 1 for i in (1, 2)]
+    comparison = next(line for line in readme.splitlines() if line.startswith("| 120 "))
+    assert curve[0][0] in comparison and curve[-1][0] in comparison
+    assert [v.strip() for v in comparison.split("|")[2:5]] == [
+        f"{metric:.2%}".replace("-", "−") for metric in (*returns, drawdown)
+    ]
+    average = sum(row[5] / row[1] for row in curve) / len(curve)
+    empty = sum(row[3] == 0 for row in curve)
+    assert f"{average:.2%}" in readme
+    assert (f"on {empty} closes" if lang == "en" else f"{empty} 天收盤") in readme
+    for table, key in (("decisions", "candidates"), ("exits", "exits"), ("daily", "sessions")):
+        assert any(f"[{run[key]} " in line and f"](docs/site/case-{table}.csv)" in line
+                   for line in readme.splitlines())

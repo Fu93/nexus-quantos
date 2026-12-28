@@ -18,6 +18,7 @@ COPY frontend/app/package*.json ./
 RUN npm ci --no-audit --no-fund
 
 COPY frontend/app/ ./
+COPY frontend/vendor/ibm-plex-mono-latin-*-normal.woff2 /build/vendor/
 RUN npm run build
 
 
@@ -61,7 +62,7 @@ COPY config /app/config
 COPY docker /app/docker
 COPY examples /app/examples
 COPY models /app/models
-COPY frontend/terminal.html frontend/terminal_*.js frontend/terminal_*.css frontend/index.html frontend/shared.css /app/frontend/
+COPY frontend/market.html frontend/terminal.html frontend/terminal_*.js frontend/terminal_*.css frontend/index.html frontend/shared.css /app/frontend/
 COPY frontend/vendor /app/frontend/vendor
 
 # ------------------------------------------------------------------------------

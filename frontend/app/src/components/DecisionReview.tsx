@@ -142,8 +142,10 @@ export default function DecisionReview({ review, run }: Props) {
       <DemoPath step="signals" selected={selected} />
       <header className="decision-intro">
         <h1>{t('歷史選股決策', 'Historical decisions')}</h1>
-        <p>{t(`${last.date} 有 ${last.scanned_symbols} / ${review.universe_size} 檔具備當日行情，符合條件的訊號有 ${last.candidates} 筆。下方可逐筆回看先前的選股結果。`,
-          `On ${last.date}, ${last.scanned_symbols} of ${review.universe_size} symbols had eligible bars. ${last.candidates} signals qualified. Review earlier decisions below.`)}</p>
+        <p>{t(`共 ${scans} 次掃描，依結果篩選並核對每筆交易的風控條件。`,
+          `Filter decisions across ${scans} scans and inspect the risk checks for each signal.`)}</p>
+        <p>{t(`最近掃描 ${last.date} · 行情 ${last.scanned_symbols} / ${review.universe_size} 檔 · 入選 ${last.candidates} 筆`,
+          `Latest scan ${last.date} · Prices ${last.scanned_symbols} / ${review.universe_size} · Selected ${last.candidates}`)}</p>
       </header>
       <div className="decision-groups" role="group" aria-label={t('按決策結果篩選', 'Filter by outcome')}>
         {groups.map((g, i) => <button key={i} type="button" aria-pressed={tab === i} disabled={!g.rows.length}

@@ -7,7 +7,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [
-    { name = "Hon Fu" },
+    { name = "Hao En Fu" },
 ]
 keywords = [
     "quantitative-finance",
@@ -196,6 +196,8 @@ frontend = [
     "terminal_execution.js", "terminal_fdc3.js", "terminal_locale.js",
     "terminal_receipts.js", "terminal_volume.js", "terminal_options.js", "terminal_options.css",
     "terminal_macro.js", "terminal_macro.css",
+    "terminal_desk.js", "terminal_desk.css",
+    "vendor/ibm-plex-mono-latin-*-normal.woff2", "vendor/OFL-IBM-PLEX-LICENSE.txt",
     "terminal_cb.js", "terminal_cb.css",
     "terminal_attribution.js", "terminal_attribution.css",
     "terminal_quality.js", "terminal_risk.js", "terminal_risk.css",

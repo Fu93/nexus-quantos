@@ -134,6 +134,23 @@
     rows.forEach(({button}, i) => button.setAttribute('aria-pressed', String(selected === i)));
     const b = blocks[selected], data = b[rule], host = byId('year-result');
     const [, , base] = control();
+    const revised = window.QUANTOS_SPLIT;
+    const same = revised?.protocol === 2 && revised.files?.['holdout_inputs.csv'] === report.files['holdout_inputs.csv'];
+    const adjusted = same && revised.blocks.find(item => item.year === b.year)?.[rule];
+    const box = byId('split-study');
+    box.hidden = !adjusted || !data;
+    if (!box.hidden) {
+      const avg = pct(revised.summary[rule].return_pct.mean);
+      const from = pct(data.return_pct), to = pct(adjusted.return_pct);
+      const op = adjusted.split_orders.find(order => order.stock_id === '6919');
+      const explanation = op ? t(
+        ` The 6919 split changed ATR from NT$${num(op.atr_before)} to NT$${num(op.atr_after, 3)} per share.`,
+        ` 6919 拆股後每股 ATR 從 ${num(op.atr_before)} 元換算成 ${num(op.atr_after, 3)} 元。`) : '';
+      const decision = op?.reason === 'position_cap' ? t(' The position cap blocked entry.', '重算後觸及部位上限，未進場。') : '';
+      byId('split-result').textContent = t(
+        `Adjusting five stock splits gives a mean net return of ${avg} across 11 periods. ${b.year} moved from ${from} to ${to}.`,
+        `校正五次拆股後，11 期平均淨報酬為 ${avg}。${b.year} 年原始值 ${from}，校正後 ${to}。`) + explanation + decision;
+    }
     host.replaceChildren(node('h4', `${b.start} — ${b.end}`));
     if (!data) {
       host.append(node('p', t('No scorable fit.', '無可評分的參數組合。')));
@@ -202,7 +219,7 @@
       host.replaceChildren(node('p', t(`No fit in ${missing}. Mean withheld.`, `${missing} 年無法選參，未計算平均。`)));
     } else {
       const headline = node('strong', pct(stats.return_pct.mean));
-      const caption = node('span', t('Mean net return per block','各期平均淨報酬'));
+      const caption = node('span', t('Original · mean net return per block','原始研究 · 各期平均淨報酬'));
       const sentence = t(
         `Ahead of ${label} in ${stats[wins]} of ${stats.blocks} blocks. Mean difference ${signed(mean.mean)} pp. The 95% interval spans ${signed(mean.low)} to ${signed(mean.high)} pp.`,
         `共 ${stats.blocks} 期，${stats[wins]} 期勝過${label}。平均相差 ${signed(mean.mean)} 個百分點，95% 區間為 ${signed(mean.low)} 至 ${signed(mean.high)} 個百分點。`,
@@ -231,8 +248,8 @@
     const scaled = benchmark.value === 'scaled' ? t(
       ' The scaled index uses the previous close’s equity exposure.', ' 指數依前一日收盤的股票曝險調整。') : '';
     byId('study-limit').textContent = cost[rule] + scaled + t(
-      ' Intervals resample 11 blocks. Dividends and splits are unadjusted. This retrospective test cannot establish a trading edge.',
-      ' 區間以 11 期為單位重抽樣。股價未還原股息與分割，這項歷史回測無法證實交易優勢。',
+      ' Intervals use block resampling across 11 periods. The base series excludes dividends and uses unadjusted prices. The split study adjusts five corporate actions.',
+      ' 區間以 11 期為單位重抽樣。基準版本採原始價格，未計股利。分割研究另按五次股票分割調整價量。',
     );
     detail();
   }

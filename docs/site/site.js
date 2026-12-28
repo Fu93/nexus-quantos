@@ -17,7 +17,8 @@
   const t = (en, tw) => zh ? tw : en;
   let windowSize = 120;
   let future = false;
-  let view = 'overview';
+  const terminalView = () => matchMedia('(max-width: 555px)').matches ? 'phone' : 'terminal';
+  let view = terminalView();
   let limit = paper.close;
   let lots = 1;
   let phase = 'ready';
@@ -125,6 +126,7 @@
         points:visible.map((d,i) => `${x(i)},${y(d[key])}`).join(' '),
         fill:'none',stroke:color,'stroke-width':key === 'strategy'?2.6:1.8,
         'stroke-linejoin':'round','stroke-linecap':'round',
+        'stroke-dasharray':key === 'benchmark' ? '6 4' : 'none',
       });
     }
     svgAdd(svg,'g',{id:'cursor'});
@@ -275,21 +277,42 @@
 
   function gallery() {
     const captions = {
+      terminal:t('Enter 2330 FA to see TSMC’s chart, market flows, financials and portfolio weights. Switch from Soft to Classic for the colors shown here.', '輸入 2330 FA，並排查看台積電走勢、籌碼、財報與投資組合權重。右上角切換到「經典」即可使用圖中配色。'),
+      phone:t('The mobile terminal shows TSMC’s daily candles and volume.', '手機終端顯示台積電日 K 線與成交量。'),
+      center:t('Compare strategy and TAIEX returns alongside daily invested weights, then check exposure limits and recent trades.', '控制中心按日對照策略報酬、大盤與持股比重，並列出曝險上限及近期交易。'),
       overview:t('Compare the same closing dates and export the underlying account values.', '用相同的收盤日比較績效，再匯出逐日淨值。'),
       decisions:t('Filter every candidate by its actual outcome and read the risk checks.', '依實際結果篩選每一筆候選，查看當時的風控依據。'),
       ticket:t('The local paper ticket shows fills, rejections, cash and holdings.', '本機模擬委託可查看成交、拒單、現金與持倉。'),
     };
     const localDocs = location.pathname.includes('/docs/site/') || location.pathname.startsWith('/site/');
-    const folder = localDocs ? '../assets/' : 'assets/';
-    const name = `replay_${view}_${zh?'zh':'en'}.png`;
-    const file = embedded?.[name] || (folder + name);
-    el('screen').src = file;
-    el('screen-link').href = file;
+    const lang = zh ? 'zh' : 'en';
+    const workspace = {terminal:'terminal', center:'command', phone:'phone'}[view];
+    const name = workspace ? `${workspace}-${lang}.png` : `replay_${view}_${lang}.png`;
+    const folder = workspace ? 'showcase' : 'assets';
+    const screen = el('screen');
+    screen.width = view === 'phone' ? 390 : 1440;
+    screen.height = view === 'phone' ? 844 : workspace ? 900 : 1000;
+    screen.src = embedded?.[name] || `${localDocs ? '../' : ''}${folder}/${name}`;
     el('screen').alt = captions[view];
     text('screen-text',captions[view]);
     pressed('views',view,'src');
   }
   for (const b of all('#views button')) b.onclick = () => { view=b.dataset.src; gallery(); };
+  el('terminal-link').onclick = () => { view = terminalView(); gallery(); };
+  const dialog = el('full');
+  function enlarge() {
+    const image = dialog.querySelector('img');
+    const screen = el('screen');
+    image.src = screen.src;
+    image.alt = screen.alt;
+    dialog.style.width = screen.width + 'px';
+    text('full-caption', el('views').querySelector('[aria-pressed=true]').textContent);
+    dialog.showModal();
+    dialog.querySelector('section').scrollTo(0, 0);
+  }
+  el('screen-link').onclick = el('zoom').onclick = enlarge;
+  dialog.querySelector('button').onclick = () => dialog.close();
+
   function showOmission() {
     const pick = el('omit').selectedOptions[0];
     const { fixed, net, changes, entries, added, removed } = pick.dataset;
@@ -330,6 +353,10 @@
       [t('Candidates','候選訊號'),run.candidates],[t('Entries','實際開倉'),run.entries],
       [t('Exit fills','分批平倉'),run.exits],[t('Net P&L · TWD','淨損益 · 新台幣'),signed(run.net)],
     ]);
+    const rate = num(decision.win_rate * 100, 0);
+    text('replay-lead', t(
+      `On ${decision.signal_date}, Evergreen Marine (2603) triggered a buy signal. The last ${decision.sample_size} exits had a ${rate}% win rate. See how the 35% threshold shaped the decision.`,
+      `${decision.signal_date}，長榮（2603）出現買訊。中期策略前 ${decision.sample_size} 筆平倉的勝率為 ${rate}%。回看 35% 的進場門檻如何影響決策。`));
     text('signal-text',t(
       `On ${decision.signal_date}, Evergreen (2603) closed at ${cash(decision.close)} and generated a medium-term long signal.`,
       `${decision.signal_date}，長榮（2603）收在 ${cash(decision.close)}，出現中期做多訊號。`));
@@ -340,8 +367,8 @@
       `On ${run.end}, the previous close was ${cash(paper.reference)}. Evergreen closed at ${cash(paper.close)}. The ordinary-stock price band was ${paper.low}–${paper.high}.`,
       `${run.end} 長榮收在 ${cash(paper.close)}。以前收 ${cash(paper.reference)} 計算，一般股票當日價格範圍為 ${paper.low} 至 ${paper.high} 元。`));
     text('dates-note',t(
-      `The bundle is dated ${run.as_of}. The last scan on ${run.end} found ${run.latest} signals with eligible prices for ${run.eligible} of ${run.universe} symbols. The last common TAIEX close is ${curve.at(-1)[0]}.`,
-      `資料包日期是 ${run.as_of}。最後一次掃描在 ${run.end}，共 ${run.universe} 檔，其中 ${run.eligible} 檔有當日行情，產生 ${run.latest} 筆訊號。加權指數最後一個可比較的收盤日為 ${curve.at(-1)[0]}。`));
+      `Prices cover ${run.eligible} of ${run.universe} symbols on ${run.end}. The chart compares ${curve.length} shared closes from ${curve[0][0]} to ${curve.at(-1)[0]}. Snapshot dated ${run.as_of}.`,
+      `${run.end} 收盤行情涵蓋 ${run.eligible} / ${run.universe} 檔。圖表以 ${curve[0][0]} 至 ${curve.at(-1)[0]} 共 ${curve.length} 個共同收盤日比較策略與加權指數。快照日期為 ${run.as_of}。`));
     text('run-note',t(
       `The full run started with ${cash(run.initial)}. Of ${run.candidates} candidates across ${run.scans} scans, risk checks blocked ${run.risk}, ${run.duplicates} already had positions and ${run.borrow_blocked} short signals lacked dated borrow quantities. The remaining ${run.entries} entries produced ${run.exits} exit fills because positions can close in parts.`,
       `全期本金 ${cash(run.initial)}。${run.scans} 次掃描共產生 ${run.candidates} 筆候選，其中 ${run.risk} 筆受風控限制，${run.duplicates} 筆已持有，另有 ${run.borrow_blocked} 筆缺少當日可借券股數。實際開倉 ${run.entries} 筆，因分批出場而有 ${run.exits} 筆平倉。`));
@@ -350,8 +377,8 @@
       `At fixed sizes, reference P&L was ${cash(ex.reference_gross_twd)}. Capping favorable gaps at the target reduced this by ${cash(ex.foregone_gap_twd)}. Price impact and tick rounding took ${cash(ex.entry_drag_twd + ex.exit_drag_twd)}. Charges of ${cash(run.charges)} left ${cash(run.net)}.`,
       `按原股數計算，參考損益為 ${cash(ex.reference_gross_twd)}。有利跳空只計至停利點，少了 ${cash(ex.foregone_gap_twd)}。進出場的價格衝擊與檔位取整再扣 ${cash(ex.entry_drag_twd + ex.exit_drag_twd)}，扣除費用 ${cash(run.charges)} 後剩下 ${cash(run.net)}。`));
     text('range-note',t(
-      `Modeled prices for ${ex.outside_entries} entries and ${ex.outside_exits} exits fall outside the daily range. The bar alone cannot verify execution at those prices. Match the files by stock_id and signal_date. Keep stock_id as text to retain leading zeros.`,
-      `有 ${ex.outside_entries} 筆進場、${ex.outside_exits} 筆出場的模型價格超出當日高低價。單靠日線無法確認能以該價格成交。請用 stock_id 和 signal_date 核對決策與出場，匯入時將代號設為文字以保留開頭的零。`));
+      `By cost type, the same deductions include ${cash(ex.fixed_slippage_twd)} in base slippage, ${cash(ex.impact_ticks_twd)} in impact and rounding, ${cash(ex.commission_twd)} in fees and ${cash(ex.tax_twd)} in tax. In the CSV, entry_fill and exit_fill are simulated prices within the daily range. Cost adjustments put ${ex.outside_entries} entry and ${ex.outside_exits} exit valuations outside it.`,
+      `上述扣款按類別拆分為固定滑價 ${cash(ex.fixed_slippage_twd)}、衝擊與檔位取整 ${cash(ex.impact_ticks_twd)}、手續費 ${cash(ex.commission_twd)}、交易稅 ${cash(ex.tax_twd)}。CSV 的 entry_fill 與 exit_fill 是日內區間內的模擬成交價。計入成本後，${ex.outside_entries} 筆進場、${ex.outside_exits} 筆出場的折算價超出高低價。`));
     plot(); candles(); orderPanel(); gallery();
     if (window.showResearch) window.showResearch(zh);
     else text('study-summary',t('Study unavailable. See the linked study notes.','驗證資料未載入，請參閱方法與結論。'));

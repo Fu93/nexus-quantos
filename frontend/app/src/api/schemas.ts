@@ -371,6 +371,12 @@ export const PerformanceSchema = z.object({
 
 // ── /api/execution ──
 export const ExecutionRecordSchema = z.object({
+  fixed_slippage_twd: N,
+  impact_ticks_twd: N,
+  commission_twd: N,
+  tax_twd: N,
+  gap_haircut_twd: N,
+
   signal_date: S,
   costs: N,
   quantity: N,
@@ -394,6 +400,12 @@ export const ExecutionRecordSchema = z.object({
   stock_id: val.stock_id,
   signal_date: val.signal_date,
   costs: val.costs,
+  fixed_slippage_twd: val.fixed_slippage_twd,
+  impact_ticks_twd: val.impact_ticks_twd,
+  commission_twd: val.commission_twd,
+  tax_twd: val.tax_twd,
+  gap_haircut_twd: val.gap_haircut_twd,
+
   quantity: val.quantity,
   pnl_net: val.pnl_net,
   run_id: val.run_id,
