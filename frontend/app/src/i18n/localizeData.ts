@@ -156,6 +156,10 @@ export function localizeHealthReason(reason: string | null | undefined, isEn: bo
   if (!isEn) return reason;
   let out = reason;
   const pairs: Array<[string, string]> = [
+    ['高信心命中率', 'High-confidence hit rate'],
+    ['策略嚴重退化，停止新進場', 'Critical deterioration. New entries paused'],
+    ['健康度偏低，倉位縮減至 75%', 'Weak performance. Position size reduced to 75%'],
+    ['策略績效退化，倉位縮減至 50%、信心值 -10', 'Position size reduced to 50%, confidence down 10 points'],
     ['短期勝率', 'Short Win Rate'],
     ['長期勝率', 'Long Win Rate'],
     ['盈虧比', 'Profit Factor'],

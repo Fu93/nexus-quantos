@@ -16,7 +16,7 @@
 
 ## 全台股行情
 
-2026 年 12 月 24 日收盤快照涵蓋上市、上櫃與興櫃 **2,800 檔證券**。從產業成交額排名查看個股日線、分點買賣與公司申報資料。
+2026 年 12 月 24 日收盤快照涵蓋上市、上櫃與興櫃 **2,800 檔證券**。從產業成交額排名查看個股日線、分點買賣與公司申報資料。 [250 日核對結果](docs/MARKET_WORKSPACE.zh-TW.md#2026-年-12-月-24-日全市場核對)
 
 | [全市場總覽](https://fu93.github.io/nexus-quantos/?lang=zh&view=market#surfaces) | [資料中心 · 日線與財報涵蓋率](https://fu93.github.io/nexus-quantos/?lang=zh&view=data#surfaces) |
 |---|---|
@@ -50,9 +50,9 @@
 
 | [策略健康度](https://fu93.github.io/nexus-quantos/?lang=zh&view=research#surfaces) | [長榮 · 訊號回放](https://fu93.github.io/nexus-quantos/?lang=zh#decision) |
 |---|---|
-| [![滾動勝率、交易夏普值與收盤淨值](docs/showcase/research-zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh&view=research#surfaces) | [![長榮歷史決策卡，包含當日風控依據、330 筆候選訊號與全期對帳](docs/assets/case_zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh#decision) |
+| [![滾動勝率、交易夏普值與收盤淨值](docs/showcase/research-zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh&view=research#surfaces) | [![長榮歷史決策卡，包含當日風控依據、333 筆候選訊號與全期對帳](docs/assets/case_zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh#decision) |
 
-2026 年 12 月 14 日長榮出現買訊，為何沒有進場？最近 20 筆中期出場勝率 35%，剛好達標，交易夏普值 −3.36 仍低於門檻。[回到決策當天](https://fu93.github.io/nexus-quantos/?lang=zh#decision)查看當時可用的資料。
+2026 年 12 月 14 日長榮出現買訊，為何沒有進場？最近 20 筆中期出場勝率 35%，剛好達標，交易夏普值 −3.35 仍低於門檻。[回到決策當天](https://fu93.github.io/nexus-quantos/?lang=zh#decision)查看當時可用的資料。
 
 <a name="results"></a>
 
@@ -68,15 +68,15 @@
 <details>
 <summary>回放報酬、持股曝險與 11 期驗證</summary>
 
-**12 檔回放** · 2026 年 1 月 23 日至 12 月 21 日，330 筆候選訊號中有 79 筆開倉。扣除交易費用 32,855.14 元，淨利 7,544.44 元，未計股利。
+**12 檔回放 · 證交所全日成交股數** · 2026 年 1 月 23 日至 12 月 21 日，333 筆候選訊號中有 79 筆開倉。扣除交易費用 32,866.88 元，淨利 8,346.70 元，未計股利。
 
 | 比較區間 | 策略報酬 | 加權指數報酬 | 策略最大回撤 |
 |---|---:|---:|---:|
-| 120 個共同收盤日 · 2026-06-29 至 2026-12-21 | −1.64% | −12.18% | −4.21% |
+| 120 個共同收盤日 · 2026-06-29 至 2026-12-21 | −1.63% | −12.18% | −4.20% |
 
-平均持股比重 5.30%，其中 88 天收盤時全數持有現金。策略領先大盤 10.54 個百分點，落後同曝險基準（−0.46%）1.17 個百分點。[基準算法](docs/REPLAY_CHECKS.md#繁體中文)
+平均持股比重 5.30%，其中 88 天收盤時全數持有現金。策略領先大盤 10.55 個百分點，落後同曝險基準（−0.46%）1.16 個百分點。[基準算法](docs/REPLAY_CHECKS.md#繁體中文)
 
-[330 筆決策](docs/site/case-decisions.csv) · [131 筆出場](docs/site/case-exits.csv) · [219 天帳本](docs/site/case-daily.csv) · [12 組個股排除試驗](docs/site/case-universe.csv)
+[333 筆決策](docs/site/case-decisions.csv) · [131 筆出場](docs/site/case-exits.csv) · [219 天帳本](docs/site/case-daily.csv) · [12 組個股排除試驗](docs/site/case-universe.csv)
 
 **固定均線規則** · 11 期等權平均，調整組計入五次股票分割。
 

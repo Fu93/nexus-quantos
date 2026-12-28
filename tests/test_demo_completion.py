@@ -101,3 +101,28 @@ def test_linked_filings_cannot_replace_a_private_or_original_input(tmp_path):
     with pytest.raises(ValueError, match="private demo inputs"):
         stage_filings(tmp_path)
     assert roe.read_bytes() == before and not (tmp_path / "data/quality_filings").exists()
+
+
+def test_exchange_shares_match_every_traded_bar_and_use_post_split_units():
+    from scripts.audit_demo_bars import complete_series, verify_complete
+    rows = complete_series()
+    assert sum(map(len, rows.values())) == 3055
+    by_day = {row["date"]: int(row["volume"]) for row in rows["0052"]}
+    assert by_day["2025-11-17"] == 4415657 * 7
+    assert by_day["2025-11-18"] == 12055630 * 7
+    last = rows["2330"][-1]
+    assert int(last["volume"]) == 28841692
+    with pytest.raises(ValueError, match="Exchange bar mismatch"):
+        verify_complete({"2330": [last]}, {"2330": {last["date"]: [0, 0, 0, 0, 28841691]}})
+
+
+def test_exchange_volumes_fail_closed_on_date_gaps_and_corruption(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="Missing exchange volume"):
+        frozen_prices.exchange_rows("2330", [{"date": "2026-12-20"}])
+    with pytest.raises(ValueError, match="Incomplete price calendar"):
+        frozen_prices.exchange_rows("2330", [])
+    file = tmp_path / "shares.csv"
+    file.write_bytes(frozen_prices._SHARES.read_bytes().replace(b"28841692", b"28841691"))
+    monkeypatch.setattr(frozen_prices, "_SHARES", file)
+    with pytest.raises(ValueError, match="Unverified STOCK_DAY"):
+        frozen_prices.exchange_rows("2330", [])

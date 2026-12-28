@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 
 from core.forming_bar_fix import settled_session
-from core.frozen_prices import DEMO_SPLIT, split_history
+from core.frozen_prices import DEMO_SPLIT, completed_rows
 from core.indicators import ema_series, sma_series
 from core.replay_attribution import measured_risk
 from core.tick_mesh import ceil_to_tick, floor_to_tick, get_tick_size, is_valid_tick_price, tw_tick_flags
@@ -66,9 +66,7 @@ def demo_bars(symbol):
     path = root / "price_cache" / f"{code}.csv"
     with path.open(encoding="utf-8-sig", newline="") as src:
         rows = list(csv.DictReader(src, strict=True))
-    if code == DEMO_SPLIT["symbol"]:
-        rows = split_history(path, rows)
-    rows = [row for row in rows if float(row["volume"]) != 0]
+    rows = completed_rows(path, rows)
     return ([r["date"] for r in rows], *([float(r[key]) for r in rows]
              for key in ("open", "high", "low", "close", "volume")))
 

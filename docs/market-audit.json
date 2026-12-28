@@ -1,0 +1,280 @@
+{
+  "through": "2026-12-24",
+  "start": "2025-12-12",
+  "roster": 2800,
+  "archiveRevision": "1833ecd18423f0a1c85d2485cb6fab62cbfa2fe9",
+  "filings": {
+    "files": 72,
+    "forms": 51837,
+    "rejected": 0,
+    "monthlyFiles": 4,
+    "issuers": 2367,
+    "reported": 2364,
+    "completePeriods": 17248,
+    "months": {
+      "2026-11": 2364
+    },
+    "missingMonthly": {
+      "7979": "BEFORE_LISTING",
+      "7983": "BEFORE_LISTING",
+      "7986": "BEFORE_LISTING"
+    },
+    "exceptions": {
+      "7986": "2026Q2 PROSPECTUS_DRAFT"
+    },
+    "shortNameDifferences": {
+      "3708": [
+        "\u4e0a\u7def\u63a7\u80a1",
+        "\u4e0a\u7def\u6295\u63a7"
+      ],
+      "2035": [
+        "\u5510\u69ae",
+        "\u5510\u69ae\u516c\u53f8"
+      ],
+      "2063": [
+        "\u4e16\u93a7",
+        "\u4e16\u93a7\u7cbe\u5bc6"
+      ],
+      "3441": [
+        "\u806f\u4e00\u5149",
+        "\u806f\u4e00\u5149\u96fb"
+      ],
+      "3489": [
+        "\u68ee\u5bf6",
+        "\u9577\u8000\u5730\u7522"
+      ],
+      "4527": [
+        "\u65b9\u571f\u9716",
+        "\u65b9\u65b9\u571f\u9716"
+      ],
+      "4760": [
+        "\u52e4\u51f1",
+        "\u52e4\u51f1\u79d1\u6280"
+      ],
+      "4973": [
+        "\u5ee3\u7a4e",
+        "\u5ee3\u7a4e\u96fb\u901a"
+      ],
+      "5703": [
+        "\u4e9e\u90fd",
+        "\u4e9e\u90fd\u9e97\u7dfb"
+      ],
+      "6023": [
+        "\u5143\u5927\u671f",
+        "\u5143\u5927\u671f\u8ca8"
+      ],
+      "6140": [
+        "\u8a0a\u9054",
+        "\u8a0a\u9054\u96fb\u8166"
+      ],
+      "6474": [
+        "\u83ef\u8c6b\u5be7",
+        "\u7dad\u592b\u62c9\u514b\u63a7\u80a1"
+      ],
+      "7556": [
+        "\u610f\u5fb7\u58eb",
+        "\u610f\u5fb7\u58eb\u79d1\u6280"
+      ],
+      "8349": [
+        "\u6052\u8000",
+        "\u6052\u8000\u570b\u969b"
+      ],
+      "6428": [
+        "\u6dd8\u7c73",
+        "\u53f0\u7063\u6dd8\u7c73"
+      ]
+    }
+  },
+  "daily": {
+    "sessions": 250,
+    "pricedRows": 670615
+  },
+  "archive": {
+    "source": 488474,
+    "saved": 485425,
+    "noPrice": 3045,
+    "rejected": 4
+  },
+  "coverage": {
+    "all": {
+      "symbols": 2800,
+      "priced": 664759,
+      "rankings": 8008,
+      "named": 478567,
+      "shares": 84313,
+      "missing": 93871,
+      "complete": 2394
+    },
+    "ETF": {
+      "symbols": 370,
+      "priced": 83243,
+      "rankings": 2058,
+      "named": 0,
+      "shares": 0,
+      "missing": 81185,
+      "complete": 21
+    },
+    "TSE-ETF": {
+      "symbols": 253,
+      "priced": 55840,
+      "rankings": 1818,
+      "named": 0,
+      "shares": 0,
+      "missing": 54022,
+      "complete": 20
+    },
+    "OTC-ETF": {
+      "symbols": 117,
+      "priced": 27403,
+      "rankings": 240,
+      "named": 0,
+      "shares": 0,
+      "missing": 27163,
+      "complete": 1
+    },
+    "REIT": {
+      "symbols": 6,
+      "priced": 1462,
+      "rankings": 12,
+      "named": 0,
+      "shares": 0,
+      "missing": 1450,
+      "complete": 0
+    },
+    "TSE-REIT": {
+      "symbols": 6,
+      "priced": 1462,
+      "rankings": 12,
+      "named": 0,
+      "shares": 0,
+      "missing": 1450,
+      "complete": 0
+    },
+    "ETN": {
+      "symbols": 19,
+      "priced": 3338,
+      "rankings": 87,
+      "named": 0,
+      "shares": 0,
+      "missing": 3251,
+      "complete": 2
+    },
+    "TSE-ETN": {
+      "symbols": 14,
+      "priced": 2482,
+      "rankings": 38,
+      "named": 0,
+      "shares": 0,
+      "missing": 2444,
+      "complete": 1
+    },
+    "OTC-ETN": {
+      "symbols": 5,
+      "priced": 856,
+      "rankings": 49,
+      "named": 0,
+      "shares": 0,
+      "missing": 807,
+      "complete": 1
+    },
+    "STOCK": {
+      "symbols": 2367,
+      "priced": 567702,
+      "rankings": 5775,
+      "named": 477614,
+      "shares": 84313,
+      "missing": 0,
+      "complete": 2367
+    },
+    "TSE-STOCK": {
+      "symbols": 1091,
+      "priced": 271520,
+      "rankings": 3098,
+      "named": 264832,
+      "shares": 3590,
+      "missing": 0,
+      "complete": 1091
+    },
+    "PREFERRED": {
+      "symbols": 27,
+      "priced": 6339,
+      "rankings": 54,
+      "named": 0,
+      "shares": 0,
+      "missing": 6285,
+      "complete": 0
+    },
+    "TSE-PREFERRED": {
+      "symbols": 26,
+      "priced": 6142,
+      "rankings": 52,
+      "named": 0,
+      "shares": 0,
+      "missing": 6090,
+      "complete": 0
+    },
+    "OTC-STOCK": {
+      "symbols": 900,
+      "priced": 220161,
+      "rankings": 2677,
+      "named": 212782,
+      "shares": 4702,
+      "missing": 0,
+      "complete": 900
+    },
+    "ESB-STOCK": {
+      "symbols": 376,
+      "priced": 76021,
+      "rankings": 0,
+      "named": 0,
+      "shares": 76021,
+      "missing": 0,
+      "complete": 376
+    },
+    "OTHER": {
+      "symbols": 1,
+      "priced": 247,
+      "rankings": 2,
+      "named": 0,
+      "shares": 0,
+      "missing": 245,
+      "complete": 0
+    },
+    "TSE-OTHER": {
+      "symbols": 1,
+      "priced": 247,
+      "rankings": 2,
+      "named": 0,
+      "shares": 0,
+      "missing": 245,
+      "complete": 0
+    },
+    "OTC-PREFERRED": {
+      "symbols": 1,
+      "priced": 197,
+      "rankings": 2,
+      "named": 0,
+      "shares": 0,
+      "missing": 195,
+      "complete": 0
+    },
+    "TDR": {
+      "symbols": 10,
+      "priced": 2428,
+      "rankings": 20,
+      "named": 953,
+      "shares": 0,
+      "missing": 1455,
+      "complete": 4
+    },
+    "TSE-TDR": {
+      "symbols": 10,
+      "priced": 2428,
+      "rankings": 20,
+      "named": 953,
+      "shares": 0,
+      "missing": 1455,
+      "complete": 4
+    }
+  }
+}

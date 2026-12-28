@@ -111,6 +111,9 @@ class TradeJournal:
         self.events = {}
         self.cursor = 0
         self.last = {}
+        self.first_unobserved = {}
+        self.gap_volume = {}
+        self.received_volume = {}
         self.gaps = 0
         self.rejected = 0
         self.reconnects = 0
@@ -125,7 +128,10 @@ class TradeJournal:
                 return
             code = trade["symbol"]
             prev = self.last.get(code)
-            if prev:
+            if not prev:
+                # The first cumulative counter can include trades before subscription.
+                self.first_unobserved[code] = trade["volume"] - trade["size"]
+            else:
                 if (
                     trade["serial"] <= prev["serial"]
                     or trade["time"] < prev["time"]
@@ -136,7 +142,9 @@ class TradeJournal:
                 missed = trade["volume"] - prev["volume"] - trade["size"]
                 if missed:
                     self.gaps += 1
+                    self.gap_volume[code] = self.gap_volume.get(code, 0) + missed
                     trade["missingVolume"] = missed
+            self.received_volume[code] = self.received_volume.get(code, 0) + trade["size"]
             self.cursor += 1
             trade["cursor"] = self.cursor
             self.events[self.cursor] = self.last[code] = trade
@@ -152,11 +160,26 @@ class TradeJournal:
             items = [x for x in items if x["symbol"] == selected]
         return {"cursor": end, "lost": max(0, floor - after), "trades": items}
 
-    def status(self):
+    def status(self, focus=None):
+        """Report accepted trades, separately from connections and quote observations."""
         with self.lock:
+            audit = None
+            if focus in self.last:
+                audit = {
+                    "symbol": focus,
+                    "preceding": self.first_unobserved[focus],
+                    "received": self.received_volume[focus],
+                    "missing": self.gap_volume.get(focus, 0),
+                    "cumulative": self.last[focus]["volume"],
+                    "asOf": self.last[focus]["time"],
+                }
             return {
                 "subscribed": sum(self.ack.values()),
                 "symbolsWithTrades": len(self.last),
+                "symbolsWithoutTrades": len(self.venues) - len(self.last),
+                "symbolsWithPriorVolume": sum(v > 0 for v in self.first_unobserved.values()),
+                "symbolsWithGaps": len(self.gap_volume),
+                "volumeAudit": audit,
                 "events": self.cursor,
                 "gaps": self.gaps,
                 "rejected": self.rejected,
@@ -305,12 +328,12 @@ class TradeFeed:
             with self.journal.lock:
                 self.journal.reconnects += 1
 
-    def status(self):
+    def status(self, focus=None):
         return {
             "requested": sum(map(len, self.groups)),
             "universe": len(self.journal.venues),
             "connections": len(self.groups),
-            **self.journal.status(),
+            **self.journal.status(focus),
         }
 
 
@@ -390,7 +413,7 @@ async def events(request, items, priority, revision, tape, focus=None):
                 }
                 expired = sorted(previous.keys() - now_by_symbol.keys())
                 if first or changes or expired or time.monotonic() >= next_status:
-                    status = feed.status()
+                    status = feed.status(focus)
                     status.update(freshNow=len(fresh), freshSinceConnect=len(fresh_seen))
                     data.update(changes=changes, expired=expired, stream=status)
                     yield packet("baseline" if first else "quotes", data)

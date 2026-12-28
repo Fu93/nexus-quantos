@@ -30,8 +30,8 @@ HALF_CENT = Decimal(".005")
 EXPECTED = {
     "archive": (324, 75, 125, 31751.81, 7152.54),
     "split_only": (329, 79, 131, 32856.3, 8100.08),
-    "published": (330, 79, 131, 32855.14, 7544.44),
-    "opening": (330, 79, 131, 33161.0, 20746.53),
+    "published": (333, 79, 131, 32866.88, 8346.70),
+    "opening": (333, 79, 131, 33179.21, 21837.76),
     "exchange": (332, 79, 131, 32867.01, 8909.42),
     "restart": (326, 76, 127, 32495.71, 15910.09),
 }
@@ -187,6 +187,32 @@ def replay(name, series, market):
         return tuple(json.loads((root / "summary.json").read_bytes()))
 
 
+def complete_series():
+    from core.frozen_prices import completed_rows
+
+    result = {}
+    for path in sorted((demo.SRC_SNAP_DIR / "price_cache").glob("[0-9]*.csv")):
+        with path.open(encoding="utf-8-sig", newline="") as source:
+            result[path.stem] = completed_rows(path, list(csv.DictReader(source)))
+    return result
+
+
+def verify_complete(series, market):
+    """Check every OHLC and exchange share count including the extended sessions."""
+    count = 0
+    for code, rows in series.items():
+        for row in rows:
+            day = row["date"]
+            factor = 7 if code == "0052" and day <= "2025-11-18" else 1
+            raw = market[code].get(day)
+            if (not raw or int(row["volume"]) != raw[-1] * factor
+                    or any(abs(Decimal(row[field]) - price / factor) > HALF_CENT
+                           for field, price in zip(KEYS, raw[:4], strict=True))):
+                raise ValueError(f"Exchange bar mismatch {code} {day}")
+            count += 1
+    return count
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, help="Directory of private STOCK_DAY responses")
@@ -200,8 +226,10 @@ def main():
     series = archive()
     market = {}
     if args.cache:
-        market = reports(args.cache, series, args.fetch)
+        completed = complete_series()
+        market = reports(args.cache, completed, args.fetch)
         stats = compare(series, market)
+        stats["verified_replay_rows"] = verify_complete(completed, market)
         print(json.dumps(stats, indent=2))
         if stats["input_sha256"] != FINGERPRINT:
             raise ValueError("Exchange observations changed. Review the new vintage separately.")

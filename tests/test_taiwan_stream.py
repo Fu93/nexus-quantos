@@ -337,3 +337,24 @@ def test_real_loopback_websocket_auth_to_cursor(monkeypatch):
             release.set()
             server.shutdown()
             runner.join(3)
+
+
+def test_subscription_and_receipt_are_distinct_and_volume_survives_eviction():
+    journal = stream.TradeJournal({"2330": "TSE", "6488": "OTC"}, capacity=1)
+    journal.ack[0] = 2
+    empty = journal.status("2330")
+    assert empty["subscribed"] == 2 and empty["symbolsWithTrades"] == 0
+    assert empty["volumeAudit"] is None and empty["symbolsWithoutTrades"] == 2
+    journal.append(tick(), NOW)
+    journal.append(tick(serial=101, volume=109, size=3), NOW)
+    journal.append(tick(serial=101, volume=109, size=3), NOW)
+    journal.append(tick(serial=102, volume=111), NOW)
+    status = journal.status("2330")
+    assert status["symbolsWithPriorVolume"] == status["symbolsWithGaps"] == 1
+    assert status["symbolsWithTrades"] == status["symbolsWithoutTrades"] == 1
+    assert status["rejected"] == 1
+    assert status["volumeAudit"] == {
+        "symbol": "2330", "preceding": 98, "received": 7,
+        "missing": 6, "cumulative": 111, "asOf": tick()["time"],
+    }
+    assert journal.status("6488")["volumeAudit"] is None

@@ -1025,6 +1025,7 @@
         </div>
         <details id="prints" hidden>
           <summary id="printTitle"></summary>
+          <small id="printAudit"></small>
           <small data-en="Time · price × size, latest 20 prints">時間 · 成交價 × 單量，最近 20 筆</small>
           <div id="printRows"></div>
         </details>
@@ -2439,6 +2440,7 @@
                 " · " +
                 (boardName[monthlyBoard] || t("公開發行", "Public issuer")) +
                 t("申報", " filing") +
+                (monthly.name && monthly.name !== r.name ? " · " + esc(monthly.name) : "") +
                 "</small>"
               : (trackFrom
                    ? "<small>" + esc(lastMonthChecked) + t(" 早於興櫃登錄月。從 ", " predates the listing. Track monthly sales from ") +
@@ -2695,10 +2697,13 @@
           const label = t("報價串流", "Quote stream");
           $("streamState").textContent = info?.requested
             ? label + t(" · 逐筆已訂閱 ", " · Trade subscriptions ") + info.subscribed + "/" +
-              info.universe + t(" · 已收成交 ", " · Prints ") + fmt(info.events,0) +
+              info.universe + t(" · 實收成交檔數 ", " · Symbols with prints ") +
+              fmt(info.symbolsWithTrades,0) + "/" + fmt(info.universe,0) +
+              t(" · 成交筆數 ", " · Prints ") + fmt(info.events,0) +
+              t(" · 拒收 ", " · Rejected ") + fmt(info.rejected,0) +
               t(" · 量差 ", " · Volume gaps ") + info.gaps + t(" · 重連 ", " · Reconnects ") + info.reconnects +
               (info.errors.length ? t(" · 逐筆連線待恢復", " · Trade feed interrupted") : "")
-            : label + t(" · 公開快照", " · Public snapshots");
+            : label + t(" · 公開快照 · 逐筆未訂閱", " · Public snapshots · No trade subscriptions");
           if (Number.isInteger(info?.freshNow)) {
             $("streamState").textContent += t(" · 近 30 秒 ", " · Last 30s ") +
               fmt(info.freshNow,0) + "/" + fmt(info.universe,0) +
@@ -2710,6 +2715,15 @@
         if (!visible) return;
         $("printTitle").textContent = selected + t(" 逐筆成交 · Fugle", " trades · Fugle") +
           (streamLost ? t(" · 串流跳過 ", " · Skipped ") + streamLost : "");
+        const audit = info.volumeAudit;
+        const latest = prints[0];
+        $("printAudit").textContent = audit?.symbol === selected && audit.asOf === latest.time &&
+          audit.cumulative === latest.volume && audit.preceding + audit.received + audit.missing === audit.cumulative
+          ? t("來源累計量 ", "Feed volume ") + fmt(audit.cumulative,0) +
+            t(" · 首筆前 ", " · Before first print ") + fmt(audit.preceding,0) +
+            t(" · 實收 ", " · Received ") + fmt(audit.received,0) +
+            t(" · 期間量差 ", " · Unobserved since first ") + fmt(audit.missing,0)
+          : t("等待同筆累計量核對", "Awaiting matching volume counter");
         $("printRows").innerHTML = prints.map(row => {
           const stamp = new Date(row.time / 1000 + 28800000).toISOString().slice(11,23);
           return '<div class="metricRow"><span>' + stamp + '</span><b>' +

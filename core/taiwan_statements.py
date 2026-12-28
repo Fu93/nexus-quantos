@@ -240,12 +240,12 @@ def prospectus(code, name, periods_allowed):
         return None
 
 
-def issuer(code, venue, name=None):
+def issuer(code, venue, name=None, *, as_of=None):
     """Never mix periods or attach another venue's financials after a board transfer."""
     history = []
     if frozen():
         raise ValueError("FROZEN")
-    today = market_now().date()
+    today = as_of or market_now().date()
     for period in periods(today):
         forms = {}
         for form in FORMS:

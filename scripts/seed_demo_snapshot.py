@@ -31,13 +31,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from core.frozen_prices import DEMO_SPLIT as _SPLIT, split_history
+from core.frozen_prices import DEMO_FORMAT_VERSION, DEMO_SPLIT as _SPLIT, split_history
 
 SRC_SNAP_DIR = REPO_ROOT / "examples" / "demo_snapshot"
 DEMO_ROOT = REPO_ROOT / "data" / "quantos-demo"
 MARKER = "data/DEMO_SNAPSHOT.json"
 MODE = "FROZEN_HISTORICAL_DEMO_SNAPSHOT"
-FORMAT_VERSION = 6
+FORMAT_VERSION = DEMO_FORMAT_VERSION
 SUPPLEMENTS = {
     "institutional_demo.db": "institutional.db",
     "market_data_demo.db": "market_data.db",
@@ -184,7 +184,7 @@ def stage_inputs(root: Path, *, bars_only: bool, complete: bool = False) -> list
                 values[key].append(value)
         if not retained:
             raise DemoError(f"No traded sessions for {symbol}")
-        if split or len(rows) != len(retained) or original_end != retained[-1]["date"]:
+        if complete or split or len(rows) != len(retained) or original_end != retained[-1]["date"]:
             with file.open("w", encoding="utf-8", newline="") as stream:
                 writer = csv.DictWriter(stream, fieldnames=retained[0], lineterminator="\n")
                 writer.writeheader()
@@ -192,9 +192,8 @@ def stage_inputs(root: Path, *, bars_only: bool, complete: bool = False) -> list
         cache = json.loads(source.read_text(encoding="utf-8"))
         cache.update(values)
         cache["volume_basis"] = "archived_provider"
-        if complete and original_end < retained[-1]["date"]:
-            cache.update(volume_basis="mixed", archive_through=original_end,
-                         extension_source="TWSE STOCK_DAY", volume_unit="shares")
+        if complete:
+            cache.update(volume_basis="exchange", volume_source="TWSE STOCK_DAY", volume_unit="shares")
         if split:
             cache["price_basis"] = "post_split_units"
             cache["split"] = _SPLIT
@@ -234,7 +233,7 @@ def _verified_snapshot() -> dict:
     if not marker.is_file() or marker.is_symlink() or marker.parent.is_symlink():
         raise DemoError("Missing managed demo marker. Existing files were left untouched.")
     meta = json.loads(marker.read_text(encoding="utf-8"))
-    if not isinstance(meta, dict) or meta.get("mode") != MODE or meta.get("format") not in (3, 4, 5, FORMAT_VERSION):
+    if not isinstance(meta, dict) or meta.get("mode") != MODE or meta.get("format") not in (3, 4, 5, 6, FORMAT_VERSION):
         raise DemoError("Unrecognized demo format. No changes made.")
     manifest = meta.get("manifest")
     if (not isinstance(manifest, dict) or not manifest or manifest != _manifest(DEMO_ROOT)
@@ -754,7 +753,7 @@ def _prepare(root: Path, bars_only: bool) -> dict:
         "source": "examples/demo_snapshot/",
         "price_basis": "observed_traded_bars_0052_post_split_no_dividends",
         "split": _SPLIT,
-        "bar_volume_basis": "archived_provider_plus_twse_tail",
+        "bar_volume_basis": "TWSE_STOCK_DAY",
         "daily_quote_volume_unit": None if bars_only else "shares",
         "files": list(plan),
         "computed_backtest_signals": computed["signals"],

@@ -59,3 +59,32 @@ For a closer look, run `quantos sync --type quality --codes 2317` and `quantos s
 ## More terminal examples
 
 In the terminal, enter [`2603 CB`](OPERATIONS.md#compare-convertible-exposures) and choose **Try at par · 365d**. Change the holding from ten bonds to one to see how board lots affect residual exposure. The example uses a dated stock close and hypothetical bond terms.
+
+## Market reconciliation on December 24, 2026
+
+[Audit totals by venue and instrument](market-audit.json) · [Offline verifier](../scripts/audit_market_evidence.py)
+
+Across 250 sessions, 670,615 priced observations matched the TWSE and TPEx daily reports, including emerging stocks. Matching historical issuer and venue to the closing roster leaves 664,759 priced security-days for 2,800 securities.
+
+| Closing roster | Priced days | Direct rankings | Named lots | Balanced ESB shares | Missing |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TWSE and TPEx ordinary stocks | 491,681 | 5,775 | 477,614 | 8,292 | 0 |
+| Emerging stocks | 76,021 | 0 | 0 | 76,021 | 0 |
+| Other instruments | 97,057 | 2,233 | 953 | 0 | 93,871 |
+
+Each priced day counts once. Board transfers can contribute ESB days to a currently listed stock. Named lots pass date, venue and minimum volume checks. Rounding limits how closely those rows can be reconciled. The verifier checks both sides of share-level reports against the daily share count. The largest gap is ETFs at 81,185 days.
+
+Reparsing 72 MOPS tables produced 51,837 company rows matching the cache. The eight-quarter window contains 17,248 issuer-periods with three forms, including the separately identified draft prospectus for 7986. November sales matched for 2,364 of 2,367 issuers. The other three registered in December. The report preserves both short names for 15 same-code, same-market differences.
+
+For trade streams, read the subscription count alongside **Symbols with prints**. For a selected symbol, the first unobserved volume plus accepted sizes and subsequent gaps must equal the latest trade counter in feed units. A quote update carries no trade evidence.
+
+### Repeat with retained source reports
+
+Use the matching local cache, rankings database, pinned ZIP, MOPS source HTML (for example `115-3-sii-04.html`), raw monthly JSON files (`TSE`, `OTC`, `ESB`, `PUB` and `reg`) and the prospectus PDF. The verifier writes a new directory containing `audit.json` and a per-symbol `branches.csv` with missing dates.
+
+```sh
+python -m scripts.audit_market_evidence --through 2026-12-24 \
+  --market "$MARKET_DIR" --rankings "$RANKINGS_DB" --archive "$BRANCH_ZIP" \
+  --mops "$MOPS_HTML" --monthly "$MONTHLY_JSON" --prospectus "$PROSPECTUS_PDF" \
+  --output ./market-review
+```

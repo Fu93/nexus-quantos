@@ -16,7 +16,7 @@ Enter `2330 FA` to compare TSMC’s price chart, trading flows, financials and p
 
 ## Taiwan market
 
-The December 24, 2026 snapshot covers **2,800 securities** across TWSE, TPEx and the emerging market. Follow sector turnover to individual stocks, broker branches and issuer filings.
+The December 24, 2026 snapshot covers **2,800 securities** across TWSE, TPEx and the emerging market. Follow sector turnover to individual stocks, broker branches and issuer filings. [250-session reconciliation](docs/MARKET_WORKSPACE.md#market-reconciliation-on-december-24-2026)
 
 | [Market overview](https://fu93.github.io/nexus-quantos/?lang=en&view=market#surfaces) | [Data Center · sessions and filings](https://fu93.github.io/nexus-quantos/?lang=en&view=data#surfaces) |
 |---|---|
@@ -50,9 +50,9 @@ The [Evergreen chart](https://fu93.github.io/nexus-quantos/?lang=en&symbol=2603#
 
 | [Strategy health](https://fu93.github.io/nexus-quantos/?lang=en&view=research#surfaces) | [Evergreen · signal review](https://fu93.github.io/nexus-quantos/?lang=en#decision) |
 |---|---|
-| [![Rolling win rate, trade Sharpe and closing equity](docs/showcase/research-en.png)](https://fu93.github.io/nexus-quantos/?lang=en&view=research#surfaces) | [![QuantOS decision for Evergreen showing the risk check, 330 candidates and the full ledger](docs/assets/case_en.png)](https://fu93.github.io/nexus-quantos/?lang=en#decision) |
+| [![Rolling win rate, trade Sharpe and closing equity](docs/showcase/research-en.png)](https://fu93.github.io/nexus-quantos/?lang=en&view=research#surfaces) | [![QuantOS decision for Evergreen showing the risk check, 333 candidates and the full ledger](docs/assets/case_en.png)](https://fu93.github.io/nexus-quantos/?lang=en#decision) |
 
-Why did the strategy skip Evergreen on December 14, 2026? Seven of the last 20 exits were profitable, meeting the 35% threshold. Trade Sharpe was −3.36. [Replay the decision](https://fu93.github.io/nexus-quantos/?lang=en#decision) using the information available that day.
+Why did the strategy skip Evergreen on December 14, 2026? Seven of the last 20 exits were profitable, meeting the 35% threshold. Trade Sharpe was −3.35. [Replay the decision](https://fu93.github.io/nexus-quantos/?lang=en#decision) using the information available that day.
 
 <a name="results"></a>
 
@@ -68,15 +68,15 @@ Why did the strategy skip Evergreen on December 14, 2026? Seven of the last 20 e
 <details>
 <summary>Replay returns, exposure and 11-period validation</summary>
 
-**12-symbol replay** · January 23–December 21, 2026. The scanner produced 330 candidates and opened 79 positions. Net P&L was NT$7,544.44 after NT$32,855.14 in charges, excluding dividends.
+**12-symbol replay · TWSE full-day share counts** · January 23–December 21, 2026. The scanner produced 333 candidates and opened 79 positions. Net P&L was NT$8,346.70 after NT$32,866.88 in charges, excluding dividends.
 
 | Period | Strategy | TAIEX | Maximum strategy drawdown |
 |---|---:|---:|---:|
-| 120 shared closes · 2026-06-29 to 2026-12-21 | −1.64% | −12.18% | −4.21% |
+| 120 shared closes · 2026-06-29 to 2026-12-21 | −1.63% | −12.18% | −4.20% |
 
-Stock exposure averaged 5.30%, with the portfolio fully in cash on 88 closes. The strategy led TAIEX by 10.54 pp and trailed the exposure-matched index (−0.46%) by 1.17 pp. [Benchmark calculation](docs/REPLAY_CHECKS.md#how-much-of-the-comparison-depends-on-exposure)
+Stock exposure averaged 5.30%, with the portfolio fully in cash on 88 closes. The strategy led TAIEX by 10.55 pp and trailed the exposure-matched index (−0.46%) by 1.16 pp. [Benchmark calculation](docs/REPLAY_CHECKS.md#how-much-of-the-comparison-depends-on-exposure)
 
-[330 decisions](docs/site/case-decisions.csv) · [131 exits](docs/site/case-exits.csv) · [219 daily balances](docs/site/case-daily.csv) · [12 stock exclusions](docs/site/case-universe.csv)
+[333 decisions](docs/site/case-decisions.csv) · [131 exits](docs/site/case-exits.csv) · [219 daily balances](docs/site/case-daily.csv) · [12 stock exclusions](docs/site/case-universe.csv)
 
 **Fixed EMA rule** · Equal-weighted mean across 11 test periods. The adjusted series accounts for five splits.
 

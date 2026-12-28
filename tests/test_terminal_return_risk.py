@@ -79,8 +79,8 @@ def test_dual_models_and_daily_exports_reconcile(desk, tmp_path, width, language
     expect(board.locator(".rk-output :is(table,button,svg)")).to_have_count(0)
     assert CHECK not in requests
     board.locator(".rk-nav button").last.click()
-    expect(board).to_contain_text("220.00")
-    expect(board).to_contain_text("38.85")
+    expect(board).to_contain_text("223.56")
+    expect(board).to_contain_text("39.44")
     assert requests.count(CHECK) == 1
     assert board.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
     if language == "en":
@@ -166,4 +166,4 @@ def test_absent_module_is_explained_without_submitting_a_request(desk):
     assert REPORT not in seen and CHECK not in seen
     field.fill("ATTR")
     field.press("Enter")
-    expect(desk.locator("#attrBoard")).to_contain_text("+7,544.44", timeout=15000)
+    expect(desk.locator("#attrBoard")).to_contain_text("+8,346.70", timeout=15000)

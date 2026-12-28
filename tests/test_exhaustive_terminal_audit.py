@@ -334,14 +334,14 @@ def test_price_distribution_windows_are_independent_and_dated(desk, lang, width)
         desk.locator('.desk-nav [data-tile="tile2"]').click()
     activate(desk, "Cost")
     for period, portion, average in [
-        ("120", "23.8%", "2,313.77"), ("20", "71.0%", "2,151.54"),
-        ("60", "41.4%", "2,255.96"), ("120", "23.8%", "2,313.77"),
+        ("120", "23.3%", "2,315.26"), ("20", "71.3%", "2,150.93"),
+        ("60", "40.9%", "2,257.58"), ("120", "23.3%", "2,315.26"),
     ]:
         if desk.locator("#costWindow").input_value() != period:
             desk.locator("#costWindow").select_option(period)
         expect(desk.locator("#costWinnerRatioTxt")).to_have_text(portion)
         expect(desk.locator("#costAvgHolderCost")).to_have_text(average)
-        expect(desk.locator("#costDecayedVwap")).to_have_text("2,161.17")
+        expect(desk.locator("#costDecayedVwap")).to_have_text("2,168.12")
         expect(desk.locator("#costTdccBase")).to_contain_text("25,932,364")
         expect(desk.locator("#costTdccBase")).to_contain_text("2026-12-18")
         expect(desk.locator("#costMatchedReports")).to_contain_text("2026-12-18 → 2026-12-21")
@@ -365,12 +365,12 @@ def test_disposal_terms_volume_and_list_provenance(desk, lang, width):
     expect(panel.locator("th").nth(1)).to_have_text("Market" if lang == "en" else "市場")
     expect(desk.locator("#dispPriceDate")).to_contain_text("2026-12-21")
     expect(desk.locator(".disp-notice")).to_have_count(4)
-    expect(desk.locator("#dispShare")).to_contain_text("0.029%")
+    expect(desk.locator("#dispShare")).to_contain_text("0.026%")
     for raw in ("", "0", "2.5", "-42"):
         desk.locator("#dispLots").fill(raw)
         expect(desk.locator("#dispShare")).to_contain_text("whole number" if lang == "en" else "正整數")
     desk.locator("#dispLots").fill("100")
-    expect(desk.locator("#dispShare")).to_contain_text("0.291%")
+    expect(desk.locator("#dispShare")).to_contain_text("0.258%")
     toggle = desk.locator(".disp-notice").first
     toggle.press("Enter")
     expect(toggle).to_have_attribute("aria-expanded", "true")
@@ -380,7 +380,7 @@ def test_disposal_terms_volume_and_list_provenance(desk, lang, width):
     desk.locator("#cmdInput").press("Enter")
     expect(desk.locator("#dispTitle")).to_have_text("2454 · 2026-12-22")
     expect(desk.locator(".disp-source:visible")).to_have_count(0)
-    expect(desk.locator("#dispShare")).to_contain_text("1.016%")
+    expect(desk.locator("#dispShare")).to_contain_text("0.928%")
 
 
 @pytest.mark.parametrize("lang,width", [("zh-TW", 1440), ("en", 320)])
@@ -521,6 +521,12 @@ def test_volume_inspector_keyboard_download_and_failed_refresh(desk, tmp_path, l
 
     with (SRC_SNAP_DIR / "price_cache" / "2330.csv").open(encoding="utf-8-sig") as f:
         source = {r["date"]: r for r in csv.DictReader(f) if float(r["volume"]) > 0}
+
+    with (SRC_SNAP_DIR.parent / "demo_twse_shares.csv").open(encoding="utf-8-sig") as f:
+        shares = {r["date"]: r["shares"] for r in csv.DictReader(f) if r["symbol"] == "2330"}
+    assert shares.keys() == source.keys()
+    for day, row in source.items():
+        row["volume"] = shares[day]
 
     desk.set_viewport_size({"width": width, "height": 860})
     open_desk(desk, lang)
@@ -691,8 +697,8 @@ def test_volatility_panel_is_dated_reproducible_and_clears_on_symbol_change(desk
     activate(desk, "Vpin")
     root = desk.locator("#activityPanel")
     expect(root).to_have_attribute("data-symbol", "2330")
-    expect(root.locator(".hv-figures strong")).to_have_text(["53.87%", "42.13%", "0.55×"])
-    expect(root.locator(".vp-readout")).to_contain_text("17,854,161")
+    expect(root.locator(".hv-figures strong")).to_have_text(["53.87%", "42.13%", "0.77×"])
+    expect(root.locator(".vp-readout")).to_contain_text("28,841,692")
     expect(root.locator(".hv-flow")).to_contain_text("consecutive" if lang == "en" else "連續")
     expect(root).not_to_contain_text("HIGH_TOXICITY")
     expect(root.locator(".hv-volume i")).to_have_count(21)
@@ -720,7 +726,7 @@ def test_volatility_panel_is_dated_reproducible_and_clears_on_symbol_change(desk
     cmd.press("Enter")
     expect(root).to_have_attribute("data-symbol", "0050")
     expect(root.locator(".vp-readout")).to_have_attribute("data-date", "2026-12-21")
-    expect(root).not_to_contain_text("17,854,161")
+    expect(root).not_to_contain_text("28,841,692")
     desk.route("**/api/terminal/factors/microstructure/2454*", lambda route: route.fulfill(
         json={"status": "DATA_UNAVAILABLE", "reason": "NO_DAILY_OR_BOOK"}))
     cmd.fill("2454 OFI")
