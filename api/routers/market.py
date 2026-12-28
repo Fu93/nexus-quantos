@@ -144,6 +144,8 @@ def _compute_overview():
     is_index = info.get("source_symbol") == "TAIEX"
     price = _number(live_data.get("price"))
     observed = price is not None and price > 0
+    if observed and not is_demo and is_index and info.get("source_date"):
+        observed = str(live_data.get("date") or "") >= str(info["source_date"])[:10]
     if observed:
         source = "FROZEN_SNAPSHOT" if is_demo else "TWSE_MIS"
         quote_date = live_data.get("date")

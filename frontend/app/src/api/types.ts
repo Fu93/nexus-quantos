@@ -258,8 +258,8 @@ export interface HealthData {
   pipeline_last_run: string;
   pipeline_status: string;
   pipeline_regime: string;
-  pipeline_universe_size: number;
-  pipeline_signal_count: number;
+  pipeline_universe_size: number | null;
+  pipeline_signal_count: number | null;
   finmind_status?: string | null;
   pytest: PytestInfo;
 }
@@ -311,6 +311,11 @@ export interface ExecutionRecord {
   period?: string; // long | mid | short
   price: number | null;
   exec_price: number | null;
+  status?: string | null;
+  pnl_status?: string | null;
+  pnl_reason?: string | null;
+  mark_date?: string | null;
+  pnl_pct?: number | null;
   slip_pct: string;
   slip_type: string;
   reason: string;
@@ -320,7 +325,8 @@ export interface ExecutionRecord {
 export interface ExecStatsData {
   sys_slippage_pct: number | null;
   round_trip_cost_pct: number | null;
-  avg_slip: string;
+  avg_slip: string | null;
+  avg_gross_return_pct?: number | null;
   trade_count: number;
   completed_trade_count: number;
 }
@@ -376,7 +382,7 @@ export interface FactorsData {
 export interface RollingPoint {
   date: string;
   win_rate_20t: number;
-  sharpe_20t: number;
+  sharpe_20t: number | null;
   equity: number | null;
 }
 

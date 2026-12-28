@@ -132,6 +132,8 @@ export function localizeDecayReason(reason: string | null | undefined, isEn: boo
   if (!isEn) return reason;
   let out = reason;
   const pairs: Array<[string, string]> = [
+    ['損益無波動，無法計算 Sharpe', 'Sharpe is undefined for constant returns'],
+    ['無完整損益資料', 'No valid returns'],
     ['無交易紀錄，尚未可評估', 'No trades to evaluate yet'],
     ['滾動 Sharpe ', 'Rolling Sharpe '],
     ['滾動Sharpe ', 'Rolling Sharpe '],

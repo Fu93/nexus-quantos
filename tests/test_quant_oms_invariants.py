@@ -159,7 +159,7 @@ def test_defense_listener_short_stop_loss_uses_buy_to_cover():
         shares=1000,
         entry_price=500.0,
         initial_stop=515.0,
-        tp1_price=480.0
+        tp1_price=480.0, atr_14=10.0,
     )
     event = listener.process_tick({"symbol": "2330", "price": 516.0})
     assert event is not None
@@ -382,7 +382,7 @@ def test_missing_trade_cache_resolves_via_datarouter(monkeypatch, tmp_path):
     import api.routers.signals as sig_mod
 
     # Mock db_query returning one open trade
-    monkeypatch.setattr(sig_mod, "db_query", lambda sql, params=(): [{
+    monkeypatch.setattr(sig_mod, "db_query", lambda sql, params=(), **kwargs: [{
         "stock_id": "2330",
         "date": "2026-10-15",
         "entry_price": 1000.0,

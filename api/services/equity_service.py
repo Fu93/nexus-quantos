@@ -131,7 +131,8 @@ def health_history(observations: list[dict], trades: pd.DataFrame) -> tuple[list
             date = str(recent[end - 1]["exit_date"])[:10]
             rolling.append({
                 "date": date, "win_rate_20t": round(float(rate["win_rate"]) * 100, 1),
-                "sharpe_20t": round(float(rate["sharpe"]), 2), "equity": nav.get(date),
+                "sharpe_20t": round(float(rate["sharpe"]), 2) if rate["sharpe"] is not None else None,
+                "equity": nav.get(date),
             })
     return daily, rolling
 

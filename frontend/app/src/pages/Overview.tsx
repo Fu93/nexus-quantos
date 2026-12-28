@@ -1,3 +1,4 @@
+import { tradeResult } from '../api/ledger';
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { EChartsOption, SeriesOption } from 'echarts';
@@ -38,6 +39,7 @@ function formatSideHorizon(
   period: string | undefined,
   isEn: boolean,
 ): { isLong: boolean; label: string } {
+  if (direction == null) return { isLong: false, label: '—' };
   const isLong = direction !== -1;
   if (isEn) {
     const s = isLong ? 'L' : 'S';
@@ -294,7 +296,7 @@ export default function Overview() {
 
   const execRows = (data.execution ?? []).slice(0, 5);
   const local = !demoMode.isDemo && !unknown && data.health?.local_history;
-  const firstRun = local && !latestRun && !signals?.length && !execRows.length &&
+  const firstRun = local && !data.failedEndpoints.length && !latestRun && !signals?.length && !execRows.length &&
     !data.health?.price_cache_count && data.performance?.basis !== 'portfolio_mtm';
   const hasSample = !!local && local.items.length > 0;
   const maxAbsRet = Math.max(
@@ -473,7 +475,7 @@ export default function Overview() {
                           <span className={`badge ${sh.isLong ? 'long' : 'short'}`}>{sh.label}</span>
                         </td>
                         <td className="mono" style={{ color: 'var(--text-mid)' }}>
-                          {rec.date}
+                          {rec.status === 'PENDING' ? '—' : rec.date}
                           {exitShort ? ` → ${exitShort}` : ''}
                         </td>
                         <td className="mono" style={{ textAlign: 'right' }}>{formatPriceCell(rec.price)}</td>
@@ -484,11 +486,11 @@ export default function Overview() {
                               <span className="ret-bar-track" aria-hidden="true">
                                 <span
                                   className="ret-bar-fill"
-                                  style={{ width: `${Math.max(8, barPct)}%`, background: colorVar }}
+                                  style={{ width: `${barPct}%`, background: colorVar }}
                                 />
                               </span>
                             )}
-                            <span>{rec.slip_pct === 'OPEN' ? t('未平倉', 'Open') : rec.slip_pct}</span>
+                            <span>{tradeResult(rec, isEn)}</span>
                           </span>
                         </td>
                         <td style={{ textAlign: 'right' }}>
@@ -507,7 +509,10 @@ export default function Overview() {
               </table>
             </div>
           ) : (
-            <div className="empty-inline">{t('近期尚無 T+1 執行紀錄。', 'No recent T+1 executions.')}</div>
+            <div className="empty-inline">{data.failedEndpoints.includes('execution')
+              ? t('無法讀取交易紀錄', 'Execution history unavailable')
+              : data.execution ? t('近期尚無 T+1 執行紀錄。', 'No recent T+1 executions.')
+                : t('載入中…', 'Loading…')}</div>
           )}
         </section>}
 

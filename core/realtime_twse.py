@@ -87,6 +87,7 @@ def _index_quote(channel: str) -> Optional[dict[str, Any]]:
         if len(raw_day) != 8:
             return None
         day = datetime.strptime(raw_day, "%Y%m%d").date()
+        observed = datetime.combine(day, datetime.strptime(info.get("t", ""), "%H:%M:%S").time())
         current = _positive(info.get("z"))
         if current is None:
             return None
@@ -97,7 +98,8 @@ def _index_quote(channel: str) -> Optional[dict[str, Any]]:
             "yesterday_close": previous,
             "change_pct": round(change, 2) if change is not None and math.isfinite(change) else None,
             "quote_date": day.isoformat(),
-            "timestamp": time.time(),
+            "timestamp": observed.replace(tzinfo=timezone(timedelta(hours=8))).timestamp(),
+            "received_at": time.time(),
         }
     except (requests.RequestException, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
         logger.warning("MIS quote unavailable for %s: %s", channel, type(exc).__name__)
@@ -127,7 +129,16 @@ def _cached_quote(cache: dict, channel: str) -> Optional[dict[str, Any]]:
         if quote is None:
             return None
         cache.update(timestamp=time.monotonic(), data=quote, turnover_checked=False)
-    return cache["data"]
+    quote = cache["data"]
+    now = _taipei_now()
+    age = now.replace(tzinfo=timezone(timedelta(hours=8))).timestamp() - quote["timestamp"]
+    from core.trading_calendar import current_session_day, previous_trading_day
+    session = current_session_day(now)
+    if session == now.date() and now.time() < _MARKET_OPEN_TIME:
+        session = previous_trading_day(session)
+    if quote["quote_date"] != session.isoformat() or age < -5 or (_is_tw_session_open(now) and age > 120):
+        return None
+    return quote
 
 
 def get_realtime_index(include_ohlc: bool = True) -> Optional[dict[str, Any]]:

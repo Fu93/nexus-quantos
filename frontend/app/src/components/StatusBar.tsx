@@ -58,10 +58,13 @@ export default function StatusBar() {
     setRefreshState('spinning');
     try {
       const res = await refresh();
-      if (res.succeededCount > 0) {
+      if (res.succeededCount > 0 && !res.failedEndpoints.length) {
         setRefreshState('done');
         toast.success(t('資料已更新', 'Telemetry refreshed'));
         setTimeout(() => setRefreshState('idle'), 1500);
+      } else if (res.succeededCount > 0) {
+        setRefreshState('idle');
+        toast.error(t('部分資料未更新', 'Partial refresh') + ' · ' + res.failedEndpoints.join(', '));
       } else {
         setRefreshState('idle');
         toast.error(t('資料更新失敗，請稍後重試', 'Refresh failed, please retry'));
@@ -137,7 +140,11 @@ export default function StatusBar() {
           </>
         )}
 
-        <span className="meta-caption meta-hide-mobile">{updateTime}</span>
+        {data.failedEndpoints.length ? (
+          <span className="status-pill is-warn" title={data.failedEndpoints.join(', ')}>
+            {t('未更新', 'Failed')} {data.failedEndpoints.length}
+          </span>
+        ) : <span className="meta-caption meta-hide-mobile">{updateTime}</span>}
 
         <button
           type="button"

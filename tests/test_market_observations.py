@@ -9,6 +9,7 @@ from core import realtime_twse as feed
 
 @pytest.fixture
 def mis(monkeypatch):
+    monkeypatch.setattr(feed, "_taipei_now", lambda: feed.datetime(2026, 12, 24, 13, 34))
     monkeypatch.delenv('QUANTOS_OFFLINE', raising=False)
     # Public fields from TWSE MIS on 2026-12-24. The quote has a timestamp and no v.
     info = {"c": "t00", "d": "20261224", "t": "13:33:00", "y": "37271.13",
@@ -164,3 +165,22 @@ def test_historical_index_must_keep_its_date_and_units(monkeypatch, overview):
     assert result["twse_close"] == 34079.0 and result["twse_change"] is None
     assert result["volume_billion"] == "N/A"  # Shares are not currency.
     assert result["sma200"] is None  # Only 80 closes.
+
+
+@pytest.mark.parametrize("day,clock", [
+    ("20200103", "11:30:00"), ("20261224", "10:00:00"), ("20261224", "12:00:00"),
+])
+def test_receipt_does_not_refresh_old_or_future_mis(mis, monkeypatch, day, clock):
+    monkeypatch.setattr(feed, "_taipei_now", lambda: feed.datetime(2026, 12, 24, 11, 30))
+    mis[0].update(d=day, t=clock)
+    assert feed.get_realtime_index(False) is None
+
+
+def test_cached_mis_expires_by_exchange_time(mis, monkeypatch):
+    now = feed.datetime(2026, 12, 24, 11, 30)
+    monkeypatch.setattr(feed, "_taipei_now", lambda: now)
+    mis[0].update(t="11:28:05")
+    quote = feed.get_realtime_index(False)
+    assert quote["timestamp"] == feed.datetime(2026, 12, 24, 3, 28, 5, tzinfo=feed.timezone.utc).timestamp()
+    now += feed.timedelta(seconds=10)
+    assert feed.get_realtime_index(False) is None

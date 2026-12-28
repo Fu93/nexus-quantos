@@ -1795,10 +1795,18 @@ def cmd_oms(args):
         code = args.defense.replace('.TWO','').replace('.TW','').strip()
         shares = getattr(args, "shares", None)
         entry_price = getattr(args, "entry_price", None)
-        if shares is None or shares <= 0 or entry_price is None or entry_price <= 0:
+        import math
+        if shares is None or shares <= 0 or entry_price is None or not math.isfinite(entry_price) or entry_price <= 0:
             print("[FAIL-CLOSED] `quantos oms --defense <CODE>` 必須顯式指定真實持倉參數 `--shares <股數> --entry-price <進場價>`，拒絕套用虛構預設部位。", file=sys.stderr)
             sys.exit(2)
         print("=" * 72)
+        from core.position_lifecycle_engine import observed_atr14
+        try:
+            atr = observed_atr14(code)
+        except Exception as exc:
+            print(f"{code} 無法取得 ATR(14)，已停止模擬監聽。{exc}", file=sys.stderr)
+            sys.exit(2)
+        print(f"  [模擬] ATR(14) {atr:.4f}，初始停損與第一目標依進場價 −5% / +5% 試算")
         print(f"  [防守] [波幅棘輪] 啟動標的 {code} 即時微觀盤口與 Chandelier 2.0 防守 ({shares:,} 股 @ {entry_price:.2f})")
         print("=" * 72)
         from core.oms.defense_listener import RealtimeDefenseListener
@@ -1807,7 +1815,7 @@ def cmd_oms(args):
         broker = UnifiedBrokerRouter.get_router(simulation=True)
         shm = SharedMemoryRingBuffer(name="twquant_mbo_ringbuffer", create=False)
         listener = RealtimeDefenseListener(broker_client=broker, shm_buffer=shm)
-        listener.register_position(symbol=code, shares=int(shares), entry_price=float(entry_price))
+        listener.register_position(symbol=code, shares=int(shares), entry_price=float(entry_price), atr_14=atr)
         listener.start()
         print(f"  • 標的 {code} 已註冊受動態防守保護，監聽共享記憶體中 (按 Ctrl+C 結束)...")
         try:

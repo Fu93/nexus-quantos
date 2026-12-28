@@ -133,13 +133,13 @@ class RealtimeDefenseListener:
         self,
         symbol: str,
         direction: str = "LONG",
-        shares: int = 1000,
-        entry_price: float = 100.0,
-        initial_stop: float = 95.0,
-        tp1_price: float = 105.0,
+        shares: Optional[int] = None,
+        entry_price: Optional[float] = None,
+        initial_stop: Optional[float] = None,
+        tp1_price: Optional[float] = None,
         tp2_price: Optional[float] = None,
-        atr_14: float = 2.5,
-        tick_unit: float = 0.5,
+        atr_14: Optional[float] = None,
+        tick_unit: Optional[float] = None,
         atr_multiplier: float = 2.5,
         entry_low: Optional[float] = None,
         entry_high: Optional[float] = None,
@@ -150,6 +150,22 @@ class RealtimeDefenseListener:
         """
         norm_sym = _trade_symbol(symbol)
         norm_dir = direction.strip().upper()
+        from core.tick_mesh import ceil_to_tick, floor_to_tick, get_tick_size, tw_tick_flags
+        if not norm_sym or norm_dir not in {"LONG", "SHORT"} or not isinstance(shares, int) or shares <= 0:
+            raise ValueError("A position requires a symbol, direction and positive share count")
+        if any(v is None or not math.isfinite(v) or v <= 0 for v in (entry_price, atr_14, atr_multiplier)):
+            raise ValueError("A position requires a positive entry, ATR and multiplier")
+        flags = tw_tick_flags(norm_sym)
+        if tick_unit is None:
+            tick_unit = get_tick_size(entry_price, **flags)
+        if initial_stop is None:
+            initial_stop = (floor_to_tick(entry_price * .95, **flags) if norm_dir == "LONG"
+                            else ceil_to_tick(entry_price * 1.05, **flags))
+        if tp1_price is None:
+            tp1_price = (ceil_to_tick(entry_price * 1.05, **flags) if norm_dir == "LONG"
+                         else floor_to_tick(entry_price * .95, **flags))
+        if any(not math.isfinite(v) or v <= 0 for v in (initial_stop, tp1_price, tick_unit)):
+            raise ValueError("Invalid defense price or tick")
         init_peak_h = entry_price if norm_dir == "LONG" else 0.0
         init_peak_l = entry_price if norm_dir == "SHORT" else 0.0
 
@@ -278,7 +294,9 @@ class RealtimeDefenseListener:
                 pos.peak_high = price
 
         # 2. 呼叫 PositionLifecycleEngine 計算動態棘輪防守線
+        from core.tick_mesh import tw_tick_flags
         trailing_state: TrailingStopState = PositionLifecycleEngine.compute_dynamic_stop(
+            tick_flags=tw_tick_flags(pos.symbol),
             symbol=pos.symbol,
             entry_price=pos.entry_price,
             current_price=price,
