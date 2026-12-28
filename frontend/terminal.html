@@ -2019,7 +2019,7 @@
     <div class="bbg-keys-cmd-row">
       <div class="bloomberg-yellow-keys">
         <button class="bbg-key bbg-key-yellow" onclick="switchTile1Mode('CANDLE')" title="[F1] Candlestick &amp; Anchored VWAP">&lt;GP&gt;</button>
-        <button class="bbg-key bbg-key-yellow" onclick="switchTile1Mode('CHART2K')" title="2K High-DPI Quant Chart &amp; Interactive HTML5">&lt;2K&gt;</button>
+        <button class="bbg-key bbg-key-yellow" onclick="switchTile1Mode('CHART2K')" title="Technical analysis · 2K PNG &amp; interactive HTML">&lt;2K&gt;</button>
         <button class="bbg-key bbg-key-yellow" onclick="switchTile2Tab('WHALES')" title="[F2] Smart Money &amp; Microstructure">&lt;WHALES&gt;</button>
         <button class="bbg-key bbg-key-yellow" onclick="switchTile3Tab('REV')" title="[F3] Point-in-Time Revenue &amp; Financials">&lt;REV&gt;</button>
         <button class="bbg-key bbg-key-yellow" onclick="switchTile3Tab('DERIV')" title="TAIFEX Options Max Pain &amp; Greeks">&lt;DERIV&gt;</button>
@@ -2112,7 +2112,7 @@
           <button class="btn-tab" id="btnTabFootprint" onclick="switchTile1Mode('FOOTPRINT')">日線價量</button>
           <button class="btn-tab" id="btnTabHeatmap" onclick="switchTile1Mode('HEATMAP')">分價熱圖</button>
           <button class="btn-tab" id="btnTabGrid" onclick="switchTile1Mode('GRID')">2x2 GRID</button>
-          <button class="btn-tab" id="btnTabChart2k" onclick="switchTile1Mode('CHART2K')" style="border-color:var(--amber-terminal); color:var(--amber-terminal); font-weight:700;" title="InstitutionalChartEngine 2K PNG &amp; Interactive HTML5">2K 生圖</button>
+          <button class="btn-tab" id="btnTabChart2k" onclick="switchTile1Mode('CHART2K')" style="border-color:var(--amber-terminal); color:var(--amber-terminal); font-weight:700;" title="Technical analysis · 2K PNG &amp; interactive HTML">2K 圖表</button>
         </div>
         <div class="tile-actions-pin">
           <button class="btn-tab" onclick="popoutCurrentTile('tile1')" title="FDC3 Pop-out Satellite Window">[POP]</button>
@@ -2177,8 +2177,8 @@
         <div id="chart2kContainer" style="display:none; width:100%; height:calc(100% - 35px); flex-direction:column; background:#070d19; position:relative; overflow:hidden;">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; padding:4px 8px; font-size:10px; background:#0f172a; border-bottom:1px solid #1e293b;">
             <div style="display:flex; gap:4px; align-items:center; flex-wrap:wrap;">
-              <button class="btn-tab active" id="btn2kTrackPng" onclick="setChart2kTrack('PNG')">2K 實體圖 (PNG)</button>
-              <button class="btn-tab" id="btn2kTrackHtml" onclick="setChart2kTrack('HTML')">全息互動圖 (HTML5)</button>
+              <button class="btn-tab active" id="btn2kTrackPng" onclick="setChart2kTrack('PNG')">2K PNG</button>
+              <button class="btn-tab" id="btn2kTrackHtml" onclick="setChart2kTrack('HTML')">互動 HTML</button>
               <span style="color:#475569;">|</span>
               <span style="color:var(--text-muted);">樣本窗:</span>
               <select id="chart2kDaysSelect" class="form-input" style="padding:1px 4px; font-size:10px; background:#09111f; color:#fff; border:1px solid #334155;" onchange="onChart2kDaysChange()">
@@ -2198,9 +2198,9 @@
           </div>
           <div style="flex:1; position:relative; width:100%; height:100%; overflow:auto; display:flex; align-items:center; justify-content:center; background:#050a14;">
             <div id="chart2kStatusBox" style="padding:20px; text-align:center; color:#94a3b8; font-size:11px; font-family:Consolas, monospace;">
-              準備呼叫 InstitutionalChartEngine 渲染 2K 三面板量化交易圖...
+              正在繪製價格、成交量與動能圖…
             </div>
-            <img id="chart2kImg" alt="2K Institutional Quant Chart" onclick="open2kLightbox()" title="點擊開啟全螢幕高解析度檢視" style="display:none; max-width:100%; max-height:100%; object-fit:contain; cursor:zoom-in;" />
+            <img id="chart2kImg" alt="2K technical analysis chart" onclick="open2kLightbox()" title="點擊開啟全螢幕高解析度檢視" style="display:none; max-width:100%; max-height:100%; object-fit:contain; cursor:zoom-in;" />
             <iframe id="chart2kIframe" sandbox="allow-scripts allow-downloads" title="Nexus QuantOS Interactive TradingView Chart" style="display:none; width:100%; height:100%; border:none; background:#131722;"></iframe>
           </div>
         </div>
@@ -3921,7 +3921,7 @@
   <!-- 2K High-DPI Chart Fullscreen Lightbox -->
   <div id="chart2kLightbox" onclick="close2kLightbox()" style="display:none; position:fixed; inset:0; z-index:10050; background:rgba(3, 7, 15, 0.94); align-items:center; justify-content:center; flex-direction:column; padding:16px;">
     <div style="width:100%; max-width:1680px; display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; color:#e2e8f0; font-size:11px; font-family:Consolas, monospace;" onclick="event.stopPropagation()">
-      <span id="chart2kLightboxTitle" style="color:var(--amber-terminal); font-weight:700;">NEXUS QUANTOS 2K INSTITUTIONAL CHART</span>
+      <span id="chart2kLightboxTitle" style="color:var(--amber-terminal); font-weight:700;">NEXUS QUANTOS · 2K TECHNICAL CHART</span>
       <div style="display:flex; gap:8px;">
         <button class="btn-tab" onclick="download2kInstitutionalChart()" style="border-color:#22c55e; color:#22c55e;">[下載 2K PNG 原圖]</button>
         <button class="btn-tab" onclick="close2kLightbox()" style="border-color:#ef4444; color:#ef4444;">[關閉 X]</button>
@@ -8987,7 +8987,7 @@
         if (metaBadge) metaBadge.textContent = "ERROR";
         if (statusBox) {
           statusBox.style.color = "#f87171";
-          statusBox.textContent = deskText`[ERROR] 2K 生圖引擎通訊失敗: ${err && err.message ? err.message : String(err)}`;
+          statusBox.textContent = deskText`[ERROR] 圖表服務連線失敗: ${err && err.message ? err.message : String(err)}`;
         }
       }
     }
@@ -9021,7 +9021,7 @@
         if (tempCreated) {
           setTimeout(() => { try { URL.revokeObjectURL(blobUrl); } catch (_e) {} }, 3000);
         }
-        showBbgToast(deskText`[2K] 已下載 ${sym} 出版級 2K 量化交易圖`);
+        showBbgToast(deskText`[2K] 已下載 ${sym} 2K 技術分析圖`);
       } catch (err) {
         showBbgToast(deskText`[2K] 下載失敗: ${err && err.message ? err.message : String(err)}`);
       }
@@ -9059,7 +9059,7 @@
       if (lbTitle) {
         const m = chart2kState.meta;
         const dim = (m && m.width && m.height) ? `${m.width}x${m.height}px` : "2K High-DPI";
-        lbTitle.textContent = `NEXUS QUANTOS 2K INSTITUTIONAL CHART — ${currentSymbol} (${chart2kState.days}D | ${dim})`;
+        lbTitle.textContent = `NEXUS QUANTOS · 2K TECHNICAL CHART — ${currentSymbol} (${chart2kState.days}D | ${dim})`;
       }
       if (lb) lb.style.display = "flex";
     }

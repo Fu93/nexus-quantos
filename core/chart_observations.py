@@ -8,6 +8,46 @@ from typing import Any
 import pandas as pd
 
 
+def daily_indicators(closes, volumes):
+    """Compute on all validated sessions, then let each view select its dates."""
+    from core.indicators import macd_series, rsi_series, sma_series
+
+    if len(closes) != len(volumes):
+        raise ValueError("Price and volume histories must align")
+    dif, dea, histogram = macd_series(closes)
+    return {
+        **{f"MA{n}": sma_series(closes, n) for n in (20, 60, 120)},
+        "VMA20": sma_series(volumes, 20),
+        "DIF": dif, "DEA": dea, "MACD_HIST": histogram, "RSI14": rsi_series(closes, 14),
+    }
+
+
+def visible_harmonic(frame: pd.DataFrame):
+    """Return the latest complete XABCD in view, with observed pivot dates.
+
+    The detector indexes the tail it scans. Pass only that tail to keep its
+    offsets unambiguous. Pivots require five subsequent bars for confirmation.
+    """
+    from pipelines.harmonic import detect_harmonic
+
+    tail = frame.tail(200)
+    found = detect_harmonic(tail.High.tolist(), tail.Low.tolist(), tail.Close.tolist(),
+                            window=5, span=len(tail))
+    if not found:
+        return None
+    match = found[-1]
+    indices = [match[key] for key in "XABCD"]
+    if indices != sorted(set(indices)) or indices[0] < 0 or indices[-1] + 5 >= len(tail):
+        return None
+    points = []
+    for i, (position, value) in zip(indices, match["points"], strict=True):
+        if position != i or value not in (round(float(tail.High.iloc[i]), 2), round(float(tail.Low.iloc[i]), 2)):
+            return None
+        points.append({"time": tail.index[i].date().isoformat(), "value": value})
+    return {"pattern": match["pattern"], "direction": match["direction"], "points": points,
+            "confirmed": tail.index[indices[-1] + 5].date().isoformat()}
+
+
 def weekly_bars(daily: pd.DataFrame) -> pd.DataFrame:
     """Label even an unfinished trading week with its last observed session."""
     frame = daily.assign(session=daily.index)

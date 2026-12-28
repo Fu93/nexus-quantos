@@ -1,8 +1,27 @@
 """Use the files a visitor receives with the network disabled."""
+import json
 from pathlib import Path
 
 from PIL import Image
 import pytest
+
+
+@pytest.mark.parametrize("code", ["2330", "2603"])
+def test_chart_pairs_share_the_pattern_and_indicator_series(code):
+    folder = Path(__file__).resolve().parents[1] / "docs/site"
+    series = []
+    for lang in ("en", "zh"):
+        report = "2330_interactive.html" if (code, lang) == ("2330", "zh") else f"{code}.{lang}.html"
+        source = (folder / report).read_text(encoding="utf-8")
+        with Image.open(folder / f"{code}.{lang}.png") as png:
+            metadata = json.loads(png.info["QuantOS"])
+        pattern = json.loads(source.split("const xabcd = ")[1].split(";")[0])
+        assert pattern == metadata["harmonic"]
+        assert bool(pattern) == (code == "2603")
+        series.append({key: json.loads(source.split(f"const {key}Data = ")[1].split(";")[0])
+                       for key in ("ma20", "ma60", "ma120", "rsi", "macdHist")})
+        assert all(rows and rows[-1]["time"] == metadata["data_date"] for rows in series[-1].values())
+    assert series[0] == series[1]
 
 
 @pytest.mark.parametrize("width,lang", [(320, "zh"), (1280, "en")])
@@ -30,10 +49,16 @@ def test_offline_weekly_keyboard_reanchor_and_export(chromium_browser, tmp_path,
         if width == 320:
             assert page.evaluate("dailySeries.every(item => !item.options().lastValueVisible && !item.options().title)")
             assert page.evaluate("[...planPriceLines,...fairPriceLines].every(l => !l.options().axisLabelVisible)")
+        assert page.evaluate("ma120Data.length > 0 && ma120Series.data().length === ma120Data.length")
+        assert page.evaluate("xabcd.pattern === 'Butterfly' && harmonicSeries.data().length === 5")
+        expect(hud).to_contain_text("MA120")
+        page.locator("#btnMa").click()
+        assert page.evaluate("[ma20Series,ma60Series,ma120Series].every(s => !s.options().visible)")
+        page.locator("#btnMa").click()
         page.locator("#btnDetails").click()
         dialog = page.locator("#chartDetails")
         expect(dialog).to_be_visible()
-        for token in ("2026Q3", "43.69", "18.0", "14–18", "2026-11", "253.51"):
+        for token in ("Butterfly", "2026-10-27", "2026Q3", "43.69", "18.0", "14–18", "2026-11", "253.51"):
             expect(dialog).to_contain_text(token)
         page.keyboard.press("Escape")
         expect(dialog).not_to_be_visible()
@@ -67,6 +92,7 @@ def test_offline_weekly_keyboard_reanchor_and_export(chromium_browser, tmp_path,
         expect(page.locator("#btnCvd")).to_be_enabled()
         assert page.evaluate("avwapSeries.data().length") == 2
         assert page.evaluate("dailyCandleData.length === volumeSeries.data().length")
+        assert page.evaluate("ma120Series.data().length === ma120Data.length && harmonicSeries.data().length === 5")
         page.locator("#btnFit").click()
         page.locator(".btn-export").scroll_into_view_if_needed()
         before = page.evaluate("chart.timeScale().getVisibleLogicalRange()")

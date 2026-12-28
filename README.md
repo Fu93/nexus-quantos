@@ -31,11 +31,18 @@ In the demo, choose **30D**, **60D** or **120D** to compare the strategy and TAI
 
 <a name="chart-studio"></a>
 
-## 2K Chart Studio
+## Technical analysis · 2K Chart Studio
 
 [![TSMC daily candles, volume profile, trading flows and MACD, exported by Chart Studio](docs/site/2330.en.png)](https://fu93.github.io/nexus-quantos/?lang=en#charts)
 
-Open **2K Chart Studio** in Command Center. Enter `2330` or `2603`, choose 120 days and export a PNG or an interactive HTML chart. Both samples end on December 21, 2026.
+Enter `2330 2K` in the terminal or open **2K Chart Studio** in Command Center. Both use the same daily history. The 120-session examples end on December 21, 2026.
+
+| Output | What to inspect |
+|---|---|
+| **2K PNG** | Price, volume and momentum panels. Compare TAIEX on shared closes and read foreign and investment trust flows where reports are available. |
+| **Interactive HTML** | Inspect MA20/60/120, MACD and RSI on daily bars. Switch to weekly candles, re-anchor AVWAP or export the current view at 3840 × 2160. |
+
+In the [Evergreen example](docs/site/2603.en.png), the Butterfly pattern ends on October 16. The five subsequent sessions needed to confirm that pivot end on October 27. The overlay describes historical prices and has no effect on the order ledger.
 
 [View and download both charts](https://fu93.github.io/nexus-quantos/?lang=en#charts) · [2330 TSMC PNG](docs/site/2330.en.png) · [2603 Evergreen PNG](docs/site/2603.en.png)
 

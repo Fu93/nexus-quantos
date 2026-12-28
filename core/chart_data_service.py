@@ -31,8 +31,8 @@ from core.anchored_vwap_engine import (
     calc_anchored_volume_profile,
 )
 import structure_filter as sf
-from core.indicators import bollinger_series, macd_series, rsi_series, sma_series
-from core.chart_observations import close_location_volume, research_levels, traded_bars, weekly_bars
+from core.indicators import bollinger_series, sma_series
+from core.chart_observations import close_location_volume, daily_indicators, research_levels, traded_bars, weekly_bars
 from core.unified_engine import UnifiedAssetEngine
 from trailing_stop import chandelier
 
@@ -101,13 +101,11 @@ class ChartDataService:
         current_price = closes[-1]
         latest_date = dates[-1]
 
-        # 2. 技術指標序列計算 (預熱無缺漏)
-        # Warm up on the same history as RSI, before cutting the visible range.
+        indicators = daily_indicators(closes, volumes)
         ma5 = sma_series(closes, 5)
-        ma20, upper, lower = bollinger_series(closes, p=20, m=2.0)
-        ma60 = sma_series(closes, 60)
-        ma120 = sma_series(closes, 120)
-        vol_ma20 = sma_series(volumes, 20) if not index else []
+        _, upper, lower = bollinger_series(closes, p=20, m=2.0)
+        ma20, ma60, ma120 = (indicators[key] for key in ("MA20", "MA60", "MA120"))
+        vol_ma20 = indicators["VMA20"] if not index else []
 
         # 吊燈停損線 (Chandelier Stop)
         try:
@@ -122,8 +120,8 @@ class ChartDataService:
             highs[start_cut:], lows[start_cut:], closes[start_cut:], volumes[start_cut:]
         )
 
-        dif, dea, macd_hist = macd_series(closes)
-        rsi14 = rsi_series(closes)
+        dif, dea, macd_hist = (indicators[key] for key in ("DIF", "DEA", "MACD_HIST"))
+        rsi14 = indicators["RSI14"]
 
         def series(values, precision=2):
             return [

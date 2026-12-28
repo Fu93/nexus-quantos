@@ -61,6 +61,17 @@ def test_chart_data_honors_window_and_uses_only_traded_sessions(monkeypatch, day
     monkeypatch.setattr(DataProvider, "get_kline", lambda code, days: kline)
     response = ChartDataService.get_symbol_chart_data("2603", days, include_plan=False)
     expected = df[df.volume > 0].tail(days)
+    from core.chart_observations import daily_indicators
+    traded = df[df.volume > 0]
+    indicators = daily_indicators(traded.close.tolist(), traded.volume.tolist())
+    daily = response["daily"]
+    for field in ("ma20", "ma60", "ma120"):
+        window = int(field[2:])
+        values = traded.close.rolling(window).mean().tail(days).dropna()
+        assert [r["value"] for r in daily[field]] == pytest.approx(values.tolist(), abs=.005001)
+    for name, key in (("hist", "MACD_HIST"), ("dif", "DIF"), ("dea", "DEA")):
+        assert [r["value"] for r in daily["macd"][name]] == [
+            round(value, 2) for value in indicators[key][-days:]]
     assert response["trade_plan"] is None
     assert response["trade_plan_status"] == "not_requested"
     assert [r["time"] for r in response["daily"]["candles"]] == expected.date.tolist()
@@ -200,3 +211,29 @@ def test_overlays_use_only_completed_lookbacks_and_keep_pre_window_warmup(length
         expected = (expected_mean + scale * std).tail(window).dropna()
         assert [v["time"] for v in bands] == list(frame.loc[expected.index, "date"])
         assert [v[k] for v in bands] == pytest.approx(expected.tolist(), abs=0.005001)
+
+def test_indicator_warmup_and_history_alignment():
+    from core.chart_observations import daily_indicators
+
+    closes = list(range(1, 122))
+    data = daily_indicators(closes, [100] * len(closes))
+    assert data["MA120"] == [None] * 119 + [60.5, 61.5]
+    assert data["VMA20"][:20] == [None] * 19 + [100]
+    assert data["RSI14"][:14] == [None] * 14
+    with pytest.raises(ValueError, match="align"):
+        daily_indicators(closes, [100])
+
+
+def test_harmonic_is_retrospective_and_requires_five_later_sessions():
+    from core.chart_observations import visible_harmonic
+    from scripts.seed_demo_snapshot import SRC_SNAP_DIR
+
+    raw = pd.read_csv(SRC_SNAP_DIR / "price_cache/2603.csv", index_col="date", parse_dates=True)
+    frame = raw[raw.volume > 0].rename(columns=str.title)
+    pattern = visible_harmonic(frame)
+    assert pattern["pattern"] == "Butterfly" and pattern["direction"] == "bearish"
+    assert pattern["points"][-1] == {"time": "2026-10-16", "value": 270.5}
+    assert pattern["confirmed"] == "2026-10-27"
+    assert visible_harmonic(frame.loc[:"2026-10-26"]) != pattern
+    assert visible_harmonic(frame.loc[:"2026-10-27"]) == pattern
+    assert visible_harmonic(frame.tail(20)) is None

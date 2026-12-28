@@ -78,3 +78,15 @@ The [equity service](../api/services/equity_service.py) validates the run before
 The sample index file has dates and closes only. Benchmark returns can use these closes. The separate [position sizing module](../core/regime_sizing_engine.py) requires index highs and lows for average true range. Its missing-history warning in offline chart generation reflects that limitation. No missing high or low is inferred from the close.
 
 The React app, paper ticket and four-panel terminal share the `nexus_quantos_lang` preference. `?lang=en` or `?lang=zh-TW` overrides it for direct links. The standalone desk loads `terminal_locale.js`, translates the initial markup once, then interpolates message templates at render time. Source documents, names and user input remain intact. See [operations](OPERATIONS.md) for the build and workspace boundaries.
+
+## 5. Technical analysis charts
+
+[Chart Studio](../frontend/app/src/pages/ChartStudio.tsx) in Command Center and the [terminal](../frontend/terminal.html) command `2330 2K` both request `/api/terminal/chart/{code}`. The [router](../api/routers/charts.py) returns a generation ID with the metadata. Each client uses that ID to retrieve a matching PNG and HTML from the [publication cache](../api/services/chart_publication.py).
+
+1. **Validate the observations.** [The renderer](../core/chart_engine.py) checks the instrument, requires strictly increasing trading dates, and matches the last close and date to the research card. The [JSON chart service](../core/chart_data_service.py) has a separate data request and shares the daily calculations. For comparisons, use the same input history and closing date.
+2. **Calculate before slicing.** [Daily indicators](../core/chart_observations.py) calculate MA20/60/120, volume MA20, MACD and RSI across the available history. A 90-bar display can therefore show MA120. A symbol with only 90 observations cannot. A/D accumulates from the first displayed bar.
+3. **Annotate the visible history.** The [harmonic detector](../pipelines/harmonic.py) checks the last 200 visible bars at most. The plot uses the latest complete XABCD pattern. D is a historical pivot. Its confirmation date is the fifth traded session after D. This overlay never writes to the signal or order ledgers.
+4. **Render two views.** The PNG includes a same-date TAIEX comparison when possible. Foreign and investment trust lines cover contiguous observed reports. HTML supports re-anchoring AVWAP and aggregating weekly candles. Switching to weekly removes the daily indicator points and returning to daily restores them. The 3840 × 2160 download captures the interactive view.
+5. **Publish the examples.** The [case exporter](../scripts/export_demo_case.py) renders both languages from a frozen replay. The [standalone builder](../scripts/build_offline_case.py) bundles those outputs for the same [public walkthrough](site/index.html).
+
+[Chart observations](../tests/test_chart_observations.py) · [Cold-start API](../tests/test_chart_integration_and_zero_fake.py) · [Cache consistency](../tests/test_chart_publication.py) · [Browser and export checks](../tests/test_published_charts.py)

@@ -1,20 +1,9 @@
 # -*- coding: utf-8 -*-
-"""
-core/chart_engine.py
-================================================================================
-頂級機構級全維度量化交易圖表生成引擎 (Institutional Ultra-Precision Chart Engine)
-================================================================================
-本模組提供雙軌視覺化能力：
-  軌道一：高解析度三面板專業量化實體圖 (Matplotlib 2K High-DPI PNG)
-    - Panel 0 (主圖 64%): K線 + 三重均線 (MA20/60/120) + SMC FVG/OB + 和諧/幾何形態 +
-                          動態PE河流圖 (±1σ, 合理價) + 橫向籌碼分佈 (Volume Profile / POC) +
-                          實戰交易計畫 (5重共振進場帶, 法定止損, TP1/TP2目標) + 智能標籤防碰撞
-    - Panel 1 (量能 18%): 成交量柱 (紅綠同向) + 20MA 均量線 + 大戶爆量換手標記
-    - Panel 2 (動能 18%): MACD 雙線與多空能量柱 + RSI 14 (30/70 超買超賣防線)
-    - 頂部 HUD 看板: 股票基本資料、產業代碼、前瞻獲利、河流分位、戰術動作、安全邊際
-  軌道二：免依賴互動式 HTML5 交易儀表板 (Interactive Quant Dashboard)
-    - 支援滑鼠十字游標 (Crosshair)、即時 OHLCV Tooltip、縮放拖曳、指標切換開關
-================================================================================
+"""Render a technical analysis chart as a PNG and an offline HTML document.
+
+Both outputs use one validated daily window and the same dated research card.
+The PNG compares the stock with TAIEX and plots available institutional flows.
+The HTML view provides weekly aggregation, a crosshair and AVWAP re-anchoring.
 """
 
 import os
@@ -52,13 +41,12 @@ _CHART_RENDER_LOCK = threading.Lock()
 
 import tw_technical as ta
 import patterns as pt
-import harmonic as harm
 import structure_filter as sf
 from core.unified_engine import UnifiedAssetEngine
 from core.paths import FROZEN_DEMO, PRICE_CACHE_DIR
 from core.chart_observations import (
-    IndexObservation, benchmark_comparison, close_location_volume, investor_totals,
-    research_levels, scenario_label, traded_bars, weekly_bars,
+    IndexObservation, benchmark_comparison, close_location_volume, daily_indicators, investor_totals,
+    research_levels, scenario_label, traded_bars, visible_harmonic, weekly_bars,
 )
 
 
@@ -277,7 +265,7 @@ class InstitutionalChartEngine:
         **kwargs
     ) -> Optional[str]:
         """
-        生成全維度機構級量化交易圖 (2K High-DPI PNG)
+        從同一組交易日資料產生 2K PNG 與離線互動圖。
         支援 lang="zh-TW"（繁體中文）與 lang="en"（International English）。
         """
         is_en = str(lang or "zh-TW").strip().lower().startswith("en")
@@ -335,21 +323,11 @@ class InstitutionalChartEngine:
         active_mp = card.raw_data.get("chart_pattern")
         is_bearish = levels["direction"] == "bearish"
 
-        # 均線計算
-        df['MA20'] = pd.Series(c).rolling(20).mean().iloc[head_abs:].values
-        df['MA60'] = pd.Series(c).rolling(60).mean().iloc[head_abs:].values
-        df['MA120'] = pd.Series(c).rolling(120).mean().iloc[head_abs:].values
-        df['VMA20'] = pd.Series(v).rolling(20).mean().iloc[head_abs:].values
-
-        # MACD 計算 (全序列)
-        dif_all, dea_all, hist_all = ta.macd(c)
-        df['DIF'] = pd.Series(dif_all).iloc[head_abs:].values
-        df['DEA'] = pd.Series(dea_all).iloc[head_abs:].values
-        df['MACD_HIST'] = pd.Series(hist_all).iloc[head_abs:].values
-
-        # RSI 14 計算
-        rsi_all = ta.rsi(c, 14)
-        df['RSI14'] = pd.Series(rsi_all).iloc[head_abs:].values
+        for key, values in daily_indicators(c, v).items():
+            df[key] = pd.Series(values[head_abs:], index=df.index, dtype=float)
+        harmonic = visible_harmonic(df) if show_harmonic and not is_index else None
+        if not show_valuation:
+            levels = {**levels, "fair_price": None, "valuation_scenario": None}
 
         # Compare only exact, jointly observed sessions. TAIEX in the frozen
         # snapshot has closes only and is never presented as an OHLCV series.
@@ -433,23 +411,22 @@ class InstitutionalChartEngine:
             cost_color = '#00838f'
 
         fig = plt.figure(figsize=(18, 10.5), dpi=140, facecolor=fig_bg)
-        gs = GridSpec(3, 1, height_ratios=[6.4, 1.8, 1.8], hspace=0.06, top=0.895, bottom=0.045, left=0.045, right=0.945, figure=fig)
+        ratios = [6.4, 1.8, 1.8] if show_macd else [8.2, 1.8]
+        gs = GridSpec(len(ratios), 1, height_ratios=ratios, hspace=0.06, top=0.895, bottom=0.045, left=0.045, right=0.945, figure=fig)
         ax_main = fig.add_subplot(gs[0])
         ax_vol = fig.add_subplot(gs[1], sharex=ax_main)
-        ax_macd = fig.add_subplot(gs[2], sharex=ax_main)
+        ax_macd = fig.add_subplot(gs[2], sharex=ax_main) if show_macd else None
 
-        for ax in [ax_main, ax_vol, ax_macd]:
+        for ax in fig.axes:
             ax.set_facecolor(ax_bg)
             ax.grid(True, color=grid_color, linestyle='--', linewidth=0.6, alpha=0.7)
             ax.tick_params(colors=tick_color, labelsize=8.5)
             for spine in ax.spines.values():
                 spine.set_color(spine_color)
 
-        # 隱藏主圖與量能圖的 X 軸刻度文字，防止多面板日期標籤重疊撞字
-        plt.setp(ax_main.get_xticklabels(), visible=False)
-        plt.setp(ax_vol.get_xticklabels(), visible=False)
         ax_main.tick_params(labelbottom=False)
-        ax_vol.tick_params(labelbottom=False)
+        ax_vol.tick_params(labelbottom=not show_macd)
+        bottom = ax_macd if show_macd else ax_vol
 
         x_idx = np.arange(len(df))
 
@@ -579,6 +556,13 @@ class InstitutionalChartEngine:
                     )
             except Exception as e:
                 _logger.warning("[chart_engine] SMC FVG 繪製失敗 (%s): %s", code, e)
+
+        if harmonic:
+            points = harmonic["points"]
+            xs = [df.index.get_loc(pd.Timestamp(point["time"])) for point in points]
+            label = f'{harmonic["pattern"]} XABCD · {harmonic["confirmed"]}'
+            ax_main.plot(xs, [point["value"] for point in points], marker="o", markersize=3,
+                         linewidth=1.4, color="#c084fc" if dark else "#7e22ce", label=label)
 
         # 7. 幾何形態標註 (三角/旗形/箱體)
         try:
@@ -772,28 +756,29 @@ class InstitutionalChartEngine:
                       labelcolor=legend_text, ncol=3)
 
         # 10. Panel 2: MACD 與 RSI 14 雙動能指標
-        hist = df['MACD_HIST']
-        colors_macd = np.where(hist >= 0, '#ef5350', '#26a69a')
-        ax_macd.bar(x_idx, hist, width=0.55, color=colors_macd, alpha=0.75, label=_tr('MACD 能量柱', 'MACD Hist'))
-        ax_macd.plot(x_idx, df['DIF'], color=macd_dif, linewidth=1.1, label='DIF')
-        ax_macd.plot(x_idx, df['DEA'], color=macd_dea, linewidth=1.1, label='DEA')
-        ax_macd.axhline(0, color=macd_zero, linestyle='-', linewidth=0.7, alpha=0.6)
-        ax_macd.set_ylabel(_tr('MACD 動能', 'MACD Momentum'), color=text_secondary, fontsize=8.5)
+        if show_macd:
+            hist = df['MACD_HIST']
+            colors_macd = np.where(hist >= 0, '#ef5350', '#26a69a')
+            ax_macd.bar(x_idx, hist, width=0.55, color=colors_macd, alpha=0.75, label=_tr('MACD 能量柱', 'MACD Hist'))
+            ax_macd.plot(x_idx, df['DIF'], color=macd_dif, linewidth=1.1, label='DIF')
+            ax_macd.plot(x_idx, df['DEA'], color=macd_dea, linewidth=1.1, label='DEA')
+            ax_macd.axhline(0, color=macd_zero, linestyle='-', linewidth=0.7, alpha=0.6)
+            ax_macd.set_ylabel(_tr('MACD 動能', 'MACD Momentum'), color=text_secondary, fontsize=8.5)
 
         # 疊加 RSI 資訊文字在右側
         latest_rsi = df['RSI14'].iloc[-1]
         rsi_color = '#ef5350' if latest_rsi >= 70 else ('#26a69a' if latest_rsi <= 30 else '#ffd54f')
-        ax_macd.text(
+        bottom.text(
             0.985, 0.85, f"RSI(14): {latest_rsi:.1f}",
-            transform=ax_macd.transAxes, color=rsi_color, fontsize=8.5, fontweight='bold', ha='right'
+            transform=bottom.transAxes, color=rsi_color, fontsize=8.5, fontweight='bold', ha='right'
         )
 
         # X 軸日期標籤
         step = max(1, len(df) // 8)
         date_ticks = x_idx[::step]
         date_labels = [df.index[i].strftime('%m-%d') for i in date_ticks]
-        ax_macd.set_xticks(date_ticks)
-        ax_macd.set_xticklabels(date_labels, rotation=0, fontsize=8.5)
+        bottom.set_xticks(date_ticks)
+        bottom.set_xticklabels(date_labels, rotation=0, fontsize=8.5)
 
         # 11. 頂部三列式 HUD 機構戰情看板
         stock_name = clean_txt(card.symbol)
@@ -848,7 +833,8 @@ class InstitutionalChartEngine:
         # 統整圖例
         ax_main.legend(loc='upper left', fontsize=8.0, facecolor=legend_bg, edgecolor=legend_edge, labelcolor=legend_text)
         ax_vol.legend(loc='upper left', fontsize=7.5, facecolor=legend_bg, edgecolor=legend_edge, labelcolor=legend_text)
-        ax_macd.legend(loc='upper left', fontsize=7.5, facecolor=legend_bg, edgecolor=legend_edge, labelcolor=legend_text)
+        if show_macd:
+            ax_macd.legend(loc='upper left', fontsize=7.5, facecolor=legend_bg, edgecolor=legend_edge, labelcolor=legend_text)
 
         # 12. 儲存輸出
         if output_filename is None:
@@ -859,7 +845,7 @@ class InstitutionalChartEngine:
         try:
             metadata = {"data_date": latest_date, "bars": n_win, "comparison": comparison,
                         "subject": instrument, "unit": "points" if is_index else "TWD",
-                        "trade_plan": levels if show_plan else None,
+                        "trade_plan": levels if show_plan else None, "harmonic": harmonic,
                         "volume_profile": profile,
                         "anchor": {k: v for k, v in p_anchor.items() if k not in {"vp", "series"}} if p_anchor else None,
                         "investor_flows": flow_summary, "volume_line": "accumulation_distribution_shares"}
@@ -879,11 +865,12 @@ class InstitutionalChartEngine:
             code, df, card, fair_price_val, inst_cost,
             active_mp=active_mp, fvgs=fvgs, poc_price=poc_price, anchor=p_anchor,
             html_filename=kwargs.get("html_filename"),
-            total_bars=n_total,
+            total_bars=n_total, levels=levels, harmonic=harmonic, show_macd=show_macd,
+            show_plan=show_plan, show_valuation=show_valuation,
             lang=lang,
         )
 
-        print(f"[ChartEngine] 機構級全維度交易圖輸出成功: {out_path}")
+        print(f"[ChartEngine] 技術分析圖已匯出: {out_path}")
         return out_path
 
     def generate_interactive_html(
@@ -900,8 +887,13 @@ class InstitutionalChartEngine:
         total_bars: Optional[int] = None,
         lang: str = "zh-TW",
         anchor: Optional[dict] = None,
+        levels: Optional[dict] = None,
+        harmonic: Optional[dict] = None,
+        show_macd: bool = True,
+        show_plan: bool = True,
+        show_valuation: bool = True,
     ) -> str:
-        """生成基於國際頂級標準 TradingView Lightweight Charts (v5.2) 的機構級全息互動交易終端 (100% 離線自包含)"""
+        """使用 Lightweight Charts 產生單檔離線互動圖。"""
         is_en = str(lang or "zh-TW").strip().lower().startswith("en")
         def _t(zh: str, en: str) -> str:
             return en if is_en else zh
@@ -913,6 +905,7 @@ class InstitutionalChartEngine:
         volume_records = []
         ma20_records = []
         ma60_records = []
+        ma120_records = []
         macd_hist_records = []
         dif_records = []
         dea_records = []
@@ -942,20 +935,23 @@ class InstitutionalChartEngine:
                 "color": vol_color
             })
 
-            # MA20 / MA60
+            # Daily averages use history before the first visible bar.
             if 'MA20' in row and not np.isnan(row['MA20']):
                 ma20_records.append({"time": date_str, "value": round(float(row['MA20']), 2)})
             if 'MA60' in row and not np.isnan(row['MA60']):
                 ma60_records.append({"time": date_str, "value": round(float(row['MA60']), 2)})
 
+            if 'MA120' in row and not np.isnan(row['MA120']):
+                ma120_records.append({"time": date_str, "value": round(float(row['MA120']), 2)})
+
             # MACD 與 RSI
-            if 'MACD_HIST' in row and not np.isnan(row['MACD_HIST']):
+            if show_macd and 'MACD_HIST' in row and not np.isnan(row['MACD_HIST']):
                 m_hist = round(float(row['MACD_HIST']), 2)
                 m_col = "#ef5350" if m_hist >= 0 else "#26a69a"
                 macd_hist_records.append({"time": date_str, "value": m_hist, "color": m_col})
-            if 'DIF' in row and not np.isnan(row['DIF']):
+            if show_macd and 'DIF' in row and not np.isnan(row['DIF']):
                 dif_records.append({"time": date_str, "value": round(float(row['DIF']), 2)})
-            if 'DEA' in row and not np.isnan(row['DEA']):
+            if show_macd and 'DEA' in row and not np.isnan(row['DEA']):
                 dea_records.append({"time": date_str, "value": round(float(row['DEA']), 2)})
             if 'RSI14' in row and not np.isnan(row['RSI14']):
                 rsi_records.append({"time": date_str, "value": round(float(row['RSI14']), 1)})
@@ -1016,6 +1012,7 @@ class InstitutionalChartEngine:
         volume_data_json = json.dumps(volume_records, ensure_ascii=False)
         ma20_data_json = json.dumps(ma20_records, ensure_ascii=False)
         ma60_data_json = json.dumps(ma60_records, ensure_ascii=False)
+        ma120_data_json = json.dumps(ma120_records, ensure_ascii=False)
         macd_hist_json = json.dumps(macd_hist_records, ensure_ascii=False)
         dif_json = json.dumps(dif_records, ensure_ascii=False)
         dea_json = json.dumps(dea_records, ensure_ascii=False)
@@ -1047,7 +1044,15 @@ class InstitutionalChartEngine:
         price_now = card.price
 
         last_session = df.index[-1].date().isoformat()
-        levels = research_levels(card, last_session, float(df["Close"].iloc[-1])) or {}
+        if levels is None:
+            levels = research_levels(card, last_session, float(df["Close"].iloc[-1]))
+            if levels is None:
+                raise ValueError("Research card does not match the last chart close")
+        if not show_plan:
+            levels = {**levels, "entry_range": None, "stop_loss": None, "tp1": None, "down_target": None}
+        if not show_valuation:
+            fair_price = None
+            levels = {**levels, "valuation_scenario": None}
         is_bearish = levels.get("direction") == "bearish"
         down_target = levels.get("down_target") or 0
         entry_lo, entry_hi = levels.get("entry_range") or (0, 0)
@@ -1069,7 +1074,7 @@ class InstitutionalChartEngine:
                                 + f" {inst_cost:.2f}")
         is_index = isinstance(card, IndexObservation)
         price_text = (f"{price_now:,.2f} " + _t("點", "points")) if is_index else f"${price_now:.2f}"
-        if not is_index:
+        if not is_index and show_valuation:
             descriptions.append(scenario_label(levels, is_en))
         sub_metrics_html = html.escape("  |  ".join(descriptions))
         _lbl_entry_hi = _t('進場上限', 'Entry Hi')
@@ -1130,13 +1135,15 @@ class InstitutionalChartEngine:
         _escaped_action = html.escape(str(action_text))
         _escaped_anchor = html.escape(str(anchor_title))
 
-        detail_rows = [
-            (_t("資料日期", "Last price date"), last_session),
-            (_t("情境估值", "P/E model"), scenario_label(levels, is_en)),
-        ]
+        detail_rows = [(_t("資料日期", "Last price date"), last_session)]
         if is_index:
-            detail_rows[-1] = (_t("市場指數", "Market index"), price_text)
+            detail_rows.append((_t("市場指數", "Market index"), price_text))
             _hud_default = _t("指數以點數表示，成交量採市場交易量。", "Index in points. Volume covers the market.")
+        elif show_valuation:
+            detail_rows.append((_t("情境估值", "P/E model"), scenario_label(levels, is_en)))
+        if harmonic:
+            detail_rows.append((_t("諧波形態確認日", "XABCD confirmation"),
+                                harmonic["pattern"] + " · " + harmonic["confirmed"]))
         model = levels.get("valuation_scenario")
         if model:
             detail_rows.append((_t("營收年增率", "Revenue growth YoY"),
@@ -1233,7 +1240,7 @@ class InstitutionalChartEngine:
             </div>
             <button class="btn" id="btnDetails" aria-haspopup="dialog" onclick="document.getElementById('chartDetails').showModal()">{_t("明細", "Details")}</button>
             <button class="btn" id="btnFit" onclick="fitView()">{_t('全期', 'Fit all')}</button>
-            <button class="btn active" id="btnMa" onclick="toggleMAs()">{_t('均線 (20/60)', 'MA (20/60)')}</button>
+            <button class="btn active" id="btnMa" onclick="toggleMAs()">{_t('均線 (20/60/120)', 'MA (20/60/120)')}</button>
             <button class="btn active" id="btnAvwap" onclick="toggleAvwap()">AVWAP ({_escaped_anchor})</button>
             <button class="btn active" id="btnPlan" onclick="togglePlan()">{_t('研究價位', 'Levels')}</button>
             <button class="btn active" id="btnFvg" onclick="toggleFvg()">{_t('SMC 缺口', 'SMC FVG')}</button>
@@ -1267,6 +1274,8 @@ class InstitutionalChartEngine:
         const volumeData = {volume_data_json};
         const ma20Data = {ma20_data_json};
         const ma60Data = {ma60_data_json};
+        const ma120Data = {ma120_data_json};
+        const xabcd = {json.dumps(harmonic, allow_nan=False)};
         const macdHistData = {macd_hist_json};
         const difData = {dif_json};
         const deaData = {dea_json};
@@ -1288,6 +1297,7 @@ class InstitutionalChartEngine:
         let currentTf = 'daily';
         let showFvg = !compact();
         document.getElementById('btnFvg').classList.toggle('active',showFvg);
+        document.getElementById('btnMacd').hidden = !macdHistData.length;
         let showMacd = false;
         let showRsi = false;
 
@@ -1348,7 +1358,7 @@ class InstitutionalChartEngine:
         }});
         volumeSeries.setData(volumeData);
 
-        // 4. 移動平均線 (MA20 / MA60)
+        // 4. Daily moving averages and completed XABCD patterns
         const ma20Series = chart.addSeries(LightweightCharts.LineSeries, {{
             color: '#ff9800',
             lineWidth: 2,
@@ -1362,6 +1372,15 @@ class InstitutionalChartEngine:
             title: 'MA60'
         }});
         ma60Series.setData(ma60Data);
+        const ma120Series = chart.addSeries(LightweightCharts.LineSeries, {{
+            color: '#c084fc', lineWidth: 1, title: 'MA120'
+        }});
+        ma120Series.setData(ma120Data);
+        const harmonicSeries = xabcd ? chart.addSeries(LightweightCharts.LineSeries, {{
+            color: '#f0abfc', lineWidth: 2, pointMarkersVisible: true,
+            lastValueVisible: false, priceLineVisible: false, title: ''
+        }}) : null;
+        if (harmonicSeries) harmonicSeries.setData(xabcd.points);
 
         // 4.5. 事件錨定 AVWAP 軌道 (黃金色 #f59e0b) 與 ±1σ 通道
         const avwapSeries = chart.addSeries(LightweightCharts.LineSeries, {{
@@ -1625,6 +1644,7 @@ class InstitutionalChartEngine:
                 if (showMa) {{
                     add('MA20',field(ma20Data)?.toFixed(2),'#ffa63c');
                     add('MA60',field(ma60Data)?.toFixed(2),'#59c9f9');
+                    add('MA120',field(ma120Data)?.toFixed(2),'#c084fc');
                 }}
                 if (showAvwap) add('AVWAP',field(activeAnchor)?.toFixed(2),'#ffc857');
                 if (showCvd && field(cvdData) != null)
@@ -1671,7 +1691,8 @@ class InstitutionalChartEngine:
         }});
 
         // 9. 功能控制與多週期切換
-        const dailySeries = [ma20Series, ma60Series, avwapSeries, avwapUpperSeries, avwapLowerSeries,
+        const dailySeries = [ma20Series, ma60Series, ma120Series, ...(harmonicSeries ? [harmonicSeries] : []),
+                             avwapSeries, avwapUpperSeries, avwapLowerSeries,
                              cvdSeries, macdHistSeries, difSeries, deaSeries, rsiSeries];
         let savedSeries = [];
         function switchTF(tf) {{
@@ -1711,6 +1732,7 @@ class InstitutionalChartEngine:
             showMa = !showMa;
             ma20Series.applyOptions({{ visible: showMa }});
             ma60Series.applyOptions({{ visible: showMa }});
+            ma120Series.applyOptions({{ visible: showMa }});
             document.getElementById('btnMa').classList.toggle('active', showMa);
         }}
 
@@ -1802,6 +1824,8 @@ class InstitutionalChartEngine:
             if (idx >= 0) recalcAnchorFromIndex(idx);
         }});
 
+        document.getElementById('btnPlan').hidden = !planPriceLines.length;
+        document.getElementById('btnFair').hidden = !fairPriceLines.length;
         let showPlan = true;
         function togglePlan() {{
             showPlan = !showPlan;
@@ -1952,7 +1976,7 @@ class InstitutionalChartEngine:
         with open(tmp_html, "w", encoding="utf-8") as f:
             f.write(html_content)
         os.replace(tmp_html, html_path)
-        print(f"[ChartEngine] TradingView v5.2 全息互動式交易終端已產出: {html_path}")
+        print(f"[ChartEngine] 離線互動圖已匯出: {html_path}")
         return html_path
 
 

@@ -7,7 +7,7 @@
 | Task | Open first | Follow the implementation |
 |---|---|---|
 | Inspect a stock | [Terminal](../README.md#four-panel-terminal) · [Market guide](MARKET_WORKSPACE.md) | [Terminal UI](../frontend/terminal.html) · [Market data](../core/data_provider.py) |
-| Export a chart | [2K examples](https://fu93.github.io/nexus-quantos/?lang=en#charts) · [Load history](OPERATIONS.md#load-chart-history) | [Chart Studio](../frontend/app/src/pages/ChartStudio.tsx) → [API](../api/routers/charts.py) → [Renderer](../core/chart_engine.py) |
+| Export a chart | [2K examples](https://fu93.github.io/nexus-quantos/?lang=en#charts) · [Chart logic](ARCHITECTURE.md#5-technical-analysis-charts) · [Load history](OPERATIONS.md#load-chart-history) | [Chart Studio](../frontend/app/src/pages/ChartStudio.tsx) → [API](../api/routers/charts.py) → [Renderer](../core/chart_engine.py) |
 | Review a signal | [Risk decision](https://fu93.github.io/nexus-quantos/?lang=en#decision) · [Replay checks](REPLAY_CHECKS.md) | [Scanner](../taiwan_strategy/facade.py) → [Decisions](../frontend/app/src/components/DecisionReview.tsx) |
 | Compare returns | [Replay data](DEMO_DATA.md) · [Sensitivity tests](BENCHMARK_REPORT.md) | [Ledger](../core/replay_attribution.py) → [Common closes](../api/services/equity_service.py) → [Dashboard](../frontend/app/src/pages/Overview.tsx) |
 | Test an order | [Paper ticket](https://fu93.github.io/nexus-quantos/?lang=en#paper) · [Accounting rules](INVARIANTS.md) | [Router](../core/oms/router.py) · [Receipt tests](../tests/test_paper_receipts.py) |
@@ -26,7 +26,7 @@
 | 工作 | 先看這裡 | 對應程式 |
 |---|---|---|
 | 看盤、查財報與分點 | [四分割終端](../README.zh-TW.md#台股四分割終端) · [行情工作區](MARKET_WORKSPACE.zh-TW.md) | [終端](../frontend/terminal.html) · [資料服務](../core/data_provider.py) |
-| 匯出 2K 圖 | [原圖與互動圖](https://fu93.github.io/nexus-quantos/?lang=zh#charts) | [圖表工作室](../frontend/app/src/pages/ChartStudio.tsx) → [API](../api/routers/charts.py) → [繪圖引擎](../core/chart_engine.py) |
+| 匯出 2K 圖 | [原圖與互動圖](https://fu93.github.io/nexus-quantos/?lang=zh#charts) · [技術分析流程](ARCHITECTURE.md#5-technical-analysis-charts) | [圖表工作室](../frontend/app/src/pages/ChartStudio.tsx) → [API](../api/routers/charts.py) → [繪圖引擎](../core/chart_engine.py) |
 | 檢查長榮買訊 | [決策回放](https://fu93.github.io/nexus-quantos/?lang=zh#decision) · [資料核對](REPLAY_CHECKS.md#繁體中文) | [策略掃描](../taiwan_strategy/facade.py) · [決策紀錄](../frontend/app/src/components/DecisionReview.tsx) |
 | 比較報酬與曝險 | [範例資料](DEMO_DATA.md) · [敏感度分析](BENCHMARK_REPORT.md) | [對帳](../core/replay_attribution.py) → [收盤日對齊](../api/services/equity_service.py) → [控制中心](../frontend/app/src/pages/Overview.tsx) |
 | 模擬下單與重送 | [模擬委託](https://fu93.github.io/nexus-quantos/?lang=zh#paper) · [交易規則](INVARIANTS.md) | [訂單路由](../core/oms/router.py) · [重送測試](../tests/test_paper_receipts.py) |
