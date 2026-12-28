@@ -1364,16 +1364,21 @@ window.QUANTOS_CASE = {
     "end": "2026-12-21",
     "entries": 79,
     "execution": {
+      "cash_slippage_twd": 2124.33,
+      "commission_twd": 17286.35,
       "entry_costs_twd": 8618.41,
       "entry_drag_twd": 20039.98,
       "exit_costs_twd": 24240.35,
       "exit_drag_twd": 12474.51,
       "favorable_gaps": 24,
+      "fixed_slippage_twd": 12123.38,
       "foregone_gap_twd": 13782.45,
+      "impact_ticks_twd": 22515.44,
       "outside_entries": 15,
       "outside_exits": 23,
       "outside_targets": 11,
-      "reference_gross_twd": 81155.33
+      "reference_gross_twd": 81155.33,
+      "tax_twd": 13448.08
     },
     "exits": 132,
     "initial": 1000000.0,

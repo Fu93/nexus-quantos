@@ -118,6 +118,10 @@ _DRAGS = ("reference_gross_twd", "foregone_gap_twd", "entry_drag_twd", "exit_dra
           "entry_costs_twd", "exit_costs_twd")
 
 
+_FILL_FIELDS = ("entry_fill", "exit_fill", "fixed_slippage_twd", "cash_slippage_twd",
+                "impact_ticks_twd", "commission_twd", "tax_twd")
+
+
 def _execution(row, direction):
     """Separate observed bars, capped targets, rounded impact and cash charges.
 
@@ -142,7 +146,17 @@ def _execution(row, direction):
     entry_drag = direction * (buy - opening) * qty
     exit_drag = direction * (basis - sell) * qty
     _require(min(entry_drag, exit_drag, entry_cost, costs - entry_cost) >= 0, "INVALID_EXECUTION_COSTS")
+    details = {}
+    if any(k in row for k in _FILL_FIELDS):
+        _require(all(k in row for k in _FILL_FIELDS), "MISSING_FILL_BREAKDOWN")
+        start, end, fixed, cash, impact, fee, tax = (_cents(row[k]) for k in _FILL_FIELDS)
+        _require((start, end) == (opening, reference), "INVALID_MARKET_FILL")
+        _require(min(fixed - cash, cash, impact, fee, tax) >= 0 and cash <= costs - entry_cost
+                 and fixed - cash + impact == entry_drag + exit_drag and fee + tax + cash == costs,
+                 "INVALID_COST_BREAKDOWN")
+        details = {k: row[k] for k in _FILL_FIELDS}
     return {
+        **details,
         **{k: row[k] for k in _REFERENCE_FIELDS}, "comparison_exit": reference / 100,
         "reference_gross_twd": direction * (reference - opening) * qty / 100,
         "foregone_gap_twd": gap / 100, "entry_drag_twd": entry_drag / 100, "exit_drag_twd": exit_drag / 100,
@@ -157,7 +171,11 @@ def _execution_summary(positions, gross, costs):
     if not any(observed):
         return None
     _require(all(observed), "INCOMPLETE_EXECUTION_EVIDENCE")
-    sums = {k: sum(_cents(f[k]) for f in fills) for k in _DRAGS}
+    fields = _DRAGS
+    if any("entry_fill" in f for f in fills):
+        _require(all("entry_fill" in f for f in fills), "MIXED_FILL_VERSIONS")
+        fields += _FILL_FIELDS[2:]
+    sums = {k: sum(_cents(f[k]) for f in fills) for k in fields}
     _require(sums["reference_gross_twd"] - sums["foregone_gap_twd"] - sums["entry_drag_twd"]
              - sums["exit_drag_twd"] == gross and sums["entry_costs_twd"] + sums["exit_costs_twd"] == costs,
              "UNRECONCILED_EXECUTION")

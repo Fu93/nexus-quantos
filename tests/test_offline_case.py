@@ -40,6 +40,8 @@ def test_downloads_reports_and_tour_survive_offline_copy(chromium_browser, tmp_p
         page.set_content(path.read_text(encoding="utf-8"))
         expect(page.locator("#counts")).to_contain_text("329")
         expect(page.locator("#study-summary")).to_contain_text("11")
+        expect(page.locator("#split-result")).to_contain_text("-15.14%")
+        expect(page.locator("#split-result")).to_contain_text("6.137")
         page.locator("#order-assumptions summary").click()
         study = page.locator("#order-impact")
         expect(study).to_contain_text("33,244.42")
@@ -75,10 +77,14 @@ def test_downloads_reports_and_tour_survive_offline_copy(chromium_browser, tmp_p
         expect(page.locator(".tour-table")).to_contain_text("200,603.58")
         expect(page.locator(".tour-table")).to_contain_text("1,999.63")
         page.locator("details").filter(has=page.locator("#cost-note")).locator("summary").click()
-        for name in package.TABLES:
+        # Chromium throttles bursts above ten automatic downloads per second.
+        for index, name in enumerate(package.TABLES):
+            if index == 10:
+                page.wait_for_timeout(1100)
             with page.expect_download() as output:
-                page.locator(f'a[download="{name}"]').click()
-            assert output.value.suggested_filename == name
+                filename = name.replace("/", "-")
+                page.locator(f'a[download="{filename}"]').click()
+            assert output.value.suggested_filename == filename
             assert output.value.path().read_bytes() == (package.SITE / name).read_bytes()
         for selector in ("#chart-link", "#tsmc-chart", "#portfolio"):
             with page.expect_popup() as popup:

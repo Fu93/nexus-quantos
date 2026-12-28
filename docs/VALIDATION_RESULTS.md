@@ -6,6 +6,30 @@
 
 The [protocol was committed before the run](https://github.com/Fu93/nexus-quantos/commit/c213e8c05430e5d3d375b84f68c616b8354e4d48). This is a retrospective out-of-sample test of the tour's [fixed EMA rule](../scripts/benchmark_fixture.py). The 12-stock scanner, paper ticket and fitted ML model are separate experiments. None of their results enter these numbers.
 
+## Split-adjusted replay
+
+The [second account](site/split/holdout.js) uses the same 379 input histories, annual membership, starting cash and training windows. The original protocol and all original ledgers remain available. This is a retrospective correction. The five events below are the full scope of the adjustment.
+
+| First day in new units | Symbol and evidence | New shares per old share |
+| --- | --- | ---: |
+| 2021-10-18 | [6531 · AP Memory](https://www.apmemory.com/tw/news/%E8%AE%8A%E6%9B%B4%E9%9D%A2%E9%A1%8D?cate=all) | 2 |
+| 2022-07-13 | [6415 · TWSE 1110013169](https://www.twse.com.tw/zh/announcement/announcement/detail.html?ECAB8243FDD611ECB2DA005056BE380E=) | 4 |
+| 2025-06-30 | [4763 · TWSE 1140010257](https://www.twse.com.tw/zh/announcement/announcement/detail.html?EC22AE98429D11F0AC832D9568472C08=) | 10 |
+| 2025-07-21 | [6919 · TWSE 1140012018](https://wwwc.twse.com.tw/zh/announcement/announcement/detail.html?C0BD2493555611F0AC832D9568472C08=) | 10 |
+| 2025-08-25 | [2327 · TWSE 1140014444](https://wwwc.twse.com.tw/zh/announcement/announcement/detail.html?802A52346DF311F0AC832D9568472C08=) | 4 |
+
+Prices remain in their traded units. The replay computes EMA, ATR and 20-session momentum on a comparable share basis, converts the indicators back at each observation, and rebases outstanding orders and open inventory on the first new quote. Share counts change while cash and total cost basis stay fixed. No generic price-gap rule infers a split. Dividends, rights and capital reductions remain outside this adjustment.
+
+On July 21, 2025 the pending 6919 order used an ATR of NT$6.137 per new share, down from NT$61.37 per old share. Sizing hit the portfolio cap in all three arms. The original fixed rule bought 818 shares. Replaying the whole account changed the 2025 fixed result from −11.88% to −10.18%. The difference includes later position and cash decisions.
+
+| Mean net return across 11 blocks | Original | Split-adjusted |
+| --- | ---: | ---: |
+| Fixed | −15.2989% | −15.1444% |
+| Double base slippage | −16.5598% | −16.5607% |
+| Rolling fit | −6.1557% | −6.1557% |
+
+The corrected fixed rule still lost money in every period. [Daily balances](site/split/holdout_daily.csv) · [Exit legs](site/split/holdout_fills.csv). In integer cents, subtract gap haircut, fixed slippage, impact including ticks, commission and tax from market gross to obtain net. Cash slippage is a subset of fixed slippage. The original reference and drag fields provide an alternative bridge to the same net amount.
+
 ## What changed under stress?
 
 Each block starts flat with NT$10 million. All averages weight the 11 blocks equally, including the shorter 2025 period. Treat them as separate experiments. Compounding the reported means or adding the balances would imply an account that never existed.
@@ -139,7 +163,8 @@ To regenerate orders, install the project per the [quick start](../README.md#qui
 ```sh
 python -m scripts.holdout_sources ../quantos-private-cache
 python -m scripts.run_holdout ../quantos-private-cache --check
-python -m scripts.run_holdout ../quantos-private-cache --opening-sensitivity --check
+python -m scripts.run_holdout ../quantos-private-cache --frozen --check
+python -m scripts.run_holdout ../quantos-private-cache --frozen --opening-sensitivity --check
 ```
 
-[Acquisition](../scripts/holdout_sources.py) reads public TWSE and FinMind data. [Replay](../scripts/run_holdout.py) runs offline and compares normalized input fingerprints, exclusions, daily balances and the [report](site/holdout.js) byte for byte. Use `--output ../my-replay` instead of `--check` to inspect a different vintage separately. Raw provider responses remain outside the repository. The Python 3.12 and 3.13 replays of the same cache produced identical files.
+[Acquisition](../scripts/holdout_sources.py) reads public TWSE and FinMind data. [Replay](../scripts/run_holdout.py) runs offline and compares normalized input fingerprints, exclusions, daily balances and the [report](site/holdout.js) byte for byte. Use `--output ../my-replay` instead of `--check` to inspect a different vintage separately. Raw provider responses remain outside the repository. The default command checks the split-adjusted account. Use `--frozen` for the original files, which previously matched on Python 3.12 and 3.13.

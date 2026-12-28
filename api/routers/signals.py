@@ -619,7 +619,10 @@ def get_execution(start: str = "", end: str = ""):
         where_sql += (" AND " if where_sql else " WHERE ") + " date <= ?"
         params.append(end)
 
-    demo_fields = ", d.signal_date, d.run_id, d.pnl_net, d.costs" if FROZEN_DEMO else ""
+    demo_fields = (
+        ", d.signal_date, d.run_id, d.pnl_net, d.costs, d.entry_fill, d.exit_fill, d.exit_reference,"
+        " d.fixed_slippage_twd, d.impact_ticks_twd, d.commission_twd, d.tax_twd" if FROZEN_DEMO else ""
+    )
     demo_join = " JOIN demo_fills d ON d.trade_id=trade_records.id" if FROZEN_DEMO else ""
     trades_db = db_query(
         f"""SELECT stock_id, date, entry_price, atr_at_entry, stop_multiplier,
@@ -715,8 +718,15 @@ def get_execution(start: str = "", end: str = ""):
             "confidence": t.get("confidence"),
             "confidence_effective": t.get("confidence_effective"),
             # 前端 Execution.tsx 相容欄位
-            "price": entry,
-            "exec_price": exit_p,
+            "price": t.get("entry_fill", entry),
+            "exec_price": t.get("exit_fill", exit_p),
+            **({
+                "fixed_slippage_twd": t["fixed_slippage_twd"],
+                "impact_ticks_twd": t["impact_ticks_twd"],
+                "commission_twd": t["commission_twd"],
+                "tax_twd": t["tax_twd"],
+                "gap_haircut_twd": round(direction * (t["exit_fill"] - t["exit_reference"]) * t["quantity"], 2),
+            } if FROZEN_DEMO else {}),
             "slip_pct": f"{pnl_val:+.1f}%" if pnl_val is not None else "OPEN",
             "slip_type": "gain" if (pnl_val and pnl_val > 0) else ("loss" if (pnl_val and pnl_val < 0) else ("pending" if status == "OPEN" else "neutral")),
             "reason": t.get("exit_reason") or t.get("regime_at_entry") or "",

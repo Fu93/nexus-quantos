@@ -350,8 +350,8 @@
       `At fixed sizes, reference P&L was ${cash(ex.reference_gross_twd)}. Capping favorable gaps at the target reduced this by ${cash(ex.foregone_gap_twd)}. Price impact and tick rounding took ${cash(ex.entry_drag_twd + ex.exit_drag_twd)}. Charges of ${cash(run.charges)} left ${cash(run.net)}.`,
       `按原股數計算，參考損益為 ${cash(ex.reference_gross_twd)}。有利跳空只計至停利點，少了 ${cash(ex.foregone_gap_twd)}。進出場的價格衝擊與檔位取整再扣 ${cash(ex.entry_drag_twd + ex.exit_drag_twd)}，扣除費用 ${cash(run.charges)} 後剩下 ${cash(run.net)}。`));
     text('range-note',t(
-      `Modeled prices for ${ex.outside_entries} entries and ${ex.outside_exits} exits fall outside the daily range. The bar alone cannot verify execution at those prices. Match the files by stock_id and signal_date. Keep stock_id as text to retain leading zeros.`,
-      `有 ${ex.outside_entries} 筆進場、${ex.outside_exits} 筆出場的模型價格超出當日高低價。單靠日線無法確認能以該價格成交。請用 stock_id 和 signal_date 核對決策與出場，匯入時將代號設為文字以保留開頭的零。`));
+      `By cost type, the same deductions include ${cash(ex.fixed_slippage_twd)} in base slippage, ${cash(ex.impact_ticks_twd)} in impact and rounding, ${cash(ex.commission_twd)} in fees and ${cash(ex.tax_twd)} in tax. In the CSV, entry_fill and exit_fill are simulated prices within the daily range. Cost adjustments put ${ex.outside_entries} entry and ${ex.outside_exits} exit valuations outside it.`,
+      `上述扣款按類別拆分為固定滑價 ${cash(ex.fixed_slippage_twd)}、衝擊與檔位取整 ${cash(ex.impact_ticks_twd)}、手續費 ${cash(ex.commission_twd)}、交易稅 ${cash(ex.tax_twd)}。CSV 的 entry_fill 與 exit_fill 是日內區間內的模擬成交價。計入成本後，${ex.outside_entries} 筆進場、${ex.outside_exits} 筆出場的折算價超出高低價。`));
     plot(); candles(); orderPanel(); gallery();
     if (window.showResearch) window.showResearch(zh);
     else text('study-summary',t('Study unavailable. See the linked study notes.','驗證資料未載入，請參閱方法與結論。'));

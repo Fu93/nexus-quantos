@@ -38,9 +38,10 @@
       finite(row[key]) && children.every(v => finite(v[key])) && total(children, key) === cents(row[key])
     ) && cents(row.gross_twd) - cents(row.costs_twd) === cents(row.net_twd);
   }
-  const prices = ["entry_reference", "entry_low", "entry_high", "exit_reference", "exit_open",
+  const prices = ["entry_fill", "exit_fill", "entry_reference", "entry_low", "entry_high", "exit_reference", "exit_open",
     "exit_low", "exit_high", "comparison_exit"];
-  const amounts = ["reference_gross_twd", "foregone_gap_twd", "entry_drag_twd", "exit_drag_twd",
+  const amounts = ["fixed_slippage_twd", "cash_slippage_twd", "impact_ticks_twd", "commission_twd", "tax_twd",
+    "reference_gross_twd", "foregone_gap_twd", "entry_drag_twd", "exit_drag_twd",
     "entry_costs_twd", "exit_costs_twd"];
   const balances = ["cash_twd", "market_value_twd", "short_proceeds_twd", "locked_margin_twd", "gross_market_value_twd"];
   const money = x => finite(x) && Number.isSafeInteger(cents(x)) && Math.abs(cents(x) - x * 100) < .00001;
@@ -57,7 +58,12 @@
     const gap = /^TP[12] /.test(f.exit_reason) && p.entry_date < f.exit_date &&
       dir * (f.exit_open - f.exit_reference) > 0;
     const basis = gap ? f.exit_open : f.exit_reference;
-    return f.comparison_exit === basis && cents(f.reference_gross_twd) === size * (cents(basis) - cents(f.entry_reference)) &&
+    return f.entry_fill === f.entry_reference && f.exit_fill === basis &&
+      cents(f.fixed_slippage_twd) >= cents(f.cash_slippage_twd) &&
+      cents(f.fixed_slippage_twd) - cents(f.cash_slippage_twd) + cents(f.impact_ticks_twd) ===
+        cents(f.entry_drag_twd) + cents(f.exit_drag_twd) &&
+      cents(f.commission_twd) + cents(f.tax_twd) + cents(f.cash_slippage_twd) === cents(f.costs_twd) &&
+      f.comparison_exit === basis && cents(f.reference_gross_twd) === size * (cents(basis) - cents(f.entry_reference)) &&
       cents(f.foregone_gap_twd) === size * (cents(basis) - cents(f.exit_reference)) &&
       cents(f.entry_drag_twd) === size * (cents(p.entry_price) - cents(f.entry_reference)) &&
       cents(f.exit_drag_twd) === size * (cents(f.exit_reference) - cents(f.exit_price)) &&
@@ -81,7 +87,7 @@
       for (const f of p.fills) {
         const exit = days.get(f.exit_date);
         if (!exit || f.exit_date < p.entry_date || f.exit_date > p.exit_date || !checkedFill(p, f) ||
-            !prices.slice(0, 3).every(k => p.fills[0][k] === f[k])) return false;
+            !["entry_reference", "entry_low", "entry_high", "entry_fill"].every(k => p.fills[0][k] === f[k])) return false;
         const value = cents(p.entry_price) * f.quantity;
         const deposit = p.direction === -1 ? value * 9 / 10 : value;
         if (p.direction === -1) {
@@ -254,8 +260,14 @@
           `At fixed quantities, ${a.favorable_gaps} favorable opening gaps were capped at the target. Subtract the gaps and both rounded price impacts from reference P&L to get gross. `)),
         note(t(`毛損益再扣進場 ${number(a.entry_costs_twd)} 元及出場 ${number(a.exit_costs_twd)} 元。費稅與固定滑價只扣一次。`,
           `Gross less entry charges of NT$${number(a.entry_costs_twd)} and exit charges of NT$${number(a.exit_costs_twd)} gives net. Charges include fees, taxes and any fixed slippage.`)),
-        note(t(`模型進場價有 ${a.outside_entries} 筆、出場價有 ${a.outside_exits} 筆超出當日高低區間，其中 ${a.outside_targets} 筆停利門檻已在區間外。這些是模擬價格。`,
-          `Modeled prices fall outside the daily range for ${a.outside_entries} entries and ${a.outside_exits} exits. Of those exits, ${a.outside_targets} targets already lay outside the bar. These prices are simulated.`)));
+        note(t(`模型進場價有 ${a.outside_entries} 筆、出場價有 ${a.outside_exits} 筆超出當日高低區間，其中 ${a.outside_targets} 筆停利門檻已在區間外。此處為扣除成本的折算價，模擬成交使用折算前的市場價。`,
+          `Modeled prices fall outside the daily range for ${a.outside_entries} entries and ${a.outside_exits} exits. Of those exits, ${a.outside_targets} targets already lay outside the bar. These are cost-adjusted values. The simulated fills use market prices before these deductions.`)));
+      slip.append(note(t("按成本類別拆解同一筆損益，以下金額已包含在上方計算中。",
+        "The same deductions grouped by cost type, already included above.")),
+        metrics([t("固定滑價", "Base slippage"), number(a.fixed_slippage_twd)],
+          [t("衝擊與檔位", "Impact & ticks"), number(a.impact_ticks_twd)],
+          [t("手續費", "Commission"), number(a.commission_twd)],
+          [t("交易稅", "Tax"), number(a.tax_twd)]));
       pane.append(slip);
       const scale = Math.max(1, ...list.map(x => Math.abs(x.net_twd)));
       const title = node("div", "attr-line attr-kicker");
@@ -302,25 +314,30 @@
       const side = row.direction === 1 ? t("做多", "Long") : t("做空", "Short");
       el.append(head,
         note([row.name, side, horizon(row.period), t("訊號 ", "Signal ") + row.signal_date,
-          number(row.quantity, 0) + " × " + row.entry_price].join(" · ")),
+          number(row.quantity, 0) + " × " + number(row.fills[0].entry_fill)].join(" · ")),
         metrics([t("毛損益", "Gross"), signed(row.gross_twd)], [t("成本", "Costs"), number(row.costs_twd)],
           [t("淨損益", "Net"), signed(row.net_twd), tone(row.net_twd)], [t("淨報酬", "Return"), percent(row.net_return_pct)]));
       const first = row.fills[0];
       el.append(note([t("次日開盤 ", "Next open ") + number(first.entry_reference),
         number(first.entry_low) + "–" + number(first.entry_high),
-        t("模型進場 ", "Modeled entry ") + number(row.entry_price) +
+        t("進場成本價 ", "Effective entry ") + number(row.entry_price) +
           (first.entry_outside ? t("（區間外）", " (outside range)") : "")].join(" · ")));
       for (const f of row.fills) {
         const fill = node("div", "attr-fill");
         fill.append(node("span", "", f.exit_date), node("span", "", reason(f.exit_reason)),
           node("b", tone(f.net_twd), signed(f.net_twd)),
-          node("small", "", [number(f.quantity, 0) + " × " + f.exit_price,
+          node("small", "", [number(f.quantity, 0) + " × " + number(f.exit_fill),
             t("毛損益 ", "Gross ") + signed(f.gross_twd), t("成本 ", "Costs ") + number(f.costs_twd)].join(" · ")));
         fill.append(node("small", "", [t("開盤 ", "Open ") + number(f.exit_open),
           number(f.exit_low) + "–" + number(f.exit_high),
           t("出場基準 ", "Exit basis ") + number(f.exit_reference),
-          t("模型出場 ", "Modeled exit ") + number(f.exit_price) +
+          t("出場折算價 ", "Effective exit ") + number(f.exit_price) +
             (f.exit_outside ? t("（區間外）", " (outside range)") : "")].join(" · ")));
+        fill.append(node("small", "", [
+          t("滑價 ", "Slippage ") + number(f.fixed_slippage_twd),
+          t("衝擊與檔位 ", "Impact & ticks ") + number(f.impact_ticks_twd),
+          t("手續費 ", "Fee ") + number(f.commission_twd),
+          t("稅 ", "Tax ") + number(f.tax_twd)].join(" · ")));
         if (f.foregone_gap_twd) fill.append(node("small", "", t("未計入的有利跳空價差 ", "Capped gap · NT$") + number(f.foregone_gap_twd)));
         el.append(fill);
       }

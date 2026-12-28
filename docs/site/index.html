@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="site.css">
   <script defer src="case.js"></script>
   <script defer src="holdout.js"></script>
+  <script defer src="split/holdout.js"></script>
   <script defer src="research.js"></script>
   <script defer src="site.js"></script>
 </head>
@@ -133,6 +134,12 @@
         <button type="button" aria-pressed="false" data-rule="rolling" data-zh="逐年選參">Rolling fit</button>
       </div>
       <div id="study-summary" aria-live="polite" aria-atomic="true"></div>
+      <div id="split-study" hidden>
+        <p class="label" data-zh="拆股校正 · 同一批行情">Split adjustment · same price histories</p>
+        <p id="split-result" aria-live="polite"></p>
+        <a href="split/holdout_daily.csv" download data-zh="校正後逐日帳本 ↓">Adjusted daily ledger ↓</a>
+        · <a href="split/holdout_fills.csv" download data-zh="校正後逐筆成本 ↓">Adjusted exit costs ↓</a>
+      </div>
       <details id="friction">
         <summary data-zh="成交價與費用如何影響損益？">How much did execution cost?</summary>
         <dl id="cost-breakdown"></dl>

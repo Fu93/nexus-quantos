@@ -570,7 +570,9 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str], *, target_ga
                 entry_reference REAL NOT NULL, exit_reference REAL NOT NULL,
                 entry_low REAL NOT NULL, entry_high REAL NOT NULL,
                 exit_open REAL NOT NULL, exit_low REAL NOT NULL, exit_high REAL NOT NULL,
-                entry_costs REAL NOT NULL
+                entry_costs REAL NOT NULL, entry_fill REAL NOT NULL, exit_fill REAL NOT NULL,
+                fixed_slippage_twd REAL NOT NULL, cash_slippage_twd REAL NOT NULL,
+                impact_ticks_twd REAL NOT NULL, commission_twd REAL NOT NULL, tax_twd REAL NOT NULL
             )
         """)
         n_trades = 0
@@ -630,10 +632,12 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str], *, target_ga
                 exit_bar = candles[t.stock_id].loc[t.exit_date]
                 if t.entry_reference != float(entry["open"]):
                     raise DemoError("Fill reference differs from the next opening price")
-                conn.execute("INSERT INTO demo_fills VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
+                conn.execute("INSERT INTO demo_fills VALUES (" + ",".join(["?"] * 20) + ")", (
                     saved.lastrowid, run_id, t.signal_date, t.pnl_net, t.costs,
                     t.entry_reference, t.exit_reference, float(entry["low"]), float(entry["high"]),
                     float(exit_bar["open"]), float(exit_bar["low"]), float(exit_bar["high"]), t.entry_costs,
+                    t.entry_fill, t.exit_fill, t.fixed_slippage_twd, t.cash_slippage_twd,
+                    t.impact_ticks_twd, t.commission_twd, t.tax_twd,
                 ))
                 n_trades += 1
 

@@ -129,7 +129,7 @@ quantos scan --check --codes 2317
 
 下載原始碼後，可直接用瀏覽器開啟 [docs/site/index.html](docs/site/index.html)，離線回放模擬券商實際跑過的 15 組委託。若要自行輸入價格、張數，查看持股限制和委託紀錄，請啟動本機版。兩種示範都使用歷史行情，不會送出實盤委託。
 
-**打包成單一離線檔**。在專案根目錄執行 `python -I -S scripts/build_offline_case.py`，再用瀏覽器開啟 `reports/QuantOS-demo.html`。檔案包含中英文展示、九份可下載的 CSV、個股互動圖與持倉風險報告。只需要 Python 標準函式庫。[本機開啟方式](docs/OPERATIONS.md#share-the-interactive-case)
+**打包成單一離線檔**。在專案根目錄執行 `python -I -S scripts/build_offline_case.py`，再用瀏覽器開啟 `reports/QuantOS-demo.html`。檔案包含中英文展示、十一份可下載的 CSV、個股互動圖與持倉風險報告。只需要 Python 標準函式庫。[本機開啟方式](docs/OPERATIONS.md#share-the-interactive-case)
 
 ### 在本機重播歷史案例
 
@@ -167,7 +167,9 @@ quantos scan --check --codes 2317
 
 **原始規則 11 期全虧。** 2015 年至 2025 年 11 月，每年按前一年最後交易日成交金額重選 100 檔，涵蓋 379 檔、2,660 個交易日。每期以 1,000 萬元現金獨立起算，平均淨報酬 **−15.30%**。同期加權指數平均 **+11.78%**，依前一日收盤持股比重調整後為 **+2.64%**。改用前 120 個交易日逐年選參，平均仍虧 **6.16%**。
 
-這是命令列均線規則的回溯式樣本外測試。首頁的 12 檔掃描器採用另一套邏輯。11 期報酬採算術平均，最後一期只算到 11 月 28 日。價格未還原股息與分割，無法據此推論未來報酬。下載原始碼後執行 `python -I -S scripts/verify_holdout.py`，只用 Python 標準函式庫就能核對逐日帳本。
+**校正五次拆股後**，固定策略 11 期平均淨報酬為 **−15.14%**，各期仍為負報酬。兩版使用相同的行情與成分股。[查看拆股處理](docs/VALIDATION_RESULTS.md#split-adjusted-replay) · [校正後逐日帳本](docs/site/split/holdout_daily.csv) · [逐筆交易成本](docs/site/split/holdout_fills.csv)
+
+這是命令列均線規則的回溯式樣本外測試。首頁的 12 檔掃描器採用另一套邏輯。11 期報酬採算術平均，最後一期只算到 11 月 28 日。兩版皆未計股息，原版保留分割前後的原始報價。下載原始碼後執行 `python -I -S scripts/verify_holdout.py`，只用 Python 標準函式庫就能核對逐日帳本。
 
 [切換年份、規則與基準](https://fu93.github.io/nexus-quantos/?lang=zh#study) · [事先訂定的規則與完整報告](docs/VALIDATION_RESULTS.md) · [逐日帳本](docs/site/holdout_daily.csv)
 

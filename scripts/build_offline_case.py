@@ -15,11 +15,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "docs" / "site"
 TABLES = ("case-decisions.csv", "case-exits.csv", "case-daily.csv", "case-universe.csv", "holdout_daily.csv",
-          "holdout_fills.csv", "holdout_opening.csv", "holdout_inputs.csv", "holdout_exclusions.csv")
+          "holdout_fills.csv", "holdout_opening.csv", "holdout_inputs.csv", "holdout_exclusions.csv",
+          "split/holdout_daily.csv", "split/holdout_fills.csv")
 REPORTS = ("2330_interactive.html", "2603.zh.html", "2603.en.html", "portfolio.html")
 SCREENS = tuple(f"replay_{view}_{lang}.png"
                 for view in ("overview", "decisions", "ticket") for lang in ("en", "zh"))
-SCRIPTS = ("case.js", "holdout.js", "research.js", "site.js")
+SCRIPTS = ("case.js", "holdout.js", "split/holdout.js", "research.js", "site.js")
 MARKER = "<!-- QuantOS standalone research case -->"
 
 
@@ -62,7 +63,7 @@ def build():
   document.querySelectorAll("a[download]").forEach(link => {
     const name = link.getAttribute("href");
     if (files[name]) {
-      link.download = name;
+      link.download = name.replace("/", "-");
       link.href = files[name];
     }
   });

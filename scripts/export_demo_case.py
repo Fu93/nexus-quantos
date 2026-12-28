@@ -85,6 +85,8 @@ def _write_tables(out, review, report):
     write(TABLES[1], (
         "stock_id", "signal_date", "entry_date", "direction", "period", "entry_price", "exit_number",
         "exit_date", "exit_reason", "quantity", "exit_price", "gross_twd", "costs_twd", "net_twd",
+        "entry_fill", "exit_fill", "fixed_slippage_twd", "cash_slippage_twd",
+        "impact_ticks_twd", "commission_twd", "tax_twd",
         "entry_reference", "entry_low", "entry_high", "exit_open", "exit_low", "exit_high",
         "exit_reference", "comparison_exit", "reference_gross_twd", "foregone_gap_twd",
         "entry_drag_twd", "exit_drag_twd", "entry_costs_twd", "exit_costs_twd", "entry_outside", "exit_outside",

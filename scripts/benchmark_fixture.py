@@ -62,7 +62,7 @@ def ema_signals(
         candidates = (
             frame.date.isin(by_date)
             & (frame.close > frame.ema21)
-            & (frame.close > frame.close.shift(20) * 1.02)
+            & (frame.close > (frame.momentum_base if "momentum_base" in frame else frame.close.shift(20)) * 1.02)
             & (frame.atr > 0)
         )
         for bar in frame.loc[candidates & (pd.RangeIndex(len(frame)) >= 64),

@@ -127,7 +127,7 @@ On December 14, 2026, Evergreen Marine (`2603`) closed at NT$251.50 and qualifie
 
 The [static case](docs/site/index.html) works offline from a checkout. It plays back 15 recorded outcomes from the paper broker. The local app accepts your own prices and sizes, checks your available balance and positions, and records the result. Both use historical data. Neither demo places a live order.
 
-**Take the case offline.** From the checkout, run `python -I -S scripts/build_offline_case.py`. Open `reports/QuantOS-demo.html` in a browser. This one file includes both languages, nine downloadable CSVs, the price charts and the portfolio risk report. No dependencies are needed. [Local viewing options](docs/OPERATIONS.md#share-the-interactive-case)
+**Take the case offline.** From the checkout, run `python -I -S scripts/build_offline_case.py`. Open `reports/QuantOS-demo.html` in a browser. This one file includes both languages, eleven downloadable CSVs, the price charts and the portfolio risk report. No dependencies are needed. [Local viewing options](docs/OPERATIONS.md#share-the-interactive-case)
 
 ### Replay the historical case locally
 
@@ -165,9 +165,11 @@ In the terminal, enter [`2603 CB`](docs/OPERATIONS.md#compare-convertible-exposu
 
 **It lost money in all 11 periods.** From 2015 through November 2025, the prior year's last trading day determined the next 100-stock roster. Across 379 distinct stocks and 2,660 sessions, the fixed rule averaged **−15.30%** net per block. TAIEX averaged **+11.78%**, or **+2.64%** with the same lagged exposure. Fitting each year's parameters on the preceding 120 sessions still lost **6.16%** on average.
 
+**After five stock splits are accounted for**, the fixed rule averaged **−15.14%** per period and lost money in all 11 periods. The same input histories and rosters produced both accounts. [Inspect the split adjustments](docs/VALIDATION_RESULTS.md#split-adjusted-replay) · [Compare daily balances](docs/site/split/holdout_daily.csv) · [Reconcile execution costs](docs/site/split/holdout_fills.csv)
+
 [Compare rules, years and benchmarks](https://fu93.github.io/nexus-quantos/?lang=en#study) · [Read the protocol and results](docs/VALIDATION_RESULTS.md) · [Inspect all daily balances](docs/site/holdout_daily.csv)
 
-Run `python -I -S scripts/verify_holdout.py` from a source checkout to audit the published numbers without installing dependencies. This retrospective experiment uses unadjusted prices, independent starting balances and a partial final year.
+Run `python -I -S scripts/verify_holdout.py` from a source checkout to audit the published numbers without installing dependencies. Both versions start each period with fresh capital and end in a partial year. Only the second applies the five documented splits. Both exclude dividends.
 
 ### Verify a claim
 

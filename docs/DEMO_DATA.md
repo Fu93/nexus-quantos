@@ -80,6 +80,20 @@ Run `quantos demo`, open `ATTR` in the terminal and expand **From reference pric
 | Entry charges | −8,618.41 | 26,239.98 |
 | Exit charges, including any fixed slippage charged in cash | −24,240.35 | **1,999.63** |
 
+The execution CSV now separates simulated fills from their effective accounting values. For the same 132 exit legs, a second reconciliation by cost category gives the following amounts.
+
+| Component | NT$ |
+| --- | ---: |
+| Simulated fill P&L before deductions | 81,155.33 |
+| Target cap on favorable gaps | −13,782.45 |
+| Base slippage | −12,123.38 |
+| Additional impact and adverse tick rounding | −22,515.44 |
+| Commission | −17,286.35 |
+| Tax | −13,448.08 |
+| Net | **1,999.63** |
+
+Use `entry_fill` and `exit_fill` for the simulated prices. All are inside the observed daily ranges. The daily bar cannot establish queue position. The older `entry_price` and `exit_price` fields preserve the effective values used for sizing, charges and settlement. Each exit leg carries its share of the entry costs. Base slippage is allocated up to the actual price drag, then the balance goes to impact and tick rounding. Cash-only slippage (`cash_slippage_twd`, NT$2,124.33) is already part of `fixed_slippage_twd`. Jointly settled fee and tax rounding goes to commission. The two tables reconcile the same account, so use one calculation at a time.
+
 The adjusted prices for **15 entries and 23 exits** are outside their daily ranges. On 11 of those exits even the capped target was below the low. For example, 2330 opened at NT$2,280 on April 27 and traded between NT$2,265 and NT$2,330. The model capped the second target at NT$2,200 and credited NT$2,195 after impact. These effective prices model a cost. The daily bar cannot prove an order would have traded there. The replay never uses the eventual high or low to improve an earlier fill.
 
 Replaying the whole account with the opening rule raises net P&L by NT$13,140.25. Adding NT$13,782.45 to the published result would miss changes in cash, later position sizes and charges. The main case retains the original conservative cap. Neither rule measures queue priority.
