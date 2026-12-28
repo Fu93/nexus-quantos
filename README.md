@@ -10,6 +10,10 @@ The December 24, 2026 snapshot covers 2,800 TWSE, TPEx and emerging securities. 
 
 **Workspaces** · [Command Center](docs/showcase/replay-en.png) · [Desktop terminal](docs/showcase/terminal-en.png) · [Mobile terminal](docs/showcase/phone-en.png)
 
+### Four-panel terminal
+
+![TSMC price chart, market flows, financials and paper trading in the desktop terminal](docs/showcase/terminal-en.png)
+
 <details>
 <summary>Direct links for a running local server</summary>
 
