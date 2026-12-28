@@ -749,3 +749,40 @@ def test_repeated_timeouts_reduce_priority_batch_and_recover(monkeypatch):
     assert sizes == [120, 60, 30, 15, 8]
     assert not result["errors"] and tape.batch_size == 24
     assert result["quotes"]["2330"]["price"] == 2120
+
+
+def test_indexed_chart_checks_report_board_and_frozen_workspace(monkeypatch):
+    from api.services.local_history import imported_securities
+    from core import data_provider
+    from core import taiwan_history as prices
+
+    monkeypatch.setattr(data_provider, "TW_CACHE_DIR", str(board.root() / "empty"))
+    monkeypatch.setenv("QUANTOS_OFFLINE", "1")
+    board.save(board.root() / (DAY + ".json.gz"), pair())
+    prices.build_index(DAY)
+    observed = prices.indexed_kline("6488")
+    assert observed.board == ".TWO" and observed.closes == [550] and observed.latest_date == DAY
+    assert prices.indexed_kline("6488.TW") is None
+    assert imported_securities(preferred="6488")["items"][0]["closes"] == [550]
+    original = prices._series
+    days, rows = original(board.root() / "history-v1.zip", 0, "6488", "regular")
+    for change in ({"board": "TSE"}, {"price": 551}, {"volume": 0}):
+        invalid = {DAY: {**rows[DAY], **change}}
+        monkeypatch.setattr(prices, "_series", lambda *args, bad=invalid: (days, bad))
+        assert prices.indexed_kline("6488") is None
+    monkeypatch.setattr(prices, "_series", original)
+    monkeypatch.setenv("QUANTOS_FROZEN_DEMO", "1")
+    assert prices.indexed_kline("6488") is None
+    assert not imported_securities(preferred="6488")["items"]
+
+
+def test_indexed_chart_stops_at_missing_session(monkeypatch):
+    from core import taiwan_history as prices
+
+    board.save(board.root() / (DAY + ".json.gz"), pair())
+    prices.build_index(DAY)
+    _, entries = prices._series(board.root() / "history-v1.zip", 0, "6488", "regular")
+    days = list(board.dates(DAY, 4))
+    rows = {days[i]: entries[DAY] for i in (0, 1, 3)}
+    monkeypatch.setattr(prices, "_series", lambda *a: (set(days), rows))
+    assert prices.indexed_kline("6488").dates == days[1::-1]

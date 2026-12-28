@@ -65,7 +65,7 @@ quantos sync --type statements --limit 8
 
 ### Build a research workspace
 
-The market board reads exchange reports. Research charts and screens use a separate per-symbol history. Run these commands in the same virtual environment.
+The dashboard and terminal candles can read indexed exchange reports directly. When the entire basket lacks research histories, terminal allocation uses continuous unadjusted closes from those reports. The revenue panel can display downloaded filings. Detailed charts, screens and paper orders validate their own inputs separately.
 
 **First run with public quotes** · Run `quantos sync --type history --codes 2330,0050` before `quantos serve --offline`. To allow online quote requests, use `quantos serve`. Both bind to the loopback interface by default. Compare the closing dates, prices and share counts with [the terminal](http://127.0.0.1:8501/terminal?symbol=2330&lang=en). See [Load chart history](docs/OPERATIONS.md#load-chart-history) for OTC stocks, TAIEX and historical cutoffs.
 

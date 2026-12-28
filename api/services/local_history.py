@@ -1,6 +1,6 @@
 """Small read-only sample of exchange imports for the first-run dashboard."""
-from pathlib import Path
 import re
+from pathlib import Path
 
 
 def imported_securities(*, preferred=None) -> dict:
@@ -12,7 +12,7 @@ def imported_securities(*, preferred=None) -> dict:
     items = []
     result = {"items": items, "checked": 0, "rejected": 0, "partial": False}
     root = Path(data_provider.TW_CACHE_DIR)
-    if FROZEN_DEMO or not root.is_dir():
+    if FROZEN_DEMO:
         return result
 
     # Bound the amount of parsing on each health refresh, even in a large
@@ -46,4 +46,18 @@ def imported_securities(*, preferred=None) -> dict:
         if len(items) == 4:
             break
     result["partial"] = len(files) > result["checked"]
+    if not files:
+        from core.taiwan_history import indexed_kline
+
+        for code in ([preferred] if preferred else ["2330", "0050", "2317", "2454"]):
+            prices = indexed_kline(code)
+            if not prices:
+                continue
+            result["checked"] += 1
+            result["source"] = "MARKET_REPORTS"
+            items.append({
+                "code": code, "name": prices.name, "market": "TWSE" if prices.board == ".TW" else "TPEx",
+                "sessions": len(prices.dates), "as_of": prices.latest_date,
+                "first": prices.dates[-24:][0], "closes": prices.closes[-24:],
+            })
     return result

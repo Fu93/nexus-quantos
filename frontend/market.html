@@ -1628,6 +1628,7 @@
         $("ratios").hidden = $("chart").hidden = $("depth").hidden = finance;
         $("statements").hidden = !finance;
       }
+      if (location.hash === "#financials") panel(true);
       $("finance").onclick = () => panel(true);
       $("prices").onclick = () => panel(false);
       function details(r) {

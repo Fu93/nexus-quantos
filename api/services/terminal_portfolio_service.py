@@ -41,10 +41,19 @@ class TerminalPortfolioService:
             raise ValueError("Single-name and sector limits must be in (0, 1]")
         # The provider already reads the local daily_quotes fallback. Never
         # silently optimise a smaller universe when one history is missing.
-        dates, hist_returns = aligned_returns(
-            {s: DataProvider.get_cached_close_series(s, days=250) for s in valid_symbols},
-            min_returns=29,
-        )
+        histories = {s: DataProvider.get_cached_close_series(s, days=250) for s in valid_symbols}
+        indexed_sectors = {}
+        use_index = all(series is None for series in histories.values())
+        if use_index:
+            # Use one basis for the entire allocation. Do not mix or splice tracks.
+            from core.taiwan_history import indexed_kline, indexed_sector
+
+            for symbol in valid_symbols:
+                prices = indexed_kline(symbol)
+                if prices:
+                    histories[symbol] = (prices.dates, prices.closes)
+                    indexed_sectors[symbol] = indexed_sector(prices)
+        dates, hist_returns = aligned_returns(histories, min_returns=29)
         sec_master = SecuritiesMaster.get()
 
         # Resolve authentic TWSE/TPEx industry classification via market_data.db + OFFICIAL_SECTOR_NAMES
@@ -75,7 +84,7 @@ class TerminalPortfolioService:
             if sec and sec.sector:
                 raw_sec = str(sec.sector).strip()
                 sec_name = OFFICIAL_SECTOR_NAMES.get(raw_sec.zfill(2), raw_sec) if raw_sec.isdigit() else raw_sec
-            sector_map[s] = market_industries.get(s) or sec_name or "未分類"
+            sector_map[s] = indexed_sectors.get(s) or market_industries.get(s) or sec_name or "未分類"
 
         eff_single_cap = float(max_single_weight)
         obj_upper = objective.upper()
@@ -93,7 +102,7 @@ class TerminalPortfolioService:
         # Check coverage and classify sectors on every request. A refresh,
         # correction or removal must invalidate the solve even within the TTL.
         cache = ModelCacheRegistry.get().get_or_create("portfolio_optimization", ttl_seconds=300.0, maxsize=64)
-        inputs = [valid_symbols, dates, hist_returns, sector_map, max_sector_weight,
+        inputs = [use_index, valid_symbols, dates, hist_returns, sector_map, max_sector_weight,
                   eff_single_cap, obj_code, linkage_method, risk_free_rate]
         cache_key = generate_cache_key("port_opt", json.dumps(inputs, allow_nan=False, separators=(",", ":")))
         hit, cached = cache.get(cache_key)
@@ -153,6 +162,7 @@ class TerminalPortfolioService:
         response = {
             "status": "success",
             "objective": obj_code,
+            **({"basis": "MARKET_REPORTS"} if use_index else {}),
             "sample_start": dates[0],
             "sample_end": dates[-1],
             "overlapping_bars": len(dates) - 1,

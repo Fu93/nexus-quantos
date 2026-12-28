@@ -280,6 +280,7 @@ export const ScreenInputsSchema = z.object({
 });
 
 export const LocalHistorySchema = z.object({
+  source: z.literal('MARKET_REPORTS').optional(),
   checked: z.number().int().min(0),
   rejected: z.number().int().min(0),
   partial: z.boolean(),

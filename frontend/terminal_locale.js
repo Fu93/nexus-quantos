@@ -428,7 +428,7 @@ globalThis.QuantosLocale = (() => {
     "分點距離": "Proximity",
     "可轉債報價": "CB quotes",
     "上榜分點累計買超前五名 · 僅計入上榜日": "Top five net buyers · ranked dates only",
-    "分點資料無法識別帳戶、持股成本或交易意圖。未上榜日視為缺值。": "Rankings cannot reveal accounts, cost basis or intent. Unranked days are missing.",
+    "排名統計以分點為單位，僅計入上榜日期。": "Each branch is counted on its ranked dates.",
     "日期 · 分點數 ／ 買超合計 − 賣超合計 ＝ 淨額（張）": "Date · branch count / net buys − net sells = net lots",
     "以當日上榜分點的正淨額加權同日收盤價。缺少對應報價時留白。": "Each close is weighted by the sum of positive net lots that day. All contributing dates need a quote.",
     "買超後上漲或賣超後下跌計為命中。樣本可能重疊，未計成本，無法推論分點實際獲利。": "A rise after net buying or a fall after net selling counts as a match. Events may overlap. Costs and actual profits are unknown.",

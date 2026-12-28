@@ -134,5 +134,5 @@ def test_signals_csv_production_direction_semantics_not_inverted(tmp_path, monke
 def test_terminal_html_has_global_escape_html_on_xss_sinks():
     html = (REPO_ROOT / "frontend" / "terminal.html").read_text(encoding="utf-8")
     assert "function escapeHtml(" in html
-    assert "${escapeHtml(sym)} 不在證券主檔內" in html
+    assert "${escapeHtml(sym)} 未列入證券主檔" in html
     assert "${escapeHtml(item.title || '')}" in html

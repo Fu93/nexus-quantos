@@ -67,7 +67,7 @@ quantos sync --type statements --limit 8
 
 ### 建立研究工作區
 
-行情索引供市場瀏覽，研究圖表與選股使用個股歷史資料。以下指令在同一個虛擬環境執行。
+建立行情索引後，控制中心和終端日 K 可直接讀取交易所日報。若整組標的都沒有個股研究資料，終端配置會採用同一來源的未還原連續收盤價。月營收面板可直接查已下載的財報。個股研究、2K 圖表、選股和模擬委託各自核對需要的資料。
 
 **第一次使用自己的工作區**，可先執行 `quantos sync --type history --codes 2330,0050`，再執行 `quantos serve --offline`，只使用已下載的資料。若需要請求網路行情，使用 `quantos serve`。兩者預設只在本機監聽。在[研究終端](http://127.0.0.1:8501/terminal?symbol=2330&lang=zh-TW)核對日期、收盤價和股數。[日線匯入說明](docs/OPERATIONS.md#load-chart-history)涵蓋上櫃股票、加權指數及歷史截止日。
 

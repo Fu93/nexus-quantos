@@ -204,3 +204,73 @@ def sync_days(days, *, progress=None):
     print("Indexed", build_index(days[0]), flush=True)
     if missing:
         raise ValueError("INCOMPLETE_MARKET_HISTORY")
+
+
+def indexed_kline(code):
+    """Read one continuous tail from the market index for display and allocation only."""
+    from core.data_provider import StockKlineData
+    from core.exchange_quotes import _valid_bar, quote_day
+    from core.securities_master import SecuritiesMaster
+    from core.stock_history import supports_history
+
+    path = root() / "history-v1.zip"
+    if frozen() or not path.is_file() or path.is_symlink() or not re.fullmatch(r"[0-9]{4,6}[A-Z]?", code):
+        return None
+    sec = SecuritiesMaster.get().lookup(code)
+    if not supports_history(sec) or sec.code != code:
+        return None
+    venue = "TSE" if sec.board == ".TW" else "OTC"
+    try:
+        target = quote_day()
+        indexed, rows = _series(path, path.stat().st_mtime_ns, code, "regular")
+        # Require the same last indexed session for every security. Stop on a
+        # suspension, a missing report or a transfer rather than joining gaps.
+        sessions = list(dates(target, 250))
+        last = next((day for day in sessions if day in indexed), None)
+        if not last:
+            return None
+        newest = session(last)["items"].get(code)
+        if not newest or newest["board"] != venue or newest["price"] is None:
+            return None
+        bars = []
+        keys = ("open", "high", "low", "price", "volume")
+        for day in sessions[sessions.index(last):]:
+            row = rows.get(day)
+            if day not in indexed or not row or row["board"] != venue:
+                break
+            bar = tuple(row[k] for k in keys)
+            if not _valid_bar(bar) or bar[-1] >= 2**53:
+                return None
+            bars.append((day, *bar))
+        if not bars or bars[0][1:] != tuple(newest[k] for k in keys):
+            return None
+        times, opens, highs, lows, closes, volumes = map(list, zip(*reversed(bars), strict=True))
+        return StockKlineData(
+            code, sec.name, sec.board, times, opens, highs, lows, closes, volumes,
+            closes.copy(), closes[-1], last, is_cached=True, is_stale=last != target, volume_basis="exchange",
+        )
+    except BAD_REPORT + (zipfile.BadZipFile,):
+        return None
+
+
+@lru_cache(maxsize=2)
+def _classifications(path, revision, day):
+    from core.taiwan_board import valuations
+
+    with gzip.open(path, "rb") as source:
+        return valuations(day, json.load(source))
+
+
+def indexed_sector(prices):
+    """Read classification for the same session and venue without starting feed workers."""
+    day = prices.latest_date
+    path = root() / (day + "-ratios.json.gz")
+    if frozen() or path.is_symlink():
+        return None
+    try:
+        record = _classifications(path, path.stat().st_mtime_ns, day).get(prices.code)
+        if record and record["date"] == day and record["venue"] == ("TSE" if prices.board == ".TW" else "OTC"):
+            return record.get("sector")
+    except BAD_REPORT:
+        pass
+    return None

@@ -2207,7 +2207,7 @@
             <div id="whalesPairStatus">—</div>
             <div class="flows-note">上榜分點累計買超前五名 · 僅計入上榜日</div>
             <div id="whalesLeaders">—</div>
-            <div class="flows-note">分點資料無法識別帳戶、持股成本或交易意圖。未上榜日視為缺值。</div>
+            <div class="flows-note">排名統計以分點為單位，僅計入上榜日期。</div>
             <div id="whalesPairMethod" class="flows-note">—</div>
           </div>
           <div id="deckWhalesPlaybook" style="display:none;">
@@ -2800,7 +2800,7 @@
         </div>
         <!-- Revenue Sub-Panel -->
         <div id="panelRevView">
-          <div style="display:flex; justify-content:space-between; margin-bottom:8px; font-size:11px;">
+          <div id="revScoring" style="display:flex; justify-content:space-between; margin-bottom:8px; font-size:11px;">
             <div>
               <span class="tag-foreign">[公告月份截點]</span> 模型採次月 10 日作為可用日
             </div>
@@ -2824,6 +2824,7 @@
               <tr><td colspan="6" style="text-align:center;color:var(--text-muted);">載入月營收…</td></tr>
             </tbody>
           </table>
+          <div id="revReports"></div>
         </div>
 
         <!-- PIT Financials Sub-Panel -->
@@ -6811,6 +6812,13 @@
         help.textContent = "";
         help.style.display = "none";
       }
+      if (panel === "rev") {
+        document.getElementById("revReports")?.replaceChildren();
+        const scoring = document.getElementById("revScoring");
+        if (scoring) scoring.style.display = "flex";
+        const table = document.getElementById("revTableBody")?.closest?.("table");
+        if (table) table.hidden = false;
+      }
       if (panel === "chart") {
         document.getElementById("tile1").removeAttribute("data-reports");
         document.getElementById("chartReports").replaceChildren();
@@ -8371,7 +8379,8 @@
         if (candles.length > 0) {
           const lastCandle = candles[candles.length - 1];
           document.getElementById("avwapCustomDate").max = lastCandle.time;
-          document.getElementById("chartAsOf").textContent = json.data_date;
+          const marketReport = json.basis === "MARKET_REPORTS";
+          document.getElementById("chartAsOf").textContent = (marketReport ? ticketText("日報 · ", "Exchange · ") : "") + json.data_date;
           const prior = candles.at(-2)?.close;
           const diff = prior ? lastCandle.close - prior : null;
           const color = diff === null || diff === 0 ? "var(--text-muted)" : diff > 0 ? "var(--tw-bull-red)" : "var(--tw-bear-green)";
@@ -8385,7 +8394,7 @@
             : (lastCandle.volume / 1000).toLocaleString("en-US", {maximumFractionDigits: 3});
 
           // A chart never supplies a paper ticket for an index or a different draft.
-          if (!isIndex && ticketSymbol(orderInput.value) === sym) {
+          if (!marketReport && !isIndex && ticketSymbol(orderInput.value) === sym) {
             currentQuote = {symbol: sym, date: json.data_date, price: lastCandle.close, prev_close: prior ?? null};
             document.getElementById("orderSource").textContent =
               `${sym}  ·  ${json.data_date} ${ticketText("收盤", "close")}  ${twd(lastCandle.close)}`;
@@ -8394,7 +8403,7 @@
             refreshPaperCapacity();
             updateOrderValue();
           }
-          checkActiveAlerts(sym, lastCandle.close);
+          if (!marketReport) checkActiveAlerts(sym, lastCandle.close);
 
           if (currentTile1Mode.startsWith("AVWAP_")) applyCustomAnchor();
           requestAnimationFrame(() => {
@@ -9677,7 +9686,63 @@
     async function loadRevData(symbol) {
       const sym = sanitizeSymbol(symbol || currentSymbol);
       const banner = document.getElementById("revStatusBanner");
-      await loadSymbolPanel("rev", sym, () => panelJson(`/api/terminal/revenue_radar/${sym}`), (data) => {
+      await loadSymbolPanel("rev", sym, async () => {
+        try {
+          return await panelJson(`/api/terminal/revenue_radar/${sym}`);
+        } catch (error) {
+          if (error.reason !== "NO_REVENUE_HISTORY" || !/^[0-9]{4}$/.test(sym)) throw error;
+          const report = await panelJson(`/api/market/taiwan/statements?symbol=${sym}`);
+          const m = report?.monthly;
+          if (report.code !== sym || (!Number.isFinite(m?.revenue) && !report.reports?.length)) throw error;
+          return {score_available: false, report};
+        }
+      }, (data) => {
+        if (data.report) {
+          const m = data.report.monthly;
+          document.getElementById("revScoring").style.display = "none";
+          document.getElementById("revTableBody").closest("table").hidden = true;
+          banner.style.display = "none";
+          const out = document.getElementById("revReports");
+          out.replaceChildren();
+          const fmt = (v, factor = 1000) => Number.isFinite(v)
+            ? (v / factor).toLocaleString("en-US", { maximumFractionDigits: 3 }) : "—";
+          const note = document.createElement("p");
+          note.className = "flows-note";
+          note.textContent = Number.isFinite(m?.revenue)
+            ? [m.month, ticketText("月營收（百萬元）", "Sales (NT$M)") + " " + fmt(m.revenue),
+              ticketText("去年同月 ", "Year ago ") + fmt(m.prior),
+              Number.isFinite(m.prior) && m.prior > 0 ? ticketText("年增率 ", "YoY ") + ((m.revenue / m.prior - 1) * 100).toFixed(2) + "%" : "",
+              ticketText("公告 ", "Published ") + m.published].filter(Boolean).join(" · ")
+            : ticketText("月營收待申報", "Monthly sales pending");
+          out.append(note);
+          const table = document.createElement("table");
+          table.className = "quant-table";
+          const headers = table.createTHead().insertRow();
+          for (const label of [ticketText("期間", "Period"), ticketText("累計 EPS（元）", "YTD EPS (NT$)"),
+              ticketText("累計淨利", "YTD income"), ticketText("資產", "Assets"), ticketText("累計營業現金流", "YTD cash flow")]) {
+            const th = document.createElement("th");
+            th.textContent = label;
+            headers.append(th);
+          }
+          const body = table.createTBody();
+          for (const r of data.report.reports || []) {
+            const income = r.forms.income?.fields || {}, balance = r.forms.balance?.fields || {};
+            const row = body.insertRow();
+            for (const value of [r.period, fmt(income["基本每股盈餘（元）"] ?? income["基本每股盈餘"], 1),
+                fmt(income["本期淨利（淨損）"] ?? income["本期稅後淨利（淨損）"]),
+                fmt(balance["資產總計"] ?? balance["資產總額"]),
+                fmt(r.forms.cash?.fields?.["營業活動之淨現金流入（流出）"])]) {
+              row.insertCell().textContent = value;
+            }
+          }
+          if (body.rows.length) out.append(table);
+          const source = document.createElement("a");
+          source.href = "/market?symbol=" + sym + "&lang=" + deskLang + "#financials";
+          source.textContent = ticketText("公開資訊觀測站 · 金額為百萬元 · 查看原始科目", "MOPS · NT$ millions · View line items");
+          source.style.color = "var(--accent)";
+          out.append(source);
+          return;
+        }
         if (banner) {
           banner.style.display = data.score_available ? "none" : "block";
           banner.textContent = deskText("已公告的營收可供查閱。連續月份或同比資料不足，暫不評分。");
@@ -9851,7 +9916,7 @@
         if (clusterEl) {
           if (hrp && Array.isArray(hrp.ordered_symbols) && hrp.ordered_symbols.length > 0) {
             const cashPct = value => numOrNull(value) === null ? "--" : (value * 100).toFixed(2) + "%";
-            clusterEl.textContent = deskText`${data.sample_start} – ${data.sample_end} · 主組合現金 ${cashPct(data.cash_weight)} · HRP 對照現金 ${cashPct(hrp.cash_weight)} · N 含現金 · ${hrp.ordered_symbols.join(" → ")}`;
+            clusterEl.textContent = (data.basis === "MARKET_REPORTS" ? ticketText("未還原日報 · ", "Unadjusted reports · ") : "") + deskText`${data.sample_start} – ${data.sample_end} · 主組合現金 ${cashPct(data.cash_weight)} · HRP 對照現金 ${cashPct(hrp.cash_weight)} · N 含現金 · ${hrp.ordered_symbols.join(" → ")}`;
             clusterEl.style.display = "block";
           } else {
             clusterEl.style.display = "none";

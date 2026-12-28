@@ -298,6 +298,14 @@ def get_terminal_chart_data_route(
         alias = resolve_terminal_alias(code)
         target = alias.code if alias is not None else code
         data = ChartDataService.get_symbol_chart_data(target, days=days, include_plan=include_plan)
+        if not data and coverage and not include_plan and target == code:
+            from core.taiwan_history import indexed_kline
+
+            prices = indexed_kline(code)
+            if prices:
+                data = ChartDataService.from_kline(code, prices, days=max(1, min(500, days)), include_plan=False)
+                if data:
+                    data["basis"] = "MARKET_REPORTS"
         if not data and not include_plan and target == code:
             # Imported market reports can be sparse and do not store the exchange.
             # Serve them as independent records, never as signal or order inputs.

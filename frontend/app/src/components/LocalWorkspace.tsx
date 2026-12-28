@@ -196,6 +196,7 @@ export default function LocalWorkspace({ history, problems }: Props) {
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<'checked' | 'failed'>();
   const loaded = history.items.length > 0;
+  const indexed = history.source === 'MARKET_REPORTS';
   const short = history.items.some(item => item.sessions < 20);
   const indexSessions = data.overview?.regime_symbol === 'TAIEX' ? data.overview.regime_sessions ?? 0 : 0;
   const readyIndex = indexSessions >= 65;
@@ -218,7 +219,7 @@ export default function LocalWorkspace({ history, problems }: Props) {
         <span>{t('本機研究', 'LOCAL RESEARCH')}</span>
         <span>{data.health?.offline ? t('離線 · 模擬帳戶', 'OFFLINE · PAPER') : t('模擬帳戶', 'PAPER')}</span>
       </div>
-      <h2 id="local-title">{loaded ? t('已匯入的日線', 'Imported prices') : t('從第一張台股日線圖開始', 'Open your first Taiwan stock chart')}</h2>
+      <h2 id="local-title">{indexed ? t('交易所日報', 'Exchange reports') : loaded ? t('已匯入的日線', 'Imported prices') : t('從第一張台股日線圖開始', 'Open your first Taiwan stock chart')}</h2>
       {loaded ? (
         <>
           <p>{t('收盤價以新台幣計，漲跌幅與前一交易日比較。選擇標的開啟研究終端。', 'TWD closes and one-session changes. Select a symbol to open the terminal.')}</p>
@@ -235,6 +236,8 @@ export default function LocalWorkspace({ history, problems }: Props) {
       )}</p>}
       {!loaded && <Command command="quantos sync --type history --codes 2330,0050" />}
       <div className="local-actions">
+        <a href={`/market?lang=${lang}`}>{t('全台股行情', 'Taiwan market')} <IconArrowUpRight size={13} /></a>
+        <a href={`/market?lang=${lang}#data`}>{t('資料中心', 'Data Center')} <IconArrowUpRight size={13} /></a>
         <button type="button" onClick={reload} disabled={busy}>
           <IconRefresh size={14} />{busy ? t('讀取中…', 'Reading…') : t('重新讀取行情', 'Reload prices')}
         </button>

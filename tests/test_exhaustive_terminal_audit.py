@@ -119,7 +119,10 @@ def test_2k_png_download_offline_html_and_failed_refresh(desk, tmp_path):
     path = "**/api/terminal/chart/2330?*days=90*format=meta*"
     desk.route(path, lambda route: route.fulfill(json={"available": False, "reason": "NO_MARKET_DATA"}))
     desk.locator("#chart2kDaysSelect").select_option("90")
-    expect(desk.locator("#chart2kStatusBox")).to_contain_text("NO_MARKET_DATA")
+    notice = desk.locator("#chart2kStatusBox")
+    expect(notice).to_have_attribute("title", "NO_MARKET_DATA")
+    expect(notice).to_contain_text("Sync price history")
+    expect(notice.locator("a")).to_have_attribute("href", "/market?symbol=2330&lang=en")
     expect(download).to_be_disabled()
     expect(desk.locator("#btnOpen2k")).to_be_disabled()
     expect(image).to_be_hidden()
