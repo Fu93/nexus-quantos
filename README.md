@@ -1,15 +1,17 @@
-# Nexus QuantOS
+<h1 align="center"><img src="docs/showcase/nexus.svg" alt="Nexus QuantOS" width="100%"></h1>
 
-**Explore Taiwan’s equity markets, read company filings, test a strategy and trace a paper order through risk checks and settlement.**
+<p align="center"><strong>Test signals, compare portfolios and trace paper orders in Taiwan’s stock market.</strong></p>
 
-[Open the historical case](https://fu93.github.io/nexus-quantos/?lang=en) · [Run locally](#quick-start) · [11-period test](docs/VALIDATION_RESULTS.md) · [Benchmarks](docs/BENCHMARK_REPORT.md) · [繁體中文](README.zh-TW.md)
+<p align="center"><a href="README.zh-TW.md">繁體中文</a> &nbsp;·&nbsp; <a href="https://fu93.github.io/nexus-quantos/?lang=en">Explore the demo</a> &nbsp;·&nbsp; <a href="#quick-start">Quick start</a> &nbsp;·&nbsp; <a href="docs/BENCHMARK_REPORT.md">Benchmarks</a></p>
 
-[![CI](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml/badge.svg)](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml)
-[![MIT license](https://img.shields.io/badge/license-MIT-366055)](LICENSE)
+![Taiwan market with turnover rankings, 20-session trends and Delta Electronics daily prices](docs/showcase/market-en.png)
 
-![Taiwan market board with sector moves, turnover ranking and price history](docs/assets/market_en.png)
+The December 24, 2026 snapshot covers 2,800 TWSE, TPEx and emerging securities. Press `/` to find a symbol, press Enter, then choose **Branches** to inspect daily buying and selling.
 
-The December 24, 2026 close shown here covers 2,800 TWSE, TPEx and Emerging Stock Board securities. Start the local server to use these links.
+**Workspaces** · [Command Center](docs/showcase/replay-en.png) · [Desktop terminal](docs/showcase/terminal-en.png) · [Mobile terminal](docs/showcase/phone-en.png)
+
+<details>
+<summary>Direct links for a running local server</summary>
 
 | Task | Open |
 |---|---|
@@ -18,6 +20,8 @@ The December 24, 2026 close shown here covers 2,800 TWSE, TPEx and Emerging Stoc
 | Compare strategies | [Command Center](http://127.0.0.1:8501/?lang=en) · Scan signals, compare risk parity with equal weights and inspect backtests and the paper ledger. |
 | Review a trade | [Terminal](http://127.0.0.1:8501/terminal?lang=en) · Inspect charts, size a position, review risk controls and enter a paper order. |
 | Check data coverage | [Data Center](http://127.0.0.1:8501/market?lang=en#data) · Inspect feed latency, missing dates, issuer counts by quarter and download progress. |
+
+</details>
 
 ## Quick start
 
@@ -63,6 +67,9 @@ quantos sync --type market --limit 250
 quantos sync --type statements --limit 8
 ```
 
+<details>
+<summary>Intraday feeds, trade subscriptions and branch history</summary>
+
 **Intraday quotes** · With the board open, TWSE MIS and [cnYES](https://www.cnyes.com/twstock/2330) poll and retry independently. Selected and watched symbols take priority as the rest rotate through batches. MIS supplies trade times and depth. cnYES supplies timestamped snapshots. The board compares times and cumulative volumes per symbol. Quotes up to 30 seconds old appear in Recent. Earlier quotes expire after five minutes, revealing dated closes or ESB statistics. See each provider's latency in Data Center and select a row to check its actual time and source. Set `QUANTOS_CNYES=0` to disable cnYES or set `QUANTOS_FUGLE_API_KEY` for [Fugle snapshots](https://developer.fugle.tw/docs/data/http-api/snapshot/quotes/), then restart.
 
 **Streaming** · On localhost, the board opens an SSE connection at `/api/market/taiwan/stream`. A baseline is followed by changes and expirations. cnYES batches cover up to 300 symbols and shrink on failure. Data Center separates snapshot coverage from trade subscriptions. Several trades may occur between public snapshots.
@@ -78,6 +85,8 @@ Use `quantos sync --type branches --limit 1` for one session or set a range of 1
 **Backfill by date** · Run `quantos sync --type market --limit 250`, then `quantos sync --type branch-archive`. The second command verifies a pinned [public archive](https://github.com/sky721001-afk/srar01/tree/1833ecd18423f0a1c85d2485cb6fab62cbfa2fe9/data/branch) by SHA-256 (about 544 MiB, ending 2026-12-24). Add `--branch-file path/to/archive.zip` to reuse the download. Run `quantos sync --type branch-gaps --limit 250` to request only missing priced sessions.
 
 The local archive view matches the symbol, date, venue and indexed volume. It shows rounded lots by published name. Branch IDs, full share totals and original ranks are unavailable in this source. Direct reports take precedence. Name-only records stay out of signals and backtests. Check source terms before redistribution.
+
+</details>
 
 ### Build a research workspace
 
@@ -202,4 +211,4 @@ See the [CI workflow](.github/workflows/ci.yml) for the offline suite, browser b
 | Execution and accounting | [Order management](core/oms/) · [Fees](core/trading_constants.py) · [Invariants](docs/INVARIANTS.md) |
 | Project | [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [References](CITATION.cff) |
 
-[MIT license](LICENSE).
+[![CI](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml) · [MIT](LICENSE) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Cite this project](CITATION.cff) · [Changelog](CHANGELOG.md)

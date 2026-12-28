@@ -1,15 +1,17 @@
-# Nexus QuantOS
+<h1 align="center"><img src="docs/showcase/nexus.svg" alt="Nexus QuantOS" width="100%"></h1>
 
-**從全台股行情找到一家公司，查日線與財報，在同一個工作站驗證策略、檢查風險並練習下單。**
+<p align="center"><strong>在同一個台股研究工作站驗證訊號、比較投資組合，追蹤模擬委託。</strong></p>
 
-[免安裝歷史案例](https://fu93.github.io/nexus-quantos/?lang=zh) · [在本機執行](#在本機執行) · [跨年驗證](#換一批股票均線規則還管用嗎) · [量化測試報告](docs/BENCHMARK_REPORT.md) · [English](README.md)
+<p align="center"><a href="README.md">English</a> &nbsp;·&nbsp; <a href="https://fu93.github.io/nexus-quantos/?lang=zh">互動展示</a> &nbsp;·&nbsp; <a href="#在本機執行">本機安裝</a> &nbsp;·&nbsp; <a href="docs/BENCHMARK_REPORT.md">回測報告</a></p>
 
-[![持續整合](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml/badge.svg)](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml)
-[![MIT 授權](https://img.shields.io/badge/license-MIT-366055)](LICENSE)
+![全台股行情的成交額排名、近二十日走勢與台達電日線](docs/showcase/market-zh.png)
 
-![全台股行情，收盤成交額排行、產業漲跌與個股日線](docs/assets/market_zh.png)
+圖為 2026 年 12 月 24 日的收盤快照，涵蓋 2,800 檔上市、上櫃與興櫃證券。按 `/` 搜尋代號，按 Enter 開啟個股，再選「分點日曆」查當天的買賣張數。
 
-圖中為 2026 年 12 月 24 日收盤資料，涵蓋 2,800 檔上市、上櫃與興櫃證券。下方連結在啟動本機工作站後可用。
+**工作站畫面**　[控制中心](docs/showcase/replay-zh.png) · [桌機終端](docs/showcase/terminal-zh.png) · [手機終端](docs/showcase/phone-zh.png)
+
+<details>
+<summary>啟動本機服務後，直接前往指定功能</summary>
 
 | 想做什麼 | 從這裡開始 |
 |---|---|
@@ -18,6 +20,8 @@
 | 比較策略與資金配置 | [控制中心](http://127.0.0.1:8501/?lang=zh-TW)　掃描訊號，比較風險平價與等權配置，檢視回測和模擬帳本。 |
 | 檢查一筆交易 | [台股終端](http://127.0.0.1:8501/terminal?lang=zh-TW)　查圖表、試算部位、檢查風控與模擬委託。 |
 | 查行情狀態或補資料 | [資料中心](http://127.0.0.1:8501/market?lang=zh-TW#data)　查看來源延遲、缺少日期、各季申報家數與同步進度。 |
+
+</details>
 
 ## 在本機執行
 
@@ -65,6 +69,9 @@ quantos sync --type market --limit 250
 quantos sync --type statements --limit 8
 ```
 
+<details>
+<summary>盤中行情、逐筆權限與分點補檔</summary>
+
 **盤中行情**　開啟行情頁後，證交所 MIS 和[鉅亨網](https://www.cnyes.com/twstock/2330)各自輪詢、重試。選取和自選股票優先，其餘股票分批更新。MIS 提供撮合時間與五檔，鉅亨網提供報價時間。畫面逐檔比較時間與累計量，保留 30 秒內行情，較早報價最長保留 5 分鐘，接著顯示有日期的收盤或興櫃統計。資料中心分列來源與耗時，點選個股可查看該筆來源及時間。可設定 `QUANTOS_CNYES=0` 關閉鉅亨網，或以 `QUANTOS_FUGLE_API_KEY` 啟用 [Fugle 授權快照](https://developer.fugle.tw/docs/data/http-api/snapshot/quotes/)，變更後重新啟動。
 
 **串流**　本機開啟行情頁時，`/api/market/taiwan/stream` 以 SSE 先送出報價基準，再推送變動與到期代號。鉅亨網每批最多 300 檔，失敗時縮小批次重試。資料中心分開顯示公開快照與逐筆成交。公開快照之間可能發生多筆成交。
@@ -80,6 +87,8 @@ quantos sync --type statements --limit 8
 **按日補缺**　先執行 `quantos sync --type market --limit 250`，再執行 `quantos sync --type branch-archive`。後者以 SHA-256 驗證[公開封存檔](https://github.com/sky721001-afk/srar01/tree/1833ecd18423f0a1c85d2485cb6fab62cbfa2fe9/data/branch)的固定版本，約 544 MiB，資料截至 2026-12-24。已有檔案可加上 `--branch-file path/to/archive.zip`。接著以 `quantos sync --type branch-gaps --limit 250` 只請求仍缺分點資料的有價日。
 
 本機查詢依代號、日期、市場與日線索引的成交量配對。封存表按分點名稱列出取整後的買賣張數，沒有唯一分點代碼、完整股數與原始名次。原表優先，僅有名稱的紀錄不參與訊號或回測。重新散布前請確認來源授權。
+
+</details>
 
 ### 建立研究工作區
 
@@ -204,4 +213,4 @@ npm --prefix frontend/app test
 | 交易與對帳 | [委託管理](core/oms/) · [交易費率](core/trading_constants.py) · [交易規則](docs/INVARIANTS.md) |
 | 參與專案 | [架構](docs/ARCHITECTURE.md) · [貢獻指南](CONTRIBUTING.md) · [安全通報](SECURITY.md) · [引用與文獻](CITATION.cff) |
 
-採用 [MIT 授權](LICENSE)。
+[![CI](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml) · [MIT](LICENSE) · [貢獻指南](CONTRIBUTING.md) · [安全回報](SECURITY.md) · [引用](CITATION.cff) · [更新紀錄](CHANGELOG.md)
