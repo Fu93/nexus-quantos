@@ -58,6 +58,7 @@ models/*
 # Images & screenshots (allow curated README assets)
 *.png
 !docs/assets/*.png
+!docs/site/????.??.png
 screenshots/
 
 # Frontend build / deps

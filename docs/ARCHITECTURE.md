@@ -71,7 +71,7 @@ The [demo command](../scripts/seed_demo_snapshot.py) builds one session in a pri
 | [Historical decisions](../frontend/app/src/components/DecisionReview.tsx) | `demo_decisions`, `demo_equity`, `demo_fills` and `trade_records` | Candidate outcomes, session coverage, net P&L and links to the exit ledger |
 | [Chart Studio](../frontend/app/src/pages/ChartStudio.tsx) | Traded sessions, benchmark closes and a research card matched to the last observation | The price history can extend beyond the signal date. A research level is separate from a fill. |
 | [Guided paper ticket](../frontend/terminal.html) | `/api/terminal/paper-quote/{code}` and the session's paper broker | Verified close, reference price, remaining buy capacity, receipts and the paper journal |
-| [Static replay](site/index.html) | [Recorded case](site/case.js), two language variants of the chart and local screenshots | Selected historical data and recorded examples. No API or brokerage connection is required. |
+| [Static replay](site/index.html) | [Recorded case](site/case.js), English and Chinese PNG and HTML charts for 2330 and 2603 and local screenshots | Selected historical data and recorded examples. No API or brokerage connection is required. |
 
 The [equity service](../api/services/equity_service.py) validates the run before exposing it. Exported tables include a run ID. For a candidate-to-exit match, also use the symbol and signal date. Several partial exits can belong to one position.
 

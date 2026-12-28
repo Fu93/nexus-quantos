@@ -11,7 +11,7 @@ import sys
 
 import pytest
 
-from scripts.export_demo_case import PUBLISHED, SYMBOL, order_examples, verify_window
+from scripts.export_demo_case import CHART_IMAGES, PUBLISHED, SYMBOL, order_examples, verify_charts, verify_window
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "docs" / "site"
@@ -96,6 +96,15 @@ def test_public_bundle_needs_no_remote_scripts_or_private_identifiers():
         for lang in ("en", "zh"):
             image = ROOT / "docs/assets" / f"replay_{screen}_{lang}.png"
             assert image.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_chart_publication_is_complete_and_matches_the_replay():
+    from scripts.build_offline_case import CHARTS, REPORTS
+    assert set(CHART_IMAGES) == set(CHARTS)
+    assert {name for name in PUBLISHED if name.endswith(".html")} == set(REPORTS) - {"portfolio.html"}
+    verify_charts(SITE, _published()["run"]["end"])
+    with pytest.raises(ValueError, match="Chart Studio"):
+        verify_charts(SITE, "2000-01-01")
 
 
 def test_public_files_alone_reproduce_daily_cash_and_the_entire_decision_funnel():

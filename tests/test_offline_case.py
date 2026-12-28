@@ -125,8 +125,8 @@ def test_downloads_reports_and_tour_survive_offline_copy(chromium_browser, tmp_p
         page.locator("#terminal-link").click()
         active = page.locator('#views [aria-pressed="true"]')
         expect(active).to_have_attribute("data-src", "phone" if width < 556 else "terminal")
-        expect(page.locator("#views button")).to_have_count(6)
-        for index in range(6):
+        expect(page.locator("#views button")).to_have_count(8)
+        for index in range(8):
             page.locator("#views button").nth(index).click()
             page.locator("#screen").scroll_into_view_if_needed()
             page.locator("#screen").evaluate("img=>img.decode()")
@@ -194,6 +194,50 @@ def test_opt_in_task_results_stay_local(chromium_browser, width, lang):
         retry = export()
         assert retry["run"] != trial["run"]
         assert [r["outcome"] for r in retry["results"]] == ["skipped", "incorrect", "incorrect"]
+        assert not errors
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_chart_studio_png_and_interactive_pairs_offline(chromium_browser, width):
+    ctx = chromium_browser.new_context(offline=True, locale="en", reduced_motion="reduce",
+                                       viewport={"width": width, "height": 900})
+    page = ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("request", lambda req: errors.append(req.url) if req.url.startswith("http") else None)
+    try:
+        page.set_content(package.build())
+        page.click('nav a[href="#charts"]')
+        print_view = page.locator("#chart-print")
+        for code in ("2330", "2603"):
+            page.click(f'#chart-symbols [data-code="{code}"]')
+            for lang in ("en", "zh"):
+                if page.locator("html").get_attribute("lang")[:2] != lang:
+                    page.click("#lang")
+                name = f"{code}.{lang}.png"
+                print_view.scroll_into_view_if_needed()
+                print_view.evaluate("img => img.decode()")
+                expect(page.locator("#chart-spec")).to_contain_text(code)
+                expect(page.locator("#chart-spec")).to_contain_text("×")
+                assert print_view.evaluate("img => img.naturalWidth") >= 2048
+                page.click("#chart-zoom")
+                expect(page.locator("#full-caption")).to_contain_text(code)
+                assert page.locator("#full img").get_attribute("src") == print_view.get_attribute("src")
+                page.keyboard.press("Escape")
+                with page.expect_download() as png:
+                    page.click("#chart-save")
+                assert png.value.suggested_filename == name
+                assert png.value.path().read_bytes() == (package.SITE / name).read_bytes()
+                with page.expect_popup() as popup:
+                    page.click("#chart-open")
+                report = popup.value
+                expect(report.locator("#hud")).to_have_attribute("data-date", "2026-12-21")
+                assert report.locator("html").get_attribute("lang").startswith(lang)
+                assert code in report.title()
+                report.close()
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert not errors
     finally:
         ctx.close()

@@ -24,6 +24,7 @@
       <a href="#paper" data-zh="模擬下單">Paper</a>
       <a href="#study" data-zh="跨年回測">Research</a>
       <a href="#surfaces" data-zh="工作台">Workspace</a>
+      <a href="#charts" data-zh="2K 圖">2K charts</a>
       <a href="#run" data-zh="安裝">Install</a>
     </nav>
     <div class="tools">
@@ -207,6 +208,8 @@
       <h2 id="gallery-heading" data-zh="交易與研究工作台">Trading workspace</h2></div>
       <div id="views" class="switch" role="group" aria-label="Product screenshots" data-label="產品實際畫面">
         <button type="button" aria-pressed="true" data-src="terminal" data-zh="交易終端">Terminal</button>
+        <button type="button" aria-pressed="false" data-src="soft" data-zh="柔和模式">Soft</button>
+        <button type="button" aria-pressed="false" data-src="market" data-zh="全台股行情">Market</button>
         <button type="button" aria-pressed="false" data-src="center" data-zh="控制中心">Control center</button>
         <button type="button" aria-pressed="false" data-src="phone" data-zh="手機終端">Mobile</button>
         <button type="button" aria-pressed="false" data-src="overview" data-zh="回放總覽">Replay</button>
@@ -221,15 +224,42 @@
       <figcaption id="screen-text" aria-live="polite"></figcaption>
       <button id="zoom" type="button" aria-haspopup="dialog" data-zh="放大查看">View full size</button>
     </figure>
-    <dialog id="full" aria-labelledby="full-caption">
-      <div><span id="full-caption"></span><button type="button" data-zh="關閉 ×">Close ×</button></div>
-      <section tabindex="0"><img alt=""></section>
-    </dialog>
   </section>
+
+  <section id="charts" class="gallery" aria-labelledby="charts-heading">
+    <div class="gallery-head">
+      <div>
+        <p class="label" data-zh="05 / 圖表工作室">05 / Chart Studio</p>
+        <h2 id="charts-heading" data-zh="2K 技術分析圖">2K technical charts</h2>
+      </div>
+      <div class="switch" id="chart-symbols" role="group" aria-label="Chart symbol" data-label="圖表標的">
+        <button type="button" aria-pressed="true" data-code="2330" data-zh="2330 台積電">2330 TSMC</button>
+        <button type="button" aria-pressed="false" data-code="2603" data-zh="2603 長榮">2603 Evergreen</button>
+      </div>
+    </div>
+    <figure>
+      <button type="button" id="chart-zoom" aria-haspopup="dialog" aria-label="Inspect original PNG" data-label="放大檢視 PNG 原圖">
+        <img id="chart-print" loading="lazy" alt="" width="2484" height="1466">
+      </button>
+      <figcaption>
+        <span id="chart-spec" aria-live="polite"><span id="chart-stock"></span><span id="chart-specs"></span></span>
+        <div class="chart-tools">
+          <button type="button" id="chart-size" aria-haspopup="dialog" data-zh="放大原圖">Full size</button>
+          <a id="chart-save" download data-zh="下載 PNG ↓">Download PNG ↓</a>
+          <a id="chart-open" target="_blank" rel="noopener" data-zh="開啟互動圖 ↗">Interactive chart ↗</a>
+        </div>
+      </figcaption>
+    </figure>
+  </section>
+
+  <dialog id="full" aria-labelledby="full-caption">
+    <div><span id="full-caption"></span><button type="button" data-zh="關閉 ×">Close ×</button></div>
+    <section tabindex="0"><img alt=""></section>
+  </dialog>
 
   <section id="run" class="story" aria-labelledby="run-title">
     <div class="story-copy">
-      <p class="label" data-zh="05 / 可重現的實驗">05 / Reproduce</p>
+      <p class="label" data-zh="06 / 可重現的實驗">06 / Reproduce</p>
       <h2 id="run-title" data-zh="在本機重跑">Run it locally</h2>
       <p data-zh="使用 Python 3.12 或 3.13 和 Node.js 22.12 以上版本。安裝依賴後，示範就能完全離線執行。">Use Python 3.12 or 3.13 and Node.js 22.12 or newer. The demo works offline after installation.</p>
       <p data-zh="啟動後開啟下方本機網址。按 Ctrl+C 結束示範，暫存的模擬委託會隨之清除。">Open the local address below after startup. Press Ctrl+C to end the session and discard its paper trades.</p>

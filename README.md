@@ -2,15 +2,7 @@
 
 <p align="center"><strong>Explore Taiwan’s stock market, test strategies, optimize portfolios and track paper orders.</strong></p>
 
-<p align="center"><a href="README.zh-TW.md">繁體中文</a> &nbsp;·&nbsp; <a href="https://fu93.github.io/nexus-quantos/?lang=en">Explore the demo</a> &nbsp;·&nbsp; <a href="#quick-start">Quick start</a> &nbsp;·&nbsp; <a href="docs/BENCHMARK_REPORT.md">Benchmarks</a></p>
-
-**Interactive walkthrough** · [Review the risk decision](https://fu93.github.io/nexus-quantos/?lang=en#decision) → [Try a paper order](https://fu93.github.io/nexus-quantos/?lang=en#paper) → [Compare the research results](https://fu93.github.io/nexus-quantos/?lang=en#study) · [Preview the case](docs/showcase/replay-en.png)
-
-[Why did 329 signals become 330? Can a retry debit cash twice?](docs/REPLAY_CHECKS.md) · [Try three timed tasks](https://fu93.github.io/nexus-quantos/?lang=en#trial)
-
-![Taiwan market with turnover rankings, 20-session trends and Delta Electronics daily prices](docs/showcase/market-en.png)
-
-The December 24, 2026 snapshot covers 2,800 TWSE, TPEx and emerging securities. Press `/` to find a symbol, press Enter, then choose **Branches** to inspect daily buying and selling.
+<p align="center"><a href="README.zh-TW.md">繁體中文</a> &nbsp;·&nbsp; <a href="https://fu93.github.io/nexus-quantos/?lang=en">Interactive demo</a> &nbsp;·&nbsp; <a href="#chart-studio">2K charts</a> &nbsp;·&nbsp; <a href="#quick-start">Quick start</a> &nbsp;·&nbsp; <a href="#results">Research</a> &nbsp;·&nbsp; <a href="docs/README.md">Project map</a></p>
 
 <a name="four-panel-terminal"></a>
 
@@ -20,7 +12,16 @@ The December 24, 2026 snapshot covers 2,800 TWSE, TPEx and emerging securities. 
 
 Enter `2330 FA` to see TSMC’s price history, trading flows and financial statements alongside portfolio weights. Toggle **Soft** (default) and **Classic** (shown) to change palettes while keeping the same ticker, indicators and panels. The terminal remembers the setting. Use **•••** to open more functions.
 
-[Compare Soft](docs/showcase/terminal-soft-en.png) · [Mobile layout](docs/showcase/phone-en.png)
+[Compare Soft](docs/showcase/terminal-soft-en.png) · [Mobile layout](docs/showcase/phone-en.png) · [Market overview](docs/showcase/market-en.png)
+
+<details>
+<summary>Taiwan market · 2,800 securities and branch activity</summary>
+
+![Taiwan market with turnover rankings, 20-session trends and Delta Electronics daily prices](docs/showcase/market-en.png)
+
+The December 24, 2026 snapshot covers 2,800 TWSE, TPEx and emerging securities. Press `/` to find a symbol, press Enter, then choose **Branches** to inspect daily buying and selling.
+
+</details>
 
 ## Command Center
 
@@ -28,13 +29,15 @@ Enter `2330 FA` to see TSMC’s price history, trading flows and financial state
 
 In the demo, choose **30D**, **60D** or **120D** to compare the strategy and TAIEX over the same closing dates. Hover over the chart to read each day’s returns and invested weight. The right column separates the risk limit from actual holdings. Press **Ctrl+K** (Mac **⌘K**) to find a ticker or switch workspaces.
 
-## How the system works
+<a name="chart-studio"></a>
 
-| Layer | What it does |
-|---|---|
-| [Market data](core/data_provider.py) | Aligns exchange sessions, prices and share units. The [financial data service](core/pit_engine.py) selects reports available on the signal date. |
-| [Research](taiwan_strategy/) | Screens stocks, checks risk rules and simulates next-session fills. The [ledger](core/replay_attribution.py) reconciles cash, positions, costs and exits. |
-| [Workspaces](frontend/app/) | FastAPI serves the React and TypeScript dashboard and the [trading terminal](frontend/terminal.html). The [exporter](scripts/export_demo_case.py) turns the same replay into an offline HTML case and CSV files. |
+## 2K Chart Studio
+
+[![TSMC daily candles, volume profile, trading flows and MACD, exported by Chart Studio](docs/site/2330.en.png)](https://fu93.github.io/nexus-quantos/?lang=en#charts)
+
+Open **2K Chart Studio** in Command Center. Enter `2330` or `2603`, choose 120 days and export a PNG or an interactive HTML chart. Both samples end on December 21, 2026.
+
+[View and download both charts](https://fu93.github.io/nexus-quantos/?lang=en#charts) · [2330 TSMC PNG](docs/site/2330.en.png) · [2603 Evergreen PNG](docs/site/2603.en.png)
 
 ## Quick start
 
@@ -79,14 +82,22 @@ For your own market data, start `quantos serve` and open [Data Center](http://12
 | Build a watchlist | [Taiwan market](http://127.0.0.1:8501/market?lang=en) · Compare sectors, trading value and valuations. Star symbols or export a CSV. |
 | Check a company | [TSMC 2330](http://127.0.0.1:8501/market?symbol=2330&lang=en) · Switch between daily prices and financials. Inspect monthly sales, all three statements and filing sources. |
 | Compare strategies | [Command Center](http://127.0.0.1:8501/?lang=en) · Scan signals, compare risk parity with equal weights and inspect backtests and the paper ledger. |
+| Export a chart | [2K Chart Studio](http://127.0.0.1:8501/charts?symbol=2330&lang=en) · Compare daily indicators or export PNG and HTML. |
 | Review a trade | [Terminal](http://127.0.0.1:8501/terminal?lang=en) · Inspect charts, size a position, review risk controls and enter a paper order. |
 | Check data coverage | [Data Center](http://127.0.0.1:8501/market?lang=en#data) · Inspect feed latency, missing dates, issuer counts by quarter and download progress. |
 
 </details>
 
+**Offline demo** · Run `python -I -S scripts/build_offline_case.py`. Open `reports/QuantOS-demo.html` in a browser. This one file includes both languages, eleven downloadable CSVs, four original PNG charts, four interactive charts and the portfolio risk report. No dependencies are needed. [Local viewing options](docs/OPERATIONS.md#share-the-interactive-case)
+
 ## Evergreen Marine · Signal and risk review
 
 On December 14, 2026, Evergreen Marine (`2603`) closed at NT$251.50 and triggered a medium-term buy signal. The risk engine paused long entries after a 20% win rate and a trade Sharpe of −3.52 over the last 20 exits. [Inspect the decision](https://fu93.github.io/nexus-quantos/?lang=en#decision) before revealing subsequent prices.
+
+[Paper order](https://fu93.github.io/nexus-quantos/?lang=en#paper) · [Replay preview](docs/showcase/replay-en.png) · [Three timed tasks](https://fu93.github.io/nexus-quantos/?lang=en#trial)
+
+<details>
+<summary>Inspect the decision and compare three order limits</summary>
 
 [![QuantOS decision for Evergreen showing the risk check, 330 candidates and the full ledger](docs/assets/case_en.png)](https://fu93.github.io/nexus-quantos/?lang=en#decision)
 
@@ -98,7 +109,9 @@ On December 14, 2026, Evergreen Marine (`2603`) closed at NT$251.50 and triggere
 | Limit NT$270 | Fills at NT$262. Selling at the same price costs NT$1,234.02 round trip. |
 | Limit NT$300 | Outside the daily band. Cash and shares stay unchanged. |
 
-**Take the case offline.** From the checkout, run `python -I -S scripts/build_offline_case.py`. Open `reports/QuantOS-demo.html` in a browser. This one file includes both languages, eleven downloadable CSVs, the price charts and the portfolio risk report. No dependencies are needed. [Local viewing options](docs/OPERATIONS.md#share-the-interactive-case)
+</details>
+
+<a name="results"></a>
 
 ## Replay results
 
@@ -113,6 +126,8 @@ Stock holdings averaged **5.30%** of equity over this window. The portfolio was 
 Across **219 sessions** from January 23 to December 21, 2026, the account earned **NT$1,999.63** on NT$1 million after NT$32,858.76 in charges. The replay uses closing market values and excludes dividends.
 
 [330 decisions](docs/site/case-decisions.csv) · [132 exits](docs/site/case-exits.csv) · [219 daily balances](docs/site/case-daily.csv) · [12 stock exclusions](docs/site/case-universe.csv)
+
+[Trace the signal count and order retries](docs/REPLAY_CHECKS.md)
 
 ### Out-of-sample validation
 
@@ -134,7 +149,10 @@ A separate EMA study reselected 100 stocks each year across 11 periods from 2015
 
 </details>
 
-## Reproduce it from the command line
+## Reproduce and verify
+
+<details>
+<summary>Reproduce the replay, portfolio and research reports</summary>
 
 Run these commands from the repository root. The tour exports charts and the portfolio command generates an HTML risk report.
 
@@ -147,6 +165,8 @@ quantos crossover 2603 --source demo
 ```
 
 Run `python -I -S scripts/verify_holdout.py` to reconcile both versions of the 11-period study. The [operations guide](docs/OPERATIONS.md) covers portfolio risk, sizing, paper accounts and deployment.
+
+</details>
 
 <details>
 <summary>Focused verification for contributors</summary>
@@ -161,7 +181,20 @@ See the [CI workflow](.github/workflows/ci.yml) for the offline suite, browser b
 
 </details>
 
+<details>
+<summary>How the system works</summary>
+
+| Layer | What it does |
+|---|---|
+| [Market data](core/data_provider.py) | Aligns exchange sessions, prices and share units. The [financial data service](core/pit_engine.py) selects reports available on the signal date. |
+| [Research](taiwan_strategy/) | Screens stocks, checks risk rules and simulates next-session fills. The [ledger](core/replay_attribution.py) reconciles cash, positions, costs and exits. |
+| [Workspaces](frontend/app/) | FastAPI serves the React and TypeScript dashboard and the [trading terminal](frontend/terminal.html). The [exporter](scripts/export_demo_case.py) turns the same replay into an offline HTML case and CSV files. |
+
+</details>
+
 ## Explore the code
+
+[Project map](docs/README.md) · [Benchmarks](docs/BENCHMARK_REPORT.md)
 
 | Area | Starting points |
 |---|---|

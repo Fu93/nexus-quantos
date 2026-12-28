@@ -2,15 +2,7 @@
 
 <p align="center"><strong>在同一個工作站追蹤台股行情、回測策略、最佳化投資組合與模擬下單。</strong></p>
 
-<p align="center"><a href="README.md">English</a> &nbsp;·&nbsp; <a href="https://fu93.github.io/nexus-quantos/?lang=zh">互動展示</a> &nbsp;·&nbsp; <a href="#在本機執行">本機安裝</a> &nbsp;·&nbsp; <a href="docs/BENCHMARK_REPORT.md">回測報告</a></p>
-
-**互動導覽**　[檢視風控決策](https://fu93.github.io/nexus-quantos/?lang=zh#decision) → [試下模擬單](https://fu93.github.io/nexus-quantos/?lang=zh#paper) → [比較回測結果](https://fu93.github.io/nexus-quantos/?lang=zh#study) · [查看回放截圖](docs/showcase/replay-zh.png)
-
-[為什麼 329 筆訊號變成 330 筆？重送模擬單會扣兩次錢嗎？](docs/REPLAY_CHECKS.md#繁體中文) · [三題操作測試](https://fu93.github.io/nexus-quantos/?lang=zh#trial)
-
-![全台股行情的成交額排名、近二十日走勢與台達電日線](docs/showcase/market-zh.png)
-
-圖為 2026 年 12 月 24 日的收盤快照，涵蓋 2,800 檔上市、上櫃與興櫃證券。按 `/` 搜尋代號，按 Enter 開啟個股，再選「分點日曆」查當天的買賣張數。
+<p align="center"><a href="README.md">English</a> &nbsp;·&nbsp; <a href="https://fu93.github.io/nexus-quantos/?lang=zh">互動展示</a> &nbsp;·&nbsp; <a href="#chart-studio">2K 原圖</a> &nbsp;·&nbsp; <a href="#在本機執行">本機安裝</a> &nbsp;·&nbsp; <a href="#results">研究結果</a> &nbsp;·&nbsp; <a href="docs/README.md#繁體中文">專案地圖</a></p>
 
 <a name="台股四分割終端"></a>
 
@@ -20,7 +12,16 @@
 
 輸入 `2330 FA`，同時查看台積電走勢、籌碼、財報與投組權重。右上角可切換預設的「**柔和**」與圖中的「**經典**」。切換時保留股票、指標與面板，瀏覽器會記住配色。按「**•••**」可展開其他功能。
 
-[對照柔和模式](docs/showcase/terminal-soft-zh.png) · [手機版](docs/showcase/phone-zh.png)
+[對照柔和模式](docs/showcase/terminal-soft-zh.png) · [手機版](docs/showcase/phone-zh.png) · [全台股行情](docs/showcase/market-zh.png)
+
+<details>
+<summary>全台股行情 · 2,800 檔證券與分點日曆</summary>
+
+![全台股行情的成交額排名、近二十日走勢與台達電日線](docs/showcase/market-zh.png)
+
+圖為 2026 年 12 月 24 日的收盤快照，涵蓋 2,800 檔上市、上櫃與興櫃證券。按 `/` 搜尋代號，按 Enter 開啟個股，再選「分點日曆」查當天的買賣張數。
+
+</details>
 
 ## Command Center · 控制中心
 
@@ -28,13 +29,15 @@
 
 在示範工作區選擇 **30D、60D 或 120D**，用相同的收盤日比較策略與大盤。移動游標可同時查看當天的累積報酬與持股比重。右欄分開列出風控允許的曝險上限與回測實際部位。按 **Ctrl+K**（Mac 用 **⌘K**）即可查股票或切換工作區。
 
-## 系統架構
+<a name="chart-studio"></a>
 
-| 模組 | 處理流程 |
-|---|---|
-| [行情資料](core/data_provider.py) | 對齊交易日、價量與股數單位。[財報服務](core/pit_engine.py)依訊號日期選取當時已公開的報表。 |
-| [策略研究](taiwan_strategy/) | 執行選股、風控與次日成交模擬，再由[帳本](core/replay_attribution.py)核對現金、部位、費用與出場明細。 |
-| [操作介面](frontend/app/) | FastAPI 提供 React 與 TypeScript 控制中心及[交易終端](frontend/terminal.html)所需資料。[匯出工具](scripts/export_demo_case.py)把同一份回放轉成離線展示與 CSV 帳本。 |
+## 2K Chart Studio · 圖表工作室
+
+[![圖表工作室匯出的台積電日 K、成交量分布、法人動向與 MACD](docs/site/2330.zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh#charts)
+
+在控制中心開啟「**2K 圖表**」，輸入 `2330` 或 `2603`、選擇 120 日，即可匯出 PNG 原圖或互動 HTML。兩個範例的最後交易日都是 2026 年 12 月 21 日。
+
+[放大與下載原圖](https://fu93.github.io/nexus-quantos/?lang=zh#charts) · [2330 台積電 PNG](docs/site/2330.zh.png) · [2603 長榮 PNG](docs/site/2603.zh.png)
 
 ## 在本機執行
 
@@ -81,14 +84,22 @@ npm --prefix frontend/app run build
 | 找出今天值得追蹤的股票 | [全台股行情](http://127.0.0.1:8501/market?lang=zh-TW)　比較產業漲跌、成交額和估值，收藏自選股或匯出 CSV。 |
 | 核對個股與申報資料 | [台積電 2330](http://127.0.0.1:8501/market?symbol=2330&lang=zh-TW)　切換日線和財報，追到月營收、三大報表與原始出處。 |
 | 比較策略與資金配置 | [控制中心](http://127.0.0.1:8501/?lang=zh-TW)　掃描訊號，比較風險平價與等權配置，檢視回測和模擬帳本。 |
+| 匯出技術分析圖 | [2K 圖表](http://127.0.0.1:8501/charts?symbol=2330&lang=zh-TW)　比較日線指標，匯出 PNG 與互動 HTML。 |
 | 檢查一筆交易 | [台股終端](http://127.0.0.1:8501/terminal?lang=zh-TW)　查圖表、試算部位、檢查風控與模擬委託。 |
 | 查行情狀態或補資料 | [資料中心](http://127.0.0.1:8501/market?lang=zh-TW#data)　查看來源延遲、缺少日期、各季申報家數與同步進度。 |
 
 </details>
 
+如需**離線展示**，請在專案根目錄執行 `python -I -S scripts/build_offline_case.py`，再用瀏覽器開啟 `reports/QuantOS-demo.html`。檔案包含中英文展示、十一份可下載的 CSV、四張 PNG 原圖、四份互動圖與持倉風險報告。只需要 Python 標準函式庫。[本機開啟方式](docs/OPERATIONS.md#share-the-interactive-case)
+
 ## 長榮交易訊號與風控決策回放
 
 2026 年 12 月 14 日，長榮（`2603`）收在 251.50 元，觸發中期買訊。該週期最近 20 筆平倉的勝率為 20%，交易夏普值為 −3.52，風控暫停新增多單。[回到決策當天](https://fu93.github.io/nexus-quantos/?lang=zh#decision)，檢視規則後再揭開後續走勢。
+
+[模擬下單](https://fu93.github.io/nexus-quantos/?lang=zh#paper) · [回放截圖](docs/showcase/replay-zh.png) · [三題操作測試](https://fu93.github.io/nexus-quantos/?lang=zh#trial)
+
+<details>
+<summary>查看決策紀錄與三種限價的模擬結果</summary>
 
 [![長榮歷史決策卡，包含當日風控依據、330 筆候選訊號與全期對帳](docs/assets/case_zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh#decision)
 
@@ -100,7 +111,9 @@ npm --prefix frontend/app run build
 | 270 元 | 按 262 元成交。若以相同價格賣出，來回手續費與證交稅共 1,234.02 元。 |
 | 300 元 | 高於漲停價，券商拒單，現金和持股都不變。 |
 
-**打包成單一離線檔**。在專案根目錄執行 `python -I -S scripts/build_offline_case.py`，再用瀏覽器開啟 `reports/QuantOS-demo.html`。檔案包含中英文展示、十一份可下載的 CSV、個股互動圖與持倉風險報告。只需要 Python 標準函式庫。[本機開啟方式](docs/OPERATIONS.md#share-the-interactive-case)
+</details>
+
+<a name="results"></a>
 
 ## 回測結果
 
@@ -115,6 +128,8 @@ npm --prefix frontend/app run build
 全期從 2026 年 1 月 23 日至 12 月 21 日，共 **219 個交易日**。本金 100 萬元，扣除 32,858.76 元交易成本後，淨利 **1,999.63 元**。每日按收盤價計算持股市值，未計股利。
 
 [330 筆決策](docs/site/case-decisions.csv) · [132 筆出場](docs/site/case-exits.csv) · [219 天帳本](docs/site/case-daily.csv) · [12 組個股排除試驗](docs/site/case-universe.csv)
+
+[核對候選訊號筆數與訂單重送流程](docs/REPLAY_CHECKS.md#繁體中文)
 
 ### 11 期樣本外驗證
 
@@ -136,7 +151,10 @@ npm --prefix frontend/app run build
 
 </details>
 
-## 從命令列重現結果
+## 重現與驗證
+
+<details>
+<summary>從命令列重現回放、投資組合與研究報告</summary>
 
 在已啟用 Python 虛擬環境的專案根目錄執行以下指令。命令列導覽和投組範例不需要建置網頁前端。
 
@@ -149,6 +167,8 @@ quantos crossover 2603 --source demo
 ```
 
 執行 `python -I -S scripts/verify_holdout.py` 可核對 11 期研究的兩版帳本。[操作指南](docs/OPERATIONS.md)涵蓋投組風險、部位試算、模擬帳戶與部署。
+
+</details>
 
 <details>
 <summary>開發者可執行的重點驗收</summary>
@@ -163,7 +183,20 @@ npm --prefix frontend/app test
 
 </details>
 
+<details>
+<summary>系統架構與資料流</summary>
+
+| 模組 | 處理流程 |
+|---|---|
+| [行情資料](core/data_provider.py) | 對齊交易日、價量與股數單位。[財報服務](core/pit_engine.py)依訊號日期選取當時已公開的報表。 |
+| [策略研究](taiwan_strategy/) | 執行選股、風控與次日成交模擬，再由[帳本](core/replay_attribution.py)核對現金、部位、費用與出場明細。 |
+| [操作介面](frontend/app/) | FastAPI 提供 React 與 TypeScript 控制中心及[交易終端](frontend/terminal.html)所需資料。[匯出工具](scripts/export_demo_case.py)把同一份回放轉成離線展示與 CSV 帳本。 |
+
+</details>
+
 ## 原始碼導覽
+
+[專案地圖](docs/README.md#繁體中文) · [基準測試](docs/BENCHMARK_REPORT.md)
 
 | 主題 | 入口 |
 |---|---|

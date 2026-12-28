@@ -91,7 +91,7 @@ From a source checkout, build a single HTML file in a dedicated directory. The b
 python -I -S scripts/build_offline_case.py --out reports/walkthrough/index.html
 ```
 
-Open `reports/walkthrough/index.html` in a browser. It includes all nine source tables, the three price charts, the portfolio report and both languages. The paper controls replay recorded outcomes. GitHub links and the installation commands require a network connection.
+Open `reports/walkthrough/index.html` in a browser. It includes eleven CSV tables, four original PNG charts and their interactive HTML counterparts, the portfolio report and both languages. The paper controls replay recorded outcomes. GitHub links and the installation commands require a network connection.
 
 If the browser blocks local files, run `python -m http.server 8503 --bind 127.0.0.1 --directory reports/walkthrough`, open [the local case](http://127.0.0.1:8503/) and stop the server with Ctrl+C. Serving this directory keeps unrelated files outside the web root.
 
@@ -208,7 +208,10 @@ The demo uses a private `QUANT_HOME`, strategy DB and paper journal settings. It
 
 ### Publishing the static case
 
-Run `python scripts/export_demo_case.py --check` to recompute the historical decision, common closes and all paper scenarios without replacing published data. To intentionally refresh the case, run `python scripts/export_demo_case.py`, review the changes in `docs/site/` and check the screenshots and both READMEs against the new output. Test the offline page from the checkout. The [Pages workflow](../.github/workflows/pages.yml) stages the site and PNG assets from `docs/assets/` after a matching change lands on `main`.
+1. Run `python scripts/export_demo_case.py --check` to compare a fresh replay with the published tables and verify each chart’s instrument, resolution, bar count and closing date.
+2. To refresh the case, run `python scripts/export_demo_case.py`. This replaces the case and ledgers in [site/](site/) and generates the 120-session [TSMC](site/2330.en.png) and [Evergreen](site/2603.en.png) charts in both languages. Keep each PNG with its matching interactive HTML. The original Chinese TSMC URL remains `2330_interactive.html`.
+3. Review both READMEs and the [workspace screenshots](showcase/). Run `python -m pytest -q tests/test_published_case.py tests/test_offline_case.py tests/test_published_charts.py` and [build the offline file](#share-the-interactive-case).
+4. The [Pages workflow](../.github/workflows/pages.yml) publishes the contents of `docs/site/` and stages the workspace images from `docs/showcase/` and replay details from `docs/assets/` after a matching change lands on `main`.
 
 ## 3. Docker Compose
 

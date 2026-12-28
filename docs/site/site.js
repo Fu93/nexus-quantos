@@ -288,6 +288,8 @@
   function gallery() {
     const captions = {
       terminal:t('Enter 2330 FA to see TSMC’s chart, market flows, financials and portfolio weights. Switch from Soft to Classic for the colors shown here.', '輸入 2330 FA，並排查看台積電走勢、籌碼、財報與投資組合權重。右上角切換到「經典」即可使用圖中配色。'),
+      soft:t('Soft keeps the same four panels and reduces color intensity.', '柔和模式保留相同的四個面板，降低圖表配色的飽和度。'),
+      market:t('Browse turnover, sector moves and daily prices across the Taiwan market.', '從全台股成交額排名與產業漲跌，切換到個股日線。'),
       phone:t('The mobile terminal shows TSMC’s daily candles and volume.', '手機終端顯示台積電日 K 線與成交量。'),
       center:t('Compare strategy and TAIEX returns alongside daily invested weights, then check exposure limits and recent trades.', '控制中心按日對照策略報酬、大盤與持股比重，並列出曝險上限及近期交易。'),
       overview:t('Compare the same closing dates and export the underlying account values.', '用相同的收盤日比較績效，再匯出逐日淨值。'),
@@ -296,12 +298,12 @@
     };
     const localDocs = location.pathname.includes('/docs/site/') || location.pathname.startsWith('/site/');
     const lang = zh ? 'zh' : 'en';
-    const workspace = {terminal:'terminal', center:'command', phone:'phone'}[view];
+    const workspace = {terminal:'terminal', soft:'terminal-soft', market:'market', center:'command', phone:'phone'}[view];
     const name = workspace ? `${workspace}-${lang}.png` : `replay_${view}_${lang}.png`;
     const folder = workspace ? 'showcase' : 'assets';
     const screen = el('screen');
-    screen.width = view === 'phone' ? 390 : 1440;
-    screen.height = view === 'phone' ? 844 : workspace ? 900 : 1000;
+    screen.width = view === 'phone' ? 390 : view === 'market' ? 1350 : 1440;
+    screen.height = view === 'phone' ? 844 : view === 'market' ? 1030 : 960;
     screen.src = embedded?.[name] || `${localDocs ? '../' : ''}${folder}/${name}`;
     el('screen').alt = captions[view];
     text('screen-text',captions[view]);
@@ -309,18 +311,47 @@
   }
   for (const b of all('#views button')) b.onclick = () => { view=b.dataset.src; gallery(); };
   el('terminal-link').onclick = () => { view = terminalView(); gallery(); };
+  let chartCode = '2330';
+  function chartStudio() {
+    const locale = zh ? 'zh' : 'en';
+    const file = chartCode + '.' + locale + '.png';
+    const stock = chartCode === '2330' ? t('2330 TSMC', '2330 台積電') : t('2603 Evergreen', '2603 長榮');
+    const print = el('chart-print');
+    const interactive = zh ? '2330_interactive.html' : '2330.en.html';
+    el('tsmc-chart').href = asset(interactive);
+    el('chart-open').href = chartCode === '2330' ? asset(interactive) : el('chart-link').href;
+    el('chart-save').href = asset(file);
+    el('chart-save').download = file;
+    text('chart-stock', stock + ' · ' + run.end);
+    text('chart-specs', '');
+    print.alt = stock + t(' price, volume profile, moving averages and MACD',
+      ' 股價、成交量分布、移動平均線及 MACD');
+    print.onload = () => {
+      print.width = print.naturalWidth;
+      print.height = print.naturalHeight;
+      text('chart-specs', t('120 daily bars', '120 根日 K') + ' · ' + print.naturalWidth + ' × ' + print.naturalHeight);
+    };
+    print.src = asset(file);
+    pressed('chart-symbols', chartCode, 'code');
+  }
+  for (const button of all('#chart-symbols button')) button.onclick = () => {
+    chartCode = button.dataset.code;
+    chartStudio();
+  };
   const dialog = el('full');
-  function enlarge() {
+  function enlarge(screen, caption) {
     const image = dialog.querySelector('img');
-    const screen = el('screen');
     image.src = screen.src;
     image.alt = screen.alt;
-    dialog.style.width = screen.width + 'px';
-    text('full-caption', el('views').querySelector('[aria-pressed=true]').textContent);
+    dialog.style.width = (screen.naturalWidth || screen.width) + 'px';
+    text('full-caption', caption);
     dialog.showModal();
     dialog.querySelector('section').scrollTo(0, 0);
   }
-  el('screen-link').onclick = el('zoom').onclick = enlarge;
+  el('screen-link').onclick = el('zoom').onclick = () =>
+    enlarge(el('screen'), el('views').querySelector('[aria-pressed=true]').textContent);
+  el('chart-size').onclick = el('chart-zoom').onclick = () =>
+    enlarge(el('chart-print'), el('chart-symbols').querySelector('[aria-pressed=true]').textContent);
   dialog.querySelector('button').onclick = () => dialog.close();
 
   function showOmission() {
@@ -475,7 +506,7 @@
     text('range-note',t(
       `By cost type, the same deductions include ${cash(ex.fixed_slippage_twd)} in base slippage, ${cash(ex.impact_ticks_twd)} in impact and rounding, ${cash(ex.commission_twd)} in fees and ${cash(ex.tax_twd)} in tax. In the CSV, entry_fill and exit_fill are simulated prices within the daily range. Cost adjustments put ${ex.outside_entries} entry and ${ex.outside_exits} exit valuations outside it.`,
       `上述扣款按類別拆分為固定滑價 ${cash(ex.fixed_slippage_twd)}、衝擊與檔位取整 ${cash(ex.impact_ticks_twd)}、手續費 ${cash(ex.commission_twd)}、交易稅 ${cash(ex.tax_twd)}。CSV 的 entry_fill 與 exit_fill 是日內區間內的模擬成交價。計入成本後，${ex.outside_entries} 筆進場、${ex.outside_exits} 筆出場的折算價超出高低價。`));
-    plot(); candles(); orderPanel(); gallery();
+    plot(); candles(); orderPanel(); gallery(); chartStudio();
     if (window.showResearch) window.showResearch(zh);
     else text('study-summary',t('Study unavailable. See the linked study notes.','驗證資料未載入，請參閱方法與結論。'));
   }
