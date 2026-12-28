@@ -1,6 +1,6 @@
 <h1 align="center"><img src="docs/showcase/nexus.svg" alt="Nexus QuantOS" width="100%"></h1>
 
-<p align="center"><strong>Test signals, compare portfolios and trace paper orders in Taiwan’s stock market.</strong></p>
+<p align="center"><strong>Explore Taiwan’s stock market, test strategies, optimize portfolios and track paper orders.</strong></p>
 
 <p align="center"><a href="README.zh-TW.md">繁體中文</a> &nbsp;·&nbsp; <a href="https://fu93.github.io/nexus-quantos/?lang=en">Explore the demo</a> &nbsp;·&nbsp; <a href="#quick-start">Quick start</a> &nbsp;·&nbsp; <a href="docs/BENCHMARK_REPORT.md">Benchmarks</a></p>
 
@@ -10,7 +10,9 @@ The December 24, 2026 snapshot covers 2,800 TWSE, TPEx and emerging securities. 
 
 **Workspaces** · [Command Center](docs/showcase/replay-en.png) · [Desktop terminal](docs/showcase/terminal-en.png) · [Mobile terminal](docs/showcase/phone-en.png)
 
-### Four-panel terminal
+<a name="four-panel-terminal"></a>
+
+### Nexus Trading Terminal
 
 ![TSMC price chart, market flows, financials and paper trading in the desktop terminal](docs/showcase/terminal-en.png)
 
@@ -109,9 +111,9 @@ After the required checks pass, run `quantos scan --offline --codes 2317` to rep
 
 For a closer look, run `quantos sync --type quality --codes 2317` and `quantos sync --type sectors` before the scan. For shortlisted stocks, open **Inputs** and expand the rows under **Score breakdown** to check the financial comparisons and count how many industry peers traded above their 20-day average. See [quarterly results and industry breadth](docs/OPERATIONS.md#check-quarterly-results-and-industry-breadth) for sources, timing and limits.
 
-## Why did QuantOS skip Evergreen?
+## Evergreen Marine · Signal and risk review
 
-On December 14, 2026, Evergreen Marine (`2603`) closed at NT$251.50 and qualified for a medium-term buy. Only 4 of the last 20 exits for that horizon were profitable. The 20% win rate and −3.52 trade Sharpe each triggered a pause on new longs. A separate bear-market rule also blocked the trade.
+On December 14, 2026, Evergreen Marine (`2603`) closed at NT$251.50 and qualified for a medium-term buy. Four of the last 20 exits for that horizon were profitable. The 20% win rate and −3.52 trade Sharpe each triggered a pause on new longs. A separate bear-market rule also blocked the trade.
 
 [![QuantOS decision for Evergreen showing the risk check, 329 candidates and the full ledger](docs/assets/case_en.png)](https://fu93.github.io/nexus-quantos/?lang=en#decision)
 
@@ -151,11 +153,11 @@ In the terminal, enter [`2603 CB`](docs/OPERATIONS.md#compare-convertible-exposu
 | Same strategy · last 120 shared closes | Both series rebased on June 26, ending Dec 18 | **−1.50%** vs **−13.76%** for TAIEX. Maximum strategy drawdown **−4.21%** |
 | [Five-stock EMA stress test](docs/BENCHMARK_REPORT.md) · circuit breaker disabled | NT$10 million, Jan 23–Dec 21, 2026 | **−NT$200,603.58** after NT$315,012.58 in charges. Assuming opening priority gave −NT$146,213.11 |
 
-**Why did a 67.09% win rate earn only 0.20%?** Enter `ATTR` in the terminal or run `quantos bport --source demo`. The 132 exits closed 79 positions. Of those, 53 made money. The average gain was half the average loss. Charges absorbed 94.26% of gross profit after modeled price impact. TSMC (`2330`) contributed NT$13,778.02. The other securities lost NT$11,778.39 combined. Enter `RISK` to [inspect the full 219 closes](docs/OPERATIONS.md#reconcile-a-replay). The deepest decline was 8.78% from June 3 to August 21.
+**Win rate, payoff ratio and net return** · The strategy won 67.09% of closed positions and returned 0.20% after costs. Enter `ATTR` in the terminal or run `quantos bport --source demo`. The 132 exits closed 79 positions. Of those, 53 were profitable. The average gain was about half the average loss. Fees, taxes and fixed slippage accounted for 94.26% of gross profit after modeled price impact. TSMC (`2330`) contributed NT$13,778.02. The other securities lost NT$11,778.39 combined. Enter `RISK` to [inspect the full 219 closes](docs/OPERATIONS.md#reconcile-a-replay). The deepest decline was 8.78% from June 3 to August 21.
 
-**What happens without TSMC?** Subtracting TSMC's trades leaves a loss of NT$11,778.39. [Rescanning the other 11 symbols](docs/DEMO_DATA.md#what-if-one-symbol-is-left-out) lost **NT$5,581.46**. Three new candidates entered the shortlist and nine shared candidates had different decision reasons. [Try each exclusion](https://fu93.github.io/nexus-quantos/?lang=en#universe-audit) or [download all 12 runs](docs/site/case-universe.csv).
+**Stock contributions and sensitivity analysis** · Subtracting TSMC's trades leaves a loss of NT$11,778.39. [Rescanning the other 11 symbols](docs/DEMO_DATA.md#what-if-one-symbol-is-left-out) lost **NT$5,581.46**. Three new candidates entered the shortlist and nine shared candidates had different decision reasons. [Try each exclusion](https://fu93.github.io/nexus-quantos/?lang=en#universe-audit) or [download all 12 runs](docs/site/case-universe.csv).
 
-The benchmark window excludes dates without both closes. The strategy held only cash on **87 of 120 closes**, including every close from October 13 onward. The average daily ratio of market value to equity was **5.65%**. Holding so little stock limited losses as the index fell. Both samples are small and selected in advance. Neither includes dividends or establishes stock-picking skill.
+**Average equity exposure was 5.65%**, measured as the daily share of account equity invested in stocks. The portfolio held cash only on **87 of 120 shared closes**, including every close from October 13 onward. Low exposure limited losses as the index fell, so relative performance reflects both allocation and stock selection. Both samples exclude dividends. Historical returns do not predict future performance.
 
 **What changed the result?** Putting ETF `0052` on a consistent 7-for-1 split basis raised net profit from NT$1,007.90 to **NT$1,999.63**. Using full-day TWSE volumes gave NT$2,762.97. Crediting favorable overnight gaps at the open instead of capping them at the target, with the original volumes, gave NT$15,139.88. That last change alone dwarfs the reported profit. [Reproduce the five runs and audit the fills](docs/DEMO_DATA.md).
 
@@ -170,7 +172,7 @@ Run `python -I -S scripts/verify_holdout.py` from a source checkout to audit the
 ### Verify a claim
 
 - **Trace the 329 decisions.** The [scanner](scripts/seed_demo_snapshot.py) ran 74 times. Risk checks blocked 148 candidates, 98 already had positions and 4 short signals lacked dated borrow quantities. The [backtest](taiwan_strategy/backtest/engine.py) opened 79 positions and recorded 132 exits, including partial sales. Export decisions, daily sessions and fills from the [local app](http://127.0.0.1:8501/signals?symbol=2603&lang=en) and check their run IDs. Match exits to decisions by symbol and signal date within the same run.
-- **Check the timeline.** The bundle is dated December 22. The original published case had 7 of 12 symbols on December 21 and TAIEX through December 18. The installed demo now includes all 12 closes and TAIEX through December 21. The final scan still returned zero signals. The index sample has closes only, so index ATR is unavailable. The [equity service](api/services/equity_service.py) compares only shared dates using cash plus marked holdings.
+- **Data updates and date alignment** · The bundle is dated December 22. The original published case had 7 of 12 symbols on December 21 and TAIEX through December 18. The installed demo now includes all 12 closes and TAIEX through December 21. The final scan still returned zero signals. The index sample has closes only, so index ATR is unavailable. The [equity service](api/services/equity_service.py) compares only shared dates using cash plus marked holdings.
 - **Inspect a fill.** The research backtest enters at the next open with modeled impact. A same-bar stop takes priority over a target. The separate [paper ticket](docs/assets/replay_ticket_en.png) matches at one observed close. It models no intraday queue. The [risk gate](core/oms/risk_gate.py) and [broker](core/oms/router.py) recheck each submission.
 
 ## Reproduce it from the command line

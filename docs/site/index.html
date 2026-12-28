@@ -35,13 +35,13 @@
   <section class="hero" aria-labelledby="title">
     <div class="intro">
       <p class="kicker"><i></i> <span data-zh="台股研究與模擬交易">Taiwan equity research</span></p>
-      <h1 id="title"><span data-zh="出現買進訊號，">Why did QuantOS </span><span data-zh="為什麼沒開倉？">skip this buy?</span></h1>
-      <p class="lead" data-zh="長榮進入了候選名單，策略卻選擇空倉。回到訊號當天，看看是哪條風控規則擋下交易，再用獨立模擬帳戶試一張委託。">Evergreen made the shortlist. The strategy stayed in cash. Inspect the rule that stopped the trade, then try a separate paper order.</p>
+      <h1 id="title"><span data-zh="長榮交易訊號">Evergreen Marine </span><span data-zh="與風控決策回放">signal replay</span></h1>
+      <p class="lead" data-zh="回到長榮進入候選名單的那一天。查看當時的交易訊號與風控規則，了解策略維持空倉的原因，再用獨立模擬帳戶試下一筆限價單。">Review the signal that put Evergreen on the shortlist and the risk rules that kept the strategy in cash. Then try a limit order in a separate paper account.</p>
       <div class="actions">
         <a class="button primary" href="#decision"><span data-zh="追蹤長榮 2603">Trace 2603</span><span aria-hidden="true">↓</span></a>
         <a class="minor" href="#run"><span data-zh="在本機執行">Run locally</span> <span aria-hidden="true">↘</span></a>
       </div>
-      <p class="micro" data-zh="歷史快照 · 免登入 · 不連接券商">Historical replay · No sign-in · No broker connection</p>
+      <p class="micro" data-zh="歷史快照 · 策略回放 · 模擬委託">Historical data · Strategy replay · Paper trading</p>
     </div>
     <figure class="plot" id="benchmarks">
       <div class="plot-top">
@@ -69,7 +69,7 @@
 
   <section class="total" aria-labelledby="total-title">
     <div class="total-label"><h2 id="total-title" data-zh="全期回測">Full backtest</h2><p id="run-range"></p>
-      <a href="#universe-audit" id="omit-link" data-zh="拿掉台積電呢？ ↓">Without TSMC? ↓</a>
+      <a href="#universe-audit" id="omit-link" data-zh="台積電績效貢獻 ↓">TSMC contribution ↓</a>
     </div>
     <dl id="counts"></dl>
   </section>
@@ -228,7 +228,7 @@ quantos demo</code></pre>
   </section>
   <section id="pillars" class="notes" aria-labelledby="notes-title">
     <h2 id="notes-title" data-zh="資料與限制">Data and limits</h2>
-    <details open><summary data-zh="資料為什麼有不同的截止日？">Why do the dates differ?</summary><p id="dates-note"></p></details>
+    <details open><summary data-zh="資料更新週期與時間對齊">Data updates and date alignment</summary><p id="dates-note"></p></details>
     <details><summary data-zh="績效怎麼計算？">How are returns calculated?</summary>
       <p data-zh="只比較策略淨值與加權指數都有收盤資料的日期，兩者的區間起點皆設為 0%。策略淨值包含現金與未實現損益。0052 的歷史價量已按 1 拆 7 換算，全期未計股利。12 檔固定樣本不足以推論全市場績效。">Both series start at zero on their first shared close. NAV includes cash and open positions marked to market. ETF 0052 uses consistent units after its 7-for-1 split. Dividends are excluded. A fixed 12-symbol sample cannot establish performance across the market.</p>
       <p id="run-note"></p>
@@ -241,7 +241,7 @@ quantos demo</code></pre>
       </div>
     </details>
     <details id="universe-audit">
-      <summary data-zh="少一檔股票，結果會怎麼變？">What if we left out one symbol?</summary>
+      <summary data-zh="個股貢獻度與敏感度分析">Stock contributions and sensitivity analysis</summary>
       <p data-zh="原本 12 檔淨賺 1,999.63 元。選一檔，比較直接扣除該檔損益與重新掃描其餘 11 檔的差別。">The 12-symbol run earned NT$1,999.63. Choose a name to compare subtracting its trades with rescanning the other 11.</p>
       <div class="omit-control">
         <label for="omit" data-zh="排除標的">Leave out</label>
@@ -285,7 +285,7 @@ quantos demo</code></pre>
       <p data-zh="本頁保守地以停利門檻計價。第三列保留相同資料，僅改成隔夜跳過停利點時採開盤價，重算後續部位與費用。原始成交量和證交所全日成交股數的統計範圍可能不同。">The published replay caps gains at the target when the market opens beyond it. Row three credits the better open and recomputes later positions and charges. The archived volumes and TWSE full-day shares can cover different trades.</p>
       <a class="minor" href="https://github.com/Fu93/nexus-quantos/blob/main/docs/DEMO_DATA.md"><span data-zh="重現五組結果">Reproduce all five runs</span> ↗</a>
     </details>
-    <details id="tour-audit"><summary data-zh="為何命令列導覽出現虧損？">Why does the CLI tour show a loss?</summary>
+    <details id="tour-audit"><summary data-zh="命令列回測結果與成本分析">Command-line backtest results and trading costs</summary>
       <table class="tour-table">
         <thead><tr><th scope="col" data-zh="2026 年 1 月 23 日至 12 月 21 日">Jan 23 – Dec 21, 2026</th><th scope="col" data-zh="本金（元）">Capital (NT$)</th><th scope="col" data-zh="淨損益（元）">Net (NT$)</th></tr></thead>
         <tbody>
@@ -293,7 +293,7 @@ quantos demo</code></pre>
           <tr><th scope="row" data-zh="5 檔均線導覽">5-stock EMA tour</th><td>10,000,000</td><td>−200,603.58</td></tr>
         </tbody>
       </table>
-      <p data-zh="五檔測試在計入衝擊成本後獲利 114,409 元，另扣交易費用 315,012.58 元，最後虧損 2.01%。">After price impact, the five-stock study earned NT$114,409. Cash charges totaled NT$315,012.58, leaving a 2.01% loss.</p>
+      <p data-zh="五檔股票的回測毛利為 114,409 元，已計入價格衝擊。扣除交易費用 315,012.58 元後，淨報酬率為 −2.01%。">After price impact, the five-stock study earned NT$114,409. Cash charges totaled NT$315,012.58, leaving a 2.01% loss.</p>
       <p data-zh="導覽與基準報告使用另一組五檔股票的均線壓力測試，停用斷路器，方便拆解成本對損益的影響。兩個實驗均為樣本內研究，未證實未來報酬。">The CLI tour and the benchmark report use a separate five-stock momentum stress test with the breaker disabled to expose the effect of trading costs. Both experiments use in-sample data. Future profitability remains unproven.</p>
       <a class="minor" href="https://github.com/Fu93/nexus-quantos/blob/main/docs/BENCHMARK_REPORT.md"><span data-zh="閱讀基準報告">Benchmark report</span> ↗</a>
     </details>
