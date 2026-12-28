@@ -34,13 +34,13 @@ def test_partial_exits_daily_tail_and_command_shortcuts(desk, tmp_path, lang, wi
     assert reports == []
     command(desk, "ATTR" if width == 320 else "BPORT")
     board = desk.locator("#attrBoard")
-    expect(board).to_contain_text("+1,999.63", timeout=15_000)
-    expect(board).to_contain_text("94.26%")
-    expect(board).to_contain_text("-11,778.39")
+    expect(board).to_contain_text("+7,544.44", timeout=15_000)
+    expect(board).to_contain_text("81.33%")
+    expect(board).to_contain_text("-6,233.58")
     assert reports == [REPORT]
     assumptions = board.locator(".attr-assumptions")
     assumptions.locator("summary").click()
-    for amount in ("+81,155.33", "13,782.45", "20,039.98", "12,474.51", "8,618.41", "24,240.35"):
+    for amount in ("+86,829.40", "13,781.45", "20,058.66", "12,589.71", "8,624.16", "24,230.98"):
         expect(assumptions).to_contain_text(amount)
     fits = "e => e.scrollWidth <= e.clientWidth"
     assert board.evaluate(fits)
@@ -68,14 +68,14 @@ def test_partial_exits_daily_tail_and_command_shortcuts(desk, tmp_path, lang, wi
     assert board.evaluate(fits)
     symbols.select_option("2603")
     filtered = download(desk, board, tmp_path / "2603.csv")
-    assert len(filtered) == 8 and {row["symbol"] for row in filtered} == {"2603"}
-    assert sum(Decimal(row["net_twd"]) for row in filtered) == Decimal("-10082.83")
+    assert len(filtered) == 7 and {row["symbol"] for row in filtered} == {"2603"}
+    assert sum(Decimal(row["net_twd"]) for row in filtered) == Decimal("-6977.94")
     symbols.select_option("")
     fills = download(desk, board, tmp_path / "all.csv")
-    assert len(fills) == len({x["id"] for x in fills}) == 132
+    assert len(fills) == len({x["id"] for x in fills}) == 131
     assert len({(x["symbol"], x["signal_date"]) for x in fills}) == 79
-    assert sum(Decimal(x["costs_twd"]) for x in fills) == Decimal("32858.76")
-    assert sum(Decimal(x["net_twd"]) for x in fills) == Decimal("1999.63")
+    assert sum(Decimal(x["costs_twd"]) for x in fills) == Decimal("32855.14")
+    assert sum(Decimal(x["net_twd"]) for x in fills) == Decimal("7544.44")
     for x in fills:
         gross = Decimal(x["reference_gross_twd"]) - sum(
             Decimal(x[k]) for k in ("foregone_gap_twd", "entry_drag_twd", "exit_drag_twd")
@@ -94,14 +94,14 @@ def test_partial_exits_daily_tail_and_command_shortcuts(desk, tmp_path, lang, wi
 
     command(desk, "RISK")
     board.locator('[data-date="2026-08-21"]').click()
-    expect(board.locator("output")).to_contain_text("-8.78%")
-    expect(board.locator("output")).to_contain_text("990,594.01")
+    expect(board.locator("output")).to_contain_text("-8.13%")
+    expect(board.locator("output")).to_contain_text("996,089.51")
     assert board.evaluate(fits)
     board.locator("input[type=range]").press("ArrowRight")
     expect(board.locator("output")).to_contain_text("2026-08-24")
     days = download(desk, board, tmp_path / "days.csv")
     assert len(days) == 219 and days[0]["return_pct"] == ""
-    assert days[-1]["equity_twd"] == "1001999.63"
+    assert days[-1]["equity_twd"] == "1007544.44"
     for day in days:
         assert sum(Decimal(day[k]) for k in ("cash_twd", "market_value_twd", "locked_margin_twd",
                                              "short_proceeds_twd")) == Decimal(day["equity_twd"])
@@ -114,7 +114,7 @@ def test_inconsistent_or_missing_report_removes_numbers_and_downloads(desk):
     expect(desk.locator("#terminalMode")).to_have_text("DEMO · PAPER")
     command(desk, "RISK")
     panel = desk.locator("#attrBoard")
-    expect(panel).to_contain_text("-8.78%", timeout=15_000)
+    expect(panel).to_contain_text("-8.13%", timeout=15_000)
     report = desk.request.get(REPORT).json()
     for change in ("wrong run", "wrong cents", "wrong gap", "wrong bar", "wrong cash", "missing"):
         broken = desk.request.get(REPORT).json()
@@ -136,11 +136,11 @@ def test_inconsistent_or_missing_report_removes_numbers_and_downloads(desk):
         expected = broken.get("reason", "INCONSISTENT_REPORT")
         expect(panel).to_contain_text(expected)
         expect(panel.locator("button,svg,output,details")).to_have_count(0)
-        expect(panel).not_to_contain_text("-8.78%")
+        expect(panel).not_to_contain_text("-8.13%")
         desk.unroute("**" + REPORT)
         if change != "missing":
             command(desk, "RISK")
-            expect(panel).to_contain_text("-8.78%")
+            expect(panel).to_contain_text("-8.13%")
     assert report["status"] == "success"
 
 
@@ -180,8 +180,23 @@ def test_early_attribution_command_is_not_replayed_by_symbol_resolution(desk):
         route.continue_()
     expect(desk.locator("#chartQuotePrice")).to_have_text("262.00")
     board = desk.locator("#attrBoard")
-    expect(board).to_contain_text("+1,999.63")
+    expect(board).to_contain_text("+7,544.44")
     command(desk, "2330 GP")
     expect(desk.locator("#chartSymbolBadge")).to_have_text("2330.TW")
     expect(desk.locator("#chartQuotePrice")).to_have_text("2195.00")
     assert len(requests) == 1
+
+
+@pytest.mark.parametrize("lang,width", [("zh-TW", 320), ("en", 1440)])
+def test_demo_coverage_links_to_terminal_and_chart(desk, lang, width):
+    desk.set_viewport_size({"width": width, "height": 920})
+    desk.goto(f"/market?lang={lang}#data")
+    rows = desk.locator("#overview .sample-list > div")
+    expect(rows).to_have_count(12)
+    expect(desk.locator("#jobs")).to_be_hidden()
+    expect(desk.locator("#centerFeedTitle")).to_be_hidden()
+    first = rows.first
+    expect(first).to_contain_text("93.15")
+    expect(first.locator("a").first).to_have_attribute("href", f"/terminal?symbol=0050&lang={lang}")
+    expect(first.locator("a").last).to_have_attribute("href", f"/charts?symbol=0050&lang={lang}")
+    assert desk.locator("#center").evaluate("el => el.scrollWidth <= el.clientWidth")

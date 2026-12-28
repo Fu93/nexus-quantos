@@ -17,10 +17,13 @@ SITE = ROOT / "docs" / "site"
 TABLES = ("case-decisions.csv", "case-exits.csv", "case-daily.csv", "case-universe.csv", "holdout_daily.csv",
           "holdout_fills.csv", "holdout_opening.csv", "holdout_inputs.csv", "holdout_exclusions.csv",
           "split/holdout_daily.csv", "split/holdout_fills.csv")
-REPORTS = ("2330_interactive.html", "2603.zh.html", "2603.en.html", "portfolio.html")
+CHARTS = tuple(f"{code}.{lang}.png" for code in ("2330", "2603") for lang in ("en", "zh"))
+REPORTS = ("2330_interactive.html", "2330.en.html", "2603.zh.html", "2603.en.html", "portfolio.html")
 SCREENS = tuple(f"replay_{view}_{lang}.png"
                 for view in ("overview", "decisions", "ticket") for lang in ("en", "zh"))
-WORKSPACES = tuple(f"{view}-{lang}.png" for view in ("terminal", "command", "phone") for lang in ("en", "zh"))
+WORKSPACES = tuple(f"{view}-{lang}.png"
+                   for view in ("terminal", "terminal-soft", "market", "command", "phone", "studio", "research", "data")
+                   for lang in ("en", "zh"))
 SCRIPTS = ("case.js", "holdout.js", "split/holdout.js", "research.js", "site.js")
 MARKER = "<!-- QuantOS standalone research case -->"
 
@@ -50,7 +53,7 @@ def build():
     html = re.sub(r'<script defer src="[^"]+"></script>', "", html)
     html = html.replace('<link rel="stylesheet" href="site.css">', "<style>" + styles() + "</style>")
     html = html.replace("mark.svg", "data:image/svg+xml;base64," + encode(SITE / "mark.svg"))
-    files = {name: encode(SITE / name) for name in TABLES + REPORTS}
+    files = {name: encode(SITE / name) for name in TABLES + REPORTS + CHARTS}
     files.update({name: encode(ROOT / "docs" / "assets" / name) for name in SCREENS})
     files.update({name: encode(ROOT / "docs" / "showcase" / name) for name in WORKSPACES})
     setup = """(() => {
@@ -69,7 +72,6 @@ def build():
       link.href = files[name];
     }
   });
-  document.getElementById("tsmc-chart").href = files["2330_interactive.html"];
 })();"""
     scripts = [setup, *((SITE / name).read_text(encoding="utf-8") for name in SCRIPTS)]
     if any("</script" in script.lower() for script in scripts):
@@ -94,7 +96,7 @@ def main():
         publish(out, ("<!doctype html>\n" + MARKER + "\n").encode(), build())
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
-    print(f"{out} · {len(TABLES)} CSV · {len(REPORTS)} reports · {len(SCREENS) + len(WORKSPACES)} screenshots")
+    print(f"{out} · {len(TABLES)} CSV · {len(REPORTS)} reports · {len(CHARTS)} PNG charts · {len(SCREENS) + len(WORKSPACES)} screenshots")
 
 
 if __name__ == "__main__":

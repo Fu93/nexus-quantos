@@ -9,6 +9,8 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
+from datetime import date
 import os
 from pathlib import Path
 import shutil
@@ -22,7 +24,12 @@ if str(ROOT) not in sys.path:
 
 SYMBOL = "2603"
 TABLES = ("case-decisions.csv", "case-exits.csv", "case-daily.csv")
-PUBLISHED = ("case.js", *TABLES, "2603.en.html", "2603.zh.html", "2330_interactive.html")
+CHARTS = {
+    (SYMBOL, "en"): "2603.en.html", (SYMBOL, "zh"): "2603.zh.html",
+    ("2330", "en"): "2330.en.html", ("2330", "zh"): "2330_interactive.html",
+}
+CHART_IMAGES = tuple(f"{code}.{lang}.png" for code, lang in CHARTS)
+PUBLISHED = ("case.js", *TABLES, *CHARTS.values())
 
 
 def order_examples(previous: float, close: float) -> dict:
@@ -184,6 +191,33 @@ def verify_window(case: dict) -> None:
     if (len(curve) != 120 or not bars or run["eligible"] != run["universe"]
             or not curve[-1][0] == bars[-1][0] == run["end"]):
         raise ValueError("Incomplete replay coverage or mismatched closing dates")
+    previous = date.min
+    for day, equity, index, held, cash, market in curve:
+        close = date.fromisoformat(day)
+        if (close <= previous or day != close.isoformat()
+                or any(type(v) not in (int, float) or not math.isfinite(v) for v in (equity, index, cash, market))
+                or min(equity, index) <= 0 or min(cash, market) < 0
+                or type(held) is not int or held < 0 or (held == 0) != (market == 0)
+                or abs(cash + market - equity) > 0.005):
+            raise ValueError(f"Invalid exposure observation on {day}")
+        previous = close
+
+
+def verify_charts(folder: Path, end: str) -> None:
+    """Reject partial, mislabeled and stale renders before publishing a set."""
+    from PIL import Image
+    for (code, lang), report in CHARTS.items():
+        image = folder / f"{code}.{lang}.png"
+        with Image.open(image) as png:
+            meta = json.loads(png.info.get("QuantOS", "{}"))
+            if (png.format != "PNG" or png.width < 2048 or png.height < 1080
+                    or meta.get("subject") != code + ".TW" or meta.get("bars") != 120
+                    or meta.get("data_date") != end):
+                raise ValueError(f"Unexpected Chart Studio export in {image.name}")
+            png.verify()
+        document = (folder / report).read_text(encoding="utf-8")
+        if f'<html lang="{lang}' not in document or end not in document:
+            raise ValueError(f"Unexpected language or end date in {report}")
 
 
 def _render(check: bool) -> None:
@@ -202,9 +236,10 @@ def _render(check: bool) -> None:
         return
     from core.chart_engine import InstitutionalChartEngine
     engine = InstitutionalChartEngine(output_dir=str(out))
-    for code, lang, target in ((SYMBOL, "en", "2603.en.html"), (SYMBOL, "zh-TW", "2603.zh.html"),
-                               ("2330", "zh-TW", "2330_interactive.html")):
-        image = engine.generate_chart(code, days=120, dark=True, lang=lang)
+    for (code, language), target in CHARTS.items():
+        lang = "zh-TW" if language == "zh" else "en"
+        image = engine.generate_chart(code, days=120, dark=True, lang=lang,
+                                      output_filename=f"{code}.{language}.png")
         html = out / f"{code}_interactive.html"
         if not image or not html.exists() or '<script src="http' in html.read_text(encoding="utf-8"):
             raise ValueError(f"Offline chart unavailable for {code}")
@@ -213,6 +248,7 @@ def _render(check: bool) -> None:
                         encoding="utf-8")
         if html.name != target:
             html.rename(out / target)
+    verify_charts(out, case["run"]["end"])
 
 
 def main() -> int:
@@ -242,11 +278,13 @@ def main() -> int:
                 if ((root / "output" / name).read_text(encoding="utf-8") !=
                         (target / name).read_text(encoding="utf-8")):
                     raise ValueError(f"Published case differs from the local replay in {name}")
-            print("Verified every decision, daily balance, exit, common close and paper outcome.")
+            case = (target / "case.js").read_text(encoding="utf-8").split("window.QUANTOS_CASE = ", 1)[1]
+            verify_charts(target, json.loads(case.strip().removesuffix(";"))["run"]["end"])
+            print("Verified every decision, daily balance, exit, common close, chart and paper outcome.")
         else:
-            for name in PUBLISHED:
+            for name in (*PUBLISHED, *CHART_IMAGES):
                 shutil.copyfile(root / "output" / name, target / name)
-            print("Rebuilt the historical case, three ledgers and three self-contained charts.")
+            print("Rebuilt the historical case, three ledgers and four PNG / HTML chart pairs.")
     return 0
 
 

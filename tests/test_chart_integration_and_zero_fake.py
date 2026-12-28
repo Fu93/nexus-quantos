@@ -161,6 +161,24 @@ def test_chart_route_renders_2k_png_interactive_html_and_meta_from_cold_start(mo
     assert client.get(meta["png_url"]).content == r_png.content
     assert client.get(meta["html_url"]).content == r_html.content
 
+    # Compare the exported window with the full historical warm-up, not a
+    # rolling average restarted at the first visible candle.
+    import json
+    from PIL import Image
+    expected = csv_2330[csv_2330.volume > 0].close.rolling(120).mean().tail(90).dropna()
+    ma120 = json.loads(r_html.text.split("const ma120Data = ")[1].split(";")[0])
+    assert [point["value"] for point in ma120] == pytest.approx(expected.tolist(), abs=.005001)
+    engine = chart_engine_mod.InstitutionalChartEngine(output_dir=str(tmp_path))
+    image = engine.generate_chart("2330", days=90, dark=True, lang="en", show_plan=False,
+                                  show_valuation=False, show_harmonic=False, show_macd=False)
+    with Image.open(image) as png:
+        observations = json.loads(png.info["QuantOS"])
+    assert observations["trade_plan"] is None and observations["harmonic"] is None
+    reduced = (tmp_path / "2330_interactive.html").read_text(encoding="utf-8")
+    assert "const xabcd = null;" in reduced and "const macdHistData = [];" in reduced
+    for name in ("entryLo", "entryHi", "stopLoss", "tp1", "downTarget", "fairVal"):
+        assert f"const {name} = 0;" in reduced
+
     # 4. Valid equity with zero market data fails closed honestly (no fake placeholder image)
     r_nodata_meta = client.get("/api/terminal/chart/1101?days=90&dark=true&format=meta")
     assert r_nodata_meta.status_code == 200

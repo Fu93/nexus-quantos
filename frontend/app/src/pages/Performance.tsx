@@ -131,7 +131,9 @@ export default function Performance() {
     ensureSlice('execStats');
   }, [ensureSlice]);
   const perf = data.performance;
-  const health = data.health;
+  const session = perf?.review?.sessions;
+  const net = perf?.review?.net_pnl;
+  const twd = (amount: number) => amount.toLocaleString('en-US', { maximumFractionDigits: 2 });
   const execStats = data.execStats;
   const curve = perf?.benchmark_valid === false ? [] : perf?.equity_curve ?? [];
 
@@ -167,7 +169,7 @@ export default function Performance() {
       </Card>
 
       <div className="grid grid-2">
-        <Card title={t('系統真實指標 (直接計算自本機數據)', 'Verified Local System Metrics')}>
+        <Card title={t('報酬與交易成本', 'Returns and costs')}>
           <div className="metric-grid">
             <MetricCell
               label={t('加權指數區間報酬', 'TAIEX period return')}
@@ -176,39 +178,36 @@ export default function Performance() {
               trendColor="var(--text-dim)"
             />
             <MetricCell
-              label={t('price_cache 檔數', 'price_cache Files')}
-              value={health?.price_cache_count ? `${health.price_cache_count}` : '--'}
-              trend={t('本機 CSV 快取', 'Local CSV cache')}
-              trendColor="var(--text-mid)"
+              label={t('全期已實現淨利', 'Full replay net P&L')}
+              value={net != null ? twd(net) : '—'}
+              trend={session?.length ? t(`新台幣 · ${session.length} 日`, `TWD · ${session.length} sessions`) : t('尚無回放', 'Awaiting replay')}
             />
             <MetricCell
-              label={t('最近交易日', 'Latest Trading Day')}
-              value={lastDate}
-              trend={t('最後有價日', 'Last printed bar')}
-              trendColor="var(--text-dim)"
+              label={t('全期交易成本', 'Full replay charges')}
+              value={perf?.review ? twd(perf.review.costs) : '—'}
+              trend={t('新台幣 · 已扣除', 'TWD · included in net')}
             />
             <MetricCell
               label={t('系統滑價假設', 'Slippage Assumption')}
               value={execStats?.sys_slippage_pct != null ? `${execStats.sys_slippage_pct}%` : '--'}
-              trend="engine.py SLIPPAGE"
+              trend={t('基礎滑價', 'Base slippage')}
               trendColor="var(--text-mid)"
             />
             <MetricCell
               label={t('單次往返成本', 'Round-Trip Cost')}
               value={execStats?.round_trip_cost_pct != null ? `~${execStats.round_trip_cost_pct}%` : '--'}
-              trend="fee+tax+slip (engine.py)"
+              trend={t('手續費、稅與滑價', 'Fees, tax and slippage')}
               trendColor="var(--warn)"
             />
             <MetricCell
-              label={t('ML 模型狀態', 'ML Model Status')}
-              value={health?.ml_model_status === 'Loaded' ? t('已載入', 'Loaded') : t('未找到', 'Missing')}
-              trend={health?.ml_model_provenance?.cv_method ?? 'XGBoost v1'}
-              trendColor={health?.ml_model_status === 'Loaded' ? 'var(--ok)' : 'var(--warn)'}
+              label={t('全期出場筆數', 'Full replay exits')}
+              value={session?.reduce((n, d) => n + d.exits, 0) ?? '—'}
+              trend={t('含分批出場', 'Includes partial exits')}
             />
           </div>
         </Card>
 
-        <Card title={t('每日管線執行記錄 (strategy.db · pipeline_runs)', 'Daily Pipeline Runs (strategy.db · pipeline_runs)')}>
+        <Card title={t('近期市場狀態與訊號', 'Recent market regimes and signals')}>
           {data.pipelineRuns && data.pipelineRuns.length > 0 ? (
             data.pipelineRuns.slice(0, 8).map((r, i) => (
               <div className="pipeline-list-item" key={`${r.run_date ?? r.run_id ?? i}`}>

@@ -91,13 +91,13 @@ def test_corrected_account_has_same_inputs_and_records_rejected_split_order():
     order, = corrected["blocks"][-1]["primary"]["split_orders"]
     assert order["stock_id"] == "6919" and order["reason"] == "position_cap"
     assert order["atr_after"] == pytest.approx(order["atr_before"] / 10)
-    assert corrected["summary"]["primary"]["return_pct"]["mean"] == pytest.approx(-15.144431)
+    assert corrected["summary"]["primary"]["return_pct"]["mean"] == pytest.approx(-15.054167)
 
 
 def test_every_published_fill_has_an_in_range_price_and_one_cost_bridge():
     with (SITE / "case-exits.csv").open(encoding="utf-8-sig") as stream:
         rows = list(csv.DictReader(stream))
-    assert len(rows) == 132
+    assert len(rows) == 131
     for row in rows:
         def amount(key):
             return Decimal(row[key])

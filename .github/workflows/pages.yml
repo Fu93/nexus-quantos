@@ -38,7 +38,7 @@ jobs:
           mkdir -p _site/assets _site/showcase
           cp -r docs/site/* _site/
           cp docs/assets/*.png _site/assets/
-          cp docs/showcase/{terminal,command,phone}-{en,zh}.png _site/showcase/
+          cp docs/showcase/{terminal,terminal-soft,market,command,phone,studio,research,data}-{en,zh}.png _site/showcase/
 
       - name: Upload Pages Artifact
         uses: actions/upload-pages-artifact@v5

@@ -28,12 +28,12 @@ KEYS = ("open", "high", "low", "close")
 HALF_CENT = Decimal(".005")
 # A reference outcome for each version keeps both increases and decreases visible.
 EXPECTED = {
-    "archive": (324, 75, 126, 31751.56, 1007.90),
-    "split_only": (329, 79, 132, 32858.76, 1999.63),
-    "published": (330, 79, 132, 32858.76, 1999.63),
-    "opening": (330, 79, 132, 33160.49, 15135.29),
-    "exchange": (332, 79, 132, 32866.46, 2762.97),
-    "restart": (326, 76, 128, 32477.08, 9694.68),
+    "archive": (324, 75, 125, 31751.81, 7152.54),
+    "split_only": (329, 79, 131, 32856.3, 8100.08),
+    "published": (330, 79, 131, 32855.14, 7544.44),
+    "opening": (330, 79, 131, 33161.0, 20746.53),
+    "exchange": (332, 79, 131, 32867.01, 8909.42),
+    "restart": (326, 76, 127, 32495.71, 15910.09),
 }
 
 

@@ -147,8 +147,8 @@ def test_published_exposure_against_each_previous_close():
     assert sum(r["ordinary_rows"] for r in result["windows"]) == 8998
     assert sum(r["member_rows"] for r in result["windows"]) == 1126
     assert sum(r["outside_clock"] for r in result["windows"]) == 13
-    assert len(events) == 112
-    assert len({(r["symbol"], r["ex_date"]) for r in events}) == 52
+    assert len(events) == 118
+    assert len({(r["symbol"], r["ex_date"]) for r in events}) == 60
 
     # Independent path: apply each opening and partial sale to the daily
     # inventory in time order. Read it before processing today's trades.
@@ -161,12 +161,19 @@ def test_published_exposure_against_each_previous_close():
         by_day[r["rule"], r["ex_date"]].append(r)
     previous = defaultdict(Counter)
     matched = 0
-    for close in audit.read(audit.DOCS / "site/holdout_daily.csv"):
-        k = close["rule"], close["date"]
-        positions = previous[close["rule"]]
+    closes = {(r["rule"], r["date"]): r for r in audit.read(audit.DOCS / "site/holdout_daily.csv")}
+    # An announced ex-date can fall between sessions. Observe the preceding
+    # inventory without creating a trading day or assuming an opening price.
+    assert by_day.keys() - closes.keys() == {("rolling", "2024-07-24")}
+    for k in sorted(closes.keys() | by_day.keys()):
+        positions = previous[k[0]]
         for event in by_day[k]:
             assert int(event["prior_shares"]) == positions[event["symbol"]]
             matched += 1
+        if k not in closes:
+            assert not changes[k] and positions["1503"] == 2319
+            continue
+        close = closes[k]
         positions.update(changes[k])
         assert all(n >= 0 for n in positions.values())
         assert sum(q > 0 for q in positions.values()) == int(close["holdings"])
@@ -175,17 +182,17 @@ def test_published_exposure_against_each_previous_close():
     primary = [r for r in events if r["rule"] == "primary"]
     held = [r for r in primary if r["timing"] == "held"]
     assert len(held) == 27 and len(primary) == 36
-    assert sum(Decimal(r["gross_claim_twd"]) for r in held if r["kind"] == "cash") == Decimal("489197.195680")
+    assert sum(Decimal(r["gross_claim_twd"]) for r in held if r["kind"] == "cash") == Decimal("489177.912460")
     assert all(r["entry_date"] == r["ex_date"] for r in primary if r["timing"] != "held")
     mixed, = [r for r in held if r["symbol"] == "1773"]
-    assert mixed["prior_shares"] == "3435" and mixed["gross_claim_twd"] == ""
+    assert mixed["prior_shares"] == "3455" and mixed["gross_claim_twd"] == ""
 
 
 def test_changed_published_exposure_is_detected_even_with_updated_digest(tmp_path):
     shutil.copytree(audit.DOCS / "site", tmp_path / "site",
                     ignore=lambda path, names: [n for n in names if not n.startswith("holdout")])
     original = (audit.DOCS / audit.CSV).read_bytes()
-    changed = original.replace(b",3435,3435,mixed,", b",3435,3434,mixed,", 1)
+    changed = original.replace(b",3455,3455,mixed,", b",3455,3454,mixed,", 1)
     assert changed != original
     (tmp_path / audit.CSV).write_bytes(changed)
     manifest = json.loads((audit.DOCS / audit.MANIFEST).read_bytes())

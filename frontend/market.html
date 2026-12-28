@@ -883,6 +883,18 @@
       @media(prefers-reduced-motion:no-preference) {
         button,header a {transition:background-color .14s,color .14s,border-color .14s}
       }
+      .sample-list { display:grid; gap:1px; background:var(--line); }
+      .sample-list > div { display:grid; grid-template-columns: 1fr 1fr 1fr auto; align-items:center;
+        gap:12px; padding:10px 6px; border-bottom:1px solid var(--line); font-variant-numeric:tabular-nums; }
+      .sample-list a { text-decoration:underline; text-underline-offset:3px; }
+      .sample-list b { text-align:right; }
+      .sample-guide { line-height:1.7; overflow-wrap:anywhere; }
+      #sample { max-width:960px; margin:20px auto; }
+      @media(max-width:600px) {
+        .sample-list > div { grid-template-columns:1fr 1fr; font-size:13px; gap:8px; }
+        .sample-list > div > :nth-child(even) { text-align:right; }
+        .sample-list b { text-align:left; }
+      }
     </style>
   </head>
   <body>
@@ -906,6 +918,7 @@
     </div>
     <div id="warning" role="status"></div>
 
+    <section id="sample" hidden></section>
     <div class="metrics">
       <article>
         <span data-en="TAIEX · Close">加權指數 · 收盤</span
@@ -1029,7 +1042,7 @@
         <h2 id="centerTitle" data-en="Data Center">資料中心</h2>
         <button id="centerClose" data-en="Close">關閉</button>
       </div>
-      <h3 data-en="Quote feed">行情連線</h3>
+      <h3 id="centerFeedTitle" data-en="Quote feed">行情連線</h3>
       <div id="health" hidden></div>
       <small id="streamState" hidden></small>
       <small id="explain"></small>
@@ -1350,17 +1363,37 @@
       function fact(label, value) {
         return '<div class="metricRow"><span>' + esc(label) + "</span><b>" + esc(value) + "</b></div>";
       }
+      function sampleMarkup(rows) {
+        const title = t("回放工作區 · ", "Historical replay · ") + rows.length + t(" 檔", " symbols");
+        return '<h3>' + title + '</h3><p>' +
+          t("點代號開啟終端。各列顯示最後交易日、收盤價與有成交的日線筆數。",
+            "Select a ticker for the terminal. Each row shows the last session, close and traded days.") +
+          '</p><div class="sample-list">' + rows.map(row => {
+            const query = "?symbol=" + encodeURIComponent(row.code) + "&lang=" + locale;
+            return '<div><a href="/terminal' + query + '">' + esc(row.code) +
+              '</a><span>' + esc(row.last) + '</span><b>NT$ ' + fmt(row.close) +
+              '</b><a href="/charts' + query + '">' + fmt(row.sessions, 0) + t(" 日 · 2K 圖", " days · 2K") + ' ↗</a></div>';
+          }).join("") + '</div><p class="sample-guide">' +
+          t("建立全市場工作區時，先按 Ctrl+C 關閉回放，在專案目錄執行下列指令，再到資料中心補日線與財報。",
+            "For the full market, stop the replay with Ctrl+C. Run this command in the project folder, then load daily bars and filings in Data Center.") +
+          ' <code>quantos serve</code></p>';
+      }
       async function loadCoverage() {
         const serial = ++coverageVersion;
         try {
           const data = await get("/coverage");
           if (serial !== coverageVersion) return;
+          $("centerFeedTitle").hidden = Boolean(data.locked);
           $("jobs").hidden = data.locked || !localHost;
           $("access").textContent = data.locked
             ? t("離線瀏覽 · 開啟連線版即可更新資料。", "Offline · Start the online workspace to update data.")
             : localHost
               ? ""
               : t("請在本機工作站更新資料。", "Run updates from the local workstation.");
+          if (data.replay?.length) {
+            $("overview").innerHTML = sampleMarkup(data.replay);
+            return;
+          }
           if (!data.history) {
             $("overview").textContent = t(
               "歷史案例 · 全市場資料請開啟工作站。",
@@ -1694,6 +1727,7 @@
       }
       addEventListener("resize",drawTrends);
       function render() {
+        if (!$("sample").hidden) return;
         let all = market.items.map(effective),
           n = all.filter((r) => r.live).length;
         let filter = $("search").value.trim().toUpperCase(),
@@ -2717,6 +2751,19 @@
             const old = market.date;
             market = await get("");
             lastBase = performance.now();
+            if (market.errors.includes("FROZEN")) {
+              const coverage = await get("/coverage");
+              if (coverage.replay?.length) {
+                $("sample").innerHTML = sampleMarkup(coverage.replay);
+                $("sample").hidden = false;
+                $("mode").textContent = t("歷史回放", "Replay");
+                $("stamp").textContent = t("唯讀", "Read only");
+                $("count").textContent = String(coverage.replay.length);
+                document.querySelectorAll("main, .metrics, footer, #groups").forEach(n => n.hidden = true);
+                document.querySelector("h1").textContent = t("台股研究", "Taiwan research");
+                return;
+              }
+            }
             baseInfo();
             if (force || market.date !== old) {
               historyCode = "";
@@ -2757,7 +2804,7 @@
           $("refresh").disabled = false;
           render();
           clearTimeout(refreshId);
-          refreshId = setTimeout(
+          if ($("sample").hidden) refreshId = setTimeout(
             refresh,
             tape.active && tape.sampling && !failed
               ? 1250

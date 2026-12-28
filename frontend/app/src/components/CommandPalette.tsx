@@ -123,7 +123,7 @@ export default function CommandPalette() {
     const navItems: PaletteAction[] = [
       { id: 'nav-overview', group: 'nav', label: t('收盤檢視', 'Overview'), hint: '/', keywords: 'overview home taiex dashboard 總覽', run: () => navigate('/') },
       { id: 'nav-signals', group: 'nav', label: t('訊號中心', 'Signals'), hint: '/signals', keywords: 'signals macd breakout radar 訊號', run: () => navigate('/signals') },
-      { id: 'nav-charts', group: 'nav', label: t('2K 圖表', '2K Chart Studio'), hint: '/charts', keywords: 'chart 2k png html tradingview 生圖', run: () => navigate('/charts') },
+      { id: 'nav-charts', group: 'nav', label: t('2K 圖表', '2K Chart Studio'), hint: '/charts', keywords: 'chart 2k png html tradingview technical analysis 技術分析 均線 生圖', run: () => navigate('/charts') },
       { id: 'nav-exec', group: 'nav', label: t('執行與配置 (BL / HRP / OMS)', 'Execution & Allocation'), hint: '/execution', keywords: 'execution hrp black-litterman oms friction audit 執行 配置', run: () => navigate('/execution') },
       { id: 'nav-research', group: 'nav', label: t('績效與研究 (WFO / 因子)', 'Research & Performance'), hint: '/research', keywords: 'research performance walkforward factors 績效 因子', run: () => navigate('/research') },
       { id: 'nav-ops', group: 'nav', label: t('系統維運與健康監控', 'System Ops & Health'), hint: '/ops', keywords: 'ops health ml provenance schedules 系統 維運', run: () => navigate('/ops') },
@@ -132,7 +132,7 @@ export default function CommandPalette() {
       id: `tk-${tk.code}`,
       group: 'ticker',
       label: `${tk.code} ${t(tk.zh, tk.en)}`,
-      hint: t('開啟 2K 圖表', 'Open 2K Chart'),
+      hint: t('開啟技術分析圖', 'Open technical chart'),
       keywords: `${tk.code} ${tk.zh} ${tk.en} chart`,
       run: () => navigate(`/charts?symbol=${encodeURIComponent(tk.code)}`),
     }));
@@ -196,7 +196,7 @@ export default function CommandPalette() {
       matched.unshift({
         id: `tk-custom-${cleanTicker}`,
         group: 'ticker',
-        label: t(`以 2K 生圖檢視 ${cleanTicker}`, `Render ${cleanTicker} in 2K Chart Studio`),
+        label: t(`查看 ${cleanTicker} 的 2K 技術分析圖`, `Render ${cleanTicker} in 2K Chart Studio`),
         hint: `/charts?symbol=${cleanTicker}`,
         keywords: cleanTicker,
         run: () => navigate(`/charts?symbol=${encodeURIComponent(cleanTicker)}`),

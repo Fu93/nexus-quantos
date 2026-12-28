@@ -80,14 +80,14 @@ class TradeRecord:
 @dataclass
 class HealthStatus:
     """策略健康狀態快照"""
-    score: float = 100.0
+    score: Optional[float] = 100.0
     level: str = "HEALTHY"
-    win_rate_short: float = 0.0
-    win_rate_long: float = 0.0
-    profit_factor_short: float = 0.0
-    avg_pnl_short: float = 0.0
+    win_rate_short: Optional[float] = None
+    win_rate_long: Optional[float] = None
+    profit_factor_short: Optional[float] = None
+    avg_pnl_short: Optional[float] = None
     consecutive_losses: int = 0
-    high_conf_hit_rate: float = 0.0
+    high_conf_hit_rate: Optional[float] = None
     drawdown_state: str = "NORMAL"
     confidence_penalty: int = 0
     position_size_factor: float = 1.0
@@ -97,14 +97,14 @@ class HealthStatus:
 
     def to_dict(self) -> Dict:
         return {
-            "score": round(self.score, 1),
+            "score": None if self.score is None else round(self.score, 1),
             "level": self.level,
-            "win_rate_short": round(self.win_rate_short, 1),
-            "win_rate_long": round(self.win_rate_long, 1),
-            "profit_factor_short": round(self.profit_factor_short, 2),
-            "avg_pnl_short": round(self.avg_pnl_short, 2),
+            "win_rate_short": None if self.win_rate_short is None else round(self.win_rate_short, 1),
+            "win_rate_long": None if self.win_rate_long is None else round(self.win_rate_long, 1),
+            "profit_factor_short": None if self.profit_factor_short is None else round(self.profit_factor_short, 2),
+            "avg_pnl_short": None if self.avg_pnl_short is None else round(self.avg_pnl_short, 2),
             "consecutive_losses": self.consecutive_losses,
-            "high_conf_hit_rate": round(self.high_conf_hit_rate, 1),
+            "high_conf_hit_rate": None if self.high_conf_hit_rate is None else round(self.high_conf_hit_rate, 1),
             "drawdown_state": self.drawdown_state,
             "confidence_penalty": self.confidence_penalty,
             "position_size_factor": self.position_size_factor,
@@ -135,6 +135,8 @@ class HealthMonitor:
 
     def record_trade(self, trade: TradeRecord):
         """記錄一筆已完成的交易"""
+        if not np.isfinite(trade.pnl_pct):
+            raise ValueError("Trade returns must be finite")
         self._trades.append(trade)
         if trade.pnl_pct < 0:
             self._consecutive_losses += 1
@@ -147,7 +149,7 @@ class HealthMonitor:
         if not all(c in trades_df.columns for c in required):
             return
         for _, row in trades_df.iterrows():
-            pnl = float(row.get("pnl_pct", 0) or 0)
+            pnl = float(row["pnl_pct"])
             trade = TradeRecord(
                 entry_date=str(row.get("entry_date", "")),
                 exit_date=str(row.get("exit_date", "")),
@@ -199,7 +201,7 @@ class HealthMonitor:
             losses_short = [abs(t.pnl_pct) for t in short_window if t.pnl_pct < 0]
             total_gain = sum(gains_short)
             total_loss = sum(losses_short)
-            status.profit_factor_short = total_gain / total_loss if total_loss > 0 else (total_gain if total_gain > 0 else 0)
+            status.profit_factor_short = total_gain / total_loss if total_loss > 0 else None
 
             # --- 滾動平均報酬 ---
             status.avg_pnl_short = np.mean([t.pnl_pct for t in short_window])
@@ -220,16 +222,17 @@ class HealthMonitor:
         score_deductions = []
 
         # 勝率評分 (目標 55%)
-        if status.win_rate_short > 0:
+        if status.win_rate_short is not None:
             win_rate_penalty = max(0, (TARGET_WIN_RATE - status.win_rate_short) * WIN_RATE_PENALTY_MULT)
             score -= win_rate_penalty
             if win_rate_penalty > 5:
                 score_deductions.append(f"短期勝率 {status.win_rate_short:.0f}% (-{win_rate_penalty:.0f})")
 
         # 盈虧比評分 (目標 1.3)
-        if status.profit_factor_short > 0:
+        if status.profit_factor_short is not None:
             if status.profit_factor_short < 1.0:
-                pf_penalty = (1.0 - status.profit_factor_short) * PF_PENALTY_CRITICAL_MULT
+                pf_penalty = ((1.0 - status.profit_factor_short) * PF_PENALTY_CRITICAL_MULT
+                              + (TARGET_PROFIT_FACTOR - 1.0) * PF_PENALTY_MILD_MULT)
                 score -= pf_penalty
                 score_deductions.append(f"盈虧比 {status.profit_factor_short:.2f} (-{pf_penalty:.0f})")
             elif status.profit_factor_short < 1.3:
@@ -237,7 +240,7 @@ class HealthMonitor:
                 score -= pf_penalty
 
         # 平均報酬評分 (目標 > 0)
-        if status.avg_pnl_short < 0:
+        if status.avg_pnl_short is not None and status.avg_pnl_short < 0:
             avg_penalty = min(AVG_PNL_MAX_PENALTY, abs(status.avg_pnl_short) * AVG_PNL_PENALTY_MULT)
             score -= avg_penalty
             score_deductions.append(f"平均虧損 {status.avg_pnl_short:.1f}% (-{avg_penalty:.0f})")
@@ -249,7 +252,7 @@ class HealthMonitor:
             score_deductions.append(f"連續虧損 {self._consecutive_losses} 筆 (-{cl_penalty:.0f})")
 
         # 高信心命中率評分 (目標 > 60%)
-        if status.high_conf_hit_rate > 0 and status.high_conf_hit_rate < HIGH_CONF_HIT_RATE_TARGET:
+        if status.high_conf_hit_rate is not None and status.high_conf_hit_rate < HIGH_CONF_HIT_RATE_TARGET:
             hc_penalty = (HIGH_CONF_HIT_RATE_TARGET - status.high_conf_hit_rate) * HIGH_CONF_HIT_RATE_PENALTY_MULT
             score -= hc_penalty
             score_deductions.append(f"高信心命中率 {status.high_conf_hit_rate:.0f}% (-{hc_penalty:.0f})")
@@ -262,10 +265,17 @@ class HealthMonitor:
             score_deductions.append(f"回撤狀態 {status.drawdown_state} (-{dd_penalty})")
 
         status.score = max(0, min(100, score))
-        status.reasons = reasons + score_deductions
+        reasons.extend(score_deductions)
+        status.reasons = reasons
 
         # --- 決定健康等級 ---
-        if status.score >= HEALTHY_THRESHOLD:
+        if status.win_rate_short is None:
+            status.level = "INSUFFICIENT_DATA"
+            status.score = None
+            status.can_open_new = False
+            status.position_size_factor = 0.0
+            reasons.append(f"已出場 {len(trades_list)}/5 筆，等待評估")
+        elif status.score >= HEALTHY_THRESHOLD:
             status.level = "HEALTHY"
             status.confidence_penalty = 0
             status.position_size_factor = POS_SIZE_FACTOR_HEALTHY

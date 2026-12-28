@@ -350,6 +350,7 @@ export const HistoricalReviewSchema = z.object({
     signal_date: z.string(), stock_id: z.string(), name: z.string(), direction: z.number(),
     period: z.string(), close: z.number().positive(), regime: z.string(), reason: z.string(),
     entry_date: z.string().nullable(), breaker_active: z.union([z.literal(0), z.literal(1)]),
+    sample_end: z.string().nullish(), paused_since: z.string().nullish(),
     sample_size: z.number().nullable(), win_rate: z.number().nullable(), trade_sharpe: z.number().nullable(),
   })),
   sessions: z.array(z.object({

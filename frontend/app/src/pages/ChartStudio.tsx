@@ -218,7 +218,7 @@ export default function ChartStudio() {
     <div className="view-flush">
       <DemoPath step="charts" symbol={activeCode} />
       <h1 className="visually-hidden">
-        {t('2K 機構級量化生圖工作坊', '2K Quantitative Chart Studio')}
+        {t('技術分析圖表 · 2K PNG 與互動 HTML', 'Technical analysis · 2K PNG and interactive HTML')}
       </h1>
 
       <div className="studio-toolbar" role="group" aria-label={t('圖表控制列', 'Chart controls')}>
@@ -336,8 +336,8 @@ export default function ChartStudio() {
             </div>
             <div style={{ fontSize: '0.78rem', color: 'var(--text-dim)' }}>
               {t(
-                '圖表就緒後可下載 PNG 或離線互動版。',
-                'You can save both the PNG and the offline interactive chart.',
+                'PNG 顯示價格、成交量與動能。互動版可切換日週線、重設 AVWAP 起算日。',
+                'The PNG shows price, volume and momentum. Switch time frames or re-anchor AVWAP in the interactive chart.',
               )}
             </div>
           </div>

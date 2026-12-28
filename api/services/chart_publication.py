@@ -32,6 +32,7 @@ def source_revision(root: Path, code: str) -> str:
         "config/trading_calendar.json", "config/security_master_instruments.json",
         "core/chart_engine.py", "core/chart_observations.py", "core/unified_engine.py",
         "core/anchored_vwap_engine.py", "core/institutional_flows.py",
+        "core/indicators.py", "pipelines/harmonic.py", "pipelines/patterns.py",
         "frontend/vendor/lightweight-charts.standalone.production.js",
     ]
     for name in ("institutional", "market_data"):

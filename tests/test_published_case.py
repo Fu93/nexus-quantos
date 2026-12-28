@@ -11,7 +11,7 @@ import sys
 
 import pytest
 
-from scripts.export_demo_case import PUBLISHED, SYMBOL, order_examples, verify_window
+from scripts.export_demo_case import CHART_IMAGES, PUBLISHED, SYMBOL, order_examples, verify_charts, verify_window
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "docs" / "site"
@@ -62,7 +62,7 @@ def test_publication_distinguishes_the_signal_day_from_the_later_close():
         window = curve[-size:]
         assert sum(r[3] == 0 for r in window) == empty
         assert 100 * sum(r[5] / r[1] for r in window) / size == pytest.approx(mean_weight, abs=.005)
-    for size, strategy, taiex in ((30, 0, -7.4715), (60, .9184, -17.3210), (120, -1.6366, -12.1760)):
+    for size, strategy, taiex in ((30, 0, -7.4715), (60, .9173, -17.3210), (120, -1.6369, -12.1760)):
         for column, expected in ((1, strategy), (2, taiex)):
             actual = 100 * (curve[-1][column] / curve[-size][column] - 1)
             assert actual == pytest.approx(expected, abs=.0001)
@@ -98,13 +98,22 @@ def test_public_bundle_needs_no_remote_scripts_or_private_identifiers():
             assert image.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 
 
+def test_chart_publication_is_complete_and_matches_the_replay():
+    from scripts.build_offline_case import CHARTS, REPORTS
+    assert set(CHART_IMAGES) == set(CHARTS)
+    assert {name for name in PUBLISHED if name.endswith(".html")} == set(REPORTS) - {"portfolio.html"}
+    verify_charts(SITE, _published()["run"]["end"])
+    with pytest.raises(ValueError, match="Chart Studio"):
+        verify_charts(SITE, "2000-01-01")
+
+
 def test_public_files_alone_reproduce_daily_cash_and_the_entire_decision_funnel():
     def read(name):
         with (SITE / f"case-{name}.csv").open(encoding="utf-8-sig") as f:
             return list(csv.DictReader(f))
 
     orders, exits, daily = map(read, ("decisions", "exits", "daily"))
-    assert (len(orders), len(exits), len(daily)) == (330, 132, 219)
+    assert (len(orders), len(exits), len(daily)) == (330, 131, 219)
     assert Counter(d["reason"] for d in orders) == {
         "entered": 79, "circuit_breaker_long": 147, "bear_long": 2,
         "dup_stock": 98, "short_inventory_unavailable": 4,
@@ -130,7 +139,7 @@ def test_public_files_alone_reproduce_daily_cash_and_the_entire_decision_funnel(
         cash += flow[row["date"]]
         assert cash == Decimal(row["cash_twd"])
         assert cash + Decimal(row["market_value_twd"]) == Decimal(row["equity_twd"])
-    assert cash == Decimal("1001999.63")
+    assert cash == Decimal("1007544.44")
     assert sum(int(r["borrow_blocked"] or 0) for r in daily) == 4
 
     run = _published()["run"]
@@ -151,6 +160,15 @@ def test_export_rejects_stale_benchmark_or_partial_universe():
         verify_window({**case, "curve": case["curve"][:-1] + [case["curve"][-2]]})
     with pytest.raises(ValueError, match="closing dates"):
         verify_window({**case, "bars": case["bars"][:-1]})
+
+
+@pytest.mark.parametrize("column,value", [(0, "2020-01-01"), (1, 0), (2, None), (2, float("nan")),
+                                           (3, -1), (4, -1), (5, 1.23)])
+def test_publication_requires_valid_daily_exposure(column, value):
+    case = _published()
+    case["curve"][1][column] = value
+    with pytest.raises(ValueError, match="exposure"):
+        verify_window(case)
 
 
 def test_command_center_and_downloads_share_the_same_replay(paper_origin):
@@ -188,6 +206,12 @@ def test_readme_metrics_follow_the_public_chart_and_ledgers(lang):
     ]
     average = sum(row[5] / row[1] for row in curve) / len(curve)
     empty = sum(row[3] == 0 for row in curve)
+    wealth = 1.0
+    for prior, current in zip(curve, curve[1:]):
+        wealth *= 1 + (1 - prior[4] / prior[1]) * (current[2] / prior[2] - 1)
+    assert f"{wealth - 1:.2%}".replace("-", "−") in readme
+    assert f"{(returns[0] - returns[1])*100:.2f}" in readme
+    assert f"{(wealth - 1 - returns[0])*100:.2f}" in readme
     assert f"{average:.2%}" in readme
     assert (f"on {empty} closes" if lang == "en" else f"{empty} 天收盤") in readme
     for table, key in (("decisions", "candidates"), ("exits", "exits"), ("daily", "sessions")):

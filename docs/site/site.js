@@ -18,7 +18,18 @@
   let windowSize = 120;
   let future = false;
   const terminalView = () => matchMedia('(max-width: 555px)').matches ? 'phone' : 'terminal';
-  let view = terminalView();
+  const galleryButtons = all('#views button, #variants button');
+  const initialView = params.get('view');
+  let view = galleryButtons.some(b => b.dataset.src === initialView) ? initialView : terminalView();
+
+  // Keep shared links in sync without reloading or navigating an offline copy.
+  function updateLink(key, value, section) {
+    if (embedded || !['http:', 'https:'].includes(location.protocol)) return;
+    const url = new URL(location.href);
+    url.searchParams.set(key, value);
+    if (section) url.hash = section;
+    history.replaceState(null, '', url);
+  }
   let limit = paper.close;
   let lots = 1;
   let phase = 'ready';
@@ -97,7 +108,17 @@
       return {date, equity, index, holdings, balance, market,
         strategy:(equity/rows[0][1]-1)*100, benchmark:(index/rows[0][2]-1)*100};
     });
+    let wealth = 1;
+    visible.forEach((row, i) => {
+      if (i) {
+        const prev = visible[i-1];
+        wealth *= 1 + prev.market / prev.equity * (row.index / prev.index - 1);
+      }
+      row.matched = (wealth - 1) * 100;
+    });
     const last = visible.at(-1);
+    text('matched', pct(last.matched));
+    text('gap', signed(last.strategy - last.matched) + t(' pp', ' 百分點'));
     const n = visible.length;
     const {w,h} = canvas(svg);
     const left = 39, right = w-8, bottom = h-23, top = 13;
@@ -160,9 +181,9 @@
     if (e.key === 'Escape') inspect(visible.length-1,false);
   };
   el('download').onclick = () => {
-    const csv = ['date,total_equity_twd,cash_twd,market_value_twd,open_positions,taiex_close,strategy_pct,taiex_pct',
+    const csv = ['date,total_equity_twd,cash_twd,market_value_twd,open_positions,taiex_close,strategy_pct,taiex_pct,matched_taiex_pct',
       ...visible.map(d => [d.date,d.equity,d.balance,d.market,d.holdings,d.index,
-        d.strategy.toFixed(8),d.benchmark.toFixed(8)].join(',')),
+        d.strategy.toFixed(8),d.benchmark.toFixed(8),d.matched.toFixed(8)].join(',')),
     ].join('\r\n')+'\r\n';
     const url = URL.createObjectURL(new Blob([csv], {type:'text/csv;charset=utf-8'}));
     const a = document.createElement('a');
@@ -277,40 +298,107 @@
 
   function gallery() {
     const captions = {
-      terminal:t('Enter 2330 FA to see TSMC’s chart, market flows, financials and portfolio weights. Switch from Soft to Classic for the colors shown here.', '輸入 2330 FA，並排查看台積電走勢、籌碼、財報與投資組合權重。右上角切換到「經典」即可使用圖中配色。'),
-      phone:t('The mobile terminal shows TSMC’s daily candles and volume.', '手機終端顯示台積電日 K 線與成交量。'),
-      center:t('Compare strategy and TAIEX returns alongside daily invested weights, then check exposure limits and recent trades.', '控制中心按日對照策略報酬、大盤與持股比重，並列出曝險上限及近期交易。'),
+      terminal:t('2330 FA · TSMC price, trading flows, financials and portfolio weight.', '2330 FA · 台積電走勢、籌碼、財報與投組權重。'),
+      soft:t('The four-panel terminal in Soft mode.', '柔和配色的四分割終端。'),
+      market:t('December 24, 2026 · Turnover, sectors and daily prices across 2,800 Taiwan securities.', '2026 年 12 月 24 日 · 2,800 檔證券的成交額、產業漲跌與個股日線。'),
+      phone:t('TSMC daily candles and volume on mobile.', '手機終端的台積電日 K 線與成交量。'),
+      center:t('Compare TAIEX and strategy returns against daily stock exposure and risk limits.', '對照大盤與策略報酬，查看每日持股比重與曝險上限。'),
+      studio:t('2603 2K · Export a technical chart from Terminal or Command Center.', '2603 2K · 從終端或控制中心匯出技術圖。'),
+      research:t('Rolling win rate, trade Sharpe and closing equity for the 12-symbol replay.', '12 檔回放的滾動勝率、交易夏普值與每日淨值。'),
+      data:t('December 24, 2026 · Trading sessions, broker branch reports and issuer filings by market.', '2026 年 12 月 24 日 · 各市場日線、分點紀錄與財報申報家數。'),
       overview:t('Compare the same closing dates and export the underlying account values.', '用相同的收盤日比較績效，再匯出逐日淨值。'),
       decisions:t('Filter every candidate by its actual outcome and read the risk checks.', '依實際結果篩選每一筆候選，查看當時的風控依據。'),
       ticket:t('The local paper ticket shows fills, rejections, cash and holdings.', '本機模擬委託可查看成交、拒單、現金與持倉。'),
     };
     const localDocs = location.pathname.includes('/docs/site/') || location.pathname.startsWith('/site/');
     const lang = zh ? 'zh' : 'en';
-    const workspace = {terminal:'terminal', center:'command', phone:'phone'}[view];
+    const workspace = {terminal:'terminal', soft:'terminal-soft', market:'market', center:'command',
+      phone:'phone', studio:'studio', research:'research', data:'data'}[view];
     const name = workspace ? `${workspace}-${lang}.png` : `replay_${view}_${lang}.png`;
     const folder = workspace ? 'showcase' : 'assets';
     const screen = el('screen');
-    screen.width = view === 'phone' ? 390 : 1440;
-    screen.height = view === 'phone' ? 844 : workspace ? 900 : 1000;
+    screen.width = view === 'phone' ? 390 : view === 'market' ? 1350 : 1440;
+    screen.height = view === 'phone' ? 844 : view === 'market' ? 1030 : view === 'research' ? 1170 : 960;
     screen.src = embedded?.[name] || `${localDocs ? '../' : ''}${folder}/${name}`;
     el('screen').alt = captions[view];
     text('screen-text',captions[view]);
-    pressed('views',view,'src');
+    const variants = all('#variants button');
+    const group = variants.find(b => b.dataset.src === view)?.dataset.group || view;
+    for (const b of variants) b.hidden = b.dataset.group !== group;
+    el('variants').hidden = !variants.some(b => !b.hidden);
+    pressed('views',group,'src');
+    pressed('variants',view,'src');
+    const links = {
+      terminal: ['#paper', t('Paper order ↓','模擬下單 ↓')],
+      center: ['#benchmarks', t('Compare returns ↓','比較報酬 ↓')],
+      studio: ['#charts', t('Inspect 2603 in 2K ↓','放大長榮 2K 原圖 ↓')],
+      research: ['#study', t('Explore the EMA study ↓','查看跨年均線研究 ↓')],
+      market: ['https://github.com/Fu93/nexus-quantos/blob/main/docs/MARKET_WORKSPACE' +
+        (zh ? '.zh-TW' : '') + '.md', t('Market data guide ↗','行情工作區指南 ↗')],
+    };
+    const [href, title] = links[group === 'data' ? 'market' : group];
+    el('workspace-next').href = href;
+    text('workspace-next', title);
   }
-  for (const b of all('#views button')) b.onclick = () => { view=b.dataset.src; gallery(); };
-  el('terminal-link').onclick = () => { view = terminalView(); gallery(); };
+  function selectView(next) {
+    view = next;
+    gallery();
+    updateLink('view', view, 'surfaces');
+  }
+  for (const b of galleryButtons) b.onclick = () => selectView(b.dataset.src);
+  el('terminal-link').onclick = () => selectView(terminalView());
+  let chartCode = params.get('symbol') === '2603' ? '2603' : '2330';
+  function chartStudio() {
+    const locale = zh ? 'zh' : 'en';
+    const file = chartCode + '.' + locale + '.png';
+    const stock = chartCode === '2330' ? t('2330 TSMC', '2330 台積電') : t('2603 Evergreen', '2603 長榮');
+    const print = el('chart-print');
+    const interactive = zh ? '2330_interactive.html' : '2330.en.html';
+    el('tsmc-chart').href = asset(interactive);
+    el('chart-open').href = chartCode === '2330' ? asset(interactive) : el('chart-link').href;
+    el('chart-save').href = asset(file);
+    el('chart-save').download = file;
+    text('chart-guide', chartCode === '2603'
+      ? t('The October 16 Butterfly pivot was confirmed five sessions later on October 27.',
+          '蝴蝶形態的最後一個轉折點落在 10 月 16 日，經過五個交易日，於 10 月 27 日確認。')
+      : t('Compare MA20, MA60 and MA120. The interactive chart also supports weekly candles and anchored VWAP.',
+          '對照 20、60 與 120 日均線。互動圖可切換週線或重設 AVWAP 起算日。'));
+    text('chart-stock', stock + ' · ' + run.end);
+    text('chart-specs', '');
+    print.alt = stock + t(' price, volume profile, moving averages and MACD',
+      ' 股價、成交量分布、移動平均線及 MACD');
+    print.onload = () => {
+      print.width = print.naturalWidth;
+      print.height = print.naturalHeight;
+      text('chart-specs', t('120 daily bars', '120 根日 K') + ' · ' + print.naturalWidth + ' × ' + print.naturalHeight);
+    };
+    print.src = asset(file);
+    pressed('chart-symbols', chartCode, 'code');
+  }
+  function selectChart(code) {
+    chartCode = code;
+    chartStudio();
+    updateLink('symbol', code, 'charts');
+  }
+  for (const button of all('#chart-symbols button')) button.onclick = () => selectChart(button.dataset.code);
+  el('workspace-next').onclick = () => {
+    if (view === 'studio') selectChart('2603');
+  };
   const dialog = el('full');
-  function enlarge() {
+  function enlarge(screen, caption) {
     const image = dialog.querySelector('img');
-    const screen = el('screen');
     image.src = screen.src;
     image.alt = screen.alt;
-    dialog.style.width = screen.width + 'px';
-    text('full-caption', el('views').querySelector('[aria-pressed=true]').textContent);
+    dialog.style.width = (screen.naturalWidth || screen.width) + 'px';
+    text('full-caption', caption);
     dialog.showModal();
     dialog.querySelector('section').scrollTo(0, 0);
   }
-  el('screen-link').onclick = el('zoom').onclick = enlarge;
+  el('screen-link').onclick = el('zoom').onclick = () =>
+    enlarge(el('screen'), all('#views [aria-pressed=true], #variants [aria-pressed=true]')
+      .map(button => button.textContent).join(' · '));
+  el('chart-size').onclick = el('chart-zoom').onclick = () =>
+    enlarge(el('chart-print'), el('chart-symbols').querySelector('[aria-pressed=true]').textContent);
   dialog.querySelector('button').onclick = () => dialog.close();
 
   function showOmission() {
@@ -330,9 +418,102 @@
     el('universe-audit').open = true;
     showOmission();
   };
-  if (location.hash === '#universe-audit') el('universe-audit').open = true;
+  function revealSection() {
+    const target = el(location.hash.slice(1));
+    if (target instanceof HTMLDetailsElement) target.open = true;
+  }
+  window.addEventListener('hashchange', revealSection);
+  revealSection();
+
+  // Opt-in, in-memory task timing. Never store answers or send results.
+  const tasks = [
+    { id: 'gate', target: el('decision'),
+      question: ['What was the win-rate threshold for new longs (%)?', '做多的勝率門檻是多少（%）？'],
+      correct: answer => answer === 35 },
+    { id: 'ticket', target: el('paper'),
+      question: ['Buy one lot at a limit of 270, then sell. What was the round trip cost (NT$)?',
+        '選限價 270 元買進一張，再賣出。來回成本是多少元？'],
+      correct: answer => phase === 'sold' && lots === 1 && limit === 270 &&
+        answer === Number((paper.cash - paper.orders.find(o => o.limit === limit && o.lots === lots).cash_after_sale).toFixed(2)) },
+    { id: 'exposure', target: el('benchmarks').closest('.hero'),
+      question: ['Select 60D. What was the exposure-matched TAIEX return (%)?', '切換到 60D。同曝險加權指數報酬是多少（%）？'],
+      correct: answer => windowSize === 60 && answer === Number(visible.at(-1).matched.toFixed(2)) },
+  ];
+  const form = el('task');
+  let trial = null;
+  let started;
+  function refreshTrial() {
+    if (!trial) return;
+    const i = trial.results.length;
+    if (i < tasks.length) {
+      text('question', (i+1) + ' / ' + tasks.length + ' · ' + t(...tasks[i].question));
+    } else {
+      const count = trial.results.filter(r => r.outcome === 'correct').length;
+      text('score', t(count + ' of 3 correct', '答對 ' + count + ' / 3 題'));
+    }
+  }
+  function nextTask() {
+    const task = tasks[trial.results.length];
+    refreshTrial();
+    form.hidden = !task;
+    el('finish').hidden = !!task;
+    el('start').hidden = !!task;
+    if (task) {
+      task.target.before(form);
+      el('answer').value = '';
+      el('question').focus({preventScroll:true});
+      form.scrollIntoView({behavior:'instant'});
+      started = performance.now();
+    } else {
+      el('trial').open = true;
+      el('score').focus();
+    }
+  }
+  el('start').onclick = () => {
+    trial = {version: 1, run: Array.from(crypto.getRandomValues(new Uint8Array(12)),
+      byte => byte.toString(16).padStart(2,'0')).join(''), results: []};
+    el('clear').click();
+    windowSize = 120;
+    plot();
+    nextTask();
+  };
+  function record(skip) {
+    const task = tasks[trial.results.length];
+    const value = el('answer').value.trim().replaceAll('−','-').replaceAll('，',',');
+    if (!skip && !/^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?%?$/.test(value)) {
+      el('answer').setCustomValidity(t('Enter a number.', '請填寫數字。'));
+      el('answer').reportValidity();
+      return;
+    }
+    const answer = Number(value.replace(/[,%]/g,''));
+    const outcome = skip ? 'skipped' : task.correct(answer) ? 'correct' : 'incorrect';
+    trial.results.push({id: task.id, outcome, seconds: Math.round((performance.now()-started)/100)/10});
+    el('answer').setCustomValidity('');
+    nextTask();
+  }
+  el('answer').oninput = () => el('answer').setCustomValidity('');
+  form.onsubmit = event => { event.preventDefault(); record(false); };
+  el('skip-task').onclick = () => record(true);
+  el('end-task').onclick = () => {
+    trial = null;
+    form.reset();
+    el('answer').setCustomValidity('');
+    form.hidden = true;
+    el('start').hidden = false;
+    el('trial').open = true;
+    el('start').focus();
+  };
+  el('save-trial').onclick = () => {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(trial)], {type:'application/json'}));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'quantos-trial-' + trial.run + '.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url),1000);
+  };
 
   function render() {
+    refreshTrial();
     document.documentElement.lang = zh ? 'zh-Hant' : 'en';
     document.title = t('Nexus QuantOS · Taiwan equity research and paper trading','Nexus QuantOS · 台股研究與模擬交易');
     for (const node of all('[data-zh]')) {
@@ -346,7 +527,7 @@
     text('lang',zh?'EN':'繁中');
     el('lang').lang = zh?'en':'zh-Hant';
     el('portfolio').href = asset('portfolio.html') + (embedded ? '#lang=' : '?lang=') + (zh?'zh':'en');
-    el('readme').href = 'https://github.com/Fu93/nexus-quantos/' + (zh?'blob/main/README.zh-TW.md':'#quick-start');
+    el('readme').href = 'https://github.com/Fu93/nexus-quantos/' + (zh?'blob/main/README.zh-TW.md#在本機執行':'#quick-start');
     showOmission();
     text('run-range', `${run.start} — ${run.end}`);
     list(el('counts'),[
@@ -355,14 +536,14 @@
     ]);
     const rate = num(decision.win_rate * 100, 0);
     text('replay-lead', t(
-      `On ${decision.signal_date}, Evergreen Marine (2603) triggered a buy signal. The last ${decision.sample_size} exits had a ${rate}% win rate. See how the 35% threshold shaped the decision.`,
-      `${decision.signal_date}，長榮（2603）出現買訊。中期策略前 ${decision.sample_size} 筆平倉的勝率為 ${rate}%。回看 35% 的進場門檻如何影響決策。`));
+      `On ${decision.signal_date}, Evergreen triggered a buy signal. With a ${rate}% win rate, why did the strategy stay in cash?`,
+      `${decision.signal_date}，長榮出現買訊，近期勝率 ${rate}%。為什麼帳戶仍維持空倉？`));
     text('signal-text',t(
-      `On ${decision.signal_date}, Evergreen (2603) closed at ${cash(decision.close)} and generated a medium-term long signal.`,
-      `${decision.signal_date}，長榮（2603）收在 ${cash(decision.close)}，出現中期做多訊號。`));
+      `${decision.signal_date} · Evergreen (2603) closed at ${cash(decision.close)}, triggering a medium-term buy signal.`,
+      `${decision.signal_date} · 長榮（2603）收在 ${cash(decision.close)}，觸發中期買訊。`));
     text('gate-text',t(
-      `The last ${decision.sample_size} medium-term exits had a ${num(decision.win_rate*100,0)}% win rate and a trade Sharpe of ${num(decision.trade_sharpe)}. Both fell below their thresholds of 35% and zero. Either breach pauses new longs.`,
-      `中期策略最近 ${decision.sample_size} 筆平倉的勝率為 ${num(decision.win_rate*100,0)}%，交易夏普值為 ${num(decision.trade_sharpe)}。勝率低於 35% 或夏普值低於 0 都會暫停做多，當天兩項都觸發了。`));
+      `The last ${decision.sample_size} exits, including partial sales, met the 35% win-rate threshold. Trade Sharpe was ${num(decision.trade_sharpe)}, below zero. The pause began on ${decision.paused_since}. The last exit was on ${decision.sample_end}.`,
+      `最近 ${decision.sample_size} 筆中期出場（含分批出場）勝率達到 35% 門檻，交易夏普值 ${num(decision.trade_sharpe)} 低於零。策略自 ${decision.paused_since} 暫停做多，最後出場日為 ${decision.sample_end}。`));
     text('quote-description',t(
       `On ${run.end}, the previous close was ${cash(paper.reference)}. Evergreen closed at ${cash(paper.close)}. The ordinary-stock price band was ${paper.low}–${paper.high}.`,
       `${run.end} 長榮收在 ${cash(paper.close)}。以前收 ${cash(paper.reference)} 計算，一般股票當日價格範圍為 ${paper.low} 至 ${paper.high} 元。`));
@@ -379,18 +560,14 @@
     text('range-note',t(
       `By cost type, the same deductions include ${cash(ex.fixed_slippage_twd)} in base slippage, ${cash(ex.impact_ticks_twd)} in impact and rounding, ${cash(ex.commission_twd)} in fees and ${cash(ex.tax_twd)} in tax. In the CSV, entry_fill and exit_fill are simulated prices within the daily range. Cost adjustments put ${ex.outside_entries} entry and ${ex.outside_exits} exit valuations outside it.`,
       `上述扣款按類別拆分為固定滑價 ${cash(ex.fixed_slippage_twd)}、衝擊與檔位取整 ${cash(ex.impact_ticks_twd)}、手續費 ${cash(ex.commission_twd)}、交易稅 ${cash(ex.tax_twd)}。CSV 的 entry_fill 與 exit_fill 是日內區間內的模擬成交價。計入成本後，${ex.outside_entries} 筆進場、${ex.outside_exits} 筆出場的折算價超出高低價。`));
-    plot(); candles(); orderPanel(); gallery();
+    plot(); candles(); orderPanel(); gallery(); chartStudio();
     if (window.showResearch) window.showResearch(zh);
     else text('study-summary',t('Study unavailable. See the linked study notes.','驗證資料未載入，請參閱方法與結論。'));
   }
   el('lang').onclick = () => {
     zh = !zh;
     render();
-    if (['http:', 'https:'].includes(location.protocol)) {
-      const url = new URL(location.href);
-      url.searchParams.set('lang',zh?'zh':'en');
-      history.replaceState(null,'',url);
-    }
+    updateLink('lang',zh?'zh':'en');
   };
   el('copy').onclick = async () => {
     try {

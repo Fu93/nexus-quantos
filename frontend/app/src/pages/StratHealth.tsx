@@ -197,15 +197,15 @@ export default function StratHealth() {
       <div className="grid grid-4" style={{ marginBottom: 18 }}>
         <KpiCard
           title={t('健康度評分', 'Health Score')}
-          value={hasData ? sh.score : '--'}
+          value={hasData ? sh.score ?? '—' : '--'}
           note={hasData ? sh.level : t('等待交易資料', 'Awaiting trades')}
           noteColor={hasData ? lc : 'var(--text-mid)'}
           valueStyle={{ color: hasData ? lc : undefined }}
         />
         <KpiCard
-          title={t('近 20 筆勝率', 'Last 20 exits')}
-          value={hasData ? sh.win_rate_short : '--'}
-          unit="%"
+          title={t('全週期近 20 筆出場勝率', 'Last 20 exits · all horizons')}
+          value={hasData ? sh.win_rate_short ?? t('樣本不足', 'Collecting exits') : '--'}
+          unit={sh?.win_rate_short != null ? "%" : undefined}
           note={`${t('近 60 筆', 'Last 60 exits')} ${hasData ? (sh.win_rate_long ?? '--') : '--'} %`}
           noteColor={hasData && (sh.win_rate_short ?? 0) >= 50 ? 'var(--ok)' : 'var(--warn)'}
         />

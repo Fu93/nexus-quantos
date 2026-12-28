@@ -90,8 +90,8 @@
       "normalized_sha256": "c7c88b7e144088d1da4d3f9f85d47bd35f7d77584de6e0d45f610171306f629f"
     }
   ],
-  "holdout_fills_sha256": "e2ea753f22fd6d211fc43983fc2e15f5d0d3687168ed80e8f2acd993bdb57583",
-  "events_sha256": "99cc8be8c46503207a49a073743436ca6e0c7a60e504af4065e744c69e987de0",
+  "holdout_fills_sha256": "84cc2d4437eb87fdb2a08def97834a74667b3b75d21326a5d84df1fb1f08702d",
+  "events_sha256": "7e8227b6567b66a248dabdc79c87c36ae559d7a4be963a77ebb4894dd730e5d0",
   "counts": {
     "primary": {
       "before_or_at_entry": 9,
@@ -101,7 +101,7 @@
         "mixed": 5,
         "rights": 1
       },
-      "gross_cash_only_twd": "489197.195680"
+      "gross_cash_only_twd": "489177.912460"
     },
     "double_slip": {
       "before_or_at_entry": 10,
@@ -111,17 +111,17 @@
         "rights": 2,
         "mixed": 5
       },
-      "gross_cash_only_twd": "458457.748952"
+      "gross_cash_only_twd": "458363.602802"
     },
     "rolling": {
-      "before_or_at_entry": 5,
-      "held": 34,
+      "before_or_at_entry": 6,
+      "held": 39,
       "held_by_kind": {
-        "cash": 29,
+        "cash": 35,
         "rights": 2,
-        "mixed": 3
+        "mixed": 2
       },
-      "gross_cash_only_twd": "769613.510153"
+      "gross_cash_only_twd": "861581.557853"
     }
   }
 }

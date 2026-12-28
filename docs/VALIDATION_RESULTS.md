@@ -1,6 +1,6 @@
 # A turnover-selected Taiwan momentum replay
 
-**The EMA rule lost money in every test period.** Over 2,660 sessions it averaged **−15.30%** net per block. TAIEX averaged **+11.78%**. Even after scaling the index by the prior close's stock exposure, the rule trailed by **17.94 percentage points** on average. The evidence argues against using this rule for trading.
+**The EMA rule lost money in every test period.** Over 2,660 sessions it averaged **−15.21%** net per block. TAIEX averaged **+11.78%**. Even after scaling the index by the prior close's stock exposure, the rule trailed by **17.70 percentage points** on average. The evidence argues against using this rule for trading.
 
 [Compare years interactively](https://fu93.github.io/nexus-quantos/?lang=en#study) · [Frozen protocol](VALIDATION_PROTOCOL.md) · [Daily ledger](site/holdout_daily.csv) · [Exit fills](site/holdout_fills.csv) · [Constituents](site/holdout_inputs.csv) · [Rejected observations](site/holdout_exclusions.csv)
 
@@ -20,13 +20,13 @@ The [second account](site/split/holdout.js) uses the same 379 input histories, a
 
 Prices remain in their traded units. The replay computes EMA, ATR and 20-session momentum on a comparable share basis, converts the indicators back at each observation, and rebases outstanding orders and open inventory on the first new quote. Share counts change while cash and total cost basis stay fixed. No generic price-gap rule infers a split. Dividends, rights and capital reductions remain outside this adjustment.
 
-On July 21, 2025 the pending 6919 order used an ATR of NT$6.137 per new share, down from NT$61.37 per old share. Sizing hit the portfolio cap in all three arms. The original fixed rule bought 818 shares. Replaying the whole account changed the 2025 fixed result from −11.88% to −10.18%. The difference includes later position and cash decisions.
+On July 21, 2025 the pending 6919 order used an ATR of NT$6.137 per new share, down from NT$61.37 per old share. Sizing hit the portfolio cap in all three arms. The original fixed rule bought 819 shares. Replaying the whole account changed the 2025 fixed result from −11.79% to −10.06%. The difference includes later position and cash decisions.
 
 | Mean net return across 11 blocks | Original | Split-adjusted |
 | --- | ---: | ---: |
-| Fixed | −15.2989% | −15.1444% |
-| Double base slippage | −16.5598% | −16.5607% |
-| Rolling fit | −6.1557% | −6.1557% |
+| Fixed | −15.2109% | −15.0542% |
+| Double base slippage | −16.4674% | −16.4683% |
+| Rolling fit | −7.1872% | −7.1872% |
 
 The corrected fixed rule still lost money in every period. [Daily balances](site/split/holdout_daily.csv) · [Exit legs](site/split/holdout_fills.csv). In integer cents, subtract gap haircut, fixed slippage, impact including ticks, commission and tax from market gross to obtain net. Cash slippage is a subset of fixed slippage. The original reference and drag fields provide an alternative bridge to the same net amount.
 
@@ -36,13 +36,14 @@ Each block starts flat with NT$10 million. All averages weight the 11 blocks equ
 
 | Rule | Mean net | 95% interval | Positive blocks | Ahead of TAIEX | Mean exposure | Worst drawdown |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Fixed 2 ATR, 5-session limit | −15.30% | −17.57 to −13.32% | 0 / 11 | 0 / 11 | 14.22% | −23.65% |
-| Base slippage doubled | −16.56% | −19.00 to −14.39% | 0 / 11 | 0 / 11 | 14.24% | −25.44% |
-| Rolling fit | −6.16% | −9.06 to −2.99% | 1 / 11 | 2 / 11 | 20.98% | −14.52% |
+| Fixed 2 ATR, 5-session limit | −15.21% | −17.40 to −13.28% | 0 / 11 | 0 / 11 | 14.18% | −23.15% |
+| Base slippage doubled | −16.47% | −18.81 to −14.34% | 0 / 11 | 0 / 11 | 14.20% | −24.76% |
+| Rolling fit | −7.19% | −9.50 to −4.62% | 2 / 11 | 2 / 11 | 21.23% | −15.23% |
 
-- Raising the base slippage input from 10 to 20 basis points reduced mean return by 1.26 points. The paired 95% interval was −1.67 to −0.71 points. Entry prices, quantities and later fills can change along with costs.
-- Each rolling fit used only the preceding 120 sessions. The engine selected from the frozen 16 pairs of stop distance and holding limit. It scored all 11 fits. This improved mean return by 9.14 points (6.82 to 11.49) but still trailed the exposure-scaled index in every block. Its only profitable block was 2024.
-- The primary rule trailed full TAIEX by 27.08 points (−34.45 to −18.53) and exposure-scaled TAIEX by 17.94 points (−18.90 to −16.90). The latter benchmark earns each daily index return times the previous close's stock weight. It ignores intraday exposure, costs and tracking error. Cash earns zero.
+- Increasing base slippage from 10 to 20 basis points reduced mean return by 1.26 percentage points. The paired 95% interval was −1.67 to −0.70 points. Entry prices, quantities and later fills can all change.
+- Each rolling fit scored 16 stop and holding-period combinations over the preceding 120 sessions. The mean return improved by 8.02 points (6.30 to 9.79). Two blocks were profitable. All eleven trailed the exposure-scaled index.
+- The fixed rule trailed full TAIEX by 26.99 points (−34.41 to −18.32) and exposure-scaled TAIEX by 17.70 points (−18.72 to −16.53). The latter earns each daily index return times the previous close's stock weight. It ignores intraday exposure, costs and tracking error. Cash earns zero.
+
 - The intervals resample whole blocks in pairs, with 10,000 draws and seed `20261226`. Eleven observations, differing horizons and possible dependence limit how much they tell us about future markets.
 
 ## All periods
@@ -51,43 +52,41 @@ All returns below are percentages. The index starts at the selection close. The 
 
 | Year | Sessions | Fixed | TAIEX | Scaled | Drawdown | Exposure | 2× slippage | Rolling | Fitted ATR / days |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2015 | 244 | −17.69 | −10.41 | +2.20 | −18.43 | 14.38 | −18.67 | −13.27 | 2.5 / 30 |
-| 2016 | 244 | −13.95 | +10.98 | +2.66 | −14.21 | 14.58 | −15.19 | −7.25 | 2 / 20 |
-| 2017 | 246 | −16.58 | +15.01 | +2.23 | −16.58 | 14.22 | −17.72 | −8.30 | 2 / 30 |
-| 2018 | 247 | −19.27 | −8.60 | +1.14 | −19.54 | 14.28 | −21.04 | −7.95 | 3 / 20 |
-| 2019 | 242 | −13.79 | +23.33 | +4.70 | −13.79 | 14.37 | −14.81 | −0.01 | 3 / 40 |
-| 2020 | 245 | −14.80 | +22.80 | +4.60 | −15.48 | 13.24 | −16.18 | −9.05 | 2 / 30 |
-| 2021 | 244 | −13.89 | +23.66 | +4.20 | −14.08 | 14.17 | −15.50 | −11.40 | 2.5 / 20 |
-| 2022 | 246 | −23.65 | −22.40 | −4.94 | −23.65 | 14.21 | −25.44 | −10.57 | 3 / 40 |
-| 2023 | 239 | −10.82 | +26.83 | +5.38 | −10.82 | 14.97 | −12.71 | −0.26 | 3 / 40 |
-| 2024 | 242 | −11.97 | +28.47 | +3.35 | −17.10 | 14.21 | −14.11 | +3.95 | 3 / 20 |
-| 2025* | 221 | −11.88 | +19.93 | +3.49 | −12.31 | 13.79 | −10.78 | −3.58 | 3 / 20 |
+| 2015 | 244 | −17.48 | −10.41 | +1.92 | −18.23 | 14.35 | −18.47 | −12.61 | 2.5 / 30 |
+| 2016 | 244 | −13.82 | +10.98 | +2.74 | −14.08 | 14.57 | −15.06 | −7.65 | 2.5 / 20 |
+| 2017 | 246 | −16.50 | +15.01 | +2.23 | −16.50 | 14.22 | −17.65 | −8.07 | 2 / 30 |
+| 2018 | 247 | −19.21 | −8.60 | +1.14 | −19.47 | 14.28 | −21.10 | −8.58 | 3 / 20 |
+| 2019 | 242 | −14.04 | +23.33 | +4.70 | −14.04 | 14.38 | −15.07 | −4.08 | 3 / 20 |
+| 2020 | 245 | −14.67 | +22.80 | +4.16 | −15.36 | 13.14 | −16.07 | −9.80 | 2 / 30 |
+| 2021 | 244 | −13.86 | +23.66 | +4.20 | −14.04 | 14.17 | −15.46 | −9.97 | 3 / 30 |
+| 2022 | 246 | −23.15 | −22.40 | −4.70 | −23.15 | 14.16 | −24.76 | −12.00 | 3 / 40 |
+| 2023 | 239 | −10.43 | +26.83 | +5.57 | −10.43 | 14.92 | −12.31 | +0.09 | 3 / 40 |
+| 2024 | 242 | −12.37 | +28.47 | +3.69 | −17.25 | 14.21 | −14.50 | +0.35 | 3 / 40 |
+| 2025 | 221 | −11.79 | +19.93 | +1.67 | −12.22 | 13.65 | −10.68 | −6.73 | 3 / 10 |
 
 ## Decisions, costs and data limits
 
-The primary rule generated 24,203 candidates. Position limits rejected 22,301, current holdings blocked 658 and 73 had no later bar in the test. That left 1,171 entries and 1,386 exit fills, including partial sales. The portfolio ended 343 sessions entirely in cash. Three entries occurred after the next index session because an individual stock had no eligible bar. No block required stale final settlement.
+The primary rule generated 24,203 candidates. Position limits rejected 22,301, current holdings blocked 658 and 73 had no later bar in the test. That left 1,171 entries and 1,382 exit fills, including partial sales. The portfolio ended 350 sessions entirely in cash. Three entries occurred after the next index session because an individual stock had no eligible bar. No block required stale final settlement.
 
-Across blocks the average price P&L at modeled fills was **−10.64%** of starting capital. Cash charges (commission, sale tax and fixed slippage where charged in cash) took another **4.66 percentage points**. The fill prices already incorporate modeled market impact and adverse tick rounding. Adding the same slippage twice would overstate costs. `closed_cost_cents` allocates charges to the corresponding exit leg. The daily cash balance recognizes purchase fees on entry.
+Across blocks the average price P&L at modeled fills was **−10.55%** of starting capital. Cash charges (commission, sale tax and fixed slippage where charged in cash) took another **4.66 percentage points**. The fill prices already incorporate modeled market impact and adverse tick rounding. Adding the same slippage twice would overstate costs. `closed_cost_cents` allocates charges to the corresponding exit leg. The daily cash balance recognizes purchase fees on entry.
 
 ### Execution attribution
 
-I added this accounting check after the [initial replay](https://github.com/Fu93/nexus-quantos/commit/f60b0046cc7003efd21c5dd2677ae1555d7a1ab6). The [3,758 exit legs](site/holdout_fills.csv) link each partial sale to its symbol, signal session and opening session. The entry reference is the observed open. The exit reference is the engine's trigger before impact and adverse tick alignment. The table reports mean contributions as a percentage of starting capital. Rounding may affect the last decimal.
+I added this accounting check after the [initial replay](https://github.com/Fu93/nexus-quantos/commit/f60b0046cc7003efd21c5dd2677ae1555d7a1ab6). The [3,733 exit legs](site/holdout_fills.csv) link each partial sale to its symbol, signal session and opening session. The entry reference is the observed open. The exit reference is the engine's trigger before impact and adverse tick alignment. The table reports mean contributions as a percentage of starting capital. Rounding may affect the last decimal.
 
 | Rule | P&L at references | Entry impact & ticks | Exit impact & ticks | Cash charges | Net |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Fixed | −0.205 | −5.552 | −4.886 | −4.656 | −15.299 |
-| Base slippage doubled | +0.022 | −6.345 | −5.543 | −4.694 | −16.560 |
-| Rolling fit | +2.459 | −3.281 | −2.394 | −2.940 | −6.156 |
+| Fixed | −0.107 | −5.556 | −4.892 | −4.656 | −15.211 |
+| Base slippage doubled | +0.133 | −6.349 | −5.560 | −4.691 | −16.467 |
+| Rolling fit | +1.307 | −3.201 | −2.402 | −2.891 | −7.187 |
 
-This calculation keeps fill times, quantities and exit triggers fixed. The first column cannot predict what a new run without trading costs would have earned. The fixed rule actually entered only 131 of the 379 eligible stocks. Equal-confidence ranking and the portfolio caps make results sensitive to which candidates get scarce slots. Five-session time limits accounted for 710 of its 1,386 exits. Actual trading costs would need independent calibration.
+This calculation keeps fill times, quantities and exit triggers fixed. The first column cannot predict what a new run without trading costs would have earned. The fixed rule actually entered only 131 of the 379 eligible stocks. Equal-confidence ranking and the portfolio caps make results sensitive to which candidates get scarce slots. Five-session time limits accounted for 710 of its 1,382 exits. Actual trading costs would need independent calibration.
 
 ### Does an opening print guarantee a fill?
 
 The original study assumes that a marketable order can trade at the open before impact. Its [separate queue sensitivity](site/holdout_opening.csv) keeps the roster and primary rule fixed but rejects buys at the estimated upper daily limit. The test uses yesterday's close as a proxy for the auction reference. Corporate actions and trading resumptions can make that proxy inaccurate. A volume report cannot establish order priority.
 
-The stricter check rejected 27 candidates at the queue stage. Most would also have failed later checks. Only one original entry disappeared, `9103` on May 18, 2021. That opening print of NT$37.00 was the estimated ceiling after a NT$33.65 close. The original position lost NT$82,834.55. Recomputing subsequent orders, the year's loss shrank by NT$76,716.86, from 13.89% to 13.13%. The mean of all eleven blocks moved from −15.30% to −15.23%. Every block still lost money.
-
-One correction affects training only. On October 13, 2014, `2408` traded at a single price of NT$50.40, consistent with the then-current 7% lower band on NT$54.10. The simulator carries the position instead of assuming an immediate sale. The first training Sharpe changed from −1.70867946 to −1.78652616. The chosen 2.5 ATR stop and 30-session cap did not change. All out-of-sample fills, daily balances and block returns were identical on replay.
+The stricter check rejected 27 candidates at the queue stage. The 2021 book took one fewer entry. Recomputing subsequent orders narrowed its loss by NT$76,803.94. The eleven-block mean changed from −15.21% to −15.14%. Every block still lost money.
 
 ### What if the next opening quote is missing?
 
@@ -95,38 +94,38 @@ The frozen protocol waits for the next eligible stock bar. By default, the daily
 
 | Assumed auction priority | Missing next open | CSV prefix | Entries | Delayed | Mean net per block |
 | --- | --- | --- | ---: | ---: | ---: |
-| Yes | Wait | `original` | 1,171 | 3 | −15.30% |
-| No | Wait | `no_priority` | 1,170 | 3 | −15.23% |
-| Yes | Expire | `expiry_only` | 1,168 | 0 | −15.36% |
-| No | Expire | `day_order` | 1,167 | 0 | −15.29% |
+| Yes | Wait | `original` | 1,171 | 3 | −15.21% |
+| No | Wait | `no_priority` | 1,170 | 3 | −15.14% |
+| Yes | Expire | `expiry_only` | 1,168 | 0 | −15.27% |
+| No | Expire | `day_order` | 1,167 | 0 | −15.20% |
 
-Six proposals expired. Three would have become positions under the original rule. The February 21, 2022 signal in `3037` entered two sessions later. In 2025, `6919` waited six sessions after July 11 and `2317` waited two after July 29. Together those positions earned NT$78,670.88. Replaying the account with expiry reduced net profit by NT$29,294.27 in 2022 and NT$33,244.42 in 2025. Other orders could use the freed cash and position slots. Every block still lost money under all four assumptions.
+Six proposals expired. Three would have become positions under the original rule. The February 21, 2022 signal in `3037` entered two sessions later. In 2025, `6919` waited six sessions after July 11 and `2317` waited two after July 29. Replaying with expiry reduced net P&L by NT$29,461.97 in 2022 and NT$33,270.50 in 2025. Other orders could use the freed cash and position slots. Every block still lost money under all four assumptions.
 
 ### Correction to the 2025 rolling result
 
 On July 11, 2025, the last unadjusted close of `6919` was NT$1,215 and its 14-session ATR was NT$61.37. [TWSE notice 1140012018](https://wwwc.twse.com.tw/zh/announcement/announcement/detail.html?C0BD2493555611F0AC832D9568472C08=) suspended trading from July 14 through 20 for a [ten-for-one split](https://www.caliwaybiopharma.com/news-detail/2025-stock-split/). Trading resumed on July 21 at NT$133.50. The old share unit and the new one cannot be compared directly.
 
-The rolling run had selected a three-ATR stop and a 20-session limit before 2025. The previous engine bought 560 shares even though the implied stop of `133.50 − 3 × 61.37` was **−NT$50.61**. The corrected engine rejects any order with a nonpositive stop. This changed 91 daily balances, starting on July 21. The 2025 rolling loss fell from 4.33% to 3.58%, and the mean loss from 6.22% to 6.16%. The [earlier results](https://github.com/Fu93/nexus-quantos/blob/3827dd7d68975ddcb7fcfebdb1a3cf207a9a3411/docs/VALIDATION_RESULTS.md) and [earlier fills](https://github.com/Fu93/nexus-quantos/blob/3827dd7d68975ddcb7fcfebdb1a3cf207a9a3411/docs/site/holdout_fills.csv) remain available for comparison. All 11 fits, the rosters, the primary and doubled-slippage ledgers and the first ten rolling blocks are unchanged.
+The rerun selected a three-ATR stop and a 10-session limit using only the training window. The raw-series order implies a stop of `133.50 − 3 × 61.37 = −50.61`. The engine rejected the order. The rolling book lost NT$672,825.87 (6.73%) in 2025. See the [execution review](EXECUTION_REVIEW.md) for how changes to stop handling also affect rolling parameter selection.
 
 The protocol still uses unadjusted quotes. Two ATR gave a positive stop of NT$10.76, so the original fixed study still includes this delayed entry with mismatched units. This is a limitation of the original result. The day-order comparison expires the order on July 14. Neither calculation estimates split-adjusted performance.
 
 ### Which positions crossed an ex-date?
 
-I checked the price-only result against [TWSE's ex-right and ex-dividend tables](https://www.twse.com.tw/zh/announcement/ex-right/twt49u.html). This check came after the original study. The rules, order dates, cash and returns above are unchanged. The [112 matches](holdout_distributions.csv) span 52 distinct stock and date pairs. The same event can affect several simulations.
+I checked the price-only result against [TWSE's ex-right and ex-dividend tables](https://www.twse.com.tw/zh/announcement/ex-right/twt49u.html). This check came after the original study. The rules, order dates, cash and returns above are unchanged. The [118 matches](holdout_distributions.csv) span 60 distinct stock and date pairs. The same event can affect several simulations.
 
 | Rule | Held at the previous close | Cash only | Rights or mixed | Entered on ex-date | Gross cash-only estimate, TWD |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Fixed | 27 | 21 | 6 | 9 | 489,197.20 |
-| Double slippage | 27 | 20 | 7 | 10 | 458,457.75 |
-| Rolling fit | 34 | 29 | 5 | 5 | 769,613.51 |
+| Fixed | 27 | 21 | 6 | 9 | 489,177.91 |
+| Double slippage | 27 | 20 | 7 | 10 | 458,363.60 |
+| Rolling fit | 39 | 35 | 4 | 6 | 861,581.56 |
 
-Each row combines eleven separately funded books. The last column multiplies each published cash-only rate by the shares that remained at the prior close, before any sale on the ex-date. For example, the fixed book bought 9,598 shares of `1303` and sold half before July 18, 2017. At NT$4.50 per share, only 4,799 shares count, giving NT$21,595.50. A purchase on the ex-date earns zero. Crediting the eight cash-only purchases on that date would have overstated this estimate by NT$255,186.60.
+Each row combines eleven separately funded books. The last column multiplies each cash-only rate by the shares remaining at the previous close. For example, the fixed book bought 9,604 shares of `1303` and sold half before July 18, 2017. At NT$4.50 a share the remaining 4,802 shares imply NT$21,609. A purchase on the ex-date earns zero.
 
-The largest held gap warrants a closer look. The fixed book held 3,435 shares of `1773` on June 28, 2022. On June 29 the [official reference](https://www.twse.com.tw/rwd/zh/exRight/TWT49U?startDate=20220629&endDate=20220629&response=json) was NT$164, down from NT$208 after [a cash and stock distribution](https://news.cnyes.com/news/id/4891469). The NT$160.50 close was 22.84% below the old close and 2.13% below the new reference. The difference between the old close and the reference cannot be booked as cash. The exit on June 30 still uses the original unadjusted price history.
+The largest held gap warrants a closer look. The fixed book held 3,455 shares of `1773` on June 28, 2022. On June 29 the [official reference](https://www.twse.com.tw/rwd/zh/exRight/TWT49U?startDate=20220629&endDate=20220629&response=json) was NT$164, down from NT$208 after [a cash and stock distribution](https://news.cnyes.com/news/id/4891469). The NT$160.50 close was 22.84% below the old close and 2.13% below the new reference. The difference between the old close and the reference cannot be booked as cash. The exit on June 30 still uses the original unadjusted price history.
 
 These figures show the size of an omission. Adding the estimates to the reported returns would ignore payment dates, taxes, rounding, share issuance, changed stop levels and subsequent orders. Rights or mixed distributions have blank cash amounts. Splits such as `6919` are outside this check.
 
-The [annual coverage record](holdout_distributions.json) identifies 8,998 four-digit share records through November 28, 2025, including 1,126 on those years' rosters. Thirteen roster events have dates outside the index calendar. We kept those dates as published. None overlapped an order or holding. The hashes cover eligible codes, dates, event types and cash-only rates. The raw exchange files stay in the local cache.
+The [annual coverage record](holdout_distributions.json) identifies 8,998 four-digit share records through November 28, 2025, including 1,126 on those years' rosters. Thirteen roster events have dates outside the index calendar. We kept those dates as published. One overlapped a holding. The rolling account carried 2,319 shares of 1503 from July 23 across the announced July 24, 2024 ex-date. The next index session was July 26. The estimate of NT$6,957 uses the previous close’s shares. The ledger adds no session or payment. The hashes cover eligible codes, dates, event types and cash-only rates. The raw exchange files stay in the local cache.
 
 From the repository root, check the published events offline. The verifier recomputes quantities and estimated claims across all three rules. Completeness requires the source tables.
 

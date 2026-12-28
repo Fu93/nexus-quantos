@@ -92,7 +92,8 @@ def test_failed_refresh_never_serves_previous_html_or_partial_png(endpoint, fail
     assert len(list(cache.base.iterdir())) == 1
 
 
-@pytest.mark.parametrize("filename", ["price_cache/2330.csv", "data/institutional.db-wal", "data/market_data.db",
+@pytest.mark.parametrize("filename", ["core/indicators.py", "pipelines/harmonic.py", "pipelines/patterns.py",
+                                     "price_cache/2330.csv", "data/institutional.db-wal", "data/market_data.db",
                                      "data/tw_cache/TWII_index.json", "data/tw_cache/2330_TW.json"])
 def test_local_change_invalidates_the_unpinned_view(endpoint, filename):
     client, renderer, root = endpoint

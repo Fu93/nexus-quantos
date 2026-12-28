@@ -1,30 +1,94 @@
 <h1 align="center"><img src="docs/showcase/nexus.svg" alt="Nexus QuantOS" width="100%"></h1>
 
-<p align="center"><strong>在同一個工作站追蹤台股行情、回測策略、最佳化投資組合與模擬下單。</strong></p>
+<p align="center"><strong>台股研究與模擬交易平台，整合行情、技術分析、策略回測、投組配置與風控。</strong></p>
 
-<p align="center"><a href="README.md">English</a> &nbsp;·&nbsp; <a href="https://fu93.github.io/nexus-quantos/?lang=zh">互動展示</a> &nbsp;·&nbsp; <a href="#在本機執行">本機安裝</a> &nbsp;·&nbsp; <a href="docs/BENCHMARK_REPORT.md">回測報告</a></p>
-
-**互動導覽**　[檢視風控決策](https://fu93.github.io/nexus-quantos/?lang=zh#decision) → [試下模擬單](https://fu93.github.io/nexus-quantos/?lang=zh#paper) → [比較回測結果](https://fu93.github.io/nexus-quantos/?lang=zh#study) · [查看回放截圖](docs/showcase/replay-zh.png)
-
-![全台股行情的成交額排名、近二十日走勢與台達電日線](docs/showcase/market-zh.png)
-
-圖為 2026 年 12 月 24 日的收盤快照，涵蓋 2,800 檔上市、上櫃與興櫃證券。按 `/` 搜尋代號，按 Enter 開啟個股，再選「分點日曆」查當天的買賣張數。
+<p align="center"><a href="README.md">English</a> &nbsp;·&nbsp; <a href="https://fu93.github.io/nexus-quantos/?lang=zh#surfaces">工作台導覽</a> &nbsp;·&nbsp; <a href="https://fu93.github.io/nexus-quantos/?lang=zh#replay">互動回放</a> &nbsp;·&nbsp; <a href="#chart-studio">2K 技術圖</a> &nbsp;·&nbsp; <a href="#在本機執行">本機安裝</a> &nbsp;·&nbsp; <a href="docs/README.md#繁體中文">專案地圖</a></p>
 
 <a name="台股四分割終端"></a>
 
 ## Nexus Trading Terminal · 台股四分割終端
 
-![台股終端同時顯示台積電走勢、籌碼、財報與投資組合權重](docs/showcase/terminal-zh.png)
+[![台股終端同時顯示台積電走勢、籌碼、財報與投資組合權重](docs/showcase/terminal-zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh&view=terminal#surfaces)
 
-輸入 `2330 FA`，同時查看台積電走勢、籌碼、財報與投組權重。右上角可切換預設的「**柔和**」與圖中的「**經典**」。切換時保留股票、指標與面板，瀏覽器會記住配色。按「**•••**」可展開其他功能。
+輸入 `2330 FA`，四個面板同步顯示台積電走勢、籌碼、財報與投組權重。
 
-[對照柔和模式](docs/showcase/terminal-soft-zh.png) · [手機版](docs/showcase/phone-zh.png)
+[柔和模式](https://fu93.github.io/nexus-quantos/?lang=zh&view=soft#surfaces) · [手機終端](https://fu93.github.io/nexus-quantos/?lang=zh&view=phone#surfaces) · [模擬委託](https://fu93.github.io/nexus-quantos/?lang=zh&view=ticket#surfaces)
+
+## 全台股行情
+
+2026 年 12 月 24 日收盤快照涵蓋上市、上櫃與興櫃 **2,800 檔證券**。從產業成交額排名查看個股日線、分點買賣與公司申報資料。
+
+| [全市場總覽](https://fu93.github.io/nexus-quantos/?lang=zh&view=market#surfaces) | [資料中心 · 日線與財報涵蓋率](https://fu93.github.io/nexus-quantos/?lang=zh&view=data#surfaces) |
+|---|---|
+| [![全台股行情的成交額排名、近二十日走勢與台達電日線](docs/showcase/market-zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh&view=market#surfaces) | [![各市場日線、分點與財報申報家數](docs/showcase/data-zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh&view=data#surfaces) |
+
+<a name="control-center"></a>
 
 ## Command Center · 控制中心
 
-![控制中心並列策略與加權指數報酬、每日持股比重、曝險上限及收盤部位](docs/showcase/command-zh.png)
+[![控制中心並列策略與加權指數報酬、每日持股比重、曝險上限及收盤部位](docs/showcase/command-zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh&view=center#surfaces)
 
-在示範工作區選擇 **30D、60D 或 120D**，用相同的收盤日比較策略與大盤。移動游標可同時查看當天的累積報酬與持股比重。右欄分開列出風控允許的曝險上限與回測實際部位。按 **Ctrl+K**（Mac 用 **⌘K**）即可查股票或切換工作區。
+以 30、60 或 120 個共同收盤日對照策略與加權指數。逐日查看實際持股比重與風控允許的曝險上限。
+
+[比較報酬](https://fu93.github.io/nexus-quantos/?lang=zh#benchmarks) · [歷史決策](https://fu93.github.io/nexus-quantos/?lang=zh&view=decisions#surfaces) · [回放模擬委託](https://fu93.github.io/nexus-quantos/?lang=zh#paper)
+
+<a name="chart-studio"></a>
+
+## 技術分析 · 2K Chart Studio
+
+[![圖表工作室匯出的台積電日 K、成交量分布、法人動向與 MACD](docs/site/2330.zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh&symbol=2330#charts)
+
+輸入 `2330 2K` 匯出 120 日技術圖。互動版可查看均線、MACD、RSI，重設 AVWAP 起算日，切換週線或匯出 3840 × 2160 圖片。
+
+[長榮 2603](https://fu93.github.io/nexus-quantos/?lang=zh&symbol=2603#charts) 的蝴蝶形態在 10 月 16 日出現最後一個轉折點，經過五個交易日，於 10 月 27 日確認。
+
+[圖表工作室畫面](https://fu93.github.io/nexus-quantos/?lang=zh&view=studio#surfaces) · [2330 PNG](docs/site/2330.zh.png) · [2603 PNG](docs/site/2603.zh.png) · [計算流程](docs/ARCHITECTURE.md#5-technical-analysis-charts)
+
+<a name="research-data"></a>
+
+## 策略研究與風控
+
+| [策略健康度](https://fu93.github.io/nexus-quantos/?lang=zh&view=research#surfaces) | [長榮 · 訊號回放](https://fu93.github.io/nexus-quantos/?lang=zh#decision) |
+|---|---|
+| [![滾動勝率、交易夏普值與收盤淨值](docs/showcase/research-zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh&view=research#surfaces) | [![長榮歷史決策卡，包含當日風控依據、330 筆候選訊號與全期對帳](docs/assets/case_zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh#decision) |
+
+2026 年 12 月 14 日長榮出現買訊，為何沒有進場？最近 20 筆中期出場勝率 35%，剛好達標，交易夏普值 −3.36 仍低於門檻。[回到決策當天](https://fu93.github.io/nexus-quantos/?lang=zh#decision)查看當時可用的資料。
+
+<a name="results"></a>
+
+### 實驗與帳戶
+
+| 情境 | 起始本金 | 範圍 |
+|---|---:|---|
+| [歷史回放](https://fu93.github.io/nexus-quantos/?lang=zh#replay) | 100 萬元 | 12 檔、74 次掃描、219 個交易日 |
+| [均線樣本外研究](https://fu93.github.io/nexus-quantos/?lang=zh#study) | 每期 1,000 萬元 | 2015 年至 2025 年 11 月，每年重選 100 檔，共 379 檔、2,660 個交易日 |
+| [成交壓力測試](docs/BENCHMARK_REPORT.md) | 1,000 萬元 | 5 檔股票、兩種開盤成交假設 |
+| [模擬帳戶](https://fu93.github.io/nexus-quantos/?lang=zh#paper) | 1,000 萬元 | 限價委託按固定收盤價撮合 |
+
+<details>
+<summary>回放報酬、持股曝險與 11 期驗證</summary>
+
+**12 檔回放** · 2026 年 1 月 23 日至 12 月 21 日，330 筆候選訊號中有 79 筆開倉。扣除交易費用 32,855.14 元，淨利 7,544.44 元，未計股利。
+
+| 比較區間 | 策略報酬 | 加權指數報酬 | 策略最大回撤 |
+|---|---:|---:|---:|
+| 120 個共同收盤日 · 2026-06-29 至 2026-12-21 | −1.64% | −12.18% | −4.21% |
+
+平均持股比重 5.30%，其中 88 天收盤時全數持有現金。策略領先大盤 10.54 個百分點，落後同曝險基準（−0.46%）1.17 個百分點。[基準算法](docs/REPLAY_CHECKS.md#繁體中文)
+
+[330 筆決策](docs/site/case-decisions.csv) · [131 筆出場](docs/site/case-exits.csv) · [219 天帳本](docs/site/case-daily.csv) · [12 組個股排除試驗](docs/site/case-universe.csv)
+
+**固定均線規則** · 11 期等權平均，調整組計入五次股票分割。
+
+| 每期平均報酬 | 原始價量 | 分割調整後 | 加權指數 |
+|---|---:|---:|---:|
+| 11 期 · 未計股利 | −15.21% | −15.05% | +11.78% |
+
+[切換策略與比較基準](https://fu93.github.io/nexus-quantos/?lang=zh#study) · [研究方法與結果](docs/VALIDATION_RESULTS.md) · [逐日帳本](docs/site/split/holdout_daily.csv)
+
+</details>
+
+[個股排除試驗](https://fu93.github.io/nexus-quantos/?lang=zh#universe-audit) · [成交假設](docs/DEMO_DATA.md#replay-inputs-and-execution-assumptions) · [停損與風控複核](docs/EXECUTION_REVIEW.md#繁體中文) · [回放截圖](docs/showcase/replay-zh.png)
 
 ## 系統架構
 
@@ -34,9 +98,11 @@
 | [策略研究](taiwan_strategy/) | 執行選股、風控與次日成交模擬，再由[帳本](core/replay_attribution.py)核對現金、部位、費用與出場明細。 |
 | [操作介面](frontend/app/) | FastAPI 提供 React 與 TypeScript 控制中心及[交易終端](frontend/terminal.html)所需資料。[匯出工具](scripts/export_demo_case.py)把同一份回放轉成離線展示與 CSV 帳本。 |
 
+[架構設計](docs/ARCHITECTURE.md) · [投組最佳化](core/hrp_optimizer.py) · [委託管理](core/oms/) · [交易規則](docs/INVARIANTS.md)
+
 ## 在本機執行
 
-請先安裝 Python 3.12 或 3.13。完整工作台另需附帶 npm 的 Node.js 22.12 以上版本。首次安裝需要連網，之後可用[內附資料](examples/demo_snapshot/)離線示範。
+使用 Python 3.12 或 3.13、Node.js 22.12 以上版本及 npm。安裝後即可離線回放 12 檔樣本。
 
 **macOS / Linux**
 
@@ -65,109 +131,10 @@ npm --prefix frontend/app run build
 
 </details>
 
-建置完整工作台後，開啟[收盤檢視](http://127.0.0.1:8501/?lang=zh)，依序點選 **檢視風控紀錄 → 核對價格 → 開啟模擬委託**。[完整四格終端](http://127.0.0.1:8501/terminal?lang=zh-TW)也能切換繁體中文和英文。公司名、券商分點名和公告保留原文。
+開啟[控制中心](http://127.0.0.1:8501/?lang=zh-TW)或[交易終端](http://127.0.0.1:8501/terminal?lang=zh-TW)。關閉示範後會清除模擬委託。使用 `quantos serve` 可[建立全市場工作區](docs/MARKET_WORKSPACE.zh-TW.md)。
 
-`quantos demo` 會建立獨立暫存目錄和本金 1,000 萬元的模擬帳戶。按 Ctrl+C 正常關閉後，這次的模擬委託會清除。[操作指南](docs/OPERATIONS.md)另有 Docker 啟動方式、加速重跑和資料路徑說明。
+## 文件與原始碼
 
-要使用自己的行情資料，請執行 `quantos serve` 並開啟[資料中心](http://127.0.0.1:8501/market?lang=zh-TW#data)。[設定日線、財報、盤中報價與分點歷史](docs/MARKET_WORKSPACE.zh-TW.md)。
-
-<details>
-<summary>啟動本機服務後，直接前往指定功能</summary>
-
-| 想做什麼 | 從這裡開始 |
-|---|---|
-| 找出今天值得追蹤的股票 | [全台股行情](http://127.0.0.1:8501/market?lang=zh-TW)　比較產業漲跌、成交額和估值，收藏自選股或匯出 CSV。 |
-| 核對個股與申報資料 | [台積電 2330](http://127.0.0.1:8501/market?symbol=2330&lang=zh-TW)　切換日線和財報，追到月營收、三大報表與原始出處。 |
-| 比較策略與資金配置 | [控制中心](http://127.0.0.1:8501/?lang=zh-TW)　掃描訊號，比較風險平價與等權配置，檢視回測和模擬帳本。 |
-| 檢查一筆交易 | [台股終端](http://127.0.0.1:8501/terminal?lang=zh-TW)　查圖表、試算部位、檢查風控與模擬委託。 |
-| 查行情狀態或補資料 | [資料中心](http://127.0.0.1:8501/market?lang=zh-TW#data)　查看來源延遲、缺少日期、各季申報家數與同步進度。 |
-
-</details>
-
-## 長榮交易訊號與風控決策回放
-
-2026 年 12 月 14 日，長榮（`2603`）收在 251.50 元，觸發中期買訊。該週期最近 20 筆平倉的勝率為 20%，交易夏普值為 −3.52，風控暫停新增多單。[回到決策當天](https://fu93.github.io/nexus-quantos/?lang=zh#decision)，檢視規則後再揭開後續走勢。
-
-[![長榮歷史決策卡，包含當日風控依據、330 筆候選訊號與全期對帳](docs/assets/case_zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh#decision)
-
-[試下模擬單](https://fu93.github.io/nexus-quantos/?lang=zh#paper)。12 月 21 日的模擬帳戶先核對漲跌停範圍，再按收盤價 262 元撮合。
-
-| 限價買進一張（1,000 股） | 模擬券商的處理結果 |
-|---|---|
-| 260 元 | 限價在 226.50 至 276.50 元的漲跌停範圍內，低於收盤價，委託未成交。 |
-| 270 元 | 按 262 元成交。若以相同價格賣出，來回手續費與證交稅共 1,234.02 元。 |
-| 300 元 | 高於漲停價，券商拒單，現金和持股都不變。 |
-
-**打包成單一離線檔**。在專案根目錄執行 `python -I -S scripts/build_offline_case.py`，再用瀏覽器開啟 `reports/QuantOS-demo.html`。檔案包含中英文展示、十一份可下載的 CSV、個股互動圖與持倉風險報告。只需要 Python 標準函式庫。[本機開啟方式](docs/OPERATIONS.md#share-the-interactive-case)
-
-## 回測結果
-
-12 檔樣本共掃描 **74 次，產生 330 筆候選訊號**。風控攔截 149 筆，98 筆已有持倉，4 筆空方訊號缺少當日可借券股數。其餘 79 筆開倉，分批出場共計 132 筆成交。
-
-| 比較區間 | 策略報酬 | 加權指數報酬 | 策略最大回撤 |
-|---|---:|---:|---:|
-| 120 個共同收盤日 · 2026-06-29 至 2026-12-21 | −1.64% | −12.18% | −4.21% |
-
-這段期間平均持股比重為 **5.30%**，其中 88 天收盤時全數持有現金。報酬差距同時反映資金配置與選股結果。
-
-全期從 2026 年 1 月 23 日至 12 月 21 日，共 **219 個交易日**。本金 100 萬元，扣除 32,858.76 元交易成本後，淨利 **1,999.63 元**。每日按收盤價計算持股市值，未計股利。
-
-[330 筆決策](docs/site/case-decisions.csv) · [132 筆出場](docs/site/case-exits.csv) · [219 天帳本](docs/site/case-daily.csv) · [12 組個股排除試驗](docs/site/case-universe.csv)
-
-### 11 期樣本外驗證
-
-另一項均線策略研究從 2015 年至 2025 年 11 月，每年重選 100 檔股票，共涵蓋 379 檔、2,660 個交易日。沿用相同的進場與風控規則，對照五次股票分割對結果的影響。
-
-| 每期平均報酬 | 原始價量 | 分割調整後 | 加權指數 |
-|---|---:|---:|---:|
-| 11 期 · 未計股利 | −15.30% | −15.14% | +11.78% |
-
-[切換策略與比較基準](https://fu93.github.io/nexus-quantos/?lang=zh#study) · [研究方法與結果](docs/VALIDATION_RESULTS.md) · [逐日帳本](docs/site/split/holdout_daily.csv)
-
-<details>
-<summary>交易成本、成交假設與敏感度分析</summary>
-
-- **個股集中度**　台積電貢獻 13,778.02 元。從原帳本扣除這些交易後，損益為 −11,778.39 元。[用其餘 11 檔重新選股](docs/DEMO_DATA.md#what-if-one-symbol-is-left-out)後，候選清單與部位隨之改變，損益為 −5,581.46 元。
-- **價量與成交條件**　原始資料的淨利為 1,007.90 元，統一 0052 分割基準後為 1,999.63 元。原始期間改用交易所成交量後為 2,762.97 元。若將本頁回測的有利跳空改按開盤價停利，淨利為 15,135.29 元。[比較各組輸入](docs/DEMO_DATA.md)。
-- **開盤優先權**　獨立的[五檔均線壓力測試](docs/BENCHMARK_REPORT.md)採當日有效委託時損益為 −200,603.58 元，假設漲停開盤能優先成交時為 −146,213.11 元。
-- **撮合方式**　研究回測在次日開盤進場，同日觸及停損與停利時先計停損。[模擬委託](docs/assets/replay_ticket_zh.png)按單一收盤價撮合。
-
-</details>
-
-## 從命令列重現結果
-
-在已啟用 Python 虛擬環境的專案根目錄執行以下指令。命令列導覽和投組範例不需要建置網頁前端。
-
-```bash
-python scripts/export_demo_case.py --check
-quantos tour --output-dir reports
-quantos hrp --symbols 2330,2454,2317,2382 --days 120 --max-weight 0.30
-quantos risk 2330:0.3,2603:0.3 --source demo --html reports/portfolio.html
-quantos crossover 2603 --source demo
-```
-
-執行 `python -I -S scripts/verify_holdout.py` 可核對 11 期研究的兩版帳本。[操作指南](docs/OPERATIONS.md)涵蓋投組風險、部位試算、模擬帳戶與部署。
-
-<details>
-<summary>開發者可執行的重點驗收</summary>
-
-```bash
-python -m pip install -e ".[web,dev]"
-python -m pytest tests/test_quant_oms_invariants.py tests/test_demo_workspace.py tests/test_paper_ticket.py tests/test_published_case.py tests/test_portfolio_report.py -q -m "not live_data"
-npm --prefix frontend/app test
-```
-
-完整離線測試、前端建置、容器與靜態稽核可參考 [CI 設定](.github/workflows/ci.yml)。標記 `live_data` 的測試需要額外市場資料庫。
-
-</details>
-
-## 原始碼導覽
-
-| 主題 | 入口 |
-|---|---|
-| 研究與配置 | [台股策略](taiwan_strategy/) · [報酬對齊](core/portfolio_history.py) · [HRP](core/hrp_optimizer.py) · [互動筆記本](examples/nexus_quantos_tour.ipynb) |
-| FastAPI 與 React | [API](api/) · [收盤檢視](frontend/app/) · [圖表匯出](core/chart_engine.py) · [展示資料產生器](scripts/export_demo_case.py) |
-| 交易與對帳 | [委託管理](core/oms/) · [交易費率](core/trading_constants.py) · [交易規則](docs/INVARIANTS.md) |
-| 參與專案 | [架構](docs/ARCHITECTURE.md) · [貢獻指南](CONTRIBUTING.md) · [安全通報](SECURITY.md) · [引用與文獻](CITATION.cff) |
+[專案地圖](docs/README.md#繁體中文) · [離線展示與驗證](docs/DEMO_GUIDE.md#繁體中文) · [部署](docs/OPERATIONS.md) · [研究筆記本](examples/nexus_quantos_tour.ipynb)
 
 [![CI](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Fu93/nexus-quantos/actions/workflows/ci.yml) · [MIT](LICENSE) · [貢獻指南](CONTRIBUTING.md) · [安全回報](SECURITY.md) · [引用](CITATION.cff) · [更新紀錄](CHANGELOG.md)

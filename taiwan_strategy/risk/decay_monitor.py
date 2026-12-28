@@ -72,7 +72,7 @@ class DecayMonitor:
         win_rate = (profits_arr > 0).mean()
 
         mean_p = profits_arr.mean()
-        std_p = profits_arr.std()
+        std_p = 0.0 if np.ptp(profits_arr) == 0 else profits_arr.std()
 
         # 年化 Sharpe：假設每筆交易平均持有 7 個交易日（Risk-free = 0）
         # annualization_factor = sqrt(252 / avg_holding_days)

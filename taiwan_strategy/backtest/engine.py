@@ -22,6 +22,9 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal, ROUND_HALF_UP
+from taiwan_strategy.backtest.breaker import BreakerReviews, PERIODS
+from taiwan_strategy.backtest.exit_rules import active_stop, at_band, stop_precedes_target
+
 import numpy as np
 import pandas as pd
 from datetime import datetime, timedelta
@@ -197,6 +200,8 @@ class BacktestConfig:
     target_gap_policy: str = "cap"
     # A daily open at the auction ceiling/floor does not prove priority.
     assume_opening_priority: bool = False
+    # Optional predeclared (session, horizon or global, review rationale) scenarios.
+    breaker_reviews: tuple[tuple[str, str, str], ...] = ()
 
     def validate(self) -> None:
         """Check a mutable run configuration before any decisions or cash flows."""
@@ -848,9 +853,6 @@ def _at_band(series, row, side, symbol, price):
     The previous close is not an official ex-rights or resumption reference. Do
     not infer a domestic price limit for funds with a foreign underlying.
     """
-    from core.tick_mesh import ordinary_equity_band, tw_tick_flags
-    if any(tw_tick_flags(symbol).values()):
-        return False
     previous = bisect_left(series.dates, row["date"]) - 1
     reference = row.get("reference_price")
     if reference is None and previous >= 0:
@@ -858,11 +860,7 @@ def _at_band(series, row, side, symbol, price):
         reference = series.rows[prior_day].get("close")
         if reference is not None and "share_unit" in row:
             reference /= series.factor(prior_day, row["date"])
-    if (not isinstance(reference, (int, float)) or isinstance(reference, bool)
-            or not np.isfinite(reference) or reference <= 0):
-        return False
-    low, high = ordinary_equity_band(reference, session=row["date"])
-    return abs(price - (high if side > 0 else low)) < 1e-8
+    return at_band(reference, row["date"], side, symbol, price)
 
 
 def _locked_exit(series, row, pos):
@@ -1049,6 +1047,7 @@ def run_backtest(
     # A missing day is still a boundary for day orders and final settlement.
     sessions = list(timeline) if timeline is not None else all_dates
     successors = dict(zip(sessions, sessions[1:]))
+    reviews = BreakerReviews(config, all_dates)
     for current_date in all_dates:
         daily_signals = by_day.get(current_date, ())
         for pos in portfolio.positions:
@@ -1170,26 +1169,10 @@ def run_backtest(
             pending_entries = remaining_pending
 
 
-        # 策略失效主動偵測 (Circuit Breaker)
-        # [Step I] CB 週期感知：依 cb_mode 計算每週期（short/mid/long）的壓抑狀態。
-        #   - "global"（生產原狀）：所有週期共用「全交易流」單一狀態，觸發則全域壓抑。
-        #   - "per_period"（研究，Step I 評估）：各週期用自己的已平倉交易算各自狀態——
-        #     short 維持嚴格保護，mid/long 不被 short 衰減誤傷，且各自保有自己的衰減防護。
-        periods = ("short", "mid", "long")
-        # An unavailable monitor must not silently turn an enabled gate off.
-        if config.enable_circuit_breaker and daily_signals:
-            from taiwan_strategy.risk.decay_monitor import DecayMonitor
-            monitor = DecayMonitor()
-            if config.cb_mode == "per_period":
-                states = {
-                    period: monitor.evaluate_circuit_breaker([t for t in trades if t.period == period])
-                    for period in periods
-                }
-            else:
-                state = monitor.evaluate_circuit_breaker(trades)
-                states = dict.fromkeys(periods, state)
+        if config.enable_circuit_breaker and (daily_signals or current_date in reviews.schedule):
+            states = reviews.evaluate(current_date, trades)
         else:
-            states = dict.fromkeys(periods, {"is_triggered": False})
+            states = dict.fromkeys(PERIODS, {"is_triggered": False})
 
         # 2. 處理當日訊號 → 進場或掛單
         curr_regime = _decision_regime(current_date, daily_signals, regime_at_date, timeline)
@@ -1460,6 +1443,11 @@ def run_backtest(
             "gate_passed": False, "verdict": "GATE_UNSETTLED_POSITIONS", "wfe_evaluated": False,
         }
 
+    if reviews.audit:
+        base_metrics["breaker_reviews"] = reviews.audit
+        base_metrics["statistical_gate"] = {
+            "gate_passed": False, "verdict": "GATE_MANUAL_REVIEW", "wfe_evaluated": False,
+        }
     if config.entry_mode == "T_close":
         base_metrics["statistical_gate"] = {
             "gate_passed": False, "institutional_grade": False, "wfe_evaluated": False,
@@ -1917,41 +1905,22 @@ def _check_exit(
         if row["date"] > pos.entry_date:
             day_count += 1
 
-        # 2026-10-01 / 2026-10-16: 本根 K 棒「開始時」的停損價與移動停損快照。
-        #   盤中碰撞保護與當根 day_low/day_high 檢查必須比對進本根前就存在的
-        #   停損與移動停損，不能用本根收盤 (day_close) 或 TP1 區塊在本根中途
-        #   才建立的新價位去回頭砍本根的日內低點/高點 (防止同根時間倒流)。
-        _stop_at_bar_start = pos.stop_price
-        _trailing_at_bar_start = pos.trailing_stop
+        # The main loop screens locked queues using the dated market reference.
+        # Direct path callers may only have the previous observed close.
+        if day_high == day_low and at_band(
+            row.get("reference_price", prev_close), row["date"], -pos.direction, pos.stock_id, day_open
+        ):
+            prev_close = day_close
+            pos._prev_close, pos._day_count = prev_close, day_count
+            pos._last_checked_date = row["date"]
+            if row is rows[-1]:
+                return None, None, None
+            continue
 
-        # === 3. 漲跌停檢查 ===
-        if prev_close > 0:
-            change_pct = abs(day_close - prev_close) / prev_close
-            is_limit = change_pct >= 0.095  # 9.5% 近似漲跌停
-            limit_up = day_close > prev_close and is_limit
-            limit_down = day_close < prev_close and is_limit
-        else:
-            limit_up = limit_down = False
-
-        # === 3b. 開盤跳空穿透停損檢查 (Gap Down / Gap Up Stop Out) ===
-        # The open cannot depend on the close of this session.
-        open_limit_down = prev_close > 0 and day_open <= prev_close * 0.905
-        open_limit_up = prev_close > 0 and day_open >= prev_close * 1.095
-        # 若開盤價已跳空跌破停損(做多)或跳空突破停損(做空)，於開盤即刻觸發停損，杜絕盤中回彈或虛假獲利
-        if pos.direction == 1:
-            if day_open <= pos.stop_price:
-                if not open_limit_down:
-                    return round(day_open, 2), row["date"], "停損觸發 (開盤跳空)"
-            elif pos.trailing_stop > 0 and day_open <= pos.trailing_stop:
-                if not open_limit_down:
-                    return round(day_open, 2), row["date"], "Trailing stop 觸發 (開盤跳空)"
-        else:
-            if day_open >= pos.stop_price:
-                if not open_limit_up:
-                    return round(day_open, 2), row["date"], "停損觸發 (開盤跳空)"
-            elif pos.trailing_stop > 0 and day_open >= pos.trailing_stop:
-                if not open_limit_up:
-                    return round(day_open, 2), row["date"], "Trailing stop 觸發 (開盤跳空)"
+        stop, stop_label = active_stop(pos.direction, pos.stop_price, pos.trailing_stop)
+        if (day_open - stop) * pos.direction <= 0:
+            return round(day_open, 2), row["date"], stop_label + " (開盤跳空)"
+        stop_hit = day_low <= stop if pos.direction == 1 else day_high >= stop
 
         # === 2. 更新 peak_close 和動態 trailing stop ===
         if pos.direction == 1:
@@ -1997,124 +1966,90 @@ def _check_exit(
             tp1_hit = (pos.direction == 1 and day_high >= pos.tp1_price) or \
                       (pos.direction == -1 and day_low <= pos.tp1_price)
             if tp1_hit:
-                sl_hit = (pos.direction == 1 and day_low <= _stop_at_bar_start) or \
-                         (pos.direction == -1 and day_high >= _stop_at_bar_start)
-                if sl_hit:
-                    if getattr(config, "intrabar_policy", "sl_first") == "sl_first":
-                        is_sl_first = True
-                    else:
-                        is_sl_first = (day_close <= day_open) if pos.direction == 1 else (day_close >= day_open)
-                        if not is_sl_first:
-                            is_sl_first = abs(day_open - _stop_at_bar_start) <= abs(day_open - pos.tp1_price)
-                    if is_sl_first:
-                        if (pos.direction == 1 and not limit_down) or (pos.direction == -1 and not limit_up):
-                            exit_p = min(_stop_at_bar_start, day_open) if pos.direction == 1 else max(_stop_at_bar_start, day_open)
-                            return round(exit_p, 2), row["date"], "停損觸發 (盤中碰撞優先)"
-                can_execute = (pos.direction == 1 and not limit_down) or \
-                              (pos.direction == -1 and not limit_up)
-                if not can_execute:
-                    _DBG_SKIP["tp1_blocked_by_limit"] += 1
-                if can_execute:
-                    pos.tp1_executed = True
-                    pos.stop_price = _tick_align_stop(
-                        pos.entry_price, pos.entry_price, pos.direction, pos.stock_id)
-                    trailing_pct = 0.05
-                    if (
-                        pos.period in ("mid", "long")
-                        and pos.direction == 1
-                        and config.override_midlong_trailing_pct is not None
-                    ):
-                        trailing_pct = float(config.override_midlong_trailing_pct)
-                    if portfolio is not None and trades is not None and pos.shares > 1:
-                        partial_shares = pos.shares // 2
-                        if pos.direction == -1:
-                            partial_shares = partial_shares // 1000 * 1000
-                        if partial_shares > 0:
-                            frac = partial_shares / pos.shares
-                            partial_cost = _pro_rata(pos.entry_value, partial_shares, pos.shares)
-                            first_price = _target_basis(pos, pos.tp1_price, row["date"], day_open, config)
-                            partial_exit_value = _cash_amount(partial_shares * first_price)
-                            # Residual cents belong to the remaining shares.
-                            partial_open_fee = _pro_rata(pos._open_fee, partial_shares, pos.shares)
-                            pos._open_fee = _cash_amount(pos._open_fee - partial_open_fee)
-                            partial_entry_friction = getattr(pos, "entry_friction", 0.0) * frac
-                            pos.entry_friction = max(0.0, getattr(pos, "entry_friction", 0.0) - partial_entry_friction)
-                            if pos.direction == 1:
-                                from core.trading_constants import sell_tax_rate as _ssot_sell_tax
-                                _tp1_tax = _ssot_sell_tax(code=pos.stock_id) if config.sell_tax == 0.003 else config.sell_tax
-                                fee = _cash_amount(partial_exit_value, config.sell_fee, _tp1_tax, config.slippage)
-                                pnl_net = partial_exit_value - partial_cost - partial_open_fee - fee
-                                portfolio.cash += partial_exit_value - fee
-                            else:
-                                partial_margin = _pro_rata(pos.locked_margin, partial_shares, pos.shares)
-                                pos.locked_margin = _cash_amount(pos.locked_margin - partial_margin)
-                                fee = _cash_amount(partial_exit_value, config.buy_fee, config.slippage)
-                                pnl_net = partial_cost - partial_exit_value - partial_open_fee - fee
-                                portfolio.cash += partial_margin + (partial_cost - partial_exit_value) - fee
-                            pos.shares -= partial_shares
-                            pos.entry_value = _cash_amount(pos.entry_value - partial_cost)
-                            portfolio.cash = _cash_amount(portfolio.cash)
-                            remaining_value = pos.shares * day_close
-                            old_current = pos.current_value
-                            pos.current_value = remaining_value if pos.direction == 1 else -remaining_value
-                            portfolio.industry_exposure[pos.industry] = (
-                                portfolio.industry_exposure.get(pos.industry, 0) - old_current + pos.current_value
-                            )
-                            trades.append(Trade(
-                                stock_id=pos.stock_id,
-                                entry_date=pos.entry_date,
-                                entry_price=pos.entry_price,
-                                exit_date=row["date"],
-                                exit_price=first_price,
-                                shares=partial_shares,
-                                direction=pos.direction,
-                                period=pos.period,
-                                industry=pos.industry,
-                                pnl_pct=round(pnl_net / partial_cost * 100, 2) if partial_cost > 0 else 0,
-                                pnl_net=round(pnl_net, 2),
-                                exit_reason="TP1 部分停利",
-                                hold_days=day_count,
-                                signal_date=pos.signal_date,
-                                regime_at_entry=pos.regime_at_entry,
-                                costs=round(partial_open_fee + fee, 2),
-                                slippage_pct=round(pos.entry_slippage_pct, 4),
-                                entry_reference=pos.entry_reference,
-                                exit_reference=first_price,
-                                entry_costs=partial_open_fee,
-                            ))
-                    _tp1_done_this_bar = True
+                if stop_hit and stop_precedes_target(config.intrabar_policy, day_open, stop, pos.tp1_price):
+                    return round(stop, 2), row["date"], stop_label + " (盤中碰撞優先)"
+                pos.tp1_executed = True
+                pos.stop_price = _tick_align_stop(
+                    pos.entry_price, pos.entry_price, pos.direction, pos.stock_id)
+                trailing_pct = 0.05
+                if (
+                    pos.period in ("mid", "long")
+                    and pos.direction == 1
+                    and config.override_midlong_trailing_pct is not None
+                ):
+                    trailing_pct = float(config.override_midlong_trailing_pct)
+                if portfolio is not None and trades is not None and pos.shares > 1:
+                    partial_shares = pos.shares // 2
+                    if pos.direction == -1:
+                        partial_shares = partial_shares // 1000 * 1000
+                    if partial_shares > 0:
+                        frac = partial_shares / pos.shares
+                        partial_cost = _pro_rata(pos.entry_value, partial_shares, pos.shares)
+                        first_price = _target_basis(pos, pos.tp1_price, row["date"], day_open, config)
+                        partial_exit_value = _cash_amount(partial_shares * first_price)
+                        # Residual cents belong to the remaining shares.
+                        partial_open_fee = _pro_rata(pos._open_fee, partial_shares, pos.shares)
+                        pos._open_fee = _cash_amount(pos._open_fee - partial_open_fee)
+                        partial_entry_friction = getattr(pos, "entry_friction", 0.0) * frac
+                        pos.entry_friction = max(0.0, getattr(pos, "entry_friction", 0.0) - partial_entry_friction)
+                        if pos.direction == 1:
+                            from core.trading_constants import sell_tax_rate as _ssot_sell_tax
+                            _tp1_tax = _ssot_sell_tax(code=pos.stock_id) if config.sell_tax == 0.003 else config.sell_tax
+                            fee = _cash_amount(partial_exit_value, config.sell_fee, _tp1_tax, config.slippage)
+                            pnl_net = partial_exit_value - partial_cost - partial_open_fee - fee
+                            portfolio.cash += partial_exit_value - fee
+                        else:
+                            partial_margin = _pro_rata(pos.locked_margin, partial_shares, pos.shares)
+                            pos.locked_margin = _cash_amount(pos.locked_margin - partial_margin)
+                            fee = _cash_amount(partial_exit_value, config.buy_fee, config.slippage)
+                            pnl_net = partial_cost - partial_exit_value - partial_open_fee - fee
+                            portfolio.cash += partial_margin + (partial_cost - partial_exit_value) - fee
+                        pos.shares -= partial_shares
+                        pos.entry_value = _cash_amount(pos.entry_value - partial_cost)
+                        portfolio.cash = _cash_amount(portfolio.cash)
+                        remaining_value = pos.shares * day_close
+                        old_current = pos.current_value
+                        pos.current_value = remaining_value if pos.direction == 1 else -remaining_value
+                        portfolio.industry_exposure[pos.industry] = (
+                            portfolio.industry_exposure.get(pos.industry, 0) - old_current + pos.current_value
+                        )
+                        trades.append(Trade(
+                            stock_id=pos.stock_id,
+                            entry_date=pos.entry_date,
+                            entry_price=pos.entry_price,
+                            exit_date=row["date"],
+                            exit_price=first_price,
+                            shares=partial_shares,
+                            direction=pos.direction,
+                            period=pos.period,
+                            industry=pos.industry,
+                            pnl_pct=round(pnl_net / partial_cost * 100, 2) if partial_cost > 0 else 0,
+                            pnl_net=round(pnl_net, 2),
+                            exit_reason="TP1 部分停利",
+                            hold_days=day_count,
+                            signal_date=pos.signal_date,
+                            regime_at_entry=pos.regime_at_entry,
+                            costs=round(partial_open_fee + fee, 2),
+                            slippage_pct=round(pos.entry_slippage_pct, 4),
+                            entry_reference=pos.entry_reference,
+                            exit_reference=first_price,
+                            entry_costs=partial_open_fee,
+                        ))
+                _tp1_done_this_bar = True
 
         # === 4b. TP2 全部停利出場 ===
         if not _skip_same_bar_tp and not pos.tp2_executed and pos.tp2_price > 0:
             tp2_hit = (pos.direction == 1 and day_high >= pos.tp2_price) or \
                       (pos.direction == -1 and day_low <= pos.tp2_price)
             if tp2_hit:
-                _orig_stop_for_collision = _stop_at_bar_start
-                sl_hit = (pos.direction == 1 and day_low <= _orig_stop_for_collision) or \
-                         (pos.direction == -1 and day_high >= _orig_stop_for_collision)
-                if sl_hit:
-                    if getattr(config, "intrabar_policy", "sl_first") == "sl_first":
-                        is_sl_first = True
-                    else:
-                        is_sl_first = (day_close <= day_open) if pos.direction == 1 else (day_close >= day_open)
-                        if not is_sl_first:
-                            is_sl_first = abs(day_open - _orig_stop_for_collision) <= abs(day_open - pos.tp2_price)
-                    if is_sl_first:
-                        if (pos.direction == 1 and not limit_down) or (pos.direction == -1 and not limit_up):
-                            exit_p = (min(_orig_stop_for_collision, day_open)
-                                      if pos.direction == 1
-                                      else max(_orig_stop_for_collision, day_open))
-                            return round(exit_p, 2), row["date"], "停損觸發 (盤中碰撞優先)"
-                if pos.direction == 1 and limit_down:
-                    _DBG_SKIP["tp2_blocked_by_limit"] += 1
-                    pass
-                elif pos.direction == -1 and limit_up:
-                    _DBG_SKIP["tp2_blocked_by_limit"] += 1
-                    pass
-                else:
-                    pos.tp2_executed = True
-                    final_price = _target_basis(pos, pos.tp2_price, row["date"], day_open, config)
-                    return round(final_price, 2), row["date"], "TP2 停利出場"
+                if stop_hit and stop_precedes_target(config.intrabar_policy, day_open, stop, pos.tp2_price):
+                    return round(stop, 2), row["date"], stop_label + " (盤中碰撞優先)"
+                pos.tp2_executed = True
+                final_price = _target_basis(pos, pos.tp2_price, row["date"], day_open, config)
+                return round(final_price, 2), row["date"], "TP2 停利出場"
+
+        if stop_hit and not _tp1_done_this_bar:
+            return round(stop, 2), row["date"], stop_label
 
         # === 4c. 停滯出場（B3）：短期多方單長期浮虧，於 max_hold 前提前認錯 ===
         if (
@@ -2126,48 +2061,10 @@ def _check_exit(
         ):
             unreal_pct = (day_close - pos.entry_price) / pos.entry_price * 100
             if unreal_pct <= config.stall_exit_pnl_pct:
-                if pos.direction == 1 and limit_down:
-                    pass
-                else:
-                    return round(day_close, 2), row["date"], "停滯出場"
+                return round(day_close, 2), row["date"], "停滯出場"
 
-        # === 檢查停損和 trailing stop (優先於持有期滿，落實穿倉風控鐵律) ===
-        if not _tp1_done_this_bar:
-            if pos.direction == 1:
-                if day_low <= _stop_at_bar_start:
-                    if limit_down:
-                        pass
-                    else:
-                        exit_p = min(_stop_at_bar_start, day_open)
-                        return round(exit_p, 2), row["date"], "停損觸發"
-                if _trailing_at_bar_start > 0 and day_low <= _trailing_at_bar_start:
-                    if limit_down:
-                        pass
-                    else:
-                        exit_p = min(_trailing_at_bar_start, day_open)
-                        return round(exit_p, 2), row["date"], "Trailing stop 觸發"
-            else:
-                if day_high >= _stop_at_bar_start:
-                    if limit_up:
-                        pass
-                    else:
-                        exit_p = max(_stop_at_bar_start, day_open)
-                        return round(exit_p, 2), row["date"], "停損觸發"
-                if _trailing_at_bar_start > 0 and day_high >= _trailing_at_bar_start:
-                    if limit_up:
-                        pass
-                    else:
-                        exit_p = max(_trailing_at_bar_start, day_open)
-                        return round(exit_p, 2), row["date"], "Trailing stop 觸發"
-
-        # === 1. max_hold_days 強制出場 (無穿倉時方依持有期滿結算) ===
         if pos.max_hold_days > 0 and day_count >= pos.max_hold_days:
-            if pos.direction == 1 and limit_down:
-                pass
-            elif pos.direction == -1 and limit_up:
-                pass
-            else:
-                return round(day_close, 2), row["date"], f"持有期滿 ({pos.max_hold_days}天)"
+            return round(day_close, 2), row["date"], f"持有期滿 ({pos.max_hold_days}天)"
 
         prev_close = day_close
         if current_date is not None:
