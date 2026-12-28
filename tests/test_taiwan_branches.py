@@ -1,7 +1,6 @@
 """Cross-venue branch history keeps public rankings and licensed share records distinct."""
 
 import io
-import sqlite3
 from threading import Event
 
 import pytest
@@ -10,6 +9,7 @@ from pyarrow import Table, parquet
 from core import broker_branch_pipeline as pipeline
 from core import taiwan_board
 from core import taiwan_branches as archive
+from core.db_helper import db_session
 
 DAY = "2026-12-24"
 PREV = "2026-12-23"
@@ -93,7 +93,7 @@ def test_published_short_list_requires_both_sides_and_footer(workspace):
     ):
         with pytest.raises(ValueError):
             pipeline._dated_ranking("2330", broken, DAY)
-    with sqlite3.connect(workspace) as db:
+    with db_session(workspace) as db:
         db.execute("DELETE FROM broker_branch_daily WHERE rank=2")
     assert not pipeline.ranking_history("2330", DAY, workspace)
 
@@ -285,7 +285,7 @@ BODY,1260,公司,456M,21,-,10
     result = archive.sync_market(DAY, 1, symbols=["1260"], db_path=workspace)
     assert result["reused"] == 1 and calls == [DAY]
     assert not archive.share_history("1260", "TSE", DAY, db_path=workspace)
-    with sqlite3.connect(workspace) as db:
+    with db_session(workspace) as db:
         db.execute(
             "UPDATE branch_shares SET sold=sold+1, bought=bought+1 WHERE branch='456M'"
         )
@@ -374,6 +374,6 @@ def test_inverted_lots_require_exact_dual_confirmation_and_stay_display_only(
     )
     engine.sync_ranking("2330", DAY)
     assert len(calls) == 4
-    with sqlite3.connect(workspace) as db:
+    with db_session(workspace) as db:
         db.execute("UPDATE branch_disclosures SET yuanta='[]'")
     assert not pipeline.ranking_history("2330", DAY, workspace)
