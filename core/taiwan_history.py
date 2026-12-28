@@ -14,6 +14,7 @@ from datetime import date
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
+from threading import Lock, Thread
 
 from core.exchange_quotes import _integer, _price
 from core.taiwan_board import (
@@ -110,12 +111,25 @@ def esb_day(day, *, fetch=False):
     return records
 
 
+_index_lock = Lock()
+_repair_lock = Lock()
+_repairing = None
+_retry_after = {}
+
+
 def build_index(last):
+    with _index_lock:
+        return _build_index(last, root())
+
+
+def _build_index(last, directory, *, preserve=False):
     """Atomic derived index. Rebuild from validated reports only, never by joining tickers across venues."""
     series = defaultdict(dict)
     evidence = defaultdict(dict)
     available = {"regular": [], "ESB": []}
     for day in dates(last, 250):
+        if root() != directory or frozen():
+            raise ValueError("WORKSPACE_CHANGED")
         for label, verified in available.items():
             try:
                 rows = esb_day(day) if label == "ESB" else session(day)["items"]
@@ -128,7 +142,18 @@ def build_index(last):
                     series[code][day] = [r.get(k) for k in COLUMNS]
     if not series:
         raise ValueError("NO_VERIFIED_BARS")
-    with tempfile.NamedTemporaryFile(dir=root(), delete=False) as tmp:
+    if preserve:
+        existing = directory / "history-v1.zip"
+        if existing.is_file() and not existing.is_symlink():
+            try:
+                with zipfile.ZipFile(existing) as archive:
+                    old = json.loads(archive.read("days"))
+                window = set(dates(last, 250))
+                if any((set(old[k]) & window) - set(days) for k, days in available.items()):
+                    return None
+            except BAD_REPORT + (zipfile.BadZipFile,):
+                pass
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as tmp:
         path = Path(tmp.name)
     try:
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=3) as out:
@@ -137,7 +162,9 @@ def build_index(last):
                 out.writestr("evidence/" + code, json.dumps(details, ensure_ascii=False, separators=(",", ":")))
             for code, entries in series.items():
                 out.writestr(code, json.dumps(entries, allow_nan=False, separators=(",", ":")))
-        os.replace(path, root() / "history-v1.zip")
+        if root() != directory or frozen():
+            raise ValueError("WORKSPACE_CHANGED")
+        os.replace(path, directory / "history-v1.zip")
     finally:
         path.unlink(missing_ok=True)
     return {label: len(days) for label, days in available.items()}
@@ -175,7 +202,35 @@ def _same_issuer(code, venue, name, day, previous, old_name):
             and day < "2026-03-26")
 
 
-def history(code, venue, last, limit, *, name=None):
+def _repair_index(path, last):
+    """Share one local rebuild across all tabs after an interrupted download."""
+    global _repairing
+    directory = path.parent
+    with _repair_lock:
+        if _repairing is not None and _repairing.is_alive():
+            return True
+        if time.monotonic() < _retry_after.get(directory, 0):
+            return False
+        revision = path.stat().st_mtime_ns if path.is_file() else None
+
+        def rebuild():
+            try:
+                with _index_lock:
+                    if revision == (path.stat().st_mtime_ns if path.is_file() else None):
+                        _build_index(last, directory, preserve=True)
+            except BAD_REPORT:
+                pass
+            finally:
+                # Avoid looping on a malformed report or a read-only workspace.
+                with _repair_lock:
+                    _retry_after[directory] = time.monotonic() + 300
+
+        _repairing = Thread(target=rebuild, daemon=True)
+        _repairing.start()
+        return True
+
+
+def history(code, venue, last, limit, *, name=None, background=False):
     if frozen() or not 1 <= limit <= 250:
         raise ValueError("UNAVAILABLE")
     path = root() / "history-v1.zip"
@@ -188,10 +243,20 @@ def history(code, venue, last, limit, *, name=None):
         evidence = json.loads(archive.read(key)) if key in archive.NameToInfo else {}
     except BAD_REPORT + (zipfile.BadZipFile,):
         indexed, rows, evidence = set(), {}, {}
+    days = list(dates(last, limit))
+    waiting = set()
+    rebuilding = False
+    if background:
+        suffix = "-des010.json.gz" if esb else ".json.gz"
+        local = [day for day in days if day not in indexed and (path.parent / (day + suffix)).is_file()]
+        # Never decode a year of unindexed reports on the web request thread.
+        waiting = set(local[3:])
+        if waiting:
+            rebuilding = _repair_index(path, last)
     bars, previous = [], []
     verified = 0
     on_current_market = False
-    for day in dates(last, limit):
+    for day in days:
         row = None
         gap = "NO_TRADE_RECORD"
         if day in indexed:
@@ -209,6 +274,8 @@ def history(code, venue, last, limit, *, name=None):
                 previous.append({"date": day, "name": matches[0][1], **row})
             if row and row["board"] == venue:
                 on_current_market = True
+        elif day in waiting:
+            gap = "INDEX_PENDING"
         else:
             try:
                 row = (esb_day(day) if esb else session(day)["items"]).get(code)
@@ -229,6 +296,7 @@ def history(code, venue, last, limit, *, name=None):
     return {
         "bars": bars[::-1],
         "previous": previous[::-1],
+        "rebuilding": rebuilding,
         "verified": verified,
         "status": "CACHED" if verified == limit else "PARTIAL",
     }

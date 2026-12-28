@@ -910,3 +910,43 @@ def test_proxy_errors_do_not_leak_details(monkeypatch):
     state = feed.Tape().read({"2330": {"board": "TSE"}}, ["2330"], DAY)
     assert state["errors"] == ["MIS_PROXY_ERROR"]
     assert "private" not in json.dumps(state)
+
+
+def test_interrupted_cache_rebuilds_once_without_blocking_tabs(monkeypatch):
+    from threading import Event
+    from core import taiwan_history as h
+
+    days = list(board.dates(DAY, 6))
+    for day in days:
+        (board.root() / (day + ".json.gz")).touch()
+    monkeypatch.setenv("QUANTOS_OFFLINE", "1")
+    started, release = Event(), Event()
+    calls = []
+    original = h._build_index
+
+    def block(*args, **kwargs):
+        calls.append(1)
+        started.set()
+        assert release.wait(8)
+        return original(*args, **kwargs)
+
+    def load(day):
+        if day not in days:
+            raise ValueError("no report")
+        return {"items": {"2330": {"board": "TSE", "name": "測試", "price": 12}}}
+
+    monkeypatch.setattr(h, "session", load)
+    monkeypatch.setattr(h, "_build_index", block)
+    try:
+        for _ in range(2):
+            page = h.history("2330", "TSE", DAY, 6, background=True)
+            assert started.wait(2)
+            assert page["rebuilding"] and page["verified"] == 3
+            assert page["bars"][0]["gap"] == "INDEX_PENDING"
+            assert page["bars"][-1]["price"] == 12
+    finally:
+        release.set()
+        h._repairing.join(5)
+    page = h.history("2330", "TSE", DAY, 6, background=True)
+    assert page["verified"] == 6 and not page["rebuilding"]
+    assert calls == [1]

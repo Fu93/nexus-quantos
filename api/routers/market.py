@@ -385,7 +385,7 @@ def taiwan_history(symbol: str, limit: int = 21):
     from core.broker_branch_pipeline import ranking_history
 
     row = items[symbol]
-    result = history(symbol, row["board"], pair["date"], limit, name=row["name"])
+    result = history(symbol, row["board"], pair["date"], limit, name=row["name"], background=True)
     if row["board"] != "ESB":
         result["rankings"] = ranking_history(symbol, pair["date"])
     return result

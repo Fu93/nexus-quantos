@@ -1747,12 +1747,12 @@
       }
       let lookback = 60,
         version = 0;
-      async function historyChart(r, id) {
+      async function historyChart(r, id, retry = false) {
         const target = $("chart"),
           esb = r.board === "ESB";
-        target.textContent = t("讀取交易日報…", "Loading daily reports…");
+        if (!retry) target.textContent = t("讀取交易日報…", "Loading daily reports…");
         try {
-          const { bars, verified, previous = [], rankings = [] } = await get(
+          const { bars, verified, previous = [], rankings = [], rebuilding } = await get(
             "/history?symbol=" + encodeURIComponent(r.code) + "&limit=250",
           );
           if (version !== id || historyCode !== r.code) return;
@@ -1770,6 +1770,7 @@
             if (old) return boardName[old.board] + " · " + old.name +
                 (old.board === "ESB" ? t(" 最後 ", " Last ") + fmt(old.price) + t(" 均 ", " Avg ") + fmt(old.average)
                                       : t(" 收 ", " Close ") + fmt(old.price));
+            if (b.gap === "INDEX_PENDING") return t("本機日報待索引", "Local report awaiting indexing");
             if (b.gap === "MISSING_REPORT") return t("日報待補","Report missing");
             if (b.gap === "NOT_IN_REPORT") return t("該日報未列此代號","Absent from this report");
             if (b.gap === "OTHER_VENUE") return t("當日屬其他市場","Different venue");
@@ -1891,7 +1892,9 @@
                 : "") +
               "</small>" +
               past + ranked + branchButton +
-              (verified < 250
+              (rebuilding
+                ? t("<small>正在重建本機日線索引，完成後自動更新。</small>", "<small>Rebuilding the local index. Prices will refresh automatically.</small>")
+                : verified < 250
                 ? t("<small>250 日內已核對 ", "<small>Reports indexed in 250 sessions · ") +
                   verified +
                   t(
@@ -1942,7 +1945,12 @@
             };
             select(series.lastIndexOf(valid.at(-1)));
           }
+          const expanded = retry ? [...target.querySelectorAll("#ranked, #ranked details")].map(el => el.open) : [];
           draw();
+          if (expanded.length) target.querySelectorAll("#ranked, #ranked details").forEach((el,i) => { el.open = !!expanded[i]; });
+          if (rebuilding) setTimeout(() => {
+            if (version === id && historyCode === r.code) historyChart(r, id, true);
+          }, 12000);
         } catch {
           if (version === id && historyCode === r.code)
             target.textContent = t(
