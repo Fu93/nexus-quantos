@@ -121,6 +121,14 @@ def test_date_specific_roster_and_incremental_resume(workspace, monkeypatch):
         archive.sync_market(DAY, 2, db_path=workspace)["reused"] == 4
         and len(calls) == 4
     )
+    selected = archive.sync_market(DAY, 2, symbols=["6488"], db_path=workspace)
+    assert selected["reused"] == selected["notListed"] == 1
+    assert not selected["failed"] and len(calls) == 4
+    unknown = archive.sync_market(DAY, 2, symbols=["9999"], db_path=workspace)
+    assert unknown["failed"] == 1 and unknown["notListed"] == 2
+    for count in (0, 251, True):
+        with pytest.raises(ValueError, match="INVALID_BRANCH_RANGE"):
+            archive.share_history("6488", "OTC", DAY, db_path=workspace, limit=count)
     state = archive.coverage(DAY, 2, db_path=workspace)[0]["venues"]
     assert (
         state["OTC"]["covered"] == 1
@@ -272,18 +280,20 @@ BODY,1260,公司,456M,21,-,10
 
     def fetch(stamp):
         calls.append(stamp)
+        if len(calls) == 1:
+            raise OSError("interrupted download")
         return raw.encode("cp950")
 
     monkeypatch.setattr(archive, "_fetch_esb", fetch)
     result = archive.sync_market(DAY, 1, emerging_only=True, db_path=workspace)
-    assert result["saved"] == result["total"] == 1
+    assert result["saved"] == result["total"] == result["retries"] == 1
     report = archive.share_history("1260", "ESB", DAY, db_path=workspace)[0]
     assert report["count"] == 3 and report["sellers"] == [
         ("456m", -1000),
         ("台北 · 456M", -10),
     ]
     result = archive.sync_market(DAY, 1, symbols=["1260"], db_path=workspace)
-    assert result["reused"] == 1 and calls == [DAY]
+    assert result["reused"] == 1 and calls == [DAY, DAY]
     assert not archive.share_history("1260", "TSE", DAY, db_path=workspace)
     with db_session(workspace) as db:
         db.execute(

@@ -889,7 +889,7 @@ def test_branch_job_resumes_per_date_and_reports_partial(monkeypatch):
     monkeypatch.setattr(branches, "BrokerBranchPipeline", TestArchive)
     monkeypatch.setattr(dc, "quote_day", lambda: DAY)
     monkeypatch.setattr(jobs.cancel, "wait", lambda delay: False)
-    jobs.state = dict(kind="branches", status="running", total=5, done=0, failed=0)
+    jobs.state = {"kind": "branches", "status": "running", "total": 5, "done": 0, "failed": 0}
     jobs._run("branches", board.root(), "2330")
     result = jobs.read()
     assert result["status"] == "partial" and result["pending"] == [days[2]]
@@ -914,6 +914,7 @@ def test_proxy_errors_do_not_leak_details(monkeypatch):
 
 def test_interrupted_cache_rebuilds_once_without_blocking_tabs(monkeypatch):
     from threading import Event
+
     from core import taiwan_history as h
 
     days = list(board.dates(DAY, 6))
@@ -985,14 +986,14 @@ def test_independent_public_feed_recovers_and_rejects_old_books(monkeypatch):
     from types import SimpleNamespace
 
     tape = feed.Tape(multisource=True)
-    rows = {str(c): {"board": "TSE"} for c in range(2300, 2550)}
+    rows = {str(c): {"board": "TSE"} for c in range(2300, 2910)}
     calls = []
 
     def request(url, **kwargs):
         calls.append(url)
         if url.startswith(feed.CNYES):
             assert "key" not in kwargs
-            assert url.count("TWS:") == 120 and url.startswith(feed.CNYES + "TWS:2330:STOCK")
+            assert url.count("TWS:") == 300 and url.startswith(feed.CNYES + "TWS:2330:STOCK")
             return {"statusCode": 200, "data": [cn_record()]}
         raise TimeoutError()
 
@@ -1057,13 +1058,15 @@ def test_branch_share_reports_local_only_and_previous_issuer_dates(monkeypatch):
     rows = {"4565": {"name": "Issuer", "board": "OTC"}}
     monkeypatch.setattr(market, "_taiwan_universe", lambda: ({"date": day}, None, [], rows))
     monkeypatch.setattr(taiwan_history, "history", lambda *a, **kw: {
+        "bars": [{"date": day}, {"date": "2026-12-16"}],
         "previous": [{"board": "ESB", "date": "2026-12-16"}]
     })
     calls = []
 
-    def shares(code, venue, through):
+    def shares(code, venue, through, *, limit):
+        assert limit == 21
         calls.append(venue)
-        return [{"date": "2026-12-16"}, {"date": "2026-12-17"}] if venue == "ESB" else []
+        return [{"date": "2026-12-16"}, {"date": "2026-12-17"}] if venue == "ESB" else [{"date": day}, {"date":"2025-12-31"}]
 
     monkeypatch.setattr(taiwan_branches, "share_history", shares)
     for request in [None, local_request(client="192.0.2.10"), local_request(host="example.org")]:
@@ -1072,6 +1075,7 @@ def test_branch_share_reports_local_only_and_previous_issuer_dates(monkeypatch):
     assert not calls
     local = market.taiwan_history("4565", request=local_request())
     assert calls == ["OTC", "ESB"]
+    assert local["shareReports"] == [{"date": day}]
     assert local["previousShareReports"] == [{"date": "2026-12-16"}]
 
 
@@ -1079,7 +1083,7 @@ def test_snapshot_retries_shrink_and_prioritize_across_tabs(monkeypatch):
     from types import SimpleNamespace
 
     tape = feed.Tape(multisource=True)
-    rows = {str(code): {"board": "TSE"} for code in range(2300, 2600)}
+    rows = {str(code): {"board": "TSE"} for code in range(2300, 2910)}
     batches = []
 
     def request(url, **kwargs):
@@ -1097,7 +1101,30 @@ def test_snapshot_retries_shrink_and_prioritize_across_tabs(monkeypatch):
     assert len(batches) == 1
     for step in (6, 12, 18):
         tape.public.start(tape, rows, ["2330"], now + step)
-    assert [len(b) for b in batches] == [120, 60, 30, 120]
+    assert [len(b) for b in batches] == [300, 150, 75, 300]
     assert all("TWS:2599:STOCK" in b for b in batches[1:])
     assert all(b[0] == "TWS:2330:STOCK" for b in batches)
     assert tape.public.failures == 0 and "2330" in tape.quotes
+
+
+@pytest.mark.parametrize(("job", "code", "esb"), [
+    ("branch-year", None, False),
+    ("branch-esb-year", None, True),
+    ("branch-symbol-year", "1260", False),
+])
+def test_full_year_market_jobs_use_requested_scope(monkeypatch, job, code, esb):
+    from core import taiwan_coverage as dc
+
+    jobs = dc.Downloads()
+    jobs.state = {"kind": job, "status": "running", "done": 0, "failed": 0, "total": 0}
+    calls = []
+
+    def sync(day, count, *, progress, stop, emerging_only, symbols):
+        calls.append((day, count, emerging_only, symbols))
+        return {"failed": 0, "total": 250, "done": 250}
+
+    monkeypatch.setattr(dc.branches, "sync_market", sync)
+    monkeypatch.setattr(dc, "quote_day", lambda: DAY)
+    jobs._run(job, board.root(), code)
+    assert jobs.read()["status"] == "complete"
+    assert calls == [(DAY, 250, esb, [code] if code else None)]

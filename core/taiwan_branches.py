@@ -78,7 +78,7 @@ def _verified_day(db, day):
     return valid
 
 
-def _read_day(path, day):
+def _read_day(path, day, *, shares_needed=True):
     if not path.is_file() or path.is_symlink():
         return {}, set()
     with db_session(path, readonly=True) as db:
@@ -86,9 +86,12 @@ def _read_day(path, day):
         for report in _disclosures(db, day):
             valid.setdefault(report.code, 0)
         shares = set()
-        if db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='branch_share_publications'"
-        ).fetchone():
+        if (
+            shares_needed
+            and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='branch_share_publications'"
+            ).fetchone()
+        ):
             shares = {
                 r[0]
                 for r in db.execute(
@@ -252,6 +255,8 @@ def _fetch_esb(day):
     ) as response:
         if response.status_code in (403, 429):
             raise RankingRateLimit("BRANCH_RATE_LIMIT")
+        if 500 <= response.status_code < 600:
+            raise OSError("TEMPORARY_ESB_ERROR")
         if response.status_code != 200:
             raise ValueError("ESB_REPORT_UNAVAILABLE")
         raw = bytearray()
@@ -289,9 +294,12 @@ def sync_market(
         "reused": 0,
         "failed": 0,
         "noPrice": 0,
+        "notListed": 0,
+        "retries": 0,
         "missingDays": 0,
         "days": limit,
     }
+    found = set()
     labels = None
     next_start = 0.0
 
@@ -330,7 +338,9 @@ def sync_market(
             except BAD_REPORT:
                 state["missingDays"] += 1
                 state["failed"] += 1
-        previous, shares = _read_day(path, stamp)
+        previous, shares = _read_day(
+            path, stamp, shares_needed=not chosen or bool(chosen - entries.keys())
+        )
         selected = set(entries) if chosen is None else set(chosen)
         if chosen is None or chosen - entries.keys():
             try:
@@ -343,6 +353,7 @@ def sync_market(
                 if chosen is not None:
                     relevant &= chosen
                     selected -= relevant
+                    found.update(relevant)
                 priced = {c for c in relevant if emerging[c].get("volume")}
                 pending = priced - shares
                 state["total"] += len(relevant)
@@ -351,8 +362,19 @@ def sync_market(
                 state["done"] += len(relevant) - len(pending)
                 if pending:
                     notify(stamp + " · ESB")
-                    wait()
-                    raw = _fetch_esb(stamp)
+                    for attempt in range(3):
+                        wait()
+                        try:
+                            raw = _fetch_esb(stamp)
+                            break
+                        except (RankingRateLimit, InterruptedError):
+                            raise
+                        except OSError:
+                            if attempt == 2:
+                                raise
+                            state["retries"] += 1
+                            next_start = time.monotonic() + 5 * (2**attempt)
+                            notify(stamp + " · ESB")
                     if labels is None:
                         try:
                             labels = _directory(days[-1])
@@ -380,7 +402,8 @@ def sync_market(
         )
         state["total"] += len(selected)
         absent = len(selected) - len(roster)
-        state["failed"] += absent
+        state["notListed"] += absent
+        found.update(roster)
         state["done"] += absent
         failures = 0
         for code in roster:
@@ -413,6 +436,8 @@ def sync_market(
                 state["paused"] = True
                 return state
         notify(stamp)
+    if chosen:
+        state["failed"] += len(chosen - found)
     return state
 
 
@@ -576,6 +601,9 @@ def _store_shares(day, instruments, data, rejected, db_path):
         db.execute("""CREATE TABLE IF NOT EXISTS branch_share_publications (
             trade_date TEXT, code TEXT, venue TEXT, volume INTEGER, depth INTEGER,
             PRIMARY KEY(trade_date,code))""")
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_share_reports ON branch_share_publications(code,trade_date DESC)"
+        )
         db.execute("BEGIN IMMEDIATE")
         db.executemany(
             "INSERT OR REPLACE INTO branch_share_publications VALUES (?,?,?,?,?)",
@@ -615,7 +643,9 @@ def _store_shares(day, instruments, data, rejected, db_path):
     }
 
 
-def share_history(symbol, venue, through, *, db_path=None):
+def share_history(symbol, venue, through, *, db_path=None, limit=20):
+    if type(limit) is not int or not 1 <= limit <= 250:
+        raise ValueError("INVALID_BRANCH_RANGE")
     path = Path(db_path or DATA_DIR / "market_data.db")
     if frozen() or not path.is_file() or path.is_symlink():
         return []
@@ -655,7 +685,7 @@ def share_history(symbol, venue, through, *, db_path=None):
                         "sellers": [v for v in reversed(data) if v[1] < 0][:15],
                     }
                 )
-                if len(output) == 20:
+                if len(output) == limit:
                     break
     except (OSError, sqlite3.Error, TypeError):
         return []

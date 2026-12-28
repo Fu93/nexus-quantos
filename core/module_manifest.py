@@ -149,6 +149,7 @@ MODULE_TIER_MAPPING: Dict[ModuleTier, List[str]] = {
         "taiwan_coverage",
         "taiwan_history",
         "taiwan_statements",
+        "taiwan_stream",
         "taiwan_tape",
         "stock_history",
         "taiex_gap",

@@ -782,6 +782,14 @@
       #chart details { margin-block: 8px; border-top: 1px solid #34475a; padding-top: 6px; font-size: 12px; }
       #chart summary { cursor:pointer; color:#56d5c8; padding-block:5px; }
       #chart .metricRow { flex-wrap:wrap; }
+      #branchTrace {margin:16px 0 10px;border-top:1px solid #34475a;padding-top:10px;font-size:13px}
+      #branchTrace select {width:100%;max-width:100%;margin:6px 0;font-size:12px}
+      .sessionMap {display:grid;grid-template-columns:repeat(25,minmax(0,1fr));gap:3px;margin:8px 0}
+      .sessionMap span {height:7px;background:#39485b;border-radius:1.5px}
+      .sessionMap .checked {background:#56d5c8}
+      .sessionMap .missing {background:#eab05a}
+      #prints {margin-block:10px;font-size:12px}
+      #prints summary {color:var(--mint);cursor:pointer}
     </style>
   </head>
   <body>
@@ -905,6 +913,11 @@
           <button id="prices" aria-pressed="true" data-en="Prices">行情與日線</button>
           <button id="finance" aria-pressed="false" data-en="Financials">財報與營收</button>
         </div>
+        <details id="prints" hidden>
+          <summary id="printTitle"></summary>
+          <small data-en="Time · price × size, latest 20 prints">時間 · 成交價 × 單量，最近 20 筆</small>
+          <div id="printRows"></div>
+        </details>
         <div id="ratios"></div>
         <div id="chart"></div>
         <div id="statements" hidden></div>
@@ -921,6 +934,7 @@
       </div>
       <h3 data-en="Quote feed">行情連線</h3>
       <div id="health" hidden></div>
+      <small id="streamState" hidden></small>
       <small id="explain"></small>
       <div class="split">
         <h3 data-en="Data updates">資料更新</h3>
@@ -936,11 +950,14 @@
           ><button data-job="branch-day" data-en="All markets · Latest day">全市場分點 · 最近一日</button
           ><button data-job="branch-week" data-en="All markets · Five days">全市場分點 · 最近五日</button
           ><button data-job="branch-esb" data-en="ESB · Five days">興櫃分點 · 最近五日</button
+          ><button data-job="branch-symbol-year" id="branchSymbolYear" data-en="Selected · 250 sessions">所選股分點 · 250 日</button
+          ><button data-job="branch-esb-year" data-en="ESB · 250 sessions">興櫃分點 · 250 日</button
+          ><button data-job="branch-year" data-en="All markets · 250 sessions">全市場分點 · 250 日</button
           ><button id="stopJob" data-job="stop" hidden data-en="Stop">停止</button>
         </div>
         <small
-          data-en="A full branch sweep can take several hours. Close this panel and keep the server running. Resume skips verified dates."
-          >全市場分點可能耗時數小時。可關閉視窗，請保持本機服務運作。停止後再執行，會沿用已核對的日期與代號。</small
+          data-en="A 250-session market download may take weeks. Start with a symbol or the ESB daily files. Close this panel and keep the server running. Resume skips verified dates."
+          >全市場 250 日可能需要數週，可先補所選股或興櫃整批日報。可關閉視窗，請保持本機服務運作。停止後再執行，會沿用已核對的日期與代號。</small
         >
       </div>
       <div role="status" id="jobLabel"></div>
@@ -1132,6 +1149,67 @@
           );
         return res.json();
       }
+      async function listenMarket(controller, ids, focus) {
+        const headers = { Accept: "text/event-stream" };
+        try {
+          const token = localStorage.getItem("QUANTOS_API_TOKEN");
+          if (token) headers["X-API-Token"] = token;
+        } catch {}
+        const path = "/stream?symbols=" + ids.join(",") + "&focus=" + encodeURIComponent(focus);
+        const res = await fetch(api + path, { headers, signal: controller.signal, cache: "no-store" });
+        if (!res.ok || !res.body || !res.headers.get("Content-Type")?.startsWith("text/event-stream"))
+          throw Error("STREAM_UNAVAILABLE");
+        const decoder = new TextDecoder();
+        const reader = res.body.getReader();
+        const quotes = new Map();
+        let pending = "", ready = false;
+        while (!controller.signal.aborted) {
+          const {value, done} = await reader.read();
+          if (done || controller !== streamController) return;
+          pending += decoder.decode(value, { stream: true });
+          if (pending.length > 4000000) throw Error("STREAM_FRAME_TOO_LARGE");
+          let end;
+          while ((end = pending.indexOf("\n\n")) !== -1) {
+            const frame = pending.slice(0,end);
+            pending = pending.slice(end+2);
+            const [type,line] = frame.split("\n");
+            if (!line?.startsWith("data: ")) continue;
+            const data = JSON.parse(line.slice(6));
+            if (type === "event: closed") return;
+            if (type === "event: trades") {
+              if (focus === selected && ready) {
+                streamLost += data.lost;
+                prints = [...data.trades.reverse(), ...prints].slice(0,20);
+                drawTrades();
+              }
+              continue;
+            }
+            if (type === "event: baseline") {
+              ready = true;
+              quotes.clear();
+              streamFailures = 0;
+            } else if (!ready || type !== "event: quotes") continue;
+            data.expired.forEach(c => quotes.delete(c));
+            for (const [c,q] of Object.entries(data.changes)) quotes.set(c,q);
+            const { changes, expired, ...next } = data;
+            next.quotes = {};
+            next.earlier = {};
+            for (const [c,q] of quotes) {
+              const age = timeCode(next.at.slice(11,19)) + next.fraction - timeCode(q.time);
+              if (age >= 0 && age <= next.maxAge) next.quotes[c] = q;
+              else if (age > next.maxAge && age <= next.recentAge) {
+                const {bid,ask,...earlier} = q;
+                next.earlier[c] = earlier;
+              }
+            }
+            tape = next;
+            lastQuote = streamAt = performance.now();
+            lastWall = Date.now();
+            failed = "";
+            render();
+          }
+        }
+      }
       let jobTimer,
         lastJob = "",
         coverageVersion = 0;
@@ -1141,6 +1219,9 @@
         recent: t("最近 21 日", "Recent 21 days"),
         history: t("250 日行情", "250 trading days"),
         "branch-esb": t("興櫃五日分點", "ESB branch reports · 5 days"),
+        "branch-symbol-year": t("所選股 250 日分點", "Selected · 250 sessions"),
+        "branch-esb-year": t("興櫃 250 日分點", "ESB · 250 sessions"),
+        "branch-year": t("全市場 250 日分點", "All markets · 250 sessions"),
         "branch-day": t("全市場一日分點", "Market rankings · 1 day"),
         "branch-week": t("全市場五日分點", "Market rankings · 5 days"),
         branches: t("五日分點", "Branch rankings"),
@@ -1267,7 +1348,9 @@
           const symbol = market.items.find(r => r.code === selected && r.board !== "ESB")?.code;
           $("branchJob").hidden = !symbol;
           $("branchJob").textContent = t("補五日分點", "Load five days of rankings") + " · " + (symbol || "");
-          const query = action === "branches" ? "?symbol=" + encodeURIComponent(symbol) : "";
+          $("branchSymbolYear").hidden = !market.items.some(r => r.code === selected);
+          $("branchSymbolYear").textContent = selected + t(" 分點 · 250 日", " · 250 sessions");
+          const query = ["branches","branch-symbol-year"].includes(action) ? "?symbol=" + encodeURIComponent(selected) : "";
           const state = await get("/downloads" + (action ? "/" + action + query : ""), action ? "POST" : "GET");
           const running = ["running", "stopping"].includes(state.status);
           const labels = {
@@ -1284,6 +1367,8 @@
             state.dayNumber ? t("交易日 ", "Session ") + state.dayNumber + " / " + state.days : "",
             running && state.total ? state.done + " / " + state.total : "",
             state.saved != null ? t("新增 ", "Saved ") + state.saved + t(" · 沿用 ", " · Reused ") + state.reused : "",
+            state.retries ? t("重試 ", "Retries ") + state.retries : "",
+            state.notListed ? t("未列名 ", "Before or outside listing ") + state.notListed : "",
             state.noPrice ? t("無成交價 ", "No price ") + state.noPrice : "",
             state.rateLimited ? t("來源限流，請稍後續抓", "Source rate limit. Resume later.") : "",
             state.paused ? t("連續未取得排行，已暫停", "Paused after repeated unavailable reports") : "",
@@ -1645,7 +1730,7 @@
             : tape.active && !n && tape.failures
               ? mode + t(" 延遲", " delayed")
               : tape.active
-                ? mode + t(" 盤中輪詢", " polling")
+                ? mode + (streamAt ? t(" 盤中串流", " streaming") : t(" 盤中輪詢", " polling"))
                 : t("收盤與興櫃統計", "Closing prices & ESB");
         $("stamp").textContent =
           (tape.at || market.at || "").slice(0, 19).replace("T", " ") + t(" 台北", " Taipei");
@@ -1691,10 +1776,11 @@
           );
         if (tape.cnYES?.enabled)
           $("explain").textContent += t(
-            " 鉅亨網另行輪詢，每批最多 120 檔。每檔保留時間較新且成交量未倒退的報價。點選個股查看來源。",
-            " cnYES checks up to 120 symbols independently. Each row keeps the newer quote with non-decreasing volume. Select a symbol for its source."
+            " 鉅亨網另行輪詢，每批最多 300 檔。每檔保留時間較新且成交量未倒退的報價。點選個股查看來源。",
+            " cnYES checks up to 300 symbols independently. Each row keeps the newer quote with non-decreasing volume. Select a symbol for its source."
           );
         if (pick) details(pick);
+        drawTrades();
       }
       function panel(finance) {
         $("finance").setAttribute("aria-pressed", String(finance));
@@ -1825,7 +1911,7 @@
                 ? t("逐分點股數核對日報，列淨額前 15 家。", "Share totals match the daily report. Top 15 by net shares.")
                 : t("每側最多 15 家，依公布家數列示。", "Up to 15 published branches per side.")) + '</small>' +
               days.map(day => {
-                if (day.offset?.length) return '<details><summary>' + esc(day.date) + t(" · 買賣相抵", " · Net zero") +
+                if (day.offset?.length) return '<details data-branch-date="' + esc(day.date) + '"><summary>' + esc(day.date) + t(" · 買賣相抵", " · Net zero") +
                   '</summary><small>' + t("各分點買進與賣出張數相同", "Equal lots bought and sold per branch") + '</small>' +
                   day.offset.map(([name, lots]) => detail(name,fmt(lots,0))).join("") + '</details>';
                 const note = day.publicationOrder ? '<small>' +
@@ -1834,12 +1920,39 @@
                 const subtitle = shares
                   ? t("分點數 ", "Branches ") + day.count
                   : t("買 ", "Buy ") + day.buyers.length + t(" · 賣 ", " · Sell ") + day.sellers.length;
-                return '<details><summary>' + esc(day.date) + ' · ' + subtitle + '</summary>' + note +
+                return '<details data-branch-date="' + esc(day.date) + '"><summary>' + esc(day.date) + ' · ' + subtitle + '</summary>' + note +
                   [day.buyers,day.sellers].map((group, i) => '<small>' +
                     (i ? t("賣超","Net sellers") : t("買超","Net buyers")) + '</small>' +
                     (group.length ? group.map(([name, net], j) => detail((j+1) + " · " + name,fmt(net,0))).join("") : t("無淨額","Net zero"))).join("") + '</details>';
               }).join("") + '</details>';
           }
+          const branchReport = new Map();
+          for (const [name, records] of [["priorRanks", previousShareReports], ["shareRanks",shareReports], ["ranked",rankings]])
+            for (const row of records) branchReport.set(row.date,name);
+          const pastDates = new Set(previous.map(p=>p.date));
+          const dated = bars.map(bar => {
+            const available = branchReport.get(bar.date);
+            const expected = bar.price != null || pastDates.has(bar.date);
+            const name = available === "priorRanks" ? t("轉板前 · 股", "Prior ESB · shares")
+              : available === "shareRanks" ? t("股數核對", "Shares verified")
+              : available ? t("分點排行", "Branch report")
+              : expected ? t("待補分點", "Missing branches")
+              : bar.gap === "NO_TRADE_RECORD" ? t("未列成交價", "No price")
+              : bar.gap === "NOT_IN_REPORT" ? t("未列名", "Not listed") : t("日報待核對", "Daily report pending");
+            return {date:bar.date,available,expected,name};
+          });
+          const checked = dated.filter(row=>row.available && row.expected).length;
+          const expected = dated.filter(row=>row.expected).length;
+          const branchTrace = dated.length ? '<section id="branchTrace"><div class="split"><b>' +
+            t("分點日曆", "Branch calendar") + '</b><small>' + checked + ' / ' + expected + t(" 有價日", " priced days") +
+            '</small></div><div class="sessionMap" aria-hidden="true">' +
+            dated.map(({date,available,expected,name})=>'<span class="' + (available ? "checked" : expected ? "missing" : "quiet") +
+              '" title="' + esc(date + " · " + name) + '"></span>').join("") +
+            '</div><small>' + t("綠色已核對 · 橘色待補 · 灰色未列價", "Green verified · Amber pending · Gray no price") +
+            '</small><select id="branchDate" aria-label="' + t("依交易日查看分點", "View branches by session") + '">' +
+            '<option value="">' + t("依日期查看分點", "Find a session") + '</option>' +
+            dated.slice().reverse().map(row=>'<option value="' + esc(row.date) + '" ' + (row.available ? "" : "disabled") +
+              '>' + esc(row.date + " · " + row.name) + '</option>').join("") + '</select></section>' : "";
           const ranked = branchDays(rankings,false) + branchDays(shareReports,true) + branchDays(previousShareReports,true,true);
           const branchButton = !market.offline && localHost ? '<button id="branchOpen">' + (esb ? t("補興櫃五日分點", "Load ESB branch reports") : t("補五日分點", "Load branch rankings")) + '</button>' : "";
           const prior = new Map(previous.map(b => [b.date,b]));
@@ -1969,7 +2082,7 @@
                 ? t(" · 可拖曳查看缺口日期", " · Move the slider to inspect gaps")
                 : "") +
               "</small>" +
-              past + ranked + branchButton +
+              past + branchTrace + ranked + branchButton +
               (rebuilding
                 ? t("<small>正在重建本機日線索引，完成後自動更新。</small>", "<small>Rebuilding the local index. Prices will refresh automatically.</small>")
                 : verified < 250
@@ -1981,6 +2094,16 @@
                   )
                 : "") +
               "</section>";
+            if ($("branchDate")) $("branchDate").onchange = event => {
+              const date = event.target.value;
+              const panel = $(branchReport.get(date));
+              if (!panel) return;
+              panel.open = true;
+              const day = [...panel.querySelectorAll("[data-branch-date]")].find(node=>node.dataset.branchDate===date);
+              if (!day) return;
+              for (const row of panel.querySelectorAll("[data-branch-date]")) row.open = row === day;
+              day.scrollIntoView({block:"center"});
+            };
             target.querySelectorAll("[data-days]").forEach(
               (el) =>
                 (el.onclick = () => {
@@ -2230,6 +2353,7 @@
           history.replaceState(null, "", "/market?symbol=" + code + "&lang=" + locale);
         }
         render();
+        if (code && streamFocus !== code && !market.offline) refresh(true);
         if (code && innerWidth <= 1010) $("detail").focus();
       };
       $("csv").onclick = () => {
@@ -2288,6 +2412,62 @@
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 2000);
       };
+      let streamController, streamFocus = "", streamStarted = 0, streamAt = 0, streamRetry = 0, streamLost = 0,
+          streamFailures = 0, prints = [];
+      function stopStream() {
+        streamController?.abort();
+        streamController = null;
+        streamAt = 0;
+        streamLost = 0;
+        prints = [];
+        $("prints").hidden = true;
+      }
+      function drawTrades() {
+        const info = tape.stream;
+        const connected = streamController && streamAt && !document.hidden;
+        $("streamState").hidden = !connected;
+        if (connected) {
+          const label = t("報價串流", "Quote stream");
+          $("streamState").textContent = info?.requested
+            ? label + t(" · 逐筆已訂閱 ", " · Trade subscriptions ") + info.subscribed + "/" +
+              info.universe + t(" · 已收成交 ", " · Prints ") + fmt(info.events,0) +
+              t(" · 量差 ", " · Volume gaps ") + info.gaps + t(" · 重連 ", " · Reconnects ") + info.reconnects +
+              (info.errors.length ? t(" · 逐筆連線待恢復", " · Trade feed interrupted") : "")
+            : label + t(" · 公開快照，依各檔報價時間更新", " · Public snapshots by source time");
+        }
+        const visible = connected && info?.requested && streamFocus === selected && prints.length;
+        $("prints").hidden = !visible;
+        if (!visible) return;
+        $("printTitle").textContent = selected + t(" 逐筆成交 · Fugle", " trades · Fugle") +
+          (streamLost ? t(" · 串流跳過 ", " · Skipped ") + streamLost : "");
+        $("printRows").innerHTML = prints.map(row => {
+          const stamp = new Date(row.time / 1000 + 28800000).toISOString().slice(11,23);
+          return '<div class="metricRow"><span>' + stamp + '</span><b>' +
+            fmt(row.price) + ' × ' + fmt(row.size,0) +
+            (row.missingVolume ? t(" · 量差 ", " · gap ") + fmt(row.missingVolume,0) : "") + '</b></div>';
+        }).join("");
+      }
+      function followMarket(priority) {
+        if (!localHost || market.offline || !tape.active || document.hidden) {
+          stopStream();
+          return;
+        }
+        const focus = market.items.some(r=>r.code === selected) ? selected : "";
+        if (streamController && streamFocus === focus) return;
+        if (performance.now() < streamRetry) return;
+        stopStream();
+        streamFocus = focus;
+        streamStarted = performance.now();
+        const controller = streamController = new AbortController();
+        listenMarket(controller, priority, focus).catch(() => {}).finally(() => {
+          if (streamController !== controller) return;
+          stopStream();
+          streamRetry = performance.now() + Math.min(60000, 3000 * 2 ** streamFailures++);
+          drawTrades();
+          clearTimeout(refreshId);
+          refreshId = setTimeout(refresh, 500);
+        });
+      }
       async function refresh(force = false) {
         if (busy || document.hidden) return;
         busy = true;
@@ -2315,10 +2495,17 @@
 
           const started = performance.now(),
             wall = Date.now();
-          tape = await get("/tape?symbols=" + priority.join(","));
-          lastQuote = started;
-          lastWall = wall;
+          if (streamController && (market.offline || started - (streamAt || streamStarted) > 14000)) stopStream();
+          if (!streamAt || market.offline) {
+            const latest = await get("/tape?symbols=" + priority.join(","));
+            if (!streamAt) {
+              tape = latest;
+              lastQuote = started;
+              lastWall = wall;
+            }
+          }
           failed = "";
+          followMarket(priority);
         } catch (e) {
           failed = String(e.message).startsWith(t("請先", "Set your access token"))
             ? e.message
@@ -2341,6 +2528,7 @@
       }
       $("refresh").onclick = () => refresh(true);
       document.addEventListener("visibilitychange", () => {
+        if (document.hidden) stopStream();
         if (!document.hidden) {
           render();
           refresh(true);

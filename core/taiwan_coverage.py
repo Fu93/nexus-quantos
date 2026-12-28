@@ -17,7 +17,8 @@ from core.taiwan_board import BAD_REPORT, dates, frozen, offline, root
 from core.taiwan_history import sync_days
 
 LOG = logging.getLogger(__name__)
-JOBS = {"recent": 21, "history": 250, "statements": 8, "branches": 5, "branch-day": 1, "branch-week": 5, "branch-esb": 5}
+JOBS = {"recent": 21, "history": 250, "statements": 8, "branches": 5, "branch-day": 1, "branch-week": 5, "branch-esb": 5,
+        "branch-year": 250, "branch-esb-year": 250, "branch-symbol-year": 250}
 
 
 def coverage():
@@ -102,7 +103,7 @@ class Downloads:
             return dict(self.state)
 
     def start(self, kind, symbol=None):
-        if kind == "branches":
+        if kind in ("branches", "branch-symbol-year"):
             from core.institutional_flows import clean_symbol
             symbol = clean_symbol(symbol)
         if offline() or kind not in JOBS:
@@ -154,7 +155,8 @@ class Downloads:
                         self.state.update(info)
 
                 info = branches.sync_market(
-                    quote_day(), JOBS[kind], progress=update, stop=self.cancel, emerging_only=kind == "branch-esb"
+                    quote_day(), JOBS[kind], progress=update, stop=self.cancel, emerging_only=kind in ("branch-esb", "branch-esb-year"),
+                    symbols=[symbol] if kind == "branch-symbol-year" else None,
                 )
                 update(info)
                 if info["failed"]:

@@ -370,6 +370,35 @@ def taiwan_quotes(symbols: str = ""):
     return JSONResponse(tape.read(items, selected, revision, background=True), headers={"Cache-Control": "no-store"})
 
 
+@router.get("/api/market/taiwan/stream")
+def taiwan_stream(request: Request, symbols: str = "", focus: str = ""):
+    """Same-origin local stream. Public quotes and licensed trade prints use distinct events."""
+    from fastapi import HTTPException
+    from fastapi.responses import StreamingResponse
+    from api.auth import is_loopback_host
+    from core.taiwan_board import frozen, offline
+    from core.taiwan_stream import events
+    from core.taiwan_tape import PRIORITY, tape
+
+    if (offline() or frozen() or not request.client or not is_loopback_host(request.client.host)
+            or not is_loopback_host(request.url.hostname)
+            or request.headers.get("origin", str(request.base_url).rstrip("/")) != str(request.base_url).rstrip("/")
+            or request.headers.get("sec-fetch-site") not in (None, "same-origin", "none")):
+        raise HTTPException(403, "LOCAL_ONLINE_ONLY")
+    priority = symbols.split(",") if symbols else []
+    if len(priority) > PRIORITY or len(set(priority)) != len(priority):
+        raise HTTPException(422, "INVALID_PRIORITY")
+    pair, esb, _, items = _taiwan_universe()
+    if (focus and focus not in items) or any(c not in items for c in priority):
+        raise HTTPException(422, "UNKNOWN_INSTRUMENT")
+    revision = (pair and pair["date"], tuple(esb["items"]) if esb else ())
+    return StreamingResponse(
+        events(request, items, priority, revision, tape, focus or None),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"},
+    )
+
+
 @router.get("/api/market/taiwan/history")
 def taiwan_history(symbol: str, limit: int = 21, request: Request = None):
     from fastapi import HTTPException
@@ -386,18 +415,23 @@ def taiwan_history(symbol: str, limit: int = 21, request: Request = None):
 
     row = items[symbol]
     result = history(symbol, row["board"], pair["date"], limit, name=row["name"], background=True)
+    window = {bar["date"] for bar in result["bars"]}
     if row["board"] != "ESB":
-        result["rankings"] = ranking_history(symbol, pair["date"], limit=20)
+        result["rankings"] = [
+            entry for entry in ranking_history(symbol, pair["date"], limit=limit) if entry["date"] in window
+        ]
     if request is not None and request.client:
         from api.auth import is_loopback_host
         from core.taiwan_branches import share_history
 
         if is_loopback_host(request.client.host) and is_loopback_host(request.url.hostname):
-            result["shareReports"] = share_history(symbol, row["board"], pair["date"])
+            result["shareReports"] = [
+                entry for entry in share_history(symbol, row["board"], pair["date"], limit=limit) if entry["date"] in window
+            ]
             prior = {b["date"] for b in result.get("previous", []) if b["board"] == "ESB"}
             if prior and row["board"] != "ESB":
                 result["previousShareReports"] = [
-                    entry for entry in share_history(symbol, "ESB", pair["date"]) if entry["date"] in prior
+                    entry for entry in share_history(symbol, "ESB", pair["date"], limit=limit) if entry["date"] in prior
                 ]
     return result
 
@@ -451,9 +485,9 @@ def taiwan_download(action: str, request: Request, symbol: str = ""):
     if action not in JOBS:
         raise HTTPException(422, "UNKNOWN_JOB")
     try:
-        if action == "branches":
+        if action in ("branches", "branch-symbol-year"):
             _, _, _, rows = _taiwan_universe()
-            if symbol not in rows or rows[symbol]["board"] not in ("TSE", "OTC"):
+            if symbol not in rows or (action == "branches" and rows[symbol]["board"] not in ("TSE", "OTC")):
                 raise HTTPException(422, "INVALID_RANKING_SYMBOL")
             return downloads.start(action, symbol)
         return downloads.start(action)

@@ -136,7 +136,7 @@ def parse_snapshot(doc, venue, universe, now):
     return quotes
 
 
-CNYES_BATCH = 120
+CNYES_BATCH = 300
 CNYES = "https://ws.api.cnyes.com/ws/api/v1/quote/quotes/"
 
 
@@ -210,7 +210,7 @@ class PublicQuotes:
         priority = dict.fromkeys([*selected[:1], *self.focus, *selected[1:]])
         batch = dict.fromkeys([c for c in priority if c in eligible_set][:PRIORITY])
         advanced = 0
-        cap = max(30, CNYES_BATCH >> min(2, self.failures))
+        cap = max(30, CNYES_BATCH >> min(3, self.failures))
         while len(batch) < cap and advanced < len(eligible):
             batch[eligible[(self.cursor + advanced) % len(eligible)]] = None
             advanced += 1

@@ -65,11 +65,15 @@ quantos sync --type market --limit 250
 quantos sync --type statements --limit 8
 ```
 
-**盤中行情**　開啟行情頁後，證交所 MIS 和[鉅亨網](https://www.cnyes.com/twstock/2330)各自輪詢、重試。選取和自選股票優先，其餘股票分批更新。MIS 提供撮合時間與五檔，鉅亨網提供報價時間。畫面逐檔比較時間與累計量，保留 30 秒內行情，較早報價最長保留 5 分鐘，接著顯示有日期的收盤或興櫃統計。每次請求成功不代表所有股票在 30 秒內都更新。資料中心分列來源與耗時，點選個股可查看該筆來源及時間。可設定 `QUANTOS_CNYES=0` 關閉鉅亨網，或以 `QUANTOS_FUGLE_API_KEY` 啟用 [Fugle 授權快照](https://developer.fugle.tw/docs/data/http-api/snapshot/quotes/)，變更後重新啟動。
+**盤中行情**　開啟行情頁後，證交所 MIS 和[鉅亨網](https://www.cnyes.com/twstock/2330)各自輪詢、重試。選取和自選股票優先，其餘股票分批更新。MIS 提供撮合時間與五檔，鉅亨網提供報價時間。畫面逐檔比較時間與累計量，保留 30 秒內行情，較早報價最長保留 5 分鐘，接著顯示有日期的收盤或興櫃統計。資料中心分列來源與耗時，點選個股可查看該筆來源及時間。可設定 `QUANTOS_CNYES=0` 關閉鉅亨網，或以 `QUANTOS_FUGLE_API_KEY` 啟用 [Fugle 授權快照](https://developer.fugle.tw/docs/data/http-api/snapshot/quotes/)，變更後重新啟動。
 
-**分點資料**　上市櫃使用永豐金及元大公開排行，每側最多 15 家，以張計。若原表順序和淨張數排序最多相差一張，兩個網站逐列一致才會另行顯示，保留原表順序。興櫃採[櫃買中心日統計](https://www.tpex.org.tw/zh-tw/esb/trading/info/historical/day.html)的買賣日報表，分別加總買、賣股數，兩側都要與同日點選成交量相符。轉板前的興櫃紀錄另列。圖表下方可展開最近 20 個已核對日期，逐股明細在本機檢視。
+**串流**　本機開啟行情頁時，`/api/market/taiwan/stream` 以 SSE 先送出報價基準，再推送變動與到期代號。鉅亨網每批最多 300 檔，失敗時縮小批次重試。資料中心分開顯示公開快照與逐筆成交。公開快照之間可能發生多筆成交。
 
-`quantos sync --type branches --limit 1` 按當日名單補齊最近一日，支援 1 至 250 個交易日。加上 `--codes 2330,6488,1260` 限定代號，或加 `--date YYYY-MM-DD` 指定截止交易日。全市場同步可能需要數小時，重跑會沿用已核對資料。若有授權的 [FinMind](https://finmind.github.io/tutor/TaiwanMarket/Chip/) TaiwanStockTradingDailyReport 檔，可先下載當日日報，再用 `quantos sync --type branch-shares --date YYYY-MM-DD --branch-file report.parquet` 核對股數。省略檔名時使用伺服器端的 `QUANTOS_FINMIND_TOKEN` 讀取訂閱方案涵蓋的全市場檔案。
+若已有 [Fugle 逐筆行情](https://developer.fugle.tw/docs/data/websocket-api/market-data-channels/trades/) 權限，在伺服器設定上述金鑰與每條連線可訂閱的檔數 `QUANTOS_FUGLE_TRADES_PER_CONNECTION`，才會啟用一般交易逐筆串流。`QUANTOS_FUGLE_TRADE_CONNECTIONS` 預設為 1，請依帳戶額度設定。多個頁籤共用訂閱，首次選取的代號優先。逐筆區只列出已確認訂閱的成交，依成交序號去重，累計量有缺口時標示量差。
+
+**分點資料**　上市櫃使用永豐金及元大公開排行，每側最多 15 家，以張計。若原表順序和淨張數排序最多相差一張，兩個網站逐列一致才會另行顯示，保留原表順序。興櫃採[櫃買中心日統計](https://www.tpex.org.tw/zh-tw/esb/trading/info/historical/day.html)的買賣日報表，分別加總買、賣股數，兩側都要與同日點選成交量相符。轉板前的興櫃紀錄另列。切換至 250 日走勢，在分點日曆按日期查看已核對的原表與有價日缺口。逐股明細在本機檢視。
+
+`quantos sync --type branches --limit 1` 按當日名單補齊最近一日，支援 1 至 250 個交易日。加上 `--codes 2330,6488,1260` 限定代號，或加 `--date YYYY-MM-DD` 指定截止交易日。資料中心可選擇所選股、興櫃或全市場的 250 日分點。只補興櫃可執行 `quantos sync --type branch-esb --limit 250`。上市櫃按個股逐日查詢，全市場一年可能需要數週，重跑會沿用已核對資料。若有授權的 [FinMind](https://finmind.github.io/tutor/TaiwanMarket/Chip/) TaiwanStockTradingDailyReport 檔，可先下載當日日報，再用 `quantos sync --type branch-shares --date YYYY-MM-DD --branch-file report.parquet` 核對股數。省略檔名時使用伺服器端的 `QUANTOS_FINMIND_TOKEN` 讀取訂閱方案涵蓋的全市場檔案。
 
 ### 建立研究工作區
 

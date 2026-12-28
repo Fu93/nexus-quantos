@@ -611,7 +611,7 @@ def cmd_sync(args):
     if branch_file is not None and args.type != "branch-shares":
         print("--branch-file 需搭配 --type branch-shares。", file=sys.stderr)
         raise SystemExit(2)
-    if args.type in ("branches", "branch-shares"):
+    if args.type in ("branches", "branch-esb", "branch-shares"):
         import sqlite3
 
         from core.exchange_quotes import quote_day
@@ -637,9 +637,9 @@ def cmd_sync(args):
             else:
                 codes = args.codes.split(",") if args.codes is not None else None
                 result = sync_market(day, args.limit if args.limit is not None else 1,
-                                     symbols=codes, progress=display)
+                                     symbols=codes, progress=display, emerging_only=args.type == "branch-esb")
                 print("新增", result["saved"], "沿用", result["reused"], "無成交價", result["noPrice"],
-                      "待補", result["failed"])
+                      "未列名", result["notListed"], "待補", result["failed"])
                 if result["failed"]:
                     raise SystemExit(1)
         except BAD_REPORT + (sqlite3.Error,) as exc:
@@ -2083,7 +2083,7 @@ def main():
     create.add_argument("--cash", type=float, required=True, help="新台幣模擬本金")
     # sync
     p_sync = subparsers.add_parser("sync", help="匯入台灣公開市場資料，或單獨取用 TX、TXO、可轉債、TSM 和匯率日線")
-    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "market", "statements", "branches", "branch-shares", "history", "screen", "quality", "sectors", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend", "valuation"], default="all", help="補檔資料類型")
+    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "market", "statements", "branches", "branch-esb", "branch-shares", "history", "screen", "quality", "sectors", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend", "valuation"], default="all", help="補檔資料類型")
     p_sync.add_argument("--date", type=str, help="指定補檔日期 (YYYY-MM-DD)。breadth 可指定已收盤日，valuation 只接受最近一期。")
     p_sync.add_argument("--codes", type=str, help="指定補檔股票代碼 (逗號分隔)。screen 會下載最近收盤日所需的公開選股資料，quality 另核對季度財報。")
     p_sync.add_argument("--branch-file", help="匯入指定日期的 FinMind TaiwanStockTradingDailyReport Parquet")
