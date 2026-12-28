@@ -71,6 +71,9 @@ def test_language_switch_restores_active_symbol_and_panels(desk, width):
     expect(desk.locator("html")).to_have_attribute("lang", "en")
     expect(desk).to_have_title("Nexus Trading Terminal | Taiwan equities and paper trading")
     expect(desk.locator("#terminalMode")).to_have_text("DEMO · PAPER")
+    expect(desk.locator("#deskHome")).to_have_text("Control center")
+    expect(desk.locator("#deskHome")).to_have_attribute("href", "/?lang=en")
+    assert desk.locator(".header-top").evaluate("el => el.scrollWidth <= el.clientWidth")
     if width < 1000:
         desk.locator('.desk-nav [data-tile="tile3"]').click()
     desk.locator("#btnTabMops").click()
@@ -82,6 +85,8 @@ def test_language_switch_restores_active_symbol_and_panels(desk, width):
     expect(desk.locator("#pitSymbolBadge")).to_have_text("2454.TW")
     expect(desk.locator("#panelMopsView")).to_be_visible()
     expect(desk.locator("#btnTabMops")).to_contain_text("重大訊息")
+    expect(desk.locator("#btnTabMops")).to_have_attribute("aria-pressed", "true")
+    expect(desk.locator("#deskHome")).to_have_text("控制中心")
     assert desk.evaluate("document.documentElement.scrollWidth <= innerWidth")
     desk.goto("/terminal?lang=en&view=ems&symbol=2603")
     expect(desk.locator("#orderBand")).to_contain_text("276.50")

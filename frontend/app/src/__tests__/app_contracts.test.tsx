@@ -285,6 +285,18 @@ describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
     expect(textWithoutToggle).not.toMatch(/[\u4e00-\u9fff]/);
   });
 
+  it('keeps a direct terminal route and restores focus when the mobile menu closes', () => {
+    const { container } = renderEn(<NavBar />);
+    const shortcut = container.querySelector('.mobile-terminal');
+    expect(shortcut?.getAttribute('href')).toBe('/terminal?lang=en');
+    const toggle = screen.getByRole('button', { name: 'Toggle Navigation Menu' });
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.keyDown(screen.getByText('Trading Terminal'), { key: 'Escape' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(toggle);
+  });
+
   it('opens native <dialog> CommandPalette and dismisses on first Escape even with input text', async () => {
     const { container } = renderEn(<CommandPalette />);
     const dlg = container.querySelector('dialog.quantos-dialog');

@@ -17,7 +17,8 @@
   const t = (en, tw) => zh ? tw : en;
   let windowSize = 120;
   let future = false;
-  let view = 'overview';
+  const terminalView = () => matchMedia('(max-width: 555px)').matches ? 'phone' : 'terminal';
+  let view = terminalView();
   let limit = paper.close;
   let lots = 1;
   let phase = 'ready';
@@ -125,6 +126,7 @@
         points:visible.map((d,i) => `${x(i)},${y(d[key])}`).join(' '),
         fill:'none',stroke:color,'stroke-width':key === 'strategy'?2.6:1.8,
         'stroke-linejoin':'round','stroke-linecap':'round',
+        'stroke-dasharray':key === 'benchmark' ? '6 4' : 'none',
       });
     }
     svgAdd(svg,'g',{id:'cursor'});
@@ -275,21 +277,42 @@
 
   function gallery() {
     const captions = {
+      terminal:t('The desktop terminal puts TSMC’s chart, market flows, financials and paper orders side by side.', '桌面終端並列台積電走勢、籌碼、財報與模擬委託。'),
+      phone:t('The mobile terminal shows TSMC’s daily candles and volume.', '手機終端顯示台積電日 K 線與成交量。'),
+      center:t('The control center combines portfolio returns, recent trades and the risk budget.', '控制中心彙整組合報酬、近期交易與風險預算。'),
       overview:t('Compare the same closing dates and export the underlying account values.', '用相同的收盤日比較績效，再匯出逐日淨值。'),
       decisions:t('Filter every candidate by its actual outcome and read the risk checks.', '依實際結果篩選每一筆候選，查看當時的風控依據。'),
       ticket:t('The local paper ticket shows fills, rejections, cash and holdings.', '本機模擬委託可查看成交、拒單、現金與持倉。'),
     };
     const localDocs = location.pathname.includes('/docs/site/') || location.pathname.startsWith('/site/');
-    const folder = localDocs ? '../assets/' : 'assets/';
-    const name = `replay_${view}_${zh?'zh':'en'}.png`;
-    const file = embedded?.[name] || (folder + name);
-    el('screen').src = file;
-    el('screen-link').href = file;
+    const lang = zh ? 'zh' : 'en';
+    const workspace = {terminal:'terminal', center:'command', phone:'phone'}[view];
+    const name = workspace ? `${workspace}-${lang}.png` : `replay_${view}_${lang}.png`;
+    const folder = workspace ? 'showcase' : 'assets';
+    const screen = el('screen');
+    screen.width = view === 'phone' ? 390 : 1440;
+    screen.height = view === 'phone' ? 844 : workspace ? 900 : 1000;
+    screen.src = embedded?.[name] || `${localDocs ? '../' : ''}${folder}/${name}`;
     el('screen').alt = captions[view];
     text('screen-text',captions[view]);
     pressed('views',view,'src');
   }
   for (const b of all('#views button')) b.onclick = () => { view=b.dataset.src; gallery(); };
+  el('terminal-link').onclick = () => { view = terminalView(); gallery(); };
+  const dialog = el('full');
+  function enlarge() {
+    const image = dialog.querySelector('img');
+    const screen = el('screen');
+    image.src = screen.src;
+    image.alt = screen.alt;
+    dialog.style.width = screen.width + 'px';
+    text('full-caption', el('views').querySelector('[aria-pressed=true]').textContent);
+    dialog.showModal();
+    dialog.querySelector('section').scrollTo(0, 0);
+  }
+  el('screen-link').onclick = el('zoom').onclick = enlarge;
+  dialog.querySelector('button').onclick = () => dialog.close();
+
   function showOmission() {
     const pick = el('omit').selectedOptions[0];
     const { fixed, net, changes, entries, added, removed } = pick.dataset;
@@ -330,6 +353,10 @@
       [t('Candidates','候選訊號'),run.candidates],[t('Entries','實際開倉'),run.entries],
       [t('Exit fills','分批平倉'),run.exits],[t('Net P&L · TWD','淨損益 · 新台幣'),signed(run.net)],
     ]);
+    const rate = num(decision.win_rate * 100, 0);
+    text('replay-lead', t(
+      `Evergreen Marine (2603) triggered a buy signal on ${decision.signal_date}. The medium-term strategy won ${rate}% of its last ${decision.sample_size} trades, below the 35% threshold for new positions.`,
+      `${decision.signal_date}，長榮（2603）出現做多訊號。中期策略最近 ${decision.sample_size} 筆平倉的勝率為 ${rate}%，低於 35% 的進場門檻。`));
     text('signal-text',t(
       `On ${decision.signal_date}, Evergreen (2603) closed at ${cash(decision.close)} and generated a medium-term long signal.`,
       `${decision.signal_date}，長榮（2603）收在 ${cash(decision.close)}，出現中期做多訊號。`));

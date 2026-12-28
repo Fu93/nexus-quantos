@@ -87,23 +87,23 @@
     /* ── Typography Ink Hierarchy (WCAG AA >= 5.0:1) ── */
     --text-bright:            #f2f3f5;
     --text:                   #d4d8e0;
-    --text-mid:               #9aa2b1;
-    --text-dim:               #7c8596;
+    --text-mid:               #aab4c3;
+    --text-dim:               #939eae;
 
     /* ── Instrument Accent: Tungsten Amber (harmonized with 2K AVWAP & Terminal) ── */
-    --brand:                  #e5a93b;
+    --brand:                  #ffbd54;
     --brand-hover:            #f2bc57;
-    --brand-btn-bg:           #e5a93b;
+    --brand-btn-bg:           #ffbd54;
     --brand-btn-hover:        #f2bc57;
     --brand-ink:              #0b0d10;
     --brand-bg:               rgba(229, 169, 59, 0.11);
     --brand-border:           rgba(229, 169, 59, 0.30);
 
-    --gold:                   #e5a93b;
+    --gold:                   #ffbd54;
     --gold-dim:               #b78222;
     --accent:                 var(--brand);
     --accent-dim:             #b78222;
-    --amber-terminal:         #e5a93b;
+    --amber-terminal:         #ffbd54;
     --amber-bright:           #f6c96e;
     --cyan-terminal:          #38bdf8;
 
@@ -362,18 +362,11 @@
     gap: 9px;
     min-width: 0;
   }
-  .brand-mark {
-    width: 24px;
-    height: 24px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--text-bright);
-    flex: none;
-  }
+  .brand-mark { width: 28px; height: 28px; flex: none; }
+  .mobile-terminal { display: none; }
   .brand-stack { display: flex; flex-direction: column; line-height: 1.12; }
   .brand-name { font-family: var(--display); font-size: 0.84rem; font-weight: 700; color: var(--text-bright); letter-spacing: -0.02em; }
-  .brand-sub  { font-family: var(--mono); font-size: 0.5625rem; font-weight: 600; color: var(--text-dim); letter-spacing: 0.09em; }
+  .brand-sub  { font-family: var(--mono); font-size: 0.65rem; font-weight: 600; color: var(--text-dim); letter-spacing: 0.09em; }
   .brand-version {
     font-family: var(--mono);
     font-size: 0.65rem;
@@ -437,7 +430,7 @@
     display: flex;
     align-items: center;
     gap: 9px;
-    padding: 6.5px 10px;
+    padding: 8px 12px;
     border-radius: var(--radius-md);
     border-left: 2px solid transparent;
     color: var(--text-mid);
@@ -634,7 +627,7 @@
     min-height: calc(100vh - var(--topbar-h) - 48px);
   }
   .editorial-main {
-    padding: 18px 26px 20px;
+    padding: 24px;
     display: flex;
     flex-direction: column;
     gap: 18px;
@@ -670,9 +663,22 @@
   @media (max-width: 920px) {
     .app-shell { flex-direction: column; }
     .app-sidebar { position: relative; height: auto; width: 100%; flex: none; border-right: none; border-bottom: 1px solid var(--line); }
-    .nav-burger { display: flex; }
+    .nav-burger { display: flex; width: 40px; height: 40px; }
+    .brand-version { display: none; }
+    .mobile-terminal {
+      margin-left: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 44px;
+      color: var(--brand);
+      font-size: .875rem;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .sidebar-link { min-height: 44px; }
     .sidebar-body { display: none; }
-    .sidebar-body.is-open { display: flex; }
+    .sidebar-body.is-open { display: flex; max-height: calc(100dvh - var(--topbar-h)); overflow-y: auto; }
     .workspace-topbar { padding: 0 14px; gap: 8px; }
     .editorial-main { padding: 16px; }
     .meta-hide-mobile { display: none !important; }
@@ -756,15 +762,23 @@
     gap: 10px;
   }
   .hero-ledger-head {
-    display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 16px;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    gap: 16px 8px;
     padding-bottom: 12px;
     border-bottom: 1px solid var(--line);
   }
-  .hero-primary-metric { display: flex; flex-direction: column; gap: 2px; }
+  .hero-ledger-head .segmented-ctrl { grid-area: 1 / 2; }
+  .hero-ledger-head .seg-btn { min-height: 32px; min-width: 44px; }
+  .hero-primary-metric { display: flex; flex-direction: column; gap: 4px; }
+  .hero-inline-stats { grid-column: 1 / -1; }
+  .hero-inline-stats .inline-stat { flex: 1; }
+  @media (max-width: 520px) {
+    .hero-ledger-head { grid-template-columns: minmax(0,1fr); gap: 12px; }
+    .hero-ledger-head .segmented-ctrl { grid-area: auto; }
+    .hero-ledger-head .seg-btn { flex: 1; min-height: 38px; }
+  }
   .hero-figure-row { display: flex; align-items: baseline; gap: 9px; }
   .hero-figure {
     font-family: var(--mono);
@@ -798,8 +812,8 @@
     border-left: 1px solid var(--line);
   }
   .inline-stat:first-child { border-left: none; padding-left: 0; }
-  .inline-stat .k { font-size: 0.7rem; color: var(--text-dim); font-weight: 500; }
-  .inline-stat .v { font-size: 1.05rem; font-weight: 600; color: var(--text-bright); letter-spacing: -0.02em; }
+  .inline-stat .k { font-size: .78rem; color: var(--text-dim); font-weight: 500; }
+  .inline-stat .v { font-size: clamp(1rem, 1.4vw, 1.375rem); font-weight: 600; color: var(--text-bright); letter-spacing: -0.02em; }
 
   .hero-chart-canvas { width: 100%; min-height: 252px; }
 
@@ -1621,9 +1635,8 @@
 }
 .demo-path {
   padding: 10px 14px;
-  border: 1px solid color-mix(in oklab, var(--brand) 28%, var(--line));
-  background: color-mix(in oklab, var(--brand) 4%, var(--bg-raised));
-  border-radius: var(--radius-md);
+  border-left: 3px solid var(--brand);
+  background: var(--bg-raised);
   justify-content: space-between;
   margin-bottom: 14px;
   font-size: .8rem;
@@ -1652,15 +1665,16 @@
   .demo-path { padding: 11px 13px; align-items: flex-start; }
   .demo-case { flex-wrap: wrap; gap: 6px 12px; }
   .demo-context { flex-basis: 100%; }
-  .demo-path a { padding: 0; }
+  .demo-path a { display: flex; align-items: center; min-height: 40px; padding: 0; }
   .view-flush > .demo-path { margin: 12px; }
 }
 @media (max-width: 640px) {
   .topbar-left:has(.inline-meta-tag) .topbar-title { display: none; }
   .topbar-left .inline-meta-tag { display: inline-flex; font-size: .66rem; padding: 3px 6px; }
   .workspace-topbar { padding: 0 10px; gap: 5px; }
-  .hero-inline-stats { width: 100%; justify-content: space-between; }
-  .hero-inline-stats .inline-stat { padding: 0 9px; }
+  .hero-inline-stats .inline-stat { flex: 1 0 auto; }
+  .hero-inline-stats .inline-stat { padding: 0 6px; }
+  .hero-inline-stats .inline-stat:last-child { padding-right: 0; }
   .hero-inline-stats .inline-stat:first-child { padding-left: 0; }
   .hero-caption, .hairline-section-head { flex-wrap: wrap; }
   .curve-foot { font-size: .69rem; gap: 6px; }
@@ -1687,7 +1701,7 @@
   .demo-label-short { display: inline; }
 }
 @media (max-width: 359px) {
-  .topbar-left .inline-meta-tag time { display: none; }
+  .topbar-left .inline-meta-tag { flex-direction: column; gap: 0; line-height: 1.4; }
 }
 
 /* Keep wide financial ledgers scrollable inside their own regions. */

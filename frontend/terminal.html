@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <title>Nexus Trading Terminal | 台股研究與模擬交易</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230c1821' rx='7'/%3E%3Cpath d='M20 20l7 7M24 15a9 9 0 1 1-18 0 9 9 0 1 1 18 0' stroke='%2367dbc8' stroke-width='3' fill='none'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2040%2040%22%3E%0A%20%20%3Crect%20width%3D%2240%22%20height%3D%2240%22%20rx%3D%2210%22%20fill%3D%22%23142127%22/%3E%0A%20%20%3Cpath%20d%3D%22M8%2028h24M8%2023l8-8%205%204%2010-10%22%20fill%3D%22none%22%20stroke%3D%22%23ffbd54%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke-width%3D%223%22/%3E%0A%3C/svg%3E">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="stylesheet" href="/static/shared.css">
   <script src="/static/terminal_locale.js"></script>
@@ -105,19 +105,19 @@
   </script>
   <style>
     :root {
-      --bg-terminal: #000000;
-      --bg-panel: #030810;
-      --bg-panel-header: #081220;
-      --border-terminal: #101d2e;
+      --bg-terminal: #090e14;
+      --bg-panel: #0d141c;
+      --bg-panel-header: #151f2a;
+      --border-terminal: #2b3846;
       --border-subtle: #091322;
       --text-terminal: #d1dbe5;
-      --text-muted: #5f748d;
-      --text-dim: #3a4b60;
-      --amber-terminal: #ffb000;
-      --amber-bright: #ffd000;
-      --cyan-terminal: #00e5ff;
-      --tw-bull-red: #ff3b30;
-      --tw-bear-green: #00e676;
+      --text-muted: #a3b3c5;
+      --text-dim: #899db4;
+      --amber-terminal: #ffbd54;
+      --amber-bright: #ffda91;
+      --cyan-terminal: #85cced;
+      --tw-bull-red: #ff726c;
+      --tw-bear-green: #47d9a1;
       --accent-blue: #38bdf8;
       --split-col: 50%;
       --split-row: 50%;
@@ -126,9 +126,9 @@
       box-sizing: border-box;
       margin: 0;
       padding: 0;
-      border-radius: 0 !important;
+      border-radius: 0;
       scrollbar-width: thin;
-      scrollbar-color: #122238 #000000;
+      scrollbar-color: #43566c var(--bg-panel);
     }
     *::-webkit-scrollbar { width: 4px; height: 4px; }
     *::-webkit-scrollbar-track { background: #000000; }
@@ -161,17 +161,11 @@
       user-select: text;
     }
 
-    /* ================================================================
-       BLOOMBERG TERMINAL ULTRA-COMPACT HEADER (Total ~86px)
-       Row 1: Header Top Status & Brand (24px)
-       Row 2: Realtime Ticker Marquee Tape (18px)
-       Row 3: Yellow Keys Ribbon + Command Line (26px)
-       Row 4: Navigation Breadcrumbs & Hotkeys Strip (18px)
-    ================================================================ */
+    /* Market status, tape, command line and keyboard shortcuts. */
     header.terminal-header {
       flex: 0 0 auto;
       background: #000000;
-      border-bottom: 2px solid var(--amber-terminal);
+      border-bottom: 1px solid var(--border-terminal);
       display: flex;
       flex-direction: column;
       gap: 0;
@@ -183,7 +177,7 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
-      height: 24px;
+      height: 36px;
       padding: 0 8px;
       background: #02060c;
       border-bottom: 1px solid #0a1322;
@@ -200,7 +194,7 @@
       white-space: nowrap;
     }
     .brand-title span {
-      color: #3b506b;
+      color: var(--text-muted);
       font-weight: normal;
       font-size: 9px;
     }
@@ -289,8 +283,8 @@
     .bbg-keys-cmd-row {
       display: flex;
       align-items: center;
-      height: 26px;
-      background: #000000;
+      height: 34px;
+      background: var(--bg-terminal);
       border-bottom: 1px solid #0e1b2c;
     }
     .bloomberg-yellow-keys {
@@ -307,48 +301,49 @@
     }
     .bloomberg-yellow-keys::-webkit-scrollbar { display: none; }
     .bbg-key {
-      font-family: inherit;
-      font-size: 9px;
-      font-weight: 700;
-      padding: 2px 5px;
-      border: 1px solid #222;
-      cursor: pointer;
-      text-transform: uppercase;
+      background: transparent;
+      color: var(--text-muted);
+      font: 600 10.5px/1 var(--mono);
+      height: 26px;
+      padding: 0 4px;
+      border: none;
+      border-radius: 4px;
       white-space: nowrap;
-      transition: all 0.08s ease;
-      line-height: 1.1;
-      height: 20px;
+      cursor: pointer;
     }
-    .bbg-key:active { transform: translateY(1px); }
-    .bbg-key-yellow {
-      background: #b58900;
-      color: #000000;
-      border-color: #8f6c00;
+    .bbg-key-yellow { color: var(--text-terminal); }
+    .bbg-key-red { color: #ff958c; }
+    .bbg-key-green { color: var(--cyan-terminal); }
+    .bbg-key:hover { background: #253446; color: white; }
+    #btnBbgGo { color: var(--bg-terminal); background: var(--amber-terminal); }
+    .terminal-header :focus-visible, .tile-header :focus-visible, .desk-nav :focus-visible {
+      outline: 2px solid var(--cyan-terminal);
+      outline-offset: -2px;
     }
-    .bbg-key-yellow:hover { background: #d39e00; color: #000; }
-    .bbg-key-amber {
-      background: #b25900;
-      color: #fff;
-      border-color: #7d3e00;
+    .header-status-box :is(.btn-tab, .locale-switch), .tile-actions-pin button {
+      color: #bdcddd;
+      background: transparent;
+      border: 1px solid var(--border-terminal);
+      border-radius: 4px;
+      text-decoration: none;
+      font: 500 11px/1.3 system-ui,sans-serif;
+      padding: 4px 6px;
+      white-space: nowrap;
     }
-    .bbg-key-amber:hover { background: #cc6600; }
-    .bbg-key-green {
-      background: #008744;
-      color: #fff;
-      border-color: #005c2e;
+    .header-status-box :is(.btn-tab, .locale-switch):hover { background: #243448; color: white; }
+    .header-status-box #deskHome { color: var(--amber-terminal); }
+    .brand-title svg { width: 24px; height: 24px; flex: none; }
+    @media (min-width:1024px) and (max-width:1240px) {
+      .desk-markets, .cmd-bar-wrapper .cmd-hints { display: none; }
+      .header-status-box .btn-tab { padding-inline: 4px; }
+      .header-status-box { gap: 4px; white-space: nowrap; }
+      .bbg-key { padding-inline: 2px; font-size: 10px; }
     }
-    .bbg-key-green:hover { background: #00a854; }
-    .bbg-key-red {
-      background: #b81414;
-      color: #fff;
-      border-color: #800e0e;
-    }
-    .bbg-key-red:hover { background: #d61818; }
 
     /* Command Input Bar */
     .cmd-bar-container {
       position: relative;
-      flex: 1;
+      flex: 1 0 290px;
       height: 100%;
       min-width: 0;
     }
@@ -378,10 +373,13 @@
       font-size: 11px;
       font-weight: 700;
       text-transform: uppercase;
-      min-width: 200px;
+      min-width: 160px;
+      min-height: 28px;
+      padding-inline: 6px;
     }
+    .cmd-input:focus-visible { outline: 2px solid var(--cyan-terminal); outline-offset: -2px; }
     .cmd-input::placeholder {
-      color: #2a3d54;
+      color: var(--text-dim);
       font-weight: normal;
     }
     .cmd-hints {
@@ -603,14 +601,15 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
-      height: 24px;
+      height: 36px;
+      gap: 6px;
       flex-shrink: 0;
       overflow: hidden;
     }
     .tile-title {
-      font-size: 10.5px;
-      font-weight: 700;
-      color: var(--cyan-terminal);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-terminal);
       display: flex;
       align-items: center;
       gap: 6px;
@@ -684,7 +683,7 @@
 
     .btn-tab {
       background: #081220;
-      color: #728aa3;
+      color: #adbed1;
       border: 1px solid #13243a;
       padding: 1px 6px;
       font-size: 9.5px;
@@ -705,6 +704,15 @@
       font-weight: 800 !important;
       border-color: var(--amber-terminal) !important;
     }
+    .tile-header .btn-tab, .tile-header .btn-max, .tile-header .tab-scroll-btn {
+      min-height: 24px;
+      font-size: 11px;
+      border-radius: 4px;
+    }
+    .tile-controls .btn-tab:not(.active) { background: transparent; border-color: transparent; }
+    .tile-controls .btn-tab:not(.active):hover { background: #28384a; color: white; }
+    .tile-header .tab-scroll-btn { min-width: 22px; font-size: 16px; }
+    .tile-header .tile-badge { color: var(--cyan-terminal); background: none; border: 0; font-size: 11px; }
     .btn-max {
       background: transparent;
       border: 1px solid #1a2f4a;
@@ -998,28 +1006,28 @@
     .quant-table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 10px;
+      font-size: 11.5px;
       text-align: left;
       font-variant-numeric: tabular-nums;
       letter-spacing: 0.2px;
     }
     .quant-table th {
-      background: #06101c;
-      color: var(--amber-terminal);
+      background: var(--bg-panel-header);
+      color: var(--text-muted);
       font-weight: 700;
       padding: 3px 5px;
-      border-bottom: 1.5px solid var(--amber-terminal);
+      border-bottom: 1px solid var(--border-terminal);
       white-space: nowrap;
       text-transform: uppercase;
-      font-size: 9px;
-      letter-spacing: 0.5px;
+      font-size: 10.5px;
+      letter-spacing: .02em;
       position: sticky;
       top: 0;
       z-index: 2;
     }
     .quant-table td {
-      padding: 3px 5px;
-      border-bottom: 1px solid #0c1724;
+      padding: 5px 6px;
+      border-bottom: 1px solid #1c2a37;
       white-space: nowrap;
     }
     .quant-table tr:hover { background: #0a1829; }
@@ -1577,14 +1585,17 @@
       html, body { width: 100%; height: 100dvh; min-width: 0; min-height: 0; overflow: hidden; }
       .header-top { height: 38px; }
       .locale-switch { min-height: 30px; }
-      #terminalMode { padding-left: 0; letter-spacing: 0; }
-      #deskHome { font-size: 0 !important; padding: 6px !important; }
-      #deskHome::after { content: "HOME"; font-size: 10px; }
+      #terminalMode { padding-left: 0; letter-spacing: 0; font-size: 10px; }
+      .header-top { min-height: 44px; }
+      .header-status-box :is(#deskHome,#deskLanguage) { min-height: 34px; display: inline-grid; place-items: center; }
+      .brand-title { gap: 4px; letter-spacing: 0; }
+      .tile-header .tab-scroll-btn { min-height: 34px; min-width: 28px; }
       .brand-title { min-width: 0; overflow: hidden; }
       .header-status-box { flex-shrink: 0; }
       .brand-title { white-space: nowrap; font-size: 11px; }
       .header-status-box > :not(#deskHome, #deskLanguage), .desk-markets, .hotkey-banner, .macro-tape-wrapper,
       .bloomberg-yellow-keys, .cmd-hints, .cmd-prompt, .grid-splitter-v, .grid-splitter-h { display: none !important; }
+      .cmd-bar-container { flex-basis: auto; }
       .bbg-keys-cmd-row, .cmd-bar-container, .cmd-bar-wrapper { min-width: 0 !important; width: 100%; height: 38px; }
       input.cmd-input { width: 100%; min-width: 0; height: 34px; padding: 0 10px; font-size: 16px; }
       #compactScreen {
@@ -1603,7 +1614,7 @@
       .tile-header .tile-title > :first-child, .tile-actions-pin, #tile4 .tile-title { display:none; }
       .tile-badge { font-size:11px; padding:5px 3px; max-width:28vw; overflow:hidden; text-overflow:ellipsis; }
       .tile-controls { gap:6px; }
-      .tile-controls .btn-tab { height: 30px; padding: 3px 9px; font-size: 11px; }
+      .tile-controls .btn-tab { height: 34px; padding: 3px 9px; font-size: 11px; }
       .tile-content { padding: 10px; min-width: 0; }
       #tile1 .chart-sub-toolbar .btn-tab, #avwapCustomDate {
         min-height: 29px;
@@ -1623,6 +1634,11 @@
       #panelEmsView #orderStatusBox { font-size: 12px !important; }
       #panelEmsView .quant-table { min-width: 560px; }
       .tile-content table { white-space: nowrap; }
+    }
+    @media (max-width: 420px), (min-width: 1024px) and (max-width: 1120px) {
+      .brand-title { display: grid; grid-template-columns: auto 1fr; row-gap: 0; line-height: 1.35; }
+      .brand-title svg { grid-row: span 2; }
+      #terminalMode { grid-column: 2; padding-left: 0; }
     }
     .paper-header { display: none; }
     .ac-planner {
@@ -1908,19 +1924,20 @@
     <!-- Row 1: Brand & Exchange Status Strip -->
     <div class="header-top">
       <div class="brand-title">
+        <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">  <rect width="40" height="40" rx="10" fill="#142127"/>  <path d="M8 28h24M8 23l8-8 5 4 10-10" fill="none" stroke="#ffbd54" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/></svg>
         NEXUS QUANTOS <span class="desk-markets"> | TWSE / TPEx / TAIFEX</span> <span id="terminalMode" role="status"></span>
       </div>
       <div class="header-status-box">
         <span id="bbgLinkStatus" class="status-online-dot">--</span>
         <span id="bbgPingDot" class="status-ping-dot" title="Server Round-Trip Latency">RTT: --</span>
         <span id="bbgClock" class="clock-display">--:--:-- TST</span>
-        <button class="btn-tab" style="border:1px solid #f97316; color:#f97316; font-weight:700; font-size:9.5px; padding:1px 6px;" onclick="openWhalesScreenerModal()" title="市場日報與週報 (SCREEN)">[市場篩選]</button>
-        <button class="btn-tab" style="border:1px solid #38bdf8; color:#38bdf8; font-weight:700; font-size:9.5px; padding:1px 6px;" onclick="openSystemDiagnosticsModal()" title="System Diagnostics &amp; Scoped Data Telemetry">[SYS DIAGNOSTICS]</button>
-        <button class="btn-tab" style="border:1px solid var(--amber-terminal); color:var(--amber-terminal); font-weight:700; font-size:9.5px; padding:1px 6px;" onclick="exportTerminalSnapshot()" title="Export Institutional Snapshot (ALT+G)">[EXP / ALT+G]</button>
+        <button class="btn-tab" onclick="openWhalesScreenerModal()" title="市場日報與週報 (SCREEN)">[市場篩選]</button>
+        <button class="btn-tab" onclick="openSystemDiagnosticsModal()" title="System Diagnostics &amp; Scoped Data Telemetry">[SYS DIAGNOSTICS]</button>
+        <button class="btn-tab" onclick="exportTerminalSnapshot()" title="Export Institutional Snapshot (ALT+G)">[EXP / ALT+G]</button>
         <button class="locale-switch" type="button" id="deskLanguage">EN</button>
-        <a id="deskHome" class="btn-tab" href="/" style="border:1px solid #64748b; color:#cbd5e1; font-weight:700; font-size:9.5px; padding:1px 6px; text-decoration:none;" title="Open React Command Center">[CMD CENTER]</a>
-        <a class="btn-tab" id="deskMarket" href="/market" style="color:#5eead4;text-decoration:none">全台股行情</a>
-        <a class="btn-tab" href="/docs" style="border:1px solid #64748b; color:#cbd5e1; font-weight:700; font-size:9.5px; padding:1px 6px; text-decoration:none;" title="Open FastAPI OpenAPI Docs">[API DOCS]</a>
+        <a id="deskHome" class="btn-tab" href="/" title="Nexus QuantOS">控制中心</a>
+        <a class="btn-tab" id="deskMarket" href="/market">全台股行情</a>
+        <a class="btn-tab" href="/docs" title="Open FastAPI OpenAPI Docs">API</a>
       </div>
     </div>
 
@@ -1958,7 +1975,7 @@
         <button class="bbg-key bbg-key-amber" onclick="executeCmd('ETFARB')" title="ETF Cash-Futures Basis Monitor">&lt;ETFARB&gt;</button>
         <button class="bbg-key bbg-key-amber" onclick="executeCmd('BARRA')" title="Historical portfolio risk">&lt;BARRA&gt;</button>
         <button class="bbg-key bbg-key-amber" onclick="executeCmd('DSR')" title="Deflated Sharpe Ratio Test">&lt;DSR&gt;</button>
-        <button class="bbg-key bbg-key-amber" style="background:#b35309; border-color:#d97706; color:#fff;" onclick="executeCmd('SCREEN')" title="全市場主力大戶異動雷達">&lt;SCREEN&gt;</button>
+        <button class="bbg-key bbg-key-amber" onclick="executeCmd('SCREEN')" title="全市場主力大戶異動雷達">&lt;SCREEN&gt;</button>
         <button class="bbg-key bbg-key-red" onclick="pressCancelKey()" title="Clear Command Line">&lt;CANCEL&gt;</button>
         <button class="bbg-key bbg-key-green" onclick="executeCmd('HELP')" title="Terminal Help System">&lt;HELP&gt;</button>
         <button class="bbg-key bbg-key-green" id="btnBbgGo" onclick="submitCurrentCmd()" title="[Enter] Execute Command">&lt;GO&gt;</button>
@@ -10751,7 +10768,7 @@
           b.setAttribute("aria-label", b.title);
           b.addEventListener("click", () => {
             const step = Math.max(120, Math.round(strip.clientWidth * 0.7));
-            strip.scrollBy({ left: dir === "left" ? -step : step, behavior: "smooth" });
+            strip.scrollBy({ left: dir === "left" ? -step : step, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
           });
           return b;
         };
@@ -10777,9 +10794,15 @@
           }
           sync();
         };
-        const refresh = () => { sync(); revealActive(); };
+        const updateSelection = () => {
+          for (const tab of strip.querySelectorAll(".btn-tab")) {
+            tab.setAttribute("aria-pressed", String(tab.classList.contains("active")));
+          }
+          revealActive();
+        };
+        const refresh = () => { sync(); updateSelection(); };
         new MutationObserver(events => {
-          if (events.some(ev => ev.target.classList.contains("active"))) revealActive();
+          if (events.some(ev => ev.target.matches(".btn-tab"))) updateSelection();
         }).observe(strip, {attributes:true, subtree:true, attributeFilter:["class"]});
         window.addEventListener("resize", refresh);
         if (window.ResizeObserver) {

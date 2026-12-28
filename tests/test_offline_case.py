@@ -96,10 +96,26 @@ def test_downloads_reports_and_tour_survive_offline_copy(chromium_browser, tmp_p
             else:
                 expect(report.locator("canvas").first).to_be_visible()
             report.close()
-        for index in range(3):
+        expect(page.locator(".mast nav")).to_be_visible()
+        expect(page.locator("#replay-lead")).to_contain_text("20%")
+        expect(page.locator("#graph polyline").first).to_have_attribute("stroke-dasharray", "6 4")
+        page.locator("#terminal-link").click()
+        active = page.locator('#views [aria-pressed="true"]')
+        expect(active).to_have_attribute("data-src", "phone" if width < 556 else "terminal")
+        expect(page.locator("#views button")).to_have_count(6)
+        for index in range(6):
             page.locator("#views button").nth(index).click()
             page.locator("#screen").scroll_into_view_if_needed()
             page.locator("#screen").evaluate("img=>img.decode()")
+            page.locator("#screen-link").click()
+            expect(page.locator("#full")).to_be_visible()
+            expect(page.locator("#full-caption")).to_have_text(active.inner_text())
+            page.keyboard.press("Escape")
+            expect(page.locator("#full")).not_to_be_visible()
+        page.locator("#lang").click()
+        page.locator("#zoom").click()
+        expect(page.locator("#full button")).to_contain_text("Close" if lang == "zh" else "關閉")
+        page.locator("#full button").click()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert not errors
     finally:

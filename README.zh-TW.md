@@ -8,7 +8,7 @@
 
 圖為 2026 年 12 月 24 日的收盤快照，涵蓋 2,800 檔上市、上櫃與興櫃證券。按 `/` 搜尋代號，按 Enter 開啟個股，再選「分點日曆」查當天的買賣張數。
 
-**工作站畫面**　[控制中心](docs/showcase/replay-zh.png) · [桌機終端](docs/showcase/terminal-zh.png) · [手機終端](docs/showcase/phone-zh.png)
+**工作站畫面**　[控制中心](docs/showcase/command-zh.png) · [桌機終端](docs/showcase/terminal-zh.png) · [手機終端](docs/showcase/phone-zh.png)
 
 <a name="台股四分割終端"></a>
 

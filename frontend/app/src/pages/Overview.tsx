@@ -152,20 +152,7 @@ export default function Overview() {
         smooth: false,
         symbol: 'none',
         itemStyle: { color: colors.benchmarkLine },
-        lineStyle: { color: colors.benchmarkLine, width: 1.5, type: 'solid' },
-        areaStyle: {
-          color: {
-            type: 'linear',
-            x: 0,
-            y: 0,
-            x2: 0,
-            y2: 1,
-            colorStops: [
-              { offset: 0, color: theme === 'light' ? 'rgba(196, 48, 48, 0.08)' : 'rgba(240, 106, 106, 0.12)' },
-              { offset: 1, color: 'rgba(196, 48, 48, 0.0)' },
-            ],
-          },
-        },
+        lineStyle: { color: colors.benchmarkLine, width: 1.8, type: 'dashed' },
         endLabel: {
           show: true,
           formatter: (p: { value?: unknown }) =>
@@ -240,30 +227,29 @@ export default function Overview() {
       },
       legend: {
         data: hasStrat ? [stName, bmName] : [bmName],
-        textStyle: { color: colors.legendText, fontSize: 11, fontFamily: 'IBM Plex Sans, sans-serif' },
+        textStyle: { color: colors.legendText, fontSize: 12, fontFamily: 'IBM Plex Sans, sans-serif' },
         top: 0,
         left: 0,
-        icon: 'rect',
-        itemWidth: 12,
-        itemHeight: 2.5,
+        itemWidth: 20,
+        itemHeight: 8,
       },
       grid: { left: 40, right: 56, top: 28, bottom: 22 },
       xAxis: {
         type: 'category',
         data: dates,
         boundaryGap: false,
-        axisLabel: { color: colors.axisLabel, fontSize: 10, fontFamily: 'IBM Plex Mono, monospace' },
+        axisLabel: { color: colors.axisLabel, fontSize: 11, fontFamily: 'IBM Plex Mono, monospace' },
         axisLine: { lineStyle: { color: colors.splitLine } },
         axisTick: { show: false },
       },
       yAxis: {
         type: 'value',
-        axisLabel: { color: colors.axisLabel, fontSize: 10, fontFamily: 'IBM Plex Mono, monospace', formatter: '{value}%' },
+        axisLabel: { color: colors.axisLabel, fontSize: 11, fontFamily: 'IBM Plex Mono, monospace', formatter: '{value}%' },
         splitLine: { lineStyle: { color: colors.splitLine } },
       },
       series,
     };
-  }, [curve, colors, theme, t, flatStart]);
+  }, [curve, colors, t, flatStart]);
 
   const drawdown = useMemo(() => {
     let peak = 1;

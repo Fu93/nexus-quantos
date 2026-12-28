@@ -20,9 +20,9 @@
   <div class="wrap mast-grid">
     <a class="brand" href="#main"><img src="mark.svg" width="32" height="32" alt="">Nexus QuantOS</a>
     <nav aria-label="Sections" data-label="導覽">
-      <a href="#decision" data-zh="歷史決策">Decision</a>
-      <a href="#paper" data-zh="模擬委託">Paper order</a>
-      <a href="#study" data-zh="跨年驗證">Research</a>
+      <a href="#decision" data-zh="決策">Decision</a>
+      <a href="#paper" data-zh="模擬下單">Paper</a>
+      <a href="#study" data-zh="跨年回測">Research</a>
       <a href="#surfaces" data-zh="工作台">Workspace</a>
       <a href="#run" data-zh="安裝">Install</a>
     </nav>
@@ -35,18 +35,17 @@
 <main id="main" class="wrap">
   <section class="hero" aria-labelledby="title">
     <div class="intro">
-      <p class="kicker"><i></i> <span data-zh="台股研究與模擬交易">Taiwan equity research</span></p>
-      <h1 id="title"><span data-zh="長榮交易訊號">Evergreen Marine </span><span data-zh="與風控決策回放">signal replay</span></h1>
-      <p class="lead" data-zh="回到長榮進入候選名單的那一天。查看當時的交易訊號與風控規則，了解策略維持空倉的原因，再用獨立模擬帳戶試下一筆限價單。">Review the signal that put Evergreen on the shortlist and the risk rules that kept the strategy in cash. Then try a limit order in a separate paper account.</p>
+      <p class="kicker"><i></i><span data-zh="台股策略回放">Taiwan equities · Replay</span></p>
+      <h1 id="title"><span data-zh="長榮出現買訊，">Why skip </span><span data-zh="為何沒進場？">Evergreen?</span></h1>
+      <p class="lead" id="replay-lead"></p>
       <div class="actions">
-        <a class="button primary" href="#decision"><span data-zh="追蹤長榮 2603">Trace 2603</span><span aria-hidden="true">↓</span></a>
-        <a class="minor" href="#run"><span data-zh="在本機執行">Run locally</span> <span aria-hidden="true">↘</span></a>
+        <a class="button primary" href="#decision"><span data-zh="回放風控決策">Replay decision</span><span aria-hidden="true">↓</span></a>
+        <a class="minor" id="terminal-link" href="#surfaces"><span data-zh="看交易終端">View terminal</span> <span aria-hidden="true">↘</span></a>
       </div>
-      <p class="micro" data-zh="歷史快照 · 策略回放 · 模擬委託">Historical data · Strategy replay · Paper trading</p>
     </div>
     <figure class="plot" id="benchmarks">
       <div class="plot-top">
-        <h2 data-zh="收盤淨值與加權指數">NAV vs TAIEX</h2>
+        <h2 data-zh="策略組合與大盤">Portfolio vs TAIEX</h2>
         <div class="switch" id="window" role="group" aria-label="Shared sessions" data-label="共同交易日">
           <button type="button" data-n="30" aria-pressed="false">30D</button>
           <button type="button" data-n="60" aria-pressed="false">60D</button>
@@ -54,7 +53,7 @@
         </div>
       </div>
       <div class="plot-stats">
-        <div class="gold"><small><i></i><span data-zh="策略區間報酬">Strategy</span></small><b id="ret">—</b></div>
+        <div class="gold"><small><i></i><span data-zh="組合報酬">Portfolio</span></small><b id="ret">—</b></div>
         <div class="blue"><small><i></i>TAIEX</small><b id="bm">—</b></div>
         <div><small data-zh="最大回撤">Max drawdown</small><b id="dd">—</b></div>
       </div>
@@ -138,7 +137,7 @@
         <p class="label" data-zh="拆股校正 · 同一批行情">Split adjustment · same price histories</p>
         <p id="split-result" aria-live="polite"></p>
         <a href="split/holdout_daily.csv" download data-zh="校正後逐日帳本 ↓">Adjusted daily ledger ↓</a>
-        · <a href="split/holdout_fills.csv" download data-zh="校正後逐筆成本 ↓">Adjusted exit costs ↓</a>
+        <a href="split/holdout_fills.csv" download data-zh="校正後逐筆成本 ↓">Adjusted exit costs ↓</a>
       </div>
       <details id="friction">
         <summary data-zh="成交價與費用如何影響損益？">How much did execution cost?</summary>
@@ -199,16 +198,27 @@
   <section id="surfaces" class="gallery" aria-labelledby="gallery-heading">
     <div class="gallery-head">
       <div><p class="label" data-zh="04 / 工作台">04 / Workspace</p>
-      <h2 id="gallery-heading" data-zh="從決策回到帳本">From decision to ledger</h2></div>
+      <h2 id="gallery-heading" data-zh="交易與研究工作台">Trading workspace</h2></div>
       <div id="views" class="switch" role="group" aria-label="Product screenshots" data-label="產品實際畫面">
-        <button type="button" aria-pressed="true" data-src="overview" data-zh="戰情總覽">Overview</button>
+        <button type="button" aria-pressed="true" data-src="terminal" data-zh="交易終端">Terminal</button>
+        <button type="button" aria-pressed="false" data-src="center" data-zh="控制中心">Control center</button>
+        <button type="button" aria-pressed="false" data-src="phone" data-zh="手機終端">Mobile</button>
+        <button type="button" aria-pressed="false" data-src="overview" data-zh="回放總覽">Replay</button>
         <button type="button" aria-pressed="false" data-src="decisions" data-zh="歷史決策">Decisions</button>
         <button type="button" aria-pressed="false" data-src="ticket" data-zh="模擬委託">Ticket</button>
       </div>
     </div>
-    <figure><a id="screen-link" target="_blank" rel="noopener"><img id="screen" width="1440" height="1000" alt="" loading="lazy"></a>
-      <figcaption id="screen-text"></figcaption>
+    <figure>
+      <button id="screen-link" type="button" aria-haspopup="dialog" data-label="放大工作台畫面" aria-label="Enlarge workspace image">
+        <img id="screen" width="1440" height="900" alt="" loading="lazy">
+      </button>
+      <figcaption id="screen-text" aria-live="polite"></figcaption>
+      <button id="zoom" type="button" aria-haspopup="dialog" data-zh="放大查看">View full size</button>
     </figure>
+    <dialog id="full" aria-labelledby="full-caption">
+      <div><span id="full-caption"></span><button type="button" data-zh="關閉 ×">Close ×</button></div>
+      <section tabindex="0"><img alt=""></section>
+    </dialog>
   </section>
 
   <section id="run" class="story" aria-labelledby="run-title">

@@ -8,7 +8,7 @@
 
 The December 24, 2026 snapshot covers 2,800 TWSE, TPEx and emerging securities. Press `/` to find a symbol, press Enter, then choose **Branches** to inspect daily buying and selling.
 
-**Workspaces** · [Command Center](docs/showcase/replay-en.png) · [Desktop terminal](docs/showcase/terminal-en.png) · [Mobile terminal](docs/showcase/phone-en.png)
+**Workspaces** · [Command Center](docs/showcase/command-en.png) · [Desktop terminal](docs/showcase/terminal-en.png) · [Mobile terminal](docs/showcase/phone-en.png)
 
 <a name="four-panel-terminal"></a>
 
