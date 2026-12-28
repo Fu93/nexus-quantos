@@ -204,18 +204,29 @@
 
   <section id="surfaces" class="gallery" aria-labelledby="gallery-heading">
     <div class="gallery-head">
-      <div><p class="label" data-zh="04 / 工作台">04 / Workspace</p>
-      <h2 id="gallery-heading" data-zh="交易與研究工作台">Trading workspace</h2></div>
-      <div id="views" class="switch" role="group" aria-label="Product screenshots" data-label="產品實際畫面">
+      <div><p class="label" data-zh="04 / 工作台">04 / Workspaces</p>
+      <h2 id="gallery-heading" data-zh="探索 QuantOS">Explore QuantOS</h2></div>
+      <div id="views" class="switch" role="group" aria-label="Workspaces" data-label="工作台">
         <button type="button" aria-pressed="true" data-src="terminal" data-zh="交易終端">Terminal</button>
-        <button type="button" aria-pressed="false" data-src="soft" data-zh="柔和模式">Soft</button>
-        <button type="button" aria-pressed="false" data-src="market" data-zh="全台股行情">Market</button>
-        <button type="button" aria-pressed="false" data-src="center" data-zh="控制中心">Control center</button>
-        <button type="button" aria-pressed="false" data-src="phone" data-zh="手機終端">Mobile</button>
-        <button type="button" aria-pressed="false" data-src="overview" data-zh="回放總覽">Replay</button>
-        <button type="button" aria-pressed="false" data-src="decisions" data-zh="歷史決策">Decisions</button>
-        <button type="button" aria-pressed="false" data-src="ticket" data-zh="模擬委託">Ticket</button>
+        <button type="button" aria-pressed="false" data-src="center" data-zh="控制中心">Command Center</button>
+        <button type="button" aria-pressed="false" data-src="studio" data-zh="技術分析">Chart Studio</button>
+        <button type="button" aria-pressed="false" data-src="research" data-zh="績效與研究">Research</button>
+        <button type="button" aria-pressed="false" data-src="data" data-zh="資料中心">Data Center</button>
       </div>
+    </div>
+    <div class="workspace-actions">
+      <div id="variants" role="group" aria-label="Workspace views" data-label="切換畫面">
+        <button type="button" data-group="terminal" data-src="terminal" data-zh="經典">Classic</button>
+        <button type="button" data-group="terminal" data-src="soft" data-zh="柔和">Soft</button>
+        <button type="button" data-group="terminal" data-src="phone" data-zh="手機版">Mobile</button>
+        <button type="button" data-group="terminal" data-src="ticket" data-zh="模擬委託">Ticket</button>
+        <button type="button" data-group="center" data-src="center" data-zh="總覽">Overview</button>
+        <button type="button" data-group="center" data-src="overview" data-zh="報酬回放">Returns</button>
+        <button type="button" data-group="center" data-src="decisions" data-zh="歷史決策">Decisions</button>
+        <button type="button" data-group="data" data-src="data" data-zh="資料涵蓋率">Coverage</button>
+        <button type="button" data-group="data" data-src="market" data-zh="全台股行情">Market</button>
+      </div>
+      <a id="workspace-next" class="minor"></a>
     </div>
     <figure>
       <button id="screen-link" type="button" aria-haspopup="dialog" data-label="放大工作台畫面" aria-label="Enlarge workspace image">
@@ -238,6 +249,7 @@
       </div>
     </div>
     <figure>
+      <p id="chart-guide" aria-live="polite"></p>
       <button type="button" id="chart-zoom" aria-haspopup="dialog" aria-label="Inspect original PNG" data-label="放大檢視 PNG 原圖">
         <img id="chart-print" loading="lazy" alt="" width="2484" height="1466">
       </button>

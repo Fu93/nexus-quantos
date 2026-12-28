@@ -2,38 +2,42 @@
 
 <p align="center"><strong>Explore Taiwan’s stock market, test strategies, optimize portfolios and track paper orders.</strong></p>
 
-<p align="center"><a href="README.zh-TW.md">繁體中文</a> &nbsp;·&nbsp; <a href="https://fu93.github.io/nexus-quantos/?lang=en">Interactive demo</a> &nbsp;·&nbsp; <a href="#chart-studio">2K charts</a> &nbsp;·&nbsp; <a href="#quick-start">Quick start</a> &nbsp;·&nbsp; <a href="#results">Research</a> &nbsp;·&nbsp; <a href="docs/README.md">Project map</a></p>
+<p align="center"><a href="README.zh-TW.md">繁體中文</a> &nbsp;·&nbsp; <a href="https://fu93.github.io/nexus-quantos/?lang=en#surfaces">Workspaces</a> &nbsp;·&nbsp; <a href="https://fu93.github.io/nexus-quantos/?lang=en#decision">Interactive replay</a> &nbsp;·&nbsp; <a href="#chart-studio">2K charts</a> &nbsp;·&nbsp; <a href="#quick-start">Quick start</a> &nbsp;·&nbsp; <a href="docs/README.md">Project map</a></p>
 
 <a name="four-panel-terminal"></a>
 
 ## Nexus Trading Terminal
 
-![TSMC price chart, market flows, financials and portfolio weights in the desktop terminal](docs/showcase/terminal-en.png)
+[![TSMC price chart, market flows, financials and portfolio weights in the desktop terminal](docs/showcase/terminal-en.png)](https://fu93.github.io/nexus-quantos/?lang=en&view=terminal#surfaces)
 
 Enter `2330 FA` to see TSMC’s price history, trading flows and financial statements alongside portfolio weights. Toggle **Soft** (default) and **Classic** (shown) to change palettes while keeping the same ticker, indicators and panels. The terminal remembers the setting. Use **•••** to open more functions.
 
-[Compare Soft](docs/showcase/terminal-soft-en.png) · [Mobile layout](docs/showcase/phone-en.png) · [Market overview](docs/showcase/market-en.png)
+[Soft palette](https://fu93.github.io/nexus-quantos/?lang=en&view=soft#surfaces) · [Mobile terminal](https://fu93.github.io/nexus-quantos/?lang=en&view=phone#surfaces) · [Paper ticket](https://fu93.github.io/nexus-quantos/?lang=en&view=ticket#surfaces)
 
 <details>
 <summary>Taiwan market · 2,800 securities and branch activity</summary>
 
-![Taiwan market with turnover rankings, 20-session trends and Delta Electronics daily prices](docs/showcase/market-en.png)
+[![Taiwan market with turnover rankings, 20-session trends and Delta Electronics daily prices](docs/showcase/market-en.png)](https://fu93.github.io/nexus-quantos/?lang=en&view=market#surfaces)
 
 The December 24, 2026 snapshot covers 2,800 TWSE, TPEx and emerging securities. Press `/` to find a symbol, press Enter, then choose **Branches** to inspect daily buying and selling.
 
 </details>
 
+<a name="control-center"></a>
+
 ## Command Center
 
-![Command Center with strategy and TAIEX returns, daily invested weights, exposure limits and closing positions](docs/showcase/command-en.png)
+[![Command Center with strategy and TAIEX returns, daily invested weights, exposure limits and closing positions](docs/showcase/command-en.png)](https://fu93.github.io/nexus-quantos/?lang=en&view=center#surfaces)
 
 In the demo, choose **30D**, **60D** or **120D** to compare the strategy and TAIEX over the same closing dates. Hover over the chart to read each day’s returns and invested weight. The right column separates the risk limit from actual holdings. Press **Ctrl+K** (Mac **⌘K**) to find a ticker or switch workspaces.
+
+[Compare returns](https://fu93.github.io/nexus-quantos/?lang=en#benchmarks) · [Inspect decisions](https://fu93.github.io/nexus-quantos/?lang=en&view=decisions#surfaces) · [Verify the ledger](docs/REPLAY_CHECKS.md)
 
 <a name="chart-studio"></a>
 
 ## Technical analysis · 2K Chart Studio
 
-[![TSMC daily candles, volume profile, trading flows and MACD, exported by Chart Studio](docs/site/2330.en.png)](https://fu93.github.io/nexus-quantos/?lang=en#charts)
+[![TSMC daily candles, volume profile, trading flows and MACD, exported by Chart Studio](docs/site/2330.en.png)](https://fu93.github.io/nexus-quantos/?lang=en&symbol=2330#charts)
 
 Enter `2330 2K` in the terminal or open **2K Chart Studio** in Command Center. Both use the same daily history. The 120-session examples end on December 21, 2026.
 
@@ -42,9 +46,19 @@ Enter `2330 2K` in the terminal or open **2K Chart Studio** in Command Center. B
 | **2K PNG** | Price, volume and momentum panels. Compare TAIEX on shared closes and read foreign and investment trust flows where reports are available. |
 | **Interactive HTML** | Inspect MA20/60/120, MACD and RSI on daily bars. Switch to weekly candles, re-anchor AVWAP or export the current view at 3840 × 2160. |
 
-In the [Evergreen example](docs/site/2603.en.png), the Butterfly pattern ends on October 16. The five subsequent sessions needed to confirm that pivot end on October 27. The overlay describes historical prices and has no effect on the order ledger.
+In the [Evergreen 2603 chart](https://fu93.github.io/nexus-quantos/?lang=en&symbol=2603#charts), the Butterfly pattern ends on October 16. The five subsequent sessions needed to confirm that pivot end on October 27. The overlay describes historical prices and has no effect on the order ledger.
 
-[View and download both charts](https://fu93.github.io/nexus-quantos/?lang=en#charts) · [2330 TSMC PNG](docs/site/2330.en.png) · [2603 Evergreen PNG](docs/site/2603.en.png)
+[Chart Studio workspace](https://fu93.github.io/nexus-quantos/?lang=en&view=studio#surfaces) · [2330 PNG](docs/site/2330.en.png) · [2603 PNG](docs/site/2603.en.png) · [Chart logic](docs/ARCHITECTURE.md#5-technical-analysis-charts)
+
+<a name="research-data"></a>
+
+## Research and data coverage
+
+| [Research · Strategy Health](https://fu93.github.io/nexus-quantos/?lang=en&view=research#surfaces) | [Data Center · Market coverage](https://fu93.github.io/nexus-quantos/?lang=en&view=data#surfaces) |
+|---|---|
+| [![Rolling win rate, trade Sharpe and closing equity](docs/showcase/research-en.png)](https://fu93.github.io/nexus-quantos/?lang=en&view=research#surfaces) | [![Daily sessions, branch reports and filing counts by exchange](docs/showcase/data-en.png)](https://fu93.github.io/nexus-quantos/?lang=en&view=data#surfaces) |
+| Follow the rolling win rate, trade Sharpe and closing equity of the 12-symbol replay. | Check indexed trading days, broker branch reports and filings by venue in the December 24, 2026 market snapshot. |
+| [Compare the separate 11-period study](https://fu93.github.io/nexus-quantos/?lang=en#study) | [Market data guide](docs/MARKET_WORKSPACE.md) |
 
 ## Quick start
 

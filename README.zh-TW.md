@@ -2,38 +2,42 @@
 
 <p align="center"><strong>在同一個工作站追蹤台股行情、回測策略、最佳化投資組合與模擬下單。</strong></p>
 
-<p align="center"><a href="README.md">English</a> &nbsp;·&nbsp; <a href="https://fu93.github.io/nexus-quantos/?lang=zh">互動展示</a> &nbsp;·&nbsp; <a href="#chart-studio">2K 原圖</a> &nbsp;·&nbsp; <a href="#在本機執行">本機安裝</a> &nbsp;·&nbsp; <a href="#results">研究結果</a> &nbsp;·&nbsp; <a href="docs/README.md#繁體中文">專案地圖</a></p>
+<p align="center"><a href="README.md">English</a> &nbsp;·&nbsp; <a href="https://fu93.github.io/nexus-quantos/?lang=zh#surfaces">工作台導覽</a> &nbsp;·&nbsp; <a href="https://fu93.github.io/nexus-quantos/?lang=zh#decision">互動回放</a> &nbsp;·&nbsp; <a href="#chart-studio">2K 技術圖</a> &nbsp;·&nbsp; <a href="#在本機執行">本機安裝</a> &nbsp;·&nbsp; <a href="docs/README.md#繁體中文">專案地圖</a></p>
 
 <a name="台股四分割終端"></a>
 
 ## Nexus Trading Terminal · 台股四分割終端
 
-![台股終端同時顯示台積電走勢、籌碼、財報與投資組合權重](docs/showcase/terminal-zh.png)
+[![台股終端同時顯示台積電走勢、籌碼、財報與投資組合權重](docs/showcase/terminal-zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh&view=terminal#surfaces)
 
 輸入 `2330 FA`，同時查看台積電走勢、籌碼、財報與投組權重。右上角可切換預設的「**柔和**」與圖中的「**經典**」。切換時保留股票、指標與面板，瀏覽器會記住配色。按「**•••**」可展開其他功能。
 
-[對照柔和模式](docs/showcase/terminal-soft-zh.png) · [手機版](docs/showcase/phone-zh.png) · [全台股行情](docs/showcase/market-zh.png)
+[柔和模式](https://fu93.github.io/nexus-quantos/?lang=zh&view=soft#surfaces) · [手機終端](https://fu93.github.io/nexus-quantos/?lang=zh&view=phone#surfaces) · [模擬委託](https://fu93.github.io/nexus-quantos/?lang=zh&view=ticket#surfaces)
 
 <details>
 <summary>全台股行情 · 2,800 檔證券與分點日曆</summary>
 
-![全台股行情的成交額排名、近二十日走勢與台達電日線](docs/showcase/market-zh.png)
+[![全台股行情的成交額排名、近二十日走勢與台達電日線](docs/showcase/market-zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh&view=market#surfaces)
 
 圖為 2026 年 12 月 24 日的收盤快照，涵蓋 2,800 檔上市、上櫃與興櫃證券。按 `/` 搜尋代號，按 Enter 開啟個股，再選「分點日曆」查當天的買賣張數。
 
 </details>
 
+<a name="control-center"></a>
+
 ## Command Center · 控制中心
 
-![控制中心並列策略與加權指數報酬、每日持股比重、曝險上限及收盤部位](docs/showcase/command-zh.png)
+[![控制中心並列策略與加權指數報酬、每日持股比重、曝險上限及收盤部位](docs/showcase/command-zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh&view=center#surfaces)
 
 在示範工作區選擇 **30D、60D 或 120D**，用相同的收盤日比較策略與大盤。移動游標可同時查看當天的累積報酬與持股比重。右欄分開列出風控允許的曝險上限與回測實際部位。按 **Ctrl+K**（Mac 用 **⌘K**）即可查股票或切換工作區。
+
+[切換報酬區間](https://fu93.github.io/nexus-quantos/?lang=zh#benchmarks) · [查看決策紀錄](https://fu93.github.io/nexus-quantos/?lang=zh&view=decisions#surfaces) · [核對帳本](docs/REPLAY_CHECKS.md#繁體中文)
 
 <a name="chart-studio"></a>
 
 ## 技術分析 · 2K Chart Studio
 
-[![圖表工作室匯出的台積電日 K、成交量分布、法人動向與 MACD](docs/site/2330.zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh#charts)
+[![圖表工作室匯出的台積電日 K、成交量分布、法人動向與 MACD](docs/site/2330.zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh&symbol=2330#charts)
 
 在交易終端輸入 `2330 2K`，或從控制中心開啟「**2K 圖表**」。兩個入口使用相同的日線資料。範例涵蓋截至 2026 年 12 月 21 日的 120 個交易日。
 
@@ -42,9 +46,19 @@
 | **2K PNG** | 價格、成交量與動能三個面板。按共同收盤日比較大盤，在有連續報表的期間查看外資與投信累計買賣超。 |
 | **互動 HTML** | 逐日檢視 MA20、MA60、MA120、MACD 與 RSI。可切換週線、重設 AVWAP 起算日，或將當前畫面匯出為 3840 × 2160 圖片。 |
 
-以[長榮圖表](docs/site/2603.zh.png)為例，蝴蝶形態的最後一個轉折點落在 10 月 16 日。再觀察五個交易日，到 10 月 27 日才能確認。這項標記用於回顧走勢，不會觸發下單。
+以[長榮 2603 的 2K 圖](https://fu93.github.io/nexus-quantos/?lang=zh&symbol=2603#charts)為例，蝴蝶形態的最後一個轉折點落在 10 月 16 日。再觀察五個交易日，到 10 月 27 日才能確認。這項標記用於回顧走勢，不會觸發下單。
 
-[放大與下載原圖](https://fu93.github.io/nexus-quantos/?lang=zh#charts) · [2330 台積電 PNG](docs/site/2330.zh.png) · [2603 長榮 PNG](docs/site/2603.zh.png)
+[圖表工作室畫面](https://fu93.github.io/nexus-quantos/?lang=zh&view=studio#surfaces) · [2330 PNG](docs/site/2330.zh.png) · [2603 PNG](docs/site/2603.zh.png) · [計算流程](docs/ARCHITECTURE.md#5-technical-analysis-charts)
+
+<a name="research-data"></a>
+
+## 策略研究與資料涵蓋率
+
+| [績效與研究 · 策略健康度](https://fu93.github.io/nexus-quantos/?lang=zh&view=research#surfaces) | [資料中心 · 全市場涵蓋率](https://fu93.github.io/nexus-quantos/?lang=zh&view=data#surfaces) |
+|---|---|
+| [![滾動勝率、交易夏普值與收盤淨值](docs/showcase/research-zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh&view=research#surfaces) | [![各市場日線、分點與財報申報家數](docs/showcase/data-zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh&view=data#surfaces) |
+| 追蹤 12 檔歷史回放的滾動勝率、交易夏普值與收盤淨值。 | 從 2026 年 12 月 24 日全市場快照，分市場核對已收錄的交易日、分點紀錄與財報申報家數。 |
+| [比較獨立的 11 期均線研究](https://fu93.github.io/nexus-quantos/?lang=zh#study) | [行情資料指南](docs/MARKET_WORKSPACE.zh-TW.md) |
 
 ## 在本機執行
 

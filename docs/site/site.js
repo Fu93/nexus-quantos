@@ -18,7 +18,18 @@
   let windowSize = 120;
   let future = false;
   const terminalView = () => matchMedia('(max-width: 555px)').matches ? 'phone' : 'terminal';
-  let view = terminalView();
+  const galleryButtons = all('#views button, #variants button');
+  const initialView = params.get('view');
+  let view = galleryButtons.some(b => b.dataset.src === initialView) ? initialView : terminalView();
+
+  // Keep shared links in sync without reloading or navigating an offline copy.
+  function updateLink(key, value, section) {
+    if (embedded || !['http:', 'https:'].includes(location.protocol)) return;
+    const url = new URL(location.href);
+    url.searchParams.set(key, value);
+    if (section) url.hash = section;
+    history.replaceState(null, '', url);
+  }
   let limit = paper.close;
   let lots = 1;
   let phase = 'ready';
@@ -292,26 +303,54 @@
       market:t('Browse turnover, sector moves and daily prices across the Taiwan market.', '從全台股成交額排名與產業漲跌，切換到個股日線。'),
       phone:t('The mobile terminal shows TSMC’s daily candles and volume.', '手機終端顯示台積電日 K 線與成交量。'),
       center:t('Compare strategy and TAIEX returns alongside daily invested weights, then check exposure limits and recent trades.', '控制中心按日對照策略報酬、大盤與持股比重，並列出曝險上限及近期交易。'),
+      studio:t('Both workspaces use the same chart engine. Enter 2603 2K in the terminal or open 2K Chart Studio in Command Center.',
+        '在終端輸入 2603 2K，或從控制中心開啟「2K 圖表」。兩個入口共用同一套繪圖引擎。'),
+      research:t('Strategy Health tracks rolling win rate, trade Sharpe and daily equity. The 11-period EMA study is a separate experiment.',
+        '策略健康度追蹤滾動勝率、交易夏普值及每日淨值。選「查看跨年均線研究」可檢視另一項涵蓋 11 期的研究。'),
+      data:t('The December 24 market snapshot separates indexed sessions, broker branch coverage and issuer filings. Check the date and denominator for each market.',
+        '12 月 24 日的全市場快照分列日線索引、分點涵蓋率與申報家數。各市場依交易日期與統計母數分開核對。'),
       overview:t('Compare the same closing dates and export the underlying account values.', '用相同的收盤日比較績效，再匯出逐日淨值。'),
       decisions:t('Filter every candidate by its actual outcome and read the risk checks.', '依實際結果篩選每一筆候選，查看當時的風控依據。'),
       ticket:t('The local paper ticket shows fills, rejections, cash and holdings.', '本機模擬委託可查看成交、拒單、現金與持倉。'),
     };
     const localDocs = location.pathname.includes('/docs/site/') || location.pathname.startsWith('/site/');
     const lang = zh ? 'zh' : 'en';
-    const workspace = {terminal:'terminal', soft:'terminal-soft', market:'market', center:'command', phone:'phone'}[view];
+    const workspace = {terminal:'terminal', soft:'terminal-soft', market:'market', center:'command',
+      phone:'phone', studio:'studio', research:'research', data:'data'}[view];
     const name = workspace ? `${workspace}-${lang}.png` : `replay_${view}_${lang}.png`;
     const folder = workspace ? 'showcase' : 'assets';
     const screen = el('screen');
     screen.width = view === 'phone' ? 390 : view === 'market' ? 1350 : 1440;
-    screen.height = view === 'phone' ? 844 : view === 'market' ? 1030 : 960;
+    screen.height = view === 'phone' ? 844 : view === 'market' ? 1030 : view === 'research' ? 1170 : 960;
     screen.src = embedded?.[name] || `${localDocs ? '../' : ''}${folder}/${name}`;
     el('screen').alt = captions[view];
     text('screen-text',captions[view]);
-    pressed('views',view,'src');
+    const variants = all('#variants button');
+    const group = variants.find(b => b.dataset.src === view)?.dataset.group || view;
+    for (const b of variants) b.hidden = b.dataset.group !== group;
+    el('variants').hidden = !variants.some(b => !b.hidden);
+    pressed('views',group,'src');
+    pressed('variants',view,'src');
+    const links = {
+      terminal: ['#paper', t('Try a paper order ↑','模擬下單 ↑')],
+      center: ['#benchmarks', t('Compare returns ↑','比較報酬 ↑')],
+      studio: ['#charts', t('Inspect 2603 in 2K ↓','放大長榮 2K 原圖 ↓')],
+      research: ['#study', t('Explore the EMA study ↑','查看跨年均線研究 ↑')],
+      data: ['https://github.com/Fu93/nexus-quantos/blob/main/docs/MARKET_WORKSPACE' +
+        (zh ? '.zh-TW' : '') + '.md', t('Market data guide ↗','行情工作區指南 ↗')],
+    };
+    const [href, title] = links[group];
+    el('workspace-next').href = href;
+    text('workspace-next', title);
   }
-  for (const b of all('#views button')) b.onclick = () => { view=b.dataset.src; gallery(); };
-  el('terminal-link').onclick = () => { view = terminalView(); gallery(); };
-  let chartCode = '2330';
+  function selectView(next) {
+    view = next;
+    gallery();
+    updateLink('view', view, 'surfaces');
+  }
+  for (const b of galleryButtons) b.onclick = () => selectView(b.dataset.src);
+  el('terminal-link').onclick = () => selectView(terminalView());
+  let chartCode = params.get('symbol') === '2603' ? '2603' : '2330';
   function chartStudio() {
     const locale = zh ? 'zh' : 'en';
     const file = chartCode + '.' + locale + '.png';
@@ -322,6 +361,11 @@
     el('chart-open').href = chartCode === '2330' ? asset(interactive) : el('chart-link').href;
     el('chart-save').href = asset(file);
     el('chart-save').download = file;
+    text('chart-guide', chartCode === '2603'
+      ? t('The Butterfly pattern ends on October 16. The pivot is confirmed five trading days later, on October 27. Open Details in the interactive chart to check the date.',
+          '蝴蝶形態的最後一個轉折點在 10 月 16 日，再過五個交易日才於 10 月 27 日確認。打開互動圖的「明細」可核對確認日。')
+      : t('Compare the three moving averages. In the interactive chart, select a new AVWAP anchor or switch from daily to weekly candles.',
+          '先比較 20、60 與 120 日均線，再開啟互動圖，重設 AVWAP 起算日或切換週線。'));
     text('chart-stock', stock + ' · ' + run.end);
     text('chart-specs', '');
     print.alt = stock + t(' price, volume profile, moving averages and MACD',
@@ -334,9 +378,14 @@
     print.src = asset(file);
     pressed('chart-symbols', chartCode, 'code');
   }
-  for (const button of all('#chart-symbols button')) button.onclick = () => {
-    chartCode = button.dataset.code;
+  function selectChart(code) {
+    chartCode = code;
     chartStudio();
+    updateLink('symbol', code, 'charts');
+  }
+  for (const button of all('#chart-symbols button')) button.onclick = () => selectChart(button.dataset.code);
+  el('workspace-next').onclick = () => {
+    if (view === 'studio') selectChart('2603');
   };
   const dialog = el('full');
   function enlarge(screen, caption) {
@@ -349,7 +398,8 @@
     dialog.querySelector('section').scrollTo(0, 0);
   }
   el('screen-link').onclick = el('zoom').onclick = () =>
-    enlarge(el('screen'), el('views').querySelector('[aria-pressed=true]').textContent);
+    enlarge(el('screen'), all('#views [aria-pressed=true], #variants [aria-pressed=true]')
+      .map(button => button.textContent).join(' · '));
   el('chart-size').onclick = el('chart-zoom').onclick = () =>
     enlarge(el('chart-print'), el('chart-symbols').querySelector('[aria-pressed=true]').textContent);
   dialog.querySelector('button').onclick = () => dialog.close();
@@ -513,11 +563,7 @@
   el('lang').onclick = () => {
     zh = !zh;
     render();
-    if (['http:', 'https:'].includes(location.protocol)) {
-      const url = new URL(location.href);
-      url.searchParams.set('lang',zh?'zh':'en');
-      history.replaceState(null,'',url);
-    }
+    updateLink('lang',zh?'zh':'en');
   };
   el('copy').onclick = async () => {
     try {

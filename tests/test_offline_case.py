@@ -124,17 +124,35 @@ def test_downloads_reports_and_tour_survive_offline_copy(chromium_browser, tmp_p
         expect(page.locator("#graph polyline").first).to_have_attribute("stroke-dasharray", "6 4")
         page.locator("#terminal-link").click()
         active = page.locator('#views [aria-pressed="true"]')
-        expect(active).to_have_attribute("data-src", "phone" if width < 556 else "terminal")
-        expect(page.locator("#views button")).to_have_count(8)
-        for index in range(8):
-            page.locator("#views button").nth(index).click()
-            page.locator("#screen").scroll_into_view_if_needed()
-            page.locator("#screen").evaluate("img=>img.decode()")
-            page.locator("#screen-link").click()
-            expect(page.locator("#full")).to_be_visible()
-            expect(page.locator("#full-caption")).to_have_text(active.inner_text())
-            page.keyboard.press("Escape")
-            expect(page.locator("#full")).not_to_be_visible()
+        expect(active).to_have_attribute("data-src", "terminal")
+        expect(page.locator('#variants [aria-pressed="true"]')).to_have_attribute(
+            "data-src", "phone" if width < 556 else "terminal")
+        views = {"terminal": ["terminal", "soft", "phone", "ticket"],
+                 "center": ["center", "overview", "decisions"], "studio": [], "research": [],
+                 "data": ["data", "market"]}
+        expect(page.locator("#views button")).to_have_count(len(views))
+        for group, variants in views.items():
+            page.locator(f'#views [data-src="{group}"]').click()
+            expect(active).to_have_attribute("data-src", group)
+            expect(page.locator("#variants button:visible")).to_have_count(len(variants))
+            for subview in variants or [None]:
+                caption = active.inner_text()
+                if subview:
+                    selected = page.locator(f'#variants [data-src="{subview}"]')
+                    selected.click()
+                    caption += " · " + selected.inner_text()
+                page.locator("#screen").scroll_into_view_if_needed()
+                page.locator("#screen").evaluate("img=>img.decode()")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                page.locator("#screen-link").click()
+                expect(page.locator("#full")).to_be_visible()
+                expect(page.locator("#full-caption")).to_have_text(caption)
+                page.keyboard.press("Escape")
+                expect(page.locator("#full")).not_to_be_visible()
+        page.locator('#views [data-src="studio"]').click()
+        page.locator("#workspace-next").click()
+        expect(page.locator("#chart-save")).to_have_attribute("download", f"2603.{lang}.png")
+        expect(page.locator("#chart-guide")).to_contain_text("27")
         page.locator("#lang").click()
         page.locator("#zoom").click()
         expect(page.locator("#full button")).to_contain_text("Close" if lang == "zh" else "關閉")
@@ -241,3 +259,42 @@ def test_chart_studio_png_and_interactive_pairs_offline(chromium_browser, width)
         assert not errors
     finally:
         ctx.close()
+
+
+@pytest.mark.parametrize("readme,lang", [("README.md", "en"), ("README.zh-TW.md", "zh")])
+def test_readme_opens_the_matching_workspace_and_chart(chromium_browser, readme, lang):
+    source = (package.ROOT / readme).read_text(encoding="utf-8")
+    base = "https://fu93.github.io/nexus-quantos/"
+    assets = {"": package.SITE / "index.html", "site.css": package.SITE / "site.css"}
+    assets.update({name: package.SITE / name for name in package.SCRIPTS + package.CHARTS})
+    assets.update({"showcase/" + name: package.ROOT / "docs/showcase" / name for name in package.WORKSPACES})
+
+    def serve(route):
+        key = route.request.url.removeprefix(base).split("?", 1)[0]
+        if key in assets:
+            route.fulfill(path=assets[key])
+        else:
+            route.abort()
+
+    page = chromium_browser.new_page(offline=True, locale="en" if lang == "zh" else "zh-TW")
+    page.route("**/*", serve)
+    try:
+        for name in ("terminal", "center", "studio", "research", "data"):
+            link = f"?lang={lang}&view={name}#surfaces"
+            assert base + link in source
+            page.goto(base + link)
+            expect(page.locator('#views [aria-pressed="true"]')).to_have_attribute("data-src", name)
+            image = page.locator("#screen")
+            filename = "command" if name == "center" else name
+            assert image.get_attribute("src").endswith(f"/{filename}-{lang}.png")
+            image.scroll_into_view_if_needed()
+            image.evaluate("img => img.decode()")
+        for code in ("2330", "2603"):
+            link = f"?lang={lang}&symbol={code}#charts"
+            assert base + link in source
+            page.goto(base + link)
+            expect(page.locator("#chart-save")).to_have_attribute("download", f"{code}.{lang}.png")
+            report = "2330_interactive.html" if (code, lang) == ("2330", "zh") else f"{code}.{lang}.html"
+            assert page.locator("#chart-open").get_attribute("href").endswith(report)
+    finally:
+        page.close()

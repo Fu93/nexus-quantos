@@ -21,7 +21,9 @@ CHARTS = tuple(f"{code}.{lang}.png" for code in ("2330", "2603") for lang in ("e
 REPORTS = ("2330_interactive.html", "2330.en.html", "2603.zh.html", "2603.en.html", "portfolio.html")
 SCREENS = tuple(f"replay_{view}_{lang}.png"
                 for view in ("overview", "decisions", "ticket") for lang in ("en", "zh"))
-WORKSPACES = tuple(f"{view}-{lang}.png" for view in ("terminal", "terminal-soft", "market", "command", "phone") for lang in ("en", "zh"))
+WORKSPACES = tuple(f"{view}-{lang}.png"
+                   for view in ("terminal", "terminal-soft", "market", "command", "phone", "studio", "research", "data")
+                   for lang in ("en", "zh"))
 SCRIPTS = ("case.js", "holdout.js", "split/holdout.js", "research.js", "site.js")
 MARKER = "<!-- QuantOS standalone research case -->"
 

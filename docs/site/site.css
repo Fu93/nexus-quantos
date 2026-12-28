@@ -151,6 +151,13 @@ legend { font-size: .89rem; color: var(--muted); padding: 0; margin-bottom: 7px;
 .gallery-head { flex-wrap: wrap; margin-bottom: 28px; gap: 20px; }
 .gallery img { display: block; width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--line); }
 .gallery figure { margin-inline: auto; }
+#surfaces .gallery-head { margin-bottom: 12px; }
+.workspace-actions, #variants:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; gap: 0 18px; }
+.workspace-actions { justify-content: space-between; border-top: 1px solid var(--line); margin-bottom: 14px; }
+#variants button { min-height: 44px; color: var(--muted); font-size: .9rem; }
+#variants button[aria-pressed=true] { color: var(--ink); font-weight: 600; box-shadow: inset 0 2px var(--accent); }
+#workspace-next { margin-left: auto; color: var(--accent); font-size: .9rem; }
+#chart-guide { margin: -10px 0 20px; color: var(--muted); }
 #views { background: none; padding: 0; gap: 4px; flex-wrap: wrap; }
 #views button { padding: 10px 12px; min-height: 40px; }
 #views button[aria-pressed=false]:hover { background: #e3e6df; }
@@ -166,7 +173,7 @@ legend { font-size: .89rem; color: var(--muted); padding: 0; margin-bottom: 7px;
 #full img { width: auto; border: 0; border-radius: 0; }
 body:has(dialog[open]) { overflow: hidden; }
 @media (max-width: 650px) {
-  #views { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); width: 100%; gap: 4px; }
+  #views { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); width: 100%; gap: 4px; }
   #views button { padding: 4px 0; line-height: 1.25; font-size: clamp(.75rem,3.35vw,.89rem); }
 }
 .gallery figcaption { margin-top: 14px; text-align: center; }
@@ -377,5 +384,6 @@ footer span { margin-right: auto; }
 @media (max-width: 430px) {
   nav { display: grid; grid-template-columns: repeat(3,1fr); gap: 0; }
   nav a { justify-content: center; font-size: .84rem; }
-  #views { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  #views button { min-height: 44px; }
+  #variants:not([hidden]) { gap: 0 14px; }
 }
