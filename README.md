@@ -52,16 +52,18 @@ npm --prefix frontend/app run build
 
 1. Open [Data Center](http://127.0.0.1:8501/market?lang=en#data). Choose **Load 21 days** for a quick start or **Load 250 days** for a full trading year. Initial downloads can take over an hour. Keep the server running when closing the panel. Restarting a stopped download reuses verified daily reports.
 2. Choose **Update filings & sales** after the first job finishes. Counts include issuers with income, balance sheet and cash flow statements for the same venue and quarter. Emerging companies often report twice a year. Monthly sales have a separate date. Income and cash flows are year to date.
-3. Search for 2330 and move the chart cursor across 21, 60, 120 or 250 sessions. TWSE and TPEx prices are unadjusted. Emerging stocks show last trades and daily averages. Recent listings, venue transfers and sessions without trades can leave fewer than 250 prices even with every report indexed.
+3. Search for 2330 and move the chart cursor across 21, 60, 120 or 250 sessions. TWSE and TPEx prices are unadjusted. Emerging stocks show last trades and daily averages. Open **Previous venue** for a dated table of verified pre-transfer prices. The cursor distinguishes a missing daily report, an absent symbol and a listed row with no published price. Indicators use the continuous series on the current venue.
+4. For a listed or OTC symbol, open **Data Center → Load five days of rankings**. Expand **Top 15 branch flows** beneath the chart to inspect buyers and sellers by date in board lots. The local download reuses complete pairs, checks both sides against reported net lots and lists dates that need another attempt. Only the published rankings are included.
+5. For new ESB listings, check the listing date and first month to track. **Update filings & sales** looks for an exact issuer match across markets. The latest cumulative revenue stays labelled with its reporting period.
 
-The same jobs are available from the command line. Run them in sequence. Use `quantos serve --offline` to browse saved data.
+To download prices and statements from the command line, use the commands below. Run them in sequence. Use `quantos serve --offline` to browse saved data.
 
 ```bash
 quantos sync --type market --limit 250
 quantos sync --type statements --limit 8
 ```
 
-**Reading intraday prices** · With the board visible, public MIS requests cover up to 120 symbols per batch, at least five seconds apart. Selected, watched and visible symbols get priority. Trades stay in the recent list for 30 seconds. Earlier trades remain labelled for up to five minutes before the board returns to dated closes or ESB statistics. Data Center separates response latency from trade time. For [Fugle snapshots](https://developer.fugle.tw/docs/data/http-api/snapshot/quotes/), set `QUANTOS_FUGLE_API_KEY` on the server, check plan quotas and restart.
+**Reading intraday prices** · With the board visible, public MIS alternates market sweeps of up to 48 symbols with priority requests for up to eight selected, watched or visible symbols. Requests start at least five seconds apart across tabs on the same server process. Each queue retries independently. Trades stay in the recent list for 30 seconds. Earlier trades remain labelled for up to five minutes before the board returns to dated closes or ESB statistics. Data Center separates response latency from trade time. For [Fugle snapshots](https://developer.fugle.tw/docs/data/http-api/snapshot/quotes/), set `QUANTOS_FUGLE_API_KEY` on the server, check plan quotas and restart.
 
 ### Build a research workspace
 

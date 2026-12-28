@@ -12,6 +12,8 @@ from datetime import datetime
 from datetime import time as clock
 from threading import RLock, Thread
 
+from requests.exceptions import ProxyError
+
 from core.market_time import market_now
 from core.quote_observations import MAX_AGE_SEC, fresh, market_open
 from core.realtime_orderbook_engine import RealtimeOrderBookEngine
@@ -141,6 +143,9 @@ class Tape:
         self.context = None
         self.worker = self.fast = None
         self.timeout = 12
+        self.priority_turn = self.broad_retry = self.fast_retry = self.fast_failures = 0
+        self.priority_latency = None
+        self.nonce = ""
         self.priority = {}
         self.failures = 0
         self.fallback = False
@@ -157,7 +162,9 @@ class Tape:
         regular = {c: row for c, row in items.items() if row["board"] in VENUES}
         if not regular:
             return {}
-        batch = {c: regular[c] for c in selected[: min(PRIORITY, self.batch_size)] if c in regular}
+        # Keep room for the rotation even after repeated timeouts shrink a batch.
+        slots = min(PRIORITY, max(1, self.batch_size // 2)) if self.nonce else PRIORITY
+        batch = {c: regular[c] for c in selected[: min(slots, self.batch_size)] if c in regular}
         if not self.pending:
             self.pending = list(reversed(regular))
             self.checked.clear()
@@ -168,7 +175,7 @@ class Tape:
             batch[c] = regular[c]
         channels = "%7C".join(f"{VENUES[r['board']]}_{c}.tw" for c, r in batch.items())
         try:
-            data = download(MIS + channels, timeout=self.timeout)
+            data = download(MIS + channels + self.nonce, timeout=self.timeout)
             updates = parse_mis(data, batch, market_now(), include_recent=True)
             # A successful HTTP response can belong to another session or channel.
             # A quiet symbol with today's date is valid even without a recent trade.
@@ -238,7 +245,10 @@ class Tape:
                 updates = job._mis(items, selected)
         except BAD_REPORT as exc:
             LOG.warning("Quote sampling unavailable (%s)", type(exc).__name__)
-            job.errors.append("FUGLE_UNAVAILABLE" if key and not job.fallback else "MIS_UNAVAILABLE")
+            if isinstance(exc, ProxyError) and not key:
+                job.errors.append("MIS_PROXY_ERROR")
+            else:
+                job.errors.append("FUGLE_UNAVAILABLE" if key and not job.fallback else "MIS_UNAVAILABLE")
         finally:
             with self.lock:
                 if self.worker is job:
@@ -250,14 +260,23 @@ class Tape:
                     self.latency = round((ended - started) * 1000)
                     if self.errors and not updates:
                         self.failures += 1
-                        self.next = ended + min(30, 5 * 2 ** min(3, self.failures - 1))
+                        delay = min(30, 5 * 2 ** min(3, self.failures - 1))
+                        self.broad_retry = ended + delay if job.nonce else 0
+                        if not job.nonce:
+                            self.next = ended + delay
                     else:
                         self.failures = 0
                         self.last_success = market_now().isoformat(timespec="seconds")
                     self._merge(updates)
                 elif self.fast is job:
                     self.fast = None
-                    if not job.errors:
+                    ended = time.monotonic()
+                    self.priority_latency = round((ended - started) * 1000)
+                    if job.errors:
+                        self.fast_failures += 1
+                        self.fast_retry = ended + min(30, 5 * 2 ** min(3, self.fast_failures - 1))
+                    else:
+                        self.fast_failures = self.fast_retry = 0
                         self.last_success = market_now().isoformat(timespec="seconds")
                         self._merge(updates)
 
@@ -286,6 +305,8 @@ class Tape:
                 self.priority.clear()
                 self.fallback = False
                 self.next = self.failures = 0
+                self.priority_turn = self.broad_retry = self.fast_retry = self.fast_failures = 0
+                self.priority_latency = None
                 self.latency = self.last_success = None
                 self.batch_size = BATCH
                 self.pending.clear()
@@ -297,47 +318,46 @@ class Tape:
             if active and items:
                 self.priority = {c: t for c, t in self.priority.items() if started - t < 20}
                 self.priority.update(dict.fromkeys(selected, started))
-            if active and items and self.worker is None and started >= self.next:
-                self.next = started + 5
-                job = self.worker = Tape()
-                job.batch_size = self.batch_size
-                # A slow HTTP response can still contain a recent trade. Validate at receipt.
-                if background and not key:
-                    job.timeout = 35
-                job.started = started
-                job.tried_priority = False
-                job.pending, job.checked = self.pending.copy(), self.checked.copy()
+            if active and items and started >= self.next:
+                # Independent cooldowns, one shared start budget. A blocked sweep
+                # cannot starve a selected quote or advance its own cursor.
+                public = background and not key
+                sweep_ready = self.worker is None and started >= self.broad_retry
                 picks = list(self.priority)[:PRIORITY]
-                for code in picks:
-                    del self.priority[code]
-                venues = (["TSE", "OTC", "TIB"] if regular else []) + (["ESB"] if esb else [])
-                args = (job, items, picks, key, venues, started)
-                if background:
-                    Thread(target=self._sample, args=args, daemon=True).start()
-                else:
-                    self._sample(*args)
-            elif (
-                background
-                and active
-                and not key
-                and self.worker
-                and not self.fast
-                and started >= self.next
-                and started - self.worker.started >= 5
-                and not self.worker.tried_priority
-                and not self.failures
-            ):
-                # One short priority request per slow sweep. It shares the five-second
-                # start limit, owns no cursor, and cannot overwrite later observations.
                 top = {
-                    c: items[c] for c in list(self.priority)[:8] if c in items and items[c]["board"] in VENUES
+                    c: items[c] for c in dict.fromkeys([*selected, *picks])
+                    if c in items and items[c]["board"] in VENUES
                 }
-                if top:
-                    self.worker.tried_priority = True
+                # Reduce priority payload on failures before backing off to one selected symbol.
+                size = max(1, 8 >> min(3, self.fast_failures))
+                top = dict(list(top.items())[:size])
+                nonce = f"&json=1&delay=0&_={int(time.time()*1000)}" if public else ""
+                if (public and top and self.fast is None and started >= self.fast_retry
+                        and (not sweep_ready or self.priority_turn)):
+                    self.priority_turn = False
                     self.next = started + 5
                     self.fast = Tape()
+                    self.fast.nonce = nonce
                     args = (self.fast, top, list(top), "", [], started)
                     Thread(target=self._sample, args=args, daemon=True).start()
+                elif sweep_ready:
+                    self.next = started + 5
+                    job = self.worker = Tape()
+                    job.batch_size = min(48, self.batch_size) if public else self.batch_size
+                    if public:
+                        self.priority_turn = True
+                        job.nonce = nonce
+                        job.timeout = 20
+                    job.started = started
+                    job.pending, job.checked = self.pending.copy(), self.checked.copy()
+                    for code in picks:
+                        del self.priority[code]
+                    venues = (["TSE", "OTC", "TIB"] if regular else []) + (["ESB"] if esb else [])
+                    args = (job, items, picks, key, venues, started)
+                    if background:
+                        Thread(target=self._sample, args=args, daemon=True).start()
+                    else:
+                        self._sample(*args)
             now = market_now()
             seconds = now.hour * 3600 + now.minute * 60 + now.second
 
@@ -367,6 +387,9 @@ class Tape:
                 "maxAge": MAX_AGE_SEC,
                 "sampling": self.worker is not None or self.fast is not None,
                 "priorityPending": self.fast is not None,
+                "priorityLatencyMs": self.priority_latency,
+                "priorityFailures": self.fast_failures,
+                "sweepRetryIn": max(0, math.ceil(self.broad_retry - time.monotonic())),
                 "fallback": self.fallback,
                 "retryIn": max(0, math.ceil(self.next - time.monotonic())),
                 "failures": self.failures,

@@ -17,6 +17,8 @@ import sqlite3
 from typing import Optional
 import urllib.request
 
+import requests
+
 from core.db_helper import db_session
 from core.institutional_flows import clean_symbol, reporting_day
 from core.market_time import market_now
@@ -126,10 +128,10 @@ def _parse_html(code, page, cutoff):
         raise ValueError("Future branch ranking")
     pattern = re.compile(
         r'BHID=([0-9a-zA-Z]+)[^>]*>([^<]+)</a></TD>\s*'
-        r'<TD class="t3n1">([\d,]+)</TD>\s*'
-        r'<TD class="t3n1">([\d,]+)</TD>\s*'
-        r'<TD class="t3n1">([\d,]+)</TD>\s*'
-        r'<TD class="t3n1">([\d.]+)%</TD>', re.I,
+        r'<TD class="t3n1(?:_rev)?">([\d,]+)</TD>\s*'
+        r'<TD class="t3n1(?:_rev)?">([\d,]+)</TD>\s*'
+        r'<TD class="t3n1(?:_rev)?">([\d,]+)</TD>\s*'
+        r'<TD class="t3n1(?:_rev)?">([\d.]+)%</TD>', re.I,
     )
     matches = pattern.findall(page)
     if len(matches) != 30:
@@ -140,6 +142,65 @@ def _parse_html(code, page, cutoff):
         net = _quantity(absolute) * (-1 if side == "SELL" else 1)
         rows.append((side, i // 2 + 1, broker, unescape(name), _quantity(buy), _quantity(sell), net, float(pct)))
     return _ranking(code, day, rows)
+
+
+def _dated_ranking(code, page, day):
+    """Bind the entire pair to one symbol, one session and a board-lot unit."""
+    stamp = day.replace("-", "/")
+    for key in ("getYMD1", "getYMD2"):
+        if re.findall(rf"var\s+{key}\s*=\s*['\"]([\d/]+)['\"]", page) != [stamp]:
+            raise ValueError("Not a single-session ranking")
+    if "單位：張" not in page:
+        raise ValueError("Unknown ranking unit")
+    links = re.findall(r'\?a=([A-Za-z0-9]+)&b=[A-Za-z0-9]+&BHID=', page, re.I)
+    if links != [code] * 30:
+        raise ValueError("Mismatched ranking instrument")
+    pairs = [r for r in re.split(r"</tr\s*>", page, flags=re.I) if re.search(r'&BHID=\w+">', r)]
+    if len(pairs) != 15 or any(len(re.findall(r'&BHID=\w+">', r)) != 2 for r in pairs):
+        raise ValueError("Misaligned branch pairs")
+    report = _parse_html(code, page, day)
+    if report.update_date != day or not report.full_lists:
+        raise ValueError("Wrong session")
+    for group in (report.top_buyers, report.top_sellers):
+        amounts = [abs(x.net_lots) for x in group]
+        if amounts != sorted(amounts, reverse=True):
+            raise ValueError("Misordered ranking")
+    return report
+
+
+def ranking_history(symbol, through, db_path=None):
+    """Read up to five complete published pairs without creating a database."""
+    path = Path(db_path or DATA_DIR / "market_data.db")
+    if (FROZEN_DEMO or os.getenv("QUANTOS_FROZEN_DEMO") == "1"
+            or path.is_symlink() or not path.is_file()):
+        return []
+    output = []
+    try:
+        code = clean_symbol(symbol)
+        cutoff = min(through, report_date(path.parent, reporting_day()))
+        with db_session(path, readonly=True) as db:
+            rows = db.execute("""
+                SELECT trade_date,direction,rank,broker_id,broker_name,buy_lots,sell_lots,net_lots,ratio_pct
+                FROM broker_branch_daily WHERE code=? AND trade_date<=?
+                ORDER BY trade_date DESC,direction,rank LIMIT 300
+            """, (code, cutoff)).fetchall()
+        for day in dict.fromkeys(r[0] for r in rows):
+            try:
+                report = _ranking(code, day, [r[1:] for r in rows if r[0] == day])
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not report.full_lists:
+                continue
+            output.append({
+                "date": day,
+                "buyers": [[b.name, b.net_lots] for b in report.top_buyers],
+                "sellers": [[b.name, b.net_lots] for b in report.top_sellers],
+            })
+            if len(output) == 5:
+                break
+    except (ValueError, OSError, sqlite3.Error):
+        return []
+    return output
 
 
 class BrokerBranchPipeline:
@@ -205,6 +266,35 @@ class BrokerBranchPipeline:
                     trade_date,code,direction,rank,broker_id,broker_name,buy_lots,sell_lots,net_lots,ratio_pct,fetched_at)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?)
             """, [(trade_date, code, *row, stamp) for row in rows])
+
+    def sync_ranking(self, symbol, day):
+        """Load one complete pair from the public market pages, with no broker account."""
+        from core.taiwan_board import offline
+
+        code = clean_symbol(symbol)
+        when = date.fromisoformat(day)
+        if (offline() or FROZEN_DEMO or not is_trading_day(when)
+                or day != when.isoformat() or day > self._cutoff(None)):
+            raise ValueError("Unavailable ranking session")
+        prior = self._load_from_db(code, as_of_date=day)
+        if prior.update_date == day and prior.full_lists:
+            return prior
+        for host in ("stockchannelnew.sinotrade.com.tw", "jdata.yuanta.com.tw"):
+            if offline():
+                raise ValueError("OFFLINE")
+            url = f"https://{host}/z/zc/zco/zco.djhtm?a={code}&e={day}&f={day}"
+            try:
+                response = requests.get(url, timeout=(5, 12), allow_redirects=False)
+                if response.status_code == 429:
+                    break
+                if response.status_code != 200 or len(response.content) > 2_000_000:
+                    continue
+                report = _dated_ranking(code, response.content.decode("cp950"), day)
+            except (requests.RequestException, ValueError, OverflowError):
+                continue
+            self._save_to_db(code, day, report.top_buyers, report.top_sellers)
+            return report
+        raise ValueError("No matching complete ranking")
 
     def fetch_branch_details(self, code, scalper_map=None, force_live=False, *, as_of_date=None):
         """Read the local dated archive. Only an explicit refresh may contact a public ranking feed."""

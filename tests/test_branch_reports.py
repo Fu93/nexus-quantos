@@ -202,3 +202,38 @@ def test_external_labels_are_opt_in_metadata_only(tmp_path):
         assert broker_chip.reload_broker_directory(str(path)) == {}
     finally:
         broker_chip._runtime_directory = previous
+
+
+def test_session_rankings_bind_symbol_range_rows_and_archive(cache, monkeypatch):
+    from types import SimpleNamespace
+    from core import taiwan_board
+
+    engine, path = cache
+    monkeypatch.setattr(taiwan_board, "offline", lambda: False)
+    monkeypatch.setattr(pipeline, "FROZEN_DEMO", False)
+    lines = ranking().replace("?BHID", "?a=2330&b=1234&BHID").splitlines()
+    raw = lines[0] + " 單位：張 var getYMD1 = '2026/12/18'; var getYMD2 = '2026/12/18';"
+    raw += "".join("<tr>" + lines[i] + lines[i+1] + "</tr>" for i in range(1, 30, 2))
+    raw = raw.replace("t3n1", "t3n1_rev", 8)
+    for bad in (raw.replace("2330", "2317", 1), raw.replace("</tr>", "", 1),
+                raw.replace("2026/12/18", "2026/12/17"), raw.replace("張", "股")):
+        with pytest.raises(ValueError):
+            pipeline._dated_ranking("2330", bad, REPORT_DAY)
+    calls = []
+
+    def get(url, **options):
+        assert options["allow_redirects"] is False and "headers" not in options
+        calls.append(url)
+        return SimpleNamespace(status_code=302 if len(calls) == 1 else 200, content=raw.encode("cp950"))
+
+    monkeypatch.setattr(pipeline.requests, "get", get)
+    assert engine.sync_ranking("2330", REPORT_DAY).full_lists
+    assert engine.sync_ranking("2330", REPORT_DAY).full_lists
+    assert len(calls) == 2
+    assert not pipeline.ranking_history("2330", "2026-12-17", path)
+    saved = pipeline.ranking_history("2330", REPORT_DAY, path)
+    assert saved[0]["sellers"][0] == ["分點1", -101]
+    monkeypatch.setattr(taiwan_board, "offline", lambda: True)
+    with pytest.raises(ValueError):
+        engine.sync_ranking("2317", REPORT_DAY)
+    assert len(calls) == 2

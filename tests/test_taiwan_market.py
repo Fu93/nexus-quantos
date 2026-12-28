@@ -509,11 +509,11 @@ def test_priority_lane_cannot_regress_quotes_or_cursor(monkeypatch):
         t.read(rows, ["2330"], DAY, background=True)
         assert quick.wait(2)
         assert t.read(rows, ["2330"], DAY, background=True)["quotes"]["2330"]["time"] == "11:10:05"
-        assert not t.checked and calls[1] == feed.MIS + "tse_2330.tw"
+        assert not t.checked and calls[1].startswith(feed.MIS + "tse_2330.tw&json=1&delay=0&_=")
     finally:
         release.set()
     assert finished.wait(2)
-    assert len(calls) == 2 and len(t.checked) == 120
+    assert len(calls) == 2 and len(t.checked) == 48
     assert t.quotes["2330"]["time"] == "11:10:05"
 
 
@@ -804,3 +804,109 @@ def test_terminal_monthly_report_is_opt_in_unscored_and_excluded_from_demo(monke
     assert result["score"] is None and result["basis"] == "MOPS_REPORTS"
     monkeypatch.setenv("QUANTOS_FROZEN_DEMO", "1")
     assert json.loads(read("2330", include_reports=True).body) == empty
+
+
+def test_market_segments_keep_esb_prices_out_of_current_closes(monkeypatch):
+    from core import taiwan_history as prices
+
+    days = list(board.dates(DAY, 4))
+    records = {days[0]: {"board": "TSE", "price": 17, "name": "公司-創"},
+               days[1]: {"board": "TSE", "price": None, "name": "公司-創"}}
+    monkeypatch.setattr(prices, "session", lambda d: {"items": {"2330": records[d]} if d in records else {}})
+    old = {"board": "ESB", "price": 10, "average": 9, "name": "公司"}
+    monkeypatch.setattr(prices, "esb_day", lambda d: {"2330": old} if d == days[2] else {})
+    prices.build_index(DAY)
+    data = prices.history("2330", "TSE", DAY, 4, name="公司-創")
+    assert [b.get("gap") for b in data["bars"]] == ["NOT_IN_REPORT", "OTHER_VENUE", "NO_TRADE_RECORD", None]
+    assert data["bars"][1]["price"] is None
+    assert data["previous"][0]["average"] == 9 and data["previous"][0]["date"] == days[2]
+    assert not prices.history("2330", "TSE", DAY, 4, name="其他")["previous"]
+    assert prices._same_issuer("2072", "TSE", "世紀能源", "2026-03-25", "ESB", "世紀風電")
+    assert not prices._same_issuer("2072", "TSE", "世紀能源", "2026-03-26", "ESB", "世紀風電")
+
+
+def test_prelisting_month_does_not_mask_new_filing(monkeypatch):
+    from core import taiwan_statements as f
+
+    monkeypatch.setattr(f, "market_now", lambda: NOW)
+    saved = {"ESB-listed": {"7979": {"listed": "2026-12-18", "name": "測試"}},
+             "ESB-monthly": {"1234": {"month": "2026-11", "published": "2026-12-10"}}}
+    monkeypatch.setattr(f, "_get", lambda name: saved.get(name, {}))
+    page = f.issuer("7979", "ESB", "測試")
+    assert page["monthlyStatus"] == "BEFORE_LISTING" and page["monthly"] is None
+    assert page["trackFrom"] == "2026-12" and page["lastMonthChecked"] == "2026-11"
+    saved["PUB-monthly"] = {"7979": {"name": "測試", "month": "2026-11", "published": "2026-12-17", "revenue": 0}}
+    page = f.issuer("7979", "ESB", "測試")
+    assert page["monthlyStatus"] == "REPORTED" and page["monthly"]["revenue"] == 0
+    assert page["monthlyBoard"] == "PUB" and page["trackFrom"] is None
+
+
+def test_priority_recovers_during_sweep_backoff(monkeypatch):
+    from types import SimpleNamespace
+
+    t = feed.Tape()
+    calls = []
+    rows = {str(n): {"board": "TSE"} for n in range(2300, 2510)}
+
+    def request(url, **kwargs):
+        calls.append(url)
+        if len(calls) == 1:
+            raise TimeoutError()
+        return {"rtcode": "0000", "msgArray": [item()]}
+
+    monkeypatch.setattr(feed, "download", request)
+    monkeypatch.setattr(feed, "Thread", lambda target, args, daemon: SimpleNamespace(start=lambda: target(*args)))
+    t.read({}, [], DAY, background=True)
+    t.failures = 2
+
+    def read():
+        return t.read(rows, ["2330"], DAY, background=True)
+
+    assert read()["sweepRetryIn"] == 20
+    assert not read()["quotes"] and len(calls) == 1
+    t.next = 0
+    assert read()["quotes"]["2330"]["price"] == 2120
+    assert t.failures == 3 and not t.checked
+    t.next = 0
+    assert read()["quotes"] and len(calls) == 3 and not t.checked
+    assert all("delay=0&_=" in url for url in calls)
+
+
+def test_branch_job_resumes_per_date_and_reports_partial(monkeypatch):
+    from core import broker_branch_pipeline as branches
+    from core import taiwan_coverage as dc
+
+    jobs = dc.Downloads()
+    calls = []
+    days = list(board.dates(DAY, 5))
+
+    class TestArchive:
+        def sync_ranking(self, symbol, day):
+            calls.append((symbol, day))
+            if day == days[2]:
+                raise ValueError("partial")
+
+    monkeypatch.setattr(branches, "BrokerBranchPipeline", TestArchive)
+    monkeypatch.setattr(dc, "quote_day", lambda: DAY)
+    monkeypatch.setattr(jobs.cancel, "wait", lambda delay: False)
+    jobs.state = dict(kind="branches", status="running", total=5, done=0, failed=0)
+    jobs._run("branches", board.root(), "2330")
+    result = jobs.read()
+    assert result["status"] == "partial" and result["pending"] == [days[2]]
+    assert result["done"] == 5 and result["failed"] == 1
+    assert calls == [("2330", d) for d in days]
+    monkeypatch.setattr(market, "_taiwan_universe", lambda: (None, None, [], {"1234": {"board": "ESB"}}))
+    for bad in ("", "1234", "../2330"):
+        with pytest.raises(HTTPException) as exc:
+            market.taiwan_download("branches", local_request(), bad)
+        assert exc.value.status_code == 422
+
+
+def test_proxy_errors_do_not_leak_details(monkeypatch):
+    def denied(*args, **kwargs):
+        raise feed.ProxyError("private network details")
+
+    monkeypatch.setattr(feed, "download", denied)
+    state = feed.Tape().read({"2330": {"board": "TSE"}}, ["2330"], DAY)
+    assert state["errors"] == ["MIS_PROXY_ERROR"]
+    assert "private" not in json.dumps(state)

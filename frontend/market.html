@@ -779,6 +779,9 @@
           font-size: 0;
         }
       }
+      #chart details { margin-block: 8px; border-top: 1px solid #34475a; padding-top: 6px; font-size: 12px; }
+      #chart summary { cursor:pointer; color:#56d5c8; padding-block:5px; }
+      #chart .metricRow { flex-wrap:wrap; }
     </style>
   </head>
   <body>
@@ -929,6 +932,7 @@
           <button data-job="recent" data-en="Load 21 days">補最近 21 日</button
           ><button data-job="history" data-en="Load 250 days">補 250 日行情</button
           ><button data-job="statements" data-en="Update filings & sales">更新八季財報與月營收</button
+          ><button data-job="branches" id="branchJob" data-en="Load five days of branch rankings">補所選股五日分點</button
           ><button id="stopJob" data-job="stop" hidden data-en="Stop">停止</button>
         </div>
         <small
@@ -1096,6 +1100,7 @@
         RATIOS_UNAVAILABLE: t("本日估值尚未更新", "Valuations pending"),
         ESB_UNAVAILABLE: t("興櫃更新延遲，顯示最近統計", "ESB update delayed. Showing the latest report."),
         CALENDAR_UNAVAILABLE: t("缺少交易日曆，已停止更新", "Trading calendar unavailable. Updates paused."),
+        MIS_PROXY_ERROR: t("工作站代理無法連到 MIS，請檢查網路或代理設定", "Proxy connection to MIS failed. Check network and proxy settings."),
         MIS_UNAVAILABLE: t("盤中行情延遲，請核對各檔成交時間", "Check trade times while the feed recovers."),
       };
       async function get(path, method = "GET") {
@@ -1132,6 +1137,7 @@
       const jobLabels = {
         recent: t("最近 21 日", "Recent 21 days"),
         history: t("250 日行情", "250 trading days"),
+        branches: t("五日分點", "Branch rankings"),
         statements: t("八季財報與月營收", "Eight quarters & sales"),
       };
       function openCenter() {
@@ -1228,7 +1234,11 @@
         const buttons = [...document.querySelectorAll("[data-job]")];
         buttons.forEach((el) => (el.disabled = true));
         try {
-          const state = await get("/downloads" + (action ? "/" + action : ""), action ? "POST" : "GET");
+          const symbol = market.items.find(r => r.code === selected && r.board !== "ESB")?.code;
+          $("branchJob").hidden = !symbol;
+          $("branchJob").textContent = t("補五日分點", "Load five days of rankings") + " · " + (symbol || "");
+          const query = action === "branches" ? "?symbol=" + encodeURIComponent(symbol) : "";
+          const state = await get("/downloads" + (action ? "/" + action + query : ""), action ? "POST" : "GET");
           const running = ["running", "stopping"].includes(state.status);
           const labels = {
             idle: "",
@@ -1239,11 +1249,12 @@
             stopped: t("已停止，已存報表可續用", "Stopped · saved reports retained"),
           };
           $("jobLabel").textContent = [
-            jobLabels[state.kind],
+            jobLabels[state.kind], state.symbol,
             labels[state.status],
             running ? state.done + " / " + state.total : "",
             state.current === "INDEX" ? t("建立索引", "Indexing") : state.current,
             state.failed ? t("待補 ", "Pending ") + state.failed : "",
+            state.pending?.join(" / "),
           ]
             .filter(Boolean)
             .join(" · ");
@@ -1550,7 +1561,7 @@
               ? t("背景更新中 · 優先查詢自選", "Updating watchlist first")
               : t("背景更新中", "Updating")
             : tape.failures
-              ? t("重試間隔剩約 ", "Retry in ") + tape.retryIn + t(" 秒", "s")
+              ? t("重試間隔剩約 ", "Retry in ") + (tape.sweepRetryIn || tape.retryIn) + t(" 秒", "s")
               : t("等待下次取樣", "Awaiting next poll"),
           tape.lastSuccess
             ? t("最近成功回覆 ", "Last response ") + tape.lastSuccess.slice(11, 19)
@@ -1571,9 +1582,13 @@
             : t("近 5 分鐘無成交紀錄", "No trades in the last five minutes"),
           t("較早成交 ", "Earlier trades ") + all.filter((x) => x.earlier).length + t(" 檔", " symbols"),
           tape.latencyMs != null
-            ? t("上次耗時 ", "Last request ") + fmt(tape.latencyMs / 1000, 1) + t(" 秒", "s")
+            ? t("市場輪詢 ", "Market sweep ") + fmt(tape.latencyMs / 1000, 1) + t(" 秒", "s")
             : "",
-          tape.failures ? t("連續失敗 ", "Consecutive failures ") + tape.failures + t(" 次", "") : "",
+          tape.priorityLatencyMs != null
+            ? t("優先查詢 ", "Priority ") + fmt(tape.priorityLatencyMs / 1000, 1) + t(" 秒", "s")
+            : "",
+          tape.priorityFailures ? t("優先查詢重試中", "Retrying priority quotes") : "",
+          tape.failures ? t("輪詢連續失敗 ", "Sweep failures ") + tape.failures + t(" 次", "") : "",
         ]
           .filter(Boolean)
           .join("　·　");
@@ -1598,7 +1613,7 @@
           tape.failures
             ? tape.sampling
               ? t("正在重新連線", "Reconnecting")
-              : t("約 ", "Retry in ") + tape.retryIn + t(" 秒後重試", "s")
+              : t("約 ", "Retry in ") + (tape.sweepRetryIn || tape.retryIn) + t(" 秒後重試", "s")
             : "",
         ]
           .filter(Boolean)
@@ -1617,8 +1632,8 @@
                 "Fugle snapshots use trades with reported volume. Indicative prices are excluded.",
               )
             : t(
-                "MIS 按需取樣，每 5 秒最多查詢 120 檔，優先處理選取、自選及畫面內標的，其他分批輪詢。逾 30 秒標示「較早」，逾 5 分鐘回到具日期的收盤資料。",
-                "MIS polls up to 120 symbols per request at least five seconds apart. Selected and watched symbols take priority.",
+                "MIS 每批最多輪詢 48 檔，交替查詢最多 8 檔優先標的，間隔至少 5 秒。逾 30 秒標示「較早」，逾 5 分鐘回到具日期的收盤資料。",
+                "MIS alternates sweeps of up to 48 symbols and priority checks of up to eight, at least five seconds apart.",
               );
         if (pick) details(pick);
       }
@@ -1737,10 +1752,33 @@
           esb = r.board === "ESB";
         target.textContent = t("讀取交易日報…", "Loading daily reports…");
         try {
-          const { bars, verified } = await get(
+          const { bars, verified, previous = [], rankings = [] } = await get(
             "/history?symbol=" + encodeURIComponent(r.code) + "&limit=250",
           );
           if (version !== id || historyCode !== r.code) return;
+          const detail = (key, value) => '<div class="metricRow"><span>' + esc(key) + '</span><b>' + esc(value) + '</b></div>';
+          const ranked = rankings.length
+            ? '<details id="ranked"><summary>' + t("分點買賣超前 15 名", "Top 15 branch flows") + " · " + esc(rankings[0].date) + '</summary>' +
+              rankings.map(day => '<details><summary>' + esc(day.date) + t(" · 張", " · lots") + '</summary>' +
+                [day.buyers,day.sellers].map((group, i) => '<small>' + (i ? t("賣超","Net sellers") : t("買超","Net buyers")) + '</small>' +
+                   group.map(([name, net], j) => detail((j+1) + " · " + name,fmt(net,0))).join("")).join("") + '</details>').join("") + '</details>'
+            : "";
+          const branchButton = !esb && !market.offline && localHost ? '<button id="branchOpen">' + t("補五日分點", "Load branch rankings") + '</button>' : "";
+          const prior = new Map(previous.map(b => [b.date,b]));
+          const gapText = b => {
+            const old = prior.get(b.date);
+            if (old) return boardName[old.board] + " · " + old.name +
+                (old.board === "ESB" ? t(" 最後 ", " Last ") + fmt(old.price) + t(" 均 ", " Avg ") + fmt(old.average)
+                                      : t(" 收 ", " Close ") + fmt(old.price));
+            if (b.gap === "MISSING_REPORT") return t("日報待補","Report missing");
+            if (b.gap === "NOT_IN_REPORT") return t("該日報未列此代號","Absent from this report");
+            if (b.gap === "OTHER_VENUE") return t("當日屬其他市場","Different venue");
+            return t("日報未列成交價","No published price");
+          };
+          const past = previous.length ? '<details id="previous"><summary>' + t("轉板前行情", "Previous venue") + " · " +
+            previous.length + t(" 日", " sessions") + '</summary><small>' + esc(previous[0].date + " — " + previous.at(-1).date) +
+            '</small><div style="max-height:16rem;overflow:auto" tabindex="0">' +
+            previous.slice().reverse().map(b => detail(b.date,gapText(b))).join("") + '</div></details>' : "";
           function draw() {
             const series = bars.slice(-lookback),
               valid = series.filter((b) => b.price != null);
@@ -1852,6 +1890,7 @@
                 ? t(" · 可拖曳查看缺口日期", " · Move the slider to inspect gaps")
                 : "") +
               "</small>" +
+              past + ranked + branchButton +
               (verified < 250
                 ? t("<small>250 日內已核對 ", "<small>Reports indexed in 250 sessions · ") +
                   verified +
@@ -1868,6 +1907,7 @@
                   draw();
                 }),
             );
+            if ($("branchOpen")) $("branchOpen").onclick = openCenter;
             if ($("fillHistory")) $("fillHistory").onclick = openCenter;
             if (!svg) return;
             const slider = $("dayCursor");
@@ -1878,11 +1918,7 @@
               $("dayValue").textContent =
                 b.date +
                 (b.price == null
-                  ? b.gap === "MISSING_REPORT"
-                    ? t(" · 日報待補", " · Report missing")
-                    : b.gap === "OTHER_VENUE"
-                      ? t(" · 當日屬其他市場", " · Different venue")
-                      : t(" · 當日該市場無成交紀錄", " · No trade on this venue")
+                  ? " · " + gapText(b)
                   : (esb ? t("　均 ", " Avg ") + fmt(b.average) : t("　開 ", " O ") + fmt(b.open)) +
                     t("　高 ", " H ") +
                     fmt(b.high) +
@@ -1923,7 +1959,7 @@
         }
         target.textContent = t("核對公開資訊觀測站報表…", "Loading MOPS statements…");
         try {
-          const { reports, monthly, monthlyBoard, listed } = await get(
+          const { reports, monthly, monthlyBoard, listed, trackFrom, lastMonthChecked, latestCumulative } = await get(
             "/statements?symbol=" + encodeURIComponent(r.code),
           );
           if (version !== id || historyCode !== r.code) return;
@@ -1956,8 +1992,14 @@
                 (boardName[monthlyBoard] || t("公開發行", "Public issuer")) +
                 t("申報", " filing") +
                 "</small>"
-              : t("<small>本期月營收尚未取得</small>", "<small>Monthly revenue pending</small>")) +
+              : (trackFrom
+                   ? "<small>" + esc(lastMonthChecked) + t(" 早於興櫃登錄月。從 ", " predates the listing. Track monthly sales from ") +
+                     esc(trackFrom) + t(" 起追蹤月營收。</small>", ".</small>")
+                   : t("<small>本期月營收待申報資料更新</small>", "<small>Monthly sales pending</small>")) +
+                (latestCumulative ? row(latestCumulative.period + t(" 累計營收", " YTD sales"), money(latestCumulative.revenue)) : "") +
+                (!market.offline && localHost ? '<button id="salesRefresh">' + t("更新月營收", "Update sales") + '</button>' : "")) +
             "</section>";
+          if ($("salesRefresh")) $("salesRefresh").onclick = openCenter;
           if (!reports.length) {
             $("forms").innerHTML = t(
               '<p>目前沒有符合的申報資料。</p><button id="checkFilings">查看財報涵蓋期間</button>',
@@ -2205,7 +2247,9 @@
           clearTimeout(refreshId);
           refreshId = setTimeout(
             refresh,
-            failed || tape.active || market.errors.some((s) => s.endsWith("_PENDING")) ? 5000 : 30000,
+            tape.active && tape.sampling && !failed
+              ? 1250
+              : failed || tape.active || market.errors.some((s) => s.endsWith("_PENDING")) ? 5000 : 30000,
           );
         }
       }

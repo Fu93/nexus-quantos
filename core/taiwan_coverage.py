@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import threading
 import time
 import zipfile
@@ -15,7 +16,7 @@ from core.taiwan_board import BAD_REPORT, dates, frozen, offline, root
 from core.taiwan_history import sync_days
 
 LOG = logging.getLogger(__name__)
-JOBS = {"recent": 21, "history": 250, "statements": 8}
+JOBS = {"recent": 21, "history": 250, "statements": 8, "branches": 5}
 
 
 def coverage():
@@ -98,7 +99,10 @@ class Downloads:
         with self.lock:
             return dict(self.state)
 
-    def start(self, kind):
+    def start(self, kind, symbol=None):
+        if kind == "branches":
+            from core.institutional_flows import clean_symbol
+            symbol = clean_symbol(symbol)
         if offline() or kind not in JOBS:
             raise ValueError("UNAVAILABLE")
         with self.lock:
@@ -108,11 +112,13 @@ class Downloads:
             total = (
                 1 + len(filings.MONTHLY) + count * len(filings.BOARDS) * len(filings.FORMS)
                 if kind == "statements"
-                else count * 2 + 1
+                else count if kind == "branches" else count * 2 + 1
             )
             self.state = {"kind": kind, "status": "running", "done": 0, "total": total, "failed": 0}
+            if symbol:
+                self.state["symbol"] = symbol
             self.cancel.clear()
-            worker = threading.Thread(target=self._run, args=(kind, root()), daemon=True)
+            worker = threading.Thread(target=self._run, args=(kind, root(), symbol), daemon=True)
             try:
                 worker.start()
             except RuntimeError:
@@ -127,7 +133,7 @@ class Downloads:
                 self.cancel.set()
             return dict(self.state)
 
-    def _run(self, kind, directory):
+    def _run(self, kind, directory, symbol=None):
         def progress(label, errors):
             if self.cancel.is_set() or offline() or root() != directory:
                 raise Stopped
@@ -138,7 +144,29 @@ class Downloads:
 
         status = "partial"
         try:
-            if kind == "statements":
+            if kind == "branches":
+                from core.broker_branch_pipeline import BrokerBranchPipeline
+
+                pipeline = BrokerBranchPipeline()
+                days = list(dates(quote_day(), JOBS[kind]))
+                if len(days) != JOBS[kind]:
+                    raise ValueError("CALENDAR_UNAVAILABLE")
+                pending = []
+                for i, day in enumerate(days):
+                    if i and self.cancel.wait(5):
+                        raise Stopped
+                    progress(day, len(pending))
+                    try:
+                        pipeline.sync_ranking(symbol, day)
+                    except BAD_REPORT + (sqlite3.Error,):
+                        pending.append(day)
+                    with self.lock:
+                        self.state.update(pending=pending.copy(), failed=len(pending))
+                if pending:
+                    with self.lock:
+                        self.state["done"] = len(days)
+                    raise ValueError("PARTIAL_RANKINGS")
+            elif kind == "statements":
                 filings.sync(JOBS[kind], progress=progress)
             else:
                 days = list(dates(quote_day(), JOBS[kind]))

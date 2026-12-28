@@ -12,6 +12,7 @@ import zipfile
 from collections import defaultdict
 from datetime import date
 from functools import lru_cache
+from io import BytesIO
 from pathlib import Path
 
 from core.exchange_quotes import _integer, _price
@@ -112,6 +113,7 @@ def esb_day(day, *, fetch=False):
 def build_index(last):
     """Atomic derived index. Rebuild from validated reports only, never by joining tickers across venues."""
     series = defaultdict(dict)
+    evidence = defaultdict(dict)
     available = {"regular": [], "ESB": []}
     for day in dates(last, 250):
         for label, verified in available.items():
@@ -121,6 +123,7 @@ def build_index(last):
                 continue
             verified.append(day)
             for code, r in rows.items():
+                evidence[code].setdefault(day, []).append([r["board"], r["name"]])
                 if r["price"] is not None:
                     series[code][day] = [r.get(k) for k in COLUMNS]
     if not series:
@@ -130,6 +133,8 @@ def build_index(last):
     try:
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=3) as out:
             out.writestr("days", json.dumps(available))
+            for code, details in evidence.items():
+                out.writestr("evidence/" + code, json.dumps(details, ensure_ascii=False, separators=(",", ":")))
             for code, entries in series.items():
                 out.writestr(code, json.dumps(entries, allow_nan=False, separators=(",", ":")))
         os.replace(path, root() / "history-v1.zip")
@@ -138,44 +143,92 @@ def build_index(last):
     return {label: len(days) for label, days in available.items()}
 
 
+@lru_cache(maxsize=1)
+def _archive(path, revision):
+    # Pin one immutable generation, without holding the on-disk file open
+    # during atomic publication. Avoid rescanning thousands of entries per ticker.
+    if path.is_symlink() or path.stat().st_size > 64 * 1024 * 1024:
+        raise ValueError("INVALID_INDEX")
+    return zipfile.ZipFile(BytesIO(path.read_bytes()))
+
+
 @lru_cache(maxsize=128)
 def _series(path, revision, code, label):
-    with zipfile.ZipFile(path) as archive:
-        days = set(json.loads(archive.read("days"))[label])
-        rows = json.loads(archive.read(code)) if code in archive.NameToInfo else {}
-        result = {day: dict(zip(COLUMNS, values, strict=True)) for day, values in rows.items()}
-        return days, result
+    archive = _archive(path, revision)
+    days = set(json.loads(archive.read("days"))[label])
+    rows = json.loads(archive.read(code)) if code in archive.NameToInfo else {}
+    result = {day: dict(zip(COLUMNS, values, strict=True)) for day, values in rows.items()}
+    return days, result
 
 
-def history(code, venue, last, limit):
+def _short_name(name):
+    # TWSE innovation-board markers are part of the displayed label.
+    return re.sub(r"(?:-創|(?<=-KY)創)$", "", name)
+
+
+def _same_issuer(code, venue, name, day, previous, old_name):
+    if _short_name(name) == _short_name(old_name):
+        return True
+    # TWSE 1150004780, company ID 69651695. Listed as 世紀風電 on
+    # 2026-03-26, renamed 世紀能源 (issuer announcement, 2026-08-26).
+    return ((code, venue, name, previous, old_name) == ("2072", "TSE", "世紀能源", "ESB", "世紀風電")
+            and day < "2026-03-26")
+
+
+def history(code, venue, last, limit, *, name=None):
     if frozen() or not 1 <= limit <= 250:
         raise ValueError("UNAVAILABLE")
     path = root() / "history-v1.zip"
     esb = venue == "ESB"
     try:
-        indexed, rows = _series(path, path.stat().st_mtime_ns, code, "ESB" if esb else "regular")
+        revision = path.stat().st_mtime_ns
+        indexed, rows = _series(path, revision, code, "ESB" if esb else "regular")
+        archive = _archive(path, revision)
+        key = "evidence/" + code
+        evidence = json.loads(archive.read(key)) if key in archive.NameToInfo else {}
     except BAD_REPORT + (zipfile.BadZipFile,):
-        indexed, rows = set(), {}
-    bars = []
+        indexed, rows, evidence = set(), {}, {}
+    bars, previous = [], []
     verified = 0
+    on_current_market = False
     for day in dates(last, limit):
         row = None
         gap = "NO_TRADE_RECORD"
         if day in indexed:
             verified += 1
             row = rows.get(day)
+            matches = evidence.get(day, [])
+            if evidence and not matches:
+                gap = "NOT_IN_REPORT"
+            if any(board == venue for board, _ in matches):
+                on_current_market = True
+            elif (on_current_market and venue in ("TSE", "OTC") and name and row
+                  and row["board"] != venue and len(matches) == 1 and matches[0][0] == row["board"]
+                  and _same_issuer(code, venue, name, day, row["board"], matches[0][1])):
+                # Keep the earlier market separate, including its own price convention.
+                previous.append({"date": day, "name": matches[0][1], **row})
+            if row and row["board"] == venue:
+                on_current_market = True
         else:
             try:
                 row = (esb_day(day) if esb else session(day)["items"]).get(code)
                 verified += 1
+                if not row:
+                    gap = "NOT_IN_REPORT"
+                elif row["board"] == venue:
+                    on_current_market = True
             except BAD_REPORT:
                 gap = "MISSING_REPORT"
         if row and row["board"] == venue and row["price"] is not None:
             bars.append({"date": day, **row})
         else:
             bars.append({"date": day, "price": None, "gap": "OTHER_VENUE" if row and row["board"] != venue else gap})
+    # Only earlier segments qualify. Never treat an intervening venue as a predecessor.
+    current = [b["date"] for b in bars if b["price"] is not None]
+    previous = [b for b in previous if current and b["date"] < current[-1]]
     return {
         "bars": bars[::-1],
+        "previous": previous[::-1],
         "verified": verified,
         "status": "CACHED" if verified == limit else "PARTIAL",
     }

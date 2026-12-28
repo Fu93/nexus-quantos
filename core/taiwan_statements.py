@@ -273,7 +273,8 @@ def issuer(code, venue, name=None):
     register = _get("ESB-listed").get(code) if venue == "ESB" else None
     listed = register["listed"] if register and register["name"] == name else None
     source = venue
-    monthly = _get(venue + "-monthly").get(code)
+    filings = _get(venue + "-monthly")
+    monthly = filings.get(code)
     # A new listing may have filed last month's revenue before its board transfer.
     # Only accept a unique exact code + legal short name match, label its original source.
     if name and not monthly:
@@ -286,12 +287,28 @@ def issuer(code, venue, name=None):
             source, monthly = candidates[0]
     if monthly and monthly["published"] > today.isoformat():
         monthly = None
+    covered = None
+    if not monthly and listed:
+        covered = max((r["month"] for r in filings.values() if r["published"] <= today.isoformat()), default=None)
+    before = bool(covered and listed[:7] > covered)
+    summary = None
+    if not monthly:
+        for period in history:
+            fields = period["forms"].get("income", {}).get("fields", {})
+            if fields.get("營業收入") is not None:
+                summary = {"period": period["period"], "revenue": fields["營業收入"],
+                           "source": period.get("source", "MOPS")}
+                break
     return {
         "code": code,
         "board": venue,
         "reports": history,
         "listed": listed,
         "monthly": monthly,
+        "monthlyStatus": "REPORTED" if monthly else "BEFORE_LISTING" if before else "PENDING",
+        "lastMonthChecked": covered,
+        "trackFrom": listed[:7] if before else None,
+        "latestCumulative": summary,
         "monthlyUrl": MONTHLY[source],
         "monthlyBoard": source if monthly else None,
     }

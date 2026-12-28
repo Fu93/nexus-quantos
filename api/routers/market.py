@@ -382,7 +382,13 @@ def taiwan_history(symbol: str, limit: int = 21):
         raise HTTPException(422, "History range must be 1–250")
     if not pair:
         return {"bars": [], "verified": 0, "status": "NO_DAILY_PAIR"}
-    return history(symbol, items[symbol]["board"], pair["date"], limit)
+    from core.broker_branch_pipeline import ranking_history
+
+    row = items[symbol]
+    result = history(symbol, row["board"], pair["date"], limit, name=row["name"])
+    if row["board"] != "ESB":
+        result["rankings"] = ranking_history(symbol, pair["date"])
+    return result
 
 
 @router.get("/api/market/taiwan/statements")
@@ -417,7 +423,7 @@ def taiwan_downloads():
 
 
 @router.post("/api/market/taiwan/downloads/{action}", status_code=202)
-def taiwan_download(action: str, request: Request):
+def taiwan_download(action: str, request: Request, symbol: str = ""):
     from fastapi import HTTPException
     from api.auth import is_loopback_host
     from core.taiwan_board import offline
@@ -434,6 +440,11 @@ def taiwan_download(action: str, request: Request):
     if action not in JOBS:
         raise HTTPException(422, "UNKNOWN_JOB")
     try:
+        if action == "branches":
+            _, _, _, rows = _taiwan_universe()
+            if symbol not in rows or rows[symbol]["board"] not in ("TSE", "OTC"):
+                raise HTTPException(422, "INVALID_RANKING_SYMBOL")
+            return downloads.start(action, symbol)
         return downloads.start(action)
     except RuntimeError as exc:
         raise HTTPException(409, "BUSY") from exc
