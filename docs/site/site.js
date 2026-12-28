@@ -277,9 +277,9 @@
 
   function gallery() {
     const captions = {
-      terminal:t('Enter 2330 FA in the desktop terminal to see TSMC’s financials alongside its chart, market flows and portfolio weights.', '在桌面終端輸入 2330 FA，並排查看台積電走勢、籌碼、財報與投資組合權重。'),
+      terminal:t('Enter 2330 FA to see TSMC’s chart, market flows, financials and portfolio weights. Switch from Soft to Classic for the colors shown here.', '輸入 2330 FA，並排查看台積電走勢、籌碼、財報與投資組合權重。右上角切換到「經典」即可使用圖中配色。'),
       phone:t('The mobile terminal shows TSMC’s daily candles and volume.', '手機終端顯示台積電日 K 線與成交量。'),
-      center:t('The control center combines portfolio returns, recent trades and the risk budget.', '控制中心彙整組合報酬、近期交易與風險預算。'),
+      center:t('Compare strategy and TAIEX returns alongside daily invested weights, then check exposure limits and recent trades.', '控制中心按日對照策略報酬、大盤與持股比重，並列出曝險上限及近期交易。'),
       overview:t('Compare the same closing dates and export the underlying account values.', '用相同的收盤日比較績效，再匯出逐日淨值。'),
       decisions:t('Filter every candidate by its actual outcome and read the risk checks.', '依實際結果篩選每一筆候選，查看當時的風控依據。'),
       ticket:t('The local paper ticket shows fills, rejections, cash and holdings.', '本機模擬委託可查看成交、拒單、現金與持倉。'),

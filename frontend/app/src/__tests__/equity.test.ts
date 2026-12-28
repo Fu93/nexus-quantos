@@ -32,8 +32,8 @@ describe('observed equity', () => {
     const points = sample.map((p, i) => ({
       ...p, cash: i === 0 ? 40 : 110, market_value: i === 0 ? 60 : 0,
     }));
-    expect(longOnlyAllocation(points)).toEqual({ empty: 2, averagePct: 20 });
-    expect(longOnlyAllocation(equityWindow(points, 2))).toEqual({ empty: 2, averagePct: 0 });
+    expect(longOnlyAllocation(points)).toEqual({ empty: 2, weights: [60, 0, 0], averagePct: 20 });
+    expect(longOnlyAllocation(equityWindow(points, 2))).toEqual({ empty: 2, weights: [0, 0], averagePct: 0 });
     expect(longOnlyAllocation([])).toBeNull();
     expect(longOnlyAllocation(sample)).toBeNull();
     for (const bad of [{ total_equity: 0 }, { market_value: NaN }, { open_positions: 0 },

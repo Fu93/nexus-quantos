@@ -1,5 +1,5 @@
 import * as echarts from 'echarts/core';
-import { LineChart, PieChart } from 'echarts/charts';
+import { BarChart, LineChart, PieChart } from 'echarts/charts';
 import {
   AxisPointerComponent,
   GridComponent,
@@ -16,6 +16,7 @@ import { useTheme } from '../theme/useTheme';
 
 // 按需註冊本 SPA 實際使用之圖表與元件，避免全量載入 22 種圖表與 SVG 渲染器（chunk 瘦身 >50%）
 echarts.use([
+  BarChart,
   LineChart,
   PieChart,
   GridComponent,

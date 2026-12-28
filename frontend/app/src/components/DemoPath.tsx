@@ -19,14 +19,14 @@ export default function DemoPath({ step, symbol, selected }: Props) {
   const next = step === 'overview' ? '/signals' : '/charts';
   const blocked = ['bear_long', 'circuit_breaker_long'].includes(candidate.reason);
   const label = step !== 'overview' ? t('核對價格', 'Check prices')
-    : blocked ? t('為何沒開倉？', 'Why no entry?') : t('回看決策', 'Review decision');
+    : blocked ? t('檢視風控紀錄', 'Review risk checks') : t('回看決策', 'Review decision');
   const date = candidate.signal_date.slice(5);
   const detail = step === 'charts'
     ? t('獨立模擬帳戶按快照收盤價撮合，結束示範即重設。', 'Separate paper account. Snapshot close fills reset when the demo stops.')
     : step === 'signals'
       ? t('圖表包含訊號日以後的行情，研究價位以最後一日計算。', 'The chart includes later sessions. Research levels use the latest close.')
       : blocked
-        ? t(`${date} 出現候選訊號，風控擋下這筆交易。`, `Risk controls blocked the ${date} signal.`)
+        ? t(`${date} 候選訊號未通過風控。`, `Risk controls blocked the ${date} signal.`)
         : t(`回看 ${date} 的決策與後續行情。`, `Review the ${date} decision and later prices.`);
   return (
     <nav className="demo-path" aria-label={t('歷史示範導覽', 'Historical walkthrough')}>

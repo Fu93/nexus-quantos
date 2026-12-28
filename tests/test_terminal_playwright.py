@@ -596,3 +596,49 @@ def test_quarterly_checks_show_comparisons_and_never_move_to_another_issuer(desk
     expect(desk.locator("#desSymbolTitle")).to_contain_text("2454")
     expect(desk.locator("#desQuality")).to_be_hidden()
     expect(summary).to_have_count(0)
+
+
+def test_terminal_palette_preserves_the_active_study_and_survives_reload(desk):
+    desk.goto("/terminal?lang=en&symbol=2603")
+    soft = desk.locator('#tones [value="soft"]')
+    classic = desk.locator('#tones [value="classic"]')
+    expect(soft).to_have_text("Soft")
+    expect(soft).to_have_attribute("aria-pressed", "true")
+    desk.fill("#cmdInput", "2603 FA")
+    desk.keyboard.press("Enter")
+    expect(desk.locator("#faQuarterBadge")).to_contain_text("2026Q3")
+    desk.locator("#btnTaMa5").click()
+    expect(desk.locator("#btnTaMa5")).to_have_attribute("aria-pressed", "false")
+    canvas = desk.locator("#quantChartCanvas")
+    original = canvas.evaluate("e => e.toDataURL()")
+    classic.click()
+    expect(classic).to_have_attribute("aria-pressed", "true")
+    expect(desk.locator("#btnTaMa5")).to_have_attribute("aria-pressed", "false")
+    expect(desk.locator("#btnTabFa")).to_have_attribute("aria-pressed", "true")
+    expect(desk.locator("#cmdInput")).to_have_value("2603 FA")
+    expect(desk.locator("#chartSymbolBadge")).to_contain_text("2603")
+    assert original != canvas.evaluate("e => e.toDataURL()")
+    classic.press("ArrowLeft")
+    assert original == canvas.evaluate("e => e.toDataURL()")
+    classic.click()
+    desk.reload()
+    expect(classic).to_have_attribute("aria-pressed", "true")
+
+
+def test_compact_terminal_keeps_overflow_functions_and_tolerates_bad_preference(desk):
+    desk.add_init_script("if (window === top) localStorage.setItem('quantos.terminal.tone', 'invalid')")
+    desk.set_viewport_size({"width": 390, "height": 844})
+    desk.goto("/terminal?lang=zh-TW&symbol=2330")
+    expect(desk.locator('#tones [value="soft"]')).to_have_attribute("aria-pressed", "true")
+    desk.locator('#tones [value="classic"]').click()
+    expect(desk.locator("html")).to_have_attribute("data-tone", "classic")
+    expect(desk.locator(".cmd-hints + .more-tabs")).to_be_hidden()
+    desk.locator('.desk-nav [data-tile="tile3"]').click()
+    desk.locator("#tile3 .more-tabs").click()
+    desk.locator("#tile3-overflow button").filter(has_text="重大訊息").click()
+    expect(desk.locator("#panelMopsView")).to_be_visible()
+    expect(desk.locator("#btnTabMops")).to_have_attribute("aria-pressed", "true")
+    assert desk.locator("#btnTabMops").evaluate("""el => {
+        const rect = el.getBoundingClientRect(), parent = el.parentElement.getBoundingClientRect();
+        return rect.left >= parent.left - 1 && rect.right <= parent.right + 1;
+    }""")

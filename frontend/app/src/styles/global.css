@@ -45,21 +45,21 @@
   font-style: normal;
   font-weight: 400;
   font-display: swap;
-  src: url("../assets/fonts/ibm-plex-mono-latin-400-normal.woff2") format("woff2");
+  src: url("../../../vendor/ibm-plex-mono-latin-400-normal.woff2") format("woff2");
 }
 @font-face {
   font-family: "IBM Plex Mono";
   font-style: normal;
   font-weight: 500;
   font-display: swap;
-  src: url("../assets/fonts/ibm-plex-mono-latin-500-normal.woff2") format("woff2");
+  src: url("../../../vendor/ibm-plex-mono-latin-500-normal.woff2") format("woff2");
 }
 @font-face {
   font-family: "IBM Plex Mono";
   font-style: normal;
   font-weight: 600;
   font-display: swap;
-  src: url("../assets/fonts/ibm-plex-mono-latin-600-normal.woff2") format("woff2");
+  src: url("../../../vendor/ibm-plex-mono-latin-600-normal.woff2") format("woff2");
 }
 
 @layer base, tokens, layout, components, utilities;
@@ -779,25 +779,6 @@
     .hero-ledger-head .segmented-ctrl { grid-area: auto; }
     .hero-ledger-head .seg-btn { flex: 1; min-height: 38px; }
   }
-  .hero-figure-row { display: flex; align-items: baseline; gap: 9px; }
-  .hero-figure {
-    font-family: var(--mono);
-    font-variant-numeric: tabular-nums lining-nums;
-    font-feature-settings: "zero" 1, "tnum" 1;
-    font-size: 2rem;
-    font-weight: 600;
-    letter-spacing: -0.03em;
-    color: var(--text-bright);
-    line-height: 1.08;
-  }
-  .hero-caption {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 0.76rem;
-    color: var(--text-mid);
-  }
-
   .hero-inline-stats {
     display: flex;
     align-items: stretch;
@@ -1676,7 +1657,7 @@
   .hero-inline-stats .inline-stat { padding: 0 6px; }
   .hero-inline-stats .inline-stat:last-child { padding-right: 0; }
   .hero-inline-stats .inline-stat:first-child { padding-left: 0; }
-  .hero-caption, .hairline-section-head { flex-wrap: wrap; }
+  .hairline-section-head { flex-wrap: wrap; }
   .curve-foot { font-size: .69rem; gap: 6px; }
   .curve-foot button { padding: 4px 0; }
   .view { min-width: 0; padding: 16px; }

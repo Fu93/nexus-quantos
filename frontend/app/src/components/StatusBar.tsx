@@ -6,10 +6,10 @@ import { useToast } from './Toast';
 import { IconRefresh, IconShield } from './Icons';
 
 function routeTitle(pathname: string, t: (zh: string, en: string) => string): string {
-  if (pathname === '/' || pathname === '') return t('戰情總覽', 'Executive Overview');
-  if (pathname.startsWith('/signals')) return t('訊號中心', 'Signal Intelligence');
-  if (pathname.startsWith('/charts')) return t('2K 量化生圖工作坊', '2K Chart Studio');
-  if (pathname.startsWith('/execution')) return t('執行與配置實驗室', 'Execution & Allocation');
+  if (pathname === '/' || pathname === '') return t('收盤檢視', 'Overview');
+  if (pathname.startsWith('/signals')) return t('訊號中心', 'Signals');
+  if (pathname.startsWith('/charts')) return t('2K 圖表', '2K Chart Studio');
+  if (pathname.startsWith('/execution')) return t('執行與配置', 'Execution & Allocation');
   if (
     pathname.startsWith('/research') ||
     pathname.startsWith('/performance') ||
@@ -34,7 +34,7 @@ function regimeBadge(
   }
   const proxy = symbol === '0050' ? t('0050 代理 · ', '0050 proxy · ') : '';
   const label = `${proxy}${regime === 'bull' ? t('多頭', 'Bull') :
-    regime === 'bear' ? t('空頭防禦', 'Bear') : t('減碼警戒', 'Caution')} · ${exposure}%`;
+    regime === 'bear' ? t('空頭防禦', 'Bear') : t('市場上限', 'Caution')} · ${exposure}%`;
   if (regime === 'bull') return { cls: 'is-gain', dot: 'on-gain', label };
   if (regime === 'bear') return { cls: 'is-defense', dot: 'on-defense', label, isDefense: true };
   return { cls: 'is-warn', dot: 'on-warn', label };
@@ -97,12 +97,12 @@ export default function StatusBar() {
           <span
             className="inline-meta-tag"
             title={t(
-              `官方凍結示範快照（真實 TWSE 歷史日線，基準日 ${demoMode.asOfDate ?? 'FROZEN'}）`,
+              `官方凍結歷史快照（真實 TWSE 歷史日線，基準日 ${demoMode.asOfDate ?? 'FROZEN'}）`,
               `Frozen authentic TWSE historical snapshot (as of ${demoMode.asOfDate ?? 'FROZEN'})`,
             )}
           >
             <span className="dot on-info" aria-hidden="true" />
-            <span className="demo-label-wide">{t('示範快照', 'Snapshot')}</span>
+            <span className="demo-label-wide">{t('歷史快照', 'Snapshot')}</span>
             <span className="demo-label-short">{t('示範', 'Demo')}</span>
             {demoMode.asOfDate && <time dateTime={demoMode.asOfDate}>{demoMode.asOfDate}</time>}
           </span>

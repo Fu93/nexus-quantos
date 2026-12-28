@@ -33,7 +33,7 @@ export function flatSince(points: EquityPoint[]): string | null {
 export function longOnlyAllocation(points: EquityPoint[]) {
   if (!points.length) return null;
   let empty = 0;
-  let sum = 0;
+  const weights: number[] = [];
   for (const point of points) {
     const { total_equity: nav, cash, market_value: market, open_positions: held } = point;
     if (nav == null || cash == null || market == null || held == null ||
@@ -41,9 +41,9 @@ export function longOnlyAllocation(points: EquityPoint[]) {
         nav <= 0 || cash < 0 || market < 0 || held < 0 || (held === 0) !== (market === 0) ||
         Math.abs(cash + market - nav) > 0.005) return null;
     if (held === 0) empty++;
-    sum += market / nav;
+    weights.push(100 * market / nav);
   }
-  return { empty, averagePct: 100 * sum / points.length };
+  return { empty, weights, averagePct: weights.reduce((a, b) => a + b, 0) / points.length };
 }
 
 export function equityCsv(points: EquityPoint[], runId?: string | null) {

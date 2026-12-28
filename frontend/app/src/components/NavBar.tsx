@@ -37,9 +37,9 @@ const NAV_GROUPS: NavGroup[] = [
     zh: '量化工作台',
     en: 'Markets & Desk',
     items: [
-      { to: '/', zh: '戰情總覽', en: 'Overview', matchPaths: ['/'], icon: IconHome },
+      { to: '/', zh: '收盤檢視', en: 'Overview', matchPaths: ['/'], icon: IconHome },
       { to: '/signals', zh: '訊號中心', en: 'Signals', matchPaths: ['/signals'], icon: IconRadar },
-      { to: '/charts', zh: '2K 量化生圖', en: '2K Chart Studio', matchPaths: ['/charts'], icon: IconCandles },
+      { to: '/charts', zh: '2K 圖表', en: '2K Chart Studio', matchPaths: ['/charts'], icon: IconCandles },
     ],
   },
   {
@@ -59,7 +59,7 @@ const NAV_GROUPS: NavGroup[] = [
   },
   {
     id: 'infra',
-    zh: '維運基礎設施',
+    zh: '系統管理',
     en: 'Infrastructure',
     items: [
       {
@@ -136,7 +136,7 @@ export default function NavBar() {
           aria-label={t('開啟快速指令與搜尋面板 (Ctrl+K)', 'Open Quick Command Palette (Ctrl+K)')}
         >
           <IconSearch size={13.5} />
-          <span>{t('快速搜尋標的...', 'Jump to ticker...')}</span>
+          <span>{t('搜尋與指令', 'Jump to ticker...')}</span>
           <span className="kbd-hint">{kbdShortcut}</span>
         </button>
 

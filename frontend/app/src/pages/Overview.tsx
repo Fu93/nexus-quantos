@@ -63,6 +63,8 @@ function formatVolumeBillion(val: string | number | null | undefined, t: (zh: st
  * - Strict semantic channel separation (Market Crimson/Jade vs Defense Amber vs Alert Vermilion vs Nominal Steel Blue).
  * - Above-the-fold layout at 1440x900 including 4-column Infra & Data Integrity Strip.
  */
+const formatTwd = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
 export default function Overview() {
   const { data } = useData();
   const { ok, unknown, problems, demoMode } = useTrustState();
@@ -127,7 +129,9 @@ export default function Overview() {
 
   const latestPoint = curve.length > 0 ? curve[curve.length - 1] : null;
   const flatStart = flatSince(curve);
-  const allocation = demoMode.isDemo ? longOnlyAllocation(curve) : null;
+  const benchmarkOnly = data.performance?.basis === 'benchmark_only';
+  const allocation = useMemo(() => demoMode.isDemo && !benchmarkOnly ? longOnlyAllocation(curve) : null,
+    [curve, demoMode.isDemo, benchmarkOnly]);
   const stratNavPct = latestPoint?.strategy != null ? latestPoint.strategy : null;
   const bmPct = latestPoint?.benchmark != null ? latestPoint.benchmark : null;
   const excessReturn =
@@ -140,10 +144,11 @@ export default function Overview() {
     const hasStrat = curve.some((c) => c.strategy !== null && c.strategy !== undefined);
     const strategies = hasStrat ? curve.map((c) => (c.strategy != null ? c.strategy : null)) : [];
 
-    const bmName = t('TAIEX 累積報酬', 'TAIEX return');
-    const stName = t('策略逐日淨值', 'Marked-to-market NAV');
-    const flatLabel = t('收盤空倉', 'No positions at close');
+    const bmName = t('加權指數', 'TAIEX');
+    const stName = t('策略累積報酬', 'Strategy');
+    const flatLabel = t('收盤空倉', 'No holdings');
 
+    const weightName = t('持股比重', 'Invested');
     const series: SeriesOption[] = [
       {
         name: bmName,
@@ -202,21 +207,31 @@ export default function Overview() {
                   position: 'insideTopRight',
                   color: colors.defenseText,
                   fontFamily: 'IBM Plex Mono, monospace',
-                  fontSize: 9.5,
+                  fontSize: 11,
                   fontWeight: 600,
                   padding: [4, 6, 0, 0],
                 },
-                data: [[{ name: flatLabel, xAxis: flatStart }, { xAxis: dates[dates.length - 1] }]],
+                data: [[{ name: flatStart.slice(5).replace('-', '/') + ' · ' + flatLabel, xAxis: flatStart }, { xAxis: dates[dates.length - 1] }]],
               },
             }
           : {}),
       });
     }
 
+    const grids = [{ left: 46, right: 55, top: 32, bottom: allocation ? 93 : 27 }];
+    if (allocation) {
+      grids.push({ left: 46, right: 55, top: 236, bottom: 29 });
+      series.push({
+        name: weightName, type: 'bar', xAxisIndex: 1, yAxisIndex: 1, barWidth: '75%',
+        data: allocation.weights, itemStyle: { color: colors.axisLabel },
+      });
+    }
+
     return {
       backgroundColor: 'transparent',
+      axisPointer: { link: [{ xAxisIndex: 'all' }] },
       tooltip: {
-        trigger: 'axis',
+        trigger: 'axis', confine: true,
         axisPointer: { type: 'line', lineStyle: { color: colors.zeroLine, width: 1, type: 'dashed' } },
         backgroundColor: colors.tooltipBg,
         borderColor: colors.tooltipBorder,
@@ -226,30 +241,31 @@ export default function Overview() {
           val != null ? `${Number(val) >= 0 ? '+' : ''}${Number(val).toFixed(2)}%` : '--',
       },
       legend: {
-        data: hasStrat ? [stName, bmName] : [bmName],
-        textStyle: { color: colors.legendText, fontSize: 12, fontFamily: 'IBM Plex Sans, sans-serif' },
+        data: [...(hasStrat ? [stName] : []), bmName, ...(allocation ? [weightName] : [])],
+        textStyle: { color: colors.legendText, fontSize: 11, fontFamily: 'IBM Plex Sans, sans-serif' },
         top: 0,
         left: 0,
-        itemWidth: 20,
+        itemWidth: 14,
         itemHeight: 8,
       },
-      grid: { left: 40, right: 56, top: 28, bottom: 22 },
-      xAxis: {
-        type: 'category',
-        data: dates,
-        boundaryGap: false,
-        axisLabel: { color: colors.axisLabel, fontSize: 11, fontFamily: 'IBM Plex Mono, monospace' },
-        axisLine: { lineStyle: { color: colors.splitLine } },
-        axisTick: { show: false },
-      },
-      yAxis: {
-        type: 'value',
-        axisLabel: { color: colors.axisLabel, fontSize: 11, fontFamily: 'IBM Plex Mono, monospace', formatter: '{value}%' },
+      grid: grids,
+      xAxis: grids.map((_, i) => ({
+        gridIndex: i, type: 'category' as const, data: dates, boundaryGap: false,
+        axisLabel: {
+          show: i === grids.length - 1, hideOverlap: true,
+          formatter: (x: string) => x.slice(5).replace('-', '/'),
+          color: colors.axisLabel, fontFamily: 'IBM Plex Mono', fontSize: 11,
+        },
+        axisLine: { lineStyle: { color: colors.splitLine } }, axisTick: { show: false },
+      })),
+      yAxis: grids.map((_, i) => ({
+        gridIndex: i, type: 'value' as const, ...(i ? { min: 0, max: 100, interval: 100 } : {}),
+        axisLabel: { color: colors.axisLabel, fontFamily: 'IBM Plex Mono', fontSize: 10, formatter: '{value}%' },
         splitLine: { lineStyle: { color: colors.splitLine } },
-      },
+      })),
       series,
     };
-  }, [curve, colors, t, flatStart]);
+  }, [curve, colors, t, flatStart, allocation]);
 
   const drawdown = useMemo(() => {
     let peak = 1;
@@ -263,6 +279,10 @@ export default function Overview() {
     return curve.length ? worst : null;
   }, [curve]);
 
+  const drawdownState = data.stratHealth?.drawdown_state;
+  const drawdownStatus = !data.stratHealth?.has_closed_data || !drawdownState
+    ? t('等待平倉資料', 'Awaiting trades')
+    : drawdownState === 'NORMAL' ? t('回撤正常', 'Drawdown normal') : drawdownState;
   const sizeFactor =
     data.stratHealth?.has_closed_data ? (data.stratHealth.position_size_factor ?? null) : null;
   const netExposure =
@@ -274,7 +294,6 @@ export default function Overview() {
   const local = !demoMode.isDemo && !unknown && data.health?.local_history;
   const firstRun = local && !latestRun && !signals?.length && !execRows.length &&
     !data.health?.price_cache_count && data.performance?.basis !== 'portfolio_mtm';
-  const benchmarkOnly = data.performance?.basis === 'benchmark_only';
   const hasSample = !!local && local.items.length > 0;
   const maxAbsRet = Math.max(
     1,
@@ -286,10 +305,8 @@ export default function Overview() {
       {/* ── LEFT / MAIN ANALYTICAL CANVAS ── */}
       <div className="editorial-main">
         <h1 className="visually-hidden">
-          {t('Nexus QuantOS 戰情總覽', 'Nexus QuantOS Executive Overview')}
+          {t('Nexus QuantOS 收盤檢視', 'Nexus QuantOS Overview')}
         </h1>
-
-        <DemoPath step="overview" />
 
         {firstRun && local && <LocalWorkspace history={local} problems={problems} />}
         {!firstRun && hasSample && local && <details className="local-more">
@@ -307,57 +324,37 @@ export default function Overview() {
           </div>
         )}
 
-        {/* 1. Unified Hero Ledger Metrics + Interactive Re-Based Chart */}
         {(!firstRun || curve.length > 0 || twseClose != null) && <section className="hero-ledger-block" aria-label={t('大盤基準與淨值表現', 'Benchmark and marked-to-market NAV')}>
           <div className="hero-ledger-head">
             <div className="hero-primary-metric">
-              <div className="eyebrow">{t('TAIEX 加權指數基準', 'TAIEX BENCHMARK')}</div>
-              <div className="hero-figure-row">
-                <span className="hero-figure">
-                  {loading ? (
-                    <span className="skel-line skeleton" style={{ display: 'inline-block', width: 140, height: 30 }} />
-                  ) : (
-                    <CountUp value={twseClose} decimals={2} />
-                  )}
-                </span>
-                {!loading && twseChange != null && (
-                  <span className={`kpi-delta ${twseChange >= 0 ? 'up' : 'down'}`}>
-                    {twseChange >= 0 ? '+' : ''}
-                    {twseChange.toFixed(2)}%
+              <h2>{benchmarkOnly ? t('市場基準', 'Market benchmark') : t('策略績效', 'Strategy performance')}</h2>
+              <span className="market-line">
+                {marketCaption}　{t('加權指數', 'TAIEX benchmark')}{' '}
+                <b>{loading ? '…' : twseClose == null ? '—' : <CountUp value={twseClose} decimals={2} />}</b>
+                {twseChange != null && (
+                  <span style={{ color: twseChange >= 0 ? 'var(--gain)' : 'var(--loss)' }}>
+                    {' '}{twseChange >= 0 ? '+' : ''}{twseChange.toFixed(2)}% {t('單日', '1D')}
                   </span>
                 )}
-              </div>
-              <div className="hero-caption">
-                <span className="mono">{marketCaption}</span>
-                {excessReturn != null && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      {t(`超額報酬`, `Excess return`)}{' '}
-                      <strong
-                        className="mono"
-                        style={{ color: excessReturn >= 0 ? 'var(--gain)' : 'var(--loss)' }}
-                      >
-                        {excessReturn >= 0 ? '+' : ''}
-                        {excessReturn.toFixed(2)} {t('百分點', 'pp')}
-                      </strong>
-                    </span>
-                  </>
-                )}
-              </div>
+              </span>
             </div>
-
             <div className="hero-inline-stats">
               {!benchmarkOnly && <div className="inline-stat">
-                <span className="k">{t(`策略報酬 (${curve.length || rangeDays}D)`, `Strategy (${curve.length || rangeDays}D)`)}</span>
+                <span className="k">{t('策略報酬', 'Strategy return')}</span>
                 <span className="v mono">
                   {stratNavPct != null ? `${stratNavPct >= 0 ? '+' : ''}${stratNavPct.toFixed(2)}%` : '—'}
                 </span>
               </div>}
               <div className="inline-stat">
-                <span className="k">{t('加權報酬', 'TAIEX return')}</span>
+                <span className="k">{t('加權指數報酬', 'TAIEX return')}</span>
                 <span className="v mono">{bmPct != null ? `${bmPct >= 0 ? '+' : ''}${bmPct.toFixed(2)}%` : '—'}</span>
               </div>
+              {excessReturn != null && <div className="inline-stat">
+                <span className="k">{t('超額報酬', 'Excess return')}</span>
+                <span className="v mono">
+                  {excessReturn >= 0 ? '+' : ''}{excessReturn.toFixed(2)} <small>{t('百分點', 'pp')}</small>
+                </span>
+              </div>}
               {!benchmarkOnly && <div className="inline-stat">
                 <span className="k">{t('最大回撤', 'Max drawdown')}</span>
                 <span className="v mono">{drawdown != null ? `${drawdown.toFixed(2)}%` : '—'}</span>
@@ -381,7 +378,7 @@ export default function Overview() {
 
           <div className="hero-chart-canvas">
             {equityOpt ? (
-              <EChart option={equityOpt} height={252} />
+              <EChart option={equityOpt} height={allocation ? 310 : 252} />
             ) : (
               <div className="chart-empty" style={{ height: 252 }}>
                 {t(
@@ -415,13 +412,13 @@ export default function Overview() {
         {!firstRun && <section className="hairline-section" aria-label={t('最近 T+1 執行紀錄', 'Recent T+1 Executions')}>
           <div className="hairline-section-head">
             <div>
-              <h2>{demoMode.isDemo ? t('歷史回測交易', 'Historical backtest trades') : t('近期交易紀錄', 'Recent trades')}</h2>
+              <h2>{demoMode.isDemo ? t('回測交易', 'Backtest trades') : t('近期交易紀錄', 'Recent trades')}</h2>
               <p className="hairline-sub">
-                {t('次一交易日開盤成交，停損與停利同日觸發時先計停損', 'Next-session open fills. Stops take priority when both levels are hit.')}
+                {t('次日開盤成交，停損與停利同日觸發時先計停損', 'Next-session open fills. Stops take priority when both levels are hit.')}
               </p>
             </div>
             <button type="button" className="text-link-btn" onClick={() => navigate('/execution')}>
-              {t('完整執行帳本', 'Execution Ledger')} <IconArrowUpRight size={13} />
+              {t('全部交易', 'Execution Ledger')} <IconArrowUpRight size={13} />
             </button>
           </div>
 
@@ -565,25 +562,25 @@ export default function Overview() {
 
       {/* ── RIGHT QUANT INSPECTOR RAIL (Zero BI Dials · Zero Duplicate Shortcuts) ── */}
       <aside className="editorial-rail" aria-label={t('風控閘門、即時訊號與稽核完整性', 'Risk Gate, Active Signals & Audit Integrity')}>
-        {/* Rail Block 1: Risk Gate Multiplication Matrix */}
+
         <div className="rail-section">
           <div className="rail-head">
-            <strong>{t('動態風控曝險閘門', 'Risk Gate Equation')}</strong>
-            <span>{data.stratHealth?.has_closed_data ? `DD: ${data.stratHealth.drawdown_state || 'NORMAL'}` : 'STANDBY'}</span>
+            <strong>{t('曝險上限', 'Exposure limit')}</strong>
+            <span>{drawdownStatus}</span>
           </div>
 
           <div className="risk-equation" aria-label={t('淨曝險乘算公式', 'Net Exposure Equation')}>
             <div className="risk-eq-cell">
-              <span className="risk-eq-k">{data.overview?.regime_symbol === '0050' ? t('0050 代理', '0050 proxy') : t('環境上限', 'Regime')}</span>
+              <span className="risk-eq-k">{data.overview?.regime_symbol === '0050' ? t('0050 代理', '0050 proxy') : t('市場上限', 'Regime')}</span>
               <span className="risk-eq-v" style={{ color: exposure === 0 ? 'var(--regime-defense)' : 'var(--text-bright)' }}>
                 {exposure != null ? `${exposure}%` : '—'}
               </span>
             </div>
             <span className="risk-eq-op" aria-hidden="true">×</span>
             <div className="risk-eq-cell">
-              <span className="risk-eq-k">{t('健康係數', 'Sizing')}</span>
+              <span className="risk-eq-k">{t('部位係數', 'Sizing')}</span>
               <span className="risk-eq-v" style={{ color: dm?.is_triggered ? 'var(--sys-alert)' : 'var(--text-bright)' }}>
-                {sizeFactor != null ? `${sizeFactor}x` : '—'}
+                {sizeFactor != null ? `${sizeFactor}` : '—'}
               </span>
             </div>
             <span className="risk-eq-op" aria-hidden="true">=</span>
@@ -625,7 +622,7 @@ export default function Overview() {
             >
               {dm?.is_triggered === true ? (
                 <>
-                  <IconAlertTriangle size={12} /> {t('衰減防護 · 已觸發', 'DECAY GUARD · TRIGGERED')}
+                  <IconAlertTriangle size={12} /> {t('策略衰減警示', 'Strategy decay')}
                 </>
               ) : dm?.is_triggered === false ? (
                 <>
@@ -637,18 +634,35 @@ export default function Overview() {
             </span>
             {dm?.reason && (
               <span className="risk-diag-reason">
-                {review && t('全週期合併參考 · ', 'All horizons · ')}{localizeDecayReason(dm.reason, isEn)}
-                {review && <div>{t('回測開倉依各週期分別檢查。', 'Backtest entries are checked per horizon.')}</div>}
+                {review && t('各週期合計 · ', 'All horizons · ')}{localizeDecayReason(dm.reason, isEn)}
+                {review && <div>{t('各週期分別判定進場資格。', 'Backtest entries are checked per horizon.')}</div>}
               </span>
             )}
           </div>
         </div>
 
-        {/* Rail Block 2: Borderless Hairline Active Signals */}
+        {allocation && latestPoint && (
+          <section className="rail-section book">
+            <div className="rail-head">
+              <strong>{t('回測部位', 'Backtest holdings')}</strong>
+              <span>{latestPoint.date}</span>
+            </div>
+            <div>
+              <span>{t('帳戶淨值', 'Equity')} · TWD</span>
+              <b>{latestPoint.total_equity != null && formatTwd.format(latestPoint.total_equity)}</b>
+            </div>
+            <div>
+              <span>{t('持股市值', 'Positions')} · TWD</span>
+              <b>{latestPoint.market_value != null && formatTwd.format(latestPoint.market_value)}</b>
+            </div>
+            <div><span>{t('持有檔數', 'Holdings')}</span><b>{latestPoint.open_positions}</b></div>
+          </section>
+        )}
+
         <div className="rail-section">
           <div className="rail-head">
             <strong>
-              {demoMode.isDemo ? t('歷史候選訊號', 'Historical candidates') : t('選股結果', 'Stock screen')}
+              {demoMode.isDemo ? t('最近掃描', 'Last scan') : t('選股結果', 'Stock screen')}
               {signals && signals.length > 0 ? ` (${signals.length})` : ''}
             </strong>
             <button type="button" className="text-link-btn" onClick={() => navigate('/signals')}>
@@ -727,6 +741,7 @@ export default function Overview() {
         </div>
 
         {/* Rail Block 3: Live OMS SHA-256 Cryptographic Audit Integrity */}
+        <DemoPath step="overview" />
         <div className="rail-section">
           <div className="rail-head">
             <strong>{demoMode.isDemo ? t('獨立模擬帳戶', 'Separate paper account') : t('OMS SHA-256 稽核鏈', 'OMS Audit Integrity')}</strong>

@@ -16,6 +16,18 @@ The December 24, 2026 snapshot covers 2,800 TWSE, TPEx and emerging securities. 
 
 ![TSMC price chart, market flows, financials and portfolio weights in the desktop terminal](docs/showcase/terminal-en.png)
 
+The terminal opens in **Soft**. Choose **Classic** at the top right for the bright function keys and red panel headers shown above. The browser remembers your choice. Switch while viewing `2330 FA` to compare the same candles, moving averages and financials. Use **•••** for additional functions on narrow panels.
+
+[Compare Soft](docs/showcase/terminal-soft-en.png) · [Mobile layout](docs/showcase/phone-en.png)
+
+### Command Center
+
+![Command Center with strategy and TAIEX returns, daily invested weights, exposure limits and closing positions](docs/showcase/command-en.png)
+
+In the demo, choose **30D**, **60D** or **120D** to compare the strategy and TAIEX over the same closing dates. Hover over the chart to read each day’s returns and invested weight. The right column separates the risk limit from actual holdings. Press **Ctrl+K** (Mac **⌘K**) to find a ticker or switch workspaces.
+
+The screenshot covers June 29 through December 21, 2026. The published replay below ends one session earlier, on December 18, so its 120-day returns differ.
+
 <details>
 <summary>Direct links for a running local server</summary>
 
@@ -135,7 +147,7 @@ Stop the server and run `quantos demo` to load the bundled case.
 
 **Python only** · Skip the npm lines. `quantos demo` opens the [closing report](http://127.0.0.1:8501/?lang=en) with charts, CSV export and an independent paper ticket. Run `quantos tour` for a command-line walkthrough. In your own workspace, `quantos serve --offline` opens a compact home page that reads up to four imported instruments. Use **Check local files** after an import.
 
-With the full build, open [the dashboard in English](http://127.0.0.1:8501/?lang=en). Follow **Why no entry? → Check prices → Open paper ticket**. The [four-panel terminal](http://127.0.0.1:8501/terminal?lang=en) also has an English / 繁體中文 switch. Issuer names, broker branches and source documents retain their original wording.
+With the full build, open [the dashboard in English](http://127.0.0.1:8501/?lang=en). Follow **Review risk checks → Check prices → Open paper ticket**. The [four-panel terminal](http://127.0.0.1:8501/terminal?lang=en) also has an English / 繁體中文 switch. Issuer names, broker branches and source documents retain their original wording.
 
 Open the [closing report for 2603](http://127.0.0.1:8501/decision?lang=en#2603) to see the nine ordinary shares with matching closing dates. Compare daily and weekly bars, inspect missing inputs, or take the report offline with **Export**. The demo keeps every name on watch. Select **Terminal** to carry the symbol into the workspace.
 

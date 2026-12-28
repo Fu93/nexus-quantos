@@ -32,6 +32,7 @@ _ASSET_MIME = {
 
 _STATIC_ALLOWLIST_FILES = frozenset({"shared.css", "terminal_fdc3.js", "terminal_locale.js", "terminal_volume.js", "terminal_depth.js", "terminal_execution.js", "terminal_receipts.js", "terminal_options.js", "terminal_options.css",
                                       "terminal_macro.js", "terminal_macro.css",
+                                      "terminal_desk.js", "terminal_desk.css",
                                       "terminal_cb.js", "terminal_cb.css",
                                       "terminal_attribution.js", "terminal_attribution.css",
                                       "terminal_quality.js", "terminal_risk.js", "terminal_risk.css"})

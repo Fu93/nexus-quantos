@@ -153,6 +153,9 @@ def test_disposable_runtime_has_no_host_reports_or_data(workspace):
 
     references = set()
     static = workspace / "frontend"
+    assert (static / "market.html").is_file()
+    for weight in (400, 500, 600):
+        assert (static / "vendor" / f"ibm-plex-mono-latin-{weight}-normal.woff2").stat().st_size > 0
     StaticFiles().feed((static / "terminal.html").read_text(encoding="utf-8"))
     assert references and references == _STATIC_ALLOWLIST_FILES
     for name in references:
