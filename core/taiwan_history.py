@@ -395,3 +395,26 @@ def indexed_sector(prices):
     except BAD_REPORT:
         pass
     return None
+
+
+def trends(venues, last):
+    """Twenty dated closes per row. Missing prices and previous venues are gaps."""
+    if frozen():
+        return {}
+    path = root() / "history-v1.zip"
+    output = {}
+    try:
+        revision = path.stat().st_mtime_ns
+        days = list(dates(last, 20))[::-1]
+        for code, venue in venues.items():
+            indexed, rows = _series(path, revision, code, "ESB" if venue == "ESB" else "regular")
+            values = []
+            for day in days:
+                row = rows.get(day)
+                close = row["price"] if day in indexed and row and row["board"] == venue else None
+                values.append(close if type(close) in (int, float) and 0 < close < 1e9 else None)
+            if len(days) == 20 and any(values):
+                output[code] = values
+    except BAD_REPORT + (zipfile.BadZipFile,):
+        return {}
+    return output

@@ -354,6 +354,24 @@ def taiwan_market():
     }, headers={"Cache-Control": "no-store"})
 
 
+@router.get("/api/market/taiwan/trends")
+def taiwan_trends(symbols: str):
+    """Visible rows only. Never fetch upstream while drawing a sparkline."""
+    from fastapi import HTTPException
+    from core.taiwan_history import trends
+
+    codes = symbols.split(",")
+    if len(codes) > 14 or len(set(codes)) != len(codes):
+        raise HTTPException(422, "INVALID_SELECTION")
+    pair, _, _, items = _taiwan_universe()
+    if any(code not in items for code in codes):
+        raise HTTPException(422, "UNKNOWN_INSTRUMENT")
+    if not pair:
+        return {"date": None, "series": {}}
+    current = {code: items[code]["board"] for code in codes}
+    return {"date": pair["date"], "series": trends(current, pair["date"])}
+
+
 @router.get("/api/market/taiwan/tape")
 def taiwan_quotes(symbols: str = ""):
     from fastapi import HTTPException
@@ -423,11 +441,15 @@ def taiwan_history(symbol: str, limit: int = 21, request: Request = None):
     if request is not None and request.client:
         from api.auth import is_loopback_host
         from core.taiwan_branches import share_history
+        from core.taiwan_branch_archive import reports
 
         if is_loopback_host(request.client.host) and is_loopback_host(request.url.hostname):
             result["shareReports"] = [
                 entry for entry in share_history(symbol, row["board"], pair["date"], limit=limit) if entry["date"] in window
             ]
+            if row["board"] != "ESB":
+                occupied = {v["date"] for v in result["rankings"] + result["shareReports"]}
+                result["archivedBranches"] = reports(symbol, result, occupied)
             prior = {b["date"] for b in result.get("previous", []) if b["board"] == "ESB"}
             if prior and row["board"] != "ESB":
                 result["previousShareReports"] = [

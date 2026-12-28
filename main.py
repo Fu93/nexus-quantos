@@ -608,10 +608,26 @@ def cmd_sync(args):
         print("估值與市場寬度需核對上市、上櫃整份報表，請移除 --codes 與 --limit。", file=sys.stderr)
         raise SystemExit(2)
     branch_file = getattr(args, "branch_file", None)
+    if args.type == "branch-archive":
+        from core.taiwan_branch_archive import import_archive
+        from core.taiwan_board import BAD_REPORT
+        import csv
+        import zipfile
+
+        if args.codes or args.date or args.limit is not None:
+            print("分點封存檔按固定交易日匯入，請省略 --codes、--date、--limit。", file=sys.stderr)
+            raise SystemExit(2)
+        try:
+            result = import_archive(branch_file, progress=lambda i, d, n: print(i, d, n, flush=True) if i % 25 == 0 else None)
+        except BAD_REPORT + (zipfile.BadZipFile, csv.Error) as exc:
+            print("分點封存檔匯入失敗，請檢查發行版本與本機日報。", type(exc).__name__, file=sys.stderr)
+            raise SystemExit(1) from exc
+        print("封存檔可用組數", result["saved"], "日報無對應價格", result.get("noPrice", 0), "未通過", result.get("rejected", 0))
+        return
     if branch_file is not None and args.type != "branch-shares":
-        print("--branch-file 需搭配 --type branch-shares。", file=sys.stderr)
+        print("--branch-file 需搭配 --type branch-shares 或 branch-archive。", file=sys.stderr)
         raise SystemExit(2)
-    if args.type in ("branches", "branch-esb", "branch-shares"):
+    if args.type in ("branches", "branch-gaps", "branch-esb", "branch-shares"):
         import sqlite3
 
         from core.exchange_quotes import quote_day
@@ -637,8 +653,9 @@ def cmd_sync(args):
             else:
                 codes = args.codes.split(",") if args.codes is not None else None
                 result = sync_market(day, args.limit if args.limit is not None else 1,
-                                     symbols=codes, progress=display, emerging_only=args.type == "branch-esb")
-                print("新增", result["saved"], "沿用", result["reused"], "無成交價", result["noPrice"],
+                                     symbols=codes, progress=display, emerging_only=args.type == "branch-esb",
+                                     gaps_only=args.type == "branch-gaps")
+                print("新增", result["saved"], "沿用", result["reused"], "封存檔", result.get("archived",0), "無成交價", result["noPrice"],
                       "未列名", result["notListed"], "待補", result["failed"])
                 if result["failed"]:
                     raise SystemExit(1)
@@ -2083,10 +2100,10 @@ def main():
     create.add_argument("--cash", type=float, required=True, help="新台幣模擬本金")
     # sync
     p_sync = subparsers.add_parser("sync", help="匯入台灣公開市場資料，或單獨取用 TX、TXO、可轉債、TSM 和匯率日線")
-    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "market", "statements", "branches", "branch-esb", "branch-shares", "history", "screen", "quality", "sectors", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend", "valuation"], default="all", help="補檔資料類型")
+    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "market", "statements", "branches", "branch-gaps", "branch-esb", "branch-shares", "branch-archive", "history", "screen", "quality", "sectors", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend", "valuation"], default="all", help="補檔資料類型")
     p_sync.add_argument("--date", type=str, help="指定補檔日期 (YYYY-MM-DD)。breadth 可指定已收盤日，valuation 只接受最近一期。")
     p_sync.add_argument("--codes", type=str, help="指定補檔股票代碼 (逗號分隔)。screen 會下載最近收盤日所需的公開選股資料，quality 另核對季度財報。")
-    p_sync.add_argument("--branch-file", help="匯入指定日期的 FinMind TaiwanStockTradingDailyReport Parquet")
+    p_sync.add_argument("--branch-file", help="匯入分點封存 ZIP 或指定日期的 FinMind TaiwanStockTradingDailyReport Parquet")
     p_sync.add_argument("--reuse-reports", action="store_true",
                         help="個股 history 可沿用核對無誤的本機兩市場日報，只補缺少的上櫃交易日。")
     p_sync.add_argument("--months", type=int, help="個股 history 為 1 至 14 個月（預設 3），指數 index 為 1 至 60 個月（預設 14）。月營收 revenue 指定 1 至 24 個月時依申報期限核對兩市場歷史檔。")

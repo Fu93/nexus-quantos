@@ -75,6 +75,12 @@ quantos sync --type statements --limit 8
 
 `quantos sync --type branches --limit 1` 按當日名單補齊最近一日，支援 1 至 250 個交易日。加上 `--codes 2330,6488,1260` 限定代號，或加 `--date YYYY-MM-DD` 指定截止交易日。資料中心可選擇所選股、興櫃或全市場的 250 日分點。只補興櫃可執行 `quantos sync --type branch-esb --limit 250`。上市櫃按個股逐日查詢，全市場一年可能需要數週，重跑會沿用已核對資料。若有授權的 [FinMind](https://finmind.github.io/tutor/TaiwanMarket/Chip/) TaiwanStockTradingDailyReport 檔，可先下載當日日報，再用 `quantos sync --type branch-shares --date YYYY-MM-DD --branch-file report.parquet` 核對股數。省略檔名時使用伺服器端的 `QUANTOS_FINMIND_TOKEN` 讀取訂閱方案涵蓋的全市場檔案。
 
+**按代號查詢**　按 `/` 搜尋，按 Enter 開啟第一筆結果。小圖顯示 20 個交易日的走勢，缺收盤價時中斷。點「分點」可按日查看買進、賣出與淨張數。盤中狀態列顯示近 30 秒有報價的檔數，以及本次連線曾符合此條件的不同代號數。重新連線後重新累計。逐筆訂閱與實收成交另行計數。
+
+**按日補缺**　先執行 `quantos sync --type market --limit 250`，再執行 `quantos sync --type branch-archive`。後者以 SHA-256 驗證[公開封存檔](https://github.com/sky721001-afk/srar01/tree/1833ecd18423f0a1c85d2485cb6fab62cbfa2fe9/data/branch)的固定版本，約 544 MiB，資料截至 2026-12-24。已有檔案可加上 `--branch-file path/to/archive.zip`。接著以 `quantos sync --type branch-gaps --limit 250` 只請求仍缺分點資料的有價日。
+
+本機查詢依代號、日期、市場與日線索引的成交量配對。封存表按分點名稱列出取整後的買賣張數，沒有唯一分點代碼、完整股數與原始名次。原表優先，僅有名稱的紀錄不參與訊號或回測。重新散布前請確認來源授權。
+
 ### 建立研究工作區
 
 建立行情索引後，控制中心和終端日 K 可直接讀取交易所日報。若整組標的都沒有個股研究資料，終端配置會採用同一來源的未還原連續收盤價。月營收面板可直接查已下載的財報。個股研究、2K 圖表、選股和模擬委託各自核對需要的資料。

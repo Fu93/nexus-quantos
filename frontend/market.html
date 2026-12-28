@@ -805,6 +805,84 @@
       .sessionMap .missing {background:#eab05a}
       #prints {margin-block:10px;font-size:12px}
       #prints summary {color:var(--mint);cursor:pointer}
+      /* Keep the market and instrument in view together on wide displays. */
+      body {background:radial-gradient(ellipse at 82% -20%,#12364088,transparent 52%),#08111d;}
+      header {padding-block:14px}
+      .brand b {display:grid;place-items:center;height:32px;width:32px;border-radius:10px;background:linear-gradient(140deg,#adffda,#4ecbc4);box-shadow:0 0 24px #50dfba20}
+      header a {color:#bbcde1;font-size:13px;padding:5px}
+      header a:hover {color:var(--mint);text-decoration:none}
+      .metrics article {position:relative;overflow:hidden;background:linear-gradient(135deg,#142436,#0d1927);padding:12px 16px}
+      article:first-child {background:linear-gradient(130deg,#143036,#0d202b);border-color:#265154}
+      article:first-child strong {color:#91f3d9}
+      #breadthBar {height:5px;margin:4px 0 6px}
+      #mode {display:inline-flex;gap:7px;align-items:center}
+      #mode::before {content:"";width:7px;height:7px;border-radius:100%;background:currentColor}
+      #centerOpen {background:var(--mint);color:#092a29;font-weight:650;border-color:transparent}
+      #centerOpen:hover {background:#a0f8dc}
+      #tabs {padding-bottom:9px;gap:4px}
+      .board,aside {background:#0e1b29;border-radius:14px}
+      .board tbody tr {cursor:pointer}
+      .board tbody .chosen {background:linear-gradient(90deg,#153b42,#132838)}
+      .board tbody td:nth-child(5) {font-weight:650}
+      .board tbody td:nth-child(4) {color:#edf5fc}
+      .board td {font-variant-numeric:tabular-nums}
+      .trend {width:110px;text-align:center;padding-inline:6px}
+      .trend svg {display:block;margin:auto;width:94px;height:28px}
+      .trend small {font-size:11px}
+      .hintKey {color:#a4bacb;font-size:12px;margin-left:auto}
+      .hintKey kbd {padding:2px 6px;border-radius:5px;border:1px solid #324861;background:#16293a;margin-right:4px}
+      #summary dl {grid-template-columns:repeat(3,minmax(0,1fr));gap:8px 6px}
+      #summary dd {font-size:13px;overflow-wrap:anywhere}
+      #summary dt {font-size:11px}
+      #summary .big {font-size:31px;line-height:1.4}
+      #detailName {font-size:21px}
+      #detail #panels {position:sticky;top:0;background:#0e1b29;z-index:2;margin-top:5px;padding-block:8px}
+      #detail #panels button {font-size:12px;line-height:1.2;min-height:36px}
+      .sessionMap .archived {background:#99abff}
+      #chart #archiveRows {padding:8px 0}
+      .lot {display:grid;grid-template-columns:minmax(68px,1.6fr) repeat(3,1fr);font-size:12px;gap:3px;border-bottom:1px solid #213344;padding:6px 0;text-align:right;align-items:center}
+      .lot span:first-child {text-align:left;overflow-wrap:anywhere}
+      .lot span {overflow-wrap:anywhere}
+      #branchTrace,#archiveRows,[data-branch-date]{scroll-margin-top:60px}
+      #backBoard {display:none}
+      #resetFilters {color:var(--mint);margin:0 auto 18px}
+      #resetFilters:not([hidden]) {display:block}
+      @media(min-width:1011px) {
+        main {grid-template-columns:minmax(0,1fr) minmax(342px,30%);gap:16px}
+        aside {max-height:calc(100dvh - 24px);overflow:auto;scrollbar-color:#385068 transparent;scrollbar-width:thin;padding:16px}
+        .board {position:sticky;top:10px}
+        #chart {margin-top:0}
+        #summary dd {font-size:14px}
+        .board table {font-size:13px}
+        .board td {padding:6px 8px}
+        .board td span {max-width:clamp(82px,8vw,150px)}
+        #panels {box-shadow:0 6px 12px #0e1b29aa}
+      }
+      @media(max-width:1349px) {
+        .trend,.hintKey {display:none}
+      }
+      @media(max-width:1160px) and (min-width:1011px) {
+        .board table {font-size:12px}
+        .board td,.board th {padding-inline:4px}
+        .board td span {font-size:12px}
+      }
+      @media(max-width:1010px) {
+        #backBoard {display:inline-block;font-size:12px}
+        #detail{scroll-margin-top:8px}
+        #summary dd {font-size:14px}
+      }
+      @media(max-width:660px) {
+        .metrics article {padding:10px 11px}
+        #summary dl {grid-template-columns:repeat(2,minmax(0,1fr))}
+        header a {padding:1px}
+        #detail {padding:12px}
+        #detail #panels button {font-size:12px}
+        #detailName {font-size:18px}
+        .brand b {width:27px;height:27px}
+      }
+      @media(prefers-reduced-motion:no-preference) {
+        button,header a {transition:background-color .14s,color .14s,border-color .14s}
+      }
     </style>
   </head>
   <body>
@@ -859,6 +937,7 @@
           ><button data-tab="ESB" data-en="ESB">興櫃</button
           ><button data-tab="watch" data-en="★ Watchlist">★ 自選</button
           ><button data-tab="fresh" data-en="Recent quotes">近期行情</button>
+          <small class="hintKey"><kbd>/</kbd><span data-en="Search">搜尋</span></small>
         </nav>
         <div class="tools">
           <input
@@ -904,11 +983,13 @@
               <th data-en="Change">漲跌幅</th>
               <th id="metric" data-en="Volume">成交量</th>
               <th data-en="As of">資料時間</th>
+              <th class="trend" data-en="20 sessions">近 20 日日線</th>
             </tr>
           </thead>
           <tbody id="rows"></tbody>
         </table>
         <div id="empty" data-en="Loading TWSE and TPEx reports…">正在向證交所及櫃買中心核對報表…</div>
+        <button id="resetFilters" hidden data-en="Clear filters">清除篩選</button>
         <div class="pager">
           <small id="range"></small>
           <div class="buttons">
@@ -920,12 +1001,13 @@
       </div>
       <aside id="detail" tabindex="-1">
         <div class="split">
-          <small data-en="Security details">個股詳情</small
+          <button id="backBoard" data-en="↑ List">↑ 返回清單</button><small data-en="Security details">個股詳情</small
           ><a id="research" hidden data-en="Terminal">研究終端</a>
         </div>
         <div id="summary" data-en="Select a symbol">請從清單選取標的</div>
         <div id="panels" hidden>
           <button id="prices" aria-pressed="true" data-en="Prices">行情與日線</button>
+          <button id="goBranches" data-en="Branches">分點日曆</button>
           <button id="finance" aria-pressed="false" data-en="Financials">財報與營收</button>
         </div>
         <details id="prints" hidden>
@@ -971,14 +1053,16 @@
         </div>
         <small class="jobGroup" data-en="250-session branch history">分點年度補檔</small>
         <div class="line">
+          <button data-job="branch-archive" data-en="Import TWSE & TPEx archive · 544 MiB">匯入上市櫃分點封存檔 · 544 MiB</button>
+          <button data-job="branch-gaps" data-en="Fill missing sessions only · 250 days">只補有價日缺口 · 250 日</button>
           <button data-job="branch-symbol-year" id="branchSymbolYear" data-en="Selected · 250 sessions">所選股分點 · 250 日</button
           ><button data-job="branch-esb-year" data-en="ESB · 250 sessions">興櫃分點 · 250 日</button
           ><button data-job="branch-year" data-en="All markets · 250 sessions">全市場分點 · 250 日</button
           ><button id="stopJob" data-job="stop" hidden data-en="Stop">停止</button>
         </div>
         <small
-          data-en="A 250-session market download may take weeks. Start with a symbol or the ESB daily files. Close this panel and keep the server running. Resume skips verified dates."
-          >全市場 250 日可能需要數週，可先補所選股或興櫃整批日報。可關閉視窗，請保持本機服務運作。停止後再執行，會沿用已核對的日期與代號。</small
+          data-en="Load daily prices first. The srar01 archive covers four-digit symbols through 2026-12-24. Per-symbol downloads for all markets may take weeks. Close this panel and keep the server running. Resume skips verified dates."
+          >先補日線，再匯入 srar01 四碼分點封存檔（截至 2026-12-24）。全市場逐檔補 250 日可能需要數週。可關閉視窗，請保持本機服務運作。停止後再執行，會沿用已核對的日期與代號。</small
         >
       </div>
       <div role="status" id="jobLabel"></div>
@@ -1242,6 +1326,8 @@
         "branch-esb": t("興櫃五日分點", "ESB branch reports · 5 days"),
         "branch-symbol-year": t("所選股 250 日分點", "Selected · 250 sessions"),
         "branch-esb-year": t("興櫃 250 日分點", "ESB · 250 sessions"),
+        "branch-archive": t("上市櫃分點封存檔", "TWSE & TPEx archive"),
+        "branch-gaps": t("補有價日缺口", "Fill missing sessions"),
         "branch-year": t("全市場 250 日分點", "All markets · 250 sessions"),
         "branch-day": t("全市場一日分點", "Market rankings · 1 day"),
         "branch-week": t("全市場五日分點", "Market rankings · 5 days"),
@@ -1299,7 +1385,7 @@
           }
           if (data.branchHistory?.length) {
             html += '<h3 id="branchCoverage">' + t("分點資料涵蓋率", "Branch coverage") + '</h3>' +
-              '<small>' + t("已核對檔數／當日有成交價檔數 · 依交易日名單", "Verified / priced symbols on each session") + '</small>' +
+              '<small>' + t("有分點資料（含封存）／當日有成交價檔數", "Available including archives / priced symbols") + '</small>' +
               '<div class="quarterGrid"><b>' + t("日期", "Date") + '</b><b>TWSE</b><b>TPEx</b><b>ESB</b>';
             for (const {day, venues} of data.branchHistory) {
               html += '<span title="' + esc(day) + '">' + esc(day.slice(5)) + '</span>';
@@ -1309,11 +1395,12 @@
                   day + " · " + name,
                   t("有成交價 ", "Priced ") + v.priced,
                   t("分點排行 ", "Ranked ") + v.ranked,
+                  t("封存檔 ", "Archived ") + (v.archived || 0),
                   t("雙站核對原表 ", "Cross-checked in published order ") + v.disclosed,
                   t("股數核對 ", "Share volumes checked ") + v.shares,
                 ].join(" · ") : "";
                 html += '<span title="' + esc(detail) + '">' +
-                  (v ? v.covered + "/" + v.priced : t("待核對","Pending")) + '</span>';
+                  (v ? (v.covered+(v.archived||0)) + "/" + v.priced : t("待核對","Pending")) + '</span>';
               }
             }
             html += '</div><small>' + t(
@@ -1389,6 +1476,7 @@
             running && state.total ? state.done + " / " + state.total : "",
             state.saved != null ? t("新增 ", "Saved ") + state.saved + t(" · 沿用 ", " · Reused ") + state.reused : "",
             state.retries ? t("重試 ", "Retries ") + state.retries : "",
+            state.archived ? t("封存組數 ", "Archived ") + fmt(state.archived,0) : "",
             state.notListed ? t("未列名 ", "Before or outside listing ") + state.notListed : "",
             state.noPrice ? t("無成交價 ", "No price ") + state.noPrice : "",
             state.rateLimited ? t("來源限流，請稍後續抓", "Source rate limit. Resume later.") : "",
@@ -1553,6 +1641,58 @@
       function volume(r) {
         return fmt(r.volume, 0) + (r.unit === "lots" ? t(" 張", " lots") : t(" 股", " shares"));
       }
+      const sparkCache = new Map();
+      let trendKey = "", trendDate = "", trendTimer;
+      function spark(values) {
+        const present = values.filter(v=>Number.isFinite(v) && v>0);
+        if (!present.length) return "";
+        const min = Math.min(...present), max = Math.max(...present);
+        let connected = false, path = "", dots = "";
+        values.forEach((price,i)=>{
+          if (!Number.isFinite(price) || price<=0) {connected=false;return;}
+          const x=3+i*4.9, y=max===min ? 14 : 25-(price-min)/(max-min)*22;
+          path += (connected ? "L" : "M") + x.toFixed(1)+" "+y.toFixed(1);
+          if (!connected || !values[i+1]) dots+='<circle cx="'+x+'" cy="'+y+'" r="1.5" fill="currentColor"/>';
+          connected=true;
+        });
+        const label = t("近 20 日未還原收盤價", "20 sessions · Unadjusted close")+
+          " · "+present.length+"/20 · "+fmt(present[0])+" → "+fmt(present.at(-1));
+        return '<svg role="img" aria-label="'+esc(label)+'" viewBox="0 0 100 28" class="'+
+          tone(present.at(-1)-present[0])+'"><title>'+esc(label)+'</title><path stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" fill="none" d="'+path+'"/>'+dots+'</svg>';
+      }
+      function drawTrends() {
+        if (trendDate!==market.date) {
+          sparkCache.clear();trendDate=market.date;trendKey="";
+        }
+        const cells = [...$("rows").querySelectorAll("[data-trend]")];
+        for (const cell of cells) {
+          const icon = sparkCache.get(cell.dataset.trend);
+          if (icon) cell.innerHTML=icon;
+        }
+        const missing = cells.map(cell=>cell.dataset.trend).filter(code=>!sparkCache.has(code));
+        const key = missing.join(",");
+        if (!market.date || !missing.length || trendKey===key || innerWidth<1350) return;
+        trendKey=key;
+        clearTimeout(trendTimer);
+        trendTimer = setTimeout(async()=>{
+          try {
+            const data=await get("/trends?symbols="+key);
+            if (data.date!==market.date) return;
+            for (const code of missing) {
+              const values=data.series[code];
+              sparkCache.set(code,(Array.isArray(values) && values.length===20 && spark(values)) ||
+                '<small>'+t("無歷史價","No history")+'</small>');
+            }
+            drawTrends();
+          } catch {
+            for(const cell of cells) if(!sparkCache.has(cell.dataset.trend))
+              cell.textContent=t("暫缺","Unavailable");
+          } finally {
+            if (trendKey===key) trendKey="";
+          }
+        },120);
+      }
+      addEventListener("resize",drawTrends);
       function render() {
         let all = market.items.map(effective),
           n = all.filter((r) => r.live).length;
@@ -1604,6 +1744,7 @@
         $("panels").hidden = !pick;
         $("research").hidden = !pick || pick.board === "ESB";
         if (pick) $("research").href = "/terminal?symbol=" + pick.code + "&lang=" + locale;
+        $("goBranches").disabled=!pick || !$("branchDate");
         if (!pick) {
           historyCode = "";
           $("summary").textContent = t("請從清單選取標的", "Select a symbol");
@@ -1612,6 +1753,8 @@
           $("ratios").textContent = "";
           $("depth").textContent = "";
         }
+        const focused = document.activeElement;
+        const restore = $("rows").contains(focused) ? (focused.dataset.star || focused.dataset.code) : "";
         $("rows").innerHTML = view
           .map(
             (r) =>
@@ -1657,9 +1800,16 @@
               (r.live || r.earlier
                 ? '<span title="' + esc(r.source) + '" data-age="' + r.code + '">' + r.age + t(" 秒前", "s ago") + "</span>"
                 : r.stamp) +
-              "</td></tr>",
+              '</td><td class="trend" data-trend="'+r.code+'"><small>'+t("讀取中","Loading")+'</small></td></tr>',
           )
           .join("");
+        if (restore) {
+          const target = [...$("rows").querySelectorAll("button")].find(btn =>
+            (focused.dataset.star ? btn.dataset.star : btn.dataset.code) === restore);
+          target?.focus({preventScroll:true});
+        }
+        drawTrends();
+        $("resetFilters").hidden=!!view.length || !market.items.length;
         $("empty").hidden = !!view.length;
         $("empty").textContent =
           tab === "watch"
@@ -1810,8 +1960,8 @@
         $("statements").hidden = !finance;
       }
       if (location.hash === "#financials") panel(true);
-      $("finance").onclick = () => panel(true);
-      $("prices").onclick = () => panel(false);
+      $("finance").onclick = () => { panel(true); $("detail").scrollTop = 0; };
+      $("prices").onclick = () => { panel(false); $("detail").scrollTop = 0; };
       function details(r) {
         $("finance").disabled = r.kind !== "STOCK";
         if ($("finance").disabled) panel(false);
@@ -1907,6 +2057,8 @@
         if (historyCode !== r.code) {
           historyCode = r.code;
           const id = ++version;
+          $("detail").scrollTop=0;
+          $("goBranches").disabled=true;
           historyChart(r, id);
           statements(r, id);
         }
@@ -1918,7 +2070,7 @@
           esb = r.board === "ESB";
         if (!retry) target.textContent = t("讀取交易日報…", "Loading daily reports…");
         try {
-          const { bars, verified, previous = [], rankings = [], shareReports = [], previousShareReports = [], rebuilding } = await get(
+          const { bars, verified, previous = [], archivedBranches = [], rankings = [], shareReports = [], previousShareReports = [], rebuilding } = await get(
             "/history?symbol=" + encodeURIComponent(r.code) + "&limit=250",
           );
           if (version !== id || historyCode !== r.code) return;
@@ -1947,14 +2099,16 @@
                     (group.length ? group.map(([name, net], j) => detail((j+1) + " · " + name,fmt(net,0))).join("") : t("無淨額","Net zero"))).join("") + '</details>';
               }).join("") + '</details>';
           }
-          const branchReport = new Map();
+          const archived = new Map(archivedBranches.map(row=>[row.date,row]));
+          const branchReport = new Map(archivedBranches.map(row=>[row.date,"archiveRows"]));
           for (const [name, records] of [["priorRanks", previousShareReports], ["shareRanks",shareReports], ["ranked",rankings]])
             for (const row of records) branchReport.set(row.date,name);
           const pastDates = new Set(previous.map(p=>p.date));
           const dated = bars.map(bar => {
             const available = branchReport.get(bar.date);
             const expected = bar.price != null || pastDates.has(bar.date);
-            const name = available === "priorRanks" ? t("轉板前 · 股", "Prior ESB · shares")
+            const name = available === "archiveRows" ? t("分點封存 · 張", "Archived lots")
+              : available === "priorRanks" ? t("轉板前 · 股", "Prior ESB · shares")
               : available === "shareRanks" ? t("股數核對", "Shares verified")
               : available ? t("分點排行", "Branch report")
               : expected ? t("待補分點", "Missing branches")
@@ -1968,13 +2122,14 @@
             t("分點日曆", "Branch calendar") + '</b><small>' + checked + ' / ' + expected + t(" 有價日", " priced days") +
             '</small></div><small>' + esc(dated[0].date) + ' — ' + esc(dated.at(-1).date) +
             '</small><div class="sessionMap" aria-hidden="true">' +
-            dated.map(({date,available,expected,name})=>'<span class="' + (available ? "checked" : expected ? "missing" : "quiet") +
+            dated.map(({date,available,expected,name})=>'<span class="' + (available === "archiveRows" ? "archived" : available ? "checked" : expected ? "missing" : "quiet") +
               '" title="' + esc(date + " · " + name) + '"></span>').join("") +
-            '</div><small>' + t("綠色已核對 · 橘色待補 · 灰色未列價", "Green verified · Amber pending · Gray no price") +
+            '</div><small>' + (archived.size ? t("紫色封存 · ", "Lilac archived · ") : "") +
+            t("綠色原表 · 橘色待補 · 灰色未列價", "Green published · Amber pending · Gray no price") +
             '</small><select id="branchDate" aria-label="' + t("依交易日查看分點", "View branches by session") + '">' +
             '<option value="">' + t("依日期查看分點", "Find a session") + '</option>' +
             dated.slice().reverse().map(row=>'<option value="' + esc(row.date) + '" ' + (row.available ? "" : "disabled") +
-              '>' + esc(row.date + " · " + row.name) + '</option>').join("") + '</select></section>' : "";
+              '>' + esc(row.date + " · " + row.name) + '</option>').join("") + '</select><div id="archiveRows" hidden></div></section>' : "";
           const ranked = branchDays(rankings,false) + branchDays(shareReports,true) + branchDays(previousShareReports,true,true);
           const branchButton = !market.offline && localHost ? '<button id="branchOpen">' + (esb ? t("補興櫃五日分點", "Load ESB branch reports") : t("補五日分點", "Load branch rankings")) + '</button>' : "";
           const prior = new Map(previous.map(b => [b.date,b]));
@@ -2116,8 +2271,28 @@
                   )
                 : "") +
               "</section>";
+            function showArchived(date) {
+              const box=$("archiveRows"), entry=archived.get(date);
+              if (!box) return;
+              box.hidden = !entry;
+              if (!entry) {box.replaceChildren();return;}
+              const lines = entry.rows.slice().sort((a,b)=>(b[1]-b[2])-(a[1]-a[2]));
+              box.innerHTML = '<b>'+esc(date)+' · '+esc(boardName[entry.board])+t(' · 張',' · lots')+'</b><br><small>'+
+                t('srar01 公開封存 · 依淨張數排序','srar01 archive · Sorted by net lots')+
+                '</small><div class="lot">'+
+                t('<span>分點</span><span>買進</span><span>賣出</span><span>淨額</span>',
+                  '<span>Branch</span><span>Buy</span><span>Sell</span><span>Net</span>')+'</div>'+
+                lines.map(([name,buy,sell])=>'<div class="lot"><span>'+esc(name)+'</span><span>'+fmt(buy,0)+
+                  '</span><span>'+fmt(sell,0)+'</span><span class="'+tone(buy-sell)+'">'+fmt(buy-sell,0)+'</span></div>').join("");
+            }
             if ($("branchDate")) $("branchDate").onchange = event => {
               const date = event.target.value;
+              showArchived(date);
+              for (const row of target.querySelectorAll("[data-branch-date][open]")) row.open=false;
+              if (branchReport.get(date)==="archiveRows") {
+                $("branchDate").scrollIntoView({block:"center"});
+                return;
+              }
               const panel = $(branchReport.get(date));
               if (!panel) return;
               panel.open = true;
@@ -2133,6 +2308,7 @@
                   draw();
                 }),
             );
+            $("goBranches").disabled=!$("branchDate");
             if ($("branchOpen")) $("branchOpen").onclick = openCenter;
             if ($("fillHistory")) $("fillHistory").onclick = openCenter;
             if (!svg) return;
@@ -2358,9 +2534,35 @@
         page++;
         render();
       };
+      $("resetFilters").onclick=()=>{
+        $("search").value=$("sector").value=$("kind").value="";
+        $("rank").value="amount";
+        $("tabs").firstElementChild.click();
+        $("search").focus();
+      };
+      $("goBranches").onclick=()=>{
+        panel(false);
+        $("branchDate")?.focus({preventScroll:true});
+        $("branchTrace")?.scrollIntoView({block:"center"});
+      };
+      $("backBoard").onclick=()=>{
+        const btn=[...$("rows").querySelectorAll("[data-code]")].find(b=>b.dataset.code===selected);
+        (btn||$("search")).focus();
+      };
+      document.addEventListener("keydown",event=>{
+        if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.isComposing || dialog.open) return;
+        if (event.key==="/" && !event.target.closest("input,select,textarea,[contenteditable]")) {
+          event.preventDefault();
+          $("search").focus();
+          $("search").select();
+        } else if (event.target===$("search") && event.key==="Enter" && view.length) {
+          const match=view.find(row=>row.code===$("search").value.trim().toUpperCase())||view[0];
+          $("rows").querySelector('[data-code="'+match.code+'"]')?.click();
+        }
+      });
       $("show").onclick = () => $("detail").focus();
       $("rows").onclick = (e) => {
-        const button = e.target.closest("button");
+        const button = e.target.closest("button") || e.target.closest("tr")?.querySelector("[data-code]");
         if (!button) return;
         const { star, code } = button.dataset;
         if (star) {
@@ -2455,7 +2657,12 @@
               info.universe + t(" · 已收成交 ", " · Prints ") + fmt(info.events,0) +
               t(" · 量差 ", " · Volume gaps ") + info.gaps + t(" · 重連 ", " · Reconnects ") + info.reconnects +
               (info.errors.length ? t(" · 逐筆連線待恢復", " · Trade feed interrupted") : "")
-            : label + t(" · 公開快照，依各檔報價時間更新", " · Public snapshots by source time");
+            : label + t(" · 公開快照", " · Public snapshots");
+          if (Number.isInteger(info?.freshNow)) {
+            $("streamState").textContent += t(" · 近 30 秒 ", " · Last 30s ") +
+              fmt(info.freshNow,0) + "/" + fmt(info.universe,0) +
+              t(" · 本次連線累計 ", " · Unique since connect ") + fmt(info.freshSinceConnect,0) + t(" 檔", "");
+          }
         }
         const visible = connected && info?.requested && streamFocus === selected && prints.length;
         $("prints").hidden = !visible;
@@ -2504,7 +2711,10 @@
             market = await get("");
             lastBase = performance.now();
             baseInfo();
-            if (force || market.date !== old) historyCode = "";
+            if (force || market.date !== old) {
+              historyCode = "";
+              trendDate="";
+            }
             if (market.offline || market.date !== old) tape = { quotes: {}, errors: [] };
             if (!selected && market.items.length && market.date)
               selected = market.items.find((x) => x.code === "2330")?.code || market.items[0].code;

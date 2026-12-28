@@ -372,6 +372,7 @@ async def events(request, items, priority, revision, tape, focus=None):
     feed, cursor = shared.acquire(items, priority, now)
     try:
         previous = {}
+        fresh_seen = set()
         next_board = next_status = 0
         first = True
         while feed.active() and not await request.is_disconnected():
@@ -381,13 +382,17 @@ async def events(request, items, priority, revision, tape, focus=None):
                 )
                 if not feed.active():
                     break
-                now_by_symbol = {**data.pop("earlier"), **data.pop("quotes")}
+                fresh = data.pop("quotes")
+                fresh_seen.update(fresh)
+                now_by_symbol = {**data.pop("earlier"), **fresh}
                 changes = {
                     c: q for c, q in now_by_symbol.items() if previous.get(c) != q
                 }
                 expired = sorted(previous.keys() - now_by_symbol.keys())
                 if first or changes or expired or time.monotonic() >= next_status:
-                    data.update(changes=changes, expired=expired, stream=feed.status())
+                    status = feed.status()
+                    status.update(freshNow=len(fresh), freshSinceConnect=len(fresh_seen))
+                    data.update(changes=changes, expired=expired, stream=status)
                     yield packet("baseline" if first else "quotes", data)
                     first = False
                     next_status = time.monotonic() + 5

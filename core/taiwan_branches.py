@@ -9,6 +9,7 @@ from datetime import date
 from itertools import groupby
 from pathlib import Path
 
+from core import taiwan_branch_archive
 from core.broker_branch_pipeline import (
     BrokerBranchPipeline,
     RankingNotPublished,
@@ -123,6 +124,7 @@ def coverage(day, limit=5, *, db_path=None):
             emerging = esb_day(stamp)
         except BAD_REPORT:
             emerging = None
+        archived = taiwan_branch_archive.covered(stamp, regular)
         venues = {}
         for name in ("TSE", "OTC", "ESB"):
             items = emerging if name == "ESB" else regular
@@ -139,6 +141,9 @@ def coverage(day, limit=5, *, db_path=None):
                 "full": sum(ranks[c] == 30 for c in matched),
                 "shares": len(shares & codes),
                 "covered": len(priced & (matched | shares)),
+                "archived": len((priced & archived) - matched - shares)
+                if name != "ESB"
+                else 0,
             }
         result.append({"day": stamp, "venues": venues})
     return result
@@ -329,6 +334,7 @@ def sync_market(
     *,
     symbols=None,
     emerging_only=False,
+    gaps_only=False,
     progress=None,
     stop=None,
     db_path=None,
@@ -352,6 +358,7 @@ def sync_market(
         "noPrice": 0,
         "notListed": 0,
         "retries": 0,
+        "archived": 0,
         "missingDays": 0,
         "days": limit,
     }
@@ -395,7 +402,9 @@ def sync_market(
                 state["missingDays"] += 1
                 state["failed"] += 1
         previous, shares = _read_day(
-            path, stamp, shares_needed=not chosen or bool(chosen - entries.keys())
+            path,
+            stamp,
+            shares_needed=gaps_only or not chosen or bool(chosen - entries.keys()),
         )
         selected = set(entries) if chosen is None else set(chosen)
         if chosen is None or chosen - entries.keys():
@@ -453,6 +462,7 @@ def sync_market(
                 state["missingDays"] += 1
                 state["failed"] += max(1, state["total"] - state["done"])
                 state["done"] = state["total"]
+        archived = taiwan_branch_archive.covered(stamp, entries) if gaps_only else set()
         roster = sorted(
             selected & entries.keys(), key=lambda c: (-entries[c]["amount"], c)
         )
@@ -464,8 +474,10 @@ def sync_market(
         failures = 0
         for code in roster:
             check()
-            if code in previous:
+            if code in previous or (gaps_only and code in shares):
                 state["reused"] += 1
+            elif code in archived:
+                state["archived"] += 1
             elif entries[code]["price"] is None:
                 state["noPrice"] += 1
             else:

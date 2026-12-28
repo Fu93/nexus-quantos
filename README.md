@@ -73,6 +73,12 @@ For an existing [Fugle trades entitlement](https://developer.fugle.tw/docs/data/
 
 Use `quantos sync --type branches --limit 1` for one session or set a range of 1–250 sessions. Add `--codes 2330,6488,1260` to narrow the selection or `--date YYYY-MM-DD` to set the last session. Data Center offers 250-session jobs for one symbol, ESB or all markets. Use `quantos sync --type branch-esb --limit 250` for ESB alone. Listed and OTC rankings require a request per symbol per session, so a full year can take weeks. Reruns reuse verified records. To import a licensed [FinMind](https://finmind.github.io/tutor/TaiwanMarket/Chip/) TaiwanStockTradingDailyReport, first load the daily market reports for that date. Run `quantos sync --type branch-shares --date YYYY-MM-DD --branch-file report.parquet`. Omit the file to use a server-side `QUANTOS_FINMIND_TOKEN` with a subscription covering the full-market file.
 
+**Browse by symbol** · Press `/` to search and Enter to open the first result. The small charts show 20 sessions with gaps for missing closes. Select **Branches** for daily buy, sell and net lots. The live bar counts symbols with quotes aged 0–30 seconds and distinct symbols seen within that age range since this connection opened. A reconnect resets the second count. Trade subscriptions and prints have separate counters.
+
+**Backfill by date** · Run `quantos sync --type market --limit 250`, then `quantos sync --type branch-archive`. The second command verifies a pinned [public archive](https://github.com/sky721001-afk/srar01/tree/1833ecd18423f0a1c85d2485cb6fab62cbfa2fe9/data/branch) by SHA-256 (about 544 MiB, ending 2026-12-24). Add `--branch-file path/to/archive.zip` to reuse the download. Run `quantos sync --type branch-gaps --limit 250` to request only missing priced sessions.
+
+The local archive view matches the symbol, date, venue and indexed volume. It shows rounded lots by published name. Branch IDs, full share totals and original ranks are unavailable in this source. Direct reports take precedence. Name-only records stay out of signals and backtests. Check source terms before redistribution.
+
 ### Build a research workspace
 
 The dashboard and terminal candles can read indexed exchange reports directly. When the entire basket lacks research histories, terminal allocation uses continuous unadjusted closes from those reports. The revenue panel can display downloaded filings. Detailed charts, screens and paper orders validate their own inputs separately.

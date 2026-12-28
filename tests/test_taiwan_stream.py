@@ -275,6 +275,8 @@ def test_quote_delta_and_expiry_do_not_create_trade_events(monkeypatch):
         assert '"expired":["2330"]' in packets[2] and all(
             '"events":0' in frame for frame in packets
         )
+        assert '"freshNow":1' in packets[0] and '"freshNow":0' in packets[2]
+        assert all('"freshSinceConnect":1' in frame for frame in packets)
         assert not any("event: trades" in frame for frame in packets)
         monkeypatch.setenv("QUANTOS_OFFLINE", "1")
         assert (await anext(gen)).startswith("event: closed")

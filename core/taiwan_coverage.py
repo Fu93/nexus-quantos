@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import logging
 import sqlite3
@@ -18,7 +19,7 @@ from core.taiwan_history import sync_days
 
 LOG = logging.getLogger(__name__)
 JOBS = {"recent": 21, "history": 250, "statements": 8, "branches": 5, "branch-day": 1, "branch-week": 5, "branch-esb": 5,
-        "branch-year": 250, "branch-esb-year": 250, "branch-symbol-year": 250}
+        "branch-archive": 250, "branch-gaps": 250, "branch-year": 250, "branch-esb-year": 250, "branch-symbol-year": 250}
 
 
 def coverage():
@@ -147,7 +148,19 @@ class Downloads:
 
         status = "partial"
         try:
-            if kind.startswith("branch-"):
+            if kind == "branch-archive":
+                from core.taiwan_branch_archive import import_archive
+
+                def show(index, day, count):
+                    if self.cancel.is_set() or root() != directory:
+                        raise Stopped
+                    with self.lock:
+                        self.state.update(done=index, current=day, archived=count)
+
+                result = import_archive(progress=show, stop=self.cancel)
+                with self.lock:
+                    self.state.update(archived=result["saved"], total=self.state["done"])
+            elif kind.startswith("branch-"):
                 def update(info):
                     if self.cancel.is_set() or root() != directory:
                         raise Stopped
@@ -157,6 +170,7 @@ class Downloads:
                 info = branches.sync_market(
                     quote_day(), JOBS[kind], progress=update, stop=self.cancel, emerging_only=kind in ("branch-esb", "branch-esb-year"),
                     symbols=[symbol] if kind == "branch-symbol-year" else None,
+                    **({"gaps_only": True} if kind == "branch-gaps" else {}),
                 )
                 update(info)
                 if info["failed"]:
@@ -197,7 +211,7 @@ class Downloads:
             status = "stopped" if self.cancel.is_set() else "complete"
         except (Stopped, InterruptedError):
             status = "stopped"
-        except BAD_REPORT + (sqlite3.Error,) as exc:
+        except BAD_REPORT + (sqlite3.Error, csv.Error, zipfile.BadZipFile) as exc:
             LOG.warning("Market download incomplete (%s)", type(exc).__name__)
         finally:
             with self.lock:
