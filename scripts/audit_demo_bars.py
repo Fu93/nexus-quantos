@@ -29,8 +29,9 @@ HALF_CENT = Decimal(".005")
 # A reference outcome for each version keeps both increases and decreases visible.
 EXPECTED = {
     "archive": (324, 75, 126, 31751.56, 1007.90),
-    "published": (329, 79, 132, 32858.76, 1999.63),
-    "opening": (329, 79, 132, 33161.20, 15139.88),
+    "split_only": (329, 79, 132, 32858.76, 1999.63),
+    "published": (330, 79, 132, 32858.76, 1999.63),
+    "opening": (330, 79, 132, 33160.49, 15135.29),
     "exchange": (332, 79, 132, 32866.46, 2762.97),
     "restart": (326, 76, 128, 32477.08, 9694.68),
 }
@@ -115,7 +116,7 @@ FINGERPRINT = "50b2022b4cb1d7d8e8793b6c436e0501cf51aaac7469d544429c2a72a41ef732"
 
 def restage(root, name, series, market):
     """Only change the selected inputs in a disposable, already staged copy."""
-    if name in ("published", "opening"):
+    if name in ("split_only", "published", "opening"):
         return
     for symbol, rows in series.items():
         path = root / "price_cache" / f"{symbol}.csv"
@@ -170,7 +171,11 @@ def measure(target_gap_policy="cap"):
 def replay(name, series, market):
     with tempfile.TemporaryDirectory(prefix="quantos-audit-") as folder:
         root = Path(folder).resolve()
-        demo.stage_inputs(root, bars_only=False)
+        if name in ("published", "opening"):
+            demo.stage_replay_inputs(root)
+        else:
+            # Control runs preserve the original input dates for the volume comparison.
+            demo.stage_inputs(root, bars_only=False)
         restage(root, name, series, market)
         stage_runtime(root, web=False)
         for script in (Path(__file__), Path(demo.__file__)):

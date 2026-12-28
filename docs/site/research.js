@@ -248,8 +248,8 @@
     const scaled = benchmark.value === 'scaled' ? t(
       ' The scaled index uses the previous close’s equity exposure.', ' 指數依前一日收盤的股票曝險調整。') : '';
     byId('study-limit').textContent = cost[rule] + scaled + t(
-      ' Intervals resample 11 blocks. Dividends and splits are unadjusted. This retrospective test cannot establish a trading edge.',
-      ' 區間以 11 期為單位重抽樣。股價未還原股息與分割，這項歷史回測無法證實交易優勢。',
+      ' Intervals use block resampling across 11 periods. The base series excludes dividends and uses unadjusted prices. The split study adjusts five corporate actions.',
+      ' 區間以 11 期為單位重抽樣。基準版本採原始價格，未計股利。分割研究另按五次股票分割調整價量。',
     );
     detail();
   }

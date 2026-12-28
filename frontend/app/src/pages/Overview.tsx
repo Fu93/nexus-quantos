@@ -727,7 +727,7 @@ export default function Overview() {
             <div className="empty-inline">
               {review && scan && <div>{scan.date} · {t('具備行情', 'Eligible')} {scan.scanned_symbols} / {review.universe_size}</div>}
               {!review && data.signalsMeta?.scan_date && <div>{data.signalsMeta.scan_date}</div>}
-              {t('這次掃描沒有候選標的。', 'No candidates in this scan.')}
+              {t('本次入選 0 檔', '0 candidates selected')}
               {!review && data.signalsMeta?.has_screen && (
                 <div><a className="text-link-btn" href={`/decision?summary=1&lang=${isEn ? 'en' : 'zh-TW'}`}>
                   {t('查看未入選原因', 'Review exclusions')} →
@@ -753,7 +753,7 @@ export default function Overview() {
           {auditJournal?.chain_valid && auditJournal.total_events === 0 ? (
             <div className="empty-inline">
               {demoMode.isDemo
-                ? t('尚未送出模擬委託。練習交易不影響回測淨值，結束示範後會清除。', 'No paper orders yet. These trades are separate from backtest NAV and reset when the demo stops.')
+                ? t('在終端送出第一筆模擬委託。帳本與回測分開記錄，示範結束後重設。', 'Place a paper order in the terminal. This journal is separate from the backtest and resets after the demo.')
                 : t('尚無模擬委託紀錄。', 'No paper orders recorded.')}
             </div>
           ) : auditJournal ? (

@@ -355,8 +355,8 @@
     ]);
     const rate = num(decision.win_rate * 100, 0);
     text('replay-lead', t(
-      `Evergreen Marine (2603) triggered a buy signal on ${decision.signal_date}. The medium-term strategy won ${rate}% of its last ${decision.sample_size} trades, below the 35% threshold for new positions.`,
-      `${decision.signal_date}，長榮（2603）出現做多訊號。中期策略最近 ${decision.sample_size} 筆平倉的勝率為 ${rate}%，低於 35% 的進場門檻。`));
+      `On ${decision.signal_date}, Evergreen Marine (2603) triggered a buy signal. The last ${decision.sample_size} exits had a ${rate}% win rate. See how the 35% threshold shaped the decision.`,
+      `${decision.signal_date}，長榮（2603）出現買訊。中期策略前 ${decision.sample_size} 筆平倉的勝率為 ${rate}%。回看 35% 的進場門檻如何影響決策。`));
     text('signal-text',t(
       `On ${decision.signal_date}, Evergreen (2603) closed at ${cash(decision.close)} and generated a medium-term long signal.`,
       `${decision.signal_date}，長榮（2603）收在 ${cash(decision.close)}，出現中期做多訊號。`));
@@ -367,8 +367,8 @@
       `On ${run.end}, the previous close was ${cash(paper.reference)}. Evergreen closed at ${cash(paper.close)}. The ordinary-stock price band was ${paper.low}–${paper.high}.`,
       `${run.end} 長榮收在 ${cash(paper.close)}。以前收 ${cash(paper.reference)} 計算，一般股票當日價格範圍為 ${paper.low} 至 ${paper.high} 元。`));
     text('dates-note',t(
-      `The bundle is dated ${run.as_of}. The last scan on ${run.end} found ${run.latest} signals with eligible prices for ${run.eligible} of ${run.universe} symbols. The last common TAIEX close is ${curve.at(-1)[0]}.`,
-      `資料包日期是 ${run.as_of}。最後一次掃描在 ${run.end}，共 ${run.universe} 檔，其中 ${run.eligible} 檔有當日行情，產生 ${run.latest} 筆訊號。加權指數最後一個可比較的收盤日為 ${curve.at(-1)[0]}。`));
+      `Prices cover ${run.eligible} of ${run.universe} symbols on ${run.end}. The chart compares ${curve.length} shared closes from ${curve[0][0]} to ${curve.at(-1)[0]}. Snapshot dated ${run.as_of}.`,
+      `${run.end} 收盤行情涵蓋 ${run.eligible} / ${run.universe} 檔。圖表以 ${curve[0][0]} 至 ${curve.at(-1)[0]} 共 ${curve.length} 個共同收盤日比較策略與加權指數。快照日期為 ${run.as_of}。`));
     text('run-note',t(
       `The full run started with ${cash(run.initial)}. Of ${run.candidates} candidates across ${run.scans} scans, risk checks blocked ${run.risk}, ${run.duplicates} already had positions and ${run.borrow_blocked} short signals lacked dated borrow quantities. The remaining ${run.entries} entries produced ${run.exits} exit fills because positions can close in parts.`,
       `全期本金 ${cash(run.initial)}。${run.scans} 次掃描共產生 ${run.candidates} 筆候選，其中 ${run.risk} 筆受風控限制，${run.duplicates} 筆已持有，另有 ${run.borrow_blocked} 筆缺少當日可借券股數。實際開倉 ${run.entries} 筆，因分批出場而有 ${run.exits} 筆平倉。`));

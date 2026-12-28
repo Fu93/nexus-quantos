@@ -38,7 +38,14 @@ def test_downloads_reports_and_tour_survive_offline_copy(chromium_browser, tmp_p
     try:
         # Use only the output bytes. There is no directory to resolve relative assets against.
         page.set_content(path.read_text(encoding="utf-8"))
-        expect(page.locator("#counts")).to_contain_text("329")
+        expect(page.locator("#counts")).to_contain_text("330")
+        for sessions, ret, index in [(30, "0.00%", "-7.47%"), (60, "+0.92%", "-17.32%"), (120, "-1.64%", "-12.18%")]:
+            page.locator(f'#window [data-n="{sessions}"]').click()
+            expect(page.locator("#ret")).to_have_text(ret)
+            expect(page.locator("#bm")).to_have_text(index)
+            expect(page.locator("#plot-range")).to_contain_text("2026-12-21")
+        expect(page.locator("#plot-note")).to_contain_text("5.30%")
+        expect(page.locator("#plot-note")).to_contain_text("88")
         expect(page.locator("#study-summary")).to_contain_text("11")
         expect(page.locator("#split-result")).to_contain_text("-15.14%")
         expect(page.locator("#split-result")).to_contain_text("6.137")
