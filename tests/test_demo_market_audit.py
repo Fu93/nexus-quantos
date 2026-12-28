@@ -88,6 +88,8 @@ def test_corrected_ledger_matches_the_table_and_both_readmes():
     for label, (candidates, entries, exits, cost, net) in audit.EXPECTED.items():
         assert f"<td>{entries}</td><td>{net:,.2f}</td>" in page
         assert f"| {candidates} | {entries} | {exits} | {cost:,.2f} | {net:,.2f} |" in article.replace("**", "")
-        if label != "restart":
-            for language in ("README.md", "README.zh-TW.md"):
-                assert f"{net:,.2f}" in (docs / language).read_text(encoding="utf-8")
+    for language in ("README.md", "README.zh-TW.md"):
+        source = (docs / language).read_text(encoding="utf-8")
+        assert "](docs/DEMO_DATA.md#replay-inputs-and-execution-assumptions)" in source
+        assert "## Replay inputs and execution assumptions" in article
+        assert f"{run['net']:,.2f}" in source and f"{run['charges']:,.2f}" in source

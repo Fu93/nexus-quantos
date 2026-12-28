@@ -120,6 +120,11 @@ def test_downloads_reports_and_tour_survive_offline_copy(chromium_browser, tmp_p
                 expect(report.locator("canvas").first).to_be_visible()
             report.close()
         expect(page.locator(".mast nav")).to_be_visible()
+        expect(page.locator("main > section").first).to_have_id("surfaces")
+        expect(page.locator("h1")).to_have_count(1)
+        assert page.locator("nav a").evaluate_all(
+            "links => links.every(link => document.getElementById(link.hash.slice(1)))")
+        assert not page.locator("#trial").evaluate("el => el.open")
         expect(page.locator("#replay-lead")).to_contain_text("35%")
         expect(page.locator("#graph polyline").first).to_have_attribute("stroke-dasharray", "6 4")
         page.locator("#terminal-link").click()
@@ -129,7 +134,7 @@ def test_downloads_reports_and_tour_survive_offline_copy(chromium_browser, tmp_p
             "data-src", "phone" if width < 556 else "terminal")
         views = {"terminal": ["terminal", "soft", "phone", "ticket"],
                  "center": ["center", "overview", "decisions"], "studio": [], "research": [],
-                 "data": ["data", "market"]}
+                 "data": [], "market": []}
         expect(page.locator("#views button")).to_have_count(len(views))
         for group, variants in views.items():
             page.locator(f'#views [data-src="{group}"]').click()
@@ -185,6 +190,8 @@ def test_opt_in_task_results_stay_local(chromium_browser, width, lang):
     try:
         page.set_content(package.build())
         expect(page.locator("#task")).to_be_hidden()
+        expect(page.locator("#start")).to_be_hidden()
+        page.click("#trial summary")
         page.click("#start")
         answer("not a number")
         expect(page.locator("#question")).to_contain_text("1 / 3")
@@ -279,7 +286,13 @@ def test_readme_opens_the_matching_workspace_and_chart(chromium_browser, readme,
     page = chromium_browser.new_page(offline=True, locale="en" if lang == "zh" else "zh-TW")
     page.route("**/*", serve)
     try:
-        for name in ("terminal", "center", "studio", "research", "data"):
+        assert base + f"?lang={lang}#replay" in source
+        page.goto(base + f"?lang={lang}#replay")
+        expect(page.locator("#replay")).to_be_in_viewport()
+        expect(page.locator("#trial")).not_to_have_attribute("open", "")
+        page.goto(base + f"?lang={lang}#trial")
+        expect(page.locator("#start")).to_be_visible()
+        for name in ("terminal", "market", "center", "studio", "research", "data"):
             link = f"?lang={lang}&view={name}#surfaces"
             assert base + link in source
             page.goto(base + link)

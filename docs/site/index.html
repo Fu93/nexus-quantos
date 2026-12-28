@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#f6f5ef">
-  <meta name="description" content="Trace a Taiwanese equity signal through a risk decision, compare historical NAV with TAIEX, and replay a paper order. Open-source Python and React.">
+  <meta name="description" content="Explore Taiwan equities in a four-panel terminal, inspect technical charts and replay a trade from signal to fill.">
   <title>Nexus QuantOS · Taiwan equity research and paper trading</title>
   <link rel="icon" href="mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="site.css">
@@ -20,11 +20,11 @@
   <div class="wrap mast-grid">
     <a class="brand" href="#main"><img src="mark.svg" width="32" height="32" alt="">Nexus QuantOS</a>
     <nav aria-label="Sections" data-label="導覽">
-      <a href="#decision" data-zh="決策">Decision</a>
+      <a href="#surfaces" data-zh="工作台">Workspaces</a>
+      <a href="#charts" data-zh="2K 技術圖">2K charts</a>
+      <a href="#replay" data-zh="風控回放">Replay</a>
       <a href="#paper" data-zh="模擬下單">Paper</a>
-      <a href="#study" data-zh="跨年回測">Research</a>
-      <a href="#surfaces" data-zh="工作台">Workspace</a>
-      <a href="#charts" data-zh="2K 圖">2K charts</a>
+      <a href="#study" data-zh="跨年研究">Research</a>
       <a href="#run" data-zh="安裝">Install</a>
     </nav>
     <div class="tools">
@@ -34,14 +34,80 @@
   </div>
 </header>
 <main id="main" class="wrap">
-  <section class="hero" aria-labelledby="title">
+  <section id="surfaces" class="gallery" aria-labelledby="gallery-heading">
+    <div class="gallery-head">
+      <h1 id="gallery-heading" data-zh="台股研究與模擬交易">Taiwan equity research and paper trading</h1>
+      <a class="button primary" href="#replay"><span data-zh="回放長榮買訊">Replay the 2603 signal</span><span aria-hidden="true">↓</span></a>
+    </div>
+    <div id="views" class="switch" role="group" aria-label="Workspaces" data-label="工作台">
+      <button type="button" aria-pressed="true" data-src="terminal" data-zh="交易終端">Terminal</button>
+      <button type="button" aria-pressed="false" data-src="market" data-zh="全台股行情">Market</button>
+      <button type="button" aria-pressed="false" data-src="center" data-zh="控制中心">Command Center</button>
+      <button type="button" aria-pressed="false" data-src="studio" data-zh="技術分析">Chart Studio</button>
+      <button type="button" aria-pressed="false" data-src="research" data-zh="績效與研究">Research</button>
+      <button type="button" aria-pressed="false" data-src="data" data-zh="資料中心">Data Center</button>
+    </div>
+    <div class="workspace-actions">
+      <div id="variants" role="group" aria-label="Workspace views" data-label="切換畫面">
+        <button type="button" data-group="terminal" data-src="terminal" data-zh="經典">Classic</button>
+        <button type="button" data-group="terminal" data-src="soft" data-zh="柔和">Soft</button>
+        <button type="button" data-group="terminal" data-src="phone" data-zh="手機版">Mobile</button>
+        <button type="button" data-group="terminal" data-src="ticket" data-zh="模擬委託">Ticket</button>
+        <button type="button" data-group="center" data-src="center" data-zh="總覽">Overview</button>
+        <button type="button" data-group="center" data-src="overview" data-zh="報酬回放">Returns</button>
+        <button type="button" data-group="center" data-src="decisions" data-zh="歷史決策">Decisions</button>
+      </div>
+      <a id="workspace-next" class="minor"></a>
+    </div>
+    <figure>
+      <button id="screen-link" type="button" aria-haspopup="dialog" data-label="放大工作台畫面" aria-label="Enlarge workspace image">
+        <img id="screen" width="1440" height="960" alt="" fetchpriority="high">
+      </button>
+      <figcaption id="screen-text" aria-live="polite"></figcaption>
+      <button id="zoom" type="button" aria-haspopup="dialog" data-zh="放大查看">View full size</button>
+    </figure>
+  </section>
+
+  <section id="charts" class="gallery" aria-labelledby="charts-heading">
+    <div class="gallery-head">
+      <div>
+        <p class="label" data-zh="01 / 技術分析">01 / Chart Studio</p>
+        <h2 id="charts-heading" data-zh="2K 技術分析圖">2K technical charts</h2>
+      </div>
+      <div class="switch" id="chart-symbols" role="group" aria-label="Chart symbol" data-label="圖表標的">
+        <button type="button" aria-pressed="true" data-code="2330" data-zh="2330 台積電">2330 TSMC</button>
+        <button type="button" aria-pressed="false" data-code="2603" data-zh="2603 長榮">2603 Evergreen</button>
+      </div>
+    </div>
+    <figure>
+      <p id="chart-guide" aria-live="polite"></p>
+      <button type="button" id="chart-zoom" aria-haspopup="dialog" aria-label="Inspect original PNG" data-label="放大檢視 PNG 原圖">
+        <img id="chart-print" loading="lazy" alt="" width="2484" height="1466">
+      </button>
+      <figcaption>
+        <span id="chart-spec" aria-live="polite"><span id="chart-stock"></span><span id="chart-specs"></span></span>
+        <div class="chart-tools">
+          <button type="button" id="chart-size" aria-haspopup="dialog" data-zh="放大原圖">Full size</button>
+          <a id="chart-save" download data-zh="下載 PNG ↓">Download PNG ↓</a>
+          <a id="chart-open" target="_blank" rel="noopener" data-zh="開啟互動圖 ↗">Interactive chart ↗</a>
+        </div>
+      </figcaption>
+    </figure>
+  </section>
+
+  <dialog id="full" aria-labelledby="full-caption">
+    <div><span id="full-caption"></span><button type="button" data-zh="關閉 ×">Close ×</button></div>
+    <section tabindex="0"><img alt=""></section>
+  </dialog>
+
+  <section id="replay" class="hero" aria-labelledby="title">
     <div class="intro">
-      <p class="kicker"><i></i><span data-zh="台股策略回放">Taiwan equities · Replay</span></p>
-      <h1 id="title"><span data-zh="長榮買訊">Evergreen </span><span data-zh="風控回放">risk review</span></h1>
+      <p class="kicker"><i></i><span data-zh="02 / 12 檔歷史回放">02 / 12-symbol replay</span></p>
+      <h2 id="title"><span data-zh="長榮買訊">Evergreen </span><span data-zh="風控回放">risk review</span></h2>
       <p class="lead" id="replay-lead"></p>
       <div class="actions">
         <a class="button primary" href="#decision"><span data-zh="回放風控決策">Replay decision</span><span aria-hidden="true">↓</span></a>
-        <a class="minor" id="terminal-link" href="#surfaces"><span data-zh="看交易終端">View terminal</span> <span aria-hidden="true">↘</span></a>
+        <a class="minor" id="terminal-link" href="#surfaces"><span data-zh="看交易終端">View terminal</span> <span aria-hidden="true">↑</span></a>
       </div>
     </div>
     <figure class="plot" id="benchmarks">
@@ -75,7 +141,7 @@
   <noscript>This interactive replay needs JavaScript. <a href="https://github.com/Fu93/nexus-quantos">Read the project documentation on GitHub.</a></noscript>
 
   <section class="total" aria-labelledby="total-title">
-    <div class="total-label"><h2 id="total-title" data-zh="全期回測">Full backtest</h2><p id="run-range"></p>
+    <div class="total-label"><h2 id="total-title" data-zh="全期回測 · 100 萬元">Full replay · NT$1M</h2><p id="run-range"></p>
       <a href="#universe-audit" id="omit-link" data-zh="台積電績效貢獻 ↓">TSMC contribution ↓</a>
     </div>
     <dl id="counts"></dl>
@@ -83,7 +149,7 @@
 
   <section id="decision" class="story" aria-labelledby="decision-title">
     <div class="story-copy">
-      <p class="label" data-zh="01 / 訊號當天">01 / Signal day</p>
+      <p class="label" data-zh="訊號當天">Signal day</p>
       <h2 id="decision-title" data-zh="收盤時的訊號與風控">Signal and risk checks</h2>
       <p id="signal-text"></p>
       <ol class="checks">
@@ -93,7 +159,7 @@
         </li>
         <li>
           <h3 data-zh="空頭規則限制新多單">The market regime also restricted new longs.</h3>
-          <p data-zh="策略維持空倉。切換圖表日期，對照決策後的股價走勢。">The account stayed in cash. Advance the chart to compare the decision with subsequent closes.</p>
+          <p data-zh="當天維持空倉。">The account stayed in cash.</p>
         </li>
       </ol>
     </div>
@@ -114,10 +180,10 @@
 
   <section id="paper" class="story" aria-labelledby="ticket-title">
     <div class="story-copy">
-      <p class="label" data-zh="02 / 獨立模擬帳戶">02 / Paper account</p>
+      <p class="label" data-zh="03 / 模擬帳戶 · 1,000 萬元">03 / Paper account · NT$10M</p>
       <h2 id="ticket-title" data-zh="限價不同，結果怎麼變？">Would your order fill?</h2>
       <p id="quote-description"></p>
-      <p data-zh="選擇限價與張數，回放模擬券商在固定收盤價下的結果。成交後可以同價賣出，看看一次來回的成本。">Choose a limit and quantity to replay the paper broker’s response at the frozen close. Sell at that same price to isolate the cost of a round trip.</p>
+      <p data-zh="設定限價與張數，按收盤價模擬撮合。同價賣出可看來回成本。">Choose a limit and quantity. Sell at the same closing price to see the round-trip cost.</p>
       <p class="note" data-zh="各情境獨立模擬，採示範帳戶費率與一般股票賣出稅率。">Each simulation starts from the same balance and applies the demo commission schedule and standard stock sale tax.</p>
     </div>
     <div class="ticket">
@@ -131,7 +197,7 @@
 
   <section id="study" class="story" aria-labelledby="study-title">
     <div class="story-copy">
-      <p class="label" data-zh="03 / 樣本外回測 · 2015 至 2025">03 / Out-of-sample replay · 2015–2025</p>
+      <p class="label" data-zh="04 / 樣本外回測 · 2015 至 2025">04 / Out-of-sample replay · 2015–2025</p>
       <h2 id="study-title" data-zh="均線策略跨年驗證">EMA strategy across 11 periods</h2>
       <p id="study-method"></p>
       <div id="rules" class="switch" role="group" aria-label="Trading rule" data-label="策略設定">
@@ -202,98 +268,9 @@
     </figure>
   </section>
 
-  <section id="surfaces" class="gallery" aria-labelledby="gallery-heading">
-    <div class="gallery-head">
-      <div><p class="label" data-zh="04 / 工作台">04 / Workspaces</p>
-      <h2 id="gallery-heading" data-zh="探索 QuantOS">Explore QuantOS</h2></div>
-      <div id="views" class="switch" role="group" aria-label="Workspaces" data-label="工作台">
-        <button type="button" aria-pressed="true" data-src="terminal" data-zh="交易終端">Terminal</button>
-        <button type="button" aria-pressed="false" data-src="center" data-zh="控制中心">Command Center</button>
-        <button type="button" aria-pressed="false" data-src="studio" data-zh="技術分析">Chart Studio</button>
-        <button type="button" aria-pressed="false" data-src="research" data-zh="績效與研究">Research</button>
-        <button type="button" aria-pressed="false" data-src="data" data-zh="資料中心">Data Center</button>
-      </div>
-    </div>
-    <div class="workspace-actions">
-      <div id="variants" role="group" aria-label="Workspace views" data-label="切換畫面">
-        <button type="button" data-group="terminal" data-src="terminal" data-zh="經典">Classic</button>
-        <button type="button" data-group="terminal" data-src="soft" data-zh="柔和">Soft</button>
-        <button type="button" data-group="terminal" data-src="phone" data-zh="手機版">Mobile</button>
-        <button type="button" data-group="terminal" data-src="ticket" data-zh="模擬委託">Ticket</button>
-        <button type="button" data-group="center" data-src="center" data-zh="總覽">Overview</button>
-        <button type="button" data-group="center" data-src="overview" data-zh="報酬回放">Returns</button>
-        <button type="button" data-group="center" data-src="decisions" data-zh="歷史決策">Decisions</button>
-        <button type="button" data-group="data" data-src="data" data-zh="資料涵蓋率">Coverage</button>
-        <button type="button" data-group="data" data-src="market" data-zh="全台股行情">Market</button>
-      </div>
-      <a id="workspace-next" class="minor"></a>
-    </div>
-    <figure>
-      <button id="screen-link" type="button" aria-haspopup="dialog" data-label="放大工作台畫面" aria-label="Enlarge workspace image">
-        <img id="screen" width="1440" height="900" alt="" loading="lazy">
-      </button>
-      <figcaption id="screen-text" aria-live="polite"></figcaption>
-      <button id="zoom" type="button" aria-haspopup="dialog" data-zh="放大查看">View full size</button>
-    </figure>
-  </section>
-
-  <section id="charts" class="gallery" aria-labelledby="charts-heading">
-    <div class="gallery-head">
-      <div>
-        <p class="label" data-zh="05 / 圖表工作室">05 / Chart Studio</p>
-        <h2 id="charts-heading" data-zh="2K 技術分析圖">2K technical charts</h2>
-      </div>
-      <div class="switch" id="chart-symbols" role="group" aria-label="Chart symbol" data-label="圖表標的">
-        <button type="button" aria-pressed="true" data-code="2330" data-zh="2330 台積電">2330 TSMC</button>
-        <button type="button" aria-pressed="false" data-code="2603" data-zh="2603 長榮">2603 Evergreen</button>
-      </div>
-    </div>
-    <figure>
-      <p id="chart-guide" aria-live="polite"></p>
-      <button type="button" id="chart-zoom" aria-haspopup="dialog" aria-label="Inspect original PNG" data-label="放大檢視 PNG 原圖">
-        <img id="chart-print" loading="lazy" alt="" width="2484" height="1466">
-      </button>
-      <figcaption>
-        <span id="chart-spec" aria-live="polite"><span id="chart-stock"></span><span id="chart-specs"></span></span>
-        <div class="chart-tools">
-          <button type="button" id="chart-size" aria-haspopup="dialog" data-zh="放大原圖">Full size</button>
-          <a id="chart-save" download data-zh="下載 PNG ↓">Download PNG ↓</a>
-          <a id="chart-open" target="_blank" rel="noopener" data-zh="開啟互動圖 ↗">Interactive chart ↗</a>
-        </div>
-      </figcaption>
-    </figure>
-  </section>
-
-  <dialog id="full" aria-labelledby="full-caption">
-    <div><span id="full-caption"></span><button type="button" data-zh="關閉 ×">Close ×</button></div>
-    <section tabindex="0"><img alt=""></section>
-  </dialog>
-
-  <section id="run" class="story" aria-labelledby="run-title">
-    <div class="story-copy">
-      <p class="label" data-zh="06 / 可重現的實驗">06 / Reproduce</p>
-      <h2 id="run-title" data-zh="在本機重跑">Run it locally</h2>
-      <p data-zh="使用 Python 3.12 或 3.13 和 Node.js 22.12 以上版本。安裝依賴後，示範就能完全離線執行。">Use Python 3.12 or 3.13 and Node.js 22.12 or newer. The demo works offline after installation.</p>
-      <p data-zh="啟動後開啟下方本機網址。按 Ctrl+C 結束示範，暫存的模擬委託會隨之清除。">Open the local address below after startup. Press Ctrl+C to end the session and discard its paper trades.</p>
-      <code class="local">http://127.0.0.1:8501</code>
-      <div class="actions"><a id="readme" class="minor" href="https://github.com/Fu93/nexus-quantos#quick-start"><span data-zh="完整安裝指南">Setup guide</span> ↗</a>
-        <a id="portfolio" class="minor" href="portfolio.html?lang=en" target="_blank" rel="noopener"><span data-zh="持倉風險報告範例">Sample portfolio report</span> ↗</a>
-      </div>
-    </div>
-    <div class="shell">
-      <div><span>macOS / Linux</span><button type="button" class="text-button" id="copy" data-zh="複製命令">Copy commands</button></div>
-      <pre tabindex="0"><code id="commands">git clone https://github.com/Fu93/nexus-quantos.git
-cd nexus-quantos
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e ".[web]"
-(cd frontend/app && npm ci && npm run build)
-quantos demo</code></pre>
-    </div>
-  </section>
   <section id="pillars" class="notes" aria-labelledby="notes-title">
-    <h2 id="notes-title" data-zh="資料來源與計算方法">Data and methods</h2>
-    <details open><summary data-zh="收盤資料與比較區間">Closing dates and coverage</summary><p id="dates-note"></p></details>
+    <h2 id="notes-title" data-zh="資料與計算方法">Data and methods</h2>
+    <details><summary data-zh="收盤資料與比較區間">Closing dates and coverage</summary><p id="dates-note"></p></details>
     <details><summary data-zh="績效怎麼計算？">How are returns calculated?</summary>
       <p data-zh="策略淨值與加權指數在第一個共同收盤日歸零。淨值按現金與持股市值計算。12 檔固定樣本中，0052 按 1 拆 7 換算歷史價量，報酬未計股利。">The portfolio and TAIEX start at 0% on the first shared close. NAV combines cash and positions marked to market. The 12-symbol replay adjusts 0052 for its 7-for-1 split and excludes dividends.</p>
       <p id="run-note"></p>
@@ -348,7 +325,7 @@ quantos demo</code></pre>
           <tr><th scope="row" data-zh="採全日成交量，0052 從復牌重算">TWSE volume · 0052 starts at resumption</th><td>76</td><td>15,910.09</td></tr>
         </tbody>
       </table>
-      <p data-zh="本頁保守地以停利門檻計價。第四列保留相同資料，僅改成隔夜跳過停利點時採開盤價，重算後續部位與費用。原始成交量和證交所全日成交股數的統計範圍可能不同。">The published replay caps gains at the target when the market opens beyond it. Row four credits the better open and recomputes later positions and charges. The archived volumes and TWSE full-day shares can cover different trades.</p>
+      <p data-zh="回放以停利門檻計價。第四列保留相同資料，僅改成隔夜跳過停利點時採開盤價，重算後續部位與費用。原始成交量和證交所全日成交股數的統計範圍可能不同。">The published replay caps gains at the target when the market opens beyond it. Row four credits the better open and recomputes later positions and charges. The archived volumes and TWSE full-day shares can cover different trades.</p>
       <a class="minor" href="https://github.com/Fu93/nexus-quantos/blob/main/docs/DEMO_DATA.md"><span data-zh="重現六組結果">Reproduce all six runs</span> ↗</a>
     </details>
     <details id="tour-audit"><summary data-zh="命令列回測結果與成本分析">Command-line backtest results and trading costs</summary>
@@ -360,21 +337,21 @@ quantos demo</code></pre>
         </tbody>
       </table>
       <p data-zh="五檔股票的回測毛利為 116,749.50 元，已計入價格衝擊。扣除交易費用 315,101.83 元後，淨報酬率為 −1.98%。">After price impact, the five-stock study earned NT$116,749.50. Cash charges totaled NT$315,101.83, leaving a 2.01% loss.</p>
-      <p data-zh="導覽與基準報告使用另一組五檔股票的均線壓力測試，停用斷路器，方便拆解成本對損益的影響。兩個實驗均為樣本內研究，未證實未來報酬。">The CLI tour and the benchmark report use a separate five-stock momentum stress test with the breaker disabled to expose the effect of trading costs. Both experiments use in-sample data. Future profitability remains unproven.</p>
+      <p data-zh="兩組都採樣本內資料。五檔均線實驗停用熔斷機制，用來衡量交易成本的影響。">Both runs use in-sample data. The five-stock EMA study disables the circuit breaker to measure trading costs.</p>
       <a class="minor" href="https://github.com/Fu93/nexus-quantos/blob/main/docs/BENCHMARK_REPORT.md"><span data-zh="閱讀基準報告">Benchmark report</span> ↗</a>
     </details>
   </section>
-  <section class="story" id="trial" aria-labelledby="trial-heading">
-    <h2 id="trial-heading" data-zh="三題操作測試">Try three tasks</h2>
+  <details id="trial">
+    <summary data-zh="互動練習 · 風控、交易成本與基準">Guided replay · Risk, trading costs and benchmarks</summary>
     <div class="story-copy">
-      <p data-zh="試試看能否讀懂風控、算出成本並找到比較基準。開始時會重設模擬單和圖表區間。每題記錄用時與對錯，結果只保留在本頁，完成後可自行下載分享。">Check a risk rule, measure trading costs and find a benchmark. Starting resets the paper ticket and chart window. Time and outcome per task stay in this tab. You choose whether to download and share the results.</p>
+      <p data-zh="開始後會重設模擬單與圖表區間。每步的時間和結果只保留在此分頁。">Starting resets the paper ticket and chart range. Times and results stay in this tab.</p>
       <div id="finish" hidden>
         <p id="score" role="status" tabindex="-1"></p>
-        <button id="save-trial" type="button" class="minor" data-zh="下載測試結果 ↓ JSON">Download results ↓ JSON</button>
+        <button id="save-trial" type="button" class="minor" data-zh="匯出紀錄 ↓ JSON">Download results ↓ JSON</button>
       </div>
-      <button id="start" type="button" class="button primary" data-zh="開始計時">Start timed tasks</button>
+      <button id="start" type="button" class="button primary" data-zh="開始練習">Start guided replay</button>
     </div>
-  </section>
+  </details>
   <form id="task" hidden>
     <label id="question" tabindex="-1" for="answer"></label>
     <input id="answer" required inputmode="decimal" autocomplete="off" maxlength="24">
@@ -382,6 +359,38 @@ quantos demo</code></pre>
     <button type="button" id="skip-task" data-zh="跳過">Skip</button>
     <button type="button" id="end-task" data-zh="結束並清除">End and discard</button>
   </form>
+  <section id="architecture" aria-labelledby="architecture-heading">
+    <h2 id="architecture-heading" data-zh="系統架構">System architecture</h2>
+    <ol>
+      <li><a href="https://github.com/Fu93/nexus-quantos/blob/main/core/pit_engine.py" data-zh="行情與財報 ↗">Market data ↗</a>
+        <p data-zh="按交易日對齊價量，只採用訊號當時已公開的財報。">Align trading sessions and select filings available on the signal date.</p></li>
+      <li><a href="https://github.com/Fu93/nexus-quantos/tree/main/taiwan_strategy/backtest" data-zh="投組回測 ↗">Portfolio replay ↗</a>
+        <p data-zh="檢查風控、模擬次日成交，逐筆核對現金與部位。">Apply risk rules, simulate next-session fills and reconcile cash and positions.</p></li>
+      <li><a href="https://github.com/Fu93/nexus-quantos/blob/main/docs/ARCHITECTURE.md" data-zh="工作台與匯出 ↗">Interfaces and exports ↗</a>
+        <p data-zh="FastAPI 提供終端與 React 控制中心所需資料。同一份回放可匯出 HTML 與 CSV。">FastAPI serves the terminal and React dashboard. The same replay feeds HTML and CSV exports.</p></li>
+    </ol>
+  </section>
+  <section id="run" class="story" aria-labelledby="run-title">
+    <div class="story-copy">
+      <p class="label" data-zh="05 / 本機工作區">05 / Local workspace</p>
+      <h2 id="run-title" data-zh="在本機重跑">Run it locally</h2>
+      <p data-zh="使用 Python 3.12 或 3.13 和 Node.js 22.12 以上版本。安裝後可離線探索 12 檔樣本。關閉示範時會清除模擬委託。">Use Python 3.12 or 3.13 and Node.js 22.12+. The 12-symbol demo works offline after setup. Closing the demo clears paper orders.</p>
+      <code class="local">http://127.0.0.1:8501</code>
+      <div class="actions"><a id="readme" class="minor" href="https://github.com/Fu93/nexus-quantos#quick-start"><span data-zh="完整安裝指南">Setup guide</span> ↗</a>
+        <a id="portfolio" class="minor" href="portfolio.html?lang=en" target="_blank" rel="noopener"><span data-zh="持倉風險報告範例">Sample portfolio report</span> ↗</a>
+      </div>
+    </div>
+    <div class="shell">
+      <div><span>macOS / Linux</span><button type="button" class="text-button" id="copy" data-zh="複製命令">Copy commands</button></div>
+      <pre tabindex="0"><code id="commands">git clone https://github.com/Fu93/nexus-quantos.git
+cd nexus-quantos
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[web]"
+(cd frontend/app && npm ci && npm run build)
+quantos demo</code></pre>
+    </div>
+  </section>
 </main>
 <footer class="wrap">
   <span>Nexus QuantOS · MIT</span>

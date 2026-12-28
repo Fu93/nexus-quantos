@@ -4,7 +4,7 @@
 
 ## Start with a task
 
-[Terminal](https://fu93.github.io/nexus-quantos/?lang=en&view=terminal#surfaces) · [Command Center](https://fu93.github.io/nexus-quantos/?lang=en&view=center#surfaces) · [Chart Studio](https://fu93.github.io/nexus-quantos/?lang=en&view=studio#surfaces) · [Research](https://fu93.github.io/nexus-quantos/?lang=en&view=research#surfaces) · [Data Center](https://fu93.github.io/nexus-quantos/?lang=en&view=data#surfaces)
+[Terminal](https://fu93.github.io/nexus-quantos/?lang=en&view=terminal#surfaces) · [Market](https://fu93.github.io/nexus-quantos/?lang=en&view=market#surfaces) · [Command Center](https://fu93.github.io/nexus-quantos/?lang=en&view=center#surfaces) · [Chart Studio](https://fu93.github.io/nexus-quantos/?lang=en&view=studio#surfaces) · [Research](https://fu93.github.io/nexus-quantos/?lang=en&view=research#surfaces) · [Data Center](https://fu93.github.io/nexus-quantos/?lang=en&view=data#surfaces)
 
 | Task | Open first | Follow the implementation |
 |---|---|---|
@@ -19,15 +19,15 @@
 
 ## Run and maintain
 
-- [Quick start](../README.md#quick-start) · [Operations and deployment](OPERATIONS.md) · [Architecture](ARCHITECTURE.md) · [Database schema](db_schema.md)
+- [Quick start](../README.md#quick-start) · [Demo guide](DEMO_GUIDE.md#english) · [Operations and deployment](OPERATIONS.md) · [Architecture](ARCHITECTURE.md) · [Database schema](db_schema.md)
 - [Development and tests](../CONTRIBUTING.md) · [Security](../SECURITY.md) · [Changelog](../CHANGELOG.md)
 - [Publish the replay](OPERATIONS.md#publishing-the-static-case) · [Build the offline file](OPERATIONS.md#share-the-interactive-case) · [Observe a first attempt](REPLAY_CHECKS.md#observe-a-first-attempt)
 
 ## 繁體中文
 
-[回到首頁](../README.zh-TW.md) · [操作展示](https://fu93.github.io/nexus-quantos/?lang=zh) · [本機安裝](../README.zh-TW.md#在本機執行)
+[回到首頁](../README.zh-TW.md) · [操作展示](https://fu93.github.io/nexus-quantos/?lang=zh) · [本機安裝](../README.zh-TW.md#在本機執行) · [示範操作](DEMO_GUIDE.md#繁體中文)
 
-[交易終端](https://fu93.github.io/nexus-quantos/?lang=zh&view=terminal#surfaces) · [控制中心](https://fu93.github.io/nexus-quantos/?lang=zh&view=center#surfaces) · [技術分析](https://fu93.github.io/nexus-quantos/?lang=zh&view=studio#surfaces) · [績效與研究](https://fu93.github.io/nexus-quantos/?lang=zh&view=research#surfaces) · [資料中心](https://fu93.github.io/nexus-quantos/?lang=zh&view=data#surfaces)
+[交易終端](https://fu93.github.io/nexus-quantos/?lang=zh&view=terminal#surfaces) · [全台股行情](https://fu93.github.io/nexus-quantos/?lang=zh&view=market#surfaces) · [控制中心](https://fu93.github.io/nexus-quantos/?lang=zh&view=center#surfaces) · [技術分析](https://fu93.github.io/nexus-quantos/?lang=zh&view=studio#surfaces) · [績效與研究](https://fu93.github.io/nexus-quantos/?lang=zh&view=research#surfaces) · [資料中心](https://fu93.github.io/nexus-quantos/?lang=zh&view=data#surfaces)
 
 | 工作 | 先看這裡 | 對應程式 |
 |---|---|---|

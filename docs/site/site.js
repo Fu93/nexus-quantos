@@ -298,17 +298,14 @@
 
   function gallery() {
     const captions = {
-      terminal:t('Enter 2330 FA to see TSMC’s chart, market flows, financials and portfolio weights. Switch from Soft to Classic for the colors shown here.', '輸入 2330 FA，並排查看台積電走勢、籌碼、財報與投資組合權重。右上角切換到「經典」即可使用圖中配色。'),
-      soft:t('Soft keeps the same four panels and reduces color intensity.', '柔和模式保留相同的四個面板，降低圖表配色的飽和度。'),
-      market:t('Browse turnover, sector moves and daily prices across the Taiwan market.', '從全台股成交額排名與產業漲跌，切換到個股日線。'),
-      phone:t('The mobile terminal shows TSMC’s daily candles and volume.', '手機終端顯示台積電日 K 線與成交量。'),
-      center:t('Compare strategy and TAIEX returns alongside daily invested weights, then check exposure limits and recent trades.', '控制中心按日對照策略報酬、大盤與持股比重，並列出曝險上限及近期交易。'),
-      studio:t('Both workspaces use the same chart engine. Enter 2603 2K in the terminal or open 2K Chart Studio in Command Center.',
-        '在終端輸入 2603 2K，或從控制中心開啟「2K 圖表」。兩個入口共用同一套繪圖引擎。'),
-      research:t('Strategy Health tracks rolling win rate, trade Sharpe and daily equity. The 11-period EMA study is a separate experiment.',
-        '策略健康度追蹤滾動勝率、交易夏普值及每日淨值。選「查看跨年均線研究」可檢視另一項涵蓋 11 期的研究。'),
-      data:t('The December 24 market snapshot separates indexed sessions, broker branch coverage and issuer filings. Check the date and denominator for each market.',
-        '12 月 24 日的全市場快照分列日線索引、分點涵蓋率與申報家數。各市場依交易日期與統計母數分開核對。'),
+      terminal:t('2330 FA · TSMC price, trading flows, financials and portfolio weight.', '2330 FA · 台積電走勢、籌碼、財報與投組權重。'),
+      soft:t('The four-panel terminal in Soft mode.', '柔和配色的四分割終端。'),
+      market:t('December 24, 2026 · Turnover, sectors and daily prices across 2,800 Taiwan securities.', '2026 年 12 月 24 日 · 2,800 檔證券的成交額、產業漲跌與個股日線。'),
+      phone:t('TSMC daily candles and volume on mobile.', '手機終端的台積電日 K 線與成交量。'),
+      center:t('Compare TAIEX and strategy returns against daily stock exposure and risk limits.', '對照大盤與策略報酬，查看每日持股比重與曝險上限。'),
+      studio:t('2603 2K · Export a technical chart from Terminal or Command Center.', '2603 2K · 從終端或控制中心匯出技術圖。'),
+      research:t('Rolling win rate, trade Sharpe and closing equity for the 12-symbol replay.', '12 檔回放的滾動勝率、交易夏普值與每日淨值。'),
+      data:t('December 24, 2026 · Trading sessions, broker branch reports and issuer filings by market.', '2026 年 12 月 24 日 · 各市場日線、分點紀錄與財報申報家數。'),
       overview:t('Compare the same closing dates and export the underlying account values.', '用相同的收盤日比較績效，再匯出逐日淨值。'),
       decisions:t('Filter every candidate by its actual outcome and read the risk checks.', '依實際結果篩選每一筆候選，查看當時的風控依據。'),
       ticket:t('The local paper ticket shows fills, rejections, cash and holdings.', '本機模擬委託可查看成交、拒單、現金與持倉。'),
@@ -332,14 +329,14 @@
     pressed('views',group,'src');
     pressed('variants',view,'src');
     const links = {
-      terminal: ['#paper', t('Try a paper order ↑','模擬下單 ↑')],
-      center: ['#benchmarks', t('Compare returns ↑','比較報酬 ↑')],
+      terminal: ['#paper', t('Paper order ↓','模擬下單 ↓')],
+      center: ['#benchmarks', t('Compare returns ↓','比較報酬 ↓')],
       studio: ['#charts', t('Inspect 2603 in 2K ↓','放大長榮 2K 原圖 ↓')],
-      research: ['#study', t('Explore the EMA study ↑','查看跨年均線研究 ↑')],
-      data: ['https://github.com/Fu93/nexus-quantos/blob/main/docs/MARKET_WORKSPACE' +
+      research: ['#study', t('Explore the EMA study ↓','查看跨年均線研究 ↓')],
+      market: ['https://github.com/Fu93/nexus-quantos/blob/main/docs/MARKET_WORKSPACE' +
         (zh ? '.zh-TW' : '') + '.md', t('Market data guide ↗','行情工作區指南 ↗')],
     };
-    const [href, title] = links[group];
+    const [href, title] = links[group === 'data' ? 'market' : group];
     el('workspace-next').href = href;
     text('workspace-next', title);
   }
@@ -362,10 +359,10 @@
     el('chart-save').href = asset(file);
     el('chart-save').download = file;
     text('chart-guide', chartCode === '2603'
-      ? t('The Butterfly pattern ends on October 16. The pivot is confirmed five trading days later, on October 27. Open Details in the interactive chart to check the date.',
-          '蝴蝶形態的最後一個轉折點在 10 月 16 日，再過五個交易日才於 10 月 27 日確認。打開互動圖的「明細」可核對確認日。')
-      : t('Compare the three moving averages. In the interactive chart, select a new AVWAP anchor or switch from daily to weekly candles.',
-          '先比較 20、60 與 120 日均線，再開啟互動圖，重設 AVWAP 起算日或切換週線。'));
+      ? t('The October 16 Butterfly pivot was confirmed five sessions later on October 27.',
+          '蝴蝶形態的最後一個轉折點落在 10 月 16 日，經過五個交易日，於 10 月 27 日確認。')
+      : t('Compare MA20, MA60 and MA120. The interactive chart also supports weekly candles and anchored VWAP.',
+          '對照 20、60 與 120 日均線。互動圖可切換週線或重設 AVWAP 起算日。'));
     text('chart-stock', stock + ' · ' + run.end);
     text('chart-specs', '');
     print.alt = stock + t(' price, volume profile, moving averages and MACD',
@@ -421,7 +418,12 @@
     el('universe-audit').open = true;
     showOmission();
   };
-  if (location.hash === '#universe-audit') el('universe-audit').open = true;
+  function revealSection() {
+    const target = el(location.hash.slice(1));
+    if (target instanceof HTMLDetailsElement) target.open = true;
+  }
+  window.addEventListener('hashchange', revealSection);
+  revealSection();
 
   // Opt-in, in-memory task timing. Never store answers or send results.
   const tasks = [
@@ -463,6 +465,7 @@
       form.scrollIntoView({behavior:'instant'});
       started = performance.now();
     } else {
+      el('trial').open = true;
       el('score').focus();
     }
   }
@@ -497,6 +500,7 @@
     el('answer').setCustomValidity('');
     form.hidden = true;
     el('start').hidden = false;
+    el('trial').open = true;
     el('start').focus();
   };
   el('save-trial').onclick = () => {
@@ -523,7 +527,7 @@
     text('lang',zh?'EN':'繁中');
     el('lang').lang = zh?'en':'zh-Hant';
     el('portfolio').href = asset('portfolio.html') + (embedded ? '#lang=' : '?lang=') + (zh?'zh':'en');
-    el('readme').href = 'https://github.com/Fu93/nexus-quantos/' + (zh?'blob/main/README.zh-TW.md':'#quick-start');
+    el('readme').href = 'https://github.com/Fu93/nexus-quantos/' + (zh?'blob/main/README.zh-TW.md#在本機執行':'#quick-start');
     showOmission();
     text('run-range', `${run.start} — ${run.end}`);
     list(el('counts'),[
@@ -532,14 +536,14 @@
     ]);
     const rate = num(decision.win_rate * 100, 0);
     text('replay-lead', t(
-      `On ${decision.signal_date}, Evergreen Marine (2603) triggered a buy signal. The last ${decision.sample_size} exits had a ${rate}% win rate. See why the strategy stayed paused.`,
-      `${decision.signal_date}，長榮（2603）出現買訊。中期策略前 ${decision.sample_size} 筆平倉的勝率為 ${rate}%。查看策略暫停的原因。`));
+      `On ${decision.signal_date}, Evergreen triggered a buy signal. With a ${rate}% win rate, why did the strategy stay in cash?`,
+      `${decision.signal_date}，長榮出現買訊，近期勝率 ${rate}%。為什麼帳戶仍維持空倉？`));
     text('signal-text',t(
-      `On ${decision.signal_date}, Evergreen (2603) closed at ${cash(decision.close)} and generated a medium-term long signal.`,
-      `${decision.signal_date}，長榮（2603）收在 ${cash(decision.close)}，出現中期做多訊號。`));
+      `${decision.signal_date} · Evergreen (2603) closed at ${cash(decision.close)}, triggering a medium-term buy signal.`,
+      `${decision.signal_date} · 長榮（2603）收在 ${cash(decision.close)}，觸發中期買訊。`));
     text('gate-text',t(
-      `The last ${decision.sample_size} medium-term exits had a ${num(decision.win_rate*100,0)}% win rate and a trade Sharpe of ${num(decision.trade_sharpe)}. Win rate met the 35% threshold. Negative Sharpe kept longs paused. First observed pause ${decision.paused_since}. Last exit ${decision.sample_end}. Both tests must pass after new exits. Without new exits, a separate review is required.`,
-      `中期策略最近 ${decision.sample_size} 筆出場（含分批出場）的勝率為 ${num(decision.win_rate*100,0)}%，交易夏普值為 ${num(decision.trade_sharpe)}。勝率達到 35% 門檻，交易夏普值仍低於零。本輪暫停始於 ${decision.paused_since}，最後出場日 ${decision.sample_end}。新增出場後兩項都達標才恢復，沒有新樣本時須另行複核。`));
+      `The last ${decision.sample_size} exits, including partial sales, met the 35% win-rate threshold. Trade Sharpe was ${num(decision.trade_sharpe)}, below zero. The pause began on ${decision.paused_since}. The last exit was on ${decision.sample_end}.`,
+      `最近 ${decision.sample_size} 筆中期出場（含分批出場）勝率達到 35% 門檻，交易夏普值 ${num(decision.trade_sharpe)} 低於零。策略自 ${decision.paused_since} 暫停做多，最後出場日為 ${decision.sample_end}。`));
     text('quote-description',t(
       `On ${run.end}, the previous close was ${cash(paper.reference)}. Evergreen closed at ${cash(paper.close)}. The ordinary-stock price band was ${paper.low}–${paper.high}.`,
       `${run.end} 長榮收在 ${cash(paper.close)}。以前收 ${cash(paper.reference)} 計算，一般股票當日價格範圍為 ${paper.low} 至 ${paper.high} 元。`));

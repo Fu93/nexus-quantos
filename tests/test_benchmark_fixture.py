@@ -48,6 +48,7 @@ def test_report_uses_completed_positions_and_exposes_the_auction_assumption(pric
     assert "| Win rate / profit factor | 38.5% / 0.84 |" in report
     for result in (stress, priority):
         assert f"TWD {result.metrics['total_pnl']:+,.2f}" in report
-        for doc in ("README.md", "README.zh-TW.md"):
-            source = (Path(__file__).resolve().parents[1] / doc).read_text(encoding="utf-8")
-            assert f"{abs(result.metrics['total_pnl']):,.2f}" in source
+    for doc in ("README.md", "README.zh-TW.md"):
+        source = (Path(__file__).resolve().parents[1] / doc).read_text(encoding="utf-8")
+        row = next(line for line in source.splitlines() if "](docs/BENCHMARK_REPORT.md)" in line)
+        assert ("NT$10M" if doc == "README.md" else "1,000 萬元") in row

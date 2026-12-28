@@ -56,7 +56,7 @@ python -m pytest -q tests/test_paper_receipts.py tests/test_receipt_browser.py
 
 ## Observe a first attempt
 
-[Start the three tasks](https://fu93.github.io/nexus-quantos/?lang=en#trial) · [開始三題測試](https://fu93.github.io/nexus-quantos/?lang=zh#trial)
+[Guided replay](https://fu93.github.io/nexus-quantos/?lang=en#trial) · [互動練習](https://fu93.github.io/nexus-quantos/?lang=zh#trial)
 
 Use the same build for every participant. Ask for consent before collecting results. Let each person work without hints. The page records an outcome and elapsed seconds per task, including reading and navigation. The local JSON contains a random run ID, task outcomes, timing and a format version. The participant chooses whether to share it.
 
