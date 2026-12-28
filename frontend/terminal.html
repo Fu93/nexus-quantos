@@ -9686,17 +9686,7 @@
     async function loadRevData(symbol) {
       const sym = sanitizeSymbol(symbol || currentSymbol);
       const banner = document.getElementById("revStatusBanner");
-      await loadSymbolPanel("rev", sym, async () => {
-        try {
-          return await panelJson(`/api/terminal/revenue_radar/${sym}`);
-        } catch (error) {
-          if (error.reason !== "NO_REVENUE_HISTORY" || !/^[0-9]{4}$/.test(sym)) throw error;
-          const report = await panelJson(`/api/market/taiwan/statements?symbol=${sym}`);
-          const m = report?.monthly;
-          if (report.code !== sym || (!Number.isFinite(m?.revenue) && !report.reports?.length)) throw error;
-          return {score_available: false, report};
-        }
-      }, (data) => {
+      await loadSymbolPanel("rev", sym, () => panelJson(`/api/terminal/revenue_radar/${sym}?include_reports=true`), (data) => {
         if (data.report) {
           const m = data.report.monthly;
           document.getElementById("revScoring").style.display = "none";

@@ -455,7 +455,7 @@ def get_terminal_whales_screener_route(
 
 
 @router.get("/api/terminal/revenue_radar/{code}")
-def get_terminal_revenue_radar_route(code: str):
+def get_terminal_revenue_radar_route(code: str, include_reports: bool = False):
     """[T-Terminal <REV>] 提供台股高頻月營收動能雷達、YoY/MoM 季節性 Z-Score、PEAD 漂移判定
 
     Fail-closed: 無法識別的代號由 router 層閘門擋下 (404 SYMBOL_NOT_IDENTIFIED)，
@@ -463,6 +463,20 @@ def get_terminal_revenue_radar_route(code: str):
     """
     try:
         payload = TerminalFinancialService.get_revenue_radar(code)
+        if include_reports and payload.get("reason") == "NO_REVENUE_HISTORY":
+            from core.securities_master import SecuritiesMaster
+            from core.taiwan_board import frozen
+            from core.taiwan_statements import issuer
+
+            security = SecuritiesMaster.get().lookup(code)
+            if (not frozen() and security and security.code == code and security.kind == "STOCK"
+                    and security.board in (".TW", ".TWO")):
+                report = issuer(code, "TSE" if security.board == ".TW" else "OTC", security.name)
+                if report["reports"] or report["monthly"]:
+                    return JSONResponse(content={
+                        "status": "success", "code": code, "report": report,
+                        "score_available": False, "score": None, "basis": "MOPS_REPORTS",
+                    })
         return JSONResponse(content=payload)
     except Exception as e:
         logger.error(f"[api/terminal/revenue_radar] 查詢失敗 {code}: {e}", exc_info=True)

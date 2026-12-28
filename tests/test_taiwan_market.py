@@ -786,3 +786,21 @@ def test_indexed_chart_stops_at_missing_session(monkeypatch):
     rows = {days[i]: entries[DAY] for i in (0, 1, 3)}
     monkeypatch.setattr(prices, "_series", lambda *a: (set(days), rows))
     assert prices.indexed_kline("6488").dates == days[1::-1]
+
+
+def test_terminal_monthly_report_is_opt_in_unscored_and_excluded_from_demo(monkeypatch):
+    from api.routers import terminal
+    from core import taiwan_statements as filings
+
+    empty = {"status": "DATA_UNAVAILABLE", "reason": "NO_REVENUE_HISTORY"}
+    monkeypatch.setattr(terminal.TerminalFinancialService, "get_revenue_radar", lambda c: empty)
+    monkeypatch.setattr(filings, "market_now", lambda: NOW)
+    month = {"month": "2026-11", "published": "2026-12-17", "name": "台積電", "revenue": 561906541}
+    board.save(board.root() / "TSE-monthly.json.gz", {"2330": month})
+    read = terminal.get_terminal_revenue_radar_route
+    assert json.loads(read("2330").body) == empty
+    result = json.loads(read("2330", include_reports=True).body)
+    assert result["report"]["monthly"] == month and not result["score_available"]
+    assert result["score"] is None and result["basis"] == "MOPS_REPORTS"
+    monkeypatch.setenv("QUANTOS_FROZEN_DEMO", "1")
+    assert json.loads(read("2330", include_reports=True).body) == empty
