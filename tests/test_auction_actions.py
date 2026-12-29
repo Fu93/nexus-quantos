@@ -168,6 +168,15 @@ def test_exchange_detail_keys_cannot_swap_dates_or_monetary_fields(tmp_path):
         events.normalize(cache, wrong, False)
 
 
+def test_undisclosed_term_deletion_cannot_turn_an_event_into_a_normal_session(tmp_path):
+    lines = events.TERMS.read_bytes().splitlines(keepends=True)
+    reduced = tmp_path / "missing-event.csv"
+    reduced.write_bytes(b"".join(row for row in lines if not row.startswith(b"2492,2017-09-19,")))
+    assert len(reduced.read_bytes().splitlines()) + 1 == len(lines)
+    with pytest.raises(ValueError, match="fingerprint"):
+        events.read_terms(reduced)
+
+
 def test_replacement_shares_reconcile_with_both_fills_and_restricted_balance():
     from scripts.auction_ledger import verify_orders
 

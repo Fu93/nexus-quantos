@@ -6,6 +6,7 @@ import csv
 from dataclasses import asdict, replace
 from datetime import date, datetime
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
 import re
 
@@ -17,6 +18,7 @@ from taiwan_strategy.backtest.actions import CorporateAction
 
 SITE = h.ROOT / "docs/site"
 TERMS = SITE / "auction/action_terms.csv"
+TERMS_SHA256 = "edc771347442e013c66920aa06d19764479dcf1317f1363e50181fd4b73d7e2d"
 TWTAUU = "https://www.twse.com.tw/rwd/zh/reducation/TWTAUU"
 KINDS = {"退還股款": "reduction", "彌補虧損": "loss_reduction", "息": "cash", "權": "rights", "權息": "mixed"}
 
@@ -126,11 +128,18 @@ def collect(cache, inputs=SITE / "split/holdout_inputs.csv"):
     return deduplicate(events)
 
 
+def verified_terms(path=TERMS):
+    """An omitted row would otherwise look exactly like a day without an event."""
+    data = path.read_bytes()
+    if sha256(data).hexdigest() != TERMS_SHA256:
+        raise ValueError("Unexpected TWSE terms fingerprint. Reconcile the data vintage before replay.")
+    return data.decode("utf-8")
+
+
 def read_terms(path=TERMS):
-    with path.open(encoding="utf-8") as stream:
-        return deduplicate(CorporateAction(**{
-            k: v if k in ("symbol", "effective", "kind") else Decimal(v)
-            for k, v in row.items()}) for row in csv.DictReader(stream))
+    return deduplicate(CorporateAction(**{
+        k: v if k in ("symbol", "effective", "kind") else Decimal(v)
+        for k, v in row.items()}) for row in csv.DictReader(verified_terms(path).splitlines()))
 
 
 def apply_terms(bars, actions):
@@ -181,6 +190,8 @@ def main():
     args = parser.parse_args()
     events = collect(PublicCache(args.cache, fetch=args.fetch))
     data = h.csv_text([asdict(event) for event in events]).encode()
+    if args.output.resolve() == TERMS.resolve() and sha256(data).hexdigest() != TERMS_SHA256:
+        raise ValueError("TWSE terms changed. Use --output outside the checkout to inspect this vintage.")
     if args.check:
         if args.output.read_bytes() != data:
             raise ValueError("TWSE terms differ from the saved file")
