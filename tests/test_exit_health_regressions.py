@@ -80,7 +80,7 @@ def test_replay_needs_a_review_when_no_more_positions_can_exit():
                                  confidence=75., industry="航運業") for d in days[::3]])
 
     def replay(schedule=()):
-        cfg = BacktestConfig(days[0], days[-1], breaker_reviews=schedule)
+        cfg = BacktestConfig(days[0], days[-1], initial_capital=10_000_000, breaker_reviews=schedule)
         return run_backtest(cfg, signals, {"2603": prices})
 
     paused = replay()

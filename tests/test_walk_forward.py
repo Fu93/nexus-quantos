@@ -32,7 +32,7 @@ def _date(frame, i):
 
 def _config(frame, last=43):
     return BacktestConfig(start_date=_date(frame, 20), end_date=_date(frame, last),
-                          enable_circuit_breaker=False, initial_capital=10_000_000)
+                          enable_circuit_breaker=False, initial_capital=50_000_000)
 
 
 @pytest.mark.parametrize("periods", [(2, 3, 0), (2, 3, -1), (0, 3, 3), (3, 1, 1), (4, 3, 1.5)])
@@ -150,6 +150,7 @@ def test_endpoint_counts_sessions_once_and_invalidates_on_data_change(tmp_path, 
     response = router.get_walkforward()
     assert response["status"] == "success"
     data = response["data"]
+    assert data["precommitted_open"] is True and data["initial_capital_twd"] == 10_000_000
     assert (data["train_days"], data["test_days"], data["total_windows"]) == (80, 30, 3)
     assert data["unused_sessions"] == 1
     assert data["cash_windows"] == 3

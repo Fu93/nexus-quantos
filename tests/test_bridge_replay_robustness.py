@@ -68,7 +68,7 @@ def test_partial_exits_are_one_prior_friday_decision_and_repricing_uses_no_futur
     from taiwan_strategy.backtest.engine import BacktestConfig
 
     records = pd.DataFrame([_fill(quantity=5, exit_price=106.), _fill(quantity=6, exit_price=99.)])
-    cfg = BacktestConfig("2026-01-23", "2026-01-27")
+    cfg = BacktestConfig("2026-01-23", "2026-01-27", initial_capital=10_000_000)
     original = records.copy()
     data = {"2603": _quotes()}
     unpriced = trade_records_to_signals(records)
@@ -121,7 +121,7 @@ def test_missing_trade_date_quote_never_slips_one_day_forward():
     from taiwan_strategy.backtest.bridge import run_v5_backtest_from_records
     from taiwan_strategy.backtest.engine import BacktestConfig
     records = pd.DataFrame([_fill()])
-    cfg = BacktestConfig("2026-01-23", "2026-01-27")
+    cfg = BacktestConfig("2026-01-23", "2026-01-27", initial_capital=10_000_000)
     for omit in ["2026-01-23", "2026-01-26"]:
         data = {"2603": _quotes().query("date != @omit")}
         result = run_v5_backtest_from_records(records, config=cfg, price_data=data)
@@ -142,7 +142,7 @@ def test_only_the_recorded_session_regime_can_authorize_a_replay():
         assert result.config.end_date == "2026-01-27"
         assert all(d["reason"] == "missing_or_conflicting_regime" for d in result.decisions)
     one = trade_records_to_signals(records.head(1), price_data=market)
-    cfg = engine.BacktestConfig("2026-01-23", "2026-01-27")
+    cfg = engine.BacktestConfig("2026-01-23", "2026-01-27", initial_capital=10_000_000)
     standalone = engine.run_backtest(cfg, one, market)
     assert standalone.trades[0].regime_at_entry == "caution"
     assert standalone.metrics["statistical_gate"]["verdict"] == "GATE_SELECTED_ENTRY_COHORT"

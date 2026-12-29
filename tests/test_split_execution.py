@@ -52,6 +52,9 @@ def _scenario(before, direction=1):
 
 def test_suspended_order_uses_new_atr_and_respects_day_order_expiry():
     cfg, signals, data = _scenario(False)
+    locked = run_backtest(cfg, signals, data)
+    assert not locked.trades and locked.decisions[0]["reason"] == "split_transition"
+    cfg = replace(cfg, commit_open=False)
     result = run_backtest(cfg, signals, data)
     decision, = result.decisions
     assert (decision["atr_before"], decision["atr_after"], decision["split_factor"]) == (4, .4, 10)

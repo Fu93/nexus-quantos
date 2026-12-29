@@ -6,6 +6,7 @@ import pandas as pd
 from taiwan_strategy.backtest.engine import (
     BacktestConfig,
     Position,
+    Portfolio,
     _check_exit,
     compute_backtest_metrics,
 )
@@ -60,9 +61,13 @@ def test_same_bar_collision_respects_nearest_open_when_explicit():
     future_prices = pd.DataFrame(
         [{"date": "2026-01-05", "open": 104.0, "high": 106.0, "low": 94.0, "close": 105.5, "volume": 1_000_000}]
     )
-    exit_price, _, _ = _check_exit(pos, future_prices, cfg)
+    pos.shares = pos._orig_shares = 2000
+    pos.current_value = pos.entry_value = 200000.
+    portfolio, fills = Portfolio(cfg), []
+    portfolio.add_position(pos)
+    exit_price, _, _ = _check_exit(pos, future_prices, cfg, portfolio, fills)
     assert exit_price is None or exit_price != 95.0
-    assert pos.tp1_executed is True
+    assert pos.tp1_executed is True and fills[0].shares == 1000
 
 
 def test_calmar_is_none_on_zero_drawdown():

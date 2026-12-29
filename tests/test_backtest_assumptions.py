@@ -9,7 +9,7 @@ from taiwan_strategy.backtest.walkforward import run_parameter_sensitivity_analy
 
 
 DAYS = ("2026-05-04", "2026-05-05", "2026-05-06")
-BASE = BacktestConfig(DAYS[0], DAYS[-1])
+BASE = BacktestConfig(DAYS[0], DAYS[-1], initial_capital=10_000_000)
 
 
 def inputs():

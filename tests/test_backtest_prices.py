@@ -26,7 +26,7 @@ def test_0051_preserves_the_quoted_five_cent_step_through_final_liquidation():
         dict(date=day, open=115.85, high=116., low=115.75, close=115.95, volume=200000)
         for day in ("2026-04-13", "2026-04-14")
     ])
-    cfg = bt.BacktestConfig("2026-04-13", "2026-04-14", slippage=0.)
+    cfg = bt.BacktestConfig("2026-04-13", "2026-04-14", slippage=0., initial_capital=10_000_000)
     sim = bt.run_backtest(cfg, signals, {"0051": prices})
     exit_leg, = sim.trades
     assert exit_leg.entry_reference == 115.85

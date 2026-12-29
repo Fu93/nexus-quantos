@@ -29,7 +29,7 @@ def priorities(panel, rows):
     for symbol in rows.stock_id.unique():
         bars = panel.bars[symbol]
         bars = bars.loc[bars.date <= cutoff]
-        close = bars.close * bars.get("share_unit", 1)
+        close = bars.close * bars.get("comparison_unit", bars.get("share_unit", 1))
         returns = close / close.shift(20) - 1
         turnover = (bars.close * bars.volume).rolling(20).mean()
         scores[symbol] = dict(zip(bars.date, zip(returns, turnover)))

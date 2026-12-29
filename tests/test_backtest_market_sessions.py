@@ -103,14 +103,14 @@ def test_one_symbol_is_not_expanded_to_the_full_stock_pool_and_caution_sizes_the
     def run(regime):
         obs = {d: observation(d, regime) for d in DAYS}
         scans = market(monkeypatch, obs, {DAYS[0]: [proposal(DAYS[0])]})
-        result = facade.run_portfolio_backtest(engine.BacktestConfig(DAYS[0], DAYS[-1], universe="2603"))
+        cfg = engine.BacktestConfig(DAYS[0], DAYS[-1], universe="2603", initial_capital=10_000_000)
+        result = facade.run_portfolio_backtest(cfg)
         assert all(s["stock_ids"] == ["2603"] and s["pit_filter"] and s["offline"] for s in scans)
         assert result.decisions[0]["regime"] == regime
         return result.trades[0].shares
-    # Halving uses the planned shares at the observed 100 open. Impact
-    # pushes the bull fill to 100.50, where the final 8% cap also binds.
-    assert run("caution") == 400
-    assert run("bull") == 796
+    # Reserve against the stressed upper bound before rounding to board lots.
+    assert run("caution") == 3000
+    assert run("bull") == 6000
 
 
 def test_missing_partial_facade_inputs_are_never_silently_replaced(monkeypatch):
@@ -128,20 +128,22 @@ def test_unknown_preset_never_substitutes_a_full_market_scan(monkeypatch):
 
 
 def test_caution_checks_aggregate_gross_value_after_impact_across_industries():
-    names = [str(i) for i in range(2300, 2315)]
+    names = [str(i) for i in range(2300, 2316)]
     frame = pd.DataFrame([dict(date=d, open=100., high=101., low=99., close=100., volume=2_000_000)
                           for d in DAYS])
     orders = pd.DataFrame([
         dict(stock_id=code, entry_price=100., period="mid", direction=1, confidence=85.,
-             atr=2., signal_date=DAYS[0], industry=str(i % 4), regime="caution")
+             atr=2., signal_date=DAYS[0], industry=str(i % 4), regime="caution", auction_rank=i+1)
         for i, code in enumerate(names)
     ])
-    cfg = engine.BacktestConfig(DAYS[0], DAYS[-1])
+    cfg = engine.BacktestConfig(DAYS[0], DAYS[-1], initial_capital=10_000_000, max_positions=len(names))
     result = engine.run_backtest(cfg, orders, {k: frame for k in names})
     actual = sum(t.shares * t.entry_price for t in result.trades)
     assert actual <= cfg.initial_capital * .5
-    assert sum(d["reason"] == "entered" for d in result.decisions) == 12
-    assert sum(d["reason"] == "regime_exposure_cap" for d in result.decisions) == 3
+    assert sum(d["reason"] == "entered" for d in result.decisions) == 15
+    assert sum(d["order_shares"] * d.get("reserve_price", 0) for d in result.decisions) <= cfg.initial_capital * .5
+    assert result.decisions[-2]["order_shares"] == 1000
+    assert result.decisions[-1]["reason"] == "regime_exposure_cap"
     assert result.equity_curve.iloc[1].gross_market_value <= cfg.initial_capital * .5
 
 
@@ -151,7 +153,7 @@ def _dated_replay():
     signals.attrs["market_sessions"] = {d: dict(regime="bull", symbol="TAIEX", close=20000.) for d in DAYS}
     bars = pd.DataFrame([dict(date=d, open=100., high=101., low=99., close=100., volume=2000000)
                          for d in DAYS])
-    return engine.BacktestConfig(DAYS[0], DAYS[-1]), signals, bars
+    return engine.BacktestConfig(DAYS[0], DAYS[-1], initial_capital=10_000_000), signals, bars
 
 
 def test_missing_end_of_the_market_calendar_cannot_move_liquidation_back_in_time():

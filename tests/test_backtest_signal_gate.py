@@ -100,7 +100,7 @@ def bars():
 ])
 def test_corrupt_order_neither_enters_nor_aborts_a_valid_sibling(key, bad, reason):
     signals = pd.DataFrame([idea(**{key: bad}), idea("2615")], dtype=object)
-    cfg = engine.BacktestConfig(DAY, "2026-05-08")
+    cfg = engine.BacktestConfig(DAY, "2026-05-08", initial_capital=10_000_000)
     result = engine.run_backtest(cfg, signals, {"2603": bars(), "2615": bars()})
     assert {d["stock_id"]: d["reason"] for d in result.decisions} == {"2603": reason, "2615": "entered"}
     assert {t.stock_id for t in result.trades} == {"2615"}
@@ -115,7 +115,7 @@ def test_missing_signal_fields_are_not_replaced_by_an_inferred_trade(field, expe
     del sig[field]
     result = engine.run_backtest(engine.BacktestConfig(DAY, "2026-05-08"), pd.DataFrame([sig]), {"2603": bars()})
     assert result.decisions[0]["reason"] == expected
-    assert not result.trades and result.equity_curve.cash.eq(1_000_000.).all()
+    assert not result.trades and result.equity_curve.cash.eq(result.config.initial_capital).all()
 
 
 @pytest.mark.parametrize("mode", ["T1_open", "T_close", "T1_open_slippage", "T1_pullback_limit"])
@@ -132,10 +132,10 @@ def test_untraded_signal_session_is_not_an_entry_reference(mode, missing):
 def test_adverse_gap_cannot_turn_a_stop_negative_or_switch_to_an_invented_distance():
     market = bars()
     market.loc[1] = ["2026-05-08", 94., 95., 93., 94., 5_000_000]
-    cfg = engine.BacktestConfig(DAY, "2026-05-08")
+    cfg = engine.BacktestConfig(DAY, "2026-05-08", initial_capital=20_000_000)
     result = engine.run_backtest(cfg, pd.DataFrame([idea(atr=48., stop_price=4.)]), {"2603": market})
     assert not result.trades and result.decisions[0]["reason"] == "bad_stop"
-    assert result.equity_curve.cash.eq(1_000_000.).all()
+    assert result.equity_curve.cash.eq(cfg.initial_capital).all()
 
 
 def test_an_unknown_confidence_cannot_win_a_tie_and_bad_override_cannot_enable_defaults():
