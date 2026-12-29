@@ -56,3 +56,27 @@ def test_archive_must_match_pinned_release_before_unpacking(tmp_path):
         out.writestr("summary", "{}")
     with pytest.raises(ValueError, match="Unverified archive"):
         audit.check_archive([], sample)
+
+
+@pytest.mark.parametrize("venue", ["TSE", "OTC"])
+def test_regular_share_reports_cover_gaps_and_take_precedence(tmp_path, monkeypatch, venue):
+    days = ["2026-12-24", "2026-12-23", "2026-12-22"]
+    items = {"1234": {"board": venue, "kind": "STOCK", "name": "Issuer"}}
+    bars = [{"date": d, "price": 50, "board": venue} for d in days]
+    monkeypatch.setattr(audit.history, "history", lambda *a, **kw: {"verified": 3, "bars": bars, "previous": []})
+    monkeypatch.setattr(audit, "check_publications", lambda db, days: 2)
+    monkeypatch.setattr(audit.branches, "_read_day", lambda db, d: (
+        {"1234"} if d == days[0] else set(), {"1234"} if d in days[:2] else set()))
+
+    def reports(code, data, occupied):
+        assert occupied == set(days[:2])
+        return [bars[2]]
+
+    monkeypatch.setattr(audit.names, "reports", reports)
+    output = tmp_path / "branches.csv"
+    result = audit.check_branches(days, items, Path(__file__), output)
+    for key in ("all", "STOCK", venue + "-STOCK"):
+        assert result[key] == dict(symbols=1, priced=3, rankings=0, named=1, shares=2, missing=0, complete=1)
+    with output.open(encoding="utf-8-sig") as stream:
+        row = next(csv.DictReader(stream))
+        assert (row["regular_shares"], row["esb_shares"], row["missing_dates"]) == ("2", "0", "")

@@ -170,20 +170,26 @@ def check_branches(days, items, db, output):
     groups = defaultdict(Counter)
     with output.open("x", newline="", encoding="utf-8-sig") as stream:
         writer = csv.writer(stream)
-        writer.writerow(["symbol", "venue", "kind", "priced_days", "rankings", "named_lots", "esb_shares", "missing_dates"])
+        writer.writerow(["symbol", "venue", "kind", "priced_days", "rankings", "named_lots", "esb_shares", "regular_shares", "missing_dates"])
         for code, item in sorted(items.items()):
             venue, kind = item["board"], item["kind"]
             data = history.history(code, venue, days[0], len(days), name=item["name"])
             require(data["verified"] == len(days), "Incomplete calendar " + code)
             bars = {b["date"]: b for b in data["bars"] + data["previous"] if b.get("price")}
-            regular = {d for d in ranks[code] if d in bars and bars[d]["board"] in ("TSE", "OTC")}
+            # Attribute each priced day once: balanced shares, then rankings, then named lots.
+            listed = {d for d, bar in bars.items() if bar["board"] in ("TSE", "OTC")}
+            regular_shares = shares[code] & listed
             emerging = {d for d in shares[code] if d in bars and bars[d]["board"] == "ESB"}
-            named = {r["date"] for r in names.reports(code, data, regular | emerging)}
-            gaps = bars.keys() - regular - emerging - named
-            writer.writerow([code, venue, kind, len(bars), len(regular), len(named), len(emerging), " ".join(sorted(gaps))])
+            detailed = regular_shares | emerging
+            ranked = (ranks[code] & listed) - detailed
+            occupied = ranked | detailed
+            named = {r["date"] for r in names.reports(code, data, occupied)}
+            gaps = bars.keys() - occupied - named
+            writer.writerow([code, venue, kind, len(bars), len(ranked), len(named), len(emerging),
+                             len(regular_shares), " ".join(sorted(gaps))])
             for label in ("all", kind, venue + "-" + kind):
-                groups[label].update(symbols=1, priced=len(bars), rankings=len(regular), named=len(named),
-                                     shares=len(emerging), missing=len(gaps), complete=int(bool(bars) and not gaps))
+                groups[label].update(symbols=1, priced=len(bars), rankings=len(ranked), named=len(named),
+                                     shares=len(detailed), missing=len(gaps), complete=int(bool(bars) and not gaps))
     return dict(groups)
 
 

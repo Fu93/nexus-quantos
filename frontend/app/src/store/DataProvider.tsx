@@ -51,7 +51,9 @@ export interface DataState {
   failedEndpoints: string[];
   /** 最近一次抓取成功取得資料的端點數 */
   succeededCount: number;
-  /** 最後一次「真的取得資料」的時間；全數失敗時不會推進 */
+  /** 每輪主查詢完成都遞增，讓獨立資料源在部分失敗時也能刷新。 */
+  refreshSequence: number;
+  /** 僅當本輪所有端點都成功時才有同步時間。 */
   lastUpdated: Date | null;
 }
 
@@ -72,6 +74,7 @@ const EMPTY: DataState = {
   factorExposure: null,
   failedEndpoints: [],
   succeededCount: 0,
+  refreshSequence: 0,
   lastUpdated: null,
 };
 
@@ -202,6 +205,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         stratHealth: stratHealth,
         failedEndpoints,
         succeededCount,
+        refreshSequence: prev.refreshSequence + 1,
         lastUpdated: failedEndpoints.length === 0 ? new Date() : null,
       }));
       return { succeededCount, failedEndpoints };

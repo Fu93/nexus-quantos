@@ -11,6 +11,7 @@ import json
 import time
 import logging
 import math
+from decimal import Decimal
 import numpy as np
 from datetime import date
 from pathlib import Path
@@ -1791,8 +1792,9 @@ def post_terminal_position_trailing_stop_route(req: Dict[str, Any]):
         if not math.isfinite(atr_14) or atr_14 <= 0:
             raise HTTPException(status_code=422, detail="ATR_14_UNAVAILABLE")
 
-        tp1_price = float(req.get("tp1_price") or (entry_price * 1.05))
-        tp2_price = float(req.get("tp2_price") or (entry_price * 1.10))
+        entry = Decimal(str(entry_price))
+        tp1_price = float(req.get("tp1_price") or entry * Decimal("1.05"))
+        tp2_price = float(req.get("tp2_price") or entry * Decimal("1.10"))
 
         # 初始防守線：呼叫端明確給定則尊重；否則以大量換手結構錨點推導（取不到則退回 -5%）
         if req.get("initial_stop") is not None:
@@ -1801,8 +1803,17 @@ def post_terminal_position_trailing_stop_route(req: Dict[str, Any]):
         else:
             initial_stop, stop_resolution = _resolve_structural_initial_stop(symbol, entry_price)
 
-        from core.tick_mesh import tw_tick_flags, get_tick_size, floor_to_tick
+        from core.tick_mesh import tw_tick_flags, get_tick_size, floor_to_tick, ceil_to_tick
         flags = tw_tick_flags(symbol)
+        initial_stop = floor_to_tick(initial_stop, **flags)
+        if req.get("initial_stop") is None:
+            # Rounding a structural stop down must not widen the automatic 5% limit.
+            risk_floor = ceil_to_tick(float(entry * Decimal("0.95")), **flags)
+            initial_stop = max(initial_stop, risk_floor)
+            if initial_stop >= entry_price:
+                raise HTTPException(status_code=422, detail="NO_VALID_STOP_TICK")
+            stop_resolution["stop_dist_pct"] = round(100 * (entry_price - initial_stop) / entry_price, 2)
+
         state = engine.compute_dynamic_stop(
             tick_unit=get_tick_size(entry_price, **flags),
             tick_flags=flags,
@@ -1813,7 +1824,7 @@ def post_terminal_position_trailing_stop_route(req: Dict[str, Any]):
             atr_14=atr_14,
             tp1_price=tp1_price,
             tp2_price=tp2_price,
-            initial_stop=floor_to_tick(initial_stop, **flags)
+            initial_stop=initial_stop,
         )
         payload = state.to_dict()
         payload["atr_source"] = atr_source

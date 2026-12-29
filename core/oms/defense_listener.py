@@ -16,6 +16,7 @@ core/oms/defense_listener.py
 import sys
 import time
 import math
+from decimal import Decimal
 import logging
 import threading
 from typing import Dict, Any, List, Optional, Callable
@@ -158,12 +159,20 @@ class RealtimeDefenseListener:
         flags = tw_tick_flags(norm_sym)
         if tick_unit is None:
             tick_unit = get_tick_size(entry_price, **flags)
-        if initial_stop is None:
-            initial_stop = (floor_to_tick(entry_price * .95, **flags) if norm_dir == "LONG"
-                            else ceil_to_tick(entry_price * 1.05, **flags))
-        if tp1_price is None:
-            tp1_price = (ceil_to_tick(entry_price * 1.05, **flags) if norm_dir == "LONG"
-                         else floor_to_tick(entry_price * .95, **flags))
+        if initial_stop is None or tp1_price is None:
+            # Compute exact percentage levels before applying directional tick rounding.
+            entry = Decimal(str(entry_price))
+            lower = float(entry * Decimal("0.95"))
+            upper = float(entry * Decimal("1.05"))
+            is_long = norm_dir == "LONG"
+            # Round automatic stops toward entry to cap risk, targets away from entry.
+            align = ceil_to_tick if is_long else floor_to_tick
+            if initial_stop is None:
+                initial_stop = align(lower if is_long else upper, **flags)
+                if (is_long and initial_stop >= entry_price) or (not is_long and initial_stop <= entry_price):
+                    raise ValueError("No valid stop tick within the risk limit")
+            if tp1_price is None:
+                tp1_price = align(upper if is_long else lower, **flags)
         if any(not math.isfinite(v) or v <= 0 for v in (initial_stop, tp1_price, tick_unit)):
             raise ValueError("Invalid defense price or tick")
         init_peak_h = entry_price if norm_dir == "LONG" else 0.0

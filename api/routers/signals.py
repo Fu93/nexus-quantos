@@ -17,7 +17,9 @@ from typing import Optional, List, Dict, Any, Tuple
 
 from fastapi import APIRouter
 from api.database import db_query
+from core.forming_bar_fix import settled_session
 from core.market_time import market_now, market_today
+from core.trading_calendar import is_trading_day
 from core.paths import STRATEGY_DB_PATH, DAILY_SCAN_DIR, PRICE_CACHE_DIR, FROZEN_DEMO, RUNTIME_ROOT
 
 logger = logging.getLogger("twquant.api")
@@ -621,7 +623,7 @@ def _closing_mark(dates, closes, entered, cutoff):
     bars = {}
     for day, close in zip(dates, closes, strict=True):
         day = _date.fromisoformat(str(day)[:10])
-        if start <= day <= cutoff:
+        if start <= day <= cutoff and is_trading_day(day):
             bars[day] = close if day not in bars else None
     if not bars:
         return None, None
@@ -658,7 +660,7 @@ def get_execution(start: str = "", end: str = ""):
     except Exception:
         return {"status": "DATA_UNAVAILABLE", "reason": "LEDGER_UNAVAILABLE", "data": None}
 
-    cutoff = market_today()
+    cutoff = settled_session()
     trades = []
     for t in trades_db:
         entry = t.get("entry_price")
