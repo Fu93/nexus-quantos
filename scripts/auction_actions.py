@@ -33,8 +33,13 @@ def number(text, unit=""):
 
 
 def table(doc, start, finish, reduction):
-    fields = ["恢復買賣日期", "股票代號", "名稱", "停止買賣前收盤價格", "恢復買賣參考價"] if reduction else [
-        "資料日期", "股票代號", "股票名稱", "除權息前收盤價", "除權息參考價", "權值+息值", "權/息"]
+    fields = [
+        "恢復買賣日期", "股票代號", "名稱", "停止買賣前收盤價格", "恢復買賣參考價",
+        "漲停價格", "跌停價格", "開盤競價基準", "除權參考價", "減資原因", "詳細資料",
+    ] if reduction else [
+        "資料日期", "股票代號", "股票名稱", "除權息前收盤價", "除權息參考價", "權值+息值",
+        "權/息", "漲停價格", "跌停價格", "開盤競價基準", "減除股利參考價", "詳細資料",
+    ]
     if (doc.get("stat") != "OK" or doc.get("strDate") != start or doc.get("endDate") != finish
             or doc.get("fields", [])[:len(fields)] != fields or not doc.get("data")):
         raise ValueError(f"Invalid TWSE table for {start}–{finish}")
@@ -51,10 +56,12 @@ def details(cache, code, key, reduction):
 
     def parse(doc):
         rows, fields = doc.get("data"), doc.get("fields")
-        label = "每壹仟股換發新股票" if reduction else "按普通股股東持股比例每千股無償配股"
+        labels = {0: "股票代號", 7: "每股認購金額", 11: "按股東持股比例每千股認購"}
+        labels.update({3: "每壹仟股換發新股票", 4: "每股退還股款", 5: "原股每股配發現金股利"}
+                      if reduction else {2: "(每股配發現金股利)除息", 4: "A. 按普通股股東持股比例每千股無償配股"})
         if (doc.get("stat", "").upper() != "OK" or not rows or len(rows) != 1
                 or len(rows[0]) != 12 or rows[0][0].strip() != code or not fields
-                or len(fields) != 12 or label not in fields[3 if reduction else 4]):
+                or len(fields) != 12 or any(fields[i].strip().rstrip("：") != v for i, v in labels.items())):
             raise ValueError(f"Invalid {api} for {code} on {stamp}")
         return rows[0]
 
@@ -74,6 +81,9 @@ def normalize(cache, row, reduction):
         if abs(prior - reference - dividend) > Decimal(".01"):
             raise ValueError("Inconsistent cash dividend")
     else:
+        # TWTAUU keys identify source records and can differ from the resumption date.
+        if not reduction and row[11].split(",")[-1].strip() != effective.replace("-", ""):
+            raise ValueError("Distribution date and detail key disagree")
         info = details(cache, symbol, row[10 if reduction else 11], reduction)
         if reduction:
             replacement, refund = number(info[3], "股"), number(info[4], "元/股")

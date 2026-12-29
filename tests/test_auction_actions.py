@@ -1,6 +1,7 @@
 """Published TWSE terms, independently of a broker or the private price cache."""
 from dataclasses import replace
 from decimal import Decimal as D
+import json
 from types import SimpleNamespace
 
 import numpy as np
@@ -127,3 +128,55 @@ def test_issuer_dates_terms_and_units_must_be_verified_before_use():
         events.apply_terms(pd.DataFrame(dict(date=["2017-09-01", WALSIN.effective], close=[4., 74.])), [WALSIN])
     with pytest.raises(ValueError, match="premature"):
         bt.BacktestPrices({"2492": pd.DataFrame([dict(date="2017-09-01", action=WALSIN)])})
+
+
+def test_exchange_detail_keys_cannot_swap_dates_or_monetary_fields(tmp_path):
+    cache = events.PublicCache(tmp_path)
+    fields = ["股票代號：", "股票名稱：", "停止買賣日期：", "每壹仟股換發新股票：",
+              "每股退還股款：", "原股每股配發現金股利：", "減資並(有償)現金增資：",
+              "每股認購金額：", "a. 公開承銷：", "b. 員工認購：", "c. 原股東認購：", "按股東持股比例每千股認購："]
+    detail = ["2492  ", "華新科", "106/09/07", "937.83800000 股", "0.621620 元/股",
+              "0 元/股", "0 股", "0 元/股", "0 股", "0 股", "0 股", "0 股"]
+    row = ["106/09/19", "2492", "華新科", "70.70", "74.72", "", "", "74.70", "", "退還股款", "2492,20170905"]
+    path = tmp_path / "TWTAVUDetail-2492-20170905.json"
+    path.write_text(json.dumps(dict(stat="OK", fields=fields, data=[detail])))
+    assert events.normalize(cache, row, True) == WALSIN
+    fields[4], fields[5] = fields[5], fields[4]
+    path.write_text(json.dumps(dict(stat="OK", fields=fields, data=[detail])))
+    with pytest.raises(ValueError, match="Invalid TWTAVUDetail"):
+        events.normalize(cache, row, True)
+    wrong = ["105/07/26", "9910", "豐泰", "167", "144.64", "", "權息", "", "", "144.50", "", "9910,20160725"]
+    with pytest.raises(ValueError, match="detail key"):
+        events.normalize(cache, wrong, False)
+
+
+def test_replacement_shares_reconcile_with_both_fills_and_restricted_balance():
+    from scripts.auction_ledger import verify_orders
+
+    # Controlled warm-up and target distances. Closing price on 9/6 and the
+    # resumption day's OHLC are the dated observations used for the action.
+    days = list(pd.bdate_range(end="2017-09-05", periods=21).strftime("%Y-%m-%d"))
+    days.extend(["2017-09-06", "2017-09-19"])
+    bars = pd.DataFrame([dict(date=d, open=71., high=72., low=70., close=71., volume=5_000_000) for d in days])
+    bars.loc[21] = [days[21], 70.1, 71.4, 69.2, 70.7, 3530156]
+    bars.loc[22] = [days[22], 82.1, 82.1, 82., 82., 5933302]
+    book = bt.BacktestPrices({"2492": events.apply_terms(bars, [WALSIN])})
+    cfg = bt.BacktestConfig(days[20], days[-1], commit_open=True, initial_capital=8_500_000, impact_scale=1.)
+    signals = pd.DataFrame([dict(stock_id="2492", signal_date=days[20], direction=1,
+                                 industry="tech", confidence=78, period="short", atr=2., entry_price=71.)])
+    result = bt.run_backtest(cfg, signals, book)
+    assert result.decisions[0]["filled_shares"] == 8000
+    assert result.actions[0]["tradable"] == 7000 and result.actions[0]["receivable"] == 4972.96
+    assert sum(t.shares for t in result.trades) == 7000
+    summary, trace = h.ledger(result, days[20:], np.zeros(3), {}, {"2492"}, allow_marks=True)
+    assert summary["receivable_cents"] == 497296 and summary["restricted_cents"] == 4122173
+    assert trace[-1]["nav_cents"] == trace[-1]["cash_cents"] + summary["mark_cents"]
+    legs = h.exit_legs(2017, "test", result, book, detail=True)
+    verify_orders(result, legs, book, days[20:])
+    result.claims[0]["receivable"] += .01
+    with pytest.raises(ValueError, match="entitlement"):
+        verify_orders(result, legs, book, days[20:])
+    result.claims[0]["receivable"] = 4972.96
+    result.actions[0]["tradable"] += 1000
+    with pytest.raises(ValueError, match="Action ledger"):
+        verify_orders(result, legs, book, days[20:])

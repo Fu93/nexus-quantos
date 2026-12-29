@@ -91,6 +91,22 @@ def test_partial_exits_are_one_prior_friday_decision_and_repricing_uses_no_futur
     assert default.decisions[0]["entry_date"] == "2026-01-26"
 
 
+def test_recorded_replay_reserves_the_same_lots_before_either_open():
+    from taiwan_strategy.backtest.bridge import run_v5_backtest_from_records
+
+    results = []
+    for opening in (96., 104.):
+        quotes = _quotes()
+        quotes.loc[1, ["open", "low", "high"]] = [opening, 95., 105.]
+        result = run_v5_backtest_from_records(pd.DataFrame([_fill()]), price_data={"2603": quotes})
+        order, = result.decisions
+        assert result.config.locks_open and result.config.initial_capital == 10_000_000
+        assert order["order_shares"] == order["filled_shares"] > 0
+        assert order["filled_shares"] % 1000 == 0
+        results.append((order["signal_date"], order["order_shares"], order["reserved_cash"]))
+    assert results[0] == results[1]
+
+
 def test_no_synthetic_confidence_industry_atr_or_percent_stop_in_ledger_replay():
     import numpy as np
     bad = [

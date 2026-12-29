@@ -370,12 +370,15 @@ def exit_legs(year: int, rule: str, result: BacktestResult, book: BacktestPrices
                 gap_cents=money(t.gap_haircut_twd), fixed_cents=money(t.fixed_slippage_twd),
                 impact_ticks_cents=money(t.impact_ticks_twd), commission_cents=money(t.commission_twd),
                 tax_cents=money(t.tax_twd), cash_slip_cents=money(t.cash_slippage_twd),
-                opening_value_cents=money(t.entry_reference * t.shares),
-                basis_cents=money(t.entry_price * t.shares), entry_fee_cents=money(t.entry_costs),
-                exit_reference_cents=money(t.exit_reference * t.shares),
-                exit_value_cents=money(t.exit_price * t.shares),
-                slippage_bp=round(t.slippage_pct * 10000, 8),
             )
+            if result.config.locks_open:  # Keep the published protocol 2 schema byte-stable.
+                legs[-1].update(
+                    opening_value_cents=money(t.entry_reference * t.shares),
+                    basis_cents=money(t.entry_price * t.shares), entry_fee_cents=money(t.entry_costs),
+                    exit_reference_cents=money(t.exit_reference * t.shares),
+                    exit_value_cents=money(t.exit_price * t.shares),
+                    slippage_bp=round(t.slippage_pct * 10000, 8),
+                )
     return legs
 
 

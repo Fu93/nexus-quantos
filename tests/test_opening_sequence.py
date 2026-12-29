@@ -93,3 +93,15 @@ def test_an_opening_touch_has_no_queue_priority_and_unknown_order_stays_adverse(
         quote, reason, legs = settle(case, opening, 96., 83.3, 90.)
         assert not legs and not case[-1].tp1_executed
         assert quote == 85.1 and "停損" in reason
+
+
+def test_opening_partial_uses_closing_trail_only_from_tomorrow():
+    case = position()
+    case[-1].tp2_price = 120.
+    quote, reason, fills = settle(case, 96., 108., 93., 105.)
+    assert quote is reason is None and len(fills) == 1
+    assert case[-1].trailing_stop == 99.7
+    cfg, portfolio, pos = case
+    bar = dict(date=DAYS[2], open=99., high=100., low=98., close=100., volume=5_000_000)
+    quote, _, reason = bt._check_exit(pos, bar, cfg, portfolio, fills, current_date=DAYS[2])
+    assert quote == 99. and "開盤跳空" in reason
