@@ -19,7 +19,7 @@ from core.taiwan_history import sync_days
 
 LOG = logging.getLogger(__name__)
 JOBS = {"recent": 21, "history": 250, "statements": 8, "branches": 5, "branch-day": 1, "branch-week": 5, "branch-esb": 5,
-        "branch-archive": 250, "branch-gaps": 250, "branch-year": 250, "branch-esb-year": 250, "branch-symbol-year": 250}
+        "branch-supplement": 250, "branch-archive": 250, "branch-gaps": 250, "branch-year": 250, "branch-esb-year": 250, "branch-symbol-year": 250}
 
 
 def replay_coverage():
@@ -194,11 +194,17 @@ class Downloads:
                     with self.lock:
                         self.state.update(info)
 
-                info = branches.sync_market(
-                    quote_day(), JOBS[kind], progress=update, stop=self.cancel, emerging_only=kind in ("branch-esb", "branch-esb-year"),
-                    symbols=[symbol] if kind == "branch-symbol-year" else None,
-                    **({"gaps_only": True} if kind == "branch-gaps" else {}),
-                )
+                if kind == "branch-supplement":
+                    from core.taiwan_branch_supplement import sync
+
+                    info = sync(progress=update, stop=self.cancel)
+                else:
+                    info = branches.sync_market(
+                        quote_day(), JOBS[kind], progress=update, stop=self.cancel,
+                        emerging_only=kind in ("branch-esb", "branch-esb-year"),
+                        symbols=[symbol] if kind == "branch-symbol-year" else None,
+                        **({"gaps_only": True} if kind == "branch-gaps" else {}),
+                    )
                 update(info)
                 if info["failed"]:
                     raise ValueError("PARTIAL_BRANCH_HISTORY")

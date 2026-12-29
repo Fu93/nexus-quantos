@@ -1,5 +1,9 @@
 # How the exit correction changed the evidence
 
+Historical comparison using the earlier volume series. The [current replay](DEMO_DATA.md) uses TWSE full-day share counts and is evaluated separately.
+
+本頁保留原成交量版本的執行規則對照。[最新回放](DEMO_DATA.md) 已採證交所全日成交股數。
+
 [繁體中文](#繁體中文) · [Previous snapshot](https://github.com/Fu93/nexus-quantos/tree/7cd672e) · [Execution tests](../tests/test_exit_health_regressions.py)
 
 The earlier engine could ignore a stop after a large closing move, even when the market had traded through the stop earlier. It could also use a looser fixed stop before an active trailing stop. The rerun starts from the same histories. It recalculates fills, costs, subsequent decisions and rolling training windows. No discretionary restart was used.

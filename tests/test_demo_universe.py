@@ -82,7 +82,7 @@ def test_published_comparison_reconciles_with_original_fills_and_every_changed_p
         code = row["omitted_symbol"]
         rest = [leg for leg in fills if leg["stock_id"] != code]
         assert Decimal(row["static_remainder_twd"]) == audit._sum(rest, "net_twd")
-        assert Decimal(row["contribution_twd"]) + Decimal(row["static_remainder_twd"]) == Decimal("7544.44")
+        assert Decimal(row["contribution_twd"]) + Decimal(row["static_remainder_twd"]) == Decimal("8346.70")
         net = Decimal(row["rerun_net_twd"])
         assert Decimal(row["gross_twd"]) - Decimal(row["costs_twd"]) == net
         assert net - Decimal(row["static_remainder_twd"]) == Decimal(row["rerun_minus_static_twd"])
@@ -114,3 +114,24 @@ def test_changed_reference_ledger_is_refused(tmp_path):
     Path(original, audit.export.TABLES[0]).write_text("changed data")
     with pytest.raises(ValueError, match="Baseline differs"):
         audit.summarize(tmp_path, ["2330"])
+
+
+def test_offline_selector_matches_all_twelve_replays():
+    from html.parser import HTMLParser
+
+    options = {}
+
+    class Selector(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            fields = dict(attrs)
+            if tag == "option" and "data-fixed" in fields:
+                options[fields["value"]] = fields
+
+    Selector().feed((audit.PUBLISHED / "index.html").read_text(encoding="utf-8"))
+    assert set(options) == set(audit.SYMBOLS)
+    for row in audit._read(audit.PUBLISHED / audit.SUMMARY):
+        option = options[row["omitted_symbol"]]
+        for key, column in (("fixed", "static_remainder_twd"), ("net", "rerun_net_twd"),
+                            ("entries", "entries"), ("changes", "changed_reasons"),
+                            ("added", "added_candidates"), ("removed", "removed_candidates")):
+            assert option["data-" + key] == row[column]

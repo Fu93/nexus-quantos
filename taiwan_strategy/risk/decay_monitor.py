@@ -41,10 +41,10 @@ class DecayMonitor:
         profits = []
         for t in trades:
             if isinstance(t, dict):
-                val = t.get("profit_pct", t.get("pnl_pct", 0))
+                val = t.get("profit_pct", t.get("pnl_pct"))
             else:
-                val = getattr(t, "pnl_pct", getattr(t, "profit_pct", 0))
-            if val is not None:
+                val = getattr(t, "pnl_pct", getattr(t, "profit_pct", None))
+            if val is not None and np.isfinite(float(val)):
                 profits.append(float(val))
 
         if not profits:
@@ -78,9 +78,7 @@ class DecayMonitor:
         # annualization_factor = sqrt(252 / avg_holding_days)
         annualization_factor = (TRADING_DAYS_PER_YEAR / DEFAULT_HOLDING_DAYS) ** 0.5  # ≈ 6.0
 
-        # 防止除以零
-        per_trade_sharpe = (mean_p / std_p) if std_p > 0 else (1.0 if mean_p > 0 else -1.0)
-        sharpe = per_trade_sharpe * annualization_factor
+        sharpe = mean_p / std_p * annualization_factor if std_p > 0 else None
 
         is_triggered = False
         reasons = []
@@ -88,16 +86,18 @@ class DecayMonitor:
             is_triggered = True
             reasons.append(f"滾動勝率 {win_rate*100:.1f}% 低於底線 {self.min_win_rate*100:.1f}%")
 
-        if sharpe < self.min_sharpe:
+        if sharpe is not None and sharpe < self.min_sharpe:
             is_triggered = True
             reasons.append(f"滾動 Sharpe {sharpe:.2f} 低於底線 {self.min_sharpe:.2f}")
 
+        if sharpe is None:
+            reasons.append("損益無波動，無法計算 Sharpe")
         return {
             "is_triggered": is_triggered,
             "win_rate": win_rate,
             "sharpe": sharpe,
-            "reason": " | ".join(reasons) if is_triggered else "系統健康",
-            "status": "TRIGGERED" if is_triggered else "HEALTHY",
+            "reason": " | ".join(reasons) if reasons else "系統健康",
+            "status": "TRIGGERED" if is_triggered else ("INSUFFICIENT" if sharpe is None else "HEALTHY"),
             "sample_size": sample_size,
         }
 

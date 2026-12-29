@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from core.frozen_prices import exchange_shares
 from core.indicators import calc_indicators
 from core.portfolio_history import aligned_returns
 from core.tick_mesh import round_to_tick
@@ -32,6 +33,10 @@ def load_bars(folder: Path) -> dict[str, pd.DataFrame]:
         if (len(bars) < 66 or not bars["date"].is_monotonic_increasing
                 or not bars["date"].is_unique or not bars["close"].gt(0).all()):
             raise ValueError(f"Invalid benchmark input for {symbol}")
+        # Retain the stress study's original calendar and match each date to TWSE.
+        bars["volume"] = bars["date"].map(exchange_shares(symbol))
+        if not bars["volume"].gt(0).all():
+            raise ValueError(f"Missing exchange volume for {symbol}")
         frames[symbol] = calc_indicators(bars.reset_index(drop=True))
     return frames
 

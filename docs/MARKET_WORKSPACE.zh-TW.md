@@ -29,13 +29,19 @@ quantos sync --type statements --limit 8
 
 若已有 [Fugle 逐筆行情](https://developer.fugle.tw/docs/data/websocket-api/market-data-channels/trades/) 權限，在伺服器設定上述金鑰與每條連線可訂閱的檔數 `QUANTOS_FUGLE_TRADES_PER_CONNECTION`，才會啟用一般交易逐筆串流。`QUANTOS_FUGLE_TRADE_CONNECTIONS` 預設為 1，請依帳戶額度設定。多個頁籤共用訂閱，首次選取的代號優先。逐筆區只列出已確認訂閱的成交，依成交序號去重，累計量有缺口時標示量差。
 
+**成交明細**　在本機連線模式選取上市櫃商品，展開「成交明細 · MIS／富聯網」。[富聯網原表](https://ww2.money-link.com.tw/TWStock/StockTick.aspx?SymId=2330)最多 300 列，盤中每 15 秒刷新。畫面保留同秒重複列，排除 14:30 盤後定價，並列出 MIS 最近撮合供比對。兩個來源的同秒數字可能不同。原表沒有逐筆序號，每次刷新整頁替換，獨立於串流計數。
+
+**收盤核對**　載入指定日的交易所日報後，在收盤至下次開盤之間執行 `python -m scripts.audit_mis_matches --through YYYY-MM-DD --output matches.csv`。逐檔比對 MIS 最近成交與日報收盤價，另檢查一般交易累計張數換算為股後有無超過全日股數。2026-12-28 上市櫃 2,425 檔中，2,363 檔收盤價相符，其餘 62 檔沒有一般整張成交，其中 30 檔日報有成交股數。這項核對只涵蓋收盤狀態。
+
 **分點資料**　上市櫃使用永豐金及元大公開排行，每側最多 15 家，以張計。若原表順序和淨張數排序最多相差一張，兩個網站逐列一致才會另行顯示，保留原表順序。興櫃採[櫃買中心日統計](https://www.tpex.org.tw/zh-tw/esb/trading/info/historical/day.html)的買賣日報表，分別加總買、賣股數，兩側都要與同日點選成交量相符。轉板前的興櫃紀錄另列。切換至 250 日走勢，在分點日曆按日期查看已核對的原表與有價日缺口。逐股明細在本機檢視。
 
 `quantos sync --type branches --limit 1` 按當日名單補齊最近一日，支援 1 至 250 個交易日。加上 `--codes 2330,6488,1260` 限定代號，或加 `--date YYYY-MM-DD` 指定截止交易日。資料中心可選擇所選股、興櫃或全市場的 250 日分點。只補興櫃可執行 `quantos sync --type branch-esb --limit 250`。上市櫃按個股逐日查詢，全市場一年可能需要數週，重跑會沿用已核對資料。若有授權的 [FinMind](https://finmind.github.io/tutor/TaiwanMarket/Chip/) TaiwanStockTradingDailyReport 檔，可先下載當日日報，再用 `quantos sync --type branch-shares --date YYYY-MM-DD --branch-file report.parquet` 核對股數。省略檔名時使用伺服器端的 `QUANTOS_FINMIND_TOKEN` 讀取訂閱方案涵蓋的全市場檔案。
 
 **按代號查詢**　按 `/` 搜尋，按 Enter 開啟第一筆結果。小圖顯示 20 個交易日的走勢，缺收盤價時中斷。點「分點」可按日查看買進、賣出與淨張數。盤中狀態列顯示近 30 秒有報價的檔數，以及本次連線曾符合此條件的不同代號數。重新連線後重新累計。逐筆訂閱與實收成交另行計數。
 
-**按日補缺**　先執行 `quantos sync --type market --limit 250`，再執行 `quantos sync --type branch-archive`。後者以 SHA-256 驗證[公開封存檔](https://github.com/sky721001-afk/srar01/tree/1833ecd18423f0a1c85d2485cb6fab62cbfa2fe9/data/branch)的固定版本，約 544 MiB，資料截至 2026-12-24。已有檔案可加上 `--branch-file path/to/archive.zip`。接著以 `quantos sync --type branch-gaps --limit 250` 只請求仍缺分點資料的有價日。
+**按日補缺**　先執行 `quantos sync --type market --limit 250`，再執行 `quantos sync --type branch-archive`。後者以 SHA-256 驗證[公開封存檔](https://github.com/sky721001-afk/srar01/tree/1833ecd18423f0a1c85d2485cb6fab62cbfa2fe9/data/branch)的固定版本，約 544 MiB，資料截至 2026-12-24。已有檔案可加上 `--branch-file path/to/archive.zip`。
+
+執行 `quantos sync --type branch-supplement` 補入 ETF 與 ETN 分點。補充檔按日期讀取永豐金、元大與 [tw-broker-data](https://github.com/goodinfo3583/tw-broker-data/tree/30d56ab30b249e69b4219016021bd00685d0b127) 的報表，核對代號、市場、當日成交量與內容摘要後才存入本機。再次執行會跳過已核對的紀錄。接著以 `quantos sync --type branch-gaps --limit 250` 只請求仍缺分點資料的有價日。
 
 本機查詢依代號、日期、市場與日線索引的成交量配對。封存表按分點名稱列出取整後的買賣張數，沒有唯一分點代碼、完整股數與原始名次。原表優先，僅有名稱的紀錄不參與訊號或回測。重新散布前請確認來源授權。
 
@@ -59,3 +65,23 @@ quantos scan --check --codes 2317
 ## 終端操作範例
 
 在終端輸入 [`2603 CB`](OPERATIONS.md#compare-convertible-exposures)，按 **試算平價 · 365 天**。將持有張數從十張改為一張，觀察整張限制會留下多少曝險。此例使用有日期的股價，自訂轉債條款只供試算。
+
+## 2026 年 12 月 24 日全市場核對
+
+[依市場與商品分類的核對結果](market-audit.json) · [離線核對程式](../scripts/audit_market_evidence.py)
+
+250 個交易日共有 670,615 筆行情與證交所及櫃買中心日報相符，含興櫃。再按期末 2,800 檔證券回查各日發行人和交易市場，合計 664,759 個有成交價格的證券日。
+
+| 期末分類 | 有價日 | 直接取得排行 | 具名張數 | 興櫃股數核平 | 缺日 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 上市櫃普通股 | 491,681 | 5,775 | 477,614 | 8,292 | 0 |
+| 興櫃普通股 | 76,021 | 0 | 0 | 76,021 | 0 |
+| 其他商品 | 97,057 | 2,233 | 1,997 | 0 | 92,827 |
+
+每檔每日只計一次。上市櫃公司轉板前的興櫃交易按當日市場核對。具名張數只檢查日期、市場與成交量下限，整張取整後無法還原完整分點股數。興櫃股數則逐日核對買賣兩邊總和與當日成交股數。缺口以 ETF 最多，共 80,214 個證券日。
+
+公開資訊觀測站 72 份報表重新解析後，51,837 筆公司資料與快取相符。八季內三表齊全的公司季合計 17,248 筆，其中 7986 單獨標示公開說明書草稿。11 月營收核對到 2,364 家，另三家於 12 月登錄。15 家同市場、同代號的簡稱差異可在報告中查閱。
+
+盤中可對照「逐筆已訂閱」與「實收成交檔數」。個股按來源單位核對首筆前累計量、實收量和期間量差，三者相加須等於最新逐筆累計量。報價快照不計入成交筆數。
+
+[用留存的原始報表重跑](MARKET_WORKSPACE.md#repeat-with-retained-source-reports)可輸出統計與逐檔缺日清單。

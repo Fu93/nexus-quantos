@@ -2,15 +2,15 @@
 
 [繁體中文](#繁體中文) · [Interactive case](https://fu93.github.io/nexus-quantos/?lang=en) · [Reproduce the checks](#reproduce-the-checks)
 
-## Why did 329 candidates become 330?
+## Why did 329 candidates become 333?
 
-The split-only archive produced 329 candidates. Extending the history added an October 28 signal for 1104 that the breaker blocked. Including filings changed the June 5 shortlist, where 2881 replaced 2603. Both runs recorded 79 entries and 131 exit fills. Their net results differed by NT$555.64.
+With split-adjusted prices and the original dates, the archived provider volumes give 329 signals and TWSE full-day volumes give 332. Adding the extended histories and quarterly filings gives 333 signals. All three runs record 79 entries and 131 exits.
 
-The demo and the public page [stage the same inputs](../scripts/seed_demo_snapshot.py). Check the [330 decisions](site/case-decisions.csv), [131 exit fills](site/case-exits.csv) and [219 daily balances](site/case-daily.csv). Compare the NT$7,544.44 result against the [controlled reruns](DEMO_DATA.md#shared-closing-dates-and-decision-history).
+The demo and the public page [stage the same inputs](../scripts/seed_demo_snapshot.py). Check the [333 decisions](site/case-decisions.csv), [131 exit fills](site/case-exits.csv) and [219 daily balances](site/case-daily.csv). Compare the NT$8,346.70 result against the [controlled reruns](DEMO_DATA.md#shared-closing-dates-and-decision-history).
 
 ## How much of the comparison depends on exposure?
 
-Select 120D and download the chart CSV. June 29 through December 21, 2026 gives 120 closes and 119 intervals. The portfolio returned −1.64% and TAIEX returned −12.18%. The portfolio held only cash at 88 closes.
+Select 120D and download the chart CSV. June 29 through December 21, 2026 gives 120 closes and 119 intervals. The portfolio returned −1.63% and TAIEX returned −12.18%. The portfolio held only cash at 88 closes.
 
 For each interval, divide the **previous** close’s market value by its equity. Multiply by the following TAIEX price return. Compound from one with zero cash yield and zero index costs. Using the ending weight would let the end of the interval influence its own benchmark.
 
@@ -18,7 +18,7 @@ For each interval, divide the **previous** close’s market value by its equity.
 |---:|---:|---:|---:|---:|
 | 30 | 0.00% | −7.47% | 0.00% | 0.00 pp |
 | 60 | +0.92% | −17.32% | +0.45% | +0.47 pp |
-| 120 | −1.64% | −12.18% | −0.46% | −1.17 pp |
+| 120 | −1.63% | −12.18% | −0.46% | −1.16 pp |
 
 The 120-close lead over a fully invested index disappears. This comparison controls the closing allocation. The gap still includes trading costs, timing within the day and security selection. Each window starts at its own first close. The [calculation](../frontend/app/src/api/equity.ts) uses unrounded observations.
 
@@ -38,9 +38,9 @@ The [ledger tests](../tests/test_paper_receipts.py) check cash and share counts.
 
 ## 繁體中文
 
-**為什麼候選訊號從 329 筆變成 330 筆？** 舊展示頁使用的歷史行情較短。補齊行情後，10 月 28 日多了 1104 的買訊，風控當天擋下。載入季報後，6 月 5 日的名單由 2881 取代 2603，兩組進出場筆數相同，淨損益相差 555.64 元。展示頁和控制中心現在共用資料準備流程。可從[決策](site/case-decisions.csv)、[出場](site/case-exits.csv)和[逐日餘額](site/case-daily.csv)核對 79 筆進場、131 筆分批出場及全期淨損益 7,544.44 元。
+**為什麼候選訊號從 329 筆變成 333 筆？** 固定原始日期與分割調整，改用證交所全日成交股數後，訊號從 329 筆增加至 332 筆。補齊日線與季報後得到 333 筆，三組均有 79 筆進場與 131 筆出場。展示頁和控制中心現在共用資料準備流程。可從[決策](site/case-decisions.csv)、[出場](site/case-exits.csv)和[逐日餘額](site/case-daily.csv)核對 79 筆進場、131 筆分批出場及全期淨損益 8,346.70 元。
 
-**領先大盤 10.54 個百分點，代表策略有優勢嗎？** 在[展示頁](https://fu93.github.io/nexus-quantos/?lang=zh#benchmarks)選 120D，下載 CSV。120 個共同收盤日中有 88 天全數持有現金。用前一日持股市值除以權益，乘上次日加權指數報酬，連乘 119 個區間。現金收益與指數成本設為零，得到 −0.46%。策略報酬 −1.64%，落後同曝險基準 1.17 個百分點。差額仍包含成本、盤中時點與選股的影響。
+**領先大盤 10.55 個百分點，代表策略有優勢嗎？** 在[展示頁](https://fu93.github.io/nexus-quantos/?lang=zh#benchmarks)選 120D，下載 CSV。120 個共同收盤日中有 88 天全數持有現金。用前一日持股市值除以權益，乘上次日加權指數報酬，連乘 119 個區間。現金收益與指數成本設為零，得到 −0.46%。策略報酬 −1.63%，落後同曝險基準 1.16 個百分點。差額仍包含成本、盤中時點與選股的影響。
 
 **重送會扣兩次錢嗎？** 同一程序與帳戶工作階段內，16 次同時送出相同模擬單，只成交一次。若交易已記帳、回執尚未確認，重送會回傳 409，需先查帳。若伺服器已保存回執，只有瀏覽器收到的內容損壞，重新整理後沿用原請求識別碼即可取回結果。重啟程序會開啟新的回執紀錄區間。
 

@@ -85,7 +85,11 @@ def test_replay_needs_a_review_when_no_more_positions_can_exit():
 
     paused = replay()
     assert paused.decisions[-1]["reason"] == "circuit_breaker_long"
-    assert -10 < paused.decisions[-1]["trade_sharpe"] < 0
+    # The same stop loss repeats twenty times. A zero win rate trips the breaker,
+    # while zero dispersion leaves trade Sharpe undefined.
+    assert paused.decisions[-1]["sample_size"] == 20
+    assert paused.decisions[-1]["win_rate"] == 0
+    assert paused.decisions[-1]["trade_sharpe"] is None
     assert "breaker_reviews" not in paused.metrics
     resumed = replay(((days[69], "mid", "review 17"),))
     assert resumed.decisions[:23] == paused.decisions[:23]

@@ -88,7 +88,7 @@ vi.mock('../store/DataProvider', () => {
     failedEndpoints: [],
   };
   return {
-    useData: () => ({ data: mockData, refresh: vi.fn().mockResolvedValue({ succeededCount: 5 }), ensureSlice: vi.fn() }),
+    useData: () => ({ data: mockData, refresh: vi.fn().mockResolvedValue({ succeededCount: 5, failedEndpoints: mockData.failedEndpoints }), ensureSlice: vi.fn() }),
     useTrustState: () => ({
       problems: [],
       ok: true,
@@ -268,6 +268,22 @@ describe('v1.2.0 Zod Schema Contracts', () => {
 describe('v1.2.0 UI Surfaces & English (?lang=en) Compliance', () => {
   beforeEach(() => {
     window.localStorage.clear();
+  });
+
+  it('identifies partial refreshes without confirming a full sync', async () => {
+    const data = useData().data;
+    const previous = data.failedEndpoints;
+    try {
+      data.failedEndpoints = ['performance'];
+      renderEn(<StatusBar />);
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh Data' }));
+      expect(await screen.findByText('Partial refresh · performance')).toBeTruthy();
+      expect(screen.queryByText('Telemetry refreshed')).toBeNull();
+      expect(screen.queryByText('Synced')).toBeNull();
+      expect(screen.getByText('Failed 1')).toBeTruthy();
+    } finally {
+      data.failedEndpoints = previous;
+    }
   });
 
   it('renders StatusBar & NavBar with v2.2.0 version and English labels under ?lang=en', () => {

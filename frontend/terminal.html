@@ -3345,11 +3345,12 @@
               </span>
               <button class="btn-tab" style="padding:1px 6px; font-size:10px; border-color:var(--cyan-terminal); color:var(--cyan-terminal);" onclick="calcTrailingStopLadder()">試算移動停損 [TRAIL]</button>
             </div>
-            <div id="trailStopResults" style="display:none; background:#0b1120; border:1px solid #1e293b; padding:6px 8px; border-radius:3px; font-size:10px;">
+            <div id="trailStopResults" role="status" style="display:none; background:#0b1120; border:1px solid #1e293b; padding:6px 8px; border-radius:3px; font-size:10px;">
               <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px;">
+                <div id="trailStatus" style="grid-column:1/-1"></div>
                 <div><span style="color:var(--text-muted);">一階保本保護點:</span> <span id="trailBreakEvenVal" style="color:#fff; font-weight:700;">--</span></div>
                 <div><span style="color:var(--text-muted);">二階 ATR 浮動追蹤:</span> <span id="trailAtrVal" style="color:var(--amber-terminal); font-weight:700;">--</span></div>
-                <div><span style="color:var(--text-muted);">三階階梯鎖利停損:</span> <span id="trailLockInVal" style="color:var(--tw-bull-red); font-weight:700;">--</span></div>
+                <div><span style="color:var(--text-muted);">目前適用停損:</span> <span id="trailLockInVal" style="color:var(--tw-bull-red); font-weight:700;">--</span></div>
               </div>
             </div>
           </div>
@@ -6588,39 +6589,47 @@
       }
     }
 
+    let trailRequest = 0;
+    function clearLadder() {
+      ++trailRequest;
+      document.getElementById("trailStopResults").style.display = "none";
+      for (const id of ["trailBreakEvenVal", "trailAtrVal", "trailLockInVal"]) {
+        document.getElementById(id).textContent = "--";
+      }
+    }
+    for (const id of ["orderCode", "orderPrice"]) {
+      document.getElementById(id).addEventListener("input", clearLadder);
+    }
     async function calcTrailingStopLadder() {
+      clearLadder();
+      const request = trailRequest;
       const code = ticketSymbol(document.getElementById("orderCode").value);
       const price = parseFloat(document.getElementById("orderPrice").value);
-      const box = document.getElementById("trailStopResults");
+      const status = document.getElementById("trailStatus");
+      document.getElementById("trailStopResults").style.display = "block";
       if (!code || !Number.isFinite(price) || price <= 0) {
-        if (box) box.textContent = deskText("請先選取標的並取得有效報價，再計算停損階梯。");
+        status.textContent = deskText("請先選取標的並取得有效報價，再計算停損階梯。");
         return;
       }
-      // EMS is a user draft: never overlay the ticket; clear only the ladder.
-      if (box) { box.textContent = ""; box.style.display = "none"; }
-      ["trailBreakEvenVal", "trailAtrVal", "trailLockInVal"].forEach((id) => {
-        const el = document.getElementById(id);
-        if (el) el.textContent = "--";
-      });
+      status.textContent = code + " …";
       try {
         const data = await panelJson("/api/terminal/position/trailing_stop", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ symbol: code, entry_price: price, current_price: price })
         });
-        if (box) {
-          box.style.display = "block";
-          const be = data.breakeven_stop;
-          const atr = data.chandelier_stop ?? data.effective_stop ?? data.initial_stop;
-          const lock = data.effective_stop ?? data.breakeven_stop;
-          document.getElementById("trailBreakEvenVal").textContent = (be != null && Number.isFinite(Number(be))) ? `$${Number(be).toFixed(1)}` : "--";
-          document.getElementById("trailAtrVal").textContent = (atr != null && Number.isFinite(Number(atr))) ? `$${Number(atr).toFixed(1)}` : "--";
-          document.getElementById("trailLockInVal").textContent = (lock != null && Number.isFinite(Number(lock))) ? `$${Number(lock).toFixed(1)}` : "--";
-        }
+        if (request !== trailRequest) return;
+        const values = [data.breakeven_stop, data.chandelier_stop, data.effective_stop];
+        if (!values.every(Number.isFinite) || !Number.isFinite(data.details?.atr_14)) throw Error("INCOMPLETE_LADDER");
+        status.textContent = code + " @ " + price.toFixed(2) + " · ATR(14) " + data.details.atr_14.toFixed(2)
+          + " · " + (data.initial_stop_resolution?.source === "volume_cost_anchor"
+            ? deskText("成交量支撐") : deskText("初始停損假設 −5%"));
+        ["trailBreakEvenVal", "trailAtrVal", "trailLockInVal"].forEach((id, i) => {
+          document.getElementById(id).textContent = "$" + values[i].toFixed(2);
+        });
       } catch (e) {
-        if (box) {
-          box.style.display = "block";
-          box.textContent = `[DATA_UNAVAILABLE] ${e.reason || "TRAILING_STOP_UNAVAILABLE"}: ${e.detail || e.message || ""}`;
+        if (request === trailRequest) {
+          status.textContent = "[DATA_UNAVAILABLE] " + (e.detail || e.message || "TRAILING_STOP_UNAVAILABLE");
         }
       }
     }

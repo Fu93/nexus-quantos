@@ -78,11 +78,11 @@ def statement_reference(code, day, close):
     """Only publish a matched consolidated filing for the completed historical session."""
     if not closing_valuation(code, day, close) or day != "2026-12-21":
         return None
-    from core.frozen_prices import completion
+    from core.frozen_prices import DEMO_FORMAT_VERSION, completion
 
     try:
         marker = json.loads((paths.DATA_DIR / "DEMO_SNAPSHOT.json").read_bytes())
-        if marker.get("format") != 6:
+        if marker.get("format") != DEMO_FORMAT_VERSION:
             return None
         payload = completion()
         reports = payload["filings"][code]

@@ -24,6 +24,24 @@ from typing import Dict, Any, Optional, List, Tuple
 from dataclasses import dataclass, field, asdict
 
 
+def observed_atr14(symbol: str) -> float:
+    """Mean of 14 true ranges, with one prior close for the first range."""
+    from core.data_provider import DataProvider
+
+    k = DataProvider.get_kline(symbol, days=20)
+    if not k or not (len(k.highs) == len(k.lows) == len(k.closes) >= 15):
+        raise ValueError("Need 15 bars for ATR(14)")
+    ranges = []
+    for high, low, prev, close in zip(k.highs[-14:], k.lows[-14:], k.closes[-15:-1], k.closes[-14:]):
+        if not all(math.isfinite(v) and v > 0 for v in (high, low, prev, close)) or not low <= close <= high:
+            raise ValueError("Invalid OHLC")
+        ranges.append(max(high, prev) - min(low, prev))
+    result = math.fsum(ranges) / 14
+    if result <= 0:
+        raise ValueError("ATR(14) must be positive for a trailing stop")
+    return result
+
+
 @dataclass
 class TrailingStopState:
     """動態追蹤停損狀態物件"""
@@ -66,7 +84,8 @@ class PositionLifecycleEngine:
         tick_unit: float = 0.5,
         atr_multiplier: float = 2.5,
         is_short: bool = False,
-        peak_low: Optional[float] = None
+        peak_low: Optional[float] = None,
+        tick_flags: Optional[dict] = None,
     ) -> TrailingStopState:
         """
         計算單一標的動態棘輪停損線。
@@ -79,13 +98,14 @@ class PositionLifecycleEngine:
             initial_stop: 初始結構防守線
             tp1_price: 第一獲利目標價 (如 Virgin POC / 流動性缺口)
             tp2_price: 第二獲利目標價 (可選，默認為 tp1 + 2 * atr)
-            atr_14: 14日真實波幅 ATR (若無則默認以 2.5% 估算)
+            atr_14: 實測或明確指定的 14 日真實波幅
             tick_unit: 法定最小升降單位 (Tick Size)
             atr_multiplier: Chandelier 吊燈係數 k (默認 2.5)
         """
         # 參數校驗與清洗
-        entry_price = float(entry_price) if entry_price > 0 else 1.0
-        current_price = float(current_price) if current_price > 0 else entry_price
+        if any(v is None or not math.isfinite(v) or v <= 0 for v in
+               (entry_price, current_price, initial_stop, tp1_price, tick_unit, atr_14, atr_multiplier)):
+            raise ValueError("Positive prices, ATR, multiplier and tick size required")
         direction = "SHORT" if is_short else "LONG"
         if is_short:
             favorable_extreme = min(
@@ -96,28 +116,26 @@ class PositionLifecycleEngine:
             favorable_extreme = max(peak_high, current_price, entry_price)
         peak_high = favorable_extreme
         initial_stop = float(initial_stop)
-        tick_unit = max(1e-4, float(tick_unit))
-        
-        if atr_14 is None or atr_14 <= 0:
-            atr_14 = entry_price * 0.025  # 降級以 2.5% 作為波動率估算
-        else:
-            atr_14 = float(atr_14)
+        atr_14 = float(atr_14)
 
         if tp2_price is None or (not is_short and tp2_price <= tp1_price) or (is_short and tp2_price >= tp1_price):
             tp2_price = tp1_price - 2.0 * atr_14 if is_short else tp1_price + 2.0 * atr_14
 
         # 1. 計算損益兩平保本點 (含交易摩擦: 稅費約 0.5~0.6%，咬合法定 Tick)
         # 台股買賣摩擦約 0.6%，因此至少向上推升 0.6% 且補足 1 個 Tick
-        raw_breakeven = entry_price * (0.994 if is_short else 1.006) + (-tick_unit if is_short else tick_unit)
-        # A short stop is safer when it is rounded down, while a long stop is rounded up.
-        ticks_be = math.floor(raw_breakeven / tick_unit) if is_short else math.ceil(raw_breakeven / tick_unit)
-        breakeven_stop = round(ticks_be * tick_unit, 4)
-
-        # 2. 計算 Chandelier 吊燈防守線 (以最高峰值 Peak 為準)
+        fee_adjusted = entry_price * (0.994 if is_short else 1.006)
         raw_chandelier = peak_high + (atr_multiplier * atr_14) if is_short else peak_high - (atr_multiplier * atr_14)
-        # Short stops trail above the trough and therefore round upward.
-        ticks_ch = math.ceil(raw_chandelier / tick_unit) if is_short else math.floor(raw_chandelier / tick_unit)
-        chandelier_stop = round(ticks_ch * tick_unit, 4)
+        if tick_flags is not None:
+            from core.tick_mesh import ceil_to_tick, floor_to_tick, tick_step
+            aligned = (floor_to_tick if is_short else ceil_to_tick)(fee_adjusted, **tick_flags)
+            breakeven_stop = tick_step(aligned, -1 if is_short else 1, **tick_flags)
+            chandelier_stop = (ceil_to_tick if is_short else floor_to_tick)(raw_chandelier, **tick_flags)
+        else:
+            # Explicit constant tick markets.
+            ticks_be = math.floor(fee_adjusted / tick_unit) - 1 if is_short else math.ceil(fee_adjusted / tick_unit) + 1
+            ticks_ch = math.ceil(raw_chandelier / tick_unit) if is_short else math.floor(raw_chandelier / tick_unit)
+            breakeven_stop = round(ticks_be * tick_unit, 4)
+            chandelier_stop = round(ticks_ch * tick_unit, 4)
 
         # 3. 狀態機判定 (State Machine)
         is_breakeven_triggered = (peak_high <= tp1_price) if is_short else (peak_high >= tp1_price)

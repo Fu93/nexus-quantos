@@ -18,7 +18,9 @@ def stage_runtime(root: Path, *, web: bool) -> None:
     inputs = [
         "config/security_master_instruments.json",
         "config/trading_calendar.json",
+        "config/branch_supplement.json",
         "scripts/demo_runtime.py",
+        "examples/demo_twse_shares.csv",
         "frontend/vendor/lightweight-charts.standalone.production.js",
     ]
     for package in ("core", "taiwan_strategy", "pipelines", "api"):

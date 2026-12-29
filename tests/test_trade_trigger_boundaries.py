@@ -71,7 +71,7 @@ def test_bad_inputs_cannot_move_either_trigger_or_extrema(pending, bad):
     assert listener.process_tick(event(**bad)) is None
     assert not candidate.is_triggered and not account.positions
     defense = RealtimeDefenseListener(account)
-    pos = defense.register_position("2330", entry_price=1005, initial_stop=995, tp1_price=1035, entry_low=995)
+    pos = defense.register_position("2330", shares=1000, atr_14=10, entry_price=1005, initial_stop=995, tp1_price=1035, entry_low=995)
     payload = event(**{"price": 980, "pace_ratio": 2.5, **bad})
     assert defense.process_tick(payload) is defense.inspect_watchdog(payload) is None
     assert not pos.is_triggered and not pos.is_aborted and pos.peak_high == 1005
@@ -85,7 +85,7 @@ def test_mbo_slot_never_touches_an_open_paper_position():
                   event(msg_type=1, price=480, is_simulated=True)])
     buffer = SimpleNamespace(read_latest_slots=lambda max_count: list(slots))
     defense = RealtimeDefenseListener(account, shm_buffer=buffer)
-    pos = defense.register_position("2330", entry_price=500, initial_stop=490, tp1_price=525)
+    pos = defense.register_position("2330", shares=1000, atr_14=10, entry_price=500, initial_stop=490, tp1_price=525)
     assert defense.poll_once() and not pos.is_triggered and account.positions["2330"]["shares"] == 1000
     slots[:] = [event(msg_type=1, price=480)]
     assert defense.poll_once() and pos.is_triggered and "2330" not in account.positions

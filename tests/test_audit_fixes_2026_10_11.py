@@ -155,7 +155,7 @@ def test_p2_defense_oddlot_exact_exit():
     b.submit_order(order=buy)
     dl = RealtimeDefenseListener(broker_client=b)
     pos = dl.register_position(symbol="2330", direction="LONG", shares=500,
-                               entry_price=500.0, initial_stop=490.0)
+                               entry_price=500.0, initial_stop=490.0, atr_14=10.0)
     rec = dl.process_tick({"symbol": "2330", "price": 485.0, "bid1": 485.0, "ask1": 486.0})
     assert rec is not None and pos.is_triggered
     assert b.get_positions().get("2330") is None, "odd-lot position not fully exited"
@@ -166,7 +166,7 @@ def test_p2_defense_rejected_exit_not_locked():
     b = PaperBrokerClient(initial_cash=1_000_000.0)
     dl = RealtimeDefenseListener(broker_client=b)
     pos = dl.register_position(symbol="2330", direction="LONG", shares=500,
-                               entry_price=500.0, initial_stop=490.0)
+                               entry_price=500.0, initial_stop=490.0, atr_14=10.0)
     rec = dl.process_tick({"symbol": "2330", "price": 485.0, "bid1": 485.0, "ask1": 486.0})
     assert rec is None
     assert pos.is_triggered is False

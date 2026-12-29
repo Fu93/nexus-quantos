@@ -4,6 +4,8 @@ import hashlib
 import io
 from pathlib import Path
 
+DEMO_FORMAT_VERSION = 7
+
 # TWSE 1140019287. The archived provider switched to the new unit on
 # Nov 17, two observations early. All scan dates follow the resumption.
 _SPLIT_SOURCE = "8c5cf32894626927162b6542d63f52468c0f8e4bb993e954f17f0eda8449e7b2"
@@ -57,7 +59,7 @@ def completion():
     return json.loads(raw)
 
 
-def completed_rows(path, rows):
+def _supplemented_rows(path, rows):
     """Join only verified TWSE sessions, after the archive's final observation."""
     code = path.stem
     if code not in _BASES and code != DEMO_SPLIT["symbol"]:
@@ -77,3 +79,39 @@ def completed_rows(path, rows):
     if rows[-1]["date"] >= tail[0][0] or tail[-1][0] != data["through"]:
         raise ValueError("Invalid historical boundary")
     return rows + [dict(zip(columns, map(str, bar), strict=True)) for bar in tail]
+
+
+_SHARES = _SUPPLEMENT.with_name("demo_twse_shares.csv")
+_SHARES_SHA = "723afff63e17ae022ec1bc2d87068665f0f8efbee77459ce2de952f7a803bd2e"
+
+
+def exchange_shares(code):
+    """Raw share counts in the units traded on each date."""
+    raw = _SHARES.read_bytes().replace(b"\r\n", b"\n")
+    if _SHARES.is_symlink() or hashlib.sha256(raw).hexdigest() != _SHARES_SHA:
+        raise ValueError("Unverified STOCK_DAY share counts")
+    return {r["date"]: int(r["shares"]) for r in csv.DictReader(io.StringIO(raw.decode()))
+            if r["symbol"] == code}
+
+
+def exchange_rows(code, rows, *, allow_subset=False):
+    """Use STOCK_DAY traded shares. Rebase only 0052 pre-split indicator units."""
+    shares = exchange_shares(code)
+    result = []
+    for row in rows:
+        day = row["date"]
+        if day not in shares or shares[day] <= 0:
+            raise ValueError(f"Missing exchange volume for {code} {day}")
+        factor = (DEMO_SPLIT["new_per_old"] if code == DEMO_SPLIT["symbol"]
+                  and day <= DEMO_SPLIT["last_old_unit_session"] else 1)
+        result.append({**row, "volume": str(shares.pop(day) * factor)})
+    if shares and not allow_subset:
+        raise ValueError(f"Incomplete price calendar for {code}")
+    return result
+
+
+def completed_rows(path, rows):
+    complete = _supplemented_rows(path, rows)
+    if path.stem == "TAIEX":
+        return complete
+    return exchange_rows(path.stem, [r for r in complete if float(r["volume"]) != 0])

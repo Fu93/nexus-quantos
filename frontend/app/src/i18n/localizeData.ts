@@ -132,6 +132,8 @@ export function localizeDecayReason(reason: string | null | undefined, isEn: boo
   if (!isEn) return reason;
   let out = reason;
   const pairs: Array<[string, string]> = [
+    ['損益無波動，無法計算 Sharpe', 'Sharpe is undefined for constant returns'],
+    ['無完整損益資料', 'No valid returns'],
     ['無交易紀錄，尚未可評估', 'No trades to evaluate yet'],
     ['滾動 Sharpe ', 'Rolling Sharpe '],
     ['滾動Sharpe ', 'Rolling Sharpe '],
@@ -154,6 +156,10 @@ export function localizeHealthReason(reason: string | null | undefined, isEn: bo
   if (!isEn) return reason;
   let out = reason;
   const pairs: Array<[string, string]> = [
+    ['高信心命中率', 'High-confidence hit rate'],
+    ['策略嚴重退化，停止新進場', 'Critical deterioration. New entries paused'],
+    ['健康度偏低，倉位縮減至 75%', 'Weak performance. Position size reduced to 75%'],
+    ['策略績效退化，倉位縮減至 50%、信心值 -10', 'Position size reduced to 50%, confidence down 10 points'],
     ['短期勝率', 'Short Win Rate'],
     ['長期勝率', 'Long Win Rate'],
     ['盈虧比', 'Profit Factor'],

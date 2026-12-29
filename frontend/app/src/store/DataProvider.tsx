@@ -191,18 +191,18 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
       setData((prev) => ({
         ...prev,
-        overview: overview ?? prev.overview,
-        signals: scanSkipped ? null : sig.data ?? prev.signals,
+        overview: overview,
+        signals: scanSkipped ? null : sig.data,
         signalsMeta: sig.meta,
-        health: health ?? prev.health,
-        performance: perf ?? prev.performance,
-        execution: exec ?? prev.execution,
-        pipelineRuns: pipelineRuns ?? prev.pipelineRuns,
-        factors: factors ?? prev.factors,
-        stratHealth: stratHealth ?? prev.stratHealth,
+        health: health,
+        performance: perf,
+        execution: exec,
+        pipelineRuns: pipelineRuns,
+        factors: factors,
+        stratHealth: stratHealth,
         failedEndpoints,
         succeededCount,
-        lastUpdated: succeededCount > 0 ? new Date() : prev.lastUpdated,
+        lastUpdated: failedEndpoints.length === 0 ? new Date() : null,
       }));
       return { succeededCount, failedEndpoints };
     })().finally(() => {

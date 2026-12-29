@@ -146,7 +146,8 @@ def test_exec_stats_reports_cost_constant_unavailable(monkeypatch):
     out = signals.get_exec_stats()["data"]
     assert out["slippage_status"] == "UNAVAILABLE"
     assert "ImportError" in (out["slippage_error"] or "") or out["slippage_error"]
-    assert out["avg_slip_status"] == "OK"
+    assert out["avg_slip_status"] == "NO_REFERENCE_PRICE"
+    assert out["avg_gross_return_pct"] == 10
 
 
 def test_execution_open_trade_without_price_is_unavailable_not_pending(monkeypatch, tmp_path):

@@ -246,7 +246,7 @@ def import_archive(source=None, *, progress=None, stop=None):
             pending.unlink(missing_ok=True)
 
 
-def reports(symbol, history, occupied):
+def _reports(symbol, history, occupied):
     """Recheck the current issuer/venue, volume and price window on every read."""
     path = root() / INDEX
     if (
@@ -301,7 +301,7 @@ def reports(symbol, history, occupied):
     return sorted(result, key=lambda r: r["date"], reverse=True)
 
 
-def covered(day, items):
+def _covered(day, items):
     """Dated coverage for resume. Recheck the venue and published volume after a correction."""
     path = root() / INDEX
     if (
@@ -328,3 +328,33 @@ def covered(day, items):
             }
     except BAD_REPORT + (zipfile.BadZipFile,):
         return set()
+
+
+def reports(symbol, history, occupied):
+    from core.taiwan_branch_supplement import checked, manifest
+
+    result = _reports(symbol, history, occupied)
+    if frozen() or symbol not in manifest():
+        return result
+    taken = set(occupied).union(r["date"] for r in result)
+    limit = quote_day()
+    for bar in history.get("bars", []) + history.get("previous", []):
+        day = bar["date"]
+        if day <= limit and day not in taken:
+            record = checked(root(), symbol, day, bar)
+            if record:
+                result.append(record)
+                taken.add(day)
+    return sorted(result, key=lambda r: r["date"], reverse=True)
+
+
+def covered(day, items):
+    from core.taiwan_branch_supplement import checked, manifest
+
+    result = _covered(day, items)
+    if not items or frozen() or day > quote_day():
+        return result
+    for code in (manifest().keys() & items.keys()) - result:
+        if checked(root(), code, day, items[code]):
+            result.add(code)
+    return result

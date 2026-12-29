@@ -29,8 +29,10 @@ def test_exec_stats_skips_dirty_rows(monkeypatch):
     _patch_db(monkeypatch, rows)
     out = signals.get_exec_stats()  # 修前：ZeroDivisionError
     assert out["status"] == "success"
-    # 有效列兩筆：NULL 方向列按原語義視為空方 (-10)，多方列 +10，平均 0
-    assert out["data"]["avg_slip"] == "+0.000%"
+    assert out["data"]["valid_trade_count"] == 1
+    assert out["data"]["avg_gross_return_pct"] == 10.0
+    assert out["data"]["avg_slip"] is None
+    assert out["data"]["avg_slip_status"] == "NO_REFERENCE_PRICE"
 
 
 def test_exec_stats_all_invalid_rows(monkeypatch):
@@ -41,14 +43,16 @@ def test_exec_stats_all_invalid_rows(monkeypatch):
     _patch_db(monkeypatch, rows)
     out = signals.get_exec_stats()  # 修前：ZeroDivisionError（空 returns 除零）
     assert out["status"] == "success"
-    assert out["data"]["avg_slip"] == "尚無有效實單記錄"
+    assert out["data"]["avg_slip"] is None
+    assert out["data"]["avg_gross_return_pct"] is None
 
 
 def test_exec_stats_empty_table(monkeypatch):
     _patch_db(monkeypatch, [])
     out = signals.get_exec_stats()
     assert out["status"] == "success"
-    assert out["data"]["avg_slip"] == "尚無實單記錄"
+    assert out["data"]["avg_slip"] is None
+    assert out["data"]["avg_gross_return_pct"] is None
 
 
 def test_performance_zero_first_close(tmp_path, monkeypatch):

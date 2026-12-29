@@ -21,7 +21,7 @@ In Terminal, choose Soft or Classic. The browser remembers the palette. Use **�
 
 ### Replay a limit order
 
-[![QuantOS decision for Evergreen showing the risk check, 330 candidates and the full ledger](assets/case_en.png)](https://fu93.github.io/nexus-quantos/?lang=en#decision)
+[![QuantOS decision for Evergreen showing the risk check, 333 candidates and the full ledger](assets/case_en.png)](https://fu93.github.io/nexus-quantos/?lang=en#decision)
 
 [Try a paper order](https://fu93.github.io/nexus-quantos/?lang=en#paper) at the December 21 close. The simulator checks the daily price band before matching at NT$262.
 
@@ -78,7 +78,7 @@ See the [CI workflow](../.github/workflows/ci.yml) for the offline suite, browse
 
 ### 限價單回放
 
-[![長榮歷史決策卡，包含當日風控依據、330 筆候選訊號與全期對帳](assets/case_zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh#decision)
+[![長榮歷史決策卡，包含當日風控依據、333 筆候選訊號與全期對帳](assets/case_zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh#decision)
 
 [試下模擬單](https://fu93.github.io/nexus-quantos/?lang=zh#paper)。12 月 21 日的模擬帳戶先核對漲跌停範圍，再按收盤價 262 元撮合。
 

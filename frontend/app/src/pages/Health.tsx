@@ -320,12 +320,12 @@ export default function Health() {
         </div>
         <div className="fresh-row">
           <span className="tbl">{t('選股宇宙大小', 'Universe Size')}</span>
-          <span className="date mono">{h?.pipeline_universe_size ?? 0}</span>
+          <span className="date mono">{h?.pipeline_universe_size ?? t('未取得', 'Unavailable')}</span>
         </div>
         <div className="fresh-row">
           <span className="tbl">{t('發出訊號數', 'Emitted Signals')}</span>
           <span className={`date mono ${(h?.pipeline_signal_count ?? 0) > 0 ? 'ok' : ''}`}>
-            {h?.pipeline_signal_count ?? 0}
+            {h?.pipeline_signal_count ?? t('未取得', 'Unavailable')}
           </span>
         </div>
       </Card>

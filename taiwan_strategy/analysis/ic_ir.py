@@ -5,10 +5,8 @@
 與 IR (Information Ratio)，採「向量化 + 前瞻報酬」實作，取代舊版巢狀迴圈：
 
 - 前瞻報酬：close[t + (H-1)] / close[t] - 1（H = ic_horizon；含起始日在內共 H 個交易日，
-  與舊版 `after[H-1]/after[0]` 精確等價，故向量化使用 shift(-(H-1))），發生於快照日
-  之後，故為 PIT-safe（無未來函數）。
-- 對齊語意：每個快照日對應「≥ 該日」的第一個交易日計算前瞻報酬（merge_asof
-  direction="forward"），精確等價舊版 series.index[series.index >= base] 的結果。
+  依台股交易日曆取得同一結束日，缺任一端價格時排除）。
+- 對齊語意：僅接受快照當日的實際收盤，缺值不得向未來借價。
 - Spearman 相關：對「單日橫斷面內」的因子值與前瞻報酬各自取秩後做 Pearson。
 - 資料不足時回傳 ic/ir = None 並提示原因，絕不輸出推測數值。
 
@@ -75,20 +73,36 @@ def compute_factor_ic_ir(
         }
 
     df["date_str"] = df["date"].dt.strftime("%Y-%m-%d")
-    # merge_asof 的 on-key 必須為數值，故以 YYYYMMDD 整數作為對齊鍵（ISO 字串排序等價）
-    df["date_int"] = df["date"].dt.strftime("%Y%m%d").astype(int)
     dates = sorted(df["date_str"].unique().tolist())
     n_dates = len(dates)
 
     # ── 向量化前瞻報酬：一次為每檔股票算好所有交易日的 H 日前瞻報酬 ──
+    from core.trading_calendar import is_trading_day, next_trading_day
+
+    # Use the same forward window for every stock, including around suspensions.
+    horizons = {}
+    for day in dates:
+        start = pd.Timestamp(day).date()
+        if not is_trading_day(start):
+            continue
+        end = start
+        for _ in range(ic_horizon - 1):
+            end = next_trading_day(end)
+        horizons[pd.Timestamp(day)] = pd.Timestamp(end)
     fwd_parts = []
     for sid, series in prices.items():
         if series is None or len(series) == 0:
             continue
-        s = pd.Series(series).dropna()
+        s = pd.to_numeric(pd.Series(series), errors="coerce")
+        s.index = pd.to_datetime(s.index, errors="coerce").normalize()
+        s = s.loc[s.index.notna()].sort_index()
+        s = s.where(np.isfinite(s) & (s > 0) & ~s.index.duplicated(keep=False))
         if len(s) < 2:
             continue
-        fwd = (s.shift(-(ic_horizon - 1)) / s - 1.0).dropna()
+        start_prices = s.reindex(list(horizons))
+        end_prices = s.reindex(list(horizons.values()))
+        end_prices.index = start_prices.index
+        fwd = (end_prices / start_prices - 1.0).dropna()
         if fwd.empty:
             continue
         fwd_parts.append(
@@ -109,26 +123,13 @@ def compute_factor_ic_ir(
             "min_dates": min_ic_dates,
         }
     fwd_all = pd.concat(fwd_parts, ignore_index=True)
-    fwd_all["date_int"] = fwd_all["date"].str.replace("-", "", regex=False).astype(int)
-    fwd_all = fwd_all.drop(columns=["date"])  # 右側不需交易日，群組以「快照日」為準
-
-    # ── 快照 × 前瞻報酬對齊（PIT-safe 等價語意） ──
-    # 左側快照日改名 snap_date：merge_asof 的 on-key 為數值 date_int，
-    # 保留 snap_date 供「按快照日分組」計算每日橫斷面相關。
-    avail_cols = ["stock_id", "date_int", "date_str"] + [c for c in factor_cols if c in df.columns]
-    left = df[avail_cols].copy()
-    left = left.rename(columns={"date_str": "snap_date"})
+    # One stock contributes at most once per date. Never reuse a later base close.
+    keys = ["stock_id", "snap_date"]
+    left = df.rename(columns={"date_str": "snap_date"}).copy()
     left["stock_id"] = left["stock_id"].astype(str)
-    fwd_all["stock_id"] = fwd_all["stock_id"].astype(str)
-
-    merged = pd.merge_asof(
-        left.sort_values("date_int"),
-        fwd_all.sort_values("date_int"),
-        on="date_int",
-        by="stock_id",
-        direction="forward",
+    merged = left.drop_duplicates(keys, keep=False).merge(
+        fwd_all.rename(columns={"date": "snap_date"}), on=keys, validate="one_to_one",
     )
-    merged = merged.drop(columns=["date_int"])
     if merged.empty or int(merged["fwd_return"].notna().sum()) == 0:
         return {
             "factor_ic": [],

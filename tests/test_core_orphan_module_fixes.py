@@ -387,7 +387,7 @@ class TestStructuralInitialStopWiring(unittest.TestCase):
 
         explicit = client.post(
             "/api/terminal/position/trailing_stop",
-            json={"symbol": "2330", "entry_price": 1000.0, "initial_stop": 940.0},
+            json={"symbol": "2330", "entry_price": 1000.0, "initial_stop": 940.0, "current_price": 1000.0, "atr_14": 20.0},
         )
         self.assertEqual(explicit.status_code, 200)
         self.assertEqual(explicit.json()["initial_stop_resolution"]["source"], "request")

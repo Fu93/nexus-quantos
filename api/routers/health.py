@@ -366,8 +366,8 @@ async def get_health():
             "pipeline_status": last_run.get("status", "未知"),
             "pipeline_last_run": last_run.get("finished_at", "未知"),
             "pipeline_regime": last_run.get("regime", "未知"),
-            "pipeline_signal_count": last_run.get("signal_count", 0),
-            "pipeline_universe_size": last_run.get("universe_size", 0),
+            "pipeline_signal_count": last_run.get("signal_count"),
+            "pipeline_universe_size": last_run.get("universe_size"),
             "ml_model_status": ml_status,
             "ml_model_available": ml_available,
             "ml_model_provenance": ml_provenance,
@@ -390,26 +390,17 @@ async def get_strategy_health():
     from taiwan_strategy.risk.drawdown_control import DrawdownGuard
     from taiwan_strategy.risk.health_monitor import HealthMonitor
 
-    rows = await asyncio.to_thread(
-        db_query,
-        "SELECT date, exit_date, pnl_pct, confidence_effective, confidence, regime_at_entry, short, mid, long "
-        "FROM trade_records WHERE pnl_pct IS NOT NULL AND exit_date IS NOT NULL ORDER BY exit_date, id"
-    )
-    closed_trades = pd.DataFrame(rows) if rows else pd.DataFrame()
-
-    if closed_trades.empty:
-        try:
-            from core.paths import TRADE_RECORDS
-            if TRADE_RECORDS.exists():
-                closed_trades = await asyncio.to_thread(pd.read_csv, TRADE_RECORDS)
-        except Exception as exc:
-            # 2026-10-20 (靜默失效 BUILD): 健康監控的權益曲線完全依賴這份 CSV。
-            # 舊碼裸 pass → 讀檔失敗被當成「沒有任何平倉交易」，
-            # drawdown guard 因此永遠回報健康。
-            logger.warning(
-                "[strategy_health] 讀取 trade_records CSV 失敗，權益曲線將不含歷史交易 "
-                "(%s: %s)", type(exc).__name__, exc,
-            )
+    # Health and NAV must come from the same ledger. A standalone CSV has no account identity.
+    try:
+        rows = await asyncio.to_thread(
+            db_query,
+            "SELECT date, exit_date, pnl_pct, confidence_effective, confidence, regime_at_entry, short, mid, long "
+            "FROM trade_records WHERE pnl_pct IS NOT NULL AND date(exit_date) >= date(date) ORDER BY exit_date, id",
+            strict=True,
+        )
+    except Exception:
+        return {"status": "DATA_UNAVAILABLE", "reason": "LEDGER_UNAVAILABLE", "data": None}
+    closed_trades = pd.DataFrame(rows)
 
     closed_count = 0
     if not closed_trades.empty and "pnl_pct" in closed_trades.columns:
@@ -465,7 +456,10 @@ async def get_strategy_health():
     from api.services.equity_service import health_history
     nav_query = ("SELECT date, total_equity FROM demo_equity ORDER BY date" if FROZEN_DEMO
                  else "SELECT date, total_equity FROM portfolio_equity ORDER BY date")
-    observations = await asyncio.to_thread(db_query, nav_query, strict=FROZEN_DEMO)
+    try:
+        observations = await asyncio.to_thread(db_query, nav_query, strict=True)
+    except Exception:
+        return {"status": "DATA_UNAVAILABLE", "reason": "NAV_UNAVAILABLE", "data": None}
     daily, rolling_history = health_history(observations, closed_trades)
     cum_equity = daily[-1]["total_equity"] if daily else 0.0
     peak_eq = max((row["total_equity"] for row in daily), default=0.0)

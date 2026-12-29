@@ -52,3 +52,16 @@ def test_report_uses_completed_positions_and_exposes_the_auction_assumption(pric
         source = (Path(__file__).resolve().parents[1] / doc).read_text(encoding="utf-8")
         row = next(line for line in source.splitlines() if "](docs/BENCHMARK_REPORT.md)" in line)
         assert ("NT$10M" if doc == "README.md" else "1,000 萬元") in row
+
+
+def test_cli_and_impact_report_use_exchange_shares_on_the_original_calendar(prices, tmp_path):
+    from scripts.seed_demo_snapshot import stage_inputs
+    import json
+
+    stage_inputs(tmp_path, bars_only=True, exchange_volume=True)
+    data = json.loads((tmp_path / "data/tw_cache/2330_TW.json").read_text())
+    assert data["volume_basis"] == "exchange"
+    assert data["v"] == prices["2330"]["volume"].tolist()
+    assert sum(data["v"][-20:]) / 20 == 38707317.25
+    report = (Path(__file__).resolve().parents[1] / "docs/BENCHMARK_REPORT.md").read_text(encoding="utf-8")
+    assert "38,707,317 shares" in report

@@ -608,6 +608,23 @@ def cmd_sync(args):
         print("估值與市場寬度需核對上市、上櫃整份報表，請移除 --codes 與 --limit。", file=sys.stderr)
         raise SystemExit(2)
     branch_file = getattr(args, "branch_file", None)
+    if args.type == "branch-supplement":
+        from core.taiwan_branch_supplement import sync as sync_supplement
+        from core.taiwan_board import BAD_REPORT
+        import zipfile
+
+        if branch_file or args.codes or args.date or args.limit is not None:
+            print("分點補充檔按固定日期與代號核對，請省略額外選項。", file=sys.stderr)
+            raise SystemExit(2)
+        try:
+            report = sync_supplement()
+        except BAD_REPORT + (zipfile.BadZipFile,) as exc:
+            print("請在連線模式先載入交易所歷史日報。", file=sys.stderr)
+            raise SystemExit(1) from exc
+        print("新增", report["saved"], "沿用", report["reused"], "待補", report["failed"])
+        if report["failed"]:
+            raise SystemExit(1)
+        return
     if args.type == "branch-archive":
         from core.taiwan_branch_archive import import_archive
         from core.taiwan_board import BAD_REPORT
@@ -1795,10 +1812,18 @@ def cmd_oms(args):
         code = args.defense.replace('.TWO','').replace('.TW','').strip()
         shares = getattr(args, "shares", None)
         entry_price = getattr(args, "entry_price", None)
-        if shares is None or shares <= 0 or entry_price is None or entry_price <= 0:
+        import math
+        if shares is None or shares <= 0 or entry_price is None or not math.isfinite(entry_price) or entry_price <= 0:
             print("[FAIL-CLOSED] `quantos oms --defense <CODE>` 必須顯式指定真實持倉參數 `--shares <股數> --entry-price <進場價>`，拒絕套用虛構預設部位。", file=sys.stderr)
             sys.exit(2)
         print("=" * 72)
+        from core.position_lifecycle_engine import observed_atr14
+        try:
+            atr = observed_atr14(code)
+        except Exception as exc:
+            print(f"{code} 無法取得 ATR(14)，已停止模擬監聽。{exc}", file=sys.stderr)
+            sys.exit(2)
+        print(f"  [模擬] ATR(14) {atr:.4f}，初始停損與第一目標依進場價 −5% / +5% 試算")
         print(f"  [防守] [波幅棘輪] 啟動標的 {code} 即時微觀盤口與 Chandelier 2.0 防守 ({shares:,} 股 @ {entry_price:.2f})")
         print("=" * 72)
         from core.oms.defense_listener import RealtimeDefenseListener
@@ -1807,7 +1832,7 @@ def cmd_oms(args):
         broker = UnifiedBrokerRouter.get_router(simulation=True)
         shm = SharedMemoryRingBuffer(name="twquant_mbo_ringbuffer", create=False)
         listener = RealtimeDefenseListener(broker_client=broker, shm_buffer=shm)
-        listener.register_position(symbol=code, shares=int(shares), entry_price=float(entry_price))
+        listener.register_position(symbol=code, shares=int(shares), entry_price=float(entry_price), atr_14=atr)
         listener.start()
         print(f"  • 標的 {code} 已註冊受動態防守保護，監聽共享記憶體中 (按 Ctrl+C 結束)...")
         try:
@@ -2100,7 +2125,7 @@ def main():
     create.add_argument("--cash", type=float, required=True, help="新台幣模擬本金")
     # sync
     p_sync = subparsers.add_parser("sync", help="匯入台灣公開市場資料，或單獨取用 TX、TXO、可轉債、TSM 和匯率日線")
-    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "market", "statements", "branches", "branch-gaps", "branch-esb", "branch-shares", "branch-archive", "history", "screen", "quality", "sectors", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend", "valuation"], default="all", help="補檔資料類型")
+    p_sync.add_argument("--type", choices=["all", "calendar", "quote", "market", "statements", "branches", "branch-gaps", "branch-esb", "branch-shares", "branch-archive", "branch-supplement", "history", "screen", "quality", "sectors", "adr", "cb", "options", "txo", "tx", "futures", "index", "chip", "revenue", "margin", "recall", "regulatory", "breadth", "macro", "tdcc", "eps", "dividend", "valuation"], default="all", help="補檔資料類型")
     p_sync.add_argument("--date", type=str, help="指定補檔日期 (YYYY-MM-DD)。breadth 可指定已收盤日，valuation 只接受最近一期。")
     p_sync.add_argument("--codes", type=str, help="指定補檔股票代碼 (逗號分隔)。screen 會下載最近收盤日所需的公開選股資料，quality 另核對季度財報。")
     p_sync.add_argument("--branch-file", help="匯入分點封存 ZIP 或指定日期的 FinMind TaiwanStockTradingDailyReport Parquet")

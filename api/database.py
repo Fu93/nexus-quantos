@@ -41,7 +41,7 @@ def db_query(sql: str, params=(), strict: bool = False) -> List[Dict[str, Any]]:
           改走 core.db_helper.db_session，由 finally 保證連線釋放（唯讀 URI，不建立目錄/WAL）。
       (b) 舊碼 `except: return []` 使「查詢失敗」與「查無資料」不可區分（失敗被偽裝成空結果）。
           現在失敗一律以 ERROR 記錄（不再靜默），並可用 strict=True 讓呼叫端要求 fail-honest 上拋。
-          預設仍回傳 [] 以相容既有「空結果 → 降級回退」語義（如 /api/strategy_health 的 CSV 回退）。
+          預設仍回傳 [] 以相容既有「空結果 → 降級回退」語義。
     """
     try:
         with db_session(

@@ -40,12 +40,12 @@ def test_downloads_reports_and_tour_survive_offline_copy(chromium_browser, tmp_p
     try:
         # Use only the output bytes. There is no directory to resolve relative assets against.
         page.set_content(path.read_text(encoding="utf-8"))
-        expect(page.locator("#counts")).to_contain_text("330")
-        for sessions, ret, index in [(30, "0.00%", "-7.47%"), (60, "+0.92%", "-17.32%"), (120, "-1.64%", "-12.18%")]:
+        expect(page.locator("#counts")).to_contain_text("333")
+        for sessions, ret, index in [(30, "0.00%", "-7.47%"), (60, "+0.92%", "-17.32%"), (120, "-1.63%", "-12.18%")]:
             page.locator(f'#window [data-n="{sessions}"]').click()
             expect(page.locator("#ret")).to_have_text(ret)
             expect(page.locator("#bm")).to_have_text(index)
-            matched, gap = {30: ("0.00%", "0.00"), 60: ("+0.45%", "+0.47"), 120: ("-0.46%", "-1.17")}[sessions]
+            matched, gap = {30: ("0.00%", "0.00"), 60: ("+0.45%", "+0.47"), 120: ("-0.46%", "-1.16")}[sessions]
             expect(page.locator("#matched")).to_have_text(matched)
             expect(page.locator("#gap")).to_contain_text(gap)
             expect(page.locator("#plot-range")).to_contain_text("2026-12-21")
@@ -84,7 +84,7 @@ def test_downloads_reports_and_tour_survive_offline_copy(chromium_browser, tmp_p
         picker = page.locator("#omit")
         expect(picker).to_have_value("2330")
         expect(page.locator("#omit-results")).to_be_visible()
-        expect(page.locator("#omit-results dd").last).to_have_text("-4,956.61")
+        expect(page.locator("#omit-results dd").last).to_have_text("-4,255.46")
         rows = universe._read(package.SITE / universe.SUMMARY)
         for row in rows:
             picker.select_option(row["omitted_symbol"])
@@ -98,7 +98,7 @@ def test_downloads_reports_and_tour_survive_offline_copy(chromium_browser, tmp_p
         page.locator("#lang").click()
         page.locator("#tour-audit summary").click()
         expect(page.locator(".tour-table")).to_contain_text("198,352.33")
-        expect(page.locator(".tour-table")).to_contain_text("7,544.44")
+        expect(page.locator(".tour-table")).to_contain_text("8,346.70")
         page.locator("details").filter(has=page.locator("#cost-note")).locator("summary").click()
         # Chromium throttles bursts above ten automatic downloads per second.
         for index, name in enumerate(package.TABLES):

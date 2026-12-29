@@ -13,7 +13,7 @@ import type {
   OmsAuditJournalData,
 } from '../api/types';
 import OptimizerLab from '../components/OptimizerLab';
-import { downloadCsv, executionCsv } from '../api/ledger';
+import { downloadCsv, executionCsv, tradeResult } from '../api/ledger';
 import EmptyState from '../components/EmptyState';
 
 function ExecutionRow({
@@ -39,7 +39,7 @@ function ExecutionRow({
             ? 'var(--text-mid)'
             : 'var(--loss)';
   const isLong = rec.direction !== -1;
-  const dirLabel = isLong ? tr('多', 'L') : tr('空', 'S');
+  const dirLabel = rec.direction == null ? '—' : isLong ? tr('多', 'L') : tr('空', 'S');
   const periodLabel =
     rec.period === 'long'
       ? tr('長線', 'Long')
@@ -48,10 +48,7 @@ function ExecutionRow({
         : rec.period === 'short'
           ? tr('短線', 'Short')
           : '';
-  const slipDisplay =
-    rec.slip_pct === 'OPEN' || rec.slip_pct === '未平倉'
-      ? tr('未平倉', 'Open')
-      : rec.slip_pct;
+  const slipDisplay = tradeResult(rec, isEn);
   return (
     <tr>
       <td className="ticker">
@@ -74,7 +71,7 @@ function ExecutionRow({
         </span>
       </td>
       <td className="mono" data-label={tr('訊號', 'Signal')}>{rec.signal_date ?? '—'}</td>
-      <td className="mono" data-label={tr('進場', 'Entered')}>{rec.date}</td>
+      <td className="mono" data-label={tr('進場', 'Entered')}>{rec.status === 'PENDING' ? '—' : rec.date}</td>
       <td className="mono" data-label={tr('出場', 'Exited')}>{rec.exit_date ?? '—'}</td>
       <td className="mono" data-label={tr('股數', 'Shares')}>{rec.quantity?.toLocaleString('en-US') ?? '—'}</td>
       <td className="mono price" data-label={tr('進場價', 'Entry')}>{rec.price != null ? rec.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 }) : '—'}</td>
@@ -317,7 +314,7 @@ export default function Execution() {
               <th>{t('股數', 'Shares')}</th>
               <th>{t('進場價', 'Entry')}</th>
               <th>{t('出場價', 'Exit')}</th>
-              <th>{t('狀態 / 淨損益', 'Status / Net P&L')}</th>
+              <th>{t('狀態 / 損益', 'Status / P&L')}</th>
               <th>{t('說明', 'Note')}</th>
             </tr>
           </thead>
@@ -339,14 +336,13 @@ export default function Execution() {
                     <EmptyState
                       icon="[EMPTY]"
                       title={t('近期無交易紀錄', 'No Recent Executions')}
-                      description={t(
-                        'paper_only 模式下無實際訂單，或管線尚未產生交易紀錄。',
-                        'No executed orders recorded yet in paper-only mode.',
-                      )}
+                      description={t('查詢範圍內沒有交易紀錄。', 'No records in this date range.')}
                     />
                   ) : (
                     <div style={{ textAlign: 'center', color: 'var(--text-dim)', padding: '20px' }}>
-                      {t('載入中...', 'Loading...')}
+                      {data.failedEndpoints.includes('execution')
+                        ? t('無法讀取交易紀錄', 'Execution history unavailable')
+                        : t('載入中...', 'Loading...')}
                     </div>
                   )}
                 </td>
@@ -409,15 +405,15 @@ export default function Execution() {
           {t('＝放空倉位；', ' = Short position; ')}
           <span className="exec-help-warn">{t('待進場', 'Pending')}</span>
           {t(
-            '＝已達 T+1 但當日收盤價尚未寫入；',
-            ' = T+1 reached, awaiting close print; ',
+            '＝尚無進場成交紀錄。',
+            ' = Awaiting an entry fill. ',
           )}
           <span className="exec-help-muted">{t('未平倉', 'Open')}</span>
           {t('＝已進場尚未觸發停損/停利；', ' = Active position; ')}
           <span className="exec-help-gain">{t('正值 %', '+%')}</span>
-          {t('＝獲利；', ' = Realized gain; ')}
+          {t('＝正報酬。', ' = Positive return. ')}
           <span className="exec-help-loss">{t('負值 %', '-%')}</span>
-          {t('＝虧損（空單損益已反轉）。', ' = Realized loss (short sign-adjusted).')}
+          {t('＝虧損（空單損益已反轉）。', ' = Negative return (short sign-adjusted).')}
         </p>
       </details>
 

@@ -33,7 +33,7 @@ def run_tour(output_dir: Optional[Path] = None) -> int:
         with tempfile.TemporaryDirectory(prefix="quantos-tour-") as directory:
             root = Path(directory).resolve()
             stage_runtime(root, web=False)
-            stage_inputs(root, bars_only=False)
+            stage_inputs(root, bars_only=False, exchange_volume=True)
             return subprocess.run(
                 [sys.executable, str(root / "examples" / Path(__file__).name),
                  "--output-dir", str(destination)],

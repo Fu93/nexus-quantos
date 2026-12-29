@@ -1772,35 +1772,24 @@ def post_terminal_position_trailing_stop_route(req: Dict[str, Any]):
         entry_price = float(req.get("entry_price") or 0.0)
         current_price = float(req.get("current_price") or 0.0)
 
-        if current_price <= 0 or entry_price <= 0:
-            try:
-                from core.data_provider import DataProvider
-                k = DataProvider.get_kline(symbol, days=21)
-                if k and k.closes:
-                    if current_price <= 0:
-                        current_price = float(k.closes[-1])
-                    if entry_price <= 0:
-                        entry_price = current_price
-            except Exception:
-                pass
-
-        if current_price <= 0 or entry_price <= 0:
-            raise HTTPException(status_code=400, detail="缺少必要欄位 entry_price 與 current_price，且查無該標的之歷史或即時行情")
+        if not all(math.isfinite(v) and v > 0 for v in (entry_price, current_price)):
+            raise HTTPException(status_code=400, detail="Positive entry_price and current_price required")
 
         peak_high = float(req.get("peak_high") or current_price)
         raw_atr = req.get("atr_14")
-        if raw_atr and float(raw_atr) > 0:
+        if raw_atr is not None:
             atr_14 = float(raw_atr)
+            atr_source = "request"
         else:
-            atr_14 = max(0.5, round(current_price * 0.02, 2))
+            from core.position_lifecycle_engine import observed_atr14
             try:
-                from core.data_provider import DataProvider
-                k = DataProvider.get_kline(symbol, days=20)
-                if k and len(k.highs) >= 14:
-                    tr_list = [max(h - l, abs(h - c_prev), abs(l - c_prev)) for h, l, c_prev in zip(k.highs[1:], k.lows[1:], k.closes[:-1])]
-                    atr_14 = round(float(sum(tr_list[-14:]) / 14.0), 2)
-            except Exception:
-                pass
+                atr_14 = observed_atr14(symbol)
+                atr_source = "daily_bars"
+            except Exception as exc:
+                logger.warning("TRAIL %s ATR unavailable: %s", symbol, exc)
+                raise HTTPException(status_code=422, detail="ATR_14_UNAVAILABLE") from exc
+        if not math.isfinite(atr_14) or atr_14 <= 0:
+            raise HTTPException(status_code=422, detail="ATR_14_UNAVAILABLE")
 
         tp1_price = float(req.get("tp1_price") or (entry_price * 1.05))
         tp2_price = float(req.get("tp2_price") or (entry_price * 1.10))
@@ -1812,7 +1801,11 @@ def post_terminal_position_trailing_stop_route(req: Dict[str, Any]):
         else:
             initial_stop, stop_resolution = _resolve_structural_initial_stop(symbol, entry_price)
 
+        from core.tick_mesh import tw_tick_flags, get_tick_size, floor_to_tick
+        flags = tw_tick_flags(symbol)
         state = engine.compute_dynamic_stop(
+            tick_unit=get_tick_size(entry_price, **flags),
+            tick_flags=flags,
             symbol=symbol,
             entry_price=entry_price,
             current_price=current_price,
@@ -1820,9 +1813,10 @@ def post_terminal_position_trailing_stop_route(req: Dict[str, Any]):
             atr_14=atr_14,
             tp1_price=tp1_price,
             tp2_price=tp2_price,
-            initial_stop=initial_stop
+            initial_stop=floor_to_tick(initial_stop, **flags)
         )
         payload = state.to_dict()
+        payload["atr_source"] = atr_source
         payload["initial_stop_resolution"] = stop_resolution
         return JSONResponse(content=payload)
     except HTTPException:

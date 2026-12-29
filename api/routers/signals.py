@@ -609,6 +609,29 @@ def get_performance():
     return {"status": "success", "data": _performance_cache}
 
 
+def _trade_side(row):
+    signs = {(v > 0) - (v < 0) for v in (row.get(k) for k in ("short", "mid", "long"))
+             if isinstance(v, (float, int)) and v and math.isfinite(v)}
+    return signs.pop() if len(signs) == 1 else None
+
+
+def _closing_mark(dates, closes, entered, cutoff):
+    """Only a unique, positive closing observation inside the holding period can mark a trade."""
+    start = _date.fromisoformat(str(entered)[:10])
+    bars = {}
+    for day, close in zip(dates, closes, strict=True):
+        day = _date.fromisoformat(str(day)[:10])
+        if start <= day <= cutoff:
+            bars[day] = close if day not in bars else None
+    if not bars:
+        return None, None
+    day = max(bars)
+    price = float(bars[day]) if bars[day] is not None else None
+    if price is None or not math.isfinite(price) or price <= 0:
+        return None, None
+    return price, day.isoformat()
+
+
 @router.get("/api/execution")
 def get_execution(start: str = "", end: str = ""):
     where_sql, params = "", []
@@ -624,77 +647,60 @@ def get_execution(start: str = "", end: str = ""):
         " d.fixed_slippage_twd, d.impact_ticks_twd, d.commission_twd, d.tax_twd" if FROZEN_DEMO else ""
     )
     demo_join = " JOIN demo_fills d ON d.trade_id=trade_records.id" if FROZEN_DEMO else ""
-    trades_db = db_query(
-        f"""SELECT stock_id, date, entry_price, atr_at_entry, stop_multiplier,
-                  exit_date, exit_price, exit_reason, pnl_pct, regime_at_entry, confidence, confidence_effective,
-                  short, mid, long, quantity{demo_fields}
-           FROM trade_records{demo_join}{where_sql} ORDER BY date DESC, id DESC""",
-        tuple(params),
-    )
+    try:
+        trades_db = db_query(
+            f"""SELECT stock_id, date, entry_price, atr_at_entry, stop_multiplier,
+                      exit_date, exit_price, exit_reason, pnl_pct, regime_at_entry, confidence, confidence_effective,
+                      short, mid, long, quantity{demo_fields}
+               FROM trade_records{demo_join}{where_sql} ORDER BY date DESC, id DESC""",
+            tuple(params), strict=True,
+        )
+    except Exception:
+        return {"status": "DATA_UNAVAILABLE", "reason": "LEDGER_UNAVAILABLE", "data": None}
 
-    def _trade_direction_period(t):
-        short_s = t.get("short", 0) or 0
-        mid_s = t.get("mid", 0) or 0
-        long_s = t.get("long", 0) or 0
-        direction = 1 if (short_s > 0 or mid_s > 0 or long_s > 0) else -1
-        period = "long" if long_s != 0 else ("mid" if mid_s != 0 else "short")
-        return direction, period
-
+    cutoff = market_today()
     trades = []
     for t in trades_db:
         entry = t.get("entry_price")
         exit_p = t.get("exit_price")
         pnl = t.get("pnl_pct")
-        direction, period = _trade_direction_period(t)
-
-        status = "CLOSED" if t.get("exit_date") else "OPEN"
-        pnl_val = None
-        # 2026-10-21 (靜默失效 BUILD): 舊碼在取不到現價時給 pnl_pct=None，前端一律顯示
-        #   「未平倉」—— 報價讀取失敗與「還沒結算」同形。此處補上 pnl_status/reason。
-        pnl_status = "OK"
-        pnl_reason = None
-        if pnl is not None:
-            pnl_val = round(float(pnl), 2)
-        elif status == "OPEN" and entry:
-            sid = str(t.get("stock_id", "")).split()[0]
-            cp_file = PRICE_CACHE_DIR / f"{sid}.csv"
-            last_close = None
-            if cp_file.exists():
-                try:
-                    import pandas as pd
-                    pdf = pd.read_csv(cp_file)
-                    last_close = float(pdf.iloc[-1]["close"])
-                except Exception as exc:
-                    last_close = None
-                    pnl_reason = f"PRICE_CACHE_READ_ERROR:{type(exc).__name__}"
-                    logger.warning("[execution] %s 現價快取讀取失敗: %s: %s", sid, type(exc).__name__, exc)
-
-            # 若本地 price_cache 無檔案，動態接上 DataRouter 真實行情數據源
-            if last_close is None:
-                try:
-                    from core.data_router import DataRouter
-                    _, _, _, _, closes, _ = DataRouter().get_ohlcv(sid)
-                    if closes:
-                        last_close = float(closes[-1])
-                except Exception as exc:
-                    last_close = None
-                    pnl_reason = f"DATA_ROUTER_ERROR:{type(exc).__name__}"
-                    logger.warning("[execution] %s DataRouter 現價取得失敗: %s: %s", sid, type(exc).__name__, exc)
-
-            if last_close is not None and entry > 0:
-                pnl_val = round((last_close - entry) / entry * 100 * direction, 2)
-                pnl_status = "MARK_TO_MARKET"
+        direction = _trade_side(t)
+        period = next((k for k in ("long", "mid", "short") if t.get(k)), None)
+        status = "CLOSED" if t.get("exit_date") else ("PENDING" if entry is None else "OPEN")
+        pnl_val = mark_date = pnl_reason = None
+        pnl_status = "UNAVAILABLE"
+        if status == "CLOSED":
+            if isinstance(pnl, (float, int)) and math.isfinite(pnl):
+                pnl_val, pnl_status = round(pnl, 2), "OK"
             else:
-                pnl_val = None
-                pnl_status = "UNAVAILABLE"
-                if pnl_reason is None:
-                    pnl_reason = "PRICE_NOT_FOUND" if not cp_file.exists() else "PRICE_INVALID"
-        elif status == "CLOSED":
-            pnl_status = "UNAVAILABLE"
-            pnl_reason = "CLOSED_TRADE_WITHOUT_PNL"
+                pnl_reason = "CLOSED_TRADE_WITHOUT_PNL"
+        elif status == "PENDING":
+            pnl_reason = "AWAITING_ENTRY"
+        elif not isinstance(entry, (int, float)) or not math.isfinite(entry) or entry <= 0:
+            pnl_reason = "INVALID_ENTRY_PRICE"
+        elif direction is None:
+            pnl_reason = "UNKNOWN_DIRECTION"
         else:
-            pnl_status = "UNAVAILABLE"
-            pnl_reason = "MISSING_ENTRY_PRICE"
+            sid = str(t.get("stock_id", "")).partition(" ")[0]
+            cp_file = PRICE_CACHE_DIR / f"{sid}.csv"
+            source = "PRICE_CACHE_READ" if cp_file.exists() else "DATA_ROUTER"
+            try:
+                if source == "PRICE_CACHE_READ":
+                    import pandas as pd
+                    frame = pd.read_csv(cp_file, usecols=["date", "close"])
+                    days, closes = frame["date"], frame["close"]
+                else:
+                    from core.data_router import DataRouter
+                    days, _, _, _, closes, _ = DataRouter().get_ohlcv(sid)
+                close, mark_date = _closing_mark(days, closes, t["date"], cutoff)
+                if close is None:
+                    pnl_reason = "NO_VALID_MARK"
+                else:
+                    pnl_val = round((close - entry) / entry * 100 * direction, 2)
+                    pnl_status = "MARK_TO_MARKET"
+            except Exception as exc:
+                pnl_reason = f"{source}_ERROR:{type(exc).__name__}"
+                logger.warning("[execution] %s %s", sid, pnl_reason)
 
         trades.append({
             "stock_id": t.get("stock_id"),
@@ -710,6 +716,7 @@ def get_execution(start: str = "", end: str = ""):
             "exit_reason": t.get("exit_reason"),
             "pnl_pct": pnl_val,
             "pnl_status": pnl_status,
+            "mark_date": mark_date,
             "pnl_reason": pnl_reason,
             "status": status,
             "regime": t.get("regime_at_entry"),
@@ -725,9 +732,9 @@ def get_execution(start: str = "", end: str = ""):
                 "impact_ticks_twd": t["impact_ticks_twd"],
                 "commission_twd": t["commission_twd"],
                 "tax_twd": t["tax_twd"],
-                "gap_haircut_twd": round(direction * (t["exit_fill"] - t["exit_reference"]) * t["quantity"], 2),
+                "gap_haircut_twd": round(direction * (t["exit_fill"] - t["exit_reference"]) * t["quantity"], 2) if direction else None,
             } if FROZEN_DEMO else {}),
-            "slip_pct": f"{pnl_val:+.1f}%" if pnl_val is not None else "OPEN",
+            "slip_pct": f"{pnl_val:+.1f}%" if pnl_val is not None else None,
             "slip_type": "gain" if (pnl_val and pnl_val > 0) else ("loss" if (pnl_val and pnl_val < 0) else ("pending" if status == "OPEN" else "neutral")),
             "reason": t.get("exit_reason") or t.get("regime_at_entry") or "",
         })
@@ -737,12 +744,16 @@ def get_execution(start: str = "", end: str = ""):
 
 @router.get("/api/exec_stats")
 def get_exec_stats():
-    rows = db_query(
-        "SELECT entry_price, exit_price, short, mid, long FROM trade_records WHERE entry_price IS NOT NULL AND exit_price IS NOT NULL"
-    )
-    cnt_rows = db_query("SELECT COUNT(*) as cnt FROM trade_records")
-    trade_count = cnt_rows[0]["cnt"] if cnt_rows else 0
+    try:
+        rows = db_query(
+            "SELECT entry_price, exit_price, short, mid, long FROM trade_records "
+            "WHERE exit_date IS NOT NULL", strict=True,
+        )
+        trade_count = db_query("SELECT COUNT(*) as cnt FROM trade_records", strict=True)[0]["cnt"]
+    except Exception:
+        return {"status": "DATA_UNAVAILABLE", "reason": "LEDGER_UNAVAILABLE", "data": None}
 
+    avg_ret = None
     invalid_rows = 0
     invalid_reasons = []
     if rows:
@@ -758,21 +769,18 @@ def get_exec_stats():
                 invalid_rows += 1
                 invalid_reasons.append("NON_NUMERIC_PRICE")
                 continue
-            if entry_f == 0:
+            direction = _trade_side(r)
+            if direction is None or not all(math.isfinite(p) and p > 0 for p in (entry_f, exit_f)):
                 invalid_rows += 1
-                invalid_reasons.append("ZERO_ENTRY_PRICE")
+                invalid_reasons.append("UNKNOWN_DIRECTION" if direction is None else "INVALID_PRICE")
                 continue
-            direction = 1 if ((r.get("short") or 0) > 0 or (r.get("mid") or 0) > 0 or (r.get("long") or 0) > 0) else -1
             returns.append((exit_f - entry_f) / entry_f * 100 * direction)
         if returns:
             avg_ret = round(sum(returns) / len(returns), 3)
-            avg_slip_str = f"{avg_ret:+.3f}%"
-            avg_slip_status = "OK"
+            avg_slip_status = "NO_REFERENCE_PRICE"
         else:
-            avg_slip_str = "尚無有效實單記錄"
             avg_slip_status = "NO_VALID_ROWS"
     else:
-        avg_slip_str = "尚無實單記錄"
         avg_slip_status = "NO_TRADES"
 
     slippage_status = "OK"
@@ -797,7 +805,8 @@ def get_exec_stats():
             "valid_trade_count": len(rows) - invalid_rows,
             "invalid_trade_count": invalid_rows,
             "invalid_reasons": invalid_reasons[:20],
-            "avg_slip": avg_slip_str,
+            "avg_gross_return_pct": avg_ret,
+            "avg_slip": None,
             "avg_slip_status": avg_slip_status,
             "sys_slippage_pct": sys_slip,
             "round_trip_cost_pct": round_trip_pct,
