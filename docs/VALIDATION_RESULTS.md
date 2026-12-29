@@ -1,5 +1,39 @@
 # A turnover-selected Taiwan momentum replay
 
+## Opening orders · protocol 3
+
+**The fixed EMA rule lost money in all 11 periods.** From 2015 through 28 November 2025 its mean net return was **−12.66%** per period (annual-block bootstrap interval −16.08% to −9.69%). The price index averaged +11.78%, or +1.58% at the portfolio's previous-close exposure. The rule trailed both in every period. Each period starts with NT$10m. These are arithmetic means, including the shorter last period. Dividends are excluded.
+
+[Interactive comparisons](https://fu93.github.io/nexus-quantos/?lang=en#study) · [Study design](EMA_AUCTION_PROTOCOL.md) · [24,225 decisions](site/auction/orders.csv) · [Annual controls](site/auction/controls.csv) · [Daily accounts](site/auction/daily.csv) · [Exit legs](site/auction/fills.csv)
+
+The [design](https://github.com/Fu93/nexus-quantos/commit/eb06287) was recorded after seeing protocols 1 and 2, before this replay. All 23 scenarios use the same 2,660 sessions, five split adjustments, annual rosters and signals. There are 379 unique stocks. The shared 30% allocation limit makes order priority consequential. It is a single risk budget, without historical sector classifications.
+
+| Change from preceding row | Mean net return | Entries in the ten lowest codes of each annual roster |
+|---|---:|---:|
+| Split-adjusted baseline | −15.05% | 882 / 1,170 (75.38%) |
+| Rank by trailing momentum | −15.40% | 84 / 1,267 (6.63%) |
+| Reserve whole lots and enforce one opening attempt, retain earlier costs | −15.64% | 185 / 2,573 (7.19%) |
+| Apply the two-sided impact model | −12.66% | 190 / 2,594 (7.32%) |
+
+**Priority.** Equal-confidence signals compete on their split-adjusted 20-bar price return, then trailing mean turnover. Unresolved ties receive no capital. Changing priority alone reduced code concentration and lowered return. With the new opening and cost rules, ascending codes returned −10.84%, descending codes −12.54%, and ten seeded random rankings ranged from −13.70% to −11.39%. Momentum has no demonstrated advantage here. Random priorities hash the seed, signal date and code. Each scenario funds its own account from scratch.
+
+**Execution.** After the decision close, the simulation reserves 1,000-share lots against a 10% price increase plus the 5% maximum modeled friction, adverse tick rounding and fees. Next-session opening prices determine effective cost, never quantity. Unused reservations expire. The primary run skipped ten upper-limit openings and one missing quote, with no delayed entries. The historical panel requires valid daily OHLCV for settlement. Daily data cannot establish actual queue position. An unavailable final quote left six random-run positions open (4733 in 2016, 2311 in 2018, 2456 in 2021). After observing those gaps, we added last-mark and zero-recovery columns to keep all comparisons. The fixed, rolling and double-slip portfolios closed in full.
+
+**Costs.** On each side, add 10 bp to Y × sample volatility of 19 split-comparable log returns × √(order value / mean daily turnover). Turnover is close × shares traded. Use 20 completed observations through the signal close for entry, strictly before the sale day for exits. Bound combined slippage at 5%, round against the trader and charge commission and tax separately. Partial and final exits follow the same model. The controls reconcile market P&L less gap, fixed slip, impact plus ticks, commission and tax to realized P&L in cents. Marked positions contribute separately to ending NAV.
+
+| Sensitivity | Mean net return, in listed order |
+|---|---|
+| Y = 0 / 0.5 / 1 / 2 | −11.46% / −11.79% / −12.66% / −14.20% |
+| Starting NT$5m / 10m / 20m / 50m | −12.67% / −12.66% / −13.13% / −14.65% |
+| Double fixed slip to 20 bp | −13.87% |
+| Rolling fit, 16 settings on the preceding 120 sessions | −8.28% |
+
+**Separate depth check.** A [TWSE MIS snapshot](site/auction/depth.json) dated 29 December 2026 covered 1,091 stocks. Of these, 54 lacked usable trailing history through 24 December and 51 lacked usable books. We swept displayed depth on either side for 1, 5, 10, 20 and 50 lots, measuring incremental VWAP concession from the same-side best quote. We excluded 1,714 incomplete sweeps. An issuer hash separated 737 fitting stocks from 249 held-out stocks. Across 2,072 held-out sweeps, mean absolute error was 13.02 bp at zero impact, 28.86 bp at Y = 1 and 11.70 bp at the fitted Y = 0.370. These observations share books and cover one snapshot. They measure displayed liquidity, not realized auction impact. The later fit never enters the historical replay. Y = 1 remains a stress assumption.
+
+Run `python -m scripts.run_auction_study ../quantos-private-cache --check` after the acquisition step below. For a new diagnostic supply dated local TWSE market snapshots and a separate folder of MIS batches to `python -m scripts.audit_auction_depth MARKET BATCHES --through YYYY-MM-DD --session YYYY-MM-DD`. Add `--capture` only for a new current session. The public artifact retains aggregate diagnostic results, without raw order books.
+
+## Original replay · protocol 1
+
 **The EMA rule lost money in every test period.** Over 2,660 sessions it averaged **−15.21%** net per block. TAIEX averaged **+11.78%**. Even after scaling the index by the prior close's stock exposure, the rule trailed by **17.70 percentage points** on average. The evidence argues against using this rule for trading.
 
 [Compare years interactively](https://fu93.github.io/nexus-quantos/?lang=en#study) · [Frozen protocol](VALIDATION_PROTOCOL.md) · [Daily ledger](site/holdout_daily.csv) · [Exit fills](site/holdout_fills.csv) · [Constituents](site/holdout_inputs.csv) · [Rejected observations](site/holdout_exclusions.csv)
@@ -139,7 +173,7 @@ After installing the project, fetch the eleven public tables explicitly and comp
 python -m scripts.audit_distributions --cache ../twse-ex-dates --fetch
 ```
 
-### What the inputs cannot establish
+### Scope of the original replay
 
 - **Membership.** Each prior year-end's 100 highest-turnover eligible TWSE codes produced 379 distinct stocks. All 1,100 selection closes matched FinMind to the cent. Every selected stock had at least one eligible observation in its test year. One-day turnover selection can concentrate unusual events.
 - **Missing observations.** Between 2014 and the cutoff, 1,031,114 stock rows yielded 1,021,878 usable observations. The excluded rows had inconsistent OHLC ranges (7,260), no positive volume (1,469) or nonpositive prices (507). During the actual test, 630 of 266,000 stock-session pairs lacked eligible bars. The [exclusion file](site/holdout_exclusions.csv) covers rejected rows. Provider omissions have no row to reject.

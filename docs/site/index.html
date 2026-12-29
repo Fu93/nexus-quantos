@@ -11,6 +11,7 @@
   <script defer src="case.js"></script>
   <script defer src="holdout.js"></script>
   <script defer src="split/holdout.js"></script>
+  <script defer src="auction/auction.js"></script>
   <script defer src="research.js"></script>
   <script defer src="site.js"></script>
 </head>
@@ -196,8 +197,29 @@
   </section>
 
   <section id="study" class="story" aria-labelledby="study-title">
+    <div id="auction" class="story-copy">
+      <p class="label" data-zh="04 / 開盤委託實驗 · 2015 至 2025">04 / Opening orders · 2015–2025</p>
+      <h2 data-zh="誰先拿到資金？">Which orders get funded?</h2>
+      <p data-zh="每年選取前一年末成交金額前百名的上市股票。固定均線規則在收盤後依 20 期動能排序，鎖定整張股數與資金，委託只在次日開盤有效。">Each year starts with the 100 TWSE stocks with the highest turnover on the previous year’s last session. After the close, the fixed EMA rule ranks signals by 20-bar momentum and reserves cash for whole lots at the next open only.</p>
+      <div id="auction-result"></div>
+      <p id="auction-bias"></p>
+      <p class="note" data-zh="每期以新台幣 1,000 萬元起算，計入五次分割，未計股利。雙邊各收 10 基點滑價，另計波動率與成交金額推估的市場衝擊。Y 為衝擊係數。">Each period starts at NT$10m. Returns reflect five splits and exclude dividends. Each side incurs 10 bp plus modeled impact based on volatility and turnover. Y scales that impact.</p>
+      <div class="study-links">
+        <a href="auction/orders.csv" download data-zh="委託決策">Order decisions</a>
+        <a href="auction/controls.csv" download data-zh="23 組對照">23 scenarios</a>
+        <a href="auction/daily.csv" download data-zh="逐日帳本">Daily equity</a>
+        <a href="auction/fills.csv" download data-zh="模擬成交">Simulated fills</a>
+      </div>
+    </div>
+    <figure class="plot" id="auction-plot">
+      <label for="auction-arm" data-zh="各期淨報酬 · 切換實驗設定">Net return per period · Choose a scenario</label>
+      <select id="auction-arm"></select>
+      <div id="auction-mean" aria-live="polite"></div>
+      <div id="auction-years"></div>
+      <figcaption data-zh="長條共用同一尺度。各期等權，2025 年截至 11 月。部分隨機組期末仍有持股，按最後收盤價估值，對照表另列歸零情境。">Bars share a common scale. Periods have equal weight. The last ends in November 2025. Some random runs retain positions at their last close. The scenarios file also tests zero recovery.</figcaption>
+    </figure>
     <div class="story-copy">
-      <p class="label" data-zh="04 / 樣本外回測 · 2015 至 2025">04 / Out-of-sample replay · 2015–2025</p>
+      <p class="label" data-zh="原始與分割調整版 · 2015 至 2025">Original and split-adjusted runs · 2015–2025</p>
       <h2 id="study-title" data-zh="均線策略跨年驗證">EMA strategy across 11 periods</h2>
       <p id="study-method"></p>
       <div id="rules" class="switch" role="group" aria-label="Trading rule" data-label="策略設定">

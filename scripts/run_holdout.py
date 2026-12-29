@@ -225,10 +225,10 @@ def _pct(return_fraction: float) -> float:
 
 
 def ledger(result: BacktestResult, dates: list[str], index_returns: np.ndarray,
-           gaps: dict[str, list[str]], membership: set[str]) -> tuple[dict, list[dict]]:
+           gaps: dict[str, list[str]], membership: set[str], *, allow_marks=False) -> tuple[dict, list[dict]]:
     """Independently replay closed P&L, decision ordering and daily balance checks."""
     curve = result.equity_curve
-    if result.open_positions or curve.date.tolist() != dates or len(index_returns) != len(dates):
+    if (result.open_positions and not allow_marks) or curve.date.tolist() != dates or len(index_returns) != len(dates):
         raise ValueError("Unsettled, missing or misaligned sessions")
     cash = money(result.config.initial_capital)
     net, costs, gross = 0, 0, 0
@@ -264,6 +264,18 @@ def ledger(result: BacktestResult, dates: list[str], index_returns: np.ndarray,
                 affected.add((trade.stock_id, day))
         if trade.exit_date < dates[-1] and trade.exit_reason.startswith("回測結束"):
             stale.add((trade.stock_id, trade.exit_date))
+    # A missing terminal quote is not a sale. Preserve the remaining inventory
+    # separately, with its last mark and a zero-recovery sensitivity.
+    marks = open_net = 0
+    if allow_marks:
+        if len(result.unsettled) != result.open_positions:
+            raise ValueError("Missing terminal inventory")
+        for pos in result.unsettled:
+            if pos["direction"] != 1 or not pos["last_mark_date"]:
+                raise ValueError("Unsupported unmarked position")
+            completed.add((pos["stock_id"], pos["signal_date"], pos["entry_date"]))
+            marks += money(pos["mark_value"])
+            open_net += money(pos["mark_value"]) - money(pos["basis"]) - money(pos["entry_fee"])
     if completed != order_ids:
         raise ValueError("Entry without exit")
     prior, peak = cash, cash
@@ -288,10 +300,12 @@ def ledger(result: BacktestResult, dates: list[str], index_returns: np.ndarray,
             "taiex_return": f"{benchmark:.12f}", "lagged_exposure": f"{last_weight:.12f}",
         })
         prior, last_weight = equity, value / equity
-    if last_weight != 0 or prior != cash + net or net != gross - costs:
+    if money(curve.iloc[-1].market_value) != marks or prior != cash + net + open_net or net != gross - costs:
         raise ValueError("Ending equity does not match net realized profit")
-    ret, market, matched = net / cash, np.prod(1 + index_returns) - 1, scaled - 1
+    ret, market, matched = (net + open_net) / cash, np.prod(1 + index_returns) - 1, scaled - 1
     return {
+        **(dict(unsettled=result.unsettled, open_net_cents=open_net, mark_cents=marks,
+                zero_recovery_pct=_pct(ret - marks / cash)) if allow_marks else {}),
         "return_pct": _pct(ret), "net_cents": net, "closed_cost_cents": costs,
         "gross_cents": gross, "max_drawdown_pct": _pct(min(drawdowns)),
         "mean_exposure_pct": _pct(np.mean(weights)),

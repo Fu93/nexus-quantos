@@ -407,3 +407,17 @@ footer span { margin-right: auto; }
   .workspace-actions { gap: 0 6px; margin-bottom: 6px; }
   #variants button, #workspace-next { font-size: .79rem; }
 }
+
+#auction { scroll-margin-top: 90px; }
+#auction-result { border-block: 1px solid var(--line); padding: 14px 0; margin-block: 20px; }
+#auction-result strong { font: var(--mono); font-size: clamp(2rem,3.7vw,3.1rem); letter-spacing: -.05em; display: block; }
+#auction-result span { color: var(--muted); }
+#auction-result p { margin: 6px 0; }
+#auction-plot label { font-size: .9rem; }
+#auction-arm { display: block; width: 100%; min-height: 44px; padding: 8px; margin: 10px 0; color: white; background: #22353b; border: 1px solid #647880; font: inherit; border-radius: 5px; }
+#auction-mean { color: var(--gold); font: var(--mono); margin-bottom: 16px; }
+#auction-years > div { display: grid; grid-template-columns: 4ch 1fr 8ch; gap: 12px; font: var(--mono); padding-block: 4px; align-items: center; }
+#auction-years span:last-child { text-align: right; }
+#auction-years span:nth-child(2) { background: #304349; }
+#auction-years i { display: block; height: 6px; background: #ef9c7e; }
+#auction-years i.gain { background: var(--cyan); }

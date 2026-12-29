@@ -78,13 +78,16 @@ Stock exposure averaged 5.30%, with the portfolio fully in cash on 88 closes. Th
 
 [333 decisions](docs/site/case-decisions.csv) · [131 exits](docs/site/case-exits.csv) · [219 daily balances](docs/site/case-daily.csv) · [12 stock exclusions](docs/site/case-universe.csv)
 
-**Fixed EMA rule** · Equal-weighted mean across 11 test periods. The adjusted series accounts for five splits.
+**Opening-order study** · The fixed EMA rule lost money in all 11 periods. The ten lowest ticker codes in each roster accounted for 882 of 1,170 entries (75.38%) in the split-adjusted baseline. Ranking by momentum alone reduced that to 84 of 1,267 (6.63%). With whole lots reserved at the prior close and volatility-based impact, their share was 190 of 2,594 (7.32%).
 
-| Mean return per period | Original series | Split-adjusted series | TAIEX |
-|---|---:|---:|---:|
-| 11 periods · dividends excluded | −15.21% | −15.05% | +11.78% |
+| Mean per period, excluding dividends | Net return |
+|---|---:|
+| **Next-open orders · five splits accounted for** | **−12.66%** |
+| TAIEX at prior-close portfolio exposure | +1.58% |
+| TAIEX | +11.78% |
+| Earlier runs · original / split-adjusted | −15.21% / −15.05% |
 
-[Compare rules and benchmarks](https://fu93.github.io/nexus-quantos/?lang=en#study) · [Methods and results](docs/VALIDATION_RESULTS.md) · [Audit the daily accounts](docs/site/split/holdout_daily.csv)
+[Compare 23 scenarios](https://fu93.github.io/nexus-quantos/?lang=en#study) · [Methods and results](docs/VALIDATION_RESULTS.md) · [Order decisions](docs/site/auction/orders.csv) · [Daily accounts](docs/site/auction/daily.csv)
 
 </details>
 

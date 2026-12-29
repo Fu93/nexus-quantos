@@ -78,13 +78,16 @@
 
 [333 筆決策](docs/site/case-decisions.csv) · [131 筆出場](docs/site/case-exits.csv) · [219 天帳本](docs/site/case-daily.csv) · [12 組個股排除試驗](docs/site/case-universe.csv)
 
-**固定均線規則** · 11 期等權平均，調整組計入五次股票分割。
+**開盤委託實驗** · 固定均線策略 11 期全數虧損。分割調整版中，各年代號最小的十檔股票占進場 882 / 1,170 筆（75.38%）。單改動能排序後降至 84 / 1,267 筆（6.63%）。再改為前一日收盤後預留整張委託，並依波動率估算衝擊，結果為 190 / 2,594 筆（7.32%）。
 
-| 每期平均報酬 | 原始價量 | 分割調整後 | 加權指數 |
-|---|---:|---:|---:|
-| 11 期 · 未計股利 | −15.21% | −15.05% | +11.78% |
+| 每期平均報酬，未計股利 | 報酬率 |
+|---|---:|
+| **次日開盤委託 · 已調整五次分割** | **−12.66%** |
+| 依前日收盤曝險調整的加權指數 | +1.58% |
+| 加權指數 | +11.78% |
+| 歷次回測 · 原始價量 / 分割調整 | −15.21% / −15.05% |
 
-[切換策略與比較基準](https://fu93.github.io/nexus-quantos/?lang=zh#study) · [研究方法與結果](docs/VALIDATION_RESULTS.md) · [逐日帳本](docs/site/split/holdout_daily.csv)
+[比較 23 組實驗](https://fu93.github.io/nexus-quantos/?lang=zh#study) · [研究方法與結果](docs/VALIDATION_RESULTS.md) · [委託決策](docs/site/auction/orders.csv) · [逐日帳本](docs/site/auction/daily.csv)
 
 </details>
 

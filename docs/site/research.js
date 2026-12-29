@@ -256,8 +256,57 @@
 
   for (const button of rules) button.onclick = () => { rule = button.dataset.rule; render(); };
   benchmark.onchange = render;
+  function renderAuction() {
+    const {comparison, summary: {primary}, blocks: periods} = window.QUANTOS_AUCTION;
+    const control = byId('auction-arm');
+    const selectedArm = control.value || 'primary';
+    const labels = {
+      primary: t('Fixed EMA · Y = 1', '固定均線 · Y = 1'),
+      rank_only: t('Momentum ranking only', '只改動能排序'),
+      locked_legacy_cost: t('Locked orders · original costs', '鎖定委託 · 舊成本'),
+      ascending: t('Ticker ascending', '代號升序'),
+      descending: t('Ticker descending', '代號降序'),
+      rolling: t('Rolling fit', '滾動訓練'),
+      double_slip: t('Fixed slip · 20 bp', '固定滑價 · 20 基點'),
+    };
+    for (const y of [0, 0.5, 2]) labels['impact_' + y] = t('Impact', '市場衝擊') + ' · Y = ' + y;
+    for (const m of [5, 20, 50]) labels['capital_' + m + 'm'] = t('Capital', '本金') + ' · NT$' + m + 'm';
+    for (let i = 0; i < 10; i++) labels['seed_' + i] = t('Random priority', '隨機排序') + ' · ' + i;
+    control.replaceChildren(...Object.entries(labels).map(([key, label]) => new Option(label, key)));
+    control.value = selectedArm;
+    const fixed = comparison.primary;
+    byId('auction-result').replaceChildren(
+      node('strong', pct(fixed.mean)),
+      node('span', t('Fixed EMA · mean per period', '固定均線 · 每期平均淨報酬')),
+      node('p', t('TAIEX ', '加權指數 ') + pct(primary.taiex_pct.mean) +
+        t(' · Exposure scaled ', ' · 按曝險調整 ') + pct(primary.scaled_taiex_pct.mean)));
+    const share = num(100 * fixed.first10 / fixed.entries) + '%';
+    byId('auction-bias').textContent = t(
+      'The ten lowest ticker codes took 75.38% of entries in the split-adjusted baseline. With the new rules they account for ',
+      '各年代號最小的十檔股票，在分割調整版占進場筆數 75.38%。新規則下占 ') +
+      share + ' (' + fixed.first10 + ' / ' + num(fixed.entries, 0) + ')' + t('.', '。');
+    const max = Math.max(...Object.values(comparison).flatMap(c => c.annual.map(Math.abs)));
+    function draw() {
+      const series = comparison[control.value];
+      byId('auction-mean').textContent = t('Mean ', '平均 ') + pct(series.mean) +
+        t(' · Entries ', ' · 進場 ') + num(series.entries, 0);
+      byId('auction-years').replaceChildren(...periods.map(({year}, i) => {
+        const value = series.annual[i];
+        const row = node('div'), track = node('span'), bar = node('i');
+        bar.style.width = 100 * Math.abs(value) / max + '%';
+        if (value > 0) bar.className = 'gain';
+        track.append(bar);
+        row.append(node('span', year), track, node('span', pct(value)));
+        return row;
+      }));
+    }
+    control.onchange = draw;
+    draw();
+  }
+
   window.showResearch = isZh => {
     zh = isZh;
+    renderAuction();
     byId('study-method').textContent = t(
       `A separate EMA rule trades 100 stocks selected by turnover on the previous year’s last session. Across ${num(report.test_sessions, 0)} sessions the lists cover ${report.symbols} stocks. Each year starts with NT$10 million in cash.`,
       `另測一條均線動能規則。每年依前一年最後交易日成交金額選出 100 檔，歷年共 ${report.symbols} 檔、${num(report.test_sessions, 0)} 個交易日。每期都從新台幣 1,000 萬元現金開始。`,

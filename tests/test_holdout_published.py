@@ -114,6 +114,15 @@ def test_offline_research_controls_match_all_reported_years(chromium_browser, pa
         page.on("requestfailed", lambda req: errors.append(req.url))
         page.set_default_timeout(10_000)
         page.goto(f"{pages_origin}/?lang={lang}#study")
+        scenarios = page.evaluate("window.QUANTOS_AUCTION.comparison")
+        assert len(scenarios) == page.locator("#auction-arm option").count() == 23
+        for key, scenario in scenarios.items():
+            page.locator("#auction-arm").select_option(key)
+            assert f"{scenario['mean']:+.2f}%" in page.locator("#auction-mean").inner_text()
+            values = page.locator("#auction-years div span:last-child").all_text_contents()
+            assert values == [f"{value:+.2f}%" for value in scenario["annual"]]
+        assert "-12.66%" in page.locator("#auction-result").inner_text()
+        assert "7.32%" in page.locator("#auction-bias").inner_text()
         years = page.locator("#years button")
         assert years.count() == 11
         assert str(data["symbols"]) in page.locator("#study-method").inner_text()
