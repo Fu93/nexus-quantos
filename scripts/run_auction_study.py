@@ -1,8 +1,8 @@
-"""Reprice protocol 3 on the pinned split-aware panel and preserve both earlier studies."""
+"""Run protocol 4 on pinned TWSE terms and an unchanged historical price panel."""
 from __future__ import annotations
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
@@ -11,13 +11,14 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import pandas as pd
 
-from scripts import run_holdout as h
+from scripts import auction_actions as events, run_holdout as h
+from scripts.auction_ledger import participation, verify_orders
 from scripts.holdout_sources import YEARS, PublicCache
 from taiwan_strategy.backtest.engine import BacktestPrices, run_backtest
 from taiwan_strategy.backtest.walkforward import fit_parameters
 
 SITE = h.ROOT / "docs/site"
-SPEC = h.ROOT / "docs/EMA_AUCTION_PROTOCOL.md"
+SPEC = h.ROOT / "docs/EMA_ACTION_PROTOCOL.md"
 
 
 def priorities(panel, rows):
@@ -63,8 +64,9 @@ def scenarios(base, fitted):
     yield "double_slip", replace(cfg, slippage=2 * cfg.slippage)
     yield "rolling", replace(cfg, override_stop_mult=fitted.override_stop_mult,
                              override_max_hold=fitted.override_max_hold)
-    yield "rank_only", base
     yield "locked_legacy_cost", replace(cfg, impact_scale=None)
+    yield "participation_1pct", replace(cfg, participation_rate=.01)
+    yield "participation_5pct", replace(cfg, participation_rate=.05)
     for name in ["ascending", "descending", *(f"seed_{i}" for i in range(10))]:
         yield name, cfg
     for scale in (0, 0.5, 2):
@@ -90,26 +92,33 @@ def block(panel, year):
     stats = {"year": year, "sessions": len(test), "coverage": coverage, "start": test[0], "end": test[-1],
              "fit": {"start": train[0], "end": train[-1], "stop": fit.config.override_stop_mult,
                      "hold": fit.config.override_max_hold}}
-    controls, daily, legs, orders = [], [], [], []
+    tables = defaultdict(list)
+    controls, daily, legs, orders = (tables[name] for name in ("controls", "daily", "fills", "orders"))
     scores = {(r.signal_date, r.stock_id): r for r in ranked.itertuples()}
     for name, arm in scenarios(cfg, fit.config):
         alternative = name in ("ascending", "descending") or name.startswith("seed_")
         signals = permute(ranked, name) if alternative else ranked
         result = run_backtest(arm, signals, book)
         summary, trace = h.ledger(result, test, bench, gaps, set(members), allow_marks=True)
-        if result.unsettled and not name.startswith("seed_"):
-            raise ValueError(f"Unexpected open inventory for {year} {name}")
         fills = h.exit_legs(year, name, result, book, detail=True)
         decisions = result.decisions
         if len(decisions) != len(rows):
             raise ValueError("Missing candidates")
         entered = [d for d in decisions if d["reason"] == "entered"]
         counts = Counter(d["stock_id"] for d in entered)
-        if arm.commit_open:
-            verify_orders(decisions, fills, book, test, result.unsettled)
+        verify_orders(result, fills, book, test)
+        volume, flagged = participation(result, book)
+        for key, records in (("events", result.actions), ("claims", result.claims), ("inventory", result.unsettled),
+                             ("constraints", result.constraints), ("participation", flagged)):
+            tables[key].extend(dict(year=year, arm=name, **record) for record in records)
         controls.append(dict(year=year, arm=name, capital=arm.initial_capital,
+                             **volume, participation_rate=arm.participation_rate, actions=len(result.actions),
+                             limited_entries=sum(c["stage"] == "submit" for c in result.constraints),
+                             limited_exits=sum(c["stage"] != "submit" for c in result.constraints),
+                             inventory=len(result.unsettled), claims=len(result.claims),
                              **{k: summary[k] for k in ("signals", "entries", "return_pct", "net_cents",
-                                 "mark_cents", "open_net_cents", "zero_recovery_pct",
+                                 "mark_cents", "open_net_cents", "equity_change_cents", "receivable_cents", "restricted_cents",
+                                 "zero_recovery_pct",
                                  "max_drawdown_pct", "mean_exposure_pct", "scaled_taiex_pct", "taiex_pct")},
                              first10=sum(counts[s] for s in members[:10]), distinct=len(counts),
                              **{k: sum(r[k] for r in fills) for k in ("market_gross_cents", "gap_cents",
@@ -125,59 +134,50 @@ def block(panel, year):
                 orders.append(dict(year=year, signal_date=day, symbol=symbol, code_rank=members.index(symbol)+1,
                                    priority=score.auction_rank, momentum=round(score.momentum, 10),
                                    turnover=round(score.turnover, 2), reserve=d.get("reserve_price"),
+                                   reserved_cash_cents=h.money(d.get("reserved_cash", 0)),
+                                   requested=d.get("requested_shares", 0), capacity=d.get("capacity_shares"),
                                    submitted=d.get("order_shares", 0), filled=d.get("filled_shares", 0),
                                    entry_date=d["entry_date"], reason=d["reason"]))
-    return stats, controls, daily, legs, orders
-
-
-def verify_orders(decisions, fills, book, dates, inventory=()):
-    """Match liquidation legs in original order units, including post-entry splits."""
-    next_day = dict(zip(dates, dates[1:]))
-    remaining = Counter()
-    for d in decisions:
-        qty = d.get("filled_shares", 0)
-        if d.get("order_shares", 0) % 1000 or bool(qty) != (d["reason"] == "entered"):
-            raise ValueError("Invalid auction lot")
-        if qty:
-            if qty != d["order_shares"] or d["entry_date"] != next_day[d["signal_date"]]:
-                raise ValueError("Late or resized opening fill")
-            remaining[d["stock_id"], d["signal_date"]] += qty
-    for row in fills:
-        series = book.bars[row["symbol"]]
-        factor = series.factor(row["entry_date"], row["exit_date"])
-        if row["shares"] % 1000 or row["shares"] % factor:
-            raise ValueError("Unmatched sale quantity")
-        row["split_factor"] = factor
-        remaining[row["symbol"], row["signal_date"]] -= row["shares"] // factor
-    for pos in inventory:
-        factor = book.bars[pos["stock_id"]].factor(pos["entry_date"], pos["last_mark_date"])
-        if pos["shares"] % factor:
-            raise ValueError("Unmatched inventory quantity")
-        remaining[pos["stock_id"], pos["signal_date"]] -= pos["shares"] // factor
-    if any(remaining.values()):
-        raise ValueError("Share ledger mismatch")
+    return stats, tables
 
 
 def run(panel):
     if not panel.adjusted or h.csv_text(panel.fingerprints).encode() != (SITE / "split/holdout_inputs.csv").read_bytes():
         raise ValueError("Expected published split-study panel")
-    blocks, controls, daily, fills, orders = [], [], [], [], []
+    terms = events.read_terms()
+    panel = events.adjust(panel, terms)
+    blocks, tables = [], defaultdict(list)
     for year in YEARS:
-        outputs = block(panel, year)
-        blocks.append(outputs[0])
-        for target, rows in zip((controls, daily, fills, orders), outputs[1:], strict=True):
-            target.extend(rows)
-        print(year, blocks[-1]["primary"]["return_pct"], flush=True)
-    files = {name + ".csv": h.csv_text(rows) for name, rows in (
-        ("controls", controls), ("daily", daily), ("fills", fills), ("orders", orders))}
+        stats, rows = block(panel, year)
+        blocks.append(stats)
+        for key, batch in rows.items():
+            tables[key].extend(batch)
+        print(year, stats["primary"]["return_pct"], flush=True)
+    controls = tables["controls"]
+    if len(controls) != 24 * len(YEARS):
+        raise ValueError("Missing comparison runs")
+    optional = {
+        "inventory": ["stock_id", "entry_date", "direction", "shares", "last_mark_date", "reason", "signal_date",
+                      "basis", "entry_fee", "mark_value", "opening_value"],
+        "participation": ["symbol", "date", "side", "shares", "capacity", "observed_shares", "participation_pct"],
+    }
+    files = {name + ".csv": h.csv_text(rows, None if rows else ["year", "arm", *optional[name]])
+             for name, rows in tables.items()}
+    files["action_terms.csv"] = events.verified_terms()
     comparison = {}
     for arm in dict.fromkeys(row["arm"] for row in controls):
         subset = [r for r in controls if r["arm"] == arm]
-        comparison[arm] = dict(mean=round(float(np.mean([r["return_pct"] for r in subset])), 6),
-                               first10=sum(r["first10"] for r in subset),
-                               entries=sum(r["entries"] for r in subset),
-                               annual=[r["return_pct"] for r in subset])
-    report = dict(protocol=3, comparison=comparison, spec=sha256(SPEC.read_bytes()).hexdigest(), blocks=blocks,
+        comparison[arm] = dict(
+            mean=round(float(np.mean([r["return_pct"] for r in subset])), 6),
+            zero_mean=round(float(np.mean([r["zero_recovery_pct"] for r in subset])), 6),
+            annual=[r["return_pct"] for r in subset],
+            max_participation_pct=max(r["max_participation_pct"] for r in subset),
+            **{key: sum(r[key] for r in subset) for key in (
+                "first10", "entries", "actions", "claims", "inventory", "limited_entries", "limited_exits",
+                "sides", "over_10pct", "over_50pct", "over_100pct")},
+        )
+    report = dict(protocol=4, comparison=comparison, spec=sha256(SPEC.read_bytes()).hexdigest(), blocks=blocks,
+                  term_counts=dict(Counter(t.kind for t in terms)),
                   files={k: sha256(v.encode()).hexdigest() for k, v in files.items()}, summary=h.summarize(blocks))
     files["auction.js"] = "window.QUANTOS_AUCTION = " + h.canonical(report) + ";\n"
     return files

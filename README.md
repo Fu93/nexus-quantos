@@ -78,16 +78,18 @@ Stock exposure averaged 5.30%, with the portfolio fully in cash on 88 closes. Th
 
 [333 decisions](docs/site/case-decisions.csv) · [131 exits](docs/site/case-exits.csv) · [219 daily balances](docs/site/case-daily.csv) · [12 stock exclusions](docs/site/case-universe.csv)
 
-**Opening-order study** · The fixed EMA rule lost money in all 11 periods. The ten lowest ticker codes in each roster accounted for 882 of 1,170 entries (75.38%) in the split-adjusted baseline. Ranking by momentum alone reduced that to 84 of 1,267 (6.63%). With whole lots reserved at the prior close and volatility-based impact, their share was 190 of 2,594 (7.32%).
+**Opening-order study** · The fixed EMA rule lost money in all 11 periods from 2015 through November 2025. Each period starts with NT$10m. At the close, momentum ranks determine which orders receive capital, and past volume limits order size. Of 25,154 signals, 2,593 entered. The ten lowest ticker codes on each roster accounted for 7.83% of entries, down from 75.38% in the split-adjusted baseline.
 
-| Mean per period, excluding dividends | Net return |
+| Mean per period | Net return |
 |---|---:|
-| **Next-open orders · five splits accounted for** | **−12.66%** |
-| TAIEX at prior-close portfolio exposure | +1.58% |
+| **Fixed EMA · corporate actions and volume limits** | **−11.47%** |
+| Rolling fit · preceding 120 sessions | −6.21% |
+| TAIEX at prior-close portfolio exposure | +1.40% |
 | TAIEX | +11.78% |
-| Earlier runs · original / split-adjusted | −15.21% / −15.05% |
 
-[Compare 23 scenarios](https://fu93.github.io/nexus-quantos/?lang=en#study) · [Methods and results](docs/VALIDATION_RESULTS.md) · [Order decisions](docs/site/auction/orders.csv) · [Daily accounts](docs/site/auction/daily.csv)
+Portfolio returns include gross dividends and marked holdings. The benchmarks use the TAIEX price index.
+
+[Compare 24 scenarios](https://fu93.github.io/nexus-quantos/?lang=en#study) · [Methods and results](docs/VALIDATION_RESULTS.md) · [2,970 TWSE events](docs/site/auction/action_terms.csv) · [Order decisions](docs/site/auction/orders.csv) · [Daily accounts](docs/site/auction/daily.csv)
 
 </details>
 

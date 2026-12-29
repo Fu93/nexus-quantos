@@ -1,36 +1,78 @@
 # A turnover-selected Taiwan momentum replay
 
-## Opening orders · protocol 3
+## Opening orders · protocol 4
 
-**The fixed EMA rule lost money in all 11 periods.** From 2015 through 28 November 2025 its mean net return was **−12.66%** per period (annual-block bootstrap interval −16.08% to −9.69%). The price index averaged +11.78%, or +1.58% at the portfolio's previous-close exposure. The rule trailed both in every period. Each period starts with NT$10m. These are arithmetic means, including the shorter last period. Dividends are excluded.
+**The fixed EMA rule lost money in all 11 periods.** Its mean net return was **−11.47%** per period. The 95% interval from 10,000 paired resamples of whole periods spans −14.85% to −8.51%. The TAIEX price index averaged +11.78%, or +1.40% when scaled to the portfolio's previous-close stock exposure. The strategy includes gross cash dividends. Each period starts with NT$10m and carries equal weight, including the shorter period ending 28 November 2025.
 
-[Interactive comparisons](https://fu93.github.io/nexus-quantos/?lang=en#study) · [Study design](EMA_AUCTION_PROTOCOL.md) · [24,225 decisions](site/auction/orders.csv) · [Annual controls](site/auction/controls.csv) · [Daily accounts](site/auction/daily.csv) · [Exit legs](site/auction/fills.csv)
+[Compare 24 scenarios](https://fu93.github.io/nexus-quantos/?lang=en#study) · [Study design](EMA_ACTION_PROTOCOL.md) · [25,154 decisions](site/auction/orders.csv) · [Annual comparisons](site/auction/controls.csv) · [Daily accounts](site/auction/daily.csv) · [Exit legs](site/auction/fills.csv)
 
-The [design](https://github.com/Fu93/nexus-quantos/commit/eb06287) was recorded after seeing protocols 1 and 2, before this replay. All 23 scenarios use the same 2,660 sessions, five split adjustments, annual rosters and signals. There are 379 unique stocks. The shared 30% allocation limit makes order priority consequential. It is a single risk budget, without historical sector classifications.
+The [design for this rerun](https://github.com/Fu93/nexus-quantos/commit/468f5ec3a5477c085d2879c3c186c4b96d2392a2) follows three earlier analyses of these windows. The same 379 stocks, 2,660 test sessions and annual 100-stock rosters feed 24 independent scenarios across 11 periods. Each rolling fit evaluates 16 settings on the preceding 120 trading sessions. The shared 30% allocation limit is a single risk budget across industries.
 
-| Change from preceding row | Mean net return | Entries in the ten lowest codes of each annual roster |
-|---|---:|---:|
-| Split-adjusted baseline | −15.05% | 882 / 1,170 (75.38%) |
-| Rank by trailing momentum | −15.40% | 84 / 1,267 (6.63%) |
-| Reserve whole lots and enforce one opening attempt, retain earlier costs | −15.64% | 185 / 2,573 (7.19%) |
-| Apply the two-sided impact model | −12.66% | 190 / 2,594 (7.32%) |
+### Which signals get capital?
 
-**Priority.** Equal-confidence signals compete on their split-adjusted 20-bar price return, then trailing mean turnover. Unresolved ties receive no capital. Changing priority alone reduced code concentration and lowered return. With the new opening and cost rules, ascending codes returned −10.84%, descending codes −12.54%, and ten seeded random rankings ranged from −13.70% to −11.39%. Momentum has no demonstrated advantage here. Random priorities hash the seed, signal date and code. Each scenario funds its own account from scratch.
+Each evening, equal-confidence candidates compete on 20-bar momentum, then mean turnover. Exact ties receive no capital. Under the fixed policy, the ten lowest codes on each annual roster account for **203 of 2,593 entries (7.83%)**. The split-adjusted replay allocated 882 of 1,170 entries to these codes (75.38%). The [protocol 3 archive](https://github.com/Fu93/nexus-quantos/tree/e5acd7961351e9595c6b13b26be703b2551badc4/docs/site/auction) isolates the earlier ranking change and records a mean of −12.66% under its execution model.
 
-**Execution.** After the decision close, the simulation reserves 1,000-share lots against a 10% price increase plus the 5% maximum modeled friction, adverse tick rounding and fees. Next-session opening prices determine effective cost, never quantity. Unused reservations expire. The primary run skipped ten upper-limit openings and one missing quote, with no delayed entries. The historical panel requires valid daily OHLCV for settlement. Daily data cannot establish actual queue position. An unavailable final quote left six random-run positions open (4733 in 2016, 2311 in 2018, 2456 in 2021). After observing those gaps, we added last-mark and zero-recovery columns to keep all comparisons. The fixed, rolling and double-slip portfolios closed in full.
+| Scenario | Mean net return per period |
+|---|---:|
+| Momentum rank, fixed rule | **−11.47%** |
+| Ticker ascending / descending | −9.13% / −11.66% |
+| Ten seeded rankings, range of means | −12.56% to −10.01% |
+| Earlier execution costs | −14.70% |
+| Impact scale Y = 0 / 0.5 / 1 / 2 | −10.21% / −10.85% / −11.47% / −12.68% |
+| Fixed slip raised from 10 to 20 bp | −12.64% |
+| Starting NT$5m / 10m / 20m / 50m | −10.83% / −11.47% / −11.89% / −13.04% |
+| Mean volume cap 1% / 2.5% / 5% | −11.61% / −11.47% / −11.47% |
+| Rolling stop and holding period | −6.21% |
+| All residual assets valued at zero, fixed rule | −11.92% |
 
-**Costs.** On each side, add 10 bp to Y × sample volatility of 19 split-comparable log returns × √(order value / mean daily turnover). Turnover is close × shares traded. Use 20 completed observations through the signal close for entry, strictly before the sale day for exits. Bound combined slippage at 5%, round against the trader and charge commission and tax separately. Partial and final exits follow the same model. The controls reconcile market P&L less gap, fixed slip, impact plus ticks, commission and tax to realized P&L in cents. Marked positions contribute separately to ending NAV.
+The rolling fit earned a positive return in one period. The fixed rule trailed both benchmarks in every period. Momentum's mean fell inside the range of the ten random rankings.
 
-| Sensitivity | Mean net return, in listed order |
-|---|---|
-| Y = 0 / 0.5 / 1 / 2 | −11.46% / −11.79% / −12.66% / −14.20% |
-| Starting NT$5m / 10m / 20m / 50m | −12.67% / −12.66% / −13.13% / −14.65% |
-| Double fixed slip to 20 bp | −13.87% |
-| Rolling fit, 16 settings on the preceding 120 sessions | −8.28% |
+### What changes at a corporate action?
 
-**Separate depth check.** A [TWSE MIS snapshot](site/auction/depth.json) dated 29 December 2026 covered 1,091 stocks. Of these, 54 lacked usable trailing history through 24 December and 51 lacked usable books. We swept displayed depth on either side for 1, 5, 10, 20 and 50 lots, measuring incremental VWAP concession from the same-side best quote. We excluded 1,714 incomplete sweeps. An issuer hash separated 737 fitting stocks from 249 held-out stocks. Across 2,072 held-out sweeps, mean absolute error was 13.02 bp at zero impact, 28.86 bp at Y = 1 and 11.70 bp at the fitted Y = 0.370. These observations share books and cover one snapshot. They measure displayed liquidity, not realized auction impact. The later fit never enters the historical replay. Y = 1 remains a stress assumption.
+The [TWSE terms](site/auction/action_terms.csv) cover **2,970 events** from 2014 through each stock's final roster year. These include 57 cash reductions, 17 loss reductions, 2,359 cash dividends, 207 rights events and 330 mixed distributions. The existing five splits remain in force. Each pre-event close matches the last traded close. For 31 events the first usable quote falls after the exchange date. The replay applies the terms at that first quote.
 
-Run `python -m scripts.run_auction_study ../quantos-private-cache --check` after the acquisition step below. For a new diagnostic supply dated local TWSE market snapshots and a separate folder of MIS batches to `python -m scripts.audit_auction_depth MARKET BATCHES --through YYYY-MM-DD --session YYYY-MM-DD`. Add `--capture` only for a new current session. The public artifact retains aggregate diagnostic results, without raw order books.
+Chain pre-event closes and reference prices to calculate EMA, ATR, momentum and volatility. For example, Evergreen (2603) resumed trading on 19 September 2022 with a reference of NT$187 after a prior close of NT$80.80. The 20-bar price move changes from +64.08% to −29.10%. The corrected signal fails the 2% screen.
+
+The fixed portfolios encountered 45 [events while invested](site/auction/events.csv). Risk levels move with the reference price. The issuer's terms determine replacement shares, bonus shares and cash. The account keeps gross refunds and dividends as [receivables](site/auction/claims.csv) and marks restricted shares at the latest close. Neither funds later purchases. The simulation exercises no paid subscriptions. The independent periods together end with NT$363,149.49 receivable and NT$129,315.78 of restricted stock. Each period's equity change equals realized net P&L plus the net value of residual assets after their allocated basis and fees.
+
+### How much can trade?
+
+The signal close fixes each 1,000-share lot and cash reservation using a 10% price allowance, 5% maximum modeled friction, adverse tick rounding and fees. A missing next-session quote, an opening queue at the price limit or a change of share terms expires the order. A resting target strictly crossed at the open precedes any later intraday low. A touch alone has no opening priority. A partial target changes the stop only after a sale. The close updates tomorrow's trail.
+
+The [recorded-entry replay](../taiwan_strategy/backtest/bridge.py) and [walk-forward API](../api/routers/signals.py) use NT$10m by default to fund whole lots. A standalone `BacktestConfig` retains its NT$1m default. Explicit capital settings take precedence. Short sales require a dated locate and can fill only the available whole lots within the submitted quantity.
+
+Each stock and side shares one [daily budget](site/auction/constraints.csv) across all fills. Take the lower of 2.5% of mean and 10% of minimum volume over the previous 20 traded observations in current share units. The 1% and 5% comparisons keep the minimum-volume limit. Residual liquidation orders wait for the next tradable open. Any [remaining inventory](site/auction/inventory.csv) stays marked at period end.
+
+For each stock and day, the audit groups purchases and sales separately and compares each total to realized trading volume. The fixed rule peaked at **5.11%** across 5,580 observations. Across 264 runs, [5 of 129,173 observations exceeded 10%](site/auction/participation.csv), with a maximum of **13.98%**. Six positions remained open in the comparisons. Three reached their volume limits and three lacked a final quote. Only the post-trade audit sees the day's realized volume.
+
+On each side, add 10 bp to Y × sample volatility of 19 comparable log returns × √(order value / mean daily turnover). Use 20 completed observations through the signal close for entry and strictly before the exit day for sales. Cap total slippage at 5% and round against the trader. The execution ledger reconciles market P&L less target-gap concessions, fixed slip, impact, ticks, commission and tax to realized P&L in cents. Each leg reports both effective slippage rates combined, including partial sales and final settlement.
+
+The [regression tests](../tests/test_auction_study.py) check these examples directly in the published ledgers.
+
+| Date | Stock | Replayed event |
+|---|---|---|
+| 2016-02-26 | 6452 | A single lot remained intact until the trailing stop sold all 1,000 shares. Net profit was NT$15,890.39. |
+| 2016-07-26 | 9910 | The ex-date stop moved from NT$158 to NT$136.50 before the NT$146.50 open. |
+| 2017-09-19 | 2492 | A reduction converted 8,000 shares into 7,000 tradable shares, 502.704 restricted shares and NT$4,972.96 receivable. |
+| 2018-04-10 | 9958 | The NT$96 open crossed the first target. The first 4,000 shares used the capped NT$92.70 reference and the other 4,000 used the later NT$85.10 stop. |
+| 2025-07-09 | 2314 | The fixed rule sold 15,000 of the day's 293,487 shares. The NT$50m scenario had the same 15,000-share limit at submission. |
+| 2025-07-21 | 2314 | The daily budget allowed 14,000 shares. The remaining 5,000 sold at the next session's open. |
+
+### How deep are the displayed books?
+
+The [MIS closing books](site/auction/depth.json) cover the 1,091 TSE stocks in the 24 December 2026 reference roster. A hash assigns entire issuers to training or evaluation. The 29 December fit uses 737 issuers. Its coefficient **Y = 0.370** and training medians for 1, 5, 10, 20 and 50 lots stay fixed across dates. Price and volume histories end on 24 December.
+
+| Closing date | Usable stocks | 50 lots filled within five levels / sides tested | Too shallow | Held-out stocks | Complete test sweeps |
+|---|---:|---:|---:|---:|---:|
+| 2026-12-29 | 986 | 882 / 1,972 | 55.27% | 249 | 2,072 |
+
+Each [sweep](site/auction/depth-samples.csv) measures the extra VWAP concession beyond the same-side best quote. Incomplete sweeps count toward the depth shortfall. Scores use only complete sweeps on held-out stocks. The two numbers in each cell are mean absolute error and root mean squared error in basis points.
+
+| Closing date | Zero impact | Y = 1 | Fitted Y | Median by order size |
+|---|---:|---:|---:|---:|
+| 2026-12-29 | 13.02 / 27.43 | 28.86 / 43.39 | 11.70 / 20.40 | 11.61 / 23.96 |
+
+On 29 December the size median had the lowest mean absolute error and the fitted model had the lowest root mean squared error. Sides and sizes share the same books. Closing depth measures displayed liquidity. The historical auction model uses **Y = 1 as a stress assumption** independent of this diagnostic.
 
 ## Original replay · protocol 1
 
@@ -198,6 +240,21 @@ python -m scripts.holdout_sources ../quantos-private-cache
 python -m scripts.run_holdout ../quantos-private-cache --check
 python -m scripts.run_holdout ../quantos-private-cache --frozen --check
 python -m scripts.run_holdout ../quantos-private-cache --frozen --opening-sensitivity --check
+python -m scripts.run_auction_study ../quantos-private-cache --check
 ```
 
 [Acquisition](../scripts/holdout_sources.py) reads public TWSE and FinMind data. [Replay](../scripts/run_holdout.py) runs offline and compares normalized input fingerprints, exclusions, daily balances and the [report](site/holdout.js) byte for byte. Use `--output ../my-replay` instead of `--check` to inspect a different vintage separately. Raw provider responses remain outside the repository. The default command checks the split-adjusted account. Use `--frozen` for the original files, which previously matched on Python 3.12 and 3.13.
+
+The [opening-order replay](../scripts/run_auction_study.py) uses the pinned [TWSE terms](site/auction/action_terms.csv) and re-fits the training grid for each period. To check these terms independently, use `python -m scripts.auction_actions ../twse-actions --fetch --check`. This optional download reads [capital reductions](https://www.twse.com.tw/zh/announcement/reduction/twtauu.html), [ex-rights and dividends](https://www.twse.com.tw/zh/announcement/ex-right/twt49u.html) and the linked detail records. Omit `--fetch` to check a populated cache offline.
+
+To check the published ledgers, execution examples and depth scores offline, run the focused tests.
+
+```sh
+python -m pytest -q tests/test_opening_sequence.py tests/test_auction_actions.py tests/test_auction_capacity.py tests/test_auction_study.py tests/test_auction_depth.py
+```
+
+To evaluate new dates, provide a [market workspace](MARKET_WORKSPACE.md) and separate folders of dated MIS batches. Append `--capture` for a current post-close collection into a new folder. The first session fixes the coefficient and medians for each later session.
+
+```sh
+python -m scripts.audit_auction_depth MARKET FIRST_BOOKS --through 2026-12-24 --session 2026-12-29 --output ../depth-check
+```

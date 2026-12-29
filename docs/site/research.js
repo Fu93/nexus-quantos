@@ -262,7 +262,8 @@
     const selectedArm = control.value || 'primary';
     const labels = {
       primary: t('Fixed EMA · Y = 1', '固定均線 · Y = 1'),
-      rank_only: t('Momentum ranking only', '只改動能排序'),
+      participation_1pct: t('Volume limit · 1% of mean', '成交量上限 · 均量 1%'),
+      participation_5pct: t('Volume limit · 5% of mean', '成交量上限 · 均量 5%'),
       locked_legacy_cost: t('Locked orders · original costs', '鎖定委託 · 舊成本'),
       ascending: t('Ticker ascending', '代號升序'),
       descending: t('Ticker descending', '代號降序'),
@@ -290,6 +291,10 @@
       const series = comparison[control.value];
       byId('auction-mean').textContent = t('Mean ', '平均 ') + pct(series.mean) +
         t(' · Entries ', ' · 進場 ') + num(series.entries, 0);
+      const high = num(series.over_10pct, 0) + ' / ' + num(series.sides, 0);
+      byId('auction-stress').textContent = t(
+        `Peak daily participation ${num(series.max_participation_pct)}% · ${high} sides above 10% · Zero recovery ${pct(series.zero_mean)}`,
+        `單檔單向最高參與率 ${num(series.max_participation_pct)}% · 超過 10% 共 ${high} 筆 · 歸零情境 ${pct(series.zero_mean)}`);
       byId('auction-years').replaceChildren(...periods.map(({year}, i) => {
         const value = series.annual[i];
         const row = node('div'), track = node('span'), bar = node('i');
@@ -304,9 +309,50 @@
     draw();
   }
 
+  function renderDepth() {
+    const books = window.QUANTOS_DEPTH;
+    const dates = byId('depth-session');
+    const selected = dates.value || books.at(-1).session;
+    dates.replaceChildren(...books.map(row => new Option(row.session, row.session)));
+    dates.value = selected;
+    function fill(id, records) {
+      byId(id).querySelector('tbody').replaceChildren(...records.map(([label, mae, rmse]) => {
+        const tr = node('tr'), th = node('th', label);
+        th.scope = 'row';
+        tr.append(th, node('td', mae), node('td', rmse));
+        return tr;
+      }));
+    }
+    function draw() {
+      const row = books.find(item => item.session === dates.value);
+      const n = num(row.test_samples, 0);
+      const usable = num(row.depth[1].sides / 2, 0) + ' / ' + num(row.roster, 0);
+      byId('depth-note').textContent = t(
+        `${usable} stocks eligible · ${row.test_issuers} held out · ${n} complete test sweeps · History through ${row.through} · Fitted on ${books[0].session}`,
+        `有效股票 ${usable} 檔 · 保留 ${row.test_issuers} 檔 · 足額測試樣本 ${n} 筆 · 歷史資料截至 ${row.through} · 訓練日 ${books[0].session}`);
+      fill('depth-coverage', Object.entries(row.depth).map(([lots, d]) =>
+        [lots, num(d.fillable, 0) + ' / ' + num(d.sides, 0), num(d.unfilled_pct) + '%']));
+      fill('depth-errors', [
+        ['zero', t('Zero', '零衝擊')], ['unit', 'Y = 1'],
+        ['fitted', t('Fit', '擬合') + ' · ' + num(row.fitted_scale, 3)],
+        ['median', t('Size median', '各張數中位數')],
+      ].map(([key, label]) => [label, num(row[key].mae_bp), num(row[key].rmse_bp)]));
+    }
+    dates.onchange = draw;
+    draw();
+  }
+
   window.showResearch = isZh => {
     zh = isZh;
-    renderAuction();
+    // GitHub Pages can serve different revisions of these static assets during a rollout.
+    const current = window.QUANTOS_AUCTION?.protocol === 4;
+    const depth = Boolean(window.QUANTOS_DEPTH?.length);
+    byId('auction').hidden = byId('auction-plot').hidden = !current;
+    byId('auction-evidence').hidden = !current;
+    byId('research-refresh').hidden = current && depth;
+    byId('depth-diagnostic').hidden = !depth;
+    if (current) renderAuction();
+    if (current && depth) renderDepth();
     byId('study-method').textContent = t(
       `A separate EMA rule trades 100 stocks selected by turnover on the previous year’s last session. Across ${num(report.test_sessions, 0)} sessions the lists cover ${report.symbols} stocks. Each year starts with NT$10 million in cash.`,
       `另測一條均線動能規則。每年依前一年最後交易日成交金額選出 100 檔，歷年共 ${report.symbols} 檔、${num(report.test_sessions, 0)} 個交易日。每期都從新台幣 1,000 萬元現金開始。`,

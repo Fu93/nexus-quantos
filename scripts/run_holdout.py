@@ -313,8 +313,12 @@ def ledger(result: BacktestResult, dates: list[str], index_returns: np.ndarray,
             or prior != cash + net + open_net or net != gross - costs):
         raise ValueError("Ending equity does not match net realized profit")
     ret, market, matched = (net + open_net) / cash, np.prod(1 + index_returns) - 1, scaled - 1
+    flat = curve.open_positions.eq(0)
+    if allow_marks:
+        flat &= curve.restricted_value.eq(0) & curve.receivables.eq(0)
     return {
         **(dict(unsettled=result.unsettled, open_net_cents=open_net, mark_cents=marks,
+                equity_change_cents=net + open_net,
                 receivable_cents=receivables, restricted_cents=restricted,
                 zero_recovery_pct=_pct(ret - marks / cash)) if allow_marks else {}),
         "return_pct": _pct(ret), "net_cents": net, "closed_cost_cents": costs,
@@ -323,7 +327,7 @@ def ledger(result: BacktestResult, dates: list[str], index_returns: np.ndarray,
         "taiex_pct": _pct(market), "scaled_taiex_pct": _pct(matched),
         "vs_taiex_pp": _pct(ret - market), "vs_scaled_pp": _pct(ret - matched),
         "signals": len(result.decisions), "entries": len(order_ids), "exits": len(result.trades),
-        "flat_closes": int((curve.open_positions == 0).sum()), "delayed_entries": delayed,
+        "flat_closes": int(flat.sum()), "delayed_entries": delayed,
         "gaps_held": sorted(affected), "stale_exits": sorted(stale),
         "entry_decisions": dict(Counter(d["reason"] for d in result.decisions)),
     }, observations
@@ -505,6 +509,9 @@ def summarize(blocks: list[dict]) -> dict:
                 "signals", "entries", "exits", "flat_closes", "delayed_entries",
                 "closed_cost_cents", "gross_cents", "net_cents",
             )},
+            **({k: sum(row[k] for row in rows) for k in (
+                "open_net_cents", "mark_cents", "equity_change_cents", "receivable_cents", "restricted_cents",
+            )} if "equity_change_cents" in rows[0] else {}),
             **{k: interval(v, draws) for k, v in series.items()},
         }
     return output

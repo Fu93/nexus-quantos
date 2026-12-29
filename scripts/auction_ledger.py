@@ -1,7 +1,7 @@
 """Independent post-execution audit of original orders, corporate actions and volume."""
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from decimal import Decimal, ROUND_HALF_UP
 import math
@@ -153,6 +153,25 @@ def verify_orders(result, fills, book, dates):
             raise ValueError(f"Share, fee or opening basis mismatch for {key}: {balance} {basis}")
 
 
+def _trailing_budget(series, day, rate):
+    """Rebuild the cap from raw volumes and exchange terms without the execution cache."""
+    end = bisect_left(series.dates, day)
+    if end < 20:
+        raise ValueError("Incomplete pre-trade volume window")
+    # Walk backward from the execution day. The dated conversion is knowable
+    # at the open, but that day's volume must never enter the sample.
+    scale, later, volumes = Decimal(1), day, []
+    for stamp in reversed(series.dates[end-20:end]):
+        scale *= int(series.factor(stamp, later))
+        action = series.rows[later].get("action")
+        if action:
+            scale *= action.replacement_per_1000 / 1000
+        volumes.append(Decimal(str(series.rows[stamp]["volume"])) * scale)
+        later = stamp
+    shares = min(Decimal(str(rate)) * sum(volumes) / 20, min(volumes) / 10)
+    return int(shares // 1000) * 1000
+
+
 def participation(result, book):
     """Aggregate all legs by day and side before looking at realized daily volume."""
     aggregate = Counter()
@@ -164,6 +183,8 @@ def participation(result, book):
     for (symbol, day, side), quantity in sorted(aggregate.items()):
         series = book.bars[symbol]
         budget, n = series.capacity(day, result.config, include_close=False)
+        if budget != _trailing_budget(series, day, result.config.participation_rate):
+            raise ValueError(f"Pre-trade capacity mismatch for {symbol} on {day}")
         volume = series.rows[day]["volume"]
         if n != 20 or not 0 < quantity <= budget or not 0 < quantity <= volume:
             raise ValueError(f"Participation breach for {symbol} {day} {side}: {quantity}/{volume}, cap {budget}")

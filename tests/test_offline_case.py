@@ -100,9 +100,12 @@ def test_downloads_reports_and_tour_survive_offline_copy(chromium_browser, tmp_p
         expect(page.locator(".tour-table")).to_contain_text("198,352.33")
         expect(page.locator(".tour-table")).to_contain_text("8,346.70")
         page.locator("details").filter(has=page.locator("#cost-note")).locator("summary").click()
+        page.locator("#auction-evidence summary").click()
+        expect(page.locator("#depth-coverage tbody tr")).to_have_count(5)
+        expect(page.locator("#depth-errors tbody tr")).to_have_count(4)
         # Chromium throttles bursts above ten automatic downloads per second.
         for index, name in enumerate(package.TABLES):
-            if index == 10:
+            if index and index % 10 == 0:
                 page.wait_for_timeout(1100)
             with page.expect_download() as output:
                 filename = name.replace("/", "-")

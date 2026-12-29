@@ -87,6 +87,20 @@ def test_exit_slippage_uses_both_effective_rates_and_never_debits_twice():
             CFG.initial_capital + sum(t.pnl_net for t in run.trades))
 
 
+def test_audit_recomputes_budget_even_when_an_inflated_cap_did_not_change_the_fill(monkeypatch):
+    result, _, book, _ = simulate()
+    series = book.bars["2314"]
+    actual = series.capacity
+
+    def too_high(day, cfg, *, include_close):
+        cap, count = actual(day, cfg, include_close=include_close)
+        return cap + 1000, count
+
+    monkeypatch.setattr(series, "capacity", too_high)
+    with pytest.raises(ValueError, match="Pre-trade capacity mismatch"):
+        participation(result, book)
+
+
 @pytest.mark.parametrize("bad", [0, -.01, 1.1, float("nan"), True, "25%"])
 def test_invalid_volume_constraints_fail_closed(bad):
     with pytest.raises(ValueError, match="participation_rate"):

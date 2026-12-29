@@ -92,6 +92,32 @@ def pages_origin(tmp_path_factory):
             worker.join(timeout=5)
 
 
+@pytest.mark.parametrize("asset,code", [("auction.js", "window.QUANTOS_AUCTION = {protocol: 3}"), ("depth.js", "")])
+def test_mixed_page_revisions_cannot_publish_old_data_under_new_labels(chromium_browser, pages_origin, asset, code):
+    from playwright.sync_api import expect
+
+    page = chromium_browser.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    try:
+        page.route(f"{pages_origin}/auction/{asset}",
+                   lambda route: route.fulfill(status=200, body=code, content_type="text/javascript"))
+        page.goto(f"{pages_origin}/?lang=en#study")
+        expect(page.locator("#research-refresh")).to_be_visible()
+        expect(page.locator("#study-summary")).to_contain_text("-15.21%")
+        if asset == "auction.js":
+            expect(page.locator("#auction")).to_be_hidden()
+            expect(page.locator("#auction-plot")).to_be_hidden()
+        else:
+            expect(page.locator("#auction-arm option")).to_have_count(24)
+            page.locator("#auction-evidence summary").click()
+            expect(page.locator("#depth-diagnostic")).to_be_hidden()
+            expect(page.locator('a[href="auction/claims.csv"]')).to_be_visible()
+        assert not errors
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize("width,lang", [(1440, "en"), (320, "zh")])
 def test_offline_research_controls_match_all_reported_years(chromium_browser, pages_origin, width, lang, tmp_path):
     data = verify(SITE)
@@ -115,14 +141,28 @@ def test_offline_research_controls_match_all_reported_years(chromium_browser, pa
         page.set_default_timeout(10_000)
         page.goto(f"{pages_origin}/?lang={lang}#study")
         scenarios = page.evaluate("window.QUANTOS_AUCTION.comparison")
-        assert len(scenarios) == page.locator("#auction-arm option").count() == 23
+        assert len(scenarios) == page.locator("#auction-arm option").count() == 24
         for key, scenario in scenarios.items():
             page.locator("#auction-arm").select_option(key)
             assert f"{scenario['mean']:+.2f}%" in page.locator("#auction-mean").inner_text()
             values = page.locator("#auction-years div span:last-child").all_text_contents()
             assert values == [f"{value:+.2f}%" for value in scenario["annual"]]
-        assert "-12.66%" in page.locator("#auction-result").inner_text()
-        assert "7.32%" in page.locator("#auction-bias").inner_text()
+            assert f"{scenario['zero_mean']:+.2f}%" in page.locator("#auction-stress").inner_text()
+            assert f"{scenario['max_participation_pct']:.2f}%" in page.locator("#auction-stress").inner_text()
+            assert f"{scenario['over_10pct']:,} / {scenario['sides']:,}" in page.locator("#auction-stress").inner_text()
+        fixed = scenarios["primary"]
+        assert f"{fixed['mean']:+.2f}%" in page.locator("#auction-result").inner_text()
+        assert f"{100 * fixed['first10']/fixed['entries']:.2f}%" in page.locator("#auction-bias").inner_text()
+        page.locator("#auction-evidence summary").click()
+        snapshots = page.evaluate("window.QUANTOS_DEPTH")
+        for row in snapshots[::-1]:
+            page.locator("#depth-session").select_option(row["session"])
+            assert f"{row['test_samples']:,}" in page.locator("#depth-note").inner_text()
+            assert f"{row['depth']['1']['sides']//2:,} / {row['roster']:,}" in page.locator("#depth-note").inner_text()
+            assert f"{row['depth']['50']['unfilled_pct']:.2f}%" in page.locator("#depth-coverage").inner_text()
+            for key in ("zero", "unit", "median", "fitted"):
+                assert f"{row[key]['mae_bp']:.2f}" in page.locator("#depth-errors").inner_text()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         years = page.locator("#years button")
         assert years.count() == 11
         assert str(data["symbols"]) in page.locator("#study-method").inner_text()
@@ -150,6 +190,7 @@ def test_offline_research_controls_match_all_reported_years(chromium_browser, pa
         page.locator("#lang").click()
         assert page.locator("html").get_attribute("lang") == ("zh-Hant" if lang == "en" else "en")
         assert page.locator("#control").input_value() == "cash"
+        assert page.locator("#depth-session").input_value() == snapshots[0]["session"]
         assert first["start"] in page.locator("#year-result").inner_text()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         for file in FILES:
