@@ -35,6 +35,7 @@ class CorporateAction:
                 or (self.kind == "reduction") != bool(self.refund)
                 or (self.kind in ("cash", "mixed") and not self.dividend)
                 or (self.kind == "rights" and self.dividend)
+                or (self.kind in ("rights", "mixed") and not (self.bonus_per_1000 or self.subscription_per_1000))
                 or (self.kind == "cash" and (self.bonus_per_1000 or self.subscription_per_1000))
                 or (self.subscription_per_1000 and not self.offer)):
             raise ValueError(f"Missing or inconsistent action terms for {self.symbol} on {self.effective}")

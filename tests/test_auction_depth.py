@@ -12,6 +12,23 @@ from scripts import audit_auction_depth as depth
 SITE = Path(__file__).parents[1] / "docs/site/auction"
 
 
+def test_only_dated_closing_quotes_count_toward_the_time_holdout():
+    session = date(2026, 12, 29)
+    quote = dict(c="2330", ch="2330.tw", ex="tse", d="20261229", t="13:30:00")
+    doc = dict(rtcode="0000", queryTime=dict(sysDate="20261229", sysTime="13:45:00"), msgArray=[quote])
+    assert depth.closing_batch(doc, session) == "20261229 13:45:00"
+    with pytest.raises(ValueError, match="post-close"):
+        depth.closing_batch(dict(doc, queryTime=dict(sysDate="20261229", sysTime="13:04:00")), session)
+    for change in (dict(d="20261228"), dict(t="12:30:00"), dict(ex="otc"), dict(ch="1101.tw")):
+        with pytest.raises(ValueError, match="closing session"):
+            depth.closing_batch(dict(doc, msgArray=[dict(quote, **change)]), session)
+    delayed = dict(doc, queryTime=dict(sysDate="20261230", sysTime="04:15:00"),
+                   msgArray=[dict(quote, t="13:33:00")])
+    assert depth.closing_batch(delayed, session) == "20261230 04:15:00"
+    with pytest.raises(ValueError):
+        depth.closing_batch(delayed, date(2026, 12, 30))
+
+
 def test_median_and_model_use_training_only_and_stay_frozen_on_later_books():
     samples = [(str(i), 5, 2., 20. if depth.held_out(str(i)) else 3.) for i in range(80)]
     first = depth.evaluate(samples)

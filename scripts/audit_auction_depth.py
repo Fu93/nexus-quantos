@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import csv
 from collections import Counter
-from datetime import date
+from datetime import date, datetime, time as clock_time
 import hashlib
 import json
 import math
@@ -108,6 +108,23 @@ def report_samples(rows, calibration=None):
     return dict(depth=depth, incomplete=incomplete, **evaluate(samples, calibration))
 
 
+def closing_batch(doc, session):
+    """A live intraday response also carries today's date. Check the close independently."""
+    clock = doc.get("queryTime") or {}
+    timestamp = f"{clock.get('sysDate')} {clock.get('sysTime')}"
+    captured = datetime.strptime(timestamp, "%Y%m%d %H:%M:%S")
+    if (doc.get("rtcode") != "0000" or not doc.get("msgArray")
+            or captured < datetime.combine(session, clock_time(13, 33))):
+        raise ValueError("Expected a post-close MIS batch")
+    for row in doc["msgArray"]:
+        code = row["c"]
+        if (row.get("ch") != code + ".tw" or row.get("ex") != "tse"
+                or row.get("d") != session.strftime("%Y%m%d")
+                or row.get("t") not in ("13:30:00", "13:33:00")):
+            raise ValueError("Mismatched MIS identity or closing session")
+    return timestamp
+
+
 def audit(folder, through, session, *, calibration=None, observations=None):
     if session <= through or (calibration is not None and (
             calibration["session"] >= session.isoformat() or calibration["through"] != through.isoformat())):
@@ -120,16 +137,11 @@ def audit(folder, through, session, *, calibration=None, observations=None):
         if not path.name.isdigit():
             continue
         doc = json.loads(path.read_bytes())
-        if doc["rtcode"] != "0000":
-            raise ValueError("Invalid batch")
-        clock = doc.get("queryTime", {})
-        if clock.get("sysDate") and clock.get("sysTime"):
-            fetched.append(clock["sysDate"] + " " + clock["sysTime"])
+        fetched.append(closing_batch(doc, session))
         for row in doc["msgArray"]:
             code = row["c"]
-            if (code in quotes or row.get("ch") != code + ".tw" or row.get("ex") != "tse"
-                    or row.get("d") != session.strftime("%Y%m%d")):
-                raise ValueError("Mismatched MIS identity or session")
+            if code in quotes:
+                raise ValueError("Duplicate MIS security")
             quotes[code] = row
     if sorted(quotes) != codes:
         raise ValueError("Incomplete closing roster")
@@ -156,7 +168,7 @@ def audit(folder, through, session, *, calibration=None, observations=None):
         observations.extend(rows)
     return dict(through=through.isoformat(), session=session.isoformat(), roster=len(codes),
                 calibration_session=calibration["session"] if calibration else session.isoformat(),
-                captured_taipei=[min(fetched), max(fetched)] if fetched else None, excluded=excluded,
+                captured_taipei=[min(fetched), max(fetched)], excluded=excluded,
                 **report_samples(rows, calibration))
 
 
@@ -177,7 +189,7 @@ def capture(folder, through):
 
 def presentation(report):
     """A synchronous display projection also works in a standalone HTML file."""
-    return [{k: r[k] for k in ("session", "test_issuers", "test_samples", "fitted_scale", "depth",
+    return [{k: r[k] for k in ("session", "roster", "through", "test_issuers", "test_samples", "fitted_scale", "depth",
                                 "unit", "zero", "fitted", "median")} for r in [report, *report["subsequent"]]]
 
 

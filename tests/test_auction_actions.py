@@ -69,6 +69,22 @@ def test_sub_lot_replacement_is_marked_without_a_sale_and_keeps_cost_basis():
     assert claim.quantity == 1600 and claim.value == 400*187
 
 
+def test_later_cash_right_applies_once_to_each_part_of_a_reduced_position():
+    # Carry a controlled holding across two actual 2492 events.
+    later = terms("2492", "2018-08-08", "cash", "320.50", "316.48", "316.50", 1000, 0, 0, "4.018694", 0, 0)
+    ledger, pos = holding(WALSIN, 8000, 72., 68.)
+    cash, fee = ledger.cash, pos._open_fee
+    ledger.apply_action(pos, WALSIN, WALSIN.effective)
+    frame = pd.DataFrame([dict(date=later.effective, action=later)])
+    ledger.process_actions(bt.BacktestPrices({"2492": frame}), later.effective)
+    restricted, new = ledger.claims
+    assert pos.shares == 7000 and restricted.quantity == D("502.704")
+    assert restricted.cash == D("4972.96") + D("2020.21") and new.cash == D("28130.86")
+    assert ledger.cash == cash and ledger.receivables == 35124.03
+    assert pos.entry_value + restricted.basis + new.basis == pytest.approx(576000.)
+    assert pos._open_fee + restricted.entry_fee + new.entry_fee == pytest.approx(fee)
+
+
 def test_stock_and_cash_dividend_rebase_exit_levels_and_do_not_create_sellable_bonuses():
     portfolio, pos = holding(FENG_TAY, 2000, 166., 158.)
     portfolio.apply_action(pos, FENG_TAY, FENG_TAY.effective)
@@ -122,6 +138,8 @@ def test_issuer_dates_terms_and_units_must_be_verified_before_use():
         replace(WALSIN, replacement_per_1000=None)
     with pytest.raises(ValueError):
         replace(WALSIN, refund=D(0))
+    with pytest.raises(ValueError, match="inconsistent action terms"):
+        replace(FENG_TAY, bonus_per_1000=D(0))
     with pytest.raises(ValueError):
         events.number("120 元／股", "股")
     with pytest.raises(ValueError, match="Pre-event close"):
