@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 from collections import Counter
 from datetime import date
 import hashlib
@@ -9,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import statistics
 import time
 
@@ -32,43 +34,97 @@ def concession(levels, lots):
     return None
 
 
-def evaluate(samples):
-    # Separate issuers before fitting. Every side and order size stays with its issuer.
+def held_out(code):
+    # Keep all sides, sizes and sessions of a security in the same partition.
+    return hashlib.sha256(code.encode()).digest()[0] < 64
+
+
+def evaluate(samples, calibration=None):
     train, test = [], []
     for sample in samples:
-        bucket = hashlib.sha256(sample[0].encode()).digest()[0]
-        (test if bucket < 64 else train).append(sample)
-    denominator = sum(x*x for _, _, x, _ in train)
-    if not test or denominator <= 0:
+        code, size, x, y = sample
+        if size not in LOTS or not all(math.isfinite(v) and v >= 0 for v in (x, y)):
+            raise ValueError("Invalid depth sample")
+        (test if held_out(code) else train).append(sample)
+    if not test:
         raise ValueError("Insufficient independent depth samples")
-    beta = max(0., sum(x*y for _, _, x, y in train) / denominator)
+    if calibration is None:
+        denominator = sum(x*x for _, _, x, _ in train)
+        if denominator <= 0:
+            raise ValueError("Insufficient independent depth samples")
+        beta = max(0., sum(x*y for _, _, x, y in train) / denominator)
+        medians = {size: statistics.median(values) for size in LOTS
+                   if (values := [y for _, lot, _, y in train if lot == size])}
+        train_issuers, count = len({r[0] for r in train}), len(train)
+    else:
+        beta = calibration["fitted_scale"]
+        medians = {int(k): v for k, v in calibration["training_median_bp"].items()}
+        train_issuers, count = calibration["train_issuers"], calibration["train_samples"]
+    if any(r[1] not in medians for r in test):
+        raise ValueError("Missing training median for held-out size")
 
     def error(rows, scale):
-        residuals = [min(500., scale*x) - y for _, _, x, y in rows]
-        return {"mae_bp": statistics.mean(map(abs, residuals)),
-                "bias_bp": statistics.mean(residuals), "rmse_bp": math.sqrt(statistics.mean(v*v for v in residuals))}
+        residuals = [(medians[size] if scale is None else min(500., scale*x)) - y for _, size, x, y in rows]
+        return {"mae_bp": statistics.mean(map(abs, residuals)), "bias_bp": statistics.mean(residuals),
+                "rmse_bp": math.sqrt(statistics.mean(v*v for v in residuals))}
 
-    return dict(train_issuers=len({r[0] for r in train}), test_issuers=len({r[0] for r in test}),
-                train_samples=len(train), test_samples=len(test), fitted_scale=beta,
-                zero=error(test, 0), unit=error(test, 1), fitted=error(test, beta),
-                by_lot={size: dict(count=len(rows), observed_bp=statistics.mean(r[3] for r in rows),
-                                   unit=error(rows, 1), fitted=error(rows, beta))
+    def metrics(rows):
+        return dict(zero=error(rows, 0), unit=error(rows, 1), fitted=error(rows, beta), median=error(rows, None))
+
+    return dict(train_issuers=train_issuers, train_samples=count,
+                test_issuers=len({r[0] for r in test}), test_samples=len(test),
+                fitted_scale=beta, training_median_bp=medians, **metrics(test),
+                by_lot={size: dict(count=len(rows), observed_bp=statistics.mean(r[3] for r in rows), **metrics(rows))
                         for size in LOTS if (rows := [r for r in test if r[1] == size])})
 
 
-def audit(folder, through, session):
-    if session <= through:
-        raise ValueError("Depth must follow the historical reference")
+def report_samples(rows, calibration=None):
+    """Keep unavailable sides in the depth denominator, outside the error calculation."""
+    samples, keys, missing_at = [], set(), {}
+    for r in sorted(rows, key=lambda row: row["lots"]):
+        key = r["symbol"], r["side"], r["lots"]
+        if key in keys or key[1] not in ("bid", "ask") or key[2] not in LOTS:
+            raise ValueError("Duplicate or invalid depth observation")
+        keys.add(key)
+        if not math.isfinite(r["unit_bp"]) or r["unit_bp"] < 0:
+            raise ValueError("Invalid unit impact")
+        if r["observed_bp"] is None:
+            missing_at[key[:2]] = key[2]
+        elif key[:2] in missing_at:
+            raise ValueError("Larger order cannot fill beyond available depth")
+        else:
+            samples.append((key[0], key[2], r["unit_bp"], r["observed_bp"]))
+    if len(keys) != 2 * len(LOTS) * len({k[0] for k in keys}):
+        raise ValueError("Missing depth size or side")
+    depth, incomplete = {}, {}
+    for size in LOTS:
+        group = [r for r in rows if r["lots"] == size]
+        test = [r for r in group if held_out(r["symbol"])]
+        missing = sum(r["observed_bp"] is None for r in group)
+        incomplete[size] = missing
+        depth[size] = dict(sides=len(group), fillable=len(group) - missing, unfilled=missing,
+                           unfilled_pct=100 * missing / len(group) if group else None,
+                           test_sides=len(test), test_unfilled=sum(r["observed_bp"] is None for r in test))
+    return dict(depth=depth, incomplete=incomplete, **evaluate(samples, calibration))
+
+
+def audit(folder, through, session, *, calibration=None, observations=None):
+    if session <= through or (calibration is not None and (
+            calibration["session"] >= session.isoformat() or calibration["through"] != through.isoformat())):
+        raise ValueError("Depth must follow the reference and calibration dates")
     days = list(board.dates(through.isoformat(), 20))
     markets = [board.session(day)["items"] for day in reversed(days)]
     codes = sorted(k for k, v in markets[-1].items() if v["board"] == "TSE" and v["kind"] == "STOCK")
-    quotes = {}
+    quotes, fetched = {}, []
     for path in sorted(folder.iterdir()):
         if not path.name.isdigit():
             continue
         doc = json.loads(path.read_bytes())
         if doc["rtcode"] != "0000":
             raise ValueError("Invalid batch")
+        clock = doc.get("queryTime", {})
+        if clock.get("sysDate") and clock.get("sysTime"):
+            fetched.append(clock["sysDate"] + " " + clock["sysTime"])
         for row in doc["msgArray"]:
             code = row["c"]
             if (code in quotes or row.get("ch") != code + ".tw" or row.get("ex") != "tse"
@@ -78,7 +134,7 @@ def audit(folder, through, session):
     if sorted(quotes) != codes:
         raise ValueError("Incomplete closing roster")
     parser = RealtimeOrderBookEngine()
-    samples, excluded, incomplete = [], Counter(), Counter()
+    rows, excluded = [], Counter()
     for code in codes:
         snap = parser.parse_mis_data(quotes[code])
         if not snap or not snap.asks or not snap.bids:
@@ -89,17 +145,19 @@ def audit(folder, through, session):
         if risk is None:
             excluded["missing_history"] += 1
             continue
-        for levels in (snap.bids, snap.asks):
+        for side, levels in (("bid", snap.bids), ("ask", snap.asks)):
             for lots in LOTS:
                 y = concession(levels, lots)
-                if y is None:
-                    incomplete[lots] += 1
-                    continue
                 adv, sigma = risk
                 x = 10000 * sigma * math.sqrt(levels[0][0] * 1000 * lots / adv)
-                samples.append((code, lots, x, y))
+                rows.append(dict(session=session.isoformat(), symbol=code, side=side, lots=lots,
+                                 unit_bp=x, observed_bp=y))
+    if observations is not None:
+        observations.extend(rows)
     return dict(through=through.isoformat(), session=session.isoformat(), roster=len(codes),
-                excluded=excluded, incomplete=incomplete, **evaluate(samples))
+                calibration_session=calibration["session"] if calibration else session.isoformat(),
+                captured_taipei=[min(fetched), max(fetched)] if fetched else None, excluded=excluded,
+                **report_samples(rows, calibration))
 
 
 def capture(folder, through):
@@ -117,6 +175,29 @@ def capture(folder, through):
         (folder / str(start)).write_text(json.dumps(doc), encoding="utf-8")
 
 
+def presentation(report):
+    """A synchronous display projection also works in a standalone HTML file."""
+    return [{k: r[k] for k in ("session", "test_issuers", "test_samples", "fitted_scale", "depth",
+                                "unit", "zero", "fitted", "median")} for r in [report, *report["subsequent"]]]
+
+
+def publish(report, rows, folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=folder) as tmp:
+        tmp = Path(tmp)
+        samples = tmp / "depth-samples.csv"
+        with samples.open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.DictWriter(stream, fieldnames=list(rows[0]), lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(rows)
+        report["samples_sha256"] = hashlib.sha256(samples.read_bytes()).hexdigest()
+        (tmp / "depth.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        payload = json.dumps(presentation(report), allow_nan=False, separators=(",", ":"))
+        (tmp / "depth.js").write_text("window.QUANTOS_DEPTH = " + payload + ";\n", encoding="utf-8")
+        for file in tmp.iterdir():
+            file.replace(folder / file.name)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("market", type=Path)
@@ -124,11 +205,26 @@ def main():
     p.add_argument("--through", type=date.fromisoformat, required=True)
     p.add_argument("--session", type=date.fromisoformat, required=True)
     p.add_argument("--capture", action="store_true")
+    p.add_argument("--later", nargs=2, metavar=("SESSION", "FOLDER"), action="append", default=[],
+                   help="Newer MIS books. Keep the first date's coefficient and size medians fixed.")
+    p.add_argument("--output", type=Path, help="Publish derived concessions and scores without raw quotes.")
     args = p.parse_args()
     os.environ["QUANTOS_MARKET_DIR"] = str(args.market)
     if args.capture:
-        capture(args.folder, args.through)
-    print(json.dumps(audit(args.folder, args.through, args.session), indent=2, allow_nan=False))
+        capture(Path(args.later[-1][1]) if args.later else args.folder, args.through)
+    rows = []
+    report = audit(args.folder, args.through, args.session, observations=rows)
+    report["subsequent"] = []
+    previous = args.session
+    for stamp, folder in args.later:
+        day = date.fromisoformat(stamp)
+        if day <= previous:
+            raise ValueError("Expected distinct increasing sessions")
+        report["subsequent"].append(audit(Path(folder), args.through, day, calibration=report, observations=rows))
+        previous = day
+    if args.output:
+        publish(report, rows, args.output)
+    print(json.dumps(report, indent=2, allow_nan=False))
 
 
 if __name__ == "__main__":
