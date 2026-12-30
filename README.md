@@ -4,12 +4,6 @@
 
 <p align="center"><a href="README.zh-TW.md">繁體中文</a> &nbsp;·&nbsp; <a href="https://fu93.github.io/nexus-quantos/?lang=en#surfaces">Workspaces</a> &nbsp;·&nbsp; <a href="https://fu93.github.io/nexus-quantos/?lang=en#replay">Interactive replay</a> &nbsp;·&nbsp; <a href="#chart-studio">2K charts</a> &nbsp;·&nbsp; <a href="#quick-start">Quick start</a> &nbsp;·&nbsp; <a href="docs/README.md">Project map</a></p>
 
-## How much of the apparent lead came from holding cash?
-
-In the 12-stock historical replay, the portfolio held only cash on **88 of 120 common closes**. It returned **−1.63%** against **−12.18%** for fully invested TAIEX. Applying the portfolio's previous closing stock weight to each subsequent index move gives **−0.46%**. The portfolio trailed that comparison by **1.16 percentage points**.
-
-This comparison controls for closing exposure. Trading costs, intraday timing and stock selection still differ. [Reproduce all three windows](docs/REPLAY_CHECKS.md#how-much-of-the-comparison-depends-on-exposure) · [Inspect the calculation](scripts/compare_replay.py)
-
 <a name="four-panel-terminal"></a>
 
 ## Nexus Trading Terminal
@@ -34,7 +28,9 @@ The December 24, 2026 snapshot covers **2,800 securities** across TWSE, TPEx and
 
 [![Command Center with strategy and TAIEX returns, daily invested weights, exposure limits and closing positions](docs/showcase/command-en.png)](https://fu93.github.io/nexus-quantos/?lang=en&view=center#surfaces)
 
-Compare 30, 60 or 120 common closes against TAIEX. Daily stock weights show how much capital the strategy deployed within its risk limits.
+Compare daily stock weights with the strategy’s risk limits over 30, 60 or 120 closing dates. Select **120D** to see why exposure matters. In the 12-stock replay, the portfolio held only cash on 88 of those dates.
+
+**How would the index perform with the same allocation to stocks?** QuantOS applies the portfolio’s previous closing stock weight to each day’s TAIEX return. Compare the portfolio with both the fully invested index and this exposure-matched benchmark. [Reproduce all three windows](docs/REPLAY_CHECKS.md#how-much-of-the-comparison-depends-on-exposure) · [Inspect the calculation](scripts/compare_replay.py)
 
 [Compare returns](https://fu93.github.io/nexus-quantos/?lang=en#benchmarks) · [Decision history](https://fu93.github.io/nexus-quantos/?lang=en&view=decisions#surfaces) · [Replay a paper order](https://fu93.github.io/nexus-quantos/?lang=en#paper)
 
