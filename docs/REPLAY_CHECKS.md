@@ -10,6 +10,8 @@ The demo and the public page [stage the same inputs](../scripts/seed_demo_snapsh
 
 ## How much of the comparison depends on exposure?
 
+Run `python scripts/compare_replay.py` from the repository root with Python 3.10 or newer. This [read-only calculation](../scripts/compare_replay.py) uses only the standard library. It checks the [published chart](site/case.js) against the [daily ledger](site/case-daily.csv) before computing the table. The last 120 dates, cash, marked positions and account equity must agree. Short proceeds and locked margin would invalidate this long-only comparison. Both files come from the same replay, so agreement checks consistency, not the original market feed.
+
 Select 120D and download the chart CSV. June 29 through December 21, 2026 gives 120 closes and 119 intervals. The portfolio returned −1.63% and TAIEX returned −12.18%. The portfolio held only cash at 88 closes.
 
 For each interval, divide the **previous** close’s market value by its equity. Multiply by the following TAIEX price return. Compound from one with zero cash yield and zero index costs. Using the ending weight would let the end of the interval influence its own benchmark.
@@ -39,6 +41,8 @@ The [ledger tests](../tests/test_paper_receipts.py) check cash and share counts.
 ## 繁體中文
 
 **為什麼候選訊號從 329 筆變成 333 筆？** 固定原始日期與分割調整，改用證交所全日成交股數後，訊號從 329 筆增加至 332 筆。補齊日線與季報後得到 333 筆，三組均有 79 筆進場與 131 筆出場。展示頁和控制中心現在共用資料準備流程。可從[決策](site/case-decisions.csv)、[出場](site/case-exits.csv)和[逐日餘額](site/case-daily.csv)核對 79 筆進場、131 筆分批出場及全期淨損益 8,346.70 元。
+
+在專案根目錄以 Python 3.10 以上執行 `python scripts/compare_replay.py`，即可離線重算 30、60 及 120 個共同收盤日。程式先核對圖表與逐日帳本，若日期、持倉或金額不一致便會停止。兩份輸出來自同一次回放，無法獨立證實行情來源。
 
 **領先大盤 10.55 個百分點，代表策略有優勢嗎？** 在[展示頁](https://fu93.github.io/nexus-quantos/?lang=zh#benchmarks)選 120D，下載 CSV。120 個共同收盤日中有 88 天全數持有現金。用前一日持股市值除以權益，乘上次日加權指數報酬，連乘 119 個區間。現金收益與指數成本設為零，得到 −0.46%。策略報酬 −1.63%，落後同曝險基準 1.16 個百分點。差額仍包含成本、盤中時點與選股的影響。
 

@@ -4,6 +4,12 @@
 
 <p align="center"><a href="README.md">English</a> &nbsp;·&nbsp; <a href="https://fu93.github.io/nexus-quantos/?lang=zh#surfaces">工作台導覽</a> &nbsp;·&nbsp; <a href="https://fu93.github.io/nexus-quantos/?lang=zh#replay">互動回放</a> &nbsp;·&nbsp; <a href="#chart-studio">2K 技術圖</a> &nbsp;·&nbsp; <a href="#在本機執行">本機安裝</a> &nbsp;·&nbsp; <a href="docs/README.md#繁體中文">專案地圖</a></p>
 
+## 領先大盤有多少來自持有現金？
+
+在 12 檔股票的歷史回放中，120 個共同收盤日有 **88 天全數持有現金**。投組報酬為 **−1.63%**，同期加權指數為 **−12.18%**。若按前一日收盤持股比重計算下一個區間的指數報酬，同曝險基準為 **−0.46%**，投組落後 **1.16 個百分點**。
+
+這項比較控制收盤曝險，差額仍包含交易成本、盤中時點及選股的影響。[重算三個期間](docs/REPLAY_CHECKS.md#繁體中文) · [查看計算程式](scripts/compare_replay.py)
+
 <a name="台股四分割終端"></a>
 
 ## Nexus Trading Terminal · 台股四分割終端

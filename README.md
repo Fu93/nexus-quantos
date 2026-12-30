@@ -4,6 +4,12 @@
 
 <p align="center"><a href="README.zh-TW.md">繁體中文</a> &nbsp;·&nbsp; <a href="https://fu93.github.io/nexus-quantos/?lang=en#surfaces">Workspaces</a> &nbsp;·&nbsp; <a href="https://fu93.github.io/nexus-quantos/?lang=en#replay">Interactive replay</a> &nbsp;·&nbsp; <a href="#chart-studio">2K charts</a> &nbsp;·&nbsp; <a href="#quick-start">Quick start</a> &nbsp;·&nbsp; <a href="docs/README.md">Project map</a></p>
 
+## How much of the apparent lead came from holding cash?
+
+In the 12-stock historical replay, the portfolio held only cash on **88 of 120 common closes**. It returned **−1.63%** against **−12.18%** for fully invested TAIEX. Applying the portfolio's previous closing stock weight to each subsequent index move gives **−0.46%**. The portfolio trailed that comparison by **1.16 percentage points**.
+
+This comparison controls for closing exposure. Trading costs, intraday timing and stock selection still differ. [Reproduce all three windows](docs/REPLAY_CHECKS.md#how-much-of-the-comparison-depends-on-exposure) · [Inspect the calculation](scripts/compare_replay.py)
+
 <a name="four-panel-terminal"></a>
 
 ## Nexus Trading Terminal
