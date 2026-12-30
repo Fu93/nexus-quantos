@@ -78,7 +78,7 @@ Stock exposure averaged 5.30%, with the portfolio fully in cash on 88 closes. Th
 
 [333 decisions](docs/site/case-decisions.csv) · [131 exits](docs/site/case-exits.csv) · [219 daily balances](docs/site/case-daily.csv) · [12 stock exclusions](docs/site/case-universe.csv)
 
-**Opening-order study** · The fixed EMA rule lost money in all 11 periods from 2015 through November 2025. Each period starts with NT$10m. At the close, momentum ranks determine which orders receive capital, and past volume limits order size. Of 25,154 signals, 2,593 entered. The ten lowest ticker codes on each roster accounted for 7.83% of entries, down from 75.38% in the split-adjusted baseline.
+**Opening-order study** · The fixed EMA rule lost money in all 11 periods from 2015 through November 2025. Each period starts with NT$10m. At the close, momentum ranks determine which orders receive capital, and past volume limits order size. The strategy opened 2,593 positions from 25,154 signals. The ten lowest ticker codes on each roster accounted for 7.83% of entries, down from 75.38% in the split-adjusted baseline.
 
 | Mean per period | Net return |
 |---|---:|
@@ -88,6 +88,8 @@ Stock exposure averaged 5.30%, with the portfolio fully in cash on 88 closes. Th
 | TAIEX | +11.78% |
 
 Portfolio returns include gross dividends and marked holdings. The benchmarks use the TAIEX price index.
+
+**[Closing depth](docs/VALIDATION_RESULTS.md#how-deep-are-the-displayed-books)** · Across eligible stocks, 55.27% of bid or ask sides displayed fewer than 50 lots across five levels on 29 December 2026. The share rose to 57.06% on 30 December.
 
 [Compare 24 scenarios](https://fu93.github.io/nexus-quantos/?lang=en#study) · [Methods and results](docs/VALIDATION_RESULTS.md) · [2,970 TWSE events](docs/site/auction/action_terms.csv) · [Order decisions](docs/site/auction/orders.csv) · [Daily accounts](docs/site/auction/daily.csv)
 

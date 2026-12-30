@@ -155,6 +155,8 @@ def test_offline_research_controls_match_all_reported_years(chromium_browser, pa
         assert f"{100 * fixed['first10']/fixed['entries']:.2f}%" in page.locator("#auction-bias").inner_text()
         page.locator("#auction-evidence summary").click()
         snapshots = page.evaluate("window.QUANTOS_DEPTH")
+        assert len(snapshots) == page.locator("#depth-session option").count() >= 2
+        assert page.locator("#depth-session").input_value() == snapshots[-1]["session"]
         for row in snapshots[::-1]:
             page.locator("#depth-session").select_option(row["session"])
             assert f"{row['test_samples']:,}" in page.locator("#depth-note").inner_text()

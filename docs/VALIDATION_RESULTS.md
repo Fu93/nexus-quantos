@@ -55,24 +55,31 @@ The [regression tests](../tests/test_auction_study.py) check these examples dire
 | 2016-07-26 | 9910 | The ex-date stop moved from NT$158 to NT$136.50 before the NT$146.50 open. |
 | 2017-09-19 | 2492 | A reduction converted 8,000 shares into 7,000 tradable shares, 502.704 restricted shares and NT$4,972.96 receivable. |
 | 2018-04-10 | 9958 | The NT$96 open crossed the first target. The first 4,000 shares used the capped NT$92.70 reference and the other 4,000 used the later NT$85.10 stop. |
-| 2025-07-09 | 2314 | The fixed rule sold 15,000 of the day's 293,487 shares. The NT$50m scenario had the same 15,000-share limit at submission. |
+| 2025-07-01 | 2314 | At the close, the NT$10m and NT$50m scenarios requested 61,000 and 315,000 shares. The entry cap limited each order to 15,000 shares, filled on 2 July. |
+| 2025-07-09 | 2314 | Each scenario sold its entire 15,000-share position within a 19,000-share exit budget. The stock traded 293,487 shares that day. |
 | 2025-07-21 | 2314 | The daily budget allowed 14,000 shares. The remaining 5,000 sold at the next session's open. |
 
 ### How deep are the displayed books?
 
-The [MIS closing books](site/auction/depth.json) cover the 1,091 TSE stocks in the 24 December 2026 reference roster. A hash assigns entire issuers to training or evaluation. The 29 December fit uses 737 issuers. Its coefficient **Y = 0.370** and training medians for 1, 5, 10, 20 and 50 lots stay fixed across dates. Price and volume histories end on 24 December.
+The [MIS closing books](site/auction/depth.json) cover the same 1,091 TSE stocks on each date. The roster and 20-session price and volume histories end on 24 December 2026. The screen requires a valid two-sided book at the regular 13:30 close. On 29 and 30 December it excluded 51 and 34 books respectively, including five and three delayed closes at 13:33. A further 54 and 52 stocks lacked usable history.
+
+A hash of the ticker keeps both sides and all order sizes in the same training or test group across dates. The 29 December fit uses 737 stocks. Its coefficient **Y = 0.370** and training medians for 1, 5, 10, 20 and 50 lots stay fixed for the next close.
 
 | Closing date | Usable stocks | 50 lots filled within five levels / sides tested | Too shallow | Held-out stocks | Complete test sweeps |
 |---|---:|---:|---:|---:|---:|
 | 2026-12-29 | 986 | 882 / 1,972 | 55.27% | 249 | 2,072 |
+| 2026-12-30 | 1,005 | 863 / 2,010 | 57.06% | 251 | 2,003 |
 
 Each [sweep](site/auction/depth-samples.csv) measures the extra VWAP concession beyond the same-side best quote. Incomplete sweeps count toward the depth shortfall. Scores use only complete sweeps on held-out stocks. The two numbers in each cell are mean absolute error and root mean squared error in basis points.
 
 | Closing date | Zero impact | Y = 1 | Fitted Y | Median by order size |
 |---|---:|---:|---:|---:|
 | 2026-12-29 | 13.02 / 27.43 | 28.86 / 43.39 | 11.70 / 20.40 | 11.61 / 23.96 |
+| 2026-12-30 | 15.08 / 31.46 | 26.70 / 40.18 | 12.74 / 23.79 | 13.45 / 28.01 |
 
-On 29 December the size median had the lowest mean absolute error and the fitted model had the lowest root mean squared error. Sides and sizes share the same books. Closing depth measures displayed liquidity. The historical auction model uses **Y = 1 as a stress assumption** independent of this diagnostic.
+The size median had the lowest mean absolute error on 29 December. The fitted model led on 30 December and had the lowest root mean squared error on both days. The same ranking holds for the 1,862 stock, side and size combinations that were fully visible on both dates across 241 held-out stocks. For that matched sample, the fitted model and size median had mean absolute errors of 10.72 and 10.65 bp on the first day, then 12.44 and 12.85 bp on the second.
+
+Each stock contributes several correlated observations. These two closing snapshots measure displayed depth. The historical opening auction uses **Y = 1 as a stress assumption** independent of this diagnostic.
 
 ## Original replay · protocol 1
 
@@ -253,8 +260,9 @@ To check the published ledgers, execution examples and depth scores offline, run
 python -m pytest -q tests/test_opening_sequence.py tests/test_auction_actions.py tests/test_auction_capacity.py tests/test_auction_study.py tests/test_auction_depth.py
 ```
 
-To evaluate new dates, provide a [market workspace](MARKET_WORKSPACE.md) and separate folders of dated MIS batches. Append `--capture` for a current post-close collection into a new folder. The first session fixes the coefficient and medians for each later session.
+To score both dates, provide a [market workspace](MARKET_WORKSPACE.md) and separate folders of dated MIS batches. For a new session, append `--later YYYY-MM-DD NEW_FOLDER --capture` after the close. Rerun the same command after a network interruption. The collector validates saved batches and requests only missing securities for the last session. The first session fixes the coefficient and medians for all later dates.
 
 ```sh
-python -m scripts.audit_auction_depth MARKET FIRST_BOOKS --through 2026-12-24 --session 2026-12-29 --output ../depth-check
+python -m scripts.audit_auction_depth MARKET FIRST_BOOKS --through 2026-12-24 \
+  --session 2026-12-29 --later 2026-12-30 SECOND_BOOKS --output ../depth-check
 ```

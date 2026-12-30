@@ -225,7 +225,7 @@
       <summary data-zh="查看五檔流動性檢驗與交易明細">Inspect five-level liquidity and execution records</summary>
       <div id="depth-diagnostic">
         <div class="depth-heading">
-          <h3 data-zh="五檔掛單能承接幾張？">How much fits in the book?</h3>
+          <h3 data-zh="收盤五檔能承接幾張？">How much fits in the closing book?</h3>
           <label><span data-zh="委託簿日期">Book date</span> <select id="depth-session"></select></label>
         </div>
         <p id="depth-note" aria-live="polite"></p>
@@ -241,7 +241,7 @@
             <tbody></tbody>
           </table>
         </div>
-        <p class="note" data-zh="誤差衡量掃過五檔的成交均價相對最佳報價的差距。依股票代號分組，首日訓練後固定係數和各張數的中位數。歷史回測使用獨立設定的 Y = 1。">The comparison measures the cost of sweeping displayed quotes beyond the best price. Issuers are split before fitting. The first date sets the coefficient and size medians. The historical replay uses a separately specified Y of 1.</p>
+        <p class="note" data-zh="以 13:30 收盤五檔估算成交均價與最佳報價的差距。訓練組和測試組按股票劃分，每天沿用首日估出的係數與各張數中位數。開盤回測另以 Y = 1 做壓力測試。">The 13:30 book gives the extra cost of filling an order beyond the best quote. Each stock stays in its training or test group. The first close sets the coefficient and size medians. The opening replay uses Y = 1 for stress testing.</p>
       </div>
       <div class="study-links">
         <a href="auction/depth-samples.csv" download data-zh="五檔估算樣本">Depth samples</a>

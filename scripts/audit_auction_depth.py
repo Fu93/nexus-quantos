@@ -14,6 +14,8 @@ from tempfile import TemporaryDirectory
 import statistics
 import time
 
+import requests
+
 from core import taiwan_board as board
 from core.realtime_orderbook_engine import RealtimeOrderBookEngine
 from core.taiwan_tape import MIS
@@ -148,7 +150,8 @@ def audit(folder, through, session, *, calibration=None, observations=None):
     parser = RealtimeOrderBookEngine()
     rows, excluded = [], Counter()
     for code in codes:
-        snap = parser.parse_mis_data(quotes[code])
+        # Delayed closes belong to the roster, outside the regular 13:30 cross-section.
+        snap = parser.parse_mis_data(quotes[code]) if quotes[code]["t"] == "13:30:00" else None
         if not snap or not snap.asks or not snap.bids:
             excluded["unusable_book"] += 1
             continue
@@ -172,19 +175,38 @@ def audit(folder, through, session, *, calibration=None, observations=None):
                 **report_samples(rows, calibration))
 
 
-def capture(folder, through):
-    """Optional local capture of public MIS responses. A single dated session per directory."""
+def capture(folder, through, session):
+    """Resume a single closing session. Validate every existing batch before making a request."""
     if board.offline():
         raise ValueError("Offline workspace")
+    if session <= through:
+        raise ValueError("Capture must follow the reference date")
     items = board.session(through.isoformat())["items"]
     codes = sorted(c for c, v in items.items() if v["board"] == "TSE" and v["kind"] == "STOCK")
-    folder.mkdir(exist_ok=False)
-    for start in range(0, len(codes), 60):
-        if start:
-            time.sleep(6)
-        channels = "%7C".join("tse_" + c + ".tw" for c in codes[start:start+60])
-        doc = board.download(MIS + channels + "&json=1&delay=0", timeout=18)
-        (folder / str(start)).write_text(json.dumps(doc), encoding="utf-8")
+    if not codes:
+        raise ValueError("Empty capture roster")
+    batches = {str(start): codes[start:start+60] for start in range(0, len(codes), 60)}
+
+    def validate(doc, expected):
+        closing_batch(doc, session)
+        if sorted(r["c"] for r in doc["msgArray"]) != expected:
+            raise ValueError("MIS batch does not match the requested securities")
+
+    folder.mkdir(parents=True, exist_ok=True)
+    for path in folder.iterdir():
+        if path.name not in batches or path.is_symlink() or not path.is_file():
+            raise ValueError("Expected a dedicated MIS capture directory")
+        validate(json.loads(path.read_bytes()), batches.pop(path.name))
+
+    with requests.Session() as client:
+        for index, (name, group) in enumerate(batches.items()):
+            if index:
+                time.sleep(6)
+            channels = "%7C".join("tse_" + c + ".tw" for c in group)
+            doc = board.download(MIS + channels + "&json=1&delay=0", timeout=18, client=client)
+            validate(doc, group)
+            with (folder / name).open("x", encoding="utf-8") as stream:
+                json.dump(doc, stream)
 
 
 def presentation(report):
@@ -221,19 +243,19 @@ def main():
                    help="Newer MIS books. Keep the first date's coefficient and size medians fixed.")
     p.add_argument("--output", type=Path, help="Publish derived concessions and scores without raw quotes.")
     args = p.parse_args()
+    sessions = [(args.session, args.folder)] + [(date.fromisoformat(s), Path(f)) for s, f in args.later]
+    if (args.session <= args.through or any(a[0] >= b[0] for a, b in zip(sessions, sessions[1:]))
+            or len({folder.resolve() for _, folder in sessions}) != len(sessions)):
+        raise ValueError("Expected increasing sessions and distinct MIS folders")
     os.environ["QUANTOS_MARKET_DIR"] = str(args.market)
     if args.capture:
-        capture(Path(args.later[-1][1]) if args.later else args.folder, args.through)
+        day, folder = sessions[-1]
+        capture(folder, args.through, day)
     rows = []
     report = audit(args.folder, args.through, args.session, observations=rows)
     report["subsequent"] = []
-    previous = args.session
-    for stamp, folder in args.later:
-        day = date.fromisoformat(stamp)
-        if day <= previous:
-            raise ValueError("Expected distinct increasing sessions")
-        report["subsequent"].append(audit(Path(folder), args.through, day, calibration=report, observations=rows))
-        previous = day
+    for day, folder in sessions[1:]:
+        report["subsequent"].append(audit(folder, args.through, day, calibration=report, observations=rows))
     if args.output:
         publish(report, rows, args.output)
     print(json.dumps(report, indent=2, allow_nan=False))

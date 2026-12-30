@@ -78,7 +78,7 @@
 
 [333 筆決策](docs/site/case-decisions.csv) · [131 筆出場](docs/site/case-exits.csv) · [219 天帳本](docs/site/case-daily.csv) · [12 組個股排除試驗](docs/site/case-universe.csv)
 
-**開盤委託實驗** · 2015 年至 2025 年 11 月，固定均線策略11 期全數虧損。每期以 1,000 萬元起算，收盤後依動能排序，按過去成交量預留次日開盤的整張委託。25,154 筆候選中有 2,593 筆進場，其中 7.83% 來自各年代號最小的十檔股票。分割調整版的占比為 75.38%。
+**開盤委託實驗** · 2015 年至 2025 年 11 月，固定均線策略 11 期全數虧損。每期以 1,000 萬元起算，收盤後依動能排序，按歷史成交量決定次日開盤的委託張數。25,154 筆候選中有 2,593 筆進場，各年代號最小的十檔股票占 7.83%。分割調整版的占比為 75.38%。
 
 | 每期平均淨報酬 | 報酬率 |
 |---|---:|
@@ -88,6 +88,8 @@
 | 加權指數 | +11.78% |
 
 策略計入稅前股利與期末持股市值，基準採價格指數。
+
+**[收盤五檔](docs/VALIDATION_RESULTS.md#how-deep-are-the-displayed-books)** · 將有效股票的買盤和賣盤分開計算，2026 年 12 月 29 日有 55.27% 的單邊五檔合計不足 50 張，12 月 30 日升至 57.06%。
 
 [比較 24 組實驗](https://fu93.github.io/nexus-quantos/?lang=zh#study) · [研究方法與結果](docs/VALIDATION_RESULTS.md) · [2,970 筆公司行動](docs/site/auction/action_terms.csv) · [委託決策](docs/site/auction/orders.csv) · [逐日帳本](docs/site/auction/daily.csv)
 
