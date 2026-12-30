@@ -96,7 +96,9 @@ def compute_factor_ic_ir(
         s = pd.to_numeric(pd.Series(series), errors="coerce")
         s.index = pd.to_datetime(s.index, errors="coerce").normalize()
         s = s.loc[s.index.notna()].sort_index()
-        s = s.where(np.isfinite(s) & (s > 0) & ~s.index.duplicated(keep=False))
+        # Reject every conflicting session before reindexing, including intraday duplicates.
+        s = s.loc[~s.index.duplicated(keep=False)]
+        s = s.where(np.isfinite(s) & (s > 0))
         if len(s) < 2:
             continue
         start_prices = s.reindex(list(horizons))

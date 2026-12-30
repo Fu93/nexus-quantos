@@ -3,6 +3,7 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -26,6 +27,22 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(board, "board", board.Board())
     monkeypatch.setattr(feed, "tape", feed.Tape())
     monkeypatch.setattr(board.requests, "get", lambda *a, **k: pytest.fail("unexpected network"))
+
+
+def test_batch_transport_obeys_offline_flag_and_redirect_policy(monkeypatch):
+    calls = []
+
+    def get(url, **options):
+        calls.append((url, options))
+        return SimpleNamespace(status_code=200, content=b'{"rtcode":"0000"}')
+
+    client = SimpleNamespace(get=get)
+    assert board.download(feed.MIS, client=client, timeout=18) == {"rtcode": "0000"}
+    assert calls == [(feed.MIS, dict(headers={}, timeout=(7, 18), allow_redirects=False))]
+    monkeypatch.setenv("QUANTOS_OFFLINE", "1")
+    with pytest.raises(ValueError, match="OFFLINE"):
+        board.download(feed.MIS, client=client)
+    assert len(calls) == 1
 
 
 def pair():

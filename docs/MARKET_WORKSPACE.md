@@ -72,13 +72,16 @@ In the terminal, enter [`2603 CB`](OPERATIONS.md#compare-convertible-exposures) 
 
 Across 250 sessions, 670,615 priced observations matched the TWSE and TPEx daily reports, including emerging stocks. Matching historical issuer and venue to the closing roster leaves 664,759 priced security-days for 2,800 securities.
 
-| Closing roster | Priced days | Direct rankings | Named lots | Balanced ESB shares | Missing |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| TWSE and TPEx ordinary stocks | 491,681 | 5,775 | 477,614 | 8,292 | 0 |
-| Emerging stocks | 76,021 | 0 | 0 | 76,021 | 0 |
-| Other instruments | 97,057 | 2,233 | 1,997 | 0 | 92,827 |
+The four sources cover 571,932 priced security-days (86.04%). Display-only disclosures cover 49 securities. A balanced report reconciles buys and sells to the exchange's share count.
 
-Each priced day counts once. Board transfers can contribute ESB days to a currently listed stock. Named lots pass date, venue and minimum volume checks. Rounding limits how closely those rows can be reconciled. The verifier checks both sides of share-level reports against the daily share count. The largest gap is ETFs at 80,214 days.
+| Closing roster | Priced days | Rankings | Display only | Named lots | Balanced ESB shares | Missing |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| TWSE and TPEx ordinary stocks | 491,681 | 5,663 | 112 | 477,614 | 8,292 | 0 |
+| Emerging stocks | 76,021 | 0 | 0 | 0 | 76,021 | 0 |
+| Other instruments | 97,057 | 2,130 | 103 | 1,997 | 0 | 92,827 |
+| **Total** | **664,759** | **7,793** | **215** | **479,611** | **84,313** | **92,827** |
+
+Each priced day counts once. Board transfers can contribute ESB days to a currently listed stock. Named lots pass date, venue and minimum volume checks. Rounding limits how closely those rows can be reconciled. The largest gap is ETFs at 80,214 days.
 
 Reparsing 72 MOPS tables produced 51,837 company rows matching the cache. The eight-quarter window contains 17,248 issuer-periods with three forms, including the separately identified draft prospectus for 7986. November sales matched for 2,364 of 2,367 issuers. The other three registered in December. The report preserves both short names for 15 same-code, same-market differences.
 

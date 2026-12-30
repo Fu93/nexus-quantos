@@ -20,16 +20,16 @@ v5.0 核心：將回測從"單筆訊號加總"升級為"組合層級回測"。
 
 from bisect import bisect_left, bisect_right
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field as dataclass_field, replace
 from decimal import Decimal, ROUND_HALF_UP
+from taiwan_strategy.backtest.actions import Claim, CorporateAction
 from taiwan_strategy.backtest.breaker import BreakerReviews, PERIODS
 from taiwan_strategy.backtest.exit_rules import active_stop, at_band, stop_precedes_target
 
 import numpy as np
 import pandas as pd
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Optional, Dict, List, Tuple, Any
-from pathlib import Path
 
 # 2026-10-10 修復: T_close 診斷分支使用了未定義的 logger -> NameError。
 # 補上與其他 taiwan_strategy 模組一致的 logger 來源。
@@ -57,6 +57,7 @@ TRAIL_ACTIVATE_ATR = 1.0  # peak 需移動 > 1×ATR 才啟動 trailing（B3-2 �
 # === 倉位參數 ===
 RISK_PER_TRADE = 0.008   # 每筆交易風險
 MAX_POSITION_PCT = 0.08   # 單股最大倉位
+REPLAY_CAPITAL_TWD = 10_000_000  # Default for the recorded ledger and walk-forward API.
 MAX_POSITIONS = 15         # 最大持倉數
 INDUSTRY_LIMIT = 0.30      # 單一產業上限
 
@@ -99,6 +100,7 @@ def _extract_volume(row_or_df):
 
 # [DEBUG] 進場拒絕原因計數（診斷用，診斷完畢後移除）
 import collections
+import math
 _DBG_REJECT = collections.Counter()
 _DBG_DIR = collections.Counter()
 _DBG_SKIP = collections.Counter()  # [DEBUG] 訊號被跳過的原因計數
@@ -200,8 +202,17 @@ class BacktestConfig:
     target_gap_policy: str = "cap"
     # A daily open at the auction ceiling/floor does not prove priority.
     assume_opening_priority: bool = False
+    # Auto-lock next-open orders. False is reserved for frozen historical
+    # replays. True also requires an explicit ranking for competing signals.
+    commit_open: Optional[bool] = None
+    impact_scale: Optional[float] = None
+    participation_rate: float = .025  # Per side, trailing mean shares. Also bound by 10% of minimum.
     # Optional predeclared (session, horizon or global, review rationale) scenarios.
     breaker_reviews: tuple[tuple[str, str, str], ...] = ()
+
+    @property
+    def locks_open(self) -> bool:
+        return self.commit_open is not False and self.entry_mode in ("T1_open", "T1_open_slippage")
 
     def validate(self) -> None:
         """Check a mutable run configuration before any decisions or cash flows."""
@@ -228,6 +239,16 @@ class BacktestConfig:
             if not isinstance(value, str) or value not in modes:
                 raise ValueError(f"Unknown {field_name.replace('_', ' ')} ({field_name})")
 
+        if (self.commit_open is not None and type(self.commit_open) is not bool) or (self.commit_open and (
+                not self.locks_open or not self.skip_suspended or self.assume_opening_priority)):
+            raise ValueError("Committed orders require next-session opening with queue checks")
+        if (type(self.participation_rate) not in (float, int)
+                or not 0 < self.participation_rate <= 1):
+            raise ValueError("Invalid participation_rate")
+        if self.impact_scale is not None and (
+                not self.locks_open or type(self.impact_scale) not in (float, int)
+                or not math.isfinite(self.impact_scale) or self.impact_scale < 0):
+            raise ValueError("Invalid committed-order impact scale")
         for name in ("enable_circuit_breaker", "assume_opening_priority", "skip_suspended", "stall_exit_enabled"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"{name} must be a boolean")
@@ -296,6 +317,9 @@ class Position:
     signal_date: str = ""
     share_unit: int = 1
     entry_reference: Optional[float] = None  # Before impact and tick rounding
+    risk_anchor: Optional[float] = None  # Price-scale anchor independent of accounting basis.
+    pending_tp1: int = 0
+    liquidation: str = ""  # Outstanding market exit after a capacity-constrained fill.
 
 
 _CENT = Decimal("0.01")
@@ -328,10 +352,100 @@ class Portfolio:
         self.positions: List[Position] = []
         self.industry_exposure: Dict[str, float] = {}  # industry -> market_value
         self.equity_curve: List[Dict] = []
+        self.claims: list[Claim] = []
+        self.action_log: list[dict] = []
+        self.entry_log: list[dict] = []
+        self.executed = collections.Counter()
+        self.constraints: list[dict] = []
+
+    @property
+    def receivables(self):
+        return float(sum(c.cash for c in self.claims))
+
+    @property
+    def restricted_value(self):
+        return sum(c.value for c in self.claims)
+
+    def apply_action(self, pos: Position, event: CorporateAction, day: str):
+        """Convert an existing holding before processing the first ex-date print."""
+        if pos.direction != 1 or pos.entry_reference is None or event.symbol != pos.stock_id:
+            raise ValueError("Unsupported or unverified corporate action on an open position")
+        old = pos.shares
+        replacement, bonus, cash = event.entitlement(Decimal(old))
+        tradable = int(replacement // 1000) * 1000
+        restricted = replacement - tradable + bonus
+        total = replacement + bonus
+
+        def keep(amount):
+            return _pro_rata(amount, tradable, total)
+
+        ref = _cash_amount(pos.entry_reference * old)
+        basis, fee, opening = keep(pos.entry_value), keep(pos._open_fee), keep(ref)
+        residual_basis = _cash_amount(pos.entry_value - basis)
+        residual_fee = _cash_amount(pos._open_fee - fee)
+        if restricted or cash:
+            self.claims.append(Claim(
+                pos.stock_id, pos.signal_date, pos.entry_date, event.effective, pos.industry,
+                restricted, cash, residual_basis, residual_fee, _cash_amount(ref - opening),
+                pos.share_unit, day, event.reference,
+            ))
+        self.action_log.append(dict(
+            stock_id=pos.stock_id, signal_date=pos.signal_date, entry_date=pos.entry_date,
+            effective=event.effective, applied=day, kind=event.kind, prior_shares=old,
+            replacement=str(replacement), bonus=str(bonus), tradable=tradable, restricted=str(restricted),
+            receivable=float(cash), basis_before=pos.entry_value, basis_after=basis,
+            claim_basis=residual_basis, fee_before=pos._open_fee, fee_after=fee, claim_fee=residual_fee,
+            stop_before=pos.stop_price, stop_after=None,
+        ))
+        self.industry_exposure[pos.industry] -= pos.current_value
+        if not tradable:
+            self.positions.remove(pos)
+            return
+        pos.risk_anchor = (pos.risk_anchor or pos.entry_price) * event.price_factor
+        pos._open_fee, pos.entry_value = fee, basis
+        pos.entry_price, pos.entry_reference = basis / tradable, opening / tradable
+        pos.entry_friction = keep(pos.entry_friction)
+        pos.pending_tp1 = int(pos.pending_tp1 * event.replacement // 1000) * 1000
+        pos.shares = tradable
+        pos.current_value = _cash_amount(tradable * event.reference)
+        self.industry_exposure[pos.industry] += pos.current_value
+        for field_name in ("atr", "peak_close", "_prev_close"):
+            value = getattr(pos, field_name, None)
+            if value is not None:
+                setattr(pos, field_name, value * event.price_factor)
+        for field_name in ("stop_price", "trailing_stop", "tp1_price", "tp2_price"):
+            value = getattr(pos, field_name)
+            if value:
+                align = _tick_align_tp if field_name.startswith("tp") else _tick_align_stop
+                level = float(Decimal(str(value)) * event.reference / event.prior)
+                setattr(pos, field_name, align(level, pos.risk_anchor, pos.direction, pos.stock_id))
+        self.action_log[-1]["stop_after"] = pos.stop_price
+
+    def process_actions(self, book, day):
+        for claim in self.claims:
+            if claim.quantity:
+                row = book.bars[claim.symbol].rows.get(day)
+                if row:
+                    claim.rebase(row)
+        for pos in list(self.positions):
+            quote = book.bars[pos.stock_id].rows.get(day)
+            if not quote:
+                continue
+            if "share_unit" in quote:
+                _rebase_position(pos, quote["share_unit"])
+            if quote.get("action"):
+                self.apply_action(pos, quote["action"], day)
+
+    def mark_claims(self, book, day):
+        for claim in self.claims:
+            if claim.quantity:
+                row = book.bars[claim.symbol].rows.get(day)
+                if _traded_bar(row):
+                    claim.price, claim.last_mark = Decimal(str(row["close"])), day
 
     @property
     def market_value(self) -> float:
-        return sum(p.current_value for p in self.positions)
+        return sum(p.current_value for p in self.positions) + self.restricted_value
 
     def closing_balances(self) -> Dict[str, float]:
         """Separate restricted proceeds and collateral from spendable cash."""
@@ -339,7 +453,9 @@ class Portfolio:
         return {
             "cash": _cash_amount(self.cash),
             "market_value": _cash_amount(self.market_value),
-            "gross_market_value": _cash_amount(sum(abs(p.current_value) for p in self.positions)),
+            "gross_market_value": _cash_amount(sum(abs(p.current_value) for p in self.positions) + self.restricted_value),
+            "receivables": _cash_amount(self.receivables),
+            "restricted_value": _cash_amount(self.restricted_value),
             "short_proceeds": _cash_amount(sum(p.entry_value for p in shorts)),
             "locked_margin": _cash_amount(sum(p.locked_margin for p in shorts)),
             "total_equity": _cash_amount(self.total_equity),
@@ -352,7 +468,7 @@ class Portfolio:
             p.current_value if p.direction == 1 else (p.locked_margin + p.entry_value + p.current_value)
             for p in self.positions
         )
-        return self.cash + pos_equity
+        return self.cash + pos_equity + self.restricted_value + self.receivables
 
     def can_add_position(self, industry: str, position_value: float) -> bool:
         """檢查是否允許新增倉位"""
@@ -365,6 +481,7 @@ class Portfolio:
             return False
 
         current_ind_exp = sum(abs(p.current_value) for p in self.positions if p.industry == industry)
+        current_ind_exp += sum(c.value for c in self.claims if c.industry == industry)
         projected = current_ind_exp + abs_pos_val
         if projected / eq > self.config.industry_limit:
             return False
@@ -373,7 +490,7 @@ class Portfolio:
             return False
 
         gross_exp = sum(abs(p.current_value) for p in self.positions) + abs_pos_val
-        if gross_exp > eq:
+        if gross_exp + self.restricted_value > eq:
             return False
 
         return True
@@ -409,6 +526,30 @@ class Portfolio:
             self.industry_exposure.get(pos.industry, 0) + pos.current_value
         )
 
+    def carve(self, pos: Position, qty: int) -> Position:
+        """Allocate a leg in cents, leaving every rounding remainder in inventory."""
+        if not 0 < qty <= pos.shares:
+            raise ValueError("Invalid disposal quantity")
+        if qty == pos.shares:
+            return pos
+        leg = replace(pos, shares=qty)
+        for key in ("entry_value", "_open_fee", "entry_friction", "locked_margin", "current_value"):
+            amount = getattr(pos, key)
+            allocation = _pro_rata(amount, qty, pos.shares)
+            setattr(leg, key, allocation)
+            setattr(pos, key, _cash_amount(amount - allocation))
+        if pos.risk_anchor is not None and pos.entry_reference is not None:
+            total_ref = _cash_amount(pos.entry_reference * pos.shares)
+            leg_ref = _pro_rata(total_ref, qty, pos.shares)
+            leg.entry_reference = leg_ref / qty
+            pos.entry_reference = _cash_amount(total_ref - leg_ref) / (pos.shares - qty)
+        pos.shares -= qty
+        if pos.risk_anchor is not None:
+            leg.entry_price = leg.entry_value / qty
+            pos.entry_price = pos.entry_value / pos.shares
+        self.positions.append(leg)
+        return leg
+
     def remove_position(
         self,
         pos: Position,
@@ -438,7 +579,9 @@ class Portfolio:
 
         pnl_net = _cash_amount(pnl_net)
         self.cash = _cash_amount(self.cash)
-        self.positions.remove(pos)
+        # The two halves of a position can compare equal as dataclasses.
+        # Remove the executed object, never its economically identical sibling.
+        self.positions.pop(next(i for i, held in enumerate(self.positions) if held is pos))
         self.industry_exposure[pos.industry] = (
             self.industry_exposure.get(pos.industry, 0) - pos.current_value
         )
@@ -763,6 +906,10 @@ class Trade:
         fixed_exit = min(exit_drag, _cash_amount(self.exit_reference * qty, cfg.slippage))
         self.fixed_slippage_twd = _cash_amount(fixed_entry + fixed_exit + self.cash_slippage_twd)
         self.impact_ticks_twd = _cash_amount(entry_drag + exit_drag - fixed_entry - fixed_exit)
+        # Both rates are measured against their own effective reference.
+        # The target-gap haircut is separately attributed, never a second debit.
+        self.slippage_pct = (entry_drag / (self.entry_reference * qty)
+                             + (exit_drag + self.cash_slippage_twd) / (self.exit_reference * qty))
 
 
 
@@ -774,16 +921,20 @@ class BacktestResult:
     trades: List[Trade]
     metrics: Dict
     open_positions: int
-    decisions: List[Dict] = field(default_factory=list)
-    unsettled: List[Dict] = field(default_factory=list)
+    decisions: List[Dict] = dataclass_field(default_factory=list)
+    unsettled: List[Dict] = dataclass_field(default_factory=list)
+    constraints: List[Dict] = dataclass_field(default_factory=list)
+    entries: List[Dict] = dataclass_field(default_factory=list)
+    actions: List[Dict] = dataclass_field(default_factory=list)
+    claims: List[Dict] = dataclass_field(default_factory=list)
 
 
-def _ordered_signals(signals: pd.DataFrame) -> pd.DataFrame:
+def _ordered_signals(signals: pd.DataFrame, *, require_priority=False) -> pd.DataFrame:
     """Explicit priority when multiple orders compete for the same cash/slots.
 
     Prefer higher effective confidence, falling back to raw confidence. Break
-    ties with symbol and then the remaining decision fields. No input row
-    order, pandas string storage or future market data can choose a winner.
+    ties with the submitted economic priority. The earlier protocols without
+    an auction rank retain their original order for reproduction.
     """
     rows = signals.reset_index(drop=True).copy()
     rows["signal_date"] = rows["signal_date"].astype(str).str[:10]
@@ -791,6 +942,16 @@ def _ordered_signals(signals: pd.DataFrame) -> pd.DataFrame:
     raw = pd.to_numeric(rows.get("confidence", pd.Series(index=rows.index, dtype=float)), errors="coerce")
     effective = pd.to_numeric(rows.get("confidence_effective", raw), errors="coerce")
     rank["priority"] = -effective.fillna(raw)
+    if "auction_rank" in rows:
+        rank["auction"] = pd.to_numeric(rows["auction_rank"], errors="raise")
+        if not np.isfinite(rank["auction"]).all():
+            raise ValueError("Invalid auction rank")
+    if require_priority:
+        keys = ["date", "priority"]
+        if "auction" in rank:
+            keys.append("auction")
+        if rank.duplicated(keys).any():
+            raise ValueError("Missing or ambiguous auction priority")
     for col in ("stock_id", "period", "direction", "industry", "confidence", "entry_price",
                 "stop_price", "atr", "stop_mult"):
         if col in rows:
@@ -807,8 +968,9 @@ def _rebase_position(pos: Position, unit: int) -> None:
         raise ValueError("Unsupported split ratio")
     factor = unit // pos.share_unit
     pos.shares *= factor
+    pos.pending_tp1 *= factor
     pos._orig_shares *= factor
-    for field in ("entry_price", "entry_reference", "peak_close", "atr", "_prev_close"):
+    for field in ("entry_price", "entry_reference", "risk_anchor", "peak_close", "atr", "_prev_close"):
         value = getattr(pos, field, None)
         if value is not None:
             setattr(pos, field, value / factor)
@@ -826,8 +988,8 @@ def _prior_liquidity(history: pd.DataFrame) -> tuple[float, bool]:
     if bars.empty:
         return 0.0, False
     volumes = _extract_volume(bars)
-    if "share_unit" in bars:
-        comparable = volumes / bars.share_unit
+    if "volume_unit" in bars or "share_unit" in bars:
+        comparable = volumes / bars.get("volume_unit", bars.get("share_unit"))
     else:
         comparable = volumes
     avg_volume = comparable.mean()
@@ -868,6 +1030,40 @@ def _locked_exit(series, row, pos):
             and _at_band(series, row, -pos.direction, pos.stock_id, row["close"]))
 
 
+def _comparable_close(row):
+    return row["close"] * row.get("comparison_unit", row.get("share_unit", 1))
+
+
+def auction_risk(bars):
+    """Trailing twenty traded bars. Convert split prices, never double-scale notional."""
+    if len(bars) != 20:
+        return None
+    closes = np.asarray([_comparable_close(r) for r in bars], dtype=float)
+    amounts = np.asarray([r["close"] * _extract_volume(r) for r in bars], dtype=float)
+    if not (np.isfinite(closes).all() and np.isfinite(amounts).all()
+            and closes.min() > 0 and amounts.min() > 0):
+        return None
+    return float(amounts.mean()), float(np.std(np.diff(np.log(closes)), ddof=1))
+
+
+def auction_slip(risk, value, scale, fixed):
+    if risk is None or not math.isfinite(value) or value <= 0:
+        raise ValueError("Missing trailing auction liquidity")
+    adv, sigma = risk
+    if adv <= 0 or not all(math.isfinite(v) and v >= 0 for v in (adv, sigma, scale, fixed)):
+        raise ValueError("Invalid trailing auction risk")
+    return min(SLIPPAGE_MAX_TOTAL_CAP, fixed + scale * sigma * math.sqrt(value / adv))
+
+
+def _auction_sale(series, day, reference, qty, cfg, symbol, side=1):
+    risk = series.auction_risk(day, include_close=False)
+    slip = auction_slip(risk, qty * reference, cfg.impact_scale, cfg.slippage)
+    price = _tick_align_stop(reference * (1 - side * slip), reference, side, symbol)
+    if price <= 0:
+        raise ValueError("No legal exit tick")
+    return price
+
+
 class _DailyBars:
     """Index quotes once. Liquidity is computed only through the requested cutoff."""
 
@@ -885,8 +1081,55 @@ class _DailyBars:
                     or (units < 1).any() or (units.iloc[1:] % units.shift(1).iloc[1:] != 0).any()):
                 raise ValueError("Invalid whole-share split units")
             cols.append("share_unit")
+        for name in ("comparison_unit", "volume_unit"):
+            if name in self.frame:
+                scale = self.frame[name].to_numpy(float)
+                if not np.isfinite(scale).all() or (scale <= 0).any():
+                    raise ValueError(f"Invalid {name}")
+                cols.append(name)
+        if "action" in self.frame:
+            cols.append("action")
         self.rows = dict(zip(self.dates, self.frame[cols].to_dict("records")))
+        if "reference_price" in self.frame or "action" in self.frame:
+            for day, row in self.rows.items():
+                if pd.isna(row.get("reference_price")):
+                    row.pop("reference_price", None)
+                event = row.get("action")
+                if event is not None and (not isinstance(event, CorporateAction) or event.effective > day):
+                    raise ValueError("Invalid or premature action terms")
         self._liquidity: dict[int, tuple[float, bool]] = {}
+        self._risks = {}
+        self._capacity = {}
+
+    def capacity(self, day, cfg, *, include_close):
+        """Available lots using only completed observations, in today's share units.
+
+        Before the auction only a dated change of units may come from today.
+        The strict study requires 20 bars. General short histories use the
+        available sample, recording its length in the reservation.
+        """
+        end = bisect_right(self.dates, day) if include_close else bisect_left(self.dates, day)
+        quote = self.rows[day]
+        unit = quote.get("volume_unit", quote.get("share_unit", 1))
+        key = end, unit, cfg.participation_rate, cfg.commit_open
+        if key not in self._capacity:
+            window = [self.rows[d] for d in self.dates[max(0, end - 20):end]]
+            volumes = [_extract_volume(r) * unit / r.get("volume_unit", r.get("share_unit", 1))
+                       for r in window if _traded_bar(r)]
+            if not volumes or (cfg.commit_open is True and len(volumes) != 20):
+                cap = 0
+            else:
+                shares = min(cfg.participation_rate * math.fsum(volumes) / len(volumes), .10 * min(volumes))
+                cap = int(shares // 1000) * 1000
+            self._capacity[key] = cap, len(volumes)
+        return self._capacity[key]
+
+    def auction_risk(self, day, *, include_close):
+        end = bisect_right(self.dates, day) if include_close else bisect_left(self.dates, day)
+        if end not in self._risks:
+            bars = [self.rows[d] for d in self.dates[max(0, end - 20):end]]
+            self._risks[end] = auction_risk(bars)
+        return self._risks[end]
 
     def factor(self, start: str, end: str) -> int:
         return self.rows[end].get("share_unit", 1) // self.rows[start].get("share_unit", 1)
@@ -988,6 +1231,131 @@ def _session_metrics(equity, timeline):
     return metrics
 
 
+def _economic_priority(orders, book):
+    """Resolve equal confidence without consulting an instrument identifier.
+
+    Evaluate valid candidates only. A submitted rank wins, otherwise compare
+    trailing momentum and turnover as of this decision. Reject exact ties.
+    """
+    if len(orders) < 2:
+        return orders
+    ranked = []
+    for order in orders:
+        confidence = order["priority"] if order["priority"] is not None else order["confidence"]
+        rank = order["auction_rank"]
+        momentum = turnover = 0.
+        if rank is None:
+            series = book.bars[order["stock_id"]]
+            end = bisect_right(series.dates, order["signal_date"])
+            bars = [series.rows[d] for d in series.dates[max(0, end-21):end]]
+            if len(bars) == 21 and all(_traded_bar(b) for b in bars):
+                momentum = _comparable_close(bars[-1]) / _comparable_close(bars[0]) - 1.
+                turnover = sum(b["close"] * _extract_volume(b) for b in bars[1:]) / 20
+        ranked.append(((-confidence, rank or 0., -momentum, -turnover), order))
+    counts = collections.Counter(key for key, _ in ranked)
+    for key, order in ranked:
+        if counts[key] > 1:
+            order["auction_tie"] = True
+    return [order for _, order in sorted(ranked, key=lambda item: item[0])]
+
+
+def _opening_debit(cfg, code, direction, value):
+    if direction == 1:
+        return _cash_amount(value + _cash_amount(value, cfg.buy_fee))
+    from core.trading_constants import sell_tax_rate
+    tax = sell_tax_rate(code=code) if cfg.sell_tax == SELL_TAX else cfg.sell_tax
+    return _cash_amount(_cash_amount(value, cfg.short_margin_rate) + _cash_amount(value, cfg.sell_fee, tax))
+
+
+def _commit_orders(portfolio, orders, book, waiting=()):
+    """Reserve the full batch at the decision close. No opening data or reallocations."""
+    from taiwan_strategy.risk.position_sizing import calc_portfolio_risk_budget_sizing
+
+    cfg, equity, cash = portfolio.config, portfolio.total_equity, portfolio.cash
+    held = {p.stock_id for p in portfolio.positions}
+    exposure = collections.Counter()
+    for pos in portfolio.positions:
+        exposure[pos.industry] += abs(pos.current_value)
+    for claim in portfolio.claims:
+        exposure[claim.industry] += claim.value
+    for old in waiting:
+        held.add(old["stock_id"])
+        cash -= old["_decision"]["reserved_cash"]
+        exposure[old["industry"]] += old["reserve_price"] * old["locked_shares"]
+    gross = sum(exposure.values())
+    submitted = []
+    if cfg.commit_open is None:
+        orders = _economic_priority(orders, book)
+    for order in orders:
+        sid, industry = order["stock_id"], order["industry"]
+        decision = order["_decision"]
+        decision.update(order_shares=0, filled_shares=0)
+        direction = order["direction"]
+        if direction == -1:
+            rate = cfg.short_margin_rate
+            if type(rate) not in (float, int) or not math.isfinite(rate) or rate < .90:
+                _record_rejection(order, "invalid_short_margin")
+                continue
+        if order.get("auction_tie"):
+            _record_rejection(order, "unresolved_tie")
+            continue
+        if sid in held or len(held) >= cfg.max_positions:
+            _record_rejection(order, "dup_stock" if sid in held else "position_cap")
+            continue
+        close = order["decision_close"]
+        series = book.bars[sid]
+        risk = (series.auction_risk(order["signal_date"], include_close=True)
+                if cfg.impact_scale is not None else None)
+        if cfg.impact_scale is not None and risk is None:
+            _record_rejection(order, "missing_trailing_liquidity")
+            continue
+        # Reserve for the maximum modeled debit, including the adverse tick.
+        stressed = Decimal(str(close)) * Decimal("1.10") * (1 + Decimal(str(SLIPPAGE_MAX_TOTAL_CAP)))
+        reserve = _tick_align_tp(float(stressed), close, 1, sid)
+        shares, _ = calc_portfolio_risk_budget_sizing(
+            total_equity=equity, current_cash=cash, entry_price=reserve, atr=order["atr"],
+            confidence_score=order["confidence"], stop_multiplier=order["stop_mult"],
+            risk_per_trade=config_risk_per_trade(portfolio), max_position_pct=cfg.max_position_pct,
+            min_cash_pct=0.20)
+        caution = order["regime"] == "caution"
+        budget = min(equity * cfg.industry_limit - exposure[industry],
+                     equity * (0.5 if caution else 1) - gross)
+        debit_per_lot = _opening_debit(cfg, sid, direction, reserve * 1000)
+        shares = min(int(shares * (0.5 if caution else 1)) // 1000, int(budget / (reserve * 1000)),
+                     int((cash - .20 * equity) / debit_per_lot)) * 1000
+        if shares <= 0:
+            reason = "short_below_board_lot" if direction == -1 else "below_lot_or_budget"
+            if caution and gross + 1000 * reserve > .5 * equity:
+                reason = "regime_exposure_cap"
+            _record_rejection(order, reason)
+            continue
+        capacity, n = series.capacity(order["signal_date"], cfg, include_close=True)
+        decision.update(requested_shares=shares, capacity_shares=capacity, capacity_observations=n)
+        if shares > capacity:
+            portfolio.constraints.append(dict(
+                stock_id=sid, signal_date=order["signal_date"], date=order["signal_date"],
+                stage="submit", requested=shares, capacity=capacity, used=0, allowed=capacity,
+                reason="entry",
+            ))
+            shares = capacity
+            if not shares:
+                _record_rejection(order, "insufficient_volume_history" if not n else "volume_cap")
+                continue
+        value = reserve * shares
+        debit = _opening_debit(cfg, sid, direction, value)
+        if debit > cash - .20 * equity:
+            _record_rejection(order, "below_lot_or_budget")
+            continue
+        cash = _cash_amount(cash - debit)
+        gross += value
+        exposure[industry] += value
+        held.add(sid)
+        decision.update(order_shares=shares, reserve_price=reserve, reserved_cash=debit)
+        order.update(locked_shares=shares, risk=risk, reserve_price=reserve)
+        submitted.append(order)
+    return submitted
+
+
 def run_backtest(
     config: BacktestConfig,
     signals_df: pd.DataFrame,
@@ -1029,7 +1397,8 @@ def run_backtest(
     # A supplied session calendar still represents cash days when a strategy
     # generates no orders. Only a missing calendar should yield no observations.
     if not signals_df.empty:
-        for signal in _ordered_signals(signals_df).to_dict("records"):
+        ordered = _ordered_signals(signals_df, require_priority=config.commit_open is True)
+        for signal in ordered.to_dict("records"):
             by_day[signal["signal_date"]].append(signal)
 
     def in_window(day):
@@ -1050,10 +1419,7 @@ def run_backtest(
     reviews = BreakerReviews(config, all_dates)
     for current_date in all_dates:
         daily_signals = by_day.get(current_date, ())
-        for pos in portfolio.positions:
-            quote = book.bars[pos.stock_id].rows.get(current_date)
-            if quote and "share_unit" in quote:
-                _rebase_position(pos, quote["share_unit"])
+        portfolio.process_actions(book, current_date)
         # 1. 處理前一日掛單的 T+1 進場（僅使用截至 current_date 的報價，避免前視偏差）
         if config.entry_mode in ("T1_open", "T1_open_slippage", "T1_pullback_limit"):
             remaining_pending = []
@@ -1081,7 +1447,23 @@ def run_backtest(
                     continue
 
                 # ── T1 限價拉回撮合 (微觀結構排隊佇列與穿價撮合引擎) ──────────
-                if not _traded_bar(next_row):
+                if next_row.get("action"):
+                    _record_rejection(pending, "corporate_action_transition")
+                    continue
+                if config.locks_open:
+                    # Execution eligibility uses only the opening print. Check the
+                    # bar for settlement separately, never to improve a fill.
+                    opening = finite_observation(next_row.get("open"))
+                    if opening is None or opening <= 0:
+                        _record_rejection(pending, "bad_entry_price")
+                        continue
+                    if not _traded_bar(next_row):
+                        _record_rejection(pending, "invalid_or_untraded_bar")
+                        continue
+                    if series.factor(pending["signal_date"], current_date) != 1:
+                        _record_rejection(pending, "split_transition")
+                        continue
+                elif not _traded_bar(next_row):
                     opening = next_row.get("open")
                     bad = (not isinstance(opening, (int, float)) or isinstance(opening, bool)
                            or not np.isfinite(opening) or opening <= 0)
@@ -1217,6 +1599,9 @@ def run_backtest(
             if config.override_stop_mult is not None:
                 order["stop_mult"] = config.override_stop_mult
             problem = _invalid_entry(order)
+            if not problem and config.locks_open and sig_dir == 1 and (
+                    order["atr"] * order["stop_mult"] >= book.bars[stock_id].rows[current_date]["close"]):
+                problem = "bad_stop"
             if problem:
                 _record_rejection({"_decision": decision}, problem)
                 continue
@@ -1240,6 +1625,11 @@ def run_backtest(
                 "regime": curr_regime,
                 "max_hold_days": max_hold,
             }
+            if config.locks_open:
+                entry_info["auction_tie"] = sig.get("auction_tie", False)
+                entry_info["priority"] = (finite_observation(sig.get("confidence_effective"))
+                                          if "confidence_effective" in sig else None)
+                entry_info["auction_rank"] = sig.get("auction_rank")
             if "stop_price" in sig:
                 entry_info["stop_price"] = float(sig["stop_price"])
             if "recorded_entry_date" in sig:
@@ -1288,65 +1678,15 @@ def run_backtest(
                 pos._prev_close = row["close"]
                 pos._day_count = getattr(pos, "_day_count", 0) + int(current_date > pos.entry_date)
                 continue
-            exit_price, exit_date, exit_reason = _check_exit(
-                pos, row, config, portfolio, trades, current_date=current_date
-            )
-            if exit_price is not None:
-                exit_reference = exit_price
-                # [P0-003修復] 初始化 slippage=0.0，防止在 avg_turnover<=0 路徑下
-                # 第 662 行 pos.entry_slippage_pct + slippage 引發 UnboundLocalError。
-                slippage = 0.0
-                # Use the same ex-ante impact model for gap and intraday exits.
-                avg_turnover, is_shock = series.liquidity(exit_date, include_close=False)
-                if avg_turnover > 0:
-                    order_value = pos.shares * exit_price
-                    slippage = calc_market_impact_slippage(
-                        order_value, avg_turnover, config.slippage, is_liquidity_shock=is_shock
-                    )
-                    # 賣出時價格向下，空單回補價格向上
-                    _raw_exit = (exit_price * (1 - slippage)
-                                 if pos.direction == 1
-                                 else exit_price * (1 + slippage))
-                    # 2026-09-30: 出場成交價必須吸附法定檔位。
-                    #   滑價是乘法調整, 結果必然落在檔位之外; 而這個
-                    #   exit_price 直接決定 remove_position 的現金結算
-                    #   與 trade_records 記錄, 等於用一個交易所不接受的
-                    #   價格完成一筆真實的資金移動。
-                    #   方向: 賣出向下取 (floor, 不高估賣出所得),
-                    #   空單回補向上取 (ceil, 不低估回補成本)。
-                    exit_price = _tick_align_stop(_raw_exit, pos.entry_price, pos.direction, stock_id) \
-                        if _raw_exit > 0 else round(_raw_exit, 2)
-
-                pnl_net, pnl_pct, exit_fee = portfolio.remove_position(
-                    pos, exit_price, exit_date, exit_reason,
-                    slippage_applied=(slippage > 0),
+            if pos.liquidation:
+                exit_price, exit_date, exit_reason = float(row["open"]), current_date, pos.liquidation
+            else:
+                exit_price, exit_date, exit_reason = _check_exit(
+                    pos, row, config, portfolio, trades, current_date=current_date, series=series
                 )
-                hold_days = series.holding_sessions(pos.entry_date, exit_date)
-                trades.append(Trade(
-                    stock_id=stock_id,
-                    entry_date=pos.entry_date,
-                    entry_price=pos.entry_price,
-                    exit_date=exit_date,
-                    exit_price=exit_price,
-                    shares=pos.shares,
-                    direction=pos.direction,
-                    period=pos.period,
-                    industry=pos.industry,
-                    pnl_pct=round(pnl_pct * 100, 2),
-                    pnl_net=round(pnl_net, 2),
-                    exit_reason=exit_reason,
-                    hold_days=hold_days,
-                    signal_date=pos.signal_date,
-                    regime_at_entry=pos.regime_at_entry,
-                    costs=exit_fee,
-                    cash_slippage=slippage <= 0,
-                    slippage_pct=round(pos.entry_slippage_pct + slippage, 4),
-                    entry_reference=pos.entry_reference,
-                    exit_reference=exit_reference,
-                    entry_costs=pos._open_fee,
-                ))
+            if exit_price is not None:
+                _record_sale(portfolio, pos, pos.shares, exit_price, exit_date, exit_reason, series, trades)
 
-        # 4. 更新當日權益曲線
         current_prices = {}
         for pos in portfolio.positions:
             if pos.stock_id in book:
@@ -1356,6 +1696,7 @@ def run_backtest(
                     current_prices[pos.stock_id] = float(row["close"])
 
         portfolio.update_market_values(current_prices)
+        portfolio.mark_claims(book, current_date)
         prev_equity = portfolio.equity_curve[-1]["total_equity"] if portfolio.equity_curve else config.initial_capital
         curr_equity = _cash_amount(portfolio.total_equity)
         daily_return = (curr_equity - prev_equity) / prev_equity if prev_equity > 0 else 0
@@ -1364,6 +1705,12 @@ def run_backtest(
             "date": current_date, **portfolio.closing_balances(), "daily_return": daily_return,
             "stale_marks": len(portfolio.positions) - len(current_prices),
         })
+
+        if config.locks_open and pending_entries:
+            # A wait-for-next-stock-bar replay must not size an outstanding order twice.
+            waiting = [o for o in pending_entries if "locked_shares" in o]
+            fresh = [o for o in pending_entries if "locked_shares" not in o]
+            pending_entries = waiting + _commit_orders(portfolio, fresh, book, waiting)
 
     # The daily loop has already processed every eligible bar. Expire
     # unfilled orders here instead of opening them again at a different price.
@@ -1380,43 +1727,22 @@ def run_backtest(
         series = book.bars[stock_id]
         last_row = series.rows.get(last_date)
         stale = not _traded_bar(last_row)
-        if stale or _locked_exit(series, last_row, pos):
-            unsettled.append({
-                "stock_id": stock_id, "entry_date": pos.entry_date, "direction": pos.direction,
-                "shares": pos.shares, "last_mark_date": getattr(pos, "_last_mark", None),
-                "reason": "NO_CURRENT_SETTLEMENT_BAR" if stale else "LOCKED_EXIT_QUEUE",
-            })
-            continue
-        _last_close = float(last_row["close"])
-        exit_price = (_tick_align_stop(_last_close, pos.entry_price, pos.direction, stock_id)
-                      if _last_close > 0 else _last_close)
-        pnl_net, pnl_pct, exit_fee = portfolio.remove_position(
-            pos, exit_price, last_row["date"], "回測結束強制出場"
-        )
-        trades.append(Trade(
-            stock_id=stock_id,
-            entry_date=pos.entry_date,
-            entry_price=pos.entry_price,
-            exit_date=last_row["date"],
-            exit_price=exit_price,
-            shares=pos.shares,
-            direction=pos.direction,
-            period=pos.period,
-            industry=pos.industry,
-            pnl_pct=round(pnl_pct * 100, 2),
-            pnl_net=round(pnl_net, 2),
-            exit_reason="回測結束強制出場",
-            hold_days=series.holding_sessions(pos.entry_date, last_date),
-            signal_date=pos.signal_date,
-            regime_at_entry=pos.regime_at_entry,
-            costs=exit_fee,
-            slippage_pct=round(pos.entry_slippage_pct, 4),
-            entry_reference=pos.entry_reference,
-            exit_reference=_last_close,
-            entry_costs=pos._open_fee,
-        ))
+        locked = not stale and _locked_exit(series, last_row, pos)
+        if not stale and not locked:
+            _record_sale(portfolio, pos, pos.shares, float(last_row["close"]), last_date,
+                         "回測結束強制出場", series, trades, kind="terminal")
+            if pos not in portfolio.positions:
+                continue
+        unsettled.append({
+            "stock_id": stock_id, "entry_date": pos.entry_date, "direction": pos.direction,
+            "shares": pos.shares, "last_mark_date": getattr(pos, "_last_mark", None),
+            "reason": ("NO_CURRENT_SETTLEMENT_BAR" if stale else
+                       "LOCKED_EXIT_QUEUE" if locked else "VOLUME_LIMIT"),
+            "signal_date": pos.signal_date, "basis": pos.entry_value,
+            "entry_fee": pos._open_fee, "mark_value": pos.current_value,
+            "opening_value": _cash_amount(pos.entry_reference * pos.shares),
+        })
 
-    # 同步末日淨值快照並重算末日 daily_return，確保結算出場後的 equity_curve[-1] 與 sum(pnl_net) 精確守恆
     if portfolio.equity_curve:
         final_eq = _cash_amount(portfolio.total_equity)
         prev_eq = (
@@ -1437,7 +1763,12 @@ def run_backtest(
     base_metrics = _session_metrics(equity_df, timeline)
     trade_metrics = _compute_trade_metrics(trades, portfolio.positions)
     base_metrics.update(trade_metrics)
-    base_metrics["settled"] = not unsettled
+    base_metrics["settled"] = not unsettled and not portfolio.claims
+    if portfolio.claims:
+        base_metrics.update(receivables=portfolio.receivables, restricted_value=portfolio.restricted_value)
+        base_metrics["statistical_gate"] = {
+            "gate_passed": False, "verdict": "GATE_PENDING_ENTITLEMENTS", "wfe_evaluated": False,
+        }
     if unsettled:
         base_metrics["statistical_gate"] = {
             "gate_passed": False, "verdict": "GATE_UNSETTLED_POSITIONS", "wfe_evaluated": False,
@@ -1470,7 +1801,8 @@ def run_backtest(
         metrics=base_metrics,
         open_positions=len(portfolio.positions),
         decisions=decisions,
-        unsettled=unsettled,
+        unsettled=unsettled, actions=portfolio.action_log, entries=portfolio.entry_log,
+        claims=[c.record() for c in portfolio.claims], constraints=portfolio.constraints,
     )
 
 
@@ -1573,7 +1905,7 @@ def _execute_entry(
     if entry_info.get("_at_band"):
         _record_rejection(entry_info, "opening_queue_unknown")
         return
-    # Size a market order from the observed opening. A pullback limit
+    # Derive the protective stop from the opening. A pullback limit
     # can carry its own precommitted stop. Reject a gap through zero or
     # an invalid tick-aligned level instead of inventing a 5% distance.
     limit = None
@@ -1594,56 +1926,62 @@ def _execute_entry(
         return
 
     # 動態部位規模計算 (Dynamic Position Sizing)
-    try:
-        from taiwan_strategy.risk.position_sizing import calc_portfolio_risk_budget_sizing
-        sizing_atr = atr
-        if limit is not None:
-            sizing_atr = max(sizing_atr, stop_distance / stop_mult)
-        shares, _ = calc_portfolio_risk_budget_sizing(
-            total_equity=portfolio.total_equity,
-            current_cash=portfolio.cash,
-            entry_price=entry_price,
-            atr=sizing_atr,
-            confidence_score=entry_info["confidence"],
-            stop_multiplier=stop_mult,
-            risk_per_trade=config_risk_per_trade(portfolio),
-            max_position_pct=portfolio.config.max_position_pct,
-            min_cash_pct=0.20
-        )
-    except (ArithmeticError, ValueError, TypeError):
-        # A sizing failure must not switch to an uncapped fallback allocation.
-        _record_rejection(entry_info, "sizing_unavailable")
-        return
-        
-    if entry_info.get("regime") == "caution":
-        shares = int(shares * 0.5)
+    if portfolio.config.locks_open:
+        shares = entry_info.get("locked_shares", 0)
+        if direction == -1:
+            # Borrow availability can reduce a precommitted short, never increase it.
+            shares = min(shares, borrow // 1000 * 1000)
+    else:
+        try:
+            from taiwan_strategy.risk.position_sizing import calc_portfolio_risk_budget_sizing
+            sizing_atr = atr
+            if limit is not None:
+                sizing_atr = max(sizing_atr, stop_distance / stop_mult)
+            shares, _ = calc_portfolio_risk_budget_sizing(
+                total_equity=portfolio.total_equity,
+                current_cash=portfolio.cash,
+                entry_price=entry_price,
+                atr=sizing_atr,
+                confidence_score=entry_info["confidence"],
+                stop_multiplier=stop_mult,
+                risk_per_trade=config_risk_per_trade(portfolio),
+                max_position_pct=portfolio.config.max_position_pct,
+                min_cash_pct=0.20
+            )
+        except (ArithmeticError, ValueError, TypeError):
+            # A sizing failure must not switch to an uncapped fallback allocation.
+            _record_rejection(entry_info, "sizing_unavailable")
+            return
 
-    # 微觀結構排隊佇列部分成交縮放 (Queue Depletion Partial Fill)
-    # 2026-09-30 修復 (機構不變量 I-2: 嚴禁無條件補足手數):
-    #   舊碼 shares = max(1, int(shares * fill_ratio)) 有兩個缺陷:
-    #     1. int() 截斷為 0 時仍強行買 1 股。排隊消耗模型判定「今日
-    #        幾乎吃不到單」時, 系統卻照樣建立部位 —— 這是在模擬一個
-    #        模型已明確否決的成交。
-    #     2. 1 股雖在台股 2020 起盤中零股合法, 但它與部位計算給出的
-    #        目標量能差數百倍, 等於用一個雜訊單掩蓋「此訊號今日不可執行」。
-    #   改為: 部分成交縮放到 0 就直接拒單, 記錄原因。
-    if direction == -1:
-        shares = min(shares, borrow) // 1000 * 1000
-    fill_ratio = float(entry_info.get("fill_ratio", 1.0))
-    if not 0 < fill_ratio <= 1:
-        _record_rejection(entry_info, "bad_fill_ratio")
-        return
-    if fill_ratio < 1.0:
-        _scaled = int(shares * fill_ratio)
-        if _scaled <= 0:
-            _record_rejection(entry_info, "partial_fill_below_1_share")
+        if entry_info.get("regime") == "caution":
+            shares = int(shares * 0.5)
+
+        # 微觀結構排隊佇列部分成交縮放 (Queue Depletion Partial Fill)
+        # 2026-09-30 修復 (機構不變量 I-2: 嚴禁無條件補足手數):
+        #   舊碼 shares = max(1, int(shares * fill_ratio)) 有兩個缺陷:
+        #     1. int() 截斷為 0 時仍強行買 1 股。排隊消耗模型判定「今日
+        #        幾乎吃不到單」時, 系統卻照樣建立部位 —— 這是在模擬一個
+        #        模型已明確否決的成交。
+        #     2. 1 股雖在台股 2020 起盤中零股合法, 但它與部位計算給出的
+        #        目標量能差數百倍, 等於用一個雜訊單掩蓋「此訊號今日不可執行」。
+        #   改為: 部分成交縮放到 0 就直接拒單, 記錄原因。
+        if direction == -1:
+            shares = min(shares, borrow) // 1000 * 1000
+        fill_ratio = float(entry_info.get("fill_ratio", 1.0))
+        if not 0 < fill_ratio <= 1:
+            _record_rejection(entry_info, "bad_fill_ratio")
             return
-        shares = _scaled
-    if direction == -1:
-        shares = shares // 1000 * 1000
-        if not shares:
-            _record_rejection(entry_info, "short_below_board_lot")
-            return
+        if fill_ratio < 1.0:
+            _scaled = int(shares * fill_ratio)
+            if _scaled <= 0:
+                _record_rejection(entry_info, "partial_fill_below_1_share")
+                return
+            shares = _scaled
+        if direction == -1:
+            shares = shares // 1000 * 1000
+            if not shares:
+                _record_rejection(entry_info, "short_below_board_lot")
+                return
 
     if shares <= 0:
         _record_rejection(entry_info, "shares_zero")
@@ -1669,7 +2007,11 @@ def _execute_entry(
             entry_info["_stop_fill"] = fill.exit_price
     avg_turnover = entry_info.get("avg_turnover_20d", 0.0)
     entry_slippage = 0.0
-    if avg_turnover > 0:
+    if portfolio.config.impact_scale is not None:
+        entry_slippage = auction_slip(entry_info["risk"], shares * entry_price,
+                                      portfolio.config.impact_scale, portfolio.config.slippage)
+        entry_price *= 1 + direction * entry_slippage
+    elif avg_turnover > 0:
         is_shock = entry_info.get("is_liquidity_shock", False)
         entry_slippage = calc_market_impact_slippage(
             order_value=shares * entry_price, 
@@ -1699,7 +2041,12 @@ def _execute_entry(
         return
 
     max_pos_val = portfolio.total_equity * portfolio.config.max_position_pct
-    if shares * entry_price > max_pos_val:
+    if portfolio.config.locks_open and (entry_price > entry_info["reserve_price"]
+            or shares * entry_price > max_pos_val
+            or _opening_debit(portfolio.config, symbol, direction, shares * entry_price) > portfolio.cash):
+        _record_rejection(entry_info, "outside_reserved_budget")
+        return
+    if not portfolio.config.locks_open and shares * entry_price > max_pos_val:
         shares = int(max_pos_val / entry_price)
         if direction == -1:
             shares = shares // 1000 * 1000
@@ -1709,7 +2056,7 @@ def _execute_entry(
 
     if direction == 1:
         buy_cost = shares * entry_price * (1 + portfolio.config.buy_fee)
-        if buy_cost > portfolio.cash:
+        if not portfolio.config.locks_open and buy_cost > portfolio.cash:
             shares = int(portfolio.cash / (entry_price * (1 + portfolio.config.buy_fee)))
             if shares <= 0:
                 _record_rejection(entry_info, "insufficient_cash")
@@ -1720,13 +2067,14 @@ def _execute_entry(
                else portfolio.config.sell_tax)
         sale_rate = portfolio.config.sell_fee + tax
         # Margin and costs post as separate cent-rounded transactions.
-        affordable = int((portfolio.cash + .01) / (entry_price * (rate + sale_rate)))
-        shares = min(shares, affordable // 1000 * 1000)
+        if not portfolio.config.locks_open:
+            affordable = int((portfolio.cash + .01) / (entry_price * (rate + sale_rate)))
+            shares = min(shares, affordable // 1000 * 1000)
         if shares > 0:
             amount = _cash_amount(shares * entry_price)
             debit = _cash_amount(amount, rate) + _cash_amount(amount, portfolio.config.sell_fee, tax)
             if _cash_amount(debit) > portfolio.cash:
-                shares -= 1000
+                shares = 0 if portfolio.config.locks_open else shares - 1000
         if shares <= 0:
             _record_rejection(entry_info, "insufficient_cash")
             return
@@ -1827,8 +2175,60 @@ def _execute_entry(
     portfolio.add_position(pos)
     if "_decision" in entry_info:
         entry_info["_decision"].update(reason="entered", entry_date=entry_date)
-        if limit is not None:
+        if limit is not None or portfolio.config.locks_open:
             entry_info["_decision"]["filled_shares"] = shares
+    portfolio.executed[symbol, entry_date, direction] += shares
+    portfolio.entry_log.append(dict(stock_id=pos.stock_id, signal_date=pos.signal_date,
+                                    entry_date=entry_date, shares=shares, basis=pos.entry_value,
+                                    opening_value=_cash_amount(entry_reference * shares), entry_fee=pos._open_fee))
+
+
+def _record_sale(portfolio, pos, qty, reference, day, reason, series, trades, *, kind="trigger", age=None):
+    """Post TP1, ordinary and terminal legs through the same settlement path."""
+    cfg, stock, side = portfolio.config, pos.stock_id, pos.direction
+    key = stock, day, -side
+    if cfg.locks_open and series is not None:
+        capacity, _ = series.capacity(day, cfg, include_close=False)
+        used = portfolio.executed[key]
+        allowed = min(qty, max(0, capacity - used))
+        if allowed < qty:
+            portfolio.constraints.append(dict(
+                stock_id=stock, signal_date=pos.signal_date, date=day, stage=kind,
+                requested=qty, capacity=capacity, used=used, allowed=allowed, reason=reason,
+            ))
+            if kind == "trigger":
+                # The trigger liquidates the position. Do not reset it on a
+                # favorable move before the next tradable opening.
+                pos.liquidation = "續掛出場 · " + reason if not pos.liquidation else pos.liquidation
+            qty = allowed
+    if qty <= 0:
+        return 0
+    price, in_price = reference, False
+    if cfg.impact_scale is not None:
+        price = _auction_sale(series, day, reference, qty, cfg, stock, side)
+        in_price = True
+    elif kind == "trigger":
+        turnover, shock = series.liquidity(day, include_close=False)
+        if turnover > 0:
+            drag = calc_market_impact_slippage(qty * reference, turnover, cfg.slippage,
+                                               is_liquidity_shock=shock)
+            price = _tick_align_stop(reference * (1 - side * drag), pos.entry_price, side, stock)
+            in_price = drag > 0
+    elif kind == "terminal":
+        price = _tick_align_stop(reference, pos.entry_price, side, stock)
+    leg = portfolio.carve(pos, qty)
+    net, ret, charges = portfolio.remove_position(leg, price, day, reason, slippage_applied=in_price)
+    trades.append(Trade(
+        stock_id=stock, entry_date=leg.entry_date, entry_price=leg.entry_price, exit_date=day,
+        exit_price=price, shares=qty, direction=side, period=leg.period, industry=leg.industry,
+        pnl_pct=round(ret * 100, 2), pnl_net=net, exit_reason=reason,
+        hold_days=series.holding_sessions(leg.entry_date, day) if age is None else age,
+        signal_date=leg.signal_date, regime_at_entry=leg.regime_at_entry, costs=charges,
+        entry_reference=leg.entry_reference, exit_reference=reference, entry_costs=leg._open_fee,
+        cash_slippage=not in_price,
+    ))
+    portfolio.executed[key] += qty
+    return qty
 
 
 def _target_basis(pos, target, day, opening, config):
@@ -1838,6 +2238,43 @@ def _target_basis(pos, target, day, opening, config):
     return max(opening, target) if pos.direction == 1 else min(opening, target)
 
 
+def _close_trailing(pos, day_close, anchor, config):
+    """Ratchet the protective level for tomorrow using today's observed close."""
+    trailing_pct = 0.05 if pos.tp1_executed else 0.08
+    if (pos.period in ("mid", "long") and pos.direction == 1
+            and config.override_midlong_trailing_pct is not None):
+        trailing_pct = float(config.override_midlong_trailing_pct)
+    if pos.direction == 1:
+        if day_close > pos.peak_close:
+            pos.peak_close = day_close
+        if pos.peak_close > anchor + (pos.atr * TRAIL_ACTIVATE_ATR):
+            floor_trailing = _tick_align_stop(
+                anchor * (1 + ROUND_TRIP_COST),
+                anchor, pos.direction, pos.stock_id)
+            new_trailing = _tick_align_stop(
+                pos.peak_close * (1 - trailing_pct),
+                anchor, pos.direction, pos.stock_id)
+            new_trailing = max(new_trailing, floor_trailing)
+            # 多頭移動停損只允許向上收緊（鎖利），絕不往下放寬
+            if pos.trailing_stop == 0 or new_trailing > pos.trailing_stop:
+                pos.trailing_stop = new_trailing
+    else:
+        if pos.peak_close == 0 or day_close < pos.peak_close:
+            pos.peak_close = day_close
+        if pos.peak_close != 0 and pos.peak_close < anchor - (pos.atr * TRAIL_ACTIVATE_ATR):
+            ceil_trailing = _tick_align_stop(
+                anchor * (1 - ROUND_TRIP_COST),
+                anchor, pos.direction, pos.stock_id)
+            new_trailing = _tick_align_stop(
+                pos.peak_close * (1 + trailing_pct),
+                anchor, pos.direction, pos.stock_id)
+            new_trailing = min(new_trailing, ceil_trailing)
+            # 空頭移動停損只允許向下收緊（鎖利），絕不往上放寬
+            if pos.trailing_stop == 0 or new_trailing < pos.trailing_stop:
+                pos.trailing_stop = new_trailing
+
+
+
 def _check_exit(
     pos: Position,
     future_prices: pd.DataFrame | dict,
@@ -1845,6 +2282,7 @@ def _check_exit(
     portfolio: Optional["Portfolio"] = None,
     trades: Optional[List[Trade]] = None,
     current_date: Optional[str] = None,
+    series: Optional[_DailyBars] = None,
 ) -> Tuple[Optional[float], Optional[str], Optional[str]]:
     """
     檢查單一持倉是否觸發出場條件。
@@ -1862,6 +2300,7 @@ def _check_exit(
     """
     # The event loop supplies exactly one observed row. Retain the
     # DataFrame interface for callers evaluating a multi-session path.
+    anchor = pos.risk_anchor or pos.entry_price
     if isinstance(future_prices, dict):
         if current_date is None or future_prices["date"] != current_date:
             raise ValueError("Expected the current session's quote")
@@ -1878,23 +2317,11 @@ def _check_exit(
             rows = [row for row in rows if row["date"] > last_checked]
         if not rows:
             return None, None, None
-        prev_close = float(getattr(pos, "_prev_close", pos.entry_price))
+        prev_close = float(getattr(pos, "_prev_close", anchor))
         day_count = int(getattr(pos, "_day_count", 0))
     else:
-        prev_close = pos.entry_price
+        prev_close = anchor
         day_count = 0
-
-    # 兩段 trailing stop：TP1 前給寬裕空間（8%）避免被正常震盪採出；
-    # TP1 觸發後縮緊為 5% 保護已入袈獲利。
-    trailing_pct = 0.05 if pos.tp1_executed else 0.08
-    # [Step D] mid-long 賠率修復：對 mid/long 多方覆寫 trailing %（A/B）。
-    #   None = 沿用既有 0.08/0.05（不影響 short 週期與放空）。
-    if (
-        pos.period in ("mid", "long")
-        and pos.direction == 1
-        and config.override_midlong_trailing_pct is not None
-    ):
-        trailing_pct = float(config.override_midlong_trailing_pct)
 
     for row in rows:
         _tp1_done_this_bar = False
@@ -1917,141 +2344,57 @@ def _check_exit(
                 return None, None, None
             continue
 
-        stop, stop_label = active_stop(pos.direction, pos.stop_price, pos.trailing_stop)
+        previous_trail = pos.trailing_stop
+        stop, stop_label = active_stop(pos.direction, pos.stop_price, previous_trail)
         if (day_open - stop) * pos.direction <= 0:
             return round(day_open, 2), row["date"], stop_label + " (開盤跳空)"
         stop_hit = day_low <= stop if pos.direction == 1 else day_high >= stop
 
-        # === 2. 更新 peak_close 和動態 trailing stop ===
-        if pos.direction == 1:
-            if day_close > pos.peak_close:
-                pos.peak_close = day_close
-            if pos.peak_close > pos.entry_price + (pos.atr * TRAIL_ACTIVATE_ATR):
-                floor_trailing = _tick_align_stop(
-                    pos.entry_price * (1 + ROUND_TRIP_COST),
-                    pos.entry_price, pos.direction, pos.stock_id)
-                new_trailing = _tick_align_stop(
-                    pos.peak_close * (1 - trailing_pct),
-                    pos.entry_price, pos.direction, pos.stock_id)
-                new_trailing = max(new_trailing, floor_trailing)
-                # 多頭移動停損只允許向上收緊（鎖利），絕不往下放寬
-                if pos.trailing_stop == 0 or new_trailing > pos.trailing_stop:
-                    pos.trailing_stop = new_trailing
-        else:
-            if pos.peak_close == 0 or day_close < pos.peak_close:
-                pos.peak_close = day_close
-            if pos.peak_close != 0 and pos.peak_close < pos.entry_price - (pos.atr * TRAIL_ACTIVATE_ATR):
-                ceil_trailing = _tick_align_stop(
-                    pos.entry_price * (1 - ROUND_TRIP_COST),
-                    pos.entry_price, pos.direction, pos.stock_id)
-                new_trailing = _tick_align_stop(
-                    pos.peak_close * (1 + trailing_pct),
-                    pos.entry_price, pos.direction, pos.stock_id)
-                new_trailing = min(new_trailing, ceil_trailing)
-                # 空頭移動停損只允許向下收緊（鎖利），絕不往上放寬
-                if pos.trailing_stop == 0 or new_trailing < pos.trailing_stop:
-                    pos.trailing_stop = new_trailing
+        if config.commit_open is False:
+            _close_trailing(pos, day_close, anchor, config)
 
-        # === 4. TP1 部分停利（賣出 50% 部位）===
-        # 防時間穿越：T1_pullback_limit 於盤中跌回限價成交，當日不得拿可能早於成交發生的全日高點觸發停利
-        # （同日停損仍受強制檢查，遵守「嚴禁豁免進場當根止損」反作弊鐵律）
         _skip_same_bar_tp = (
             row["date"] == pos.entry_date
             and getattr(pos, "_entry_mode", "") == "T1_pullback_limit"
         )
-        # A single TW credit lot cannot be split. Keep the original stop and
-        # allow only a whole-position exit at the final target or other gate.
-        can_split = pos.direction == 1 or pos.shares >= 2000
-        if not _skip_same_bar_tp and can_split and not pos.tp1_executed and pos.tp1_price > 0:
-            tp1_hit = (pos.direction == 1 and day_high >= pos.tp1_price) or \
-                      (pos.direction == -1 and day_low <= pos.tp1_price)
-            if tp1_hit:
-                if stop_hit and stop_precedes_target(config.intrabar_policy, day_open, stop, pos.tp1_price):
-                    return round(stop, 2), row["date"], stop_label + " (盤中碰撞優先)"
+        # Only resting orders strictly crossed at the open have an observable
+        # sequence relative to the daily range. A touch can still be queued.
+        resting = config.commit_open is not False and row["date"] > pos.entry_date
+        first_open = resting and (day_open - pos.tp1_price) * pos.direction > 0
+        final_open = resting and (day_open - pos.tp2_price) * pos.direction > 0
+        lot = 1000 if (pos.direction == -1 or config.locks_open) else 1
+        partial = pos.pending_tp1 or pos.shares // (2 * lot) * lot
+        extreme = day_high if pos.direction == 1 else day_low
+        if (not _skip_same_bar_tp and partial and (not pos.tp1_executed or pos.pending_tp1) and pos.tp1_price > 0
+                and (extreme - pos.tp1_price) * pos.direction >= 0):
+            if stop_hit and not first_open and stop_precedes_target(
+                    config.intrabar_policy, day_open, stop, pos.tp1_price):
+                return round(stop, 2), row["date"], stop_label + " (盤中碰撞優先)"
+            first = _target_basis(pos, pos.tp1_price, row["date"], day_open, config)
+            executed = 0
+            if portfolio is not None and trades is not None:
+                executed = _record_sale(portfolio, pos, partial, first, row["date"], "TP1 部分停利",
+                                        series, trades, kind="partial", age=day_count)
+            if executed:
+                pos.pending_tp1 = partial - executed
                 pos.tp1_executed = True
-                pos.stop_price = _tick_align_stop(
-                    pos.entry_price, pos.entry_price, pos.direction, pos.stock_id)
-                trailing_pct = 0.05
-                if (
-                    pos.period in ("mid", "long")
-                    and pos.direction == 1
-                    and config.override_midlong_trailing_pct is not None
-                ):
-                    trailing_pct = float(config.override_midlong_trailing_pct)
-                if portfolio is not None and trades is not None and pos.shares > 1:
-                    partial_shares = pos.shares // 2
-                    if pos.direction == -1:
-                        partial_shares = partial_shares // 1000 * 1000
-                    if partial_shares > 0:
-                        frac = partial_shares / pos.shares
-                        partial_cost = _pro_rata(pos.entry_value, partial_shares, pos.shares)
-                        first_price = _target_basis(pos, pos.tp1_price, row["date"], day_open, config)
-                        partial_exit_value = _cash_amount(partial_shares * first_price)
-                        # Residual cents belong to the remaining shares.
-                        partial_open_fee = _pro_rata(pos._open_fee, partial_shares, pos.shares)
-                        pos._open_fee = _cash_amount(pos._open_fee - partial_open_fee)
-                        partial_entry_friction = getattr(pos, "entry_friction", 0.0) * frac
-                        pos.entry_friction = max(0.0, getattr(pos, "entry_friction", 0.0) - partial_entry_friction)
-                        if pos.direction == 1:
-                            from core.trading_constants import sell_tax_rate as _ssot_sell_tax
-                            _tp1_tax = _ssot_sell_tax(code=pos.stock_id) if config.sell_tax == 0.003 else config.sell_tax
-                            fee = _cash_amount(partial_exit_value, config.sell_fee, _tp1_tax, config.slippage)
-                            pnl_net = partial_exit_value - partial_cost - partial_open_fee - fee
-                            portfolio.cash += partial_exit_value - fee
-                        else:
-                            partial_margin = _pro_rata(pos.locked_margin, partial_shares, pos.shares)
-                            pos.locked_margin = _cash_amount(pos.locked_margin - partial_margin)
-                            fee = _cash_amount(partial_exit_value, config.buy_fee, config.slippage)
-                            pnl_net = partial_cost - partial_exit_value - partial_open_fee - fee
-                            portfolio.cash += partial_margin + (partial_cost - partial_exit_value) - fee
-                        pos.shares -= partial_shares
-                        pos.entry_value = _cash_amount(pos.entry_value - partial_cost)
-                        portfolio.cash = _cash_amount(portfolio.cash)
-                        remaining_value = pos.shares * day_close
-                        old_current = pos.current_value
-                        pos.current_value = remaining_value if pos.direction == 1 else -remaining_value
-                        portfolio.industry_exposure[pos.industry] = (
-                            portfolio.industry_exposure.get(pos.industry, 0) - old_current + pos.current_value
-                        )
-                        trades.append(Trade(
-                            stock_id=pos.stock_id,
-                            entry_date=pos.entry_date,
-                            entry_price=pos.entry_price,
-                            exit_date=row["date"],
-                            exit_price=first_price,
-                            shares=partial_shares,
-                            direction=pos.direction,
-                            period=pos.period,
-                            industry=pos.industry,
-                            pnl_pct=round(pnl_net / partial_cost * 100, 2) if partial_cost > 0 else 0,
-                            pnl_net=round(pnl_net, 2),
-                            exit_reason="TP1 部分停利",
-                            hold_days=day_count,
-                            signal_date=pos.signal_date,
-                            regime_at_entry=pos.regime_at_entry,
-                            costs=round(partial_open_fee + fee, 2),
-                            slippage_pct=round(pos.entry_slippage_pct, 4),
-                            entry_reference=pos.entry_reference,
-                            exit_reference=first_price,
-                            entry_costs=partial_open_fee,
-                        ))
+                pos.stop_price = _tick_align_stop(anchor, anchor, pos.direction, pos.stock_id)
                 _tp1_done_this_bar = True
-
-        # === 4b. TP2 全部停利出場 ===
-        if not _skip_same_bar_tp and not pos.tp2_executed and pos.tp2_price > 0:
-            tp2_hit = (pos.direction == 1 and day_high >= pos.tp2_price) or \
-                      (pos.direction == -1 and day_low <= pos.tp2_price)
-            if tp2_hit:
-                if stop_hit and stop_precedes_target(config.intrabar_policy, day_open, stop, pos.tp2_price):
-                    return round(stop, 2), row["date"], stop_label + " (盤中碰撞優先)"
-                pos.tp2_executed = True
-                final_price = _target_basis(pos, pos.tp2_price, row["date"], day_open, config)
-                return round(final_price, 2), row["date"], "TP2 停利出場"
-
-        if stop_hit and not _tp1_done_this_bar:
+                if first_open:
+                    # Opening TP1 can tighten the remaining stop immediately.
+                    # Today's closing high-water mark is only usable tomorrow.
+                    stop, stop_label = active_stop(pos.direction, pos.stop_price, previous_trail)
+                    stop_hit = day_low <= stop if pos.direction == 1 else day_high >= stop
+        if (not _skip_same_bar_tp and not pos.tp2_executed and pos.tp2_price > 0
+                and (extreme - pos.tp2_price) * pos.direction >= 0):
+            if stop_hit and not final_open and stop_precedes_target(
+                    config.intrabar_policy, day_open, stop, pos.tp2_price):
+                return round(stop, 2), row["date"], stop_label + " (盤中碰撞優先)"
+            final_price = _target_basis(pos, pos.tp2_price, row["date"], day_open, config)
+            return round(final_price, 2), row["date"], "TP2 停利出場"
+        if stop_hit and (not _tp1_done_this_bar or first_open):
             return round(stop, 2), row["date"], stop_label
 
-        # === 4c. 停滯出場（B3）：短期多方單長期浮虧，於 max_hold 前提前認錯 ===
         if (
             config.stall_exit_enabled
             and pos.direction == 1
@@ -2059,13 +2402,17 @@ def _check_exit(
             and day_count >= config.stall_exit_day
             and not pos.tp1_executed
         ):
-            unreal_pct = (day_close - pos.entry_price) / pos.entry_price * 100
+            unreal_pct = (day_close - anchor) / anchor * 100
             if unreal_pct <= config.stall_exit_pnl_pct:
                 return round(day_close, 2), row["date"], "停滯出場"
 
         if pos.max_hold_days > 0 and day_count >= pos.max_hold_days:
             return round(day_close, 2), row["date"], f"持有期滿 ({pos.max_hold_days}天)"
 
+        # Close-derived levels only affect the following session. Use the
+        # post-fill state when TP1 actually traded earlier today.
+        if config.commit_open is not False:
+            _close_trailing(pos, day_close, anchor, config)
         prev_close = day_close
         if current_date is not None:
             pos._last_checked_date = row["date"]

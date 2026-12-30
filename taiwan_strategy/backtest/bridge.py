@@ -16,6 +16,7 @@ from .engine import (
     _traded_bar,
     run_backtest,
     BUY_FEE,
+    REPLAY_CAPITAL_TWD,
     SELL_FEE,
     SELL_TAX,
     SLIPPAGE,
@@ -188,7 +189,8 @@ def run_v5_backtest_from_records(
                 last, first = _session(closed), _session(opened)
                 if last and first and isinstance(sid, str) and (sid, first.isoformat()) in keys:
                     end = max(end, last.isoformat())
-        config = BacktestConfig(start_date=signals["signal_date"].min() if len(signals) else "", end_date=end)
+        config = BacktestConfig(start_date=signals["signal_date"].min() if len(signals) else "",
+                                end_date=end, initial_capital=REPLAY_CAPITAL_TWD)
     if price_data is None and fetch_prices and not signals.empty:
         price_data = fetch_price_data(sorted(set(signals["stock_id"])))
     book = price_data if isinstance(price_data, BacktestPrices) else BacktestPrices(price_data or {})

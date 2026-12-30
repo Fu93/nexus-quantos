@@ -158,32 +158,45 @@ def check_publications(db, days):
 
 def check_branches(days, items, db, output):
     require(db.is_file(), "Missing ranking database")
-    ranks, shares = defaultdict(set), defaultdict(set)
+    ranks, disclosed, shares = defaultdict(set), defaultdict(set), defaultdict(set)
     expected = check_publications(db, days)
     for day in days:
         valid, detailed = branches._read_day(db, day)
-        for code in valid:
-            ranks[code].add(day)
+        for code, depth in valid.items():
+            require(type(depth) is int and 0 <= depth <= 30, f"Invalid depth {code} {day}")
+            (ranks if depth else disclosed)[code].add(day)
         for code in detailed:
             shares[code].add(day)
     require(sum(map(len, shares.values())) == expected, "Unbalanced or duplicate share reports")
     groups = defaultdict(Counter)
     with output.open("x", newline="", encoding="utf-8-sig") as stream:
         writer = csv.writer(stream)
-        writer.writerow(["symbol", "venue", "kind", "priced_days", "rankings", "named_lots", "esb_shares", "missing_dates"])
+        writer.writerow(["symbol", "venue", "kind", "priced_days", "rankings", "disclosed",
+                         "named_lots", "esb_shares", "regular_shares", "missing_dates"])
         for code, item in sorted(items.items()):
             venue, kind = item["board"], item["kind"]
             data = history.history(code, venue, days[0], len(days), name=item["name"])
             require(data["verified"] == len(days), "Incomplete calendar " + code)
             bars = {b["date"]: b for b in data["bars"] + data["previous"] if b.get("price")}
-            regular = {d for d in ranks[code] if d in bars and bars[d]["board"] in ("TSE", "OTC")}
+            # Keep the display-only channel distinct from ranked or balanced data.
+            listed = {d for d, bar in bars.items() if bar["board"] in ("TSE", "OTC")}
+            regular_shares = shares[code] & listed
             emerging = {d for d in shares[code] if d in bars and bars[d]["board"] == "ESB"}
-            named = {r["date"] for r in names.reports(code, data, regular | emerging)}
-            gaps = bars.keys() - regular - emerging - named
-            writer.writerow([code, venue, kind, len(bars), len(regular), len(named), len(emerging), " ".join(sorted(gaps))])
+            detailed = regular_shares | emerging
+            ranked = (ranks[code] & listed) - detailed
+            displayed = (disclosed[code] & listed) - detailed - ranked
+            occupied = ranked | detailed | displayed
+            named = {r["date"] for r in names.reports(code, data, occupied)}
+            require(named <= listed - occupied, "Overlapping or unpriced archive day " + code)
+            gaps = bars.keys() - occupied - named
+            require(len(bars) == sum(map(len, (ranked, detailed, displayed, named, gaps))),
+                    "Unbalanced source counts " + code)
+            writer.writerow([code, venue, kind, len(bars), len(ranked), len(displayed), len(named),
+                             len(emerging), len(regular_shares), " ".join(sorted(gaps))])
             for label in ("all", kind, venue + "-" + kind):
-                groups[label].update(symbols=1, priced=len(bars), rankings=len(regular), named=len(named),
-                                     shares=len(emerging), missing=len(gaps), complete=int(bool(bars) and not gaps))
+                groups[label].update(symbols=1, priced=len(bars), rankings=len(ranked),
+                                     disclosed=len(displayed), named=len(named),
+                                     shares=len(detailed), missing=len(gaps), complete=int(bool(bars) and not gaps))
     return dict(groups)
 
 

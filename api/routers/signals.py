@@ -17,7 +17,9 @@ from typing import Optional, List, Dict, Any, Tuple
 
 from fastapi import APIRouter
 from api.database import db_query
+from core.forming_bar_fix import settled_session
 from core.market_time import market_now, market_today
+from core.trading_calendar import is_trading_day
 from core.paths import STRATEGY_DB_PATH, DAILY_SCAN_DIR, PRICE_CACHE_DIR, FROZEN_DEMO, RUNTIME_ROOT
 
 logger = logging.getLogger("twquant.api")
@@ -621,7 +623,7 @@ def _closing_mark(dates, closes, entered, cutoff):
     bars = {}
     for day, close in zip(dates, closes, strict=True):
         day = _date.fromisoformat(str(day)[:10])
-        if start <= day <= cutoff:
+        if start <= day <= cutoff and is_trading_day(day):
             bars[day] = close if day not in bars else None
     if not bars:
         return None, None
@@ -658,7 +660,7 @@ def get_execution(start: str = "", end: str = ""):
     except Exception:
         return {"status": "DATA_UNAVAILABLE", "reason": "LEDGER_UNAVAILABLE", "data": None}
 
-    cutoff = market_today()
+    cutoff = settled_session()
     trades = []
     for t in trades_db:
         entry = t.get("entry_price")
@@ -841,7 +843,7 @@ def _walkforward_files(folder: Path):
 def get_walkforward():
     """Share an expensive fit only while the exact underlying dataset still exists."""
     import pandas as pd
-    from taiwan_strategy.backtest.engine import BacktestConfig
+    from taiwan_strategy.backtest.engine import BacktestConfig, REPLAY_CAPITAL_TWD
     from taiwan_strategy.backtest.walkforward import (
         DEFAULT_TRAIN_DAYS, DEFAULT_TEST_DAYS, MIN_WINDOWS, run_walk_forward, walkforward_summary_to_dict,
     )
@@ -871,7 +873,7 @@ def get_walkforward():
             }
             if not sessions:
                 return _walkforward_unavailable("WALKFORWARD_INPUT_EMPTY", "No sessions in the scan interval.")
-            cfg = BacktestConfig(start_date=start, end_date=max(sessions))
+            cfg = BacktestConfig(start_date=start, end_date=max(sessions), initial_capital=REPLAY_CAPITAL_TWD)
             options = {}
             if len(sessions) < DEFAULT_TRAIN_DAYS + MIN_WINDOWS * DEFAULT_TEST_DAYS:
                 options = {"train_days": 80, "test_days": 30, "step_days": 30}
@@ -879,6 +881,7 @@ def get_walkforward():
             if key != _walkforward_files(folder):
                 return _walkforward_unavailable("WALKFORWARD_INPUT_CHANGED", "Inputs changed during validation.")
             data = walkforward_summary_to_dict(wf)
+            data.update(initial_capital_twd=cfg.initial_capital, precommitted_open=cfg.locks_open)
             data["source"] = "real_backfill" if wf.windows else "insufficient"
             response = {"status": "success" if wf.windows else "unavailable", "data": data}
             cache.update(key=key, ts=time.monotonic(), result=response)

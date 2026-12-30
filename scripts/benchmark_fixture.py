@@ -88,6 +88,7 @@ def run_stress_test(data: dict[str, pd.DataFrame], *, assume_opening_priority=Fa
     calendar = sorted({day for frame in data.values() for day in frame["date"]})
     signals = ema_signals(data, SECTORS, calendar[65::4])
     config = BacktestConfig(
+        commit_open=False,  # Preserve the published historical replay.
         start_date=calendar[65], end_date=calendar[-1], initial_capital=10_000_000.0,
         entry_mode="T1_open", intrabar_policy="sl_first", enable_circuit_breaker=False,
         assume_opening_priority=assume_opening_priority,

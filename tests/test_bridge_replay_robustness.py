@@ -68,7 +68,7 @@ def test_partial_exits_are_one_prior_friday_decision_and_repricing_uses_no_futur
     from taiwan_strategy.backtest.engine import BacktestConfig
 
     records = pd.DataFrame([_fill(quantity=5, exit_price=106.), _fill(quantity=6, exit_price=99.)])
-    cfg = BacktestConfig("2026-01-23", "2026-01-27")
+    cfg = BacktestConfig("2026-01-23", "2026-01-27", initial_capital=10_000_000)
     original = records.copy()
     data = {"2603": _quotes()}
     unpriced = trade_records_to_signals(records)
@@ -89,6 +89,22 @@ def test_partial_exits_are_one_prior_friday_decision_and_repricing_uses_no_futur
     default = run_v5_backtest_from_records(records, price_data=data)
     assert default.config.start_date == "2026-01-23" and default.config.end_date >= "2026-01-26"
     assert default.decisions[0]["entry_date"] == "2026-01-26"
+
+
+def test_recorded_replay_reserves_the_same_lots_before_either_open():
+    from taiwan_strategy.backtest.bridge import run_v5_backtest_from_records
+
+    results = []
+    for opening in (96., 104.):
+        quotes = _quotes()
+        quotes.loc[1, ["open", "low", "high"]] = [opening, 95., 105.]
+        result = run_v5_backtest_from_records(pd.DataFrame([_fill()]), price_data={"2603": quotes})
+        order, = result.decisions
+        assert result.config.locks_open and result.config.initial_capital == 10_000_000
+        assert order["order_shares"] == order["filled_shares"] > 0
+        assert order["filled_shares"] % 1000 == 0
+        results.append((order["signal_date"], order["order_shares"], order["reserved_cash"]))
+    assert results[0] == results[1]
 
 
 def test_no_synthetic_confidence_industry_atr_or_percent_stop_in_ledger_replay():
@@ -121,7 +137,7 @@ def test_missing_trade_date_quote_never_slips_one_day_forward():
     from taiwan_strategy.backtest.bridge import run_v5_backtest_from_records
     from taiwan_strategy.backtest.engine import BacktestConfig
     records = pd.DataFrame([_fill()])
-    cfg = BacktestConfig("2026-01-23", "2026-01-27")
+    cfg = BacktestConfig("2026-01-23", "2026-01-27", initial_capital=10_000_000)
     for omit in ["2026-01-23", "2026-01-26"]:
         data = {"2603": _quotes().query("date != @omit")}
         result = run_v5_backtest_from_records(records, config=cfg, price_data=data)
@@ -142,7 +158,7 @@ def test_only_the_recorded_session_regime_can_authorize_a_replay():
         assert result.config.end_date == "2026-01-27"
         assert all(d["reason"] == "missing_or_conflicting_regime" for d in result.decisions)
     one = trade_records_to_signals(records.head(1), price_data=market)
-    cfg = engine.BacktestConfig("2026-01-23", "2026-01-27")
+    cfg = engine.BacktestConfig("2026-01-23", "2026-01-27", initial_capital=10_000_000)
     standalone = engine.run_backtest(cfg, one, market)
     assert standalone.trades[0].regime_at_entry == "caution"
     assert standalone.metrics["statistical_gate"]["verdict"] == "GATE_SELECTED_ENTRY_COHORT"

@@ -32,7 +32,7 @@ def _date(frame, i):
 
 def _config(frame, last=43):
     return BacktestConfig(start_date=_date(frame, 20), end_date=_date(frame, last),
-                          enable_circuit_breaker=False, initial_capital=10_000_000)
+                          enable_circuit_breaker=False, initial_capital=50_000_000)
 
 
 @pytest.mark.parametrize("periods", [(2, 3, 0), (2, 3, -1), (0, 3, 3), (3, 1, 1), (4, 3, 1.5)])
@@ -150,6 +150,7 @@ def test_endpoint_counts_sessions_once_and_invalidates_on_data_change(tmp_path, 
     response = router.get_walkforward()
     assert response["status"] == "success"
     data = response["data"]
+    assert data["precommitted_open"] is True and data["initial_capital_twd"] == 10_000_000
     assert (data["train_days"], data["test_days"], data["total_windows"]) == (80, 30, 3)
     assert data["unused_sessions"] == 1
     assert data["cash_windows"] == 3
@@ -162,6 +163,39 @@ def test_endpoint_counts_sessions_once_and_invalidates_on_data_change(tmp_path, 
     assert router.get_walkforward()["data"]["reason"] == "WALKFORWARD_INPUT_EMPTY"
     (root / "signals.parquet").unlink()
     assert router.get_walkforward()["data"]["reason"] == "WALKFORWARD_CACHE_MISSING"
+
+
+def test_api_training_grid_locks_sizes_without_the_next_open(tmp_path, monkeypatch):
+    from api.routers import signals as router
+
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "data/results/walkforward"
+    (root / "prices").mkdir(parents=True)
+    # Hold all terms of each trial fixed except the first execution price.
+    bars = _bars().iloc[:191][["date"]].copy()
+    bars = bars.assign(open=100., high=101., low=99., close=100., volume=2_000_000)
+    _signals(bars, [20]).assign(atr=2.).to_parquet(root / "signals.parquet", index=False)
+    submitted = {}
+
+    def observe(cfg, rows, frames, regimes):
+        result = run_backtest(cfg, rows, frames, regimes)
+        for order in result.decisions:
+            assert order["signal_date"] == _date(bars, 20) and order["entry_date"] == _date(bars, 21)
+            assert order["order_shares"] == order["filled_shares"] > 0
+            submitted[cfg.override_stop_mult, cfg.override_max_hold] = (
+                order["order_shares"], order["reserve_price"], order["reserved_cash"])
+        return result
+
+    monkeypatch.setattr(wf, "run_backtest", observe)
+    grids = []
+    for opening in (96., 104.):
+        submitted.clear()
+        bars.loc[21, ["open", "low", "high"]] = [opening, 95., 105.]
+        bars.to_parquet(root / "prices/2330.parquet", index=False)
+        response = router.get_walkforward()
+        assert response["status"] == "success", response.get("message")
+        grids.append(dict(submitted))
+    assert len(grids[0]) == 16 and grids[0] == grids[1]
 
 
 def test_ratio_is_undefined_on_a_training_loss_and_a_tiny_sample_never_gets_a_pass():

@@ -409,13 +409,19 @@ def test_missing_trade_cache_resolves_via_datarouter(monkeypatch, tmp_path):
     assert t["price"] == 1000.0
 
 
-def test_backtest_bridge_entry_price_not_100_and_fails_closed():
+def test_backtest_bridge_entry_price_not_100_and_fails_closed(monkeypatch):
     """
     Quant Invariant 5: Backtest bridge must resolve real entry_price from signal instead of defaulting to 100.0,
     and must fail closed (skip signal) when price <= 0.
     """
     from taiwan_strategy.backtest.bridge import generate_backtest_signals
     import taiwan_strategy.backtest.bridge as br
+    import pandas as pd
+
+    # Match the fixture's decision price independently of any local price cache.
+    monkeypatch.setattr(br, "fetch_price_data", lambda *a, **kw: {
+        "2330": pd.DataFrame({"date": ["2026-10-15"], "close": [1000.0]})
+    })
     mock_signals = [
         {
             "stock_id": "2330",

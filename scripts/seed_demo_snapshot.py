@@ -488,6 +488,7 @@ def _compute_real_demo_artifacts(root: Path, demo_codes: List[str], *, target_ga
 
     signals_df = pd.DataFrame(signals_rows)
     cfg = BacktestConfig(
+        commit_open=False,  # Preserve the published historical replay.
         start_date=start_date,
         end_date=end_date,
         initial_capital=1_000_000.0,

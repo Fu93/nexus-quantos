@@ -11,6 +11,8 @@
   <script defer src="case.js"></script>
   <script defer src="holdout.js"></script>
   <script defer src="split/holdout.js"></script>
+  <script defer src="auction/auction.js"></script>
+  <script defer src="auction/depth.js"></script>
   <script defer src="research.js"></script>
   <script defer src="site.js"></script>
 </head>
@@ -196,8 +198,63 @@
   </section>
 
   <section id="study" class="story" aria-labelledby="study-title">
+    <p id="research-refresh" role="status" hidden data-zh="請重新載入本頁，取得最新的開盤實驗與五檔行情資料。">Reload this page to get the current opening-order study and depth data.</p>
+    <div id="auction" class="story-copy">
+      <p class="label" data-zh="04 / 開盤委託實驗 · 2015 至 2025">04 / Opening orders · 2015–2025</p>
+      <h2 data-zh="誰先拿到資金？">Which orders get funded?</h2>
+      <p data-zh="每年依前一年末成交金額挑選 100 檔上市股票。收盤後按 20 期動能排序，預留整張股數和資金，僅在次日開盤嘗試成交。">Start each year with the 100 TWSE stocks with the highest turnover on the previous year’s final session. Rank signals by 20-bar momentum at the close and reserve cash for whole lots at the next open.</p>
+      <div id="auction-result"></div>
+      <p id="auction-bias"></p>
+      <p class="note" data-zh="每期本金 1,000 萬元，按分割、減資與除權息調整。策略計入稅前股利，基準採價格指數。每邊計 10 基點滑價及市場衝擊。每日各檔買賣分別以過去 20 期均量的 2.5% 與最低量的 10% 取低者為上限。">Each period starts with NT$10m. The strategy accounts for splits, capital reductions and gross dividends. TAIEX is a price index. Each side incurs 10 bp plus modeled impact. Each stock’s daily cap per side is the lower of 2.5% of mean and 10% of minimum volume over the prior 20 bars.</p>
+      <div class="study-links">
+        <a href="auction/orders.csv" download data-zh="委託決策">Order decisions</a>
+        <a href="auction/controls.csv" download data-zh="24 組對照">24 scenarios</a>
+        <a href="auction/daily.csv" download data-zh="逐日帳本">Daily equity</a>
+        <a href="auction/fills.csv" download data-zh="模擬成交">Simulated fills</a>
+      </div>
+    </div>
+    <figure class="plot" id="auction-plot">
+      <label for="auction-arm" data-zh="各期淨報酬 · 切換實驗設定">Net return per period · Choose a scenario</label>
+      <select id="auction-arm"></select>
+      <div id="auction-mean" aria-live="polite"></div>
+      <div id="auction-years"></div>
+      <div id="auction-stress"></div>
+      <figcaption data-zh="各期等權，長條共用尺度。2025 年截至 11 月。淨值包含待收款與期末持股。歸零情境將兩者都降至零。Y 為衝擊壓力係數。">Periods carry equal weight and share one scale. The last ends in November 2025. Net assets include receivables and remaining shares. Zero recovery writes both down to zero. Y scales the impact stress.</figcaption>
+    </figure>
+    <details id="auction-evidence">
+      <summary data-zh="查看五檔流動性檢驗與交易明細">Inspect five-level liquidity and execution records</summary>
+      <div id="depth-diagnostic">
+        <div class="depth-heading">
+          <h3 data-zh="收盤五檔能承接幾張？">How much fits in the closing book?</h3>
+          <label><span data-zh="委託簿日期">Book date</span> <select id="depth-session"></select></label>
+        </div>
+        <p id="depth-note" aria-live="polite"></p>
+        <div class="depth-tables">
+          <table id="depth-coverage">
+            <caption data-zh="所有有效買賣方向 · 五檔內可湊足的筆數">All usable sides · complete sizes within five levels</caption>
+            <thead><tr><th scope="col" data-zh="張數">Lots</th><th scope="col" data-zh="足額／總數">Full / total</th><th scope="col" data-zh="深度不足">Too shallow</th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <table id="depth-errors">
+            <caption data-zh="保留股票 · 足額樣本的預測誤差（基點）">Held-out stocks · errors on complete sizes (bp)</caption>
+            <thead><tr><th scope="col" data-zh="估計方法">Estimate</th><th scope="col">MAE</th><th scope="col">RMSE</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p class="note" data-zh="以 13:30 收盤五檔估算成交均價與最佳報價的差距。訓練組和測試組按股票劃分，每天沿用首日估出的係數與各張數中位數。開盤回測另以 Y = 1 做壓力測試。">The 13:30 book gives the extra cost of filling an order beyond the best quote. Each stock stays in its training or test group. The first close sets the coefficient and size medians. The opening replay uses Y = 1 for stress testing.</p>
+      </div>
+      <div class="study-links">
+        <a href="auction/depth-samples.csv" download data-zh="五檔估算樣本">Depth samples</a>
+        <a href="auction/action_terms.csv" download data-zh="公司行動條款">TWSE terms</a>
+        <a href="auction/events.csv" download data-zh="持股換算">Holding adjustments</a>
+        <a href="auction/claims.csv" download data-zh="待收款與受限股數">Receivables and restricted shares</a>
+        <a href="auction/constraints.csv" download data-zh="成交量限制">Volume limits</a>
+        <a href="auction/inventory.csv" download data-zh="期末持股">Ending inventory</a>
+        <a href="auction/participation.csv" download data-zh="參與率超過 10% 的紀錄">Participation over 10%</a>
+      </div>
+    </details>
     <div class="story-copy">
-      <p class="label" data-zh="04 / 樣本外回測 · 2015 至 2025">04 / Out-of-sample replay · 2015–2025</p>
+      <p class="label" data-zh="原始與分割調整版 · 2015 至 2025">Original and split-adjusted runs · 2015–2025</p>
       <h2 id="study-title" data-zh="均線策略跨年驗證">EMA strategy across 11 periods</h2>
       <p id="study-method"></p>
       <div id="rules" class="switch" role="group" aria-label="Trading rule" data-label="策略設定">

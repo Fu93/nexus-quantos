@@ -19,7 +19,7 @@ def _signal(code="2382", confidence=58.3):
 
 def _config(**kwargs):
     return BacktestConfig(start_date="2026-03-31", end_date="2026-04-16",
-                          initial_capital=1_000_000, intrabar_policy="sl_first", **kwargs)
+                          initial_capital=10_000_000, intrabar_policy="sl_first", **kwargs)
 
 
 @pytest.mark.parametrize("mode", ["T1_open", "T1_open_slippage"])
@@ -41,7 +41,7 @@ def test_fill_and_quantity_do_not_use_next_sessions_final_volume(mode):
 
 def test_same_day_priority_independent_of_row_order_and_pandas_storage():
     # One available slot makes the tie visible. Highest effective confidence
-    # wins, then the smallest stock ID. All signals share the same test history.
+    # is considered first. Reject both unresolved ties, then offer the slot to the third.
     history = pd.read_csv(PRICES / "2382.csv")
     signals = pd.DataFrame([_signal("3000", 80), _signal("2000", 80), _signal("1000", 78)])
     prices = {code: history for code in signals.stock_id}
@@ -52,7 +52,8 @@ def test_same_day_priority_independent_of_row_order_and_pandas_storage():
             original = case.copy()
             sim = run_backtest(_config(max_positions=1), case, prices)
             pd.testing.assert_frame_equal(original, case)
-            assert {trade.stock_id for trade in sim.trades} == {"2000"}
+            assert {trade.stock_id for trade in sim.trades} == {"1000"}
+            assert [d["reason"] for d in sim.decisions] == ["unresolved_tie"] * 2 + ["entered"]
             results.append(sim.equity_curve)
     for frame in results[1:]:
         pd.testing.assert_frame_equal(frame, results[0])
@@ -104,14 +105,13 @@ def test_enabled_breaker_never_silently_authorizes_an_entry_on_failure(monkeypat
     assert result.decisions[0]["reason"] == "entered"
 
 
-@pytest.mark.parametrize("initial", [1_000_000, 1_005_000, 1_009_000])
+@pytest.mark.parametrize("initial", [10_000_000, 10_050_000, 10_090_000])
 @pytest.mark.parametrize("direction", [1, -1])
 def test_every_exit_reconciles_in_cents_with_no_duplicate_open_fee(initial, direction):
     prices = pd.read_csv(PRICES / "2382.csv")
     cfg = _config()
     if direction == -1:
         # One full lot must fit the position and risk caps.
-        initial *= 10
         cfg.short_inventory = {"2026-04-01": {"2382": 1000}}
     cfg.initial_capital = initial
     signal = _signal() | {"direction": direction, "stop_price": 287 - 18 * direction,

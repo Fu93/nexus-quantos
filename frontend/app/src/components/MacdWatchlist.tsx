@@ -120,7 +120,7 @@ function Setup({ row }: { row: MACDCandidate }) {
   );
 }
 
-export default function MacdWatchlist({ refreshAt }: { refreshAt: Date | null }) {
+export default function MacdWatchlist({ refreshSequence }: { refreshSequence: number }) {
   const { t } = useLocale();
   const [result, setResult] = useState<Scan | null>(null);
   const [retry, setRetry] = useState(0);
@@ -132,7 +132,7 @@ export default function MacdWatchlist({ refreshAt }: { refreshAt: Date | null })
       if (active) setResult({ status: 'TRANSPORT_ERROR', meta: null, data: null });
     });
     return () => { active = false; };
-  }, [refreshAt, retry]);
+  }, [refreshSequence, retry]);
 
   const meta = result?.meta;
   const coverage = MACDCoverageSchema.safeParse(meta).data;

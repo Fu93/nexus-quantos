@@ -225,10 +225,10 @@ def _pct(return_fraction: float) -> float:
 
 
 def ledger(result: BacktestResult, dates: list[str], index_returns: np.ndarray,
-           gaps: dict[str, list[str]], membership: set[str]) -> tuple[dict, list[dict]]:
+           gaps: dict[str, list[str]], membership: set[str], *, allow_marks=False) -> tuple[dict, list[dict]]:
     """Independently replay closed P&L, decision ordering and daily balance checks."""
     curve = result.equity_curve
-    if result.open_positions or curve.date.tolist() != dates or len(index_returns) != len(dates):
+    if (result.open_positions and not allow_marks) or curve.date.tolist() != dates or len(index_returns) != len(dates):
         raise ValueError("Unsettled, missing or misaligned sessions")
     cash = money(result.config.initial_capital)
     net, costs, gross = 0, 0, 0
@@ -264,6 +264,25 @@ def ledger(result: BacktestResult, dates: list[str], index_returns: np.ndarray,
                 affected.add((trade.stock_id, day))
         if trade.exit_date < dates[-1] and trade.exit_reason.startswith("回測結束"):
             stale.add((trade.stock_id, trade.exit_date))
+    # A missing terminal quote is not a sale. Preserve the remaining inventory
+    # separately, with its last mark and a zero-recovery sensitivity.
+    marks = open_net = receivables = restricted = 0
+    if allow_marks:
+        for claim in result.claims:
+            completed.add((claim["stock_id"], claim["signal_date"], claim["entry_date"]))
+            proceeds, quoted = money(claim["receivable"]), money(claim["mark_value"])
+            receivables += proceeds
+            restricted += quoted
+            marks += proceeds + quoted
+            open_net += proceeds + quoted - money(claim["basis"]) - money(claim["entry_fee"])
+        if len(result.unsettled) != result.open_positions:
+            raise ValueError("Missing terminal inventory")
+        for pos in result.unsettled:
+            if pos["direction"] != 1 or not pos["last_mark_date"]:
+                raise ValueError("Unsupported unmarked position")
+            completed.add((pos["stock_id"], pos["signal_date"], pos["entry_date"]))
+            marks += money(pos["mark_value"])
+            open_net += money(pos["mark_value"]) - money(pos["basis"]) - money(pos["entry_fee"])
     if completed != order_ids:
         raise ValueError("Entry without exit")
     prior, peak = cash, cash
@@ -271,7 +290,8 @@ def ledger(result: BacktestResult, dates: list[str], index_returns: np.ndarray,
     last_weight, scaled = 0.0, 1.0
     for row, benchmark in zip(curve.itertuples(index=False), index_returns, strict=True):
         equity, value = money(row.total_equity), money(row.market_value)
-        if equity != value + money(row.cash) or equity <= 0 or value < 0:
+        credit = money(getattr(row, "receivables", 0.))
+        if equity != value + money(row.cash) + credit or equity <= 0 or min(value, credit) < 0:
             raise ValueError("Portfolio cash and securities do not reconcile")
         if (not math.isfinite(benchmark) or not math.isclose(row.daily_return, equity / prior - 1,
                                                             rel_tol=1e-10, abs_tol=1e-12)):
@@ -283,22 +303,31 @@ def ledger(result: BacktestResult, dates: list[str], index_returns: np.ndarray,
         observations.append({
             "date": row.date, "cash_cents": money(row.cash), "positions_cents": value,
             "nav_cents": equity, "holdings": int(row.open_positions),
+            **(dict(receivable_cents=credit, restricted_cents=money(row.restricted_value)) if allow_marks else {}),
             "entries": opens[row.date], "exits": exits[row.date],
             "closed_cost_cents": fees[row.date], "closed_net_cents": realized[row.date],
             "taiex_return": f"{benchmark:.12f}", "lagged_exposure": f"{last_weight:.12f}",
         })
         prior, last_weight = equity, value / equity
-    if last_weight != 0 or prior != cash + net or net != gross - costs:
+    if (money(curve.iloc[-1].market_value) + credit != marks or credit != receivables
+            or prior != cash + net + open_net or net != gross - costs):
         raise ValueError("Ending equity does not match net realized profit")
-    ret, market, matched = net / cash, np.prod(1 + index_returns) - 1, scaled - 1
+    ret, market, matched = (net + open_net) / cash, np.prod(1 + index_returns) - 1, scaled - 1
+    flat = curve.open_positions.eq(0)
+    if allow_marks:
+        flat &= curve.restricted_value.eq(0) & curve.receivables.eq(0)
     return {
+        **(dict(unsettled=result.unsettled, open_net_cents=open_net, mark_cents=marks,
+                equity_change_cents=net + open_net,
+                receivable_cents=receivables, restricted_cents=restricted,
+                zero_recovery_pct=_pct(ret - marks / cash)) if allow_marks else {}),
         "return_pct": _pct(ret), "net_cents": net, "closed_cost_cents": costs,
         "gross_cents": gross, "max_drawdown_pct": _pct(min(drawdowns)),
         "mean_exposure_pct": _pct(np.mean(weights)),
         "taiex_pct": _pct(market), "scaled_taiex_pct": _pct(matched),
         "vs_taiex_pp": _pct(ret - market), "vs_scaled_pp": _pct(ret - matched),
         "signals": len(result.decisions), "entries": len(order_ids), "exits": len(result.trades),
-        "flat_closes": int((curve.open_positions == 0).sum()), "delayed_entries": delayed,
+        "flat_closes": int(flat.sum()), "delayed_entries": delayed,
         "gaps_held": sorted(affected), "stale_exits": sorted(stale),
         "entry_decisions": dict(Counter(d["reason"] for d in result.decisions)),
     }, observations
@@ -311,11 +340,15 @@ def exit_legs(year: int, rule: str, result: BacktestResult, book: BacktestPrices
     could change size, stops, exit dates, remaining cash and subsequent orders.
     """
     legs = []
+    rebased = {(a["stock_id"], a["signal_date"]) for a in result.actions}
     for t in result.trades:
         if t.direction != 1 or t.entry_reference is None or t.exit_reference is None:
             raise ValueError("Missing long trade references")
         series = book.bars[t.stock_id]
         opening = series.rows[t.entry_date]["open"] / series.factor(t.entry_date, t.exit_date)
+        if (t.stock_id, t.signal_date) in rebased:
+            # For fractional conversions match the full order in cents in verify_orders.
+            opening = t.entry_reference
         if t.entry_reference != opening:
             raise ValueError("T+1 entry reference differs from the opening observation")
         before = money((t.exit_reference - t.entry_reference) * t.shares)
@@ -342,6 +375,14 @@ def exit_legs(year: int, rule: str, result: BacktestResult, book: BacktestPrices
                 impact_ticks_cents=money(t.impact_ticks_twd), commission_cents=money(t.commission_twd),
                 tax_cents=money(t.tax_twd), cash_slip_cents=money(t.cash_slippage_twd),
             )
+            if result.config.locks_open:  # Keep the published protocol 2 schema byte-stable.
+                legs[-1].update(
+                    opening_value_cents=money(t.entry_reference * t.shares),
+                    basis_cents=money(t.entry_price * t.shares), entry_fee_cents=money(t.entry_costs),
+                    exit_reference_cents=money(t.exit_reference * t.shares),
+                    exit_value_cents=money(t.exit_price * t.shares),
+                    slippage_bp=round(t.slippage_pct * 10000, 8),
+                )
     return legs
 
 
@@ -349,6 +390,7 @@ def _primary(start, end):
     # The original study assumed auction priority and waited for the next
     # eligible stock bar after a suspension. Report delayed entries separately.
     return BacktestConfig(
+        commit_open=False,  # Preserve the published historical replay.
         start_date=start, end_date=end, initial_capital=INITIAL,
         entry_mode="T1_open", intrabar_policy="sl_first", enable_circuit_breaker=False,
         universe="prior_close_twse_turnover", assume_opening_priority=True, skip_suspended=False,
@@ -467,6 +509,9 @@ def summarize(blocks: list[dict]) -> dict:
                 "signals", "entries", "exits", "flat_closes", "delayed_entries",
                 "closed_cost_cents", "gross_cents", "net_cents",
             )},
+            **({k: sum(row[k] for row in rows) for k in (
+                "open_net_cents", "mark_cents", "equity_change_cents", "receivable_cents", "restricted_cents",
+            )} if "equity_change_cents" in rows[0] else {}),
             **{k: interval(v, draws) for k, v in series.items()},
         }
     return output

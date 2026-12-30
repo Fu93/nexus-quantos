@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from core.replay_attribution import _execution
-from scripts.run_holdout import SPLITS, features, split_features, summarize
+from scripts.run_holdout import SPLITS, exit_legs, features, split_features, summarize
 from scripts.verify_holdout import verify
 from taiwan_strategy.backtest.engine import BacktestConfig, BacktestPrices, run_backtest
 
@@ -52,6 +52,9 @@ def _scenario(before, direction=1):
 
 def test_suspended_order_uses_new_atr_and_respects_day_order_expiry():
     cfg, signals, data = _scenario(False)
+    locked = run_backtest(cfg, signals, data)
+    assert not locked.trades and locked.decisions[0]["reason"] == "split_transition"
+    cfg = replace(cfg, commit_open=False)
     result = run_backtest(cfg, signals, data)
     decision, = result.decisions
     assert (decision["atr_before"], decision["atr_after"], decision["split_factor"]) == (4, .4, 10)
@@ -81,6 +84,19 @@ def test_open_entry_never_pays_base_slippage_twice():
     market = run_backtest(cfg, signals, data)
     explicit = run_backtest(replace(cfg, entry_mode="T1_open_slippage"), signals, data)
     assert market.trades and market.trades == explicit.trades
+
+
+def test_new_slippage_audit_keeps_the_frozen_split_export_schema():
+    cfg, signals, frames = _scenario(True)
+    book = BacktestPrices(frames)
+    with (SITE / "split/holdout_fills.csv").open(encoding="utf-8") as stream:
+        frozen = next(csv.reader(stream))
+    original = run_backtest(replace(cfg, commit_open=False), signals, book)
+    old, = exit_legs(2025, "primary", original, book, detail=True)
+    assert list(old) == frozen
+    current = run_backtest(cfg, signals, book)
+    new, = exit_legs(2025, "primary", current, book, detail=True)
+    assert new["slippage_bp"] == pytest.approx(current.trades[0].slippage_pct * 10000)
 
 
 def test_corrected_account_has_same_inputs_and_records_rejected_split_order():

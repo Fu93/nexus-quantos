@@ -118,7 +118,8 @@ def _verify_record_replay(root, equity, exits, report):
         records = pd.read_sql_query("SELECT * FROM trade_records", db)
     prices = {code: pd.read_csv(root / "price_cache" / f"{code}.csv")
               for code in set(records.stock_id) if code.isascii() and code.isalnum()}
-    cfg = BacktestConfig(report["start_date"], report["end_date"], initial_capital=report["initial_capital_twd"])
+    cfg = BacktestConfig(report["start_date"], report["end_date"], initial_capital=report["initial_capital_twd"],
+                         commit_open=False)
     replay = run_v5_backtest_from_records(records, config=cfg, price_data=prices)
     if (len(replay.decisions) != report["total_settled_trades"] or replay.open_positions
             or replay.metrics["statistical_gate"]["gate_passed"]):

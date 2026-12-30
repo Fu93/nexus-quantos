@@ -16,7 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "docs" / "site"
 TABLES = ("case-decisions.csv", "case-exits.csv", "case-daily.csv", "case-universe.csv", "holdout_daily.csv",
           "holdout_fills.csv", "holdout_opening.csv", "holdout_inputs.csv", "holdout_exclusions.csv",
-          "split/holdout_daily.csv", "split/holdout_fills.csv")
+          "split/holdout_daily.csv", "split/holdout_fills.csv",
+          "auction/orders.csv", "auction/controls.csv", "auction/daily.csv", "auction/fills.csv",
+          "auction/depth-samples.csv", "auction/action_terms.csv", "auction/events.csv", "auction/claims.csv",
+          "auction/constraints.csv", "auction/inventory.csv", "auction/participation.csv")
 CHARTS = tuple(f"{code}.{lang}.png" for code in ("2330", "2603") for lang in ("en", "zh"))
 REPORTS = ("2330_interactive.html", "2330.en.html", "2603.zh.html", "2603.en.html", "portfolio.html")
 SCREENS = tuple(f"replay_{view}_{lang}.png"
@@ -24,7 +27,7 @@ SCREENS = tuple(f"replay_{view}_{lang}.png"
 WORKSPACES = tuple(f"{view}-{lang}.png"
                    for view in ("terminal", "terminal-soft", "market", "command", "phone", "studio", "research", "data")
                    for lang in ("en", "zh"))
-SCRIPTS = ("case.js", "holdout.js", "split/holdout.js", "research.js", "site.js")
+SCRIPTS = ("case.js", "holdout.js", "split/holdout.js", "auction/auction.js", "auction/depth.js", "research.js", "site.js")
 MARKER = "<!-- QuantOS standalone research case -->"
 
 

@@ -473,7 +473,7 @@ export default function Signals() {
           </tbody>
         </table>
       </div>
-      {!demoMode.isDemo && <MacdWatchlist refreshAt={data.lastUpdated} />}
+      {!demoMode.isDemo && <MacdWatchlist refreshSequence={data.refreshSequence} />}
     </div>
   );
 }
