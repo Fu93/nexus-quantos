@@ -28,7 +28,9 @@
 
 [![控制中心並列策略與加權指數報酬、每日持股比重、曝險上限及收盤部位](docs/showcase/command-zh.png)](https://fu93.github.io/nexus-quantos/?lang=zh&view=center#surfaces)
 
-以 30、60 或 120 個共同收盤日對照策略與加權指數。逐日查看實際持股比重與風控允許的曝險上限。
+選擇 30、60 或 120 個共同收盤日，逐日查看持股比重與風控上限。以 12 檔股票的歷史回放為例，切到 **120D** 就能看到，投組有 88 天在收盤時全數持有現金。
+
+**如果大盤也採用相同的持股比重，報酬會如何變化？** QuantOS 將加權指數的每日報酬乘以前一日收盤的持股比重，再以複利計算期間報酬。你可以同時比較投組、全額投入大盤和同曝險基準。[重算三個期間](docs/REPLAY_CHECKS.md#繁體中文) · [查看計算程式](scripts/compare_replay.py)
 
 [比較報酬](https://fu93.github.io/nexus-quantos/?lang=zh#benchmarks) · [歷史決策](https://fu93.github.io/nexus-quantos/?lang=zh&view=decisions#surfaces) · [回放模擬委託](https://fu93.github.io/nexus-quantos/?lang=zh#paper)
 

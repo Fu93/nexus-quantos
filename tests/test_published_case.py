@@ -217,3 +217,38 @@ def test_readme_metrics_follow_the_public_chart_and_ledgers(lang):
     for table, key in (("decisions", "candidates"), ("exits", "exits"), ("daily", "sessions")):
         assert any(f"[{run[key]} " in line and f"](docs/site/case-{table}.csv)" in line
                    for line in readme.splitlines())
+
+
+def test_offline_comparison_uses_only_prior_close_weights():
+    from scripts.compare_replay import compare, load_case
+
+    short, medium, full = compare(*load_case())
+    assert [row["cash_only"] for row in (short, medium, full)] == [30, 52, 88]
+    assert short["matched"] == 0
+    assert medium["matched"] * 100 == pytest.approx(.4473, abs=.00005)
+    assert full["matched"] * 100 == pytest.approx(-.4638, abs=.00005)
+    assert full["gap_pp"] == pytest.approx(-1.1616, abs=.00005)
+    assert full["portfolio"] > full["taiex"] and full["portfolio"] < full["matched"]
+
+
+@pytest.mark.parametrize("field", ["date", "cash_twd", "open_positions", "equity_twd",
+                                   "market_value_twd", "gross_market_value_twd",
+                                   "short_proceeds_twd", "locked_margin_twd"])
+def test_comparison_rejects_drift_in_daily_ledger(field):
+    from scripts.compare_replay import compare, load_case
+
+    case, daily = load_case()
+    daily[-1][field] = daily[-2]["date"] if field == "date" else "1"
+    with pytest.raises(ValueError):
+        compare(case, daily)
+
+
+def test_comparison_cannot_drop_a_close_or_substitute_an_index():
+    from scripts.compare_replay import compare, load_case
+
+    case, daily = load_case()
+    with pytest.raises(ValueError, match="ledger"):
+        compare(case, daily[1:])
+    case["curve"][80][2] = None
+    with pytest.raises(ValueError, match="exposure"):
+        compare(case, daily)
