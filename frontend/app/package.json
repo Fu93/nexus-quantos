@@ -12,7 +12,7 @@
   "dependencies": {
     "echarts": "^5.6.0",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0",
+    "react-dom": "^19.3.1",
     "react-router-dom": "^7.6.0",
     "zod": "^4.6.7"
   },
@@ -20,7 +20,7 @@
     "@testing-library/jest-dom": "^6.6.3",
     "@testing-library/react": "^16.3.0",
     "@types/react": "^19.1.0",
-    "@types/react-dom": "^19.1.0",
+    "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^4.5.0",
     "jsdom": "^26.1.0",
     "typescript": "^5.8.0",
